@@ -94,6 +94,12 @@ public final class WorldEventGate {
     public static final int EV_FLAG_CAN_HARVEST = 1 << 6;
     /** Event flag indicating {@code HOOK_ITEM_ACTION} fired before the clicked block's use handler (bit {@code 7}). */
     public static final int EV_FLAG_USE_FIRST = 1 << 10;
+    /**
+     * Event flag indicating a block break originated from {@code WorldWrite.player_break_block_later}
+     * (bit {@code 20}, above the 12-bit {@code state_meta} field at bits {@code 8..19}).
+     * Applied strictly on {@link #EV_BLOCK_BREAK}.
+     */
+    public static final int EV_FLAG_QUEUED = 1 << 20;
 
     private final long[] ringTick = new long[DEDUP_SLOTS];
     private final int[] ringKind = new int[DEDUP_SLOTS];
@@ -362,6 +368,22 @@ public final class WorldEventGate {
             long serverTick, long playerEntityId, int dimId, long blockPos64, int handOrdinal) {
         int slot = findDedupSlot(
                 serverTick, dedupKindFor(EV_BLOCK_INTERACT, handOrdinal), playerEntityId, dimId, blockPos64);
+        if (slot < 0) {
+            return false;
+        }
+        releaseReservation(slot, ringSeq[slot], false);
+        return true;
+    }
+
+    /**
+     * Releases any recorded same-tick {@link #EV_BLOCK_BREAK} dedup reservation for
+     * {@code (serverTick, playerEntityId, dimId, blockPos64)} so a deferred
+     * {@code WorldWrite.player_break_block_later} execution always dispatches a fresh, cancellable
+     * {@code .BlockBreak}.
+     */
+    public boolean releaseBlockBreakDedup(
+            long serverTick, long playerEntityId, int dimId, long blockPos64) {
+        int slot = findDedupSlot(serverTick, EV_BLOCK_BREAK, playerEntityId, dimId, blockPos64);
         if (slot < 0) {
             return false;
         }
@@ -826,7 +848,7 @@ public final class WorldEventGate {
     public static int packEventFlags(int eventKind, int handOrdinal, boolean sneaking, int extraFlags) {
         int flags = (sneaking ? EV_FLAG_SNEAKING : 0) | ((handOrdinal & 1) != 0 ? EV_FLAG_OFFHAND : 0);
         if (eventKind == EV_BLOCK_BREAK) {
-            flags |= extraFlags & (EV_FLAG_CREATIVE | EV_FLAG_COMMITTED | EV_FLAG_CAN_HARVEST);
+            flags |= extraFlags & (EV_FLAG_CREATIVE | EV_FLAG_COMMITTED | EV_FLAG_CAN_HARVEST | EV_FLAG_QUEUED);
         } else if (eventKind == EV_BLOCK_PLACE || eventKind == EV_BLOCK_INTERACT || eventKind == EV_BLOCK_ATTACK) {
             flags |= extraFlags & EV_FLAG_CREATIVE;
         }

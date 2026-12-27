@@ -860,9 +860,12 @@ public final class HostCoreRuntime {
     public static final int BLOCK_BREAK_COMMITTED_FLAG_CREATIVE = 1 << 1;
     /** {@code MBB1} flag bit 2: breaking player's tool satisfied {@code hasCorrectToolForDrops}. */
     public static final int BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST = 1 << 2;
+    /** {@code MBB1} flag bit 3: break originated from {@code WorldWrite.player_break_block_later}. */
+    public static final int BLOCK_BREAK_COMMITTED_FLAG_QUEUED = 1 << 3;
     /** Bitmask of all valid {@code MBB1} {@code flags} bits. */
     public static final int BLOCK_BREAK_COMMITTED_FLAGS_MASK =
-        BLOCK_BREAK_COMMITTED_FLAG_PLAYER | BLOCK_BREAK_COMMITTED_FLAG_CREATIVE | BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST;
+        BLOCK_BREAK_COMMITTED_FLAG_PLAYER | BLOCK_BREAK_COMMITTED_FLAG_CREATIVE
+            | BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST | BLOCK_BREAK_COMMITTED_FLAG_QUEUED;
     /** 1-based extended hook ID for server-side {@code .ItemLost} ({@code on_item_lost}). */
     public static final int EXT_HOOK_ID_ITEM_LOST = 29;
     /** Little-endian {@code "MIL1"} magic for {@code .ItemLost} mailbox payloads (80 B). */
@@ -2392,6 +2395,8 @@ public final class HostCoreRuntime {
     static final int EV_MOD_COMMITTED = 1 << 6;
     /** EventRecord.mods bit 7 (after EV_MOD_COMMITTED) for Player.hasCorrectToolForDrops on EV_BLOCK_BREAK. */
     static final int EV_MOD_CAN_HARVEST = 1 << 7;
+    /** EventRecord.mods bit 8 (after EV_MOD_CAN_HARVEST) for queued player_break_block_later EV_BLOCK_BREAK. */
+    static final int EV_MOD_QUEUED = 1 << 8;
 
     private static final Object OLD_LIGHTING_LOCK = new Object();
     private static int oldLightingDisableOwners;
@@ -2571,6 +2576,10 @@ public final class HostCoreRuntime {
                 if (eventKind == HostAbi.EV_BLOCK_BREAK && (eventFlags & WorldEventGate.EV_FLAG_CAN_HARVEST) != 0) {
                     interactFlags |= WorldEventGate.EV_FLAG_CAN_HARVEST;
                     mods |= EV_MOD_CAN_HARVEST;
+                }
+                if (eventKind == HostAbi.EV_BLOCK_BREAK && (eventFlags & WorldEventGate.EV_FLAG_QUEUED) != 0) {
+                    interactFlags |= WorldEventGate.EV_FLAG_QUEUED;
+                    mods |= EV_MOD_QUEUED;
                 }
             }
             int lo = (int) blockPos64;
@@ -17073,6 +17082,11 @@ public final class HostCoreRuntime {
      */
     public boolean releaseBlockInteractDedup(long playerEntityId, int dimId, long blockPos64, int handOrdinal) {
         return worldEventGate.releaseBlockInteractDedup(serverTickCount, playerEntityId, dimId, blockPos64, handOrdinal);
+    }
+
+    /** Releases any same-tick {@code EV_BLOCK_BREAK} dedup entry before a queued {@code player_break_block_later}. */
+    public boolean releaseBlockBreakDedup(long playerEntityId, int dimId, long blockPos64) {
+        return worldEventGate.releaseBlockBreakDedup(serverTickCount, playerEntityId, dimId, blockPos64);
     }
     private static final int USE_ON_SLOT_OFFHAND_USE_ON = 2;
     private static final int USE_ON_SLOT_OFFHAND_USE_ITEM = 3;

@@ -1483,6 +1483,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SPAWN_ENTITY_NBT
         || op == SYNC_OP_PLAYER_SET_GAME_MODE
         || op == SYNC_OP_PLAYER_USE_BLOCK
+        || op == SYNC_OP_PLAYER_BREAK_BLOCK_LATER
         || op == SYNC_OP_PLAYER_SAVE
         || op == SYNC_OP_PLAYER_PLACE_FROM_SLOT
         || op == SYNC_OP_CONTAINER_PUBLISH_SLOT

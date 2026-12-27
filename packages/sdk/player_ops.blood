@@ -32,6 +32,13 @@ pub const PLAYER_USE_BLOCK_MAX_DEPTH: u32 = 4u32
 /// Maximum pending `WorldWrite.player_use_block_later` and `WorldWrite.player_use_item_on_later`
 /// requests held in the shared server-thread queue.
 pub const PLAYER_USE_BLOCK_MAX_PENDING: u32 = 256u32
+/// Maximum pending `WorldWrite.player_break_block_later` requests held in the server-thread queue.
+pub const PLAYER_BREAK_BLOCK_MAX_PENDING: u32 = 256u32
+/// Maximum nested (and deferred `.BlockBreak`-chained) `WorldWrite.player_break_block_later` depth
+/// (shared with `PLAYER_USE_BLOCK_MAX_DEPTH`).
+pub const PLAYER_BREAK_BLOCK_MAX_DEPTH: u32 = 4u32
+/// Maximum queued `WorldWrite.player_break_block_later` entries processed in one drain pass.
+pub const PLAYER_BREAK_BLOCK_MAX_PER_DRAIN: u32 = 1024u32
 /// Maximum nested (and deferred `.BlockPlace`-chained) `WorldWrite.player_place_from_slot` depth
 /// (shared with `PLAYER_USE_BLOCK_MAX_DEPTH`).
 pub const PLAYER_PLACE_FROM_SLOT_MAX_DEPTH: u32 = 4u32
@@ -776,6 +783,12 @@ pub struct SimPlayerOpsState {
     pub deferred_use_blocks: Vec<SimDeferredPlayerUseBlock>
     /// Recorded drained `WorldWrite.player_use_item_on_later` executions (skips block reaction).
     pub used_items_on: Vec<SimPlayerUseItemOn>
+    /// Pending `WorldWrite.player_break_block_later` queue (capped at `PLAYER_BREAK_BLOCK_MAX_PENDING`).
+    pub deferred_break_blocks: Vec<SimDeferredPlayerBreakBlock>
+    /// Recorded drained `WorldWrite.player_break_block_later` breaks in `SimHost`.
+    pub broken_blocks: Vec<SimPlayerBreakBlock>
+    /// Per-position simulated `.BlockBreak` vetoes applied by `sim_drain_player_break_blocks`.
+    pub break_block_vetoes: Vec<SimUseBlockResult>
     /// Per-position simulated `.BlockInteract` vetoes applied by `sim_drain_player_use_blocks`.
     pub use_block_vetoes: Vec<SimUseBlockResult>
     /// Recorded `WorldWrite.player_place_from_slot` calls that passed all pre-placement guards.
@@ -804,6 +817,9 @@ pub fn SimPlayerOpsState.new() -> SimPlayerOpsState {
         use_block_results: Vec.new<SimUseBlockResult>(),
         deferred_use_blocks: Vec.new<SimDeferredPlayerUseBlock>(),
         used_items_on: Vec.new<SimPlayerUseItemOn>(),
+        deferred_break_blocks: Vec.new<SimDeferredPlayerBreakBlock>(),
+        broken_blocks: Vec.new<SimPlayerBreakBlock>(),
+        break_block_vetoes: Vec.new<SimUseBlockResult>(),
         use_block_vetoes: Vec.new<SimUseBlockResult>(),
         placed_from_slot: Vec.new<SimPlayerPlaceFromSlot>(),
         place_from_slot_results: Vec.new<SimUseBlockResult>(),
@@ -2476,4 +2492,224 @@ pub fn sim_set_game_rule_str_locked(mut st: SimState, rule_hash: u64, value: str
         spo_set_game_rule_locked(mut st, 0i32, rule_hash, kind, parsed, true)
     }
     true
+}
+
+/// Queued `WorldWrite.player_break_block_later` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimDeferredPlayerBreakBlock {
+    /// Non-zero acting player ID.
+    pub player_id: u32
+    /// Target dimension ID.
+    pub dim: i32
+    /// Target block X coordinate.
+    pub x: i32
+    /// Target block Y coordinate.
+    pub y: i32
+    /// Target block Z coordinate.
+    pub z: i32
+    /// Active `use_block_depth` captured when queued (`0..PLAYER_BREAK_BLOCK_MAX_DEPTH`).
+    pub parent_depth: u32
+    /// Selected hotbar slot captured at enqueue (`0..=8`).
+    pub selected_slot: u32
+    /// Whether the player's main-hand stack was non-empty at enqueue.
+    pub had_tool: bool
+    /// Canonical item hash of the main-hand stack at enqueue (`0` when empty).
+    pub expected_item_hash: u64
+}
+
+/// Recorded drained `WorldWrite.player_break_block_later` break in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimPlayerBreakBlock {
+    /// Acting player ID.
+    pub player_id: u32
+    /// Target dimension ID.
+    pub dim: i32
+    /// Target block X coordinate.
+    pub x: i32
+    /// Target block Y coordinate.
+    pub y: i32
+    /// Target block Z coordinate.
+    pub z: i32
+    /// Prior block state ID before removal.
+    pub state_id: u32
+    /// Event flags attached to the queued break (always includes `EV_FLAG_QUEUED`).
+    pub flags: u32
+}
+
+priv fn spo_main_hand_snapshot(st: SimState, player_id: u32) -> Option<(u32, bool, u64)> {
+    let .Some(pi) = find_player_idx(st, player_id) else {
+        return .None
+    }
+    let sel: u32 = if st.players[pi].selected_slot <= 8u32 { st.players[pi].selected_slot } else { 0u32 }
+    let su: u64 = sel.to_u64()
+    if su >= st.players[pi].inv.len() {
+        return .Some((sel, false, 0u64))
+    }
+    let sh: StackHandle = st.players[pi].inv[su]
+    if stack_handle_is_empty(sh) {
+        .Some((sel, false, 0u64))
+    } else {
+        .Some((sel, true, sh.key.bits))
+    }
+}
+
+priv fn spo_can_break_block(st: SimState, player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let .Some(pi) = find_player_idx(st, player_id) else {
+        return false
+    }
+    if st.players[pi].dim != dim || st.players[pi].hp <= 0.0f32 {
+        return false
+    }
+    let game_mode: u8 = GAME_MODE_SURVIVAL
+    if sim_player_vitals_locked(st, player_id) is .Some(v) {
+        if v.health <= 0.0f32 || (v.flags & PLAYER_FLAG_DEAD) != 0u32 {
+            return false
+        }
+        game_mode = v.game_mode
+    }
+    if game_mode == GAME_MODE_SPECTATOR {
+        return false
+    }
+    if x < -30000000i32 || x >= 30000000i32 || z < -30000000i32 || z >= 30000000i32 {
+        return false
+    }
+    if !sim_player_may_interact_locked(st, player_id, dim, x, y, z)
+        || !spo_in_world_border(st, dim, x, z)
+        || !spo_chunk_loaded(st, dim, x, z)
+    {
+        return false
+    }
+    // Intentionally no reach check so tree tops and veins work; reject air.
+    get_block_locked(st, dim, x, y, z) != 0u32
+}
+
+/// Applies simulated `WorldWrite.player_break_block_later` on a locked `SimState`.
+pub fn sim_player_break_block_later_locked(
+    mut st: SimState,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    if player_id == 0u32 || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+        return false
+    }
+    if st.player_ops.use_block_depth >= PLAYER_BREAK_BLOCK_MAX_DEPTH
+        || st.player_ops.deferred_break_blocks.len() >= PLAYER_BREAK_BLOCK_MAX_PENDING.to_u64()
+    {
+        return false
+    }
+    if !spo_can_break_block(st, player_id, dim, x, y, z) {
+        return false
+    }
+    let .Some((sel, had_tool, ih)) = spo_main_hand_snapshot(st, player_id) else {
+        return false
+    }
+    st.player_ops.deferred_break_blocks.push(SimDeferredPlayerBreakBlock {
+        player_id,
+        dim,
+        x,
+        y,
+        z,
+        parent_depth: st.player_ops.use_block_depth,
+        selected_slot: sel,
+        had_tool,
+        expected_item_hash: ih,
+    })
+    true
+}
+
+/// Sets or clears a simulated `.BlockBreak` veto at `(dim, x, y, z)` for `sim_drain_player_break_blocks`.
+pub fn sim_set_player_break_block_veto(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    veto: bool,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.player_ops.break_block_vetoes.len() {
+            let ov: SimUseBlockResult = st.player_ops.break_block_vetoes[i]
+            if ov.dim == dim && ov.x == x && ov.y == y && ov.z == z {
+                st.player_ops.break_block_vetoes[i] = SimUseBlockResult { dim, x, y, z, consumed: veto }
+                return
+            }
+            i += 1u64
+        }
+        st.player_ops.break_block_vetoes.push(SimUseBlockResult { dim, x, y, z, consumed: veto })
+    })
+}
+
+/// Drains queued `WorldWrite.player_break_block_later` entries in FIFO order, dropping the rest of a
+/// player's queued breaks if their selected slot or main-hand item changed or broke.
+pub fn sim_drain_player_break_blocks(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        if st.player_ops.deferred_break_blocks.is_empty() {
+            return 0u32
+        }
+        let batch: Vec<SimDeferredPlayerBreakBlock> =
+            std.mem.replace(mut st.player_ops.deferred_break_blocks, Vec.new<SimDeferredPlayerBreakBlock>())
+        let dropped_players: Vec<u32> = Vec.new<u32>()
+        let executed: u32 = 0u32
+        let i: u64 = 0u64
+        while i < batch.len() && i < PLAYER_BREAK_BLOCK_MAX_PER_DRAIN.to_u64() {
+            let e: SimDeferredPlayerBreakBlock = batch[i]
+            i += 1u64
+            if dropped_players.contains(e.player_id) {
+                continue
+            }
+            if e.parent_depth >= PLAYER_BREAK_BLOCK_MAX_DEPTH
+                || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+            {
+                continue
+            }
+            let .Some((sel, had_tool, ih)) = spo_main_hand_snapshot(st, e.player_id) else {
+                dropped_players.push(e.player_id)
+                continue
+            }
+            if sel != e.selected_slot || had_tool != e.had_tool || (e.had_tool && ih != e.expected_item_hash) {
+                dropped_players.push(e.player_id)
+                continue
+            }
+            if !spo_can_break_block(st, e.player_id, e.dim, e.x, e.y, e.z) {
+                continue
+            }
+            let vetoed: bool = false
+            let vi: u64 = 0u64
+            while vi < st.player_ops.break_block_vetoes.len() {
+                let ov: SimUseBlockResult = st.player_ops.break_block_vetoes[vi]
+                if ov.dim == e.dim && ov.x == e.x && ov.y == e.y && ov.z == e.z {
+                    vetoed = ov.consumed
+                    break
+                }
+                vi += 1u64
+            }
+            if vetoed {
+                continue
+            }
+            let prev_state: u32 = get_block_locked(st, e.dim, e.x, e.y, e.z)
+            set_block_locked(mut st, e.dim, e.x, e.y, e.z, 0u32)
+            st.player_ops.broken_blocks.push(SimPlayerBreakBlock {
+                player_id: e.player_id,
+                dim: e.dim,
+                x: e.x,
+                y: e.y,
+                z: e.z,
+                state_id: prev_state,
+                flags: EV_FLAG_QUEUED,
+            })
+            executed += 1u32
+        }
+        executed
+    })
+}
+
+/// Returns a copy of all drained `WorldWrite.player_break_block_later` breaks on `s`.
+pub fn sim_player_broken_blocks(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimPlayerBreakBlock> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimPlayerBreakBlock>>(s, |mut st: SimState| -> Vec<SimPlayerBreakBlock> {
+        st.player_ops.broken_blocks.clone()
+    })
 }

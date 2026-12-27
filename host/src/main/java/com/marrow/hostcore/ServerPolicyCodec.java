@@ -328,6 +328,25 @@ public final class ServerPolicyCodec {
         return max >= PLAYER_FOOD_MAX_MIN && max <= PLAYER_FOOD_MAX_LIMIT;
     }
 
+    /**
+     * {@code WorldWrite.player_break_block_later(player_id, dim, x, y, z) -> bool} (mutating, server-only).
+     * Request: {@code mc_id:u32@0, dim:i32@4, x:i32@8, y:i32@12, z:i32@16} (20 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_PLAYER_BREAK_BLOCK_LATER = 915;
+
+    /** Request byte size for {@link #SYNC_OP_PLAYER_BREAK_BLOCK_LATER}. */
+    public static final int PLAYER_BREAK_BLOCK_REQ_BYTES = 20;
+    /** Response byte size for {@link #SYNC_OP_PLAYER_BREAK_BLOCK_LATER}. */
+    public static final int PLAYER_BREAK_BLOCK_RESP_BYTES = 1;
+    /** Maximum pending deferred {@link #SYNC_OP_PLAYER_BREAK_BLOCK_LATER} requests on the server thread. */
+    public static final int PLAYER_BREAK_BLOCK_MAX_PENDING = 256;
+    /** Maximum nested/chained depth for {@link #SYNC_OP_PLAYER_BREAK_BLOCK_LATER} (shared with {@code player_use_block_later}). */
+    public static final int PLAYER_BREAK_BLOCK_MAX_DEPTH = 4;
+    /** Maximum deferred {@link #SYNC_OP_PLAYER_BREAK_BLOCK_LATER} entries processed in one drain pass. */
+    public static final int PLAYER_BREAK_BLOCK_MAX_PER_DRAIN =
+        PLAYER_BREAK_BLOCK_MAX_PENDING * PLAYER_BREAK_BLOCK_MAX_DEPTH;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

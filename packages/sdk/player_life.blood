@@ -697,6 +697,8 @@ pub const BLOCK_BREAK_COMMITTED_FLAG_PLAYER: u32 = wire.BLOCK_BREAK_COMMITTED_FL
 pub const BLOCK_BREAK_COMMITTED_FLAG_CREATIVE: u32 = wire.BLOCK_BREAK_COMMITTED_FLAG_CREATIVE
 /// `BlockBreakCommittedEvent.flags` bit 2: breaking player's tool satisfied `hasCorrectToolForDrops`.
 pub const BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST: u32 = wire.BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST
+/// `.BlockBreakCommitted` flag bit 3: break originated from `WorldWrite.player_break_block_later`.
+pub const BLOCK_BREAK_COMMITTED_FLAG_QUEUED: u32 = wire.BLOCK_BREAK_COMMITTED_FLAG_QUEUED
 /// Bitmask of all valid `BlockBreakCommittedEvent.flags` bits.
 pub const BLOCK_BREAK_COMMITTED_FLAGS_MASK: u32 = wire.BLOCK_BREAK_COMMITTED_FLAGS_MASK
 
@@ -839,6 +841,9 @@ pub fn block_break_committed_event_context(ev: BlockBreakCommittedEvent) -> Even
     }
     if (ev.flags & BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST) != 0u32 {
         fl = fl | EV_FLAG_CAN_HARVEST
+    }
+    if (ev.flags & BLOCK_BREAK_COMMITTED_FLAG_QUEUED) != 0u32 {
+        fl = fl | EV_FLAG_QUEUED
     }
     if ev.held_meta_id != META_ID_EMPTY && ev.held_meta_id != META_ID_INVALID {
         ctx.meta_id = ev.held_meta_id

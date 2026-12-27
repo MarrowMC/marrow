@@ -353,6 +353,11 @@ pub const EV_FLAG_CAN_HARVEST: u32 = 1u32 << 6u32
 pub const EV_STATE_META_SHIFT: u32 = 8u32
 /// Bitmask covering the 12-bit block `state_meta` inside `EventContext.flags` on block events (bits `8..=19`).
 pub const EV_STATE_META_MASK: u32 = 0x0FFFu32 << 8u32
+/// `EventContext.flags` bit 20 on `HOOK_BLOCK_BREAK` (and `.BlockBreakCommitted`): the break was
+/// dispatched by `WorldWrite.player_break_block_later` (placed above `EV_STATE_META_MASK` bits
+/// `8..=19` so it never overlaps block state metadata). Hammers, vein miners, and tree axes should
+/// skip expanding when this bit is set.
+pub const EV_FLAG_QUEUED: u32 = 1u32 << 20u32
 
 /// Returns `ev.meta_id` on a block event `EventContext` when `EV_FLAG_ITEM_META` is set and the
 /// handle is not `META_ID_INVALID`, or `META_ID_EMPTY` (`0`) otherwise.
@@ -376,6 +381,12 @@ pub fn event_state_meta(ev: EventContext) -> u32 {
 @budget(max_heap_allocs: 0)
 pub fn event_can_harvest(ev: EventContext) -> bool {
     (ev.flags & EV_FLAG_CAN_HARVEST) != 0u32
+}
+
+/// Returns `true` when `EV_FLAG_QUEUED` is set on a `HOOK_BLOCK_BREAK` or `.BlockBreakCommitted` `EventContext`.
+@budget(max_heap_allocs: 0)
+pub fn event_is_queued(ev: EventContext) -> bool {
+    (ev.flags & EV_FLAG_QUEUED) != 0u32
 }
 
 /// `EventContext.flags` bit 7: active `HOOK_ITEM_ACTION` fired when a player finished using/consuming an item
@@ -7156,6 +7167,27 @@ pub shareable service WorldWrite {
     /// triggers `CriteriaTriggers.ITEM_USED_ON_BLOCK`, and syncs inventory/menu changes when the
     /// action is consumed. Denied (`SVC_ERR_DENIED`) on client hooks and `remote_session`.
     fn player_use_item_on_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool
+    /// Queues a deferred, vetoable break of the loaded block at `(dim, x, y, z)` as `player_id`,
+    /// running through vanilla `ServerPlayerGameMode.destroyBlock` right after the outer server
+    /// hook exits (with an `onServerTick` tail safety-net drain). Server-only.
+    ///
+    /// Uses a bounded UUID-keyed FIFO queue (`PLAYER_BREAK_BLOCK_MAX_PENDING = 256`,
+    /// `PLAYER_BREAK_BLOCK_MAX_PER_DRAIN = 1024`, depth limit `PLAYER_BREAK_BLOCK_MAX_DEPTH = 4`
+    /// shared with `player_use_block_later`). Validates at both enqueue and drain: live, connected,
+    /// non-removed, non-synthetic, non-spectator player in `dim`, non-stopping server, not in chunk
+    /// generation, world bounds/build height, world border, loaded chunk (`getChunkNow`), spawn
+    /// protection (`mayInteract`), non-air block, and `getDestroySpeed >= 0.0` unless the player has
+    /// infinite materials (never breaks bedrock in survival). **No reach check** is enforced so tree
+    /// tops and veins work.
+    ///
+    /// Captures the player's selected hotbar slot and main-hand `ItemStack` at enqueue; if at drain
+    /// the player switched slots, changed items/stacks, or a non-empty tool broke, all remaining
+    /// queued breaks for that player are dropped. Releases same-tick `.BlockBreak` dedup and sets
+    /// `EV_FLAG_QUEUED` on `.BlockBreak` (and `BLOCK_BREAK_COMMITTED_FLAG_QUEUED` on
+    /// `.BlockBreakCommitted`) so hammers/vein miners avoid recursing on their own extra blocks.
+    /// Cleared on player leave, world load, server stop, and adapter uninstall. Denied
+    /// (`SVC_ERR_DENIED`) on client hooks and `remote_session`.
+    fn player_break_block_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> bool
     /// Requests a coalesced, rate-limited save of `player_id` (`PlayerList.save`, covering player
     /// data, stats, and advancements) paired with an immediate flush of dirty mod `Save` blobs at
     /// the end of the server tick. Server-only.

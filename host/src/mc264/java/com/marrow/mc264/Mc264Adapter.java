@@ -15439,6 +15439,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.xraySync.onServerTick(srv, ad.runtime);
             Mc264CropQueryOps.drainDeferred(ad, srv);
             ad.playerOps.drainDeferredUseBlocks(srv, ad);
+            ad.playerOps.drainDeferredBreakBlocks(srv, ad);
             Mc264StagedChunkGen.flushPendingBiomeResends(ad, srv);
             if (!ad.timelineSidecar.isJobActive() && !ad.timelineSidecar.isFlushPending()) {
                 ad.playerOps.flushPendingPlayerSaves(srv, ad);
@@ -15495,6 +15496,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.serverStopping = true;
         ad.serverSavedDuringStop = false;
         ad.playerOps.clearDeferredUseBlocks();
+        ad.playerOps.clearDeferredBreakBlocks();
         Mc264EntityControl.clearAllMeleeGoals(srv);
         if (srv != null && ad.runtime.isInitialized() && Thread.currentThread() == srv.getRunningThread()) {
             try {
@@ -17360,6 +17362,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (canHarvest) {
                 flags |= WorldEventGate.EV_FLAG_CAN_HARVEST;
             }
+            if (Mc264PlayerOps.isInQueuedBlockBreak()) {
+                flags |= WorldEventGate.EV_FLAG_QUEUED;
+            }
             Identifier breakBlockId = isMarrowBlock ? null : BuiltInRegistries.BLOCK.getKey(state.getBlock());
             breakBlockHash = breakBlockId != null ? Xxh64.hash(breakBlockId.toString()) : 0L;
             if ((ad.runtime.activeHooksMask() & HostAbi.HOOK_BLOCK_BREAK) != 0L) {
@@ -17416,7 +17421,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             int cFlags = HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_PLAYER
                 | (creative ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_CREATIVE : 0)
-                | (canHarvest ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST : 0);
+                | (canHarvest ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST : 0)
+                | (Mc264PlayerOps.isInQueuedBlockBreak() ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_QUEUED : 0);
             BREAK_CAPTURES.get().addLast(new PlayerBreakCapture(
                 ad.runtime.playerDestroyScopeDepth(),
                 level,

@@ -1837,10 +1837,11 @@ public final class EventAndComponentTest {
         eq(WorldEventGate.EV_FLAG_SNEAKING & WorldEventGate.EV_FLAG_COMMITTED, 0, "sneaking/committed disjoint");
         eq(WorldEventGate.EV_FLAG_OFFHAND & WorldEventGate.EV_FLAG_COMMITTED, 0, "offhand/committed disjoint");
         eq(WorldEventGate.EV_FLAG_CREATIVE & WorldEventGate.EV_FLAG_COMMITTED, 0, "creative/committed disjoint");
-        int breakExtraMask = WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_COMMITTED | WorldEventGate.EV_FLAG_CAN_HARVEST;
-        eq(breakExtraMask, 0x4C, "break extra flags mask == 0x4C");
+        int breakExtraMask = WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_COMMITTED
+                | WorldEventGate.EV_FLAG_CAN_HARVEST | WorldEventGate.EV_FLAG_QUEUED;
+        eq(breakExtraMask, 0x0010_004C, "break extra flags mask == 0x0010_004C");
         eq(WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND | breakExtraMask,
-                0x4F, "combined event flags == 0x4F");
+                0x0010_004F, "combined event flags == 0x0010_004F");
 
         // Truth table for EV_BLOCK_BREAK across all (hand, sneaking, creative, committed) combinations.
         for (int hand = 0; hand <= 1; hand++) {
@@ -1871,7 +1872,7 @@ public final class EventAndComponentTest {
         }
         // Single-bit sweep confirming bits 0..1 and 4..31 never leak from extraFlags.
         for (int bit = 0; bit < 32; bit++) {
-            int expected = (bit == 2 || bit == 3 || bit == 6) ? (1 << bit) : 0;
+            int expected = (bit == 2 || bit == 3 || bit == 6 || bit == 20) ? (1 << bit) : 0;
             eq(WorldEventGate.packEventFlags(WorldEventGate.EV_BLOCK_BREAK, 0, false, 1 << bit),
                     expected, "packEventFlags break single bit " + bit);
         }

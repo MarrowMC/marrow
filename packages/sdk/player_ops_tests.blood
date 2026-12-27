@@ -914,3 +914,51 @@ test "issue_1480_sim_player_use_item_on_later" {
     }
     assert sim_drain_player_use_blocks(s) == 0u32
 }
+
+
+test "issue_1537_sim_player_break_block_later" {
+    assert OP_WW_PLAYER_BREAK_BLOCK_LATER == 0x08DAu32
+    assert EV_FLAG_QUEUED == (1u32 << 20u32)
+    assert (EV_FLAG_QUEUED & EV_STATE_META_MASK) == 0u32
+    assert PLAYER_BREAK_BLOCK_MAX_PENDING == 256u32
+    assert PLAYER_BREAK_BLOCK_MAX_DEPTH == 4u32
+    assert PLAYER_BREAK_BLOCK_MAX_PER_DRAIN == 1024u32
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pid: u32 = 7u32
+    let _ = sim_add_player(s, pid, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    let axe_h: u64 = std.hash.xxh64("minecraft:iron_axe", 0u64)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if find_player_idx(st, pid) is .Some(pi) {
+            st.players[pi].selected_slot = 0u32
+            st.players[pi].inv[0u64] = StackHandle { key: resource.key_from_bits(axe_h), amount: 1i64, aux_val: 0u64 }
+        }
+    })
+    provide { SimHost(s) } {
+        // Tree top well beyond normal reach (y = 95) succeeds; air (y = 96) rejected.
+        let _ = WorldWrite.set_block(0i32, 2i32, 95i32, 0i32, 17u32)
+        let _ = WorldWrite.set_block(0i32, 2i32, 94i32, 0i32, 17u32)
+        let _ = WorldWrite.set_block(0i32, 2i32, 93i32, 0i32, 17u32)
+        assert !WorldWrite.player_break_block_later(pid, 0i32, 2i32, 96i32, 0i32)
+        assert !WorldWrite.player_break_block_later(0u32, 0i32, 2i32, 95i32, 0i32)
+        assert WorldWrite.player_break_block_later(pid, 0i32, 2i32, 95i32, 0i32)
+        assert WorldWrite.player_break_block_later(pid, 0i32, 2i32, 94i32, 0i32)
+    }
+    sim_set_player_break_block_veto(s, 0i32, 2i32, 94i32, 0i32, true)
+    assert sim_drain_player_break_blocks(s) == 1u32
+    let brk: Vec<SimPlayerBreakBlock> = sim_player_broken_blocks(s)
+    assert brk.len() == 1u64 && brk[0u64].y == 95i32 && (brk[0u64].flags & EV_FLAG_QUEUED) != 0u32
+
+    // Tool break / slot switch drops remaining queued breaks for that player.
+    provide { SimHost(s) } {
+        assert WorldWrite.player_break_block_later(pid, 0i32, 2i32, 93i32, 0i32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if find_player_idx(st, pid) is .Some(pi) {
+            st.players[pi].inv[0u64] = stack_handle_empty()
+        }
+    })
+    assert sim_drain_player_break_blocks(s) == 0u32
+}

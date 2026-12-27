@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 299] = [
+    let ops: [u32; 300] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -241,6 +241,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_PLAYER_SET_GAME_MODE,
         SYNC_OP_ENTITY_EYE_HEIGHT,
         SYNC_OP_PLAYER_USE_BLOCK,
+        SYNC_OP_PLAYER_BREAK_BLOCK_LATER,
         SYNC_OP_VILLAGER_INFO,
         SYNC_OP_VILLAGER_RESTOCK,
         SYNC_OP_ENTITY_EFFECTS_EX,
@@ -573,6 +574,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert HC_ANGER_PIGLINS == 197u32
     assert HC_BLOCK_PLACEMENT_STATE_EX == 198u32
     assert HC_PLAYER_MENU_DATA == 199u32
+    assert SYNC_OP_PLAYER_BREAK_BLOCK_LATER == 915u32
     assert SYNC_OP_PLAYER_MENU_SLOT_GET == 905u32
     assert SYNC_OP_ENTITY_NAVIGATION == 529u32
     assert SYNC_OP_ENTITY_MERGE_NBT == 534u32
@@ -2023,5 +2025,55 @@ test "issue_1496_spawn_entity_nbt_now_routing_and_guards" {
             rt_box_put<HostBridge>(bh, move b_bx)
         }
         assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_SPAWN_ENTITY_NBT_NOW, in_addr, ns, out_addr, 8u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+
+test "issue_1537_player_break_block_later_dispatch_and_gates" {
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        assert rt_host_sync_op_is_mutating(SYNC_OP_PLAYER_BREAK_BLOCK_LATER)
+        assert !rt_host_sync_op_is_read_only(SYNC_OP_PLAYER_BREAK_BLOCK_LATER)
+
+        let b: HostBridge = HostBridge.new()
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let ww_bit: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let op: u32 = marrow.OP_WW_PLAYER_BREAK_BLOCK_LATER
+        let req: [u8; 20] = [0u8; 20]
+        wire.put_u32_le(mut req, 0u64, 7u32)
+        wire.put_i32_le(mut req, 4u64, 0i32)
+        wire.put_i32_le(mut req, 8u64, 2i32)
+        wire.put_i32_le(mut req, 12u64, 64i32)
+        wire.put_i32_le(mut req, 16u64, 0i32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        let ob: [u8; 1] = [0u8; 1]
+
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, op, in_addr, 19u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, op, in_addr, 21u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, op, in_addr, 20u32, out_addr, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(ww, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 0u32, op, in_addr, 20u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, op, in_addr, 20u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 0u8
+
+        let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+        b1.mod_cfg.remote_session = true
+        rt_slot_put<HostBridge>(bh, move b1)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, op, in_addr, 20u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+        b2.mod_cfg.remote_session = false
+        b2.is_headless_sim = false
+        b2.frame_addr = out_addr
+        b2.is_server_hook = false
+        rt_slot_put<HostBridge>(bh, move b2)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, op, in_addr, 20u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }

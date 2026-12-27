@@ -392,6 +392,8 @@ public final class SyncOpRegistryTest {
             "player_set_movement_check routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_MENU_SLOT_GET),
             "player_menu_slot_get routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_BREAK_BLOCK_LATER),
+            "player_break_block_later routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
             "set_map_scan routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING),
@@ -541,6 +543,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_MUSIC_STATE"), "music_state must stay read-only");
         check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_COLLIDE"), "block_scene_collide must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_USE_BLOCK"), "player_use_block must be mutating");
+        check(mutatingOps.contains("SYNC_OP_PLAYER_BREAK_BLOCK_LATER"), "player_break_block_later must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SAVE"), "player_save must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_PLACE_FROM_SLOT"), "player_place_from_slot must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_BIOME"), "set_biome must be mutating");

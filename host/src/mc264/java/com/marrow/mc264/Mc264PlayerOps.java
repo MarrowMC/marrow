@@ -15,6 +15,7 @@ import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.PackSyncCodec;
 import com.marrow.hostcore.PlayerInvSync;
 import com.marrow.hostcore.PlayerOpsCodec;
+import com.marrow.hostcore.ServerPolicyCodec;
 import com.marrow.hostcore.ScreenMetaCodec;
 import com.marrow.hostcore.ScreenMetaCodec.ScreenFrame;
 import com.marrow.hostcore.VersionPolicy;
@@ -159,6 +160,10 @@ public final class Mc264PlayerOps {
     private final DeferredUseBlockQueue deferredUses =
         new DeferredUseBlockQueue(PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING);
     private boolean deferredUseDrainScheduled;
+    private static final ThreadLocal<int[]> QUEUED_BREAK_DEPTH = ThreadLocal.withInitial(() -> new int[1]);
+    private final DeferredBreakBlockQueue deferredBreaks =
+        new DeferredBreakBlockQueue(ServerPolicyCodec.PLAYER_BREAK_BLOCK_MAX_PENDING);
+    private boolean deferredBreakDrainScheduled;
     private int lastScreenToken;
     private boolean pendingUseValid;
     private int pendingUsePlayerId;
@@ -526,6 +531,7 @@ public final class Mc264PlayerOps {
         UUID uuid = player.getUUID();
         screenPeers.remove(uuid);
         deferredUses.removeForPlayer(uuid);
+        deferredBreaks.removeForPlayer(uuid);
         // PlayerList.remove calls save(player) right after onPlayerLeave returns, so drop the
         // queued save and flush dirty mod blobs now to keep both writes back-to-back.
         if (playerSaves.removePending(uuid)) {
@@ -815,6 +821,7 @@ public final class Mc264PlayerOps {
         openMenus.clear();
         playerSaves.clear();
         clearDeferredUseBlocks();
+        clearDeferredBreakBlocks();
         endUseItemOn();
     }
 
@@ -898,6 +905,7 @@ public final class Mc264PlayerOps {
         screenPeers.clear();
         playerSaves.clear();
         clearDeferredUseBlocks();
+        clearDeferredBreakBlocks();
         endUseItemOn();
     }
 
@@ -3104,6 +3112,351 @@ public final class Mc264PlayerOps {
             deferredUses.setDraining(false);
         }
         return executed;
+    }
+
+    /** UUID-keyed pending entry for {@code WorldWrite.player_break_block_later}. */
+    record DeferredBreakBlock(
+        UUID playerUuid,
+        int dim,
+        int x,
+        int y,
+        int z,
+        int parentDepth,
+        int selectedSlot,
+        boolean hadTool,
+        Item expectedItem,
+        ItemStack expectedStack
+    ) {}
+
+    /** Bounded, server-thread-only FIFO queue for {@code WorldWrite.player_break_block_later}. */
+    static final class DeferredBreakBlockQueue {
+        private final int maxPending;
+        private final ArrayDeque<DeferredBreakBlock> pending = new ArrayDeque<>();
+        private boolean draining;
+
+        DeferredBreakBlockQueue(int maxPending) {
+            this.maxPending = Math.max(1, maxPending);
+        }
+
+        boolean enqueue(
+            UUID playerUuid,
+            int dim,
+            int x,
+            int y,
+            int z,
+            int parentDepth,
+            int selectedSlot,
+            boolean hadTool,
+            Item expectedItem,
+            ItemStack expectedStack
+        ) {
+            if (playerUuid == null
+                || parentDepth < 0
+                || parentDepth >= ServerPolicyCodec.PLAYER_BREAK_BLOCK_MAX_DEPTH
+                || selectedSlot < 0
+                || selectedSlot > 8
+                || pending.size() >= maxPending) {
+                return false;
+            }
+            pending.addLast(new DeferredBreakBlock(
+                playerUuid, dim, x, y, z, parentDepth, selectedSlot, hadTool, expectedItem, expectedStack
+            ));
+            return true;
+        }
+
+        DeferredBreakBlock poll() {
+            return pending.pollFirst();
+        }
+
+        int removeForPlayer(UUID playerUuid) {
+            if (playerUuid == null || pending.isEmpty()) {
+                return 0;
+            }
+            int removed = 0;
+            Iterator<DeferredBreakBlock> it = pending.iterator();
+            while (it.hasNext()) {
+                if (playerUuid.equals(it.next().playerUuid())) {
+                    it.remove();
+                    removed++;
+                }
+            }
+            return removed;
+        }
+
+        void clear() {
+            pending.clear();
+        }
+
+        int pendingCount() {
+            return pending.size();
+        }
+
+        boolean isEmpty() {
+            return pending.isEmpty();
+        }
+
+        boolean isDraining() {
+            return draining;
+        }
+
+        void setDraining(boolean draining) {
+            this.draining = draining;
+        }
+    }
+
+    /** Returns {@code true} while the calling thread is executing a queued {@code player_break_block_later}. */
+    static boolean isInQueuedBlockBreak() {
+        return QUEUED_BREAK_DEPTH.get()[0] > 0;
+    }
+
+    /** Returns the number of queued {@code WorldWrite.player_break_block_later} requests. */
+    int pendingDeferredBreakBlockCount() {
+        return deferredBreaks.pendingCount();
+    }
+
+    /** Clears all queued {@code WorldWrite.player_break_block_later} requests. */
+    void clearDeferredBreakBlocks() {
+        deferredBreaks.clear();
+        deferredBreakDrainScheduled = false;
+    }
+
+    /**
+     * Validates player, dimension, non-spectator game mode, world bounds/build height, world border,
+     * loaded chunk ({@link ServerChunkCache#getChunkNow}), spawn protection ({@code mayInteract}),
+     * non-air state, and breakability ({@code getDestroySpeed >= 0} unless {@code hasInfiniteMaterials()}).
+     * Intentionally omits a reach check so tree tops and veins work.
+     */
+    static boolean canBreakBlockDeferred(ServerPlayer sp, ServerLevel sl, BlockPos pos) {
+        if (sp == null || sl == null || pos == null
+            || sp.getUUID() == null
+            || sp.isRemoved() || !sp.isAlive() || sp.gameMode == null
+            || sp.getInventory() == null
+            || sp.connection == null || sp.hasDisconnected()
+            || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return false;
+        }
+        GameType gt = sp.gameMode.getGameModeForPlayer();
+        if (sp.isSpectator() || gt == null || gt == GameType.SPECTATOR) {
+            return false;
+        }
+        if (sp.level() != sl) {
+            return false;
+        }
+        ServerChunkCache cs = sl.getChunkSource();
+        if (cs == null
+            || !sl.isInWorldBounds(pos)
+            || !sl.getWorldBorder().isWithinBounds(pos)
+            || cs.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) == null) {
+            return false;
+        }
+        if (!sl.mayInteract(sp, pos)) {
+            return false;
+        }
+        BlockState state = sl.getBlockState(pos);
+        if (state == null || state.isAir()) {
+            return false;
+        }
+        return sp.hasInfiniteMaterials() || state.getDestroySpeed(sl, pos) >= 0.0f;
+    }
+
+    /** Returns {@code true} when {@code sp} still holds the same selected slot and main-hand tool as at enqueue. */
+    static boolean matchesQueuedBreakTool(ServerPlayer sp, DeferredBreakBlock entry) {
+        if (sp == null || entry == null || sp.getInventory() == null) {
+            return false;
+        }
+        if (sp.getInventory().getSelectedSlot() != entry.selectedSlot()) {
+            return false;
+        }
+        ItemStack cur = sp.getMainHandItem();
+        boolean curEmpty = cur == null || cur.isEmpty();
+        if (!entry.hadTool()) {
+            return curEmpty;
+        }
+        return !curEmpty && cur.getItem() == entry.expectedItem() && cur == entry.expectedStack();
+    }
+
+    /** Enqueues a validated {@code WorldWrite.player_break_block_later} request and schedules post-dispatch drain. */
+    boolean enqueuePlayerBreakBlock(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        ServerPlayer sp,
+        ServerLevel sl,
+        int dim,
+        BlockPos pos
+    ) {
+        if (srv == null || !srv.isSameThread() || adapter == null
+            || adapter.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(adapter)) {
+            return false;
+        }
+        HostCoreRuntime rt = adapter.runtime();
+        if (rt != null && rt.isShutdown()) {
+            return false;
+        }
+        int parentDepth = currentUseBlockDepth(rt);
+        if (parentDepth >= ServerPolicyCodec.PLAYER_BREAK_BLOCK_MAX_DEPTH
+            || deferredBreaks.pendingCount() >= ServerPolicyCodec.PLAYER_BREAK_BLOCK_MAX_PENDING) {
+            return false;
+        }
+        if (!canBreakBlockDeferred(sp, sl, pos)) {
+            return false;
+        }
+        int sel = sp.getInventory().getSelectedSlot();
+        ItemStack held = sp.getMainHandItem();
+        boolean hadTool = held != null && !held.isEmpty();
+        Item expectedItem = hadTool ? held.getItem() : null;
+        ItemStack expectedStack = hadTool ? held : null;
+        if (!deferredBreaks.enqueue(
+            sp.getUUID(), dim, pos.getX(), pos.getY(), pos.getZ(),
+            parentDepth, sel, hadTool, expectedItem, expectedStack
+        )) {
+            return false;
+        }
+        if (rt != null && !deferredBreaks.isDraining() && !deferredBreakDrainScheduled) {
+            deferredBreakDrainScheduled = true;
+            rt.deferPostDispatch(() -> drainDeferredBreakBlocks(srv, adapter));
+        }
+        return true;
+    }
+
+    /**
+     * Drains up to {@link ServerPolicyCodec#PLAYER_BREAK_BLOCK_MAX_PER_DRAIN} queued
+     * {@code WorldWrite.player_break_block_later} entries on the server thread outside native
+     * dispatch and host calls. Drops the rest of a player's queued breaks if their selected slot
+     * or main-hand item changed or broke.
+     */
+    int drainDeferredBreakBlocks(MinecraftServer srv, Mc264Adapter adapter) {
+        if (adapter != null && adapter.isServerStoppingOrStopped()) {
+            clearDeferredBreakBlocks();
+            return 0;
+        }
+        if (srv == null || !srv.isSameThread() || adapter == null
+            || Mc264StagedChunkGen.isInChunkGen(adapter)) {
+            return 0;
+        }
+        MinecraftServer boundSrv = adapter.server();
+        if (boundSrv != null && boundSrv != srv) {
+            return 0;
+        }
+        HostCoreRuntime rt = adapter.runtime();
+        if (rt != null && rt.isShutdown()) {
+            clearDeferredBreakBlocks();
+            return 0;
+        }
+        if (rt != null && (rt.isInHostCall() || rt.isInNativeDispatch())) {
+            return 0;
+        }
+        if (deferredBreaks.isDraining()) {
+            return 0;
+        }
+        deferredBreakDrainScheduled = false;
+        if (deferredBreaks.isEmpty()) {
+            return 0;
+        }
+        deferredBreaks.setDraining(true);
+        int processed = 0;
+        int executed = 0;
+        try {
+            while (processed < ServerPolicyCodec.PLAYER_BREAK_BLOCK_MAX_PER_DRAIN) {
+                if (adapter.isServerStoppingOrStopped() || (rt != null && rt.isShutdown())) {
+                    clearDeferredBreakBlocks();
+                    break;
+                }
+                DeferredBreakBlock entry = deferredBreaks.poll();
+                if (entry == null) {
+                    break;
+                }
+                processed++;
+                PlayerList pl = srv.getPlayerList();
+                if (pl == null) {
+                    continue;
+                }
+                ServerPlayer sp = pl.getPlayer(entry.playerUuid());
+                if (sp == null || sp.isRemoved() || sp.hasDisconnected()) {
+                    deferredBreaks.removeForPlayer(entry.playerUuid());
+                    continue;
+                }
+                if (!matchesQueuedBreakTool(sp, entry)) {
+                    deferredBreaks.removeForPlayer(entry.playerUuid());
+                    continue;
+                }
+                ServerLevel sl = adapter.levelForDim(entry.dim());
+                BlockPos pos = new BlockPos(entry.x(), entry.y(), entry.z());
+                if (!canBreakBlockDeferred(sp, sl, pos)) {
+                    continue;
+                }
+                try {
+                    if (rt != null) {
+                        rt.releaseBlockBreakDedup(
+                            sp.getId(),
+                            entry.dim(),
+                            WorldEventGate.packBlockPos(entry.x(), entry.y(), entry.z())
+                        );
+                    }
+                    runAtParentUseBlockDepth(rt, entry.parentDepth(),
+                        () -> runGuardedPlayerUseBlock(rt, this, () -> {
+                            int[] qd = QUEUED_BREAK_DEPTH.get();
+                            qd[0]++;
+                            try {
+                                return sp.gameMode.destroyBlock(pos);
+                            } finally {
+                                if (qd[0] > 0) {
+                                    qd[0]--;
+                                }
+                            }
+                        }));
+                    executed++;
+                } catch (RuntimeException ex) {
+                    if (rt != null) {
+                        rt.diagnostics().warn(
+                            "DEFERRED_BREAK_BLOCK_FAIL",
+                            "Deferred player_break_block_later threw " + ex.getClass().getSimpleName() + ": " + ex.getMessage()
+                        );
+                    }
+                }
+            }
+        } finally {
+            deferredBreaks.setDraining(false);
+        }
+        return executed;
+    }
+
+    /** Synchronous server-thread handler for {@link ServerPolicyCodec#SYNC_OP_PLAYER_BREAK_BLOCK_LATER}. */
+    static int syncPlayerBreakBlockLater(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        Mc264PlayerOps ops,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_BREAK_BLOCK_REQ_BYTES || in.length < inLen
+            || out == null || outCap < ServerPolicyCodec.PLAYER_BREAK_BLOCK_RESP_BYTES
+            || out.length < ServerPolicyCodec.PLAYER_BREAK_BLOCK_RESP_BYTES) {
+            return -1;
+        }
+        out[0] = 0;
+        if (srv == null || !srv.isSameThread() || adapter == null || ops == null
+            || adapter.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(adapter)
+            || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.PLAYER_BREAK_BLOCK_RESP_BYTES;
+        }
+        int mcId = PlayerOpsCodec.le32(in, 0);
+        int dim = PlayerOpsCodec.le32(in, 4);
+        int x = PlayerOpsCodec.le32(in, 8);
+        int y = PlayerOpsCodec.le32(in, 12);
+        int z = PlayerOpsCodec.le32(in, 16);
+        if (mcId == 0) {
+            return ServerPolicyCodec.PLAYER_BREAK_BLOCK_RESP_BYTES;
+        }
+        ServerLevel sl = adapter.levelForDim(dim);
+        if (sl == null) {
+            return ServerPolicyCodec.PLAYER_BREAK_BLOCK_RESP_BYTES;
+        }
+        ServerPlayer sp = findPlayerByMcId(srv, mcId);
+        boolean ok = ops.enqueuePlayerBreakBlock(srv, adapter, sp, sl, dim, new BlockPos(x, y, z));
+        out[0] = (byte) (ok ? 1 : 0);
+        return ServerPolicyCodec.PLAYER_BREAK_BLOCK_RESP_BYTES;
     }
 
     /** Synchronous server-thread handler for {@link PlayerOpsCodec#SYNC_OP_PLAYER_USE_BLOCK}. */

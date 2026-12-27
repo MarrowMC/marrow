@@ -2300,9 +2300,11 @@ pub const BLOCK_BREAK_COMMITTED_FLAG_PLAYER: u32 = 1u32 << 0u32
 pub const BLOCK_BREAK_COMMITTED_FLAG_CREATIVE: u32 = 1u32 << 1u32
 /// `MBB1` flag bit 2: breaking player's tool satisfied `hasCorrectToolForDrops` (requires `FLAG_PLAYER`).
 pub const BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST: u32 = 1u32 << 2u32
+/// `.BlockBreakCommitted` flag bit 3: break originated from `WorldWrite.player_break_block_later`.
+pub const BLOCK_BREAK_COMMITTED_FLAG_QUEUED: u32 = 1u32 << 3u32
 /// Bitmask of all valid `MBB1` `flags` bits.
 pub const BLOCK_BREAK_COMMITTED_FLAGS_MASK: u32 =
-    BLOCK_BREAK_COMMITTED_FLAG_PLAYER | BLOCK_BREAK_COMMITTED_FLAG_CREATIVE | BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST
+    BLOCK_BREAK_COMMITTED_FLAG_PLAYER | BLOCK_BREAK_COMMITTED_FLAG_CREATIVE | BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST | BLOCK_BREAK_COMMITTED_FLAG_QUEUED
 
 /// Little-endian FourCC magic (`"MIL1"`) for `.ItemLost` mailbox payloads.
 pub const ITEM_LOST_MAGIC: u32 = 0x314C_494Du32

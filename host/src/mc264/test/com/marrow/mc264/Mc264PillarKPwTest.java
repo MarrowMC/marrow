@@ -1853,10 +1853,55 @@ public final class Mc264PillarKPwTest {
         check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "applyPlayerUseItemOn",
             "canUseBlockDeferred", "isHeldItemReadyForUseOn", "runGuardedPlayerUseBlock"),
             "applyPlayerUseItemOn validates player, held item, and depth guard");
-        check(!Mc264PlayerOps.isHeldItemReadyForUseOn(null, net.minecraft.world.InteractionHand.MAIN_HAND),
-            "isHeldItemReadyForUseOn rejects null player");
-        check(!Mc264PlayerOps.applyPlayerUseItemOn(null, ops, null, null, null, null, net.minecraft.world.InteractionHand.MAIN_HAND),
-            "applyPlayerUseItemOn rejects nulls");
+        check(!Mc264PlayerOps.isHeldItemReadyForUseOn(null, null),
+            "isHeldItemReadyForUseOn rejects nulls (18-JAR safe)");
+        check(!Mc264PlayerOps.applyPlayerUseItemOn(null, ops, null, null, null, null, null),
+            "applyPlayerUseItemOn rejects nulls (18-JAR safe)");
+
+        // --- #1537: WorldWrite.player_break_block_later queue, framing, and bytecode contract ---
+        check(com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_PLAYER_BREAK_BLOCK_LATER == 915, "pbbl: op == 908");
+        check(com.marrow.hostcore.ServerPolicyCodec.PLAYER_BREAK_BLOCK_REQ_BYTES == 20, "pbbl: req == 20");
+        check(com.marrow.hostcore.ServerPolicyCodec.PLAYER_BREAK_BLOCK_MAX_PENDING == 256, "pbbl: max pending == 256");
+        check(com.marrow.hostcore.ServerPolicyCodec.PLAYER_BREAK_BLOCK_MAX_PER_DRAIN == 1024, "pbbl: max per drain == 1024");
+        check(com.marrow.hostcore.WorldEventGate.EV_FLAG_QUEUED == (1 << 20), "pbbl: EV_FLAG_QUEUED == 1<<20");
+        check(com.marrow.hostcore.HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_QUEUED == (1 << 3), "pbbl: BBC queued == 8");
+        check(!Mc264PlayerOps.isInQueuedBlockBreak(), "pbbl: not in queued break initially");
+        check(!Mc264PlayerOps.canBreakBlockDeferred(null, null, null), "pbbl: canBreak rejects nulls");
+        check(ops.drainDeferredBreakBlocks(null, null) == 0, "pbbl: drain null returns 0");
+        byte[] bReq = new byte[20];
+        check(Mc264PlayerOps.syncPlayerBreakBlockLater(null, null, ops, bReq, 19, out, 1) == -1, "pbbl: short in");
+        check(Mc264PlayerOps.syncPlayerBreakBlockLater(null, null, ops, bReq, 21, out, 1) == -1, "pbbl: long in");
+        check(Mc264PlayerOps.syncPlayerBreakBlockLater(null, null, ops, bReq, 20, out, 0) == -1, "pbbl: outCap 0");
+        check(Mc264ServerPolicy.handleSyncCall(
+            null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_PLAYER_BREAK_BLOCK_LATER, bReq, 20, out, 1) == 1
+            && out[0] == 0, "pbbl: null adapter -> false");
+        Mc264PlayerOps.DeferredBreakBlockQueue bq =
+            new Mc264PlayerOps.DeferredBreakBlockQueue(com.marrow.hostcore.ServerPolicyCodec.PLAYER_BREAK_BLOCK_MAX_PENDING);
+        check(!bq.enqueue(null, 0, 0, 64, 0, 0, 0, false, null, null), "pbbl: q rejects null uuid");
+        check(!bq.enqueue(u1, 0, 0, 64, 0, 4, 0, false, null, null), "pbbl: q rejects depth 4");
+        check(!bq.enqueue(u1, 0, 0, 64, 0, 0, 9, false, null, null), "pbbl: q rejects slot 9");
+        for (int i = 0; i < 256; i++) {
+            check(bq.enqueue((i % 2 == 0) ? u1 : u2, 0, i, 64, 0, 0, 0, false, null, null), "pbbl: q #" + i);
+        }
+        check(!bq.enqueue(u1, 0, 999, 64, 0, 0, 0, false, null, null), "pbbl: q rejects 257th");
+        check(bq.removeForPlayer(u1) == 128 && bq.pendingCount() == 128, "pbbl: removeForPlayer u1");
+        bq.clear();
+        check(bq.isEmpty(), "pbbl: clear");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "canBreakBlockDeferred",
+            "isRemoved", "isAlive", "hasDisconnected", "isSyntheticPlayer", "isSpectator",
+            "isInWorldBounds", "getWorldBorder", "getChunkNow", "mayInteract", "isAir",
+            "hasInfiniteMaterials", "getDestroySpeed"),
+            "canBreakBlockDeferred enforces all guards including unbreakable check");
+        check(!methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "canBreakBlockDeferred",
+            "isWithinBlockInteractionRange"),
+            "canBreakBlockDeferred intentionally omits reach check");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "drainDeferredBreakBlocks",
+            "matchesQueuedBreakTool", "removeForPlayer", "releaseBlockBreakDedup", "runAtParentUseBlockDepth"),
+            "drainDeferredBreakBlocks checks tool guard and releases dedup");
+        check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "onServerTick", "drainDeferredBreakBlocks"),
+            "onServerTick drains deferred breaks");
+        check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "onBeforeServerStop", "clearDeferredBreakBlocks"),
+            "onBeforeServerStop clears deferred breaks");
         check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "canUseBlockDeferred",
             "isRemoved", "isAlive", "hasDisconnected", "isSyntheticPlayer", "isSpectator",
             "SPECTATOR", "isInWorldBounds", "getWorldBorder", "isWithinBounds", "getChunkNow",

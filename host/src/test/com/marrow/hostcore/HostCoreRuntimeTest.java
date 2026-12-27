@@ -20049,7 +20049,7 @@ public final class HostCoreRuntimeTest {
         checkEq(0x3142_424D, HostCoreRuntime.BLOCK_BREAK_COMMITTED_MAGIC, "i1420: MBB1 magic");
         checkEq(1, HostCoreRuntime.BLOCK_BREAK_COMMITTED_VERSION, "i1420: MBB1 version");
         checkEq(64, HostCoreRuntime.BLOCK_BREAK_COMMITTED_BYTES, "i1420: MBB1 bytes");
-        checkEq(7, HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAGS_MASK, "i1420: flags mask");
+        checkEq(15, HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAGS_MASK, "i1420: flags mask");
         final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED;
         final long bbcBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED);
         final long sleepBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP);
@@ -20104,7 +20104,7 @@ public final class HostCoreRuntimeTest {
                     checkEq(0L, frame.getLong(base + 56L), "i1420: rsv1");
                     checkEq(0x5500_0000_0000_0008L, frame.getLong(base + 64L), "i1420: past 64 B untouched");
                     if (n == 1) {
-                        checkEq(7, frame.getInt(base + 8L), "i1420: player flags masked");
+                        checkEq(15, frame.getInt(base + 8L), "i1420: player flags masked");
                         checkEq(-1, frame.getInt(base + 12L), "i1420: dim");
                         checkEq(-17, frame.getInt(base + 16L), "i1420: x");
                         checkEq(64, frame.getInt(base + 20L), "i1420: y");
@@ -20174,7 +20174,7 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-878.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC8299E47D551518BL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1497: prior 878-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 238, "i1497: at least 238 compatible ABI v4 hashes");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 240, "i1537: at least 240 compatible ABI v4 hashes");
         checkEq(318, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, "i1497: SYNC_OP_HELD_ITEM_TEXTURE_SET == 318");
         check(WearablesCodec.isClientSyncOp(318) && !WearablesCodec.isAttrSyncOp(318), "i1497: 318 client-only wearables");
         checkEq(913, ServerPolicyCodec.SYNC_OP_PLAYER_SET_FOOD_MAX, "i1485: 913");
