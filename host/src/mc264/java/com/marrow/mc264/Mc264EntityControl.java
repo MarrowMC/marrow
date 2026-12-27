@@ -12,6 +12,7 @@ import com.mojang.serialization.DynamicOps;
 import com.mojang.serialization.JsonOps;
 import com.marrow.hostcore.WearablesCodec;
 import com.marrow.hostcore.WorldEventGate;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -44,8 +45,17 @@ import net.minecraft.world.Containers;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.entity.ai.Brain;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.goal.GoalSelector;
+import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.entity.boss.wither.WitherBoss;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
@@ -176,6 +186,7 @@ public final class Mc264EntityControl {
         activeIgnoreCount = 0;
         BREAK_POS_SERVER.clear();
         activeBreakPosCount = 0;
+        clearAllMeleeGoals(null);
         extraTickBudgetTick = Integer.MIN_VALUE;
         extraTickBudgetUsed = 0;
     }
@@ -198,6 +209,7 @@ public final class Mc264EntityControl {
         if (activeBreakPosCount != 0 && BREAK_POS_SERVER.remove(key) != null) {
             activeBreakPosCount = BREAK_POS_SERVER.size();
         }
+        removeMeleeGoalsForEntity(entityId);
     }
 
     /**
@@ -205,6 +217,7 @@ public final class Mc264EntityControl {
      * per-position break-speed multipliers owned by {@code modSlot}.
      */
     static void clearSlot(MinecraftServer srv, Mc264Adapter adapter, int modSlot) {
+        clearMeleeGoalsForSlot(srv, modSlot);
         Integer mKey = Integer.valueOf(modSlot);
         if (activeFlagEntityCount != 0) {
             for (Map.Entry<Integer, EntityFlagState> entry : ENTITY_FLAGS.entrySet()) {
@@ -291,6 +304,7 @@ public final class Mc264EntityControl {
             case CombatEntityCodec.SYNC_OP_ENTITY_SET_AIR_SUPPLY -> syncEntitySetAirSupply(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME -> syncEntitySetCustomName(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_ENTITY_MERGE_NBT -> syncEntityMergeNbt(srv, adapter, in, inLen, out, outCap);
+            case CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE -> syncEntitySetMelee(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_PLAYER_SET_BREAK_SPEED_MULT -> syncPlayerSetBreakSpeedMult(srv, adapter, in, inLen, out, outCap);
             default -> -3;
         };
@@ -899,6 +913,344 @@ public final class Mc264EntityControl {
         if ((mask & CombatEntityCodec.ENT_CTRL_INVISIBLE) != 0) {
             e.setInvisible((values & CombatEntityCodec.ENT_CTRL_INVISIBLE) != 0);
         }
+    }
+
+    // --- 540: WorldWrite.entity_set_melee (24 B: slot:u32, mob:u64, damage:f32, speed:f32, priority:u8, pad:u8[3] -> 1 B) ---
+
+    private static final int MAX_MOD_SLOTS = 1_024;
+
+    /**
+     * Weakly retains both the {@link PathfinderMob} and its installed {@link MarrowMeleeAttackGoal}.
+     * {@code MeleeAttackGoal} strongly references {@code mob}, so keeping the goal weak as well lets
+     * unloaded mobs be garbage-collected while {@code mob.getGoalSelector()} keeps live goals alive.
+     */
+    private static final class MeleeEntry {
+        final WeakReference<PathfinderMob> mobRef;
+        final WeakReference<MarrowMeleeAttackGoal> goalRef;
+
+        MeleeEntry(PathfinderMob mob, MarrowMeleeAttackGoal goal) {
+            this.mobRef = new WeakReference<>(mob);
+            this.goalRef = new WeakReference<>(goal);
+        }
+    }
+
+    private static final Object MELEE_LOCK = new Object();
+    private static final HashMap<Integer, HashMap<Integer, MeleeEntry>> MELEE_BY_SLOT = new HashMap<>();
+    private static volatile int activeMeleeCount;
+
+    /**
+     * {@link MeleeAttackGoal} subclass that delegates to vanilla {@code Mob.doHurtTarget} when the
+     * mob has {@link Attributes#ATTACK_DAMAGE}, and otherwise applies a mod-supplied fallback damage
+     * value without throwing on the missing attribute. Uses {@code followingTargetEvenIfNotSeen = true},
+     * matching {@code Wolf}'s {@code MeleeAttackGoal} in 26.4.1.
+     */
+    static final class MarrowMeleeAttackGoal extends MeleeAttackGoal {
+        final float fallbackDamage;
+
+        MarrowMeleeAttackGoal(PathfinderMob mob, double speedModifier, float fallbackDamage) {
+            super(mob, speedModifier, true);
+            this.fallbackDamage = fallbackDamage;
+        }
+
+        @Override
+        protected void checkAndPerformAttack(LivingEntity target) {
+            if (this.mob.getAttribute(Attributes.ATTACK_DAMAGE) != null) {
+                super.checkAndPerformAttack(target);
+                return;
+            }
+            if (!this.canPerformAttack(target)) {
+                return;
+            }
+            this.resetAttackCooldown();
+            this.mob.swingForAttack(InteractionHand.MAIN_HAND);
+            if (this.mob.level() instanceof ServerLevel sl) {
+                performFallbackMeleeHit(sl, this.mob, target, this.fallbackDamage);
+            }
+        }
+    }
+
+    /**
+     * Mirrors 26.4.1 {@code Mob.doHurtTarget} using {@code fallbackDamage} when the attacker lacks
+     * {@link Attributes#ATTACK_DAMAGE}.
+     */
+    static boolean performFallbackMeleeHit(
+        ServerLevel sl, PathfinderMob attacker, LivingEntity target, float fallbackDamage
+    ) {
+        ItemStack weapon = attacker.getWeaponItem();
+        DamageSource source = weapon.isEmpty()
+            ? attacker.damageSources().mobAttack(attacker)
+            : weapon.getDamageSource(attacker);
+        float amount = EnchantmentHelper.modifyDamage(sl, weapon, target, source, fallbackDamage);
+        amount += weapon.getItem().getAttackDamageBonus(target, amount, source);
+        Vec3 prevDelta = target.getDeltaMovement();
+        boolean hurt = target.hurtServer(sl, source, amount);
+        if (hurt) {
+            AttributeInstance kbAttr = attacker.getAttribute(Attributes.ATTACK_KNOCKBACK);
+            float baseKb = kbAttr != null ? (float) kbAttr.getValue() : 0.0f;
+            float kb = EnchantmentHelper.modifyKnockback(sl, weapon, target, source, baseKb) * 0.5f;
+            attacker.causeExtraKnockback(target, kb, prevDelta, source, amount, true);
+            weapon.hurtEnemy(target, attacker);
+            EnchantmentHelper.doPostAttackEffects(sl, target, source);
+            attacker.setLastHurtMob(target);
+        }
+        attacker.postPiercingAttack();
+        return hurt;
+    }
+
+    /**
+     * Returns {@code true} when {@code mob} uses vanilla {@link GoalSelector} AI rather than a
+     * {@link Brain}. In 26.4.1, goal-driven mobs (such as {@code Cow}, {@code Pig}, {@code Sheep},
+     * {@code Chicken}, {@code Rabbit}, and {@code Wolf}) inherit an empty {@code Brain}
+     * ({@link Brain#isBrainDead()} is {@code true}) and populate {@code getGoalSelector()}, while
+     * brain-driven mobs (such as {@code Villager}, {@code Goat}, {@code Piglin}, and {@code Camel})
+     * have {@code !isBrainDead()} and an empty {@code GoalSelector}.
+     */
+    static boolean isGoalDrivenPathfinder(PathfinderMob mob) {
+        if (mob == null) return false;
+        Brain<?> brain = mob.getBrain();
+        if (brain != null && !brain.isBrainDead()) return false;
+        GoalSelector gs = mob.getGoalSelector();
+        return gs != null && !gs.getAvailableGoals().isEmpty();
+    }
+
+    static boolean isValidMeleeArgs(long entityBits, float damage, float speed) {
+        if (entityBits == 0L || !Float.isFinite(damage) || !Float.isFinite(speed)) {
+            return false;
+        }
+        if (damage > 0.0f) {
+            return damage <= CombatEntityCodec.ENTITY_MELEE_MAX_DAMAGE
+                && speed > 0.0f
+                && speed <= CombatEntityCodec.ENTITY_MELEE_MAX_SPEED;
+        }
+        return true;
+    }
+
+    static int activeMeleeGoalCount() {
+        return activeMeleeCount;
+    }
+
+    private static void pruneMeleeLocked() {
+        int total = 0;
+        Iterator<Map.Entry<Integer, HashMap<Integer, MeleeEntry>>> sit = MELEE_BY_SLOT.entrySet().iterator();
+        while (sit.hasNext()) {
+            HashMap<Integer, MeleeEntry> byMob = sit.next().getValue();
+            Iterator<Map.Entry<Integer, MeleeEntry>> mit = byMob.entrySet().iterator();
+            while (mit.hasNext()) {
+                MeleeEntry me = mit.next().getValue();
+                PathfinderMob m = me.mobRef.get();
+                MarrowMeleeAttackGoal g = me.goalRef.get();
+                if (m == null || g == null || m.isRemoved() || !m.isAlive()) {
+                    mit.remove();
+                }
+            }
+            if (byMob.isEmpty()) {
+                sit.remove();
+            } else {
+                total += byMob.size();
+            }
+        }
+        activeMeleeCount = total;
+    }
+
+    private static void detachMeleeEntry(MeleeEntry entry) {
+        if (entry == null) return;
+        PathfinderMob m = entry.mobRef.get();
+        MarrowMeleeAttackGoal g = entry.goalRef.get();
+        if (m != null && g != null) {
+            GoalSelector gs = m.getGoalSelector();
+            if (gs != null) {
+                gs.removeGoal(g);
+            }
+        }
+    }
+
+    private static void detachMeleeEntries(MinecraftServer srv, List<MeleeEntry> detached) {
+        if (detached == null || detached.isEmpty()) return;
+        if (srv == null || srv.isSameThread()) {
+            for (MeleeEntry me : detached) {
+                detachMeleeEntry(me);
+            }
+        } else if (srv.isRunning() && !srv.isStopped()) {
+            srv.execute(() -> {
+                for (MeleeEntry me : detached) {
+                    detachMeleeEntry(me);
+                }
+            });
+        }
+    }
+
+    /** Removes all melee goals installed by {@code modSlot} (thread-safe; detaches on server thread). */
+    static void clearMeleeGoalsForSlot(MinecraftServer srv, int modSlot) {
+        if (activeMeleeCount == 0 || modSlot < 0) return;
+        List<MeleeEntry> detached = null;
+        synchronized (MELEE_LOCK) {
+            HashMap<Integer, MeleeEntry> byMob = MELEE_BY_SLOT.remove(Integer.valueOf(modSlot));
+            if (byMob != null && !byMob.isEmpty()) {
+                detached = new ArrayList<>(byMob.values());
+                int total = 0;
+                for (HashMap<Integer, MeleeEntry> m : MELEE_BY_SLOT.values()) {
+                    total += m.size();
+                }
+                activeMeleeCount = total;
+            }
+        }
+        detachMeleeEntries(srv, detached);
+    }
+
+    /** Removes all installed melee goals across every mod slot (world load, server stop, uninstall). */
+    static void clearAllMeleeGoals(MinecraftServer srv) {
+        if (activeMeleeCount == 0) return;
+        List<MeleeEntry> detached = null;
+        synchronized (MELEE_LOCK) {
+            if (!MELEE_BY_SLOT.isEmpty()) {
+                detached = new ArrayList<>(activeMeleeCount);
+                for (HashMap<Integer, MeleeEntry> byMob : MELEE_BY_SLOT.values()) {
+                    detached.addAll(byMob.values());
+                }
+                MELEE_BY_SLOT.clear();
+            }
+            activeMeleeCount = 0;
+        }
+        detachMeleeEntries(srv, detached);
+    }
+
+    private static void removeMeleeGoalsForEntity(int entityId) {
+        if (activeMeleeCount == 0) return;
+        Integer eKey = Integer.valueOf(entityId);
+        List<MeleeEntry> detached = null;
+        synchronized (MELEE_LOCK) {
+            int total = 0;
+            Iterator<Map.Entry<Integer, HashMap<Integer, MeleeEntry>>> sit = MELEE_BY_SLOT.entrySet().iterator();
+            while (sit.hasNext()) {
+                HashMap<Integer, MeleeEntry> byMob = sit.next().getValue();
+                MeleeEntry prev = byMob.remove(eKey);
+                if (prev != null) {
+                    if (detached == null) detached = new ArrayList<>(2);
+                    detached.add(prev);
+                }
+                if (byMob.isEmpty()) {
+                    sit.remove();
+                } else {
+                    total += byMob.size();
+                }
+            }
+            activeMeleeCount = total;
+        }
+        if (detached != null) {
+            for (MeleeEntry me : detached) {
+                detachMeleeEntry(me);
+            }
+        }
+    }
+
+    /**
+     * Installs, replaces, or removes ({@code damage <= 0.0f}) {@code modSlot}'s melee goal on
+     * {@code entity}. Caller must be on the owning server thread (or an isolated unit test thread).
+     */
+    static boolean applyEntityMelee(int modSlot, Entity entity, float damage, float speed, int priority) {
+        if (modSlot < 0 || modSlot >= MAX_MOD_SLOTS || priority < 0 || priority > 255) {
+            return false;
+        }
+        if (!isValidMeleeArgs(1L, damage, speed)) {
+            return false;
+        }
+        if (!(entity instanceof PathfinderMob mob) || mob.isRemoved() || !mob.isAlive()) {
+            return false;
+        }
+        if (!isGoalDrivenPathfinder(mob)) {
+            return false;
+        }
+        Integer sKey = Integer.valueOf(modSlot);
+        Integer eKey = Integer.valueOf(mob.getId());
+        if (damage <= 0.0f) {
+            MeleeEntry prev = null;
+            synchronized (MELEE_LOCK) {
+                HashMap<Integer, MeleeEntry> byMob = MELEE_BY_SLOT.get(sKey);
+                if (byMob != null) {
+                    MeleeEntry cur = byMob.get(eKey);
+                    if (cur != null && cur.mobRef.get() == mob) {
+                        prev = byMob.remove(eKey);
+                        if (byMob.isEmpty()) {
+                            MELEE_BY_SLOT.remove(sKey);
+                        }
+                        activeMeleeCount = Math.max(0, activeMeleeCount - 1);
+                    }
+                }
+            }
+            if (prev == null) {
+                return false;
+            }
+            MarrowMeleeAttackGoal g = prev.goalRef.get();
+            if (g == null) {
+                return false;
+            }
+            mob.getGoalSelector().removeGoal(g);
+            return true;
+        }
+        MeleeEntry prev = null;
+        MarrowMeleeAttackGoal next = new MarrowMeleeAttackGoal(mob, speed, damage);
+        synchronized (MELEE_LOCK) {
+            pruneMeleeLocked();
+            HashMap<Integer, MeleeEntry> byMob = MELEE_BY_SLOT.get(sKey);
+            MeleeEntry existing = byMob != null ? byMob.get(eKey) : null;
+            if (existing == null) {
+                int slotCount = byMob != null ? byMob.size() : 0;
+                if (slotCount >= CombatEntityCodec.ENTITY_MELEE_MAX_PER_SLOT
+                    || activeMeleeCount >= CombatEntityCodec.ENTITY_MELEE_MAX_TOTAL) {
+                    return false;
+                }
+                if (byMob == null) {
+                    byMob = new HashMap<>();
+                    MELEE_BY_SLOT.put(sKey, byMob);
+                }
+                byMob.put(eKey, new MeleeEntry(mob, next));
+                activeMeleeCount++;
+            } else {
+                prev = existing;
+                byMob.put(eKey, new MeleeEntry(mob, next));
+            }
+        }
+        if (prev != null) {
+            detachMeleeEntry(prev);
+        }
+        mob.getGoalSelector().addGoal(priority, next);
+        return true;
+    }
+
+    static int syncEntitySetMelee(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null
+            || inLen != CombatEntityCodec.ENTITY_SET_MELEE_SYNC_REQ_BYTES
+            || in.length < CombatEntityCodec.ENTITY_SET_MELEE_SYNC_REQ_BYTES) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (in[21] != 0 || in[22] != 0 || in[23] != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int modSlot = PlayerOpsCodec.le32(in, 0);
+        if (modSlot < 0 || modSlot >= MAX_MOD_SLOTS) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        long entityBits = PlayerOpsCodec.le64(in, 4);
+        float damage = Float.intBitsToFloat(PlayerOpsCodec.le32(in, 12));
+        float speed = Float.intBitsToFloat(PlayerOpsCodec.le32(in, 16));
+        int priority = in[20] & 0xFF;
+        if (!isValidMeleeArgs(entityBits, damage, speed)) {
+            return replyBool(out, false);
+        }
+        if (srv == null || adapter == null || !srv.isSameThread()
+            || adapter.isServerStoppingOrStopped() || !srv.isRunning() || srv.isStopped()) {
+            return replyBool(out, false);
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (e == null || !(e.level() instanceof ServerLevel)) {
+            return replyBool(out, false);
+        }
+        return replyBool(out, applyEntityMelee(modSlot, e, damage, speed, priority));
     }
 
     // --- 514: WorldWrite.entity_set_target (32 B: slot:u32, mob:u64, target:u64, ignore:u64, ticks:u32 -> 1 B) ---

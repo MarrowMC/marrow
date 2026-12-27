@@ -12221,6 +12221,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.worldQuery.onServerLoadLevel(srv);
         ad.commandResults.open();
         ad.playerOps.onWorldLoad();
+        Mc264EntityControl.clearAllMeleeGoals(srv);
         boolean worldLoaded = false;
         try {
             ad.runtime.onWorldLoad(worldDir);
@@ -15300,6 +15301,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.serverStopping = true;
         ad.serverSavedDuringStop = false;
         ad.playerOps.clearDeferredUseBlocks();
+        Mc264EntityControl.clearAllMeleeGoals(srv);
         if (srv != null && ad.runtime.isInitialized() && Thread.currentThread() == srv.getRunningThread()) {
             try {
                 ad.timelineSidecar.onBeforeServerStop(ad.runtime);

@@ -1996,6 +1996,14 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x08C7u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some((eid, dmg, spd, _prio)) = decode_entity_set_melee_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, entity_set_melee_args_ok(eid, dmg, spd))
+            mock_finish(lm, 1u64)
+        },
         0x08BDu32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((_th, _r, _ry)) = decode_item_merge_rule_req(in_bytes) else {
@@ -11471,6 +11479,51 @@ test "issue_1442_bmod_entity_placement_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
             assert WorldRead.entity_placement(e1, 0.5f32) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1451_bmod_entity_set_melee" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let mob: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 42u64 }
+    let nan: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = f32.from_bits(0x7F80_0000u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.entity_set_melee(mob, 3.5f32, 1.25f32, 2u8)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_MELEE)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == ENTITY_SET_MELEE_REQ_BYTES
+            assert decode_entity_set_melee_req(req.view_of()) == .Some((mob, 3.5f32, 1.25f32, 2u8))
+            // Remove allows speed <= 0.0 as long as finite.
+            assert WorldWrite.entity_set_melee(mob, 0.0f32, 0.0f32, 0u8)
+            assert WorldWrite.entity_set_melee(mob, -1.0f32, -2.0f32, 255u8)
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.entity_set_melee(ai.ENTITY_NULL, 2.0f32, 1.0f32, 1u8)
+            assert !WorldWrite.entity_set_melee(mob, 10_000.5f32, 1.0f32, 1u8)
+            assert !WorldWrite.entity_set_melee(mob, 2.0f32, 0.0f32, 1u8)
+            assert !WorldWrite.entity_set_melee(mob, 2.0f32, 16.5f32, 1u8)
+            assert !WorldWrite.entity_set_melee(mob, nan, 1.0f32, 1u8)
+            assert !WorldWrite.entity_set_melee(mob, 0.0f32, inf, 1u8)
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert !WorldWrite.entity_set_melee(mob, 2.0f32, 1.0f32, 1u8)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.entity_set_melee(mob, 2.0f32, 1.0f32, 1u8)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert !WorldWrite.entity_set_melee(mob, 2.0f32, 1.0f32, 1u8)
         }
         assert mock_call_count(s) == before_no
     }

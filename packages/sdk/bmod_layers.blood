@@ -12555,6 +12555,12 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_u32_le(mut req, 24u64, ignore_ticks)
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_TARGET, req)
     }
+    fn entity_set_melee(entity: ai.EntityId, damage: f32, speed: f32, priority: u8) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_entity_set_melee_req(mut req, entity, damage, speed, priority) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_MELEE, req)
+    }
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || entity.bits == 0u64 { return false }
         let req: [u8; 12] = [0u8; 12]

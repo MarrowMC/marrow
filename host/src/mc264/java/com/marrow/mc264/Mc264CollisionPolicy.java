@@ -727,6 +727,7 @@ public final class Mc264CollisionPolicy {
         Mc264ServerPolicy.clearSlot(slot);
         Mc264RecipeFilter.clearSlot(slot);
         Mc264StructureSpacing.clearSlot(slot);
+        Mc264EntityControl.clearMeleeGoalsForSlot(ad != null ? ad.server() : null, slot);
         if (changed && ad != null) {
             MinecraftServer srv = ad.server();
             if (srv != null) {

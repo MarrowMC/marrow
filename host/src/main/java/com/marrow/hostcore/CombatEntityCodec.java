@@ -121,6 +121,20 @@ public final class CombatEntityCodec {
         return Math.clamp(clamped, Integer.MIN_VALUE, Integer.MAX_VALUE);
     }
 
+    /** Server-only: install, replace, or remove a per-slot {@code MeleeAttackGoal} on a goal-driven {@code PathfinderMob} (24 B -> 1 B bool). */
+    public static final int SYNC_OP_ENTITY_SET_MELEE = 540;
+
+    /** Exact host-sync request byte length for {@link #SYNC_OP_ENTITY_SET_MELEE} ({@code slot:u32, entity:u64, damage:f32, speed:f32, priority:u8, pad:u8[3]}). */
+    public static final int ENTITY_SET_MELEE_SYNC_REQ_BYTES = 24;
+    /** Maximum fallback melee damage accepted by {@code WorldWrite.entity_set_melee}. */
+    public static final float ENTITY_MELEE_MAX_DAMAGE = 10_000.0f;
+    /** Maximum movement speed modifier accepted by {@code WorldWrite.entity_set_melee}. */
+    public static final float ENTITY_MELEE_MAX_SPEED = 16.0f;
+    /** Maximum active {@code WorldWrite.entity_set_melee} goals owned by one mod slot. */
+    public static final int ENTITY_MELEE_MAX_PER_SLOT = 1_024;
+    /** Maximum active {@code WorldWrite.entity_set_melee} goals across all mod slots combined. */
+    public static final int ENTITY_MELEE_MAX_TOTAL = 4_096;
+
     /** Exact request byte length for {@link #SYNC_OP_ENTITY_OWNER} ({@code entity: u64} LE). */
     public static final int ENTITY_OWNER_REQ_BYTES = 8;
     /** Exact present response byte length for {@link #SYNC_OP_ENTITY_OWNER} ({@code present: u8, owner: u64} LE). */

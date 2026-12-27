@@ -9264,6 +9264,14 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         if ok && ignore_ticks > 0u32 { wb_mark_slot(h, slot, true) }
         ok
     }
+    fn entity_set_melee(entity: ai.EntityId, damage: f32, speed: f32, priority: u8) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_entity_set_melee(mut b_sl[0u64], slot, entity, damage, speed, priority)
+    }
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

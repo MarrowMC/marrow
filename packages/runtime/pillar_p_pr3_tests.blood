@@ -354,3 +354,92 @@ test "issue_1418_entity_merge_nbt_dispatch_and_gates" {
         assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_ENTITY_MERGE_NBT, req[0u64..n2], out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1451_entity_set_melee_dispatch_gates_and_slot_clear" {
+    assert rt_is_ww_entity_combat_op(marrow.OP_WW_ENTITY_SET_MELEE)
+    assert SYNC_OP_ENTITY_SET_MELEE == 540u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_ENTITY_SET_MELEE)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_ENTITY_SET_MELEE)
+    provide { sys.SysC, RtC } {
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(out_addr)
+        let ob: [u8; 1] = [0u8; 1]
+
+        let b: HostBridge = HostBridge.new()
+        let raw_c: ai.EntityId = ai.EntityWorld.spawn(mut b.sim.entities, 1u32, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.45f32, 1.4f32, 10.0f32)
+        b.sim.entities.gen[ai.EntityId.index(raw_c).to_u64()] = 2u32
+        let cow: ai.EntityId = ai.EntityId.from_parts(ai.EntityId.index(raw_c), 2u32)
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+
+        let req: [u8; 20] = [0u8; 20]
+        assert marrow.encode_entity_set_melee_req(mut req, cow, 3.0f32, 1.25f32, 1u8)
+
+        // Handle, slot, buffer, and framing guards.
+        assert rt_dispatch_ww_entity_combat(0u64, 3u32, marrow.OP_WW_ENTITY_SET_MELEE, req, out_addr, 1u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert rt_dispatch_ww_entity_combat(bh, MAX_MOD_SLOTS, marrow.OP_WW_ENTITY_SET_MELEE, req, out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_MELEE, req, out_addr, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_MELEE, req, 0u64, 1u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_MELEE, req[0u64..19u64], out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        let bad_pad: [u8; 20] = req
+        bad_pad[18u64] = 1u8
+        assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_MELEE, bad_pad, out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Out-of-range damage returns false (0) cleanly.
+        let bad_dmg: [u8; 20] = req
+        wire.put_u32_le(mut bad_dmg, 8u64, 20_000.0f32.to_bits())
+        assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_MELEE, bad_dmg, out_addr, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 0u8
+
+        // Non-live sim_cmd_mode suppresses and returns false.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_MELEE, req, out_addr, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 0u8
+
+        // Live offline install marks block_policy.active_slots; rt_lod_clear_slot clears offline & queues HC_BLOCK_POLICY_CLEAR_SLOT.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_MELEE, req, out_addr, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 1u8
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].sim.world_ops.entity_ctrl.melee_goals.len() == 1u64
+            assert (sl[0u64].block_policy.active_slots[0u64] & (1u64 << 3u64)) != 0u64
+            let _ = rt_lod_clear_slot(mut sl[0u64], 3u32)
+            assert sl[0u64].sim.world_ops.entity_ctrl.melee_goals.len() == 0u64
+            assert (sl[0u64].block_policy.pending_clear[0u64] & (1u64 << 3u64)) != 0u64
+            sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // remote_session -> SVC_ERR_DENIED.
+        assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_MELEE, req, out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        // Live client hook -> SVC_ERR_DENIED.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].mod_cfg.remote_session = false
+            sl[0u64].is_headless_sim = false
+            sl[0u64].frame_addr = 0x1000u64
+            sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_ww_entity_combat(bh, 3u32, marrow.OP_WW_ENTITY_SET_MELEE, req, out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+    }
+}

@@ -18552,6 +18552,27 @@ public final class HostCoreRuntimeTest {
         checkEq(0, CombatEntityCodec.ANVIL_ADJUST_NO_LIMIT, "i1382: NO_LIMIT == 0");
         checkEq(1_000_000, CombatEntityCodec.ANVIL_ADJUST_MAX, "i1382: MAX == 1_000_000");
         checkEq(40, CombatEntityCodec.ANVIL_ADJUST_VANILLA_LIMIT, "i1382: VANILLA_LIMIT == 40");
+        check(VersionPolicy.checkClotCompat("prev-840.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5341F88D34A36249L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1451: prior 840-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-842.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xCE876F475775D220L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1451: prior 842-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-844.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x435AE81FA15B82BFL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1451: prior 844-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-846.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC1615B9F2A519B8AL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1451: prior 846-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-847.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFD71EBFA0BFAAA51L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1451: prior 847-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 218, "i1451: at least 218 compatible ABI v4 hashes");
+        checkEq(540, CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE, "i1451: SYNC_OP_ENTITY_SET_MELEE == 540");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE), "i1451: 540 in range");
+        checkEq(24, CombatEntityCodec.ENTITY_SET_MELEE_SYNC_REQ_BYTES, "i1451: ENTITY_SET_MELEE_SYNC_REQ_BYTES == 24");
+        checkEq(1024, CombatEntityCodec.ENTITY_MELEE_MAX_PER_SLOT, "i1451: max per slot");
+        checkEq(4096, CombatEntityCodec.ENTITY_MELEE_MAX_TOTAL, "i1451: max total");
         checkEq(901, ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE, "i1374: SYNC_OP_SET_ITEM_MERGE_RULE == 901");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE), "i1374: 901 in range");
         checkEq(16, ServerPolicyCodec.ITEM_MERGE_RULE_SDK_REQ_BYTES, "i1374: sdk req == 16");
