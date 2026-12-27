@@ -77,6 +77,7 @@ public final class DedicatedServerTest {
         "Mc264ScreenHooks",
         "Mc264ContainerScreen",
         "Mc264DebugScreen",
+        "Mc264EntityGlow",
         "Mc264EntityPose",
         "Mc264BannerCloth",
         "Mc264BlockEntityPose",

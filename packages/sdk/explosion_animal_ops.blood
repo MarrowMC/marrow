@@ -4,6 +4,7 @@ namespace marrow
 //   - `.ExplosionDetonate` (`EXT_HOOK_ID_EXPLOSION_DETONATE = 16`, `MEX1`, 56 B)
 //   - `Gpu.set_entity_glow_overrides` (`OP_GPU_SET_ENTITY_GLOW_OVERRIDES = 0x0655`)
 //   - `Gpu.set_entity_hidden_overrides` (`OP_GPU_SET_ENTITY_HIDDEN_OVERRIDES = 0x065B`)
+//   - `Gpu.set_entity_invisible_overrides` (`OP_GPU_SET_ENTITY_INVISIBLE_OVERRIDES = 0x065E`)
 //   - `WorldRead.animal_can_breed_with` (`OP_WR_ANIMAL_CAN_BREED_WITH = 0x07A0`)
 //   - `WorldWrite.animal_set_in_love` (`OP_WW_ANIMAL_SET_IN_LOVE = 0x0892`)
 //   - `WorldWrite.explosion_targets` (`OP_WW_EXPLOSION_TARGETS = 0x0893`)
@@ -34,6 +35,10 @@ pub const ENTITY_PANIC_MAX_TRACKED: u64 = 4096u64
 pub const ENTITY_GLOW_MAX_PER_SLOT: u64 = 256u64
 /// Maximum entity IDs per mod slot in `Gpu.set_entity_hidden_overrides`.
 pub const ENTITY_HIDDEN_MAX_PER_SLOT: u64 = 256u64
+/// Maximum entity IDs per mod slot per `invisible` set in `Gpu.set_entity_invisible_overrides`.
+pub const ENTITY_INVISIBLE_MAX_PER_SLOT: u64 = 256u64
+/// Fixed vtable request header byte length for `OP_GPU_SET_ENTITY_INVISIBLE_OVERRIDES` (`invisible: u8`, `reserved: u8[7]`).
+pub const ENTITY_INVISIBLE_REQ_HEADER_BYTES: u64 = 8u64
 
 /// Typed server-side event passed to `pub fn on_explosion_detonate(ev: marrow.ExplosionDetonateEvent)`.
 @derive(Copy)
@@ -180,6 +185,10 @@ pub struct SimExplosionAnimalState {
     pub ambient_sounds: Vec<ai.EntityId>
     /// Per-slot client hidden entity overrides (`Gpu.set_entity_hidden_overrides`).
     pub hidden_slots: Vec<SimGlowSlot>
+    /// Per-slot client force-invisible entity overrides (`Gpu.set_entity_invisible_overrides(..., true)`).
+    pub force_invisible_slots: Vec<SimGlowSlot>
+    /// Per-slot client force-visible entity overrides (`Gpu.set_entity_invisible_overrides(..., false)`).
+    pub force_visible_slots: Vec<SimGlowSlot>
 }
 
 /// Returns an empty `SimExplosionAnimalState`.
@@ -196,6 +205,8 @@ pub fn sim_explosion_animal_state_new() -> SimExplosionAnimalState {
         glow_slots: Vec.new<SimGlowSlot>(),
         ambient_sounds: Vec.new<ai.EntityId>(),
         hidden_slots: Vec.new<SimGlowSlot>(),
+        force_invisible_slots: Vec.new<SimGlowSlot>(),
+        force_visible_slots: Vec.new<SimGlowSlot>(),
     }
 }
 
@@ -823,5 +834,164 @@ pub fn sim_entity_is_hidden(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity
         let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
         if ai.EntityId.is_null(resolved) { return false }
         sim_entity_is_hidden_locked(st.expl_animal, resolved)
+    })
+}
+
+/// Locked `SimExplosionAnimalState` implementation of `Gpu.set_entity_invisible_overrides`.
+pub fn sim_set_entity_invisible_locked(
+    mut ea: SimExplosionAnimalState,
+    slot: u32,
+    entities: [ai.EntityId],
+    invisible: bool,
+) -> bool {
+    if entities.len() > ENTITY_INVISIBLE_MAX_PER_SLOT { return false }
+    let v: Vec<ai.EntityId> = Vec.with_capacity<ai.EntityId>(entities.len())
+    let i: u64 = 0u64
+    while i < entities.len() {
+        if !ai.EntityId.is_null(entities[i]) { v.push(entities[i]) }
+        i += 1u64
+    }
+    if v.len() == 0u64 {
+        if invisible {
+            sim_clear_glow_slot_list_locked(mut ea.force_invisible_slots, slot)
+        } else {
+            sim_clear_glow_slot_list_locked(mut ea.force_visible_slots, slot)
+        }
+        return true
+    }
+    if invisible {
+        sim_remove_from_glow_slot_list_locked(mut ea.force_visible_slots, slot, v.view_of())
+        sim_replace_glow_slot_list_locked(mut ea.force_invisible_slots, slot, move v)
+    } else {
+        sim_remove_from_glow_slot_list_locked(mut ea.force_invisible_slots, slot, v.view_of())
+        sim_replace_glow_slot_list_locked(mut ea.force_visible_slots, slot, move v)
+    }
+    true
+}
+
+priv fn sim_replace_glow_slot_list_locked(mut slots: Vec<SimGlowSlot>, slot: u32, move v: Vec<ai.EntityId>) {
+    let i: u64 = 0u64
+    while i < slots.len() {
+        if slots[i].slot == slot {
+            slots[i].entities = move v
+            return
+        }
+        i += 1u64
+    }
+    slots.push(SimGlowSlot { slot: slot, entities: move v })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_clear_glow_slot_list_locked(mut slots: Vec<SimGlowSlot>, slot: u32) {
+    let i: u64 = 0u64
+    while i < slots.len() {
+        if slots[i].slot == slot {
+            slots[i].entities.clear()
+            return
+        }
+        i += 1u64
+    }
+}
+
+priv fn sim_remove_from_glow_slot_list_locked(mut slots: Vec<SimGlowSlot>, slot: u32, remove: [ai.EntityId]) {
+    let i: u64 = 0u64
+    while i < slots.len() {
+        if slots[i].slot == slot {
+            let cur_len: u64 = slots[i].entities.len()
+            if cur_len == 0u64 { return }
+            let hit: bool = false
+            let j: u64 = 0u64
+            while j < cur_len && !hit {
+                let b: u64 = slots[i].entities[j].bits
+                let k: u64 = 0u64
+                while k < remove.len() {
+                    if remove[k].bits == b { hit = true; break }
+                    k += 1u64
+                }
+                j += 1u64
+            }
+            if !hit { return }
+            let kept: Vec<ai.EntityId> = Vec.with_capacity<ai.EntityId>(cur_len)
+            j = 0u64
+            while j < cur_len {
+                let eid: ai.EntityId = slots[i].entities[j]
+                let drop_it: bool = false
+                let k: u64 = 0u64
+                while k < remove.len() {
+                    if remove[k].bits == eid.bits { drop_it = true; break }
+                    k += 1u64
+                }
+                if !drop_it { kept.push(eid) }
+                j += 1u64
+            }
+            slots[i].entities = move kept
+            return
+        }
+        i += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_glow_slot_list_contains(slots: Vec<SimGlowSlot>, bits: u64) -> bool {
+    let i: u64 = 0u64
+    while i < slots.len() {
+        let j: u64 = 0u64
+        while j < slots[i].entities.len() {
+            if slots[i].entities[j].bits == bits { return true }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Zero-allocation slot clear for both simulated client entity invisibility override sets.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_entity_invisible_slot_locked(mut ea: SimExplosionAnimalState, slot: u32) {
+    sim_clear_glow_slot_list_locked(mut ea.force_invisible_slots, slot)
+    sim_clear_glow_slot_list_locked(mut ea.force_visible_slots, slot)
+}
+
+/// Returns `true` when `slot` has at least one active entry in its simulated `invisible` override set.
+@budget(max_heap_allocs: 0)
+pub fn sim_slot_has_entity_invisible_locked(ea: SimExplosionAnimalState, slot: u32, invisible: bool) -> bool {
+    let i: u64 = 0u64
+    if invisible {
+        while i < ea.force_invisible_slots.len() {
+            if ea.force_invisible_slots[i].slot == slot {
+                return ea.force_invisible_slots[i].entities.len() > 0u64
+            }
+            i += 1u64
+        }
+        return false
+    }
+    while i < ea.force_visible_slots.len() {
+        if ea.force_visible_slots[i].slot == slot {
+            return ea.force_visible_slots[i].entities.len() > 0u64
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns the effective simulated invisibility override for `entity` (`.Some(false)` wins over `.Some(true)` across slots).
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_invisible_override_locked(ea: SimExplosionAnimalState, entity: ai.EntityId) -> Option<bool> {
+    if ai.EntityId.is_null(entity) { return .None }
+    if sim_glow_slot_list_contains(ea.force_visible_slots, entity.bits) { return .Some(false) }
+    if sim_glow_slot_list_contains(ea.force_invisible_slots, entity.bits) { return .Some(true) }
+    .None
+}
+
+/// Returns the effective invisibility override for `entity` set via `Gpu.set_entity_invisible_overrides` on `SimHost`.
+///
+/// Returns `.Some(false)` when any slot forces `entity` visible (wins over `.Some(true)` across slots),
+/// `.Some(true)` when any slot forces `entity` invisible, or `.None` when no slot overrides it.
+pub fn sim_entity_invisible_override(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId) -> Option<bool> {
+    if ai.EntityId.is_null(entity) { return .None }
+    std.sync.Shared.with_mutex<SimState, Option<bool>>(s, |mut st: SimState| -> Option<bool> {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return .None }
+        sim_entity_invisible_override_locked(st.expl_animal, resolved)
     })
 }

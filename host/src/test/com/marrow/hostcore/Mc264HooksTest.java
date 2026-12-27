@@ -9853,13 +9853,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 281,
-            "expected 281 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 282,
+            "expected 282 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 282,
-            "expected 282 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 283,
+            "expected 283 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 283, "expected 283 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 284, "expected 284 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -10243,6 +10243,7 @@ public final class Mc264HooksTest {
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_TAB_OVERLAY, true), "dedicated server skips PlayerTabOverlay");
         for (String poseCls : List.of(
             Mc264Hooks.CLS_LIVING_ENTITY_RENDER_STATE,
+            Mc264Hooks.CLS_ENTITY_RENDERER,
             Mc264Hooks.CLS_LIVING_ENTITY_RENDERER,
             Mc264Hooks.CLS_AVATAR_RENDERER,
             Mc264Hooks.CLS_FIRST_PERSON_HANDS_STATE,
@@ -10436,6 +10437,8 @@ public final class Mc264HooksTest {
                     "dedicated server hook must not target Mc264HudPhases: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.DETACHED_CAM.equals(h.targetOwner()),
                     "dedicated server hook must not target Mc264DetachedCamera: " + internal + "." + h.methodName());
+                check(!Mc264Hooks.ENTITY_GLOW.equals(h.targetOwner()),
+                    "dedicated server hook must not target Mc264EntityGlow: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.ITEM_TOOLTIPS.equals(h.targetOwner()),
                     "dedicated server hook must not target Mc264ItemTooltips: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.DEBUG_SCREEN.equals(h.targetOwner()),
@@ -13449,6 +13452,17 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 MenuScreens.create calls MarrowLargeContainerScreen.tryOpen: " + crInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 MenuScreens");
+                    } else if (Mc264Hooks.CLS_ENTITY_RENDERER.equals(internal)) {
+                        Set<String> extInv = methodInvokes(
+                            patched,
+                            "extractRenderState",
+                            "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/entity/state/EntityRenderState;F)V");
+                        check(extInv.contains(Mc264Hooks.ENTITY_GLOW + ".isEntityInvisibleForRender"),
+                            "patched 26.4.1 EntityRenderer.extractRenderState calls isEntityInvisibleForRender: " + extInv);
+                        check(!extInv.contains("net/minecraft/world/entity/Entity.isInvisible"),
+                            "patched 26.4.1 EntityRenderer.extractRenderState redirects Entity.isInvisible: " + extInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 EntityRenderer");
                     } else if (Mc264Hooks.CLS_LIVING_ENTITY_RENDERER.equals(internal)) {
                         Set<String> extInv = methodInvokes(
                             patched,
@@ -13456,6 +13470,18 @@ public final class Mc264HooksTest {
                             "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;F)V");
                         check(extInv.contains(Mc264Hooks.ENTITY_POSE + ".onExtractRenderState"),
                             "patched 26.4.1 LivingEntityRenderer.extractRenderState calls onExtractRenderState: " + extInv);
+                        check(extInv.contains(Mc264Hooks.ENTITY_GLOW + ".isEntityInvisibleToForRender"),
+                            "patched 26.4.1 LivingEntityRenderer.extractRenderState calls isEntityInvisibleToForRender: " + extInv);
+                        check(!extInv.contains("net/minecraft/world/entity/LivingEntity.isInvisibleTo"),
+                            "patched 26.4.1 LivingEntityRenderer.extractRenderState redirects LivingEntity.isInvisibleTo: " + extInv);
+                        Set<String> nameInv = methodInvokes(
+                            patched,
+                            "shouldShowName",
+                            "(Lnet/minecraft/world/entity/LivingEntity;D)Z");
+                        check(nameInv.contains(Mc264Hooks.ENTITY_GLOW + ".isEntityInvisibleToForRender"),
+                            "patched 26.4.1 LivingEntityRenderer.shouldShowName calls isEntityInvisibleToForRender: " + nameInv);
+                        check(!nameInv.contains("net/minecraft/world/entity/LivingEntity.isInvisibleTo"),
+                            "patched 26.4.1 LivingEntityRenderer.shouldShowName redirects LivingEntity.isInvisibleTo: " + nameInv);
                         Set<String> subInv = methodInvokes(
                             patched,
                             "submit",

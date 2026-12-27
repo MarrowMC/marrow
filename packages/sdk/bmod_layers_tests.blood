@@ -465,6 +465,21 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x065Eu32 => {
+            if in_bytes.len() < ENTITY_INVISIBLE_REQ_HEADER_BYTES
+                || ((in_bytes.len() - ENTITY_INVISIBLE_REQ_HEADER_BYTES) % 8u64) != 0u64
+                || (in_bytes.len() - ENTITY_INVISIBLE_REQ_HEADER_BYTES) > ENTITY_INVISIBLE_MAX_PER_SLOT * 8u64
+                || in_bytes[0u64] > 1u8 {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let ri: u64 = 1u64
+            while ri < ENTITY_INVISIBLE_REQ_HEADER_BYTES {
+                if in_bytes[ri] != 0u8 { return abi_vtable.SVC_ERR_BAD_ARG }
+                ri += 1u64
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
 
         // 7: WorldRead
         0x0701u32 => { let _ = encode_u32_resp(mut out, 17u32); mock_finish(lm, 4u64) },
@@ -7593,6 +7608,66 @@ test "issue_1070_bmod_entity_age_ticks_and_hidden_overrides_wire_and_gates" {
     }
 }
 
+test "issue_1363_bmod_entity_invisible_overrides_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_gpu: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 41u64 }
+    let e2: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 42u64 }
+    let empty: [ai.EntityId; 0] = []
+    let over: [ai.EntityId; 257] = [e1; 257]
+
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx_gpu) } {
+            assert Gpu.set_entity_invisible_overrides([e1, e2], true)
+            let r1: Vec<u8> = mock_last_req(s)
+            assert r1.len() == 24u64
+            let v1: [u8] = r1.view_of()
+            assert v1[0u64] == 1u8
+            let pi: u64 = 1u64
+            while pi < 8u64 {
+                assert v1[pi] == 0u8
+                pi += 1u64
+            }
+            assert wire.get_u64_le(v1, 8u64) == e1.bits
+            assert wire.get_u64_le(v1, 16u64) == e2.bits
+
+            assert Gpu.set_entity_invisible_overrides([e2], false)
+            let r2: Vec<u8> = mock_last_req(s)
+            assert r2.len() == 16u64
+            assert r2.view_of()[0u64] == 0u8
+            assert wire.get_u64_le(r2.view_of(), 8u64) == e2.bits
+
+            assert Gpu.set_entity_invisible_overrides(empty, true)
+            let r3: Vec<u8> = mock_last_req(s)
+            assert r3.len() == 8u64 && r3.view_of()[0u64] == 1u8
+
+            assert Gpu.set_entity_invisible_overrides(empty, false)
+            let r4: Vec<u8> = mock_last_req(s)
+            assert r4.len() == 8u64 && r4.view_of()[0u64] == 0u8
+
+            let before_over: u64 = mock_call_count(s)
+            assert !Gpu.set_entity_invisible_overrides(over, true)
+            assert !Gpu.set_entity_invisible_overrides(over, false)
+            assert mock_call_count(s) == before_over
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } {
+            assert !Gpu.set_entity_invisible_overrides([e1], true)
+        }
+        provide { marrow.Gpu = BmodGpuLayer(unbound) } {
+            assert !Gpu.set_entity_invisible_overrides([e1], false)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
 test "issue_1145_bmod_entity_attr_base_value_wire_and_gates" {
     let s = mock_invoker_new()
     defer std.sync.Shared.release_mutex(move s)

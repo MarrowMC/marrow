@@ -584,3 +584,107 @@ test "issue_1070_entity_hidden_overrides_sim_host_parity" {
     assert sim_entity_is_hidden(sim, p_back)
     assert sim_entity_is_hidden(sim, p_live)
 }
+
+test "issue_1363_entity_invisible_overrides_sim_host_parity" {
+    assert ENTITY_INVISIBLE_MAX_PER_SLOT == 256u64
+    assert ENTITY_INVISIBLE_REQ_HEADER_BYTES == 8u64
+    assert OP_GPU_SET_ENTITY_INVISIBLE_OVERRIDES == 0x065Eu32
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+
+    let a: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 42u64 }
+    let b: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 99u64 }
+    let c: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 7u64 }
+    let empty: [ai.EntityId; 0] = []
+
+    assert sim_entity_invisible_override(sim, a) is .None
+    assert sim_entity_invisible_override(sim, ai.ENTITY_NULL) is .None
+
+    // Slot 0 sets force-invisible [a, b] (null ignored) and force-visible [c].
+    provide { SimHost(sim) } {
+        assert Gpu.set_entity_invisible_overrides([a, ai.ENTITY_NULL, b], true)
+        assert Gpu.set_entity_invisible_overrides([c], false)
+    }
+    assert sim_entity_invisible_override(sim, a) == .Some(true)
+    assert sim_entity_invisible_override(sim, b) == .Some(true)
+    assert sim_entity_invisible_override(sim, c) == .Some(false)
+    assert !sim_entity_is_hidden(sim, a)
+
+    // Same-slot flip: putting a in force-visible removes a from slot 0's force-invisible set.
+    provide { SimHost(sim) } {
+        assert Gpu.set_entity_invisible_overrides([a, c], false)
+    }
+    assert sim_entity_invisible_override(sim, a) == .Some(false)
+    assert sim_entity_invisible_override(sim, b) == .Some(true)
+    // Clearing slot 0's force-visible leaves a as .None (removed from force-invisible) and b as .Some(true).
+    provide { SimHost(sim) } {
+        assert Gpu.set_entity_invisible_overrides(empty, false)
+    }
+    assert sim_entity_invisible_override(sim, a) is .None
+    assert sim_entity_invisible_override(sim, b) == .Some(true)
+    assert sim_entity_invisible_override(sim, c) is .None
+
+    // Reverse same-slot flip: force-visible -> force-invisible.
+    provide { SimHost(sim) } {
+        assert Gpu.set_entity_invisible_overrides([a], false)
+        assert Gpu.set_entity_invisible_overrides([a, b], true)
+        assert Gpu.set_entity_invisible_overrides(empty, true)
+    }
+    assert sim_entity_invisible_override(sim, a) is .None
+    assert sim_entity_invisible_override(sim, b) is .None
+
+    // Cross-slot precedence: slot 0 forces [a, b] invisible; slot 3 forces [a] visible -> visible wins.
+    provide { SimHost(sim) } {
+        assert Gpu.set_entity_invisible_overrides([a, b], true)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.active_mod_slot = 3u16
+    })
+    provide { SimHost(sim) } {
+        assert Gpu.set_entity_invisible_overrides([a], false)
+    }
+    assert sim_entity_invisible_override(sim, a) == .Some(false)
+    assert sim_entity_invisible_override(sim, b) == .Some(true)
+
+    // Over-cap (257) and missing .Render cap are rejected without clearing slot 3.
+    let over: [ai.EntityId; 257] = [a; 257]
+    provide { SimHost(sim) } {
+        assert !Gpu.set_entity_invisible_overrides(over, false)
+        assert !Gpu.set_entity_invisible_overrides(over, true)
+    }
+    assert sim_entity_invisible_override(sim, a) == .Some(false)
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+    })
+    provide { SimHost(sim) } {
+        assert !Gpu.set_entity_invisible_overrides(empty, false)
+    }
+    assert sim_entity_invisible_override(sim, a) == .Some(false)
+
+    // All-null slice clears slot 3's force-visible set, restoring slot 0's force-invisible on a.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_GPU
+    })
+    provide { SimHost(sim) } {
+        assert Gpu.set_entity_invisible_overrides([ai.ENTITY_NULL], false)
+    }
+    assert sim_entity_invisible_override(sim, a) == .Some(true)
+    assert sim_entity_invisible_override(sim, b) == .Some(true)
+
+    // Slot clear drops both sets for slot 0.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        sim_clear_entity_invisible_slot_locked(mut st.expl_animal, 0u32)
+    })
+    assert sim_entity_invisible_override(sim, a) is .None
+    assert sim_entity_invisible_override(sim, b) is .None
+
+    // player_entity handles resolve to their backing SimHost entity.
+    let p_back: ai.EntityId = sim_add_player(sim, 11u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let p_live: ai.EntityId = player_entity(11u32)
+    provide { SimHost(sim) } {
+        assert Gpu.set_entity_invisible_overrides([p_live], false)
+    }
+    assert sim_entity_invisible_override(sim, p_back) == .Some(false)
+    assert sim_entity_invisible_override(sim, p_live) == .Some(false)
+}

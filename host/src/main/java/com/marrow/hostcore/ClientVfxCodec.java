@@ -82,10 +82,16 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES = 427;
     /** Set or clear one mod slot's render-only time-of-day and weather override ({@code Gpu.set_sky_override}). */
     public static final int SYNC_OP_SET_SKY_OVERRIDE = 428;
+    /** Replace or clear one mod slot's client-side force-invisible or force-visible entity override set ({@code Gpu.set_entity_invisible_overrides}). */
+    public static final int SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES = 429;
     /** Maximum entity IDs per mod slot in {@link #SYNC_OP_SET_ENTITY_GLOW_OVERRIDES}. */
     public static final int ENTITY_GLOW_MAX_PER_SLOT = 256;
     /** Maximum entity IDs per mod slot in {@link #SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES}. */
     public static final int ENTITY_HIDDEN_MAX_PER_SLOT = 256;
+    /** Maximum entity IDs per mod slot per {@code invisible} set in {@link #SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES}. */
+    public static final int ENTITY_INVISIBLE_MAX_PER_SLOT = 256;
+    /** Fixed header byte size of a {@link #SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES} request ({@code slot: u32, count: u32, invisible: u8, reserved: u8[7]}). */
+    public static final int ENTITY_INVISIBLE_SYNC_HEADER_BYTES = 16;
 
     /** Maximum {@code (x, y, z)} triples per {@link #SYNC_OP_SET_BLOCK_TINT_BATCH} call. */
     public static final int BLOCK_TINT_BATCH_MAX = 4096;
@@ -114,7 +120,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_SKY_OVERRIDE);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

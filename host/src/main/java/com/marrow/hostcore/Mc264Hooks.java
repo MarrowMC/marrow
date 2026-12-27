@@ -35,6 +35,7 @@ public final class Mc264Hooks {
     public static final String LOCAL_SKIN_ACCESS = "com/marrow/hostcore/LocalSkinAccess";
     public static final String ENTITY_RENDER_STATE_ACCESS = "com/marrow/hostcore/EntityRenderStateAccess";
     public static final String ENTITY_POSE = "com/marrow/mc264/Mc264EntityPose";
+    public static final String ENTITY_GLOW = "com/marrow/mc264/Mc264EntityGlow";
     public static final String BANNER_CLOTH = "com/marrow/mc264/Mc264BannerCloth";
     public static final String BLOCK_ENTITY_POSE = "com/marrow/mc264/Mc264BlockEntityPose";
     public static final String WEARABLES = "com/marrow/mc264/Mc264Wearables";
@@ -178,6 +179,8 @@ public final class Mc264Hooks {
     public static final String CLS_LEVEL_EXTRACTOR = "net/minecraft/client/renderer/extract/LevelExtractor";
     public static final String CLS_LIVING_ENTITY_RENDER_STATE =
         "net/minecraft/client/renderer/entity/state/LivingEntityRenderState";
+    public static final String CLS_ENTITY_RENDERER =
+        "net/minecraft/client/renderer/entity/EntityRenderer";
     public static final String CLS_LIVING_ENTITY_RENDERER =
         "net/minecraft/client/renderer/entity/LivingEntityRenderer";
     public static final String CLS_AVATAR_RENDERER =
@@ -3717,7 +3720,36 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/Camera;)V",
                 Arg.aload(2))
         )),
+        Map.entry(CLS_ENTITY_RENDERER, List.of(
+            Hook.redirectInvoke(
+                "extractRenderState",
+                "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/entity/state/EntityRenderState;F)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/entity/Entity",
+                    "isInvisible",
+                    "()Z"),
+                ENTITY_GLOW, "isEntityInvisibleForRender",
+                "(Lnet/minecraft/world/entity/Entity;)Z")
+        )),
         Map.entry(CLS_LIVING_ENTITY_RENDERER, List.of(
+            Hook.redirectInvoke(
+                "extractRenderState",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;F)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/entity/LivingEntity",
+                    "isInvisibleTo",
+                    "(Lnet/minecraft/world/entity/player/Player;)Z"),
+                ENTITY_GLOW, "isEntityInvisibleToForRender",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/player/Player;)Z"),
+            Hook.redirectInvoke(
+                "shouldShowName",
+                "(Lnet/minecraft/world/entity/LivingEntity;D)Z",
+                InvokeMatch.first(
+                    "net/minecraft/world/entity/LivingEntity",
+                    "isInvisibleTo",
+                    "(Lnet/minecraft/world/entity/player/Player;)Z"),
+                ENTITY_GLOW, "isEntityInvisibleToForRender",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/player/Player;)Z"),
             Hook.tail(
                 "extractRenderState",
                 "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;F)V",

@@ -61,10 +61,15 @@ public final class Mc264PillarOPr4Test {
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES");
         check(ClientVfxCodec.isClientSyncOp(427), "isClientSyncOp 427");
         check(!ClientVfxCodec.isCommonSyncOp(427), "!isCommonSyncOp 427");
-        check(!ClientVfxCodec.isClientSyncOp(429), "!isClientSyncOp 429");
+        checkEq(429, ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES, "SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES");
+        check(ClientVfxCodec.isClientSyncOp(429), "isClientSyncOp 429");
         check(!ClientVfxCodec.isCommonSyncOp(429), "!isCommonSyncOp 429");
+        check(!ClientVfxCodec.isClientSyncOp(430), "!isClientSyncOp 430");
+        check(!ClientVfxCodec.isCommonSyncOp(430), "!isCommonSyncOp 430");
         checkEq(256, ClientVfxCodec.ENTITY_GLOW_MAX_PER_SLOT, "ENTITY_GLOW_MAX_PER_SLOT");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "ENTITY_HIDDEN_MAX_PER_SLOT");
+        checkEq(256, ClientVfxCodec.ENTITY_INVISIBLE_MAX_PER_SLOT, "ENTITY_INVISIBLE_MAX_PER_SLOT");
+        checkEq(16, ClientVfxCodec.ENTITY_INVISIBLE_SYNC_HEADER_BYTES, "ENTITY_INVISIBLE_SYNC_HEADER_BYTES");
 
         checkEq(16, HostCoreRuntime.EXT_HOOK_ID_EXPLOSION_DETONATE, "EXT_HOOK_ID_EXPLOSION_DETONATE");
         checkEq(0x3158_454D, HostCoreRuntime.EXPLOSION_DETONATE_MAGIC, "EXPLOSION_DETONATE_MAGIC");
@@ -638,6 +643,106 @@ public final class Mc264PillarOPr4Test {
             checkEq(1, Mc264EntityGlow.syncSetEntityHiddenOverridesUnchecked(null, b1.array(), b1.capacity(), r, 1), "hide s3 before reset");
             Mc264EntityGlow.reset();
             checkEq(0, Mc264EntityGlow.activeHiddenUnionSize(), "reset clears hidden");
+
+            // #1363: Mc264EntityGlow invisibility overrides (two independent sets, same-slot flip,
+            // cross-slot force-visible-wins precedence, fast path, validation, clearSlot, reset, worldSwap).
+            check(!Mc264EntityGlow.hasAnyInvisibleOverride(), "invis initially inactive");
+            checkEq(Mc264EntityGlow.INVIS_NONE, Mc264EntityGlow.invisibleOverrideId(42), "invis 42 none");
+            check(!Mc264EntityGlow.isEntityInvisibleForRender(null), "isEntityInvisibleForRender(null) false");
+            check(!Mc264EntityGlow.isEntityInvisibleToForRender(null, null), "isEntityInvisibleToForRender(null,null) false");
+
+            // Slot 3: force-invisible [42, 99], force-visible [7]; glow & hidden independent.
+            checkEq(1, Mc264EntityGlow.syncSetEntityGlowOverridesUnchecked(null, b1.array(), b1.capacity(), r, 1), "invis: glow s3");
+            byte[] ivS3T = buildInvisReq(3, true, (1L << 32) | 42L, (1L << 32) | 99L);
+            byte[] ivS3F = buildInvisReq(3, false, (1L << 32) | 7L);
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3T, ivS3T.length, r, 1), "invis s3 true");
+            checkEq(1, r[0], "invis s3 true ok");
+            check(Mc264EntityGlow.hasAnyInvisibleOverride(), "invis active after s3 true");
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3F, ivS3F.length, r, 1), "invis s3 false");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_INVISIBLE, Mc264EntityGlow.invisibleOverrideId(42), "42 force invis");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_INVISIBLE, Mc264EntityGlow.invisibleOverrideId(99), "99 force invis");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_VISIBLE, Mc264EntityGlow.invisibleOverrideId(7), "7 force vis");
+            checkEq(Mc264EntityGlow.INVIS_NONE, Mc264EntityGlow.invisibleOverrideId(123), "123 none");
+            check(!Mc264EntityGlow.shouldHideId(42), "invis does not touch hidden");
+            check(!Mc264EntityGlow.isEntityInvisibleForRender(null), "isEntityInvisibleForRender(null) while active");
+            check(!Mc264EntityGlow.isEntityInvisibleToForRender(null, null), "isEntityInvisibleToForRender(null,null) while active");
+
+            // Same-slot flip: moving 42 to force-visible removes 42 from slot 3's force-invisible set.
+            byte[] ivS3FlipF = buildInvisReq(3, false, (1L << 32) | 42L, (1L << 32) | 7L);
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3FlipF, ivS3FlipF.length, r, 1), "invis s3 flip 42->false");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_VISIBLE, Mc264EntityGlow.invisibleOverrideId(42), "42 flipped vis");
+            checkEq(1, Mc264EntityGlow.activeForceInvisibleUnionSize(), "only 99 remains in force-invis");
+            checkEq(2, Mc264EntityGlow.activeForceVisibleUnionSize(), "42 & 7 in force-vis");
+
+            // Reverse same-slot flip: moving 7 to force-invisible removes 7 from slot 3's force-visible set.
+            byte[] ivS3FlipT = buildInvisReq(3, true, (1L << 32) | 99L, (1L << 32) | 7L);
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3FlipT, ivS3FlipT.length, r, 1), "invis s3 flip 7->true");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_INVISIBLE, Mc264EntityGlow.invisibleOverrideId(7), "7 flipped invis");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_VISIBLE, Mc264EntityGlow.invisibleOverrideId(42), "42 still vis");
+            checkEq(1, Mc264EntityGlow.activeForceVisibleUnionSize(), "only 42 in force-vis");
+
+            // Clearing slot 3's force-visible keeps slot 3's force-invisible and glow.
+            byte[] ivS3ClrF = buildInvisReq(3, false);
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3ClrF, ivS3ClrF.length, r, 1), "invis s3 clr false");
+            checkEq(Mc264EntityGlow.INVIS_NONE, Mc264EntityGlow.invisibleOverrideId(42), "42 cleared (not restored in s3)");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_INVISIBLE, Mc264EntityGlow.invisibleOverrideId(99), "99 kept invis");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_INVISIBLE, Mc264EntityGlow.invisibleOverrideId(7), "7 kept invis");
+            check(Mc264EntityGlow.hasAnyInvisibleOverride(), "invis still active via s3 true");
+            check(Mc264EntityGlow.shouldGlowId(42), "glow s3 kept");
+
+            // Cross-slot precedence: slot 5 forces 99 visible -> visible wins over slot 3's force-invisible.
+            byte[] ivS5F = buildInvisReq(5, false, (1L << 32) | 99L);
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS5F, ivS5F.length, r, 1), "invis s5 false 99");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_VISIBLE, Mc264EntityGlow.invisibleOverrideId(99), "cross-slot force-visible wins");
+            // Re-setting slot 3 force-invisible does not override slot 5's force-visible (order-independent).
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3FlipT, ivS3FlipT.length, r, 1), "invis s3 re-set true");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_VISIBLE, Mc264EntityGlow.invisibleOverrideId(99), "cross-slot force-visible order-independent");
+            // Clearing slot 5 via gen==0/null-only slice restores slot 3's force-invisible on 99.
+            byte[] ivS5Null = buildInvisReq(5, false, 0L, 99L);
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS5Null, ivS5Null.length, r, 1), "invis s5 gen0 clears");
+            checkEq(Mc264EntityGlow.INVIS_FORCE_INVISIBLE, Mc264EntityGlow.invisibleOverrideId(99), "99 restored to s3 force-invis");
+
+            // Validation failures: neg slot, over-cap, short/mismatched len, invis>1, non-zero reserved, outCap==0, null mc.
+            byte[] ivNeg = buildInvisReq(-1, true);
+            checkEq(-1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivNeg, ivNeg.length, r, 1), "invis neg slot");
+            ByteBuffer ivOver = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+            ivOver.putInt(3).putInt(257).put((byte) 1);
+            checkEq(-1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivOver.array(), 16, r, 1), "invis over cap");
+            checkEq(-1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3T, 15, r, 1), "invis short hdr");
+            checkEq(-1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3T, 24, r, 1), "invis bad len");
+            checkEq(-1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3T, ivS3T.length, r, 0), "invis outCap 0");
+            byte[] ivBadBool = buildInvisReq(3, true);
+            ivBadBool[8] = 2;
+            checkEq(-1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivBadBool, ivBadBool.length, r, 1), "invis bool=2");
+            ivBadBool[8] = (byte) 0xFF;
+            checkEq(-1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivBadBool, ivBadBool.length, r, 1), "invis bool=255");
+            for (int ri = 9; ri < 16; ri++) {
+                byte[] ivPad = buildInvisReq(3, false);
+                ivPad[ri] = 1;
+                checkEq(-1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivPad, ivPad.length, r, 1), "invis pad[" + ri + "]");
+            }
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverrides(null, null, ivS3T, ivS3T.length, r, 1), "invis null mc");
+            checkEq(0, r[0], "invis null mc returns false");
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3F, ivS3F.length, r, 1), "invis s3 add false");
+
+            // clearSlot clears both sets for slot 3 and flips hasAnyInvisibleOverride back to false.
+            Mc264EntityGlow.clearSlot(3);
+            checkEq(0, Mc264EntityGlow.activeForceInvisibleUnionSize(), "clearSlot clears force-invis");
+            checkEq(0, Mc264EntityGlow.activeForceVisibleUnionSize(), "clearSlot clears force-vis");
+            check(!Mc264EntityGlow.hasAnyInvisibleOverride(), "clearSlot clears fast-path flag");
+
+            // onWorldSwap and reset clear both sets.
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS3T, ivS3T.length, r, 1), "invis before worldSwap");
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS5F, ivS5F.length, r, 1), "invis s5 before worldSwap");
+            Mc264ClientParticles.onWorldSwap();
+            check(!Mc264EntityGlow.hasAnyInvisibleOverride(), "onWorldSwap clears invis fast-path");
+            checkEq(0, Mc264EntityGlow.activeForceInvisibleUnionSize(), "onWorldSwap clears force-invis");
+            checkEq(0, Mc264EntityGlow.activeForceVisibleUnionSize(), "onWorldSwap clears force-vis");
+
+            checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS5F, ivS5F.length, r, 1), "invis before reset");
+            Mc264EntityGlow.reset();
+            check(!Mc264EntityGlow.hasAnyInvisibleOverride(), "reset clears invis fast-path");
+            verifyEntityGlowBytecode();
         } finally {
             Mc264EntityGlow.reset();
         }
@@ -676,6 +781,7 @@ public final class Mc264PillarOPr4Test {
         verifyVillagerPoiBytecode();
         if (hasRuntimeDeps()) {
             HeroGiftRuntimeChecks.run();
+            EntityInvisibleRuntimeChecks.run();
         } else {
             System.out.println("[Mc264PillarOPr4Test] NOTE: skipped HeroGiftRuntimeChecks (compile-only MARROW_MC264_CP)");
         }
@@ -1379,6 +1485,198 @@ public final class Mc264PillarOPr4Test {
         return cl.getResource("io/netty/handler/codec/DecoderException.class") != null
             && cl.getResource("org/slf4j/LoggerFactory.class") != null
             && cl.getResource("com/mojang/logging/LogUtils.class") != null;
+    }
+
+
+    private static byte[] buildInvisReq(int slot, boolean invisible, long... ids) {
+        ByteBuffer bb = ByteBuffer.allocate(ClientVfxCodec.ENTITY_INVISIBLE_SYNC_HEADER_BYTES + ids.length * 8)
+            .order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(slot).putInt(ids.length).put((byte) (invisible ? 1 : 0));
+        for (int i = 0; i < 7; i++) bb.put((byte) 0);
+        for (long id : ids) bb.putLong(id);
+        return bb.array();
+    }
+
+    private static void verifyEntityGlowBytecode() {
+        try (InputStream in = Mc264PillarOPr4Test.class.getResourceAsStream("/com/marrow/mc264/Mc264EntityGlow.class")) {
+            check(in != null, "Mc264EntityGlow.class present");
+            ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+            boolean foundInvis = false;
+            boolean foundInvisTo = false;
+            boolean foundVolatileFlag = false;
+            for (var fm : cm.fields()) {
+                if ("hasAnyInvisibleOverride".equals(fm.fieldName().stringValue())
+                    && "Z".equals(fm.fieldType().stringValue())) {
+                    foundVolatileFlag = (fm.flags().flagsMask() & ClassFile.ACC_VOLATILE) != 0;
+                }
+            }
+            for (MethodModel mm : cm.methods()) {
+                int pubStatic = ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC;
+                if ((mm.flags().flagsMask() & pubStatic) != pubStatic) continue;
+                String n = mm.methodName().stringValue();
+                String d = mm.methodType().stringValue();
+                if ("isEntityInvisibleForRender".equals(n) && "(Lnet/minecraft/world/entity/Entity;)Z".equals(d)) {
+                    foundInvis = true;
+                } else if ("isEntityInvisibleToForRender".equals(n)
+                    && "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/player/Player;)Z".equals(d)) {
+                    foundInvisTo = true;
+                }
+            }
+            check(foundVolatileFlag, "Mc264EntityGlow.hasAnyInvisibleOverride is volatile boolean");
+            check(foundInvis, "Mc264EntityGlow.isEntityInvisibleForRender public static descriptor");
+            check(foundInvisTo, "Mc264EntityGlow.isEntityInvisibleToForRender public static descriptor");
+            boolean usesReflect = false;
+            boolean mutatesEntity = false;
+            for (var pe : cm.constantPool()) {
+                if (pe instanceof ClassEntry ce) {
+                    String cn = ce.asInternalName();
+                    if (cn.startsWith("java/lang/reflect/") || cn.equals("java/lang/invoke/MethodHandles")) {
+                        usesReflect = true;
+                    }
+                    if (cn.equals("net/minecraft/network/syncher/SynchedEntityData")) {
+                        mutatesEntity = true;
+                    }
+                } else if (pe instanceof MethodRefEntry mr) {
+                    String mn = mr.name().stringValue();
+                    if ("setInvisible".equals(mn) || "setSharedFlag".equals(mn)) {
+                        mutatesEntity = true;
+                    }
+                }
+            }
+            check(!usesReflect, "Mc264EntityGlow has zero reflection");
+            check(!mutatesEntity, "Mc264EntityGlow never mutates Entity invisibility or SynchedEntityData");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("failed reading Mc264EntityGlow.class", ex);
+        }
+    }
+
+    /** Isolated so compile-only 18-JAR {@code MARROW_MC264_CP} never triggers {@code Entity.<clinit>}. */
+    private static final class EntityInvisibleRuntimeChecks {
+        private static final class StubItemFrame extends net.minecraft.world.entity.decoration.ItemFrame {
+            int stubId;
+            boolean stubInvis;
+            StubItemFrame() { super(null, null); }
+            @Override public int getId() { return stubId; }
+            @Override public boolean isInvisible() { return stubInvis; }
+            @Override public void setInvisible(boolean v) { throw new AssertionError("must not mutate ItemFrame"); }
+        }
+
+        private static final class StubArmorStand extends net.minecraft.world.entity.decoration.ArmorStand {
+            int stubId;
+            boolean stubInvis;
+            net.minecraft.world.scores.PlayerTeam stubTeam;
+            StubArmorStand() { super(null, null); }
+            @Override public int getId() { return stubId; }
+            @Override public boolean isInvisible() { return stubInvis; }
+            @Override public net.minecraft.world.scores.PlayerTeam getTeam() { return stubTeam; }
+            @Override public void setInvisible(boolean v) { throw new AssertionError("must not mutate ArmorStand"); }
+        }
+
+        static void run() {
+            if (Mc264PillarOPr4Test.class.getClassLoader().getResource("com/mojang/authlib/GameProfile.class") == null) {
+                return;
+            }
+            try {
+                runChecked();
+            } catch (Exception ex) {
+                throw new AssertionError("EntityInvisibleRuntimeChecks failed", ex);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            var uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+            // Define a minimal ServerPlayer subclass without referencing GameProfile at compile time.
+            var cdStub = java.lang.constant.ClassDesc.of("com.marrow.mc264.Invis1363StubPlayer");
+            var cdSuper = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer");
+            var cdTeam = java.lang.constant.ClassDesc.of("net.minecraft.world.scores.PlayerTeam");
+            var cdBool = java.lang.constant.ConstantDescs.CD_boolean;
+            byte[] pBytes = ClassFile.of().build(cdStub, cb -> {
+                cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL);
+                cb.withSuperclass(cdSuper);
+                cb.withField("spec", cdBool, ClassFile.ACC_PUBLIC);
+                cb.withField("team", cdTeam, ClassFile.ACC_PUBLIC);
+                cb.withMethodBody("isSpectator", java.lang.constant.MethodTypeDesc.of(cdBool),
+                    ClassFile.ACC_PUBLIC, code -> code.aload(0).getfield(cdStub, "spec", cdBool).ireturn());
+                cb.withMethodBody("getTeam", java.lang.constant.MethodTypeDesc.of(cdTeam),
+                    ClassFile.ACC_PUBLIC, code -> code.aload(0).getfield(cdStub, "team", cdTeam).areturn());
+            });
+            Class<?> stubPlayerCls = java.lang.invoke.MethodHandles.lookup().defineClass(pBytes);
+            var specField = stubPlayerCls.getField("spec");
+            var teamField = stubPlayerCls.getField("team");
+
+            var player = (net.minecraft.world.entity.player.Player) alloc.invoke(unsafe, stubPlayerCls);
+            var frame = (StubItemFrame) alloc.invoke(unsafe, StubItemFrame.class);
+            frame.stubId = 101;
+            frame.stubInvis = false;
+            var stand = (StubArmorStand) alloc.invoke(unsafe, StubArmorStand.class);
+            stand.stubId = 202;
+            stand.stubInvis = true;
+
+            var sb = new net.minecraft.world.scores.Scoreboard();
+            var teamA = sb.addPlayerTeam("alpha");
+            var teamB = sb.addPlayerTeam("beta");
+            teamA.setSeeFriendlyInvisibles(true);
+
+            byte[] r = new byte[1];
+            Mc264EntityGlow.reset();
+            try {
+                // Fast path (no overrides): mirrors entity.isInvisible() / isInvisibleTo(player).
+                check(!Mc264EntityGlow.isEntityInvisibleForRender(frame), "rt: visible frame default");
+                check(Mc264EntityGlow.isEntityInvisibleForRender(stand), "rt: invisible stand default");
+                check(Mc264EntityGlow.isEntityInvisibleToForRender(stand, player), "rt: invisible stand to survival");
+
+                // Force visible item frame invisible (frame wood hidden, entity flag untouched).
+                byte[] fInvis = buildInvisReq(1, true, (1L << 32) | 101L);
+                checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, fInvis, fInvis.length, r, 1), "rt: set frame invis");
+                check(Mc264EntityGlow.isEntityInvisibleForRender(frame), "rt: frame forced invisible");
+                check(!frame.isInvisible(), "rt: frame entity itself unchanged");
+                // Non-overridden stand still reads vanilla.
+                check(Mc264EntityGlow.isEntityInvisibleForRender(stand), "rt: stand unaffected");
+                check(Mc264EntityGlow.isEntityInvisibleToForRender(stand, player), "rt: stand isInvisibleTo unaffected");
+
+                // Force invisible item frame and armor stand visible.
+                frame.stubInvis = true;
+                byte[] bothVis = buildInvisReq(1, false, (1L << 32) | 101L, (1L << 32) | 202L);
+                checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, bothVis, bothVis.length, r, 1), "rt: set both vis");
+                check(!Mc264EntityGlow.isEntityInvisibleForRender(frame), "rt: invisible frame forced visible");
+                check(frame.isInvisible(), "rt: frame entity stays invisible");
+                check(!Mc264EntityGlow.isEntityInvisibleForRender(stand), "rt: invisible stand forced visible");
+                check(!Mc264EntityGlow.isEntityInvisibleToForRender(stand, player), "rt: forced-visible stand visible to player");
+                check(stand.isInvisible(), "rt: stand entity stays invisible");
+
+                // Force visible armor stand invisible: check survival, null player, spectator, same-team friendly, and other team.
+                stand.stubInvis = false;
+                byte[] sInvis = buildInvisReq(1, true, (1L << 32) | 202L);
+                checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, sInvis, sInvis.length, r, 1), "rt: set stand invis");
+                check(Mc264EntityGlow.isEntityInvisibleForRender(stand), "rt: stand forced invisible");
+                check(Mc264EntityGlow.isEntityInvisibleToForRender(stand, player), "rt: forced-invis stand hidden from survival");
+                check(Mc264EntityGlow.isEntityInvisibleToForRender(stand, null), "rt: forced-invis stand null-player safe");
+
+                specField.setBoolean(player, true);
+                check(!Mc264EntityGlow.isEntityInvisibleToForRender(stand, player), "rt: spectator sees forced-invis stand translucent");
+                specField.setBoolean(player, false);
+
+                stand.stubTeam = teamA;
+                teamField.set(player, teamA);
+                check(!Mc264EntityGlow.isEntityInvisibleToForRender(stand, player), "rt: same team canSeeFriendlyInvisibles=true");
+                teamA.setSeeFriendlyInvisibles(false);
+                check(Mc264EntityGlow.isEntityInvisibleToForRender(stand, player), "rt: same team canSeeFriendlyInvisibles=false");
+                teamA.setSeeFriendlyInvisibles(true);
+                teamField.set(player, teamB);
+                check(Mc264EntityGlow.isEntityInvisibleToForRender(stand, player), "rt: different team stays invisible");
+                check(!stand.isInvisible(), "rt: stand entity still false");
+            } finally {
+                Mc264EntityGlow.reset();
+            }
+        }
     }
 
     /** Isolated so compile-only 18-JAR {@code MARROW_MC264_CP} never triggers {@code Identifier.<clinit>}. */

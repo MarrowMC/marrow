@@ -3717,6 +3717,29 @@ pub shareable service Gpu {
     /// Auto-cleared on disable, reload, quarantine, trap, unload, world swap, disconnect, and
     /// shutdown. Client-only (denied with `SVC_ERR_DENIED` on server hooks and dedicated servers).
     fn set_entity_hidden_overrides(entities: [ai.EntityId]) -> bool
+    /// Replaces the calling mod slot's client-side force-invisible (`invisible == true`) or
+    /// force-visible (`invisible == false`) entity render override set (max
+    /// `ENTITY_INVISIBLE_MAX_PER_SLOT = 256` IDs per set; empty slice clears that set; null IDs
+    /// are ignored).
+    ///
+    /// Unlike `set_entity_hidden_overrides`, this only changes the invisibility answer seen by
+    /// the local entity renderer (`EntityRenderer.extractRenderState` and
+    /// `LivingEntityRenderer.extractRenderState` / `shouldShowName`) without mutating the entity
+    /// or its `SynchedEntityData`. For example, forcing an item frame invisible hides the frame
+    /// wood while keeping its held item or framed map visible, and forcing an invisible item frame
+    /// or armor stand visible draws it normally on this client. For force-invisible living entities,
+    /// vanilla `Entity.isInvisibleTo` rules still apply (spectators and same-team players with
+    /// `canSeeFriendlyInvisibles` see them as translucent).
+    ///
+    /// Each slot owns two independent sets (`true` and `false`). Adding an entity to one set
+    /// removes it from the same slot's opposite set. Across two different mod slots, force-visible
+    /// (`false`) wins over force-invisible (`true`), so reveal tools still show entities hidden
+    /// by another mod; clearing the force-visible slot restores the other slot's override.
+    /// `set_entity_hidden_overrides` remains separate and still skips the entire entity.
+    ///
+    /// Auto-cleared on disable, reload, quarantine, trap, unload, world swap, disconnect, and
+    /// shutdown. Client-only (denied with `SVC_ERR_DENIED` on server hooks and dedicated servers).
+    fn set_entity_invisible_overrides(entities: [ai.EntityId], invisible: bool) -> bool
     /// Sets or clears client-side per-position `0xRRGGBBAA` block-tint overrides on a single model
     /// quad `tint_index` (`0..=BLOCK_TINT_LAYER_MAX`, replacing that layer's default `MBTN`/`MBTP`
     /// color while leaving other layers untouched), or across all quads when

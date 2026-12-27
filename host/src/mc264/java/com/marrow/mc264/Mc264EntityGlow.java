@@ -7,22 +7,40 @@ import java.util.HashMap;
 import java.util.HashSet;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.scores.PlayerTeam;
 
 /**
- * Client-only, per-mod-slot entity glowing outline and hidden render overrides
- * ({@code Gpu.set_entity_glow_overrides} / {@link ClientVfxCodec#SYNC_OP_SET_ENTITY_GLOW_OVERRIDES}
- * and {@code Gpu.set_entity_hidden_overrides} /
- * {@link ClientVfxCodec#SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES}).
+ * Client-only, per-mod-slot entity glowing outline, hidden, and invisibility render overrides
+ * ({@code Gpu.set_entity_glow_overrides} / {@link ClientVfxCodec#SYNC_OP_SET_ENTITY_GLOW_OVERRIDES},
+ * {@code Gpu.set_entity_hidden_overrides} /
+ * {@link ClientVfxCodec#SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES}, and
+ * {@code Gpu.set_entity_invisible_overrides} /
+ * {@link ClientVfxCodec#SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES}).
  *
  * <p>Each override set is backed by an immutable sorted {@code int[]} union snapshot and a
- * {@code volatile boolean} fast-path so {@code Minecraft.shouldEntityAppearGlowing} and
- * {@code EntityRenderDispatcher.shouldRender} stay zero-allocation and lock-free.
+ * {@code volatile boolean} fast-path so {@code Minecraft.shouldEntityAppearGlowing},
+ * {@code EntityRenderDispatcher.shouldRender}, {@code EntityRenderer.extractRenderState}, and
+ * {@code LivingEntityRenderer} stay zero-allocation and lock-free without mutating any
+ * {@link Entity}'s {@code SynchedEntityData}.
  * Auto-cleared on slot disable/quarantine/trap/unload, world swap, disconnect, and shutdown.
  */
 public final class Mc264EntityGlow {
+    /** No active invisibility render override for an entity. */
+    static final int INVIS_NONE = 0;
+    /** Force the renderer to treat an entity as invisible. */
+    static final int INVIS_FORCE_INVISIBLE = 1;
+    /** Force the renderer to treat an entity as visible (wins over {@link #INVIS_FORCE_INVISIBLE} across slots). */
+    static final int INVIS_FORCE_VISIBLE = -1;
+
     private static final int[] EMPTY_IDS = new int[0];
-    private static final OverrideSet GLOW = new OverrideSet();
-    private static final OverrideSet HIDDEN = new OverrideSet();
+    private static final OverrideSet GLOW = new OverrideSet(new Object());
+    private static final OverrideSet HIDDEN = new OverrideSet(new Object());
+    private static final Object INVIS_LOCK = new Object();
+    private static final OverrideSet FORCE_INVISIBLE = new OverrideSet(INVIS_LOCK);
+    private static final OverrideSet FORCE_VISIBLE = new OverrideSet(INVIS_LOCK);
+    private static volatile boolean hasAnyInvisibleOverride;
 
     private Mc264EntityGlow() {}
 
@@ -44,6 +62,65 @@ public final class Mc264EntityGlow {
     /** Pure hidden entity-ID lookup shared with unit tests (no Minecraft bootstrap needed). */
     static boolean shouldHideId(int mcEntityId) {
         return HIDDEN.containsId(mcEntityId);
+    }
+
+    /**
+     * Lock-free, zero-allocation redirect target for {@code Entity.isInvisible()} in
+     * {@code EntityRenderer.extractRenderState}. Does not mutate {@code entity}.
+     */
+    public static boolean isEntityInvisibleForRender(Entity entity) {
+        if (!hasAnyInvisibleOverride) {
+            return entity != null && entity.isInvisible();
+        }
+        if (entity == null) return false;
+        int ov = invisibleOverrideId(entity.getId());
+        if (ov != INVIS_NONE) {
+            return ov > 0;
+        }
+        return entity.isInvisible();
+    }
+
+    /**
+     * Lock-free, zero-allocation redirect target for {@code LivingEntity.isInvisibleTo(Player)} in
+     * {@code LivingEntityRenderer.extractRenderState} and {@code LivingEntityRenderer.shouldShowName}.
+     * Mirrors vanilla {@code Entity.isInvisibleTo(Player)} (spectators and same-team players with
+     * {@code canSeeFriendlyInvisibles} still see force-invisible entities as translucent) without
+     * mutating {@code entity}.
+     */
+    public static boolean isEntityInvisibleToForRender(LivingEntity entity, Player player) {
+        if (!hasAnyInvisibleOverride) {
+            return entity != null && entity.isInvisibleTo(player);
+        }
+        if (entity == null) return false;
+        int ov = invisibleOverrideId(entity.getId());
+        if (ov == INVIS_NONE) {
+            return entity.isInvisibleTo(player);
+        }
+        if (ov < 0) {
+            return false;
+        }
+        if (player != null) {
+            if (player.isSpectator()) {
+                return false;
+            }
+            PlayerTeam team = entity.getTeam();
+            if (team != null && player.getTeam() == team && team.canSeeFriendlyInvisibles()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Pure invisibility override lookup shared with unit tests. Returns {@link #INVIS_FORCE_VISIBLE}
+     * ({@code -1}), {@link #INVIS_FORCE_INVISIBLE} ({@code 1}), or {@link #INVIS_NONE} ({@code 0}).
+     * Across slots, force-visible wins over force-invisible.
+     */
+    static int invisibleOverrideId(int mcEntityId) {
+        if (!hasAnyInvisibleOverride) return INVIS_NONE;
+        if (FORCE_VISIBLE.containsId(mcEntityId)) return INVIS_FORCE_VISIBLE;
+        if (FORCE_INVISIBLE.containsId(mcEntityId)) return INVIS_FORCE_INVISIBLE;
+        return INVIS_NONE;
     }
 
     /** Handles {@link ClientVfxCodec#SYNC_OP_SET_ENTITY_GLOW_OVERRIDES}. */
@@ -76,16 +153,68 @@ public final class Mc264EntityGlow {
         return HIDDEN.syncSetUnchecked(ad, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, true, in, inLen, out, outCap);
     }
 
-    /** Thread-safely clears one mod slot's glowing and hidden overrides. */
+    /** Handles {@link ClientVfxCodec#SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES}. */
+    static int syncSetEntityInvisibleOverrides(Mc264Adapter ad, Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 1) return -1;
+        if (mc == null || !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        return syncSetEntityInvisibleOverridesUnchecked(ad, in, inLen, out, outCap);
+    }
+
+    /**
+     * Thread-check-free invisibility override handler shared with unit tests.
+     * Wire layout: {@code slot: u32, count: u32, invisible: u8 (0|1), reserved: u8[7] (0), ids: u64[count]}.
+     */
+    static int syncSetEntityInvisibleOverridesUnchecked(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        int hdr = ClientVfxCodec.ENTITY_INVISIBLE_SYNC_HEADER_BYTES;
+        if (in == null || inLen < hdr || in.length < inLen || out == null || outCap < 1) return -1;
+        int slot = HostCallCodec.getLe32(in, 0);
+        int count = HostCallCodec.getLe32(in, 4);
+        int invisByte = in[8] & 0xFF;
+        if (slot < 0 || count < 0 || count > ClientVfxCodec.ENTITY_INVISIBLE_MAX_PER_SLOT
+            || inLen != hdr + count * 8 || invisByte > 1) {
+            return -1;
+        }
+        for (int i = 9; i < hdr; i++) {
+            if (in[i] != 0) return -1;
+        }
+        boolean invisible = invisByte == 1;
+        int[] sorted = decodeEntityIds(ad, in, hdr, count);
+        OverrideSet target = invisible ? FORCE_INVISIBLE : FORCE_VISIBLE;
+        OverrideSet opposite = invisible ? FORCE_VISIBLE : FORCE_INVISIBLE;
+        synchronized (INVIS_LOCK) {
+            target.replaceSlotLocked(slot, sorted);
+            if (sorted.length > 0) {
+                opposite.removeIdsFromSlotLocked(slot, sorted);
+            }
+            hasAnyInvisibleOverride = FORCE_INVISIBLE.hasAny || FORCE_VISIBLE.hasAny;
+        }
+        out[0] = 1;
+        return 1;
+    }
+
+    /** Thread-safely clears one mod slot's glowing, hidden, and invisibility overrides. */
     static void clearSlot(int slot) {
         GLOW.clearSlot(slot);
         HIDDEN.clearSlot(slot);
+        synchronized (INVIS_LOCK) {
+            FORCE_INVISIBLE.clearSlotLocked(slot);
+            FORCE_VISIBLE.clearSlotLocked(slot);
+            hasAnyInvisibleOverride = FORCE_INVISIBLE.hasAny || FORCE_VISIBLE.hasAny;
+        }
     }
 
-    /** Thread-safely clears all mod slots' glowing and hidden overrides (world swap, disconnect, shutdown). */
+    /** Thread-safely clears all mod slots' glowing, hidden, and invisibility overrides (world swap, disconnect, shutdown). */
     static void reset() {
         GLOW.reset();
         HIDDEN.reset();
+        synchronized (INVIS_LOCK) {
+            FORCE_INVISIBLE.resetLocked();
+            FORCE_VISIBLE.resetLocked();
+            hasAnyInvisibleOverride = false;
+        }
     }
 
     static int activeUnionSize() {
@@ -96,11 +225,52 @@ public final class Mc264EntityGlow {
         return HIDDEN.unionSorted.length;
     }
 
+    static boolean hasAnyInvisibleOverride() {
+        return hasAnyInvisibleOverride;
+    }
+
+    static int activeForceInvisibleUnionSize() {
+        return FORCE_INVISIBLE.unionSorted.length;
+    }
+
+    static int activeForceVisibleUnionSize() {
+        return FORCE_VISIBLE.unionSorted.length;
+    }
+
+    private static int[] decodeEntityIds(Mc264Adapter ad, byte[] in, int offset, int count) {
+        if (count == 0) return EMPTY_IDS;
+        int[] tmp = new int[count];
+        int n = 0;
+        for (int i = 0; i < count; i++) {
+            long bits = HostCallCodec.getLe64(in, offset + i * 8);
+            if (bits == 0L) continue;
+            long gen = bits >>> 32;
+            int mcId = 0;
+            if (gen == 1L) {
+                mcId = (int) bits;
+            } else if (gen != 0L && ad != null) {
+                Entity resolved = ad.resolveClientEntityForGlow(bits);
+                if (resolved != null) mcId = resolved.getId();
+            }
+            if (mcId != 0) {
+                tmp[n++] = mcId;
+            }
+        }
+        if (n == 0) return EMPTY_IDS;
+        int[] trimmed = n == tmp.length ? tmp : Arrays.copyOf(tmp, n);
+        Arrays.sort(trimmed);
+        return trimmed;
+    }
+
     private static final class OverrideSet {
-        private final Object lock = new Object();
+        private final Object lock;
         private final HashMap<Integer, int[]> bySlot = new HashMap<>();
         private volatile int[] unionSorted = EMPTY_IDS;
         private volatile boolean hasAny;
+
+        OverrideSet(Object lock) {
+            this.lock = lock;
+        }
 
         boolean containsEntity(Entity entity) {
             if (!hasAny || entity == null) return false;
@@ -128,52 +298,73 @@ public final class Mc264EntityGlow {
                 out[0] = 1;
                 return 1;
             }
-            int[] tmp = new int[count];
-            int n = 0;
-            for (int i = 0; i < count; i++) {
-                long bits = HostCallCodec.getLe64(in, 8 + i * 8);
-                if (bits == 0L) continue;
-                long gen = bits >>> 32;
-                int mcId = 0;
-                if (gen == 1L) {
-                    mcId = (int) bits;
-                } else if (gen != 0L && ad != null) {
-                    Entity resolved = ad.resolveClientEntityForGlow(bits);
-                    if (resolved != null) mcId = resolved.getId();
-                }
-                if (mcId != 0) {
-                    tmp[n++] = mcId;
-                }
-            }
+            int[] sorted = decodeEntityIds(ad, in, 8, count);
             synchronized (lock) {
-                if (n == 0) {
-                    bySlot.remove(Integer.valueOf(slot));
-                } else {
-                    int[] trimmed = n == tmp.length ? tmp : Arrays.copyOf(tmp, n);
-                    Arrays.sort(trimmed);
-                    bySlot.put(Integer.valueOf(slot), trimmed);
-                }
-                rebuildLocked();
+                replaceSlotLocked(slot, sorted);
             }
             out[0] = 1;
             return 1;
         }
 
+        void replaceSlotLocked(int slot, int[] sorted) {
+            if (sorted.length == 0) {
+                clearSlotLocked(slot);
+                return;
+            }
+            bySlot.put(Integer.valueOf(slot), sorted);
+            rebuildLocked();
+        }
+
+        void removeIdsFromSlotLocked(int slot, int[] sortedRemove) {
+            Integer key = Integer.valueOf(slot);
+            int[] cur = bySlot.get(key);
+            if (cur == null || cur.length == 0) return;
+            int kept = 0;
+            int[] next = null;
+            for (int i = 0; i < cur.length; i++) {
+                int id = cur[i];
+                if (Arrays.binarySearch(sortedRemove, id) >= 0) {
+                    if (next == null) {
+                        next = new int[cur.length - 1];
+                        System.arraycopy(cur, 0, next, 0, i);
+                        kept = i;
+                    }
+                } else if (next != null) {
+                    next[kept++] = id;
+                }
+            }
+            if (next == null) return;
+            if (kept == 0) {
+                bySlot.remove(key);
+            } else {
+                bySlot.put(key, kept == next.length ? next : Arrays.copyOf(next, kept));
+            }
+            rebuildLocked();
+        }
+
         void clearSlot(int slot) {
             synchronized (lock) {
-                if (bySlot.remove(Integer.valueOf(slot)) != null) {
-                    rebuildLocked();
-                }
+                clearSlotLocked(slot);
+            }
+        }
+
+        void clearSlotLocked(int slot) {
+            if (bySlot.remove(Integer.valueOf(slot)) != null) {
+                rebuildLocked();
             }
         }
 
         void reset() {
             synchronized (lock) {
-                if (!bySlot.isEmpty() || hasAny) {
-                    bySlot.clear();
-                    unionSorted = EMPTY_IDS;
-                    hasAny = false;
-                }
+                resetLocked();
+            }
+        }
+
+        void resetLocked() {
+            if (!bySlot.isEmpty() || hasAny) {
+                bySlot.clear();
+                unionSorted = EMPTY_IDS;
+                hasAny = false;
             }
         }
 

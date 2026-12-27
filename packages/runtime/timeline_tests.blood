@@ -1881,6 +1881,11 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             sys.SysC.msys_mem_write(out_addr, r)
             return 8i32
         }
+        if op_u == SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES && out_cap >= 1i32 && in_len >= 16i32 {
+            let r: [u8; 1] = [1u8]
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 1i32
+        }
         if op_u == HC_BEACON_LEVEL && out_cap >= 4i32 {
             let r: [u8; 4] = [0u8; 4]
             wire.put_i32_le(mut r, 0u64, 3i32)
@@ -2686,7 +2691,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_STRUCTURES_AT,
             SYNC_OP_WORLD_SPAWN,
         ]
-        let mut_ops: [u32; 152] = [
+        let mut_ops: [u32; 153] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2760,6 +2765,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_SET_ENTITY_GLOW_OVERRIDES,
             SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES,
             SYNC_OP_SET_SKY_OVERRIDE,
+            SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES,
             HC_BLOCK_ENTITY_NBT_SET,
             HC_ROLL_BLOCK_LOOT,
             HC_ITEM_SET_ENCHANT_FILTER,
