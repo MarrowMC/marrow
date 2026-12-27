@@ -1246,6 +1246,26 @@ public final class Mc264PillarOPr1Test {
                 checkEq(-1,
                     Mc264ServerPolicy.classifyPrecipPlace(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()),
                     "i1873: stone -> -1");
+                // #1915: classifyPortalKind & resolvePortalTargetDim on real 26.4.1 portal blocks.
+                checkEq(HostCoreRuntime.PORTAL_KIND_OTHER, Mc264ServerPolicy.classifyPortalKind(null), "i1915: null -> OTHER");
+                checkEq(HostCoreRuntime.PORTAL_KIND_NETHER,
+                    Mc264ServerPolicy.classifyPortalKind(new net.minecraft.world.entity.PortalProcessor(
+                        (net.minecraft.world.level.block.Portal) net.minecraft.world.level.block.Blocks.NETHER_PORTAL, BlockPos.ZERO)),
+                    "i1915: nether portal");
+                checkEq(HostCoreRuntime.PORTAL_KIND_END,
+                    Mc264ServerPolicy.classifyPortalKind(new net.minecraft.world.entity.PortalProcessor(
+                        (net.minecraft.world.level.block.Portal) net.minecraft.world.level.block.Blocks.END_PORTAL, BlockPos.ZERO)),
+                    "i1915: end portal");
+                checkEq(HostCoreRuntime.PORTAL_KIND_END_GATEWAY,
+                    Mc264ServerPolicy.classifyPortalKind(new net.minecraft.world.entity.PortalProcessor(
+                        (net.minecraft.world.level.block.Portal) net.minecraft.world.level.block.Blocks.END_GATEWAY, BlockPos.ZERO)),
+                    "i1915: end gateway");
+                checkEq(-1, Mc264ServerPolicy.resolvePortalTargetDim(Level.OVERWORLD, null, HostCoreRuntime.PORTAL_KIND_NETHER, 0), "i1915: ow->nether");
+                checkEq(0, Mc264ServerPolicy.resolvePortalTargetDim(Level.NETHER, null, HostCoreRuntime.PORTAL_KIND_NETHER, -1), "i1915: nether->ow");
+                checkEq(1, Mc264ServerPolicy.resolvePortalTargetDim(Level.OVERWORLD, null, HostCoreRuntime.PORTAL_KIND_END, 0), "i1915: ow->end");
+                checkEq(0, Mc264ServerPolicy.resolvePortalTargetDim(Level.END, Level.OVERWORLD, HostCoreRuntime.PORTAL_KIND_END, 1), "i1915: end->ow");
+                checkEq(1, Mc264ServerPolicy.resolvePortalTargetDim(Level.END, null, HostCoreRuntime.PORTAL_KIND_END_GATEWAY, 1), "i1915: gateway same dim");
+                check(Mc264ServerPolicy.onPortalGetDestination(null, null, null) == null, "i1915: null guard");
                 // #1896: per-pos ItemStack copy isolation, slot clear, pos clear, and reset.
                 long pk = BlockPos.asLong(10, 64, -20);
                 var goldH = net.minecraft.core.registries.BuiltInRegistries.ITEM.wrapAsHolder(net.minecraft.world.item.Items.GOLD_INGOT);

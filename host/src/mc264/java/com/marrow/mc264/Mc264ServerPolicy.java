@@ -5213,6 +5213,101 @@ public final class Mc264ServerPolicy {
         }
     }
 
+    /** Classifies a {@link net.minecraft.world.entity.PortalProcessor}'s portal block without reflection (#1915). */
+    static int classifyPortalKind(net.minecraft.world.entity.PortalProcessor proc) {
+        if (proc == null) {
+            return HostCoreRuntime.PORTAL_KIND_OTHER;
+        }
+        if (Blocks.NETHER_PORTAL instanceof net.minecraft.world.level.block.Portal np && proc.isSamePortal(np)) {
+            return HostCoreRuntime.PORTAL_KIND_NETHER;
+        }
+        if (Blocks.END_PORTAL instanceof net.minecraft.world.level.block.Portal ep && proc.isSamePortal(ep)) {
+            return HostCoreRuntime.PORTAL_KIND_END;
+        }
+        if (Blocks.END_GATEWAY instanceof net.minecraft.world.level.block.Portal eg && proc.isSamePortal(eg)) {
+            return HostCoreRuntime.PORTAL_KIND_END_GATEWAY;
+        }
+        return HostCoreRuntime.PORTAL_KIND_OTHER;
+    }
+
+    /**
+     * Infers the destination dimension ID for {@code .PortalTravel} without calling
+     * {@code Portal.getPortalDestination} (avoiding chunk loads and portal/End-platform creation).
+     */
+    static int resolvePortalTargetDim(
+        net.minecraft.resources.ResourceKey<Level> fromKey,
+        net.minecraft.resources.ResourceKey<Level> respawnKey,
+        int kind,
+        int fromDim
+    ) {
+        if (kind == HostCoreRuntime.PORTAL_KIND_NETHER) {
+            return Level.NETHER.equals(fromKey)
+                ? Mc264WorldIdentity.dimensionId(Level.OVERWORLD)
+                : Mc264WorldIdentity.dimensionId(Level.NETHER);
+        }
+        if (kind == HostCoreRuntime.PORTAL_KIND_END) {
+            if (Level.END.equals(fromKey)) {
+                return Mc264WorldIdentity.dimensionId(respawnKey != null ? respawnKey : Level.OVERWORLD);
+            }
+            return Mc264WorldIdentity.dimensionId(Level.END);
+        }
+        return fromDim;
+    }
+
+    /**
+     * Redirect target for {@code PortalProcessor.getPortalDestination} inside {@code Entity.handlePortal} (#1915).
+     * Dispatches cancellable {@code .PortalTravel} before destination resolution; when cancelled, sets
+     * portal cooldown, clears {@code entity.portalProcess}, and returns {@code null}.
+     */
+    public static net.minecraft.world.level.portal.TeleportTransition onPortalGetDestination(
+        net.minecraft.world.entity.PortalProcessor proc,
+        ServerLevel level,
+        net.minecraft.world.entity.Entity entity
+    ) {
+        if (proc == null || level == null || entity == null) {
+            return null;
+        }
+        Mc264Adapter ad = Mc264Adapter.active();
+        HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PORTAL_TRAVEL)) {
+            return proc.getPortalDestination(level, entity);
+        }
+        if (entity.isRemoved() || rt.isInHostCall() || rt.isInNativeDispatch()) {
+            return proc.getPortalDestination(level, entity);
+        }
+        if (entity instanceof ServerPlayer sp && Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return proc.getPortalDestination(level, entity);
+        }
+        MinecraftServer srv = level.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            return proc.getPortalDestination(level, entity);
+        }
+        int fromDim = Mc264Adapter.dimensionId(level);
+        int kind = classifyPortalKind(proc);
+        net.minecraft.resources.ResourceKey<Level> respawnKey =
+            (kind == HostCoreRuntime.PORTAL_KIND_END && Level.END.equals(level.dimension()))
+                ? level.getRespawnData().dimension()
+                : null;
+        int toDim = resolvePortalTargetDim(level.dimension(), respawnKey, kind, fromDim);
+        BlockPos entry = proc.getEntryPosition();
+        int px = entry != null ? entry.getX() : entity.getBlockX();
+        int py = entry != null ? entry.getY() : entity.getBlockY();
+        int pz = entry != null ? entry.getZ() : entity.getBlockZ();
+        if (entity instanceof ServerPlayer sp) {
+            Mc264Adapter.refreshActingPlayer(sp);
+        }
+        if (rt.dispatchPortalTravel(
+            Mc264Adapter.liveEntityId(entity.getId()),
+            fromDim, toDim, kind,
+            entity.getX(), entity.getY(), entity.getZ(),
+            px, py, pz
+        )) {
+            entity.setPortalCooldown();
+            entity.portalProcess = null;
+            return null;
+        }
+        return proc.getPortalDestination(level, entity);
+    }
     private static boolean isPrecipPlaceSubscribed() {
         Mc264Adapter ad = Mc264Adapter.active();
         if (ad == null) {

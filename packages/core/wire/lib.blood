@@ -1830,7 +1830,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 43u64
+pub const EXT_HOOK_COUNT: u64 = 44u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1957,6 +1957,8 @@ pub const EXT_HOOK_ID_PLAYER_WAKE: u32 = 41u32
 pub const EXT_HOOK_ID_PLAYER_CRIT: u32 = 42u32
 /// 1-based extended hook ID for server-side cancellable `.PrecipitationPlace` (`on_precipitation_place`).
 pub const EXT_HOOK_ID_PRECIPITATION_PLACE: u32 = 43u32
+/// 1-based extended hook ID for server-side cancellable `.PortalTravel` (`on_portal_travel`).
+pub const EXT_HOOK_ID_PORTAL_TRAVEL: u32 = 44u32
 
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
@@ -2083,6 +2085,8 @@ pub const EXT_HOOK_PLAYER_WAKE: u64 = 1u64 << 40u64
 pub const EXT_HOOK_PLAYER_CRIT: u64 = 1u64 << 41u64
 /// Extended hook subscription bit (`42`, `BMH1` word 1 bit `10`) for server-side cancellable `.PrecipitationPlace` (`on_precipitation_place`).
 pub const EXT_HOOK_PRECIPITATION_PLACE: u64 = 1u64 << 42u64
+/// Extended hook subscription bit (`43`, `BMH1` word 1 bit `11`) for server-side cancellable `.PortalTravel` (`on_portal_travel`).
+pub const EXT_HOOK_PORTAL_TRAVEL: u64 = 1u64 << 43u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2384,6 +2388,12 @@ pub const PRECIPITATION_PLACE_MAGIC: u32 = 0x4352_504Du32
 pub const PRECIPITATION_PLACE_VERSION: u16 = 1u16
 /// Fixed byte size of one `MPRC` `.PrecipitationPlace` mailbox payload (`24` bytes).
 pub const PRECIPITATION_PLACE_BYTES: u64 = 24u64
+/// Little-endian FourCC magic (`"MPTV"`) for `.PortalTravel` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
+pub const PORTAL_TRAVEL_MAGIC: u32 = 0x5654_504Du32
+/// Wire format version for `MPTV` `.PortalTravel` mailbox payloads.
+pub const PORTAL_TRAVEL_VERSION: u16 = 1u16
+/// Fixed byte size of one `MPTV` `.PortalTravel` mailbox payload (`64` bytes, `<= PLAYER_LIFE_BYTES`).
+pub const PORTAL_TRAVEL_BYTES: u64 = 64u64
 
 /// Little-endian FourCC magic (`"MCL1"`) for `.ChatLineAdded` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
 pub const CHAT_LINE_ADDED_MAGIC: u32 = 0x314C_434Du32

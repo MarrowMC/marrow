@@ -7121,3 +7121,137 @@ pub fn sim_block_pick_item(
         .None
     })
 }
+
+/// Fixed little-endian byte size of one `MPTV` `.PortalTravel` mailbox payload (`64` bytes).
+pub const PORTAL_TRAVEL_BYTES: u64 = wire.PORTAL_TRAVEL_BYTES
+/// `PortalTravelEvent.kind`: `minecraft:nether_portal` (`OVERWORLD` <-> `NETHER`).
+pub const PORTAL_KIND_NETHER: u8 = 0u8
+/// `PortalTravelEvent.kind`: `minecraft:end_portal` (`OVERWORLD`/respawn dim <-> `END`).
+pub const PORTAL_KIND_END: u8 = 1u8
+/// `PortalTravelEvent.kind`: `minecraft:end_gateway` (same dimension).
+pub const PORTAL_KIND_END_GATEWAY: u8 = 2u8
+/// `PortalTravelEvent.kind`: any other `Portal` implementation (`to_dim == from_dim`).
+pub const PORTAL_KIND_OTHER: u8 = 3u8
+
+/// Typed server-side event passed to `pub fn on_portal_travel(ev: marrow.PortalTravelEvent)`.
+///
+/// Fired on the server thread inside `Entity.handlePortal` right before
+/// `PortalProcessor.getPortalDestination` for non-removed entities (skipping synthetic players).
+/// Calling `Core.cancel_event()` skips `getPortalDestination` and teleportation (never loading
+/// destination chunks or creating a destination Nether portal or End obsidian platform), sets
+/// `entity.setPortalCooldown()`, and clears `entity.portalProcess` so the portal does not retry
+/// every tick.
+@derive(Copy)
+pub struct PortalTravelEvent {
+    /// Travelling entity's live `EntityId`.
+    pub entity: ai.EntityId
+    /// Source dimension ID (`0` Overworld, `-1` Nether, `1` End, or custom dim ID).
+    pub from_dim: i32
+    /// Inferred destination dimension ID (same as `from_dim` for `END_GATEWAY` and `OTHER`).
+    pub to_dim: i32
+    /// Portal kind (`PORTAL_KIND_NETHER`..=`PORTAL_KIND_OTHER`).
+    pub kind: u8
+    /// Entity world position at the moment travel is evaluated.
+    pub from: Vec3d
+    /// Portal entry block X coordinate (`PortalProcessor.getEntryPosition()`).
+    pub portal_x: i32
+    /// Portal entry block Y coordinate.
+    pub portal_y: i32
+    /// Portal entry block Z coordinate.
+    pub portal_z: i32
+}
+
+/// Encodes `ev` as a 64-byte little-endian `MPTV` `.PortalTravel` mailbox payload.
+/// Returns `false` without writing when `out.len() < PORTAL_TRAVEL_BYTES`, `ev.entity.bits == 0`,
+/// `ev.kind > PORTAL_KIND_OTHER`, or `ev.from` has a non-finite component.
+@budget(max_heap_allocs: 0)
+pub fn encode_portal_travel_event(mut out: [u8], ev: PortalTravelEvent) -> bool {
+    if out.len() < PORTAL_TRAVEL_BYTES
+        || ev.entity.bits == 0u64
+        || ev.kind > PORTAL_KIND_OTHER
+        || !std.f64.is_finite(ev.from.x)
+        || !std.f64.is_finite(ev.from.y)
+        || !std.f64.is_finite(ev.from.z)
+    {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.PORTAL_TRAVEL_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.PORTAL_TRAVEL_VERSION)
+    out[6u64] = ev.kind
+    out[7u64] = 0u8
+    wire.put_u64_le(mut out, 8u64, ev.entity.bits)
+    wire.put_i32_le(mut out, 16u64, ev.from_dim)
+    wire.put_i32_le(mut out, 20u64, ev.to_dim)
+    wire.put_u64_le(mut out, 24u64, ev.from.x.to_bits())
+    wire.put_u64_le(mut out, 32u64, ev.from.y.to_bits())
+    wire.put_u64_le(mut out, 40u64, ev.from.z.to_bits())
+    wire.put_i32_le(mut out, 48u64, ev.portal_x)
+    wire.put_i32_le(mut out, 52u64, ev.portal_y)
+    wire.put_i32_le(mut out, 56u64, ev.portal_z)
+    wire.put_u32_le(mut out, 60u64, 0u32)
+    true
+}
+
+/// Decodes and validates a 64-byte little-endian `MPTV` `.PortalTravel` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn decode_portal_travel_event(src: [u8]) -> Option<PortalTravelEvent> {
+    if src.len() < PORTAL_TRAVEL_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.PORTAL_TRAVEL_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.PORTAL_TRAVEL_VERSION
+        || src[7u64] != 0u8
+        || wire.get_u32_le(src, 60u64) != 0u32
+    {
+        return .None
+    }
+    let kind: u8 = src[6u64]
+    let bits: u64 = wire.get_u64_le(src, 8u64)
+    let fx: f64 = f64.from_bits(wire.get_u64_le(src, 24u64))
+    let fy: f64 = f64.from_bits(wire.get_u64_le(src, 32u64))
+    let fz: f64 = f64.from_bits(wire.get_u64_le(src, 40u64))
+    if bits == 0u64
+        || kind > PORTAL_KIND_OTHER
+        || !std.f64.is_finite(fx)
+        || !std.f64.is_finite(fy)
+        || !std.f64.is_finite(fz)
+    {
+        return .None
+    }
+    .Some(PortalTravelEvent {
+        entity: ai.EntityId { bits },
+        from_dim: wire.get_i32_le(src, 16u64),
+        to_dim: wire.get_i32_le(src, 20u64),
+        kind,
+        from: Vec3d { x: fx, y: fy, z: fz },
+        portal_x: wire.get_i32_le(src, 48u64),
+        portal_y: wire.get_i32_le(src, 52u64),
+        portal_z: wire.get_i32_le(src, 56u64),
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_portal_travel` runs.
+@budget(max_heap_allocs: 0)
+pub fn portal_travel_event_context(ev: PortalTravelEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_PORTAL_TRAVEL
+    ctx.dim = ev.from_dim
+    ctx.x = ev.portal_x
+    ctx.y = ev.portal_y
+    ctx.z = ev.portal_z
+    ctx.cx = pl_floor_div16(ev.portal_x)
+    ctx.cz = pl_floor_div16(ev.portal_z)
+    ctx
+}
+
+/// Installs a simulated `.PortalTravel` `EventContext` on `SimHost` and clears `event_cancelled`.
+pub fn sim_raise_portal_travel(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: PortalTravelEvent,
+) {
+    let next_ev: EventContext = portal_travel_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}

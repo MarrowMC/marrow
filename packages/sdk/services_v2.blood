@@ -574,6 +574,9 @@ pub const HOOK_ID_PLAYER_CRIT: u16 = 1042u16
 /// Extended hook identifier of `.PrecipitationPlace` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_PRECIPITATION_PLACE`) stored in `EventContext.hook_id`.
 /// Fires on the server thread inside `ServerLevel.tickPrecipitation` after `shouldFreeze`/`shouldSnow` succeeds and before placing ice or snow. Call `Core.cancel_event()` to leave the block unchanged.
 pub const HOOK_ID_PRECIPITATION_PLACE: u16 = 1043u16
+/// Extended hook identifier of `.PortalTravel` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_PORTAL_TRAVEL`) stored in `EventContext.hook_id`.
+/// Fires on the server thread inside `Entity.handlePortal` before `PortalProcessor.getPortalDestination` (so cancelling never loads destination chunks or generates a portal/End platform). Call `Core.cancel_event()` to refuse travel and keep the entity on portal cooldown.
+pub const HOOK_ID_PORTAL_TRAVEL: u16 = 1044u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16

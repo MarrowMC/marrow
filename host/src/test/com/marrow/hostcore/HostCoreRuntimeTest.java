@@ -140,6 +140,7 @@ public final class HostCoreRuntimeTest {
             testIssue1788AdvancementDispatch(tmp);
             testIssue1852PlayerWakeDispatch(tmp);
             testIssue1873PrecipitationPlaceDispatch(tmp);
+            testIssue1915PortalTravelDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
@@ -21034,6 +21035,78 @@ public final class HostCoreRuntimeTest {
         }
     }
 
+    private static void testIssue1915PortalTravelDispatch(Path tmp) throws Exception {
+        checkEq(44, HostCoreRuntime.EXT_HOOK_ID_PORTAL_TRAVEL, "i1915: ext hook id 44");
+        checkEq(0x5654_504D, HostCoreRuntime.PORTAL_TRAVEL_MAGIC, "i1915: MPTV magic");
+        checkEq(1, HostCoreRuntime.PORTAL_TRAVEL_VERSION, "i1915: MPTV version");
+        checkEq(64, HostCoreRuntime.PORTAL_TRAVEL_BYTES, "i1915: MPTV bytes");
+        check(HostCoreRuntime.PORTAL_TRAVEL_BYTES <= HostAbi.HF_COMBAT_LOOT_MAILBOX_BYTES, "i1915: fits mailbox");
+        checkEq(1L << 43, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PORTAL_TRAVEL), "i1915: bit 43");
+        checkEq(0, HostCoreRuntime.PORTAL_KIND_NETHER, "i1915: NETHER");
+        checkEq(1, HostCoreRuntime.PORTAL_KIND_END, "i1915: END");
+        checkEq(2, HostCoreRuntime.PORTAL_KIND_END_GATEWAY, "i1915: END_GATEWAY");
+        checkEq(3, HostCoreRuntime.PORTAL_KIND_OTHER, "i1915: OTHER");
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(be, Files.createDirectories(tmp.resolve("i1915-ded")),
+            HostAbi.MC_26_4_1, true, false, true);
+        try {
+            check(rt.init(0L), "i1915: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+            check(!rt.dispatchPortalTravel(7L, 0, 1, HostCoreRuntime.PORTAL_KIND_END, 1.0, 64.0, 2.0, 1, 64, 2), "i1915: unsub skip");
+            checkEq(before, be.dispatchedHooks.size(), "i1915: unsub no call");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, 1L << 43);
+            rt.syncHooksMask();
+            check(!rt.dispatchPortalTravel(0L, 0, 1, 1, 0, 64, 0, 0, 64, 0), "i1915: entity 0 skip");
+            check(!rt.dispatchPortalTravel(7L, 0, 1, 4, 0, 64, 0, 0, 64, 0), "i1915: bad kind skip");
+            check(!rt.dispatchPortalTravel(7L, 0, 1, 1, Double.NaN, 64, 0, 0, 64, 0), "i1915: NaN skip");
+
+            for (int i = 0; i < 9; i++) {
+                frame.putLong(base + (long) i * 8L, 0x3300_0000_0000_0000L | i);
+            }
+            final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | 44L;
+            final boolean[] saw = { false };
+            be.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT;
+            be.onDispatch = () -> {
+                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                if (last != word) return;
+                saw[0] = true;
+                checkEq(HostCoreRuntime.PORTAL_TRAVEL_MAGIC, frame.getInt(base), "i1915: magic");
+                checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1915: ver");
+                checkEq(HostCoreRuntime.PORTAL_KIND_END, frame.getByte(base + 6L) & 0xFF, "i1915: kind");
+                checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1915: rsv");
+                checkEq(0x1_0000_0007L, frame.getLong(base + 8L), "i1915: entity");
+                checkEq(0, frame.getInt(base + 16L), "i1915: from_dim");
+                checkEq(1, frame.getInt(base + 20L), "i1915: to_dim");
+                checkEq(Double.doubleToRawLongBits(-16.5), frame.getLong(base + 24L), "i1915: from.x");
+                checkEq(Double.doubleToRawLongBits(32.0), frame.getLong(base + 32L), "i1915: from.y");
+                checkEq(Double.doubleToRawLongBits(48.25), frame.getLong(base + 40L), "i1915: from.z");
+                checkEq(-17, frame.getInt(base + 48L), "i1915: portal_x");
+                checkEq(32, frame.getInt(base + 52L), "i1915: portal_y");
+                checkEq(48, frame.getInt(base + 56L), "i1915: portal_z");
+                checkEq(0, frame.getInt(base + 60L), "i1915: rsv2");
+                checkEq(0x3300_0000_0000_0008L, frame.getLong(base + 64L), "i1915: past 64 B untouched");
+                check(!rt.dispatchPortalTravel(9L, 0, -1, 0, 0, 64, 0, 0, 64, 0), "i1915: re-entry skipped");
+            };
+            check(rt.dispatchPortalTravel(0x1_0000_0007L, 0, 1, HostCoreRuntime.PORTAL_KIND_END,
+                -16.5, 32.0, 48.25, -17, 32, 48), "i1915: cancelled");
+            check(saw[0], "i1915: dispatched");
+            for (int i = 0; i < 9; i++) {
+                checkEq(0x3300_0000_0000_0000L | i, frame.getLong(base + (long) i * 8L), "i1915: restored " + i);
+            }
+            be.nextDispatchRc = 0;
+            be.onDispatch = null;
+            check(!rt.dispatchPortalTravel(7L, 0, -1, HostCoreRuntime.PORTAL_KIND_NETHER, 0, 64, 0, 0, 64, 0),
+                "i1915: allowed when not cancelled");
+        } finally {
+            rt.shutdown();
+        }
+    }
     private static void testIssue1873PrecipitationPlaceDispatch(Path tmp) throws Exception {
         checkEq(43, HostCoreRuntime.EXT_HOOK_ID_PRECIPITATION_PLACE, "i1873: ext hook id 43");
         checkEq(0x4352_504D, HostCoreRuntime.PRECIPITATION_PLACE_MAGIC, "i1873: MPRC magic");

@@ -3745,6 +3745,15 @@ public final class Mc264HooksTest {
                 MethodTypeDesc.ofDescriptor("(ZLnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)V"),
                 ClassFile.ACC_PROTECTED,
                 c -> c.aload(0).invokevirtual(cdEntity, "resetFallDistance", MethodTypeDesc.ofDescriptor("()V")).return_());
+            cb.withMethodBody("handlePortal",
+                MethodTypeDesc.ofDescriptor("()V"),
+                ClassFile.ACC_PROTECTED,
+                c -> c.aconst_null().aconst_null().aload(0)
+                    .invokevirtual(
+                        ClassDesc.ofInternalName("net/minecraft/world/entity/PortalProcessor"),
+                        "getPortalDestination",
+                        MethodTypeDesc.ofDescriptor("(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;)Lnet/minecraft/world/level/portal/TeleportTransition;"))
+                    .pop().return_());
             cb.withMethodBody("level", MethodTypeDesc.of(cdLevel), pub, c ->
                 c.aload(0).getfield(cdEntity, "level", cdLevel).areturn());
             cb.withMethodBody("registryAccess", MethodTypeDesc.of(cdRegAccess), pub, c -> c.aconst_null().areturn());
@@ -11934,6 +11943,10 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 LevelExtractor.lambda$getViewBlockingState$1 redirects isViewBlocking: " + vbInv);
                     }
                     if (Mc264Hooks.CLS_ENTITY.equals(internal)) {
+                        Set<String> hpInv = methodInvokes(patched, "handlePortal", "()V");
+                        check(hpInv.contains(Mc264Hooks.SERVER_POLICY + ".onPortalGetDestination")
+                                && !hpInv.contains("net/minecraft/world/entity/PortalProcessor.getPortalDestination"),
+                            "i1915: patched 26.4.1 Entity.handlePortal redirects getPortalDestination: " + hpInv);
                         Set<String> inv = methodInvokes(patched, "startRiding", "(Lnet/minecraft/world/entity/Entity;ZZ)Z");
                         check(inv.contains(Mc264Hooks.ADAPTER + ".canEntityAcceptServerRider")
                                 && !inv.contains(Mc264Hooks.CLS_ENTITY_TYPE + ".canSerialize"),

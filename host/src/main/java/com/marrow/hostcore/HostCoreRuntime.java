@@ -942,6 +942,22 @@ public final class HostCoreRuntime {
     public static final int PRECIP_PLACE_SNOW = 1;
     /** Maximum {@code SnowLayerBlock.LAYERS} value for {@link #PRECIP_PLACE_SNOW}. */
     public static final int PRECIP_SNOW_MAX_LAYERS = 8;
+    /** 1-based extended hook ID for server-side cancellable {@code .PortalTravel} ({@code on_portal_travel}). */
+    public static final int EXT_HOOK_ID_PORTAL_TRAVEL = 44;
+    /** Little-endian {@code "MPTV"} magic for {@code .PortalTravel} mailbox payloads (64 B). */
+    public static final int PORTAL_TRAVEL_MAGIC = 0x5654_504D;
+    /** Wire format version for {@code MPTV} mailbox payloads. */
+    public static final int PORTAL_TRAVEL_VERSION = 1;
+    /** Fixed byte size of one {@code MPTV} mailbox payload ({@code 64} bytes). */
+    public static final int PORTAL_TRAVEL_BYTES = 64;
+    /** {@code PortalTravelEvent.kind}: {@code minecraft:nether_portal}. */
+    public static final int PORTAL_KIND_NETHER = 0;
+    /** {@code PortalTravelEvent.kind}: {@code minecraft:end_portal}. */
+    public static final int PORTAL_KIND_END = 1;
+    /** {@code PortalTravelEvent.kind}: {@code minecraft:end_gateway}. */
+    public static final int PORTAL_KIND_END_GATEWAY = 2;
+    /** {@code PortalTravelEvent.kind}: any other {@code Portal} implementation. */
+    public static final int PORTAL_KIND_OTHER = 3;
     /** Little-endian {@code "MAD1"} magic for {@code .Advancement} mailbox payloads (24 B). */
     public static final int ADVANCEMENT_MAGIC = 0x3144_414D;
     /** Wire format version for {@code MAD1} mailbox payloads. */
@@ -8515,7 +8531,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_ENTITY_TELEPORT
             || id == EXT_HOOK_ID_PLAYER_WAKE
             || id == EXT_HOOK_ID_PLAYER_CRIT
-            || id == EXT_HOOK_ID_PRECIPITATION_PLACE;
+            || id == EXT_HOOK_ID_PRECIPITATION_PLACE
+            || id == EXT_HOOK_ID_PORTAL_TRAVEL;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -11332,6 +11349,71 @@ public final class HostCoreRuntime {
         }
         drainServerCommandsForActor(0L);
         return true;
+    }
+
+    /**
+     * Dispatches the cancellable server-side {@code .PortalTravel} extended hook
+     * ({@link #EXT_HOOK_ID_PORTAL_TRAVEL}, {@code MPTV}, 64 B) inside {@code Entity.handlePortal}
+     * before {@code PortalProcessor.getPortalDestination}. Returns {@code true} when a subscribed
+     * mod called {@code Core.cancel_event()}.
+     */
+    public boolean dispatchPortalTravel(
+        long entityBits, int fromDim, int toDim, int kind,
+        double fromX, double fromY, double fromZ,
+        int portalX, int portalY, int portalZ
+    ) {
+        if (entityBits == 0L || kind < PORTAL_KIND_NETHER || kind > PORTAL_KIND_OTHER
+            || !Double.isFinite(fromX) || !Double.isFinite(fromY) || !Double.isFinite(fromZ)
+            || shutdownDone || !initialized
+            || !hasActiveExtHook(EXT_HOOK_ID_PORTAL_TRAVEL)) {
+            return false;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_PORTAL_TRAVEL", EXT_HOOK_ACTIVE_BIT)) {
+            return false;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        int out;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_PORTAL_TRAVEL)) {
+                return false;
+            }
+            final long s0 = frame.getLong(base);
+            final long s1 = frame.getLong(base + 8L);
+            final long s2 = frame.getLong(base + 16L);
+            final long s3 = frame.getLong(base + 24L);
+            final long s4 = frame.getLong(base + 32L);
+            final long s5 = frame.getLong(base + 40L);
+            final long s6 = frame.getLong(base + 48L);
+            final long s7 = frame.getLong(base + 56L);
+            try {
+                frame.putInt(base, PORTAL_TRAVEL_MAGIC);
+                frame.putShort(base + 4L, (short) PORTAL_TRAVEL_VERSION);
+                frame.putByte(base + 6L, (byte) kind);
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putLong(base + 8L, entityBits);
+                frame.putInt(base + 16L, fromDim);
+                frame.putInt(base + 20L, toDim);
+                frame.putLong(base + 24L, Double.doubleToRawLongBits(fromX));
+                frame.putLong(base + 32L, Double.doubleToRawLongBits(fromY));
+                frame.putLong(base + 40L, Double.doubleToRawLongBits(fromZ));
+                frame.putInt(base + 48L, portalX);
+                frame.putInt(base + 52L, portalY);
+                frame.putInt(base + 56L, portalZ);
+                frame.putInt(base + 60L, 0);
+                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PORTAL_TRAVEL));
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+                frame.putLong(base + 40L, s5);
+                frame.putLong(base + 48L, s6);
+                frame.putLong(base + 56L, s7);
+            }
+        }
+        return (out & HostAbi.OUT_CANCEL_EVENT) != 0;
     }
 
     /**

@@ -2501,6 +2501,17 @@ public final class Mc264Hooks {
                 COLLISION_POLICY, "isSuffocatingForEntity",
                 "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;)Z",
                 Arg.THIS),
+            // #1915: opt-in, cancellable .PortalTravel before PortalProcessor.getPortalDestination
+            // so cancelling never loads destination chunks or creates a portal/End obsidian platform.
+            Hook.redirectInvoke(
+                "handlePortal",
+                "()V",
+                InvokeMatch.first(
+                    "net/minecraft/world/entity/PortalProcessor",
+                    "getPortalDestination",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;)Lnet/minecraft/world/level/portal/TeleportTransition;"),
+                SERVER_POLICY, "onPortalGetDestination",
+                "(Lnet/minecraft/world/entity/PortalProcessor;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;)Lnet/minecraft/world/level/portal/TeleportTransition;"),
             Hook.redirectInvoke(
                 "checkFallDamage",
                 "(ZLnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)V",
