@@ -1473,7 +1473,56 @@ priv fn emit_sandbox_violations_and_exit(as_json: bool, violations: Vec<SandboxV
     if violations.len() == 0u64 { 0u8 } else { 1u8 }
 }
 
+priv fn collect_mcnt_item_ids(mcnt_bytes: [u8], mut out: Set<str>) -> bool {
+    if mcnt_bytes.len() == 0u64 {
+        return false
+    }
+    let .Ok { value: view } = content.ContentPackView.open(mcnt_bytes) else {
+        return false
+    }
+    let n_itm: u32 = content.ContentPackView.count(view, content.TBL_ITEM)
+    let ii: u32 = 0u32
+    while ii < n_itm {
+        if content.item_at(mcnt_bytes, ii) is .Some(d) {
+            let nb: [u8] = content.read_str(mcnt_bytes, d.name_off, d.name_len)
+            if nb.len() > 0u64 {
+                let _ = out.insert(slice_to_str_lossy(nb))
+            }
+        }
+        ii += 1u32
+    }
+    true
+}
+
+priv fn check_fuzz_sinks_against_items(m: manifest.ModManifest, registered: Set<str>, mut warnings: Vec<str>) {
+    let i: u64 = 0u64
+    while i < m.fuzz_sinks.len() {
+        let id: str = m.fuzz_sinks[i].clone()
+        if !registered.contains(id) {
+            warnings.push("mod '${m.id}': fuzz_sinks entry '${id}' is not registered by this mod in content.mcnt (TBL_ITEM)")
+        }
+        i += 1u64
+    }
+}
+
+priv fn check_fuzz_sinks_against_mcnt_bytes(m: manifest.ModManifest, mcnt_bytes: [u8], mut warnings: Vec<str>) {
+    if m.fuzz_sinks.len() == 0u64 {
+        return
+    }
+    let registered: Set<str> = Set.new<str>()
+    let _ = collect_mcnt_item_ids(mcnt_bytes, mut registered)
+    check_fuzz_sinks_against_items(m, registered, mut warnings)
+}
+
 priv fn check_collect_fuzz_sink_warnings(mod_dir: str, mut warnings: Vec<str>) needs { std.sys.Fs } {
+    check_collect_fuzz_sink_warnings_with_assets(mod_dir, Vec.new<str>(), mut warnings)
+}
+
+priv fn check_collect_fuzz_sink_warnings_with_assets(
+    mod_dir: str,
+    assets_dirs: Vec<str>,
+    mut warnings: Vec<str>,
+) needs { std.sys.Fs } {
     let mp: str = pjoin(mod_dir, "marrow.blood")
     let .Some(src) = fs_read_text(mp) else {
         return
@@ -1484,27 +1533,46 @@ priv fn check_collect_fuzz_sink_warnings(mod_dir: str, mut warnings: Vec<str>) n
     if m.fuzz_sinks.len() == 0u64 {
         return
     }
-    let registered: Set<str> = Set.new<str>()
-    if fs_read_bytes(pjoin(mod_dir, "content.mcnt")) is .Some(raw) {
-        let rv: [u8] = raw.view_of()
-        if content.ContentPackView.open(rv) is .Ok { value: view } {
-            let n_itm: u32 = content.ContentPackView.count(view, content.TBL_ITEM)
-            let ii: u32 = 0u32
-            while ii < n_itm {
-                if content.item_at(rv, ii) is .Some(d) {
-                    let nb: [u8] = content.read_str(rv, d.name_off, d.name_len)
-                    if nb.len() > 0u64 {
-                        let _ = registered.insert(slice_to_str_lossy(nb))
-                    }
+    let pkg_name: str = match fs_read_text(pjoin(mod_dir, "package.blood")) {
+        .Some(psrc) => parse_package_blood(psrc).name,
+        .None => m.id.replace("-", "_"),
+    }
+    // Reuse #1649's MCNT discovery (mod_dir/content.mcnt plus --assets-dir content.mcnt, *.clot, *.marrow).
+    let ctx: CarCtx = car_ctx_new(mod_dir, m.id, pkg_name, "")
+    let ignored: AssetRefReport = asset_ref_report_empty()
+    car_ingest_mcnt_file(mut ctx, mut ignored, pjoin(mod_dir, "content.mcnt"), "content.mcnt")
+    let di: u64 = 0u64
+    while di < assets_dirs.len() {
+        let dir: str = assets_dirs[di].clone()
+        car_ingest_mcnt_file(mut ctx, mut ignored, pjoin(dir, "content.mcnt"), "content.mcnt")
+        let entries: Vec<std.sys.DirEntry> = fs_list_sorted_entries(dir)
+        let ei: u64 = 0u64
+        while ei < entries.len() {
+            let nm: str = entries[ei].name.clone()
+            if !dir_entry_is_dir(entries[ei].kind, dir, nm) {
+                if fuse_ends_with_ci(nm, ".clot") {
+                    let full: str = pjoin(dir, nm)
+                    car_ingest_clot_file(mut ctx, mut ignored, full, doc_normalize_path(full))
+                } else if fuse_ends_with_ci(nm, ".marrow") {
+                    let full: str = pjoin(dir, nm)
+                    car_ingest_marrow_file(mut ctx, mut ignored, full, doc_normalize_path(full))
                 }
-                ii += 1u32
             }
+            ei += 1u64
+        }
+        di += 1u64
+    }
+    if !ctx.has_mcnt {
+        // Keep plain `marrow check` static: if the mod registers content in code and no MCNT is
+        // available yet, defer the TBL_ITEM check to `marrow pack` / `marrow fuse --compile` (#1729).
+        if fuse_cex_scan_mod_dir(mod_dir, m.id, pkg_name).is_some() {
+            return
         }
     }
     let i: u64 = 0u64
     while i < m.fuzz_sinks.len() {
         let id: str = m.fuzz_sinks[i].clone()
-        if !registered.contains(id) {
+        if !ctx.mcnt_items.contains(id) {
             warnings.push("mod '${m.id}': fuzz_sinks entry '${id}' is not registered by this mod in content.mcnt (TBL_ITEM)")
         }
         i += 1u64
@@ -1982,7 +2050,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                 .Ok { .. } => {
                     check_collect_unwired_hook_warnings(pkg_dirs[mi], mut warnings)
                     check_collect_side_both_warnings(pkg_dirs[mi], mut warnings)
-                    check_collect_fuzz_sink_warnings(pkg_dirs[mi], mut warnings)
+                    check_collect_fuzz_sink_warnings_with_assets(pkg_dirs[mi], assets_dirs, mut warnings)
                     fuse_validate_mod_dir_data(pkg_dirs[mi], wire.MC_26_4_1, mut data_errors, mut warnings)
                     check_mod_dir_content_mcnt(pkg_dirs[mi], mut data_errors)
                     check_collect_pack_asset_warnings(pkg_dirs[mi], mut warnings, mut asset_usage)
@@ -3377,7 +3445,7 @@ pub fn skill_markdown() -> str {
     b.push_str("- **Client sound interception:** call `Ui.sound_watch(hashes: [u64]) -> bool` (`.Hud`, Client-only, `.Init`-safe, replaces the slot's set, `[]` clears, max `256` non-zero `xxh64(\"ns:path\", 0)` hashes per slot, `2048` distinct union total, deduplicated) and subscribe `.ClientSound` (Client-only, allowed on `side: .Client` and `side: .Both`, requires `.Hud`, `pub fn on_client_sound(ev: marrow.ClientSoundPlayEvent)`, `HOOK_ID_CLIENT_SOUND = 1026`, dispatched via `BMOD_OP_EXT_HOOK = 10` with zero canonical `HOOK_*` bits). Named `ClientSoundPlayEvent` (distinct from `WorldRead.client_sound_events`'s `ClientSoundEvent`); carries `sound_hash`, `x`, `y`, `z`, `volume`, `pitch`, `category` (`SOUND_SOURCE_*`, `0..=10`), and `flags` (`CLIENT_SOUND_FLAG_FROM_SERVER`, `CLIENT_SOUND_FLAG_RELATIVE`). Fires on the client thread in `SoundEngine.play` after `resolveAndSelectSound` and `getVolume()` and before subtitles/playback, only for slots watching `ev.sound_hash`; call `Core.cancel_event()` to return `SoundEngine.PlayResult.NOT_STARTED` and keep it silent, then play a replacement with `Ui.play_client_sound` or `Ui.play_client_sound_voice` (mod-played client sounds do not re-trigger `.ClientSound`). Test offline with `sim_watched_sounds`, `sim_watched_sounds_for_slot`, `client_sound_event_context`, and `sim_raise_client_sound`.\n")
     b.push_str("- **Post-removal block breaks:** subscribe `.BlockBreakCommitted` (Server-only, requires `.WorldRead`, `pub fn on_block_break_committed(ev: marrow.BlockBreakCommittedEvent)`, `HOOK_ID_BLOCK_BREAK_COMMITTED = 1028`, dispatched via `BMOD_OP_EXT_HOOK = 10` with zero canonical `HOOK_*` bits) to run once after a block is actually removed, in the same tick. Covers player breaks after `ServerPlayerGameMode.destroyBlock` removes the block (never when cancelled by `.BlockBreak`, spawn protection, adventure mode, or `canDestroyBlock == false`) and passive removals (explosions, commands, pistons, fluids for Marrow blocks and vanilla block entities), suppressing the duplicate passive callback for the same `(dim, pos)` while still firing for side-effect removals at other positions. `ev` carries `dim`, `x`, `y`, `z`, `player_id`, `state_id`, `block_hash`, `held_item_hash`, `held_meta_id` (captured before `mineBlock` can break the tool), and `flags` (`BLOCK_BREAK_COMMITTED_FLAG_{PLAYER,CREATIVE,CAN_HARVEST}`). Non-cancellable (`Core.cancel_event()` is a no-op); `.BlockBreak` stays unchanged (player breaks never carry `EV_FLAG_COMMITTED` on `.BlockBreak`). Test offline with `sim_raise_block_break_committed`.\n")
     b.push_str("- **Permanent dropped-item loss:** subscribe `.ItemLost` (Server-only, requires `.WorldRead`, `pub fn on_item_lost(ev: marrow.ItemLostEvent)`, `HOOK_ID_ITEM_LOST = 1029`, dispatched via `BMOD_OP_EXT_HOOK = 10` with zero canonical `HOOK_*` bits) to run once after a non-empty `ItemEntity` is actually removed for `ITEM_LOST_AGE` (`0`, `age >= 6000` discard in `ItemEntity.tick`, never the empty-stack discard), `ITEM_LOST_DAMAGE` (`1`, `ItemEntity.hurtServer` when `health <= 0`, excluding `generic_kill`), or `ITEM_LOST_VOID` (`2`, `Entity.onBelowWorld`). Never fires for pickup, hopper/fox/allay extraction, merge, chunk unload, `/kill`, or a mod's own `despawn`. `ev` carries `entity: ai.EntityId`, `dim`, `x`, `y`, `z`, `reason`, `thrower_hi`, `thrower_lo` (UUID MSB/LSB from `ItemEntity.thrower`, populated even when offline; `0, 0` when absent), `item_hash`, `count`, and `meta_id` (captured and interned before `ItemStack.onDestroyed` / `discard`). Non-cancellable (`Core.cancel_event()` is a no-op). Test offline with `sim_raise_item_lost`.\n")
-    b.push_str("- **Declared `marrow fuzz` item sinks:** declare `fuzz_sinks: [\"my-mod:gold_coin\"]` in `marrow.blood` (up to `256` unique lowercase `ns:path` item IDs per mod, not `minecraft:air`, no `#` tags; embedded into `.clot` `SECT_BIN_TABLES` `MFZS` v1, zero `SDK_SCHEMA_HASH`/`ABI_SCHEMA_HASH` change). Under `--oracle auto`, decreases of listed items during player-action steps (`item_action`, `reopen_same_tick`, `slot_click`, `slot_key`, `drag_split`, `click_button`) are recorded as non-failing `sink`; losses on non-spend steps (`block_break`, `save_and_reload`, `player_leave_rejoin`, ticks) still fail as `void`, and `dupe` stays strict. `marrow check` warns (without failing) when an entry is not in the mod's `content.mcnt` `TBL_ITEM`.\n")
+    b.push_str("- **Declared `marrow fuzz` item sinks:** declare `fuzz_sinks: [\"my-mod:gold_coin\"]` in `marrow.blood` (up to `256` unique lowercase `ns:path` item IDs per mod, not `minecraft:air`, no `#` tags; embedded into `.clot` `SECT_BIN_TABLES` `MFZS` v1, zero `SDK_SCHEMA_HASH`/`ABI_SCHEMA_HASH` change). Under `--oracle auto`, decreases of listed items during player-action steps (`item_action`, `reopen_same_tick`, `slot_click`, `slot_key`, `drag_split`, `click_button`) are recorded as non-failing `sink`; losses on non-spend steps (`block_break`, `save_and_reload`, `player_leave_rejoin`, ticks) still fail as `void`, and `dupe` stays strict. `marrow check` (when `content.mcnt` is present or via `--assets-dir`, or when no content exporter exists), `marrow pack`, and `marrow fuse --compile` warn (without failing) when an entry is not in `TBL_ITEM`.\n")
     b.push_str("- **Inventory stack clicks on vanilla items:** declare `stack_clicks: [\"#minecraft:foot_armor\", \"minecraft:shulker_box\"]` in `marrow.blood` (up to `256` entries per mod, `4096` distinct across a fused pack; `side: .Server` or `side: .Both`; strict lowercase `ns:path` item IDs other than `minecraft:air` or `#ns:path` item tag IDs, no duplicates/whitespace/`..`/`//`). `marrow fuse` compiles it statically into `MCNT` `MEXT`/`MSCK` v1 (`0x4B43534D`, zero `SDK_SCHEMA_HASH` change). Matching items route `ItemStack.overrideStackedOnOther` and `ItemStack.overrideOtherStackedOnMe` through the existing server-side `.ItemAction` (`EV_FLAG_ITEM_STACK_ON_ME` / `EV_FLAG_ITEM_STACK_ON_OTHER`, `WorldWrite.item_stack_click_context`, `WorldWrite.item_stack_click_set_result`, and `menu.broadcastFullState()`), matching `MarrowItem` without double-dispatching Marrow items and falling through to vanilla when no mod handles the click.\n")
     b.push_str("- **Using vanilla items in the air:** declare `item_uses: [\"minecraft:bowl\", \"minecraft:flint_and_steel\"]` in `marrow.blood` (up to `256` entries per mod, `4096` distinct across a fused pack; `side: .Server` or `side: .Both`; strict lowercase `ns:path` item IDs other than `minecraft:air` or `#ns:path` item tag IDs, no duplicates/whitespace/`..`/`//`). `marrow fuse` compiles it statically into `MCNT` `MEXT`/`MIUS` v1 (`0x5355494D`, zero `SDK_SCHEMA_HASH` change). Matching items dispatch server-side `.ItemAction` from `ServerPlayerGameMode.useItem` (refreshing the acting player first, skipping self-dispatching Marrow item classes, spectators, and items on cooldown); calling `Core.cancel_event()` stops vanilla `ItemStack.use`, suppresses same-tick offhand fallthrough for `MAIN_HAND`, resyncs `player.inventoryMenu.sendAllDataToRemote()`, and returns `InteractionResult.SUCCESS_SERVER`. Because `.ItemAction` is server-only, `MultiPlayerGameMode.useItem` stays untouched so `ServerboundUseItemPacket` is always sent and cancelled uses are server-resynced.\n")
     b.push_str("- **Mod entity lifecycle:** subscribe `.EntityEvent` in `hooks` (Server-only, requires `.WorldWrite`; dispatched via `BMOD_OP_EXT_HOOK = 10` with zero canonical `HOOK_*` bits) and define `pub fn on_entity_event()`. Inspect `marrow.entity_event_kind(ev)` (`ENTITY_EVENT_HURT = 1`, `ENTITY_EVENT_DEATH = 2`, `ENTITY_EVENT_REMOVED = 3`, `ENTITY_EVENT_LOADED = 4`), `entity_event_entity(ev)`, `entity_event_def_id(ev)`, and `Core.combat_info()` (on hurt/death); rewrite or cancel hurt via `WorldWrite.set_damage_out` and `Core.cancel_event`. Test offline with `entity_event_context` and `sim_raise_entity_event`.\n")
@@ -3847,5 +3915,77 @@ test "cli_issue_1566_check_warns_unregistered_fuzz_sinks" {
         assert ws[1u64].contains("minecraft:gold_ingot")
         let js: str = format_check_json_with_warnings(1u64, 0u64, false, Vec.new<WiringViolation>(), ws)
         assert js.contains("\"ok\":true") && js.contains("minecraft:gold_ingot")
+    }
+}
+
+test "cli_issue_1729_fuzz_sinks_register_content_and_assets_dir" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-chk-1729") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer { fs_remove_tree_quiet(root) }
+
+        let mod_dir: str = pjoin(root, "numismatic")
+        assert fs_mkdir_all(mod_dir)
+        let man_src: str = "Mod {\n    id: \"numismatic-overhaul\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    fuzz_sinks: [\"numismatic-overhaul:bronze_coin\", \"numismatic-overhaul:typo_coin\"]\n}\n"
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), man_src)
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package {\n    name: \"numismatic_overhaul\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace numismatic_overhaul\npub fn register_content(mut b: content.ContentPackBuilder) {}\n")
+
+        // 1. No content.mcnt and mod defines register_content -> skip false-positive warnings in plain `marrow check`.
+        let w_none: Vec<str> = Vec.new<str>()
+        check_collect_fuzz_sink_warnings_with_assets(mod_dir, Vec.new<str>(), mut w_none)
+        assert w_none.is_empty()
+
+        // Build MCNT registering bronze_coin (not typo_coin).
+        let cp: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        let itm: content.ItemDef = fuse_test_item_def(64u16)
+        itm.tab_id = content.CREATIVE_TAB_UNASSIGNED
+        cp.add_item("numismatic-overhaul", "bronze_coin", itm)
+        let mcnt_raw: Vec<u8> = content.ContentPackBuilder.finish(move cp)
+
+        // 2. --assets-dir with loose content.mcnt catches typo_coin only.
+        let loose_dir: str = pjoin(root, "loose")
+        assert fs_mkdir_all(loose_dir)
+        assert fs_write_bytes(pjoin(loose_dir, "content.mcnt"), mcnt_raw.view_of())
+        let w_loose: Vec<str> = Vec.new<str>()
+        check_collect_fuzz_sink_warnings_with_assets(mod_dir, [loose_dir], mut w_loose)
+        assert w_loose.len() == 1u64 && w_loose[0u64].contains("typo_coin")
+
+        // 3. --assets-dir with a `marrow pack` .marrow archive catches typo_coin only.
+        let pack_src: str = pjoin(root, "pack_src")
+        assert fs_mkdir_all(pack_src)
+        assert fs_write_text(pjoin(pack_src, "marrow.blood"), man_src)
+        assert fs_write_text(pjoin(pack_src, "package.blood"), "Package {\n    name: \"numismatic_overhaul\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(pack_src, "lib.blood"), "namespace numismatic_overhaul\n")
+        assert fs_write_bytes(pjoin(pack_src, "content.mcnt"), mcnt_raw.view_of())
+        let pack_out: str = pjoin(root, "pack_out")
+        assert pack_mod_layers(pack_src, pack_out) is .Ok
+        let w_marrow: Vec<str> = Vec.new<str>()
+        check_collect_fuzz_sink_warnings_with_assets(mod_dir, [pack_out], mut w_marrow)
+        assert w_marrow.len() == 1u64 && w_marrow[0u64].contains("typo_coin")
+
+        // 4. --assets-dir with a .clot image catches typo_coin only.
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        let _ = cb.add_mod("numismatic-overhaul", "0.1.0", 2u8, 0u64, 0u64)
+        cb.set_section_bytes(pack.SECT_CONTENT_DEFS, 1u32, mcnt_raw.view_of())
+        let clot_img: Vec<u8> = cb.finish()
+        let clot_dir: str = pjoin(root, "clot_dir")
+        assert fs_mkdir_all(clot_dir)
+        assert fs_write_bytes(pjoin(clot_dir, "pack.clot"), clot_img.view_of())
+        let w_clot: Vec<str> = Vec.new<str>()
+        check_collect_fuzz_sink_warnings_with_assets(mod_dir, [clot_dir], mut w_clot)
+        assert w_clot.len() == 1u64 && w_clot[0u64].contains("typo_coin")
+
+        // 5. Shared helpers used by `marrow pack` and `marrow fuse --compile` catch typo_coin only.
+        let .Ok { value: man } = (try manifest.parse_manifest(man_src)) else { assert false; return }
+        let w_pack: Vec<str> = Vec.new<str>()
+        check_fuzz_sinks_against_mcnt_bytes(man, mcnt_raw.view_of(), mut w_pack)
+        assert w_pack.len() == 1u64 && w_pack[0u64].contains("typo_coin")
+
+        let w_fuse: Vec<str> = fuse_detect_fuzz_sink_warnings([move man], [0u32], clot_img.view_of())
+        assert w_fuse.len() == 1u64 && w_fuse[0u64].contains("typo_coin")
     }
 }

@@ -3719,10 +3719,20 @@ priv fn pack_collect_mcnt_for_mod(
                     warnings.push("mod '${mod_id}': ${rel} on disk is out of date with '${exported.fn_name}'; packed freshly exported ${rel} (run 'marrow export-content ${doc_normalize_path(sub_dir)}' to update it on disk)")
                 }
             }
+            if fs_read_text(pjoin(sub_dir, "marrow.blood")) is .Some(pms) {
+                if (try manifest.parse_manifest(pms)) is .Ok { value: pm } {
+                    check_fuzz_sinks_against_mcnt_bytes(pm, canon.view_of(), mut warnings)
+                }
+            }
             exported_rels.push(rel.clone())
             overrides.push(PackMcntOverride { rel: rel.clone(), bytes: .Some(move canon) })
         },
         .None => {
+            if fs_read_text(pjoin(sub_dir, "marrow.blood")) is .Some(pms) {
+                if (try manifest.parse_manifest(pms)) is .Ok { value: pm } {
+                    check_fuzz_sinks_against_mcnt_bytes(pm, [], mut warnings)
+                }
+            }
             if disk_opt.is_some() {
                 warnings.push("mod '${mod_id}': '${exported.fn_name}' emitted 0 MCNT records; omitted stale on-disk ${rel} from archive")
                 overrides.push(PackMcntOverride { rel: rel.clone(), bytes: .None })

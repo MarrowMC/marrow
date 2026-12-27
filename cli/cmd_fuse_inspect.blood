@@ -865,6 +865,50 @@ priv fn fuse_mod_expects_mcnt(mod_dir: str) -> bool needs { std.sys.Fs } {
     false
 }
 
+priv fn fuse_detect_fuzz_sink_warnings(
+    mods: Vec<manifest.ModManifest>,
+    order: [u32],
+    clot_image: [u8],
+) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let any_sinks: bool = false
+    let i: u64 = 0u64
+    while i < order.len() {
+        let oi: u64 = order[i].to_u64()
+        if oi < mods.len() && mods[oi].fuzz_sinks.len() > 0u64 {
+            any_sinks = true
+            break
+        }
+        i += 1u64
+    }
+    if !any_sinks {
+        return out
+    }
+    let registered: Set<str> = Set.new<str>()
+    let has_mcnt: bool = false
+    let s10: [u8] = pack.section_slice(clot_image, pack.SECT_CONTENT_DEFS)
+    if s10.len() >= 4u64 && std.bytes.load_u32_le(s10, 0u64) == content.CONTENT_MAGIC {
+        has_mcnt = collect_mcnt_item_ids(s10, mut registered)
+    } else {
+        let s5: [u8] = pack.section_slice(clot_image, pack.SECT_BIN_TABLES)
+        if lookup_bin_subtable(s5, content.CONTENT_MAGIC) is .Some((off, len)) {
+            has_mcnt = collect_mcnt_item_ids(s5[off..off + len], mut registered)
+        }
+    }
+    if !has_mcnt {
+        return out
+    }
+    i = 0u64
+    while i < order.len() {
+        let oi: u64 = order[i].to_u64()
+        if oi < mods.len() && mods[oi].fuzz_sinks.len() > 0u64 {
+            check_fuzz_sinks_against_items(mods[oi], registered, mut out)
+        }
+        i += 1u64
+    }
+    out
+}
+
 priv fn fuse_detect_missing_mcnt_warnings(
     mods: Vec<manifest.ModManifest>,
     mod_dirs: Vec<str>,
@@ -10145,6 +10189,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
     fuse_append_warnings(mut warnings, mbef_warnings)
     fuse_append_warnings(mut warnings, mbtc_warnings)
     fuse_append_warnings(mut warnings, fuse_detect_missing_mcnt_warnings(mods, mod_dirs, solved.order.view_of(), mcnt_count, true, data_mcnt.warned_missing_mods))
+    fuse_append_warnings(mut warnings, fuse_detect_fuzz_sink_warnings(mods, solved.order.view_of(), image.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))
     fuse_append_warnings(mut warnings, ingested.pack_warnings)
