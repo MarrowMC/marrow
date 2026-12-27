@@ -1232,6 +1232,8 @@ public final class HostCoreAgent {
         public static final String PATCH_SET_TERRAIN = "Mc264TerrainHooks";
         /** Patch-set name for optional {@link Mc264SceneHooks}. */
         public static final String PATCH_SET_SCENE = "Mc264SceneHooks";
+        /** Patch-set name for optional {@link Mc264LightAccelHooks}. */
+        public static final String PATCH_SET_LIGHT_ACCEL = "Mc264LightAccelHooks";
 
         static final String DIAG_TRANSFORM_ERROR = "MC264_TRANSFORM_ERROR";
         static final String DIAG_MISSING_TARGET = "MC264_MISSING_TARGET";
@@ -1298,7 +1300,7 @@ public final class HostCoreAgent {
         private final AtomicLong transformedCount = new AtomicLong();
 
         /**
-         * Creates the Minecraft {@code 26.4.1} transformer for the four standard patch sets,
+         * Creates the Minecraft {@code 26.4.1} transformer for the five standard patch sets,
          * eagerly initializing each hook table before registration.
          */
         public Mc264ClassTransformer(
@@ -1376,6 +1378,12 @@ public final class HostCoreAgent {
                     false,
                     Mc264SceneHooks.targetClasses(dedicatedServer),
                     (cls, bytes, r) -> Mc264SceneHooks.patchClass(cls, bytes, dedicatedServer, r)
+                ),
+                new PatchSet(
+                    PATCH_SET_LIGHT_ACCEL,
+                    false,
+                    Mc264LightAccelHooks.targetClasses(dedicatedServer),
+                    (cls, bytes, r) -> Mc264LightAccelHooks.patchClass(cls, bytes, dedicatedServer, r)
                 )
             );
         }
