@@ -512,6 +512,7 @@ public final class Mc264Hooks {
     public static final String CLS_MUSHROOM_COW = "net/minecraft/world/entity/animal/cow/MushroomCow";
     public static final String CLS_SNOW_GOLEM = "net/minecraft/world/entity/animal/golem/SnowGolem";
     public static final String CLS_BOGGED = "net/minecraft/world/entity/monster/skeleton/Bogged";
+    public static final String CLS_BLOCK = "net/minecraft/world/level/block/Block";
     public static final String CLS_PUMPKIN_BLOCK = "net/minecraft/world/level/block/PumpkinBlock";
     public static final String CLS_BEEHIVE_BLOCK = "net/minecraft/world/level/block/BeehiveBlock";
     public static final String CLS_TRIP_WIRE_BLOCK = "net/minecraft/world/level/block/TripWireBlock";
@@ -2203,6 +2204,16 @@ public final class Mc264Hooks {
                     "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/player/Player;)Z"),
                 BLOCK_LIFECYCLE, "onMonsterPreventsRest",
                 "(Lnet/minecraft/world/entity/monster/Monster;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/player/Player;)Z")
+        )),
+        Map.entry(CLS_BLOCK, List.of(
+            // Vanilla blocks drop their loot and ore XP here, so OUT_SUPPRESS_VANILLA_DROPS holds for them
+            // while playerDestroy overrides (ice to water, one turtle egg less) still run.
+            Hook.headVeto(
+                "dropResources",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/BlockEntity;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/item/ItemStack;)V",
+                ADAPTER, "onBeforeDropResources",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/item/ItemStack;)Z",
+                Arg.aload(0), Arg.aload(1), Arg.aload(2), Arg.aload(4), Arg.aload(5))
         )),
         Map.entry(CLS_SERVER_PLAYER_GAME_MODE, List.of(
             // Fire EV_BLOCK_BREAK before playerWillDestroy/removeBlock so OUT_CANCEL_EVENT vetoes

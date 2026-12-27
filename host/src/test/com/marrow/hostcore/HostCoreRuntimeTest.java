@@ -8922,6 +8922,31 @@ public final class HostCoreRuntimeTest {
             check(rt.shouldSuppressPlayerDestroyDrops(lvlA, posA), "survival: outer suppressed scope returns true once");
             check(!rt.shouldSuppressPlayerDestroyDrops(lvlA, posA), "survival: outer suppressed scope is one-shot");
             rt.exitPlayerDestroyScope();
+            // A block of two parts (door, bed) suppresses one drop at each part and none after its scope.
+            rt.enterPlayerDestroyScope(lvlA, posA, posB, true);
+            check(!rt.shouldSuppressPlayerDestroyDrops(lvlB, posB), "survival: other part in the wrong level returns false");
+            check(rt.shouldSuppressPlayerDestroyDrops(lvlA, posB), "survival: other part is suppressed");
+            check(!rt.shouldSuppressPlayerDestroyDrops(lvlA, posB), "survival: other part is one-shot");
+            check(rt.shouldSuppressPlayerDestroyDrops(lvlA, posA), "survival: broken part is suppressed on its own");
+            rt.exitPlayerDestroyScope();
+            rt.enterPlayerDestroyScope(lvlA, posA, posB, false);
+            check(!rt.shouldSuppressPlayerDestroyDrops(lvlA, posA) && !rt.shouldSuppressPlayerDestroyDrops(lvlA, posB),
+                "survival: neither part is suppressed unless the hook asked");
+            rt.exitPlayerDestroyScope();
+            rt.enterPlayerDestroyScope(lvlA, posA, posB, true);
+            rt.enterPlayerDestroyScope(lvlA, posB, false);
+            check(!rt.shouldSuppressPlayerDestroyDrops(lvlA, posB), "survival: a nested break of the other part decides for itself");
+            rt.exitPlayerDestroyScope();
+            rt.exitPlayerDestroyScope();
+            rt.enterPlayerDestroyScope(lvlA, posB, true);
+            rt.enterPlayerDestroyScope(lvlA, posA, posB, true);
+            check(rt.shouldSuppressPlayerDestroyDrops(lvlA, posB) && !rt.shouldSuppressPlayerDestroyDrops(lvlA, posB),
+                "survival: a used up inner part does not fall through to the outer break");
+            rt.exitPlayerDestroyScope();
+            check(rt.shouldSuppressPlayerDestroyDrops(lvlA, posB), "survival: the outer break keeps its own request");
+            rt.exitPlayerDestroyScope();
+            check(!rt.shouldSuppressPlayerDestroyDrops(lvlA, posA) && !rt.shouldSuppressPlayerDestroyDrops(lvlA, posB),
+                "survival: a closed scope suppresses nothing");
 
             // 3. dispatchItemAction targetBlockHash + (0,0,0) + save/restore + combat/command cleanup.
             frame.putLong(HostAbi.HF_COMBAT_LOOT_TARGET, 0x9999L);

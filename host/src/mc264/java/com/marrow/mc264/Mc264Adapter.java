@@ -153,7 +153,12 @@ import net.minecraft.world.level.block.entity.ShelfBlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.entity.SmokerBlockEntity;
 import net.minecraft.world.level.block.entity.TrappedChestBlockEntity;
+import net.minecraft.world.level.block.piston.PistonBaseBlock;
+import net.minecraft.world.level.block.piston.PistonHeadBlock;
+import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
@@ -230,6 +235,7 @@ import net.minecraft.world.item.trading.MerchantOffer;
 import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.biome.Biome;
@@ -17202,7 +17208,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.timelineSidecar.recordPreStateHint(dimensionId(level), pos64, state);
             }
         }
-        ad.runtime.enterPlayerDestroyScope(level, pos64, suppress);
+        BlockPos other = suppress ? otherPart(level, pos, state) : pos;
+        ad.runtime.enterPlayerDestroyScope(
+            level, pos64, WorldEventGate.packBlockPos(other.getX(), other.getY(), other.getZ()), suppress);
         if (wantCommitted && isOnServerThread(level)) {
             long committedBlockHash = (!isMarrowBlock && wantBreak)
                 ? breakBlockHash
@@ -17250,6 +17258,53 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             markDestroyBlockRemoved(level, pos);
         }
         return removed;
+    }
+
+    /**
+     * Position of the other part that breaks together with {@code state} (door, bed, tall plant, or
+     * the base of a piston head), or {@code pos} for a block without one.
+     */
+    static BlockPos otherPart(BlockGetter level, BlockPos pos, BlockState state) {
+        if (state.getBlock() instanceof PistonHeadBlock) {
+            BlockPos other = pos.relative(state.getValue(PistonHeadBlock.FACING).getOpposite());
+            return level.getBlockState(other).getBlock() instanceof PistonBaseBlock ? other : pos;
+        }
+        if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) {
+            BlockPos other = state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER
+                ? pos.above() : pos.below();
+            return level.getBlockState(other).hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF) ? other : pos;
+        }
+        if (state.hasProperty(BlockStateProperties.BED_PART)
+            && state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            Direction facing = state.getValue(BlockStateProperties.HORIZONTAL_FACING);
+            BlockPos other = pos.relative(state.getValue(BlockStateProperties.BED_PART) == BedPart.FOOT
+                ? facing : facing.getOpposite());
+            return level.getBlockState(other).hasProperty(BlockStateProperties.BED_PART) ? other : pos;
+        }
+        return pos;
+    }
+
+    /**
+     * Head-veto hook on {@code Block.dropResources}, where vanilla blocks drop their loot and ore XP.
+     * Returns {@code true} when the break in progress asked for
+     * {@link HostAbi#OUT_SUPPRESS_VANILLA_DROPS}. What a broken block does besides dropping, such as
+     * silverfish leaving infested stone, still happens.
+     */
+    public static boolean onBeforeDropResources(
+        BlockState state,
+        Level level,
+        BlockPos pos,
+        Entity breaker,
+        ItemStack tool
+    ) {
+        Mc264Adapter ad = active;
+        if (ad == null || pos == null || !(level instanceof ServerLevel sl)
+            || !ad.runtime.shouldSuppressPlayerDestroyDrops(
+                level, WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ()))) {
+            return false;
+        }
+        state.spawnAfterBreak(sl, pos, tool, false, breaker);
+        return true;
     }
 
     /** Exit ({@code finally}) hook on {@code ServerPlayerGameMode.destroyBlock(BlockPos)} closing the destroy scope. */

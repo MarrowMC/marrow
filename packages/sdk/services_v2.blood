@@ -878,6 +878,9 @@ pub shareable service Core {
     /// Marks the currently executing hook event so the host suppresses vanilla block or entity
     /// drops (`wire.OUT_SUPPRESS_VANILLA_DROPS`, `1 << 12`) without cancelling the event itself.
     /// Useful when a mod drops a stateful component-bearing stack instead of the bare block.
+    /// When a player breaks a block, this covers its loot and ore XP, also for vanilla blocks and for
+    /// the other half of a door, bed, or tall plant. What a block stored, such as the items in a chest
+    /// or the XP in a furnace, still comes out.
     fn suppress_vanilla_drops()
     /// Submits a background job to run `on_job(kind, input)` outside the frame and tick
     /// threads (`priority`: `0` highest .. `255` lowest; `flags`: `JOB_FLAG_*`).

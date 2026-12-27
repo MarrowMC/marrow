@@ -10035,7 +10035,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 174, "expected 174 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 175, "expected 175 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, true), "server targets FarmlandBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, false, false, false), "base client targets FarmlandBlock");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FARMLAND_BLOCK, true).size() == 1, "FarmlandBlock has exactly 1 hook");
@@ -10084,13 +10084,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 292,
-            "expected 292 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 293,
+            "expected 293 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 293,
-            "expected 293 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 294,
+            "expected 294 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 294, "expected 294 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 295, "expected 295 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, false, false, false), "base client targets MapItem");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM, true).size() == 2, "MapItem has 2 common hooks");
@@ -10823,6 +10823,14 @@ public final class Mc264HooksTest {
                 && hook.point() == ClassFileHooker.Point.FINALLY
                 && hook.targetName().equals("onAfterDestroyBlock")),
             "server hooks ServerPlayerGameMode.destroyBlock exit (FINALLY)");
+        for (boolean dedi : new boolean[] { true, false }) {
+            List<ClassFileHooker.Hook> blockHooks = Mc264Hooks.hooksFor(Mc264Hooks.CLS_BLOCK, dedi);
+            check(blockHooks.size() == 1
+                    && blockHooks.get(0).methodName().equals("dropResources")
+                    && blockHooks.get(0).point() == ClassFileHooker.Point.HEAD_VETO
+                    && blockHooks.get(0).targetName().equals("onBeforeDropResources"),
+                "hooks Block.dropResources headVeto (ded=" + dedi + ")");
+        }
         for (boolean dedi : new boolean[] { true, false }) {
             List<ClassFileHooker.Hook> biHooks = Mc264Hooks.hooksFor(Mc264Hooks.CLS_BLOCK_ITEM, dedi);
             check(biHooks.stream().anyMatch(hook ->
@@ -12385,6 +12393,21 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 ServerPlayer.lambda$startSleepInBed$0 calls onMonsterPreventsRest");
                         check(!mrInv.contains("net/minecraft/world/entity/monster/Monster.isPreventingPlayerRest"),
                             "patched 26.4.1 ServerPlayer.lambda$startSleepInBed$0 redirects isPreventingPlayerRest");
+                    } else if (Mc264Hooks.CLS_BLOCK.equals(internal)) {
+                        String dropTail = "Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/BlockEntity;";
+                        String dropDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;"
+                            + dropTail + "Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/item/ItemStack;)V";
+                        String veto = Mc264Hooks.ADAPTER + ".onBeforeDropResources";
+                        check(methodInvokes(patched, "dropResources", dropDesc).contains(veto),
+                            "patched 26.4.1 Block.dropResources asks onBeforeDropResources");
+                        for (String shorter : new String[] {
+                            "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V",
+                            "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelAccessor;" + dropTail + ")V"
+                        }) {
+                            Set<String> calls = methodInvokes(patched, "dropResources", shorter);
+                            check(calls.contains(Mc264Hooks.CLS_BLOCK + ".dropResources") && !calls.contains(veto),
+                                "26.4.1 Block.dropResources" + shorter + " forwards to the hooked overload");
+                        }
                     } else if (Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)) {
                         String fallDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;D)V";
                         String tickDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V";
@@ -14593,6 +14616,7 @@ public final class Mc264HooksTest {
                         || Mc264Hooks.CLS_PIGLIN_AI.equals(internal)
                         || Mc264Hooks.CLS_POWDER_SNOW_BLOCK.equals(internal)
                         || Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)
+                        || Mc264Hooks.CLS_BLOCK.equals(internal)
                         || Mc264Hooks.CLS_ITEM_ENTITY.equals(internal)
                         || Mc264Hooks.CLS_ABSTRACT_ARROW.equals(internal)
                         || Mc264Hooks.CLS_INVENTORY.equals(internal)

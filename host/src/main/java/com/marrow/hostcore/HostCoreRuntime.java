@@ -2149,6 +2149,8 @@ public final class HostCoreRuntime {
         final Object[] levels = new Object[MAX_DEPTH];
         final long[] pos64s = new long[MAX_DEPTH];
         final boolean[] suppress = new boolean[MAX_DEPTH];
+        final long[] linkedPos64s = new long[MAX_DEPTH];
+        final boolean[] suppressLinked = new boolean[MAX_DEPTH];
         int depth;
         int overflowDepth;
     }
@@ -16542,12 +16544,24 @@ public final class HostCoreRuntime {
      * Always pair with {@link #exitPlayerDestroyScope()} on every return path.
      */
     public void enterPlayerDestroyScope(Object level, long pos64, boolean suppressVanillaDrops) {
+        enterPlayerDestroyScope(level, pos64, pos64, suppressVanillaDrops);
+    }
+
+    /**
+     * Like {@link #enterPlayerDestroyScope(Object, long, boolean)} for a block of two parts, such as
+     * a door or a bed. Vanilla breaks the other part at {@code linkedPos64} as a consequence and may
+     * drop the item there, so that one drop is suppressed too. Pass {@code pos64} twice for a block
+     * without another part.
+     */
+    public void enterPlayerDestroyScope(Object level, long pos64, long linkedPos64, boolean suppressVanillaDrops) {
         DestroyDropGuard g = destroyDropGuard.get();
         if (g.depth < DestroyDropGuard.MAX_DEPTH) {
             int i = g.depth++;
             g.levels[i] = level;
             g.pos64s[i] = pos64;
             g.suppress[i] = level != null && suppressVanillaDrops;
+            g.linkedPos64s[i] = linkedPos64;
+            g.suppressLinked[i] = g.suppress[i] && linkedPos64 != pos64;
         } else {
             g.overflowDepth++;
         }
@@ -16555,8 +16569,8 @@ public final class HostCoreRuntime {
 
     /**
      * Returns {@code true} and consumes the suppression flag (one-shot) when the innermost active
-     * player-destroy scope on the current thread matches {@code (level, pos64)} and requested
-     * {@link HostAbi#OUT_SUPPRESS_VANILLA_DROPS}.
+     * player-destroy scope on the current thread matches {@code (level, pos64)}, or the other part
+     * of its two-part block, and requested {@link HostAbi#OUT_SUPPRESS_VANILLA_DROPS}.
      */
     public boolean shouldSuppressPlayerDestroyDrops(Object level, long pos64) {
         if (level == null) {
@@ -16564,12 +16578,11 @@ public final class HostCoreRuntime {
         }
         DestroyDropGuard g = destroyDropGuard.get();
         for (int i = g.depth - 1; i >= 0; i--) {
-            if (g.levels[i] == level && g.pos64s[i] == pos64) {
-                if (g.suppress[i]) {
-                    g.suppress[i] = false;
-                    return true;
-                }
-                return false;
+            if (g.levels[i] == level && (g.pos64s[i] == pos64 || g.linkedPos64s[i] == pos64)) {
+                boolean[] flags = g.pos64s[i] == pos64 ? g.suppress : g.suppressLinked;
+                boolean suppressed = flags[i];
+                flags[i] = false;
+                return suppressed;
             }
         }
         return false;
@@ -16604,6 +16617,7 @@ public final class HostCoreRuntime {
             int i = --g.depth;
             g.levels[i] = null;
             g.suppress[i] = false;
+            g.suppressLinked[i] = false;
         }
     }
 
@@ -16613,6 +16627,7 @@ public final class HostCoreRuntime {
         if (g.depth > 0) {
             Arrays.fill(g.levels, 0, g.depth, null);
             Arrays.fill(g.suppress, 0, g.depth, false);
+            Arrays.fill(g.suppressLinked, 0, g.depth, false);
             g.depth = 0;
         }
         g.overflowDepth = 0;

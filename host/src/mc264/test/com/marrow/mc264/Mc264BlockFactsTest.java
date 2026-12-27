@@ -11,25 +11,33 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.piston.PistonHeadBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoorHingeSide;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.material.FluidState;
 
 /** Builds block facts at the point where a dedicated server does: blocks are registered, tags are not bound. */
 public final class Mc264BlockFactsTest {
@@ -60,8 +68,64 @@ public final class Mc264BlockFactsTest {
         testSignalSourceBeforeTagsAreBound(facts);
         testConnectionExceptionsMatchVanilla();
         testMbf1PropertyReplacementMatchesVanilla();
+        testOtherPartOfEveryTwoPartBlock();
         System.out.println("[Mc264BlockFactsTest] PASS (" + checks + " checks, trapDoorAccessWoven="
             + (Blocks.OAK_TRAPDOOR instanceof TrapDoorAccess) + ")");
+    }
+
+    /** Every state of every door, bed, tall plant, and piston head, next to and without its other part. */
+    private static void testOtherPartOfEveryTwoPartBlock() {
+        BlockPos pos = new BlockPos(5, 70, -5);
+        Map<BlockPos, BlockState> world = new HashMap<>();
+        BlockGetter level = new BlockGetter() {
+            @Override public BlockState getBlockState(BlockPos at) {
+                return world.getOrDefault(at, Blocks.AIR.defaultBlockState());
+            }
+            @Override public BlockEntity getBlockEntity(BlockPos at) { return null; }
+            @Override public FluidState getFluidState(BlockPos at) { return getBlockState(at).getFluidState(); }
+            @Override public int getHeight() { return 384; }
+            @Override public int getMinY() { return -64; }
+        };
+        Set<Block> twoPart = new HashSet<>();
+        for (Block block : BuiltInRegistries.BLOCK) {
+            for (BlockState state : block.getStateDefinition().getPossibleStates()) {
+                BlockPos other = pos;
+                BlockState otherState = state;
+                if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) {
+                    boolean lower = state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER;
+                    other = pos.relative(lower ? Direction.UP : Direction.DOWN);
+                    otherState = state.cycle(BlockStateProperties.DOUBLE_BLOCK_HALF);
+                } else if (block instanceof AbstractBedBlock) {
+                    other = pos.relative(AbstractBedBlock.getConnectedDirection(state));
+                    otherState = state.cycle(BlockStateProperties.BED_PART);
+                } else if (block instanceof PistonHeadBlock) {
+                    other = pos.relative(state.getValue(BlockStateProperties.FACING).getOpposite());
+                    otherState = Blocks.PISTON.defaultBlockState();
+                }
+                world.clear();
+                world.put(pos, state);
+                world.put(other, otherState);
+                check(Mc264Adapter.otherPart(level, pos, state).equals(other), "other part of " + state);
+                if (!other.equals(pos)) {
+                    twoPart.add(block);
+                    if (!(block instanceof PistonHeadBlock)) {
+                        check(Mc264Adapter.otherPart(level, other, otherState).equals(pos), "and back from " + otherState);
+                    }
+                    world.put(other, Blocks.TORCH.defaultBlockState());
+                    check(Mc264Adapter.otherPart(level, pos, state).equals(pos), "no other part next to a lone " + state);
+                }
+            }
+        }
+        BlockState oakLower = Blocks.OAK_DOOR.defaultBlockState();
+        BlockState birchUpper = Blocks.BIRCH_DOOR.defaultBlockState()
+            .setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER);
+        world.clear();
+        world.put(pos, oakLower);
+        world.put(pos.above(), birchUpper);
+        check(Mc264Adapter.otherPart(level, pos.above(), birchUpper).equals(pos), "a door of two woods still breaks as one");
+        check(twoPart.containsAll(Set.of(Blocks.OAK_DOOR, Blocks.SUNFLOWER, Blocks.TALL_GRASS, Blocks.SMALL_DRIPLEAF,
+            Blocks.PITCHER_CROP, Blocks.PISTON_HEAD)), "doors, plants, and piston heads have another part: " + twoPart);
+        check(twoPart.stream().filter(block -> block instanceof AbstractBedBlock).count() >= 16, "all beds have another part");
     }
 
     private static byte[] testBuildBeforeTagsAreBound() throws Exception {
