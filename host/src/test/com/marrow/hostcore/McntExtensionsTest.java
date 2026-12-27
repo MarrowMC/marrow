@@ -67,6 +67,7 @@ public final class McntExtensionsTest {
         testMblbPlantBlocks();
         testMblbTorchBlocks();
         testMvblVanillaBlockLight();
+        testMvblV2StateFilterAndCfgKey();
         testMbsoBlockOpenSounds();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
@@ -2324,7 +2325,12 @@ public final class McntExtensionsTest {
             "MVBL rejects >256-byte id");
         checkThrows(() -> McntExtDir.parse(buildMvblMcnt(
             new String[] { "minecraft:torchflower" }, new int[] { 10 }, 2, 2, st, false, false, 0, 0, 0)),
-            "MVBL rejects dir version 2");
+            "MVBL v2 rejects stride 24");
+        checkThrows(() -> McntExtDir.parse(buildMvblMcnt(
+            new String[] { "minecraft:torchflower" }, new int[] { 10 }, 3, 3, st, false, false, 0, 0, 0)),
+            "MVBL rejects dir version 3");
+        check(parsed.vanillaBlockLights()[0].isPlain(), "MVBL v1 isPlain");
+        check(new McntExtDir.VanillaBlockLightDef(1L, "minecraft:a", 5).isPlain(), "MVBL 3-arg ctor isPlain");
         checkThrows(() -> McntExtDir.parse(buildMvblMcnt(
             new String[] { "minecraft:torchflower" }, new int[] { 10 }, 1, 2, st, false, false, 0, 0, 0)),
             "MVBL rejects header version 2");
@@ -2397,6 +2403,265 @@ public final class McntExtensionsTest {
                 check(Integer.valueOf(9).equals(mm.get("minecraft:glow_lichen")), "HCR MVBL keeps unique");
                 rt.clearContentDefs();
                 check(rt.vanillaBlockLightDefs().length == 0, "HCR clearContentDefs clears MVBL");
+            } finally {
+                rt.shutdown();
+                java.nio.file.Files.deleteIfExists(tmp);
+            }
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError(ioe);
+        }
+    }
+
+    private static byte[] buildMvblV2Mcnt(
+        String[] ids, int[] lights, String[] filters, String[] cfgKeys,
+        int dirVer, int hdrVer, int hdrStride, boolean sortByHash
+    ) {
+        int n = ids.length;
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int[] nOff = new int[n];
+        int[] nLen = new int[n];
+        int[] fOff = new int[n];
+        int[] fLen = new int[n];
+        int[] kOff = new int[n];
+        int[] kLen = new int[n];
+        long[] hashes = new long[n];
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            int[] ns = addStr(pool, ids[i]);
+            nOff[i] = ns[0];
+            nLen[i] = ns[1];
+            if (filters[i] != null && !filters[i].isEmpty()) {
+                int[] fs = addStr(pool, filters[i]);
+                fOff[i] = fs[0];
+                fLen[i] = fs[1];
+            }
+            if (cfgKeys[i] != null && !cfgKeys[i].isEmpty()) {
+                int[] ks = addStr(pool, cfgKeys[i]);
+                kOff[i] = ks[0];
+                kLen[i] = ks[1];
+            }
+            hashes[i] = Xxh64.hash(ids[i]);
+            order[i] = Integer.valueOf(i);
+        }
+        if (sortByHash) {
+            java.util.Arrays.sort(order, (a, b) -> {
+                int c = Long.compareUnsigned(hashes[a.intValue()], hashes[b.intValue()]);
+                return c != 0 ? c : Integer.compare(a.intValue(), b.intValue());
+            });
+        }
+        byte[] poolBytes = pool.toByteArray();
+        int recStride = McntExtDir.STRIDE_VANILLA_BLOCK_LIGHT_V2;
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mvblOff = align8(poolOff + poolBytes.length);
+        int mvblLen = 16 + n * recStride;
+        int mextOff = align8(mvblOff + mvblLen);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolBytes.length);
+        System.arraycopy(poolBytes, 0, raw, poolOff, poolBytes.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+
+        bb.putInt(mvblOff, McntExtDir.MVBL_MAGIC);
+        bb.putInt(mvblOff + 4, n);
+        bb.putInt(mvblOff + 8, hdrStride);
+        bb.putInt(mvblOff + 12, hdrVer);
+        for (int i = 0; i < n; i++) {
+            int s = order[i].intValue();
+            int at = mvblOff + 16 + i * recStride;
+            bb.putLong(at, hashes[s]);
+            bb.putInt(at + 8, nOff[s]);
+            bb.putInt(at + 12, nLen[s]);
+            raw[at + 16] = (byte) lights[s];
+            bb.putInt(at + 24, fOff[s]);
+            bb.putInt(at + 28, fLen[s]);
+            bb.putInt(at + 32, kOff[s]);
+            bb.putInt(at + 36, kLen[s]);
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MVBL_MAGIC);
+        bb.putInt(mextOff + 20, mvblOff);
+        bb.putInt(mextOff + 24, mvblLen);
+        bb.putShort(mextOff + 28, (short) dirVer);
+        return raw;
+    }
+
+    private static void testMvblV2StateFilterAndCfgKey() {
+        int st2 = McntExtDir.STRIDE_VANILLA_BLOCK_LIGHT_V2;
+        check(McntExtDir.MVBL_VERSION_V2 == 2 && st2 == 40, "MVBL v2 version/stride");
+        check(McntExtDir.VANILLA_BLOCK_LIGHT_MAX_COUNT_V2 == 8192, "MVBL v2 max count 8192");
+        check(McntExtDir.VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK == 64, "MVBL v2 max per block 64");
+
+        byte[] ok = buildMvblV2Mcnt(
+            new String[] { "minecraft:torchflower_crop", "minecraft:torchflower_crop", "minecraft:torchflower" },
+            new int[] { 3, 7, 12 },
+            new String[] { "age=0", "age=1", "" },
+            new String[] { "gt.crop_young", "gt.crop_grown", "" },
+            2, 2, st2, true);
+        McntExtDir.Parsed p = McntExtDir.parse(ok);
+        check(p.vanillaBlockLights().length == 3, "MVBL v2 count == 3");
+        int cropSeen = 0;
+        for (McntExtDir.VanillaBlockLightDef d : p.vanillaBlockLights()) {
+            if ("minecraft:torchflower_crop".equals(d.blockId())) {
+                if (cropSeen == 0) {
+                    check(d.light() == 3 && "age=0".equals(d.stateFilter()) && "gt.crop_young".equals(d.cfgKey()),
+                        "MVBL v2 crop[0]");
+                } else {
+                    check(d.light() == 7 && "age=1".equals(d.stateFilter()) && "gt.crop_grown".equals(d.cfgKey()),
+                        "MVBL v2 crop[1]");
+                }
+                check(!d.isPlain(), "MVBL v2 crop !isPlain");
+                cropSeen++;
+            } else {
+                check(d.light() == 12 && d.isPlain(), "MVBL v2 torchflower isPlain");
+            }
+        }
+        check(cropSeen == 2, "MVBL v2 preserved both crop entries in order");
+
+        // Header/version/stride/span rejections.
+        checkThrows(() -> McntExtDir.parse(buildMvblV2Mcnt(
+            new String[] { "minecraft:torchflower" }, new int[] { 10 }, new String[] { "" }, new String[] { "" },
+            3, 3, st2, true)), "MVBL v2 rejects ver 3");
+        checkThrows(() -> McntExtDir.parse(buildMvblV2Mcnt(
+            new String[] { "minecraft:torchflower" }, new int[] { 10 }, new String[] { "" }, new String[] { "" },
+            2, 1, st2, true)), "MVBL v2 rejects dir 2 hdr 1");
+        checkThrows(() -> McntExtDir.parse(buildMvblV2Mcnt(
+            new String[] { "minecraft:torchflower" }, new int[] { 10 }, new String[] { "" }, new String[] { "" },
+            2, 2, 24, true)), "MVBL v2 rejects hdr stride 24");
+        checkThrows(() -> McntExtDir.parse(buildMvblV2Mcnt(
+            new String[] { "minecraft:torchflower" }, new int[] { 10 }, new String[] { "" }, new String[] { "" },
+            1, 1, st2, true)), "MVBL v1 rejects stride 40");
+
+        byte[] badSpan = buildMvblV2Mcnt(
+            new String[] { "minecraft:torchflower" }, new int[] { 10 }, new String[] { "" }, new String[] { "" },
+            2, 2, st2, true);
+        int mvOff = Xxh64.le32(badSpan, Xxh64.le32(badSpan, McntExtDir.MCNT_MEXT_DIR_EXT_OFF) + 20);
+        ByteBuffer.wrap(badSpan).order(ByteOrder.LITTLE_ENDIAN).putInt(mvOff + 16 + 24, 4);
+        checkThrows(() -> McntExtDir.parse(badSpan), "MVBL v2 non-zero filter_off for empty filter");
+        ByteBuffer.wrap(badSpan).order(ByteOrder.LITTLE_ENDIAN).putInt(mvOff + 16 + 24, 0);
+        ByteBuffer.wrap(badSpan).order(ByteOrder.LITTLE_ENDIAN).putInt(mvOff + 16 + 32, 4);
+        checkThrows(() -> McntExtDir.parse(badSpan), "MVBL v2 non-zero cfg_key_off for empty cfg_key");
+
+        // Unsorted block_hash rejected.
+        String idA = "minecraft:torchflower";
+        String idB = "minecraft:stone";
+        String hi = Long.compareUnsigned(Xxh64.hash(idA), Xxh64.hash(idB)) > 0 ? idA : idB;
+        String lo = hi.equals(idA) ? idB : idA;
+        checkThrows(() -> McntExtDir.parse(buildMvblV2Mcnt(
+            new String[] { hi, lo }, new int[] { 1, 2 }, new String[] { "", "" }, new String[] { "", "" },
+            2, 2, st2, false)), "MVBL v2 rejects unsorted");
+
+        // Invalid filters.
+        for (String bf : new String[] {
+            "age", "age=", "=1", "age=1,", ",age=1", "age=1,,lit=true",
+            "age=1, lit=true", "[age=1]", "Age=1", "age=True", "age=1=2",
+            "age=0,age=1", "age=1-2", "a=" + "x".repeat(255)
+        }) {
+            check(!McntExtDir.isValidVanillaBlockLightFilter(bf), "MVBL filter invalid: " + bf);
+            checkThrows(() -> McntExtDir.parse(buildMvblV2Mcnt(
+                new String[] { "minecraft:torchflower_crop" }, new int[] { 3 },
+                new String[] { bf }, new String[] { "" }, 2, 2, st2, true)),
+                "MVBL v2 rejects filter: " + bf);
+        }
+        check(McntExtDir.isValidVanillaBlockLightFilter("a=" + "x".repeat(254)), "MVBL filter 256 B ok");
+
+        // Invalid / bare / host-only / secret / reserved / ephemeral cfg_keys (Java host requires scoped).
+        for (String bk : new String[] {
+            "crop_light_grown", "__secret", "gt.__secret", "marrow.dev", "marrow-server-sync.x",
+            "minecraft.x", "c.x", "ui.vanilla_tags_mtag_hex", "ui.flag", "shader.x",
+            "agent.x", "runtime.x", "host.x", "game_dir.x", "world_dir.x",
+            "clot_path.0", "clot_path0.x", "jei.search", "jei.open_category",
+            "gt.api_key", "gt.myPassword", "gt.auth_token", "gt.secret", "gt.seed_light",
+            "gt.save_path", "gt.data_dir", "con.x", "gt.has space"
+        }) {
+            check(!McntExtDir.isValidVanillaBlockLightCfgKey(bk), "MVBL cfg_key invalid: " + bk);
+            checkThrows(() -> McntExtDir.parse(buildMvblV2Mcnt(
+                new String[] { "minecraft:torchflower" }, new int[] { 10 },
+                new String[] { "" }, new String[] { bk }, 2, 2, st2, true)),
+                "MVBL v2 rejects cfg_key: " + bk);
+        }
+        check(McntExtDir.isValidVanillaBlockLightCfgKey("gt.crop_light_grown"), "MVBL cfg_key valid");
+        check(McntExtDir.isValidVanillaBlockLightCfgKey("gt.light.seeds_glow"), "MVBL cfg_key sectioned valid");
+
+        // Per-block cap: 64 + 64 accepted, 65 on one block rejected.
+        int cap = McntExtDir.VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK;
+        String[] ids128 = new String[cap * 2];
+        int[] l128 = new int[cap * 2];
+        String[] f128 = new String[cap * 2];
+        String[] k128 = new String[cap * 2];
+        for (int i = 0; i < cap * 2; i++) {
+            ids128[i] = i < cap ? "minecraft:a" : "minecraft:b";
+            l128[i] = i & 15;
+            f128[i] = "age=" + (i % cap);
+            k128[i] = "";
+        }
+        check(McntExtDir.parse(buildMvblV2Mcnt(ids128, l128, f128, k128, 2, 2, st2, true))
+            .vanillaBlockLights().length == cap * 2, "MVBL v2 64+64 accepted");
+        String[] ids65 = new String[cap + 1];
+        int[] l65 = new int[cap + 1];
+        String[] f65 = new String[cap + 1];
+        String[] k65 = new String[cap + 1];
+        for (int i = 0; i <= cap; i++) {
+            ids65[i] = "minecraft:a";
+            l65[i] = 1;
+            f65[i] = "age=" + i;
+            k65[i] = "";
+        }
+        checkThrows(() -> McntExtDir.parse(buildMvblV2Mcnt(ids65, l65, f65, k65, 2, 2, st2, true)),
+            "MVBL v2 65 on one block rejected");
+
+        // Distinct block cap: 1024 distinct + 1 extra state on b_0 (1025 total) accepted; 1025 distinct rejected.
+        int dCap = McntExtDir.VANILLA_BLOCK_LIGHT_MAX_COUNT;
+        String[] dIds = new String[dCap + 1];
+        int[] dL = new int[dCap + 1];
+        String[] dF = new String[dCap + 1];
+        String[] dK = new String[dCap + 1];
+        for (int i = 0; i < dCap; i++) {
+            dIds[i] = "minecraft:b_" + i;
+            dL[i] = 1;
+            dF[i] = "";
+            dK[i] = "";
+        }
+        dIds[dCap] = "minecraft:b_0";
+        dL[dCap] = 7;
+        dF[dCap] = "age=1";
+        dK[dCap] = "";
+        check(McntExtDir.parse(buildMvblV2Mcnt(dIds, dL, dF, dK, 2, 2, st2, true))
+            .vanillaBlockLights().length == dCap + 1, "MVBL v2 1024 distinct / 1025 total accepted");
+        dIds[dCap] = "minecraft:b_overflow";
+        checkThrows(() -> McntExtDir.parse(buildMvblV2Mcnt(dIds, dL, dF, dK, 2, 2, st2, true)),
+            "MVBL v2 1025 distinct rejected");
+
+        // HostCoreRuntime preserves v2 multi-entry order and appends v2 onto v1.
+        try {
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-mvbl2-hcr-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                new FfmNativeBackend(), tmp, HostAbi.MC_26_4_1, true, false, false);
+            try {
+                byte[] v1 = buildMvblMcnt(
+                    new String[] { "minecraft:torchflower_crop" }, new int[] { 2 },
+                    1, 1, McntExtDir.STRIDE_VANILLA_BLOCK_LIGHT, false, false, 0, 0, 0);
+                rt.loadContentDefs(v1, 0, true);
+                rt.loadContentDefs(ok, 0, false);
+                McntExtDir.VanillaBlockLightDef[] merged = rt.vanillaBlockLightDefs();
+                check(merged.length == 4, "HCR MVBL v1+v2 merged count == 4");
+                int[] cropLights = new int[3];
+                int ci = 0;
+                for (McntExtDir.VanillaBlockLightDef d : merged) {
+                    if ("minecraft:torchflower_crop".equals(d.blockId())) {
+                        cropLights[ci++] = d.light();
+                    }
+                }
+                check(ci == 3 && cropLights[0] == 2 && cropLights[1] == 3 && cropLights[2] == 7,
+                    "HCR MVBL v1+v2 preserves order [2, 3, 7]");
             } finally {
                 rt.shutdown();
                 java.nio.file.Files.deleteIfExists(tmp);

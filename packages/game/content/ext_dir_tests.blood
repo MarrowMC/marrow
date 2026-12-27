@@ -1239,8 +1239,13 @@ test "mext_mvbl_vanilla_block_light_roundtrip_merge_and_validation" {
 
     let bad_ver: Vec<u8> = r1.clone()
     let bv_sl = bad_ver.items.slice_mut(0u64, bad_ver.len())
-    wire.put_u16_le(mut bv_sl, mext_off + 28u64, 2u16)
+    wire.put_u16_le(mut bv_sl, mext_off + 28u64, 3u16)
     assert ContentPackView.open_fast(bad_ver.view_of()) is .Err(.BadVersion)
+
+    let bad_v2_on_v1: Vec<u8> = r1.clone()
+    let bv2_sl = bad_v2_on_v1.items.slice_mut(0u64, bad_v2_on_v1.len())
+    wire.put_u16_le(mut bv2_sl, mext_off + 28u64, 2u16)
+    assert ContentPackView.open_fast(bad_v2_on_v1.view_of()) is .Err(.BadStride)
 
     let bad_stride: Vec<u8> = r1.clone()
     let bs_sl = bad_stride.items.slice_mut(0u64, bad_stride.len())
@@ -1288,6 +1293,211 @@ test "mext_mvbl_vanilla_block_light_roundtrip_merge_and_validation" {
     assert b_extra_new.set_vanilla_block_light("minecraft:blk_overflow", 5u8)
     let .Ok { value: r_extra_new } = ContentPackBuilder.finish_checked(move b_extra_new) else { assert false; return }
     assert merge_content_packs_keep_first([r_cap, r_extra_new]) is .Err(.InvalidInput { error: .TableOutOfBounds, .. })
+}
+
+test "mext_mvbl_v2_state_filter_cfg_key_merge_and_validation" {
+    assert VANILLA_BLOCK_LIGHT_VERSION_V2 == 2u32
+    assert STRIDE_VANILLA_BLOCK_LIGHT_V2 == 40u32
+    assert VANILLA_BLOCK_LIGHT_MAX_COUNT == 1024u64
+    assert VANILLA_BLOCK_LIGHT_MAX_COUNT_V2 == 8192u64
+    assert VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK == 64u64
+    assert VANILLA_BLOCK_LIGHT_MAX_FILTER_BYTES == 256u64
+    assert VANILLA_BLOCK_LIGHT_MAX_FILTER_PROPS == 32u64
+    assert VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES == 256u64
+
+    // Single plain set_vanilla_block_light_ex stays MVBL v1 (24 B).
+    let b_plain: ContentPackBuilder = ContentPackBuilder.new()
+    assert b_plain.set_vanilla_block_light_ex("minecraft:torchflower", "", 10u8, "")
+    let .Ok(r_plain) = b_plain.finish_checked() else { assert false; return }
+    let .Some(d_plain) = find_mext_dir_entry(r_plain.view_of(), VANILLA_BLOCK_LIGHT_MAGIC) else { assert false; return }
+    assert wire.get_u16_le(r_plain.view_of(), d_plain + 12u64).to_u32() == VANILLA_BLOCK_LIGHT_VERSION
+    let o_plain: u64 = wire.get_u32_le(r_plain.view_of(), d_plain + 4u64).to_u64()
+    assert wire.get_u32_le(r_plain.view_of(), o_plain + 8u64) == STRIDE_VANILLA_BLOCK_LIGHT
+
+    // set_vanilla_block_light replaces all prior entries for the same block and drops back to v1.
+    let b_rep: ContentPackBuilder = ContentPackBuilder.new()
+    assert b_rep.set_vanilla_block_light_ex("minecraft:torchflower_crop", "age=0", 3u8, "crop_young")
+    assert b_rep.set_vanilla_block_light_ex("minecraft:torchflower_crop", "age=1", 7u8, "crop_grown")
+    assert b_rep.set_vanilla_block_light("minecraft:torchflower_crop", 5u8)
+    let .Ok(r_rep) = b_rep.finish_checked() else { assert false; return }
+    let .Some(d_rep) = find_mext_dir_entry(r_rep.view_of(), VANILLA_BLOCK_LIGHT_MAGIC) else { assert false; return }
+    assert wire.get_u16_le(r_rep.view_of(), d_rep + 12u64).to_u32() == VANILLA_BLOCK_LIGHT_VERSION
+    let .Ok(v_rep) = ContentPackView.open(r_rep.view_of()) else { assert false; return }
+    assert v_rep.vanilla_block_light_count() == 1u32
+    assert v_rep.vanilla_block_light_for(r_rep.view_of(), id_hash_full("minecraft:torchflower_crop")) == .Some(5u8)
+
+    // Filter validation (valid & invalid).
+    assert is_valid_vanilla_block_light_filter("age=0")
+    assert is_valid_vanilla_block_light_filter("facing=north,lit=true")
+    assert is_valid_vanilla_block_light_filter("a_1=b_2,c=0")
+    let f32_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let fi: u64 = 0u64
+    while fi < 32u64 {
+        if fi > 0u64 { f32_buf.push_byte(',') }
+        f32_buf.push_byte('p')
+        f32_buf.push_u64(fi)
+        f32_buf.push_str("=1")
+        fi += 1u64
+    }
+    assert is_valid_vanilla_block_light_filter(f32_buf.view_of())
+    f32_buf.push_str(",p32=1")
+    assert !is_valid_vanilla_block_light_filter(f32_buf.view_of())
+    let f256: std.bytes.Bytes = std.bytes.Bytes.new()
+    f256.push_str("a=")
+    while f256.len() < 256u64 { f256.push_byte('x') }
+    assert is_valid_vanilla_block_light_filter(f256.view_of())
+    f256.push_byte('x')
+    assert !is_valid_vanilla_block_light_filter(f256.view_of())
+
+    let bad_filters: [str; 14] = [
+        "age", "age=", "=1", "age=1,", ",age=1", "age=1,,lit=true",
+        "age=1, lit=true", " age=1", "[age=1]", "Age=1", "age=True",
+        "age=1=2", "age=0,age=1", "age=1-2",
+    ]
+    let b_chk: ContentPackBuilder = ContentPackBuilder.new()
+    let bi: u64 = 0u64
+    while bi < bad_filters.len() {
+        assert !is_valid_vanilla_block_light_filter(bad_filters[bi])
+        assert !b_chk.set_vanilla_block_light_ex("minecraft:torchflower_crop", bad_filters[bi], 3u8, "")
+        bi += 1u64
+    }
+
+    // cfg_key validation (valid bare/scoped & invalid host-only/secret/reserved/ephemeral).
+    assert is_valid_vanilla_block_light_cfg_key("crop_light_grown")
+    assert is_valid_vanilla_block_light_cfg_key("cropLightGrown")
+    assert is_valid_vanilla_block_light_cfg_key("seeds_light")
+    assert is_valid_vanilla_block_light_cfg_key("glowing_torchflower.crop_light_grown")
+    assert is_valid_vanilla_block_light_cfg_key("glowing_torchflower.light.crop_grown")
+    assert !is_valid_vanilla_block_light_scoped_cfg_key("crop_light_grown")
+    assert is_valid_vanilla_block_light_scoped_cfg_key("glowing_torchflower.crop_light_grown")
+
+    let bad_keys: [str; 32] = [
+        "__secret", "marrow", "marrow.dev", "marrow-server-sync", "marrow-server-sync.x",
+        "minecraft.x", "c.x", "ui.vanilla_tags_mtag_hex", "ui.flag", "shader.x",
+        "agent.x", "runtime.x", "host.x", "game_dir", "game_dir.x",
+        "world_dir", "world_dir.x", "clot_path", "clot_path.0", "clot_path0.x",
+        "jei.search", "jei.open_category", "api_key", "myPassword", "gt.auth_token",
+        "gt.secret", "gt.seed_light", "gt.save_path", "gt.data_dir", "gt.__secret",
+        "con.x", "has space",
+    ]
+    let ki: u64 = 0u64
+    while ki < bad_keys.len() {
+        assert !is_valid_vanilla_block_light_cfg_key(bad_keys[ki])
+        assert !b_chk.set_vanilla_block_light_ex("minecraft:torchflower", "", 10u8, bad_keys[ki])
+        ki += 1u64
+    }
+    let raw_chk: Vec<u8> = ContentPackBuilder.finish(move b_chk)
+    assert (wire.get_u32_le(raw_chk.view_of(), 8u64) & CONTENT_FLAG_EXT_DIR) == 0u32
+
+    // MVBL v2 round-trip preserving registration order for multiple entries per block.
+    let b_v2: ContentPackBuilder = ContentPackBuilder.new()
+    assert b_v2.set_vanilla_block_light_ex("minecraft:torchflower_crop", "age=0", 3u8, "crop_light_young")
+    assert b_v2.set_vanilla_block_light_ex("minecraft:torchflower_crop", "age=1", 7u8, "crop_light_grown")
+    assert b_v2.set_vanilla_block_light_ex("minecraft:torchflower", "", 12u8, "flower_light")
+    assert b_v2.set_vanilla_block_light_ex("minecraft:torchflower", "", 9u8, "")
+    let .Ok(r_v2) = b_v2.finish_checked() else { assert false; return }
+    let sl_v2: [u8] = r_v2.view_of()
+    let .Some(d_v2) = find_mext_dir_entry(sl_v2, VANILLA_BLOCK_LIGHT_MAGIC) else { assert false; return }
+    assert wire.get_u16_le(sl_v2, d_v2 + 12u64).to_u32() == VANILLA_BLOCK_LIGHT_VERSION_V2
+    let o_v2: u64 = wire.get_u32_le(sl_v2, d_v2 + 4u64).to_u64()
+    assert wire.get_u32_le(sl_v2, o_v2 + 4u64) == 4u32
+    assert wire.get_u32_le(sl_v2, o_v2 + 8u64) == STRIDE_VANILLA_BLOCK_LIGHT_V2
+    assert wire.get_u32_le(sl_v2, o_v2 + 12u64) == VANILLA_BLOCK_LIGHT_VERSION_V2
+
+    let .Ok(vv2) = ContentPackView.open(sl_v2) else { assert false; return }
+    assert vv2.vanilla_block_light_count() == 4u32
+    let crop_h: u64 = id_hash_full("minecraft:torchflower_crop")
+    let tf_h: u64 = id_hash_full("minecraft:torchflower")
+    assert vv2.vanilla_block_light_for(sl_v2, crop_h) is .None
+    assert vv2.vanilla_block_light_for(sl_v2, tf_h) == .Some(9u8)
+    let crop_seen: u32 = 0u32
+    let ri: u32 = 0u32
+    while ri < 4u32 {
+        let .Some(d) = vv2.vanilla_block_light_at(sl_v2, ri) else { assert false; return }
+        if d.block_hash == crop_h {
+            if crop_seen == 0u32 {
+                assert d.light == 3u8
+                assert std.bytes.eq(vv2.read_str(sl_v2, d.filter_off, d.filter_len), "age=0")
+                assert std.bytes.eq(vv2.read_str(sl_v2, d.cfg_key_off, d.cfg_key_len), "crop_light_young")
+            } else {
+                assert d.light == 7u8
+                assert std.bytes.eq(vv2.read_str(sl_v2, d.filter_off, d.filter_len), "age=1")
+                assert std.bytes.eq(vv2.read_str(sl_v2, d.cfg_key_off, d.cfg_key_len), "crop_light_grown")
+            }
+            crop_seen += 1u32
+        }
+        ri += 1u32
+    }
+    assert crop_seen == 2u32
+
+    // Merge v1 + v2 promotes to v2 and appends v2 entries after v1.
+    let .Ok(rm) = merge_content_packs_strict([r_plain.clone(), r_v2.clone()]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(rm.view_of()) else { assert false; return }
+    assert vm.vanilla_block_light_count() == 5u32
+    assert vm.vanilla_block_light_for(rm.view_of(), tf_h) == .Some(9u8)
+
+    // Per-block cap: 64 + 64 across two blocks accepted; 65th on one block returns false.
+    let b_cap: ContentPackBuilder = ContentPackBuilder.new()
+    let ci: u64 = 0u64
+    while ci < VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK {
+        assert b_cap.set_vanilla_block_light_ex("minecraft:a", "age=${ci}", (ci % 16u64).to_u8(), "")
+        assert b_cap.set_vanilla_block_light_ex("minecraft:b", "age=${ci}", (ci % 16u64).to_u8(), "")
+        ci += 1u64
+    }
+    assert !b_cap.set_vanilla_block_light_ex("minecraft:a", "age=64", 1u8, "")
+    let .Ok(r_cap) = b_cap.finish_checked() else { assert false; return }
+    let .Ok(v_cap) = ContentPackView.open(r_cap.view_of()) else { assert false; return }
+    assert v_cap.vanilla_block_light_count() == 128u32
+
+    // Decoder rejects 65 consecutive entries for the same block_hash.
+    let .Some(d_cap) = find_mext_dir_entry(r_cap.view_of(), VANILLA_BLOCK_LIGHT_MAGIC) else { assert false; return }
+    let o_cap: u64 = wire.get_u32_le(r_cap.view_of(), d_cap + 4u64).to_u64()
+    let bad_cap: Vec<u8> = r_cap.clone()
+    let r0_off: u64 = o_cap + 16u64
+    let r64_off: u64 = r0_off + 64u64 * STRIDE_VANILLA_BLOCK_LIGHT_V2.to_u64()
+    let cpi: u64 = 0u64
+    while cpi < 16u64 {
+        bad_cap[r64_off + cpi] = r_cap[r0_off + cpi]
+        cpi += 1u64
+    }
+    assert ContentPackView.open_fast(bad_cap.view_of()) is .Err(.TableOutOfBounds)
+
+    // Decoder rejects corrupt v2 stride, inner version, non-zero empty span offset, and uppercase filter.
+    let bad_s2: Vec<u8> = r_v2.clone()
+    wire.put_u32_le(mut bad_s2, o_v2 + 8u64, STRIDE_VANILLA_BLOCK_LIGHT)
+    assert ContentPackView.open_fast(bad_s2.view_of()) is .Err(.BadStride)
+
+    let bad_iv: Vec<u8> = r_v2.clone()
+    wire.put_u32_le(mut bad_iv, o_v2 + 12u64, VANILLA_BLOCK_LIGHT_VERSION)
+    assert ContentPackView.open_fast(bad_iv.view_of()) is .Err(.BadVersion)
+
+    let empty_rec: u64 = 0u64
+    let filt_rec: u64 = 0u64
+    let si: u64 = 0u64
+    while si < 4u64 {
+        let rec: u64 = o_v2 + 16u64 + si * STRIDE_VANILLA_BLOCK_LIGHT_V2.to_u64()
+        if wire.get_u32_le(sl_v2, rec + 28u64) == 0u32 && wire.get_u32_le(sl_v2, rec + 36u64) == 0u32 {
+            empty_rec = rec
+        }
+        if wire.get_u32_le(sl_v2, rec + 28u64) > 0u32 && filt_rec == 0u64 {
+            filt_rec = rec
+        }
+        si += 1u64
+    }
+    assert empty_rec != 0u64 && filt_rec != 0u64
+    let bad_fo: Vec<u8> = r_v2.clone()
+    wire.put_u32_le(mut bad_fo, empty_rec + 24u64, 1u32)
+    assert ContentPackView.open_fast(bad_fo.view_of()) is .Err(.MalformedPacket)
+    let bad_ko: Vec<u8> = r_v2.clone()
+    wire.put_u32_le(mut bad_ko, empty_rec + 32u64, 1u32)
+    assert ContentPackView.open_fast(bad_ko.view_of()) is .Err(.MalformedPacket)
+
+    let pool_off: u64 = wire.get_u32_le(sl_v2, 24u64).to_u64()
+    let f_off: u64 = wire.get_u32_le(sl_v2, filt_rec + 24u64).to_u64()
+    let bad_fb: Vec<u8> = r_v2.clone()
+    bad_fb[pool_off + f_off] = 'A'
+    be_recompute_digest(mut bad_fb)
+    assert ContentPackView.open(bad_fb.view_of()) is .Err(.MalformedPacket)
 }
 
 test "MIT2 craft damage needs an item and preserves adjacent fields across versions and merge" {

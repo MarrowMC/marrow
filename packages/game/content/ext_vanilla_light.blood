@@ -1,26 +1,37 @@
 namespace content
 
-// Optional `MEXT` v1 sub-table `MVBL` v1: declarative vanilla block light-emission overrides.
+// Optional `MEXT` v1 sub-table `MVBL` v1/v2: declarative vanilla block light-emission overrides.
 //
 // Sub-table header (16 B, LE):
 //   0..4   magic    u32  "MVBL" (0x4C42564D)
-//   4..8   count    u32  0..=1024 (VANILLA_BLOCK_LIGHT_MAX_COUNT)
-//   8..12  stride   u32  24 (STRIDE_VANILLA_BLOCK_LIGHT)
-//   12..16 version  u32  1 (VANILLA_BLOCK_LIGHT_VERSION)
+//   4..8   count    u32  v1: 0..=1024; v2: 0..=8192 (at most 1024 distinct blocks, 64 per block)
+//   8..12  stride   u32  v1: 24 (STRIDE_VANILLA_BLOCK_LIGHT); v2: 40 (STRIDE_VANILLA_BLOCK_LIGHT_V2)
+//   12..16 version  u32  1 (VANILLA_BLOCK_LIGHT_VERSION) or 2 (VANILLA_BLOCK_LIGHT_VERSION_V2)
 //
-// Record layout (24 B, LE, sorted strictly ascending by unsigned `block_hash`):
-//   0..8   block_hash  u64  xxh64("minecraft:<path>", 0), non-zero, must match decoded string
-//   8..12  name_off    u32  byte offset of UTF-8 "minecraft:<path>" inside the MCNT string pool
-//   12..16 name_len    u32  byte length of UTF-8 "minecraft:<path>" (11..=256)
-//   16     light       u8   emitted block light level (0..=15)
-//   17     flags       u8   reserved (must be 0)
-//   18..20 reserved0   u16  reserved (must be 0)
-//   20..24 reserved1   u32  reserved (must be 0)
+// `MVBL` v1 record layout (24 B, LE, sorted strictly ascending by unsigned `block_hash`):
+//   0..8   block_hash   u64  xxh64("minecraft:<path>", 0), non-zero, must match decoded string
+//   8..12  name_off     u32  byte offset of UTF-8 "minecraft:<path>" inside the MCNT string pool
+//   12..16 name_len     u32  byte length of UTF-8 "minecraft:<path>" (11..=256)
+//   16     light        u8   emitted block light level (0..=15)
+//   17     flags        u8   reserved (must be 0)
+//   18..20 reserved0    u16  reserved (must be 0)
+//   20..24 reserved1    u32  reserved (must be 0)
+//
+// `MVBL` v2 record layout (40 B, LE, sorted non-decreasing by unsigned `block_hash`, preserving
+// registration order within each block; later matching entry wins; emitted only when at least one
+// record has a non-empty `state_filter`, non-empty `cfg_key`, or a block has 2+ entries):
+//   0..24  same as v1 (`light` is the default level when `cfg_key` is missing or invalid)
+//   24..28 filter_off   u32  string-pool offset of `state_filter` (`0` when `filter_len == 0`)
+//   28..32 filter_len   u32  ASCII byte length (`0` or `3..=256`, comma-separated `key=value`)
+//   32..36 cfg_key_off  u32  string-pool offset of `cfg_key` (`0` when `cfg_key_len == 0`)
+//   36..40 cfg_key_len  u32  UTF-8 byte length (`0` or `1..=256`; bare pre-export or `<mod_id>.<subkey>`)
 
 /// Minimum byte length of a valid `"minecraft:<path>"` identifier (`"minecraft:"` is 10 bytes plus 1 path byte).
 priv const VANILLA_BLOCK_LIGHT_MIN_ID_BYTES: u64 = 11u64
+priv const MVBL_MAX_CFG_KEY_DEPTH: u64 = 64u64
 
-/// Declarative light-emission override for a vanilla `minecraft:<path>` block stored in `MEXT`/`MVBL` v1 (`24` bytes).
+/// Declarative light-emission override for a vanilla `minecraft:<path>` block stored in
+/// `MEXT`/`MVBL` v1 (`24` bytes) or v2 (`40` bytes).
 @derive(Copy, Eq)
 pub struct VanillaBlockLightDef {
     /// `xxh64("minecraft:<path>", 0)` lookup key.
@@ -29,13 +40,23 @@ pub struct VanillaBlockLightDef {
     pub name_off: u32
     /// Byte length of UTF-8 `"minecraft:<path>"` inside the `MCNT` string pool.
     pub name_len: u32
-    /// Target block light emission level (`0..=15`).
+    /// Default or fixed target block light emission level (`0..=15`).
     pub light: u8
+    /// String-pool offset of the optional `key=value,...` state filter (`0` when empty or `MVBL` v1).
+    pub filter_off: u32
+    /// String-pool byte length of the optional `key=value,...` state filter (`0` when empty or `MVBL` v1).
+    pub filter_len: u32
+    /// String-pool offset of the optional integer config key (`0` when empty or `MVBL` v1).
+    pub cfg_key_off: u32
+    /// String-pool byte length of the optional integer config key (`0` when empty or `MVBL` v1).
+    pub cfg_key_len: u32
 }
 
 @derive(Copy)
 priv struct VanillaBlockLightEntry {
     pub seq: u64
+    pub has_filter: bool
+    pub has_cfg_key: bool
     pub def: VanillaBlockLightDef
 }
 
@@ -77,29 +98,411 @@ pub fn is_valid_vanilla_block_id(raw: [u8]) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn is_valid_vanilla_block_id_str(s: str) -> bool {
-    let n: u64 = s.len()
-    if n < VANILLA_BLOCK_LIGHT_MIN_ID_BYTES || n > VANILLA_BLOCK_LIGHT_MAX_ID_BYTES {
+    let raw: [u8] = s
+    is_valid_vanilla_block_id(raw)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_is_prop_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+/// Returns `true` when `raw` is a valid non-empty `MVBL` v2 block-state property filter.
+///
+/// Expects `1..=32` comma-separated `key=value` pairs (no surrounding brackets, at most `256`
+/// bytes total), where every `key` and `value` is non-empty lowercase ASCII matching Minecraft's
+/// `StateDefinition` pattern `[a-z0-9_]+`, with no whitespace, no trailing/double commas, and no
+/// duplicate property keys. Pass `""` to `set_vanilla_block_light_ex` to match every state.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_vanilla_block_light_filter(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n < 3u64 || n > VANILLA_BLOCK_LIGHT_MAX_FILTER_BYTES {
         return false
     }
-    if !s.starts_with("minecraft:") {
+    let key_starts: [u64; 32] = [0u64; 32]
+    let key_lens: [u64; 32] = [0u64; 32]
+    let count: u64 = 0u64
+    let cur: u64 = 0u64
+    while cur < n {
+        if count >= VANILLA_BLOCK_LIGHT_MAX_FILTER_PROPS {
+            return false
+        }
+        let k_start: u64 = cur
+        while cur < n && raw[cur] != '=' && raw[cur] != ',' {
+            if !mvbl_is_prop_byte(raw[cur]) {
+                return false
+            }
+            cur += 1u64
+        }
+        let k_len: u64 = cur - k_start
+        if k_len == 0u64 || cur >= n || raw[cur] != '=' {
+            return false
+        }
+        cur += 1u64
+        let v_start: u64 = cur
+        while cur < n && raw[cur] != ',' {
+            if !mvbl_is_prop_byte(raw[cur]) {
+                return false
+            }
+            cur += 1u64
+        }
+        if cur == v_start {
+            return false
+        }
+        let key_sl: [u8] = raw[k_start..k_start + k_len]
+        let pi: u64 = 0u64
+        while pi < count {
+            let ps: u64 = key_starts[pi]
+            let pl: u64 = key_lens[pi]
+            if pl == k_len && std.bytes.eq(raw[ps..ps + pl], key_sl) {
+                return false
+            }
+            pi += 1u64
+        }
+        key_starts[count] = k_start
+        key_lens[count] = k_len
+        count += 1u64
+        if cur < n {
+            // Trailing comma is invalid.
+            if cur + 1u64 >= n {
+                return false
+            }
+            cur += 1u64
+        }
+    }
+    count > 0u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_is_denied_mod_id(raw: [u8]) -> bool {
+    !mbap_is_valid_mod_id(raw)
+        || is_reserved_content_namespace(raw)
+        || std.bytes.eq(raw, "ui")
+        || std.bytes.eq(raw, "shader")
+        || std.bytes.eq(raw, "hud")
+        || std.bytes.eq(raw, "agent")
+        || std.bytes.eq(raw, "bloodstream")
+        || std.bytes.eq(raw, "vessel")
+        || std.bytes.eq(raw, "dev")
+        || std.bytes.eq(raw, "fuzz")
+        || std.bytes.eq(raw, "runtime")
+        || std.bytes.eq(raw, "host")
+        || std.bytes.eq(raw, "realms")
+        || std.bytes.eq(raw, "forge")
+        || std.bytes.eq(raw, "neoforge")
+        || std.bytes.eq(raw, "fabric")
+        || std.bytes.eq(raw, "quilt")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_is_secret_token(tok: [u8]) -> bool {
+    std.bytes.eq(tok, "secret") || std.bytes.eq(tok, "secrets")
+        || std.bytes.eq(tok, "token") || std.bytes.eq(tok, "tokens")
+        || std.bytes.eq(tok, "password") || std.bytes.eq(tok, "passwords")
+        || std.bytes.eq(tok, "passwd") || std.bytes.eq(tok, "passphrase")
+        || std.bytes.eq(tok, "pwd") || std.bytes.eq(tok, "apikey")
+        || std.bytes.eq(tok, "privatekey") || std.bytes.eq(tok, "privkey")
+        || std.bytes.eq(tok, "credential") || std.bytes.eq(tok, "credentials")
+        || std.bytes.eq(tok, "webhook") || std.bytes.eq(tok, "webhooks")
+        || std.bytes.eq(tok, "rcon") || std.bytes.eq(tok, "cookie")
+        || std.bytes.eq(tok, "cookies") || std.bytes.eq(tok, "jwt")
+        || std.bytes.eq(tok, "bearer") || std.bytes.eq(tok, "auth")
+        || std.bytes.eq(tok, "oauth") || std.bytes.eq(tok, "keystore")
+        || std.bytes.eq(tok, "dsn") || std.bytes.eq(tok, "jdbc")
+        || std.bytes.eq(tok, "pem") || std.bytes.eq(tok, "salt")
+        || std.bytes.eq(tok, "seed")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_contains_bytes(hay: [u8], needle: [u8]) -> bool {
+    let hn: u64 = hay.len()
+    let nn: u64 = needle.len()
+    if nn == 0u64 || nn > hn {
         return false
     }
-    let i: u64 = 10u64
+    let i: u64 = 0u64
+    let limit: u64 = hn - nn
+    while i <= limit {
+        if std.bytes.eq(hay[i..i + nn], needle) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_has_secret_phrase(compact: [u8]) -> bool {
+    mvbl_contains_bytes(compact, "secret")
+        || mvbl_contains_bytes(compact, "password")
+        || mvbl_contains_bytes(compact, "passwd")
+        || mvbl_contains_bytes(compact, "passphrase")
+        || mvbl_contains_bytes(compact, "apikey")
+        || mvbl_contains_bytes(compact, "privatekey")
+        || mvbl_contains_bytes(compact, "privkey")
+        || mvbl_contains_bytes(compact, "accesstoken")
+        || mvbl_contains_bytes(compact, "authtoken")
+        || mvbl_contains_bytes(compact, "refreshtoken")
+        || mvbl_contains_bytes(compact, "sessiontoken")
+        || mvbl_contains_bytes(compact, "bottoken")
+        || mvbl_contains_bytes(compact, "apitoken")
+        || mvbl_contains_bytes(compact, "dbpass")
+        || mvbl_contains_bytes(compact, "signingkey")
+        || mvbl_contains_bytes(compact, "encryptionkey")
+        || mvbl_contains_bytes(compact, "masterkey")
+        || mvbl_contains_bytes(compact, "hmackey")
+        || mvbl_contains_bytes(compact, "licensekey")
+        || mvbl_contains_bytes(compact, "keystore")
+        || mvbl_contains_bytes(compact, "databaseurl")
+        || mvbl_contains_bytes(compact, "dburl")
+        || mvbl_contains_bytes(compact, "connectionstring")
+        || mvbl_contains_bytes(compact, "webhook")
+        || mvbl_contains_bytes(compact, "credential")
+        || mvbl_contains_bytes(compact, "oauth")
+        || mvbl_contains_bytes(compact, "jdbc")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_is_ascii_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_is_ascii_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_is_ascii_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_ascii_lower(c: u8) -> u8 {
+    if mvbl_is_ascii_upper(c) { c + 32u8 } else { c }
+}
+
+/// Mirrors `VirtualPackV2.isSecretConfigSubkey` / `MarrowServerConfigSync.isSecretSubkey` so
+/// `MVBL` v2 config keys rejected from `MCS1` config sync fail closed at build time.
+@budget(max_heap_allocs: 0)
+priv fn mvbl_is_secret_subkey(sub: [u8]) -> bool {
+    let n: u64 = sub.len()
+    if n == 0u64 || n > VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES {
+        return false
+    }
+    let compact: [u8; 256] = [0u8; 256]
+    let clen: u64 = 0u64
+    let tok_start: u64 = 0u64
+    let tok_len: u64 = 0u64
+    let last_start: u64 = 0u64
+    let last_len: u64 = 0u64
+    let i: u64 = 0u64
     while i < n {
-        let c: u8 = s.byte(i)
-        if !is_mc_ns_byte(c) && c != '/' {
+        let c: u8 = sub[i]
+        if c == '.' || c == '_' || c == '-' || c == '/' {
+            if tok_len > 0u64 {
+                if mvbl_is_secret_token(compact[tok_start..tok_start + tok_len]) {
+                    return true
+                }
+                last_start = tok_start
+                last_len = tok_len
+                tok_start = clen
+                tok_len = 0u64
+            }
+            i += 1u64
+            continue
+        }
+        if tok_len > 0u64 && mvbl_is_ascii_upper(c) {
+            let prev: u8 = sub[i - 1u64]
+            let lower_or_digit: bool = mvbl_is_ascii_lower(prev) || mvbl_is_ascii_digit(prev)
+            let acronym_end: bool = mvbl_is_ascii_upper(prev) && i + 1u64 < n && mvbl_is_ascii_lower(sub[i + 1u64])
+            if lower_or_digit || acronym_end {
+                if mvbl_is_secret_token(compact[tok_start..tok_start + tok_len]) {
+                    return true
+                }
+                last_start = tok_start
+                last_len = tok_len
+                tok_start = clen
+                tok_len = 0u64
+            }
+        }
+        compact[clen] = mvbl_ascii_lower(c)
+        clen += 1u64
+        tok_len += 1u64
+        i += 1u64
+    }
+    if tok_len > 0u64 {
+        if mvbl_is_secret_token(compact[tok_start..tok_start + tok_len]) {
+            return true
+        }
+        last_start = tok_start
+        last_len = tok_len
+    }
+    if last_len == 0u64 {
+        return false
+    }
+    let last: [u8] = compact[last_start..last_start + last_len]
+    if std.bytes.eq(last, "path") || std.bytes.eq(last, "dir") {
+        return true
+    }
+    mvbl_has_secret_phrase(compact[0u64..clen])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_is_valid_bare_cfg_key(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n == 0u64 || n > VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES || !std.bytes.is_valid_utf8(raw) {
+        return false
+    }
+    if n >= 2u64 && raw[0u64] == '_' && raw[1u64] == '_' {
+        return false
+    }
+    if std.bytes.eq(raw, "marrow")
+        || std.bytes.eq(raw, "marrow-server-sync")
+        || std.bytes.eq(raw, "game_dir")
+        || std.bytes.eq(raw, "world_dir")
+        || mbap_starts_with(raw, "clot_path")
+        || mbap_is_denied_cfg_key(raw)
+    {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = raw[i]
+        if c == '.' || c <= 0x20u8 || c == 0x7Fu8 {
+            return false
+        }
+        if c == 0xC2u8 && i + 1u64 < n && raw[i + 1u64] >= 0x80u8 && raw[i + 1u64] <= 0x9Fu8 {
+            return false
+        }
+        if c == 0xEFu8 && i + 2u64 < n && raw[i + 1u64] == 0xBBu8 && raw[i + 2u64] == 0xBFu8 {
+            return false
+        }
+        if c == '=' || c == ':' || c == '"' || c == '[' || c == ']' || c == '\\' || c == '#' || c == ';' {
+            return false
+        }
+        if c == '/' && i + 1u64 < n && raw[i + 1u64] == '/' {
             return false
         }
         i += 1u64
     }
-    true
+    !mvbl_is_secret_subkey(raw)
 }
 
-priv fn upsert_vanilla_block_light(
+/// Returns `true` when `raw` is a valid scoped `MVBL` v2 config key (`"<mod_id>.<subkey>"`).
+///
+/// Rejects reserved, host-only, and denied overlay `mod_id` prefixes, `ui.vanilla_*`, `clot_path*`,
+/// shared ephemeral `jei.*` keys, `__*` ephemeral subkeys, and secret-like subkeys.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_vanilla_block_light_scoped_cfg_key(raw: [u8]) -> bool {
+    if !is_valid_block_anim_particle_cfg_key(raw) {
+        return false
+    }
+    let n: u64 = raw.len()
+    let dot: u64 = 0u64
+    while dot < n && raw[dot] != '.' {
+        dot += 1u64
+    }
+    if dot == 0u64 || dot + 1u64 >= n {
+        return false
+    }
+    if mvbl_is_denied_mod_id(raw[0u64..dot]) {
+        return false
+    }
+    let sub: [u8] = raw[dot + 1u64..n]
+    let depth: u64 = 1u64
+    let i: u64 = 0u64
+    while i < sub.len() {
+        if sub[i] == '.' {
+            depth += 1u64
+            if depth > MVBL_MAX_CFG_KEY_DEPTH {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    !mvbl_is_secret_subkey(sub)
+}
+
+/// Returns `true` when `raw` is a valid non-empty `MVBL` v2 config key accepted by
+/// `ContentPackBuilder.set_vanilla_block_light_ex`: either a bare key without dots (such as
+/// `"crop_light_grown"`, scoped to `"<mod_id>.crop_light_grown"` by `marrow export-content`,
+/// `marrow pack`, and `marrow fuse`) or an already-scoped `"<mod_id>.<subkey>"` key.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_vanilla_block_light_cfg_key(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n == 0u64 || n > VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if raw[i] == '.' {
+            return is_valid_vanilla_block_light_scoped_cfg_key(raw)
+        }
+        i += 1u64
+    }
+    mvbl_is_valid_bare_cfg_key(raw)
+}
+
+priv fn mvbl_count_for_block(entries: [VanillaBlockLightEntry], h: u64) -> u64 {
+    let cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].def.block_hash == h {
+            cnt += 1u64
+        }
+        i += 1u64
+    }
+    cnt
+}
+
+priv fn mvbl_count_distinct_blocks(entries: [VanillaBlockLightEntry]) -> u64 {
+    let n: u64 = entries.len()
+    if n == 0u64 {
+        return 0u64
+    }
+    let seen: Set<u64> = Set.new<u64>()
+    let i: u64 = 0u64
+    while i < n {
+        let _ = seen.insert(entries[i].def.block_hash)
+        i += 1u64
+    }
+    seen.len()
+}
+
+priv fn mvbl_can_add_new_block(entries: [VanillaBlockLightEntry]) -> bool {
+    if entries.len() < VANILLA_BLOCK_LIGHT_MAX_COUNT {
+        return true
+    }
+    mvbl_count_distinct_blocks(entries) < VANILLA_BLOCK_LIGHT_MAX_COUNT
+}
+
+priv fn mvbl_push_entry(
+    mut b: ContentPackBuilder,
+    h: u64,
+    block_id: str,
+    state_filter: str,
+    light: u8,
+    cfg_key: str,
+) {
+    let sid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, block_id)
+    let fid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, state_filter)
+    let kid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, cfg_key)
+    b.vanilla_block_lights.push(VanillaBlockLightEntry {
+        seq: b.vanilla_block_lights.len()
+        has_filter: state_filter.len() > 0u64
+        has_cfg_key: cfg_key.len() > 0u64
+        def: VanillaBlockLightDef {
+            block_hash: h
+            name_off: sid
+            name_len: 0u32
+            light: light
+            filter_off: fid
+            filter_len: 0u32
+            cfg_key_off: kid
+            cfg_key_len: 0u32
+        }
+    })
+}
+
+priv fn replace_vanilla_block_light_plain(
     mut b: ContentPackBuilder,
     block_id: str,
     light: u8,
-    keep_higher: bool,
 ) -> bool {
     if light > VANILLA_BLOCK_LIGHT_MAX || !is_valid_vanilla_block_id_str(block_id) {
         return false
@@ -108,29 +511,82 @@ priv fn upsert_vanilla_block_light(
     if h == 0u64 {
         return false
     }
+    let existing: u64 = mvbl_count_for_block(b.vanilla_block_lights.view_of(), h)
+    if existing == 0u64 {
+        if !mvbl_can_add_new_block(b.vanilla_block_lights.view_of())
+            || b.vanilla_block_lights.len() >= VANILLA_BLOCK_LIGHT_MAX_COUNT_V2
+        {
+            return false
+        }
+        mvbl_push_entry(mut b, h, block_id, "", light, "")
+        return true
+    }
+    if existing == 1u64 {
+        let i: u64 = 0u64
+        while i < b.vanilla_block_lights.len() {
+            if b.vanilla_block_lights[i].def.block_hash == h {
+                let empty_id: u32 = intern_string(mut b.pool_strs, mut b.pool_map, "")
+                b.vanilla_block_lights[i].has_filter = false
+                b.vanilla_block_lights[i].has_cfg_key = false
+                b.vanilla_block_lights[i].def.light = light
+                b.vanilla_block_lights[i].def.filter_off = empty_id
+                b.vanilla_block_lights[i].def.filter_len = 0u32
+                b.vanilla_block_lights[i].def.cfg_key_off = empty_id
+                b.vanilla_block_lights[i].def.cfg_key_len = 0u32
+                return true
+            }
+            i += 1u64
+        }
+    }
+    let kept: Vec<VanillaBlockLightEntry> = Vec.with_capacity<VanillaBlockLightEntry>(
+        b.vanilla_block_lights.len() - existing + 1u64,
+    )
     let i: u64 = 0u64
     while i < b.vanilla_block_lights.len() {
-        if b.vanilla_block_lights[i].def.block_hash == h {
-            if !keep_higher || light > b.vanilla_block_lights[i].def.light {
-                b.vanilla_block_lights[i].def.light = light
-            }
-            return true
+        if b.vanilla_block_lights[i].def.block_hash != h {
+            kept.push(b.vanilla_block_lights[i])
         }
         i += 1u64
     }
-    if b.vanilla_block_lights.len() >= VANILLA_BLOCK_LIGHT_MAX_COUNT {
+    b.vanilla_block_lights = move kept
+    mvbl_push_entry(mut b, h, block_id, "", light, "")
+    true
+}
+
+priv fn append_vanilla_block_light_ex(
+    mut b: ContentPackBuilder,
+    block_id: str,
+    state_filter: str,
+    light: u8,
+    cfg_key: str,
+) -> bool {
+    if light > VANILLA_BLOCK_LIGHT_MAX || !is_valid_vanilla_block_id_str(block_id) {
         return false
     }
-    let sid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, block_id)
-    b.vanilla_block_lights.push(VanillaBlockLightEntry {
-        seq: b.vanilla_block_lights.len()
-        def: VanillaBlockLightDef {
-            block_hash: h
-            name_off: sid
-            name_len: 0u32
-            light: light
+    let f_raw: [u8] = state_filter
+    if f_raw.len() > 0u64 && !is_valid_vanilla_block_light_filter(f_raw) {
+        return false
+    }
+    let k_raw: [u8] = cfg_key
+    if k_raw.len() > 0u64 && !is_valid_vanilla_block_light_cfg_key(k_raw) {
+        return false
+    }
+    let h: u64 = id_hash_full(block_id)
+    if h == 0u64 {
+        return false
+    }
+    if b.vanilla_block_lights.len() >= VANILLA_BLOCK_LIGHT_MAX_COUNT_V2 {
+        return false
+    }
+    let existing: u64 = mvbl_count_for_block(b.vanilla_block_lights.view_of(), h)
+    if existing == 0u64 {
+        if !mvbl_can_add_new_block(b.vanilla_block_lights.view_of()) {
+            return false
         }
-    })
+    } else if existing >= VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK {
+        return false
+    }
+    mvbl_push_entry(mut b, h, block_id, state_filter, light, cfg_key)
     true
 }
 
@@ -140,14 +596,47 @@ priv fn upsert_vanilla_block_light(
 /// distinct blocks per pack). Returns `false` and leaves the builder unchanged when `light > 15`,
 /// `block_id` is not a valid lowercase `"minecraft:<path>"` identifier (up to `256` bytes), or the
 /// `1024`-block cap is already full. Calling this again for the same block in one builder replaces
-/// the earlier value without consuming another slot; when merging multiple packs, the higher light
-/// value wins.
+/// all earlier entries for that block without consuming another slot; when merging two plain
+/// unfiltered, unconfigured entries across packs, the higher light value wins.
 pub fn ContentPackBuilder.set_vanilla_block_light(
     mut b: ContentPackBuilder,
     block_id: str,
     light: u8,
 ) -> bool {
-    upsert_vanilla_block_light(mut b, block_id, light, false)
+    replace_vanilla_block_light_plain(mut b, block_id, light)
+}
+
+/// Appends a vanilla `minecraft:<path>` block light-emission override (`0..=15`) with an optional
+/// block-state property filter and optional integer config key (`MEXT`/`MVBL` v2, `40` bytes/record).
+///
+/// - `state_filter`: `""` matches every state of `block_id`. Otherwise pass `1..=32` comma-separated
+///   `key=value` pairs matching `block_state_id` (for example `"age=1"` or `"facing=north,lit=true"`,
+///   strictly lowercase `[a-z0-9_]+`, no brackets, whitespace, or duplicate keys, at most `256` bytes).
+///   On the host, an unknown property or invalid value for that block warns once and matches zero states.
+/// - `cfg_key`: `""` uses the fixed `level`. Otherwise pass a bare key (such as `"crop_light_grown"`)
+///   or a key prefixed with your mod's `id` (required for sectioned `.bcfg` keys such as
+///   `"mymod.light.crop_grown"`). `marrow export-content`, `marrow pack`, and `marrow fuse` scope bare
+///   keys and declared extra `namespaces` prefixes to `"<mod_id>."` and reject unowned prefixes.
+///   Reserved, host-only, `__*`, `ui.vanilla_*`, `marrow.*`, `clot_path*`, shared ephemeral `jei.*`,
+///   and secret-like keys are rejected. On world load (and `/marrow config reload`), the host reads
+///   the integer from `config/<mod_id>.bcfg`, clamps it to `0..=15`, and falls back to `level` when
+///   missing or non-integer (warning once on malformed values). Servers sync values to remote Marrow
+///   clients over `marrow:cfg_sync` (`MCS1`), so do not list `cfg_key` in `client_config`.
+/// - Multiple entries for the same block are kept in registration order (up to
+///   `VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK` = `64` per block, `1024` distinct blocks, and
+///   `VANILLA_BLOCK_LIGHT_MAX_COUNT_V2` = `8192` total), and a later matching entry wins.
+///   `MVBL` v2 is emitted only when a non-empty `state_filter`, non-empty `cfg_key`, or multiple
+///   entries for the same block are present.
+///
+/// Returns `false` and leaves the builder unchanged on invalid arguments or when a cap is reached.
+pub fn ContentPackBuilder.set_vanilla_block_light_ex(
+    mut b: ContentPackBuilder,
+    block_id: str,
+    state_filter: str,
+    level: u8,
+    cfg_key: str,
+) -> bool {
+    append_vanilla_block_light_ex(mut b, block_id, state_filter, level, cfg_key)
 }
 
 priv fn append_mvbl_subtable(
@@ -160,12 +649,14 @@ priv fn append_mvbl_subtable(
     if n == 0u64 {
         return .Ok(.None)
     }
-    if n > VANILLA_BLOCK_LIGHT_MAX_COUNT {
+    if n > VANILLA_BLOCK_LIGHT_MAX_COUNT_V2 {
         return .Err(.TableOutOfBounds)
     }
+    let any_v2: bool = false
     let i: u64 = 0u64
     while i < n {
-        let d: VanillaBlockLightDef = b.vanilla_block_lights[i].def
+        let entry: VanillaBlockLightEntry = b.vanilla_block_lights[i]
+        let d: VanillaBlockLightDef = entry.def
         if d.block_hash == 0u64 || d.light > VANILLA_BLOCK_LIGHT_MAX {
             return .Err(.MalformedPacket)
         }
@@ -179,8 +670,37 @@ priv fn append_mvbl_subtable(
         if !is_valid_vanilla_block_id(id_bytes) || std.hash.xxh64(id_bytes, 0u64) != d.block_hash {
             return .Err(.MalformedPacket)
         }
+        let fs: StrSpan = resolve_span(spans, d.filter_off)
+        if entry.has_filter || fs.len > 0u32 {
+            let fo: u64 = fs.off.to_u64()
+            let fl: u64 = fs.len.to_u64()
+            if fl == 0u64 || fo > pool_view.len() || fl > pool_view.len() - fo {
+                return .Err(.MalformedPacket)
+            }
+            if !is_valid_vanilla_block_light_filter(pool_view[fo..fo + fl]) {
+                return .Err(.MalformedPacket)
+            }
+            any_v2 = true
+        }
+        let ks: StrSpan = resolve_span(spans, d.cfg_key_off)
+        if entry.has_cfg_key || ks.len > 0u32 {
+            let ko: u64 = ks.off.to_u64()
+            let kl: u64 = ks.len.to_u64()
+            if kl == 0u64 || ko > pool_view.len() || kl > pool_view.len() - ko {
+                return .Err(.MalformedPacket)
+            }
+            if !is_valid_vanilla_block_light_cfg_key(pool_view[ko..ko + kl]) {
+                return .Err(.MalformedPacket)
+            }
+            any_v2 = true
+        }
+        b.vanilla_block_lights[i].seq = i
         b.vanilla_block_lights[i].def.name_off = sp.off
         b.vanilla_block_lights[i].def.name_len = sp.len
+        b.vanilla_block_lights[i].def.filter_off = if fs.len > 0u32 { fs.off } else { 0u32 }
+        b.vanilla_block_lights[i].def.filter_len = fs.len
+        b.vanilla_block_lights[i].def.cfg_key_off = if ks.len > 0u32 { ks.off } else { 0u32 }
+        b.vanilla_block_lights[i].def.cfg_key_len = ks.len
         i += 1u64
     }
     if n > 1u64 {
@@ -193,37 +713,53 @@ priv fn append_mvbl_subtable(
             else { .Equal }
         })
     }
-    let uniq: Vec<VanillaBlockLightDef> = Vec.with_capacity<VanillaBlockLightDef>(n)
+    let distinct: u64 = 0u64
+    let run: u64 = 0u64
+    let prev_h: u64 = 0u64
     i = 0u64
     while i < n {
-        let d: VanillaBlockLightDef = b.vanilla_block_lights[i].def
-        if uniq.len() == 0u64 || uniq[uniq.len() - 1u64].block_hash != d.block_hash {
-            uniq.push(d)
+        let h: u64 = b.vanilla_block_lights[i].def.block_hash
+        if i > 0u64 && h == prev_h {
+            run += 1u64
+            any_v2 = true
+            if run > VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK {
+                return .Err(.TableOutOfBounds)
+            }
         } else {
-            let last: u64 = uniq.len() - 1u64
-            if d.light > uniq[last].light {
-                uniq[last].light = d.light
+            run = 1u64
+            distinct += 1u64
+            if distinct > VANILLA_BLOCK_LIGHT_MAX_COUNT {
+                return .Err(.TableOutOfBounds)
             }
         }
+        prev_h = h
         i += 1u64
     }
+    let out_stride: u32 = if any_v2 { STRIDE_VANILLA_BLOCK_LIGHT_V2 } else { STRIDE_VANILLA_BLOCK_LIGHT }
+    let out_ver: u32 = if any_v2 { VANILLA_BLOCK_LIGHT_VERSION_V2 } else { VANILLA_BLOCK_LIGHT_VERSION }
     pad_8(mut out)
     let start: u64 = out.len()
     if start > MCNT_U32_MAX_U64 {
         return .Err(.TableOutOfBounds)
     }
     out.push_u32_le(VANILLA_BLOCK_LIGHT_MAGIC)
-    out.push_u32_le(uniq.len().to_u32())
-    out.push_u32_le(STRIDE_VANILLA_BLOCK_LIGHT)
-    out.push_u32_le(VANILLA_BLOCK_LIGHT_VERSION)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(out_stride)
+    out.push_u32_le(out_ver)
     i = 0u64
-    while i < uniq.len() {
-        let d: VanillaBlockLightDef = uniq[i]
+    while i < n {
+        let d: VanillaBlockLightDef = b.vanilla_block_lights[i].def
         push_rec_head(mut out, d.block_hash, d.name_off, d.name_len)
         out.push_byte(d.light)
         out.push_byte(0u8)
         out.push_u16_le(0u16)
         out.push_u32_le(0u32)
+        if any_v2 {
+            out.push_u32_le(d.filter_off)
+            out.push_u32_le(d.filter_len)
+            out.push_u32_le(d.cfg_key_off)
+            out.push_u32_le(d.cfg_key_len)
+        }
         i += 1u64
     }
     let len: u64 = out.len() - start
@@ -234,7 +770,7 @@ priv fn append_mvbl_subtable(
         tag_magic: VANILLA_BLOCK_LIGHT_MAGIC
         off: start.to_u32()
         len: len.to_u32()
-        version: VANILLA_BLOCK_LIGHT_VERSION.to_u16()
+        version: out_ver.to_u16()
         flags: 0u16
     }))
 }
@@ -248,13 +784,39 @@ priv fn validate_mext_vanilla_light_body(
     if !spans.has_mvbl {
         return .Ok(())
     }
+    let is_v2: bool = spans.mvbl.stride == STRIDE_VANILLA_BLOCK_LIGHT_V2.to_u64()
     let prev_h: u64 = 0u64
+    let run: u64 = 0u64
+    let distinct: u64 = 0u64
     let i: u64 = 0u64
     while i < spans.mvbl.count {
         let rec: u64 = spans.mvbl.off + i * spans.mvbl.stride
         let h: u64 = wire.get_u64_le(raw, rec)
-        if h == 0u64 || (i > 0u64 && h <= prev_h) {
+        if h == 0u64 {
             return .Err(.TableOutOfBounds)
+        }
+        if i > 0u64 {
+            if h < prev_h {
+                return .Err(.TableOutOfBounds)
+            }
+            if h == prev_h {
+                if !is_v2 {
+                    return .Err(.TableOutOfBounds)
+                }
+                run += 1u64
+                if run > VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK {
+                    return .Err(.TableOutOfBounds)
+                }
+            } else {
+                run = 1u64
+                distinct += 1u64
+                if distinct > VANILLA_BLOCK_LIGHT_MAX_COUNT {
+                    return .Err(.TableOutOfBounds)
+                }
+            }
+        } else {
+            run = 1u64
+            distinct = 1u64
         }
         let noff: u64 = wire.get_u32_le(raw, rec + 8u64).to_u64()
         let nlen: u64 = wire.get_u32_le(raw, rec + 12u64).to_u64()
@@ -275,10 +837,57 @@ priv fn validate_mext_vanilla_light_body(
         if light > VANILLA_BLOCK_LIGHT_MAX || flags != 0u8 || rsv0 != 0u16 || rsv1 != 0u32 {
             return .Err(.MalformedPacket)
         }
+        if is_v2 {
+            let foff: u64 = wire.get_u32_le(raw, rec + 24u64).to_u64()
+            let flen: u64 = wire.get_u32_le(raw, rec + 28u64).to_u64()
+            if flen > 0u64 {
+                if flen > VANILLA_BLOCK_LIGHT_MAX_FILTER_BYTES {
+                    return .Err(.MalformedPacket)
+                }
+                if check_pool_span(raw, po, pl, foff, flen) is .Err(e) {
+                    return .Err(e)
+                }
+                if !is_valid_vanilla_block_light_filter(raw[po + foff..po + foff + flen]) {
+                    return .Err(.MalformedPacket)
+                }
+            } else if foff != 0u64 {
+                return .Err(.MalformedPacket)
+            }
+            let koff: u64 = wire.get_u32_le(raw, rec + 32u64).to_u64()
+            let klen: u64 = wire.get_u32_le(raw, rec + 36u64).to_u64()
+            if klen > 0u64 {
+                if klen > VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES {
+                    return .Err(.MalformedPacket)
+                }
+                if check_pool_span(raw, po, pl, koff, klen) is .Err(e) {
+                    return .Err(e)
+                }
+                if !is_valid_vanilla_block_light_cfg_key(raw[po + koff..po + koff + klen]) {
+                    return .Err(.MalformedPacket)
+                }
+            } else if koff != 0u64 {
+                return .Err(.MalformedPacket)
+            }
+        }
         prev_h = h
         i += 1u64
     }
     .Ok(())
+}
+
+priv fn mvbl_find_sole_plain_idx(entries: [VanillaBlockLightEntry], h: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].def.block_hash == h {
+            if found is .Some(_) || entries[i].has_filter || entries[i].has_cfg_key {
+                return .None
+            }
+            found = .Some(i)
+        }
+        i += 1u64
+    }
+    found
 }
 
 priv fn merge_mext_vanilla_light_table(
@@ -292,24 +901,60 @@ priv fn merge_mext_vanilla_light_table(
     let n: u32 = view.vanilla_block_light_count()
     let i: u32 = 0u32
     while i < n {
-        if view.vanilla_block_light_at(raw, i) is .Some(d) {
-            let id_bytes: [u8] = view.read_str(raw, d.name_off, d.name_len)
-            let id_s: str = try { std.text.from_utf8_slice(id_bytes)? } catch { std.Malformed { .. } => "" }
-            if !is_valid_vanilla_block_id_str(id_s) || d.light > VANILLA_BLOCK_LIGHT_MAX {
-                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
-            }
-            if !upsert_vanilla_block_light(mut b, id_s, d.light, true) {
-                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
-            }
-            while counted_texts < b.pool_strs.len() {
-                text_bytes += b.pool_strs[counted_texts].len()
-                counted_texts += 1u64
-            }
-            if text_bytes > view.str_pool_len.to_u64() {
-                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+        let .Some(first) = view.vanilla_block_light_at(raw, i) else {
+            i += 1u32
+            continue
+        }
+        let j: u32 = i + 1u32
+        while j < n {
+            let .Some(next) = view.vanilla_block_light_at(raw, j) else { break }
+            if next.block_hash != first.block_hash { break }
+            j += 1u32
+        }
+        let in_single_plain: bool = (j - i) == 1u32 && first.filter_len == 0u32 && first.cfg_key_len == 0u32
+        if in_single_plain {
+            if mvbl_find_sole_plain_idx(b.vanilla_block_lights.view_of(), first.block_hash) is .Some(cur_idx) {
+                if first.light > VANILLA_BLOCK_LIGHT_MAX {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+                }
+                if first.light > b.vanilla_block_lights[cur_idx].def.light {
+                    b.vanilla_block_lights[cur_idx].def.light = first.light
+                }
+                i = j
+                continue
             }
         }
-        i += 1u32
+        let k: u32 = i
+        while k < j {
+            if view.vanilla_block_light_at(raw, k) is .Some(d) {
+                let id_bytes: [u8] = view.read_str(raw, d.name_off, d.name_len)
+                let id_s: str = try { std.text.from_utf8_slice(id_bytes)? } catch { std.Malformed { .. } => "" }
+                if !is_valid_vanilla_block_id_str(id_s) || d.light > VANILLA_BLOCK_LIGHT_MAX {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+                }
+                let f_s: str = mext_read_opt_str(view, raw, d.filter_off, d.filter_len)
+                let k_s: str = mext_read_opt_str(view, raw, d.cfg_key_off, d.cfg_key_len)
+                let f_raw: [u8] = f_s
+                let k_raw: [u8] = k_s
+                if (d.filter_len > 0u32 && !is_valid_vanilla_block_light_filter(f_raw))
+                    || (d.cfg_key_len > 0u32 && !is_valid_vanilla_block_light_cfg_key(k_raw))
+                {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+                }
+                if !append_vanilla_block_light_ex(mut b, id_s, f_s, d.light, k_s) {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+                }
+                while counted_texts < b.pool_strs.len() {
+                    text_bytes += b.pool_strs[counted_texts].len()
+                    counted_texts += 1u64
+                }
+                if text_bytes > view.str_pool_len.to_u64() {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+                }
+            }
+            k += 1u32
+        }
+        i = j
     }
     .Ok(())
 }
@@ -331,39 +976,57 @@ pub fn ContentPackView.vanilla_block_light_at(
     if i >= v.vanilla_block_lights.count || raw.len() < v.total_bytes {
         return .None
     }
+    let is_v2: bool = v.vanilla_block_lights.stride == STRIDE_VANILLA_BLOCK_LIGHT_V2.to_u64()
     let at: u64 = v.vanilla_block_lights.off + i * v.vanilla_block_lights.stride
     .Some(VanillaBlockLightDef {
         block_hash: wire.get_u64_le(raw, at)
         name_off: wire.get_u32_le(raw, at + 8u64)
         name_len: wire.get_u32_le(raw, at + 12u64)
         light: raw[at + 16u64]
+        filter_off: if is_v2 { wire.get_u32_le(raw, at + 24u64) } else { 0u32 }
+        filter_len: if is_v2 { wire.get_u32_le(raw, at + 28u64) } else { 0u32 }
+        cfg_key_off: if is_v2 { wire.get_u32_le(raw, at + 32u64) } else { 0u32 }
+        cfg_key_len: if is_v2 { wire.get_u32_le(raw, at + 36u64) } else { 0u32 }
     })
 }
 
-/// Looks up the overridden light level (`0..=15`) for `block_hash` in `MEXT`/`MVBL` via binary search.
+/// Looks up the last unfiltered default light level (`0..=15`) for `block_hash` in `MEXT`/`MVBL`
+/// via binary search. Returns `.None` when absent or when only state-filtered entries exist.
 @budget(max_heap_allocs: 0)
 pub fn ContentPackView.vanilla_block_light_for(
     v: ContentPackView,
     raw: [u8],
     block_hash: u64,
 ) -> Option<u8> {
-    if v.vanilla_block_lights.count == 0u64 || raw.len() < v.total_bytes || block_hash == 0u64 {
+    let cnt: u64 = v.vanilla_block_lights.count
+    if cnt == 0u64 || raw.len() < v.total_bytes || block_hash == 0u64 {
         return .None
     }
+    let stride: u64 = v.vanilla_block_lights.stride
+    let is_v2: bool = stride == STRIDE_VANILLA_BLOCK_LIGHT_V2.to_u64()
     let lo: u64 = 0u64
-    let hi: u64 = v.vanilla_block_lights.count
+    let hi: u64 = cnt
     while lo < hi {
         let mid: u64 = lo + (hi - lo) / 2u64
-        let at: u64 = v.vanilla_block_lights.off + mid * v.vanilla_block_lights.stride
-        let h: u64 = wire.get_u64_le(raw, at)
-        if h == block_hash {
-            return .Some(raw[at + 16u64])
-        }
+        let h: u64 = wire.get_u64_le(raw, v.vanilla_block_lights.off + mid * stride)
         if h < block_hash {
             lo = mid + 1u64
         } else {
             hi = mid
         }
     }
-    .None
+    let found: Option<u8> = .None
+    let i: u64 = lo
+    while i < cnt {
+        let at: u64 = v.vanilla_block_lights.off + i * stride
+        if wire.get_u64_le(raw, at) != block_hash {
+            break
+        }
+        let flen: u32 = if is_v2 { wire.get_u32_le(raw, at + 28u64) } else { 0u32 }
+        if flen == 0u32 {
+            found = .Some(raw[at + 16u64])
+        }
+        i += 1u64
+    }
+    found
 }

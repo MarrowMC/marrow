@@ -2251,18 +2251,41 @@ priv fn vd_check_mext_subtables(
     }
     total_recs += vpc.to_u64()
 
-    // MVBL (vanilla block light overrides: intentionally targets minecraft:<path>,
-    // 11..=256 bytes, light in 0..=15, zeroed reserved bytes; higher-light-wins on merge).
+    // MVBL v1/v2 (vanilla block light overrides: intentionally targets minecraft:<path>,
+    // 11..=256 bytes, light in 0..=15, zeroed reserved bytes; v2 adds state_filter, cfg_key,
+    // and up to 64 entries per block / 8192 total across at most 1024 distinct blocks).
     let vlc: u32 = view.vanilla_block_light_count()
-    if vlc.to_u64() > VANILLA_BLOCK_LIGHT_MAX_COUNT {
-        return .Err("MVBL record count ${vlc} exceeds limit of ${VANILLA_BLOCK_LIGHT_MAX_COUNT}")
+    let vl_is_v2: bool = view.vanilla_block_lights.stride == STRIDE_VANILLA_BLOCK_LIGHT_V2.to_u64()
+    let vl_max: u64 = if vl_is_v2 { VANILLA_BLOCK_LIGHT_MAX_COUNT_V2 } else { VANILLA_BLOCK_LIGHT_MAX_COUNT }
+    if vlc.to_u64() > vl_max {
+        return .Err("MVBL record count ${vlc} exceeds limit of ${vl_max}")
     }
     let prev_vl: u64 = 0u64
+    let vl_run: u64 = 0u64
+    let vl_distinct: u64 = 0u64
     i = 0u32
     while i < vlc {
         let .Some(d) = view.vanilla_block_light_at(raw, i) else { return .Err("MVBL[${i}]: unreadable") }
-        if d.block_hash == 0u64 || (i > 0u32 && d.block_hash <= prev_vl) {
+        if d.block_hash == 0u64 {
             return .Err("MVBL[${i}]: zero, duplicate, or unsorted block_hash")
+        }
+        if i > 0u32 && d.block_hash == prev_vl {
+            if !vl_is_v2 {
+                return .Err("MVBL[${i}]: zero, duplicate, or unsorted block_hash")
+            }
+            vl_run += 1u64
+            if vl_run > VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK {
+                return .Err("MVBL[${i}]: block exceeds maximum of ${VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK} light overrides")
+            }
+        } else {
+            if i > 0u32 && d.block_hash < prev_vl {
+                return .Err("MVBL[${i}]: zero, duplicate, or unsorted block_hash")
+            }
+            vl_run = 1u64
+            vl_distinct += 1u64
+            if vl_distinct > VANILLA_BLOCK_LIGHT_MAX_COUNT {
+                return .Err("MVBL[${i}]: distinct block count exceeds limit of ${VANILLA_BLOCK_LIGHT_MAX_COUNT}")
+            }
         }
         prev_vl = d.block_hash
         let s: [u8] = match vd_check_opt_span(raw, view, d.name_off, d.name_len, VANILLA_BLOCK_LIGHT_MAX_ID_BYTES, mut expanded, "MVBL[${i}].block_id") {
@@ -2279,6 +2302,35 @@ priv fn vd_check_mext_subtables(
         let rec: u64 = view.vanilla_block_lights.off + i.to_u64() * view.vanilla_block_lights.stride
         if d.light > VANILLA_BLOCK_LIGHT_MAX || raw[rec + 17u64] != 0u8 || wire.get_u16_le(raw, rec + 18u64) != 0u16 || wire.get_u32_le(raw, rec + 20u64) != 0u32 {
             return .Err("MVBL[${i}]: invalid light level or non-zero reserved bytes")
+        }
+        if vl_is_v2 {
+            let fs: [u8] = match vd_check_opt_span(raw, view, d.filter_off, d.filter_len, VANILLA_BLOCK_LIGHT_MAX_FILTER_BYTES, mut expanded, "MVBL[${i}].state_filter") {
+                .Ok { value } => value, .Err { error } => return .Err(move error),
+            }
+            if fs.len() > 0u64 && !is_valid_vanilla_block_light_filter(fs) {
+                return .Err("MVBL[${i}].state_filter: expected comma-separated lowercase 'key=value' pairs without duplicates")
+            }
+            let ks: [u8] = match vd_check_opt_span(raw, view, d.cfg_key_off, d.cfg_key_len, VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES, mut expanded, "MVBL[${i}].cfg_key") {
+                .Ok { value } => value, .Err { error } => return .Err(move error),
+            }
+            if ks.len() > 0u64 {
+                if !is_valid_vanilla_block_light_cfg_key(ks) {
+                    return .Err("MVBL[${i}].cfg_key: invalid, secret-like, or host-only config key")
+                }
+                let dot: u64 = 0u64
+                while dot < ks.len() && ks[dot] != '.' {
+                    dot += 1u64
+                }
+                if dot < ks.len() {
+                    let kns: [u8] = ks[0u64..dot]
+                    if is_reserved_content_namespace(kns) || mvbl_is_denied_mod_id(kns) {
+                        return .Err("MVBL[${i}].cfg_key: prefix '${std.text.from_utf8_lossy(kns)}' is reserved or host-only")
+                    }
+                    if check_ownership && !vd_ns_is_owned(kns, owned) {
+                        return .Err("MVBL[${i}].cfg_key: prefix '${std.text.from_utf8_lossy(kns)}' must be owned by this mod (allowed: ${vd_fmt_owned(owned)})")
+                    }
+                }
+            }
         }
         i += 1u32
     }
@@ -2464,6 +2516,144 @@ pub fn rewrite_mbap_cfg_keys_for_mod(
         },
     }
     // Re-encode once more to drop the now-unreferenced old `<extra_ns>.<subkey>` string-pool entry.
+    let staged_view: ContentPackView = match ContentPackView.open(staged.view_of()) {
+        .Ok { value } => value,
+        .Err { error } => return .Err(vd_fmt_content_err(error)),
+    }
+    vd_reencode_single(staged.view_of(), staged_view)
+}
+
+priv fn vd_rewrite_one_mvbl_cfg_key(
+    key: [u8],
+    mod_id: str,
+    owned_namespaces: [str],
+    idx: u64,
+) -> Result<Option<str>, str> {
+    if !is_valid_vanilla_block_light_cfg_key(key) {
+        return .Err("MVBL[${idx}].cfg_key: invalid, secret-like, or host-only config key")
+    }
+    let mod_raw: [u8] = mod_id
+    if mvbl_is_denied_mod_id(mod_raw) {
+        return .Err("MVBL[${idx}].cfg_key: mod id '${mod_id}' is not a valid .bcfg config owner")
+    }
+    let dot: u64 = 0u64
+    while dot < key.len() && key[dot] != '.' {
+        dot += 1u64
+    }
+    if dot == key.len() {
+        let sub: str = std.text.from_utf8_lossy(key)
+        let rewritten: str = "${mod_id}.${sub}"
+        let rw_raw: [u8] = rewritten
+        if !is_valid_vanilla_block_light_scoped_cfg_key(rw_raw) {
+            return .Err("MVBL[${idx}].cfg_key: scoped key for mod '${mod_id}' is invalid, secret-like, host-only, or exceeds ${VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES} bytes")
+        }
+        return .Ok(.Some(move rewritten))
+    }
+    let kns: [u8] = key[0u64..dot]
+    if is_reserved_content_namespace(kns) || mvbl_is_denied_mod_id(kns) {
+        return .Err("MVBL[${idx}].cfg_key: prefix '${std.text.from_utf8_lossy(kns)}' is reserved or host-only")
+    }
+    if std.bytes.eq(kns, mod_raw) {
+        return .Ok(.None)
+    }
+    if !vd_ns_is_owned(kns, owned_namespaces) {
+        return .Err("MVBL[${idx}].cfg_key: prefix '${std.text.from_utf8_lossy(kns)}' must be owned by this mod (allowed: ${vd_fmt_owned(owned_namespaces)}); pass a bare key or prefix sectioned keys with '${mod_id}.'")
+    }
+    let sub: str = std.text.from_utf8_lossy(key[dot + 1u64..key.len()])
+    let rewritten: str = mbap_scope_cfg_key(mod_id, sub)
+    let rw_raw: [u8] = rewritten
+    if !is_valid_vanilla_block_light_scoped_cfg_key(rw_raw) {
+        return .Err("MVBL[${idx}].cfg_key: rewritten key for mod '${mod_id}' is invalid, secret-like, host-only, or exceeds ${VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES} bytes")
+    }
+    .Ok(.Some(move rewritten))
+}
+
+/// Scopes bare `MEXT`/`MVBL` v2 `cfg_key` values (such as `"crop_light_grown"`) and rewrites any
+/// declared extra-namespace prefix in `owned_namespaces` to `mod_id` so configurable vanilla block
+/// light overrides read `config/<mod_id>.bcfg` (matching `Save.cfg_get` and `Save.cfg_set`).
+///
+/// Leaves keys already prefixed with `mod_id.` unchanged, collapses `<extra_ns>.<mod_id>.<subkey>`
+/// to `<mod_id>.<subkey>`, and fails closed on unowned `<other_mod>.<key>` prefixes, reserved or
+/// host-only keys, secret-like subkeys, invalid `mod_id`, or rewritten keys exceeding
+/// `VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES`. Returns a byte-identical copy of `raw` when no key
+/// changes, and canonically re-encodes (dropping replaced string-pool entries) when any key does.
+pub fn rewrite_mvbl_cfg_keys_for_mod(
+    raw: [u8],
+    mod_id: str,
+    owned_namespaces: [str],
+) -> Result<Vec<u8>, str> {
+    let view: ContentPackView = match ContentPackView.open(raw) {
+        .Ok { value } => value,
+        .Err { error } => return .Err(vd_fmt_content_err(error)),
+    }
+    let vlc: u32 = view.vanilla_block_light_count()
+    let any_change: bool = false
+    let i: u32 = 0u32
+    while i < vlc {
+        let .Some(d) = view.vanilla_block_light_at(raw, i) else {
+            return .Err("MVBL[${i}]: unreadable")
+        }
+        if d.cfg_key_len > 0u32 {
+            let ks: [u8] = view.read_str(raw, d.cfg_key_off, d.cfg_key_len)
+            let rw_opt: Option<str> = match vd_rewrite_one_mvbl_cfg_key(ks, mod_id, owned_namespaces, i.to_u64()) {
+                .Ok { value } => move value,
+                .Err { error } => return .Err(error.clone()),
+            }
+            if rw_opt is .Some(_) {
+                any_change = true
+            }
+        }
+        i += 1u32
+    }
+    if !any_change {
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+        out.push_bytes(raw)
+        return .Ok(std.bytes.Bytes.into_vec(move out))
+    }
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    let seen: Vec<Set<u64>> = new_seen_tables()
+    let seen_stats: Set<u64> = Set.new<u64>()
+    let seen_rules: Set<u64> = Set.new<u64>()
+    let seen_triggers: Set<u64> = Set.new<u64>()
+    let seen_game_events: Set<u64> = Set.new<u64>()
+    let seen_spawn_eggs: Set<u64> = Set.new<u64>()
+    match merge_blob(0u32, raw, view, true, mut seen, mut seen_stats, mut seen_rules, mut seen_triggers, mut seen_game_events, mut seen_spawn_eggs, mut b) {
+        .Ok { .. } => (),
+        .Err { error } => match error {
+            .DuplicateId { table_idx, .. } => return .Err("duplicate identifier in table ${table_idx} during MVBL cfg_key rewrite"),
+            .PropPoolOverflow => return .Err("MBSP state-property link pool exceeds 65535 entries"),
+            .InvalidInput { error: ce, .. } => return .Err("MVBL cfg_key rewrite failed: ${vd_fmt_content_err(ce)}"),
+            .NoReadableInput => return .Err("MVBL cfg_key rewrite failed: unreadable input"),
+        },
+    }
+    let ei: u64 = 0u64
+    while ei < b.vanilla_block_lights.len() {
+        if b.vanilla_block_lights[ei].has_cfg_key {
+            let sid: u64 = b.vanilla_block_lights[ei].def.cfg_key_off.to_u64()
+            if sid >= b.pool_strs.len() {
+                return .Err("MVBL[${ei}].cfg_key: string ID out of bounds during rewrite")
+            }
+            let cur: str = b.pool_strs[sid].clone()
+            let cur_raw: [u8] = cur
+            let rw_opt: Option<str> = match vd_rewrite_one_mvbl_cfg_key(cur_raw, mod_id, owned_namespaces, ei) {
+                .Ok { value } => move value,
+                .Err { error } => return .Err(error.clone()),
+            }
+            if rw_opt is .Some(next_key) {
+                let nid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, next_key)
+                b.vanilla_block_lights[ei].def.cfg_key_off = nid
+            }
+        }
+        ei += 1u64
+    }
+    let staged: Vec<u8> = match finish_merge(move b) {
+        .Ok { value } => move value,
+        .Err { error } => match error {
+            .PropPoolOverflow => return .Err("MBSP state-property link pool exceeds 65535 entries"),
+            .InvalidInput { error: ce, .. } => return .Err("MVBL cfg_key rewrite failed: ${vd_fmt_content_err(ce)}"),
+            _ => return .Err("MVBL cfg_key rewrite failed"),
+        },
+    }
     let staged_view: ContentPackView = match ContentPackView.open(staged.view_of()) {
         .Ok { value } => value,
         .Err { error } => return .Err(vd_fmt_content_err(error)),

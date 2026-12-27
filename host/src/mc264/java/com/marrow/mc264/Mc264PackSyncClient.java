@@ -636,6 +636,7 @@ public final class Mc264PackSyncClient {
         transferDeferred = false;
         pendingTransferAddress = null;
         boolean wasLightSuppressed = Mc264VanillaBlockLight.isSuppressedForRemoteVanilla();
+        boolean hadRemoteLightCfg = Mc264VanillaBlockLight.clearRemoteConfigSession();
         if (swappedFromBaseline) {
             Mc264VanillaBlockLight.setSuppressedForRemoteVanilla(false);
             // Never call marrow.ctl.cfg.server_clear while remote .bmods are still loaded;
@@ -643,17 +644,17 @@ public final class Mc264PackSyncClient {
             restoreBaselineNowOrDefer(mc, true);
         } else if (samePackRemoteActive) {
             clearSamePackRemoteConfig();
-            if (wasLightSuppressed) {
+            if (wasLightSuppressed || hadRemoteLightCfg) {
                 Mc264VanillaBlockLight.clearRemoteVanillaSuppression(
-                    runtime.vanillaBlockLightDefs(), runtime.diagnostics());
+                    runtime.vanillaBlockLightDefs(), adapter.vanillaLightConfigDir(), runtime.diagnostics());
                 adapter.invalidateBlockExtraPublish();
             }
         } else if (Mc264RegistrySwap.isAppendModeDirty()) {
             Mc264VanillaBlockLight.setSuppressedForRemoteVanilla(false);
             restoreBaselineNowOrDefer(mc, true);
-        } else if (wasLightSuppressed) {
+        } else if (wasLightSuppressed || hadRemoteLightCfg) {
             Mc264VanillaBlockLight.clearRemoteVanillaSuppression(
-                runtime.vanillaBlockLightDefs(), runtime.diagnostics());
+                runtime.vanillaBlockLightDefs(), adapter.vanillaLightConfigDir(), runtime.diagnostics());
             adapter.invalidateBlockExtraPublish();
         }
     }
@@ -1508,6 +1509,7 @@ public final class Mc264PackSyncClient {
         final long actualCanon;
         try {
             Mc264VanillaBlockLight.setSuppressedForRemoteVanilla(false);
+            Mc264VanillaBlockLight.beginRemoteConfigSession();
             byte[] mergedMcnt = runtime.syncMountedClotsAfterPackSwap(plan.slotPaths());
             rebuild = Mc264ClientRegistrySwap.fullRebuild(adapter, mc);
             actualCanon = Mc264RegistrySwap.computeCanonicalContentHash(
@@ -1552,6 +1554,8 @@ public final class Mc264PackSyncClient {
             if (cfgRc < 0) {
                 runtime.diagnostics().warn("CFG_SYNC_APPLY_REJECTED",
                     "Staged server config snapshot rejected (rc=" + cfgRc + ").");
+            } else {
+                applyRemoteCfgBytesToVanillaLight(s.pendingCfgSnapshot);
             }
             s.pendingCfgSnapshot = null;
         }
@@ -1660,6 +1664,21 @@ public final class Mc264PackSyncClient {
                 : "";
             runtime.diagnostics().warn("CFG_SYNC_APPLY_REJECTED",
                 "Rejected MCS1 frame type=" + frame.msgType() + " gen=" + frame.gen() + " rc=" + rc + hint);
+        } else if (Mc264VanillaBlockLight.applyRemoteConfigFrame(
+            frame, runtime.vanillaBlockLightDefs(), runtime.diagnostics())) {
+            adapter.invalidateBlockExtraPublish();
+        }
+    }
+
+    private void applyRemoteCfgBytesToVanillaLight(byte[] raw) {
+        try {
+            PackSyncCodec.Mcs1Frame frame = PackSyncCodec.decodeMcs1(raw);
+            if (Mc264VanillaBlockLight.applyRemoteConfigFrame(
+                frame, runtime.vanillaBlockLightDefs(), runtime.diagnostics())) {
+                adapter.invalidateBlockExtraPublish();
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Already validated on receipt and accepted by CTL_CFG_SERVER_APPLY.
         }
     }
 
@@ -1943,9 +1962,10 @@ public final class Mc264PackSyncClient {
             this.activeRemoteHasServerModIds = true;
             this.activeRemoteServerKey = s.serverDirKey;
         }
-        if (Mc264VanillaBlockLight.isSuppressedForRemoteVanilla()) {
-            Mc264VanillaBlockLight.clearRemoteVanillaSuppression(
-                runtime.vanillaBlockLightDefs(), runtime.diagnostics());
+        Mc264VanillaBlockLight.beginRemoteConfigSession();
+        com.marrow.hostcore.McntExtDir.VanillaBlockLightDef[] vblDefs = runtime.vanillaBlockLightDefs();
+        if (Mc264VanillaBlockLight.isSuppressedForRemoteVanilla() || Mc264VanillaBlockLight.hasConfigKeys(vblDefs)) {
+            Mc264VanillaBlockLight.clearRemoteVanillaSuppression(vblDefs, null, runtime.diagnostics());
             adapter.invalidateBlockExtraPublish();
         }
         s.samePackSkipped = true;
@@ -1957,6 +1977,8 @@ public final class Mc264PackSyncClient {
             if (cfgRc < 0) {
                 runtime.diagnostics().warn("CFG_SYNC_APPLY_REJECTED",
                     "Rejected queued same-pack MCS1 SNAPSHOT rc=" + cfgRc);
+            } else {
+                applyRemoteCfgBytesToVanillaLight(s.pendingCfgSnapshot);
             }
             s.pendingCfgSnapshot = null;
         }
@@ -2047,6 +2069,7 @@ public final class Mc264PackSyncClient {
         }
         resetGpuUserResources();
         try {
+            Mc264VanillaBlockLight.clearRemoteConfigSession();
             runtime.syncMountedClotsAfterPackSwap(target);
             Mc264RegistrySwap.FullRebuildResult res = Mc264ClientRegistrySwap.fullRebuild(adapter, mc);
             adapter.republishStaticRegistryMetadata();

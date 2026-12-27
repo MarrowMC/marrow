@@ -3535,9 +3535,225 @@ public final class Mc264RegistrySwapTest {
                         && Mc264VanillaBlockLight.modifiedStateCount() == 0
                         && Mc264VanillaBlockLight.activeOverrides().isEmpty(),
                     "i1071 clearContentDefs + fullRebuild restores all vanilla lights");
+
+                // 15b. MVBL v2 (#1331): per-state filters, later-entry-wins, unknown filter fail-closed,
+                //      cfg_key local .bcfg read/clamp/fallback/refusal, MCS1 remote sync, and disconnect restore.
+                testVanillaBlockLightV2Lifecycle(runtime);
             } finally {
                 runtime.clearContentDefs();
                 Mc264VanillaBlockLight.reset();
+            }
+        }
+
+        private static long countDiagCode(HostDiagRing diag, String code) {
+            long c = 0L;
+            for (HostDiagRing.Entry e : diag.snapshot()) {
+                if (code.equals(e.code())) {
+                    c++;
+                }
+            }
+            return c;
+        }
+
+        private static void testVanillaBlockLightV2Lifecycle(HostCoreRuntime runtime) {
+            HostDiagRing diag = new HostDiagRing(128, 0L);
+            Mc264VanillaBlockLight.reset();
+
+            // parseLightConfigValue clamping & warn-once on malformed non-integer.
+            check(Mc264VanillaBlockLight.parseLightConfigValue(null, 7, "gt.k0", diag) == 7, "i1331 null -> default");
+            check(countDiagCode(diag, "MVBL_CFG_INVALID") == 0L, "i1331 missing key does not warn");
+            check(Mc264VanillaBlockLight.parseLightConfigValue("0", 7, "gt.k0", diag) == 0, "i1331 0");
+            check(Mc264VanillaBlockLight.parseLightConfigValue(" 12 ", 7, "gt.k0", diag) == 12, "i1331 trimmed 12");
+            check(Mc264VanillaBlockLight.parseLightConfigValue("+5", 7, "gt.k0", diag) == 5, "i1331 +5");
+            check(Mc264VanillaBlockLight.parseLightConfigValue("-5", 7, "gt.k0", diag) == 0, "i1331 -5 -> 0");
+            check(Mc264VanillaBlockLight.parseLightConfigValue("-999999999999999999999", 7, "gt.k0", diag) == 0, "i1331 huge neg -> 0");
+            check(Mc264VanillaBlockLight.parseLightConfigValue("99", 7, "gt.k0", diag) == 15, "i1331 99 -> 15");
+            check(Mc264VanillaBlockLight.parseLightConfigValue("999999999999999999999", 7, "gt.k0", diag) == 15, "i1331 huge pos -> 15");
+            check(Mc264VanillaBlockLight.parseLightConfigValue("abc", 7, "gt.bad", diag) == 7, "i1331 abc -> default");
+            check(Mc264VanillaBlockLight.parseLightConfigValue("3.5", 7, "gt.bad", diag) == 7, "i1331 3.5 -> default");
+            check(countDiagCode(diag, "MVBL_CFG_INVALID") == 1L, "i1331 malformed warns once per key");
+            check(Mc264VanillaBlockLight.parseLightConfigValue("", 4, "gt.empty", diag) == 4, "i1331 empty -> default");
+            check(Mc264VanillaBlockLight.parseLightConfigValue("-", 4, "gt.dash", diag) == 4, "i1331 dash -> default");
+
+            BlockState crop0 = Blocks.TORCHFLOWER_CROP.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.TorchflowerCropBlock.AGE, Integer.valueOf(0));
+            BlockState crop1 = Blocks.TORCHFLOWER_CROP.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.TorchflowerCropBlock.AGE, Integer.valueOf(1));
+            BlockState tf = Blocks.TORCHFLOWER.defaultBlockState();
+            BlockState lampOff = Blocks.REDSTONE_LAMP.defaultBlockState()
+                .setValue(BlockStateProperties.LIT, Boolean.FALSE);
+            BlockState lampOn = Blocks.REDSTONE_LAMP.defaultBlockState()
+                .setValue(BlockStateProperties.LIT, Boolean.TRUE);
+            BlockState furnNorthLit = Blocks.FURNACE.defaultBlockState()
+                .setValue(BlockStateProperties.HORIZONTAL_FACING, net.minecraft.core.Direction.NORTH)
+                .setValue(BlockStateProperties.LIT, Boolean.TRUE);
+            BlockState furnSouthLit = Blocks.FURNACE.defaultBlockState()
+                .setValue(BlockStateProperties.HORIZONTAL_FACING, net.minecraft.core.Direction.SOUTH)
+                .setValue(BlockStateProperties.LIT, Boolean.TRUE);
+            BlockState furnNorthOff = Blocks.FURNACE.defaultBlockState()
+                .setValue(BlockStateProperties.HORIZONTAL_FACING, net.minecraft.core.Direction.NORTH)
+                .setValue(BlockStateProperties.LIT, Boolean.FALSE);
+            int origCrop0 = crop0.getLightEmission();
+            int origCrop1 = crop1.getLightEmission();
+            int origTf = tf.getLightEmission();
+            int origLampOff = lampOff.getLightEmission();
+            int origLampOn = lampOn.getLightEmission();
+            int origFurnLit = furnNorthLit.getLightEmission();
+            int origFurnOff = furnNorthOff.getLightEmission();
+            check(origCrop0 == 0 && origCrop1 == 0 && origFurnLit == 13 && origFurnOff == 0,
+                "i1331 vanilla baselines (crop=0/0, furnace=13/0)");
+
+            com.marrow.hostcore.McntExtDir.VanillaBlockLightDef[] defs = {
+                new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                    Xxh64.hash("minecraft:torchflower_crop"), "minecraft:torchflower_crop", 3, "age=0",
+                    "glowing_torchflower.crop_light_young"),
+                new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                    Xxh64.hash("minecraft:torchflower_crop"), "minecraft:torchflower_crop", 7, "age=1",
+                    "glowing_torchflower.crop_light_grown"),
+                new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                    Xxh64.hash("minecraft:torchflower"), "minecraft:torchflower", 12, "",
+                    "glowing_torchflower.flower_light"),
+                // Later matching entry wins (including lowering a previous level).
+                new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                    Xxh64.hash("minecraft:redstone_lamp"), "minecraft:redstone_lamp", 10, "", ""),
+                new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                    Xxh64.hash("minecraft:redstone_lamp"), "minecraft:redstone_lamp", 2, "lit=false",
+                    "glowing_torchflower.light.lamp_off"),
+                // Multi-property filter: only facing=north,lit=true changes; others keep vanilla.
+                new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                    Xxh64.hash("minecraft:furnace"), "minecraft:furnace", 6, "facing=north,lit=true", ""),
+                // Unknown property and invalid value match zero states and warn once.
+                new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                    Xxh64.hash("minecraft:stone"), "minecraft:stone", 15, "bogus=1", ""),
+                new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                    Xxh64.hash("minecraft:torchflower_crop"), "minecraft:torchflower_crop", 15, "age=99", "")
+            };
+
+            // Defaults (no config dir): age=0 -> 3, age=1 -> 7, flower -> 12, lamp -> 2/10, furnace N lit -> 6.
+            int applied = Mc264VanillaBlockLight.apply(defs, null, diag);
+            check(applied == 4, "i1331 applied 4 blocks (stone bogus filter matched 0): got " + applied);
+            check(crop0.getLightEmission() == 3 && crop1.getLightEmission() == 7,
+                "i1331 torchflower_crop age=0->3, age=1->7");
+            check(tf.getLightEmission() == 12, "i1331 torchflower -> 12");
+            check(lampOff.getLightEmission() == 2 && lampOn.getLightEmission() == 10,
+                "i1331 later matching entry wins on redstone_lamp (off=2, on=10)");
+            check(furnNorthLit.getLightEmission() == 6
+                    && furnSouthLit.getLightEmission() == origFurnLit
+                    && furnNorthOff.getLightEmission() == origFurnOff,
+                "i1331 multi-prop filter matches only facing=north,lit=true");
+            check(Blocks.STONE.defaultBlockState().getLightEmission() == 0, "i1331 stone untouched");
+            check(countDiagCode(diag, "MVBL_BAD_FILTER") == 2L, "i1331 2 bad filter warnings");
+            // Re-apply must not duplicate MVBL_BAD_FILTER warnings.
+            Mc264VanillaBlockLight.apply(defs, null, diag);
+            check(countDiagCode(diag, "MVBL_BAD_FILTER") == 2L, "i1331 bad filter warns once");
+
+            // Local .bcfg override, clamping, malformed fallback, sectioned key, and host-only/secret refusal.
+            Path clientDir = null;
+            Path serverDir = null;
+            try {
+                clientDir = Files.createTempDirectory("marrow-mvbl2-client-");
+                serverDir = Files.createTempDirectory("marrow-mvbl2-server-");
+                Path cCfg = Files.createDirectories(clientDir.resolve("config"));
+                Path sCfg = Files.createDirectories(serverDir.resolve("config"));
+                Files.writeString(cCfg.resolve("glowing_torchflower.bcfg"),
+                    "crop_light_young = -4\n"
+                    + "crop_light_grown = 42\n"
+                    + "flower_light = not_a_number\n"
+                    + "api_key = 15\n"
+                    + "[light]\n"
+                    + "lamp_off = 0\n",
+                    StandardCharsets.UTF_8);
+                Files.writeString(cCfg.resolve("marrow.bcfg"), "dev = 15\n", StandardCharsets.UTF_8);
+
+                Mc264VanillaBlockLight.applyForLocalConfig(defs, clientDir, diag);
+                check(crop0.getLightEmission() == 0, "i1331 local -4 clamped to 0");
+                check(crop1.getLightEmission() == 15, "i1331 local 42 clamped to 15");
+                check(tf.getLightEmission() == 12, "i1331 local non-int falls back to default 12");
+                check(lampOff.getLightEmission() == 0 && lampOn.getLightEmission() == 10,
+                    "i1331 local sectioned [light] lamp_off=0 overrides earlier 10");
+
+                // Host-only, secret, and bare cfg_key refused even if passed directly to apply().
+                com.marrow.hostcore.McntExtDir.VanillaBlockLightDef[] refused = {
+                    new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                        Xxh64.hash("minecraft:torchflower"), "minecraft:torchflower", 4, "", "marrow.dev"),
+                    new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                        Xxh64.hash("minecraft:torchflower_crop"), "minecraft:torchflower_crop", 5, "age=0",
+                        "glowing_torchflower.api_key"),
+                    new com.marrow.hostcore.McntExtDir.VanillaBlockLightDef(
+                        Xxh64.hash("minecraft:torchflower_crop"), "minecraft:torchflower_crop", 6, "age=1",
+                        "crop_light_grown")
+                };
+                Mc264VanillaBlockLight.applyForLocalConfig(refused, clientDir, diag);
+                check(tf.getLightEmission() == 4 && crop0.getLightEmission() == 5 && crop1.getLightEmission() == 6,
+                    "i1331 host-only/secret/bare cfg_key refused -> defaults used");
+                check(countDiagCode(diag, "MVBL_CFG_REFUSED") == 3L, "i1331 3 MVBL_CFG_REFUSED warnings");
+
+                // Server -> client sync via real MarrowServerConfigSync MCS1 SNAPSHOT + DELTA.
+                Files.writeString(sCfg.resolve("glowing_torchflower.bcfg"),
+                    "crop_light_grown = 11\n"
+                    + "flower_light = 9\n",
+                    StandardCharsets.UTF_8);
+                MarrowServerConfigSync srvSync = new MarrowServerConfigSync(diag);
+                java.util.Set<String> srvMods = java.util.Set.of("glowing_torchflower");
+                byte[] snapBytes = srvSync.buildSnapshotFrame(serverDir, srvMods, true);
+                com.marrow.hostcore.PackSyncCodec.Mcs1Frame snap =
+                    com.marrow.hostcore.PackSyncCodec.decodeMcs1(snapBytes);
+
+                // Joining remote server switches away from local clientDir before snapshot arrives.
+                Mc264VanillaBlockLight.beginRemoteConfigSession();
+                Mc264VanillaBlockLight.apply(defs, clientDir, diag);
+                check(crop0.getLightEmission() == 3 && crop1.getLightEmission() == 7 && tf.getLightEmission() == 12,
+                    "i1331 remote session does not leak local client .bcfg before snapshot");
+
+                // Applying MCS1 SNAPSHOT matches server (missing crop_light_young stays default 3, not client's 0).
+                check(Mc264VanillaBlockLight.applyRemoteConfigFrame(snap, defs, diag), "i1331 snapshot re-applied");
+                check(crop0.getLightEmission() == 3 && crop1.getLightEmission() == 11 && tf.getLightEmission() == 9,
+                    "i1331 remote snapshot applied (crop0=3 default, crop1=11, flower=9)");
+
+                // Server edits config and reloads -> MCS1 DELTA updates crop_light_young and unsets flower_light.
+                Files.writeString(sCfg.resolve("glowing_torchflower.bcfg"),
+                    "crop_light_young = 5\n"
+                    + "crop_light_grown = 11\n",
+                    StandardCharsets.UTF_8);
+                MarrowServerConfigSync.ReloadResult rr = srvSync.reload(serverDir, srvMods);
+                check(!rr.deltaFrames().isEmpty(), "i1331 server reload produced MCS1 delta");
+                for (byte[] df : rr.deltaFrames()) {
+                    Mc264VanillaBlockLight.applyRemoteConfigFrame(
+                        com.marrow.hostcore.PackSyncCodec.decodeMcs1(df), defs, diag);
+                }
+                check(crop0.getLightEmission() == 5 && crop1.getLightEmission() == 11 && tf.getLightEmission() == 12,
+                    "i1331 remote delta applied (crop0=5, crop1=11, flower unset -> 12)");
+
+                // Disconnect from remote Marrow server restores client's local .bcfg overrides.
+                check(Mc264VanillaBlockLight.clearRemoteConfigSession(), "i1331 clearRemoteConfigSession was active");
+                Mc264VanillaBlockLight.clearRemoteVanillaSuppression(defs, clientDir, diag);
+                check(crop0.getLightEmission() == 0 && crop1.getLightEmission() == 15 && tf.getLightEmission() == 12,
+                    "i1331 disconnect restores local client .bcfg levels");
+
+                // Suppress for remote vanilla / reset restores exact vanilla lightEmission.
+                Mc264VanillaBlockLight.suppressForRemoteVanilla();
+                check(crop0.getLightEmission() == origCrop0
+                        && crop1.getLightEmission() == origCrop1
+                        && tf.getLightEmission() == origTf
+                        && lampOff.getLightEmission() == origLampOff
+                        && lampOn.getLightEmission() == origLampOn
+                        && furnNorthLit.getLightEmission() == origFurnLit
+                        && Mc264VanillaBlockLight.modifiedStateCount() == 0,
+                    "i1331 suppress restores exact vanilla lightEmission");
+                check(runtime.vanillaBlockLightDefs().length == 0, "i1331 runtime defs remain clean");
+            } catch (IOException ioe) {
+                throw new AssertionError(ioe);
+            } finally {
+                Mc264VanillaBlockLight.reset();
+                for (Path d : new Path[] { clientDir, serverDir }) {
+                    if (d != null && Files.exists(d)) {
+                        try (Stream<Path> walk = Files.walk(d)) {
+                            for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
+                                Files.deleteIfExists(p);
+                            }
+                        } catch (IOException ignored) {}
+                    }
+                }
             }
         }
 

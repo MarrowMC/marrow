@@ -596,16 +596,30 @@ pub const VILLAGER_PROF_MAX_COUNT: u64 = 2048u64
 
 /// Little-endian 4-byte magic word (`"MVBL"`, `0x4C42564D`) for the `MEXT` vanilla block light sub-table.
 pub const VANILLA_BLOCK_LIGHT_MAGIC: u32 = 0x4C42_564Du32
-/// Binary format version of the `MVBL` sub-table (`1`).
+/// Binary format version of the `MVBL` v1 sub-table (`1`).
 pub const VANILLA_BLOCK_LIGHT_VERSION: u32 = 1u32
-/// Fixed byte stride of one `MVBL` record (`24` bytes).
+/// Binary format version of the `MVBL` v2 sub-table (`2`, adds `state_filter`, `cfg_key`, and multiple entries per block).
+pub const VANILLA_BLOCK_LIGHT_VERSION_V2: u32 = 2u32
+/// Fixed byte stride of one `MVBL` v1 record (`24` bytes).
 pub const STRIDE_VANILLA_BLOCK_LIGHT: u32 = 24u32
-/// Maximum `MVBL` records in one sub-table (`1024`).
+/// Fixed byte stride of one `MVBL` v2 record (`40` bytes).
+pub const STRIDE_VANILLA_BLOCK_LIGHT_V2: u32 = 40u32
+/// Maximum `MVBL` v1 records (and maximum distinct overridden vanilla blocks in v1/v2) per sub-table (`1024`).
 pub const VANILLA_BLOCK_LIGHT_MAX_COUNT: u64 = 1024u64
+/// Maximum total `MVBL` v2 records in one sub-table (`8192`).
+pub const VANILLA_BLOCK_LIGHT_MAX_COUNT_V2: u64 = 8192u64
+/// Maximum `MVBL` v2 records allowed for a single `block_hash` (`64`).
+pub const VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK: u64 = 64u64
 /// Maximum valid emitted light level in an `MVBL` record (`15`).
 pub const VANILLA_BLOCK_LIGHT_MAX: u8 = 15u8
 /// Maximum UTF-8 byte length of a `"minecraft:<path>"` identifier in an `MVBL` record (`256`).
 pub const VANILLA_BLOCK_LIGHT_MAX_ID_BYTES: u64 = 256u64
+/// Maximum ASCII byte length of an `MVBL` v2 `state_filter` (`"key=value,..."`, `256`).
+pub const VANILLA_BLOCK_LIGHT_MAX_FILTER_BYTES: u64 = 256u64
+/// Maximum number of `key=value` pairs in an `MVBL` v2 `state_filter` (`32`).
+pub const VANILLA_BLOCK_LIGHT_MAX_FILTER_PROPS: u64 = 32u64
+/// Maximum UTF-8 byte length of an `MVBL` v2 `cfg_key` (`256`).
+pub const VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES: u64 = 256u64
 
 /// Little-endian 4-byte magic word (`"MBSO"`, `0x4F53424D`) for the `MEXT` block open/close sounds sub-table.
 pub const BLOCK_OPEN_SOUNDS_MAGIC: u32 = 0x4F53_424Du32

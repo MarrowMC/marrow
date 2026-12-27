@@ -16742,36 +16742,83 @@ public final class HostCoreRuntime {
         }
         McntExtDir.VanillaBlockLightDef[] addVbl = ext.vanillaBlockLights();
         if (addVbl.length > 0) {
-            java.util.TreeMap<Long, McntExtDir.VanillaBlockLightDef> byHash =
+            java.util.TreeMap<Long, ArrayList<McntExtDir.VanillaBlockLightDef>> byHash =
                 new java.util.TreeMap<>(Long::compareUnsigned);
+            int total = 0;
             for (McntExtDir.VanillaBlockLightDef cur : this.vanillaBlockLightDefs) {
-                if (cur != null) {
-                    byHash.put(Long.valueOf(cur.blockHash()), cur);
+                if (cur != null && cur.blockHash() != 0L) {
+                    byHash.computeIfAbsent(Long.valueOf(cur.blockHash()), k -> new ArrayList<>(2)).add(cur);
+                    total++;
                 }
             }
+            java.util.LinkedHashMap<Long, ArrayList<McntExtDir.VanillaBlockLightDef>> incomingVbl =
+                new java.util.LinkedHashMap<>();
             for (McntExtDir.VanillaBlockLightDef d : addVbl) {
                 if (d == null || d.blockHash() == 0L) {
                     continue;
                 }
-                Long key = Long.valueOf(d.blockHash());
-                McntExtDir.VanillaBlockLightDef prev = byHash.get(key);
-                if (prev != null) {
+                incomingVbl.computeIfAbsent(Long.valueOf(d.blockHash()), k -> new ArrayList<>(2)).add(d);
+            }
+            for (Map.Entry<Long, ArrayList<McntExtDir.VanillaBlockLightDef>> ge : incomingVbl.entrySet()) {
+                Long key = ge.getKey();
+                ArrayList<McntExtDir.VanillaBlockLightDef> inGroup = ge.getValue();
+                ArrayList<McntExtDir.VanillaBlockLightDef> cur = byHash.get(key);
+                if (cur == null) {
+                    if (byHash.size() >= McntExtDir.VANILLA_BLOCK_LIGHT_MAX_COUNT) {
+                        diagRing.warn("MVBL_LIMIT",
+                            "Ignoring vanilla block light override for " + inGroup.get(0).blockId()
+                                + ": exceeds cap of " + McntExtDir.VANILLA_BLOCK_LIGHT_MAX_COUNT + " distinct blocks");
+                        continue;
+                    }
+                    ArrayList<McntExtDir.VanillaBlockLightDef> added = new ArrayList<>(inGroup.size());
+                    for (McntExtDir.VanillaBlockLightDef d : inGroup) {
+                        if (added.size() >= McntExtDir.VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK
+                            || total >= McntExtDir.VANILLA_BLOCK_LIGHT_MAX_COUNT_V2) {
+                            diagRing.warn("MVBL_LIMIT",
+                                "Ignoring excess vanilla block light override for " + d.blockId());
+                            break;
+                        }
+                        added.add(d);
+                        total++;
+                    }
+                    if (!added.isEmpty()) {
+                        byHash.put(key, added);
+                    }
+                } else if (cur.size() == 1 && inGroup.size() == 1
+                    && cur.get(0).isPlain() && inGroup.get(0).isPlain()) {
+                    McntExtDir.VanillaBlockLightDef prev = cur.get(0);
+                    McntExtDir.VanillaBlockLightDef d = inGroup.get(0);
                     int winner = Math.max(prev.light(), d.light());
                     if (d.light() > prev.light()) {
-                        byHash.put(key, d);
+                        cur.set(0, d);
                     }
                     diagRing.warn("MVBL_OVERLAP",
                         "Vanilla block light overlap on " + d.blockId() + ": "
                             + prev.light() + " vs " + d.light() + " (using " + winner + ", higher value wins)");
-                } else if (byHash.size() < McntExtDir.VANILLA_BLOCK_LIGHT_MAX_COUNT) {
-                    byHash.put(key, d);
                 } else {
-                    diagRing.warn("MVBL_LIMIT",
-                        "Ignoring vanilla block light override for " + d.blockId()
-                            + ": exceeds cap of " + McntExtDir.VANILLA_BLOCK_LIGHT_MAX_COUNT);
+                    diagRing.warn("MVBL_OVERLAP",
+                        "Vanilla block light overlap on " + inGroup.get(0).blockId()
+                            + " (later matching entry wins)");
+                    for (McntExtDir.VanillaBlockLightDef d : inGroup) {
+                        if (cur.size() >= McntExtDir.VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK
+                            || total >= McntExtDir.VANILLA_BLOCK_LIGHT_MAX_COUNT_V2) {
+                            diagRing.warn("MVBL_LIMIT",
+                                "Ignoring excess vanilla block light override for " + d.blockId());
+                            break;
+                        }
+                        cur.add(d);
+                        total++;
+                    }
                 }
             }
-            this.vanillaBlockLightDefs = byHash.values().toArray(new McntExtDir.VanillaBlockLightDef[0]);
+            McntExtDir.VanillaBlockLightDef[] flat = new McntExtDir.VanillaBlockLightDef[total];
+            int pos = 0;
+            for (ArrayList<McntExtDir.VanillaBlockLightDef> group : byHash.values()) {
+                for (int gi = 0, gn = group.size(); gi < gn; gi++) {
+                    flat[pos++] = group.get(gi);
+                }
+            }
+            this.vanillaBlockLightDefs = flat;
         }
         McntExtDir.BlockOpenSoundsDef[] addMbso = ext.blockOpenSounds();
         if (addMbso.length > 0) {

@@ -1031,9 +1031,26 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return packSyncClient;
     }
 
+    Path vanillaLightConfigDir() {
+        MinecraftServer srv = this.server;
+        if (srv != null && srv.getServerDirectory() != null) {
+            return srv.getServerDirectory();
+        }
+        return runtime != null ? runtime.gameDir() : null;
+    }
+
     /** Reloads server-side {@code config/<mod>.bcfg} and broadcasts {@code MCS1} {@code DELTA} frames. */
     public MarrowServerConfigSync.ReloadResult reloadAndBroadcastServerConfig(MinecraftServer server) {
-        return packSync.reloadAndBroadcastConfig(server);
+        MarrowServerConfigSync.ReloadResult res = packSync.reloadAndBroadcastConfig(server);
+        com.marrow.hostcore.McntExtDir.VanillaBlockLightDef[] vblDefs = runtime.vanillaBlockLightDefs();
+        if (Mc264VanillaBlockLight.hasConfigKeys(vblDefs)) {
+            Path cfgDir = server != null && server.getServerDirectory() != null
+                ? server.getServerDirectory()
+                : runtime.gameDir();
+            Mc264VanillaBlockLight.applyForLocalConfig(vblDefs, cfgDir, runtime.diagnostics());
+            invalidateBlockExtraPublish();
+        }
+        return res;
     }
 
     public Minecraft client() {
@@ -7966,7 +7983,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             registered++;
         }
         Mc264Boats.applySpawnPlacements(runtime.spawnPlacementDefs(), runtime.diagnostics());
-        Mc264VanillaBlockLight.apply(runtime.vanillaBlockLightDefs(), runtime.diagnostics());
+        Mc264VanillaBlockLight.apply(runtime.vanillaBlockLightDefs(), vanillaLightConfigDir(), runtime.diagnostics());
         invalidateBlockExtraPublish();
         Mc264BlockPolish.loadRegistryAliases(runtime.getVirtualPack(), runtime.diagnostics());
         HashMap<Integer, Item> itemsByDefId = new HashMap<>(Math.max(16, items.length * 2));
@@ -10753,9 +10770,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.runtime.clearWorldFramePose();
         if (ad.packSyncClient != null) {
             ad.packSyncClient.onClientDisconnect(mc);
-        } else if (Mc264VanillaBlockLight.isSuppressedForRemoteVanilla()) {
-            Mc264VanillaBlockLight.clearRemoteVanillaSuppression(
-                ad.runtime.vanillaBlockLightDefs(), ad.runtime.diagnostics());
+        } else if (Mc264VanillaBlockLight.isSuppressedForRemoteVanilla()
+            || Mc264VanillaBlockLight.isRemoteConfigActive()) {
+            Mc264VanillaBlockLight.applyForLocalConfig(
+                ad.runtime.vanillaBlockLightDefs(), ad.vanillaLightConfigDir(), ad.runtime.diagnostics());
             ad.invalidateBlockExtraPublish();
         }
         if (ad.runtime.isInitialized()) {
@@ -11985,6 +12003,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264BiomeModifiers.apply(wgRegs, wgSeed, ad.runtime.getVirtualPack(), wgCfg, ad.runtime.diagnostics());
             Mc264WorldgenRemovals.apply(wgRegs, ad.runtime.getVirtualPack(), wgCfg, ad.runtime.diagnostics());
             Mc264BlockPolish.loadRegistryAliases(ad.runtime.getVirtualPack(), ad.runtime.diagnostics());
+            com.marrow.hostcore.McntExtDir.VanillaBlockLightDef[] vblDefs = ad.runtime.vanillaBlockLightDefs();
+            if (Mc264VanillaBlockLight.isSuppressedForRemoteVanilla()
+                || Mc264VanillaBlockLight.isRemoteConfigActive()
+                || Mc264VanillaBlockLight.hasConfigKeys(vblDefs)) {
+                Path vblCfgDir = srv.getServerDirectory() != null ? srv.getServerDirectory() : ad.runtime.gameDir();
+                Mc264VanillaBlockLight.applyForLocalConfig(vblDefs, vblCfgDir, ad.runtime.diagnostics());
+                ad.invalidateBlockExtraPublish();
+            }
         }
         ad.runtime.onBeforeWorldLoad();
         ad.clientBlockAcks.markUnpublished();

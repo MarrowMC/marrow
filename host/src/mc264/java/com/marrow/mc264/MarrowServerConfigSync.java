@@ -79,20 +79,6 @@ public final class MarrowServerConfigSync {
         "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
         "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"
     );
-    private static final Set<String> SECRET_TOKENS = Set.of(
-        "secret", "secrets", "token", "tokens", "password", "passwords", "passwd",
-        "passphrase", "pwd", "apikey", "privatekey", "privkey", "credential",
-        "credentials", "webhook", "webhooks", "rcon", "cookie", "cookies",
-        "jwt", "bearer", "auth", "oauth", "keystore", "dsn", "jdbc", "pem",
-        "salt", "seed"
-    );
-    private static final String[] SECRET_COMPACT_PHRASES = {
-        "secret", "password", "passwd", "passphrase", "apikey", "privatekey",
-        "privkey", "accesstoken", "authtoken", "refreshtoken", "sessiontoken",
-        "bottoken", "apitoken", "dbpass", "signingkey", "encryptionkey",
-        "masterkey", "hmackey", "licensekey", "keystore", "databaseurl",
-        "dburl", "connectionstring", "webhook", "credential", "oauth", "jdbc"
-    };
 
     /** Parsed {@code config/marrow-server-sync.bcfg} policy. */
     public record AllowlistPolicy(
@@ -928,64 +914,10 @@ public final class MarrowServerConfigSync {
     /**
      * Returns {@code true} when {@code subkey} looks like a secret, credential, connection string,
      * or local filesystem path key (splitting on {@code .}, {@code _}, {@code -}, and camelCase).
+     * Delegates to {@link com.marrow.hostcore.VirtualPackV2#isSecretConfigSubkey}.
      */
     public static boolean isSecretSubkey(String subkey) {
-        if (subkey == null || subkey.isEmpty()) {
-            return false;
-        }
-        List<String> tokens = splitSubkeyTokens(subkey);
-        if (tokens.isEmpty()) {
-            return false;
-        }
-        StringBuilder compact = new StringBuilder(subkey.length());
-        for (String tok : tokens) {
-            if (SECRET_TOKENS.contains(tok)) {
-                return true;
-            }
-            compact.append(tok);
-        }
-        String last = tokens.get(tokens.size() - 1);
-        if ("path".equals(last) || "dir".equals(last)) {
-            return true;
-        }
-        String compactStr = compact.toString();
-        for (String phrase : SECRET_COMPACT_PHRASES) {
-            if (compactStr.contains(phrase)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static List<String> splitSubkeyTokens(String subkey) {
-        List<String> out = new ArrayList<>();
-        StringBuilder cur = new StringBuilder();
-        int n = subkey.length();
-        for (int i = 0; i < n; i++) {
-            char c = subkey.charAt(i);
-            if (c == '.' || c == '_' || c == '-' || c == '/') {
-                if (cur.length() > 0) {
-                    out.add(cur.toString());
-                    cur.setLength(0);
-                }
-                continue;
-            }
-            if (cur.length() > 0 && Character.isUpperCase(c)) {
-                char prev = subkey.charAt(i - 1);
-                boolean lowerOrDigitToUpper = Character.isLowerCase(prev) || Character.isDigit(prev);
-                boolean acronymEnd = Character.isUpperCase(prev)
-                    && i + 1 < n && Character.isLowerCase(subkey.charAt(i + 1));
-                if (lowerOrDigitToUpper || acronymEnd) {
-                    out.add(cur.toString());
-                    cur.setLength(0);
-                }
-            }
-            cur.append(Character.toLowerCase(c));
-        }
-        if (cur.length() > 0) {
-            out.add(cur.toString());
-        }
-        return out;
+        return com.marrow.hostcore.VirtualPackV2.isSecretConfigSubkey(subkey);
     }
 
     /** Mirrors {@code rt_cfg_overlay_entry_allowed} in {@code packages/runtime/cfg_overlay.blood}. */

@@ -1612,6 +1612,43 @@ public final class CrossLangWireTest {
         }
         check(torchIdx == 2 && chimOk, "C4 MBAP v3 decoded torch(2) and chimney(1)");
 
+        // Cross-language MEXT/MVBL v1 (24 B) and v2 (40 B, state_filter + scoped cfg_key) decode.
+        byte[] mvblV1 = Files.readAllBytes(ioDir.resolve("c4_mvbl_v1.bin"));
+        McntExtDir.Parsed vl1 = McntExtDir.parse(mvblV1);
+        McntExtDir.DirEntry vle1 = vl1.entries().get(Integer.valueOf(McntExtDir.MVBL_MAGIC));
+        check(vle1 != null && vle1.version() == McntExtDir.MVBL_VERSION, "C4 MVBL v1 dir version == 1");
+        checkEq(1L, vl1.vanillaBlockLights().length, "C4 MVBL v1 count == 1");
+        check(vl1.vanillaBlockLights()[0].isPlain() && vl1.vanillaBlockLights()[0].light() == 10,
+            "C4 MVBL v1 plain set_vanilla_block_light_ex stays v1");
+
+        byte[] mvblV2 = Files.readAllBytes(ioDir.resolve("c4_mvbl_v2.bin"));
+        McntExtDir.Parsed vl2 = McntExtDir.parse(mvblV2);
+        McntExtDir.DirEntry vle2 = vl2.entries().get(Integer.valueOf(McntExtDir.MVBL_MAGIC));
+        check(vle2 != null && vle2.version() == McntExtDir.MVBL_VERSION_V2, "C4 MVBL v2 dir version == 2");
+        if (vle2 != null) {
+            checkEq(McntExtDir.STRIDE_VANILLA_BLOCK_LIGHT_V2, le32(mvblV2, vle2.offset() + 8), "C4 MVBL v2 stride == 40");
+            checkEq(McntExtDir.MVBL_VERSION_V2, le32(mvblV2, vle2.offset() + 12), "C4 MVBL v2 header version == 2");
+        }
+        checkEq(3L, vl2.vanillaBlockLights().length, "C4 MVBL v2 count == 3");
+        int vlCrop = 0;
+        boolean vlFlower = false;
+        for (McntExtDir.VanillaBlockLightDef d : vl2.vanillaBlockLights()) {
+            if ("minecraft:torchflower_crop".equals(d.blockId())) {
+                if (vlCrop == 0) {
+                    check(d.light() == 3 && "age=0".equals(d.stateFilter())
+                        && "glowing_torchflower.crop_light_young".equals(d.cfgKey()), "C4 MVBL v2 crop[0]");
+                } else {
+                    check(d.light() == 7 && "age=1".equals(d.stateFilter())
+                        && "glowing_torchflower.crop_light_grown".equals(d.cfgKey()), "C4 MVBL v2 crop[1]");
+                }
+                vlCrop++;
+            } else if ("minecraft:torchflower".equals(d.blockId())) {
+                vlFlower = d.light() == 12 && d.stateFilter().isEmpty()
+                    && "glowing_torchflower.flower_light".equals(d.cfgKey());
+            }
+        }
+        check(vlCrop == 2 && vlFlower, "C4 MVBL v2 decoded crop(2) and flower(1)");
+
         // Cross-language MEXT/MBSO v1 (block open/close sounds, 24 B) decode.
         byte[] mbsoV1 = Files.readAllBytes(ioDir.resolve("c4_mbso_v1.bin"));
         McntExtDir.Parsed so1 = McntExtDir.parse(mbsoV1);
@@ -3176,6 +3213,17 @@ public final class CrossLangWireTest {
         s.append("    assert content.ContentPackBuilder.set_block_open_sounds(mut cb_so, \"mcwdoors\", \"close_only\", \"\", \"minecraft:block.cherry_wood_fence_gate.close\")\n");
         s.append("    let mcnt_so: Vec<u8> = content.ContentPackBuilder.finish(move cb_so)\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c4_mbso_v1.bin\", mcnt_so.view_of())?\n");
+        s.append("    let cb_vl1: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    assert content.ContentPackBuilder.set_vanilla_block_light_ex(mut cb_vl1, \"minecraft:torchflower\", \"\", 10u8, \"\")\n");
+        s.append("    let mcnt_vl1: Vec<u8> = content.ContentPackBuilder.finish(move cb_vl1)\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c4_mvbl_v1.bin\", mcnt_vl1.view_of())?\n");
+        s.append("    let cb_vl2: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    assert content.ContentPackBuilder.set_vanilla_block_light_ex(mut cb_vl2, \"minecraft:torchflower_crop\", \"age=0\", 3u8, \"crop_light_young\")\n");
+        s.append("    assert content.ContentPackBuilder.set_vanilla_block_light_ex(mut cb_vl2, \"minecraft:torchflower_crop\", \"age=1\", 7u8, \"gt.crop_light_grown\")\n");
+        s.append("    assert content.ContentPackBuilder.set_vanilla_block_light_ex(mut cb_vl2, \"minecraft:torchflower\", \"\", 12u8, \"glowing_torchflower.flower_light\")\n");
+        s.append("    let mcnt_vl2_raw: Vec<u8> = content.ContentPackBuilder.finish(move cb_vl2)\n");
+        s.append("    let mcnt_vl2: Vec<u8> = match content.rewrite_mvbl_cfg_keys_for_mod(mcnt_vl2_raw.view_of(), \"glowing_torchflower\", [\"glowing_torchflower\", \"gt\"]) { .Ok { value } => move value, .Err { .. } => { assert false; Vec.new<u8>() } }\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c4_mvbl_v2.bin\", mcnt_vl2.view_of())?\n");
         s.append("    let cb_fb: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"dust\", bx_def, content.BlockBase.falling())\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"silt\", bx_def, content.BlockBase.falling_colored(0x00DBD3A0u32))\n");

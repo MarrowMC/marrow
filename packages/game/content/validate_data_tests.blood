@@ -721,6 +721,61 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
     bui_raw.add_block("ui", "block", plain_blk)
     bui_raw.set_block_anim_particle_if("ui", "block", "minecraft:smoke", 1.0f32, 0u32, "vanilla_tags_mtag_hex")
     assert ContentPackBuilder.finish_checked(move bui_raw) is .Err(.MalformedPacket)
+
+    // 14. MVBL v2 validation and rewrite_mvbl_cfg_keys_for_mod (#1331).
+    let gt_owned: [str; 2] = ["glowing_torchflower", "gt"]
+    let bvl_v2: ContentPackBuilder = ContentPackBuilder.new()
+    assert bvl_v2.set_vanilla_block_light_ex("minecraft:torchflower_crop", "age=0", 3u8, "gt.crop_light_young")
+    assert bvl_v2.set_vanilla_block_light_ex("minecraft:torchflower_crop", "age=1", 7u8, "crop_light_grown")
+    assert bvl_v2.set_vanilla_block_light_ex("minecraft:torchflower", "", 12u8, "glowing_torchflower.light.flower")
+    assert bvl_v2.set_vanilla_block_light_ex("minecraft:potted_torchflower", "", 10u8, "gt.glowing_torchflower.potted")
+    let .Ok { value: vl2_in } = ContentPackBuilder.finish_checked(move bvl_v2) else { assert false; return }
+    assert validate_data_only_mcnt(vl2_in.view_of(), gt_owned, true, true) is .Ok { .. }
+    let .Ok { value: vl2_rw } = rewrite_mvbl_cfg_keys_for_mod(vl2_in.view_of(), "glowing_torchflower", gt_owned) else { assert false; return }
+    let .Ok { value: vl2_chk } = validate_data_only_mcnt(vl2_rw.view_of(), gt_owned, true, true) else { assert false; return }
+    assert std.bytes.eq(vl2_rw.view_of(), vl2_chk.view_of())
+    let .Ok { value: vl2_idem } = rewrite_mvbl_cfg_keys_for_mod(vl2_rw.view_of(), "glowing_torchflower", gt_owned) else { assert false; return }
+    assert std.bytes.eq(vl2_rw.view_of(), vl2_idem.view_of())
+
+    let .Ok(vl2_v) = ContentPackView.open(vl2_rw.view_of()) else { assert false; return }
+    assert vl2_v.vanilla_block_light_count() == 4u32
+    let vl_mask: u32 = 0u32
+    let vli: u32 = 0u32
+    while vli < 4u32 {
+        let .Some(d) = vl2_v.vanilla_block_light_at(vl2_rw.view_of(), vli) else { assert false; return }
+        let k: [u8] = vl2_v.read_str(vl2_rw.view_of(), d.cfg_key_off, d.cfg_key_len)
+        if d.block_hash == id_hash_full("minecraft:torchflower_crop") && d.light == 3u8 {
+            assert std.bytes.eq(k, "glowing_torchflower.crop_light_young"); vl_mask = vl_mask | 1u32
+        } else if d.block_hash == id_hash_full("minecraft:torchflower_crop") && d.light == 7u8 {
+            assert std.bytes.eq(k, "glowing_torchflower.crop_light_grown"); vl_mask = vl_mask | 2u32
+        } else if d.block_hash == id_hash_full("minecraft:torchflower") {
+            assert std.bytes.eq(k, "glowing_torchflower.light.flower"); vl_mask = vl_mask | 4u32
+        } else if d.block_hash == id_hash_full("minecraft:potted_torchflower") {
+            assert std.bytes.eq(k, "glowing_torchflower.potted"); vl_mask = vl_mask | 8u32
+        }
+        vli += 1u32
+    }
+    assert vl_mask == 15u32
+
+    // Reject unowned prefix, denied mod_id, collapsed __ ephemeral subkey, and >256 B growth.
+    let bvl_vic: ContentPackBuilder = ContentPackBuilder.new()
+    assert bvl_vic.set_vanilla_block_light_ex("minecraft:torchflower", "", 12u8, "victim.flower")
+    let .Ok { value: vl_vic } = ContentPackBuilder.finish_checked(move bvl_vic) else { assert false; return }
+    vdt_expect_err(vl_vic.view_of(), gt_owned, true, "MVBL[0].cfg_key")
+    assert rewrite_mvbl_cfg_keys_for_mod(vl_vic.view_of(), "glowing_torchflower", gt_owned) is .Err { .. }
+    assert rewrite_mvbl_cfg_keys_for_mod(vl2_in.view_of(), "marrow", gt_owned) is .Err { .. }
+    assert rewrite_mvbl_cfg_keys_for_mod(vl2_in.view_of(), "ui", gt_owned) is .Err { .. }
+
+    let bvl_eph: ContentPackBuilder = ContentPackBuilder.new()
+    assert bvl_eph.set_vanilla_block_light_ex("minecraft:torchflower", "", 12u8, "gt.glowing_torchflower.__hidden")
+    let .Ok { value: vl_eph } = ContentPackBuilder.finish_checked(move bvl_eph) else { assert false; return }
+    assert rewrite_mvbl_cfg_keys_for_mod(vl_eph.view_of(), "glowing_torchflower", gt_owned) is .Err { .. }
+
+    let vl_long_sub: str = std.text.from_utf8_lossy(Vec.filled<u8>(250u64, 'k').view_of())
+    let bvl_long: ContentPackBuilder = ContentPackBuilder.new()
+    assert bvl_long.set_vanilla_block_light_ex("minecraft:torchflower", "", 12u8, vl_long_sub)
+    let .Ok { value: vl_long } = ContentPackBuilder.finish_checked(move bvl_long) else { assert false; return }
+    assert rewrite_mvbl_cfg_keys_for_mod(vl_long.view_of(), "glowing_torchflower", gt_owned) is .Err { .. }
 }
 
 test "validate_data_only_mcnt_accepts_entity_float_and_rejects_the_next_bit" {

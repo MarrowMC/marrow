@@ -666,3 +666,53 @@ test "cli_fuse_auto_export_rejects_duplicate_mcnt_ids" {
         },
     }
 }
+
+test "cli_mvbl_v2_cfg_key_scoping_and_overlap_reporting" {
+    let man_src: str = "Mod { id: \"glowing_torchflower\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both, namespaces: [\"glowing_torchflower\", \"gt\"] }\n"
+    let .Ok { value: man } = (try manifest.parse_manifest(man_src)) else { assert false; return }
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    assert b.set_vanilla_block_light_ex("minecraft:torchflower_crop", "age=0", 3u8, "gt.crop_light_young")
+    assert b.set_vanilla_block_light_ex("minecraft:torchflower_crop", "age=1", 7u8, "crop_light_grown")
+    let .Ok { value: raw_mcnt } = content.ContentPackBuilder.finish_checked(move b) else { assert false; return }
+
+    // export-content / pack / check / --no-export-content path scopes bare & extra-ns keys to mod_id.
+    let .Ok { value: canon } = validate_mod_content_mcnt_bytes(raw_mcnt.view_of(), man, false) else { assert false; return }
+    let .Ok { value: canon2 } = validate_mod_content_mcnt_bytes(canon.view_of(), man, true) else { assert false; return }
+    assert std.bytes.eq(canon.view_of(), canon2.view_of())
+    let .Ok(cv) = content.ContentPackView.open(canon.view_of()) else { assert false; return }
+    assert cv.vanilla_block_light_count() == 2u32
+    let .Some(d0) = cv.vanilla_block_light_at(canon.view_of(), 0u32) else { assert false; return }
+    let .Some(d1) = cv.vanilla_block_light_at(canon.view_of(), 1u32) else { assert false; return }
+    assert std.bytes.eq(cv.read_str(canon.view_of(), d0.cfg_key_off, d0.cfg_key_len), "glowing_torchflower.crop_light_young")
+    assert std.bytes.eq(cv.read_str(canon.view_of(), d1.cfg_key_off, d1.cfg_key_len), "glowing_torchflower.crop_light_grown")
+
+    // marrow fuse --compile auto-exported .clot path also scopes MVBL v2 cfg_keys.
+    let st: FuseAssetStage = fuse_stage_new(false)
+    assert fuse_stage_add_mcnt(mut st, "auto-mcnt-0-gt.clot", raw_mcnt.view_of(), "SECT_CONTENT_DEFS") is .Ok { .. }
+    let ms: [manifest.ModManifest; 1] = [manifest.clone_manifest(man)]
+    assert fuse_stage_rewrite_auto_mcnt_mbap(mut st, 0u64, "glowing_torchflower", ms) is .Ok { .. }
+    assert std.bytes.eq(st.mcnts[0u64].view_of(), canon.view_of())
+
+    // Unowned <other_mod>.<key> fails closed on both paths.
+    let b_bad: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    assert b_bad.set_vanilla_block_light_ex("minecraft:torchflower", "", 12u8, "other_mod.flower_light")
+    let .Ok { value: bad_mcnt } = content.ContentPackBuilder.finish_checked(move b_bad) else { assert false; return }
+    assert validate_mod_content_mcnt_bytes(bad_mcnt.view_of(), man, false) is .Err { .. }
+    let st_bad: FuseAssetStage = fuse_stage_new(false)
+    assert fuse_stage_add_mcnt(mut st_bad, "auto-bad.clot", bad_mcnt.view_of(), "SECT_CONTENT_DEFS") is .Ok { .. }
+    assert fuse_stage_rewrite_auto_mcnt_mbap(mut st_bad, 0u64, "glowing_torchflower", ms) is .Err { .. }
+
+    // Two entries on torchflower_crop inside ONE pack do not trigger a cross-pack overlap warning.
+    let b_other: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    assert b_other.set_vanilla_block_light("minecraft:glow_lichen", 9u8)
+    let .Ok { value: other_mcnt } = content.ContentPackBuilder.finish_checked(move b_other) else { assert false; return }
+    let no_ovl: Vec<str> = collect_vanilla_block_light_overlaps(["gt", "other"], [canon.clone(), other_mcnt])
+    assert no_ovl.is_empty()
+
+    // Two distinct packs touching torchflower_crop with v2 report later-matching-entry-wins.
+    let b_ovl: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    assert b_ovl.set_vanilla_block_light("minecraft:torchflower_crop", 11u8)
+    let .Ok { value: ovl_mcnt } = content.ContentPackBuilder.finish_checked(move b_ovl) else { assert false; return }
+    let ovl: Vec<str> = collect_vanilla_block_light_overlaps(["gt", "ovl"], [canon, ovl_mcnt])
+    assert ovl.len() == 1u64 && ovl[0u64].contains("later matching entry wins")
+}

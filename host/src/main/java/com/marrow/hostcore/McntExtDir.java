@@ -167,11 +167,18 @@ public final class McntExtDir {
     /** Little-endian {@code "MVBL"} magic word ({@code 0x4C42564D}) for vanilla block light overrides. */
     public static final int MVBL_MAGIC = 0x4C42_564D;
     public static final int MVBL_VERSION = 1;
+    public static final int MVBL_VERSION_V2 = 2;
     public static final int STRIDE_VANILLA_BLOCK_LIGHT = 24;
+    public static final int STRIDE_VANILLA_BLOCK_LIGHT_V2 = 40;
     public static final int VANILLA_BLOCK_LIGHT_MAX_COUNT = 1024;
+    public static final int VANILLA_BLOCK_LIGHT_MAX_COUNT_V2 = 8192;
+    public static final int VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK = 64;
     public static final int VANILLA_BLOCK_LIGHT_MAX = 15;
     public static final int VANILLA_BLOCK_LIGHT_MIN_ID_BYTES = 11;
     public static final int VANILLA_BLOCK_LIGHT_MAX_ID_BYTES = 256;
+    public static final int VANILLA_BLOCK_LIGHT_MAX_FILTER_BYTES = 256;
+    public static final int VANILLA_BLOCK_LIGHT_MAX_FILTER_PROPS = 32;
+    public static final int VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES = 256;
 
     /** Little-endian {@code "MBSO"} magic word ({@code 0x4F53424D}) for block open/close sound overrides. */
     public static final int MBSO_MAGIC = 0x4F53_424D;
@@ -550,8 +557,32 @@ public final class McntExtDir {
         }
     }
 
-    /** Decoded 24-byte {@code MVBL} vanilla block light-emission override ({@code 0..=15}). */
-    public record VanillaBlockLightDef(long blockHash, String blockId, int light) {}
+    /**
+     * Decoded {@code MVBL} v1 (24-byte) or v2 (40-byte) vanilla block light-emission override
+     * ({@code 0..=15}), with optional {@code key=value,...} {@code stateFilter} and scoped
+     * {@code <mod_id>.<subkey>} integer {@code cfgKey}.
+     */
+    public record VanillaBlockLightDef(
+        long blockHash,
+        String blockId,
+        int light,
+        String stateFilter,
+        String cfgKey
+    ) {
+        public VanillaBlockLightDef {
+            stateFilter = stateFilter == null ? "" : stateFilter;
+            cfgKey = cfgKey == null ? "" : cfgKey;
+        }
+
+        public VanillaBlockLightDef(long blockHash, String blockId, int light) {
+            this(blockHash, blockId, light, "", "");
+        }
+
+        /** Returns {@code true} when this entry has neither a state filter nor a config key (v1-equivalent). */
+        public boolean isPlain() {
+            return stateFilter.isEmpty() && cfgKey.isEmpty();
+        }
+    }
 
     /** Decoded 24-byte {@code MBSO} per-block open/close (or click on/off) sound override. */
     public record BlockOpenSoundsDef(long blockHash, String openSound, String closeSound) {
@@ -1297,20 +1328,143 @@ public final class McntExtDir {
             && ItemExtras.isValidNsId(s);
     }
 
-    private static VanillaBlockLightDef[] parseVanillaBlockLights(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
-        if (e.version() != MVBL_VERSION) {
-            throw new IllegalArgumentException("unsupported MVBL version: " + e.version());
+    private static boolean isVanillaBlockLightPropChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    }
+
+    /**
+     * Returns {@code true} when {@code s} is a valid non-empty {@code MVBL} v2 state filter:
+     * {@code 1..=32} comma-separated lowercase ASCII {@code key=value} pairs ({@code [a-z0-9_]+},
+     * no brackets, whitespace, trailing/double commas, or duplicate keys, {@code 3..=256} bytes).
+     */
+    public static boolean isValidVanillaBlockLightFilter(String s) {
+        if (s == null) {
+            return false;
         }
-        int cnt = validateFixedHeader(
-            mcnt, e, MVBL_MAGIC, STRIDE_VANILLA_BLOCK_LIGHT, MVBL_VERSION, VANILLA_BLOCK_LIGHT_MAX_COUNT, "MVBL");
+        int n = s.length();
+        if (n < 3 || n > VANILLA_BLOCK_LIGHT_MAX_FILTER_BYTES) {
+            return false;
+        }
+        int[] keyStarts = new int[VANILLA_BLOCK_LIGHT_MAX_FILTER_PROPS];
+        int[] keyLens = new int[VANILLA_BLOCK_LIGHT_MAX_FILTER_PROPS];
+        int count = 0;
+        int cur = 0;
+        while (cur < n) {
+            if (count >= VANILLA_BLOCK_LIGHT_MAX_FILTER_PROPS) {
+                return false;
+            }
+            int kStart = cur;
+            while (cur < n && s.charAt(cur) != '=' && s.charAt(cur) != ',') {
+                if (!isVanillaBlockLightPropChar(s.charAt(cur))) {
+                    return false;
+                }
+                cur++;
+            }
+            int kLen = cur - kStart;
+            if (kLen == 0 || cur >= n || s.charAt(cur) != '=') {
+                return false;
+            }
+            cur++;
+            int vStart = cur;
+            while (cur < n && s.charAt(cur) != ',') {
+                if (!isVanillaBlockLightPropChar(s.charAt(cur))) {
+                    return false;
+                }
+                cur++;
+            }
+            if (cur == vStart) {
+                return false;
+            }
+            for (int p = 0; p < count; p++) {
+                if (keyLens[p] == kLen && s.regionMatches(keyStarts[p], s, kStart, kLen)) {
+                    return false;
+                }
+            }
+            keyStarts[count] = kStart;
+            keyLens[count] = kLen;
+            count++;
+            if (cur < n) {
+                if (cur + 1 >= n) {
+                    return false;
+                }
+                cur++;
+            }
+        }
+        return count > 0;
+    }
+
+    /**
+     * Returns {@code true} when {@code key} is a valid scoped {@code MVBL} v2 config key
+     * ({@code "<mod_id>.<subkey>"}), matching {@code content.is_valid_vanilla_block_light_scoped_cfg_key}.
+     * Rejects bare unscoped keys, reserved/host-only/denied {@code mod_id} prefixes,
+     * {@code ui.vanilla_*}, {@code clot_path*}, shared ephemeral {@code jei.*} keys, {@code __*}
+     * subkeys, and secret-like subkeys.
+     */
+    public static boolean isValidVanillaBlockLightCfgKey(String key) {
+        if (!isValidBlockAnimParticleCfgKey(key)) {
+            return false;
+        }
+        int dot = key.indexOf('.');
+        if (dot <= 0 || dot + 1 >= key.length()) {
+            return false;
+        }
+        String modId = key.substring(0, dot);
+        String subkey = key.substring(dot + 1);
+        return VirtualPackV2.isValidConditionModId(modId)
+            && !VirtualPackV2.isSecretConfigSubkey(subkey);
+    }
+
+    private static VanillaBlockLightDef[] parseVanillaBlockLights(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        int ver = e.version();
+        int stride;
+        int maxCount;
+        if (ver == MVBL_VERSION) {
+            stride = STRIDE_VANILLA_BLOCK_LIGHT;
+            maxCount = VANILLA_BLOCK_LIGHT_MAX_COUNT;
+        } else if (ver == MVBL_VERSION_V2) {
+            stride = STRIDE_VANILLA_BLOCK_LIGHT_V2;
+            maxCount = VANILLA_BLOCK_LIGHT_MAX_COUNT_V2;
+        } else {
+            throw new IllegalArgumentException("unsupported MVBL version: " + ver);
+        }
+        boolean isV2 = ver == MVBL_VERSION_V2;
+        int cnt = validateFixedHeader(mcnt, e, MVBL_MAGIC, stride, ver, maxCount, "MVBL");
         VanillaBlockLightDef[] out = new VanillaBlockLightDef[cnt];
         long prevHash = 0L;
+        int run = 0;
+        int distinct = 0;
         int base = e.offset() + 16;
         for (int i = 0; i < cnt; i++) {
-            int at = base + i * STRIDE_VANILLA_BLOCK_LIGHT;
+            int at = base + i * stride;
             long h = le64(mcnt, at);
-            if (h == 0L || (i > 0 && Long.compareUnsigned(h, prevHash) <= 0)) {
+            if (h == 0L) {
                 throw new IllegalArgumentException("MVBL block_hash unsorted or duplicate at " + i);
+            }
+            if (i > 0) {
+                int cmp = Long.compareUnsigned(h, prevHash);
+                if (cmp < 0) {
+                    throw new IllegalArgumentException("MVBL block_hash unsorted or duplicate at " + i);
+                }
+                if (cmp == 0) {
+                    if (!isV2) {
+                        throw new IllegalArgumentException("MVBL block_hash unsorted or duplicate at " + i);
+                    }
+                    run++;
+                    if (run > VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK) {
+                        throw new IllegalArgumentException(
+                            "MVBL exceeds max " + VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK + " entries per block at " + i);
+                    }
+                } else {
+                    run = 1;
+                    distinct++;
+                    if (distinct > VANILLA_BLOCK_LIGHT_MAX_COUNT) {
+                        throw new IllegalArgumentException(
+                            "MVBL exceeds max " + VANILLA_BLOCK_LIGHT_MAX_COUNT + " distinct blocks at " + i);
+                    }
+                }
+            } else {
+                run = 1;
+                distinct = 1;
             }
             int nOff = Xxh64.le32(mcnt, at + 8);
             int nLen = Xxh64.le32(mcnt, at + 12);
@@ -1329,7 +1483,33 @@ public final class McntExtDir {
             if (Xxh64.hash(id) != h) {
                 throw new IllegalArgumentException("MVBL block_hash mismatch at " + i);
             }
-            out[i] = new VanillaBlockLightDef(h, id, light);
+            String filter = "";
+            String cfgKey = "";
+            if (isV2) {
+                int fOff = Xxh64.le32(mcnt, at + 24);
+                int fLen = Xxh64.le32(mcnt, at + 28);
+                if (fLen < 0 || fLen > VANILLA_BLOCK_LIGHT_MAX_FILTER_BYTES || (fLen == 0 && fOff != 0)) {
+                    throw new IllegalArgumentException("MVBL invalid state_filter span at " + i);
+                }
+                if (fLen > 0) {
+                    filter = readUtf8(mcnt, poolOff, poolLen, fOff, fLen);
+                    if (!isValidVanillaBlockLightFilter(filter)) {
+                        throw new IllegalArgumentException("MVBL invalid state_filter at " + i);
+                    }
+                }
+                int kOff = Xxh64.le32(mcnt, at + 32);
+                int kLen = Xxh64.le32(mcnt, at + 36);
+                if (kLen < 0 || kLen > VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES || (kLen == 0 && kOff != 0)) {
+                    throw new IllegalArgumentException("MVBL invalid cfg_key span at " + i);
+                }
+                if (kLen > 0) {
+                    cfgKey = readUtf8(mcnt, poolOff, poolLen, kOff, kLen);
+                    if (!isValidVanillaBlockLightCfgKey(cfgKey)) {
+                        throw new IllegalArgumentException("MVBL invalid cfg_key at " + i);
+                    }
+                }
+            }
+            out[i] = new VanillaBlockLightDef(h, id, light, filter, cfgKey);
             prevHash = h;
         }
         return out;

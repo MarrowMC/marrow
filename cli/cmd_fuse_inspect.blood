@@ -5788,6 +5788,23 @@ priv fn fuse_stage_check_auto_mcnt_dups(st: FuseAssetStage, from_idx: u64, label
     .Ok(())
 }
 
+priv fn fuse_mcnt_has_cfg_mvbl(raw: [u8]) -> bool {
+    let .Ok { value: view } = content.ContentPackView.open_fast(raw) else {
+        return false
+    }
+    let n: u32 = view.vanilla_block_light_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.vanilla_block_light_at(raw, i) is .Some(d) {
+            if d.cfg_key_len > 0u32 {
+                return true
+            }
+        }
+        i += 1u32
+    }
+    false
+}
+
 priv fn fuse_stage_rewrite_auto_mcnt_mbap(
     mut st: FuseAssetStage,
     from_idx: u64,
@@ -5813,16 +5830,27 @@ priv fn fuse_stage_rewrite_auto_mcnt_mbap(
     }
     let ci: u64 = from_idx
     while ci < st.mcnts.len() {
-        if fuse_mcnt_has_gated_mbap(st.mcnts[ci].view_of()) {
+        let has_mbap: bool = fuse_mcnt_has_gated_mbap(st.mcnts[ci].view_of())
+        let has_mvbl: bool = fuse_mcnt_has_cfg_mvbl(st.mcnts[ci].view_of())
+        if has_mbap || has_mvbl {
             let owned: Vec<str> = match mod_owned_content_namespaces(mods[found_idx]) {
                 .Ok { value } => move value,
                 .Err { error } => return .Err(move error),
             }
-            let rewritten: Vec<u8> = match content.rewrite_mbap_cfg_keys_for_mod(st.mcnts[ci].view_of(), owner_id, owned.view_of()) {
-                .Ok { value } => move value,
-                .Err { error } => return .Err("mod '${owner_id}': ${error}"),
+            if has_mbap {
+                let rewritten: Vec<u8> = match content.rewrite_mbap_cfg_keys_for_mod(st.mcnts[ci].view_of(), owner_id, owned.view_of()) {
+                    .Ok { value } => move value,
+                    .Err { error } => return .Err("mod '${owner_id}': ${error}"),
+                }
+                st.mcnts[ci] = move rewritten
             }
-            st.mcnts[ci] = move rewritten
+            if has_mvbl {
+                let rewritten_vl: Vec<u8> = match content.rewrite_mvbl_cfg_keys_for_mod(st.mcnts[ci].view_of(), owner_id, owned.view_of()) {
+                    .Ok { value } => move value,
+                    .Err { error } => return .Err("mod '${owner_id}': ${error}"),
+                }
+                st.mcnts[ci] = move rewritten_vl
+            }
         }
         ci += 1u64
     }
@@ -5954,6 +5982,10 @@ priv struct VanillaLightGroup {
     pub sources: Vec<VanillaLightSource>
     pub max_light: u8
     pub min_light: u8
+    pub first_pack: u64
+    pub last_pack: u64
+    pub multi_pack: bool
+    pub has_v2: bool
 }
 
 /// Formats deterministic overlap warnings when two or more `MCNT` blobs set `MVBL` light
@@ -5981,10 +6013,19 @@ priv fn collect_vanilla_block_light_overlaps(labels: [str], mcnts: [Vec<u8>]) ->
                     let id_bytes: [u8] = view.read_str(raw, d.name_off, d.name_len)
                     let id_s: str = try { std.text.from_utf8_slice(id_bytes)? } catch { std.Malformed { .. } => "" }
                     if id_s.len() > 0u64 {
+                        let entry_v2: bool = d.filter_len > 0u32 || d.cfg_key_len > 0u32
                         match by_id.lookup(id_s) {
                             .Some(gi) => {
                                 if d.light > groups[gi].max_light { groups[gi].max_light = d.light }
                                 if d.light < groups[gi].min_light { groups[gi].min_light = d.light }
+                                if groups[gi].first_pack != mi {
+                                    groups[gi].multi_pack = true
+                                }
+                                if groups[gi].last_pack == mi {
+                                    groups[gi].has_v2 = true
+                                }
+                                groups[gi].last_pack = mi
+                                if entry_v2 { groups[gi].has_v2 = true }
                                 groups[gi].sources.push(VanillaLightSource { label: label.clone(), light: d.light })
                             },
                             .None => {
@@ -5997,6 +6038,10 @@ priv fn collect_vanilla_block_light_overlaps(labels: [str], mcnts: [Vec<u8>]) ->
                                     sources: move srcs
                                     max_light: d.light
                                     min_light: d.light
+                                    first_pack: mi
+                                    last_pack: mi
+                                    multi_pack: false
+                                    has_v2: entry_v2
                                 })
                             },
                         }
@@ -6010,7 +6055,7 @@ priv fn collect_vanilla_block_light_overlaps(labels: [str], mcnts: [Vec<u8>]) ->
     let keys: Vec<str> = Vec.new<str>()
     let gi: u64 = 0u64
     while gi < groups.len() {
-        if groups[gi].sources.len() > 1u64 {
+        if groups[gi].multi_pack {
             keys.push(groups[gi].block_id.clone())
         }
         gi += 1u64
@@ -6033,12 +6078,16 @@ priv fn collect_vanilla_block_light_overlaps(labels: [str], mcnts: [Vec<u8>]) ->
                 msg.push_u64(groups[idx].sources[si].light.to_u64())
                 si += 1u64
             }
-            msg.push_str(" (using ")
-            msg.push_u64(groups[idx].max_light.to_u64())
-            if groups[idx].max_light != groups[idx].min_light {
-                msg.push_str(", higher value wins)")
+            if groups[idx].has_v2 {
+                msg.push_str(" (later matching entry wins)")
             } else {
-                msg.push_str(", matching values)")
+                msg.push_str(" (using ")
+                msg.push_u64(groups[idx].max_light.to_u64())
+                if groups[idx].max_light != groups[idx].min_light {
+                    msg.push_str(", higher value wins)")
+                } else {
+                    msg.push_str(", matching values)")
+                }
             }
             out.push(bytes_to_str_lossy(msg))
         }

@@ -753,8 +753,20 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                     .Ok { value } => { spans.has_mvpr = true; spans.mvpr = value },
                 }
             } else if tag == VANILLA_BLOCK_LIGHT_MAGIC {
-                if e_ver.to_u32() != VANILLA_BLOCK_LIGHT_VERSION { return .Err(.BadVersion) }
-                match validate_fixed_subtable_header(raw, e_off, e_len, VANILLA_BLOCK_LIGHT_MAGIC, STRIDE_VANILLA_BLOCK_LIGHT, VANILLA_BLOCK_LIGHT_VERSION, VANILLA_BLOCK_LIGHT_MAX_COUNT) {
+                let lv: u32 = e_ver.to_u32()
+                let ls: u32 = if lv == VANILLA_BLOCK_LIGHT_VERSION {
+                    STRIDE_VANILLA_BLOCK_LIGHT
+                } else if lv == VANILLA_BLOCK_LIGHT_VERSION_V2 {
+                    STRIDE_VANILLA_BLOCK_LIGHT_V2
+                } else {
+                    return .Err(.BadVersion)
+                }
+                let lmax: u64 = if lv == VANILLA_BLOCK_LIGHT_VERSION_V2 {
+                    VANILLA_BLOCK_LIGHT_MAX_COUNT_V2
+                } else {
+                    VANILLA_BLOCK_LIGHT_MAX_COUNT
+                }
+                match validate_fixed_subtable_header(raw, e_off, e_len, VANILLA_BLOCK_LIGHT_MAGIC, ls, lv, lmax) {
                     .Err { error } => return .Err(error),
                     .Ok { value } => { spans.has_mvbl = true; spans.mvbl = value },
                 }

@@ -100,7 +100,11 @@ priv fn validate_mod_content_mcnt_bytes(
         .Ok { value } => move value,
         .Err { error } => return .Err("mod '${man.id}' content.mcnt: ${error}"),
     }
-    let canon: Vec<u8> = match content.rewrite_mbap_cfg_keys_for_mod(checked.view_of(), man.id, owned.view_of()) {
+    let mbap_rw: Vec<u8> = match content.rewrite_mbap_cfg_keys_for_mod(checked.view_of(), man.id, owned.view_of()) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err("mod '${man.id}' content.mcnt: ${error}"),
+    }
+    let canon: Vec<u8> = match content.rewrite_mvbl_cfg_keys_for_mod(mbap_rw.view_of(), man.id, owned.view_of()) {
         .Ok { value } => move value,
         .Err { error } => return .Err("mod '${man.id}' content.mcnt: ${error}"),
     }
