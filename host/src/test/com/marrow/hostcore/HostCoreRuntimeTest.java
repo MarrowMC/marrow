@@ -3776,6 +3776,8 @@ public final class HostCoreRuntimeTest {
                 "i1521: dedicated server denies CHAT_HISTORY_GET");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD, new byte[] { 'a' }, 1, new byte[1], 1),
                 "i1521: dedicated server denies CHAT_HISTORY_ADD");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_EDITOR_INSERT, new byte[] { 'a' }, 1, new byte[1], 1),
+                "i1563: dedicated server denies EDITOR_INSERT");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
             rt.shutdown();
         }
@@ -20211,7 +20213,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-886.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2FFF68B1ACBA03E8L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1564: prior 886-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 244, "i1564: at least 244 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-887.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xA0FC447F1CF87763L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1563: prior 887-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 245, "i1563: at least 245 compatible ABI v4 hashes");
         checkEq(917, ServerPolicyCodec.SYNC_OP_PLAYER_SET_RESPAWN, "i1564: 917");
         checkEq(5, ServerPolicyCodec.PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES, "i1564: clear 5");
         checkEq(30, ServerPolicyCodec.PLAYER_SET_RESPAWN_SET_REQ_BYTES, "i1564: set 30");

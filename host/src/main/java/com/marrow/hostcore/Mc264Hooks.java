@@ -163,6 +163,8 @@ public final class Mc264Hooks {
     public static final String ANVIL_SCREEN_ACCESS = "com/marrow/mc264/AnvilScreenAccess";
     public static final String MERCHANT_SCREEN_ACCESS = "com/marrow/mc264/MerchantScreenAccess";
     public static final String CHAT_SCREEN_ACCESS = "com/marrow/mc264/ChatScreenAccess";
+    public static final String EDIT_BOX_ACCESS = "com/marrow/mc264/EditBoxAccess";
+    public static final String MULTI_LINE_EDIT_BOX_ACCESS = "com/marrow/mc264/MultiLineEditBoxAccess";
     public static final String MUSIC_MANAGER_ACCESS = "com/marrow/mc264/MusicManagerAccess";
     public static final String HUD_TITLE_ACCESS = "com/marrow/mc264/HudTitleAccess";
     public static final String ENTITY_INSPECT = "com/marrow/mc264/Mc264EntityInspect";
@@ -591,6 +593,10 @@ public final class Mc264Hooks {
         "net/minecraft/client/gui/screens/inventory/MerchantScreen";
     public static final String CLS_CHAT_SCREEN =
         "net/minecraft/client/gui/screens/ChatScreen";
+    public static final String CLS_EDIT_BOX =
+        "net/minecraft/client/gui/components/EditBox";
+    public static final String CLS_MULTI_LINE_EDIT_BOX =
+        "net/minecraft/client/gui/components/MultiLineEditBox";
     public static final String CLS_GUI_RENDER_STATE =
         "net/minecraft/client/renderer/state/gui/GuiRenderState";
     public static final String CLS_GUI_RENDERER =
@@ -5697,6 +5703,8 @@ public final class Mc264Hooks {
         cli.add(CLS_OPTIONS_SUB_SCREEN);
         cli.add(CLS_ABSTRACT_MOUNT_INVENTORY_SCREEN);
         cli.add(CLS_CHAT_SCREEN);
+        cli.add(CLS_EDIT_BOX);
+        cli.add(CLS_MULTI_LINE_EDIT_BOX);
         cli.add(CLS_MERCHANT_SCREEN);
         cli.add(CLS_MODEL_BLOCK_RENDERER);
         cli.add(CLS_SECTION_BUFFER_BUILDER);
@@ -5948,6 +5956,32 @@ public final class Mc264Hooks {
                         "commandSuggestions",
                         "Lnet/minecraft/client/gui/components/CommandSuggestions;",
                         "marrow$getCommandSuggestions",
+                        null)
+                ),
+                resolver
+            );
+        }
+        if (!dedicatedServer && CLS_EDIT_BOX.equals(internalName)) {
+            return ClassFileHooker.implementFieldAccessors(
+                classBytes,
+                EDIT_BOX_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor("maxLength", "I", "marrow$getMaxLength", null),
+                    new ClassFileHooker.FieldAccessor("highlightPos", "I", "marrow$getHighlightPos", null),
+                    new ClassFileHooker.FieldAccessor("isEditable", "Z", "marrow$isEditable", null)
+                ),
+                resolver
+            );
+        }
+        if (!dedicatedServer && CLS_MULTI_LINE_EDIT_BOX.equals(internalName)) {
+            return ClassFileHooker.implementFieldAccessors(
+                classBytes,
+                MULTI_LINE_EDIT_BOX_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor(
+                        "textField",
+                        "Lnet/minecraft/client/gui/components/MultilineTextField;",
+                        "marrow$getTextField",
                         null)
                 ),
                 resolver

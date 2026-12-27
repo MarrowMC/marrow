@@ -80,6 +80,10 @@ public final class DebugScreenCodec {
     public static final int CHAT_HISTORY_MAX_ENTRIES = 100;
     /** Maximum UTF-8 byte length accepted by {@link #SYNC_OP_CHAT_HISTORY_ADD} (matches {@code CHAT_MAX_BYTES}). */
     public static final int CHAT_HISTORY_ADD_MAX_BYTES = 256;
+    /** Client-only: insert UTF-8 text at the active chat/sign/book/anvil editor caret (1..256 B -> 1 B bool). */
+    public static final int SYNC_OP_EDITOR_INSERT = 221;
+    /** Maximum UTF-8 byte length accepted by {@link #SYNC_OP_EDITOR_INSERT}. */
+    public static final int EDITOR_INSERT_MAX_BYTES = 256;
 
     /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
     public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 32;
@@ -102,7 +106,7 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_CHAT_HISTORY_ADD;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_EDITOR_INSERT;
     }
 
     /**
@@ -165,6 +169,44 @@ public final class DebugScreenCodec {
             return null;
         }
         return HudBridgeCodec.decodeChatInputText(buf, off, len);
+    }
+
+    /**
+     * Strictly decodes and validates a {@link #SYNC_OP_EDITOR_INSERT} UTF-8 payload
+     * ({@code 1..=256} valid UTF-8 bytes, no NUL, no ASCII control bytes except {@code '\n'} when
+     * {@code allowNewline} is {@code true} up to {@link HudBridgeCodec#BOOK_PAGE_MAX_LINES} lines,
+     * no DEL, no section sign {@code U+00A7}, and no unpaired surrogates).
+     */
+    public static String decodeEditorInsertText(byte[] buf, int off, int len, boolean allowNewline) {
+        if (buf == null || off < 0 || len <= 0 || len > EDITOR_INSERT_MAX_BYTES || off > buf.length - len) {
+            return null;
+        }
+        int lines = 1;
+        for (int i = 0; i < len; i++) {
+            int c = buf[off + i] & 0xFF;
+            if (c == 0x0A) {
+                if (!allowNewline || ++lines > HudBridgeCodec.BOOK_PAGE_MAX_LINES) {
+                    return null;
+                }
+            } else if (c < 0x20 || c == 0x7F
+                || (c == 0xC2 && i + 1 < len && (buf[off + i + 1] & 0xFF) == 0xA7)) {
+                return null;
+            }
+        }
+        final String decoded;
+        try {
+            decoded = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(buf, off, len))
+                .toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
+        if (decoded.isEmpty() || HudBridgeCodec.hasUnpairedSurrogate(decoded)) {
+            return null;
+        }
+        return decoded;
     }
 
     /** Clamps a finite {@code Ui.set_screen_offset} component to {@code [-4096, 4096]} and folds {@code -0.0f} to {@code +0.0f}. */

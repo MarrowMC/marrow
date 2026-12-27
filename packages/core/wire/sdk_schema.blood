@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 887 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 888 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(887u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(888u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 44u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -895,7 +895,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 17u32, name: "OP_DATA_FLUID_TEXTURE", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 18u32, name: "OP_DATA_FLUID_FLAGS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 19u32, name: "OP_DATA_ENTITY_TYPE_IS_LIVING", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 11u32, name: "InputWrite", side: .Client, cap_bit: 1u64 << 11u64, op_count: 21u32 })
+    svcs.push(SdkServiceSpec { id: 11u32, name: "InputWrite", side: .Client, cap_bit: 1u64 << 11u64, op_count: 22u32 })
     ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 1u32, name: "OP_INPUT_WRITE_ACTION_SET_HELD", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 2u32, name: "OP_INPUT_WRITE_ACTION_CLICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 3u32, name: "OP_INPUT_WRITE_TURN_VIEW", wire_rev: 1u32 })
@@ -917,6 +917,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 19u32, name: "OP_INPUT_WRITE_USE_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 20u32, name: "OP_INPUT_WRITE_KEEP_BREAK_PROGRESS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 21u32, name: "OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 22u32, name: "OP_INPUT_WRITE_EDITOR_INSERT", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 12u32, name: "MenuWrite", side: .Client, cap_bit: 1u64 << 12u64, op_count: 9u32 })
     ops.push(SdkOpSpec { svc_id: 12u32, local_idx: 1u32, name: "OP_MW_MENU_CLICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 12u32, local_idx: 2u32, name: "OP_MW_MENU_BUTTON", wire_rev: 1u32 })
@@ -1156,6 +1157,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 887-opcode ABI v4 snapshot (17 services, #1578 WorldWrite.player_set_respawn).
+    let p887_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 160u32, 106u32, 215u32, 219u32, 6u32, 19u32, 21u32, 9u32, 9u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p887_counts) is .Some(h887) {
+        if !out.contains(h887) {
+            out.push(h887)
+        }
     }
     // 886-opcode ABI v4 snapshot (17 services, prior main 5065db95e).
     let p886_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 160u32, 106u32, 215u32, 218u32, 6u32, 19u32, 21u32, 9u32, 9u32, 5u32, 6u32, 8u32]
@@ -2963,7 +2971,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(887u32)
+    assert validate_sdk_schema(schema) == .Ok(888u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -3597,7 +3605,9 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_UI_CLIPBOARD_SET_SCREENSHOT: u32 = 0x059Eu32")
     assert emitted.contains("pub const OP_WR_PLAYER_USE_STATE: u32 = 0x07D7u32")
     assert emitted.contains("pub const OP_WW_PLAYER_SET_RESPAWN: u32 = 0x08DBu32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 887u32")
+    assert emitted.contains("pub const OP_INPUT_WRITE_EDITOR_INSERT: u32 = 0x0B16u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 888u32")
+    assert emitted.contains("0xA0FC447F1CF87763u64 => true,")
     assert emitted.contains("0x2FFF68B1ACBA03E8u64 => true,")
     assert emitted.contains("0xB93D0C65C5A6C529u64 => true,")
     assert emitted.contains("0x6011C5D02892C0C6u64 => true,")

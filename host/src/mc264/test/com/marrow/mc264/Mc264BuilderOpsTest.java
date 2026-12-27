@@ -429,7 +429,16 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT), "218 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET), "219 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD), "220 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(221), "221 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_EDITOR_INSERT), "221 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(222), "222 outside debug sync range");
+        byte[] eiOut = new byte[1];
+        checkEq(1, Mc264ScreenText.handleEditorInsert(null, null, new byte[] { 'a' }, 1, eiOut, 1), "i1563: null mc -> 1 B");
+        checkEq(0, eiOut[0], "i1563: null mc -> false");
+        checkEq(1, Mc264ScreenText.handleEditorInsert(null, null, new byte[0], 0, eiOut, 1), "i1563: empty -> 1 B false");
+        checkEq(-1, Mc264ScreenText.handleEditorInsert(null, null, new byte[] { 'a' }, 1, eiOut, 0), "i1563: short out");
+        checkEq(-1, Mc264ScreenText.handleEditorInsert(null, null, null, 1, eiOut, 1), "i1563: null in");
+        check(!Mc264ScreenText.insertIntoEditBox(null, "a"), "i1563: null EditBox");
+        check(!Mc264ScreenText.insertIntoMultilineTextField(null, "a"), "i1563: null MultilineTextField");
         testDebugHideLinesContract();
         testScreenshotClipboardContract();
         checkEq(net.minecraft.SharedConstants.MAX_CHAT_LENGTH,

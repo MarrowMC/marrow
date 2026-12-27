@@ -497,3 +497,71 @@ test "issue_1562_open_local_screen_ex_over_editor_requires_cancelled_left_click"
         st.gui_screen_open && st.menu_info.is_some()
     })
 }
+
+test "issue_1563_editor_insert_sim_parity" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    let click: RawInputEvent = RawInputEvent {
+        kind: RAW_INPUT_MOUSE_BTN, action: RAW_INPUT_ACTION_PRESS,
+        mods: 0u8, flags: 0u8, code: 0i32, native_code: 1i32, action_mask: 0u32,
+    }
+
+    // No editor open -> false; outside input event -> false.
+    assert sim_open_chat_input(s, "abc", 2u32)
+    provide { SimHost(s) } {
+        assert !InputWrite.editor_insert("X")
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_raw_input_event(mut st, .Some(click))
+    })
+    provide { SimHost(s) } {
+        assert !InputWrite.editor_insert("")
+        assert !InputWrite.editor_insert("a\nb")
+        assert InputWrite.editor_insert("X")
+    }
+    let .Some(ci) = sim_chat_input(s) else { assert false; return }
+    assert ci.text == "abXc" && ci.cursor == 3u32
+
+    // Sign editor: inserts at focused line caret, replaces selection, rejects newline.
+    sim_open_sign_editor(s, 0i32, 64i32, 0i32, true)
+    provide { SimHost(s) } {
+        assert InputWrite.sign_set_line(2u32, "hello")
+    }
+    sim_set_sign_editor_caret(s, 2u32, 1u32, 4u32)
+    provide { SimHost(s) } {
+        assert !InputWrite.editor_insert("a\nb")
+        assert InputWrite.editor_insert("XYZ")
+    }
+    assert sim_sign_editor_line(s, 2u32) == .Some("hXYZo")
+
+    // Book editor: inserts at caret (including newline), rejects > 14 lines without mutating.
+    sim_open_book_editor(s)
+    provide { SimHost(s) } {
+        assert InputWrite.book_set_page(0u32, "abc")
+    }
+    sim_set_book_editor_caret(s, 0u32, 2u32, 2u32)
+    provide { SimHost(s) } {
+        assert InputWrite.editor_insert("\n*")
+        assert !InputWrite.editor_insert("\n\n\n\n\n\n\n\n\n\n\n\n\n")
+    }
+    assert std.sync.Shared.with_mutex<SimState, str>(s, |mut st: SimState| -> str {
+        st.hud.book_editor_pages[0u64].clone()
+    }) == "ab\n*c"
+
+    // Anvil editor: disabled returns false; enabled inserts at caret and refuses > 50 chars without truncation.
+    sim_open_anvil_editor(s, "Sword", 5u32, 5u32, false)
+    provide { SimHost(s) } {
+        assert !InputWrite.editor_insert("!")
+    }
+    sim_open_anvil_editor(s, "0123456789012345678901234567890123456789012345678", 49u32, 49u32, true)
+    provide { SimHost(s) } {
+        assert !InputWrite.editor_insert("AB")
+        assert InputWrite.editor_insert("Z")
+    }
+    assert sim_anvil_editor_text(s) == .Some("0123456789012345678901234567890123456789012345678Z")
+    sim_close_anvil_editor(s)
+    provide { SimHost(s) } {
+        assert !InputWrite.editor_insert("Z")
+    }
+}

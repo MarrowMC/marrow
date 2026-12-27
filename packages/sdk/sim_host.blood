@@ -2563,6 +2563,30 @@ pub struct SimHudState {
     pub book_editor_done: bool
     /// Currently open simulated vanilla chat box draft and caret offset (`.None` when closed).
     pub chat_input: Option<ChatInput>
+    /// Optional selection anchor (UTF-8 byte offset) for the simulated chat box (`.None` = no selection).
+    pub chat_input_select: Option<u32>
+    /// Focused line index (`0..SIGN_LINES`) for the simulated sign editor.
+    pub sign_editor_line: u32
+    /// Caret UTF-8 byte offset inside the focused simulated sign editor line.
+    pub sign_editor_cursor: u32
+    /// Selection anchor UTF-8 byte offset inside the focused simulated sign editor line.
+    pub sign_editor_select: u32
+    /// Active 0-based page index for the simulated book editor.
+    pub book_editor_page: u32
+    /// Caret UTF-8 byte offset inside the active simulated book editor page.
+    pub book_editor_cursor: u32
+    /// Selection anchor UTF-8 byte offset inside the active simulated book editor page.
+    pub book_editor_select: u32
+    /// Whether a simulated vanilla anvil rename box is open.
+    pub anvil_editor_open: bool
+    /// Whether the simulated anvil rename box is editable (mirrors slot 0 occupied).
+    pub anvil_editor_editable: bool
+    /// Current simulated anvil rename box text (test-only; never exposed by `InputWrite.editor_insert`).
+    pub anvil_editor_text: str
+    /// Caret UTF-8 byte offset inside the simulated anvil rename box.
+    pub anvil_editor_cursor: u32
+    /// Selection anchor UTF-8 byte offset inside the simulated anvil rename box.
+    pub anvil_editor_select: u32
 }
 
 /// Returns an empty `SimHudState` with `next_msg_seq = 1`.
@@ -2589,6 +2613,18 @@ pub fn SimHudState.new() -> SimHudState {
         book_editor_title: .None
         book_editor_done: false
         chat_input: .None
+        chat_input_select: .None
+        sign_editor_line: 0u32
+        sign_editor_cursor: 0u32
+        sign_editor_select: 0u32
+        book_editor_page: 0u32
+        book_editor_cursor: 0u32
+        book_editor_select: 0u32
+        anvil_editor_open: false
+        anvil_editor_editable: false
+        anvil_editor_text: ""
+        anvil_editor_cursor: 0u32
+        anvil_editor_select: 0u32
     }
 }
 

@@ -19,6 +19,7 @@ import net.minecraft.client.gui.components.ChatComponent;
 import net.minecraft.client.gui.components.CommandSuggestions;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.MultiLineEditBox;
+import net.minecraft.client.gui.components.MultilineTextField;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.DeathScreen;
@@ -342,6 +343,152 @@ public final class Mc264ScreenText {
             in, HudBridgeCodec.CHAT_INPUT_SET_HDR_BYTES, textLen, cursorU32);
         out[0] = applyChatInput(box, suggestions, text, utf16Cursor) ? (byte) 1 : (byte) 0;
         return 1;
+    }
+
+    /**
+     * Handles client-only, write-only {@code InputWrite.editor_insert}
+     * ({@link DebugScreenCodec#SYNC_OP_EDITOR_INSERT}, {@code 1..256 B} raw UTF-8 -> {@code 1 B}
+     * bool). Inserts {@code text} at the caret (replacing any selection) of the open
+     * {@link ChatScreen}, {@link AbstractSignEditScreen}, {@link BookEditScreen},
+     * {@link BookSignScreen}, or {@link AnvilScreen} via vanilla's own {@code insertText} method.
+     * Never silently truncates and never exposes existing editor text.
+     */
+    static int handleEditorInsert(
+        Mc264Adapter ad,
+        Minecraft mc,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (out == null || outCap < 1 || out.length < 1 || inLen < 0 || (inLen > 0 && (in == null || in.length < inLen))) {
+            return -1;
+        }
+        out[0] = 0;
+        if (inLen == 0 || inLen > DebugScreenCodec.EDITOR_INSERT_MAX_BYTES) {
+            return 1;
+        }
+        if (ad == null || ad.isMarrowScreenOpen() || mc == null || !mc.isSameThread()
+            || mc.gui == null || mc.player == null) {
+            return 1;
+        }
+        Screen screen = mc.gui.screen();
+        if (screen instanceof BookEditScreen bookScreen) {
+            String text = DebugScreenCodec.decodeEditorInsertText(in, 0, inLen, true);
+            if (text == null) {
+                return 1;
+            }
+            MultiLineEditBox pageBox = findMultiLineEditBox(bookScreen);
+            if (pageBox == null || !pageBox.isActive() || !(pageBox instanceof MultiLineEditBoxAccess acc)) {
+                return 1;
+            }
+            out[0] = insertIntoMultilineTextField(acc.marrow$getTextField(), text) ? (byte) 1 : (byte) 0;
+            return 1;
+        }
+        String text = DebugScreenCodec.decodeEditorInsertText(in, 0, inLen, false);
+        if (text == null) {
+            return 1;
+        }
+        boolean ok = false;
+        if (screen instanceof ChatScreen && screen instanceof ChatScreenAccess acc) {
+            if (mc.player.connection != null && acc.marrow$getCommandSuggestions() != null) {
+                ok = insertIntoEditBox(acc.marrow$getInput(), text);
+            }
+        } else if (screen instanceof AbstractSignEditScreen signScreen) {
+            SignMeta meta;
+            synchronized (LOCK) {
+                meta = SIGN_SCREENS.get(signScreen);
+            }
+            if ((meta == null || (meta.sign() != null && !meta.sign().isRemoved()))
+                && signScreen.getFocused() instanceof EditBox lineBox) {
+                ok = insertIntoEditBox(lineBox, text);
+            }
+        } else if (screen instanceof BookSignScreen bookSignScreen) {
+            ok = insertIntoEditBox(findEditBox(bookSignScreen, 0), text);
+        } else if (screen instanceof AnvilScreen anvilScreen && screen instanceof AnvilScreenAccess acc) {
+            if (mc.player.connection != null
+                && anvilScreen.getMenu().getSlot(AnvilMenu.INPUT_SLOT).hasItem()) {
+                ok = insertIntoEditBox(acc.marrow$getNameBox(), text);
+            }
+        }
+        out[0] = ok ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /**
+     * Inserts {@code text} into {@code box} via {@link EditBox#insertText(String)} without silent
+     * truncation. Returns {@code false} without mutating {@code box} when inactive, uneditable,
+     * filtered, over {@code maxLength}, or rejected by {@code EditBox.canChangeValueTo} (width).
+     */
+    static boolean insertIntoEditBox(EditBox box, String text) {
+        if (box == null || text == null || text.isEmpty() || !box.isActive() || !(box instanceof EditBoxAccess acc)) {
+            return false;
+        }
+        if (!acc.marrow$isEditable()) {
+            return false;
+        }
+        String filtered = StringUtil.filterText(text, false);
+        if (filtered.isEmpty() || !filtered.equals(text)) {
+            return false;
+        }
+        String before = box.getValue();
+        if (before == null) {
+            return false;
+        }
+        int cur = Math.clamp(box.getCursorPosition(), 0, before.length());
+        int hi = Math.clamp(acc.marrow$getHighlightPos(), 0, before.length());
+        int start = Math.min(cur, hi);
+        int end = Math.max(cur, hi);
+        int avail = acc.marrow$getMaxLength() - before.length() + (end - start);
+        if (filtered.length() > avail) {
+            return false;
+        }
+        String expected = new StringBuilder(before).replace(start, end, filtered).toString();
+        int expectedCursor = start + filtered.length();
+        box.insertText(filtered);
+        return expected.equals(box.getValue())
+            && box.getCursorPosition() == expectedCursor
+            && acc.marrow$getHighlightPos() == expectedCursor;
+    }
+
+    /**
+     * Inserts {@code text} (allowing {@code '\\n'}) into {@code field} via
+     * {@link MultilineTextField#insertText(String)} without silent truncation. Returns
+     * {@code false} without mutating {@code field} when filtered, over {@code characterLimit}, or
+     * rejected by {@code MultilineTextField.overflowsLineLimit}.
+     */
+    static boolean insertIntoMultilineTextField(MultilineTextField field, String text) {
+        if (field == null || text == null || text.isEmpty()) {
+            return false;
+        }
+        String filtered = StringUtil.filterText(text, true);
+        if (filtered.isEmpty() || !filtered.equals(text)) {
+            return false;
+        }
+        String before = field.value();
+        if (before == null) {
+            return false;
+        }
+        // Vanilla MultilineTextField.truncateInsertionText checks characterLimit - value.length().
+        if (field.hasCharacterLimit() && filtered.length() > field.characterLimit() - before.length()) {
+            return false;
+        }
+        int selLen = field.hasSelection() ? field.getSelectedText().length() : 0;
+        int expectedLen = before.length() - selLen + filtered.length();
+        field.insertText(filtered);
+        String after = field.value();
+        // On line-limit overflow, MultilineTextField.insertText returns without reassigning value;
+        // on success, StringBuilder.toString() produces a new non-empty String and clears selection.
+        return after != before && after != null && after.length() == expectedLen && !field.hasSelection();
+    }
+
+    private static MultiLineEditBox findMultiLineEditBox(Screen screen) {
+        for (GuiEventListener child : screen.children()) {
+            if (child instanceof MultiLineEditBox box) {
+                return box;
+            }
+        }
+        return null;
     }
 
     /** Pure check for whether {@code text} is permitted by the player's {@link ChatAbilities}. */

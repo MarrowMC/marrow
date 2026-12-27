@@ -119,7 +119,7 @@ Every mod crosses two capability firewalls:
 
 ## 4. SDK v3 & Append-Only `.bmod` Vtable ABI v4
 
-`packages/sdk` (`namespace marrow`, `SDK_VERSION = 3`) exposes **17** capability-split, side-scoped services and **887** opcodes generated from `packages/core/wire/sdk_schema.blood` into `packages/sdk/opcodes_gen.blood` (`SDK_SCHEMA_HASH = 0xA0FC447F1CF87763`):
+`packages/sdk` (`namespace marrow`, `SDK_VERSION = 3`) exposes **17** capability-split, side-scoped services and **888** opcodes generated from `packages/core/wire/sdk_schema.blood` into `packages/sdk/opcodes_gen.blood` (`SDK_SCHEMA_HASH = 0xDA1ECEFD90CE3E3E`):
 
 | ID | Service | Ops | Capability | Side |
 |---:|---|---:|---|---|
@@ -134,7 +134,7 @@ Every mod crosses two capability firewalls:
 | `8` | `WorldWrite` | 216 | `.WorldWrite` | Server |
 | `9` | `Save` | 6 | `.Save` (or `.WorldWrite`) | Common |
 | `10` | `Data` | 19 | `.WorldRead`, `.Assets`, `.Gen`, or `.Machine` | Common |
-| `11` | `InputWrite` | 21 | `.InputWrite` | Client |
+| `11` | `InputWrite` | 22 | `.InputWrite` | Client |
 | `12` | `MenuWrite` | 8 | `.MenuWrite` | Client |
 | `13` | `Audio` | 9 | `.Audio` | Client |
 | `14` | `Mic` | 5 | `.Mic` | Client |

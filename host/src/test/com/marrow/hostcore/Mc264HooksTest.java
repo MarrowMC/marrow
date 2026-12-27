@@ -10112,13 +10112,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 297,
-            "expected 297 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 299,
+            "expected 299 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 298,
-            "expected 298 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 300,
+            "expected 300 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 299, "expected 299 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 301, "expected 301 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -12133,6 +12133,30 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 ChatScreen exposes marrow$getCommandSuggestions");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server does not patch ChatScreen");
+                    } else if (Mc264Hooks.CLS_EDIT_BOX.equals(internal)) {
+                        var ebModel = ClassFile.of().parse(patched);
+                        check(ebModel.interfaces().stream().anyMatch(ie -> Mc264Hooks.EDIT_BOX_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 EditBox implements EditBoxAccess");
+                        check(ebModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getMaxLength")
+                                && mm.methodType().stringValue().equals("()I")),
+                            "patched 26.4.1 EditBox exposes marrow$getMaxLength");
+                        check(ebModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getHighlightPos")
+                                && mm.methodType().stringValue().equals("()I")),
+                            "patched 26.4.1 EditBox exposes marrow$getHighlightPos");
+                        check(ebModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$isEditable")
+                                && mm.methodType().stringValue().equals("()Z")),
+                            "patched 26.4.1 EditBox exposes marrow$isEditable");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server does not patch EditBox");
+                    } else if (Mc264Hooks.CLS_MULTI_LINE_EDIT_BOX.equals(internal)) {
+                        var mlModel = ClassFile.of().parse(patched);
+                        check(mlModel.interfaces().stream().anyMatch(ie -> Mc264Hooks.MULTI_LINE_EDIT_BOX_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 MultiLineEditBox implements MultiLineEditBoxAccess");
+                        check(mlModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getTextField")
+                                && mm.methodType().stringValue().equals("()Lnet/minecraft/client/gui/components/MultilineTextField;")),
+                            "patched 26.4.1 MultiLineEditBox exposes marrow$getTextField");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server does not patch MultiLineEditBox");
                     } else if (Mc264Hooks.CLS_POTION_CONTENTS.equals(internal)) {
                         check(methodInvokes(patched, "getColorOr", "(I)I")
                                 .contains(Mc264Hooks.ITEM_DISPLAY + ".filterPotionColor"),

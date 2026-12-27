@@ -13072,6 +13072,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 return false
             }
             st.hud.chat_input = .Some(ChatInput { text: copy.clone(), cursor: clamped })
+            st.hud.chat_input_select = .None
             true
         })
     }
@@ -13093,6 +13094,21 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_mod_held_movement_locked(mut st, slot, mask)
+        })
+    }
+    fn editor_insert(text: str) -> bool {
+        let raw: [u8] = text
+        if !editor_insert_valid(raw, true) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 {
+                return false
+            }
+            if st.keybinds.raw_events.is_empty() && st.current_screen_mouse_event.is_none() {
+                return false
+            }
+            sim_editor_insert_apply_locked(mut st, raw)
         })
     }
     fn block_scene_collide(poses: [BlockScenePose]) -> u32 {
@@ -15337,6 +15353,11 @@ pub fn sim_open_sign_editor(s: std.sync.Shared<std.sync.Mutex<SimState>>, x: i32
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.hud.book_editor_open = false
         st.hud.chat_input = .None
+        st.hud.chat_input_select = .None
+        st.hud.anvil_editor_open = false
+        st.hud.sign_editor_line = 0u32
+        st.hud.sign_editor_cursor = 0u32
+        st.hud.sign_editor_select = 0u32
         st.hud.sign_editor = .Some((x, y, z, front))
         st.hud.sign_editor_lines.clear()
         let i: u32 = 0u32
@@ -15388,6 +15409,11 @@ pub fn sim_open_book_editor(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.hud.sign_editor = .None
         st.hud.chat_input = .None
+        st.hud.chat_input_select = .None
+        st.hud.anvil_editor_open = false
+        st.hud.book_editor_page = 0u32
+        st.hud.book_editor_cursor = 0u32
+        st.hud.book_editor_select = 0u32
         st.hud.book_editor_open = true
         st.hud.book_editor_pages.clear()
         st.hud.book_editor_pages.push("")
@@ -15450,6 +15476,8 @@ pub fn sim_open_chat_input(s: std.sync.Shared<std.sync.Mutex<SimState>>, text: s
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.hud.sign_editor = .None
         st.hud.book_editor_open = false
+        st.hud.anvil_editor_open = false
+        st.hud.chat_input_select = .None
         st.hud.chat_input = .Some(ChatInput { text: copy.clone(), cursor: clamped })
         st.gui_screen_open = true
     })
@@ -17209,7 +17237,7 @@ pub fn sim_draw_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
 
 @budget(max_heap_allocs: 0)
 priv fn sim_has_editor_screen_locked(st: SimState) -> bool {
-    if st.hud.chat_input.is_some() || st.hud.sign_editor.is_some() || st.hud.book_editor_open {
+    if st.hud.chat_input.is_some() || st.hud.sign_editor.is_some() || st.hud.book_editor_open || st.hud.anvil_editor_open {
         return true
     }
     match st.menu_info {
@@ -17237,4 +17265,154 @@ priv fn sim_in_cancelled_left_click_locked(st: SimState) -> bool {
             && (sm.flags & SCREEN_MOUSE_FLAG_CONSUMED) == 0u8
     }
     false
+}
+
+priv fn sim_splice_utf8(cur: str, cursor: u32, select: u32, ins: [u8]) -> Option<(str, u32)> {
+    let raw: [u8] = cur
+    let c0: u64 = chat_input_clamp_cursor(raw, cursor).to_u64()
+    let c1: u64 = chat_input_clamp_cursor(raw, select).to_u64()
+    let lo: u64 = if c0 < c1 { c0 } else { c1 }
+    let hi: u64 = if c0 < c1 { c1 } else { c0 }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(lo + ins.len() + (raw.len() - hi))
+    out.push_bytes(raw[0u64..lo])
+    out.push_bytes(ins)
+    out.push_bytes(raw[hi..raw.len()])
+    let next_cur: u32 = (lo + ins.len()).to_u32()
+    let s: str = try { out.to_str()? } catch { std.Malformed { .. } => return .None }
+    .Some((move s, next_cur))
+}
+
+/// Applies `InputWrite.editor_insert` to the active simulated editor in `st` (used by `SimHost`
+/// and offline `runtime` dispatch after capability, slot, and input-hook checks).
+pub fn sim_editor_insert_apply_locked(mut st: SimState, raw: [u8]) -> bool {
+    if st.gui_screen_id != 0u32 {
+        return false
+    }
+    if st.hud.book_editor_open {
+        if !editor_insert_valid(raw, true) {
+            return false
+        }
+        let pi: u64 = st.hud.book_editor_page.to_u64()
+        if pi >= st.hud.book_editor_pages.len() {
+            return false
+        }
+        let .Some((next, nc)) = sim_splice_utf8(
+            st.hud.book_editor_pages[pi], st.hud.book_editor_cursor, st.hud.book_editor_select, raw,
+        ) else { return false }
+        let nr: [u8] = next
+        if !screen_text_valid(nr, BOOK_PAGE_MAX_CHARS, true, BOOK_PAGE_MAX_LINES, false) {
+            return false
+        }
+        st.hud.book_editor_pages[pi] = move next
+        st.hud.book_editor_cursor = nc
+        st.hud.book_editor_select = nc
+        return true
+    }
+    if !editor_insert_valid(raw, false) {
+        return false
+    }
+    if st.hud.chat_input is .Some(ci) {
+        let sel: u32 = st.hud.chat_input_select ?? ci.cursor
+        let .Some((next, nc)) = sim_splice_utf8(ci.text, ci.cursor, sel, raw) else { return false }
+        let nr: [u8] = next
+        if !chat_input_valid(nr) {
+            return false
+        }
+        st.hud.chat_input = .Some(ChatInput { text: move next, cursor: nc })
+        st.hud.chat_input_select = .None
+        return true
+    }
+    if st.hud.sign_editor.is_some() {
+        let li: u64 = st.hud.sign_editor_line.to_u64()
+        if li >= st.hud.sign_editor_lines.len() {
+            return false
+        }
+        let .Some((next, nc)) = sim_splice_utf8(
+            st.hud.sign_editor_lines[li], st.hud.sign_editor_cursor, st.hud.sign_editor_select, raw,
+        ) else { return false }
+        let nr: [u8] = next
+        if !screen_text_valid(nr, SIGN_LINE_MAX_CHARS, false, 1u32, false) {
+            return false
+        }
+        st.hud.sign_editor_lines[li] = move next
+        st.hud.sign_editor_cursor = nc
+        st.hud.sign_editor_select = nc
+        return true
+    }
+    if st.hud.anvil_editor_open {
+        if !st.hud.anvil_editor_editable {
+            return false
+        }
+        let .Some((next, nc)) = sim_splice_utf8(
+            st.hud.anvil_editor_text, st.hud.anvil_editor_cursor, st.hud.anvil_editor_select, raw,
+        ) else { return false }
+        let nr: [u8] = next
+        if !screen_text_valid(nr, ANVIL_NAME_MAX_CHARS, false, 1u32, false) {
+            return false
+        }
+        st.hud.anvil_editor_text = move next
+        st.hud.anvil_editor_cursor = nc
+        st.hud.anvil_editor_select = nc
+        return true
+    }
+    false
+}
+
+/// Sets the focused line and UTF-8 byte-offset caret/selection on the simulated sign editor.
+pub fn sim_set_sign_editor_caret(s: std.sync.Shared<std.sync.Mutex<SimState>>, line: u32, cursor: u32, select: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.hud.sign_editor_line = line
+        st.hud.sign_editor_cursor = cursor
+        st.hud.sign_editor_select = select
+    })
+}
+
+/// Sets the active page and UTF-8 byte-offset caret/selection on the simulated book editor.
+pub fn sim_set_book_editor_caret(s: std.sync.Shared<std.sync.Mutex<SimState>>, page: u32, cursor: u32, select: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.hud.book_editor_page = page
+        st.hud.book_editor_cursor = cursor
+        st.hud.book_editor_select = select
+    })
+}
+
+/// Opens a simulated vanilla anvil rename box (`AnvilScreen`) for `SimHost` tests.
+pub fn sim_open_anvil_editor(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    text: str,
+    cursor: u32,
+    select: u32,
+    editable: bool,
+) {
+    let copy: str = text.clone()
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.hud.chat_input = .None
+        st.hud.chat_input_select = .None
+        st.hud.sign_editor = .None
+        st.hud.book_editor_open = false
+        st.hud.anvil_editor_open = true
+        st.hud.anvil_editor_editable = editable
+        st.hud.anvil_editor_text = copy.clone()
+        st.hud.anvil_editor_cursor = cursor
+        st.hud.anvil_editor_select = select
+        st.gui_screen_open = true
+    })
+}
+
+/// Closes the simulated vanilla anvil rename box on `s`.
+pub fn sim_close_anvil_editor(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.hud.anvil_editor_open = false
+        st.hud.anvil_editor_editable = false
+        if st.menu_info.is_none() && st.hud.chat_input.is_none() && st.hud.sign_editor.is_none() && !st.hud.book_editor_open {
+            st.gui_screen_open = false
+        }
+    })
+}
+
+/// Returns the current simulated anvil rename box text for test assertions (`.None` when closed).
+pub fn sim_anvil_editor_text(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<str> {
+    std.sync.Shared.with_mutex<SimState, Option<str>>(s, |mut st: SimState| -> Option<str> {
+        if st.hud.anvil_editor_open { .Some(st.hud.anvil_editor_text.clone()) } else { .None }
+    })
 }

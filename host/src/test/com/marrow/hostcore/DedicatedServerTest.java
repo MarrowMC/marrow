@@ -88,6 +88,8 @@ public final class DedicatedServerTest {
         "AnvilScreenAccess",
         "MerchantScreenAccess",
         "ChatScreenAccess",
+        "EditBoxAccess",
+        "MultiLineEditBoxAccess",
         "MusicManagerAccess",
         "HudTitleAccess",
         "LivingEntityUseItemAccess",

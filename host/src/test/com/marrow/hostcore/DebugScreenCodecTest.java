@@ -43,8 +43,8 @@ public final class DebugScreenCodecTest {
     }
 
     private static void testFlagsAndSoundParser() {
-        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(220), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(221) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(221), "sync op range");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(222) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -329,6 +329,20 @@ public final class DebugScreenCodecTest {
         checkEq(218, DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT, "SYNC_OP_CLIPBOARD_SET_SCREENSHOT");
         checkEq(219, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, "SYNC_OP_CHAT_HISTORY_GET");
         checkEq(220, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD, "SYNC_OP_CHAT_HISTORY_ADD");
+        checkEq(221, DebugScreenCodec.SYNC_OP_EDITOR_INSERT, "SYNC_OP_EDITOR_INSERT");
+        checkEq(256, DebugScreenCodec.EDITOR_INSERT_MAX_BYTES, "EDITOR_INSERT_MAX_BYTES");
+        byte[] star = "\u2605".getBytes(StandardCharsets.UTF_8);
+        check("\u2605".equals(DebugScreenCodec.decodeEditorInsertText(star, 0, star.length, false)), "editor insert symbol");
+        check(" ".equals(DebugScreenCodec.decodeEditorInsertText(new byte[] { ' ' }, 0, 1, false)), "editor insert space");
+        check(DebugScreenCodec.decodeEditorInsertText(new byte[0], 0, 0, true) == null, "editor insert empty");
+        check(DebugScreenCodec.decodeEditorInsertText("a".repeat(257).getBytes(StandardCharsets.UTF_8), 0, 257, true) == null, "editor insert >256");
+        check("a\nb".equals(DebugScreenCodec.decodeEditorInsertText("a\nb".getBytes(StandardCharsets.UTF_8), 0, 3, true)), "editor insert nl allowed");
+        check(DebugScreenCodec.decodeEditorInsertText("a\nb".getBytes(StandardCharsets.UTF_8), 0, 3, false) == null, "editor insert nl denied");
+        check(DebugScreenCodec.decodeEditorInsertText("\n".repeat(14).getBytes(StandardCharsets.UTF_8), 0, 14, true) == null, "editor insert >14 lines");
+        check(DebugScreenCodec.decodeEditorInsertText(new byte[] { 'a', 0, 'b' }, 0, 3, true) == null, "editor insert nul");
+        check(DebugScreenCodec.decodeEditorInsertText(new byte[] { 'a', 0x7F }, 0, 2, true) == null, "editor insert del");
+        check(DebugScreenCodec.decodeEditorInsertText(new byte[] { (byte) 0xC2, (byte) 0xA7 }, 0, 2, true) == null, "editor insert section");
+        check(DebugScreenCodec.decodeEditorInsertText(new byte[] { (byte) 0xC3, 0x28 }, 0, 2, true) == null, "editor insert bad utf8");
         check("/home".equals(DebugScreenCodec.decodeChatHistoryAddLine("/home".getBytes(StandardCharsets.UTF_8), 0, 5)), "history add valid");
         check(DebugScreenCodec.decodeChatHistoryAddLine(new byte[0], 0, 0) == null, "history add empty");
         check(DebugScreenCodec.decodeChatHistoryAddLine("   ".getBytes(StandardCharsets.UTF_8), 0, 3) == null, "history add spaces");

@@ -55,6 +55,8 @@ pub const SYNC_OP_SET_SCREEN_OFFSET: u32 = 217u32
 pub const SYNC_OP_CHAT_HISTORY_GET: u32 = 219u32
 /// `CFG_HOST_SYNC_CALL` opcode: append one line via `ChatComponent.addRecentChat` without sending.
 pub const SYNC_OP_CHAT_HISTORY_ADD: u32 = 220u32
+/// `CFG_HOST_SYNC_CALL` opcode: insert UTF-8 text at the active chat/sign/book/anvil editor caret.
+pub const SYNC_OP_EDITOR_INSERT: u32 = 221u32
 
 priv const DBG_MAX_PENDING_OPS: u64 = 128u64
 priv const DBG_MAX_REQ_BYTES: u32 = 1024u32
@@ -998,6 +1000,78 @@ pub fn rt_dispatch_ui_chat_history_add(
     }
     let out1: [u8; 1] = [0u8; 1]
     let rc: i32 = rt_host_sync_call_mut_ctx(sync_ctx, SYNC_OP_CHAT_HISTORY_ADD, buf[0u64..ilen], mut out1)
+    svc_reply_bool(out_ptr, out_cap, rc == 1i32 && out1[0u64] == 1u8)
+}
+
+/// Dispatches client-only, write-only `InputWrite.editor_insert` (`OP_INPUT_WRITE_EDITOR_INSERT`)
+/// via `CFG_HOST_SYNC_CALL` (`SYNC_OP_EDITOR_INSERT = 221`). Strictly denies `.Server` hooks,
+/// dedicated servers, and remote server-pushed mods via `rt_client_session_slot_allowed`, returns
+/// `false` outside `.Input` and `.ScreenMouse`, and suppresses outside `SIM_CMD_LIVE`.
+pub fn rt_dispatch_input_write_editor_insert(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if mod_slot >= MAX_MOD_SLOTS {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let denied: bool = rt_host_bridge_is_server_side(b_sl0[0u64])
+        || svc_recipes_is_dedicated_server(b_sl0[0u64])
+        || (b_sl0[0u64].sim.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64
+        || !rt_client_session_slot_allowed(b_sl0[0u64], mod_slot)
+    let hid: u16 = b_sl0[0u64].active_hook_id
+    let in_input_hook: bool = hid == rt_hook_arg_to_diag_id(wire.HOOK_INPUT)
+        || hid == rt_hook_arg_to_diag_id(wire.HOOK_SCREEN_MOUSE)
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl0[0u64])
+    let frame_addr: u64 = b_sl0[0u64].frame_addr
+    let sim_mode: u8 = b_sl0[0u64].sim_cmd_mode
+    let sink_h: u64 = b_sl0[0u64].sim_sink_handle
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if denied {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let ilen: u64 = in_len.to_u64()
+    if ilen > 0u64 && in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if !in_input_hook || ilen == 0u64 || ilen > marrow.EDITOR_INSERT_MAX_BYTES {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let buf: [u8; 256] = [0u8; 256]
+    sys.SysC.msys_mem_copy(in_ptr, mut buf[0u64..ilen])
+    if !marrow.editor_insert_valid(buf[0u64..ilen], true) {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    if sim_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(sink_h)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    if frame_addr == 0u64 && sync_ctx.fn_addr == 0u64 {
+        let b_bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx1)
+        let ok: bool = marrow.sim_editor_insert_apply_locked(mut b_sl1[0u64].sim, buf[0u64..ilen])
+        rt_box_put<HostBridge>(bh, move b_bx1)
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
+    if sync_ctx.fn_addr == 0u64 {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let out1: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut_ctx(sync_ctx, SYNC_OP_EDITOR_INSERT, buf[0u64..ilen], mut out1)
     svc_reply_bool(out_ptr, out_cap, rc == 1i32 && out1[0u64] == 1u8)
 }
 
