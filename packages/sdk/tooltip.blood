@@ -1247,6 +1247,10 @@ pub struct SimTooltipState {
     pub placements: Vec<SimTooltipPlacementEntry>
     /// Current `Ui.tooltip_lock_slot` state.
     pub lock: SimTooltipLock
+    /// Active per-mod-slot `Ui.tooltip_set_offset` contributions.
+    pub offsets: Vec<SimTooltipOffset>
+    /// Clamped summed `(dx, dy)` tooltip offset across active mod slots.
+    pub offset_sum: (i32, i32)
     /// Most recent `Ui.tooltip_show_item` request, if any.
     pub show_req: Option<SimTooltipShowReq>
     /// Injected `Ui.item_tooltip_lines` fixtures.
@@ -1274,6 +1278,8 @@ pub fn sim_tooltip_state_new() -> SimTooltipState {
             active: false, container_id: -1i32, slot_index: -1i32,
             anchor_x: 0i32, anchor_y: 0i32, use_slot_rect: false,
         },
+        offsets: Vec.new<SimTooltipOffset>(),
+        offset_sum: (0i32, 0i32),
         show_req: .None,
         fixtures: [],
         stack_click_ctx: .None,
@@ -1629,4 +1635,156 @@ priv fn bmod_call_item_tooltip_lines(
         let _: u64 = copy_bytes_into(rv[4u64..n], mut out[0u64..copied])
     }
     full.to_i64()
+}
+
+/// Exact little-endian wire size of `OP_UI_TOOLTIP_SET_OFFSET` (`dx: i32, dy: i32`).
+pub const TOOLTIP_OFFSET_REQ_WIRE_BYTES: u64 = 8u64
+/// Minimum clamped per-slot and summed `Ui.tooltip_set_offset` delta in scaled GUI pixels (`-8192`).
+pub const TOOLTIP_OFFSET_MIN: i32 = -8192i32
+/// Maximum clamped per-slot and summed `Ui.tooltip_set_offset` delta in scaled GUI pixels (`8192`).
+pub const TOOLTIP_OFFSET_MAX: i32 = 8192i32
+/// Vanilla tooltip outer border thickness per side in scaled GUI pixels (`3` px padding + `1` px frame).
+pub const TOOLTIP_OUTER_BORDER_PX: i32 = 4i32
+
+/// Simulated per-mod-slot `Ui.tooltip_set_offset` contribution stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimTooltipOffset {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Clamped horizontal offset in scaled GUI pixels (`-8192..=8192`).
+    pub dx: i32
+    /// Clamped vertical offset in scaled GUI pixels (`-8192..=8192`).
+    pub dy: i32
+}
+
+/// Clamps a single tooltip offset component to `[TOOLTIP_OFFSET_MIN, TOOLTIP_OFFSET_MAX]`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_tooltip_offset_px(v: i32) -> i32 {
+    if v < TOOLTIP_OFFSET_MIN {
+        TOOLTIP_OFFSET_MIN
+    } else if v > TOOLTIP_OFFSET_MAX {
+        TOOLTIP_OFFSET_MAX
+    } else {
+        v
+    }
+}
+
+/// Returns `true` when `p`'s outer tooltip box (including vanilla's 4 px padding and frame on each
+/// side) does not fit inside a `gui_w` by `gui_h` scaled GUI viewport.
+///
+/// Provided as a standalone helper because `TooltipPlacement` is a packed 32-byte `@repr(C)` struct
+/// with no spare flag or padding bits in `v0.3.15`.
+@budget(max_heap_allocs: 0)
+pub fn tooltip_placement_overflows(p: TooltipPlacement, gui_w: i32, gui_h: i32) -> bool {
+    let b: i64 = TOOLTIP_OUTER_BORDER_PX.to_i64()
+    let left: i64 = p.tooltip_x.to_i64() - b
+    let top: i64 = p.tooltip_y.to_i64() - b
+    let right: i64 = p.tooltip_x.to_i64() + p.tooltip_w.to_i64() + b
+    let bottom: i64 = p.tooltip_y.to_i64() + p.tooltip_h.to_i64() + b
+    left < 0i64 || top < 0i64 || right > gui_w.to_i64() || bottom > gui_h.to_i64()
+}
+
+/// Encodes an 8-byte little-endian `OP_UI_TOOLTIP_SET_OFFSET` request into `dst` (clamping `dx`/`dy`).
+@budget(max_heap_allocs: 0)
+pub fn encode_tooltip_offset_req(mut dst: [u8], dx: i32, dy: i32) -> bool {
+    if dst.len() < TOOLTIP_OFFSET_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut dst, 0u64, clamp_tooltip_offset_px(dx))
+    wire.put_i32_le(mut dst, 4u64, clamp_tooltip_offset_px(dy))
+    true
+}
+
+/// Decodes an exact 8-byte `OP_UI_TOOLTIP_SET_OFFSET` request, returning clamped `(dx, dy)`.
+@budget(max_heap_allocs: 0)
+pub fn decode_tooltip_offset_req(src: [u8]) -> Option<(i32, i32)> {
+    if src.len() != TOOLTIP_OFFSET_REQ_WIRE_BYTES {
+        return .None
+    }
+    let dx: i32 = clamp_tooltip_offset_px(wire.get_i32_le(src, 0u64))
+    let dy: i32 = clamp_tooltip_offset_px(wire.get_i32_le(src, 4u64))
+    .Some((dx, dy))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_tooltip_offset_locked(mut st: SimState) {
+    let sx: i64 = 0i64
+    let sy: i64 = 0i64
+    let i: u64 = 0u64
+    while i < st.tooltip.offsets.len() {
+        let e: SimTooltipOffset = st.tooltip.offsets[i]
+        sx += e.dx.to_i64()
+        sy += e.dy.to_i64()
+        i += 1u64
+    }
+    let lo: i64 = TOOLTIP_OFFSET_MIN.to_i64()
+    let hi: i64 = TOOLTIP_OFFSET_MAX.to_i64()
+    let cx: i32 = if sx < lo { TOOLTIP_OFFSET_MIN } else if sx > hi { TOOLTIP_OFFSET_MAX } else { sx.to_i32() }
+    let cy: i32 = if sy < lo { TOOLTIP_OFFSET_MIN } else if sy > hi { TOOLTIP_OFFSET_MAX } else { sy.to_i32() }
+    st.tooltip.offset_sum = (cx, cy)
+}
+
+/// Applies `Ui.tooltip_set_offset(dx, dy)` for `slot` on a locked `SimState`.
+/// Clamps each slot and the summed total across active slots to `[-8192, 8192]`. `(0, 0)` clears `slot`.
+pub fn sim_tooltip_set_offset_locked(mut st: SimState, slot: u32, dx: i32, dy: i32) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS {
+        return false
+    }
+    let cdx: i32 = clamp_tooltip_offset_px(dx)
+    let cdy: i32 = clamp_tooltip_offset_px(dy)
+    let i: u64 = 0u64
+    while i < st.tooltip.offsets.len() {
+        if st.tooltip.offsets[i].slot == slot {
+            if cdx == 0i32 && cdy == 0i32 {
+                let _rm: SimTooltipOffset = st.tooltip.offsets.swap_remove(i)
+                    ?? SimTooltipOffset { slot: 0u32, dx: 0i32, dy: 0i32 }
+            } else {
+                st.tooltip.offsets[i] = SimTooltipOffset { slot: slot, dx: cdx, dy: cdy }
+            }
+            sim_recompute_tooltip_offset_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    if cdx != 0i32 || cdy != 0i32 {
+        st.tooltip.offsets.push(SimTooltipOffset { slot: slot, dx: cdx, dy: cdy })
+        sim_recompute_tooltip_offset_locked(mut st)
+    }
+    true
+}
+
+/// Removes one mod slot's simulated tooltip offset and recomputes the clamped sum.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_tooltip_offset_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.tooltip.offsets.len() {
+        if st.tooltip.offsets[i].slot == slot {
+            let _rm: SimTooltipOffset = st.tooltip.offsets.swap_remove(i)
+                ?? SimTooltipOffset { slot: 0u32, dx: 0i32, dy: 0i32 }
+            sim_recompute_tooltip_offset_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Clears all simulated tooltip offsets on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_tooltip_offsets_locked(mut st: SimState) {
+    st.tooltip.offsets.clear()
+    st.tooltip.offset_sum = (0i32, 0i32)
+}
+
+/// Returns the clamped summed `(dx, dy)` tooltip offset across all active mod slots in `SimHost`.
+pub fn sim_tooltip_offset(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (i32, i32) {
+    std.sync.Shared.with_mutex<SimState, (i32, i32)>(s, |mut st: SimState| -> (i32, i32) {
+        st.tooltip.offset_sum
+    })
+}
+
+/// Clears all simulated tooltip offsets in `SimHost` (simulating tooltip disappearance or change).
+pub fn sim_clear_tooltip_offsets(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_tooltip_offsets_locked(mut st)
+    })
 }

@@ -52,6 +52,8 @@ pub const SYNC_OP_SET_SKY_OVERRIDE: u32 = 428u32
 pub const SYNC_OP_SET_HURT_TILT: u32 = 430u32
 /// Host sync opcode: query F3+B entity-hitbox state and set or clear one mod slot's replacement flag.
 pub const SYNC_OP_ENTITY_HITBOXES: u32 = 431u32
+/// Host sync opcode: set or clear one mod slot's post-placement vanilla tooltip offset.
+pub const SYNC_OP_TOOLTIP_SET_OFFSET: u32 = 432u32
 
 priv const CVFX_SLOT_WORDS: u64 = 16u64
 priv const CVFX_MAX_SLOTS: u32 = 1024u32
@@ -80,6 +82,8 @@ pub struct ClientVfxBridgeState {
     pub active_hurt_tilt: [u64; 16]
     /// 1024-bit mask of mod slots suppressing vanilla F3+B entity-hitbox rendering.
     pub active_entity_hitboxes: [u64; 16]
+    /// 1024-bit mask of mod slots with an active `Ui.tooltip_set_offset` contribution.
+    pub active_tooltip_offset: [u64; 16]
     /// 1024-bit mask of mod slots awaiting `SYNC_OP_PARTICLE_FILTER_CLEAR_SLOT`.
     pub pending_clear_filters: [u64; 16]
 }
@@ -98,6 +102,7 @@ pub fn client_vfx_bridge_state_new() -> ClientVfxBridgeState {
         active_entity_visible: [0u64; 16],
         active_hurt_tilt: [0u64; 16],
         active_entity_hitboxes: [0u64; 16],
+        active_tooltip_offset: [0u64; 16],
         pending_clear_filters: [0u64; 16],
     }
 }
@@ -112,9 +117,10 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_sky_override_slot_locked(mut b.sim, slot)
     marrow.sim_clear_hurt_tilt_slot_locked(mut b.sim, slot)
     marrow.sim_clear_entity_hitboxes_slot_locked(mut b.sim, slot)
+    marrow.sim_clear_tooltip_offset_slot_locked(mut b.sim, slot)
     let w: u64 = (slot / 64u32).to_u64()
     let bit: u64 = 1u64 << (slot % 64u32).to_u64()
-    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_entity_hitboxes[w]) & bit) != 0u64 {
+    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w]) & bit) != 0u64 {
         b.client_vfx.active_filters[w] = b.client_vfx.active_filters[w] & (~bit)
         b.client_vfx.active_weather[w] = b.client_vfx.active_weather[w] & (~bit)
         b.client_vfx.active_scenes[w] = b.client_vfx.active_scenes[w] & (~bit)
@@ -125,6 +131,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
         b.client_vfx.active_entity_visible[w] = b.client_vfx.active_entity_visible[w] & (~bit)
         b.client_vfx.active_hurt_tilt[w] = b.client_vfx.active_hurt_tilt[w] & (~bit)
         b.client_vfx.active_entity_hitboxes[w] = b.client_vfx.active_entity_hitboxes[w] & (~bit)
+        b.client_vfx.active_tooltip_offset[w] = b.client_vfx.active_tooltip_offset[w] & (~bit)
         b.client_vfx.pending_clear_filters[w] = b.client_vfx.pending_clear_filters[w] | bit
     }
     let _cleared_scenes: u32 = marrow.sim_block_scene_clear_slot_locked(mut b.sim.block_scene, slot)

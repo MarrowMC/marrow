@@ -71,7 +71,7 @@ public final class Mc264TooltipBridgeTest {
     }
 
     public static void main(String[] args) throws Exception {
-        int pure = PureClientTextChecks.run();
+        int pure = PureClientTextChecks.run() + PureTooltipOffsetChecks.run();
         if (!hasBootstrapRuntimeDeps()) {
             System.out.println("[Mc264TooltipBridgeTest] PASS (" + pure + " pure checks; bootstrap skipped on compile-only MARROW_MC264_CP)");
             return;
@@ -107,6 +107,89 @@ public final class Mc264TooltipBridgeTest {
                 new String(font, StandardCharsets.UTF_8), new String(text, StandardCharsets.UTF_8)));
         }
         return out;
+    }
+
+    /** Pure {@link Mc264TooltipBridge.OffsetState} checks safe on the 18-JAR compile-only {@code MARROW_MC264_CP}. */
+    private static final class PureTooltipOffsetChecks {
+        private static int checks;
+
+        private static void check(boolean cond, String msg) {
+            checks++;
+            if (!cond) {
+                throw new AssertionError("FAIL: " + msg);
+            }
+        }
+
+        private static byte[] req(int slot, int dx, int dy, int flags) {
+            byte[] b = new byte[com.marrow.hostcore.ClientVfxCodec.TOOLTIP_SET_OFFSET_SYNC_BYTES];
+            ByteBuffer bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+            bb.putInt(0, slot);
+            bb.putInt(4, dx);
+            bb.putInt(8, dy);
+            b[12] = (byte) flags;
+            return b;
+        }
+
+        static int run() {
+            checks = 0;
+            Mc264TooltipBridge.OffsetState.reset();
+            try {
+                check(!Mc264TooltipBridge.OffsetState.hasAny(), "initially inactive");
+                byte[] out = new byte[2];
+                check(Mc264TooltipBridge.OffsetState.syncSet(null, new byte[15], 15, out, 1) == -1, "reject short");
+                check(Mc264TooltipBridge.OffsetState.syncSet(null, new byte[17], 17, out, 1) == -1, "reject long");
+                check(Mc264TooltipBridge.OffsetState.syncSet(null, req(0, 1, 2, 0), 16, out, 0) == -1, "reject 0 outCap");
+                check(Mc264TooltipBridge.OffsetState.syncSet(null, req(-1, 1, 2, 0), 16, out, 1) == 1 && out[0] == 0, "reject neg slot");
+                check(Mc264TooltipBridge.OffsetState.syncSet(null, req(1024, 1, 2, 0), 16, out, 1) == 1 && out[0] == 0, "reject slot 1024");
+                check(Mc264TooltipBridge.OffsetState.syncSet(null, req(0, 1, 2, 2), 16, out, 1) == 1 && out[0] == 0, "reject flags=2");
+                byte[] badPad = req(0, 1, 2, 0);
+                badPad[13] = 1;
+                check(Mc264TooltipBridge.OffsetState.syncSet(null, badPad, 16, out, 1) == 1 && out[0] == 0, "reject pad");
+
+                // Frame 1: tooltip A seen; scroll sets offsets from two slots, summed with saturating clamp.
+                check(Mc264TooltipBridge.OffsetState.applyForTooltip(100L, 10L) == 0L, "frame 1 zero offset");
+                Mc264TooltipBridge.OffsetState.endFrame();
+                check(Mc264TooltipBridge.OffsetState.syncSet(null, req(1, 5000, -6000, 0), 16, out, 1) == 1 && out[0] == 1, "slot 1 set");
+                check(Mc264TooltipBridge.OffsetState.syncSet(null, req(2, 99999, -5000, 0), 16, out, 1) == 1 && out[0] == 1, "slot 2 set clamped");
+                check(Mc264TooltipBridge.OffsetState.sumDx() == 8192 && Mc264TooltipBridge.OffsetState.sumDy() == -8192, "sum saturates");
+
+                // Frame 2: same tooltip A keeps offset.
+                long p2 = Mc264TooltipBridge.OffsetState.applyForTooltip(100L, 10L);
+                check(Mc264TooltipBridge.OffsetState.unpackDx(p2) == 8192 && Mc264TooltipBridge.OffsetState.unpackDy(p2) == -8192, "same tooltip keeps offset");
+                Mc264TooltipBridge.OffsetState.endFrame();
+
+                // Clearing slot 2 via Mc264ClientParticles.clearSlot leaves slot 1.
+                Mc264ClientParticles.clearSlot(2);
+                check(Mc264TooltipBridge.OffsetState.sumDx() == 5000 && Mc264TooltipBridge.OffsetState.sumDy() == -6000, "clearSlot(2) leaves slot 1");
+
+                // Frame 3: different tooltip B resets offsets to (0, 0).
+                check(Mc264TooltipBridge.OffsetState.applyForTooltip(200L, 20L) == 0L, "different tooltip resets");
+                check(!Mc264TooltipBridge.OffsetState.hasAny(), "cleared on tooltip change");
+                Mc264TooltipBridge.OffsetState.endFrame();
+
+                // Frame 4: offset set on B, then a frame with no tooltip resets to (0, 0).
+                check(Mc264TooltipBridge.OffsetState.setOffset(1, 0, 40, false), "set on B");
+                Mc264TooltipBridge.OffsetState.endFrame();
+                check(!Mc264TooltipBridge.OffsetState.hasAny(), "empty frame resets");
+
+                // Offset set inside HOOK_ITEM_TOOLTIP for a new tooltip C applies on that same frame.
+                Mc264TooltipBridge.OffsetState.applyForTooltip(200L, 20L);
+                Mc264TooltipBridge.OffsetState.endFrame();
+                Mc264TooltipBridge.OffsetState.setOffset(1, 0, 30, false);
+                Mc264TooltipBridge.OffsetState.onBeforeItemTooltipHook(30L);
+                check(!Mc264TooltipBridge.OffsetState.hasAny(), "stale offset cleared before new item hook");
+                Mc264TooltipBridge.OffsetState.setOffset(1, 0, -24, true);
+                long pC = Mc264TooltipBridge.OffsetState.applyForTooltip(300L, 30L);
+                check(Mc264TooltipBridge.OffsetState.unpackDy(pC) == -24, "fresh in-hook offset applied");
+
+                // Mc264ClientParticles.reset() clears all offsets without touching Mc264TooltipBridge.<clinit>.
+                Mc264ClientParticles.reset();
+                check(!Mc264TooltipBridge.OffsetState.hasAny(), "ClientParticles.reset clears offsets");
+            } finally {
+                Mc264TooltipBridge.OffsetState.reset();
+            }
+            return checks;
+        }
     }
 
     /** Pure {@link Mc264ClientText} checks safe on the 18-JAR compile-only {@code MARROW_MC264_CP}. */

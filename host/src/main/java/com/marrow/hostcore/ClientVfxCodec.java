@@ -102,6 +102,21 @@ public final class ClientVfxCodec {
     public static final int ENTITY_HITBOXES_SYNC_BYTES = 8;
     /** Maximum valid mod slot count (exclusive) for {@link #SYNC_OP_ENTITY_HITBOXES}. */
     public static final int ENTITY_HITBOXES_MAX_MOD_SLOTS = 1024;
+    /** Set or clear one mod slot's post-placement vanilla tooltip offset ({@code Ui.tooltip_set_offset}). */
+    public static final int SYNC_OP_TOOLTIP_SET_OFFSET = 432;
+    /** Fixed byte size of a {@link #SYNC_OP_TOOLTIP_SET_OFFSET} request ({@code slot: u32, dx: i32, dy: i32, flags: u8, pad: u8[3]}). */
+    public static final int TOOLTIP_SET_OFFSET_SYNC_BYTES = 16;
+    /** Maximum valid mod slot count (exclusive) for {@link #SYNC_OP_TOOLTIP_SET_OFFSET}. */
+    public static final int TOOLTIP_OFFSET_MAX_MOD_SLOTS = 1024;
+    /** Minimum clamped per-slot and summed {@code Ui.tooltip_set_offset} delta in scaled GUI pixels. */
+    public static final int TOOLTIP_OFFSET_MIN = -8192;
+    /** Maximum clamped per-slot and summed {@code Ui.tooltip_set_offset} delta in scaled GUI pixels. */
+    public static final int TOOLTIP_OFFSET_MAX = 8192;
+
+    /** Clamps a single {@code Ui.tooltip_set_offset} delta to {@code [-8192, 8192]}. */
+    public static int clampTooltipOffset(int v) {
+        return Math.clamp(v, TOOLTIP_OFFSET_MIN, TOOLTIP_OFFSET_MAX);
+    }
     /** Maximum entity IDs per mod slot in {@link #SYNC_OP_SET_ENTITY_GLOW_OVERRIDES}. */
     public static final int ENTITY_GLOW_MAX_PER_SLOT = 256;
     /** Maximum entity IDs per mod slot in {@link #SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES}. */
@@ -138,7 +153,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ENTITY_HITBOXES);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_TOOLTIP_SET_OFFSET);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

@@ -224,6 +224,69 @@ priv fn svc_ui_tooltip(
         if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
         return svc_reply_bool(out_ptr, out_cap, rt_tooltip_call_bool(HQ_TOOLTIP_LOCK_SLOT, in_bytes))
     }
+    if op == marrow.OP_UI_TOOLTIP_SET_OFFSET {
+        let .Some((dx, dy)) = marrow.decode_tooltip_offset_req(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let is_clear: bool = dx == 0i32 && dy == 0i32
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].is_server_hook
+            || svc_recipes_is_dedicated_server(b_sl[0u64])
+            || !rt_client_session_slot_allowed(b_sl[0u64], mod_slot)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let in_hook: bool = b_sl[0u64].in_item_tooltip
+        if rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64 {
+            if !rt_host_sync_mut_allowed(b_sl[0u64]) {
+                rt_box_put<HostBridge>(bh, move b_bx)
+                return svc_reply_bool(out_ptr, out_cap, false)
+            }
+            rt_client_vfx_flush_pending(mut b_sl[0u64])
+            let req: [u8; 16] = [0u8; 16]
+            wire.put_u32_le(mut req, 0u64, mod_slot)
+            wire.put_i32_le(mut req, 4u64, dx)
+            wire.put_i32_le(mut req, 8u64, dy)
+            req[12u64] = if in_hook { 1u8 } else { 0u8 }
+            let resp: [u8; 1] = [0u8; 1]
+            let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_TOOLTIP_SET_OFFSET, req, mut resp)
+            let ok: bool = rc == 1i32 && resp[0u64] == 1u8
+            if ok && mod_slot < CVFX_MAX_SLOTS {
+                let w: u64 = (mod_slot / 64u32).to_u64()
+                let bit: u64 = 1u64 << (mod_slot % 64u32).to_u64()
+                if is_clear {
+                    b_sl[0u64].client_vfx.active_tooltip_offset[w] = b_sl[0u64].client_vfx.active_tooltip_offset[w] & (~bit)
+                } else {
+                    b_sl[0u64].client_vfx.active_tooltip_offset[w] = b_sl[0u64].client_vfx.active_tooltip_offset[w] | bit
+                    b_sl[0u64].client_vfx.pending_clear_filters[w] = b_sl[0u64].client_vfx.pending_clear_filters[w] & (~bit)
+                }
+            }
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return svc_reply_bool(out_ptr, out_cap, ok)
+        }
+        if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            let sh: u64 = b_sl[0u64].sim_sink_handle
+            rt_box_put<HostBridge>(bh, move b_bx)
+            rt_sim_sink_note_suppressed(sh)
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        let ok: bool = marrow.sim_tooltip_set_offset_locked(mut b_sl[0u64].sim, mod_slot, dx, dy)
+        if ok && mod_slot < CVFX_MAX_SLOTS {
+            let w: u64 = (mod_slot / 64u32).to_u64()
+            let bit: u64 = 1u64 << (mod_slot % 64u32).to_u64()
+            if is_clear {
+                b_sl[0u64].client_vfx.active_tooltip_offset[w] = b_sl[0u64].client_vfx.active_tooltip_offset[w] & (~bit)
+            } else {
+                b_sl[0u64].client_vfx.active_tooltip_offset[w] = b_sl[0u64].client_vfx.active_tooltip_offset[w] | bit
+            }
+        }
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
     if op == marrow.OP_UI_ITEM_TOOLTIP_LINES {
         if in_bytes.len() != 16u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }

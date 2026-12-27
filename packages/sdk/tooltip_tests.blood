@@ -342,3 +342,54 @@ test "issue_1248_tooltip_hide_component_sim_host_semantics" {
         assert !Ui.tooltip_hide_component(trim_h)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_tooltip_offset_codec_zero_alloc() -> bool {
+    let buf: [u8; 8] = [0u8; 8]
+    if !encode_tooltip_offset_req(mut buf, -99_999i32, 99_999i32) { return false }
+    if decode_tooltip_offset_req(buf) != .Some((-8192i32, 8192i32)) { return false }
+    let short_b: [u8; 7] = [0u8; 7]
+    let long_b: [u8; 9] = [0u8; 9]
+    if encode_tooltip_offset_req(mut short_b, 0i32, 0i32) { return false }
+    if decode_tooltip_offset_req(short_b).is_some() || decode_tooltip_offset_req(long_b).is_some() { return false }
+    let fits: TooltipPlacement = TooltipPlacement {
+        tooltip_x: 10i32, tooltip_y: 10i32, tooltip_w: 100i32, tooltip_h: 50i32,
+        image_x: 10i32, image_y: 10i32, image_w: 0i32, image_h: 0i32,
+    }
+    let tall: TooltipPlacement = TooltipPlacement {
+        tooltip_x: 10i32, tooltip_y: -20i32, tooltip_w: 100i32, tooltip_h: 300i32,
+        image_x: 10i32, image_y: -20i32, image_w: 0i32, image_h: 0i32,
+    }
+    !tooltip_placement_overflows(fits, 320i32, 240i32)
+        && tooltip_placement_overflows(tall, 320i32, 240i32)
+        && tooltip_placement_overflows(fits, 113i32, 240i32)
+}
+
+test "issue_1388_tooltip_set_offset_codec_and_sim_host" {
+    assert TOOLTIP_OFFSET_REQ_WIRE_BYTES == 8u64
+    assert TOOLTIP_PLACEMENT_WIRE_BYTES == 32u64
+    assert check_tooltip_offset_codec_zero_alloc()
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    assert sim_tooltip_offset(s) == (0i32, 0i32)
+    provide { SimHost(s) } {
+        assert Ui.tooltip_set_offset(5000i32, -6000i32)
+        assert sim_tooltip_offset(s) == (5000i32, -6000i32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert Ui.tooltip_set_offset(5000i32, -5000i32)
+        // Sum saturates at [-8192, 8192].
+        assert sim_tooltip_offset(s) == (8192i32, -8192i32)
+        assert Ui.tooltip_set_offset(0i32, 0i32)
+        assert sim_tooltip_offset(s) == (5000i32, -6000i32)
+        // Server domain and missing .Hud denied.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert !Ui.tooltip_set_offset(10i32, 10i32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.active_state_domain = STATE_DOMAIN_CLIENT
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+        })
+        assert !Ui.tooltip_set_offset(10i32, 10i32)
+    }
+    sim_clear_tooltip_offsets(s)
+    assert sim_tooltip_offset(s) == (0i32, 0i32)
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

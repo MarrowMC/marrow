@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 832 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 833 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(832u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(833u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 44u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -164,7 +164,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 4u32, local_idx: 4u32, name: "OP_ADMIN_BROADCAST", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 4u32, local_idx: 5u32, name: "OP_ADMIN_EXEC_CMD_REQ", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 4u32, local_idx: 6u32, name: "OP_ADMIN_EXEC_CMD_TAKE", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 5u32, name: "Ui", side: .Client, cap_bit: 1u64 << 5u64, op_count: 153u32 })
+    svcs.push(SdkServiceSpec { id: 5u32, name: "Ui", side: .Client, cap_bit: 1u64 << 5u64, op_count: 154u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 1u32, name: "OP_UI_VIEWPORT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 2u32, name: "OP_UI_TOKENS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 3u32, name: "OP_UI_MEASURE_TEXT", wire_rev: 1u32 })
@@ -318,6 +318,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 151u32, name: "OP_UI_SET_TAB_PING_TEXT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 152u32, name: "OP_UI_TAB_HEARTS_CONTEXT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 153u32, name: "OP_UI_SOUND_WATCH", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 154u32, name: "OP_UI_TOOLTIP_SET_OFFSET", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 6u32, name: "Gpu", side: .Client, cap_bit: 1u64 << 6u64, op_count: 96u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 1u32, name: "OP_GPU_MESH_REGISTER", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 2u32, name: "OP_GPU_MESH_DRAW_INSTANCED", wire_rev: 1u32 })
@@ -1101,6 +1102,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 832-opcode ABI v4 snapshot (17 services, prior main 77f5eac07).
+    let p832_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 153u32, 96u32, 210u32, 190u32, 6u32, 19u32, 19u32, 9u32, 7u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p832_counts) is .Some(h832) {
+        if !out.contains(h832) {
+            out.push(h832)
+        }
     }
     // 830-opcode ABI v4 snapshot (17 services, prior main ee276366a).
     let p830_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 153u32, 96u32, 209u32, 189u32, 6u32, 19u32, 19u32, 9u32, 7u32, 5u32, 6u32, 8u32]
@@ -2628,7 +2636,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(832u32)
+    assert validate_sdk_schema(schema) == .Ok(833u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -3207,7 +3215,9 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_WW_SET_ITEM_MERGE_RULE: u32 = 0x08BDu32")
     assert emitted.contains("pub const OP_WR_TRADE_PRICE_OFFERS: u32 = 0x07D2u32")
     assert emitted.contains("pub const OP_WW_TRADE_SET_PRICE_DIFF: u32 = 0x08BEu32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 832u32")
+    assert emitted.contains("pub const OP_UI_TOOLTIP_SET_OFFSET: u32 = 0x059Au32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 833u32")
+    assert emitted.contains("0x8AA1F3061AF43C2Cu64 => true,")
     assert emitted.contains("0xF2BA9DEC01477B7Bu64 => true,")
     assert emitted.contains("0xB8559D8A86EC4802u64 => true,")
     assert emitted.contains("0xC9470014B2632199u64 => true,")

@@ -13983,6 +13983,11 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V")
                                 .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onExtractTooltipBackground"),
                             "patched 26.4.1 GuiGraphicsExtractor.tooltip redirects extractTooltipBackground");
+                        Set<String> ttInv = methodInvokes(patched, "tooltip",
+                            "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V");
+                        check(ttInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onPositionTooltip")
+                                && !ttInv.contains("net/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner.positionTooltip"),
+                            "patched 26.4.1 GuiGraphicsExtractor.tooltip redirects positionTooltip: " + ttInv);
                         check(methodInvokes(patched, "extractDeferredElements", "()V")
                                 .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onBeforeExtractDeferredElements"),
                             "patched 26.4.1 GuiGraphicsExtractor.extractDeferredElements hooked");

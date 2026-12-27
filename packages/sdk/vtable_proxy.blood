@@ -9696,6 +9696,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_tooltip_lock_slot_locked(mut st, container_id, slot_index, anchor_x, anchor_y, use_slot_rect)
         })
     }
+    fn tooltip_set_offset(dx: i32, dy: i32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_tooltip_set_offset_locked(mut st, slot, dx, dy)
+        })
+    }
     fn item_tooltip_lines(item_hash: u64, meta_id: u32, mut out: [u8]) -> i64 {
         let cap: u64 = if out.len() < TOOLTIP_MAX_QUERY_BYTES { out.len() } else { TOOLTIP_MAX_QUERY_BYTES }
         if cap <= 256u64 {

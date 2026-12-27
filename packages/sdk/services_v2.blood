@@ -2125,6 +2125,24 @@ pub shareable service Ui {
     /// `BelowOrAboveWidgetTooltipPositioner` when `use_slot_rect` is `true`), clearing competing deferred
     /// tooltips. Pass `slot_index < 0` to unlock. Auto-clears on `Screen.init`, `Screen.removed`, or menu mismatch.
     fn tooltip_lock_slot(container_id: i32, slot_index: i32, anchor_x: i32, anchor_y: i32, use_slot_rect: bool) -> bool
+    /// Sets or clears the calling mod slot's pixel offset `(dx, dy)` (scaled GUI pixels) added to
+    /// the active vanilla tooltip position **after** `ClientTooltipPositioner` places and clamps it
+    /// to the window, so tall or wide tooltips can be scrolled past the window edge.
+    ///
+    /// Both `dx` and `dy` are clamped to `[-8192, 8192]` (`TOOLTIP_OFFSET_MIN..=TOOLTIP_OFFSET_MAX`).
+    /// Offsets are owned per mod slot and summed across all active mod slots with a saturating
+    /// clamp to `[-8192, 8192]`. Pass `(0, 0)` to clear only the calling mod slot's offset.
+    /// `Ui.tooltip_placed_rect` reports the final post-offset rectangle; use
+    /// `tooltip_placement_overflows(placement, gui_w, gui_h)` with `Ui.viewport()` to check whether
+    /// the tooltip overflows the window (`TooltipPlacement` stays at its packed 32-byte `v0.3.15`
+    /// `@repr(C)` layout, which has no spare flag bits).
+    ///
+    /// Automatically resets all offsets to `(0, 0)` when a GUI frame finishes with no tooltip drawn
+    /// or when a different tooltip is shown (offsets set inside `HOOK_ITEM_TOOLTIP` apply to that
+    /// tooltip). Also cleared on mod disable, reload, unload, quarantine, screen init/removal, pack
+    /// swap, disconnect, client close, and shutdown. Client-only (requires `.Hud`; denied with
+    /// `SVC_ERR_DENIED` on server hooks, dedicated servers, and remote server-pushed mods).
+    fn tooltip_set_offset(dx: i32, dy: i32) -> bool
     /// Queries vanilla `Screen.getTooltipFromItem` lines for `(item_hash, meta_id)` with `HOOK_ITEM_TOOLTIP`
     /// suppressed (line 0 is `getStyledHoverName()`). Writes a 4-byte header plus complete line records
     /// (decode via `decode_tooltip_lines_header` and `decode_tooltip_line_at`), setting

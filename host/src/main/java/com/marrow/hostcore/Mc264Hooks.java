@@ -4920,6 +4920,16 @@ public final class Mc264Hooks {
             Hook.redirectInvoke(
                 "tooltip",
                 "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner",
+                    "positionTooltip",
+                    "(IIIIII)Lorg/joml/Vector2ic;"),
+                TOOLTIP_BRIDGE, "onPositionTooltip",
+                "(Lnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;IIIIIILnet/minecraft/client/gui/Font;Ljava/util/List;Lnet/minecraft/resources/Identifier;)Lorg/joml/Vector2ic;",
+                Arg.aload(1), Arg.aload(2), Arg.aload(6)),
+            Hook.redirectInvoke(
+                "tooltip",
+                "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V",
                 InvokeMatch.first(CLS_TOOLTIP_RENDER_UTIL, "extractTooltipBackground",
                     "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIIILnet/minecraft/resources/Identifier;)V"),
                 TOOLTIP_BRIDGE, "onExtractTooltipBackground",

@@ -93,6 +93,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     private int activeMouseX;
     private int activeMouseY;
     private SlotScope activeSlot;
+    private long activeSlotSourceKey;
     private boolean emittingShowItem;
     private boolean emittingLockedTooltip;
     private boolean lockActiveAtFrameStart;
@@ -108,6 +109,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     private int curTooltipH;
     private final Map<Integer, int[]> placements = new HashMap<>();
     private final IdentityHashMap<List<?>, int[]> zeroTrackers = new IdentityHashMap<>();
+    private final IdentityHashMap<List<?>, Long> pendingTooltipKeys = new IdentityHashMap<>();
 
     // Slot tooltip lock state (render thread).
     private volatile boolean resetPending;
@@ -233,6 +235,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
 
     /** Clears all transient tooltip state, caches, and any active slot lock (for example on disconnect). */
     void reset() {
+        OffsetState.reset();
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.getRunningThread() != null && Thread.currentThread() != mc.getRunningThread()) {
             lockActive = false;
@@ -253,6 +256,8 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         pendingShowItem = null;
         placements.clear();
         zeroTrackers.clear();
+        pendingTooltipKeys.clear();
+        activeSlotSourceKey = 0L;
         nameCache.clear();
         componentTypeIndex = null;
         nextSlotTag = 1;
@@ -260,12 +265,14 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
 
     /** Called at the tail of {@code Mc264Adapter.onGuiExtract} after {@code onHud2d} completes. */
     static void endGuiFrame() {
+        OffsetState.endFrame();
         Mc264TooltipBridge b = activeInstance;
         if (b == null) {
             return;
         }
         b.placements.clear();
         b.zeroTrackers.clear();
+        b.pendingTooltipKeys.clear();
         b.pendingSession = null;
         b.nameCache.clear();
         b.nextSlotTag = 1;
@@ -330,6 +337,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
 
     /** Head hook on {@code Screen.init(int, int)}. Clears any active slot tooltip lock. */
     public static void onScreenInit(Screen screen) {
+        OffsetState.reset();
         Mc264TooltipBridge b = activeInstance;
         if (b == null) {
             return;
@@ -340,6 +348,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
 
     /** Head hook on {@code Screen.removed()} and {@code AbstractContainerScreen.removed()}. */
     public static void onScreenRemoved(Screen screen) {
+        OffsetState.reset();
         Mc264TooltipBridge b = activeInstance;
         if (b == null) {
             return;
@@ -360,6 +369,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         if (b.screenExtractDepth == 0) {
             b.placements.clear();
             b.zeroTrackers.clear();
+            b.pendingTooltipKeys.clear();
             b.pendingSession = null;
             b.activeSlot = null;
             b.nextSlotTag = 1;
@@ -427,9 +437,11 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             }
             ItemStack stack = slot.getItem();
             SlotScope prev = b.activeSlot;
+            long prevSrcKey = b.activeSlotSourceKey;
             b.activeSlot = new SlotScope(
                 cid, sidx, widget.getX(), widget.getY(), widget.getWidth(), widget.getHeight(),
                 b.lockUseSlotRect, true);
+            b.activeSlotSourceKey = hashSlotStack(cid, sidx, stack);
             b.emittingLockedTooltip = true;
             try {
                 List<Component> lines = Screen.getTooltipFromItem(mc, stack);
@@ -452,6 +464,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             } finally {
                 b.emittingLockedTooltip = false;
                 b.activeSlot = prev;
+                b.activeSlotSourceKey = prevSrcKey;
                 b.pendingSession = null;
             }
             return true;
@@ -460,6 +473,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         b.activeSlot = new SlotScope(
             cid, sidx, widget.getX(), widget.getY(), widget.getWidth(), widget.getHeight(),
             !widget.isHovered() && widget.isFocused(), false);
+        b.activeSlotSourceKey = (slot != null && slot.hasItem()) ? hashSlotStack(cid, sidx, slot.getItem()) : 0L;
         b.activeMouseX = gge.mouseX();
         b.activeMouseY = gge.mouseY();
         return false;
@@ -472,6 +486,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             return;
         }
         b.activeSlot = null;
+        b.activeSlotSourceKey = 0L;
         b.pendingSession = null;
     }
 
@@ -593,6 +608,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             activeMouseX, activeMouseY,
             HostQueryCodec.TT_KIND_LINES
         );
+        OffsetState.onBeforeItemTooltipHook(hashSessionSource(cid, sidx, itemHash, metaId, stack.getCount()));
         TooltipSession prev = activeSession;
         activeSession = session;
         suppressHookDepth++;
@@ -695,7 +711,13 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         if (b.lockActive && !b.emittingLockedTooltip && b.lockActiveAtFrameStart) {
             return true;
         }
+        long srcKey = s != null
+            ? hashSessionSource(s.containerId, s.slotIndex, s.itemHash, s.metaId, s.count)
+            : b.activeSlotSourceKey;
         if (s == null) {
+            if (srcKey != 0L && !components.isEmpty()) {
+                b.pendingTooltipKeys.put(components, Long.valueOf(srcKey));
+            }
             return false;
         }
         if ((s.suppressMask & HostQueryCodec.TT_SUPPRESS_ALL) != 0) {
@@ -712,6 +734,9 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
                         copy.addAll(components);
                         copy.addAll(s.addedComponents);
                         b.recordZeroTrackers(copy, s);
+                        if (srcKey != 0L) {
+                            b.pendingTooltipKeys.put(copy, Long.valueOf(srcKey));
+                        }
                         acc.marrow$setDeferredTooltip(
                             () -> gge.tooltip(font, copy, x, y, positioner, style, linesBeforeExtraSpace));
                     }
@@ -721,6 +746,9 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         }
         if (!s.trackerTags.isEmpty()) {
             b.recordZeroTrackers(target, s);
+        }
+        if (srcKey != 0L && !target.isEmpty()) {
+            b.pendingTooltipKeys.put(target, Long.valueOf(srcKey));
         }
         return false;
     }
@@ -2011,5 +2039,302 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     private static void putLe64(byte[] d, int i, long v) {
         putLe32(d, i, (int) v);
         putLe32(d, i + 4, (int) (v >>> 32));
+    }
+
+    /**
+     * Pure {@code java.base} per-mod-slot tooltip offset table for {@code Ui.tooltip_set_offset}
+     * ({@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_TOOLTIP_SET_OFFSET}). Kept in a static
+     * nested class so {@link Mc264ClientParticles#reset()} and {@link Mc264ClientParticles#clearSlot(int)}
+     * never trigger {@link Mc264TooltipBridge}'s {@code Component.empty()} class initializer on
+     * compile-only 18-JAR classpaths.
+     */
+    static final class OffsetState {
+        private static final Object LOCK = new Object();
+        private static final HashMap<Integer, Long> BY_SLOT = new HashMap<>();
+        private static volatile boolean hasAny;
+        private static int sumDx;
+        private static int sumDy;
+        private static boolean hasLastKey;
+        private static long lastKey;
+        private static long lastSourceKey;
+        private static boolean sawThisFrame;
+        private static boolean freshForNextDraw;
+
+        private OffsetState() {}
+
+        static boolean hasAny() {
+            return hasAny;
+        }
+
+        static int sumDx() {
+            synchronized (LOCK) {
+                return sumDx;
+            }
+        }
+
+        static int sumDy() {
+            synchronized (LOCK) {
+                return sumDy;
+            }
+        }
+
+        static long pack(int dx, int dy) {
+            return (Integer.toUnsignedLong(dx)) | (Integer.toUnsignedLong(dy) << 32);
+        }
+
+        static int unpackDx(long packed) {
+            return (int) packed;
+        }
+
+        static int unpackDy(long packed) {
+            return (int) (packed >>> 32);
+        }
+
+        static int syncSet(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+            if (in == null || inLen != com.marrow.hostcore.ClientVfxCodec.TOOLTIP_SET_OFFSET_SYNC_BYTES
+                || out == null || outCap < 1) {
+                return -1;
+            }
+            if (mc != null && !mc.isSameThread()) {
+                out[0] = 0;
+                return 1;
+            }
+            int slot = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+            int dx = com.marrow.hostcore.PlayerOpsCodec.le32(in, 4);
+            int dy = com.marrow.hostcore.PlayerOpsCodec.le32(in, 8);
+            int flags = in[12] & 0xFF;
+            if (flags > 1 || in[13] != 0 || in[14] != 0 || in[15] != 0) {
+                out[0] = 0;
+                return 1;
+            }
+            out[0] = (byte) (setOffset(slot, dx, dy, flags == 1) ? 1 : 0);
+            return 1;
+        }
+
+        static boolean setOffset(int slot, int dx, int dy, boolean inTooltipHook) {
+            if (slot < 0 || slot >= com.marrow.hostcore.ClientVfxCodec.TOOLTIP_OFFSET_MAX_MOD_SLOTS) {
+                return false;
+            }
+            int cdx = com.marrow.hostcore.ClientVfxCodec.clampTooltipOffset(dx);
+            int cdy = com.marrow.hostcore.ClientVfxCodec.clampTooltipOffset(dy);
+            Integer key = Integer.valueOf(slot);
+            synchronized (LOCK) {
+                if (cdx == 0 && cdy == 0) {
+                    if (BY_SLOT.remove(key) != null) {
+                        recomputeLocked();
+                    }
+                    return true;
+                }
+                BY_SLOT.put(key, Long.valueOf(pack(cdx, cdy)));
+                recomputeLocked();
+                if (inTooltipHook || !hasLastKey) {
+                    freshForNextDraw = true;
+                }
+                return true;
+            }
+        }
+
+        /** Clears stale offsets before {@code HOOK_ITEM_TOOLTIP} fires for a different item/slot. */
+        static void onBeforeItemTooltipHook(long sourceKey) {
+            if (!hasAny || sourceKey == 0L) {
+                return;
+            }
+            synchronized (LOCK) {
+                if (hasLastKey && lastSourceKey != 0L && sourceKey != lastSourceKey) {
+                    clearOffsetsLocked();
+                }
+            }
+        }
+
+        /**
+         * Records the tooltip identity about to be placed, resets offsets if a different tooltip is
+         * now shown (unless freshly set for this draw), and returns the packed {@code (dx, dy)} sum.
+         */
+        static long applyForTooltip(long key, long sourceKey) {
+            synchronized (LOCK) {
+                if (hasAny && hasLastKey && key != lastKey && !freshForNextDraw) {
+                    clearOffsetsLocked();
+                }
+                lastKey = key;
+                lastSourceKey = sourceKey;
+                hasLastKey = true;
+                sawThisFrame = true;
+                freshForNextDraw = false;
+                return hasAny ? pack(sumDx, sumDy) : 0L;
+            }
+        }
+
+        /** Resets offsets when a GUI frame finishes without drawing any tooltip. */
+        static void endFrame() {
+            synchronized (LOCK) {
+                if (!sawThisFrame) {
+                    if (hasAny) {
+                        clearOffsetsLocked();
+                    }
+                    hasLastKey = false;
+                    lastKey = 0L;
+                    lastSourceKey = 0L;
+                }
+                sawThisFrame = false;
+                freshForNextDraw = false;
+            }
+        }
+
+        static void clearSlot(int slot) {
+            if (!hasAny || slot < 0 || slot >= com.marrow.hostcore.ClientVfxCodec.TOOLTIP_OFFSET_MAX_MOD_SLOTS) {
+                return;
+            }
+            synchronized (LOCK) {
+                if (BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                    recomputeLocked();
+                }
+            }
+        }
+
+        static void reset() {
+            synchronized (LOCK) {
+                if (hasAny) {
+                    clearOffsetsLocked();
+                }
+                hasLastKey = false;
+                lastKey = 0L;
+                lastSourceKey = 0L;
+                sawThisFrame = false;
+                freshForNextDraw = false;
+            }
+        }
+
+        private static void clearOffsetsLocked() {
+            BY_SLOT.clear();
+            sumDx = 0;
+            sumDy = 0;
+            hasAny = false;
+        }
+
+        private static void recomputeLocked() {
+            if (BY_SLOT.isEmpty()) {
+                sumDx = 0;
+                sumDy = 0;
+                hasAny = false;
+                return;
+            }
+            long sx = 0L;
+            long sy = 0L;
+            for (Long v : BY_SLOT.values()) {
+                long p = v.longValue();
+                sx += unpackDx(p);
+                sy += unpackDy(p);
+            }
+            sumDx = Math.clamp(sx,
+                com.marrow.hostcore.ClientVfxCodec.TOOLTIP_OFFSET_MIN,
+                com.marrow.hostcore.ClientVfxCodec.TOOLTIP_OFFSET_MAX);
+            sumDy = Math.clamp(sy,
+                com.marrow.hostcore.ClientVfxCodec.TOOLTIP_OFFSET_MIN,
+                com.marrow.hostcore.ClientVfxCodec.TOOLTIP_OFFSET_MAX);
+            hasAny = true;
+        }
+    }
+
+    private static long mixKey(long h, long v) {
+        h ^= v;
+        return h * 0x100000001B3L;
+    }
+
+    private static long hashSlotStack(int cid, int sidx, ItemStack stack) {
+        long h = 0xCBF29CE484222325L;
+        h = mixKey(h, 2L);
+        h = mixKey(h, cid);
+        h = mixKey(h, sidx);
+        if (stack != null && !stack.isEmpty()) {
+            h = mixKey(h, System.identityHashCode(stack.getItem()));
+            h = mixKey(h, stack.getCount());
+            h = mixKey(h, stack.getComponents().hashCode());
+        }
+        return h == 0L ? 1L : h;
+    }
+
+    private static long hashSessionSource(int cid, int sidx, long itemHash, int metaId, int count) {
+        long h = 0xCBF29CE484222325L;
+        h = mixKey(h, 1L);
+        h = mixKey(h, cid);
+        h = mixKey(h, sidx);
+        h = mixKey(h, itemHash);
+        h = mixKey(h, metaId);
+        h = mixKey(h, count);
+        return h == 0L ? 1L : h;
+    }
+
+    private static long computeTooltipKey(
+        long sourceKey,
+        int width,
+        int height,
+        Identifier style,
+        ClientTooltipPositioner positioner,
+        Font font,
+        List<ClientTooltipComponent> components
+    ) {
+        long h = 0xCBF29CE484222325L;
+        h = mixKey(h, sourceKey);
+        h = mixKey(h, width);
+        h = mixKey(h, height);
+        h = mixKey(h, style != null ? style.hashCode() : 0);
+        h = mixKey(h, positioner != null ? positioner.getClass().hashCode() : 0);
+        if (components != null) {
+            int n = components.size();
+            h = mixKey(h, n);
+            int lim = Math.min(n, 64);
+            for (int i = 0; i < lim; i++) {
+                ClientTooltipComponent c = components.get(i);
+                if (c == null) {
+                    h = mixKey(h, 0L);
+                } else {
+                    h = mixKey(h, c.getClass().hashCode());
+                    if (font != null) {
+                        h = mixKey(h, c.getWidth(font));
+                        h = mixKey(h, c.getHeight(font));
+                    }
+                }
+            }
+        }
+        return h;
+    }
+
+    /**
+     * Redirect hook replacing {@code ClientTooltipPositioner.positionTooltip} inside
+     * {@code GuiGraphicsExtractor.tooltip}. Applies the summed {@code Ui.tooltip_set_offset}
+     * <em>after</em> vanilla's positioner clamps to the window so tall or wide tooltips can be
+     * scrolled past the edge, and resets offsets when a different tooltip is shown.
+     */
+    public static org.joml.Vector2ic onPositionTooltip(
+        ClientTooltipPositioner positioner,
+        int guiW,
+        int guiH,
+        int mouseX,
+        int mouseY,
+        int width,
+        int height,
+        Font font,
+        List<ClientTooltipComponent> components,
+        Identifier style
+    ) {
+        org.joml.Vector2ic base = positioner.positionTooltip(guiW, guiH, mouseX, mouseY, width, height);
+        Mc264TooltipBridge b = activeInstance;
+        long sourceKey = 0L;
+        if (b != null && components != null && !b.pendingTooltipKeys.isEmpty()) {
+            Long sk = b.pendingTooltipKeys.remove(components);
+            if (sk != null) {
+                sourceKey = sk.longValue();
+            }
+        }
+        long key = computeTooltipKey(sourceKey, width, height, style, positioner, font, components);
+        long packed = OffsetState.applyForTooltip(key, sourceKey);
+        int dx = OffsetState.unpackDx(packed);
+        int dy = OffsetState.unpackDy(packed);
+        if ((dx == 0 && dy == 0) || base == null) {
+            return base;
+        }
+        int nx = Math.clamp((long) base.x() + dx, Integer.MIN_VALUE, Integer.MAX_VALUE);
+        int ny = Math.clamp((long) base.y() + dy, Integer.MIN_VALUE, Integer.MAX_VALUE);
+        return new org.joml.Vector2i(nx, ny);
     }
 }

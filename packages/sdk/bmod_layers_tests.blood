@@ -1238,6 +1238,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !std.bytes.eq(in_bytes, miss_p))
             mock_finish(lm, 1u64)
         },
+        0x059Au32 => {
+            if in_bytes.len() != TOOLTIP_OFFSET_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x0595u32 => {
             if in_bytes.len() != CLIENT_MESSAGE_KEY_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -9526,6 +9532,9 @@ test "issue_1395_bmod_ui_client_message_key_wire_and_gates" {
             let req: Vec<u8> = mock_last_req(s)
             assert req.len() == 8u64 && wire.get_u64_le(req.view_of(), 0u64) == 10u64
             assert std.bytes.eq(buf[0u64..21u64], "commands.seed.success")
+            assert Ui.tooltip_set_offset(-99_999i32, 42i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_TOOLTIP_SET_OFFSET)
+            assert decode_tooltip_offset_req(mock_last_req(s).view_of()) == .Some((-8192i32, 42i32))
 
             assert Ui.client_message_key(10u64, mut empty) == 21i64
 
@@ -9541,7 +9550,10 @@ test "issue_1395_bmod_ui_client_message_key_wire_and_gates" {
         assert errs.len() == 1u64 && errs[0u64].op == OP_UI_CLIENT_MESSAGE_KEY && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
 
         let before_no: u64 = mock_call_count(s)
-        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert Ui.client_message_key(10u64, mut buf) == -1i64 }
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert Ui.client_message_key(10u64, mut buf) == -1i64
+            assert !Ui.tooltip_set_offset(0i32, 24i32)
+        }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert Ui.client_message_key(10u64, mut buf) == -1i64 }
         assert mock_call_count(s) == before_no
     }
