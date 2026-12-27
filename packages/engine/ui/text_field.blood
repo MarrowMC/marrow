@@ -493,8 +493,9 @@ pub fn text_field_set_text(mut ctx: UiContext, id: str, value: str) {
     UiTextFieldState.set_text(mut ctx.text_fields, full_id, value, max_c)
 }
 
-/// Returns `true` when pooled field `id` (qualified with `ctx.owner_mod`) already is what
-/// `text_field_set_text` would store for `value`, after removing CR and control characters and clamping.
+/// Returns `true` when pooled field `id` (qualified with `ctx.owner_mod`) already holds what
+/// `text_field_set_text` would store for `value`, after normalizing line breaks, stripping
+/// control characters, and clamping to the field's limits. Returns `false` when absent.
 pub fn text_field_holds_text(ctx: UiContext, id: str, value: str) -> bool {
     let full_id: str = qualify_id(ctx.owner_mod, id)
     match tf_map_get(ctx.text_fields.index, full_id) {

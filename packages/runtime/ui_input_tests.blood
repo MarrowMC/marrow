@@ -1451,6 +1451,95 @@ test "ui_vtable_text_edit_multiline_round_trip" {
             assert caret == 3u32 // end of "b" in "a\nb\nc"
         }
 
+        // Read-only text with CRLF, lone CR, tabs, trailing CRLF, and UTF-8 preserves scroll,
+        // selection/copy, and resets only when the sanitized text actually changes.
+        let ro_log: str = "L0\t\u{00E9}\r\nL1\t\rL2\r\nL3\r\nL4\r\nL5\r\nL6\r\nL7\r\nL8\r\n"
+        let ro_opts: u8 = ml | marrow.EDIT_FLAG_READ_ONLY
+        let u_abs: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        assert !ui.text_field_holds_text(u_abs, "absent_ro", "")
+        ui.begin_frame(mut u_abs, 640i32, 360i32, 1.0f32, 20.0f32, 20.0f32, false, false, -1.0f32)
+        rt_slot_put<ui.UiContext>(uh, move u_abs)
+        let sc1: (f32, f32) = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.Ui = marrow.BmodUiLayer(vctx) } {
+                let res_ro: marrow.InputResult = marrow.Ui.text_edit("log_sc", ro_log, "", 256u32, r, ro_opts)
+                assert !res_ro.changed && res_ro.value == ro_log
+                marrow.Ui.text_edit_scroll("log_sc")
+            }
+        }
+        assert sc1.1 > 0.0f32
+        let u_sc2: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        ui.begin_frame(mut u_sc2, 640i32, 360i32, 1.0f32, 20.0f32, 20.0f32, false, false, 0.0f32)
+        rt_slot_put<ui.UiContext>(uh, move u_sc2)
+        let sc2: (f32, f32) = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.Ui = marrow.BmodUiLayer(vctx) } {
+                let _res_ro: marrow.InputResult = marrow.Ui.text_edit("log_sc", ro_log, "", 256u32, r, ro_opts)
+                marrow.Ui.text_edit_scroll("log_sc")
+            }
+        }
+        assert sc2 == sc1
+        // Changing the visible content updates the field and resets scroll to 0.
+        let u_sc3: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        ui.begin_frame(mut u_sc3, 640i32, 360i32, 1.0f32, 20.0f32, 20.0f32, false, false, 0.0f32)
+        rt_slot_put<ui.UiContext>(uh, move u_sc3)
+        let sc3: (f32, f32) = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.Ui = marrow.BmodUiLayer(vctx) } {
+                let _res_ro: marrow.InputResult = marrow.Ui.text_edit("log_sc", "L0\r\nchanged\r\nL2\r\nL3\r\nL4\r\nL5\r\nL6\r\nL7\r\nL8\r\n", "", 256u32, r, ro_opts)
+                marrow.Ui.text_edit_scroll("log_sc")
+            }
+        }
+        assert sc3.1 == 0.0f32
+
+        // Selection and Ctrl+C survive across frames with tabs, CRLF, and multi-byte UTF-8.
+        let ro_utf: str = "a\t\u{00E9}\r\nb\t\u{4E2D}"
+        let u_sel1: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        ui.begin_frame(mut u_sel1, 640i32, 360i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+        ui.set_shift_down(mut u_sel1, true)
+        ui.push_key_input(mut u_sel1, marrow.KEY_HOME)
+        rt_slot_put<ui.UiContext>(uh, move u_sel1)
+        let _s1: marrow.InputResult = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.Ui = marrow.BmodUiLayer(vctx) } {
+                marrow.Ui.set_focus(prim.id_hash_full("log_sel"))
+                marrow.Ui.text_edit("log_sel", ro_utf, "", 64u32, r, ro_opts)
+            }
+        }
+        let u_sel2: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        ui.begin_frame(mut u_sel2, 640i32, 360i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+        ui.set_input_ext(mut u_sel2, 0.0f32, true, false)
+        ui.push_key_input(mut u_sel2, marrow.KEY_C)
+        rt_slot_put<ui.UiContext>(uh, move u_sel2)
+        let _s2: marrow.InputResult = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.Ui = marrow.BmodUiLayer(vctx) } {
+                marrow.Ui.text_edit("log_sel", ro_utf, "", 64u32, r, ro_opts)
+            }
+        }
+        let u_sel3: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        assert ui.text_field_take_clipboard_write(mut u_sel3) == .Some("b\u{4E2D}")
+        rt_slot_put<ui.UiContext>(uh, move u_sel3)
+
+        // Read-only text longer than 1024 chars with max_bytes == 0 also keeps its caret.
+        let long_raw: Vec<u8> = Vec.with_capacity<u8>(1100u64)
+        let li: u64 = 0u64
+        while li < 1100u64 {
+            long_raw.push(if li == 1020u64 { '\n' } else { 'a' })
+            li += 1u64
+        }
+        let long_ro: str = bytes_to_str(long_raw.view_of())
+        for mv in [true, false] {
+            let ul: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            ui.begin_frame(mut ul, 640i32, 360i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+            if mv { ui.push_key_input(mut ul, marrow.KEY_LEFT) }
+            rt_slot_put<ui.UiContext>(uh, move ul)
+            let lcur: u32 = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+                provide { marrow.Ui = marrow.BmodUiLayer(vctx) } {
+                    marrow.Ui.set_focus(prim.id_hash_full("log_long"))
+                    let lr: marrow.InputResult = marrow.Ui.text_edit("log_long", long_ro, "", 0u32, r, ro_opts)
+                    assert !lr.changed
+                    marrow.Ui.text_edit_cursor("log_long")
+                }
+            }
+            assert lcur == 1023u32
+        }
+
         // 7. Single-line regression through OP_UI_TEXT_EDIT flattens '\n' and ignores Ctrl+Enter.
         let u9: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
         ui.begin_frame(mut u9, 640i32, 360i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)

@@ -6334,7 +6334,7 @@ priv fn svc_dispatch_ui_bytes_aux(
         ui.text_field_configure(mut ctx, id, max_chars, byte_cap, multiline)
         let res: marrow.InputResult = if read_only {
             let clipped: str = svc_trunc_utf8(val, max_bytes)
-            if ui.text_field_text(ctx, id) != clipped && !ui.text_field_holds_text(ctx, id, clipped) {
+            if !ui.text_field_holds_text(ctx, id, clipped) {
                 ui.text_field_set_text(mut ctx, id, clipped)
             }
             let ev: ui.TextFieldEvent = ui.draw_text_field_flags_ex(mut ctx, id, rect, placeholder, max_chars, byte_cap, false, opts)

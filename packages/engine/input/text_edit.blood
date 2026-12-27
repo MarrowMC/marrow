@@ -248,6 +248,46 @@ priv fn te_encode_char(cp: u32, single_line: bool, mut dst: [u8]) -> u64 {
     }
 }
 
+/// Advances to the next sanitized scalar unit at or after `raw[start]`, skipping NUL,
+/// C0 controls (including `'\t'`), DEL (`0x7F`), and invalid UTF-8 bytes, and
+/// normalizing `\r\n` and lone `\r`/`\n` to `' '` when `single_line` is `true` (or `'\n'`
+/// otherwise). Returns `(next_i, width, rep)`: `width == 0` means end of input,
+/// `width == 1` emits `rep`, and `width > 1` emits `raw[next_i - width..next_i]`.
+priv fn te_sanitize_step(raw: [u8], start: u64, single_line: bool) -> (u64, u64, u8) {
+    let n: u64 = raw.len()
+    let i: u64 = start
+    while i < n {
+        let b: u8 = raw[i]
+        if b < 128u8 {
+            if b == '\r' || b == '\n' {
+                let next_i: u64 = if b == '\r' && i + 1u64 < n && raw[i + 1u64] == '\n' {
+                    i + 2u64
+                } else {
+                    i + 1u64
+                }
+                let rep: u8 = if single_line { ' ' } else { '\n' }
+                return (next_i, 1u64, rep)
+            }
+            if b >= 0x20u8 && b != 0x7Fu8 {
+                return (i + 1u64, 1u64, b)
+            }
+            i += 1u64
+        } else {
+            let step: u64 = try {
+                std.bytes.utf8_step(raw, i)?
+            } catch {
+                std.Malformed { .. } => 0u64,
+            }
+            if step == 0u64 {
+                i += 1u64
+            } else {
+                return (i + step, step, b)
+            }
+        }
+    }
+    (n, 0u64, 0u8)
+}
+
 /// Sanitizes `raw` bytes for insertion into a `TextEditController` and clamps to both
 /// `max_bytes` and `max_chars` without splitting any multi-byte UTF-8 sequence.
 /// Normalizes `\r\n` and lone `\r`/`\n` to `' '` when `single_line` is `true` (or `'\n'`
@@ -262,44 +302,22 @@ priv fn te_sanitize_and_clamp(raw: [u8], single_line: bool, max_bytes: u64, max_
     let chars: u64 = 0u64
     let i: u64 = 0u64
     while i < n && chars < max_chars && out.len() < max_bytes {
-        let b: u8 = raw[i]
-        if b < 128u8 {
-            if b == '\r' || b == '\n' {
-                if b == '\r' && i + 1u64 < n && raw[i + 1u64] == '\n' {
-                    i += 2u64
-                } else {
-                    i += 1u64
-                }
-                let rep: u8 = if single_line { ' ' } else { '\n' }
-                out.push(rep)
-                chars += 1u64
-            } else if b >= 0x20u8 && b != 0x7Fu8 {
-                out.push(b)
-                chars += 1u64
-                i += 1u64
-            } else {
-                i += 1u64
-            }
+        let (next_i, width, rep): (u64, u64, u8) = te_sanitize_step(raw, i, single_line)
+        if width == 0u64 || width > max_bytes - out.len() {
+            break
+        }
+        if width == 1u64 {
+            out.push(rep)
         } else {
-            let step: u64 = try {
-                std.bytes.utf8_step(raw, i)?
-            } catch {
-                std.Malformed { .. } => 0u64,
-            }
-            if step == 0u64 {
-                i += 1u64
-            } else if out.len() + step <= max_bytes {
-                let k: u64 = 0u64
-                while k < step {
-                    out.push(raw[i + k])
-                    k += 1u64
-                }
-                chars += 1u64
-                i += step
-            } else {
-                break
+            let src: u64 = next_i - width
+            let k: u64 = 0u64
+            while k < width {
+                out.push(raw[src + k])
+                k += 1u64
             }
         }
+        chars += 1u64
+        i = next_i
     }
     out
 }
@@ -630,11 +648,51 @@ pub fn TextEditController.set_text(mut t: TextEditController, text: str) {
     te_ring_clear(mut t.redo_stack)
 }
 
-/// Returns `true` when the buffer already is what `set_text(text)` would store.
+/// Returns `true` when the buffer already equals what `set_text(text)` would store,
+/// without allocating on the heap.
 pub fn TextEditController.holds_text(t: TextEditController, text: str) -> bool {
     let raw: [u8] = text
-    let clean: Vec<u8> = te_sanitize_and_clamp(raw, t.single_line, t.max_bytes.to_u64(), t.max_chars.to_u64())
-    std.bytes.eq(clean.view_of(), t.buf.view_of())
+    let buf: [u8] = t.buf.view_of()
+    let max_bytes: u64 = t.max_bytes.to_u64()
+    let max_chars: u64 = t.max_chars.to_u64()
+    let n: u64 = raw.len()
+    let blen: u64 = buf.len()
+    if n == 0u64 || max_bytes == 0u64 || max_chars == 0u64 {
+        return blen == 0u64
+    }
+    if blen > max_bytes {
+        return false
+    }
+    let pos: u64 = 0u64
+    let chars: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n && chars < max_chars && pos < max_bytes {
+        let (next_i, width, rep): (u64, u64, u8) = te_sanitize_step(raw, i, t.single_line)
+        if width == 0u64 || width > max_bytes - pos {
+            break
+        }
+        if width > blen - pos {
+            return false
+        }
+        if width == 1u64 {
+            if buf[pos] != rep {
+                return false
+            }
+        } else {
+            let src: u64 = next_i - width
+            let k: u64 = 0u64
+            while k < width {
+                if buf[pos + k] != raw[src + k] {
+                    return false
+                }
+                k += 1u64
+            }
+        }
+        pos += width
+        chars += 1u64
+        i = next_i
+    }
+    pos == blen
 }
 
 /// Returns the 0-based Unicode codepoint index of `cursor` inside `t.buf`.

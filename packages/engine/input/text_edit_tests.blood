@@ -903,3 +903,95 @@ test "text_edit_multiline_ctrl_enter_and_vertical_utf8_nav" {
     assert te_test_press(mut cap, KEY_ENTER, MOD_NONE) == TextEditAction.None
     assert TextEditController.text(cap) == "a\nb\n"
 }
+
+@budget(max_heap_allocs: 0)
+priv fn te_test_holds_text_zero_alloc(t: TextEditController, candidate: str) -> bool {
+    TextEditController.holds_text(t, candidate)
+}
+
+test "text_edit_holds_text_matches_set_text_zero_alloc" {
+    let samples: [str; 16] = [
+        "",
+        "\t\u{0000}\u{007F}",
+        "\r\n",
+        "\r",
+        "\n",
+        "\r\r\n",
+        "a\r\n",
+        "a\r",
+        "a\r\nb\r\nc",
+        "a\nb\nc",
+        "a b c",
+        "a\tb\tc",
+        "a\t\u{00E9}\r\n\u{4E2D}\r\u{1F525}\r\n",
+        "a\u{00E9}\u{1F525}z",
+        "a\u{00E9}z",
+        "a\u{00E8}z",
+    ]
+    let limits: [(u32, u32); 8] = [
+        (0u32, 0u32),
+        (0u32, 8u32),
+        (8u32, 0u32),
+        (1u32, 8u32),
+        (4u32, 8u32),
+        (5u32, 8u32),
+        (64u32, 3u32),
+        (64u32, 64u32),
+    ]
+    for single in [false, true] {
+        for (mb, mc) in limits {
+            let a: TextEditController = TextEditController.with_limits(mb, mc, single)
+            let b: TextEditController = TextEditController.with_limits(mb, mc, single)
+            for sa in samples {
+                TextEditController.set_text(mut a, sa)
+                assert te_test_holds_text_zero_alloc(a, sa)
+                for sb in samples {
+                    TextEditController.set_text(mut b, sb)
+                    let want: bool = std.bytes.eq(a.buf.view_of(), b.buf.view_of())
+                    assert te_test_holds_text_zero_alloc(a, sb) == want
+                }
+            }
+        }
+    }
+
+    // Buffer larger than max_bytes after a direct limit shrink returns false without underflow.
+    let shrunk: TextEditController = TextEditController.with_limits(16u32, 16u32, false)
+    TextEditController.set_text(mut shrunk, "abcdef")
+    shrunk.max_bytes = 3u32
+    assert !te_test_holds_text_zero_alloc(shrunk, "abcdef")
+    shrunk.max_bytes = 16u32
+    shrunk.single_line = true
+    TextEditController.set_text(mut shrunk, "a\r\nb")
+    assert te_test_holds_text_zero_alloc(shrunk, "a b")
+    shrunk.single_line = false
+    assert !te_test_holds_text_zero_alloc(shrunk, "a\r\nb")
+
+    // Long buffer clamped at 1024 chars (OP_UI_TEXT_EDIT default when max_bytes == 0).
+    let long_a: Vec<u8> = Vec.with_capacity<u8>(1100u64)
+    let long_b: Vec<u8> = Vec.with_capacity<u8>(1100u64)
+    let long_c: Vec<u8> = Vec.with_capacity<u8>(1100u64)
+    let k: u64 = 0u64
+    while k < 1100u64 {
+        long_a.push('x')
+        long_b.push(if k == 1050u64 { 'y' } else { 'x' })
+        long_c.push(if k == 1023u64 { 'z' } else { 'x' })
+        k += 1u64
+    }
+    let sa: str = te_slice_to_owned_str(long_a.view_of())
+    let sb: str = te_slice_to_owned_str(long_b.view_of())
+    let sc: str = te_slice_to_owned_str(long_c.view_of())
+    let big: TextEditController = TextEditController.with_limits(4096u32, 1024u32, false)
+    TextEditController.set_text(mut big, sa)
+    assert te_test_holds_text_zero_alloc(big, sa)
+    assert te_test_holds_text_zero_alloc(big, sb)
+    assert !te_test_holds_text_zero_alloc(big, sc)
+
+    // Invalid UTF-8 bytes are skipped by te_sanitize_step just as before.
+    let bad: [u8; 6] = [0xFFu8, 'a', 0xC3u8, '\t', 'b', 0x80u8]
+    let (n1, w1, r1): (u64, u64, u8) = te_sanitize_step(bad, 0u64, false)
+    assert n1 == 2u64 && w1 == 1u64 && r1 == 'a'
+    let (n2, w2, r2): (u64, u64, u8) = te_sanitize_step(bad, n1, false)
+    assert n2 == 5u64 && w2 == 1u64 && r2 == 'b'
+    let (n3, w3, _r3): (u64, u64, u8) = te_sanitize_step(bad, n2, false)
+    assert n3 == 6u64 && w3 == 0u64
+}
