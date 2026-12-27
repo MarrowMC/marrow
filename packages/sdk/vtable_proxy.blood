@@ -10073,6 +10073,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_open_chat_locked(mut st, raw)
         })
     }
+    fn set_screen_offset(dx: f32, dy: f32) -> bool {
+        if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_screen_offset_locked(mut st, slot, dx, dy)
+        })
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {
             return false

@@ -51,6 +51,15 @@ public final class DebugScreenCodec {
     public static final int SYNC_OP_DEBUG_HIDE_LINES = 215;
     /** Client-only: open vanilla {@code ChatScreen} (or update an open one) with pre-filled UTF-8 draft (0..768 B -> 1 B bool). */
     public static final int SYNC_OP_OPEN_CHAT = 216;
+    /** Client-only: set or clear one mod slot's open-screen GUI-pixel offset (12 B -> 1 B bool). */
+    public static final int SYNC_OP_SET_SCREEN_OFFSET = 217;
+
+    /** Fixed request byte length for {@link #SYNC_OP_SET_SCREEN_OFFSET} ({@code owner_slot:u32, dx:f32, dy:f32}). */
+    public static final int SCREEN_OFFSET_SYNC_BYTES = 12;
+    /** Maximum valid mod slot count (exclusive) for {@link #SYNC_OP_SET_SCREEN_OFFSET}. */
+    public static final int SCREEN_OFFSET_MAX_MOD_SLOTS = 1024;
+    /** Maximum absolute per-slot and summed {@code Ui.set_screen_offset} delta in scaled GUI pixels. */
+    public static final float SCREEN_OFFSET_MAX_PX = 4096.0f;
 
     /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
     public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 32;
@@ -73,7 +82,36 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_OPEN_CHAT;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_SCREEN_OFFSET;
+    }
+
+    /** Clamps a finite {@code Ui.set_screen_offset} component to {@code [-4096, 4096]} and folds {@code -0.0f} to {@code +0.0f}. */
+    public static float clampScreenOffset(float px) {
+        if (!Float.isFinite(px) || px == 0.0f) {
+            return 0.0f;
+        }
+        if (px <= -SCREEN_OFFSET_MAX_PX) {
+            return -SCREEN_OFFSET_MAX_PX;
+        }
+        if (px >= SCREEN_OFFSET_MAX_PX) {
+            return SCREEN_OFFSET_MAX_PX;
+        }
+        return px;
+    }
+
+    /** Clamps a summed {@code double} screen-offset component to {@code [-4096, 4096]} and folds {@code -0.0f} to {@code +0.0f}. */
+    public static float clampScreenOffsetSum(double px) {
+        if (!Double.isFinite(px) || px == 0.0) {
+            return 0.0f;
+        }
+        if (px <= -SCREEN_OFFSET_MAX_PX) {
+            return -SCREEN_OFFSET_MAX_PX;
+        }
+        if (px >= SCREEN_OFFSET_MAX_PX) {
+            return SCREEN_OFFSET_MAX_PX;
+        }
+        float f = (float) px;
+        return f == 0.0f ? 0.0f : f;
     }
 
     /**

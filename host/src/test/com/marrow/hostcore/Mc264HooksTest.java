@@ -14329,6 +14329,23 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 Screen calls onScreenExtractHead");
                         check(scInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenExtractExit"),
                             "patched 26.4.1 Screen calls onScreenExtractExit");
+                        check(invokesBefore(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT,
+                                Mc264Hooks.HUD_PHASES + ".shouldSuppressScreen",
+                                Mc264Hooks.SCREEN_OFFSET + ".onScreenExtractHead"),
+                            "patched 26.4.1 Screen checks shouldSuppressScreen before Mc264ScreenOffset.onScreenExtractHead");
+                        check(scInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onScreenExtractExit"),
+                            "patched 26.4.1 Screen calls Mc264ScreenOffset.onScreenExtractExit");
+                        for (String bgm : List.of("extractBackground", "extractTransparentBackground", "extractPanorama")) {
+                            Set<String> bgInv = methodInvokes(patched, bgm, Mc264Hooks.DESC_TOAST_EXTRACT);
+                            check(bgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundHead")
+                                    && bgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundExit"),
+                                "patched 26.4.1 Screen." + bgm + " wraps Mc264ScreenOffset background hooks");
+                        }
+                        Set<String> menuBgInv = methodInvokes(patched, "extractMenuBackground",
+                            "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIII)V");
+                        check(menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundHead")
+                                && menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundExit"),
+                            "patched 26.4.1 Screen.extractMenuBackground wraps Mc264ScreenOffset background hooks");
                         check(methodInvokes(patched, "init", "(II)V")
                                 .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenInit"),
                             "patched 26.4.1 Screen.init calls onScreenInit");
@@ -14346,6 +14363,21 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;ZI)V")
                                 .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onSetTooltipForNextFrameInternal"),
                             "patched 26.4.1 GuiGraphicsExtractor.setTooltipForNextFrameInternal hooked");
+                        check(methodInvokes(patched, "mouseX", "()I")
+                                .contains(Mc264Hooks.SCREEN_OFFSET + ".filterMouseX"),
+                            "patched 26.4.1 GuiGraphicsExtractor.mouseX filters screen offset");
+                        check(methodInvokes(patched, "mouseY", "()I")
+                                .contains(Mc264Hooks.SCREEN_OFFSET + ".filterMouseY"),
+                            "patched 26.4.1 GuiGraphicsExtractor.mouseY filters screen offset");
+                        Set<String> cpisInv = methodInvokes(patched, "containsPointInScissor", "(II)Z");
+                        check(cpisInv.contains(Mc264Hooks.SCREEN_OFFSET + ".filterScissorPointX")
+                                && cpisInv.contains(Mc264Hooks.SCREEN_OFFSET + ".filterScissorPointY"),
+                            "patched 26.4.1 GuiGraphicsExtractor.containsPointInScissor filters screen offset");
+                        Set<String> entInv = methodInvokes(patched, "entity",
+                            "(Lnet/minecraft/client/renderer/entity/state/EntityRenderState;FLorg/joml/Vector3fc;Lorg/joml/Quaternionfc;Lorg/joml/Quaternionfc;IIII)V");
+                        check(entInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onAddPipState")
+                                && !entInv.contains(Mc264Hooks.CLS_GUI_RENDER_STATE + ".addPicturesInPictureState"),
+                            "patched 26.4.1 GuiGraphicsExtractor.entity redirects addPicturesInPictureState");
                         check(methodInvokes(patched, "tooltip",
                                 "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V")
                                 .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onExtractTooltipBackground"),
@@ -14583,6 +14615,10 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 MouseHandler.handleAccumulatedMovement redirects Screen.mouseDragged");
                         check(!dragInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseDragged"),
                             "patched 26.4.1 MouseHandler.handleAccumulatedMovement leaves no unredirected Screen.mouseDragged");
+                        check(dragInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onScreenMouseMoved"),
+                            "patched 26.4.1 MouseHandler.handleAccumulatedMovement redirects Screen.mouseMoved");
+                        check(!dragInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseMoved"),
+                            "patched 26.4.1 MouseHandler.handleAccumulatedMovement leaves no unredirected Screen.mouseMoved");
                         Set<String> scrInv = methodInvokes(patched, "onScroll", "(JDD)V");
                         check(scrInv.contains(Mc264Hooks.CONTAINER_SCREEN + ".onScreenMouseScrolled"),
                             "patched 26.4.1 MouseHandler.onScroll redirects Screen.mouseScrolled");

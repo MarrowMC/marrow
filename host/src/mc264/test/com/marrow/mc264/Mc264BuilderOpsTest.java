@@ -244,7 +244,7 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_SET), "214 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_DEBUG_HIDE_LINES), "215 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_OPEN_CHAT), "216 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(217), "217 outside debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(218), "218 outside debug sync range");
         testDebugHideLinesContract();
         checkEq(net.minecraft.SharedConstants.MAX_CHAT_LENGTH,
             com.marrow.hostcore.HudBridgeCodec.CHAT_INPUT_MAX_CHARS, "MAX_CHAT_LENGTH == 256");
@@ -392,6 +392,97 @@ public final class Mc264BuilderOpsTest {
         checkEq(0, out[0], "open_chat empty null mc -> false");
         checkEq(1, Mc264ScreenText.handleOpenChat(null, null, "a\nb".getBytes(java.nio.charset.StandardCharsets.UTF_8), 3, out, 1), "open_chat newline -> 1B");
         checkEq(0, out[0], "open_chat newline -> false");
+        // #1486: Ui.set_screen_offset (SYNC_OP_SET_SCREEN_OFFSET = 217) state, pose, PiP & mouse math.
+        Mc264ScreenOffset.reset();
+        checkEq(217, DebugScreenCodec.SYNC_OP_SET_SCREEN_OFFSET, "SYNC_OP_SET_SCREEN_OFFSET == 217");
+        check(!Mc264ScreenOffset.isActive(), "screen_offset initially inactive");
+        byte[] soReq = new byte[DebugScreenCodec.SCREEN_OFFSET_SYNC_BYTES];
+        checkEq(-1, Mc264ScreenOffset.handleSyncSet(null, null, 12, out, 1), "screen_offset null in");
+        checkEq(-1, Mc264ScreenOffset.handleSyncSet(null, soReq, 11, out, 1), "screen_offset short len");
+        checkEq(-1, Mc264ScreenOffset.handleSyncSet(null, new byte[8], 12, out, 1), "screen_offset short backing");
+        checkEq(-1, Mc264ScreenOffset.handleSyncSet(null, soReq, 12, null, 1), "screen_offset null out");
+        checkEq(-1, Mc264ScreenOffset.handleSyncSet(null, soReq, 12, out, 0), "screen_offset zero outCap");
+        out[0] = 9;
+        checkEq(1, Mc264ScreenOffset.handleSyncSet(null, soReq, 12, out, 1), "screen_offset null mc -> 1B");
+        checkEq(0, out[0], "screen_offset null mc -> false");
+
+        Object scrA = new Object();
+        Object scrB = new Object();
+        check(!Mc264ScreenOffset.setOffset(0, 0.0f, -9.0f, null), "non-zero with no screen rejected");
+        check(Mc264ScreenOffset.setOffset(0, 0.0f, 0.0f, null), "(0,0) with no screen allowed");
+        check(!Mc264ScreenOffset.setOffset(-1, 1.0f, 1.0f, scrA), "neg slot rejected");
+        check(!Mc264ScreenOffset.setOffset(1024, 1.0f, 1.0f, scrA), "over slot rejected");
+        check(!Mc264ScreenOffset.setOffset(0, Float.NaN, 0.0f, scrA), "NaN dx rejected");
+        check(!Mc264ScreenOffset.setOffset(0, 0.0f, Float.POSITIVE_INFINITY, scrA), "+Inf dy rejected");
+        check(!Mc264ScreenOffset.setOffset(0, Float.NEGATIVE_INFINITY, 0.0f, scrA), "-Inf dx rejected");
+        check(Mc264ScreenOffset.setOffset(1, 3000.0f, -9.0f, scrA), "slot 1 set");
+        check(Mc264ScreenOffset.isActive(), "active after slot 1");
+        check(Mc264ScreenOffset.setOffset(2, 2000.0f, 4.0f, scrA), "slot 2 set");
+        check(Mc264ScreenOffset.totalDx() == 4096.0f && Mc264ScreenOffset.totalDy() == -5.0f, "multi-slot sum clamped");
+        check(!Mc264ScreenOffset.setOffset(2, Float.NaN, 1.0f, scrA), "NaN keeps prior slot 2");
+        check(Mc264ScreenOffset.totalDx() == 4096.0f && Mc264ScreenOffset.totalDy() == -5.0f, "sum unchanged after NaN");
+        // Cancelling slots turn off active fast path, yet clearSlot restores the remaining slot.
+        check(Mc264ScreenOffset.setOffset(1, 12.0f, -9.0f, scrA), "slot 1 update");
+        check(Mc264ScreenOffset.setOffset(2, -12.0f, 9.0f, scrA), "slot 2 cancels slot 1");
+        check(!Mc264ScreenOffset.isActive(), "cancelled sum is inactive");
+        checkEq(2, Mc264ScreenOffset.activeSlotCount(), "both cancelling slots retained");
+        Mc264ScreenOffset.clearSlot(2);
+        check(Mc264ScreenOffset.isActive() && Mc264ScreenOffset.totalDx() == 12.0f && Mc264ScreenOffset.totalDy() == -9.0f, "clearSlot restores slot 1");
+        // Same-screen notification preserves offset; different screen or null clears it.
+        Mc264ScreenOffset.onScreenChanged(scrA);
+        check(Mc264ScreenOffset.isActive(), "same screen preserves offset");
+        // Mouse shift applies only to boundScreen.
+        net.minecraft.client.input.MouseButtonEvent ev = new net.minecraft.client.input.MouseButtonEvent(
+            100.0, 50.0, new net.minecraft.client.input.MouseButtonInfo(0, 0));
+        net.minecraft.client.input.MouseButtonEvent evA = Mc264ScreenOffset.shiftMouseEvent(scrA, ev);
+        check(evA.x() == 88.0 && evA.y() == 59.0, "shiftMouseEvent subtracts (dx, dy)");
+        check(Mc264ScreenOffset.shiftMouseEvent(scrB, ev) == ev, "shiftMouseEvent ignores other screen");
+        check(Mc264ScreenOffset.shiftMouseX(scrA, 100.0) == 88.0 && Mc264ScreenOffset.shiftMouseY(scrA, 50.0) == 59.0, "shiftMouseX/Y");
+        check(Mc264ScreenOffset.shiftMouseX(scrB, 100.0) == 100.0, "shiftMouseX ignores other screen");
+        // Pose push/pop, nested background counter-translation, mouse/scissor filters, and mid-frame reset.
+        org.joml.Matrix3x2fStack pose = new org.joml.Matrix3x2fStack(8);
+        Mc264ScreenOffset.beginRenderPose(pose, 12.0f, -9.0f);
+        check(pose.m20 == 12.0f && pose.m21 == -9.0f, "pose translated by (+dx, +dy)");
+        checkEq(88, Mc264ScreenOffset.filterMouseX(100, false), "filterMouseX shifted");
+        checkEq(59, Mc264ScreenOffset.filterMouseY(50, false), "filterMouseY shifted");
+        checkEq(-1, Mc264ScreenOffset.filterMouseX(-1, true), "filterMouseX keeps suppressed -1");
+        checkEq(-1, Mc264ScreenOffset.filterMouseY(-1, true), "filterMouseY keeps suppressed -1");
+        checkEq(100, Mc264ScreenOffset.filterScissorPointX(88), "filterScissorPointX restores screen space");
+        checkEq(50, Mc264ScreenOffset.filterScissorPointY(100, 59), "filterScissorPointY restores screen space");
+        Mc264ScreenOffset.beginBackgroundPose(pose);
+        Mc264ScreenOffset.beginBackgroundPose(pose); // nested (extractBackground -> extractTransparentBackground)
+        check(pose.m20 == 0.0f && pose.m21 == 0.0f, "background counter-translated once to (0, 0)");
+        checkEq(100, Mc264ScreenOffset.filterMouseX(100, false), "background keeps raw mouseX");
+        Mc264ScreenOffset.endBackgroundPose(pose);
+        check(pose.m20 == 0.0f && pose.m21 == 0.0f, "still unshifted while outer bg active");
+        Mc264ScreenOffset.endBackgroundPose(pose);
+        check(pose.m20 == 12.0f && pose.m21 == -9.0f, "pose restored after background");
+        // PiP entity bounds shift while already-transformed scissorArea stays untouched.
+        net.minecraft.client.gui.navigation.ScreenRectangle sc = new net.minecraft.client.gui.navigation.ScreenRectangle(38, 1, 49, 70);
+        net.minecraft.client.renderer.state.gui.pip.GuiEntityRenderState pip0 =
+            new net.minecraft.client.renderer.state.gui.pip.GuiEntityRenderState(
+                null, new org.joml.Vector3f(), new org.joml.Quaternionf(), null, 26, 10, 75, 80, 30.0f, sc);
+        net.minecraft.client.renderer.state.gui.pip.GuiEntityRenderState pip1 =
+            (net.minecraft.client.renderer.state.gui.pip.GuiEntityRenderState) Mc264ScreenOffset.shiftPip(pip0, 12, -9);
+        check(pip1.x0() == 38 && pip1.y0() == 1 && pip1.x1() == 87 && pip1.y1() == 71, "PiP entity rect shifted");
+        check(pip1.scissorArea() == sc, "PiP scissorArea not double-shifted");
+        check(pip1.bounds() != null && pip1.bounds().left() == 38 && pip1.bounds().top() == 1
+            && pip1.bounds().width() == 49 && pip1.bounds().height() == 70, "PiP bounds recomputed");
+        // Mid-frame reset still lets endRenderPose cleanly pop (including a leaked bg push on throw).
+        Mc264ScreenOffset.beginBackgroundPose(pose);
+        Mc264ScreenOffset.onScreenChanged(scrB);
+        check(!Mc264ScreenOffset.isActive() && Mc264ScreenOffset.activeSlotCount() == 0, "screen change clears offsets");
+        Mc264ScreenOffset.endRenderPose(pose);
+        check(pose.m20 == 0.0f && pose.m21 == 0.0f, "endRenderPose pops cleanly after mid-frame reset");
+        checkEq(100, Mc264ScreenOffset.filterMouseX(100, false), "filterMouseX inactive after exit");
+        check(Mc264ScreenOffset.setOffset(3, 5.0f, 5.0f, scrB), "slot 3 on scrB");
+        Mc264ScreenOffset.onScreenChanged(null);
+        check(!Mc264ScreenOffset.isActive() && Mc264ScreenOffset.activeSlotCount() == 0, "null screen clears offsets");
+        // -0.0 clears and folds to +0.0; clear works when no screen is open.
+        check(Mc264ScreenOffset.setOffset(3, 5.0f, 5.0f, scrB), "slot 3 set again");
+        check(Mc264ScreenOffset.setOffset(3, -0.0f, -0.0f, null), "(-0,-0) clears even with null screen");
+        check(!Mc264ScreenOffset.isActive() && Float.floatToRawIntBits(Mc264ScreenOffset.totalDx()) == 0, "folded +0.0");
+        Mc264ScreenOffset.reset();
 
         boolean openChecksThread = false;
         boolean openChecksEsc = false;

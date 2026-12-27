@@ -155,6 +155,7 @@ public final class Mc264DebugScreen {
     static void resetAll() {
         onDisconnect();
         clearAllHiddenLines();
+        Mc264ScreenOffset.reset();
         for (MarrowDebugScreenEntry e : MOD_ENTRIES.values()) {
             e.active = false;
         }
@@ -318,6 +319,8 @@ public final class Mc264DebugScreen {
                 handleHideLines(in, inLen, out, outCap);
             case DebugScreenCodec.SYNC_OP_OPEN_CHAT ->
                 Mc264ScreenText.handleOpenChat(ad, mc, in, inLen, out, outCap);
+            case DebugScreenCodec.SYNC_OP_SET_SCREEN_OFFSET ->
+                Mc264ScreenOffset.handleSyncSet(mc, in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -753,6 +756,7 @@ public final class Mc264DebugScreen {
         }
         int slot = le32(in, 0);
         clearHiddenLinesForSlot(slot);
+        Mc264ScreenOffset.clearSlot(slot);
         for (MarrowDebugScreenEntry entry : MOD_ENTRIES.values()) {
             if (entry.ownerSlot == slot) {
                 entry.active = false;

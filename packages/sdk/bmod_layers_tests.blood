@@ -1300,6 +1300,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !absent)
             mock_finish(lm, 1u64)
         },
+        0x059Du32 => {
+            if decode_ui_screen_offset_req(in_bytes) is .None { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, !absent)
+            mock_finish(lm, 1u64)
+        },
         0x0593u32 => {
             if !sprite_require_path_bytes_valid(in_bytes) { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -8121,6 +8127,40 @@ test "issue_1483_bmod_ui_open_chat_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.open_chat("hi") }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.open_chat("hi") }
+        assert mock_call_count(s) == before_no
+    }
+}
+test "issue_1486_bmod_ui_set_screen_offset_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_INPUT)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let nan: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = std.f32.from_bits(0x7F80_0000u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.set_screen_offset(0.0f32, -9.0f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SET_SCREEN_OFFSET)
+            assert decode_ui_screen_offset_req(mock_last_req(s).view_of()) == .Some((0.0f32, -9.0f32))
+            assert Ui.set_screen_offset(9000.0f32, -9000.0f32)
+            assert decode_ui_screen_offset_req(mock_last_req(s).view_of()) == .Some((4096.0f32, -4096.0f32))
+
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.set_screen_offset(nan, 0.0f32)
+            assert !Ui.set_screen_offset(0.0f32, inf)
+            assert mock_call_count(s) == before_bad
+
+            std.sync.Shared.with_mutex<MockInvokerState, ()>(s, |mut st: MockInvokerState| {
+                st.return_absent = true
+            })
+            assert !Ui.set_screen_offset(1.0f32, 2.0f32)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.set_screen_offset(1.0f32, 2.0f32) }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.set_screen_offset(1.0f32, 2.0f32) }
         assert mock_call_count(s) == before_no
     }
 }

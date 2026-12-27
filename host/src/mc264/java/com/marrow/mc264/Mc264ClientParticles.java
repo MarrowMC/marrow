@@ -275,6 +275,7 @@ public final class Mc264ClientParticles {
         Mc264CameraOps.resetHurtTilt();
         Mc264EntityGlow.resetEntityHitboxes();
         Mc264TooltipBridge.OffsetState.reset();
+        Mc264ScreenOffset.reset();
         Mc264PosedBlockScene.reset();
         Mc264ClientBlockCollider.reset();
     }
@@ -299,6 +300,7 @@ public final class Mc264ClientParticles {
         Mc264EntityTextures.clearSlot(slot);
         Mc264CameraOps.clearHurtTiltSlot(slot);
         Mc264TooltipBridge.OffsetState.clearSlot(slot);
+        Mc264ScreenOffset.clearSlot(slot);
     }
 
     static boolean hasAnyFilter() {

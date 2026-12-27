@@ -3768,6 +3768,8 @@ public final class HostCoreRuntimeTest {
                 "i1098: dedicated server denies CHAT_INPUT_SET");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_OPEN_CHAT, new byte[0], 0, new byte[1], 1),
                 "i1483: dedicated server denies OPEN_CHAT");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_SCREEN_OFFSET, new byte[12], 12, new byte[1], 1),
+                "i1486: dedicated server denies SET_SCREEN_OFFSET");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
             rt.shutdown();
         }
@@ -20021,7 +20023,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-866.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x81825B8103D2FED4L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1522: prior 866-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 231, "i1522: at least 231 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-875.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xEF23A5078B0B3DA7L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1486: prior 875-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 236, "i1486: at least 236 compatible ABI v4 hashes");
         checkEq(439, ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET, "i1491: SYNC_OP_ENTITY_TEXTURE_SET");
         checkEq(440, ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET, "i1491: SYNC_OP_ENTITY_LAYERS_SET");
         check(ClientVfxCodec.isClientSyncOp(439) && !ClientVfxCodec.isCommonSyncOp(439), "i1491: client-only tex");

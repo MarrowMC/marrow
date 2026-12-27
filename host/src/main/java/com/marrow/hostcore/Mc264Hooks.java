@@ -63,6 +63,7 @@ public final class Mc264Hooks {
     public static final String KEYBINDS = "com/marrow/mc264/Mc264Keybinds";
     public static final String OPTIONS_ACCESS = "com/marrow/hostcore/OptionsAccess";
     public static final String SCREEN_HOOKS = "com/marrow/mc264/Mc264ScreenHooks";
+    public static final String SCREEN_OFFSET = "com/marrow/mc264/Mc264ScreenOffset";
     public static final String EMI_MENU = "com/marrow/mc264/Mc264EmiMenu";
     public static final String SCREEN_ACCESS = "com/marrow/hostcore/ScreenAccess";
     public static final String OPTIONS_SUB_SCREEN_ACCESS = "com/marrow/hostcore/OptionsSubScreenAccess";
@@ -4845,6 +4846,10 @@ public final class Mc264Hooks {
                 CONTAINER_SCREEN, "onScreenMouseReleased",
                 "(Lnet/minecraft/client/gui/screens/Screen;Lnet/minecraft/client/input/MouseButtonEvent;)Z"),
             Hook.redirectInvoke("handleAccumulatedMovement", "()V",
+                InvokeMatch.first(CLS_SCREEN, "mouseMoved", "(DD)V"),
+                SCREEN_OFFSET, "onScreenMouseMoved",
+                "(Lnet/minecraft/client/gui/screens/Screen;DD)V"),
+            Hook.redirectInvoke("handleAccumulatedMovement", "()V",
                 InvokeMatch.first(CLS_SCREEN, "mouseDragged", "(Lnet/minecraft/client/input/MouseButtonEvent;DD)Z"),
                 CONTAINER_SCREEN, "onScreenMouseDragged",
                 "(Lnet/minecraft/client/gui/screens/Screen;Lnet/minecraft/client/input/MouseButtonEvent;DD)Z"),
@@ -5304,6 +5309,32 @@ public final class Mc264Hooks {
             Hook.exit(
                 "extractRenderStateWithTooltipAndSubtitles", DESC_TOAST_EXTRACT,
                 TOOLTIP_BRIDGE, "onScreenExtractExit", "()V"),
+            // Ui.set_screen_offset (#1486): shift screen content, counter-translate base backdrops.
+            Hook.head(
+                "extractRenderStateWithTooltipAndSubtitles", DESC_TOAST_EXTRACT,
+                SCREEN_OFFSET, "onScreenExtractHead",
+                "(Lnet/minecraft/client/gui/screens/Screen;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",
+                Arg.THIS, Arg.aload(1)),
+            Hook.exit(
+                "extractRenderStateWithTooltipAndSubtitles", DESC_TOAST_EXTRACT,
+                SCREEN_OFFSET, "onScreenExtractExit", DESC_TOAST_EXTRACT,
+                Arg.aload(1)),
+            Hook.head("extractBackground", DESC_TOAST_EXTRACT,
+                SCREEN_OFFSET, "onBackgroundHead", DESC_TOAST_EXTRACT, Arg.aload(1)),
+            Hook.exit("extractBackground", DESC_TOAST_EXTRACT,
+                SCREEN_OFFSET, "onBackgroundExit", DESC_TOAST_EXTRACT, Arg.aload(1)),
+            Hook.head("extractTransparentBackground", DESC_TOAST_EXTRACT,
+                SCREEN_OFFSET, "onBackgroundHead", DESC_TOAST_EXTRACT, Arg.aload(1)),
+            Hook.exit("extractTransparentBackground", DESC_TOAST_EXTRACT,
+                SCREEN_OFFSET, "onBackgroundExit", DESC_TOAST_EXTRACT, Arg.aload(1)),
+            Hook.head("extractMenuBackground", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIII)V",
+                SCREEN_OFFSET, "onBackgroundHead", DESC_TOAST_EXTRACT, Arg.aload(1)),
+            Hook.exit("extractMenuBackground", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIII)V",
+                SCREEN_OFFSET, "onBackgroundExit", DESC_TOAST_EXTRACT, Arg.aload(1)),
+            Hook.head("extractPanorama", DESC_TOAST_EXTRACT,
+                SCREEN_OFFSET, "onBackgroundHead", DESC_TOAST_EXTRACT, Arg.aload(1)),
+            Hook.exit("extractPanorama", DESC_TOAST_EXTRACT,
+                SCREEN_OFFSET, "onBackgroundExit", DESC_TOAST_EXTRACT, Arg.aload(1)),
             Hook.head("init", "(II)V",
                 TOOLTIP_BRIDGE, "onScreenInit", "(Lnet/minecraft/client/gui/screens/Screen;)V",
                 Arg.THIS),
@@ -5354,7 +5385,42 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V",
                 ITEM_MARKS, "onItemDecorationsTail",
                 "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/item/ItemStack;II)V",
-                Arg.THIS, Arg.aload(2), Arg.iload(3), Arg.iload(4))
+                Arg.THIS, Arg.aload(2), Arg.iload(3), Arg.iload(4)),
+            // Ui.set_screen_offset (#1486): shift draw-time mouse, scissor point test, and pose-less PiP rects.
+            Hook.tailFilterReturn("mouseX", "()I",
+                SCREEN_OFFSET, "filterMouseX", "(IZ)I",
+                Arg.field(CLS_GUI_GRAPHICS_EXTRACTOR, "mouseSuppressed", "Z")),
+            Hook.tailFilterReturn("mouseY", "()I",
+                SCREEN_OFFSET, "filterMouseY", "(IZ)I",
+                Arg.field(CLS_GUI_GRAPHICS_EXTRACTOR, "mouseSuppressed", "Z")),
+            Hook.filterIntArg0("containsPointInScissor", "(II)Z",
+                SCREEN_OFFSET, "filterScissorPointX"),
+            Hook.filterIntArg1From01("containsPointInScissor", "(II)Z",
+                SCREEN_OFFSET, "filterScissorPointY"),
+            Hook.redirectInvoke("entity",
+                "(Lnet/minecraft/client/renderer/entity/state/EntityRenderState;FLorg/joml/Vector3fc;Lorg/joml/Quaternionfc;Lorg/joml/Quaternionfc;IIII)V",
+                InvokeMatch.first(CLS_GUI_RENDER_STATE, "addPicturesInPictureState",
+                    "(Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;)V"),
+                SCREEN_OFFSET, "onAddPipState",
+                "(Lnet/minecraft/client/renderer/state/gui/GuiRenderState;Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;)V"),
+            Hook.redirectInvoke("skin",
+                "(Lnet/minecraft/client/model/Model$Simple;Lnet/minecraft/resources/Identifier;FFFFIIII)V",
+                InvokeMatch.first(CLS_GUI_RENDER_STATE, "addPicturesInPictureState",
+                    "(Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;)V"),
+                SCREEN_OFFSET, "onAddPipState",
+                "(Lnet/minecraft/client/renderer/state/gui/GuiRenderState;Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;)V"),
+            Hook.redirectInvoke("book",
+                "(Lnet/minecraft/client/model/object/book/BookModel;Lnet/minecraft/resources/Identifier;FFFIIII)V",
+                InvokeMatch.first(CLS_GUI_RENDER_STATE, "addPicturesInPictureState",
+                    "(Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;)V"),
+                SCREEN_OFFSET, "onAddPipState",
+                "(Lnet/minecraft/client/renderer/state/gui/GuiRenderState;Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;)V"),
+            Hook.redirectInvoke("bannerPattern",
+                "(Lnet/minecraft/client/model/object/banner/BannerFlagModel;Lnet/minecraft/world/item/DyeColor;Lnet/minecraft/world/level/block/entity/BannerPatternLayers;IIII)V",
+                InvokeMatch.first(CLS_GUI_RENDER_STATE, "addPicturesInPictureState",
+                    "(Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;)V"),
+                SCREEN_OFFSET, "onAddPipState",
+                "(Lnet/minecraft/client/renderer/state/gui/GuiRenderState;Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;)V")
         )),
         // Per-item premultiplied RGBA tint/alpha for MHP1 Ui.item_ex (zero-cost when untinted).
         Map.entry(CLS_GUI_RENDER_STATE, List.of(

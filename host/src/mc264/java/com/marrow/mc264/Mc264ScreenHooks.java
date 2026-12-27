@@ -100,6 +100,7 @@ public final class Mc264ScreenHooks {
         requestedCursor = ScreenMetaCodec.CURSOR_DEFAULT;
         inSetScreenHook = false;
         openingVanillaChild = false;
+        Mc264ScreenOffset.reset();
         Mc264ClientSession.reset();
         Mc264ModMeta.reset();
     }
@@ -158,6 +159,9 @@ public final class Mc264ScreenHooks {
 
     /** Head hook on {@code Gui.setScreen(Screen)}: fires {@code CLOSE} / {@code OPEN_PRE} and supports synchronous replacement. */
     public static Screen onGuiSetScreen(Gui gui, Screen newScreen) {
+        if (gui != null && gui.screen() != newScreen) {
+            Mc264ScreenOffset.onScreenChanged(newScreen);
+        }
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null || gui == null || inSetScreenHook || ad.isClosingMarrowScreen() || openingVanillaChild) {
             return newScreen;
@@ -206,6 +210,7 @@ public final class Mc264ScreenHooks {
                 boolean pauses = (res.replaceFlags() & ScreenMetaCodec.REPLACE_PAUSE) != 0;
                 boolean menuBg = (res.replaceFlags() & ScreenMetaCodec.REPLACE_MENU_BG) != 0;
                 MarrowScreen replacement = new MarrowScreen(ad, retParent ? parent : null, pauses, menuBg);
+                Mc264ScreenOffset.onScreenChanged(replacement);
                 ad.onMarrowScreenReplacedSync(mc);
                 return replacement;
             }

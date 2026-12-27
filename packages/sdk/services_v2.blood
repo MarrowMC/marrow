@@ -2320,6 +2320,28 @@ pub shareable service Ui {
     /// dedicated servers, unregistered/disabled/quarantined slots, and remote server-pushed mods
     /// not also installed locally.
     fn open_chat(text: str) -> bool
+    /// Shifts the currently open Minecraft `Screen` by `(dx, dy)` scaled GUI pixels.
+    ///
+    /// Moves the screen's panel art, widgets, slots, items, tooltips, and picture-in-picture
+    /// previews (including the inventory player portrait and its clip bounds) while keeping the
+    /// dimmed backdrop, menu background, panorama, blur, and deferred subtitles stationary.
+    /// Subtracts the summed offset from GUI-space mouse coordinates for drawing (hover and
+    /// tooltips), clicks, releases, drags, moves, and scrolling without shifting `ScreenMouse`
+    /// hook coordinates.
+    ///
+    /// Each mod slot owns one `(dx, dy)` contribution; active slots sum together and both
+    /// per-slot and summed values clamp to `-SCREEN_OFFSET_MAX_PX..=SCREEN_OFFSET_MAX_PX`
+    /// (`-4096.0..=4096.0`), folding `-0.0` to `+0.0`. Rejects non-finite (`NaN` / `Inf`) inputs
+    /// and returns `false` without changing the slot's current offset. Passing `(0.0, 0.0)`
+    /// always clears the calling slot and returns `true`, even when no screen is open; a non-zero
+    /// offset returns `false` when no screen is open. All offsets reset automatically whenever
+    /// the open `Screen` instance changes (including to `null`), and clear on slot disable,
+    /// quarantine, unload, pack swap, disconnect, client close, and adapter uninstall.
+    ///
+    /// Client-only (`.Hud`), client-thread only, suppressed outside live command mode, and denied
+    /// with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, unregistered/disabled/
+    /// quarantined slots, and remote server-pushed mods not also installed locally.
+    fn set_screen_offset(dx: f32, dy: f32) -> bool
     /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
     /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
     /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,

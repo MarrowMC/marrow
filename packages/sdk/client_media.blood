@@ -621,6 +621,10 @@ pub struct SimClientMediaState {
     pub keep_break_progress_slots: [u64; 16]
     /// When `true`, `SimHost` rejects `Ui.open_chat` (simulating outside-world, unclosable screen, or disallowed chat).
     pub open_chat_blocked: bool
+    /// Active per-mod-slot `Ui.set_screen_offset` contributions in `SimHost`.
+    pub screen_offsets: Vec<SimScreenOffset>
+    /// Clamped summed `(dx, dy)` `Ui.set_screen_offset` in scaled GUI pixels.
+    pub screen_offset_sum: (f32, f32)
 }
 
 /// Creates an empty `SimClientMediaState`.
@@ -647,6 +651,8 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         music_state: .None,
         keep_break_progress_slots: [0u64; 16],
         open_chat_blocked: false,
+        screen_offsets: Vec.new<SimScreenOffset>(),
+        screen_offset_sum: (0.0f32, 0.0f32),
     }
 }
 
@@ -1269,6 +1275,9 @@ pub fn sim_open_chat_locked(mut st: SimState, raw: [u8]) -> bool {
     st.menu_info = .None
     st.menu_screen_info = .None
     st.gui_screen_id = 0u32
+    if st.hud.chat_input is .None {
+        sim_clear_screen_offsets_locked(mut st)
+    }
     st.gui_screen_open = true
     st.hud.chat_input = .Some(ChatInput { text: move text, cursor: cursor })
     true
@@ -1279,6 +1288,167 @@ pub fn sim_open_chat_locked(mut st: SimState, raw: [u8]) -> bool {
 pub fn sim_set_open_chat_blocked(s: std.sync.Shared<std.sync.Mutex<SimState>>, blocked: bool) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.client_media.open_chat_blocked = blocked
+    })
+}
+
+/// Maximum absolute per-slot and summed `Ui.set_screen_offset` delta in scaled GUI pixels (`4096.0`).
+pub const SCREEN_OFFSET_MAX_PX: f32 = 4096.0f32
+/// Fixed little-endian wire byte length of an `OP_UI_SET_SCREEN_OFFSET` request (`dx: f32`, `dy: f32`).
+pub const UI_SCREEN_OFFSET_REQ_WIRE_BYTES: u64 = 8u64
+/// Maximum valid mod slot count (exclusive) for `Ui.set_screen_offset`.
+pub const SCREEN_OFFSET_MAX_MOD_SLOTS: u32 = 1024u32
+
+/// Simulated per-mod-slot `Ui.set_screen_offset` contribution stored on `SimHost`.
+pub struct SimScreenOffset {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Clamped horizontal offset in scaled GUI pixels.
+    pub dx: f32
+    /// Clamped vertical offset in scaled GUI pixels.
+    pub dy: f32
+}
+
+/// Validates and clamps a `Ui.set_screen_offset` component into
+/// `-SCREEN_OFFSET_MAX_PX..=SCREEN_OFFSET_MAX_PX`, folding `-0.0` to `+0.0`.
+/// Returns `.None` when `offset_px` is `NaN` or infinite.
+@budget(max_heap_allocs: 0)
+pub fn clamp_screen_offset_px(offset_px: f32) -> Option<f32> {
+    if !std.f32.is_finite(offset_px) {
+        return .None
+    }
+    if offset_px == 0.0f32 {
+        .Some(0.0f32)
+    } else if offset_px <= -SCREEN_OFFSET_MAX_PX {
+        .Some(-SCREEN_OFFSET_MAX_PX)
+    } else if offset_px >= SCREEN_OFFSET_MAX_PX {
+        .Some(SCREEN_OFFSET_MAX_PX)
+    } else {
+        .Some(offset_px)
+    }
+}
+
+/// Clamps a summed `f64` screen-offset component into `-SCREEN_OFFSET_MAX_PX..=SCREEN_OFFSET_MAX_PX`,
+/// folding `-0.0` and non-finite values to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_screen_offset_sum(sum_px: f64) -> f32 {
+    if !std.f64.is_finite(sum_px) || sum_px == 0.0f64 {
+        return 0.0f32
+    }
+    let cap: f64 = SCREEN_OFFSET_MAX_PX.to_f64()
+    if sum_px <= -cap {
+        -SCREEN_OFFSET_MAX_PX
+    } else if sum_px >= cap {
+        SCREEN_OFFSET_MAX_PX
+    } else {
+        let f: f32 = sum_px.to_f32()
+        if f == 0.0f32 { 0.0f32 } else { f }
+    }
+}
+
+/// Encodes a validated, clamped `OP_UI_SET_SCREEN_OFFSET` request (`8 B`) into `out`.
+/// Returns `false` when `out.len() < 8` or either `dx` or `dy` is non-finite.
+@budget(max_heap_allocs: 0)
+pub fn encode_ui_screen_offset_req(mut out: [u8], dx: f32, dy: f32) -> bool {
+    if out.len() < UI_SCREEN_OFFSET_REQ_WIRE_BYTES {
+        return false
+    }
+    let .Some(cdx) = clamp_screen_offset_px(dx) else { return false }
+    let .Some(cdy) = clamp_screen_offset_px(dy) else { return false }
+    wire.put_u32_le(mut out, 0u64, cdx.to_bits())
+    wire.put_u32_le(mut out, 4u64, cdy.to_bits())
+    true
+}
+
+/// Decodes and clamps an exact 8-byte `OP_UI_SET_SCREEN_OFFSET` request, returning `.None`
+/// on wrong length or non-finite IEEE-754 floats and folding `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn decode_ui_screen_offset_req(src: [u8]) -> Option<(f32, f32)> {
+    if src.len() != UI_SCREEN_OFFSET_REQ_WIRE_BYTES {
+        return .None
+    }
+    let dx: f32 = std.f32.from_bits(wire.get_u32_le(src, 0u64))
+    let dy: f32 = std.f32.from_bits(wire.get_u32_le(src, 4u64))
+    let .Some(cdx) = clamp_screen_offset_px(dx) else { return .None }
+    let .Some(cdy) = clamp_screen_offset_px(dy) else { return .None }
+    .Some((cdx, cdy))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_screen_offset_locked(mut st: SimState) {
+    let sx: f64 = 0.0f64
+    let sy: f64 = 0.0f64
+    let i: u64 = 0u64
+    while i < st.client_media.screen_offsets.len() {
+        sx += st.client_media.screen_offsets[i].dx.to_f64()
+        sy += st.client_media.screen_offsets[i].dy.to_f64()
+        i += 1u64
+    }
+    st.client_media.screen_offset_sum = (clamp_screen_offset_sum(sx), clamp_screen_offset_sum(sy))
+}
+
+/// Applies `Ui.set_screen_offset(dx, dy)` for `slot` on a locked `SimState`.
+/// `(0, 0)` always clears `slot` and returns `true`; non-zero requires `st.gui_screen_open`.
+pub fn sim_set_screen_offset_locked(mut st: SimState, slot: u32, dx: f32, dy: f32) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || slot >= SCREEN_OFFSET_MAX_MOD_SLOTS {
+        return false
+    }
+    let .Some(cdx) = clamp_screen_offset_px(dx) else { return false }
+    let .Some(cdy) = clamp_screen_offset_px(dy) else { return false }
+    if cdx == 0.0f32 && cdy == 0.0f32 {
+        sim_clear_screen_offset_slot_locked(mut st, slot)
+        return true
+    }
+    if !st.gui_screen_open {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.client_media.screen_offsets.len() {
+        if st.client_media.screen_offsets[i].slot == slot {
+            st.client_media.screen_offsets[i].dx = cdx
+            st.client_media.screen_offsets[i].dy = cdy
+            sim_recompute_screen_offset_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    st.client_media.screen_offsets.push(SimScreenOffset { slot: slot, dx: cdx, dy: cdy })
+    sim_recompute_screen_offset_locked(mut st)
+    true
+}
+
+/// Removes `slot`'s simulated `Ui.set_screen_offset` contribution on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_screen_offset_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_media.screen_offsets.len() {
+        if st.client_media.screen_offsets[i].slot == slot {
+            let _rm: SimScreenOffset = st.client_media.screen_offsets.swap_remove(i)
+                ?? SimScreenOffset { slot: 0u32, dx: 0.0f32, dy: 0.0f32 }
+            sim_recompute_screen_offset_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Clears all simulated `Ui.set_screen_offset` contributions on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_screen_offsets_locked(mut st: SimState) {
+    st.client_media.screen_offsets.clear()
+    st.client_media.screen_offset_sum = (0.0f32, 0.0f32)
+}
+
+/// Returns the clamped summed `(dx, dy)` screen offset in GUI pixels on `SimHost`.
+pub fn sim_screen_offset(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (f32, f32) {
+    std.sync.Shared.with_mutex<SimState, (f32, f32)>(s, |mut st: SimState| -> (f32, f32) {
+        st.client_media.screen_offset_sum
+    })
+}
+
+/// Clears all simulated `Ui.set_screen_offset` contributions on `SimHost` (simulating a screen change).
+pub fn sim_clear_screen_offsets(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_screen_offsets_locked(mut st)
     })
 }
 

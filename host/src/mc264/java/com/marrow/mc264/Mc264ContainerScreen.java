@@ -894,11 +894,11 @@ public final class Mc264ContainerScreen {
     public static boolean onScreenMouseClicked(Screen screen, MouseButtonEvent event, boolean doubleClick) {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null || !ad.isScreenMouseHookActive() || event == null) {
-            return screen.mouseClicked(event, doubleClick);
+            return screen.mouseClicked(Mc264ScreenOffset.shiftMouseEvent(screen, event), doubleClick);
         }
         int button = InputDpiNormalizer.sdlButton(event.button());
         if (button < 0) {
-            return screen.mouseClicked(event, doubleClick);
+            return screen.mouseClicked(Mc264ScreenOffset.shiftMouseEvent(screen, event), doubleClick);
         }
         int mods = InputDpiNormalizer.sdlMods(event.modifiers());
         int flags = doubleClick ? MenuScreenCodec.EVENT_FLAG_DOUBLE_CLICK : 0;
@@ -910,18 +910,18 @@ public final class Mc264ContainerScreen {
         if (cancelled || isScreenReplaced(mc, screen)) {
             return true;
         }
-        return screen.mouseClicked(event, doubleClick);
+        return screen.mouseClicked(Mc264ScreenOffset.shiftMouseEvent(screen, event), doubleClick);
     }
 
     /** Redirect target for {@code Screen.mouseReleased(MouseButtonEvent)} inside {@code MouseHandler.onButton}. */
     public static boolean onScreenMouseReleased(Screen screen, MouseButtonEvent event) {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null || !ad.isScreenMouseHookActive() || event == null) {
-            return screen.mouseReleased(event);
+            return screen.mouseReleased(Mc264ScreenOffset.shiftMouseEvent(screen, event));
         }
         int button = InputDpiNormalizer.sdlButton(event.button());
         if (button < 0) {
-            return screen.mouseReleased(event);
+            return screen.mouseReleased(Mc264ScreenOffset.shiftMouseEvent(screen, event));
         }
         int mods = InputDpiNormalizer.sdlMods(event.modifiers());
         Minecraft mc = ad.clientInstance();
@@ -932,18 +932,18 @@ public final class Mc264ContainerScreen {
         if (cancelled || isScreenReplaced(mc, screen)) {
             return true;
         }
-        return screen.mouseReleased(event);
+        return screen.mouseReleased(Mc264ScreenOffset.shiftMouseEvent(screen, event));
     }
 
     /** Redirect target for {@code Screen.mouseDragged(MouseButtonEvent, double, double)} inside {@code MouseHandler.handleAccumulatedMovement}. */
     public static boolean onScreenMouseDragged(Screen screen, MouseButtonEvent event, double dx, double dy) {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null || !ad.isScreenMouseHookActive() || event == null) {
-            return screen.mouseDragged(event, dx, dy);
+            return screen.mouseDragged(Mc264ScreenOffset.shiftMouseEvent(screen, event), dx, dy);
         }
         int button = InputDpiNormalizer.sdlButton(event.button());
         if (button < 0) {
-            return screen.mouseDragged(event, dx, dy);
+            return screen.mouseDragged(Mc264ScreenOffset.shiftMouseEvent(screen, event), dx, dy);
         }
         Minecraft mc = ad.clientInstance();
         int mods = currentLiveMods(ad);
@@ -954,14 +954,15 @@ public final class Mc264ContainerScreen {
         if (cancelled || isScreenReplaced(mc, screen)) {
             return true;
         }
-        return screen.mouseDragged(event, dx, dy);
+        return screen.mouseDragged(Mc264ScreenOffset.shiftMouseEvent(screen, event), dx, dy);
     }
 
     /** Redirect target for {@code Screen.mouseScrolled(double, double, double, double)} inside {@code MouseHandler.onScroll}. */
     public static boolean onScreenMouseScrolled(Screen screen, double x, double y, double dx, double dy) {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null || !ad.isScreenMouseHookActive()) {
-            return screen.mouseScrolled(x, y, dx, dy);
+            return screen.mouseScrolled(
+                Mc264ScreenOffset.shiftMouseX(screen, x), Mc264ScreenOffset.shiftMouseY(screen, y), dx, dy);
         }
         Minecraft mc = ad.clientInstance();
         int mods = currentLiveMods(ad);
@@ -972,7 +973,8 @@ public final class Mc264ContainerScreen {
         if (preCancelled || isScreenReplaced(mc, screen)) {
             return true;
         }
-        boolean handled = screen.mouseScrolled(x, y, dx, dy);
+        boolean handled = screen.mouseScrolled(
+            Mc264ScreenOffset.shiftMouseX(screen, x), Mc264ScreenOffset.shiftMouseY(screen, y), dx, dy);
         if (isScreenReplaced(mc, screen)) {
             return handled;
         }
