@@ -332,3 +332,82 @@ test "MCNT keep-first merge remaps creative tab_id and icon_item_id across 4 int
     let .Some(extras) = find_creative_tab(raw, id_hash("mekanism", "extras")) else { assert false; return }
     assert extras.icon_item_id == CREATIVE_TAB_ICON_NONE
 }
+
+priv fn mrg_build_msh2_pack(ns: str, entries: u64) -> Vec<u8> {
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    let blk: BlockDef = vdt_block()
+    blk.state_bits = 0u16
+    let cube: [QuarterBox; 1] = [QuarterBox.full_cube()]
+    let rem: u64 = entries
+    let bi: u64 = 0u64
+    while rem > 0u64 {
+        let nm: str = "s${bi}"
+        b.add_block(ns, nm, blk)
+        let chunk: u64 = if rem > 4096u64 { 4096u64 } else { rem }
+        let sk: u64 = 0u64
+        while sk < chunk {
+            assert b.set_block_shape_msh2(ns, nm, sk.to_u16(), cube)
+            sk += 1u64
+        }
+        rem -= chunk
+        bi += 1u64
+    }
+    let .Ok { value } = ContentPackBuilder.finish_checked(move b) else {
+        assert false
+        return Vec.new<u8>()
+    }
+    value
+}
+
+test "issue_1814_merge_msh2_above_per_mod_16384_limit" {
+    assert DATA_MCNT_MAX_MSH2_ENTRIES == 16_384u64
+    assert MERGED_MCNT_MAX_MSH2_ENTRIES == 1_048_576u64
+
+    // Two 9,000-entry packs merge cleanly to 18,000 (> 16,384) in both keep_first and strict modes.
+    let p0: Vec<u8> = mrg_build_msh2_pack("xnet", 9_000u64)
+    let p1: Vec<u8> = mrg_build_msh2_pack("mek", 9_000u64)
+    let .Ok { value: m18 } = merge_content_packs_keep_first([p0.clone(), p1.clone()]) else { assert false; return }
+    assert ContentPackView.open(m18.view_of()) is .Ok
+    assert msh2_entry_count(mcnt_msh2_slice(m18.view_of())) == 18_000u32
+    assert msh2_box_count(mcnt_msh2_slice(m18.view_of())) == 18_000u32
+    assert find_block(m18.view_of(), id_hash("xnet", "s0")).is_some()
+    assert find_block(m18.view_of(), id_hash("mek", "s0")).is_some()
+
+    let .Ok { value: m18s } = merge_content_packs_strict([p0, p1]) else { assert false; return }
+    assert msh2_entry_count(mcnt_msh2_slice(m18s.view_of())) == 18_000u32
+
+    // Four 10,000-entry packs merge cleanly to 40,000 (> 36,923 from the 62-mod pack).
+    let q0: Vec<u8> = mrg_build_msh2_pack("m0", 10_000u64)
+    let q1: Vec<u8> = mrg_build_msh2_pack("m1", 10_000u64)
+    let q2: Vec<u8> = mrg_build_msh2_pack("m2", 10_000u64)
+    let q3: Vec<u8> = mrg_build_msh2_pack("m3", 10_000u64)
+    let .Ok { value: m40 } = merge_content_packs_keep_first([q0, q1, q2, q3]) else { assert false; return }
+    assert ContentPackView.open(m40.view_of()) is .Ok
+    assert msh2_entry_count(mcnt_msh2_slice(m40.view_of())) == 40_000u32
+    assert msh2_box_count(mcnt_msh2_slice(m40.view_of())) == 40_000u32
+
+    // Single-mod finish_checked still rejects 16,385 entries with ShapeTableOverflow.
+    let bo: ContentPackBuilder = ContentPackBuilder.new()
+    let blk: BlockDef = vdt_block()
+    blk.state_bits = 0u16
+    let cube: [QuarterBox; 1] = [QuarterBox.full_cube()]
+    let bi: u64 = 0u64
+    while bi < 5u64 {
+        let nm: str = "b${bi}"
+        bo.add_block("solo", nm, blk)
+        let lim: u16 = if bi < 4u64 { 4096u16 } else { 1u16 }
+        let sk: u16 = 0u16
+        while sk < lim {
+            assert bo.set_block_shape_msh2("solo", nm, sk, cube)
+            sk += 1u16
+        }
+        bi += 1u64
+    }
+    assert ContentPackBuilder.finish_checked(move bo) == .Err(.ShapeTableOverflow { count: 16_385u32 })
+
+    // format_content_merge_error names the variant and merged limit.
+    let sm: str = format_content_merge_error(.InvalidInput { slot_idx: 0u32, error: .ShapeTableOverflow { count: 1_048_577u32 } })
+    assert sm.contains("ShapeTableOverflow") && sm.contains("1048577") && sm.contains("1048576")
+    let pm: str = format_content_merge_error(.PropPoolOverflow)
+    assert pm.contains("PropPoolOverflow") && pm.contains("65535")
+}

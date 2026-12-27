@@ -550,8 +550,23 @@ priv fn new_seen_tables() -> Vec<Set<u64>> {
     seen
 }
 
+/// Formats a `ContentMergeError` with its variant name, offending slot/table, and applicable limit.
+pub fn format_content_merge_error(err: ContentMergeError) -> str {
+    match err {
+        .NoReadableInput => "NoReadableInput: no readable MCNT input blob",
+        .PropPoolOverflow => "PropPoolOverflow: combined MBSP state-property link pool exceeds ${BLOCK_STATE_PROP_MAX_LINKS} entries",
+        .DuplicateId { slot_idx, table_idx, id_hash } =>
+            "DuplicateId: slot ${slot_idx} table '${mcnt_table_name(table_idx.to_u64())}' duplicate id_hash ${fmt_hex_u64(id_hash)}",
+        .InvalidInput { slot_idx, error } => match error {
+            .ShapeTableOverflow { count } =>
+                "ShapeTableOverflow: merged MSH2 entry count ${count} exceeds limit of ${MERGED_MCNT_MAX_MSH2_ENTRIES}",
+            _ => "InvalidInput (slot ${slot_idx}): ${format_content_error(error)}",
+        },
+    }
+}
+
 priv fn finish_merge(move b: ContentPackBuilder) -> Result<Vec<u8>, ContentMergeError> {
-    match ContentPackBuilder.finish_checked(move b) {
+    match finish_checked_with_msh2_limit(move b, MERGED_MCNT_MAX_MSH2_ENTRIES) {
         .Ok { value } => .Ok(move value),
         .Err { error } => match error {
             .PropPoolOverflow => .Err(.PropPoolOverflow),

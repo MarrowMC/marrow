@@ -5496,7 +5496,7 @@ pub fn rtw_read_clot_section(mut b: HostBridge, section_id: u8, mut out: [u8]) -
             b.sim.craft_block.recipe_filters.view_of(), mut out,
         )
     } else {
-        clot_slots_copy_section(b.clot_addrs, b.clot_lens, b.clot_gens, sec, mut out)
+        clot_slots_copy_section_diag(b.clot_addrs, b.clot_lens, b.clot_gens, sec, b.diag_ring_addr, mut out)
     }
     if probe && rc > 0i64 && rtw_section_lens_valid(b) {
         b.section_lens[sec - pack.SECT_CONTENT_DEFS] = rc

@@ -16652,3 +16652,67 @@ test "issue_1538_runtime_agent_cmd_wait_routing_and_cfg" {
         assert core.cmd_ring_dropped == 1u64
     }
 }
+
+priv fn test_build_msh2_clot(ns: str, entries: u64) -> Vec<u8> {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    let cube: [content.QuarterBox; 1] = [content.QuarterBox.full_cube()]
+    let rem: u64 = entries
+    let bi: u64 = 0u64
+    while rem > 0u64 {
+        let nm: str = "s${bi}"
+        b.add_block(ns, nm, test_make_block_def(1.0f32, 0u32))
+        let chunk: u64 = if rem > 4096u64 { 4096u64 } else { rem }
+        let sk: u64 = 0u64
+        while sk < chunk {
+            assert b.set_block_shape_msh2(ns, nm, sk.to_u16(), cube)
+            sk += 1u64
+        }
+        rem -= chunk
+        bi += 1u64
+    }
+    let .Ok { value: mcnt } = content.ContentPackBuilder.finish_checked(move b) else {
+        assert false
+        return Vec.new<u8>()
+    }
+    let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+    cb.set_section_bytes(pack.SECT_CONTENT_DEFS, 1u32, mcnt.view_of())
+    cb.finish()
+}
+
+test "issue_1814_clot_slots_merge_msh2_above_16384_and_diag" {
+    provide { sys.SysC, RtC } {
+        let c0: Vec<u8> = test_build_msh2_clot("xnet", 9_000u64)
+        let c1: Vec<u8> = test_build_msh2_clot("mek", 9_000u64)
+        let a0: u64 = test_alloc_copy(c0.view_of())
+        let a1: u64 = test_alloc_copy(c1.view_of())
+        defer RtC.mrt_free(a0)
+        defer RtC.mrt_free(a1)
+        let addrs: [u64; 256] = [0u64; 256]
+        let lens: [u64; 256] = [0u64; 256]
+        let gens: [u64; 256] = [0u64; 256]
+        addrs[0u64] = a0
+        lens[0u64] = c0.len()
+        addrs[1u64] = a1
+        lens[1u64] = c1.len()
+
+        // QUERY_CLOT_SECTION path returns all 18,000 merged MSH2 entries.
+        let merged: Vec<u8> = test_read_content_query(addrs, lens)
+        assert content.ContentPackView.open(merged.view_of()) is .Ok
+        assert content.msh2_entry_count(content.mcnt_msh2_slice(merged.view_of())) == 18_000u32
+
+        // Data.read_clot_section path (clot_slots_copy_section) returns the same merged payload.
+        let probe: [u8; 0] = []
+        let sz: i64 = clot_slots_copy_section(addrs, lens, gens, pack.SECT_CONTENT_DEFS, mut probe)
+        assert sz == merged.len().to_i64()
+        let copied: Vec<u8> = Vec.filled<u8>(sz.to_u64(), 0u8)
+        assert clot_slots_copy_section(addrs, lens, gens, pack.SECT_CONTENT_DEFS, mut copied.view_of_mut()) == sz
+        assert content.msh2_entry_count(content.mcnt_msh2_slice(copied.view_of())) == 18_000u32
+
+        // Merge failure emits a clear diagnostic message instead of failing silently.
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        defer RtC.mrt_free(dg)
+        let err_msg: str = ""
+        assert query_clot_content_defs_with_diag(addrs, lens, gens, 0u64, 0u64, 1024u64, dg, mut err_msg) == QUERY_STATUS_TOO_LARGE
+        assert err_msg.contains("SECT_CONTENT_DEFS") && err_msg.contains("1024")
+    }
+}

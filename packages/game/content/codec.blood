@@ -2120,6 +2120,10 @@ pub fn check_mcnt_duplicate_ids(raw: [u8]) -> Result<(), str> {
 /// ID is malformed, or one block links two distinct `TBL_STATE_PROP` entries with the same derived
 /// property name.
 pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<Vec<u8>, ContentError> {
+    finish_checked_with_msh2_limit(move b, DATA_MCNT_MAX_MSH2_ENTRIES)
+}
+
+priv fn finish_checked_with_msh2_limit(move b: ContentPackBuilder, max_msh2_entries: u64) -> Result<Vec<u8>, ContentError> {
     // 1. Build canonical lexicographically sorted deduplicated string pool.
     let s_count: u64 = b.pool_strs.len()
     if s_count >= MCNT_U32_MAX_U64 {
@@ -2853,7 +2857,7 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
         }
         let msh2_bytes: Vec<u8> = Msh2Builder.finish(move mb)
         let msh2_ec: u32 = msh2_entry_count(msh2_bytes.view_of())
-        if msh2_ec.to_u64() > DATA_MCNT_MAX_MSH2_ENTRIES {
+        if msh2_ec.to_u64() > max_msh2_entries {
             return .Err(.ShapeTableOverflow { count: msh2_ec })
         }
         if msh2_ec > 0u32 {

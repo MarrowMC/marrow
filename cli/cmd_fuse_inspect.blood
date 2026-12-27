@@ -6117,7 +6117,7 @@ priv fn fuse_content_merge_err(paths: Vec<str>, mcnts: Vec<Vec<u8>>, error: cont
         },
         .InvalidInput { slot_idx, error } => match error {
             .InvalidBlockBase => "${paths[slot_idx.to_u64()]}: content cannot be merged: invalid block base definition",
-            .ShapeTableOverflow { .. } => "${paths[slot_idx.to_u64()]}: content cannot be merged: ${content.format_content_error(error)}",
+            .ShapeTableOverflow { count } => "merged content cannot be built: MSH2 entry count ${count} exceeds limit of ${content.MERGED_MCNT_MAX_MSH2_ENTRIES}",
             .DuplicateId { table_idx, .. } => "${paths[slot_idx.to_u64()]}: content cannot be merged: table '${content.mcnt_table_name(table_idx.to_u64())}': duplicate id_hash",
             .InvalidRecord { .. } => "${paths[slot_idx.to_u64()]}: content cannot be merged: ${content.format_content_error(error)}",
             _ => "${paths[slot_idx.to_u64()]}: content cannot be merged: malformed or overlapping records",

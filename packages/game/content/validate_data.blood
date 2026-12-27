@@ -38,6 +38,11 @@ pub const DATA_MCNT_MAX_STATES_TOTAL: u64 = 262_144u64
 /// Maximum `MSH2` index entries allowed in a data-only `content.mcnt`.
 pub const DATA_MCNT_MAX_MSH2_ENTRIES: u64 = 16_384u64
 
+/// Maximum total `MSH2` index entries allowed when merging multiple mods' `MCNT` blobs (`1,048,576`).
+/// Single-mod `ContentPackBuilder.finish_checked` and `validate_data_only_mcnt` keep the per-mod
+/// `DATA_MCNT_MAX_MSH2_ENTRIES` (`16,384`) limit.
+pub const MERGED_MCNT_MAX_MSH2_ENTRIES: u64 = 1_048_576u64
+
 /// Maximum `MSH2` `QuarterBox` boxes allowed in a single `(block, state, channel)` entry.
 pub const DATA_MCNT_MAX_MSH2_BOXES_PER_ENTRY: u64 = 64u64
 

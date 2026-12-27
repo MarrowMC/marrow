@@ -10235,6 +10235,17 @@ pub fn clot_slots_copy_section(
     sect_idx: u64,
     mut out: [u8],
 ) -> i64 needs { sys.SysC } {
+    clot_slots_copy_section_diag(addrs, lens, gens, sect_idx, 0u64, mut out)
+}
+
+priv fn clot_slots_copy_section_diag(
+    addrs: [u64],
+    lens: [u64],
+    gens: [u64],
+    sect_idx: u64,
+    diag_ring_addr: u64,
+    mut out: [u8],
+) -> i64 needs { sys.SysC } {
     if sect_idx < pack.SECT_CONTENT_DEFS || sect_idx > pack.SECT_LOCALIZATION {
         return CLOT_COPY_MISS
     }
@@ -10310,8 +10321,9 @@ pub fn clot_slots_copy_section(
     let max_vtable_payload: u64 = marrow.BMOD_MAX_CLOT_SECTION_RESP_BYTES - 12u64
     if found >= 2u32 {
         let merged_rc: Option<i64> = if sect_idx == pack.SECT_CONTENT_DEFS {
+            let merge_err: str = ""
             rt_copy_merged_section_res(
-                clot_slots_merge_content_defs(addrs, lens, gens, MAX_CONTENT_SECTION_BYTES),
+                clot_slots_merge_content_defs_diag(addrs, lens, gens, MAX_CONTENT_SECTION_BYTES, diag_ring_addr, mut merge_err),
                 max_vtable_payload,
                 mut out,
             )
