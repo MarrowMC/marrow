@@ -13236,17 +13236,28 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
      * {@code markUnsaved} and {@link #onLevelChunkBlockChanged}).
      */
     static void markServerSectionDirty(Level level, BlockPos pos) {
+        if (pos == null) {
+            return;
+        }
+        markServerSectionDirty(level, pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
+    }
+
+    /**
+     * Marks server chunk section {@code (sx, sy, sz)} dirty in {@link #chunkIngestQueue}, where
+     * {@code sy} is section-Y (not a 0-based section index). Safe to call from worldgen worker
+     * threads and inside {@code HOOK_CHUNK_GEN}: {@link ChunkIngestQueue#enqueueSection} only
+     * acquires its own leaf monitor and never takes {@code drainLock} or the ingest ring lock.
+     */
+    static void markServerSectionDirty(Level level, int sx, int sy, int sz) {
         Mc264Adapter ad = active;
-        if (ad == null || level == null || level.isClientSide() || pos == null) {
+        if (ad == null || level == null || level.isClientSide()) {
             return;
         }
         if (!ad.shouldEnqueueChunkIngest()) {
             return;
         }
         ad.chunkIngestTouched = true;
-        ad.chunkIngestQueue.enqueueSection(
-            dimensionId(level), pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4, true
-        );
+        ad.chunkIngestQueue.enqueueSection(dimensionId(level), sx, sy, sz, true);
         ad.warnIfChunkQueueOverflowed();
     }
 

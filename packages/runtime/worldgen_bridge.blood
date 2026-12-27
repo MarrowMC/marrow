@@ -224,6 +224,60 @@ pub fn rtw_structures_at(
     marrow.decode_structures_at_resp(resp[0u64..rc.to_u64()], mut out)
 }
 
+// Mirrors an accepted `SYNC_OP_WRITE_CHUNK_SECTION` payload into an already-loaded
+// `world_mirror` section during `HOOK_CHUNK_GEN` so same-hook, later-mod, and same-tick
+// `WorldRead.get_block` / `get_blocks` calls observe the new blocks immediately (matching
+// `set_block`, `set_blocks`, and `set_biome`). `HOOK_CHUNK_DECORATE` reads straight from
+// the active `WorldGenRegion` and skips the mirror; the host also marks the section dirty
+// so the authoritative encoded snapshot (collapsed air, opacity, light) drains on ingest.
+priv fn rt_mirror_apply_write_chunk_section_req(
+    mut b: HostBridge,
+    req: [u8],
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    sec_y: i32,
+    plen: u64,
+) {
+    if b.current_event.hook_id != RT_HOOK_ID_CHUNK_GEN { return }
+    if cx < -134_217_728i32 || cx > 134_217_727i32
+        || cz < -134_217_728i32 || cz > 134_217_727i32
+        || sec_y < -134_217_728i32 || sec_y > 134_217_727i32 {
+        return
+    }
+    if !world_mirror.is_section_loaded(b.world_mirror.chunks, dim, cx, sec_y, cz) { return }
+    let idx_base: u64 = marrow.WRITE_CHUNK_SECTION_HDR_BYTES + plen * 4u64
+    let bx: i32 = cx * 16i32
+    let by: i32 = sec_y * 16i32
+    let bz: i32 = cz * 16i32
+    let prepared: bool = false
+    let i: u64 = 0u64
+    while i < marrow.CHUNK_SECTION_VOL {
+        let idx: u16 = wire.get_u16_le(req, idx_base + i * 2u64)
+        if idx != marrow.CHUNK_SECTION_UNCHANGED {
+            if !prepared {
+                world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 1u64)
+                prepared = true
+            }
+            let raw_sid: u32 = wire.get_u32_le(req, marrow.WRITE_CHUNK_SECTION_HDR_BYTES + idx.to_u64() * 4u64)
+            let sid: u32 = if (raw_sid & world_mirror.MOD_BLOCK_STATE_BIT) != 0u32 {
+                if world_mirror.resolve_block_state_id(b.world_mirror.block_facts, raw_sid) is .Some(resolved) {
+                    resolved
+                } else {
+                    raw_sid
+                }
+            } else {
+                raw_sid
+            }
+            let lx: i32 = (i & 15u64).to_i32()
+            let lz: i32 = ((i >> 4u64) & 15u64).to_i32()
+            let ly: i32 = (i >> 8u64).to_i32()
+            let _ok: bool = world_mirror.set_block(mut b.world_mirror.chunks, dim, bx + lx, by + ly, bz + lz, sid)
+        }
+        i += 1u64
+    }
+}
+
 /// Runtime implementation of `WorldWrite.write_chunk_sections`.
 pub fn rtw_write_chunk_sections(
     mut b: HostBridge,
@@ -251,9 +305,12 @@ pub fn rtw_write_chunk_sections(
         if !marrow.encode_write_chunk_section_req(mut rm, dim, cx, cz, sec_y, flags, palette, indices) {
             return false
         }
+        let rv: [u8] = req.view_of()
         let out: [u8; 1] = [0u8; 1]
-        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_SECTION, req.view_of(), mut out)
-        return rc == 1i32 && out[0u64] == 1u8
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_SECTION, rv, mut out)
+        if rc != 1i32 || out[0u64] != 1u8 { return false }
+        rt_mirror_apply_write_chunk_section_req(mut b, rv, dim, cx, cz, sec_y, palette.len())
+        return true
     }
     marrow.sim_write_chunk_sections_locked(mut b.sim, dim, cx, cz, sec_y, flags, palette, indices)
 }
@@ -626,7 +683,15 @@ pub fn rt_dispatch_ww_worldgen_raw(
             }
             let out: [u8; 1] = [0u8; 1]
             let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WRITE_CHUNK_SECTION, rv, mut out)
-            return svc_reply_u8(out_ptr, out_cap, if rc == 1i32 && out[0u64] == 1u8 { 1u8 } else { 0u8 })
+            let ok: bool = rc == 1i32 && out[0u64] == 1u8
+            if ok {
+                rt_mirror_apply_write_chunk_section_req(
+                    mut b_sl[0u64], rv,
+                    wire.get_i32_le(hdr, 0u64), wire.get_i32_le(hdr, 4u64),
+                    wire.get_i32_le(hdr, 8u64), wire.get_i32_le(hdr, 12u64),
+                    plen)
+            }
+            return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
         }
         let pal: Vec<u32> = Vec.filled<u32>(plen, 0u32)
         let p: u64 = 0u64

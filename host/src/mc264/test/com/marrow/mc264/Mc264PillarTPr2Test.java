@@ -1,9 +1,11 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.ChunkIngestQueue;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.Mc264Hooks;
 import com.marrow.hostcore.NativeBackend;
+import com.marrow.hostcore.OffHeapRegion;
 import com.marrow.hostcore.PlayerOpsCodec;
 import com.marrow.hostcore.WorldGenCodec;
 import com.marrow.hostcore.Xxh64;
@@ -2776,12 +2778,512 @@ public final class Mc264PillarTPr2Test {
         }
     }
 
+    private static void testWriteChunkSectionBytecodeInvariants() throws IOException {
+        ClassModel scg = readClassModel("com/marrow/mc264/Mc264StagedChunkGen.class");
+        boolean foundSyncWrite = false;
+        int markUnsavedIdx = -1;
+        int markDirtyIdx = -1;
+        int markDirtyCalls = 0;
+        boolean sawImposterUnwrap = false;
+        for (MethodModel mm : scg.methods()) {
+            if (!mm.methodName().stringValue().equals("syncWriteChunkSection") || mm.code().isEmpty()) {
+                continue;
+            }
+            foundSyncWrite = true;
+            int idx = 0;
+            for (CodeElement ce : mm.code().get()) {
+                if (ce instanceof InvokeInstruction inv) {
+                    String owner = inv.owner().asInternalName();
+                    String name = inv.name().stringValue();
+                    String desc = inv.typeSymbol().descriptorString();
+                    check(!owner.startsWith("java/lang/reflect/"),
+                        "i1237: no reflection in syncWriteChunkSection (" + owner + "." + name + ")");
+                    check(!name.equals("getChunk") && !name.equals("getChunkAt"),
+                        "i1237: no synchronous chunk load in syncWriteChunkSection (" + owner + "." + name + ")");
+                    check(!name.equals("onLevelChunkBlockChanged") && !name.equals("recordBlockChange"),
+                        "i1237: syncWriteChunkSection does not emit block_change_ring records (" + name + ")");
+                    if (name.equals("markUnsaved") && markUnsavedIdx < 0) {
+                        markUnsavedIdx = idx;
+                    }
+                    if (owner.equals("net/minecraft/world/level/chunk/ImposterProtoChunk")
+                        && name.equals("getWrapped")) {
+                        sawImposterUnwrap = true;
+                    }
+                    if (owner.equals("com/marrow/mc264/Mc264Adapter")
+                        && name.equals("markServerSectionDirty")
+                        && desc.equals("(Lnet/minecraft/world/level/Level;III)V")) {
+                        if (markDirtyIdx < 0) markDirtyIdx = idx;
+                        markDirtyCalls++;
+                    }
+                    idx++;
+                }
+            }
+        }
+        check(foundSyncWrite, "i1237: found Mc264StagedChunkGen.syncWriteChunkSection");
+        check(markUnsavedIdx >= 0 && markDirtyIdx > markUnsavedIdx && markDirtyCalls == 1,
+            "i1237: syncWriteChunkSection calls markServerSectionDirty(Level,III) once after markUnsaved");
+        check(sawImposterUnwrap, "i1237: syncWriteChunkSection unwraps ImposterProtoChunk.getWrapped");
+
+        ClassModel ad = readClassModel("com/marrow/mc264/Mc264Adapter.class");
+        boolean posDelegates = false;
+        boolean secEnqueues = false;
+        boolean tickDrainsBeforeDispatch = false;
+        boolean runGenOrderOk = false;
+        for (MethodModel mm : ad.methods()) {
+            String mn = mm.methodName().stringValue();
+            String md = mm.methodType().stringValue();
+            if (mm.code().isEmpty()) continue;
+            if (mn.equals("markServerSectionDirty")
+                && md.equals("(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")) {
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof InvokeInstruction inv
+                        && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264Adapter")
+                        && inv.name().stringValue().equals("markServerSectionDirty")
+                        && inv.typeSymbol().descriptorString().equals("(Lnet/minecraft/world/level/Level;III)V")) {
+                        posDelegates = true;
+                    }
+                }
+            } else if (mn.equals("markServerSectionDirty")
+                && md.equals("(Lnet/minecraft/world/level/Level;III)V")) {
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        check(!name.equals("chunkIngestRingForDrain")
+                            && !name.equals("flushSectionAndPriorityNow")
+                            && !name.equals("drainFlagged"),
+                            "i1237: markServerSectionDirty stays lock-leaf (no " + name + ")");
+                        if (owner.equals("com/marrow/hostcore/ChunkIngestQueue")
+                            && name.equals("enqueueSection")) {
+                            secEnqueues = true;
+                        }
+                    }
+                }
+            } else if (mn.equals("onServerTick")) {
+                int drainIdx = -1;
+                int rtTickIdx = -1;
+                int idx = 0;
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (owner.equals("com/marrow/mc264/Mc264Adapter")
+                            && name.equals("drainServerChunkIngest") && drainIdx < 0) {
+                            drainIdx = idx;
+                        }
+                        if (owner.equals("com/marrow/hostcore/HostCoreRuntime")
+                            && name.equals("onServerTick") && rtTickIdx < 0) {
+                            rtTickIdx = idx;
+                        }
+                        idx++;
+                    }
+                }
+                tickDrainsBeforeDispatch = drainIdx >= 0 && rtTickIdx > drainIdx;
+            } else if (mn.equals("runChunkGen")) {
+                int writeColIdx = -1;
+                int dispatchIdx = -1;
+                int finishIdx = -1;
+                int idx = 0;
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String name = inv.name().stringValue();
+                        if (name.equals("writeColumnNowFlagged") && writeColIdx < 0) writeColIdx = idx;
+                        if (name.equals("dispatchChunkGen") && dispatchIdx < 0) dispatchIdx = idx;
+                        if (name.equals("finishFullChunkGen") && finishIdx < 0) finishIdx = idx;
+                        idx++;
+                    }
+                }
+                runGenOrderOk = writeColIdx >= 0 && dispatchIdx > writeColIdx && finishIdx > dispatchIdx;
+            }
+        }
+        check(posDelegates, "i1237: markServerSectionDirty(Level,BlockPos) delegates to (Level,III)");
+        check(secEnqueues, "i1237: markServerSectionDirty(Level,III) calls ChunkIngestQueue.enqueueSection");
+        check(tickDrainsBeforeDispatch, "i1237: onServerTick drains chunk ingest before runtime.onServerTick");
+        check(runGenOrderOk, "i1237: runChunkGen runs writeColumnNowFlagged -> dispatchChunkGen -> finishFullChunkGen");
+    }
+
+    private static final class WriteChunkSectionDirtyRuntime {
+        private record DrainedSection(int dim, int sx, int sy, int sz, boolean playerEdit) {}
+
+        private static byte[] buildWriteReq(
+            int dim, int cx, int cz, int secY, int flags, int[] palette, int[] cellIndices, int[] cellPal
+        ) {
+            int palLen = palette.length;
+            int total = WorldGenCodec.WRITE_CHUNK_SECTION_HDR_BYTES
+                + palLen * 4
+                + WorldGenCodec.WRITE_CHUNK_SECTION_INDICES_BYTES;
+            byte[] req = new byte[total];
+            PlayerOpsCodec.putLe32(req, 0, dim);
+            PlayerOpsCodec.putLe32(req, 4, cx);
+            PlayerOpsCodec.putLe32(req, 8, cz);
+            PlayerOpsCodec.putLe32(req, 12, secY);
+            PlayerOpsCodec.putLe32(req, 16, flags);
+            PlayerOpsCodec.putLe32(req, 20, palLen);
+            for (int p = 0; p < palLen; p++) {
+                PlayerOpsCodec.putLe32(req, WorldGenCodec.WRITE_CHUNK_SECTION_HDR_BYTES + p * 4, palette[p]);
+            }
+            int idxBase = WorldGenCodec.WRITE_CHUNK_SECTION_HDR_BYTES + palLen * 4;
+            for (int i = 0; i < WorldGenCodec.CHUNK_SECTION_VOL; i++) {
+                int at = idxBase + (i << 1);
+                req[at] = (byte) 0xFF;
+                req[at + 1] = (byte) 0xFF;
+            }
+            for (int k = 0; k < cellIndices.length; k++) {
+                int at = idxBase + (cellIndices[k] << 1);
+                int pv = cellPal[k];
+                req[at] = (byte) (pv & 0xFF);
+                req[at + 1] = (byte) ((pv >>> 8) & 0xFF);
+            }
+            return req;
+        }
+
+        private static int cellIndex(int lx, int ly, int lz) {
+            return (ly << 8) | (lz << 4) | lx;
+        }
+
+        private static int callWrite(
+            net.minecraft.server.MinecraftServer srv, Mc264Adapter ad, byte[] req, byte[] out
+        ) {
+            return Mc264StagedChunkGen.handleSyncCall(
+                srv, ad, WorldGenCodec.SYNC_OP_WRITE_CHUNK_SECTION, req, req.length, out, out.length);
+        }
+
+        private static void simulatePreHookColumnIngest(
+            ChunkIngestQueue ciq, OffHeapRegion ring, int dim, int cx, int cz, int minSy, int maxSy
+        ) {
+            check(ciq.enqueueColumnLoad(dim, cx, cz, minSy, maxSy),
+                "i1237: enqueueColumnLoad(" + dim + "," + cx + "," + cz + ")");
+            check(ciq.writeColumnNowFlagged(
+                ring, dim, cx, cz, minSy, maxSy,
+                (r, d, sx, sy, sz, gen, pe, extra) -> ChunkIngestQueue.WriteOutcome.WRITTEN),
+                "i1237: writeColumnNowFlagged(" + dim + "," + cx + "," + cz + ")");
+            check(!ciq.hasPendingColumnSections(dim, cx, cz),
+                "i1237: writeColumnNowFlagged cleared queued sections");
+        }
+
+        private static List<DrainedSection> drainAll(ChunkIngestQueue ciq, OffHeapRegion ring) {
+            List<DrainedSection> out = new ArrayList<>();
+            ciq.drainFlagged(
+                ring, 64, 64, List.of(),
+                (r, d, sx, sy, sz, gen, pe, extra) -> {
+                    out.add(new DrainedSection(d, sx, sy, sz, pe));
+                    return ChunkIngestQueue.WriteOutcome.WRITTEN;
+                });
+            return out;
+        }
+
+        @SuppressWarnings("unchecked")
+        static void run() throws Exception {
+            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var biomeLookup = worldLookup.lookupOrThrow(net.minecraft.core.registries.Registries.BIOME);
+            var biomeReg = new net.minecraft.core.MappedRegistry<net.minecraft.world.level.biome.Biome>(
+                net.minecraft.core.registries.Registries.BIOME, com.mojang.serialization.Lifecycle.stable());
+            var plains = biomeReg.register(
+                net.minecraft.world.level.biome.Biomes.PLAINS,
+                biomeLookup.getOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS).value(),
+                net.minecraft.core.RegistrationInfo.BUILT_IN);
+            biomeReg.freeze();
+            var pcf = net.minecraft.world.level.chunk.PalettedContainerFactory.create(biomeReg);
+            var regAccess = new net.minecraft.core.RegistryAccess.ImmutableRegistryAccess(List.of(biomeReg));
+
+            Path tmp = Files.createTempDirectory("marrow-mc264-i1237-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            Mc264Adapter adapter = new Mc264Adapter(rt);
+            Field serverField = Mc264Adapter.class.getDeclaredField("server");
+            serverField.setAccessible(true);
+            Field targetField = Mc264Adapter.class.getDeclaredField("activeChunkGenTarget");
+            targetField.setAccessible(true);
+            Field notifyField = Mc264Adapter.class.getDeclaredField("activeChunkGenNotifyClients");
+            notifyField.setAccessible(true);
+            Field ciqField = Mc264Adapter.class.getDeclaredField("chunkIngestQueue");
+            ciqField.setAccessible(true);
+            Field capsField = HostCoreRuntime.class.getDeclaredField("activeCapsMask");
+            capsField.setAccessible(true);
+            Field threadField = net.minecraft.server.MinecraftServer.class.getDeclaredField("serverThread");
+            threadField.setAccessible(true);
+            Field levelsField = net.minecraft.server.MinecraftServer.class.getDeclaredField("levels");
+            levelsField.setAccessible(true);
+            Field stageField = Mc264StagedChunkGen.class.getDeclaredField("ACTIVE_STAGE");
+            stageField.setAccessible(true);
+            var activeStageTl = (ThreadLocal<Mc264StagedChunkGen.ActiveStage>) stageField.get(null);
+
+            adapter.install();
+            try {
+                Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+                Field uf = unsafeCls.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+                Method alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+                var server = (net.minecraft.server.MinecraftServer)
+                    alloc.invoke(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+                threadField.set(server, Thread.currentThread());
+
+                var owCache = (SetBiomeRuntime.StubChunkCache)
+                    alloc.invoke(unsafe, SetBiomeRuntime.StubChunkCache.class);
+                owCache.loaded = new HashMap<>();
+                var overworld = (SetBiomeRuntime.StubServerLevel)
+                    alloc.invoke(unsafe, SetBiomeRuntime.StubServerLevel.class);
+                overworld.srv = server;
+                overworld.cache = owCache;
+                overworld.pcf = pcf;
+                overworld.regAccess = regAccess;
+                overworld.dimKey = net.minecraft.world.level.Level.OVERWORLD;
+                overworld.minY = -64;
+                overworld.height = 384;
+
+                var neCache = (SetBiomeRuntime.StubChunkCache)
+                    alloc.invoke(unsafe, SetBiomeRuntime.StubChunkCache.class);
+                neCache.loaded = new HashMap<>();
+                var nether = (SetBiomeRuntime.StubServerLevel)
+                    alloc.invoke(unsafe, SetBiomeRuntime.StubServerLevel.class);
+                nether.srv = server;
+                nether.cache = neCache;
+                nether.pcf = pcf;
+                nether.regAccess = regAccess;
+                nether.dimKey = net.minecraft.world.level.Level.NETHER;
+                nether.minY = 0;
+                nether.height = 256;
+
+                Map<Object, Object> levels = new LinkedHashMap<>();
+                levels.put(net.minecraft.world.level.Level.OVERWORLD, overworld);
+                levels.put(net.minecraft.world.level.Level.NETHER, nether);
+                levelsField.set(server, levels);
+                serverField.set(adapter, server);
+                capsField.setLong(rt, HostAbi.CAP_WORLD_READ);
+                Mc264StagedChunkGen.reset();
+
+                ChunkIngestQueue ciq = (ChunkIngestQueue) ciqField.get(adapter);
+                OffHeapRegion ring = rt.initChunkIngestRing(65536L);
+                int stoneId = net.minecraft.world.level.block.Block.getId(Blocks.STONE.defaultBlockState());
+                int dirtId = net.minecraft.world.level.block.Block.getId(Blocks.DIRT.defaultBlockState());
+                byte[] out = new byte[1];
+
+                // 1. LevelChunk at negative (cx=-3, cz=-1) and negative secY=-4 (secIdx=0):
+                //    changedAny == true marks exact section-Y (-4), not section index (0), as priority.
+                var owChunk = SetBiomeRuntime.newChunk(overworld, pcf, -3, -1, plains);
+                simulatePreHookColumnIngest(ciq, ring, 0, -3, -1, owChunk.getMinSectionY(), owChunk.getMaxSectionY());
+                targetField.set(adapter, owChunk);
+                notifyField.setBoolean(adapter, false);
+
+                byte[] writeNeg = buildWriteReq(
+                    0, -3, -1, -4, 0, new int[] { stoneId }, new int[] { cellIndex(2, 3, 5) }, new int[] { 0 });
+                check(callWrite(server, adapter, writeNeg, out) == 1 && out[0] == 1,
+                    "i1237: write_chunk_sections on LevelChunk secY=-4 succeeds");
+                check(owChunk.getBlockState(new BlockPos(-46, -61, -11)).is(Blocks.STONE),
+                    "i1237: LevelChunk contains written stone at (-46,-61,-11)");
+                check(owChunk.unsavedCalls == 1, "i1237: LevelChunk marked unsaved once");
+                check(ciq.pendingSectionCount() == 1 && ciq.hasPendingColumnSections(0, -3, -1),
+                    "i1237: exactly one section queued after write");
+                int wrongFlush = ciq.flushSectionAndPriorityNow(
+                    ring, 0, -3, 0, -1, 0,
+                    (r, d, sx, sy, sz, gen, pe, extra) -> ChunkIngestQueue.WriteOutcome.WRITTEN);
+                check(wrongFlush == 0 && ciq.pendingSectionCount() == 1,
+                    "i1237: secIdx=0 was not queued in place of secY=-4");
+                List<DrainedSection> drained = drainAll(ciq, ring);
+                check(drained.size() == 1 && drained.get(0).equals(new DrainedSection(0, -3, -4, -1, true)),
+                    "i1237: drained exact priority section (0,-3,-4,-1), got " + drained);
+                check(ciq.isIdle(), "i1237: queue idle after drain");
+
+                // 2. changedAny == false (all UNCHANGED and identical-state overwrite) does not dirty.
+                byte[] allUnchanged = buildWriteReq(
+                    0, -3, -1, -4, 0, new int[] { stoneId }, new int[0], new int[0]);
+                check(callWrite(server, adapter, allUnchanged, out) == 1 && out[0] == 1,
+                    "i1237: all-unchanged write returns ok");
+                check(owChunk.unsavedCalls == 1 && ciq.pendingSectionCount() == 0 && ciq.isIdle(),
+                    "i1237: all-unchanged write does not dirty section");
+                check(callWrite(server, adapter, writeNeg, out) == 1 && out[0] == 1,
+                    "i1237: identical-state rewrite returns ok");
+                check(owChunk.unsavedCalls == 1 && ciq.pendingSectionCount() == 0 && ciq.isIdle(),
+                    "i1237: identical-state rewrite does not dirty section");
+
+                // 3. SEC_FLAG_PRIME_HEIGHTMAPS_NOW still marks dirty, repeat writes dedup,
+                //    finishFullChunkGen keeps the section queued, and flushSectionAndPriorityNow refreshes it.
+                byte[] writePrime = buildWriteReq(
+                    0, -3, -1, 4, WorldGenCodec.SEC_FLAG_PRIME_HEIGHTMAPS_NOW,
+                    new int[] { stoneId }, new int[] { cellIndex(0, 0, 0) }, new int[] { 0 });
+                check(callWrite(server, adapter, writePrime, out) == 1 && out[0] == 1,
+                    "i1237: write with SEC_FLAG_PRIME_HEIGHTMAPS_NOW succeeds");
+                check(ciq.pendingSectionCount() == 1, "i1237: PRIME_HEIGHTMAPS_NOW still dirties section");
+                byte[] writeSecond = buildWriteReq(
+                    0, -3, -1, 4, 0,
+                    new int[] { dirtId }, new int[] { cellIndex(1, 2, 3) }, new int[] { 0 });
+                check(callWrite(server, adapter, writeSecond, out) == 1 && out[0] == 1,
+                    "i1237: second write to same section succeeds");
+                Mc264StagedChunkGen.finishFullChunkGen(overworld, owChunk);
+                check(ciq.pendingSectionCount() == 1,
+                    "i1237: repeat writes dedup and survive finishFullChunkGen");
+                check(owChunk.getHeight(Heightmap.Types.WORLD_SURFACE, 1, 3) == 66,
+                    "i1237: finishFullChunkGen primed heightmap for y=66 dirt");
+                final int[] observedMirrorIds = { -1, -1 };
+                int flushed = ciq.flushSectionAndPriorityNow(
+                    ring, 0, -3, 4, -1, 0,
+                    (r, d, sx, sy, sz, gen, pe, extra) -> {
+                        var sec = owChunk.getSections()[owChunk.getSectionIndexFromSectionY(sy)];
+                        observedMirrorIds[0] = Mc264Adapter.encodeMirrorStateId(sec.getBlockState(0, 0, 0));
+                        observedMirrorIds[1] = Mc264Adapter.encodeMirrorStateId(sec.getBlockState(1, 2, 3));
+                        return (d == 0 && sx == -3 && sy == 4 && sz == -1 && pe)
+                            ? ChunkIngestQueue.WriteOutcome.WRITTEN
+                            : ChunkIngestQueue.WriteOutcome.SKIP;
+                    });
+                check(flushed == 1 && observedMirrorIds[0] == stoneId && observedMirrorIds[1] == dirtId
+                    && ciq.isIdle(),
+                    "i1237: flushSectionAndPriorityNow writes live updated states and clears queue");
+
+                // 4. Out-of-bounds secY and invalid palette state fail closed without dirtying.
+                for (int badSy : new int[] { -5, 20, Integer.MIN_VALUE, Integer.MAX_VALUE }) {
+                    byte[] oob = buildWriteReq(
+                        0, -3, -1, badSy, 0, new int[] { stoneId }, new int[] { 0 }, new int[] { 0 });
+                    check(callWrite(server, adapter, oob, out) == 1 && out[0] == 0,
+                        "i1237: OOB secY=" + badSy + " rejected");
+                }
+                byte[] badPal = buildWriteReq(
+                    0, -3, -1, 4, 0, new int[] { -1 }, new int[] { 0 }, new int[] { 0 });
+                check(callWrite(server, adapter, badPal, out) == 1 && out[0] == 0,
+                    "i1237: invalid palette state rejected");
+                check(ciq.pendingSectionCount() == 0 && ciq.isIdle(),
+                    "i1237: rejected writes do not dirty queue");
+
+                // 5. Non-overworld dimension (Nether, dim=-1) uses dimensionId(level).
+                var neChunk = SetBiomeRuntime.newChunk(nether, pcf, 2, -2, plains);
+                simulatePreHookColumnIngest(ciq, ring, -1, 2, -2, neChunk.getMinSectionY(), neChunk.getMaxSectionY());
+                targetField.set(adapter, neChunk);
+                byte[] writeNe = buildWriteReq(
+                    -1, 2, -2, 7, 0, new int[] { stoneId }, new int[] { cellIndex(4, 5, 6) }, new int[] { 0 });
+                check(callWrite(server, adapter, writeNe, out) == 1 && out[0] == 1,
+                    "i1237: nether write succeeds");
+                List<DrainedSection> neDrained = drainAll(ciq, ring);
+                check(neDrained.size() == 1 && neDrained.get(0).equals(new DrainedSection(-1, 2, 7, -2, true)),
+                    "i1237: nether drained exact (-1,2,7,-2), got " + neDrained);
+
+                // 6. Empty LevelChunk is not queued.
+                var emptyChunk = new SetBiomeRuntime.EmptyStubChunk(
+                    overworld, new net.minecraft.world.level.ChunkPos(7, 7));
+                simulatePreHookColumnIngest(ciq, ring, 0, 7, 7, -4, 19);
+                targetField.set(adapter, emptyChunk);
+                byte[] writeEmpty = buildWriteReq(
+                    0, 7, 7, 0, 0, new int[] { stoneId }, new int[] { 0 }, new int[] { 0 });
+                check(callWrite(server, adapter, writeEmpty, out) == 1 && out[0] == 1,
+                    "i1237: empty chunk write handled");
+                check(ciq.pendingSectionCount() == 0, "i1237: empty LevelChunk not queued dirty");
+
+                // 7. CAP_WORLD_READ inactive skips queueing.
+                targetField.set(adapter, owChunk);
+                capsField.setLong(rt, 0L);
+                byte[] writeNoCap = buildWriteReq(
+                    0, -3, -1, 5, 0, new int[] { stoneId }, new int[] { 0 }, new int[] { 0 });
+                check(callWrite(server, adapter, writeNoCap, out) == 1 && out[0] == 1,
+                    "i1237: write succeeds without CAP_WORLD_READ");
+                check(ciq.pendingSectionCount() == 0, "i1237: no dirty enqueue without CAP_WORLD_READ");
+                capsField.setLong(rt, HostAbi.CAP_WORLD_READ);
+                targetField.set(adapter, null);
+
+                // 8. Plain ProtoChunk and ImposterProtoChunk during HOOK_CHUNK_DECORATE on a worker thread.
+                var proto = new net.minecraft.world.level.chunk.ProtoChunk(
+                    new net.minecraft.world.level.ChunkPos(5, 5),
+                    net.minecraft.world.level.chunk.UpgradeData.EMPTY, overworld, pcf, null);
+                // Even if (0,5,5) is tracked in ciq, a plain ProtoChunk must not dirty it.
+                simulatePreHookColumnIngest(ciq, ring, 0, 5, 5, -4, 19);
+
+                var wrappedLoaded = SetBiomeRuntime.newChunk(overworld, pcf, 6, 6, plains);
+                simulatePreHookColumnIngest(ciq, ring, 0, 6, 6, -4, 19);
+                var impLoaded = new net.minecraft.world.level.chunk.ImposterProtoChunk(wrappedLoaded);
+
+                var wrappedUnloaded = SetBiomeRuntime.newChunk(overworld, pcf, 8, 8, plains);
+                var impUnloaded = new net.minecraft.world.level.chunk.ImposterProtoChunk(wrappedUnloaded);
+
+                final int[] workerOk = { -1, -1, -1, -1 };
+                final int[] pendingAfter = { -1, -1, -1, -1 };
+                final Throwable[] workerErr = { null };
+                Thread worker = new Thread(() -> {
+                    try {
+                        byte[] wo = new byte[1];
+                        activeStageTl.set(new Mc264StagedChunkGen.ActiveStage(
+                            overworld, 0, null, proto, WorldGenCodec.CHUNK_STAGE_TOP_LAYER));
+                        try {
+                            byte[] req = buildWriteReq(
+                                0, 5, 5, 4, 0, new int[] { stoneId }, new int[] { cellIndex(1, 1, 1) }, new int[] { 0 });
+                            workerOk[0] = callWrite(server, adapter, req, wo) == 1 ? wo[0] : -1;
+                            pendingAfter[0] = ciq.pendingSectionCount();
+                        } finally {
+                            activeStageTl.remove();
+                        }
+
+                        activeStageTl.set(new Mc264StagedChunkGen.ActiveStage(
+                            overworld, 0, null, impUnloaded, WorldGenCodec.CHUNK_STAGE_TOP_LAYER));
+                        try {
+                            byte[] req = buildWriteReq(
+                                0, 8, 8, 2, 0, new int[] { stoneId }, new int[] { cellIndex(0, 1, 0) }, new int[] { 0 });
+                            workerOk[1] = callWrite(server, adapter, req, wo) == 1 ? wo[0] : -1;
+                            pendingAfter[1] = ciq.pendingSectionCount();
+                        } finally {
+                            activeStageTl.remove();
+                        }
+
+                        activeStageTl.set(new Mc264StagedChunkGen.ActiveStage(
+                            overworld, 0, null, impLoaded, WorldGenCodec.CHUNK_STAGE_TOP_LAYER));
+                        try {
+                            byte[] req = buildWriteReq(
+                                0, 6, 6, 3, 0, new int[] { stoneId }, new int[] { cellIndex(2, 2, 2) }, new int[] { 0 });
+                            workerOk[2] = callWrite(server, adapter, req, wo) == 1 ? wo[0] : -1;
+                            pendingAfter[2] = ciq.pendingSectionCount();
+                        } finally {
+                            activeStageTl.remove();
+                        }
+                    } catch (Throwable t) {
+                        workerErr[0] = t;
+                    }
+                }, "marrow-i1237-worker");
+                worker.start();
+                worker.join(10_000L);
+                check(workerErr[0] == null, "i1237: worker threw " + workerErr[0]);
+                check(workerOk[0] == 1 && pendingAfter[0] == 0
+                    && proto.getBlockState(new BlockPos(81, 65, 81)).is(Blocks.STONE),
+                    "i1237: plain ProtoChunk write succeeds without dirtying chunkIngestQueue");
+                check(workerOk[1] == 1 && pendingAfter[1] == 0
+                    && wrappedUnloaded.getBlockState(new BlockPos(128, 33, 128)).is(Blocks.STONE),
+                    "i1237: unloaded ImposterProtoChunk write is safe and not queued");
+                check(workerOk[2] == 1 && pendingAfter[2] == 1
+                    && wrappedLoaded.getBlockState(new BlockPos(98, 50, 98)).is(Blocks.STONE),
+                    "i1237: loaded ImposterProtoChunk write dirties wrapped LevelChunk section");
+                List<DrainedSection> impDrained = drainAll(ciq, ring);
+                check(impDrained.size() == 1 && impDrained.get(0).equals(new DrainedSection(0, 6, 3, 6, true)),
+                    "i1237: ImposterProtoChunk drained exact (0,6,3,6), got " + impDrained);
+
+                // Identical rewrite on ImposterProtoChunk does not re-dirty.
+                activeStageTl.set(new Mc264StagedChunkGen.ActiveStage(
+                    overworld, 0, null, impLoaded, WorldGenCodec.CHUNK_STAGE_TOP_LAYER));
+                try {
+                    byte[] req = buildWriteReq(
+                        0, 6, 6, 3, 0, new int[] { stoneId }, new int[] { cellIndex(2, 2, 2) }, new int[] { 0 });
+                    workerOk[3] = callWrite(server, adapter, req, out) == 1 ? out[0] : -1;
+                    pendingAfter[3] = ciq.pendingSectionCount();
+                } finally {
+                    activeStageTl.remove();
+                }
+                check(workerOk[3] == 1 && pendingAfter[3] == 0,
+                    "i1237: unchanged ImposterProtoChunk rewrite does not dirty");
+            } finally {
+                Mc264StagedChunkGen.reset();
+                targetField.set(adapter, null);
+                notifyField.setBoolean(adapter, false);
+                serverField.set(adapter, null);
+                capsField.setLong(rt, 0L);
+                adapter.uninstall();
+                rt.shutdown();
+                SetBiomeRuntime.deleteRecursive(tmp);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testConstantsAndHooks();
         testSetBiomeBytecodeInvariants();
         testSetSignTextBytecodeInvariants();
         testStructuresAtBytecodeInvariants();
         testDetailFeaturesBytecodeInvariants();
+        testWriteChunkSectionBytecodeInvariants();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();
@@ -2789,6 +3291,7 @@ public final class Mc264PillarTPr2Test {
             SetSignTextRuntime.run();
             StructuresAtRuntime.run();
             DetailFeaturesRuntime.run();
+            WriteChunkSectionDirtyRuntime.run();
         }
         System.out.println("[Mc264PillarTPr2Test] PASS (" + checks + " checks, runtimeCp=" + rt + ")");
     }

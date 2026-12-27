@@ -53,6 +53,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -413,6 +414,16 @@ public final class Mc264StagedChunkGen {
 
         if (changedAny) {
             chunk.markUnsaved();
+            // LevelChunkSection.setBlockState bypasses LevelChunk.setBlockState and
+            // onLevelChunkBlockChanged, so re-queue the section for the read mirror
+            // without emitting block_change_ring records. Plain ProtoChunks are ingested
+            // on promotion to LevelChunk; ImposterProtoChunk shares its wrapped sections.
+            LevelChunk dirtyChunk = chunk instanceof LevelChunk lc
+                ? lc
+                : (chunk instanceof ImposterProtoChunk imp ? imp.getWrapped() : null);
+            if (dirtyChunk != null && !dirtyChunk.isEmpty()) {
+                Mc264Adapter.markServerSectionDirty(dirtyChunk.getLevel(), cx, secY, cz);
+            }
             int stage = st != null ? st.stage : WorldGenCodec.CHUNK_STAGE_FULL;
             if ((flags & WorldGenCodec.SEC_FLAG_PRIME_HEIGHTMAPS_NOW) != 0) {
                 primeHeightmapsFor(chunk, stage);
