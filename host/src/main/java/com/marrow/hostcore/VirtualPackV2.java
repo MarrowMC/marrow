@@ -9452,6 +9452,10 @@ public final class VirtualPackV2 {
                     return KEY_MARROW_CONDITIONS + "[" + i + "]: invalid or restricted config key '"
                         + sanitizeShortLabel(cfgKey) + "'";
                 }
+                if (isSecretConfigSubkey(cfgKey)) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: refuses secret-like config key '"
+                        + sanitizeShortLabel(cfgKey) + "'";
+                }
                 if (!cond.fields.containsKey("value") || !isValidConditionScalar(cond.get("value"))) {
                     return KEY_MARROW_CONDITIONS + "[" + i + "]: 'value' must be a string, boolean, or finite number";
                 }
@@ -20270,8 +20274,23 @@ public final class VirtualPackV2 {
         "secret", "secrets", "token", "tokens", "password", "passwords", "passwd",
         "passphrase", "pwd", "apikey", "privatekey", "privkey", "credential",
         "credentials", "webhook", "webhooks", "rcon", "cookie", "cookies",
-        "jwt", "bearer", "auth", "oauth", "keystore", "dsn", "jdbc", "pem",
-        "salt", "seed"
+        "jwt", "bearer", "auth", "oauth", "keystore", "dsn", "jdbc", "pem"
+    );
+    /**
+     * Context tokens that make {@code seed} or {@code salt} secret-like when paired in a config
+     * subkey (standalone {@code seed} and {@code salt} are also blocked). Ordinary farming/cooking
+     * keys such as {@code disableRoastedSeed} or {@code enableSalt} stay allowed. Mirrored 1:1 by
+     * {@code content.is_secret_config_subkey} in {@code packages/game/content/ext_vanilla_light.blood}.
+     */
+    private static final Set<String> SEED_SALT_SECRET_CONTEXT_TOKENS = Set.of(
+        "world", "level", "server", "dimension", "dim", "biome", "loot", "structure",
+        "rng", "random", "prng", "crypto", "hash", "hmac", "kdf", "pbkdf", "pbkdf2",
+        "argon", "argon2", "bcrypt", "scrypt", "sha", "sha256", "sha512", "blake3", "md5",
+        "mnemonic", "bip", "bip39", "wallet", "recovery", "master", "sign", "signing",
+        "key", "api", "auth", "secret", "private", "token", "password", "passwd", "pwd",
+        "pass", "session", "cookie", "jwt", "nonce", "iv", "entropy", "cipher", "encrypt",
+        "encryption", "ed25519", "aes", "rsa", "tls", "ssl", "ssh", "oauth", "webhook",
+        "account", "user", "login", "pin", "otp", "totp"
     );
     private static final String[] SECRET_COMPACT_PHRASES = {
         "secret", "password", "passwd", "passphrase", "apikey", "privatekey",
@@ -20294,11 +20313,21 @@ public final class VirtualPackV2 {
             return false;
         }
         StringBuilder compact = new StringBuilder(subkey.length());
+        boolean sawSeedOrSalt = false;
+        boolean sawSeedSaltContext = false;
         for (String tok : tokens) {
             if (SECRET_TOKENS.contains(tok)) {
                 return true;
             }
+            if ("seed".equals(tok) || "salt".equals(tok)) {
+                sawSeedOrSalt = true;
+            } else if (SEED_SALT_SECRET_CONTEXT_TOKENS.contains(tok)) {
+                sawSeedSaltContext = true;
+            }
             compact.append(tok);
+        }
+        if (sawSeedOrSalt && (tokens.size() == 1 || sawSeedSaltContext)) {
+            return true;
         }
         String last = tokens.get(tokens.size() - 1);
         if ("path".equals(last) || "dir".equals(last)) {

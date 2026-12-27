@@ -2806,7 +2806,7 @@ public final class McntExtensionsTest {
             "minecraft.x", "c.x", "ui.vanilla_tags_mtag_hex", "ui.flag", "shader.x",
             "agent.x", "runtime.x", "host.x", "game_dir.x", "world_dir.x",
             "clot_path.0", "clot_path0.x", "jei.search", "jei.open_category",
-            "gt.api_key", "gt.myPassword", "gt.auth_token", "gt.secret", "gt.seed_light",
+            "gt.api_key", "gt.myPassword", "gt.auth_token", "gt.secret", "gt.world_seed", "gt.seed", "gt.salt", "gt.hash_salt",
             "gt.save_path", "gt.data_dir", "con.x", "gt.has space"
         }) {
             check(!McntExtDir.isValidVanillaBlockLightCfgKey(bk), "MVBL cfg_key invalid: " + bk);
@@ -2817,6 +2817,8 @@ public final class McntExtensionsTest {
         }
         check(McntExtDir.isValidVanillaBlockLightCfgKey("gt.crop_light_grown"), "MVBL cfg_key valid");
         check(McntExtDir.isValidVanillaBlockLightCfgKey("gt.light.seeds_glow"), "MVBL cfg_key sectioned valid");
+        check(McntExtDir.isValidVanillaBlockLightCfgKey("gt.seed_light"), "MVBL cfg_key seed_light valid (#1921)");
+        check(McntExtDir.isValidVanillaBlockLightCfgKey("gt.salt_lamp"), "MVBL cfg_key salt_lamp valid (#1921)");
 
         // Per-block cap: 64 + 64 accepted, 65 on one block rejected.
         int cap = McntExtDir.VANILLA_BLOCK_LIGHT_MAX_PER_BLOCK;

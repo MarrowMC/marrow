@@ -209,8 +209,45 @@ priv fn mvbl_is_secret_token(tok: [u8]) -> bool {
         || std.bytes.eq(tok, "bearer") || std.bytes.eq(tok, "auth")
         || std.bytes.eq(tok, "oauth") || std.bytes.eq(tok, "keystore")
         || std.bytes.eq(tok, "dsn") || std.bytes.eq(tok, "jdbc")
-        || std.bytes.eq(tok, "pem") || std.bytes.eq(tok, "salt")
-        || std.bytes.eq(tok, "seed")
+        || std.bytes.eq(tok, "pem")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mvbl_is_seed_salt_secret_context(tok: [u8]) -> bool {
+    std.bytes.eq(tok, "world") || std.bytes.eq(tok, "level")
+        || std.bytes.eq(tok, "server") || std.bytes.eq(tok, "dimension")
+        || std.bytes.eq(tok, "dim") || std.bytes.eq(tok, "biome")
+        || std.bytes.eq(tok, "loot") || std.bytes.eq(tok, "structure")
+        || std.bytes.eq(tok, "rng") || std.bytes.eq(tok, "random")
+        || std.bytes.eq(tok, "prng") || std.bytes.eq(tok, "crypto")
+        || std.bytes.eq(tok, "hash") || std.bytes.eq(tok, "hmac")
+        || std.bytes.eq(tok, "kdf") || std.bytes.eq(tok, "pbkdf")
+        || std.bytes.eq(tok, "pbkdf2") || std.bytes.eq(tok, "argon")
+        || std.bytes.eq(tok, "argon2") || std.bytes.eq(tok, "bcrypt")
+        || std.bytes.eq(tok, "scrypt") || std.bytes.eq(tok, "sha")
+        || std.bytes.eq(tok, "sha256") || std.bytes.eq(tok, "sha512")
+        || std.bytes.eq(tok, "blake3") || std.bytes.eq(tok, "md5")
+        || std.bytes.eq(tok, "mnemonic") || std.bytes.eq(tok, "bip")
+        || std.bytes.eq(tok, "bip39") || std.bytes.eq(tok, "wallet")
+        || std.bytes.eq(tok, "recovery") || std.bytes.eq(tok, "master")
+        || std.bytes.eq(tok, "sign") || std.bytes.eq(tok, "signing")
+        || std.bytes.eq(tok, "key") || std.bytes.eq(tok, "api")
+        || std.bytes.eq(tok, "auth") || std.bytes.eq(tok, "secret")
+        || std.bytes.eq(tok, "private") || std.bytes.eq(tok, "token")
+        || std.bytes.eq(tok, "password") || std.bytes.eq(tok, "passwd")
+        || std.bytes.eq(tok, "pwd") || std.bytes.eq(tok, "pass")
+        || std.bytes.eq(tok, "session") || std.bytes.eq(tok, "cookie")
+        || std.bytes.eq(tok, "jwt") || std.bytes.eq(tok, "nonce")
+        || std.bytes.eq(tok, "iv") || std.bytes.eq(tok, "entropy")
+        || std.bytes.eq(tok, "cipher") || std.bytes.eq(tok, "encrypt")
+        || std.bytes.eq(tok, "encryption") || std.bytes.eq(tok, "ed25519")
+        || std.bytes.eq(tok, "aes") || std.bytes.eq(tok, "rsa")
+        || std.bytes.eq(tok, "tls") || std.bytes.eq(tok, "ssl")
+        || std.bytes.eq(tok, "ssh") || std.bytes.eq(tok, "oauth")
+        || std.bytes.eq(tok, "webhook") || std.bytes.eq(tok, "account")
+        || std.bytes.eq(tok, "user") || std.bytes.eq(tok, "login")
+        || std.bytes.eq(tok, "pin") || std.bytes.eq(tok, "otp")
+        || std.bytes.eq(tok, "totp")
 }
 
 @budget(max_heap_allocs: 0)
@@ -276,10 +313,12 @@ priv fn mvbl_ascii_lower(c: u8) -> u8 {
     if mvbl_is_ascii_upper(c) { c + 32u8 } else { c }
 }
 
-/// Mirrors `VirtualPackV2.isSecretConfigSubkey` / `MarrowServerConfigSync.isSecretSubkey` so
-/// `MVBL` v2 config keys rejected from `MCS1` config sync fail closed at build time.
+/// Returns `true` when `sub` (up to 256 bytes) looks like a secret, credential, connection string,
+/// or local filesystem path key, mirroring `VirtualPackV2.isSecretConfigSubkey` 1:1. `seed` and
+/// `salt` are blocked only when standalone or paired with a world, RNG, crypto, hash, or auth token
+/// so ordinary farming and cooking keys (such as `disableRoastedSeed` or `enableSalt`) stay allowed.
 @budget(max_heap_allocs: 0)
-priv fn mvbl_is_secret_subkey(sub: [u8]) -> bool {
+pub fn is_secret_config_subkey(sub: [u8]) -> bool {
     let n: u64 = sub.len()
     if n == 0u64 || n > VANILLA_BLOCK_LIGHT_MAX_CFG_KEY_BYTES {
         return false
@@ -290,14 +329,24 @@ priv fn mvbl_is_secret_subkey(sub: [u8]) -> bool {
     let tok_len: u64 = 0u64
     let last_start: u64 = 0u64
     let last_len: u64 = 0u64
+    let tok_count: u64 = 0u64
+    let saw_seed_or_salt: bool = false
+    let saw_ctx: bool = false
     let i: u64 = 0u64
     while i < n {
         let c: u8 = sub[i]
         if c == '.' || c == '_' || c == '-' || c == '/' {
             if tok_len > 0u64 {
-                if mvbl_is_secret_token(compact[tok_start..tok_start + tok_len]) {
+                let tok: [u8] = compact[tok_start..tok_start + tok_len]
+                if mvbl_is_secret_token(tok) {
                     return true
                 }
+                if std.bytes.eq(tok, "seed") || std.bytes.eq(tok, "salt") {
+                    saw_seed_or_salt = true
+                } else if mvbl_is_seed_salt_secret_context(tok) {
+                    saw_ctx = true
+                }
+                tok_count += 1u64
                 last_start = tok_start
                 last_len = tok_len
                 tok_start = clen
@@ -311,9 +360,16 @@ priv fn mvbl_is_secret_subkey(sub: [u8]) -> bool {
             let lower_or_digit: bool = mvbl_is_ascii_lower(prev) || mvbl_is_ascii_digit(prev)
             let acronym_end: bool = mvbl_is_ascii_upper(prev) && i + 1u64 < n && mvbl_is_ascii_lower(sub[i + 1u64])
             if lower_or_digit || acronym_end {
-                if mvbl_is_secret_token(compact[tok_start..tok_start + tok_len]) {
+                let tok: [u8] = compact[tok_start..tok_start + tok_len]
+                if mvbl_is_secret_token(tok) {
                     return true
                 }
+                if std.bytes.eq(tok, "seed") || std.bytes.eq(tok, "salt") {
+                    saw_seed_or_salt = true
+                } else if mvbl_is_seed_salt_secret_context(tok) {
+                    saw_ctx = true
+                }
+                tok_count += 1u64
                 last_start = tok_start
                 last_len = tok_len
                 tok_start = clen
@@ -326,14 +382,24 @@ priv fn mvbl_is_secret_subkey(sub: [u8]) -> bool {
         i += 1u64
     }
     if tok_len > 0u64 {
-        if mvbl_is_secret_token(compact[tok_start..tok_start + tok_len]) {
+        let tok: [u8] = compact[tok_start..tok_start + tok_len]
+        if mvbl_is_secret_token(tok) {
             return true
         }
+        if std.bytes.eq(tok, "seed") || std.bytes.eq(tok, "salt") {
+            saw_seed_or_salt = true
+        } else if mvbl_is_seed_salt_secret_context(tok) {
+            saw_ctx = true
+        }
+        tok_count += 1u64
         last_start = tok_start
         last_len = tok_len
     }
     if last_len == 0u64 {
         return false
+    }
+    if saw_seed_or_salt && (tok_count == 1u64 || saw_ctx) {
+        return true
     }
     let last: [u8] = compact[last_start..last_start + last_len]
     if std.bytes.eq(last, "path") || std.bytes.eq(last, "dir") {
@@ -380,7 +446,7 @@ priv fn mvbl_is_valid_bare_cfg_key(raw: [u8]) -> bool {
         }
         i += 1u64
     }
-    !mvbl_is_secret_subkey(raw)
+    !is_secret_config_subkey(raw)
 }
 
 /// Returns `true` when `raw` is a valid scoped `MVBL` v2 config key (`"<mod_id>.<subkey>"`).
@@ -415,7 +481,7 @@ pub fn is_valid_vanilla_block_light_scoped_cfg_key(raw: [u8]) -> bool {
         }
         i += 1u64
     }
-    !mvbl_is_secret_subkey(sub)
+    !is_secret_config_subkey(sub)
 }
 
 /// Returns `true` when `raw` is a valid non-empty `MVBL` v2 config key accepted by

@@ -3680,6 +3680,12 @@ public final class Mc264PillarNPr1Test {
                     { "gravestones:x", cfgCond("api_token", "\"s3cr3t\"") },
                     { "gravestones:x", cfgCond("db_password", "\"pw\"") },
                     { "gravestones:x", cfgCond("webhook_url", "\"https://example.invalid\"") },
+                    { "gravestones:x", cfgCond("seed", "\"false\"") },
+                    { "gravestones:x", cfgCond("salt", "\"false\"") },
+                    { "gravestones:x", cfgCond("worldSeed", "\"false\"") },
+                    { "gravestones:x", cfgCond("hashSalt", "\"false\"") },
+                    { "gravestones:x", cfgCond("password_salt", "\"false\"") },
+                    { "gravestones:x", cfgCond("structure_salt", "\"false\"") },
                     // Malformed marrow:config shapes
                     { "gravestones:x", "[{\"type\":\"marrow:config\",\"value\":\"true\"}]" },
                     { "gravestones:x", "[{\"type\":\"marrow:config\",\"key\":\"a\"}]" },
@@ -3690,6 +3696,19 @@ public final class Mc264PillarNPr1Test {
                     { "gravestones:x", "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":\"1\",\"unknown\":true}]" },
                     { "gravestones:x", "[{\"type\":\"marrow:unknown_cond\",\"key\":\"a\",\"value\":\"1\"}]" }
                 };
+                // #1921: ordinary farming/cooking seed and salt config keys decode as real recipes.
+                for (String okKey : new String[] {
+                    "disableRoastedSeed", "disableRecipeCarrotSeedSoup", "enableSalt", "saltOre", "wheat_seed_drop", "sea_salt"
+                }) {
+                    String okCond = "[{\"type\":\"marrow:config\",\"key\":\"" + okKey + "\",\"value\":\"false\",\"default\":\"false\"}]";
+                    DataResult<Recipe<?>> okDr = MarrowRecipeConditions.parseRegistryElement(
+                        Recipe.DIRECT_CODEC, opsSec,
+                        JsonParser.parseString(cfgShapeless(okCond, "minecraft:bread", 1)),
+                        recipeKey("gravestones:" + okKey.toLowerCase(java.util.Locale.ROOT))
+                    );
+                    check(okDr.isSuccess() && !(okDr.getOrThrow() instanceof MarrowCustomRecipe),
+                        "i1921: allows farming/cooking marrow:config key " + okKey);
+                }
                 for (String[] tc : refused) {
                     long s = latestDiagSeq(diag);
                     DataResult<Recipe<?>> dr = MarrowRecipeConditions.parseRegistryElement(

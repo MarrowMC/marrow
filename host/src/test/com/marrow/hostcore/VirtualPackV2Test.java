@@ -105,6 +105,7 @@ public final class VirtualPackV2Test {
             testIssue945MarrowRecipeConditions();
             testIssue1247MarrowConfigConditionsAndTagStacking();
             testIssue1734ModLoadedAndRegistryConditions();
+            testIssue1921SeedSaltConfigKeyFilter();
             testIssue984McrtTriggerValidationAndAdvancementDiagnostics();
 
             testChunkIngestHeaderAndLayout(backend);
@@ -12368,6 +12369,40 @@ public final class VirtualPackV2Test {
         check(unloaded.containsKey("data/mymod/advancement/bad_cond.json"), "i945: bad advancement recorded");
         check(unloaded.containsKey("data/mymod/loot_table/bad_cond.json"), "i945: bad loot_table recorded");
         check(unloaded.containsKey("data/minecraft/recipe/override_bad.json"), "i945: bad minecraft recipe recorded");
+    }
+
+    private static void testIssue1921SeedSaltConfigKeyFilter() {
+        String[] allowed = {
+            "disableRoastedSeed", "disableRecipeCarrotSeedSoup", "enableSalt", "disableSalt",
+            "saltOre", "saltRecipe", "seaSalt", "sea_salt", "rockSalt", "wheat_seed_drop",
+            "seed_light", "salt_lamp", "farming.roasted_seed", "cooking.sea_salt", "seeder"
+        };
+        for (String k : allowed) {
+            check(!VirtualPackV2.isSecretConfigSubkey(k), "i1921: allows non-secret key " + k);
+            String rec = "{\"type\":\"minecraft:crafting_shapeless\","
+                + "\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"" + k + "\",\"value\":\"false\",\"default\":\"false\"}],"
+                + "\"ingredients\":[\"minecraft:wheat_seeds\"],\"result\":{\"id\":\"minecraft:bread\"}}";
+            check(VirtualPackV2.isSafeVanillaServerData("data/foodexpansion/recipe/r.json", rec.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+                "i1921: VirtualPackV2 accepts marrow:config key " + k);
+        }
+        String[] blocked = {
+            "seed", "salt", "worldSeed", "world_seed", "level.seed", "server_seed",
+            "dimensionSeed", "dim_seed", "biome_seed", "lootSeed", "structure_seed",
+            "rng_seed", "randomSeed", "prng_seed", "cryptoSeed", "mnemonic_seed",
+            "bip39_seed", "walletSeed", "recovery_seed", "masterSeed", "signing_seed",
+            "hashSalt", "password_salt", "structure_salt", "cryptoSalt", "authSalt",
+            "kdfSalt", "pbkdf2_salt", "argon2_salt", "bcrypt_salt", "scrypt_salt",
+            "worldSalt", "hmac_salt", "sha256_salt", "blake3_salt", "user_salt",
+            "login.salt", "session_salt", "aes_salt", "api_token", "db_password"
+        };
+        for (String k : blocked) {
+            check(VirtualPackV2.isSecretConfigSubkey(k), "i1921: blocks secret-like key " + k);
+            String rec = "{\"type\":\"minecraft:crafting_shapeless\","
+                + "\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"" + k + "\",\"value\":\"false\",\"default\":\"false\"}],"
+                + "\"ingredients\":[\"minecraft:wheat_seeds\"],\"result\":{\"id\":\"minecraft:bread\"}}";
+            check(!VirtualPackV2.isSafeVanillaServerData("data/foodexpansion/recipe/r.json", rec.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+                "i1921: VirtualPackV2 rejects secret-like marrow:config key " + k);
+        }
     }
 
     private static void testIssue1734ModLoadedAndRegistryConditions() {

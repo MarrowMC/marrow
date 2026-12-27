@@ -850,6 +850,8 @@ priv fn fuse_validate_marrow_conditions(
                                     .Some(ks) => {
                                         if !fuse_is_valid_cond_cfg_key(ks) {
                                             fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: invalid or restricted config key '${ks}'", true)
+                                        } else if content.is_secret_config_subkey(ks) {
+                                            fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: refuses secret-like config key '${ks}'", true)
                                         }
                                         cfg_key = move ks
                                     },
@@ -2663,6 +2665,23 @@ test "cli_fuse_recipe_and_tag_validation_164" {
         let dc: Vec<FuseDataDiag> = fuse_validate_recipe_json("data/demo/recipe/cfg_bad.json", bad_cfg_recs[bci], wire.MC_26_4_1)
         assert dc.len() >= 1u64 && dc[0u64].is_error
         bci += 1u64
+    }
+
+    // Issue #1921: farming/cooking seed and salt keys pass; standalone/paired secret keys fail at check/fuse time.
+    let ok_1921: [str; 6] = ["disableRoastedSeed", "disableRecipeCarrotSeedSoup", "enableSalt", "saltOre", "wheat_seed_drop", "sea_salt"]
+    let oi: u64 = 0u64
+    while oi < ok_1921.len() {
+        let rj: str = "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"${ok_1921[oi]}\",\"value\":\"false\",\"default\":\"false\"}],\"ingredients\":[\"minecraft:wheat_seeds\"],\"result\":{\"id\":\"minecraft:bread\"}}"
+        assert fuse_validate_recipe_json("data/foodexpansion/recipe/ok.json", rj, wire.MC_26_4_1).len() == 0u64
+        oi += 1u64
+    }
+    let bad_1921: [str; 8] = ["seed", "salt", "worldSeed", "hashSalt", "password_salt", "structure_salt", "api_token", "db_password"]
+    let bi: u64 = 0u64
+    while bi < bad_1921.len() {
+        let rj: str = "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"${bad_1921[bi]}\",\"value\":\"false\",\"default\":\"false\"}],\"ingredients\":[\"minecraft:wheat_seeds\"],\"result\":{\"id\":\"minecraft:bread\"}}"
+        let d19: Vec<FuseDataDiag> = fuse_validate_recipe_json("data/foodexpansion/recipe/bad.json", rj, wire.MC_26_4_1)
+        assert d19.len() >= 1u64 && d19[0u64].is_error && d19[0u64].reason.contains("secret-like")
+        bi += 1u64
     }
 
     // Issue #1734: marrow:mod_loaded and registry data files (villager_trade, trade_set, etc.).

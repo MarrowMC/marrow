@@ -1479,18 +1479,25 @@ test "mext_mvbl_v2_state_filter_cfg_key_merge_and_validation" {
     assert is_valid_vanilla_block_light_cfg_key("crop_light_grown")
     assert is_valid_vanilla_block_light_cfg_key("cropLightGrown")
     assert is_valid_vanilla_block_light_cfg_key("seeds_light")
+    assert is_valid_vanilla_block_light_cfg_key("gt.seed_light")
+    assert is_valid_vanilla_block_light_cfg_key("gt.salt_lamp")
+    assert !is_secret_config_subkey("disableRoastedSeed")
+    assert !is_secret_config_subkey("disableRecipeCarrotSeedSoup")
+    assert !is_secret_config_subkey("enableSalt")
+    assert is_secret_config_subkey("pbkdf2_salt")
+    assert is_secret_config_subkey("bip39_seed")
     assert is_valid_vanilla_block_light_cfg_key("glowing_torchflower.crop_light_grown")
     assert is_valid_vanilla_block_light_cfg_key("glowing_torchflower.light.crop_grown")
     assert !is_valid_vanilla_block_light_scoped_cfg_key("crop_light_grown")
     assert is_valid_vanilla_block_light_scoped_cfg_key("glowing_torchflower.crop_light_grown")
 
-    let bad_keys: [str; 32] = [
+    let bad_keys: [str; 35] = [
         "__secret", "marrow", "marrow.dev", "marrow-server-sync", "marrow-server-sync.x",
         "minecraft.x", "c.x", "ui.vanilla_tags_mtag_hex", "ui.flag", "shader.x",
         "agent.x", "runtime.x", "host.x", "game_dir", "game_dir.x",
         "world_dir", "world_dir.x", "clot_path", "clot_path.0", "clot_path0.x",
         "jei.search", "jei.open_category", "api_key", "myPassword", "gt.auth_token",
-        "gt.secret", "gt.seed_light", "gt.save_path", "gt.data_dir", "gt.__secret",
+        "gt.secret", "gt.world_seed", "gt.seed", "gt.salt", "gt.hash_salt", "gt.save_path", "gt.data_dir", "gt.__secret",
         "con.x", "has space",
     ]
     let ki: u64 = 0u64

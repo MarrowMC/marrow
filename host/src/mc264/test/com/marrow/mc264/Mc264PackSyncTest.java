@@ -1348,11 +1348,12 @@ public final class Mc264PackSyncTest {
             "passphrase", "pwd", "db_pass", "dbPass", "signing_key", "encryption_key",
             "master_key", "hmac_key", "license_key", "keystore", "dsn", "jdbc",
             "database_url", "db_url", "connection_string", "oauth", "tls.pem", "salt",
-            "seed", "worldSeed", "log_path", "data_dir", "cachePath", "backupDir", "export-path"
+            "seed", "worldSeed", "hashSalt", "password_salt", "structure_salt", "cryptoSalt", "pbkdf2_salt", "log_path", "data_dir", "cachePath", "backupDir", "export-path"
         )) {
             check(MarrowServerConfigSync.isSecretSubkey(sec), "secret filter blocks: " + sec);
         }
-        for (String ok : List.of("rate", "direction", "direct_mode", "empathy", "seeder", "columns", "machine.speed")) {
+        for (String ok : List.of("rate", "direction", "direct_mode", "empathy", "seeder", "columns", "machine.speed",
+            "disableRoastedSeed", "disableRecipeCarrotSeedSoup", "enableSalt", "saltOre", "wheat_seed_drop", "sea_salt")) {
             check(!MarrowServerConfigSync.isSecretSubkey(ok), "secret filter allows: " + ok);
         }
 
