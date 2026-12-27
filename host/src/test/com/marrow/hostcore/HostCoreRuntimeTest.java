@@ -133,6 +133,7 @@ public final class HostCoreRuntimeTest {
             testIssue1322InventoryAddDispatch(tmp);
             testIssue1379FarmlandTrampleDispatch(tmp);
             testIssue1447MonsterPreventsRestDispatch(tmp);
+            testIssue1519AnimalBreedDispatch(tmp);
             testIssue1448BlockRandomTickDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
@@ -20032,6 +20033,73 @@ public final class HostCoreRuntimeTest {
                 for (int i = 0; i < 7; i++) {
                     checkEq(0x8800_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1448: restored " + i);
                 }
+            } finally {
+                rt.shutdown();
+            }
+        }
+    }
+
+    private static void testIssue1519AnimalBreedDispatch(Path tmp) throws Exception {
+        checkEq(32, HostCoreRuntime.EXT_HOOK_ID_ANIMAL_BREED, "i1519: ext hook id 32");
+        checkEq(0x3142_414D, HostCoreRuntime.ANIMAL_BREED_MAGIC, "i1519: MAB1 magic");
+        checkEq(1, HostCoreRuntime.ANIMAL_BREED_VERSION, "i1519: MAB1 version");
+        checkEq(40, HostCoreRuntime.ANIMAL_BREED_BYTES, "i1519: MAB1 bytes");
+        final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ANIMAL_BREED;
+        final long abBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ANIMAL_BREED);
+        final long sleepBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP);
+        checkEq(1L << 31, abBit, "i1519: bit 31");
+
+        for (boolean dedi : new boolean[] { false, true }) {
+            MockBackend be = new MockBackend();
+            HostCoreRuntime rt = new HostCoreRuntime(
+                be, Files.createDirectories(tmp.resolve(dedi ? "i1519-ded" : "i1519-int")),
+                HostAbi.MC_26_4_1, true, false, dedi
+            );
+            try {
+                check(rt.init(0L), "i1519: init dedi=" + dedi);
+                OffHeapRegion frame = rt.hostFrame();
+                long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                long pa = (1L << 32) | 11L;
+                long pb = (1L << 32) | 12L;
+                long baby = (1L << 32) | 13L;
+                long actor = (1L << 32) | 7L;
+                int before = be.dispatchedHooks.size();
+                check(!rt.dispatchAnimalBreed(pa, pb, baby, 7, actor), "i1519: unsub false");
+                be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+                frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                rt.extHooksMaskRegion().storeLongRelease(0L, sleepBit);
+                rt.syncHooksMask();
+                check(!rt.dispatchAnimalBreed(pa, pb, baby, 7, actor), "i1519: unrelated false");
+                checkEq(before, be.dispatchedHooks.size(), "i1519: skipped");
+                rt.extHooksMaskRegion().storeLongRelease(0L, abBit);
+                rt.syncHooksMask();
+                check(!rt.dispatchAnimalBreed(0L, pb, baby, 7, actor), "i1519: zero parentA");
+                check(!rt.dispatchAnimalBreed(pa, 0L, baby, 7, actor), "i1519: zero parentB");
+                check(!rt.dispatchAnimalBreed(pa, pb, 0L, 7, actor), "i1519: zero baby");
+                for (int i = 0; i < 6; i++) frame.putLong(base + i * 8L, 0x6600_0000_0000_0000L | i);
+                AtomicInteger seen = new AtomicInteger();
+                AtomicInteger retFlags = new AtomicInteger(0);
+                be.onDispatchHook = (fa, hb) -> {
+                    if (hb == word) {
+                        seen.incrementAndGet();
+                        checkEq(HostCoreRuntime.ANIMAL_BREED_MAGIC, frame.getInt(base), "i1519: magic");
+                        checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1519: ver");
+                        checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1519: rsv0");
+                        checkEq(7, frame.getInt(base + 8L), "i1519: player_id");
+                        checkEq(0, frame.getInt(base + 12L), "i1519: rsv1");
+                        checkEq(pa, frame.getLong(base + 16L), "i1519: parent_a");
+                        checkEq(pb, frame.getLong(base + 24L), "i1519: parent_b");
+                        checkEq(baby, frame.getLong(base + 32L), "i1519: baby");
+                        check(!rt.dispatchAnimalBreed(pa, pb, baby, 7, actor), "i1519: re-entry skipped");
+                        return retFlags.get();
+                    }
+                    return 0;
+                };
+                check(!rt.dispatchAnimalBreed(pa, pb, baby, 7, actor), "i1519: allow");
+                retFlags.set(HostAbi.OUT_CANCEL_EVENT);
+                check(rt.dispatchAnimalBreed(pa, pb, baby, 7, actor), "i1519: cancel");
+                checkEq(2, seen.get(), "i1519: seen 2");
+                for (int i = 0; i < 6; i++) checkEq(0x6600_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1519: restored " + i);
             } finally {
                 rt.shutdown();
             }

@@ -2650,7 +2650,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return found;
         }
         Entity orb = xpOrbBridge.findActiveOrb(lowId);
-        return orb != null ? orb : Mc264SpawnHooks.findActiveFinalizingMob(lowId);
+        if (orb != null) {
+            return orb;
+        }
+        Entity fin = Mc264SpawnHooks.findActiveFinalizingMob(lowId);
+        return fin != null ? fin : Mc264ExplosionAnimalOps.findActiveBreedBaby(lowId);
     }
 
     private Map<Long, Holder.Reference<DamageType>> ensureDamageTypes(MinecraftServer srv) {

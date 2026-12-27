@@ -10035,7 +10035,10 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 175, "expected 175 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 176, "expected 176 dedicated-server target classes, got " + serverTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, true), "server targets Animal");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, false, false, false), "base client targets Animal");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ANIMAL, true).size() == 2, "Animal has exactly 2 hooks");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, true), "server targets FarmlandBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, false, false, false), "base client targets FarmlandBlock");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FARMLAND_BLOCK, true).size() == 1, "FarmlandBlock has exactly 1 hook");
@@ -10084,13 +10087,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 293,
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 294,
             "expected 293 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 294,
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 295,
             "expected 294 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 295, "expected 295 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 296, "expected 295 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, false, false, false), "base client targets MapItem");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM, true).size() == 2, "MapItem has 2 common hooks");
@@ -12414,6 +12417,17 @@ public final class Mc264HooksTest {
                             check(calls.contains(Mc264Hooks.CLS_BLOCK + ".dropResources") && !calls.contains(veto),
                                 "26.4.1 Block.dropResources" + shorter + " forwards to the hooked overload");
                         }
+                    } else if (Mc264Hooks.CLS_ANIMAL.equals(internal)) {
+                        String breedDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/animal/Animal;)V";
+                        Set<String> bInv = methodInvokes(patched, "spawnChildFromBreeding", breedDesc);
+                        check(bInv.contains(Mc264Hooks.EXPLOSION_ANIMAL_OPS + ".onFinalizeSpawnChildFromBreeding"),
+                            "patched 26.4.1 Animal.spawnChildFromBreeding calls onFinalizeSpawnChildFromBreeding");
+                        check(bInv.contains(Mc264Hooks.EXPLOSION_ANIMAL_OPS + ".onAddBredChild"),
+                            "patched 26.4.1 Animal.spawnChildFromBreeding calls onAddBredChild");
+                        check(!bInv.contains(Mc264Hooks.CLS_ANIMAL + ".finalizeSpawnChildFromBreeding"),
+                            "patched 26.4.1 Animal.spawnChildFromBreeding redirects finalizeSpawnChildFromBreeding");
+                        check(!bInv.contains("net/minecraft/server/level/ServerLevel.addFreshEntityWithPassengers"),
+                            "patched 26.4.1 Animal.spawnChildFromBreeding redirects addFreshEntityWithPassengers");
                     } else if (Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)) {
                         String fallDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;D)V";
                         String tickDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V";

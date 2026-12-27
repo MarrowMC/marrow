@@ -1944,6 +1944,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_il_ok, ".WorldRead, .WorldWrite", ".ItemLost", "namespace demo\npub fn on_item_lost(_ev: marrow.ItemLostEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
         assert check_mod_dir_manifest_hooks(d_il_ok) is .Ok
 
+        // 9f10. .AnimalBreed (server) requires .WorldWrite, 1-arg signature, and server-scoped services.
+        let d_ab_nc: str = pjoin(base, "ab-nocap")
+        mpf_write_case(d_ab_nc, ".WorldRead", ".AnimalBreed", "namespace demo\npub fn on_animal_breed(_ev: marrow.AnimalBreedEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_ab_nc) is .Err
+        let d_ab_ar: str = pjoin(base, "ab-arity")
+        mpf_write_case(d_ab_ar, ".WorldWrite", ".AnimalBreed", "namespace demo\npub fn on_animal_breed() {}\n")
+        assert check_mod_dir_manifest_hooks(d_ab_ar) is .Err
+        let d_ab_ui: str = pjoin(base, "ab-ui")
+        mpf_write_case(d_ab_ui, ".WorldWrite, .Hud", ".AnimalBreed", "namespace demo\npub fn on_animal_breed(_ev: marrow.AnimalBreedEvent) needs { marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_ab_ui) is .Err
+        let d_ab_ok: str = pjoin(base, "ab-ok")
+        mpf_write_case(d_ab_ok, ".WorldRead, .WorldWrite", ".AnimalBreed", "namespace demo\npub fn on_animal_breed(_ev: marrow.AnimalBreedEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_ab_ok) is .Ok
+
         // 9g. .AudioTick validates on_audio_tick(dt_ms: u32) and restricts needs to Core/Audio/Mic/Net.
         let d_at_miss: str = pjoin(base, "at-miss")
         mpf_write_case(d_at_miss, ".Audio", ".AudioTick", "namespace demo\n")

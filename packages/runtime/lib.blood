@@ -8607,6 +8607,11 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.item_lost_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_ANIMAL_BREED {
+        match marrow.decode_animal_breed_event(mbox) {
+            .Some(ev) => .Some(marrow.animal_breed_event_context(ev)),
+            .None => .None,
+        }
     } else if ext_id == wire.EXT_HOOK_ID_MONSTER_PREVENTS_REST {
         match marrow.decode_monster_rest_event(mbox) {
             .Some(ev) => .Some(marrow.monster_rest_event_context(ev)),

@@ -1818,7 +1818,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 31u64
+pub const EXT_HOOK_COUNT: u64 = 32u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1913,6 +1913,9 @@ pub const EXT_HOOK_ID_MONSTER_PREVENTS_REST: u32 = 30u32
 /// 1-based extended hook ID for server-side `.BlockRandomTick` (`on_block_random_tick`).
 pub const EXT_HOOK_ID_BLOCK_RANDOM_TICK: u32 = 31u32
 
+/// 1-based extended hook ID for server-side cancellable `.AnimalBreed` (`on_animal_breed`).
+pub const EXT_HOOK_ID_ANIMAL_BREED: u32 = 32u32
+
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
 
@@ -2005,6 +2008,9 @@ pub const EXT_HOOK_MONSTER_PREVENTS_REST: u64 = 1u64 << 29u64
 
 /// Extended hook subscription bit (`30`) for server-side `.BlockRandomTick` (`on_block_random_tick`).
 pub const EXT_HOOK_BLOCK_RANDOM_TICK: u64 = 1u64 << 30u64
+
+/// Extended hook subscription bit (`31`) for server-side cancellable `.AnimalBreed` (`on_animal_breed`).
+pub const EXT_HOOK_ANIMAL_BREED: u64 = 1u64 << 31u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2237,6 +2243,13 @@ pub const MONSTER_REST_VERSION: u16 = 1u16
 pub const MONSTER_REST_BYTES: u64 = 24u64
 /// Byte offset of the chained `prevents: u8` (`0` or `1`) field inside an `MMR1` payload.
 pub const MONSTER_REST_PREVENTS_OFF: u64 = 6u64
+
+/// Little-endian FourCC magic (`"MAB1"`) for `.AnimalBreed` mailbox payloads.
+pub const ANIMAL_BREED_MAGIC: u32 = 0x3142_414Du32
+/// Wire format version for `MAB1` `.AnimalBreed` mailbox payloads.
+pub const ANIMAL_BREED_VERSION: u16 = 1u16
+/// Fixed little-endian byte size of one `MAB1` payload (`<= PLAYER_LIFE_BYTES`).
+pub const ANIMAL_BREED_BYTES: u64 = 40u64
 
 /// Little-endian FourCC magic (`"MBR1"`) for `.BlockRandomTick` mailbox payloads.
 pub const BLOCK_RANDOM_TICK_MAGIC: u32 = 0x3152_424Du32

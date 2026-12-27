@@ -518,6 +518,7 @@ public final class Mc264Hooks {
     public static final String CLS_TRIP_WIRE_BLOCK = "net/minecraft/world/level/block/TripWireBlock";
     public static final String CLS_MATCH_TOOL = "net/minecraft/world/level/storage/loot/predicates/MatchTool";
     public static final String CLS_SERVER_EXPLOSION = "net/minecraft/world/level/ServerExplosion";
+    public static final String CLS_ANIMAL = "net/minecraft/world/entity/animal/Animal";
     public static final String CLS_POI_TYPES = "net/minecraft/world/entity/ai/village/poi/PoiTypes";
     public static final String CLS_GIVE_GIFT_TO_HERO = "net/minecraft/world/entity/ai/behavior/GiveGiftToHero";
     public static final String CLS_TOOLTIP_FLAG = "net/minecraft/world/item/TooltipFlag";
@@ -3319,6 +3320,27 @@ public final class Mc264Hooks {
                 EXPLOSION_ANIMAL_OPS, "onExplodeExit",
                 "(Lnet/minecraft/world/level/ServerExplosion;)V",
                 Arg.THIS)
+        )),
+        // .AnimalBreed: inspect/edit/cancel a newly bred AgeableMob before finalizeSpawnChildFromBreeding & addFreshEntityWithPassengers.
+        Map.entry(CLS_ANIMAL, List.of(
+            Hook.redirectInvoke(
+                "spawnChildFromBreeding",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/animal/Animal;)V",
+                InvokeMatch.first(
+                    CLS_ANIMAL,
+                    "finalizeSpawnChildFromBreeding",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/animal/Animal;Lnet/minecraft/world/entity/AgeableMob;)V"),
+                EXPLOSION_ANIMAL_OPS, "onFinalizeSpawnChildFromBreeding",
+                "(Lnet/minecraft/world/entity/animal/Animal;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/animal/Animal;Lnet/minecraft/world/entity/AgeableMob;)V"),
+            Hook.redirectInvoke(
+                "spawnChildFromBreeding",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/animal/Animal;)V",
+                InvokeMatch.first(
+                    "net/minecraft/server/level/ServerLevel",
+                    "addFreshEntityWithPassengers",
+                    "(Lnet/minecraft/world/entity/Entity;)V"),
+                EXPLOSION_ANIMAL_OPS, "onAddBredChild",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;)V")
         )),
         // MEXT/MPOI zero-reflection PoiTypes.TYPE_BY_STATE lookup.
         Map.entry(CLS_POI_TYPES, List.of(

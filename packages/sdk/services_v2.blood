@@ -498,6 +498,9 @@ pub const HOOK_ID_MONSTER_PREVENTS_REST: u16 = 1030u16
 /// Extended hook identifier of `.BlockRandomTick` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_BLOCK_RANDOM_TICK`) stored in `EventContext.hook_id`.
 /// Fires on the server inside `ServerLevel.tickChunk` before `BlockState.randomTick` for blocks watched by the calling slot via `WorldWrite.random_tick_watch` (after passing `set_random_tick_rate`). Call `Core.cancel_event()` to skip `randomTick`.
 pub const HOOK_ID_BLOCK_RANDOM_TICK: u16 = 1031u16
+/// Extended hook identifier of `.AnimalBreed` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_ANIMAL_BREED`) stored in `EventContext.hook_id`.
+/// Fires on the server inside `Animal.spawnChildFromBreeding` after the baby is created, marked baby, and snapped to `parent_a`, before `finalizeSpawnChildFromBreeding` and `addFreshEntityWithPassengers`. Cancellable via `Core.cancel_event()`.
+pub const HOOK_ID_ANIMAL_BREED: u16 = 1032u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).

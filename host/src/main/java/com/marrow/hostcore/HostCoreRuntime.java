@@ -807,6 +807,14 @@ public final class HostCoreRuntime {
     public static final int BLOCK_RANDOM_TICK_VERSION = 1;
     /** Fixed byte size of one {@code MBR1} mailbox payload. */
     public static final int BLOCK_RANDOM_TICK_BYTES = 40;
+    /** 1-based extended hook ID for server-side cancellable {@code .AnimalBreed} ({@code on_animal_breed}). */
+    public static final int EXT_HOOK_ID_ANIMAL_BREED = 32;
+    /** Little-endian {@code "MAB1"} magic for {@code .AnimalBreed} mailbox payloads (40 B). */
+    public static final int ANIMAL_BREED_MAGIC = 0x3142_414D;
+    /** Wire format version for {@code MAB1} mailbox payloads. */
+    public static final int ANIMAL_BREED_VERSION = 1;
+    /** Fixed byte size of one {@code MAB1} mailbox payload ({@code 40} bytes). */
+    public static final int ANIMAL_BREED_BYTES = 40;
     /** Little-endian {@code "MMR1"} magic for {@code .MonsterPreventsRest} mailbox payloads (24 B). */
     public static final int MONSTER_REST_MAGIC = 0x3152_4D4D;
     /** Wire format version for {@code MMR1} mailbox payloads. */
@@ -8255,7 +8263,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_BLOCK_BREAK_COMMITTED
             || id == EXT_HOOK_ID_ITEM_LOST
             || id == EXT_HOOK_ID_MONSTER_PREVENTS_REST
-            || id == EXT_HOOK_ID_BLOCK_RANDOM_TICK;
+            || id == EXT_HOOK_ID_BLOCK_RANDOM_TICK
+            || id == EXT_HOOK_ID_ANIMAL_BREED;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -10780,6 +10789,59 @@ public final class HostCoreRuntime {
         if (dispatched) {
             drainServerCommandsForActor(playerActorId);
         }
+    }
+
+    /**
+     * Dispatches the cancellable server-side {@code .AnimalBreed} extended hook
+     * ({@link #EXT_HOOK_ID_ANIMAL_BREED}, {@code MAB1}, 40 B) inside
+     * {@code Animal.spawnChildFromBreeding} after the baby is created, marked baby, and snapped to
+     * {@code parentA}, before {@code finalizeSpawnChildFromBreeding} and
+     * {@code addFreshEntityWithPassengers}. Saves and restores the 40-byte mailbox slice in
+     * {@code finally} with zero allocation and skips re-entrant native dispatches. Returns
+     * {@code true} when a subscribed mod called {@code Core.cancel_event()}.
+     */
+    public boolean dispatchAnimalBreed(
+        long parentABits, long parentBBits, long babyBits, int playerId, long actorBits
+    ) {
+        if (parentABits == 0L || parentBBits == 0L || babyBits == 0L
+            || shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_ANIMAL_BREED)) {
+            return false;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_ANIMAL_BREED", EXT_HOOK_ACTIVE_BIT)) {
+            return false;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        int out;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_ANIMAL_BREED)) {
+                return false;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            try {
+                frame.putInt(base, ANIMAL_BREED_MAGIC);
+                frame.putShort(base + 4L, (short) ANIMAL_BREED_VERSION);
+                frame.putShort(base + 6L, (short) 0);
+                frame.putInt(base + 8L, playerId);
+                frame.putInt(base + 12L, 0);
+                frame.putLong(base + 16L, parentABits);
+                frame.putLong(base + 24L, parentBBits);
+                frame.putLong(base + 32L, babyBits);
+                out = dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_ANIMAL_BREED);
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+            }
+        }
+        drainServerCommandsForActor(actorBits);
+        return out > 0 && (out & HostAbi.OUT_CANCEL_EVENT) != 0;
     }
 
     /**

@@ -39,10 +39,12 @@ public final class Mc264PillarPPr4Test {
         testEntityNavigationContract();
         testTradePricesContract();
         testVillagerOffersContract();
+        testAnimalBreedContract();
         if (hasRuntimeCp()) {
             EntityNavBootstrapChecks.run();
             TradePricesBootstrapChecks.run();
             VillagerOffersBootstrapChecks.run();
+            AnimalBreedBootstrapChecks.run();
         }
         testFireworkBurstGuardsAndBudgets();
         if (hasBootstrapRuntimeDeps()) {
@@ -1245,6 +1247,193 @@ public final class Mc264PillarPPr4Test {
                     byte[] rolled = Mc264VillagerPoi.encodeOffersSnbt(reloadable, scratch);
                     check(rolled != null && Mc264VillagerPoi.decodeOffersSnbt(reloadable, rolled, 0, rolled.length) != null,
                         "i1394/bs: rolled offers round-trip");
+                }
+            }
+        }
+    }
+
+    private static void testAnimalBreedContract() {
+        checkEq(32, com.marrow.hostcore.HostCoreRuntime.EXT_HOOK_ID_ANIMAL_BREED, "i1519: ext hook 32");
+        checkEq(6000, Mc264ExplosionAnimalOps.BREED_COOLDOWN_TICKS, "i1519: cooldown 6000");
+        check(Mc264ExplosionAnimalOps.findActiveBreedBaby(0) == null, "i1519: find 0 null");
+        check(Mc264ExplosionAnimalOps.findActiveBreedBaby(42) == null, "i1519: find outside null");
+        check(!Mc264ExplosionAnimalOps.isActiveBreedBaby(null), "i1519: isActive null false");
+        checkEq(0, Mc264ExplosionAnimalOps.ensureEntityId(null, null), "i1519: ensure null 0");
+        Mc264ExplosionAnimalOps.handleFinalizeSpawnChildFromBreeding(null, null, null, null, null);
+        Mc264ExplosionAnimalOps.onAddBredChild(null, null);
+    }
+
+    /** Lazy full-runtime checks for #1519 (.AnimalBreed) against real bootstrapped Minecraft 26.4.1 classes. */
+    private static final class AnimalBreedBootstrapChecks {
+        private static void setField(Object obj, Class<?> cls, String name, Object val) throws Exception {
+            var f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(obj, val);
+        }
+
+        private static Class<?> defineSpyAnimal() throws Exception {
+            var desc = java.lang.constant.ClassDesc.of("com.marrow.mc264.I1519SpyAnimal");
+            var superDesc = java.lang.constant.ClassDesc.of("net.minecraft.world.entity.animal.cow.Cow");
+            var spDesc = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer");
+            var cdInt = java.lang.constant.ConstantDescs.CD_int;
+            byte[] bytes = java.lang.classfile.ClassFile.of().build(desc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(superDesc);
+                cb.withField("testCause", spDesc, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withField("finalizeCalls", cdInt, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withField("lastAge", cdInt, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withField("resetLoveCalls", cdInt, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withMethodBody("getLoveCause",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("()Lnet/minecraft/server/level/ServerPlayer;"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).getfield(desc, "testCause", spDesc).areturn());
+                cb.withMethodBody("finalizeSpawnChildFromBreeding",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor(
+                        "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/animal/Animal;Lnet/minecraft/world/entity/AgeableMob;)V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).dup().getfield(desc, "finalizeCalls", cdInt).iconst_1().iadd()
+                        .putfield(desc, "finalizeCalls", cdInt).return_());
+                cb.withMethodBody("setAge",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("(I)V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).iload(1).putfield(desc, "lastAge", cdInt).return_());
+                cb.withMethodBody("resetLove",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("()V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).dup().getfield(desc, "resetLoveCalls", cdInt).iconst_1().iadd()
+                        .putfield(desc, "resetLoveCalls", cdInt).return_());
+            });
+            return java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+        }
+
+        private static Class<?> defineSpyLevel() throws Exception {
+            var desc = java.lang.constant.ClassDesc.of("com.marrow.mc264.I1519SpyLevel");
+            var superDesc = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerLevel");
+            var cdInt = java.lang.constant.ConstantDescs.CD_int;
+            byte[] bytes = java.lang.classfile.ClassFile.of().build(desc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(superDesc);
+                cb.withField("addedCalls", cdInt, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withMethodBody("getNextEntityId", java.lang.constant.MethodTypeDesc.ofDescriptor("()I"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC, c -> c.sipush(2003).ireturn());
+                cb.withMethodBody("addFreshEntityWithPassengers",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/Entity;)V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).dup().getfield(desc, "addedCalls", cdInt).iconst_1().iadd()
+                        .putfield(desc, "addedCalls", cdInt).return_());
+            });
+            return java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+        }
+
+        static void run() {
+            try { runChecked(); } catch (Exception ex) { throw new AssertionError("i1519: bootstrap failed", ex); }
+        }
+
+        private static void runChecked() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            var uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = uc.getMethod("allocateInstance", Class.class);
+
+            var srv = (net.minecraft.server.dedicated.DedicatedServer)
+                alloc.invoke(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+            setField(srv, net.minecraft.server.MinecraftServer.class, "levels", java.util.Map.of());
+
+            Class<?> slCls = defineSpyLevel();
+            var sl = (net.minecraft.server.level.ServerLevel) alloc.invoke(unsafe, slCls);
+            setField(sl, net.minecraft.server.level.ServerLevel.class, "server", srv);
+            setField(sl, net.minecraft.world.level.Level.class, "isClientSide", false);
+
+            Class<?> aCls = defineSpyAnimal();
+            var pa = (net.minecraft.world.entity.animal.Animal) alloc.invoke(unsafe, aCls);
+            var pb = (net.minecraft.world.entity.animal.Animal) alloc.invoke(unsafe, aCls);
+            var baby = (net.minecraft.world.entity.animal.Animal) alloc.invoke(unsafe, aCls);
+            pa.setId(1001);
+            pb.setId(1002);
+            // Leave baby.id == 0 (unassigned) to verify ensureEntityId assigns via ServerLevel.getNextEntityId()!
+            boolean threw = false;
+            try { baby.getId(); } catch (IllegalStateException expected) { threw = true; }
+            check(threw, "i1519/bs: unassigned baby.getId() throws in 26.4.1");
+
+            var sp = (net.minecraft.server.level.ServerPlayer)
+                alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            sp.setId(55);
+            // Only parentB has loveCause -> verifies fallback to parentB.getLoveCause().
+            aCls.getField("testCause").set(pb, sp);
+
+            var tmp = java.nio.file.Files.createTempDirectory("marrow-i1519-");
+            var stub = new StubTradeBackend(com.marrow.hostcore.NativeBackend.create());
+            var rt = new com.marrow.hostcore.HostCoreRuntime(stub, tmp, com.marrow.hostcore.HostAbi.MC_26_4_1, true, false, true);
+            try {
+                check(rt.init(0L), "i1519/bs: rt init");
+                var ad = new Mc264Adapter(rt);
+                long abBit = com.marrow.hostcore.HostCoreRuntime.extHookBit(com.marrow.hostcore.HostCoreRuntime.EXT_HOOK_ID_ANIMAL_BREED);
+                long word = com.marrow.hostcore.HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | com.marrow.hostcore.HostCoreRuntime.EXT_HOOK_ID_ANIMAL_BREED;
+                int[] calls = { 0 };
+                boolean[] cancel = { false };
+                int[] seenPid = { -1 };
+                stub.onDispatch = hb -> {
+                    if (hb != word) return 0;
+                    calls[0]++;
+                    long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                    seenPid[0] = rt.hostFrame().getInt(base + 8L);
+                    long babyBits = rt.hostFrame().getLong(base + 32L);
+                    int babyId = (int) babyBits;
+                    check(babyId != 0, "i1519/bs: baby assigned non-zero id");
+                    check(ad.resolveTargetEntity(srv, babyBits, babyId) == baby, "i1519/bs: baby resolvable during hook");
+                    check(Mc264ExplosionAnimalOps.isActiveBreedBaby(baby), "i1519/bs: isActiveBreedBaby true");
+                    return cancel[0] ? com.marrow.hostcore.HostAbi.OUT_CANCEL_EVENT : 0;
+                };
+
+                // 1. Unsubscribed fast path: finalize + add run, no dispatch.
+                Mc264ExplosionAnimalOps.handleFinalizeSpawnChildFromBreeding(ad, pa, sl, pb, baby);
+                Mc264ExplosionAnimalOps.onAddBredChild(sl, baby);
+                checkEq(0, calls[0], "i1519/bs: unsub no dispatch");
+                checkEq(1, aCls.getField("finalizeCalls").getInt(pa), "i1519/bs: unsub finalized");
+                checkEq(1, slCls.getField("addedCalls").getInt(sl), "i1519/bs: unsub added");
+
+                // 2. Subscribed, allowed: baby gets ID, resolvable inside hook, cleared after, finalize + add run.
+                rt.hostFrame().putLong(com.marrow.hostcore.HostAbi.HF_ACTIVE_HOOKS_MASK,
+                    com.marrow.hostcore.HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                rt.extHooksMaskRegion().storeLongRelease(0L, abBit);
+                rt.syncHooksMask();
+                Mc264ExplosionAnimalOps.handleFinalizeSpawnChildFromBreeding(ad, pa, sl, pb, baby);
+                Mc264ExplosionAnimalOps.onAddBredChild(sl, baby);
+                checkEq(1, calls[0], "i1519/bs: allow dispatched");
+                checkEq(55, seenPid[0], "i1519/bs: player_id from parentB fallback");
+                checkEq(2, aCls.getField("finalizeCalls").getInt(pa), "i1519/bs: allow finalized");
+                checkEq(2, slCls.getField("addedCalls").getInt(sl), "i1519/bs: allow added");
+                check(!Mc264ExplosionAnimalOps.isActiveBreedBaby(baby), "i1519/bs: cleared after allow");
+                check(Mc264ExplosionAnimalOps.findActiveBreedBaby(baby.getId()) == null, "i1519/bs: find null after allow");
+
+                // 3. Subscribed, cancelled, no loveCause -> player_id=0, cooldown=6000, love reset, finalize & add skipped.
+                aCls.getField("testCause").set(pb, null);
+                cancel[0] = true;
+                Mc264ExplosionAnimalOps.handleFinalizeSpawnChildFromBreeding(ad, pa, sl, pb, baby);
+                Mc264ExplosionAnimalOps.onAddBredChild(sl, baby);
+                checkEq(2, calls[0], "i1519/bs: cancel dispatched");
+                checkEq(0, seenPid[0], "i1519/bs: player_id 0 when nobody fed");
+                checkEq(2, aCls.getField("finalizeCalls").getInt(pa), "i1519/bs: cancel skipped finalize");
+                checkEq(2, slCls.getField("addedCalls").getInt(sl), "i1519/bs: cancel skipped add");
+                checkEq(6000, aCls.getField("lastAge").getInt(pa), "i1519/bs: pa cooldown 6000");
+                checkEq(6000, aCls.getField("lastAge").getInt(pb), "i1519/bs: pb cooldown 6000");
+                checkEq(1, aCls.getField("resetLoveCalls").getInt(pa), "i1519/bs: pa resetLove");
+                checkEq(1, aCls.getField("resetLoveCalls").getInt(pb), "i1519/bs: pb resetLove");
+                check(Mc264ExplosionAnimalOps.findActiveBreedBaby(baby.getId()) == null, "i1519/bs: find null after cancel");
+
+                // Subsequent non-cancelled add is NOT swallowed.
+                Mc264ExplosionAnimalOps.onAddBredChild(sl, baby);
+                checkEq(3, slCls.getField("addedCalls").getInt(sl), "i1519/bs: cancelled flag cleared");
+            } finally {
+                rt.shutdown();
+                try (var walk = java.nio.file.Files.walk(tmp)) {
+                    walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try { java.nio.file.Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
+                    });
                 }
             }
         }

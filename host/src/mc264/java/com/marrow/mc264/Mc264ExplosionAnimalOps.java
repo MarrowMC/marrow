@@ -702,4 +702,157 @@ public final class Mc264ExplosionAnimalOps {
     static int activePanicCount() {
         return ACTIVE_PANICS.size();
     }
+
+    // ---- .AnimalBreed (EXT_HOOK_ID_ANIMAL_BREED = 32) ----
+
+    /** Vanilla parent breeding cooldown in ticks (matches {@code Animal.finalizeSpawnChildFromBreeding}). */
+    static final int BREED_COOLDOWN_TICKS = 6000;
+
+    private static final ThreadLocal<Entity> ACTIVE_BREED_BABY = new ThreadLocal<>();
+    private static final ThreadLocal<Entity> CANCELLED_BREED_BABY = new ThreadLocal<>();
+    private static volatile int activeBreedDepth;
+    private static volatile int cancelledBreedPending;
+
+    /**
+     * Returns the currently scoped, not-yet-added {@code .AnimalBreed} baby when {@code mcId}
+     * matches its assigned entity ID, or {@code null} outside {@code on_animal_breed}.
+     */
+    static Entity findActiveBreedBaby(int mcId) {
+        if (activeBreedDepth == 0 || mcId == 0) {
+            return null;
+        }
+        Entity e = ACTIVE_BREED_BABY.get();
+        if (e == null || e.isRemoved()) {
+            return null;
+        }
+        try {
+            return e.getId() == mcId ? e : null;
+        } catch (IllegalStateException unassigned) {
+            return null;
+        }
+    }
+
+    /** Returns {@code true} when {@code e} is the active, not-yet-added {@code .AnimalBreed} baby on this thread. */
+    static boolean isActiveBreedBaby(Entity e) {
+        return activeBreedDepth != 0 && e != null && ACTIVE_BREED_BABY.get() == e;
+    }
+
+    /**
+     * Returns {@code e.getId()}, assigning a fresh ID from {@link ServerLevel#getNextEntityId()}
+     * if {@code e} has not yet been assigned one (in {@code 26.4.1}, {@code Entity.getId()} throws
+     * {@link IllegalStateException} when {@code id == 0}).
+     */
+    static int ensureEntityId(ServerLevel level, Entity e) {
+        if (e == null) {
+            return 0;
+        }
+        try {
+            return e.getId();
+        } catch (IllegalStateException unassigned) {
+            if (level == null) {
+                return 0;
+            }
+            int next = level.getNextEntityId();
+            if (next != 0) {
+                e.setId(next);
+            }
+            return next;
+        }
+    }
+
+    /**
+     * Redirect target for {@code Animal.finalizeSpawnChildFromBreeding} inside
+     * {@code Animal.spawnChildFromBreeding}.
+     */
+    public static void onFinalizeSpawnChildFromBreeding(
+        Animal parentA, ServerLevel level, Animal parentB, AgeableMob baby
+    ) {
+        handleFinalizeSpawnChildFromBreeding(Mc264Adapter.activeAdapter(), parentA, level, parentB, baby);
+    }
+
+    /** Package-private entry point for {@link #onFinalizeSpawnChildFromBreeding} (testable with an explicit adapter). */
+    static void handleFinalizeSpawnChildFromBreeding(
+        Mc264Adapter ad, Animal parentA, ServerLevel level, Animal parentB, AgeableMob baby
+    ) {
+        if (parentA == null) {
+            return;
+        }
+        HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ANIMAL_BREED)
+            || level == null || parentB == null || baby == null || baby.isRemoved()
+            || ad.isServerStoppingOrStopped()) {
+            parentA.finalizeSpawnChildFromBreeding(level, parentB, baby);
+            return;
+        }
+        MinecraftServer srv = level.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            parentA.finalizeSpawnChildFromBreeding(level, parentB, baby);
+            return;
+        }
+        int idA = ensureEntityId(level, parentA);
+        int idB = ensureEntityId(level, parentB);
+        int idBaby = ensureEntityId(level, baby);
+        if (idA == 0 || idB == 0 || idBaby == 0) {
+            parentA.finalizeSpawnChildFromBreeding(level, parentB, baby);
+            return;
+        }
+        ServerPlayer cause = parentA.getLoveCause();
+        if (cause == null) {
+            cause = parentB.getLoveCause();
+        }
+        int playerId = 0;
+        if (cause != null && !cause.isRemoved() && !Mc264FakePlayer.isSyntheticPlayer(cause)) {
+            playerId = ensureEntityId(level, cause);
+            if (playerId != 0) {
+                Mc264Adapter.refreshActingPlayer(cause);
+            }
+        }
+        long bitsA = Mc264Adapter.liveEntityId(idA);
+        long bitsB = Mc264Adapter.liveEntityId(idB);
+        long bitsBaby = Mc264Adapter.liveEntityId(idBaby);
+        long actorBits = playerId != 0 ? Mc264Adapter.liveEntityId(playerId) : bitsA;
+
+        Entity prev = ACTIVE_BREED_BABY.get();
+        ACTIVE_BREED_BABY.set(baby);
+        activeBreedDepth++;
+        boolean cancelled;
+        try {
+            cancelled = rt.dispatchAnimalBreed(bitsA, bitsB, bitsBaby, playerId, actorBits);
+        } finally {
+            activeBreedDepth--;
+            if (prev != null) {
+                ACTIVE_BREED_BABY.set(prev);
+            } else {
+                ACTIVE_BREED_BABY.remove();
+            }
+        }
+        if (cancelled) {
+            // Keep parents on cooldown and out of love so they do not retry next tick,
+            // while skipping finalizeSpawnChildFromBreeding (no XP orb, hearts, stat, or advancement).
+            parentA.setAge(BREED_COOLDOWN_TICKS);
+            parentB.setAge(BREED_COOLDOWN_TICKS);
+            parentA.resetLove();
+            parentB.resetLove();
+            CANCELLED_BREED_BABY.set(baby);
+            cancelledBreedPending++;
+            return;
+        }
+        parentA.finalizeSpawnChildFromBreeding(level, parentB, baby);
+    }
+
+    /**
+     * Redirect target for {@code ServerLevel.addFreshEntityWithPassengers} inside
+     * {@code Animal.spawnChildFromBreeding}. Skips adding {@code baby} when {@code .AnimalBreed}
+     * cancelled it.
+     */
+    public static void onAddBredChild(ServerLevel level, Entity baby) {
+        if (cancelledBreedPending != 0 && baby != null && CANCELLED_BREED_BABY.get() == baby) {
+            CANCELLED_BREED_BABY.remove();
+            cancelledBreedPending--;
+            return;
+        }
+        if (level != null && baby != null) {
+            level.addFreshEntityWithPassengers(baby);
+        }
+    }
 }

@@ -363,7 +363,7 @@ public final class Mc264EntityControl {
         boolean ok = applyEntityMergeNbt(
             e, sl, sl.registryAccess(), in, CombatEntityCodec.ENTITY_MERGE_NBT_HDR_BYTES, snbtLen
         );
-        if (ok) {
+        if (ok && !Mc264ExplosionAnimalOps.isActiveBreedBaby(e)) {
             adapter.refreshServerEntityExtras(e, srv.getTickCount());
             HostCoreRuntime rt = adapter.runtime();
             if (rt != null && rt.isEntityMirrorActive()) {

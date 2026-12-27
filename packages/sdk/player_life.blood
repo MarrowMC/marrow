@@ -1109,3 +1109,91 @@ pub fn sim_raise_monster_prevents_rest(
         st.event_cancelled = false
     })
 }
+
+/// Fixed little-endian byte size of one `MAB1` `.AnimalBreed` mailbox payload (`40` bytes).
+pub const ANIMAL_BREED_BYTES: u64 = wire.ANIMAL_BREED_BYTES
+
+/// Typed server-side event passed to `pub fn on_animal_breed(ev: marrow.AnimalBreedEvent)`.
+///
+/// Fired on the server thread inside `Animal.spawnChildFromBreeding` after Minecraft creates the
+/// `AgeableMob` offspring, calls `setBaby(true)`, and snaps it to `parent_a`'s position, and
+/// right before `finalizeSpawnChildFromBreeding` and `ServerLevel.addFreshEntityWithPassengers`.
+/// During the callback, `ev.baby` is scoped-registered with the host's entity resolver so
+/// `WorldRead.entity_save_nbt`, `WorldWrite.entity_merge_nbt`, and other entity-ID ops can inspect
+/// or edit the baby before it enters the world (and before the `bred_animals` advancement fires).
+/// Calling `Core.cancel_event()` prevents the baby from entering the world and skips
+/// `finalizeSpawnChildFromBreeding` (no breeding XP orb, heart burst, stat, or advancement), while
+/// still setting both parents' age to `6000` and resetting their love so they do not retry next
+/// tick. Note: egg-laying overrides such as `Frog` and `Sniffer` do not create a baby entity here.
+@derive(Copy, Eq)
+pub struct AnimalBreedEvent {
+    /// First parent `Animal` (`this` in `Animal.spawnChildFromBreeding`).
+    pub parent_a: ai.EntityId
+    /// Second parent `Animal` (partner passed to `Animal.spawnChildFromBreeding`).
+    pub parent_b: ai.EntityId
+    /// Newly created `AgeableMob` offspring, not yet added to the world.
+    pub baby: ai.EntityId
+    /// Numeric entity ID of the `ServerPlayer` who fed `parent_a` (else `parent_b`), or `0` when nobody fed them (or synthetic).
+    pub player_id: u32
+}
+
+/// Encodes `ev` as a 40-byte little-endian `MAB1` `.AnimalBreed` mailbox payload.
+/// Returns `false` without writing when `out.len() < ANIMAL_BREED_BYTES`.
+@budget(max_heap_allocs: 0)
+pub fn encode_animal_breed_event(mut out: [u8], ev: AnimalBreedEvent) -> bool {
+    if out.len() < ANIMAL_BREED_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.ANIMAL_BREED_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.ANIMAL_BREED_VERSION)
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    wire.put_u32_le(mut out, 8u64, ev.player_id)
+    wire.put_u32_le(mut out, 12u64, 0u32)
+    wire.put_u64_le(mut out, 16u64, ev.parent_a.bits)
+    wire.put_u64_le(mut out, 24u64, ev.parent_b.bits)
+    wire.put_u64_le(mut out, 32u64, ev.baby.bits)
+    true
+}
+
+/// Decodes and validates a 40-byte little-endian `MAB1` `.AnimalBreed` mailbox payload.
+/// Returns `.None` on truncated input, wrong magic or version, or non-zero reserved bytes.
+@budget(max_heap_allocs: 0)
+pub fn decode_animal_breed_event(src: [u8]) -> Option<AnimalBreedEvent> {
+    if src.len() < ANIMAL_BREED_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.ANIMAL_BREED_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.ANIMAL_BREED_VERSION
+        || wire.get_u16_le(src, 6u64) != 0u16
+        || wire.get_u32_le(src, 12u64) != 0u32
+    {
+        return .None
+    }
+    .Some(AnimalBreedEvent {
+        parent_a: ai.EntityId { bits: wire.get_u64_le(src, 16u64) }
+        parent_b: ai.EntityId { bits: wire.get_u64_le(src, 24u64) }
+        baby: ai.EntityId { bits: wire.get_u64_le(src, 32u64) }
+        player_id: wire.get_u32_le(src, 8u64)
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_animal_breed` runs.
+@budget(max_heap_allocs: 0)
+pub fn animal_breed_event_context(ev: AnimalBreedEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_ANIMAL_BREED
+    ctx.player_id = ev.player_id
+    ctx
+}
+
+/// Installs a simulated `.AnimalBreed` `EventContext` on `SimHost` and clears `event_cancelled`.
+pub fn sim_raise_animal_breed(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: AnimalBreedEvent,
+) {
+    let next_ev: EventContext = animal_breed_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}
