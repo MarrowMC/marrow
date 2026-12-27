@@ -29,12 +29,14 @@ import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.animal.golem.SnowGolem;
 import net.minecraft.world.entity.ai.goal.BreakDoorGoal;
 import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.MapItem;
@@ -5092,6 +5094,25 @@ public final class Mc264ServerPolicy {
             return false;
         }
         return !isMobGriefCancelled(enderman, level, pos, carriedState, ServerPolicyCodec.MOB_GRIEF_PLACE);
+    }
+
+    /**
+     * {@code redirectInvoke} on {@code BlockState.canSurvive} in {@code SnowGolem.aiStep}.
+     * Fires {@code .MobGrief} with {@link ServerPolicyCodec#MOB_GRIEF_PLACE} only after vanilla's
+     * {@code MOB_GRIEFING}, {@code isAir()}, and {@code canSurvive()} checks pass. Returning
+     * {@code false} skips both {@code Level.setBlockAndUpdate} and the {@code GameEvent.BLOCK_PLACE}
+     * emission immediately after it.
+     */
+    public static boolean onSnowGolemCanPlaceSnow(
+        BlockState snowState, LevelReader level, BlockPos pos, SnowGolem golem
+    ) {
+        if (snowState == null || level == null || pos == null || !snowState.canSurvive(level, pos)) {
+            return false;
+        }
+        if (!hasAnyMobGriefWatch || !(level instanceof Level lvl)) {
+            return true;
+        }
+        return !isMobGriefCancelled(golem, lvl, pos, snowState, ServerPolicyCodec.MOB_GRIEF_PLACE);
     }
 
     /** {@code redirectInvoke} on {@code BreakDoorGoal.isValidDifficulty} in {@code BreakDoorGoal.tick}. */

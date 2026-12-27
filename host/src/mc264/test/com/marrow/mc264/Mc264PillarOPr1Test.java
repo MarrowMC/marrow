@@ -4305,8 +4305,19 @@ public final class Mc264PillarOPr1Test {
             }
             check(!Mc264ServerPolicy.setMobGriefWatch(7, 88888L, true), "i1642: global cap 1024 enforced");
             check(!Mc264ServerPolicy.isMobGriefCancelled(null, null, null, null, 0), "i1642: null mob safe");
+            check(!Mc264ServerPolicy.onSnowGolemCanPlaceSnow(null, null, null, null), "i1872: null snow golem args safe");
             Mc264ServerPolicy.reset();
             check(!Mc264ServerPolicy.hasAnyMobGriefWatch(), "i1642: inactive after reset");
+            // #1872: SnowGolem watch uses the same per-slot mob_grief_watch table and idle fast path.
+            long snowGolemHash = com.marrow.hostcore.Xxh64.hash("minecraft:snow_golem");
+            check(!Mc264ServerPolicy.isMobGriefWatched(snowGolemHash), "i1872: snow_golem initially unwatched");
+            check(Mc264ServerPolicy.setMobGriefWatch(1, snowGolemHash, true), "i1872: watch snow_golem");
+            check(Mc264ServerPolicy.hasAnyMobGriefWatch(), "i1872: active for snow_golem");
+            check(Mc264ServerPolicy.isMobGriefWatched(snowGolemHash), "i1872: snow_golem watched");
+            check(!Mc264ServerPolicy.isMobGriefWatched(ender), "i1872: enderman not watched");
+            check(!Mc264ServerPolicy.onSnowGolemCanPlaceSnow(null, null, null, null), "i1872: null args safe while watched");
+            Mc264ServerPolicy.reset();
+            check(!Mc264ServerPolicy.hasAnyMobGriefWatch(), "i1872: inactive after snow_golem reset");
 
             // Bounds: 1024/slot, 4096 global.
             for (int s = 0; s < 4; s++) {

@@ -10193,6 +10193,12 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL, true), "server targets EndermanTakeBlockGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL, true), "server targets EndermanLeaveBlockGoal");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SNOW_GOLEM, true), "i1872: server targets SnowGolem");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SNOW_GOLEM, true, false, false).stream()
+            .anyMatch(h -> "aiStep".equals(h.methodName())
+                && "onSnowGolemCanPlaceSnow".equals(h.targetName())
+                && "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/animal/golem/SnowGolem;)Z".equals(h.targetDesc())),
+            "i1872: SnowGolem.aiStep hooks onSnowGolemCanPlaceSnow on dedicated server");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BREAK_DOOR_GOAL, true), "server targets BreakDoorGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_REMOVE_BLOCK_GOAL, true), "server targets RemoveBlockGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PROJECTILE, true), "server targets Projectile");
@@ -12911,6 +12917,17 @@ public final class Mc264HooksTest {
                             "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)Z");
                         check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onEndermanCanPlaceBlock"),
                             "i1642: EndermanLeaveBlockGoal.canPlaceBlock calls onEndermanCanPlaceBlock");
+                    } else if (Mc264Hooks.CLS_SNOW_GOLEM.equals(internal)) {
+                        Set<String> inv = methodInvokes(patched, "aiStep", "()V");
+                        check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onSnowGolemCanPlaceSnow")
+                                && !inv.contains("net/minecraft/world/level/block/state/BlockState.canSurvive")
+                                && inv.contains("net/minecraft/world/level/Level.setBlockAndUpdate")
+                                && inv.contains("net/minecraft/world/level/Level.gameEvent"),
+                            "i1872: SnowGolem.aiStep redirects BlockState.canSurvive before setBlockAndUpdate/gameEvent");
+                        Set<String> mi = methodInvokes(patched, "mobInteract",
+                            "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;");
+                        check(mi.contains(Mc264Hooks.RANGED_ITEMS + ".isShearsOrItem"),
+                            "i1872: SnowGolem.mobInteract keeps isShearsOrItem");
                     } else if (Mc264Hooks.CLS_BREAK_DOOR_GOAL.equals(internal)) {
                         Set<String> inv = methodInvokes(patched, "tick", "()V");
                         check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onBreakDoorCanBreak")

@@ -172,7 +172,7 @@ public final class ServerPolicyCodec {
     public static final int MOB_GRIEF_WATCH_MAX_GLOBAL = 1024;
     /** {@code .MobGrief} kind: {@code Enderman$EndermanTakeBlockGoal}. */
     public static final int MOB_GRIEF_TAKE = 0;
-    /** {@code .MobGrief} kind: {@code Enderman$EndermanLeaveBlockGoal}. */
+    /** {@code .MobGrief} kind: {@code Enderman$EndermanLeaveBlockGoal} and {@code SnowGolem.aiStep}. */
     public static final int MOB_GRIEF_PLACE = 1;
     /** {@code .MobGrief} kind: {@code BreakDoorGoal}. */
     public static final int MOB_GRIEF_BREAK_DOOR = 2;

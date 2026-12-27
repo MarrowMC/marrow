@@ -4381,7 +4381,7 @@ pub const MOB_GRIEF_BYTES: u64 = wire.MOB_GRIEF_BYTES
 
 /// `MobGriefEvent.kind`: enderman picking up a block (`EndermanTakeBlockGoal`).
 pub const MOB_GRIEF_TAKE: u8 = 0u8
-/// `MobGriefEvent.kind`: enderman placing its carried block (`EndermanLeaveBlockGoal`).
+/// `MobGriefEvent.kind`: mob placing a block (`EndermanLeaveBlockGoal` carried block or `SnowGolem.aiStep` snow trail layer).
 pub const MOB_GRIEF_PLACE: u8 = 1u8
 /// `MobGriefEvent.kind`: mob breaking a door (`BreakDoorGoal`).
 pub const MOB_GRIEF_BREAK_DOOR: u8 = 2u8
@@ -4415,7 +4415,7 @@ pub struct MobGriefEvent {
     pub y: i32
     /// Target block Z coordinate.
     pub z: i32
-    /// Block ID `xxh64("ns:path", 0)` (the carried block for `MOB_GRIEF_PLACE`, else the block at `(x, y, z)`).
+    /// Block ID `xxh64("ns:path", 0)` (the block being placed for `MOB_GRIEF_PLACE`, else the block at `(x, y, z)`).
     pub block_hash: u64
     /// Packed vanilla `Block.getId(state)` for that block state.
     pub state_id: u32

@@ -3955,7 +3955,17 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;",
                 InvokeMatch.all(CLS_ITEM_STACK, "is", "(Ljava/lang/Object;)Z"),
                 RANGED_ITEMS, "isShearsOrItem",
-                "(Lnet/minecraft/world/item/ItemStack;Ljava/lang/Object;)Z")
+                "(Lnet/minecraft/world/item/ItemStack;Ljava/lang/Object;)Z"),
+            Hook.redirectInvoke(
+                "aiStep",
+                "()V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/block/state/BlockState",
+                    "canSurvive",
+                    "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;)Z"),
+                SERVER_POLICY, "onSnowGolemCanPlaceSnow",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/animal/golem/SnowGolem;)Z",
+                Arg.THIS)
         )),
         Map.entry(CLS_BOGGED, List.of(
             Hook.redirectInvoke(
