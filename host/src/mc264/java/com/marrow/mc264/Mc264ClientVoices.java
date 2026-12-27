@@ -222,6 +222,7 @@ public final class Mc264ClientVoices {
             Mc264DebugScreen.clearHiddenLinesForSlot(slot);
             clearToastsForSlot(slot);
             clearSoundWatchForSlot(slot);
+            Mc264WorldOps.clearKeepBreakProgressForSlot(slot);
             out[0] = 1;
             return 1;
         }
@@ -267,6 +268,8 @@ public final class Mc264ClientVoices {
                 syncSetMusicDelay(in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_MUSIC_STATE ->
                 syncMusicState(ad.clientInstance(), in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_KEEP_BREAK_PROGRESS ->
+                syncKeepBreakProgress(in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -830,6 +833,22 @@ public final class Mc264ClientVoices {
                 useBlockGeneration++;
             }
         }
+    }
+
+    /** Handles {@link ClientMediaCodec#SYNC_OP_KEEP_BREAK_PROGRESS} ({@code mod_slot: u32 LE, enabled: u8}). */
+    static int syncKeepBreakProgress(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientMediaCodec.KEEP_BREAK_PROGRESS_SYNC_BYTES
+            || in.length < ClientMediaCodec.KEEP_BREAK_PROGRESS_SYNC_BYTES
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        int flag = in[4] & 0xFF;
+        if (slot < 0 || slot >= Mc264WorldOps.KEEP_BREAK_MAX_SLOTS || flag > 1) {
+            return -1;
+        }
+        out[0] = Mc264WorldOps.setKeepBreakProgress(slot, flag == 1) ? (byte) 1 : (byte) 0;
+        return 1;
     }
 
     /** Thread-safely clears any pending {@code InputWrite.use_block} request and resets the tick gate. */
@@ -1873,6 +1892,7 @@ public final class Mc264ClientVoices {
     static void reset() {
         resetMovementHeld();
         resetUseBlock();
+        Mc264WorldOps.clearAllKeepBreakProgress();
         resetNarrateRateLimit();
         resetToasts();
         Mc264FrameReadback.reset();

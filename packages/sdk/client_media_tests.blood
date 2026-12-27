@@ -674,3 +674,50 @@ test "issue_1483_ui_open_chat_sim_host" {
     })
     provide { SimHost(s) } { assert !Ui.open_chat("nocap") }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1494_keep_break_codec_zero_alloc() -> bool {
+    let b: [u8; 1] = [0u8; 1]
+    if !encode_keep_break_progress_req(mut b, true) || b[0u64] != 1u8 { return false }
+    if decode_keep_break_progress_req(b) != .Some(true) { return false }
+    if !encode_keep_break_progress_req(mut b, false) || b[0u64] != 0u8 { return false }
+    if decode_keep_break_progress_req(b) != .Some(false) { return false }
+    b[0u64] = 2u8
+    if decode_keep_break_progress_req(b) is .Some { return false }
+    let empty: [u8; 0] = []
+    let two: [u8; 2] = [1u8, 0u8]
+    decode_keep_break_progress_req(empty) is .None && decode_keep_break_progress_req(two) is .None
+}
+
+test "issue_1494_keep_break_progress_codec_and_sim_host" {
+    assert OP_INPUT_WRITE_KEEP_BREAK_PROGRESS == 0x0B14u32
+    assert KEEP_BREAK_PROGRESS_REQ_WIRE_BYTES == 1u64
+    assert i1494_keep_break_codec_zero_alloc()
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    assert !sim_keep_break_progress_active(s)
+    provide { SimHost(s) } {
+        assert InputWrite.keep_break_progress(true)
+    }
+    assert sim_keep_break_progress_active(s)
+    assert sim_keep_break_progress_for_slot(s, 0u32)
+    // Per-slot OR with slot 67 (second word).
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_keep_break_progress_locked(mut st, 67u32, true)
+        assert !sim_keep_break_progress_locked(mut st, 1024u32, true)
+    })
+    provide { SimHost(s) } {
+        assert InputWrite.keep_break_progress(false)
+    }
+    assert !sim_keep_break_progress_for_slot(s, 0u32)
+    assert sim_keep_break_progress_active(s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_client_media_clear_slot_locked(mut st.client_media, 67u32)
+        st.host_caps_mask = abi_vtable.SVC_BIT_INPUT
+    })
+    assert !sim_keep_break_progress_active(s)
+    provide { SimHost(s) } {
+        assert !InputWrite.keep_break_progress(true)
+    }
+}

@@ -8654,6 +8654,18 @@ pub shareable service InputWrite {
     /// (`isWithinBlockInteractionRange(pos, 0.0)`). Returns `true` when queued, or `false` when
     /// any check fails, when already used or queued this client tick, or outside live command mode.
     fn use_block(x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool
+    /// While enabled by at least one active local mod slot (OR across slots), changing the held
+    /// item does not reset the block the local player is breaking:
+    /// `MultiPlayerGameMode.sameDestroyTarget` compares the `BlockPos` only (reusing the
+    /// existing `isSameItemForDestroy` hook with a single `volatile boolean` fast path when off).
+    /// The server continues to validate the break with the item held when the block finishes.
+    ///
+    /// Automatically cleared on slot disable, quarantine, unload, pack swap, world leave or change,
+    /// disconnect, client close, and uninstall. Client-only (`.InputWrite`): denied with
+    /// `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, and remote server-pushed or
+    /// unregistered/disabled/quarantined mod slots; suppressed and returns `false` when
+    /// `sim_cmd_mode != SIM_CMD_LIVE`.
+    fn keep_break_progress(enabled: bool) -> bool
 }
 
 /// Service `12` (`abi_vtable.SVC_MENU_WRITE`, client-only, `.MenuWrite`): queued player-like

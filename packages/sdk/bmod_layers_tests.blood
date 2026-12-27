@@ -2291,6 +2291,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !absent)
             mock_finish(lm, 1u64)
         },
+        0x0B14u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            if decode_keep_break_progress_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, !absent)
+            mock_finish(lm, 1u64)
+        },
         0x0D08u32 => {
             if decode_set_music_delay_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, !absent)
@@ -11826,6 +11832,33 @@ test "issue_1493_bmod_client_explosions" {
         provide { marrow.Gpu = BmodGpuLayer(ctx_no) } {
             let out: [ClientExplosion; 2] = [client_explosion_empty(); 2]
             assert Gpu.client_explosions(0u64, mut out) == 0u32
+        }
+        assert mock_call_count(s) == before
+    }
+}
+
+test "issue_1494_bmod_input_write_keep_break_progress" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_INPUT_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_INPUT)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.InputWrite = BmodInputWriteLayer(ctx) } {
+            assert InputWrite.keep_break_progress(true)
+            assert mock_last_op(s) == (abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_KEEP_BREAK_PROGRESS)
+            let r1: Vec<u8> = mock_last_req(s)
+            assert r1.len() == 1u64 && r1[0u64] == 1u8
+            assert InputWrite.keep_break_progress(false)
+            let r0: Vec<u8> = mock_last_req(s)
+            assert r0.len() == 1u64 && r0[0u64] == 0u8
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.InputWrite = BmodInputWriteLayer(c_deny) } {
+            assert !InputWrite.keep_break_progress(true)
+        }
+        let before: u64 = mock_call_count(s)
+        provide { marrow.InputWrite = BmodInputWriteLayer(ctx_no) } {
+            assert !InputWrite.keep_break_progress(true)
         }
         assert mock_call_count(s) == before
     }

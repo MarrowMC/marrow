@@ -148,6 +148,10 @@ public final class ClientMediaCodec {
     public static final int MUSIC_DELAY_MAX_RULES = 128;
     /** Read current client {@code MusicManager} playback state ({@code Audio.music_state}, read-only). */
     public static final int SYNC_OP_MUSIC_STATE = 619;
+    /** Set or clear one local mod slot's {@code InputWrite.keep_break_progress} flag (5 B -> 1 B bool). */
+    public static final int SYNC_OP_KEEP_BREAK_PROGRESS = 620;
+    /** Fixed byte length of {@link #SYNC_OP_KEEP_BREAK_PROGRESS} ({@code mod_slot: u32 LE, enabled: u8}). */
+    public static final int KEEP_BREAK_PROGRESS_SYNC_BYTES = 5;
     /**
      * Fixed reply byte length of {@link #SYNC_OP_MUSIC_STATE} when present
      * ({@code event_hash: u64 LE, track_hash: u64 LE, next_song_delay: i32 LE, playing: u8}); {@code 0} when absent.
@@ -379,7 +383,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_MUSIC_STATE;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_KEEP_BREAK_PROGRESS;
     }
 
     /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */

@@ -1661,6 +1661,8 @@ pub const OP_INPUT_WRITE_DROP_HELD: u32 = 0x0B11u32
 pub const OP_INPUT_WRITE_MOVEMENT_SET_HELD: u32 = 0x0B12u32
 /// Generated SDK vtable opcode for `OP_INPUT_WRITE_USE_BLOCK`.
 pub const OP_INPUT_WRITE_USE_BLOCK: u32 = 0x0B13u32
+/// Generated SDK vtable opcode for `OP_INPUT_WRITE_KEEP_BREAK_PROGRESS`.
+pub const OP_INPUT_WRITE_KEEP_BREAK_PROGRESS: u32 = 0x0B14u32
 /// Generated SDK vtable opcode for `OP_MW_MENU_CLICK`.
 pub const OP_MW_MENU_CLICK: u32 = 0x0C01u32
 /// Generated SDK vtable opcode for `OP_MW_MENU_BUTTON`.
@@ -1743,17 +1745,18 @@ pub const SDK_SERVICE_COUNT: u32 = 17u32
 pub const SDK_SCHEMA_PREFIX_TAG: u64 = 0x5344_4B31_0000_0000u64
 
 /// Total number of canonical SDK v3 opcodes across all services.
-pub const SDK_OP_COUNT: u32 = 866u32
+pub const SDK_OP_COUNT: u32 = 867u32
 
 /// Deterministic 64-bit FNV-1a fingerprint of the canonical SDK v3 service and opcode schema.
-pub const SDK_SCHEMA_HASH: u64 = 0x81825B8103D2FED4u64
+pub const SDK_SCHEMA_HASH: u64 = 0x2387FFBA1CC0BC61u64
 
 /// Per-service opcode counts formatted as a compact JSON array for `release.json` and registry `SDK1` matching.
-pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,156,104,212,209,6,19,19,9,9,5,6,8]"
+pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,156,104,212,209,6,19,20,9,9,5,6,8]"
 
 /// Returns `true` when `hash` equals `SDK_SCHEMA_HASH` or a verified additive ABI v4 prefix snapshot.
 pub fn is_compatible_sdk_schema_hash(hash: u64) -> bool {
     match hash {
+        0x2387FFBA1CC0BC61u64 => true,
         0x81825B8103D2FED4u64 => true,
         0xECEE3B0A4F5E264Du64 => true,
         0x40A75CEFB8538F4Du64 => true,
@@ -2012,7 +2015,7 @@ pub fn op_count_for_service(svc_id: u32) -> u32 {
         8u32 => 209u32,
         9u32 => 6u32,
         10u32 => 19u32,
-        11u32 => 19u32,
+        11u32 => 20u32,
         12u32 => 9u32,
         13u32 => 9u32,
         14u32 => 5u32,

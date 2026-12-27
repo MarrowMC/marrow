@@ -1897,12 +1897,71 @@ public final class Mc264WorldOps {
         return false;
     }
 
+    static final int KEEP_BREAK_MAX_SLOTS = 1024;
+    private static final Object KEEP_BREAK_LOCK = new Object();
+    private static final long[] KEEP_BREAK_SLOTS = new long[KEEP_BREAK_MAX_SLOTS / 64];
+    private static volatile boolean keepBreakProgressActive;
+
+    /** Sets or clears {@code slot}'s {@code InputWrite.keep_break_progress} flag (OR across active local slots). */
+    static boolean setKeepBreakProgress(int slot, boolean enabled) {
+        if (slot < 0 || slot >= KEEP_BREAK_MAX_SLOTS) {
+            return false;
+        }
+        int w = slot >>> 6;
+        long bit = 1L << (slot & 63);
+        synchronized (KEEP_BREAK_LOCK) {
+            if (enabled) {
+                KEEP_BREAK_SLOTS[w] |= bit;
+                keepBreakProgressActive = true;
+            } else {
+                KEEP_BREAK_SLOTS[w] &= ~bit;
+                boolean any = false;
+                for (long word : KEEP_BREAK_SLOTS) {
+                    if (word != 0L) {
+                        any = true;
+                        break;
+                    }
+                }
+                keepBreakProgressActive = any;
+            }
+        }
+        return true;
+    }
+
+    /** Clears {@code slot}'s {@code InputWrite.keep_break_progress} flag. */
+    static void clearKeepBreakProgressForSlot(int slot) {
+        if (!keepBreakProgressActive || slot < 0 || slot >= KEEP_BREAK_MAX_SLOTS) {
+            return;
+        }
+        setKeepBreakProgress(slot, false);
+    }
+
+    /** Clears all slots' {@code InputWrite.keep_break_progress} flags (world leave/change, disconnect, close, uninstall). */
+    static void clearAllKeepBreakProgress() {
+        if (!keepBreakProgressActive) {
+            return;
+        }
+        synchronized (KEEP_BREAK_LOCK) {
+            java.util.Arrays.fill(KEEP_BREAK_SLOTS, 0L);
+            keepBreakProgressActive = false;
+        }
+    }
+
+    /** Returns {@code true} when at least one active local mod slot enabled {@code InputWrite.keep_break_progress}. */
+    static boolean isKeepBreakProgressActive() {
+        return keepBreakProgressActive;
+    }
+
     /**
      * Redirect target for {@code MultiPlayerGameMode.sameDestroyTarget}: preserves block-breaking
-     * progress when components update on the same {@code MITX_FLAG_NO_BREAK_RESET} Marrow item
+     * progress when {@code InputWrite.keep_break_progress} is active for any local mod slot, or
+     * when components update on the same {@code MITX_FLAG_NO_BREAK_RESET} Marrow item
      * (never imports client classes).
      */
     public static boolean isSameItemForDestroy(ItemStack current, ItemStack destroying) {
+        if (keepBreakProgressActive) {
+            return true;
+        }
         if (ItemStack.isSameItemSameComponents(current, destroying)) {
             return true;
         }

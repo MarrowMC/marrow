@@ -46,6 +46,8 @@ pub const SYNC_OP_SOUND_WATCH: u32 = 617u32
 pub const SYNC_OP_SET_MUSIC_DELAY: u32 = 618u32
 /// Host sync opcode: read current client `MusicManager` playback state (read-only).
 pub const SYNC_OP_MUSIC_STATE: u32 = 619u32
+/// Host sync opcode: set or clear one local mod slot's `InputWrite.keep_break_progress` flag (mutating, client-only).
+pub const SYNC_OP_KEEP_BREAK_PROGRESS: u32 = 620u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -447,6 +449,44 @@ priv fn rt_input_write_use_block_live(
         return true
     }
     false
+}
+
+/// Applies `InputWrite.keep_break_progress` via `SYNC_OP_KEEP_BREAK_PROGRESS` (or offline `SimState`).
+@budget(max_heap_allocs: 0)
+pub fn rt_input_write_keep_break_progress(
+    mut b: HostBridge,
+    mod_slot: u32,
+    enabled: bool,
+) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    if b.frame_addr == 0u64 && b.host_sync_call_fn == 0u64 {
+        let ok: bool = marrow.sim_keep_break_progress_locked(mut b.sim, mod_slot, enabled)
+        if ok && enabled {
+            cm_mark_slot_active(mut b.client_media, mod_slot)
+        }
+        return ok
+    }
+    if b.host_sync_call_fn == 0u64 {
+        return false
+    }
+    // Drain any queued slot clears first so a stale reload/unload clear cannot wipe this flag.
+    rt_client_media_flush_pending(mut b)
+    let req: [u8; 5] = [0u8; 5]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    req[4u64] = if enabled { 1u8 } else { 0u8 }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_KEEP_BREAK_PROGRESS, req, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && enabled {
+        cm_mark_slot_active(mut b.client_media, mod_slot)
+    }
+    ok
 }
 
 /// Queues `InputWrite.use_block` via `SYNC_OP_LOCAL_PLAYER_USE_BLOCK` (or offline `SimState`).

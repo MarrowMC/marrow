@@ -63,7 +63,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(617), "617 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(618), "618 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
-        check(!ClientMediaCodec.isClientSyncOp(620), "620 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(621), "621 unassigned");
         check(!ClientMediaCodec.isCommonSyncOp(610), "610 not common");
 
         // Narrate payload validation & rate limit helper (pure, no MC classes).
@@ -305,7 +306,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(617), "617 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(618), "618 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
-        check(!ClientMediaCodec.isClientSyncOp(620), "620 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(621), "621 unassigned");
 
         // Pure player eligibility predicate.
         check(Mc264ClientVoices.canPlayerDropHeld(false, true, false, false), "eligible player can drop");
@@ -422,7 +424,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(617), "617 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(618), "618 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
-        check(!ClientMediaCodec.isClientSyncOp(620), "620 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(621), "621 unassigned");
 
         // All 20 safety flags are individually required.
         check(evalUseBlockGate(-1), "all 20 use_block gates green");
@@ -630,7 +633,48 @@ public final class Mc264PillarRPr2Test {
         checkEq(21, ClientMediaCodec.MUSIC_STATE_RESP_BYTES, "MUSIC_STATE_RESP_BYTES");
         check(ClientMediaCodec.isClientSyncOp(618) && !ClientMediaCodec.isCommonSyncOp(618), "618 client-only");
         check(ClientMediaCodec.isClientSyncOp(619) && !ClientMediaCodec.isCommonSyncOp(619), "619 client-only");
-        check(!ClientMediaCodec.isClientSyncOp(620), "620 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(621), "621 unassigned");
+
+        // Issue #1494: InputWrite.keep_break_progress per-slot OR, framing guards, 603 clear, and reset().
+        Mc264WorldOps.clearAllKeepBreakProgress();
+        check(!Mc264WorldOps.isKeepBreakProgressActive(), "i1494: starts inactive");
+        byte[] kbOut = new byte[1];
+        byte[] kbReq = new byte[5];
+        checkEq(-1, Mc264ClientVoices.syncKeepBreakProgress(null, 5, kbOut, 1), "i1494: null in");
+        checkEq(-1, Mc264ClientVoices.syncKeepBreakProgress(kbReq, 4, kbOut, 1), "i1494: short in");
+        checkEq(-1, Mc264ClientVoices.syncKeepBreakProgress(kbReq, 5, kbOut, 0), "i1494: outCap 0");
+        kbReq[4] = 2;
+        checkEq(-1, Mc264ClientVoices.syncKeepBreakProgress(kbReq, 5, kbOut, 1), "i1494: flag 2 rejected");
+        kbReq[4] = 1;
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(kbReq, 0, 1024);
+        checkEq(-1, Mc264ClientVoices.syncKeepBreakProgress(kbReq, 5, kbOut, 1), "i1494: slot 1024 rejected");
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(kbReq, 0, -1);
+        checkEq(-1, Mc264ClientVoices.syncKeepBreakProgress(kbReq, 5, kbOut, 1), "i1494: neg slot rejected");
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(kbReq, 0, 3);
+        checkEq(1, Mc264ClientVoices.syncKeepBreakProgress(kbReq, 5, kbOut, 1), "i1494: enable slot 3");
+        checkEq(1, kbOut[0], "i1494: enable returns 1");
+        check(Mc264WorldOps.isKeepBreakProgressActive(), "i1494: active after slot 3");
+        check(Mc264WorldOps.isSameItemForDestroy(null, null), "i1494: isSameItemForDestroy fast-path true");
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(kbReq, 0, 1023);
+        checkEq(1, Mc264ClientVoices.syncKeepBreakProgress(kbReq, 5, kbOut, 1), "i1494: enable slot 1023");
+        // Disable slot 3 -> slot 1023 keeps it active.
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(kbReq, 0, 3);
+        kbReq[4] = 0;
+        checkEq(1, Mc264ClientVoices.syncKeepBreakProgress(kbReq, 5, kbOut, 1), "i1494: disable slot 3");
+        check(Mc264WorldOps.isKeepBreakProgressActive(), "i1494: still active via slot 1023");
+        // Clear slot 1023 via SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT (603).
+        byte[] clrReq = new byte[4];
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(clrReq, 0, 1023);
+        checkEq(1, Mc264ClientVoices.handleSyncCall(null, ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT, clrReq, 4, kbOut, 1),
+            "i1494: 603 clear slot 1023");
+        check(!Mc264WorldOps.isKeepBreakProgressActive(), "i1494: inactive after 603");
+        // Re-enable and verify Mc264ClientVoices.reset() clears (world leave/change, disconnect, close, uninstall).
+        check(Mc264WorldOps.setKeepBreakProgress(7, true), "i1494: enable slot 7");
+        Mc264ClientVoices.reset();
+        check(!Mc264WorldOps.isKeepBreakProgressActive(), "i1494: inactive after reset");
+        checkEq(-1, Mc264ClientVoices.handleSyncCall(null, ClientMediaCodec.SYNC_OP_KEEP_BREAK_PROGRESS, kbReq, 5, kbOut, 1),
+            "i1494: null adapter rejected");
 
         // Range & active predicates.
         check(ClientMediaCodec.isValidMusicDelayRange(0, 0), "0..0 valid");

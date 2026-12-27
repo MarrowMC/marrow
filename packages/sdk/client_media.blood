@@ -77,6 +77,8 @@ pub const DROP_HELD_REQ_WIRE_BYTES: u64 = 1u64
 pub const MOVEMENT_SET_HELD_REQ_WIRE_BYTES: u64 = 4u64
 /// Fixed wire byte length of an `OP_INPUT_WRITE_USE_BLOCK` request (`x, y, z: i32` LE, `face: u8`, `hand: u8`).
 pub const USE_BLOCK_REQ_WIRE_BYTES: u64 = 14u64
+/// Fixed wire byte length of an `OP_INPUT_WRITE_KEEP_BREAK_PROGRESS` request (`enabled: u8`, `0` or `1`).
+pub const KEEP_BREAK_PROGRESS_REQ_WIRE_BYTES: u64 = 1u64
 /// Maximum non-negative tick delay accepted by `Audio.set_music_delay` (1,000 hours at 20 TPS).
 pub const MUSIC_DELAY_MAX_TICKS: i32 = 72_000_000i32
 /// Maximum total active `Audio.set_music_delay` rules across all mod slots.
@@ -615,6 +617,8 @@ pub struct SimClientMediaState {
     pub music_delay_seq: u64
     /// Simulated `MusicState` returned by `Audio.music_state` in `SimHost`.
     pub music_state: Option<MusicState>
+    /// 1024-bit mask of mod slots that enabled `InputWrite.keep_break_progress`.
+    pub keep_break_progress_slots: [u64; 16]
     /// When `true`, `SimHost` rejects `Ui.open_chat` (simulating outside-world, unclosable screen, or disallowed chat).
     pub open_chat_blocked: bool
 }
@@ -641,6 +645,7 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         music_delay_rules: Vec.new<SimMusicDelayRule>(),
         music_delay_seq: 0u64,
         music_state: .None,
+        keep_break_progress_slots: [0u64; 16],
         open_chat_blocked: false,
     }
 }
@@ -1286,6 +1291,11 @@ pub fn sim_clear_music_delays(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
 
 /// Clears all simulated creative-tab overrides, active client voices, item marks, and music delay rules owned by `slot`.
 pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32) {
+    if slot < 1024u32 {
+        let kw: u64 = (slot / 64u32).to_u64()
+        let kbit: u64 = 1u64 << (slot % 64u32).to_u64()
+        cm.keep_break_progress_slots[kw] = cm.keep_break_progress_slots[kw] & (~kbit)
+    }
     if cm.sound_watches.len() > 0u64 {
         let old_w: Vec<SimSoundWatchEntry> = std.mem.replace<Vec<SimSoundWatchEntry>>(mut cm.sound_watches, Vec.new<SimSoundWatchEntry>())
         let keep_w: Vec<SimSoundWatchEntry> = Vec.with_capacity<SimSoundWatchEntry>(old_w.len())
@@ -1713,6 +1723,69 @@ pub fn sim_debug_line_is_hidden(s: std.sync.Shared<std.sync.Mutex<SimState>>, pl
         let i: u64 = 0u64
         while i < st.client_media.debug_hide_prefixes.len() {
             if plain_line.starts_with(st.client_media.debug_hide_prefixes[i].prefix) {
+                return true
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+// ---------------------------------------------------------------------------
+// `InputWrite.keep_break_progress` (#1494)
+// ---------------------------------------------------------------------------
+
+/// Encodes a 1-byte `OP_INPUT_WRITE_KEEP_BREAK_PROGRESS` request (`0` or `1`).
+@budget(max_heap_allocs: 0)
+pub fn encode_keep_break_progress_req(mut out: [u8], enabled: bool) -> bool {
+    if out.len() < KEEP_BREAK_PROGRESS_REQ_WIRE_BYTES {
+        return false
+    }
+    out[0u64] = if enabled { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes an exact 1-byte `OP_INPUT_WRITE_KEEP_BREAK_PROGRESS` request (`0` or `1`).
+@budget(max_heap_allocs: 0)
+pub fn decode_keep_break_progress_req(src: [u8]) -> Option<bool> {
+    if src.len() != KEEP_BREAK_PROGRESS_REQ_WIRE_BYTES || src[0u64] > 1u8 {
+        return .None
+    }
+    .Some(src[0u64] == 1u8)
+}
+
+/// Locked `SimHost` implementation of `InputWrite.keep_break_progress`.
+@budget(max_heap_allocs: 0)
+pub fn sim_keep_break_progress_locked(mut st: SimState, slot: u32, enabled: bool) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 || slot >= 1024u32 {
+        return false
+    }
+    let w: u64 = (slot / 64u32).to_u64()
+    let bit: u64 = 1u64 << (slot % 64u32).to_u64()
+    if enabled {
+        st.client_media.keep_break_progress_slots[w] = st.client_media.keep_break_progress_slots[w] | bit
+    } else {
+        st.client_media.keep_break_progress_slots[w] = st.client_media.keep_break_progress_slots[w] & (~bit)
+    }
+    true
+}
+
+/// Returns `true` when `slot` has enabled `InputWrite.keep_break_progress` in `SimHost`.
+pub fn sim_keep_break_progress_for_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) -> bool {
+    if slot >= 1024u32 { return false }
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let w: u64 = (slot / 64u32).to_u64()
+        let bit: u64 = 1u64 << (slot % 64u32).to_u64()
+        (st.client_media.keep_break_progress_slots[w] & bit) != 0u64
+    })
+}
+
+/// Returns `true` when at least one mod slot has enabled `InputWrite.keep_break_progress` in `SimHost`.
+pub fn sim_keep_break_progress_active(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < 16u64 {
+            if st.client_media.keep_break_progress_slots[i] != 0u64 {
                 return true
             }
             i += 1u64

@@ -14031,6 +14031,16 @@ pub layer BmodInputWriteLayer(ctx: VtableCallCtx): InputWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_USE_BLOCK, req)
     }
+    fn keep_break_progress(enabled: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_INPUT_WRITE) {
+            return false
+        }
+        let req: [u8; 1] = [0u8; 1]
+        if !encode_keep_break_progress_req(mut req, enabled) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_KEEP_BREAK_PROGRESS, req)
+    }
 }
 
 // ---------------------------------------------------------------------------
