@@ -2012,3 +2012,17 @@ test "issue_1656_world_load_blocked_includes_last_error" {
     assert fmt.ends_with("...")
     assert fmt.len() == 31u64 + 256u64 + 3u64
 }
+
+test "issue_1842_fuzz_trap_reason_includes_last_error" {
+    assert fh_format_trap_reason("TRAP", "") == "TRAP"
+    assert fh_format_trap_reason("DISCOVERY_TRAP", "") == "DISCOVERY_TRAP"
+    assert fh_format_trap_reason("TRAP", "assert failed\nlast_svc_error: svc=Data op=0x0A16 SVC_ERR_DENIED")
+        == "TRAP: last_error=assert failed last_svc_error: svc=Data op=0x0A16 SVC_ERR_DENIED"
+    let long_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(300u64)
+    let i: u64 = 0u64
+    while i < 300u64 { long_b.push_byte('y'); i += 1u64 }
+    let fmt: str = fh_format_trap_reason("TRAP", slice_to_str_lossy(long_b.view_of()))
+    assert fmt.starts_with("TRAP: last_error=")
+    assert fmt.ends_with("...")
+    assert fmt.len() == 17u64 + 256u64 + 3u64
+}

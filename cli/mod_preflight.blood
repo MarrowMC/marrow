@@ -1378,9 +1378,219 @@ pub fn verify_mod_state_claim_types(mod_dir: str) -> Result<(), str> needs { std
     .Ok(())
 }
 
+/// Returns the extra `manifest.SVC_BIT_*` unconditionally required by `(svc, op)` beyond `svc`'s
+/// own service capability bit, or `.None` when the operation has no unconditional extra gate.
+priv fn mpf_extra_op_required_svc_bit(svc: str, op: str) -> Option<u64> {
+    if svc == "Data" {
+        if op == "list_data_resources" || op == "read_data_resource" {
+            return .Some(manifest.SVC_BIT_ASSETS)
+        }
+    } else if svc == "Ui" {
+        if op == "get_clipboard" {
+            return .Some(manifest.SVC_BIT_INPUT)
+        }
+        if op == "debug_target" {
+            return .Some(manifest.SVC_BIT_WORLD_READ)
+        }
+        if op == "client_session" {
+            return .Some(manifest.SVC_BIT_INPUT_WRITE)
+        }
+    }
+    .None
+}
+
+priv fn mpf_scan_source_extra_op_caps(
+    src: str,
+    rel_path: str,
+    mod_dir: str,
+    mod_id: str,
+    manifest_path: str,
+    granted_svc: u64,
+) -> Result<(), str> {
+    let clean: str = strip_utf8_bom(src)
+    let n: u64 = clean.len()
+    let depth: u32 = 0u32
+    let pos: u64 = 0u64
+    let line: u64 = 1u64
+    let line_pos: u64 = 0u64
+    let prev_was_fn: bool = false
+    let prev_was_dot: bool = false
+    let prev_ident: str = ""
+    let prev_ident_qual: str = ""
+    let dot_qual: str = ""
+    let dot_qual2: str = ""
+    while pos < n {
+        pkg_skip_trivia(clean, mut pos)
+        if pos >= n {
+            break
+        }
+        let c: u8 = clean.byte(pos)
+        if c == '"' {
+            fuse_cex_skip_str_or_block(clean, mut pos)
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            dot_qual = ""
+            dot_qual2 = ""
+        } else if c == '\'' {
+            fuse_cex_skip_char_lit(clean, mut pos)
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            dot_qual = ""
+            dot_qual2 = ""
+        } else if c == '.' {
+            pos += 1u64
+            dot_qual2 = prev_ident_qual.clone()
+            dot_qual = prev_ident.clone()
+            prev_was_dot = true
+            prev_was_fn = false
+            prev_ident = ""
+            prev_ident_qual = ""
+        } else if c == '{' {
+            depth += 1u32
+            pos += 1u64
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            dot_qual = ""
+            dot_qual2 = ""
+        } else if c == '}' {
+            if depth > 0u32 {
+                depth -= 1u32
+            }
+            pos += 1u64
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            dot_qual = ""
+            dot_qual2 = ""
+        } else if fuse_cex_is_ident_start(c) {
+            let tok_start: u64 = pos
+            let tok: str = pkg_read_ident(clean, mut pos)
+            if tok == "r" && pos < n && (clean.byte(pos) == '"' || clean.byte(pos) == '#') {
+                let _ = fuse_cex_skip_raw_str(clean, mut pos)
+                prev_was_fn = false
+                prev_was_dot = false
+                prev_ident = ""
+                prev_ident_qual = ""
+                dot_qual = ""
+                dot_qual2 = ""
+                continue
+            }
+            // Skip inline top-level `test "..." { ... }` blocks inside non-test files.
+            if depth == 0u32 && tok == "test" && !prev_was_dot {
+                let peek: u64 = pos
+                pkg_skip_trivia(clean, mut peek)
+                if peek < n && clean.byte(peek) == '"' {
+                    fuse_cex_skip_str_or_block(clean, mut peek)
+                    pkg_skip_trivia(clean, mut peek)
+                    if peek < n && clean.byte(peek) == '{' {
+                        let _ = mpf_skip_balanced(clean, mut peek, '{', '}')
+                        pos = peek
+                        prev_was_fn = false
+                        prev_was_dot = false
+                        prev_ident = ""
+                        prev_ident_qual = ""
+                        dot_qual = ""
+                        dot_qual2 = ""
+                        continue
+                    }
+                }
+            }
+            if !prev_was_fn && prev_was_dot && (dot_qual2.len() == 0u64 || dot_qual2 == "marrow") {
+                if mpf_extra_op_required_svc_bit(dot_qual, tok) is .Some(req_bit) {
+                    if (granted_svc & req_bit) == 0u64 {
+                        let cpos: u64 = pos
+                        pkg_skip_trivia(clean, mut cpos)
+                        if cpos < n && clean.byte(cpos) == '(' {
+                            mpf_advance_line(clean, line_pos, tok_start, mut line)
+                            let disp: str = mpf_display_path(mod_dir, rel_path)
+                            let cap_hint: str = manifest.svc_required_caps_hint(req_bit)
+                            return .Err("${disp}:${line}: '${dot_qual}.${tok}' requires capability ${cap_hint}, but mod '${mod_id}' does not grant it; add ${cap_hint} to caps in ${manifest_path}")
+                        }
+                    }
+                }
+            }
+            prev_was_fn = !prev_was_dot && tok == "fn"
+            prev_ident_qual = if prev_was_dot { dot_qual.clone() } else { "" }
+            prev_ident = move tok
+            prev_was_dot = false
+            dot_qual = ""
+            dot_qual2 = ""
+        } else {
+            pos += 1u64
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            prev_ident_qual = ""
+            dot_qual = ""
+            dot_qual2 = ""
+        }
+    }
+    .Ok(())
+}
+
+/// Verifies that non-test `.blood` sources in `mod_dir` do not call SDK operations that
+/// unconditionally require an extra capability beyond their service's own `SVC_BIT_*` (for example
+/// `Data.list_data_resources` and `Data.read_data_resource` requiring `.Assets`) without declaring
+/// that capability in `m.caps_mask`.
+pub fn verify_mod_extra_op_capabilities(mod_dir: str, m: manifest.ModManifest) -> Result<(), str> needs { std.sys.Fs } {
+    if !fs_is_dir(mod_dir) {
+        return .Ok(())
+    }
+    let granted_svc: u64 = manifest.caps_to_svc_mask(m.caps_mask & manifest.CAP_VALID_MASK)
+    let all_extra: u64 = manifest.SVC_BIT_ASSETS
+        | manifest.SVC_BIT_INPUT
+        | manifest.SVC_BIT_WORLD_READ
+        | manifest.SVC_BIT_INPUT_WRITE
+    if (granted_svc & all_extra) == all_extra {
+        return .Ok(())
+    }
+    let manifest_path: str = mpf_display_path(mod_dir, "marrow.blood")
+    let unloaded: Vec<str> = Vec.new<str>()
+    if fs_read_text(pjoin(mod_dir, "package.blood")) is .Some(psrc) {
+        unloaded = fuse_cex_parse_unloaded(psrc)
+    }
+    let files: Vec<str> = Vec.new<str>()
+    collect_files_rec(mod_dir, "", mut files)
+    let rels: Vec<str> = Vec.with_capacity<str>(files.len())
+    let fi: u64 = 0u64
+    while fi < files.len() {
+        rels.push(doc_normalize_path(files[fi]))
+        fi += 1u64
+    }
+    rels.sort()
+    let i: u64 = 0u64
+    while i < rels.len() {
+        let rel: str = rels[i].clone()
+        let base: str = pbase(rel)
+        let is_test: bool = rel.starts_with("tests/")
+            || base == "tests.blood"
+            || base == "test.blood"
+            || base.ends_with("_test.blood")
+            || base.ends_with("_tests.blood")
+        if !is_test && !mpf_should_skip_rel(rel, unloaded) {
+            if fs_read_text(pjoin(mod_dir, rel)) is .Some(src) {
+                match mpf_scan_source_extra_op_caps(src, rel, mod_dir, m.id, manifest_path, granted_svc) {
+                    .Ok { .. } => (),
+                    .Err { error } => return .Err(move error),
+                }
+            }
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
 /// Parses `mod_dir/marrow.blood` when present, checks SDK compatibility and packable
 /// `id` syntax (`[a-z][a-z0-9-]{1,62}`, excluding `marrow/*` non-mod SDK packages), and
-/// runs `verify_mod_hook_capabilities` for `PkgKind.Mod` packages. Directories without
+/// runs `verify_mod_hook_capabilities`, `verify_mod_extra_op_capabilities`, and
+/// `verify_mod_state_claim_types` for `PkgKind.Mod` packages. Directories without
 /// `marrow.blood` pass.
 pub fn check_mod_dir_manifest_hooks(mod_dir: str) -> Result<(), str> needs { std.sys.Fs } {
     let mp: str = mpf_display_path(mod_dir, "marrow.blood")
@@ -1409,7 +1619,10 @@ pub fn check_mod_dir_manifest_hooks(mod_dir: str) -> Result<(), str> needs { std
                 return .Ok(())
             }
             match verify_mod_hook_capabilities(mod_dir, value) {
-                .Ok { .. } => verify_mod_state_claim_types(mod_dir),
+                .Ok { .. } => match verify_mod_extra_op_capabilities(mod_dir, value) {
+                    .Ok { .. } => verify_mod_state_claim_types(mod_dir),
+                    .Err { error } => .Err(move error),
+                },
                 .Err { error } => .Err(move error),
             }
         },
@@ -2544,5 +2757,70 @@ test "cli_mod_preflight_state_claim_distinct_types" {
                 assert error.contains("'SrvA'") && error.contains("'SrvB'")
             },
         }
+    }
+}
+
+test "issue_1842_mod_preflight_extra_op_capabilities" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-mpf-1842-tmp")
+        fs_remove_tree_quiet(base)
+        defer fs_remove_tree_quiet(base)
+
+        // 1. Data.list_data_resources without .Assets is rejected with op + .Assets; with .Assets passes.
+        let d_list: str = pjoin(base, "d_list")
+        mpf_write_case(d_list, ".WorldRead", ".ClientTick",
+            "namespace demo\npub fn on_client_tick() needs { marrow.Data } {\n    let buf: [u8; 8] = [0u8; 8]\n    let _ = marrow.Data.list_data_resources(0u8, \"w\", \".json\", mut buf)\n}\n")
+        match check_mod_dir_manifest_hooks(d_list) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("Data.list_data_resources")
+                assert error.contains(".Assets")
+            },
+        }
+        let d_list_ok: str = pjoin(base, "d_list_ok")
+        mpf_write_case(d_list_ok, ".WorldRead, .Assets", ".ClientTick",
+            "namespace demo\npub fn on_client_tick() needs { marrow.Data } {\n    let buf: [u8; 8] = [0u8; 8]\n    let _ = marrow.Data.list_data_resources(0u8, \"w\", \".json\", mut buf)\n    let _ = Data.read_data_resource(0u8, \"a:b\", 0u32, mut buf)\n}\n")
+        assert check_mod_dir_manifest_hooks(d_list_ok) is .Ok { .. }
+
+        // 2. Unqualified Data.read_data_resource, Ui.get_clipboard, Ui.debug_target, Ui.client_session.
+        let d_read: str = pjoin(base, "d_read")
+        mpf_write_case(d_read, ".WorldRead", ".ClientTick",
+            "namespace demo\npub fn on_client_tick() needs { marrow.Data } {\n    let buf: [u8; 8] = [0u8; 8]\n    let _ = Data.read_data_resource(0u8, \"a:b\", 0u32, mut buf)\n}\n")
+        match check_mod_dir_manifest_hooks(d_read) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("Data.read_data_resource") && error.contains(".Assets"),
+        }
+
+        let d_clip: str = pjoin(base, "d_clip")
+        mpf_write_case(d_clip, ".Hud", ".ClientTick",
+            "namespace demo\npub fn on_client_tick() needs { marrow.Ui } {\n    let buf: [u8; 8] = [0u8; 8]\n    let _ = marrow.Ui.get_clipboard(0u32, mut buf)\n}\n")
+        match check_mod_dir_manifest_hooks(d_clip) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("Ui.get_clipboard") && error.contains(".Input"),
+        }
+
+        let d_dbg: str = pjoin(base, "d_dbg")
+        mpf_write_case(d_dbg, ".Hud", ".ClientTick",
+            "namespace demo\npub fn on_client_tick() needs { marrow.Ui } {\n    let buf: [u8; 8] = [0u8; 8]\n    let _ = marrow.Ui.debug_target(8.0f32, mut buf)\n}\n")
+        match check_mod_dir_manifest_hooks(d_dbg) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("Ui.debug_target") && error.contains(".WorldRead"),
+        }
+
+        let d_sess: str = pjoin(base, "d_sess")
+        mpf_write_case(d_sess, ".Hud", ".ClientTick",
+            "namespace demo\npub fn on_client_tick() needs { marrow.Ui } {\n    let _ = marrow.Ui.client_session(0u8, \"\")\n}\n")
+        match check_mod_dir_manifest_hooks(d_sess) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("Ui.client_session") && error.contains(".InputWrite"),
+        }
+
+        // 3. Zero false positives on comments, strings, raw strings, other qualifiers, inline test blocks, and *_tests.blood.
+        let d_fp: str = pjoin(base, "d_fp")
+        mpf_write_case(d_fp, ".WorldRead", ".ClientTick",
+            "namespace demo\n// marrow.Data.list_data_resources(0u8, \"a\", \"b\", mut x)\npub fn on_client_tick() needs { marrow.Data } {\n    let _s: str = \"marrow.Data.read_data_resource(0u8, \\\"a\\\", 0u32, mut x)\"\n    let _r: str = r\"Data.list_data_resources(0u8)\"\n    let _ = other.Data.list_data_resources()\n}\ntest \"inline_test_ignored\" {\n    let _ = marrow.Data.list_data_resources(0u8, \"a\", \"b\", mut x)\n}\n")
+        assert fs_write_text(pjoin(d_fp, "helper_tests.blood"),
+            "namespace demo\npub fn t() { let _ = marrow.Data.list_data_resources(0u8, \"a\", \"b\", mut x) }\n")
+        assert check_mod_dir_manifest_hooks(d_fp) is .Ok { .. }
     }
 }

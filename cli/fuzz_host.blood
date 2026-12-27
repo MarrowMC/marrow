@@ -5313,23 +5313,56 @@ pub fn fh_format_world_load_blocked(
     }
     if err_after.len() > 0u64 && err_after != err_before {
         b.push_bytes(if has_detail { "; last_error=" } else { ": last_error=" })
-        let eb: [u8] = err_after
-        let cap: u64 = if eb.len() < 256u64 { eb.len() } else { 256u64 }
-        let i: u64 = 0u64
-        while i < cap {
-            let c: u8 = eb[i]
-            if c == '\n' || c == '\r' || c == '\t' || c < 0x20u8 || c == 0x7Fu8 {
-                b.push_byte(' ')
-            } else {
-                b.push_byte(c)
-            }
-            i += 1u64
-        }
-        if eb.len() > cap {
-            b.push_bytes("...")
-        }
+        fh_push_sanitized_err(mut b, err_after)
     }
     slice_to_str_lossy(b.view_of())
+}
+
+priv fn fh_push_sanitized_err(mut b: std.bytes.Bytes, err: str) {
+    let eb: [u8] = err
+    let cap: u64 = if eb.len() < 256u64 { eb.len() } else { 256u64 }
+    let i: u64 = 0u64
+    while i < cap {
+        let c: u8 = eb[i]
+        if c == '\n' || c == '\r' || c == '\t' || c < 0x20u8 || c == 0x7Fu8 {
+            b.push_byte(' ')
+        } else {
+            b.push_byte(c)
+        }
+        i += 1u64
+    }
+    if eb.len() > cap {
+        b.push_bytes("...")
+    }
+}
+
+/// Formats a single-line trap rejection code (for example `"TRAP"` or `"DISCOVERY_TRAP"`),
+/// appending the runtime's sanitized `QUERY_LAST_ERROR` text when non-empty (#1842).
+pub fn fh_format_trap_reason(code: str, last_err: str) -> str {
+    if last_err.len() == 0u64 {
+        return code.clone()
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(code.len() + 13u64 + 260u64)
+    b.push_str(code)
+    b.push_bytes(": last_error=")
+    fh_push_sanitized_err(mut b, last_err)
+    slice_to_str_lossy(b.view_of())
+}
+
+/// Reads the runtime's `QUERY_LAST_ERROR` (falling back to `msys_rt_last_error`) and formats it
+/// as a single-line `<code>: last_error=...` diagnostic for `marrow fuzz` trap reports.
+pub fn FuzzHost.last_trap_reason(h: FuzzHost, code: str) -> str needs { sys.SysC } {
+    let err: str = fh_rt_query_str(h.rt, wire.QUERY_LAST_ERROR, 0u64)
+    if err.len() > 0u64 {
+        return fh_format_trap_reason(code, err)
+    }
+    fh_format_trap_reason(code, fh_rt_last_error())
+}
+
+priv fn fh_trap_rejections(h: FuzzHost, code: str) -> Vec<str> needs { sys.SysC } {
+    let out: Vec<str> = fh_clone_strs(h.val.rejections.view_of())
+    out.push(FuzzHost.last_trap_reason(h, code))
+    out
 }
 priv fn fh_load_fresh_empty_world(mut h: FuzzHost) -> bool needs { sys.SysC, std.sys.Fs } {
     h.last_world_load_err = ""
@@ -6244,7 +6277,7 @@ pub fn FuzzHost.run_episode(
             let why: str = if h.last_world_load_err.len() > 0u64 {
                 h.last_world_load_err.clone()
             } else {
-                "FIRST_JOIN_PROBE_TRAP"
+                FuzzHost.last_trap_reason(h, "FIRST_JOIN_PROBE_TRAP")
             }
             return FuzzEpisodeOutcome {
                 kind: .Trap,
@@ -6321,7 +6354,7 @@ pub fn FuzzHost.run_episode(
             steps_executed: 0u64,
             trapped: true,
             deltas: Vec.new<FuzzDeltaRow>(),
-            host_rejections: fh_clone_strs(h.val.rejections.view_of()),
+            host_rejections: fh_trap_rejections(h, "TRAP"),
         }
     }
 
@@ -6342,7 +6375,7 @@ pub fn FuzzHost.run_episode(
                 steps_executed: si + 1u64,
                 trapped: true,
                 deltas: Vec.new<FuzzDeltaRow>(),
-                host_rejections: fh_clone_strs(h.val.rejections.view_of()),
+                host_rejections: fh_trap_rejections(h, "TRAP"),
             }
         }
         if FuzzValidator.check_mid_episode(h.val, mode) is .Some((mk, md)) {
@@ -6458,7 +6491,7 @@ pub fn FuzzHost.run_episode(
             steps_executed: ep.steps.len(),
             trapped: true,
             deltas: Vec.new<FuzzDeltaRow>(),
-            host_rejections: fh_clone_strs(h.val.rejections.view_of()),
+            host_rejections: fh_trap_rejections(h, "TRAP"),
         }
     }
 
@@ -6492,7 +6525,7 @@ pub fn FuzzHost.run_episode(
                 steps_executed: ep.steps.len(),
                 trapped: true,
                 deltas: Vec.new<FuzzDeltaRow>(),
-                host_rejections: fh_clone_strs(h.val.rejections.view_of()),
+                host_rejections: fh_trap_rejections(h, "TRAP"),
             }
         }
     }

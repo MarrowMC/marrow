@@ -946,6 +946,11 @@ pub fn format_fuzz_report_text(rep: FuzzReport) -> str {
             b.push_str("    delta ${d.item} meta=${d.meta_id}: expected=${d.expected} actual=${d.actual}\n")
             di += 1u64
         }
+        let ri: u64 = 0u64
+        while ri < rep.violations[i].host_rejections.len() && ri < 6u64 {
+            b.push_str("    reason: ${rep.violations[i].host_rejections[ri]}\n")
+            ri += 1u64
+        }
         i += 1u64
     }
     bytes_to_str_lossy(b)
@@ -1758,7 +1763,7 @@ priv fn fz_run_worker(opts: FuzzOptions) -> u8 needs {
                         raw_steps: ep.steps.len(),
                         shrunk_steps: ep.steps.len(),
                         delta: Vec.new<FuzzDeltaRow>(),
-                        host_rejections: ["DISCOVERY_TRAP"],
+                        host_rejections: [FuzzHost.last_trap_reason(host, "DISCOVERY_TRAP")],
                         repro_path: "",
                         cand_repro_path: "",
                         raw_repro_path: "",
@@ -1832,7 +1837,7 @@ priv fn fz_run_worker(opts: FuzzOptions) -> u8 needs {
             raw_steps: 0u64,
             shrunk_steps: 0u64,
             delta: Vec.new<FuzzDeltaRow>(),
-            host_rejections: ["DISCOVERY_TRAP"],
+            host_rejections: [FuzzHost.last_trap_reason(host, "DISCOVERY_TRAP")],
             repro_path: "",
             cand_repro_path: raw_p.clone(),
             raw_repro_path: move raw_p,

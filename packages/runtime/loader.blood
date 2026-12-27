@@ -12567,7 +12567,11 @@ priv fn svc_dispatch_with_handles_aux_raw(
         return abi_vtable.SVC_ERR_UNSUPPORTED
     }
     if svc_id == abi_vtable.SVC_DATA && (op == marrow.OP_DATA_LIST_RESOURCES || op == marrow.OP_DATA_READ_RESOURCE) {
-        return rt_data_res_dispatch(bh, granted_caps, op, in_ptr, in_len, out_ptr, out_cap)
+        let drc: i32 = rt_data_res_dispatch(bh, granted_caps, op, in_ptr, in_len, out_ptr, out_cap)
+        if drc == abi_vtable.SVC_ERR_DENIED && bh != 0u64 && (granted_caps & abi_vtable.SVC_BIT_ASSETS) == 0u64 {
+            note_denied_service(bh, mod_slot, abi_vtable.SVC_ASSETS)
+        }
+        return drc
     }
     if svc_id == abi_vtable.SVC_WORLD_READ && rt_is_wr_rwe_op(op) {
         return rt_dispatch_wr_rwe_raw(bh, op, in_ptr, in_len, out_ptr, out_cap)
