@@ -8546,6 +8546,18 @@ pub shareable service WorldWrite {
     /// `1024` total), gating (`on_init`, `on_config_reload`, server hooks; denied on client-only
     /// hooks and `remote_session`), and lifecycle as `set_structure_spacing`.
     fn set_structure_enabled(set_hash: u64, enabled: bool) -> bool
+    /// Removes one structure (`structure_hash = std.hash.xxh64("ns:path", 0u64)`; `0u64` is rejected
+    /// with `false`) from every `worldgen/structure_set`'s `structures` list when `WORLD_REGISTRIES`
+    /// loads, or clears this slot's disable rule when `enabled` is `true`. Any active slot disabling
+    /// a structure keeps it disabled. Remaining entries keep their exact order and weights (for
+    /// example, disabling `minecraft:fortress` leaves `minecraft:bastion_remnant` in
+    /// `minecraft:nether_complexes`); bare `path` strings normalize to `minecraft:path`, inline-object
+    /// `structure` entries stay untouched, and a set whose entries are all removed decodes with
+    /// `"structures": []` like a disabled set. Same caps (`256`/slot, `1024` total), gating
+    /// (`on_init`, `on_config_reload`, server hooks; `SVC_ERR_DENIED` on client-only hooks and
+    /// `remote_session`), and lifecycle as `set_structure_enabled`. Inspect in `SimHost` via
+    /// `sim_structure_entry_enabled`.
+    fn set_structure_entry_enabled(structure_hash: u64, enabled: bool) -> bool
     /// Sets (`0..=i32.MAX`, matching `ExtraCodecs.NON_NEGATIVE_INT`) or removes (`salt < 0`) this
     /// mod slot's placement `salt` override for a specific `worldgen/structure_set`
     /// (`set_hash = std.hash.xxh64("ns:path", 0u64)`; `0u64` is rejected so every set cannot be

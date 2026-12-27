@@ -13,6 +13,7 @@ import com.mojang.serialization.Decoder;
 import com.mojang.serialization.DynamicOps;
 import java.io.PrintStream;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
@@ -77,16 +78,19 @@ public final class Mc264StructureSpacing {
         boolean hasAnyDisable,
         int totalEnabledRules,
         Map<Long, Integer> salts,
-        int totalSaltRules
+        int totalSaltRules,
+        Set<Long> disabledEntries,
+        int totalEntryDisabledRules
     ) {
         static final Snapshot EMPTY = new Snapshot(
             Map.of(), false, 1.0f, 0,
             Map.of(), false, false, 0,
-            Map.of(), 0
+            Map.of(), 0,
+            Set.of(), 0
         );
 
         boolean isEmpty() {
-            return !hasDefault && specific.isEmpty() && !hasAnyDisable && salts.isEmpty();
+            return !hasDefault && specific.isEmpty() && !hasAnyDisable && salts.isEmpty() && disabledEntries.isEmpty();
         }
     }
 
@@ -94,9 +98,11 @@ public final class Mc264StructureSpacing {
     private static final TreeMap<Integer, HashMap<Long, Float>> BY_SLOT = new TreeMap<>();
     private static final TreeMap<Integer, HashMap<Long, Boolean>> ENABLED_BY_SLOT = new TreeMap<>();
     private static final TreeMap<Integer, HashMap<Long, Integer>> SALT_BY_SLOT = new TreeMap<>();
+    private static final TreeMap<Integer, HashSet<Long>> ENTRY_DISABLED_BY_SLOT = new TreeMap<>();
     private static int totalRules;
     private static int totalEnabledRules;
     private static int totalSaltRules;
+    private static int totalEntryDisabledRules;
 
     private static volatile Snapshot snapshot = Snapshot.EMPTY;
     private static volatile boolean hasAnyRule;
@@ -133,6 +139,16 @@ public final class Mc264StructureSpacing {
     /** Returns the current total number of active {@code (slot, set_hash)} salt rules. */
     static int totalSaltRuleCount() {
         return snapshot.totalSaltRules();
+    }
+
+    /** Returns the current total number of active {@code (slot, structure_hash)} entry-disable rules. */
+    static int totalEntryDisabledRuleCount() {
+        return snapshot.totalEntryDisabledRules();
+    }
+
+    /** Returns {@code true} when {@code structureHash} is disabled by at least one active mod slot. */
+    public static boolean isEntryDisabled(long structureHash) {
+        return hasAnyRule && structureHash != 0L && snapshot.disabledEntries().contains(structureHash);
     }
 
     /** Returns the current immutable {@link Snapshot} for tests. */
@@ -379,7 +395,47 @@ public final class Mc264StructureSpacing {
         }
     }
 
-    /** Clears all structure-set spacing, enabled, and salt rules owned by {@code slot}. */
+    /**
+     * Disables (when {@code !enabled}) or clears this slot's disable rule (when {@code enabled})
+     * for one structure entry ({@code structureHash = xxh64("ns:path", 0)}, non-zero) across every
+     * {@code worldgen/structure_set}. Any active slot disabling a structure keeps it disabled.
+     */
+    public static boolean setEntryEnabled(int slot, long structureHash, boolean enabled) {
+        if (slot < 0 || slot >= MAX_MOD_SLOTS || structureHash == 0L) {
+            return false;
+        }
+        synchronized (LOCK) {
+            HashSet<Long> slotSet = ENTRY_DISABLED_BY_SLOT.get(slot);
+            if (enabled) {
+                if (slotSet == null || !slotSet.remove(structureHash)) {
+                    return true;
+                }
+                totalEntryDisabledRules--;
+                if (slotSet.isEmpty()) {
+                    ENTRY_DISABLED_BY_SLOT.remove(slot);
+                }
+                publishLocked();
+                return true;
+            }
+            if (slotSet != null && slotSet.contains(structureHash)) {
+                return true;
+            }
+            if ((slotSet != null && slotSet.size() >= WorldGenCodec.STRUCTURE_SPACING_MAX_PER_SLOT)
+                || totalEntryDisabledRules >= WorldGenCodec.STRUCTURE_SPACING_MAX_TOTAL) {
+                return false;
+            }
+            if (slotSet == null) {
+                slotSet = new HashSet<>();
+                ENTRY_DISABLED_BY_SLOT.put(slot, slotSet);
+            }
+            slotSet.add(structureHash);
+            totalEntryDisabledRules++;
+            publishLocked();
+            return true;
+        }
+    }
+
+    /** Clears all structure-set spacing, enabled, entry-enabled, and salt rules owned by {@code slot}. */
     public static void clearSlot(int slot) {
         if (slot < 0 || slot >= MAX_MOD_SLOTS) {
             return;
@@ -404,6 +460,11 @@ public final class Mc264StructureSpacing {
                 totalSaltRules -= rSa.size();
                 changed = true;
             }
+            HashSet<Long> rEd = ENTRY_DISABLED_BY_SLOT.remove(slot);
+            if (rEd != null && !rEd.isEmpty()) {
+                totalEntryDisabledRules -= rEd.size();
+                changed = true;
+            }
             if (changed) {
                 publishLocked();
             }
@@ -416,9 +477,11 @@ public final class Mc264StructureSpacing {
             BY_SLOT.clear();
             ENABLED_BY_SLOT.clear();
             SALT_BY_SLOT.clear();
+            ENTRY_DISABLED_BY_SLOT.clear();
             totalRules = 0;
             totalEnabledRules = 0;
             totalSaltRules = 0;
+            totalEntryDisabledRules = 0;
             hasAnyRule = false;
             snapshot = Snapshot.EMPTY;
         }
@@ -452,10 +515,11 @@ public final class Mc264StructureSpacing {
     }
 
     private static void publishLocked() {
-        if (BY_SLOT.isEmpty() && ENABLED_BY_SLOT.isEmpty() && SALT_BY_SLOT.isEmpty()) {
+        if (BY_SLOT.isEmpty() && ENABLED_BY_SLOT.isEmpty() && SALT_BY_SLOT.isEmpty() && ENTRY_DISABLED_BY_SLOT.isEmpty()) {
             totalRules = 0;
             totalEnabledRules = 0;
             totalSaltRules = 0;
+            totalEntryDisabledRules = 0;
             hasAnyRule = false;
             snapshot = Snapshot.EMPTY;
             return;
@@ -495,10 +559,15 @@ public final class Mc264StructureSpacing {
         for (HashMap<Long, Integer> slotMap : SALT_BY_SLOT.values()) {
             mergedSalt.putAll(slotMap);
         }
+        HashSet<Long> mergedEntries = new HashSet<>();
+        for (HashSet<Long> slotSet : ENTRY_DISABLED_BY_SLOT.values()) {
+            mergedEntries.addAll(slotSet);
+        }
         Snapshot next = new Snapshot(
             Map.copyOf(merged), hasDef, defFactor, totalRules,
             Map.copyOf(mergedEn), defDisabled, anyDisable, totalEnabledRules,
-            Map.copyOf(mergedSalt), totalSaltRules
+            Map.copyOf(mergedSalt), totalSaltRules,
+            Set.copyOf(mergedEntries), totalEntryDisabledRules
         );
         snapshot = next;
         hasAnyRule = !next.isEmpty();
@@ -551,6 +620,31 @@ public final class Mc264StructureSpacing {
             return WorldGenCodec.STRUCTURE_SPACING_RESP_BYTES;
         }
         out[0] = setEnabled(slot, setHash, en == 1) ? (byte) 1 : (byte) 0;
+        return WorldGenCodec.STRUCTURE_SPACING_RESP_BYTES;
+    }
+
+    /**
+     * Handles {@link WorldGenCodec#SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED}
+     * ({@code owner_slot:u32@0, structure_hash:u64@4, enabled:u8@12 -> ok:u8@0}).
+     */
+    static int hcSetStructureEntryEnabled(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != WorldGenCodec.STRUCTURE_ENABLED_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < WorldGenCodec.STRUCTURE_SPACING_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        long structureHash = HostCallCodec.getLe64(in, 4);
+        int en = in[12] & 0xFF;
+        if (slot < 0 || slot >= MAX_MOD_SLOTS || structureHash == 0L || en > 1) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (ad != null && ad.isRemoteServerSession()) {
+            out[0] = 0;
+            return WorldGenCodec.STRUCTURE_SPACING_RESP_BYTES;
+        }
+        out[0] = setEntryEnabled(slot, structureHash, en == 1) ? (byte) 1 : (byte) 0;
         return WorldGenCodec.STRUCTURE_SPACING_RESP_BYTES;
     }
 
@@ -631,9 +725,11 @@ public final class Mc264StructureSpacing {
         boolean disabled = isDisabled(hash);
         float factor = resolveFactor(hash);
         int salt = resolveSalt(hash);
+        Set<Long> disabledEntries = snapshot.disabledEntries();
         boolean wantScale = Float.isFinite(factor) && factor > 0.0f && factor != 1.0f;
         boolean wantSalt = salt >= 0;
-        if (!disabled && !wantScale && !wantSalt) {
+        boolean wantFilter = !disabledEntries.isEmpty();
+        if (!disabled && !wantScale && !wantSalt && !wantFilter) {
             return original;
         }
         if (!(original instanceof JsonObject root)) {
@@ -649,70 +745,111 @@ public final class Mc264StructureSpacing {
             rCopy.add("structures", new JsonArray());
             return rCopy;
         }
+        JsonArray filteredStructures = wantFilter ? filterStructureEntries(root.get("structures"), disabledEntries) : null;
+        if (!wantScale && !wantSalt) {
+            if (filteredStructures == null) {
+                return original;
+            }
+            JsonObject rCopy = shallowCopy(root);
+            rCopy.add("structures", filteredStructures);
+            return rCopy;
+        }
+        JsonObject pCopy = null;
         JsonElement pEl = root.get("placement");
         if (!(pEl instanceof JsonObject placement)) {
             warnOnce(idStr, "missing or non-object 'placement', keeping original");
-            return original;
-        }
-        JsonElement tEl = placement.get("type");
-        if (!(tEl instanceof JsonPrimitive tp) || !tp.isString()) {
-            warnOnce(idStr, "missing or non-string 'placement.type', keeping original");
-            return original;
-        }
-        String type = tp.getAsString();
-        boolean isRandom = "minecraft:random_spread".equals(type) || "random_spread".equals(type);
-        boolean isConcentric = "minecraft:concentric_rings".equals(type) || "concentric_rings".equals(type);
-        if (!isRandom && !isConcentric) {
-            return original;
-        }
-        JsonObject pCopy = null;
-        if (wantScale && isRandom) {
-            int spacing = readExactInt(placement.get("spacing"), 0, RANDOM_SPREAD_MAX_SPACING);
-            int separation = readExactInt(placement.get("separation"), 0, RANDOM_SPREAD_MAX_SPACING);
-            if (spacing < 0 || separation < 0 || spacing <= separation) {
-                warnOnce(idStr, "invalid random_spread spacing/separation, keeping original");
-                if (!wantSalt) {
-                    return original;
-                }
+        } else {
+            JsonElement tEl = placement.get("type");
+            if (!(tEl instanceof JsonPrimitive tp) || !tp.isString()) {
+                warnOnce(idStr, "missing or non-string 'placement.type', keeping original");
             } else {
-                int newSpacing = scaleSpacing(spacing, factor);
-                int newSeparation = scaleSeparation(separation, factor, newSpacing);
-                if (newSpacing != spacing || newSeparation != separation) {
-                    pCopy = shallowCopy(placement);
-                    pCopy.addProperty("spacing", newSpacing);
-                    pCopy.addProperty("separation", newSeparation);
-                }
-            }
-        } else if (wantScale) {
-            int distance = readExactInt(placement.get("distance"), 0, CONCENTRIC_RINGS_MAX_DISTANCE);
-            if (distance < 0) {
-                warnOnce(idStr, "invalid concentric_rings distance, keeping original");
-                if (!wantSalt) {
-                    return original;
-                }
-            } else {
-                int newDistance = scaleConcentricDistance(distance, factor);
-                if (newDistance != distance) {
-                    pCopy = shallowCopy(placement);
-                    pCopy.addProperty("distance", newDistance);
+                String type = tp.getAsString();
+                boolean isRandom = "minecraft:random_spread".equals(type) || "random_spread".equals(type);
+                boolean isConcentric = "minecraft:concentric_rings".equals(type) || "concentric_rings".equals(type);
+                if (isRandom || isConcentric) {
+                    if (wantScale && isRandom) {
+                        int spacing = readExactInt(placement.get("spacing"), 0, RANDOM_SPREAD_MAX_SPACING);
+                        int separation = readExactInt(placement.get("separation"), 0, RANDOM_SPREAD_MAX_SPACING);
+                        if (spacing < 0 || separation < 0 || spacing <= separation) {
+                            warnOnce(idStr, "invalid random_spread spacing/separation, keeping original");
+                        } else {
+                            int newSpacing = scaleSpacing(spacing, factor);
+                            int newSeparation = scaleSeparation(separation, factor, newSpacing);
+                            if (newSpacing != spacing || newSeparation != separation) {
+                                pCopy = shallowCopy(placement);
+                                pCopy.addProperty("spacing", newSpacing);
+                                pCopy.addProperty("separation", newSeparation);
+                            }
+                        }
+                    } else if (wantScale) {
+                        int distance = readExactInt(placement.get("distance"), 0, CONCENTRIC_RINGS_MAX_DISTANCE);
+                        if (distance < 0) {
+                            warnOnce(idStr, "invalid concentric_rings distance, keeping original");
+                        } else {
+                            int newDistance = scaleConcentricDistance(distance, factor);
+                            if (newDistance != distance) {
+                                pCopy = shallowCopy(placement);
+                                pCopy.addProperty("distance", newDistance);
+                            }
+                        }
+                    }
+                    if (wantSalt) {
+                        int curSalt = readExactInt(placement.get("salt"), 0, Integer.MAX_VALUE);
+                        if (curSalt != salt) {
+                            if (pCopy == null) {
+                                pCopy = shallowCopy(placement);
+                            }
+                            pCopy.addProperty("salt", salt);
+                        }
+                    }
                 }
             }
         }
-        if (wantSalt) {
-            int curSalt = readExactInt(placement.get("salt"), 0, Integer.MAX_VALUE);
-            if (curSalt != salt) {
-                if (pCopy == null) {
-                    pCopy = shallowCopy(placement);
-                }
-                pCopy.addProperty("salt", salt);
-            }
-        }
-        if (pCopy == null) {
+        if (pCopy == null && filteredStructures == null) {
             return original;
         }
         JsonObject rCopy = shallowCopy(root);
-        rCopy.add("placement", pCopy);
+        if (filteredStructures != null) {
+            rCopy.add("structures", filteredStructures);
+        }
+        if (pCopy != null) {
+            rCopy.add("placement", pCopy);
+        }
         return rCopy;
+    }
+
+    /** Returns a filtered copy of {@code structuresEl} when at least one string-referenced entry is disabled, else {@code null}. */
+    private static JsonArray filterStructureEntries(JsonElement structuresEl, Set<Long> disabledEntries) {
+        if (!(structuresEl instanceof JsonArray arr) || arr.isEmpty()) {
+            return null;
+        }
+        JsonArray filtered = null;
+        int n = arr.size();
+        for (int i = 0; i < n; i++) {
+            JsonElement elem = arr.get(i);
+            boolean drop = false;
+            if (elem instanceof JsonObject entry) {
+                JsonElement sEl = entry.get("structure");
+                if (sEl instanceof JsonPrimitive sp && sp.isString()) {
+                    String raw = sp.getAsString();
+                    if (!raw.isEmpty()) {
+                        String norm = raw.indexOf(':') >= 0 ? raw : "minecraft:" + raw;
+                        drop = disabledEntries.contains(ComponentInternBridge.xxh64(norm));
+                    }
+                }
+            }
+            if (drop) {
+                if (filtered == null) {
+                    filtered = new JsonArray(n - 1);
+                    for (int j = 0; j < i; j++) {
+                        filtered.add(arr.get(j));
+                    }
+                }
+            } else if (filtered != null) {
+                filtered.add(elem);
+            }
+        }
+        return filtered;
     }
 
     private static int readExactInt(JsonElement el, int min, int max) {

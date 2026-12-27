@@ -1540,3 +1540,35 @@ test "issue_1740_play_sound_to_player_codec_and_simhost" {
     let rec: Vec<SimPlayerSound> = sim_player_sounds(s)
     assert rec.len() == 129u64 && rec[128u64].volume == 0.5f32 && rec[128u64].flags == 0u16
 }
+
+test "issue_1793_structure_entry_enabled_sim_host_and_bmod" {
+    let fortress: u64 = std.hash.xxh64("minecraft:fortress", 0u64)
+    let bastion: u64 = std.hash.xxh64("minecraft:bastion_remnant", 0u64)
+
+    let st: SimBlockPolicyState = sim_block_policy_state_new()
+    assert !sim_set_structure_entry_enabled_locked(mut st, 0u32, 0u64, false)
+    assert !sim_set_structure_entry_enabled_locked(mut st, 0u32, 0u64, true)
+    assert sim_structure_entry_enabled_locked(st, fortress)
+    assert sim_set_structure_entry_enabled_locked(mut st, 0u32, fortress, false)
+    assert sim_set_structure_entry_enabled_locked(mut st, 2u32, fortress, false)
+    assert !sim_structure_entry_enabled_locked(st, fortress)
+    assert sim_structure_entry_enabled_locked(st, bastion)
+    // Clearing slot 0 leaves slot 2's disable active.
+    assert sim_set_structure_entry_enabled_locked(mut st, 0u32, fortress, true)
+    assert !sim_structure_entry_enabled_locked(st, fortress)
+    assert sim_block_policy_clear_slot_locked(mut st, 2u32) == 1u32
+    assert sim_structure_entry_enabled_locked(st, fortress)
+
+    let sh: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move sh)
+    provide { SimHost(sh) } {
+        assert !WorldWrite.set_structure_entry_enabled(0u64, false)
+        assert WorldWrite.set_structure_entry_enabled(bastion, false)
+    }
+    assert !sim_structure_entry_enabled(sh, bastion)
+    assert sim_structure_entry_enabled(sh, fortress)
+    provide { SimHost(sh) } {
+        assert WorldWrite.set_structure_entry_enabled(bastion, true)
+    }
+    assert sim_structure_entry_enabled(sh, bastion)
+}

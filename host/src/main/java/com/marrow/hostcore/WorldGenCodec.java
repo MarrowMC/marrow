@@ -50,6 +50,8 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_DIM_WORLDGEN_JSON = 716;
     /** Read-only block-state box read from the active {@code .FeaturePlace} level (28 B -> 4 B per cell, max {@link #FEATURE_GET_BLOCKS_MAX_CELLS}). */
     public static final int SYNC_OP_FEATURE_GET_BLOCKS = 717;
+    /** Set or clear one mod slot's {@code WorldWrite.set_structure_entry_enabled} disable rule (mutating, server-only / {@code on_init}-safe). */
+    public static final int SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED = 718;
     /** Exact request byte length for {@link #SYNC_OP_FEATURE_GET_BLOCKS} ({@code dim, x, y, z, size_x, size_y, size_z}). */
     public static final int FEATURE_GET_BLOCKS_REQ_BYTES = 28;
     /** Maximum cells accepted by one {@link #SYNC_OP_FEATURE_GET_BLOCKS} host call ({@code 16 KiB} reply). */

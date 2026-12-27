@@ -18855,6 +18855,12 @@ public final class HostCoreRuntimeTest {
         checkEq(712, WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENABLED, "i1655: 712");
         checkEq(713, WorldGenCodec.SYNC_OP_SET_STRUCTURE_SALT, "i1655: 713");
         check(WorldGenCodec.isWorldGenSyncOp(712) && WorldGenCodec.isWorldGenSyncOp(713), "i1655: 712/713 in range");
+        check(VersionPolicy.checkClotCompat("prev-958.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2CFF57435A1813B0L, 0L, 5141, "0.3.17"),
+            HostAbi.MC_26_4_1, true).ok(), "i1793: prior 958-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 304, "i1793: at least 304 compatible ABI v4 hashes");
+        checkEq(718, WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED, "i1793: 718");
+        check(WorldGenCodec.isWorldGenSyncOp(718), "i1793: 718 in range");
         check(VersionPolicy.checkClotCompat("prev-933.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB212AE7CAC33BBC2L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1695: prior 933-op SDK_SCHEMA_HASH stays compatible");

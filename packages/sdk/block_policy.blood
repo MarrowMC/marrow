@@ -358,6 +358,8 @@ pub struct SimBlockPolicyState {
     pub structure_enabled_rules: Vec<SimStructureEnabledRule>
     /// Active per-slot `WorldWrite.set_structure_salt` entries.
     pub structure_salt_rules: Vec<SimStructureSaltRule>
+    /// Active per-slot `WorldWrite.set_structure_entry_enabled(..., false)` entries.
+    pub structure_entry_disabled_rules: Vec<SimStructureEntryDisabledRule>
     /// Active per-slot `WorldWrite.set_game_rule_default` entries.
     pub game_rule_defaults: Vec<SimGameRuleDefault>
 }
@@ -682,6 +684,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         structure_spacing_rules: Vec.new<SimStructureSpacingRule>(),
         structure_enabled_rules: Vec.new<SimStructureEnabledRule>(),
         structure_salt_rules: Vec.new<SimStructureSaltRule>(),
+        structure_entry_disabled_rules: Vec.new<SimStructureEntryDisabledRule>(),
         game_rule_defaults: Vec.new<SimGameRuleDefault>(),
     }
 }
@@ -1260,6 +1263,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.structure_salt_rules.len() {
         if st.structure_salt_rules[i].owner_slot == slot {
             let _rm = st.structure_salt_rules.swap_remove(i) ?? SimStructureSaltRule { owner_slot: 0u32, set_hash: 0u64, salt: 0i32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.structure_entry_disabled_rules.len() {
+        if st.structure_entry_disabled_rules[i].owner_slot == slot {
+            let _rm = st.structure_entry_disabled_rules.swap_remove(i) ?? SimStructureEntryDisabledRule { owner_slot: 0u32, structure_hash: 0u64 }
             removed += 1u32
         } else {
             i += 1u64
@@ -5593,4 +5605,72 @@ pub fn sim_set_weather_locked(mut st: SimState, dim: i32, kind: u8, duration_tic
         ti += 1u64
     }
     true
+}
+
+/// Recorded per-slot `WorldWrite.set_structure_entry_enabled(..., false)` rule in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimStructureEntryDisabledRule {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Specific structure `xxh64("ns:path", 0)` (non-zero).
+    pub structure_hash: u64
+}
+
+/// Applies `WorldWrite.set_structure_entry_enabled` for `owner_slot` against `SimBlockPolicyState`.
+/// `structure_hash == 0` is rejected; `enabled == true` removes `(owner_slot, structure_hash)`.
+pub fn sim_set_structure_entry_enabled_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    structure_hash: u64,
+    enabled: bool,
+) -> bool {
+    if structure_hash == 0u64 {
+        return false
+    }
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.structure_entry_disabled_rules.len() {
+        let cur: SimStructureEntryDisabledRule = st.structure_entry_disabled_rules[i]
+        if cur.owner_slot == owner_slot {
+            if cur.structure_hash == structure_hash {
+                if enabled {
+                    let _rm = st.structure_entry_disabled_rules.swap_remove(i) ?? SimStructureEntryDisabledRule { owner_slot: 0u32, structure_hash: 0u64 }
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if enabled {
+        return true
+    }
+    if slot_count >= STRUCTURE_SPACING_MAX_PER_SLOT || st.structure_entry_disabled_rules.len() >= STRUCTURE_SPACING_MAX_TOTAL {
+        return false
+    }
+    st.structure_entry_disabled_rules.push(SimStructureEntryDisabledRule { owner_slot, structure_hash })
+    true
+}
+
+/// Returns `true` when `structure_hash` is not disabled by any slot in `SimBlockPolicyState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_structure_entry_enabled_locked(st: SimBlockPolicyState, structure_hash: u64) -> bool {
+    if structure_hash == 0u64 {
+        return true
+    }
+    let i: u64 = 0u64
+    while i < st.structure_entry_disabled_rules.len() {
+        if st.structure_entry_disabled_rules[i].structure_hash == structure_hash {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `structure_hash` is enabled (not disabled by any slot) in `SimHost`.
+pub fn sim_structure_entry_enabled(s: std.sync.Shared<std.sync.Mutex<SimState>>, structure_hash: u64) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_structure_entry_enabled_locked(st.block_policy, structure_hash)
+    })
 }

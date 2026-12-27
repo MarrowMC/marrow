@@ -12816,6 +12816,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_GAME_RULE_DEFAULT, req[0u64..n])
     }
+    fn set_structure_entry_enabled(structure_hash: u64, enabled: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || structure_hash == 0u64 {
+            return false
+        }
+        let req: [u8; 9] = [0u8; 9]
+        if !encode_structure_enabled_req(mut req, structure_hash, enabled) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_STRUCTURE_ENTRY_ENABLED, req)
+    }
     fn set_structure_enabled(set_hash: u64, enabled: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return false

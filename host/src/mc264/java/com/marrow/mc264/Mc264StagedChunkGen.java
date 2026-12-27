@@ -264,6 +264,7 @@ public final class Mc264StagedChunkGen {
             case WorldGenCodec.SYNC_OP_WORLD_SPAWN -> Mc264WorldSpawn.syncWorldSpawn(srv, ad, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING -> Mc264StructureSpacing.hcSetStructureSpacing(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENABLED -> Mc264StructureSpacing.hcSetStructureEnabled(ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED -> Mc264StructureSpacing.hcSetStructureEntryEnabled(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SET_STRUCTURE_SALT -> Mc264StructureSpacing.hcSetStructureSalt(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_WRITE_CHUNK_BIOMES -> syncWriteChunkBiomes(srv, ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_DIM_WORLDGEN_INFO -> syncDimWorldgenInfo(srv, ad, in, inLen, out, outCap);

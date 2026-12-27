@@ -171,6 +171,7 @@ public final class Mc264PillarNPr1Test {
         testRecipeFilterCodecAndSlotOwnership();
         testStructureSpacingCodecAndTransform();
         testStructureEnabledAndSalt();
+        testStructureEntryEnabled();
         testGameRulesCodecAndDefaultsOwnership();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
@@ -349,6 +350,90 @@ public final class Mc264PillarNPr1Test {
             check(!Mc264GameRules.setDefault(2, 1L, "true"), "i1492: 512 total cap");
         } finally {
             Mc264GameRules.reset();
+        }
+    }
+
+    private static void testStructureEntryEnabled() {
+        Mc264StructureSpacing.reset();
+        try {
+            long fortress = ComponentInternBridge.xxh64("minecraft:fortress");
+            long bastion = ComponentInternBridge.xxh64("minecraft:bastion_remnant");
+            long netherSet = ComponentInternBridge.xxh64("minecraft:nether_complexes");
+            byte[] req = new byte[com.marrow.hostcore.WorldGenCodec.STRUCTURE_ENABLED_HC_REQ_BYTES];
+            byte[] out = new byte[1];
+
+            // Reject structure_hash == 0 and enabled > 1.
+            HostCallCodec.putLe32(req, 0, 0);
+            HostCallCodec.putLe64(req, 4, 0L);
+            req[12] = 0;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264StructureSpacing.hcSetStructureEntryEnabled(null, req, 13, out, 1),
+                "i1793: hash=0 rejected");
+            check(!Mc264StructureSpacing.setEntryEnabled(0, 0L, false), "i1793: setEntryEnabled hash=0 false");
+            HostCallCodec.putLe64(req, 4, fortress);
+            req[12] = 2;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264StructureSpacing.hcSetStructureEntryEnabled(null, req, 13, out, 1),
+                "i1793: enabled=2 rejected");
+
+            // Route SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED (718) via Mc264StagedChunkGen.
+            req[12] = 0;
+            checkEq(1, Mc264StagedChunkGen.handleSyncCall(
+                null, null, com.marrow.hostcore.WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED, req, 13, out, 1),
+                "i1793: hc disable fortress rc=1");
+            checkEq((byte) 1, out[0], "i1793: hc disable fortress ok=1");
+            check(Mc264StructureSpacing.hasAny(), "i1793: hasAny true");
+            check(Mc264StructureSpacing.isEntryDisabled(fortress), "i1793: fortress disabled");
+            check(!Mc264StructureSpacing.isEntryDisabled(bastion), "i1793: bastion enabled");
+
+            // Multi-slot union: slot 2 also disables fortress; clearing slot 0 keeps it disabled.
+            check(Mc264StructureSpacing.setEntryEnabled(2, fortress, false), "i1793: slot 2 disable");
+            check(Mc264StructureSpacing.setEntryEnabled(0, fortress, true), "i1793: slot 0 re-enable");
+            check(Mc264StructureSpacing.isEntryDisabled(fortress), "i1793: slot 2 keeps disabled");
+
+            // Filter nether_complexes: drops fortress (including bare "fortress"), keeps bastion weight/order and inline object.
+            JsonObject nc = JsonParser.parseString(
+                "{\"placement\":{\"type\":\"minecraft:random_spread\",\"salt\":30084232,\"separation\":4,\"spacing\":27},"
+                + "\"structures\":[{\"structure\":\"minecraft:fortress\",\"weight\":2},"
+                + "{\"structure\":\"fortress\",\"weight\":1},"
+                + "{\"structure\":\"minecraft:bastion_remnant\",\"weight\":3},"
+                + "{\"structure\":{\"type\":\"minecraft:jigsaw\"},\"weight\":5}]}"
+            ).getAsJsonObject();
+            JsonObject ncOut = Mc264StructureSpacing.transformJsonForId("minecraft:nether_complexes", nc).getAsJsonObject();
+            checkEq(2, ncOut.getAsJsonArray("structures").size(), "i1793: 2 entries remain");
+            checkEq("minecraft:bastion_remnant", ncOut.getAsJsonArray("structures").get(0).getAsJsonObject().get("structure").getAsString(),
+                "i1793: bastion first");
+            checkEq(3, ncOut.getAsJsonArray("structures").get(0).getAsJsonObject().get("weight").getAsInt(),
+                "i1793: bastion weight preserved");
+            check(ncOut.getAsJsonArray("structures").get(1).getAsJsonObject().get("structure").isJsonObject(),
+                "i1793: inline structure object untouched");
+            checkEq(4, nc.getAsJsonArray("structures").size(), "i1793: original unmutated");
+
+            // Combines with spacing + salt in the same pass; unaffected set returns exact original reference.
+            check(Mc264StructureSpacing.setRule(2, netherSet, 2.0f), "i1793: set spacing");
+            JsonObject ncComb = Mc264StructureSpacing.transformJsonForId("minecraft:nether_complexes", nc).getAsJsonObject();
+            checkEq(2, ncComb.getAsJsonArray("structures").size(), "i1793: combined filtered");
+            checkEq(54, ncComb.getAsJsonObject("placement").get("spacing").getAsInt(), "i1793: combined spacing 54");
+            JsonObject other = JsonParser.parseString(
+                "{\"placement\":{\"type\":\"minecraft:random_spread\",\"salt\":1,\"separation\":2,\"spacing\":10},"
+                + "\"structures\":[{\"structure\":\"minecraft:mineshaft\",\"weight\":1}]}"
+            ).getAsJsonObject();
+            check(Mc264StructureSpacing.transformJsonForId("minecraft:mineshafts", other) == other,
+                "i1793: unaffected set returns original");
+
+            // Removing all entries yields structures: [].
+            check(Mc264StructureSpacing.setEntryEnabled(2, bastion, false), "i1793: disable bastion");
+            JsonObject ncTwo = JsonParser.parseString(
+                "{\"placement\":{\"type\":\"minecraft:random_spread\",\"salt\":30084232,\"separation\":4,\"spacing\":27},"
+                + "\"structures\":[{\"structure\":\"minecraft:fortress\",\"weight\":2},{\"structure\":\"minecraft:bastion_remnant\",\"weight\":3}]}"
+            ).getAsJsonObject();
+            JsonObject ncEmpty = Mc264StructureSpacing.transformJsonForId("minecraft:nether_complexes", ncTwo).getAsJsonObject();
+            checkEq(0, ncEmpty.getAsJsonArray("structures").size(), "i1793: all removed -> []");
+
+            // clearSlot clears entry rules and restores idle fast path.
+            Mc264StructureSpacing.clearSlot(2);
+            checkEq(0, Mc264StructureSpacing.totalEntryDisabledRuleCount(), "i1793: clearSlot clears entries");
+            check(!Mc264StructureSpacing.hasAny(), "i1793: idle fast path restored");
+        } finally {
+            Mc264StructureSpacing.reset();
         }
     }
 
@@ -3687,6 +3772,15 @@ public final class Mc264PillarNPr1Test {
                 check(disRes.isSuccess() && disRes.getOrThrow().structures().isEmpty(),
                     "i1655-boot: DIRECT_CODEC decodes disabled set with empty structures list");
                 check(Mc264StructureSpacing.setEnabled(0, vHash, true), "i1655-boot: re-enable villages");
+
+                // #1793: real StructureSet.DIRECT_CODEC decode when removing one entry leaves [] (and keeps others).
+                long vpHash = ComponentInternBridge.xxh64("minecraft:village_plains");
+                check(Mc264StructureSpacing.setEntryEnabled(0, vpHash, false), "i1793-boot: disable village_plains");
+                var entryDis = MarrowRecipeConditions.parseRegistryElement(
+                    net.minecraft.world.level.levelgen.structure.StructureSet.DIRECT_CODEC, ops, vNonEmpty, key);
+                check(entryDis.isSuccess() && entryDis.getOrThrow().structures().isEmpty(),
+                    "i1793-boot: DIRECT_CODEC decodes set emptied by set_structure_entry_enabled");
+                check(Mc264StructureSpacing.setEntryEnabled(0, vpHash, true), "i1793-boot: re-enable village_plains");
 
                 // Decode-failure fallback: if a decoder rejects the scaled value, original is kept and warned once.
                 com.mojang.serialization.Decoder<Integer> reject68 = new com.mojang.serialization.Decoder<>() {

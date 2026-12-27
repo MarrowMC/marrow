@@ -4112,3 +4112,104 @@ test "eio37_ww_set_weather_dispatch_and_gates" {
         assert ob[0u64] == 1u8
     }
 }
+
+test "issue_1793_structure_entry_enabled_dispatch_and_gates" {
+    assert rt_is_ww_block_policy_op(marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED)
+    assert SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED == 718u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let p_in: u64 = RtC.mrt_alloc_zero(32u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert frame_addr != 0u64 && p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(frame_addr)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+
+        let b0: HostBridge = HostBridge.new()
+        b0.frame_addr = frame_addr
+        b0.world_borrowed = true
+        b0.is_headless_sim = false
+        b0.is_server_hook = false
+        b0.active_hook_id = std.u64.trailing_zeros(wire.HOOK_CONFIG_RELOAD).to_u16()
+        b0.host_sync_call_fn = spy_fn
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let fortress: u64 = std.hash.xxh64("minecraft:fortress", 0u64)
+        let req: [u8; 9] = [0u8; 9]
+        assert marrow.encode_structure_enabled_req(mut req, fortress, false)
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let ww_bit: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+
+        // Allowed in HOOK_CONFIG_RELOAD and HOOK_INIT on a live bridge (is_server_hook == false).
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED, p_in, 9u32, p_out, 1u32, 0u64, bh) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED)
+        assert svc_dispatch_with_handles(ww, 0u64, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED, p_in, 9u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED, p_in, 8u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Zero structure_hash rejected with SVC_ERR_BAD_ARG on raw wire and false via RuntimeWorldWrite.
+        let zero_req: [u8; 9] = [0u8; 9]
+        sys.SysC.msys_mem_write(p_in, zero_req)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED, p_in, 9u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert !(provide { RuntimeWorldWrite(bh) } { marrow.WorldWrite.set_structure_entry_enabled(0u64, false) })
+
+        // Client-only hook and remote_session denied; FORECAST suppressed; clear_all notifies host.
+        sys.SysC.msys_mem_write(p_in, req)
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CLIENT_TICK).to_u16()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED, p_in, 9u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_INIT).to_u16()
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED, p_in, 9u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = false
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED, p_in, 9u32, p_out, 1u32, 0u64, bh) == 1i32
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            b_sl[0u64].sim.block_policy.structure_spacing_rules.clear()
+            b_sl[0u64].sim.block_policy.structure_enabled_rules.clear()
+            b_sl[0u64].sim.block_policy.structure_salt_rules.clear()
+            b_sl[0u64].sim.block_policy.structure_entry_disabled_rules.clear()
+            assert marrow.sim_set_structure_entry_enabled_locked(mut b_sl[0u64].sim.block_policy, 3u32, fortress, false)
+            tlt_spy_reset(spy_mem)
+            rt_structure_spacing_clear_all(mut b_sl[0u64])
+            assert b_sl[0u64].sim.block_policy.structure_entry_disabled_rules.len() == 0u64
+            assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+    }
+}
