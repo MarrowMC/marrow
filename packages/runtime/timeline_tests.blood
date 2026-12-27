@@ -2782,7 +2782,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_PLAYER_HAS_ADVANCEMENT,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 263] = [
+        let mut_ops: [u32; 264] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2838,6 +2838,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_SLOT_TINT_SET,
             SYNC_OP_HELD_ITEM_TEXTURE_SET,
             SYNC_OP_FIRST_PERSON_ITEM_OFFSET,
+            SYNC_OP_FIRST_PERSON_ARM_OFFSET,
             SYNC_OP_ATTR_MOD_SET,
             SYNC_OP_ATTR_MOD_REMOVE,
             SYNC_OP_ENTITY_TRAITS_SET,

@@ -58,6 +58,7 @@ public final class Mc264PillarHPr2Test {
         testHeldItemTintTableAndRendering();
         testHeldItemTextureTableAndLifecycle();
         testFirstPersonItemOffset();
+        testFirstPersonArmOffset();
         testSlotTintTableAndMapping();
         testTraitsMergeAndCleanup();
 
@@ -96,7 +97,7 @@ public final class Mc264PillarHPr2Test {
             check(!PublishedSlotTable.isContainerSyncOp(op), "PlayerOps op " + op + " must not collide with container");
             check(!WearablesCodec.isClientSyncOp(op) && !WearablesCodec.isAttrSyncOp(op), "PlayerOps op " + op + " disjoint from wearables");
         }
-        for (int op = WearablesCodec.SYNC_OP_CLIENT_BASE; op <= WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET; op++) {
+        for (int op = WearablesCodec.SYNC_OP_CLIENT_BASE; op <= WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET; op++) {
             check(!DebugScreenCodec.isDebugSyncOp(op), "Wearables op " + op + " disjoint from debug");
             check(!PublishedSlotTable.isContainerSyncOp(op), "Wearables op " + op + " disjoint from container");
             check(op > HostCallCodec.HC_MOD_ITEM_PORT_MARK, "Wearables op " + op + " above HostCallCodec");
@@ -880,6 +881,61 @@ public final class Mc264PillarHPr2Test {
             check(Mc264HeldItemTint.setFirstPersonOffset(3, 0, 0.1f, 0f, 0f, 0f, 0f, 0f, 1f), "fp s3 again");
             Mc264HeldItemTint.resetFirstPersonOffsets();
             check(!Mc264HeldItemTint.hasAnyFirstPersonOffset(), "fp cleared by resetFirstPersonOffsets");
+        } finally {
+            Mc264HeldItemTint.resetFirstPersonOffsets();
+        }
+    }
+    private static void testFirstPersonArmOffset() {
+        Mc264HeldItemTint.resetFirstPersonOffsets();
+        try {
+            check(!Mc264HeldItemTint.hasAnyFirstPersonArmOffset(), "fpa initially inactive");
+            check(Mc264HeldItemTint.lookupFirstPersonArmOffset(0) == null, "fpa main null");
+            byte[] out = new byte[1];
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET, new byte[35], 35, out, 1) == -1, "fpa reject short");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET, new byte[37], 37, out, 1) == -1, "fpa reject long");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET, fpOffsetReq(0, 0, 0, 0, 0, 0, 0, 0, 1), 36, out, 0) == -1, "fpa reject 0 outCap");
+            byte[] badPad = fpOffsetReq(0, 0, 0.1f, 0, 0, 0, 0, 0, 1);
+            badPad[6] = 1;
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET, badPad, 36, out, 1) == 1 && out[0] == 0, "fpa reject pad");
+            check(!Mc264HeldItemTint.setFirstPersonArmOffset(0, 2, 0, 0, 0, 0, 0, 0, 1), "fpa reject hand 2");
+            check(!Mc264HeldItemTint.setFirstPersonArmOffset(0, 0, 16.1f, 0, 0, 0, 0, 0, 1), "fpa reject pos > 16");
+            check(!Mc264HeldItemTint.setFirstPersonArmOffset(0, 0, Float.NaN, 0, 0, 0, 0, 0, 1), "fpa reject NaN");
+            check(!Mc264HeldItemTint.setFirstPersonArmOffset(0, 0, 0, 0, 0, -64.1f, 0, 0, 1), "fpa reject rot < -64");
+            check(!Mc264HeldItemTint.setFirstPersonArmOffset(0, 0, 0, 0, 0, 0, 0, 0, 0f), "fpa reject scale 0");
+            check(!Mc264HeldItemTint.setFirstPersonArmOffset(0, 0, 0, 0, 0, 0, 0, 0, 16.1f), "fpa reject scale > 16");
+            // Set via sync call; independent from item offset.
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET,
+                fpOffsetReq(1, 0, -0.0f, -0.25f, 0.1f, 0.0f, 0.5f, 0.0f, 0.7f), 36, out, 1) == 1 && out[0] == 1, "fpa s1 main");
+            check(Mc264HeldItemTint.hasAnyFirstPersonArmOffset(), "fpa active");
+            check(!Mc264HeldItemTint.hasAnyFirstPersonOffset(), "fpa independent from item offset");
+            var m1 = Mc264HeldItemTint.lookupFirstPersonArmOffset(0);
+            check(m1 != null && Float.floatToRawIntBits(m1.px()) == 0 && m1.py() == -0.25f && m1.scale() == 0.7f, "fpa s1 values");
+            // Last-writer-wins across slots; identity restores slot 1.
+            check(Mc264HeldItemTint.setFirstPersonArmOffset(2, 0, 0.2f, 0f, 0f, 0f, 0f, 0f, 0.5f), "fpa s2 main");
+            check(Mc264HeldItemTint.lookupFirstPersonArmOffset(0).scale() == 0.5f, "fpa s2 wins");
+            check(Mc264HeldItemTint.setFirstPersonArmOffset(2, 0, 0f, 0f, 0f, 0f, 0f, 0f, 1f), "fpa s2 identity clear");
+            check(Mc264HeldItemTint.lookupFirstPersonArmOffset(0).scale() == 0.7f, "fpa s1 restored");
+            // HumanoidArm -> hand mapping for right- and left-handed players.
+            try {
+                var R = net.minecraft.world.entity.HumanoidArm.RIGHT;
+                var L = net.minecraft.world.entity.HumanoidArm.LEFT;
+                check(Mc264HeldItemTint.handIndexForArm(R, R) == 0 && Mc264HeldItemTint.handIndexForArm(L, R) == 1, "fpa right-handed");
+                check(Mc264HeldItemTint.handIndexForArm(L, L) == 0 && Mc264HeldItemTint.handIndexForArm(R, L) == 1, "fpa left-handed");
+                check(Mc264HeldItemTint.handIndexForArm(R, null) == 0 && Mc264HeldItemTint.handIndexForArm(L, null) == 1, "fpa null mainArm");
+            } catch (NoClassDefFoundError | ExceptionInInitializerError e) {
+                System.out.println("[Mc264PillarHPr2Test] SKIP HumanoidArm (compile-only CP): " + e);
+            }
+            // Survives world reset(); cleared by 403, 303, and resetFirstPersonOffsets.
+            Mc264HeldItemTint.reset();
+            check(Mc264HeldItemTint.hasAnyFirstPersonArmOffset(), "fpa survives world reset");
+            Mc264ClientParticles.clearSlot(1);
+            check(!Mc264HeldItemTint.hasAnyFirstPersonArmOffset(), "fpa cleared by slot clear 403");
+            check(Mc264HeldItemTint.setFirstPersonArmOffset(3, 1, 0.1f, 0f, 0f, 0f, 0f, 0f, 0.8f), "fpa s3 off");
+            Mc264Wearables.clearSlot(3);
+            check(!Mc264HeldItemTint.hasAnyFirstPersonArmOffset(), "fpa cleared by wearables clearSlot 303");
+            check(Mc264HeldItemTint.setFirstPersonArmOffset(3, 0, 0.1f, 0f, 0f, 0f, 0f, 0f, 0.8f), "fpa s3 again");
+            Mc264HeldItemTint.resetFirstPersonOffsets();
+            check(!Mc264HeldItemTint.hasAnyFirstPersonArmOffset(), "fpa cleared by resetFirstPersonOffsets");
         } finally {
             Mc264HeldItemTint.resetFirstPersonOffsets();
         }

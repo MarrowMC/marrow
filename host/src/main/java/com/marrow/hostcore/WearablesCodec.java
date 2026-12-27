@@ -53,6 +53,8 @@ public final class WearablesCodec {
     public static final int SYNC_OP_HELD_ITEM_TEXTURE_SET = 318;
     /** Set or clear a mod slot's client-side first-person held-item transform offset ({@code Gpu.first_person_item_offset}). */
     public static final int SYNC_OP_FIRST_PERSON_ITEM_OFFSET = 319;
+    /** Set or clear a mod slot's client-side first-person arm transform offset ({@code Gpu.first_person_arm_offset}). */
+    public static final int SYNC_OP_FIRST_PERSON_ARM_OFFSET = 320;
 
     /** Reserved S2C-only host channel replicating merged entity traits and movement/use scalars to remote clients. */
     public static final String CHANNEL_TRAITS = "marrow:traits";
@@ -76,7 +78,8 @@ public final class WearablesCodec {
             || op == SYNC_OP_HELD_ITEM_TINT_SET
             || op == SYNC_OP_SLOT_TINT_SET
             || op == SYNC_OP_HELD_ITEM_TEXTURE_SET
-            || op == SYNC_OP_FIRST_PERSON_ITEM_OFFSET;
+            || op == SYNC_OP_FIRST_PERSON_ITEM_OFFSET
+            || op == SYNC_OP_FIRST_PERSON_ARM_OFFSET;
     }
 
     public static boolean isAttrSyncOp(int op) {

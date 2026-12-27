@@ -11774,6 +11774,14 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitArmWithItem invokes submitFirstPersonItem: " + fpInv);
                         check(!fpInv.contains("net/minecraft/client/renderer/item/ItemStackRenderState.submit"),
                             "patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitArmWithItem redirects all ItemStackRenderState.submit calls: " + fpInv);
+                        Set<String> fphInv = methodInvokes(patched, "submitPlayerHand",
+                            "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/world/entity/HumanoidArm;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;)V");
+                        check(fphInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitFirstPersonRightHand")
+                                && !fphInv.contains("net/minecraft/client/renderer/entity/player/AvatarRenderer.submitRightHand"),
+                            "i1817: patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitPlayerHand redirects submitRightHand: " + fphInv);
+                        check(fphInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitFirstPersonLeftHand")
+                                && !fphInv.contains("net/minecraft/client/renderer/entity/player/AvatarRenderer.submitLeftHand"),
+                            "i1817: patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitPlayerHand redirects submitLeftHand: " + fphInv);
                     }
                     if (Mc264Hooks.CLS_ITEM_IN_HAND_LAYER.equals(internal)) {
                         Set<String> ihInv = methodInvokes(patched, "submitArmWithItem",

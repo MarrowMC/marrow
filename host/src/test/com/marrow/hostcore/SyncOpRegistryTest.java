@@ -796,6 +796,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_FIRST_PERSON_ITEM_OFFSET"), "first_person_item_offset must be mutating");
         check(WearablesCodec.isClientSyncOp(WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET), "first_person_item_offset routed to client wearables sync ops");
         check(!WearablesCodec.isAttrSyncOp(WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET), "first_person_item_offset not attr sync op");
+        check(mutatingOps.contains("SYNC_OP_FIRST_PERSON_ARM_OFFSET"), "first_person_arm_offset must be mutating");
+        check(WearablesCodec.isClientSyncOp(WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET), "first_person_arm_offset routed to client wearables sync ops");
+        check(!WearablesCodec.isAttrSyncOp(WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET), "first_person_arm_offset not attr sync op");
         check(mutatingOps.contains("SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES"), "set_entity_hidden_overrides must be mutating");
         check(ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS), "entity_age_ticks routed to common ClientVfx");
         check(!ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS), "entity_age_ticks not client-only");

@@ -4538,6 +4538,27 @@ public final class Mc264Hooks {
                 HELD_CANVAS, "shouldTreatAsMap",
                 "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/core/component/DataComponentType;Lnet/minecraft/world/InteractionHand;)Z",
                 Arg.aload(5)),
+            // Gpu.first_person_arm_offset (#1817): empty hand, one-handed map arm, and two-handed map arms.
+            Hook.redirectInvoke(
+                "submitPlayerHand",
+                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/world/entity/HumanoidArm;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/renderer/entity/player/AvatarRenderer",
+                    "submitRightHand",
+                    "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;Z)V"),
+                HELD_ITEM_TINT, "submitFirstPersonRightHand",
+                "(Lnet/minecraft/client/renderer/entity/player/AvatarRenderer;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;ZLnet/minecraft/client/renderer/state/level/PlayerRenderState;)V",
+                Arg.aload(5)),
+            Hook.redirectInvoke(
+                "submitPlayerHand",
+                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/world/entity/HumanoidArm;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/renderer/entity/player/AvatarRenderer",
+                    "submitLeftHand",
+                    "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;Z)V"),
+                HELD_ITEM_TINT, "submitFirstPersonLeftHand",
+                "(Lnet/minecraft/client/renderer/entity/player/AvatarRenderer;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;ZLnet/minecraft/client/renderer/state/level/PlayerRenderState;)V",
+                Arg.aload(5)),
             Hook.redirectInvoke(
                 "submitArmWithItem",
                 "(Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/level/FirstPersonHandsAndItemsRenderState;FFLnet/minecraft/world/InteractionHand;FLnet/minecraft/world/item/ItemStack;FLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;I)V",

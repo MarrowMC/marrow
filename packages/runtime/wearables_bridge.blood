@@ -49,6 +49,8 @@ pub const SYNC_OP_SLOT_TINT_SET: u32 = 317u32
 pub const SYNC_OP_HELD_ITEM_TEXTURE_SET: u32 = 318u32
 /// Host sync opcode: set or clear a mod slot's client-side first-person held-item transform offset.
 pub const SYNC_OP_FIRST_PERSON_ITEM_OFFSET: u32 = 319u32
+/// Host sync opcode: set or clear a mod slot's client-side first-person arm transform offset.
+pub const SYNC_OP_FIRST_PERSON_ARM_OFFSET: u32 = 320u32
 
 priv const WEARABLES_SLOT_WORDS: u64 = 16u64
 priv const WEARABLES_MAX_TRACKED_SLOTS: u32 = 1024u32
@@ -94,6 +96,7 @@ pub fn rt_wearables_clear_client_slot(mut b: HostBridge, slot: u32) {
     let _ht_rm: u32 = marrow.sim_held_item_tint_clear_slot_locked(mut b.sim.wearables, slot)
     let _ht_rm: u32 = marrow.sim_held_item_texture_clear_slot_locked(mut b.sim.wearables, slot)
     let _fp_rm: u32 = marrow.sim_first_person_item_offset_clear_slot_locked(mut b.sim.wearables, slot)
+    let _fpa_rm: u32 = marrow.sim_first_person_arm_offset_clear_slot_locked(mut b.sim.wearables, slot)
     let _st_rm: u32 = marrow.sim_slot_tint_clear_slot_locked(mut b.sim.wearables, slot)
 }
 
@@ -114,6 +117,7 @@ pub fn rt_wearables_clear_all_client(mut b: HostBridge, emit_host_clear: bool) {
     b.sim.wearables.held_item_tints.clear()
     b.sim.wearables.held_item_textures.clear()
     b.sim.wearables.fp_item_offsets.clear()
+    b.sim.wearables.fp_arm_offsets.clear()
     b.sim.wearables.slot_tints.clear()
 }
 
@@ -196,6 +200,7 @@ pub fn rt_is_gpu_wearables_op(op: u32) -> bool {
         || op == marrow.OP_GPU_SLOT_TINT_SET
         || op == marrow.OP_GPU_HELD_ITEM_TEXTURE_SET
         || op == marrow.OP_GPU_FIRST_PERSON_ITEM_OFFSET
+        || op == marrow.OP_GPU_FIRST_PERSON_ARM_OFFSET
 }
 
 /// Returns `true` when `op` is one of the PR 2 `WorldRead` attribute/equipment opcodes.
@@ -394,7 +399,8 @@ priv fn rt_dispatch_gpu_wearables(bh: u64, mod_slot: u32, op: u32, in_bytes: [u8
         if ok && !is_clear { wb_mark_slot(bh, mod_slot, false) }
         return svc_reply_bool(out_ptr, out_cap, ok)
     }
-    if op == marrow.OP_GPU_FIRST_PERSON_ITEM_OFFSET {
+    if op == marrow.OP_GPU_FIRST_PERSON_ITEM_OFFSET || op == marrow.OP_GPU_FIRST_PERSON_ARM_OFFSET {
+        let is_arm: bool = op == marrow.OP_GPU_FIRST_PERSON_ARM_OFFSET
         let .Some((hand, pos, rot_rad, scale)) = marrow.decode_first_person_item_offset_req(in_bytes) else {
             return abi_vtable.SVC_ERR_BAD_ARG
         }
@@ -416,7 +422,11 @@ priv fn rt_dispatch_gpu_wearables(bh: u64, mod_slot: u32, op: u32, in_bytes: [u8
                 rt_box_put<HostBridge>(bh, move b_bx)
                 return svc_reply_bool(out_ptr, out_cap, false)
             }
-            let ok_sim: bool = marrow.sim_first_person_item_offset_set_locked(mut b_sl[0u64].sim, mod_slot, hand, pos, rot_rad, scale)
+            let ok_sim: bool = if is_arm {
+                marrow.sim_first_person_arm_offset_set_locked(mut b_sl[0u64].sim, mod_slot, hand, pos, rot_rad, scale)
+            } else {
+                marrow.sim_first_person_item_offset_set_locked(mut b_sl[0u64].sim, mod_slot, hand, pos, rot_rad, scale)
+            }
             if ok_sim && !is_clear && mod_slot < WEARABLES_MAX_TRACKED_SLOTS {
                 let w: u64 = (mod_slot / 64u32).to_u64()
                 let bit: u64 = 1u64 << (mod_slot % 64u32).to_u64()
@@ -439,7 +449,8 @@ priv fn rt_dispatch_gpu_wearables(bh: u64, mod_slot: u32, op: u32, in_bytes: [u8
             i += 1u64
         }
         let out: [u8; 1] = [0u8; 1]
-        let rc: i32 = rt_host_sync_call_mut_ctx(sctx, SYNC_OP_FIRST_PERSON_ITEM_OFFSET, req, mut out)
+        let sync_op: u32 = if is_arm { SYNC_OP_FIRST_PERSON_ARM_OFFSET } else { SYNC_OP_FIRST_PERSON_ITEM_OFFSET }
+        let rc: i32 = rt_host_sync_call_mut_ctx(sctx, sync_op, req, mut out)
         let ok: bool = rc == 1i32 && out[0u64] == 1u8
         if ok && !is_clear { wb_mark_slot(bh, mod_slot, false) }
         return svc_reply_bool(out_ptr, out_cap, ok)
@@ -685,6 +696,10 @@ test "wearables_bridge_slot_clear_and_sync_ops" {
     assert rt_is_gpu_wearables_op(marrow.OP_GPU_FIRST_PERSON_ITEM_OFFSET)
     assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_GPU, marrow.OP_GPU_FIRST_PERSON_ITEM_OFFSET)
     assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_GPU, marrow.OP_GPU_FIRST_PERSON_ITEM_OFFSET)
+    assert SYNC_OP_FIRST_PERSON_ARM_OFFSET == 320u32
+    assert rt_is_gpu_wearables_op(marrow.OP_GPU_FIRST_PERSON_ARM_OFFSET)
+    assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_GPU, marrow.OP_GPU_FIRST_PERSON_ARM_OFFSET)
+    assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_GPU, marrow.OP_GPU_FIRST_PERSON_ARM_OFFSET)
 }
 
 test "wearables_bridge_held_item_tint_dispatch_and_cleanup" {

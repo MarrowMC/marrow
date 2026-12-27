@@ -4875,6 +4875,23 @@ pub shareable service Gpu {
     /// `SVC_ERR_DENIED` on `.Server` hooks and dedicated servers; suppressed outside
     /// `SIM_CMD_LIVE`).
     fn first_person_item_offset(hand: u8, pos: [f32; 3], rot_rad: [f32; 3], scale: f32) -> bool
+    /// Sets or clears a retained first-person arm transform offset for `hand` (`HAND_MAIN = 0`,
+    /// `HAND_OFF = 1`, resolved against the player's `mainArm` for left- and right-handed players),
+    /// applied on top of vanilla's swing, equip, and map-holding arm transforms in
+    /// `FirstPersonHandsAndItemsRenderer.submitPlayerHand` (covering the empty hand, the
+    /// one-handed filled map arm, and both two-handed filled map arms). Applies translate `pos`,
+    /// then rotate X/Y/Z by `rot_rad` in radians, then uniform `scale` inside an exception-safe
+    /// `PoseStack` push/pop right before `AvatarRenderer.submitRightHand` / `submitLeftHand`.
+    ///
+    /// Same limits, wire format, ownership, and cleanup as `first_person_item_offset`: rejects
+    /// invalid `hand`, non-finite values, `|pos[i]| > 16.0`, `|rot_rad[i]| > 64.0`, and
+    /// `scale <= 0.0 || scale > 16.0` (returning `false`). Passing the identity
+    /// `([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0)` removes the calling slot's entry. Owned per
+    /// `(slot, hand)` with last-writer-wins precedence across slots. `.Init`-safe (survives world
+    /// loads and swaps); cleared on slot clear, pack swap, client close, and shutdown. Client-only
+    /// (requires `.Render`; denied with `SVC_ERR_DENIED` on `.Server` hooks and dedicated servers;
+    /// suppressed outside `SIM_CMD_LIVE`).
+    fn first_person_arm_offset(hand: u8, pos: [f32; 3], rot_rad: [f32; 3], scale: f32) -> bool
     /// Sets or clears a retained client-side multiplicative color tint on the item icon drawn for
     /// one slot of the local player's inventory (`0..=40`: hotbar `0..=8`, main inventory
     /// `9..=35`, armor `36..=39` feet/legs/chest/head, and offhand `40` / `SLOT_TINT_OFFHAND`).

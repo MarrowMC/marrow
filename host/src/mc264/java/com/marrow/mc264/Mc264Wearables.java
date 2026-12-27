@@ -210,6 +210,7 @@ public final class Mc264Wearables {
             case WearablesCodec.SYNC_OP_SLOT_TINT_SET -> Mc264SlotTint.handleSyncSet(adapter, in, inLen, out, outCap);
             case WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET -> Mc264HeldItemTint.handleSyncSetTexture(adapter, in, inLen, out, outCap);
             case WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET -> Mc264HeldItemTint.handleSyncSetFirstPersonOffset(adapter, in, inLen, out, outCap);
+            case WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET -> Mc264HeldItemTint.handleSyncSetFirstPersonArmOffset(adapter, in, inLen, out, outCap);
             default -> -1;
         };
     }

@@ -109,6 +109,12 @@ public final class Mc264HeldItemTint {
     private static volatile boolean hasAnyFpOffset;
     /** Single {@code volatile boolean} fast path ({@code hasAnyOverride || hasAnyFpOffset}) for {@link #submitFirstPersonItem}. */
     private static volatile boolean hasAnyFpHook;
+    private static final LinkedHashMap<Integer, FirstPersonOffset> FP_ARM_MAIN_BY_SLOT = new LinkedHashMap<>();
+    private static final LinkedHashMap<Integer, FirstPersonOffset> FP_ARM_OFF_BY_SLOT = new LinkedHashMap<>();
+    private static volatile FirstPersonOffset fpArmMainOffset;
+    private static volatile FirstPersonOffset fpArmOffOffset;
+    /** Single {@code volatile boolean} fast path for {@link #submitFirstPersonRightHand} / {@link #submitFirstPersonLeftHand}. */
+    private static volatile boolean hasAnyFpArmOffset;
     private static int pruneTickCounter;
 
     private static final Object QUAD_CACHE_LOCK = new Object();
@@ -258,7 +264,7 @@ public final class Mc264HeldItemTint {
 
     /** Clears one mod slot's first-person held-item offsets (also called from slot clear {@code 403}). */
     static void clearFirstPersonOffsetSlot(int modSlot) {
-        if (!hasAnyFpOffset) {
+        if (!hasAnyFpOffset && !hasAnyFpArmOffset) {
             return;
         }
         Integer slotObj = Integer.valueOf(modSlot);
@@ -273,6 +279,11 @@ public final class Mc264HeldItemTint {
         if (changed) {
             rebuildFpLocked();
         }
+        boolean armChanged = FP_ARM_MAIN_BY_SLOT.remove(slotObj) != null;
+        armChanged |= FP_ARM_OFF_BY_SLOT.remove(slotObj) != null;
+        if (armChanged) {
+            rebuildFpArmLocked();
+        }
     }
 
     /**
@@ -281,13 +292,16 @@ public final class Mc264HeldItemTint {
      * world loads and world swaps.
      */
     static void resetFirstPersonOffsets() {
-        if (!hasAnyFpOffset) {
+        if (!hasAnyFpOffset && !hasAnyFpArmOffset) {
             return;
         }
         synchronized (LOCK) {
             FP_MAIN_BY_SLOT.clear();
             FP_OFF_BY_SLOT.clear();
             rebuildFpLocked();
+            FP_ARM_MAIN_BY_SLOT.clear();
+            FP_ARM_OFF_BY_SLOT.clear();
+            rebuildFpArmLocked();
         }
     }
 
@@ -316,6 +330,177 @@ public final class Mc264HeldItemTint {
         }
         if (off.scale != 1.0f) {
             poseStack.scale(off.scale, off.scale, off.scale);
+        }
+    }
+
+    /** Returns {@code true} when at least one first-person arm offset is active. */
+    static boolean hasAnyFirstPersonArmOffset() {
+        return hasAnyFpArmOffset;
+    }
+
+    /** Lock-free lookup of the winning first-person arm offset for {@code hand} ({@code 0} main, {@code 1} off), or {@code null}. */
+    static FirstPersonOffset lookupFirstPersonArmOffset(int hand) {
+        if (!hasAnyFpArmOffset) {
+            return null;
+        }
+        if (hand == WearablesCodec.HELD_ITEM_TINT_HAND_MAIN) {
+            return fpArmMainOffset;
+        }
+        if (hand == WearablesCodec.HELD_ITEM_TINT_HAND_OFF) {
+            return fpArmOffOffset;
+        }
+        return null;
+    }
+
+    /** Resolves a rendered {@link HumanoidArm} to {@code HAND_MAIN} ({@code 0}) or {@code HAND_OFF} ({@code 1}). */
+    static int handIndexForArm(HumanoidArm arm, HumanoidArm mainArm) {
+        HumanoidArm effectiveMain = mainArm != null ? mainArm : HumanoidArm.RIGHT;
+        return arm == effectiveMain
+            ? WearablesCodec.HELD_ITEM_TINT_HAND_MAIN
+            : WearablesCodec.HELD_ITEM_TINT_HAND_OFF;
+    }
+
+    /**
+     * Handles {@link WearablesCodec#SYNC_OP_FIRST_PERSON_ARM_OFFSET} (36-byte LE request, 1-byte bool reply).
+     * Same layout and {@code .Init}-safety as {@link #handleSyncSetFirstPersonOffset}.
+     */
+    static int handleSyncSetFirstPersonArmOffset(Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != WearablesCodec.FIRST_PERSON_ITEM_OFFSET_REQ_BYTES
+            || in.length < WearablesCodec.FIRST_PERSON_ITEM_OFFSET_REQ_BYTES
+            || out == null || outCap < 1) {
+            return -1;
+        }
+        if (adapter != null) {
+            Minecraft mc = adapter.clientInstance();
+            if (mc != null && !mc.isSameThread()) {
+                out[0] = 0;
+                return 1;
+            }
+        }
+        int modSlot = WearablesCodec.le32(in, 0);
+        int hand = in[4] & 0xFF;
+        if (in[5] != 0 || in[6] != 0 || in[7] != 0) {
+            out[0] = 0;
+            return 1;
+        }
+        float px = Float.intBitsToFloat(WearablesCodec.le32(in, 8));
+        float py = Float.intBitsToFloat(WearablesCodec.le32(in, 12));
+        float pz = Float.intBitsToFloat(WearablesCodec.le32(in, 16));
+        float rx = Float.intBitsToFloat(WearablesCodec.le32(in, 20));
+        float ry = Float.intBitsToFloat(WearablesCodec.le32(in, 24));
+        float rz = Float.intBitsToFloat(WearablesCodec.le32(in, 28));
+        float scale = Float.intBitsToFloat(WearablesCodec.le32(in, 32));
+        out[0] = (byte) (setFirstPersonArmOffset(modSlot, hand, px, py, pz, rx, ry, rz, scale) ? 1 : 0);
+        return 1;
+    }
+
+    /**
+     * Sets or clears (on identity {@code ([0,0,0], [0,0,0], 1.0)}) one mod slot's first-person
+     * arm offset for {@code hand}. Last writer wins across slots.
+     */
+    static boolean setFirstPersonArmOffset(
+        int modSlot, int hand,
+        float px, float py, float pz,
+        float rx, float ry, float rz,
+        float scale
+    ) {
+        if (modSlot < 0 || modSlot >= WearablesCodec.MAX_MOD_SLOTS
+            || !WearablesCodec.isValidFirstPersonItemOffset(hand, px, py, pz, rx, ry, rz, scale)) {
+            return false;
+        }
+        boolean identity = px == 0.0f && py == 0.0f && pz == 0.0f
+            && rx == 0.0f && ry == 0.0f && rz == 0.0f && scale == 1.0f;
+        Integer slotObj = Integer.valueOf(modSlot);
+        synchronized (LOCK) {
+            LinkedHashMap<Integer, FirstPersonOffset> map =
+                hand == WearablesCodec.HELD_ITEM_TINT_HAND_OFF ? FP_ARM_OFF_BY_SLOT : FP_ARM_MAIN_BY_SLOT;
+            if (identity) {
+                if (map.remove(slotObj) != null) {
+                    rebuildFpArmLocked();
+                }
+                return true;
+            }
+            map.remove(slotObj);
+            map.put(slotObj, new FirstPersonOffset(
+                cleanZero(px), cleanZero(py), cleanZero(pz),
+                cleanZero(rx), cleanZero(ry), cleanZero(rz),
+                scale));
+            rebuildFpArmLocked();
+            return true;
+        }
+    }
+
+    private static void rebuildFpArmLocked() {
+        Map.Entry<Integer, FirstPersonOffset> m = FP_ARM_MAIN_BY_SLOT.lastEntry();
+        Map.Entry<Integer, FirstPersonOffset> o = FP_ARM_OFF_BY_SLOT.lastEntry();
+        fpArmMainOffset = m != null ? m.getValue() : null;
+        fpArmOffOffset = o != null ? o.getValue() : null;
+        hasAnyFpArmOffset = fpArmMainOffset != null || fpArmOffOffset != null;
+    }
+
+    private static FirstPersonOffset resolveArmOffset(HumanoidArm arm, PlayerRenderState prs) {
+        if (!hasAnyFpArmOffset) {
+            return null;
+        }
+        HumanoidArm mainArm = (prs != null && prs.avatarRenderState != null)
+            ? prs.avatarRenderState.mainArm
+            : HumanoidArm.RIGHT;
+        return lookupFirstPersonArmOffset(handIndexForArm(arm, mainArm));
+    }
+
+    /**
+     * Redirects {@code AvatarRenderer.submitRightHand} inside
+     * {@code FirstPersonHandsAndItemsRenderer.submitPlayerHand} (covers empty hand, one-handed map,
+     * and two-handed map). Single {@code volatile boolean} fast path when idle.
+     */
+    public static void submitFirstPersonRightHand(
+        net.minecraft.client.renderer.entity.player.AvatarRenderer<?> renderer,
+        PoseStack poseStack,
+        SubmitNodeCollector collector,
+        int lightCoords,
+        Identifier skinTexture,
+        boolean showSleeve,
+        PlayerRenderState prs
+    ) {
+        FirstPersonOffset off = hasAnyFpArmOffset ? resolveArmOffset(HumanoidArm.RIGHT, prs) : null;
+        if (off == null || poseStack == null) {
+            renderer.submitRightHand(poseStack, collector, lightCoords, skinTexture, showSleeve);
+            return;
+        }
+        poseStack.pushPose();
+        try {
+            applyFirstPersonOffset(poseStack, off);
+            renderer.submitRightHand(poseStack, collector, lightCoords, skinTexture, showSleeve);
+        } finally {
+            poseStack.popPose();
+        }
+    }
+
+    /**
+     * Redirects {@code AvatarRenderer.submitLeftHand} inside
+     * {@code FirstPersonHandsAndItemsRenderer.submitPlayerHand} (covers empty hand, one-handed map,
+     * and two-handed map). Single {@code volatile boolean} fast path when idle.
+     */
+    public static void submitFirstPersonLeftHand(
+        net.minecraft.client.renderer.entity.player.AvatarRenderer<?> renderer,
+        PoseStack poseStack,
+        SubmitNodeCollector collector,
+        int lightCoords,
+        Identifier skinTexture,
+        boolean showSleeve,
+        PlayerRenderState prs
+    ) {
+        FirstPersonOffset off = hasAnyFpArmOffset ? resolveArmOffset(HumanoidArm.LEFT, prs) : null;
+        if (off == null || poseStack == null) {
+            renderer.submitLeftHand(poseStack, collector, lightCoords, skinTexture, showSleeve);
+            return;
+        }
+        poseStack.pushPose();
+        try {
+            applyFirstPersonOffset(poseStack, off);
+            renderer.submitLeftHand(poseStack, collector, lightCoords, skinTexture, showSleeve);
+        } finally {
+            poseStack.popPose();
         }
     }
     /** Returns {@code true} when at least one held-item texture override is currently active. */
@@ -688,7 +873,7 @@ public final class Mc264HeldItemTint {
 
     /** Thread-safely clears every held-item tint owned by {@code modSlot}. */
     static void clearSlot(int modSlot) {
-        if (!hasAnyFpHook) {
+        if (!hasAnyFpHook && !hasAnyFpArmOffset) {
             return;
         }
         Integer slotObj = Integer.valueOf(modSlot);

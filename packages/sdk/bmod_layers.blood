@@ -6251,6 +6251,12 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         if !encode_first_person_item_offset_req(mut req, hand, pos, rot_rad, scale) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_FIRST_PERSON_ITEM_OFFSET, req)
     }
+    fn first_person_arm_offset(hand: u8, pos: [f32; 3], rot_rad: [f32; 3], scale: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        let req: [u8; 32] = [0u8; 32]
+        if !encode_first_person_item_offset_req(mut req, hand, pos, rot_rad, scale) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_FIRST_PERSON_ARM_OFFSET, req)
+    }
     fn slot_tint_set(slot: u16, rgba: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
             return false

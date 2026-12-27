@@ -18300,7 +18300,9 @@ public final class HostCoreRuntimeTest {
         check(WearablesCodec.isAttrSyncOp(316) && !WearablesCodec.isClientSyncOp(316), "i1145: 316 is attr (non-client-only) wearables sync op");
         checkEq(317, WearablesCodec.SYNC_OP_SLOT_TINT_SET, "i1339: SYNC_OP_SLOT_TINT_SET == 317");
         check(WearablesCodec.isClientSyncOp(317) && !WearablesCodec.isAttrSyncOp(317), "i1339: 317 is client-only wearables sync op");
-        check(!WearablesCodec.isClientSyncOp(320) && !WearablesCodec.isAttrSyncOp(320), "i1635: 320 is unassigned");
+        checkEq(320, WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET, "i1817: SYNC_OP_FIRST_PERSON_ARM_OFFSET == 320");
+        check(WearablesCodec.isClientSyncOp(320) && !WearablesCodec.isAttrSyncOp(320), "i1817: client-only 320");
+        check(!WearablesCodec.isClientSyncOp(321) && !WearablesCodec.isAttrSyncOp(321), "i1817: 321 is unassigned");
         checkEq(12, WearablesCodec.SLOT_TINT_REQ_BYTES, "i1339: SLOT_TINT_REQ_BYTES == 12");
         check(WearablesCodec.isSlotTintClear(0) && WearablesCodec.isSlotTintClear(0xFFFF_FFFF), "i1339: 0 and 0xFFFFFFFF clear");
         check(!WearablesCodec.isSlotTintClear(0xFF00_00FF) && !WearablesCodec.isSlotTintClear(0xFF00_0000), "i1339: active slot tints do not clear");
@@ -18921,6 +18923,11 @@ public final class HostCoreRuntimeTest {
             HostAbi.MC_26_4_1, true).ok(), "i1843: prior 962-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 308, "i1843: at least 308 compatible ABI v4 hashes");
         checkEq(559, CombatEntityCodec.SYNC_OP_ENTITY_CAN_TAKE_EFFECT, "i1843: sync op");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 307, "i1812: at least 307 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-962.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9EF6883C411F7AA9L, 0L, 5141, "0.3.17"),
+            HostAbi.MC_26_4_1, true).ok(), "i1817: prior 962-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 308, "i1817: at least 308 compatible ABI v4 hashes");
         checkEq(940, ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT, "i1809: sync op");
         checkEq(557, CombatEntityCodec.SYNC_OP_SET_MINECART_MAX_SPEED, "i1789: sync op");
         checkEq(718, WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED, "i1793: 718");

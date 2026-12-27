@@ -5420,6 +5420,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_first_person_item_offset_set_locked(mut st, slot, hand, pos, rot_rad, scale)
         })
     }
+    fn first_person_arm_offset(hand: u8, pos: [f32; 3], rot_rad: [f32; 3], scale: f32) -> bool {
+        if !first_person_item_offset_args_ok(hand, pos, rot_rad, scale) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_first_person_arm_offset_set_locked(mut st, slot, hand, pos, rot_rad, scale)
+        })
+    }
     fn slot_tint_set(slot: u16, rgba: u32) -> bool {
         if !slot_tint_slot_ok(slot) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

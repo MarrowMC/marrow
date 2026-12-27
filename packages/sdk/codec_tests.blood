@@ -603,6 +603,7 @@ test "every operation keeps its number" {
         OP_GPU_SET_OWN_NAME_TAG,
         OP_GPU_SET_NAME_TAG_STYLE,
         OP_GPU_SET_LIGHTMAP_NIGHT_VISION,
+        OP_GPU_FIRST_PERSON_ARM_OFFSET,
     ])
     check_opcodes(abi_vtable.SVC_WORLD_READ, [
         OP_WR_GET_BLOCK, OP_WR_IS_LOADED, OP_WR_RAYCAST, OP_WR_LIGHT_AT, OP_WR_SEES_SKY, OP_WR_BIOME_AT,
