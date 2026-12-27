@@ -1570,6 +1570,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_BLOCK_DESTROY_PROGRESS
         || op == SYNC_OP_PLAYER_SPIN_ATTACK
         || op == SYNC_OP_ENTITY_SET_CUSTOM_NAME
+        || op == SYNC_OP_ENTITY_MERGE_NBT
         || op == SYNC_OP_FIREWORK_BURST
         || op == SYNC_OP_ENTITY_SET_SIZE
         || op == SYNC_OP_ENTITY_EQUIP_SET

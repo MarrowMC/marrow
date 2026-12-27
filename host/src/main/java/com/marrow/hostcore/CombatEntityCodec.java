@@ -74,6 +74,8 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_ENTITY_NAVIGATION = 529;
     /** Common, read-only: resolve an entity's live owner ID (8 B -> 1 B absent or 9 B present + u64). */
     public static final int SYNC_OP_ENTITY_OWNER = 531;
+    /** Server-only: merge bounded SNBT into an existing non-player entity (12 + len B -> 1 B bool). */
+    public static final int SYNC_OP_ENTITY_MERGE_NBT = 534;
     /** Server-only, read-only: read active {@code .TradePrices} offers (4 B -> 4 + 32*N B, N <= 64). */
     public static final int SYNC_OP_TRADE_PRICE_OFFERS = 532;
     /** Server-only, mutating: set clamped {@code MerchantOffer.specialPriceDiff} during {@code .TradePrices} (8 B -> 1 B bool). */
@@ -389,6 +391,11 @@ public final class CombatEntityCodec {
     public static final int ENTITY_SAVE_STRIP_EFFECTS = 1 << 4;
     public static final int ENTITY_SAVE_FLAGS_MASK = (1 << 5) - 1;
     public static final int ENTITY_SAVE_SNBT_MAX_BYTES = 65_536;
+    /** Fixed header byte length for {@link #SYNC_OP_ENTITY_MERGE_NBT} ({@code entity:u64, snbt_len:u32}). */
+    public static final int ENTITY_MERGE_NBT_HDR_BYTES = 12;
+    /** Maximum total request byte length for {@link #SYNC_OP_ENTITY_MERGE_NBT}. */
+    public static final int ENTITY_MERGE_NBT_MAX_REQ_BYTES =
+        ENTITY_MERGE_NBT_HDR_BYTES + ENTITY_SAVE_SNBT_MAX_BYTES;
 
     // --- WorldWrite.tick_block_entity bounds ---
     public static final int TICK_BE_MAX_PER_CALL = 256;

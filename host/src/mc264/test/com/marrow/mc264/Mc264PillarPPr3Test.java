@@ -465,6 +465,44 @@ public final class Mc264PillarPPr3Test {
         checkEq(HostCallCodec.HC_ERR_BAD_ARG,
             Mc264EntityControl.syncEntitySetCustomName(null, null, cnOverJson, cnOverJson.length, out, 1),
             "set_custom_name json 2049 rejected");
+
+        // --- 534: WorldWrite.entity_merge_nbt framing & null-server guards ---
+        checkEq(534, CombatEntityCodec.SYNC_OP_ENTITY_MERGE_NBT, "entity_merge_nbt op id");
+        checkEq(12, CombatEntityCodec.ENTITY_MERGE_NBT_HDR_BYTES, "entity_merge_nbt hdr bytes");
+        checkEq(65_548, CombatEntityCodec.ENTITY_MERGE_NBT_MAX_REQ_BYTES, "entity_merge_nbt max req bytes");
+        byte[] mnEmpty = new byte[12];
+        ByteBuffer.wrap(mnEmpty).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L).putInt(8, 0);
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityControl.syncEntityMergeNbt(null, null, mnEmpty, 12, out, 0), "entity_merge_nbt outCap 0");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityControl.syncEntityMergeNbt(null, null, mnEmpty, 12, null, 1), "entity_merge_nbt null out");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntityMergeNbt(null, null, null, 12, out, 1), "entity_merge_nbt null in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntityMergeNbt(null, null, mnEmpty, 11, out, 1), "entity_merge_nbt short");
+        byte[] mnMismatch = new byte[14];
+        ByteBuffer.wrap(mnMismatch).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L).putInt(8, 1);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntityMergeNbt(null, null, mnMismatch, 14, out, 1), "entity_merge_nbt len mismatch");
+        byte[] mnNeg = new byte[12];
+        ByteBuffer.wrap(mnNeg).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L).putInt(8, -1);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntityMergeNbt(null, null, mnNeg, 12, out, 1), "entity_merge_nbt neg len");
+        byte[] mnOver = new byte[12 + 65_537];
+        ByteBuffer.wrap(mnOver).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L).putInt(8, 65_537);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntityMergeNbt(null, null, mnOver, mnOver.length, out, 1),
+            "entity_merge_nbt 65537 rejected");
+        checkEq(1, Mc264EntityControl.syncEntityMergeNbt(null, null, mnEmpty, 12, out, 1),
+            "entity_merge_nbt empty replies 1B");
+        checkEq(0, out[0], "entity_merge_nbt empty -> false");
+        byte[] mnOk = new byte[14];
+        ByteBuffer.wrap(mnOk).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L).putInt(8, 2);
+        mnOk[12] = '{';
+        mnOk[13] = '}';
+        checkEq(1, Mc264EntityControl.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_MERGE_NBT, mnOk, 14, out, 1),
+            "entity_merge_nbt null srv replies 1B");
+        checkEq(0, out[0], "entity_merge_nbt null srv -> false");
         out[0] = 1;
         checkEq(1, Mc264EntityCombat.handleSyncCall(
             null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, cnClear, 16, out, 1),
@@ -748,6 +786,110 @@ public final class Mc264PillarPPr3Test {
                 byte[] jKb = "{\"keybind\":\"key.jump\"}".getBytes(StandardCharsets.UTF_8);
                 check(Mc264EntityControl.applyEntityCustomName(stand, jKb, 0, jKb.length, fJson, jsonOps, diag),
                     "i1356: keybind JSON accepted");
+
+                // --- #1418: WorldWrite.entity_merge_nbt on real bootstrapped 26.4.1 entities ---
+                ArmorStand mergeStand = new ArmorStand(EntityTypes.ARMOR_STAND, lvl);
+                mergeStand.setId(590);
+                mergeStand.setPos(2.0, 64.0, 3.0);
+                java.util.UUID origUuid = mergeStand.getUUID();
+                check(!mergeStand.showArms(), "i1418: ArmorStand starts without arms");
+                byte[] armsPatch = "{ShowArms:1b,Small:1b,NoBasePlate:1b,UUID:[I;1,2,3,4],id:\"minecraft:pig\"}"
+                    .getBytes(StandardCharsets.UTF_8);
+                check(Mc264EntityControl.applyEntityMergeNbt(mergeStand, null, lookup, armsPatch, 0, armsPatch.length),
+                    "i1418: merge ShowArms/Small/NoBasePlate succeeds");
+                check(mergeStand.showArms(), "i1418: ShowArms applied");
+                check(mergeStand.isSmall(), "i1418: Small applied");
+                check(mergeStand.showBasePlate() == false, "i1418: NoBasePlate applied");
+                check(origUuid.equals(mergeStand.getUUID()), "i1418: UUID preserved after merge");
+
+                // No-op merges return true and keep UUID.
+                byte[] noopEmpty = "{}".getBytes(StandardCharsets.UTF_8);
+                check(Mc264EntityControl.applyEntityMergeNbt(mergeStand, null, lookup, noopEmpty, 0, noopEmpty.length),
+                    "i1418: {} no-op returns true");
+                byte[] noopSame = "{ShowArms:1b}".getBytes(StandardCharsets.UTF_8);
+                check(Mc264EntityControl.applyEntityMergeNbt(mergeStand, null, lookup, noopSame, 0, noopSame.length),
+                    "i1418: identical field no-op returns true");
+                check(origUuid.equals(mergeStand.getUUID()), "i1418: UUID preserved after no-op");
+
+                // Empty, whitespace, invalid UTF-8, NUL, malformed, and oversized rejected.
+                check(!Mc264EntityControl.applyEntityMergeNbt(mergeStand, null, lookup, new byte[0], 0, 0),
+                    "i1418: reject empty");
+                byte[] ws = "   ".getBytes(StandardCharsets.UTF_8);
+                check(!Mc264EntityControl.applyEntityMergeNbt(mergeStand, null, lookup, ws, 0, ws.length),
+                    "i1418: reject whitespace");
+                byte[] mnBadUtf8 = new byte[] { '{', (byte) 0xFF, '}' };
+                check(!Mc264EntityControl.applyEntityMergeNbt(mergeStand, null, lookup, mnBadUtf8, 0, mnBadUtf8.length),
+                    "i1418: reject invalid UTF-8");
+                byte[] nulSnbt = "{a:\"x\0y\"}".getBytes(StandardCharsets.UTF_8);
+                check(!Mc264EntityControl.applyEntityMergeNbt(mergeStand, null, lookup, nulSnbt, 0, nulSnbt.length),
+                    "i1418: reject raw NUL");
+                byte[] badSnbt = "{ShowArms:".getBytes(StandardCharsets.UTF_8);
+                check(!Mc264EntityControl.applyEntityMergeNbt(mergeStand, null, lookup, badSnbt, 0, badSnbt.length),
+                    "i1418: reject malformed SNBT");
+                byte[] overSnbt = ("{Tags:[\"" + "a".repeat(65_530) + "\"]}").getBytes(StandardCharsets.UTF_8);
+                check(!Mc264EntityControl.applyEntityMergeNbt(mergeStand, null, lookup, overSnbt, 0, overSnbt.length),
+                    "i1418: reject > 64 KiB SNBT");
+
+                // Operator-only escalation tags and forbidden nested payloads rejected.
+                for (String bad : new String[] {
+                    "{Command:\"op @a\"}",
+                    "{SpawnData:{entity:{id:\"minecraft:zombie\"}}}",
+                    "{SpawnPotentials:[]}",
+                    "{TileEntityData:{id:\"minecraft:command_block\"}}",
+                    "{Nested:{Command:\"say hi\"}}",
+                    "{components:{\"minecraft:block_entity_data\":{id:\"minecraft:command_block\"}}}",
+                    "{components:{\"minecraft:entity_data\":{id:\"minecraft:command_block_minecart\"}}}",
+                    "{Passengers:[{id:\"minecraft:command_block_minecart\"}]}",
+                    "{Passengers:[{id:\"minecraft:falling_block\"}]}",
+                    "{Pos:[30000000.0d,64.0d,0.0d]}",
+                    "{Pos:[0.0d,20000000.0d,0.0d]}",
+                    "{Pos:[1.0d,2.0d]}",
+                    "{Motion:[10.1d,0.0d,0.0d]}",
+                    "{Rotation:[0.0f,90.5f]}",
+                    "{Rotation:[4000000.0f,0.0f]}",
+                }) {
+                    byte[] bb = bad.getBytes(StandardCharsets.UTF_8);
+                    check(!Mc264EntityControl.applyEntityMergeNbt(mergeStand, null, lookup, bb, 0, bb.length),
+                        "i1418: reject " + bad);
+                }
+                // Direct CompoundTag non-finite Pos/Motion/Rotation check (NaN / Infinity).
+                CompoundTag nanPos = new CompoundTag();
+                net.minecraft.nbt.ListTag nanList = new net.minecraft.nbt.ListTag();
+                nanList.add(net.minecraft.nbt.DoubleTag.valueOf(Double.NaN));
+                nanList.add(net.minecraft.nbt.DoubleTag.valueOf(64.0));
+                nanList.add(net.minecraft.nbt.DoubleTag.valueOf(0.0));
+                nanPos.put("Pos", nanList);
+                check(!Mc264EntityControl.validateEntityMergePatch(nanPos, null), "i1418: reject NaN Pos");
+                CompoundTag infMot = new CompoundTag();
+                net.minecraft.nbt.ListTag infList = new net.minecraft.nbt.ListTag();
+                infList.add(net.minecraft.nbt.DoubleTag.valueOf(Double.POSITIVE_INFINITY));
+                infList.add(net.minecraft.nbt.DoubleTag.valueOf(0.0));
+                infList.add(net.minecraft.nbt.DoubleTag.valueOf(0.0));
+                infMot.put("Motion", infList);
+                check(!Mc264EntityControl.validateEntityMergePatch(infMot, null), "i1418: reject Inf Motion");
+
+                // Null, removed, Player, MinecartCommandBlock, MinecartSpawner, FallingBlockEntity rejected.
+                check(!Mc264EntityControl.applyEntityMergeNbt(null, null, lookup, noopEmpty, 0, noopEmpty.length),
+                    "i1418: reject null entity");
+                check(!Mc264EntityControl.applyEntityMergeNbt(frame, null, lookup, noopEmpty, 0, noopEmpty.length),
+                    "i1418: reject removed entity");
+                check(!Mc264EntityControl.applyEntityMergeNbt(player, null, lookup, noopEmpty, 0, noopEmpty.length),
+                    "i1418: reject ServerPlayer");
+                net.minecraft.world.entity.vehicle.minecart.MinecartCommandBlock cmdCart =
+                    alloc(net.minecraft.world.entity.vehicle.minecart.MinecartCommandBlock.class);
+                setField(cmdCart, Entity.class, "type", EntityTypes.COMMAND_BLOCK_MINECART);
+                check(!Mc264EntityControl.applyEntityMergeNbt(cmdCart, null, lookup, noopEmpty, 0, noopEmpty.length),
+                    "i1418: reject MinecartCommandBlock");
+                net.minecraft.world.entity.vehicle.minecart.MinecartSpawner spCart =
+                    alloc(net.minecraft.world.entity.vehicle.minecart.MinecartSpawner.class);
+                setField(spCart, Entity.class, "type", EntityTypes.SPAWNER_MINECART);
+                check(!Mc264EntityControl.applyEntityMergeNbt(spCart, null, lookup, noopEmpty, 0, noopEmpty.length),
+                    "i1418: reject MinecartSpawner");
+                net.minecraft.world.entity.item.FallingBlockEntity fb =
+                    alloc(net.minecraft.world.entity.item.FallingBlockEntity.class);
+                setField(fb, Entity.class, "type", EntityTypes.FALLING_BLOCK);
+                check(!Mc264EntityControl.applyEntityMergeNbt(fb, null, lookup, noopEmpty, 0, noopEmpty.length),
+                    "i1418: reject FallingBlockEntity");
             } finally {
                 Mc264EntityControl.resetServer();
             }

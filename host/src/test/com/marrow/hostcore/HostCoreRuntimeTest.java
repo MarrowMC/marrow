@@ -18512,7 +18512,7 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-833.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB13FE775ED372B54L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1402: prior 833-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 206, "i1402: at least 206 compatible ABI v4 hashes");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 208, "i1418: at least 208 compatible ABI v4 hashes");
         checkEq(901, ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE, "i1374: SYNC_OP_SET_ITEM_MERGE_RULE == 901");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE), "i1374: 901 in range");
         checkEq(16, ServerPolicyCodec.ITEM_MERGE_RULE_SDK_REQ_BYTES, "i1374: sdk req == 16");

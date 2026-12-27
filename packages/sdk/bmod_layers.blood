@@ -12440,6 +12440,20 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if n == 0u64 { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_CUSTOM_NAME, req[0u64..n])
     }
+    fn entity_merge_nbt(entity: ai.EntityId, snbt: str) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
+            || !entity_merge_nbt_args_ok(entity, snbt)
+        {
+            return false
+        }
+        let sb: [u8] = snbt
+        let total: u64 = ENTITY_MERGE_NBT_HDR_BYTES + sb.len()
+        let req: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        let rm: [u8] = req.view_of_mut()
+        let n: u64 = encode_entity_merge_nbt_req(mut rm, entity, snbt)
+        if n == 0u64 { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_MERGE_NBT, req.view_of()[0u64..n])
+    }
     fn player_set_break_speed_mult(player: ai.EntityId, dim: i32, x: i32, y: i32, z: i32, mult: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !break_speed_mult_args_ok(player, mult) {
             return false

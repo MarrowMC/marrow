@@ -13,6 +13,7 @@ import com.mojang.serialization.JsonOps;
 import com.marrow.hostcore.WearablesCodec;
 import com.marrow.hostcore.WorldEventGate;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 
 import java.util.HashMap;
@@ -20,12 +21,17 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NumericTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.resources.Identifier;
@@ -36,12 +42,15 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.Containers;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.boss.wither.WitherBoss;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.vehicle.minecart.MinecartCommandBlock;
+import net.minecraft.world.entity.vehicle.minecart.MinecartSpawner;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
@@ -52,6 +61,7 @@ import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.TagValueOutput;
 
 /**
@@ -280,9 +290,295 @@ public final class Mc264EntityControl {
             case CombatEntityCodec.SYNC_OP_ENTITY_SET_TARGET -> syncEntitySetTarget(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_ENTITY_SET_AIR_SUPPLY -> syncEntitySetAirSupply(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME -> syncEntitySetCustomName(srv, adapter, in, inLen, out, outCap);
+            case CombatEntityCodec.SYNC_OP_ENTITY_MERGE_NBT -> syncEntityMergeNbt(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_PLAYER_SET_BREAK_SPEED_MULT -> syncPlayerSetBreakSpeedMult(srv, adapter, in, inLen, out, outCap);
             default -> -3;
         };
+    }
+
+    private static final double ENTITY_MERGE_MAX_HORIZ_POS = 29_999_984.0;
+    private static final double ENTITY_MERGE_MIN_Y_POS = -20_000_000.0;
+    private static final double ENTITY_MERGE_MAX_Y_POS = 20_000_000.0;
+    private static final double ENTITY_MERGE_MAX_MOTION = 10.0;
+    private static final double ENTITY_MERGE_MAX_YAW = 3_600_000.0;
+    private static final double ENTITY_MERGE_MAX_PITCH = 90.0;
+    private static final int ENTITY_MERGE_MAX_MERGED_NODES = PlayerOpsCodec.ENTITY_SPAWN_SNBT_MAX_NODES * 2;
+    private static final int ENTITY_MERGE_MAX_MERGED_BYTES = 2_097_152;
+    private static final Set<String> FORBIDDEN_MERGE_NBT_KEYS = Set.of(
+        "Command",
+        "SpawnData",
+        "SpawnPotentials",
+        "TileEntityData"
+    );
+
+    // --- 534: WorldWrite.entity_merge_nbt (12 + len B: entity:u64, snbt_len:u32, utf8 -> 1 B bool) ---
+    static int syncEntityMergeNbt(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null
+            || inLen < CombatEntityCodec.ENTITY_MERGE_NBT_HDR_BYTES
+            || inLen > CombatEntityCodec.ENTITY_MERGE_NBT_MAX_REQ_BYTES
+            || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        long entityBits = PlayerOpsCodec.le64(in, 0);
+        int snbtLen = PlayerOpsCodec.le32(in, 8);
+        if (snbtLen < 0
+            || snbtLen > CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES
+            || CombatEntityCodec.ENTITY_MERGE_NBT_HDR_BYTES + snbtLen != inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (entityBits == 0L
+            || snbtLen == 0
+            || srv == null
+            || adapter == null
+            || adapter.isServerStoppingOrStopped()
+            || !srv.isSameThread()) {
+            return replyBool(out, false);
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (e == null || e.isRemoved() || !(e.level() instanceof ServerLevel sl)) {
+            return replyBool(out, false);
+        }
+        if (!sl.hasChunk(e.getBlockX() >> 4, e.getBlockZ() >> 4)) {
+            return replyBool(out, false);
+        }
+        boolean ok = applyEntityMergeNbt(
+            e, sl, sl.registryAccess(), in, CombatEntityCodec.ENTITY_MERGE_NBT_HDR_BYTES, snbtLen
+        );
+        if (ok) {
+            adapter.refreshServerEntityExtras(e, srv.getTickCount());
+            HostCoreRuntime rt = adapter.runtime();
+            if (rt != null && rt.isEntityMirrorActive()) {
+                adapter.streamSingleEntity(e);
+            }
+        }
+        return replyBool(out, ok);
+    }
+
+    /**
+     * Applies {@code /data merge entity} semantics to a live non-player, non-operator entity.
+     * Package-private for direct unit testing against bootstrapped Minecraft {@code 26.4.1} entities.
+     */
+    static boolean applyEntityMergeNbt(
+        Entity e,
+        ServerLevel sl,
+        HolderLookup.Provider registries,
+        byte[] buf,
+        int off,
+        int len
+    ) {
+        if (e == null
+            || e.isRemoved()
+            || registries == null
+            || buf == null
+            || off < 0
+            || len <= 0
+            || len > CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES
+            || off > buf.length - len) {
+            return false;
+        }
+        if (e instanceof Player
+            || e instanceof MinecartCommandBlock
+            || e instanceof MinecartSpawner) {
+            return false;
+        }
+        EntityType<?> type = e.getType();
+        if (type == null || !type.canSerialize() || type.onlyOpCanSetNbt()) {
+            return false;
+        }
+        Identifier typeKey = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+        if (typeKey == null || Mc264WorldOps.isForbiddenEntityId(typeKey.toString())) {
+            return false;
+        }
+        String raw = Mc264WorldOps.decodeStrictUtf8(buf, off, len);
+        if (raw == null || raw.indexOf('\0') >= 0 || raw.trim().isEmpty()) {
+            return false;
+        }
+        CompoundTag patch = Mc264WorldOps.parseBoundedEntitySnbt(buf, off, len);
+        if (patch == null || !validateEntityMergePatch(patch, sl)) {
+            return false;
+        }
+        patch.remove("UUID");
+        patch.remove("id");
+
+        UUID origUuid = e.getUUID();
+        if (origUuid == null) {
+            return false;
+        }
+        CompoundTag before;
+        try {
+            TagValueOutput tagOut = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, registries);
+            e.saveWithoutId(tagOut);
+            before = tagOut.buildResult();
+        } catch (RuntimeException ex) {
+            return false;
+        }
+        if (before == null) {
+            return false;
+        }
+        CompoundTag merged = before.copy().merge(patch);
+        merged.remove("id");
+        Tag origUuidTag = before.get("UUID");
+        if (origUuidTag != null) {
+            merged.put("UUID", origUuidTag.copy());
+        } else {
+            merged.remove("UUID");
+        }
+        if (merged.equals(before)) {
+            return true;
+        }
+        if (!Mc264WorldOps.checkTagBudget(
+            merged,
+            PlayerOpsCodec.SNBT_MAX_DEPTH,
+            ENTITY_MERGE_MAX_MERGED_NODES,
+            ENTITY_MERGE_MAX_MERGED_BYTES
+        )) {
+            return false;
+        }
+        try {
+            e.load(TagValueInput.create(ProblemReporter.DISCARDING, registries, merged));
+        } catch (RuntimeException ex) {
+            return false;
+        } finally {
+            e.setUUID(origUuid);
+        }
+        if (e.isRemoved() || !origUuid.equals(e.getUUID())) {
+            return false;
+        }
+        if (!Double.isFinite(e.getX()) || !Double.isFinite(e.getY()) || !Double.isFinite(e.getZ())
+            || !Float.isFinite(e.getYRot()) || !Float.isFinite(e.getXRot())) {
+            return false;
+        }
+        try {
+            e.postDataManipulated();
+        } catch (RuntimeException ex) {
+            return false;
+        }
+        return !e.isRemoved() && origUuid.equals(e.getUUID());
+    }
+
+    /**
+     * Validates an entity-merge SNBT patch against operator-only escalation keys, forbidden nested
+     * component/passenger payloads, and non-finite or out-of-bounds {@code Pos}, {@code Motion},
+     * and {@code Rotation}.
+     */
+    static boolean validateEntityMergePatch(CompoundTag patch, ServerLevel sl) {
+        if (patch == null) {
+            return false;
+        }
+        if (patch.contains("Pos")) {
+            double[] pos = readFiniteNumericList(patch.get("Pos"), 3);
+            if (pos == null
+                || Math.abs(pos[0]) > ENTITY_MERGE_MAX_HORIZ_POS
+                || Math.abs(pos[2]) > ENTITY_MERGE_MAX_HORIZ_POS
+                || pos[1] < ENTITY_MERGE_MIN_Y_POS
+                || pos[1] >= ENTITY_MERGE_MAX_Y_POS) {
+                return false;
+            }
+            if (sl != null) {
+                BlockPos bp = BlockPos.containing(pos[0], pos[1], pos[2]);
+                if (!sl.isInValidBounds(bp)) {
+                    return false;
+                }
+            }
+        }
+        if (patch.contains("Motion")) {
+            double[] mot = readFiniteNumericList(patch.get("Motion"), 3);
+            if (mot == null
+                || Math.abs(mot[0]) > ENTITY_MERGE_MAX_MOTION
+                || Math.abs(mot[1]) > ENTITY_MERGE_MAX_MOTION
+                || Math.abs(mot[2]) > ENTITY_MERGE_MAX_MOTION) {
+                return false;
+            }
+        }
+        if (patch.contains("Rotation")) {
+            double[] rot = readFiniteNumericList(patch.get("Rotation"), 2);
+            if (rot == null
+                || !Float.isFinite((float) rot[0])
+                || !Float.isFinite((float) rot[1])
+                || Math.abs(rot[0]) > ENTITY_MERGE_MAX_YAW
+                || Math.abs(rot[1]) > ENTITY_MERGE_MAX_PITCH) {
+                return false;
+            }
+        }
+        int passengerTotal = 1;
+        ArrayDeque<Tag> stack = new ArrayDeque<>();
+        stack.push(patch);
+        while (!stack.isEmpty()) {
+            Tag cur = stack.pop();
+            if (cur instanceof CompoundTag ct) {
+                if (!Mc264WorldOps.validateComponentPatchTag(ct)) {
+                    return false;
+                }
+                for (String k : ct.keySet()) {
+                    if (FORBIDDEN_MERGE_NBT_KEYS.contains(k)) {
+                        return false;
+                    }
+                    Tag child = ct.get(k);
+                    if ("Passengers".equals(k)) {
+                        if (!(child instanceof ListTag plist)) {
+                            return false;
+                        }
+                        for (int i = 0; i < plist.size(); i++) {
+                            Tag elem = plist.get(i);
+                            if (!(elem instanceof CompoundTag ptag)) {
+                                return false;
+                            }
+                            passengerTotal++;
+                            if (passengerTotal > PlayerOpsCodec.SNBT_MAX_PASSENGERS_TOTAL) {
+                                return false;
+                            }
+                            String pid = ptag.getStringOr("id", "");
+                            if (Mc264WorldOps.isForbiddenEntityId(pid)) {
+                                return false;
+                            }
+                            Identifier pKey = Identifier.tryParse(pid);
+                            if (pKey == null || !BuiltInRegistries.ENTITY_TYPE.containsKey(pKey)) {
+                                return false;
+                            }
+                            EntityType<?> pType = BuiltInRegistries.ENTITY_TYPE.getValue(pKey);
+                            if (pType == null || !pType.canSummon() || pType.onlyOpCanSetNbt()) {
+                                return false;
+                            }
+                        }
+                    }
+                    if (child instanceof CompoundTag || child instanceof ListTag) {
+                        stack.push(child);
+                    }
+                }
+            } else if (cur instanceof ListTag lt) {
+                for (int i = 0; i < lt.size(); i++) {
+                    Tag elem = lt.get(i);
+                    if (elem instanceof CompoundTag || elem instanceof ListTag) {
+                        stack.push(elem);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static double[] readFiniteNumericList(Tag raw, int expectedLen) {
+        if (!(raw instanceof ListTag list) || list.size() != expectedLen) {
+            return null;
+        }
+        double[] out = new double[expectedLen];
+        for (int i = 0; i < expectedLen; i++) {
+            Tag elem = list.get(i);
+            if (!(elem instanceof NumericTag nt)) {
+                return null;
+            }
+            double v = nt.doubleValue();
+            if (!Double.isFinite(v)) {
+                return null;
+            }
+            out[i] = v;
+        }
+        return out;
     }
 
     // --- 511: WorldRead.entity_save_nbt (16 B: entity:u64, flags:u32, want:u32 -> 8 B total:i64 + bytes) ---

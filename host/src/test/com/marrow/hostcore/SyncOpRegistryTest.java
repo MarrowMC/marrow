@@ -369,6 +369,7 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_TRADE_PRICE_OFFERS), "trade_price_offers routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_TRADE_SET_PRICE_DIFF), "trade_set_price_diff routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "entity_set_custom_name routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MERGE_NBT), "entity_merge_nbt routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "entity_owner routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK),
@@ -492,6 +493,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("HC_FURNACE_AWARD_EXPERIENCE"), "furnace_award_experience must be mutating");
         check(mutatingOps.contains("HC_ANGER_PIGLINS"), "anger_piglins must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENTITY_SET_CUSTOM_NAME"), "entity_set_custom_name must be mutating");
+        check(mutatingOps.contains("SYNC_OP_ENTITY_MERGE_NBT"), "entity_merge_nbt must be mutating");
         check(mutatingOps.contains("SYNC_OP_FIREWORK_BURST"), "firework_burst must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RESERVE"), "exec_cmd_reserve must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RELEASE"), "exec_cmd_release must be mutating");

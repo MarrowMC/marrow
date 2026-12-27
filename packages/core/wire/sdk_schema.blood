@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 836 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 837 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(836u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(837u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 44u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -627,7 +627,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 208u32, name: "OP_WR_PLAYER_MENU_DATA", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 209u32, name: "OP_WR_ENTITY_OWNER", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 210u32, name: "OP_WR_TRADE_PRICE_OFFERS", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 191u32 })
+    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 192u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 1u32, name: "OP_WW_SET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 2u32, name: "OP_WW_FILL_BOX", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 3u32, name: "OP_WW_SPAWN_ENTITY", wire_rev: 1u32 })
@@ -819,6 +819,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 189u32, name: "OP_WW_SET_ITEM_MERGE_RULE", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 190u32, name: "OP_WW_TRADE_SET_PRICE_DIFF", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 191u32, name: "OP_WW_RECIPE_FILTER", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 192u32, name: "OP_WW_ENTITY_MERGE_NBT", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 9u32, name: "Save", side: .Common, cap_bit: 1u64 << 9u64, op_count: 6u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 1u32, name: "OP_SAVE_SAVE_BLOB", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 2u32, name: "OP_SAVE_LOAD_BLOB", wire_rev: 1u32 })
@@ -1105,6 +1106,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 836-opcode ABI v4 snapshot (17 services, prior main b0dae9d9e).
+    let p836_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 154u32, 96u32, 210u32, 191u32, 6u32, 19u32, 19u32, 9u32, 9u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p836_counts) is .Some(h836) {
+        if !out.contains(h836) {
+            out.push(h836)
+        }
     }
     // 835-opcode ABI v4 snapshot (17 services, prior main 616ff9ee8).
     let p835_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 154u32, 96u32, 210u32, 190u32, 6u32, 19u32, 19u32, 9u32, 9u32, 5u32, 6u32, 8u32]
@@ -2653,7 +2661,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(836u32)
+    assert validate_sdk_schema(schema) == .Ok(837u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -3236,7 +3244,9 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_WW_TRADE_SET_PRICE_DIFF: u32 = 0x08BEu32")
     assert emitted.contains("pub const OP_UI_TOOLTIP_SET_OFFSET: u32 = 0x059Au32")
     assert emitted.contains("pub const OP_WW_RECIPE_FILTER: u32 = 0x08BFu32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 836u32")
+    assert emitted.contains("pub const OP_WW_ENTITY_MERGE_NBT: u32 = 0x08C0u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 837u32")
+    assert emitted.contains("0xF649E70E60CBC358u64 => true,")
     assert emitted.contains("0x071AE8DB6DF557D8u64 => true,")
     assert emitted.contains("0xB13FE775ED372B54u64 => true,")
     assert emitted.contains("0x8AA1F3061AF43C2Cu64 => true,")

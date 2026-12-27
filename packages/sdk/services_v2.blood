@@ -7531,6 +7531,19 @@ pub shareable service WorldWrite {
     /// oversized or malformed/unsafe JSON, stopping servers, off-thread calls, or non-live
     /// simulation modes. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn entity_set_custom_name(entity: ai.EntityId, name: str, flags: u32) -> bool
+    /// Synchronously merges a bounded SNBT compound into an existing non-player entity on the server
+    /// thread using `/data merge entity` semantics: saves without `id`, merges `snbt`, preserves
+    /// the original `UUID` and `id`, returns `true` as a no-op if unchanged, and otherwise reloads
+    /// the entity and restores its `UUID`. Accepts up to `ENTITY_SAVE_SNBT_MAX_BYTES` (`65536`) UTF-8
+    /// bytes (depth `<= SNBT_MAX_DEPTH`, `<= ENTITY_SPAWN_SNBT_MAX_NODES`, matching `spawn_entity_nbt`).
+    /// Returns `false` without modifying the entity for null, missing, removed, unloaded-chunk,
+    /// `Player`, or operator-only entities (`command_block_minecart`, `spawner_minecart`,
+    /// `falling_block`), empty/oversized/invalid-UTF-8/NUL/malformed SNBT, operator-only escalation
+    /// tags (`Command`, `SpawnData`, `SpawnPotentials`, `TileEntityData`, or forbidden nested
+    /// `block_entity_data`/`entity_data`/`Passengers`), non-finite or out-of-bounds `Pos`, `Motion`,
+    /// or `Rotation`, stopping servers, off-thread calls, or non-live simulation modes.
+    /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn entity_merge_nbt(entity: ai.EntityId, snbt: str) -> bool
     /// Sets or clears (`mult == 1.0`) this mod slot's per-player, per-position `getDestroyProgress`
     /// multiplier (finite, clamped to `[0.0, BREAK_SPEED_MULT_MAX]`) at `(dim, x, y, z)`, synced to the
     /// owning remote client over `marrow:traits` and auto-cleared on disable, quarantine, trap, unload,

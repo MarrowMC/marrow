@@ -521,3 +521,104 @@ test "issue_1356_entity_set_custom_name_codec_and_simhost" {
         assert !WorldWrite.entity_set_custom_name(cow2, "Nope", 0u32)
     }
 }
+
+test "issue_1418_entity_merge_nbt_sim_and_codec" {
+    assert ENTITY_MERGE_NBT_HDR_BYTES == 12u64
+    assert ENTITY_MERGE_NBT_MAX_REQ_BYTES == 65_548u64
+    assert OP_WW_ENTITY_MERGE_NBT == 0x08C0u32
+    assert is_forbidden_merge_entity_hash(std.hash.xxh64("minecraft:player", 0u64))
+    assert is_forbidden_merge_entity_hash(std.hash.xxh64("minecraft:command_block_minecart", 0u64))
+    assert is_forbidden_merge_entity_hash(std.hash.xxh64("minecraft:spawner_minecart", 0u64))
+    assert is_forbidden_merge_entity_hash(std.hash.xxh64("minecraft:falling_block", 0u64))
+    assert !is_forbidden_merge_entity_hash(std.hash.xxh64("minecraft:armor_stand", 0u64))
+
+    let eid: ai.EntityId = ai.EntityId { bits: (2u64 << 32u64) | 7u64 }
+    assert !entity_merge_nbt_args_ok(ai.ENTITY_NULL, "{ShowArms:1b}")
+    assert !entity_merge_nbt_args_ok(eid, "")
+    assert !entity_merge_nbt_args_ok(eid, "   \t\n ")
+    assert !entity_merge_nbt_args_ok(eid, "ShowArms:1b")
+    assert !entity_merge_nbt_args_ok(eid, "{ShowArms:1b")
+    assert entity_merge_nbt_args_ok(eid, "{}")
+    assert entity_merge_nbt_args_ok(eid, "{ShowArms:1b}")
+
+    let buf: [u8; 64] = [0u8; 64]
+    let n: u64 = encode_entity_merge_nbt_req(mut buf, eid, "{ShowArms:1b}")
+    assert n == 25u64
+    assert decode_entity_merge_nbt_hdr(buf[0u64..n]) == .Some((eid, 13u64))
+    assert decode_entity_merge_nbt_hdr(buf[0u64..11u64]) == .None
+    assert decode_entity_merge_nbt_hdr(buf[0u64..24u64]) == .None
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pos: Vec3d = Vec3d { x: 1.0f64, y: 64.0f64, z: 2.0f64 }
+    let stand: ai.EntityId = sim_add_entity(s, "minecraft:armor_stand", 0i32, pos, 0.25f32, 1.975f32, 20.0f32)
+    let player: ai.EntityId = sim_add_entity(s, "minecraft:player", 0i32, pos, 0.3f32, 1.8f32, 20.0f32)
+    let cmd_cart: ai.EntityId = sim_add_entity(s, "minecraft:command_block_minecart", 0i32, pos, 0.49f32, 0.7f32, 1.0f32)
+    let sp_cart: ai.EntityId = sim_add_entity(s, "minecraft:spawner_minecart", 0i32, pos, 0.49f32, 0.7f32, 1.0f32)
+    let falling: ai.EntityId = sim_add_entity(s, "minecraft:falling_block", 0i32, pos, 0.49f32, 0.98f32, 1.0f32)
+    sim_set_entity_nbt(s, stand, "{id:\"minecraft:armor_stand\",UUID:[I;1,2,3,4],ShowArms:0b,Pose:{Head:[0f,0f,0f]}}")
+
+    provide { SimHost(s) } {
+        // Merge updates ShowArms, preserves UUID/id, and recursively merges Pose.
+        assert WorldWrite.entity_merge_nbt(stand, "{ShowArms:1b,Small:1b,UUID:[I;9,9,9,9],id:\"minecraft:pig\",Pose:{Body:[1f,2f,3f]}}")
+        let out: [u8; 256] = [0u8; 256]
+        let got: i64 = WorldRead.entity_save_nbt(stand, 0u32, mut out)
+        assert got > 0i64
+        let saved: str = match try std.text.from_utf8_slice(out[0u64..got.to_u64()]) {
+            .Ok(v) => move v,
+            .Err(_) => "".clone(),
+        }
+        assert saved.contains("ShowArms:1b")
+        assert saved.contains("Small:1b")
+        assert saved.contains("UUID:[I;1,2,3,4]")
+        assert !saved.contains("UUID:[I;9,9,9,9]")
+        assert saved.contains("id:\"minecraft:armor_stand\"")
+        assert saved.contains("Head:[0f,0f,0f]")
+        assert saved.contains("Body:[1f,2f,3f]")
+
+        // No-op merge returns true.
+        assert WorldWrite.entity_merge_nbt(stand, "{}")
+        assert WorldWrite.entity_merge_nbt(stand, "{ShowArms:1b}")
+        assert WorldWrite.entity_merge_nbt(stand, "{UUID:[I;5,6,7,8]}")
+
+        // Valid Pos/Motion/Rotation accepted; non-finite/OOB rejected.
+        assert WorldWrite.entity_merge_nbt(stand, "{Pos:[10.5d,64.0d,-3.25d],Motion:[0.0d,0.5d,0.0d],Rotation:[90.0f,-45.0f]}")
+        assert !WorldWrite.entity_merge_nbt(stand, "{Pos:[30000000.0d,64.0d,0.0d]}")
+        assert !WorldWrite.entity_merge_nbt(stand, "{Pos:[NaNd,64.0d,0.0d]}")
+        assert !WorldWrite.entity_merge_nbt(stand, "{Pos:[0.0d,20000000.0d,0.0d]}")
+        assert !WorldWrite.entity_merge_nbt(stand, "{Motion:[10.5d,0.0d,0.0d]}")
+        assert !WorldWrite.entity_merge_nbt(stand, "{Rotation:[0.0f,91.0f]}")
+        assert !WorldWrite.entity_merge_nbt(stand, "{Rotation:[0.0f,0.0f,0.0f]}")
+
+        // Operator-only escalation keys rejected.
+        assert !WorldWrite.entity_merge_nbt(stand, "{Command:\"op @a\"}")
+        assert !WorldWrite.entity_merge_nbt(stand, "{SpawnData:{entity:{id:\"minecraft:zombie\"}}}")
+        assert !WorldWrite.entity_merge_nbt(stand, "{Nested:{SpawnPotentials:[]}}")
+        assert !WorldWrite.entity_merge_nbt(stand, "{TileEntityData:{id:\"minecraft:command_block\"}}")
+
+        // Empty / malformed / forbidden entities rejected.
+        assert !WorldWrite.entity_merge_nbt(stand, "")
+        assert !WorldWrite.entity_merge_nbt(stand, "   ")
+        assert !WorldWrite.entity_merge_nbt(stand, "{bad")
+        assert !WorldWrite.entity_merge_nbt(player, "{ShowArms:1b}")
+        assert !WorldWrite.entity_merge_nbt(cmd_cart, "{ShowArms:1b}")
+        assert !WorldWrite.entity_merge_nbt(sp_cart, "{ShowArms:1b}")
+        assert !WorldWrite.entity_merge_nbt(falling, "{ShowArms:1b}")
+        assert !WorldWrite.entity_merge_nbt(ai.ENTITY_NULL, "{ShowArms:1b}")
+    }
+
+    // Removed entity & missing .WorldWrite cap rejected.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let _ = ai.EntityWorld.despawn(mut st.entities, stand)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_merge_nbt(stand, "{ShowArms:1b}")
+    }
+    let stand2: ai.EntityId = sim_add_entity(s, "minecraft:armor_stand", 0i32, pos, 0.25f32, 1.975f32, 20.0f32)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_merge_nbt(stand2, "{ShowArms:1b}")
+    }
+}
