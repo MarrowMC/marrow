@@ -1018,8 +1018,111 @@ public final class Mc264CameraOpsTest {
             Mc264BlockEntityPose.reset();
         }
     }
+    private static byte[] hurtTiltReq(int slot, float scale, int dirByte) {
+        byte[] req = new byte[com.marrow.hostcore.ClientVfxCodec.SET_HURT_TILT_SYNC_BYTES];
+        ByteBuffer bb = ByteBuffer.wrap(req).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, slot);
+        bb.putInt(4, Float.floatToRawIntBits(scale));
+        req[8] = (byte) dirByte;
+        return req;
+    }
+
+    private static void testHurtTiltOverrideAndRotation() {
+        Mc264CameraOps.resetHurtTilt();
+        try {
+            check(!Mc264CameraOps.isHurtTiltActive(), "hurt tilt initially inactive");
+            checkNear(Mc264CameraOps.activeHurtTiltScale(), 1.0f, 0.0f, "default scale 1.0");
+            check(Mc264CameraOps.activeHurtTiltDirectional(), "default directional true");
+            checkNear(Mc264CameraOps.scaleHurtTiltRoll(-14.0f), -14.0f, 0.0f, "idle roll untouched");
+            checkNear(Mc264CameraOps.filterHurtTiltDir(45.0f), 45.0f, 0.0f, "idle dir untouched");
+
+            // Sync-op validation.
+            byte[] out = new byte[2];
+            check(Mc264CameraOps.syncSetHurtTilt(null, new byte[11], 11, out, 1) == -1, "reject short");
+            check(Mc264CameraOps.syncSetHurtTilt(null, new byte[13], 13, out, 1) == -1, "reject long");
+            check(Mc264CameraOps.syncSetHurtTilt(null, hurtTiltReq(0, 1.5f, 0), 12, out, 0) == -1, "reject 0 outCap");
+            check(Mc264CameraOps.syncSetHurtTilt(null, hurtTiltReq(-1, 1.5f, 0), 12, out, 1) == 1 && out[0] == 0, "reject neg slot");
+            check(Mc264CameraOps.syncSetHurtTilt(null, hurtTiltReq(1024, 1.5f, 0), 12, out, 1) == 1 && out[0] == 0, "reject slot 1024");
+            check(Mc264CameraOps.syncSetHurtTilt(null, hurtTiltReq(0, Float.NaN, 1), 12, out, 1) == 1 && out[0] == 0, "reject NaN");
+            check(Mc264CameraOps.syncSetHurtTilt(null, hurtTiltReq(0, Float.POSITIVE_INFINITY, 1), 12, out, 1) == 1 && out[0] == 0, "reject +Inf");
+            check(Mc264CameraOps.syncSetHurtTilt(null, hurtTiltReq(0, Float.NEGATIVE_INFINITY, 1), 12, out, 1) == 1 && out[0] == 0, "reject -Inf");
+            check(Mc264CameraOps.syncSetHurtTilt(null, hurtTiltReq(0, -0.01f, 1), 12, out, 1) == 1 && out[0] == 0, "reject < 0");
+            check(Mc264CameraOps.syncSetHurtTilt(null, hurtTiltReq(0, 10.01f, 1), 12, out, 1) == 1 && out[0] == 0, "reject > 10");
+            check(Mc264CameraOps.syncSetHurtTilt(null, hurtTiltReq(0, 1.5f, 2), 12, out, 1) == 1 && out[0] == 0, "reject dir=2");
+            byte[] badPad = hurtTiltReq(0, 1.5f, 0);
+            badPad[9] = 1;
+            check(Mc264CameraOps.syncSetHurtTilt(null, badPad, 12, out, 1) == 1 && out[0] == 0, "reject pad[0]");
+            badPad[9] = 0;
+            badPad[11] = 1;
+            check(Mc264CameraOps.syncSetHurtTilt(null, badPad, 12, out, 1) == 1 && out[0] == 0, "reject pad[2]");
+            check(!Mc264CameraOps.isHurtTiltActive(), "still inactive after invalid calls");
+
+            // Active override: 1.5x non-directional, plus -0.0 normalization and 0.0 slider preservation.
+            check(Mc264CameraOps.syncSetHurtTilt(null, hurtTiltReq(1, 1.5f, 0), 12, out, 1) == 1 && out[0] == 1, "set slot 1");
+            check(Mc264CameraOps.isHurtTiltActive(), "active after slot 1");
+            checkNear(Mc264CameraOps.scaleHurtTiltRoll(-14.0f), -21.0f, 1.0e-6f, "1.5x roll");
+            checkNear(Mc264CameraOps.scaleHurtTiltRoll(0.0f), 0.0f, 0.0f, "0.0 slider stays 0.0");
+            checkNear(Mc264CameraOps.filterHurtTiltDir(90.0f), 0.0f, 0.0f, "directional=false zeroes hurtDir");
+
+            // PoseStack.rotateDegrees parity for bobHurt sequence.
+            com.mojang.blaze3d.vertex.PoseStack got = new com.mojang.blaze3d.vertex.PoseStack();
+            Mc264CameraOps.rotateBobHurt(got, com.mojang.math.Axis.YP, -90.0f);
+            Mc264CameraOps.rotateBobHurt(got, com.mojang.math.Axis.ZP, -10.0f);
+            Mc264CameraOps.rotateBobHurt(got, com.mojang.math.Axis.YP, 90.0f);
+            com.mojang.blaze3d.vertex.PoseStack want = new com.mojang.blaze3d.vertex.PoseStack();
+            want.rotateDegrees(com.mojang.math.Axis.ZP, -15.0f);
+            check(got.last().pose().equals(want.last().pose(), 1.0e-5f), "rotateBobHurt scales ZP and zeroes YP");
+
+            // Last-writer-wins across slots; (1.0, true) clears and restores prior slot.
+            check(Mc264CameraOps.setHurtTilt(2, -0.0f, true), "slot 2 sets -0.0");
+            check(Float.floatToRawIntBits(Mc264CameraOps.activeHurtTiltScale()) == 0, "-0.0 normalized to +0.0");
+            check(Mc264CameraOps.activeHurtTiltDirectional(), "slot 2 directional true");
+            check(Mc264CameraOps.setHurtTilt(2, 1.0f, true), "slot 2 clears via (1.0, true)");
+            checkNear(Mc264CameraOps.activeHurtTiltScale(), 1.5f, 0.0f, "slot 1 restored");
+            check(!Mc264CameraOps.activeHurtTiltDirectional(), "slot 1 directional=false restored");
+
+            // (1.0, false) stays active; Mc264ClientParticles.clearSlot clears only that slot.
+            check(Mc264CameraOps.setHurtTilt(3, 1.0f, false), "slot 3 (1.0, false) active");
+            checkNear(Mc264CameraOps.activeHurtTiltScale(), 1.0f, 0.0f, "slot 3 scale 1.0");
+            check(!Mc264CameraOps.activeHurtTiltDirectional(), "slot 3 dir false");
+            Mc264ClientParticles.clearSlot(3);
+            checkNear(Mc264CameraOps.activeHurtTiltScale(), 1.5f, 0.0f, "clearSlot(3) restores slot 1");
+
+            // World swap and reset clear all.
+            Mc264ClientParticles.onWorldSwap();
+            check(!Mc264CameraOps.isHurtTiltActive(), "onWorldSwap clears hurt tilt");
+            check(Mc264CameraOps.setHurtTilt(1, 10.0f, true), "set max 10.0");
+            Mc264ClientParticles.reset();
+            check(!Mc264CameraOps.isHurtTiltActive(), "reset clears hurt tilt");
+
+            // RenderpearlTerrainAccel.applyEntityCameraEffects mirrors scale and directional.
+            try {
+                check(Mc264CameraOps.setHurtTilt(1, 0.0f, false), "set 0.0 for terrain accel");
+                net.minecraft.client.renderer.state.level.CameraEntityRenderState ent =
+                    new net.minecraft.client.renderer.state.level.CameraEntityRenderState();
+                ent.isLiving = true;
+                ent.isDeadOrDying = true;
+                ent.deathTime = 10.0f;
+                ent.hurtTime = 5.0f;
+                ent.hurtDuration = 10;
+                ent.hurtDir = 60.0f;
+                net.minecraft.client.renderer.state.OptionsRenderState opts =
+                    new net.minecraft.client.renderer.state.OptionsRenderState();
+                opts.damageTiltStrength = 1.0;
+                Matrix4f m = new Matrix4f();
+                check(!RenderpearlTerrainAccel.applyEntityCameraEffects(m, ent, opts), "scale 0 suppresses hurt+death tilt");
+                check(m.equals(new Matrix4f(), 1.0e-6f), "scale 0 keeps identity matrix");
+            } catch (NoClassDefFoundError | ExceptionInInitializerError e) {
+                System.out.println("[Mc264CameraOpsTest] SKIP OptionsRenderState (compile-only MARROW_MC264_CP): " + e);
+            }
+        } finally {
+            Mc264CameraOps.resetHurtTilt();
+        }
+    }
+
     public static void main(String[] args) {
         testCodecs();
+        testHurtTiltOverrideAndRotation();
         testProjectionAndCullFov();
         testSmoothCameraSaveRestoreAndSink();
         testEntityPoseCodecTableAndModels();

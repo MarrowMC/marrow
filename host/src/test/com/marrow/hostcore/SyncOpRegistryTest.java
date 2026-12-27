@@ -532,6 +532,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES"), "set_entity_invisible_overrides must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES), "set_entity_invisible_overrides routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES), "set_entity_invisible_overrides not common");
+        check(mutatingOps.contains("SYNC_OP_SET_HURT_TILT"), "set_hurt_tilt must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_HURT_TILT), "set_hurt_tilt routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_HURT_TILT), "set_hurt_tilt not common");
         check(!typedCalls.isEmpty(), "expected typed rt_host_sync_call_{read,mut} call sites");
         for (TypedSyncCall tc : typedCalls) {
             if ("read".equals(tc.kind())) {

@@ -314,3 +314,100 @@ test "issue_1069_sky_override_dispatch_bounds_denial_and_slot_clear" {
         assert resp[0u64] == 0u8
     }
 }
+
+test "issue_1386_hurt_tilt_dispatch_bounds_remote_denial_and_slot_clear" {
+    provide { sys.SysC, RtC } {
+        let op: u32 = marrow.OP_GPU_SET_HURT_TILT
+        assert SYNC_OP_SET_HURT_TILT == 430u32
+        assert rt_is_gpu_client_vfx_op(op)
+        assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_GPU, op)
+        assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_GPU, op)
+        assert rt_host_sync_op_is_mutating(SYNC_OP_SET_HURT_TILT)
+
+        let in_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let b: HostBridge = HostBridge.new()
+        b.mods.push(cst_make_mod_meta(2u32, "hurtcam"))
+        b.mods.push(cst_make_mod_meta(3u32, "hurtcam2"))
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let req: [u8; 8] = [0u8; 8]
+        assert marrow.encode_hurt_tilt_req(mut req, 1.5f32, false)
+        sys.SysC.msys_mem_write(in_addr, req)
+
+        // Missing .Render, wrong size, small out buffer, bad directional/pad/scale.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, 0u64, fl, 0u64, 2u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, in_addr, 7u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, in_addr, 9u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, in_addr, 8u32, out_addr, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+
+        let bad: [u8; 8] = req
+        bad[4u64] = 2u8
+        sys.SysC.msys_mem_write(in_addr, bad)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        bad[4u64] = 0u8
+        bad[6u64] = 1u8
+        sys.SysC.msys_mem_write(in_addr, bad)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        bad[6u64] = 0u8
+        wire.put_u32_le(mut bad, 0u64, 0x7FC0_0000u32)
+        sys.SysC.msys_mem_write(in_addr, bad)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_f32_le(mut bad, 0u64, 10.1f32)
+        sys.SysC.msys_mem_write(in_addr, bad)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_f32_le(mut bad, 0u64, -0.5f32)
+        sys.SysC.msys_mem_write(in_addr, bad)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Unregistered slot denied; registered local slot succeeds and clears via rt_lod_clear_slot.
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 9u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        let resp: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_copy(out_addr, mut resp)
+        assert resp[0u64] == 1u8
+
+        let bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx1)
+        assert sl1[0u64].sim.client_vfx.hurt_tilt == (1.5f32, false)
+        assert (sl1[0u64].client_vfx.active_hurt_tilt[0u64] & (1u64 << 2u64)) != 0u64
+        let _d: u32 = rt_lod_clear_slot(mut sl1[0u64], 2u32)
+        assert sl1[0u64].sim.client_vfx.hurt_tilt == (1.0f32, true)
+        assert (sl1[0u64].client_vfx.active_hurt_tilt[0u64] & (1u64 << 2u64)) == 0u64
+        assert (sl1[0u64].client_vfx.pending_clear_filters[0u64] & (1u64 << 2u64)) != 0u64
+        // Remote server-pushed mod (in server_mod_ids, not in local_mod_ids) is denied.
+        let _ins: bool = sl1[0u64].mod_cfg.server_mod_ids.insert("hurtcam")
+        rt_box_put<HostBridge>(bh, move bx1)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 2u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        // Dedicated server, server hook, and non-live sim_cmd_mode.
+        let bx2: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl2: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx2)
+        sl2[0u64].host_flags = wire.HOST_FLAG_SERVER
+        rt_box_put<HostBridge>(bh, move bx2)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 3u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        let bx3: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl3: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx3)
+        sl3[0u64].host_flags = 0u32
+        sl3[0u64].is_server_hook = true
+        rt_box_put<HostBridge>(bh, move bx3)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 3u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        let bx4: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl4: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx4)
+        sl4[0u64].is_server_hook = false
+        sl4[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+        rt_box_put<HostBridge>(bh, move bx4)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, fl, 0u64, 3u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut resp)
+        assert resp[0u64] == 0u8
+    }
+}

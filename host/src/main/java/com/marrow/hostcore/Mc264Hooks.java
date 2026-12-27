@@ -26,6 +26,7 @@ public final class Mc264Hooks {
     public static final String CONTAINER_SCREEN = "com/marrow/mc264/Mc264ContainerScreen";
     public static final String HUD_PHASES = "com/marrow/mc264/Mc264HudPhases";
     public static final String DETACHED_CAM = "com/marrow/mc264/Mc264DetachedCamera";
+    public static final String CAMERA_OPS = "com/marrow/mc264/Mc264CameraOps";
     public static final String ITEM_TOOLTIPS = "com/marrow/mc264/Mc264ItemTooltips";
     public static final String DEBUG_SCREEN = "com/marrow/mc264/Mc264DebugScreen";
     public static final String CONTAINER_SCREEN_ACCESS = "com/marrow/hostcore/ContainerScreenAccess";
@@ -3533,6 +3534,15 @@ public final class Mc264Hooks {
                 Arg.aload(1), Arg.iload(2)),
             Hook.head("render", "()V", ADAPTER, "onFrameBegin", "()V"),
             Hook.headVeto("useImprovedTransparency", "()Z", ADAPTER, "shouldSkipVanillaOit", "()Z"),
+            Hook.redirectInvoke(
+                "bobHurt",
+                "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;)V",
+                InvokeMatch.all(
+                    "com/mojang/blaze3d/vertex/PoseStack",
+                    "rotateDegrees",
+                    "(Lcom/mojang/math/Axis;F)V"),
+                CAMERA_OPS, "rotateBobHurt",
+                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lcom/mojang/math/Axis;F)V"),
             Hook.headVeto(
                 "renderItemInHand",
                 "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V",

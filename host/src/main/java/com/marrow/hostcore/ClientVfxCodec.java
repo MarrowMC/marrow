@@ -84,6 +84,18 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_SET_SKY_OVERRIDE = 428;
     /** Replace or clear one mod slot's client-side force-invisible or force-visible entity override set ({@code Gpu.set_entity_invisible_overrides}). */
     public static final int SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES = 429;
+    /** Set or clear one mod slot's client-side hurt-camera tilt override ({@code Gpu.set_hurt_tilt}). */
+    public static final int SYNC_OP_SET_HURT_TILT = 430;
+    /** Fixed byte size of a {@link #SYNC_OP_SET_HURT_TILT} request ({@code slot: u32, scale: f32, directional: u8, pad: u8[3]}). */
+    public static final int SET_HURT_TILT_SYNC_BYTES = 12;
+    /** Maximum valid mod slot count (exclusive) for {@link #SYNC_OP_SET_HURT_TILT}. */
+    public static final int HURT_TILT_MAX_MOD_SLOTS = 1024;
+    /** Minimum allowed {@code Gpu.set_hurt_tilt} roll multiplier. */
+    public static final float HURT_TILT_MIN_SCALE = 0.0f;
+    /** Maximum allowed {@code Gpu.set_hurt_tilt} roll multiplier. */
+    public static final float HURT_TILT_MAX_SCALE = 10.0f;
+    /** Neutral default {@code Gpu.set_hurt_tilt} roll multiplier. */
+    public static final float HURT_TILT_DEFAULT_SCALE = 1.0f;
     /** Maximum entity IDs per mod slot in {@link #SYNC_OP_SET_ENTITY_GLOW_OVERRIDES}. */
     public static final int ENTITY_GLOW_MAX_PER_SLOT = 256;
     /** Maximum entity IDs per mod slot in {@link #SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES}. */
@@ -120,7 +132,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_HURT_TILT);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */
@@ -332,6 +344,16 @@ public final class ClientVfxCodec {
     public static float clampWeatherLean(float v) {
         float c = Math.clamp(v, -WEATHER_LEAN_MAX, WEATHER_LEAN_MAX);
         return c == 0.0f ? 0.0f : c;
+    }
+
+    /** Returns {@code true} when {@code scale} is finite and in {@code [0.0, 10.0]}. */
+    public static boolean isValidHurtTiltScale(float scale) {
+        return Float.isFinite(scale) && scale >= HURT_TILT_MIN_SCALE && scale <= HURT_TILT_MAX_SCALE;
+    }
+
+    /** Returns {@code true} when {@code (scale, directional)} clears the calling slot's hurt-tilt override. */
+    public static boolean isHurtTiltClear(float scale, boolean directional) {
+        return scale == HURT_TILT_DEFAULT_SCALE && directional;
     }
 
     /** Returns {@code true} when both {@code Gpu.set_sky_override} weather components are finite. */

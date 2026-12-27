@@ -222,6 +222,7 @@ public final class Mc264ClientParticles {
         Mc264BiomeClimate.clearRings();
         Mc264WeatherControl.onWorldSwap();
         Mc264EntityGlow.reset();
+        Mc264CameraOps.resetHurtTilt();
     }
 
     /** Clears all per-mod particle filters, queued intercepts, and client event rings (disconnect/shutdown). */
@@ -245,6 +246,7 @@ public final class Mc264ClientParticles {
         Mc264BiomeClimate.clearRings();
         Mc264BiomeClimate.disarmClientEventRings();
         Mc264WeatherControl.reset();
+        Mc264CameraOps.resetHurtTilt();
     }
 
     private static void clearFilterOnly(int slot) {
@@ -263,6 +265,7 @@ public final class Mc264ClientParticles {
         Mc264MimicModels.clearTintsBySlot(slot);
         Mc264WorldItemText.clearWorldEntitiesBySlot(slot);
         Mc264EntityGlow.clearSlot(slot);
+        Mc264CameraOps.clearHurtTiltSlot(slot);
     }
 
     static boolean hasAnyFilter() {
@@ -780,6 +783,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES -> Mc264EntityGlow.syncSetEntityHiddenOverrides(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES -> Mc264EntityGlow.syncSetEntityInvisibleOverrides(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_SKY_OVERRIDE -> Mc264WeatherControl.syncSetSkyOverride(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_SET_HURT_TILT -> Mc264CameraOps.syncSetHurtTilt(mc, in, inLen, out, outCap);
             default -> -1;
         };
     }

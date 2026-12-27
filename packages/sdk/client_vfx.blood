@@ -863,6 +863,10 @@ pub struct SimClientVfxState {
     pub sky_overrides: Vec<SimSkyOverride>
     /// Composed `(day_time, rain, thunder)` render-only sky override (`-1` / `-1.0` when un-overridden).
     pub sky_override: (i64, f32, f32)
+    /// Active per-mod-slot hurt-camera tilt overrides in insertion/update order (last writer wins).
+    pub hurt_tilts: Vec<SimHurtTilt>
+    /// Composed `(scale, directional)` hurt-camera tilt override (`(1.0, true)` when unset).
+    pub hurt_tilt: (f32, bool)
     /// Active per-mod-slot particle tint rules in insertion/update order.
     pub tint_rules: Vec<SimParticleTintRule>
     /// Active per-mod-slot client particle wind acceleration vectors `(ax, ay, az)`.
@@ -899,6 +903,8 @@ pub fn sim_client_vfx_state_new() -> SimClientVfxState {
         weather_lean: (0.0f32, 0.0f32, 0.0f32, 0.0f32),
         sky_overrides: Vec.new<SimSkyOverride>(),
         sky_override: (SKY_OVERRIDE_TIME_INHERIT, SKY_OVERRIDE_WEATHER_INHERIT, SKY_OVERRIDE_WEATHER_INHERIT),
+        hurt_tilts: Vec.new<SimHurtTilt>(),
+        hurt_tilt: (HURT_TILT_DEFAULT_SCALE, true),
         tint_rules: Vec.new<SimParticleTintRule>(),
         wind_by_slot: Map.new<u32, (f32, f32, f32)>(),
         wind_field_by_slot: Map.new<u32, SimParticleWindField>(),

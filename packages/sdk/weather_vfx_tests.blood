@@ -404,3 +404,82 @@ test "issue_1069_sky_override_validation_composition_and_sim_host" {
     sim_clear_sky_override(s)
     assert sim_sky_override(s) == (-1i64, -1.0f32, -1.0f32)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_hurt_tilt_codec_zero_alloc() -> bool {
+    let buf: [u8; 8] = [0u8; 8]
+    if !encode_hurt_tilt_req(mut buf, 1.5f32, false) { return false }
+    if decode_hurt_tilt_req(buf) != .Some((1.5f32, false)) { return false }
+    // -0.0 normalizes to +0.0.
+    if !encode_hurt_tilt_req(mut buf, std.f32.from_bits(0x8000_0000u32), true) { return false }
+    let .Some((z, zd)) = decode_hurt_tilt_req(buf) else { return false }
+    if z.to_bits() != 0u32 || !zd { return false }
+    // Reject NaN, +Inf, -Inf, < 0, > 10.
+    if encode_hurt_tilt_req(mut buf, std.f32.from_bits(0x7FC0_0000u32), true) { return false }
+    if encode_hurt_tilt_req(mut buf, std.f32.from_bits(0x7F80_0000u32), true) { return false }
+    if encode_hurt_tilt_req(mut buf, std.f32.from_bits(0xFF80_0000u32), true) { return false }
+    if encode_hurt_tilt_req(mut buf, -0.001f32, true) { return false }
+    if encode_hurt_tilt_req(mut buf, 10.001f32, true) { return false }
+    if !encode_hurt_tilt_req(mut buf, 10.0f32, true) { return false }
+    // Reject short, long, directional > 1, non-zero pad.
+    let short_b: [u8; 7] = [0u8; 7]
+    let long_b: [u8; 9] = [0u8; 9]
+    if encode_hurt_tilt_req(mut short_b, 1.0f32, true) { return false }
+    if decode_hurt_tilt_req(short_b).is_some() || decode_hurt_tilt_req(long_b).is_some() { return false }
+    let bad: [u8; 8] = buf
+    bad[4u64] = 2u8
+    if decode_hurt_tilt_req(bad).is_some() { return false }
+    bad[4u64] = 1u8
+    bad[5u64] = 1u8
+    if decode_hurt_tilt_req(bad).is_some() { return false }
+    bad[5u64] = 0u8
+    bad[7u64] = 0x80u8
+    if decode_hurt_tilt_req(bad).is_some() { return false }
+    hurt_tilt_is_clear(1.0f32, true)
+        && !hurt_tilt_is_clear(1.0f32, false)
+        && !hurt_tilt_is_clear(0.0f32, true)
+}
+
+test "issue_1386_hurt_tilt_codec_and_sim_host" {
+    assert HURT_TILT_REQ_WIRE_BYTES == 8u64
+    assert check_hurt_tilt_codec_zero_alloc()
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    assert sim_hurt_tilt(s) == (1.0f32, true)
+    provide { SimHost(s) } {
+        assert !Gpu.set_hurt_tilt(std.f32.from_bits(0x7FC0_0000u32), true)
+        assert !Gpu.set_hurt_tilt(std.f32.from_bits(0x7F80_0000u32), false)
+        assert !Gpu.set_hurt_tilt(-0.1f32, true)
+        assert !Gpu.set_hurt_tilt(10.5f32, true)
+        assert sim_hurt_tilt(s) == (1.0f32, true)
+
+        // Slot 0 sets (1.5, false); slot 2 overrides with (0.0, true); clearing slot 2 restores slot 0.
+        assert Gpu.set_hurt_tilt(1.5f32, false)
+        assert sim_hurt_tilt(s) == (1.5f32, false)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert Gpu.set_hurt_tilt(0.0f32, true)
+        assert sim_hurt_tilt(s) == (0.0f32, true)
+        assert Gpu.set_hurt_tilt(1.0f32, true)
+        assert sim_hurt_tilt(s) == (1.5f32, false)
+
+        // (1.0, false) stays active (non-directional at normal scale).
+        assert Gpu.set_hurt_tilt(1.0f32, false)
+        assert sim_hurt_tilt(s) == (1.0f32, false)
+        sim_clear_hurt_tilt_slot(s, 2u32)
+        assert sim_hurt_tilt(s) == (1.5f32, false)
+
+        // Server domain and missing .Render denied.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert !Gpu.set_hurt_tilt(2.0f32, true)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.active_state_domain = STATE_DOMAIN_CLIENT
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+        })
+        assert !Gpu.set_hurt_tilt(2.0f32, true)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert !sim_set_hurt_tilt_locked(mut st, abi_vtable.BMOD_MAX_MOD_SLOTS, 1.5f32, false)
+    })
+    sim_clear_hurt_tilt(s)
+    assert sim_hurt_tilt(s) == (1.0f32, true)
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

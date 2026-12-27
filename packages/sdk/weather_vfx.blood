@@ -712,6 +712,168 @@ pub fn sim_clear_sky_override(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
+/// Exact little-endian wire size of `OP_GPU_SET_HURT_TILT` (`scale: f32, directional: u8, pad: [u8; 3]`).
+pub const HURT_TILT_REQ_WIRE_BYTES: u64 = 8u64
+/// Minimum allowed `Gpu.set_hurt_tilt` roll multiplier (`0.0`, disables hurt and death camera tilt).
+pub const HURT_TILT_MIN_SCALE: f32 = 0.0f32
+/// Maximum allowed `Gpu.set_hurt_tilt` roll multiplier (`10.0`).
+pub const HURT_TILT_MAX_SCALE: f32 = 10.0f32
+/// Default (neutral) `Gpu.set_hurt_tilt` roll multiplier (`1.0`).
+pub const HURT_TILT_DEFAULT_SCALE: f32 = 1.0f32
+
+/// Simulated per-mod-slot `Gpu.set_hurt_tilt` override stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimHurtTilt {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Finite roll multiplier in `[0.0, 10.0]` (`-0.0` normalized to `+0.0`).
+    pub scale: f32
+    /// `true` to keep vanilla `hurtDir` yaw rotation; `false` to force `hurtDir = 0.0`.
+    pub directional: bool
+}
+
+/// Returns `true` when `scale` is finite and within `[HURT_TILT_MIN_SCALE, HURT_TILT_MAX_SCALE]`.
+@budget(max_heap_allocs: 0)
+pub fn hurt_tilt_scale_valid(scale: f32) -> bool {
+    std.f32.is_finite(scale) && scale >= HURT_TILT_MIN_SCALE && scale <= HURT_TILT_MAX_SCALE
+}
+
+/// Returns `true` when `(scale, directional)` is the neutral default that clears a mod slot's override.
+@budget(max_heap_allocs: 0)
+pub fn hurt_tilt_is_clear(scale: f32, directional: bool) -> bool {
+    scale == HURT_TILT_DEFAULT_SCALE && directional
+}
+
+/// Encodes an 8-byte little-endian `OP_GPU_SET_HURT_TILT` request into `dst`.
+/// Normalizes `-0.0` to `+0.0`. Returns `false` when `dst` is too short or `scale` is invalid.
+@budget(max_heap_allocs: 0)
+pub fn encode_hurt_tilt_req(mut dst: [u8], scale: f32, directional: bool) -> bool {
+    if dst.len() < HURT_TILT_REQ_WIRE_BYTES || !hurt_tilt_scale_valid(scale) {
+        return false
+    }
+    let norm: f32 = if scale == 0.0f32 { 0.0f32 } else { scale }
+    wire.put_u32_le(mut dst, 0u64, norm.to_bits())
+    dst[4u64] = if directional { 1u8 } else { 0u8 }
+    dst[5u64] = 0u8
+    dst[6u64] = 0u8
+    dst[7u64] = 0u8
+    true
+}
+
+/// Decodes and validates an exact 8-byte `OP_GPU_SET_HURT_TILT` request.
+/// Rejects wrong lengths, non-finite or out-of-range `scale`, `directional > 1`, and non-zero padding.
+@budget(max_heap_allocs: 0)
+pub fn decode_hurt_tilt_req(src: [u8]) -> Option<(f32, bool)> {
+    if src.len() != HURT_TILT_REQ_WIRE_BYTES {
+        return .None
+    }
+    let dir_b: u8 = src[4u64]
+    if dir_b > 1u8 || src[5u64] != 0u8 || src[6u64] != 0u8 || src[7u64] != 0u8 {
+        return .None
+    }
+    let raw: f32 = std.f32.from_bits(wire.get_u32_le(src, 0u64))
+    if !hurt_tilt_scale_valid(raw) {
+        return .None
+    }
+    let norm: f32 = if raw == 0.0f32 { 0.0f32 } else { raw }
+    .Some((norm, dir_b == 1u8))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_hurt_tilt_locked(mut st: SimState) {
+    let n: u64 = st.client_vfx.hurt_tilts.len()
+    if n == 0u64 {
+        st.client_vfx.hurt_tilt = (HURT_TILT_DEFAULT_SCALE, true)
+    } else {
+        let last: SimHurtTilt = st.client_vfx.hurt_tilts[n - 1u64]
+        st.client_vfx.hurt_tilt = (last.scale, last.directional)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_remove_hurt_tilt_slot_locked(mut st: SimState, slot: u32) -> bool {
+    let i: u64 = 0u64
+    while i < st.client_vfx.hurt_tilts.len() {
+        if st.client_vfx.hurt_tilts[i].slot == slot {
+            let k: u64 = i
+            let last: u64 = st.client_vfx.hurt_tilts.len() - 1u64
+            while k < last {
+                st.client_vfx.hurt_tilts[k] = st.client_vfx.hurt_tilts[k + 1u64]
+                k += 1u64
+            }
+            let _: Option<SimHurtTilt> = try { .Some(st.client_vfx.hurt_tilts.pop()?) } catch { NotFound { .. } => .None }
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Applies `Gpu.set_hurt_tilt` on a locked `SimState` (per-slot ownership, last writer wins).
+/// Passing `(1.0, true)` clears `slot`'s override and restores any prior active mod's override.
+pub fn sim_set_hurt_tilt_locked(
+    mut st: SimState,
+    slot: u32,
+    scale: f32,
+    directional: bool,
+) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS || !hurt_tilt_scale_valid(scale) {
+        return false
+    }
+    let norm: f32 = if scale == 0.0f32 { 0.0f32 } else { scale }
+    let removed: bool = sim_remove_hurt_tilt_slot_locked(mut st, slot)
+    if !hurt_tilt_is_clear(norm, directional) {
+        st.client_vfx.hurt_tilts.push(SimHurtTilt {
+            slot: slot,
+            scale: norm,
+            directional: directional,
+        })
+        sim_recompute_hurt_tilt_locked(mut st)
+    } else if removed {
+        sim_recompute_hurt_tilt_locked(mut st)
+    }
+    true
+}
+
+/// Removes one mod slot's simulated hurt-tilt override and recomputes the active `(scale, directional)`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_hurt_tilt_slot_locked(mut st: SimState, slot: u32) {
+    if st.client_vfx.hurt_tilts.is_empty() {
+        return
+    }
+    if sim_remove_hurt_tilt_slot_locked(mut st, slot) {
+        sim_recompute_hurt_tilt_locked(mut st)
+    }
+}
+
+/// Clears all simulated hurt-tilt overrides on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_hurt_tilt_locked(mut st: SimState) {
+    st.client_vfx.hurt_tilts.clear()
+    st.client_vfx.hurt_tilt = (HURT_TILT_DEFAULT_SCALE, true)
+}
+
+/// Returns the active composed `(scale, directional)` hurt-tilt override on `SimHost` (`(1.0, true)` when unset).
+pub fn sim_hurt_tilt(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (f32, bool) {
+    std.sync.Shared.with_mutex<SimState, (f32, bool)>(s, |mut st: SimState| -> (f32, bool) {
+        st.client_vfx.hurt_tilt
+    })
+}
+
+/// Clears one mod slot's simulated hurt-tilt override on `SimHost`.
+pub fn sim_clear_hurt_tilt_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_hurt_tilt_slot_locked(mut st, slot)
+    })
+}
+
+/// Clears all simulated hurt-tilt overrides on `SimHost`.
+pub fn sim_clear_hurt_tilt(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_hurt_tilt_locked(mut st)
+    })
+}
+
 /// Applies `Gpu.set_particle_tint_rule` on a locked `SimState`.
 pub fn sim_set_particle_tint_rule_locked(
     mut st: SimState,

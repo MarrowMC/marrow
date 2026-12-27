@@ -2538,14 +2538,17 @@ public final class RenderpearlTerrainAccel {
         if (ent.isLiving) {
             if (ent.isDeadOrDying) {
                 float dt = Math.min(ent.deathTime, 20.0f);
-                proj.rotateZ((40.0f - 8000.0f / (dt + 200.0f)) * DEG_TO_RAD);
-                applied = true;
+                float deathDeg = Mc264CameraOps.scaleHurtTiltRoll(40.0f - 8000.0f / (dt + 200.0f));
+                if (deathDeg != 0.0f) {
+                    proj.rotateZ(deathDeg * DEG_TO_RAD);
+                    applied = true;
+                }
             }
             if (ent.hurtTime >= 0.0f && ent.hurtDuration > 0) {
                 float ht = ent.hurtTime / ent.hurtDuration;
                 ht = Mth.sin(ht * ht * ht * ht * (float) Math.PI);
-                float dir = ent.hurtDir;
-                float tilt = (float) (-ht * 14.0 * opts.damageTiltStrength);
+                float dir = Mc264CameraOps.filterHurtTiltDir(ent.hurtDir);
+                float tilt = Mc264CameraOps.scaleHurtTiltRoll((float) (-ht * 14.0 * opts.damageTiltStrength));
                 proj.rotateY(-dir * DEG_TO_RAD);
                 proj.rotateZ(tilt * DEG_TO_RAD);
                 proj.rotateY(dir * DEG_TO_RAD);

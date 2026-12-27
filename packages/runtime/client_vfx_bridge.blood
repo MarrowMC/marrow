@@ -48,6 +48,8 @@ pub const SYNC_OP_CLIENT_SOUND_EVENTS: u32 = 425u32
 pub const SYNC_OP_ENTITY_AGE_TICKS: u32 = 426u32
 /// Host sync opcode: set or clear one mod slot's render-only time-of-day and weather override.
 pub const SYNC_OP_SET_SKY_OVERRIDE: u32 = 428u32
+/// Host sync opcode: set or clear one mod slot's client-side hurt-camera tilt override.
+pub const SYNC_OP_SET_HURT_TILT: u32 = 430u32
 
 priv const CVFX_SLOT_WORDS: u64 = 16u64
 priv const CVFX_MAX_SLOTS: u32 = 1024u32
@@ -72,6 +74,8 @@ pub struct ClientVfxBridgeState {
     pub active_entity_invisible: [u64; 16]
     /// 1024-bit mask of mod slots with active client-side force-visible entity overrides.
     pub active_entity_visible: [u64; 16]
+    /// 1024-bit mask of mod slots with an active client-side hurt-camera tilt override.
+    pub active_hurt_tilt: [u64; 16]
     /// 1024-bit mask of mod slots awaiting `SYNC_OP_PARTICLE_FILTER_CLEAR_SLOT`.
     pub pending_clear_filters: [u64; 16]
 }
@@ -88,6 +92,7 @@ pub fn client_vfx_bridge_state_new() -> ClientVfxBridgeState {
         active_entity_hidden: [0u64; 16],
         active_entity_invisible: [0u64; 16],
         active_entity_visible: [0u64; 16],
+        active_hurt_tilt: [0u64; 16],
         pending_clear_filters: [0u64; 16],
     }
 }
@@ -100,9 +105,10 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     }
     marrow.sim_clear_weather_lean_slot_locked(mut b.sim, slot)
     marrow.sim_clear_sky_override_slot_locked(mut b.sim, slot)
+    marrow.sim_clear_hurt_tilt_slot_locked(mut b.sim, slot)
     let w: u64 = (slot / 64u32).to_u64()
     let bit: u64 = 1u64 << (slot % 64u32).to_u64()
-    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w]) & bit) != 0u64 {
+    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w]) & bit) != 0u64 {
         b.client_vfx.active_filters[w] = b.client_vfx.active_filters[w] & (~bit)
         b.client_vfx.active_weather[w] = b.client_vfx.active_weather[w] & (~bit)
         b.client_vfx.active_scenes[w] = b.client_vfx.active_scenes[w] & (~bit)
@@ -111,6 +117,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
         b.client_vfx.active_entity_hidden[w] = b.client_vfx.active_entity_hidden[w] & (~bit)
         b.client_vfx.active_entity_invisible[w] = b.client_vfx.active_entity_invisible[w] & (~bit)
         b.client_vfx.active_entity_visible[w] = b.client_vfx.active_entity_visible[w] & (~bit)
+        b.client_vfx.active_hurt_tilt[w] = b.client_vfx.active_hurt_tilt[w] & (~bit)
         b.client_vfx.pending_clear_filters[w] = b.client_vfx.pending_clear_filters[w] | bit
     }
     let _cleared_scenes: u32 = marrow.sim_block_scene_clear_slot_locked(mut b.sim.block_scene, slot)
@@ -155,6 +162,7 @@ pub fn rt_is_gpu_client_vfx_op(op: u32) -> bool {
         || op == marrow.OP_GPU_SET_CLIENT_PARTICLE_WIND_FIELD
         || op == marrow.OP_GPU_SET_WEATHER_LEAN
         || op == marrow.OP_GPU_SET_SKY_OVERRIDE
+        || op == marrow.OP_GPU_SET_HURT_TILT
 }
 
 @budget(max_heap_allocs: 0)
@@ -872,6 +880,66 @@ priv fn rt_dispatch_gpu_client_vfx(
             return svc_reply_bool(out_ptr, out_cap, ok)
         }
         let ok: bool = marrow.sim_set_sky_override_locked(mut b_sl[0u64].sim, mod_slot, day_time, rain, thunder)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_GPU_SET_HURT_TILT {
+        let .Some((scale, directional)) = marrow.decode_hurt_tilt_req(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let is_clear: bool = marrow.hurt_tilt_is_clear(scale, directional)
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].is_server_hook
+            || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32
+            || !rt_client_session_slot_allowed(b_sl[0u64], mod_slot)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64 {
+            if !rt_host_sync_mut_allowed(b_sl[0u64]) {
+                rt_box_put<HostBridge>(bh, move b_bx)
+                return svc_reply_bool(out_ptr, out_cap, false)
+            }
+            rt_client_vfx_flush_pending(mut b_sl[0u64])
+            let req: [u8; 12] = [0u8; 12]
+            wire.put_u32_le(mut req, 0u64, mod_slot)
+            wire.put_u32_le(mut req, 4u64, scale.to_bits())
+            req[8u64] = if directional { 1u8 } else { 0u8 }
+            let resp: [u8; 1] = [0u8; 1]
+            let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_SET_HURT_TILT, req, mut resp)
+            let ok: bool = rc == 1i32 && resp[0u64] == 1u8
+            if ok && mod_slot < CVFX_MAX_SLOTS {
+                let w: u64 = (mod_slot / 64u32).to_u64()
+                let bit: u64 = 1u64 << (mod_slot % 64u32).to_u64()
+                if is_clear {
+                    b_sl[0u64].client_vfx.active_hurt_tilt[w] = b_sl[0u64].client_vfx.active_hurt_tilt[w] & (~bit)
+                } else {
+                    b_sl[0u64].client_vfx.active_hurt_tilt[w] = b_sl[0u64].client_vfx.active_hurt_tilt[w] | bit
+                    b_sl[0u64].client_vfx.pending_clear_filters[w] = b_sl[0u64].client_vfx.pending_clear_filters[w] & (~bit)
+                }
+            }
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return svc_reply_bool(out_ptr, out_cap, ok)
+        }
+        if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            let sh: u64 = b_sl[0u64].sim_sink_handle
+            rt_box_put<HostBridge>(bh, move b_bx)
+            rt_sim_sink_note_suppressed(sh)
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        let ok: bool = marrow.sim_set_hurt_tilt_locked(mut b_sl[0u64].sim, mod_slot, scale, directional)
+        if ok && mod_slot < CVFX_MAX_SLOTS {
+            let w: u64 = (mod_slot / 64u32).to_u64()
+            let bit: u64 = 1u64 << (mod_slot % 64u32).to_u64()
+            if is_clear {
+                b_sl[0u64].client_vfx.active_hurt_tilt[w] = b_sl[0u64].client_vfx.active_hurt_tilt[w] & (~bit)
+            } else {
+                b_sl[0u64].client_vfx.active_hurt_tilt[w] = b_sl[0u64].client_vfx.active_hurt_tilt[w] | bit
+            }
+        }
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_bool(out_ptr, out_cap, ok)
     }

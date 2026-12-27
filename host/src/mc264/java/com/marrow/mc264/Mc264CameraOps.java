@@ -367,6 +367,7 @@ public final class Mc264CameraOps {
     /** Resets all active camera, detached-camera, lightmap, and input-capture overrides. */
     public void reset(Minecraft mc, HostCoreRuntime runtime) {
         Mc264DetachedCamera.reset(mc);
+        resetHurtTilt();
         this.smoothMode = LodBridgeCodec.SMOOTH_CAMERA_INHERIT;
         this.handHidden = false;
         this.blockOutlineHidden = false;
@@ -391,6 +392,161 @@ public final class Mc264CameraOps {
             if (frame != null && frame.address() != 0L) {
                 frame.putFloat(HostAbi.HF_OUT_FOV_SCALE, 1.0f);
             }
+        }
+    }
+
+    // ---- Per-mod-slot hurt-camera tilt override (Gpu.set_hurt_tilt, SYNC_OP_SET_HURT_TILT = 430) ----
+
+    private record HurtTiltEntry(float scale, boolean directional) {}
+
+    private static final Object HURT_TILT_LOCK = new Object();
+    private static final java.util.LinkedHashMap<Integer, HurtTiltEntry> HURT_TILT_BY_SLOT =
+        new java.util.LinkedHashMap<>();
+    private static volatile float hurtTiltScale = com.marrow.hostcore.ClientVfxCodec.HURT_TILT_DEFAULT_SCALE;
+    private static volatile boolean hurtTiltDirectional = true;
+    private static volatile boolean hurtTiltActive;
+
+    /** Returns {@code true} when at least one mod slot holds an active hurt-tilt override. */
+    static boolean isHurtTiltActive() {
+        return hurtTiltActive;
+    }
+
+    /** Returns the active hurt-tilt roll multiplier ({@code 1.0f} when inactive). */
+    static float activeHurtTiltScale() {
+        return hurtTiltActive ? hurtTiltScale : 1.0f;
+    }
+
+    /** Returns {@code true} when vanilla directional {@code hurtDir} is active. */
+    static boolean activeHurtTiltDirectional() {
+        return !hurtTiltActive || hurtTiltDirectional;
+    }
+
+    /** Scales a {@code bobHurt} {@code Axis.ZP} roll angle (in degrees) when an override is active. */
+    static float scaleHurtTiltRoll(float degrees) {
+        return hurtTiltActive ? degrees * hurtTiltScale : degrees;
+    }
+
+    /** Returns {@code 0.0f} when an active override sets {@code directional = false}, else {@code hurtDir}. */
+    static float filterHurtTiltDir(float hurtDir) {
+        return (hurtTiltActive && !hurtTiltDirectional) ? 0.0f : hurtDir;
+    }
+
+    /**
+     * Redirects every {@code PoseStack.rotateDegrees(Axis, float)} call inside
+     * {@code GameRenderer.bobHurt} (single {@code volatile boolean} fast path when idle).
+     * Multiplies {@code Axis.ZP} roll (hurt roll on top of {@code damageTiltStrength}, plus death
+     * tilt) by the active scale and zeroes {@code Axis.YP} yaw when {@code directional == false}.
+     */
+    public static void rotateBobHurt(
+        com.mojang.blaze3d.vertex.PoseStack pose,
+        com.mojang.math.Axis axis,
+        float degrees
+    ) {
+        if (pose == null) {
+            return;
+        }
+        if (hurtTiltActive) {
+            if (axis == com.mojang.math.Axis.ZP) {
+                degrees *= hurtTiltScale;
+            } else if (axis == com.mojang.math.Axis.YP && !hurtTiltDirectional) {
+                degrees = 0.0f;
+            }
+        }
+        pose.rotateDegrees(axis, degrees);
+    }
+
+    /** Handles {@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_SET_HURT_TILT} (12-byte LE request, 1-byte bool reply). */
+    static int syncSetHurtTilt(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != com.marrow.hostcore.ClientVfxCodec.SET_HURT_TILT_SYNC_BYTES
+            || out == null || outCap < 1) {
+            return -1;
+        }
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int slot = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+        float scale = Float.intBitsToFloat(com.marrow.hostcore.PlayerOpsCodec.le32(in, 4));
+        int dirByte = in[8] & 0xFF;
+        if (dirByte > 1 || in[9] != 0 || in[10] != 0 || in[11] != 0) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = (byte) (setHurtTilt(slot, scale, dirByte == 1) ? 1 : 0);
+        return 1;
+    }
+
+    /**
+     * Sets or clears one mod slot's hurt-tilt override (last writer wins). Passing
+     * {@code (1.0f, true)} clears {@code slot}'s override and restores any prior active slot.
+     */
+    static boolean setHurtTilt(int slot, float scale, boolean directional) {
+        if (slot < 0 || slot >= com.marrow.hostcore.ClientVfxCodec.HURT_TILT_MAX_MOD_SLOTS
+            || !com.marrow.hostcore.ClientVfxCodec.isValidHurtTiltScale(scale)) {
+            return false;
+        }
+        float norm = scale == 0.0f ? 0.0f : scale;
+        Integer key = Integer.valueOf(slot);
+        if (com.marrow.hostcore.ClientVfxCodec.isHurtTiltClear(norm, directional)) {
+            if (!hurtTiltActive) {
+                return true;
+            }
+            synchronized (HURT_TILT_LOCK) {
+                if (HURT_TILT_BY_SLOT.remove(key) != null) {
+                    recomputeHurtTiltLocked();
+                }
+            }
+            return true;
+        }
+        synchronized (HURT_TILT_LOCK) {
+            java.util.Map.Entry<Integer, HurtTiltEntry> last = HURT_TILT_BY_SLOT.lastEntry();
+            if (last != null && last.getKey().intValue() == slot
+                && Float.floatToRawIntBits(last.getValue().scale()) == Float.floatToRawIntBits(norm)
+                && last.getValue().directional() == directional) {
+                return true;
+            }
+            HURT_TILT_BY_SLOT.remove(key);
+            HURT_TILT_BY_SLOT.put(key, new HurtTiltEntry(norm, directional));
+            recomputeHurtTiltLocked();
+        }
+        return true;
+    }
+
+    /** Thread-safely clears one mod slot's hurt-tilt override. */
+    static void clearHurtTiltSlot(int slot) {
+        if (!hurtTiltActive) {
+            return;
+        }
+        synchronized (HURT_TILT_LOCK) {
+            if (HURT_TILT_BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                recomputeHurtTiltLocked();
+            }
+        }
+    }
+
+    /** Clears all hurt-tilt overrides (disconnect, level change, pack swap, client close, uninstall). */
+    static void resetHurtTilt() {
+        if (!hurtTiltActive) {
+            return;
+        }
+        synchronized (HURT_TILT_LOCK) {
+            HURT_TILT_BY_SLOT.clear();
+            hurtTiltScale = com.marrow.hostcore.ClientVfxCodec.HURT_TILT_DEFAULT_SCALE;
+            hurtTiltDirectional = true;
+            hurtTiltActive = false;
+        }
+    }
+
+    private static void recomputeHurtTiltLocked() {
+        java.util.Map.Entry<Integer, HurtTiltEntry> last = HURT_TILT_BY_SLOT.lastEntry();
+        if (last == null) {
+            hurtTiltScale = com.marrow.hostcore.ClientVfxCodec.HURT_TILT_DEFAULT_SCALE;
+            hurtTiltDirectional = true;
+            hurtTiltActive = false;
+        } else {
+            hurtTiltScale = last.getValue().scale();
+            hurtTiltDirectional = last.getValue().directional();
+            hurtTiltActive = true;
         }
     }
 }

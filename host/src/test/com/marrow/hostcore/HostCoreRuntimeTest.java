@@ -17622,7 +17622,7 @@ public final class HostCoreRuntimeTest {
         checkEq(426, ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS, "i1070: SYNC_OP_ENTITY_AGE_TICKS == 426");
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "i1070: SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES == 427");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1070: ENTITY_HIDDEN_MAX_PER_SLOT == 256");
-        check(!ClientVfxCodec.isClientSyncOp(430) && !ClientVfxCodec.isCommonSyncOp(430), "i1070: 430 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(431) && !ClientVfxCodec.isCommonSyncOp(431), "i1070: 431 unassigned");
         checkEq(177, HostCallCodec.HC_BLOCK_LID_SET, "i1095: HC_BLOCK_LID_SET == 177");
         checkEq(17, HostCallCodec.BLOCK_LID_SET_REQ_WIRE_BYTES, "i1095: BLOCK_LID_SET_REQ_WIRE_BYTES == 17");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LID_SET), "i1095: HC_BLOCK_LID_SET in range");
@@ -17948,7 +17948,7 @@ public final class HostCoreRuntimeTest {
         checkEq(425, ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS, "i1078: SYNC_OP_CLIENT_SOUND_EVENTS == 425");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 is client sync op");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 not common sync op");
-        check(!ClientVfxCodec.isClientSyncOp(430), "i1078: 430 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(431), "i1078: 431 unassigned");
         byte[] sndRec = new byte[ClientVfxCodec.CLIENT_SND_EVENT_BYTES];
         java.util.Arrays.fill(sndRec, (byte) 0x7F);
         long shieldHash = Xxh64.hash("minecraft:item.shield.break");
@@ -18169,7 +18169,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-814.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x7E8466A721C75DD0L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1373: prior 814-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 190, "i1373: at least 190 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-815.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x3F1B2FBB21987AB8L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1386: prior 815-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 191, "i1386: at least 191 compatible ABI v4 hashes");
         checkEq(900, ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK, "i1373: SYNC_OP_PLAYER_SET_MOVEMENT_CHECK == 900");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK), "i1373: 900 in range");
         checkEq(5, ServerPolicyCodec.PLAYER_MOVEMENT_CHECK_SDK_REQ_BYTES, "i1373: sdk req == 5");
@@ -18204,7 +18207,13 @@ public final class HostCoreRuntimeTest {
         check(ClientVfxCodec.isClientSyncOp(429) && !ClientVfxCodec.isCommonSyncOp(429), "i1363: client-only 429");
         checkEq(256, ClientVfxCodec.ENTITY_INVISIBLE_MAX_PER_SLOT, "i1363: ENTITY_INVISIBLE_MAX_PER_SLOT == 256");
         checkEq(16, ClientVfxCodec.ENTITY_INVISIBLE_SYNC_HEADER_BYTES, "i1363: ENTITY_INVISIBLE_SYNC_HEADER_BYTES == 16");
-        check(!ClientVfxCodec.isClientSyncOp(430) && !ClientVfxCodec.isCommonSyncOp(430), "i1363: 430 unassigned");
+        checkEq(430, ClientVfxCodec.SYNC_OP_SET_HURT_TILT, "i1386: SYNC_OP_SET_HURT_TILT == 430");
+        check(ClientVfxCodec.isClientSyncOp(430) && !ClientVfxCodec.isCommonSyncOp(430), "i1386: client-only 430");
+        checkEq(12, ClientVfxCodec.SET_HURT_TILT_SYNC_BYTES, "i1386: SET_HURT_TILT_SYNC_BYTES == 12");
+        check(ClientVfxCodec.isValidHurtTiltScale(0.0f) && ClientVfxCodec.isValidHurtTiltScale(10.0f), "i1386: bounds valid");
+        check(!ClientVfxCodec.isValidHurtTiltScale(Float.NaN) && !ClientVfxCodec.isValidHurtTiltScale(-0.1f) && !ClientVfxCodec.isValidHurtTiltScale(10.1f), "i1386: invalid scales rejected");
+        check(ClientVfxCodec.isHurtTiltClear(1.0f, true) && !ClientVfxCodec.isHurtTiltClear(1.0f, false), "i1386: clear sentinel");
+        check(!ClientVfxCodec.isClientSyncOp(431) && !ClientVfxCodec.isCommonSyncOp(431), "i1386: 431 unassigned");
         checkEq(709, WorldGenCodec.SYNC_OP_STRUCTURES_AT, "i1097: SYNC_OP_STRUCTURES_AT == 709");
         checkEq(64, WorldGenCodec.STRUCTURES_AT_MAX, "i1097: STRUCTURES_AT_MAX == 64");
         checkEq(24, WorldGenCodec.STRUCTURES_AT_REQ_BYTES, "i1097: STRUCTURES_AT_REQ_BYTES == 24");

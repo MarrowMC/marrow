@@ -5464,6 +5464,16 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         wire.put_u32_le(mut req, 12u64, thunder.to_bits())
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_SKY_OVERRIDE, req)
     }
+    fn set_hurt_tilt(scale: f32, directional: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_hurt_tilt_req(mut req, scale, directional) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_HURT_TILT, req)
+    }
     fn set_particle_tint_rule(particle_hash: u64, mode: u8, rgb: u32, mix: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || !particle_tint_rule_valid(particle_hash, mode, mix) {
             return false

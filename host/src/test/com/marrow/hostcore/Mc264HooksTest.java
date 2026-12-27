@@ -10483,6 +10483,8 @@ public final class Mc264HooksTest {
                     "dedicated server hook must not target Mc264HudPhases: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.DETACHED_CAM.equals(h.targetOwner()),
                     "dedicated server hook must not target Mc264DetachedCamera: " + internal + "." + h.methodName());
+                check(!Mc264Hooks.CAMERA_OPS.equals(h.targetOwner()),
+                    "dedicated server hook must not target Mc264CameraOps: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.ENTITY_GLOW.equals(h.targetOwner()),
                     "dedicated server hook must not target Mc264EntityGlow: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.ITEM_TOOLTIPS.equals(h.targetOwner()),
@@ -11177,6 +11179,11 @@ public final class Mc264HooksTest {
                             "(Lnet/minecraft/client/DeltaTracker;Z)V");
                         check(extInv.contains(Mc264Hooks.ENTITY_CARRIER_CLIENT + ".onBeforeExtract"),
                             "patched 26.4.1 GameRenderer.extract invokes onBeforeExtract: " + extInv);
+                        Set<String> bhInv = methodInvokes(patched, "bobHurt",
+                            "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;)V");
+                        check(bhInv.contains(Mc264Hooks.CAMERA_OPS + ".rotateBobHurt")
+                                && !bhInv.contains("com/mojang/blaze3d/vertex/PoseStack.rotateDegrees"),
+                            "patched 26.4.1 GameRenderer.bobHurt redirects all PoseStack.rotateDegrees calls: " + bhInv);
                     }
                     if (Mc264Hooks.CLS_LOCAL_PLAYER.equals(internal)) {
                         Set<String> scInv = methodInvokes(patched, "sendChanges", "()V");

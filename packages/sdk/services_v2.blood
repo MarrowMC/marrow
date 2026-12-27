@@ -3654,6 +3654,25 @@ pub shareable service Gpu {
     /// Composed multiplicatively across active mod slots and clamped to `[0.01, 4.0]`. Auto-reset on
     /// disable, quarantine, unload, world swap, disconnect, and shutdown. Client-only.
     fn set_look_sensitivity_scale(scale: f32) -> bool
+    /// Sets or clears the calling mod slot's client-side hurt-camera tilt override in
+    /// `GameRenderer.bobHurt` (and matching `Gpu.camera_matrices` / terrain-accel projection
+    /// reconstruction) without modifying the player's saved `damageTiltStrength` option.
+    ///
+    /// `scale` must be finite and within `[0.0, 10.0]` (`HURT_TILT_MIN_SCALE..=HURT_TILT_MAX_SCALE`;
+    /// `NaN`, `Inf`, and out-of-range values are rejected with `false` / `SVC_ERR_BAD_ARG`). It
+    /// multiplies the `Axis.ZP` roll in `bobHurt` on top of the player's `damageTiltStrength`
+    /// slider (so a `0.0` slider still produces zero hurt roll), and also scales the `bobHurt`
+    /// death-tilt roll (`0.0` disables both). When `directional` is `false`, `hurtDir` is forced
+    /// to `0.0` so every hit tilts to the same side; when `true`, vanilla's directional tilt is
+    /// kept. Passing `(1.0, true)` clears the calling mod slot's override.
+    ///
+    /// Owned per mod slot (last writer wins; clearing or unloading one mod restores any prior
+    /// active mod's override). Auto-cleared on mod disable, reload, unload, quarantine, pack swap,
+    /// disconnect, level change, client close, and shutdown. Zero-allocation single-flag fast path
+    /// when no override is active. Client-only (requires `.Render`; denied with `SVC_ERR_DENIED` on
+    /// server hooks, dedicated servers, and remote server-pushed mods for accessibility and
+    /// motion-sickness safety).
+    fn set_hurt_tilt(scale: f32, directional: bool) -> bool
     /// Leans falling vanilla rain and snow columns by moving each column's top vertices against the
     /// wind while keeping its bottom vertices fixed (so rain still lands on splash particles and
     /// stops at roofs). Each value is blocks shifted sideways per block of fall (`0.3` is about

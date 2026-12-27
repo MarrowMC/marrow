@@ -2318,6 +2318,7 @@ public final class Mc264PackSyncClient {
         Mc264WeatherControl.clearSkyOverride(adapter.clientInstance());
         Mc264HeldItemTint.reset();
         Mc264SlotTint.reset();
+        Mc264CameraOps.resetHurtTilt();
         Mc264MimicModels.reset();
         RenderpearlWorldBridge wb = adapter.worldBridge();
         if (wb != null) {

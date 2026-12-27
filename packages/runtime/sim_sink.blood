@@ -1589,6 +1589,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_ENTITY_GLOW_OVERRIDES
         || op == SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES
         || op == SYNC_OP_SET_SKY_OVERRIDE
+        || op == SYNC_OP_SET_HURT_TILT
         || op == SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES
         // 600..699: ClientMediaCodec (13 mutating; capture_world_poll consumes completed captures)
         || op == SYNC_OP_CREATIVE_TAB_SET_STACKS
