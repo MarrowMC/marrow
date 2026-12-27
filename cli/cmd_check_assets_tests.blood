@@ -812,3 +812,136 @@ test "cli_check_assets_synthesized_models_and_mbmd" {
         assert car_test_has_item(rep_bad, true, "missing_texture", "comp:block/no_such_tex")
     }
 }
+
+test "cli_check_assets_uncompiled_synth_models_and_marrow_pack_dir" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-car-1648") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer { fs_remove_tree_quiet(root) }
+
+        // 1. Exact #1648 repro: item `foo` with textures/item/foo.png, recipe result `mymod:foo`, no model,
+        //    plus block `crate` with textures/block/crate.png, loot table, and block tag, no model/blockstate.
+        let m: str = pjoin(root, "mymod")
+        car_test_write_mod_shell(m, "mymod", "namespace mymod\n")
+        assert fs_write_text(pjoin(m, "assets/mymod/textures/item/foo.png"), "PNG")
+        assert fs_write_text(pjoin(m, "assets/mymod/textures/block/crate.png"), "PNG")
+        assert fs_write_text(pjoin(m, "assets/mymod/textures/item/truly_unused.png"), "PNG")
+        assert fs_write_text(pjoin(m, "assets/mymod/lang/en_us.json"),
+            "{\"item.mymod.foo\":\"Foo\",\"block.mymod.crate\":\"Crate\"}")
+        assert fs_write_text(pjoin(m, "data/mymod/recipe/foo.json"),
+            "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:stick\"],\"result\":{\"id\":\"mymod:foo\"}}")
+        assert fs_write_text(pjoin(m, "data/mymod/loot_table/blocks/crate.json"),
+            "{\"pools\":[{\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"mymod:crate\"}]}]}")
+        assert fs_write_text(pjoin(m, "data/mymod/tags/block/crates.json"),
+            "{\"values\":[\"mymod:crate\"]}")
+
+        let r1: AssetRefReport = car_test_run(m)
+        assert r1.error_count == 0u64
+        assert r1.warning_count == 0u64
+        // foo.png and crate.png are marked referenced; truly_unused.png stays reported.
+        assert r1.unreferenced.len() == 1u64
+        assert r1.unreferenced[0u64] == "assets/mymod/textures/item/truly_unused.png"
+
+        // 2. Step 3 of #1648: custom items/foo.json using minecraft:select on display_context -> mymod:item/foo
+        //    (and a 3D model in hand), plus blockstates/crate.json -> mymod:block/crate.
+        assert fs_write_text(pjoin(m, "assets/mymod/models/item/foo_hand.json"),
+            "{\"parent\":\"minecraft:item/handheld\",\"textures\":{\"layer0\":\"mymod:item/foo\"}}")
+        assert fs_write_text(pjoin(m, "assets/mymod/items/foo.json"),
+            "{\"model\":{\"type\":\"minecraft:select\",\"property\":\"minecraft:display_context\",\"cases\":[{\"when\":\"gui\",\"model\":{\"type\":\"minecraft:model\",\"model\":\"mymod:item/foo\"}}],\"fallback\":{\"type\":\"minecraft:model\",\"model\":\"mymod:item/foo_hand\"}}}")
+        assert fs_write_text(pjoin(m, "assets/mymod/blockstates/crate.json"),
+            "{\"variants\":{\"\":{\"model\":\"mymod:block/crate\"}}}")
+        let r2: AssetRefReport = car_test_run(m)
+        assert r2.error_count == 0u64
+        assert r2.warning_count == 0u64
+        assert r2.unreferenced.len() == 1u64
+        assert r2.unreferenced[0u64] == "assets/mymod/textures/item/truly_unused.png"
+
+        // 3. Genuinely missing model (no JSON and no matching PNG) MUST still fail.
+        let bad: str = pjoin(root, "bad_mod")
+        car_test_write_mod_shell(bad, "mymod", "namespace mymod\n")
+        assert fs_write_text(pjoin(bad, "assets/mymod/lang/en_us.json"), "{\"item.mymod.ghost\":\"Ghost\"}")
+        assert fs_write_text(pjoin(bad, "assets/mymod/items/ghost.json"),
+            "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"mymod:item/ghost\"}}")
+        let r_bad: AssetRefReport = car_test_run(bad)
+        assert car_test_has_item(r_bad, true, "missing_model", "mymod:item/ghost")
+
+        // 4. Multiple unverified recipe/loot refs without MCNT (e.g. MBMD/BlockBase) emit ONE summary note,
+        //    not repeated "(MCNT not compiled; ...)" suffixes.
+        let mb: str = pjoin(root, "mb_mod")
+        car_test_write_mod_shell(mb, "mymod", "namespace mymod\n")
+        assert fs_write_text(pjoin(mb, "assets/mymod/lang/en_us.json"), "{}")
+        assert fs_write_text(pjoin(mb, "data/mymod/recipe/a.json"),
+            "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"mymod:stone_a\"}}")
+        assert fs_write_text(pjoin(mb, "data/mymod/recipe/b.json"),
+            "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"mymod:stone_b\"}}")
+        assert fs_write_text(pjoin(mb, "data/mymod/loot_table/blocks/a.json"),
+            "{\"pools\":[{\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"mymod:stone_a\"}]}]}")
+        let r_mb: AssetRefReport = car_test_run(mb)
+        assert r_mb.error_count == 0u64
+        assert car_test_count_rule(r_mb, "mcnt_not_compiled") == 1u64
+        let mcnt_mentions: u64 = 0u64
+        let ii: u64 = 0u64
+        while ii < r_mb.items.len() {
+            if r_mb.items[ii].message.contains("MCNT not compiled") {
+                mcnt_mentions += 1u64
+            }
+            ii += 1u64
+        }
+        assert mcnt_mentions == 1u64
+
+        // 5. --assets-dir discovers content.mcnt both standalone and inside a `marrow pack` .marrow archive.
+        let cp: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        let pack_itm: content.ItemDef = fuse_test_item_def(64u16)
+        pack_itm.tab_id = content.CREATIVE_TAB_UNASSIGNED
+        cp.add_item("mymod", "stone_a", pack_itm)
+        cp.add_item("mymod", "stone_b", pack_itm)
+        let mcnt_raw: Vec<u8> = content.ContentPackBuilder.finish(move cp)
+
+        let loose_dir: str = pjoin(root, "loose_mcnt")
+        assert fs_mkdir_all(loose_dir)
+        assert fs_write_bytes(pjoin(loose_dir, "content.mcnt"), mcnt_raw.view_of())
+        let r_loose: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(mb, "mymod", "", [loose_dir], mut r_loose)
+        assert r_loose.error_count == 0u64
+        assert car_test_count_rule(r_loose, "missing_recipe_result") == 0u64
+        assert car_test_count_rule(r_loose, "mcnt_not_compiled") == 0u64
+
+        let pack_src: str = pjoin(root, "pack_src")
+        car_test_write_mod_shell(pack_src, "mymod", "namespace mymod\n")
+        assert fs_write_bytes(pjoin(pack_src, "content.mcnt"), mcnt_raw.view_of())
+        let pack_out: str = pjoin(root, "pack_out")
+        let .Ok(_) = pack_mod_layers(pack_src, pack_out) else { assert false; return }
+        assert fs_exists(pjoin(pack_out, "mymod-0.1.0.marrow"))
+        assert !fs_exists(pjoin(pack_out, "content.mcnt"))
+
+        let r_packed: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(mb, "mymod", "", [pack_out.clone()], mut r_packed)
+        assert r_packed.error_count == 0u64
+        assert car_test_count_rule(r_packed, "missing_recipe_result") == 0u64
+        assert car_test_count_rule(r_packed, "missing_loot_item") == 0u64
+        assert car_test_count_rule(r_packed, "mcnt_not_compiled") == 0u64
+
+        // And with the .marrow archive loaded, an unregistered item is now a hard error.
+        assert fs_write_text(pjoin(mb, "data/mymod/recipe/c.json"),
+            "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"mymod:not_in_mcnt\"}}")
+        let r_packed_err: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(mb, "mymod", "", [pack_out], mut r_packed_err)
+        assert car_test_has_item(r_packed_err, true, "missing_recipe_result", "mymod:not_in_mcnt")
+    }
+}

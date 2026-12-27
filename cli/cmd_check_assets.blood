@@ -187,6 +187,7 @@ priv struct CarCtx {
     pub has_assets_tree: bool
     pub has_external_clot: bool
     pub has_mcnt: bool
+    pub unverified_mcnt_refs: u64
     pub own_ns: Map<str, bool>
     pub vfs_files: Map<str, bool>
     pub disk_files: Map<str, str>
@@ -224,6 +225,7 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         has_assets_tree: false
         has_external_clot: false
         has_mcnt: false
+        unverified_mcnt_refs: 0u64
         own_ns: Map.new<str, bool>()
         vfs_files: Map.new<str, bool>()
         disk_files: Map.new<str, str>()
@@ -807,6 +809,52 @@ priv fn car_ingest_clot_file(
     }
 }
 
+priv fn car_ingest_marrow_file(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+    full_path: str,
+    label: str,
+) needs { std.sys.Fs } {
+    let .Some(raw_vec) = fs_read_bytes(full_path) else {
+        let prefix: str = ctx.path_prefix.clone()
+        car_push_item(mut report, prefix, true, "invalid_mcnt", label, "", "could not read .marrow archive")
+        return
+    }
+    let raw: [u8] = raw_vec.view_of()
+    let .Ok { value: arch } = (try zip.open_zip(raw, manifest.MAX_ARCHIVE_ENTRIES, manifest.MAX_ARCHIVE_BYTES)) else {
+        let prefix: str = ctx.path_prefix.clone()
+        car_push_item(mut report, prefix, true, "invalid_mcnt", label, "", "invalid .marrow archive")
+        return
+    }
+    let i: u64 = 0u64
+    while i < arch.entries.len() {
+        let e: zip.ZipEntry = arch.entries[i]
+        i += 1u64
+        if e.is_dir || e.is_symlink {
+            continue
+        }
+        let nraw: [u8] = zip.entry_name(raw, e)
+        if !zip.is_safe_rel_path(nraw) || !manifest.is_content_mcnt_entry_path(nraw) {
+            continue
+        }
+        let rel: str = std.text.from_utf8_lossy(nraw)
+        let ratio: u32 = if e.uncomp_size <= manifest.ARCHIVE_RATIO_FLOOR_BYTES {
+            SANDBOX_SMALL_ENTRY_READ_RATIO
+        } else {
+            manifest.MAX_ARCHIVE_RATIO
+        }
+        let .Ok { value: data } = (try zip.read_entry(raw, e, manifest.MAX_CONTENT_MCNT_BYTES, ratio)) else {
+            let prefix: str = ctx.path_prefix.clone()
+            car_push_item(mut report, prefix, true, "invalid_mcnt", "${label}!${rel}", "", "could not read MCNT entry from .marrow archive")
+            continue
+        }
+        if !car_ingest_mcnt_bytes(mut ctx, data.view_of()) {
+            let prefix: str = ctx.path_prefix.clone()
+            car_push_item(mut report, prefix, true, "invalid_mcnt", "${label}!${rel}", "", "corrupt MCNT payload in .marrow archive")
+        }
+    }
+}
+
 priv fn car_ingest_assets_dir(mut ctx: CarCtx, mut report: AssetRefReport, dir: str) needs { std.sys.Fs } {
     car_record_disk_tree(mut ctx, pjoin(dir, "assets"), "assets", false)
     car_record_disk_tree(mut ctx, pjoin(dir, "data"), "data", false)
@@ -815,12 +863,42 @@ priv fn car_ingest_assets_dir(mut ctx: CarCtx, mut report: AssetRefReport, dir: 
     let i: u64 = 0u64
     while i < entries.len() {
         let nm: str = entries[i].name.clone()
-        if !dir_entry_is_dir(entries[i].kind, dir, nm) && fuse_ends_with_ci(nm, ".clot") {
-            let full: str = pjoin(dir, nm)
-            car_ingest_clot_file(mut ctx, mut report, full, doc_normalize_path(full))
+        if !dir_entry_is_dir(entries[i].kind, dir, nm) {
+            if fuse_ends_with_ci(nm, ".clot") {
+                let full: str = pjoin(dir, nm)
+                car_ingest_clot_file(mut ctx, mut report, full, doc_normalize_path(full))
+            } else if fuse_ends_with_ci(nm, ".marrow") {
+                let full: str = pjoin(dir, nm)
+                car_ingest_marrow_file(mut ctx, mut report, full, doc_normalize_path(full))
+            }
         }
         i += 1u64
     }
+}
+
+/// Without compiled `MCNT`, recognizes an own-namespace `ns:item/<id>` or `ns:block/<id>` model as
+/// host-synthesizable when its matching `textures/item/<id>.png` or `textures/block/<id>.png` exists,
+/// marking the backing PNG referenced on demand so genuinely unused PNGs remain reported (#1648).
+priv fn car_try_mark_uncompiled_synth_model(mut ctx: CarCtx, ns: str, path: str) -> bool {
+    if ctx.has_mcnt || ns == "minecraft" || !ctx.own_ns.contains(ns) {
+        return false
+    }
+    if path.starts_with("item/") && path.len() > 5u64 {
+        let sub: str = path[5u64..path.len()]
+        let itp: str = "assets/${ns}/textures/item/${sub}.png"
+        if ctx.vfs_files.contains(itp) {
+            ctx.referenced.insert(move itp, true)
+            return true
+        }
+    } else if path.starts_with("block/") && path.len() > 6u64 {
+        let sub: str = path[6u64..path.len()]
+        let btp: str = "assets/${ns}/textures/block/${sub}.png"
+        if ctx.vfs_files.contains(btp) {
+            ctx.referenced.insert(move btp, true)
+            return true
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -885,7 +963,7 @@ priv fn car_check_model_ref(
         if is_root { ctx.root_models.insert(id.clone(), true) }
         if from_item_def { ctx.item_def_referenced_models.insert(id.clone(), true) }
         if is_parent { ctx.used_as_parent.insert(id.clone(), true) }
-        if !ctx.vfs_files.contains(vfs_path) && !ctx.synth_models.contains(vfs_path) {
+        if !ctx.vfs_files.contains(vfs_path) && !ctx.synth_models.contains(vfs_path) && !car_try_mark_uncompiled_synth_model(mut ctx, ns, path) {
             let kind_label: str = if is_parent { "parent model" } else { "model" }
             car_report_missing_file(
                 mut ctx,
@@ -2421,7 +2499,7 @@ priv fn car_check_tag_ref(
 }
 
 priv fn car_check_item_id_ref(
-    ctx: CarCtx,
+    mut ctx: CarCtx,
     mut report: AssetRefReport,
     source_path: str,
     raw_id: str,
@@ -2429,7 +2507,8 @@ priv fn car_check_item_id_ref(
     role: str,
 ) {
     let .Some((ns, path)) = car_parse_res_loc(raw_id, "minecraft") else {
-        car_push_item(mut report, ctx.path_prefix, true, "invalid_id", source_path, raw_id, "invalid ${role} identifier '${raw_id}'")
+        let prefix: str = ctx.path_prefix.clone()
+        car_push_item(mut report, prefix, true, "invalid_id", source_path, raw_id, "invalid ${role} identifier '${raw_id}'")
         return
     }
     if !ctx.own_ns.contains(ns) {
@@ -2438,9 +2517,10 @@ priv fn car_check_item_id_ref(
     let id: str = "${ns}:${path}"
     if ctx.has_mcnt {
         if !ctx.mcnt_items.contains(id) {
+            let prefix: str = ctx.path_prefix.clone()
             car_push_item(
                 mut report,
-                ctx.path_prefix,
+                prefix,
                 true,
                 rule,
                 source_path,
@@ -2449,20 +2529,32 @@ priv fn car_check_item_id_ref(
             )
         }
     } else if !ctx.asset_items.contains(id) && !ctx.asset_blocks.contains(id) {
+        let itp: str = "assets/${ns}/textures/item/${path}.png"
+        if ctx.vfs_files.contains(itp) {
+            ctx.referenced.insert(move itp, true)
+            return
+        }
+        let btp: str = "assets/${ns}/textures/block/${path}.png"
+        if ctx.vfs_files.contains(btp) {
+            ctx.referenced.insert(move btp, true)
+            return
+        }
+        ctx.unverified_mcnt_refs += 1u64
+        let prefix: str = ctx.path_prefix.clone()
         car_push_item(
             mut report,
-            ctx.path_prefix,
+            prefix,
             false,
             rule,
             source_path,
             id,
-            "${role} '${id}' has no matching item definition, item model, or blockstate (MCNT not compiled; pass content.mcnt or --assets-dir with a .clot to verify)",
+            "${role} '${id}' has no matching item definition, model, blockstate, or texture",
         )
     }
 }
 
 priv fn car_check_block_id_ref(
-    ctx: CarCtx,
+    mut ctx: CarCtx,
     mut report: AssetRefReport,
     source_path: str,
     raw_id: str,
@@ -2470,7 +2562,8 @@ priv fn car_check_block_id_ref(
     role: str,
 ) {
     let .Some((ns, path)) = car_parse_res_loc(raw_id, "minecraft") else {
-        car_push_item(mut report, ctx.path_prefix, true, "invalid_id", source_path, raw_id, "invalid ${role} identifier '${raw_id}'")
+        let prefix: str = ctx.path_prefix.clone()
+        car_push_item(mut report, prefix, true, "invalid_id", source_path, raw_id, "invalid ${role} identifier '${raw_id}'")
         return
     }
     if !ctx.own_ns.contains(ns) {
@@ -2479,9 +2572,10 @@ priv fn car_check_block_id_ref(
     let id: str = "${ns}:${path}"
     if ctx.has_mcnt {
         if !ctx.mcnt_blocks.contains(id) {
+            let prefix: str = ctx.path_prefix.clone()
             car_push_item(
                 mut report,
-                ctx.path_prefix,
+                prefix,
                 true,
                 rule,
                 source_path,
@@ -2490,14 +2584,21 @@ priv fn car_check_block_id_ref(
             )
         }
     } else if !ctx.asset_blocks.contains(id) {
+        let btp: str = "assets/${ns}/textures/block/${path}.png"
+        if ctx.vfs_files.contains(btp) {
+            ctx.referenced.insert(move btp, true)
+            return
+        }
+        ctx.unverified_mcnt_refs += 1u64
+        let prefix: str = ctx.path_prefix.clone()
         car_push_item(
             mut report,
-            ctx.path_prefix,
+            prefix,
             false,
             rule,
             source_path,
             id,
-            "${role} '${id}' has no matching blockstate (MCNT not compiled; pass content.mcnt or --assets-dir with a .clot to verify)",
+            "${role} '${id}' has no matching blockstate or block texture",
         )
     }
 }
@@ -2517,7 +2618,7 @@ priv fn car_check_recipe_ingredient(
             if s.len() > 0u64 && s.byte(0u64) == '#' {
                 car_check_tag_ref(mut ctx, mut report, source_path, "item/", s[1u64..s.len()].clone())
             } else if s.len() > 0u64 {
-                car_check_item_id_ref(ctx, mut report, source_path, s, "missing_recipe_item", "recipe ingredient")
+                car_check_item_id_ref(mut ctx, mut report, source_path, s, "missing_recipe_item", "recipe ingredient")
             }
         }
     } else if node.is_array() {
@@ -2532,7 +2633,7 @@ priv fn car_check_recipe_ingredient(
     } else if node.is_object() {
         if node.get("item") is .Some(item_node) {
             if item_node.as_str() is .Some(s) {
-                car_check_item_id_ref(ctx, mut report, source_path, s, "missing_recipe_item", "recipe ingredient")
+                car_check_item_id_ref(mut ctx, mut report, source_path, s, "missing_recipe_item", "recipe ingredient")
             }
         }
         if node.get("tag") is .Some(tn) {
@@ -2583,7 +2684,7 @@ priv fn car_check_recipe(
     if root.get("result") is .Some(rn) {
         if rn.is_str() {
             if rn.as_str() is .Some(rid) {
-                car_check_item_id_ref(ctx, mut report, pack_path, rid, "missing_recipe_result", "recipe result")
+                car_check_item_id_ref(mut ctx, mut report, pack_path, rid, "missing_recipe_result", "recipe result")
             }
         } else if rn.is_object() {
             let rid_opt: Option<str> = match rn.get("id") {
@@ -2594,7 +2695,7 @@ priv fn car_check_recipe(
                 },
             }
             if rid_opt is .Some(rid) {
-                car_check_item_id_ref(ctx, mut report, pack_path, rid, "missing_recipe_result", "recipe result")
+                car_check_item_id_ref(mut ctx, mut report, pack_path, rid, "missing_recipe_result", "recipe result")
             }
         }
     }
@@ -2720,7 +2821,7 @@ priv fn car_walk_loot_entry(
     if ty == "item" {
         if entry.get("name") is .Some(nn) {
             if nn.as_str() is .Some(id) {
-                car_check_item_id_ref(ctx, mut report, source_path, id, "missing_loot_item", "loot table item")
+                car_check_item_id_ref(mut ctx, mut report, source_path, id, "missing_loot_item", "loot table item")
             }
         }
     } else if ty == "tag" {
@@ -2858,6 +2959,7 @@ priv fn car_check_tag(
                                 let vfs_path: str = "data/${ens}/${data_reg}${epath}.json"
                                 if !ctx.vfs_files.contains(vfs_path) {
                                     if is_ench && !ctx.has_mcnt {
+                                        ctx.unverified_mcnt_refs += 1u64
                                         let prefix: str = ctx.path_prefix.clone()
                                         car_push_item(
                                             mut report,
@@ -2866,7 +2968,7 @@ priv fn car_check_tag(
                                             "missing_tag_entry",
                                             pack_path,
                                             id,
-                                            "required tag entry '${id}' has no '${vfs_path}' (may be registered in MCNT; pass content.mcnt or --assets-dir with a .clot to verify, or set \"required\": false)",
+                                            "required tag entry '${id}' has no '${vfs_path}' (set \"required\": false if optional)",
                                         )
                                     } else {
                                         car_report_missing_file(
@@ -2887,9 +2989,9 @@ priv fn car_check_tag(
                         car_push_item(mut report, prefix, true, "invalid_id", pack_path, raw_id, "invalid tag entry identifier '${raw_id}'")
                     }
                 } else if is_block_tag {
-                    car_check_block_id_ref(ctx, mut report, pack_path, raw_id, "missing_tag_entry", "required block tag entry")
+                    car_check_block_id_ref(mut ctx, mut report, pack_path, raw_id, "missing_tag_entry", "required block tag entry")
                 } else if is_item_tag {
-                    car_check_item_id_ref(ctx, mut report, pack_path, raw_id, "missing_tag_entry", "required item tag entry")
+                    car_check_item_id_ref(mut ctx, mut report, pack_path, raw_id, "missing_tag_entry", "required item tag entry")
                 } else if ctx.has_mcnt {
                     if car_parse_res_loc(raw_id, "minecraft") is .Some((ens, epath)) {
                         if ctx.own_ns.contains(ens) {
@@ -3240,7 +3342,7 @@ priv fn car_is_unreferenced_candidate(ctx: CarCtx, pack_path: str) -> bool {
 
 /// Follows own-namespace `assets/` and `data/` references for one mod directory,
 /// optionally augmented by split-layer `--assets-dir` folders (raw `assets/`,
-/// `data/`, `content.mcnt`, and `*.clot` images), and appends diagnostics and
+/// `data/`, `content.mcnt`, `*.clot` images, and `*.marrow` archives), and appends diagnostics and
 /// unreferenced files to `report`.
 ///
 /// Mods with no `assets/` tree and no compiled `MCNT` are skipped cleanly.
@@ -3490,6 +3592,21 @@ pub fn check_mod_dir_asset_refs(
     while ti < tag_paths.len() {
         car_check_tag(mut ctx, mut report, tag_paths[ti])
         ti += 1u64
+    }
+
+    if !ctx.has_mcnt && ctx.unverified_mcnt_refs > 0u64 {
+        let prefix: str = ctx.path_prefix.clone()
+        let n: u64 = ctx.unverified_mcnt_refs
+        let noun: str = if n == 1u64 { "reference" } else { "references" }
+        car_push_item(
+            mut report,
+            prefix,
+            false,
+            "mcnt_not_compiled",
+            "marrow.blood",
+            "",
+            "MCNT not compiled (${n} unverified content ${noun}); pass content.mcnt or --assets-dir with a .clot or .marrow archive to verify",
+        )
     }
 
     // 6. `assets/<ns>/lang/en_us.json` names.
