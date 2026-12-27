@@ -91,6 +91,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final int SUBMIT_FLAG_ARENA = 4;
     /** Matches {@code rhi.MRHI_SUBMIT_FLAG_POST_GUI_OVERLAY} (replay after 3D UI previews). */
     public static final int SUBMIT_FLAG_POST_GUI_OVERLAY = 8;
+    /** Matches {@code rhi.MRHI_SUBMIT_FLAG_POST_GUI_FINAL} (replay {@code Gpu.post_pass_final} after all GUI & tooltips, before screenshot/present). */
+    public static final int SUBMIT_FLAG_POST_GUI_FINAL = 16;
     /** Byte size of an arena descriptor payload. */
     public static final int ARENA_DESC_BYTES = 16;
     /** Byte size of the shared-memory {@code MRHI} arena header (per-slab {@code u64 host_drained_count[3]} at offsets 0, 8, 16). */
@@ -324,6 +326,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private final ConcurrentLinkedQueue<QueuedStream> pendingStreams = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<QueuedStream> pendingUiStreams = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<QueuedStream> pendingUiOverlayStreams = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<QueuedStream> pendingFinalPostStreams = new ConcurrentLinkedQueue<>();
+    /** Single {@code volatile boolean} idle fast path for {@code Gpu.post_pass_final}. */
+    private volatile boolean hasPendingFinalPost;
     private volatile CameraOffset cameraOffset = CameraOffset.NEUTRAL;
     private final ConcurrentLinkedQueue<MemorySegment> pendingResources = new ConcurrentLinkedQueue<>();
     private final RenderpearlItemIconBaker iconBaker = new RenderpearlItemIconBaker();
@@ -965,6 +970,27 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         target.add(new QueuedStream(stream, copySceneColor));
     }
 
+    /**
+     * Queues a {@code Gpu.post_pass_final} {@code MRHI} v1 stream to replay once after all GUI,
+     * post-GUI overlays, and deferred tooltips, and before screenshot readback and present.
+     */
+    public void enqueueFinalPostStream(MemorySegment stream) {
+        Objects.requireNonNull(stream, "stream");
+        pendingFinalPostStreams.add(new QueuedStream(stream, true));
+        hasPendingFinalPost = true;
+    }
+
+    /** Returns {@code true} when at least one {@code Gpu.post_pass_final} stream is queued. */
+    boolean hasPendingFinalPost() {
+        return hasPendingFinalPost;
+    }
+
+    private void discardFinalPostStreams() {
+        if (!hasPendingFinalPost && pendingFinalPostStreams.isEmpty()) return;
+        discardStreams(pendingFinalPostStreams);
+        hasPendingFinalPost = !pendingFinalPostStreams.isEmpty();
+    }
+
     /** Replays queued post-GUI 2D UI {@code MRHI} streams and services {@code /screenshot} readbacks. */
     public int flushPostGui(Minecraft mc, HostCoreRuntime runtime) {
         if (mc == null) return 0;
@@ -974,7 +1000,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         java.util.function.BooleanSupplier ovPending = this.postGuiOverlayPending;
         boolean hasOverlay = (ovPending != null && ovPending.getAsBoolean())
             || Mc264TooltipBridge.hasPendingPostGuiShowItem(mc);
-        if (pendingUiStreams.isEmpty() && pendingUiOverlayStreams.isEmpty()
+        if (pendingUiStreams.isEmpty() && pendingUiOverlayStreams.isEmpty() && !hasPendingFinalPost
             && pendingResources.isEmpty() && pendingScreenshots.isEmpty()
             && !iconBaker.hasPending() && !hasOverlay && !Mc264FrameReadback.hasPendingWork()) return 0;
         GpuDevice device = RenderSystem.tryGetDevice();
@@ -982,6 +1008,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (device == null || rt == null || rt.getColorTextureView() == null) {
             discardStreams(pendingUiStreams);
             discardStreams(pendingUiOverlayStreams);
+            discardFinalPostStreams();
             return 0;
         }
         GpuTextureView color = rt.getColorTextureView();
@@ -1011,6 +1038,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (Mc264TooltipBridge.hasPendingPostGuiShowItem(mc)) {
             Mc264TooltipBridge.flushPostGuiShowItem(mc);
         }
+        if (hasPendingFinalPost) {
+            cmds += flushFinalPostQueue(device, color, depth, rt.width, rt.height, rfs, runtime, mc.level != null);
+        }
         Mc264FrameReadback.onPostGui(mc, runtime);
         if (!pendingScreenshots.isEmpty() && runtime != null && runtime.gameDir() != null) {
             serviceScreenshots(device, rt.getColorTextureView().texture(), rt.width, rt.height, runtime);
@@ -1037,6 +1067,26 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             cmds += flushQueue(pendingUiOverlayStreams, device, color, depth, width, height, rfs, runtime, true, true, false, false, false);
         }
         return cmds;
+    }
+
+    /**
+     * Replays queued {@code Gpu.post_pass_final} streams against the finished {@code mainRenderTarget}
+     * color view (refreshing {@code SCENE_COLOR_COPY} before each draw reading {@code u1}). Passes
+     * {@code depth} solely to keep {@link #ensurePipelineFormats} aligned without invalidating
+     * cached builtin pipelines; {@code post_pass_final} streams never bind scene depth.
+     */
+    int flushFinalPostQueue(
+        GpuDevice device, GpuTextureView color, GpuTextureView depth,
+        int width, int height, RenderFrameSync rfs, HostCoreRuntime runtime,
+        boolean reuseWorldRing
+    ) {
+        if (!hasPendingFinalPost && pendingFinalPostStreams.isEmpty()) return 0;
+        try {
+            return flushQueue(pendingFinalPostStreams, device, color, depth, width, height, rfs, runtime,
+                false, false, false, reuseWorldRing, false);
+        } finally {
+            hasPendingFinalPost = !pendingFinalPostStreams.isEmpty();
+        }
     }
 
     private void serviceScreenshots(GpuDevice device, GpuTexture colorTex, int w, int h, HostCoreRuntime runtime) {
@@ -3064,6 +3114,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         discardStreams(pendingStreams);
         discardStreams(pendingUiStreams);
         discardStreams(pendingUiOverlayStreams);
+        discardFinalPostStreams();
         discardResources();
         for (CompiledRenderPipeline p : pipelines.values()) p.close();
         pipelines.clear();
@@ -3116,6 +3167,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         discardStreams(pendingStreams);
         discardStreams(pendingUiStreams);
         discardStreams(pendingUiOverlayStreams);
+        discardFinalPostStreams();
         discardResources();
         pendingScreenshots.clear();
         iconBaker.close();

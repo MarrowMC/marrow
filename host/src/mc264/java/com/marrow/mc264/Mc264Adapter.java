@@ -1305,6 +1305,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     boolean postGui = (flags & RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI) != 0;
                     boolean postGuiOverlay = postGui
                         && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI_OVERLAY) != 0;
+                    boolean postGuiFinal = postGui
+                        && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI_FINAL) != 0;
                     if ((flags & RenderpearlWorldBridge.SUBMIT_FLAG_ARENA) != 0) {
                         java.lang.foreign.MemorySegment slice = worldBridge.resolveArenaSlice(
                             payload, offset, length, RenderpearlMrhiReplayer.HEADER_BYTES);
@@ -1312,7 +1314,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                             runtime.diagnostics().warn("MRHI_SUBMIT_BAD", "Dropped invalid arena CMD_MRHI_SUBMIT len=" + length);
                             return true;
                         }
-                        worldBridge.enqueueStream(slice, copyScene, postGui, postGuiOverlay);
+                        if (postGuiFinal) {
+                            worldBridge.enqueueFinalPostStream(slice);
+                        } else {
+                            worldBridge.enqueueStream(slice, copyScene, postGui, postGuiOverlay);
+                        }
                         return true;
                     }
                     if (payload == null || length < RenderpearlMrhiReplayer.HEADER_BYTES
@@ -1322,7 +1328,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     }
                     java.nio.ByteBuffer direct = java.nio.ByteBuffer.allocateDirect(length);
                     direct.put(payload, offset, length).flip();
-                    worldBridge.enqueueStream(java.lang.foreign.MemorySegment.ofBuffer(direct), copyScene, postGui, postGuiOverlay);
+                    java.lang.foreign.MemorySegment seg = java.lang.foreign.MemorySegment.ofBuffer(direct);
+                    if (postGuiFinal) {
+                        worldBridge.enqueueFinalPostStream(seg);
+                    } else {
+                        worldBridge.enqueueStream(seg, copyScene, postGui, postGuiOverlay);
+                    }
                     return true;
                 }
                 if (opcode == HostAbi.CMD_MRHI_RESOURCE) {

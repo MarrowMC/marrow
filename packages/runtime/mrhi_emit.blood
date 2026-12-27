@@ -3030,6 +3030,41 @@ pub fn rt_flush_mrhi_resources(bh: u64) needs { sys.SysC } {
     }
 }
 
+/// Flushes queued `Gpu.post_pass_final` passes (sorted by ascending `priority`) as a single
+/// color-only `MRHI` stream tagged with `COPY_SCENE_COLOR | POST_GUI | POST_GUI_FINAL`, then clears
+/// `b.sim.vfx.final_post_passes`.
+priv fn mrhi_flush_final_post_passes_locked(mut b: HostBridge, fbw: i32, fbh: i32) -> bool needs { sys.SysC } {
+    if b.sim.vfx.final_post_passes.len() == 0u64 {
+        return false
+    }
+    let sent: bool = false
+    if fbw > 0i32 && fbh > 0i32 {
+        let want_cap: u64 = if b.mrhi_arena_addr != 0u64 { MRHI_ARENA_EMIT_BUF_BYTES } else { MRHI_EMIT_BUF_BYTES }
+        let buf: Vec<u8> = std.mem.replace<Vec<u8>>(mut b.mrhi_scratch, Vec.new<u8>())
+        if buf.len() != want_cap {
+            buf = Vec.filled<u8>(want_cap, 0u8)
+        }
+        let pn: u64 = build_mrhi_post_stream_ex(
+            b.sim.vfx.final_post_passes.view_of(),
+            b.mrhi_tex_flags,
+            b.mrhi_ready_textures,
+            b.gpu_stream.ready_ubos,
+            b.sim.gpu_stream,
+            fbw.to_u32(),
+            fbh.to_u32(),
+            mut buf,
+        )
+        if pn >= rhi.MRHI_HEADER_BYTES {
+            let fl: u16 = rhi.MRHI_SUBMIT_FLAG_COPY_SCENE_COLOR
+                | rhi.MRHI_SUBMIT_FLAG_POST_GUI
+                | rhi.MRHI_SUBMIT_FLAG_POST_GUI_FINAL
+            sent = mrhi_push_submit(mut b, fl, buf[0u64..pn])
+        }
+        b.mrhi_scratch = move buf
+    }
+    b.sim.vfx.final_post_passes.clear()
+    sent
+}
 /// Drains all queued 3D resources, draws, post passes, and camera impulses on non-GL (`Renderpearl`) hosts.
 pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
     if bh == 0u64 { return }
@@ -3108,6 +3143,7 @@ pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
             mrhi_clear_world_overflow(mut b_sl3[0u64])
         }
     }
+    let _fp: bool = mrhi_flush_final_post_passes_locked(mut b_sl3[0u64], fbw, fbh)
     let saved_imp: marrow.SimCameraImpulse = b_sl3[0u64].sim.vfx.impulse
     marrow.SimGpuVfxState.clear_frame(mut b_sl3[0u64].sim.vfx)
     b_sl3[0u64].sim.vfx.impulse = saved_imp
@@ -4131,6 +4167,12 @@ pub fn rt_flush_mrhi_ui(bh: u64, uh: u64, fbw: i32, fbh: i32) -> bool needs { sy
             start += take
         }
         b_sl5[0u64].mrhi_scratch = move buf
+    }
+    if b_sl5[0u64].sim.vfx.final_post_passes.len() > 0u64 {
+        mrhi_stage_and_drain_resources(mut b_sl5[0u64])
+        if mrhi_flush_final_post_passes_locked(mut b_sl5[0u64], fbw, fbh) {
+            drew = true
+        }
     }
     rt_box_put<HostBridge>(bh, move b_bx5)
     rt_box_put<ui.UiContext>(uh, move ctx_bx4)

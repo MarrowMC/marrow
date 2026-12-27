@@ -511,6 +511,13 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x0676u32 => {
+            let .Some(hdr) = decode_post_pass_ex_hdr(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if hdr.reads_depth { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_u32_resp(mut out, 21u32)
+            mock_finish(lm, 4u64)
+        },
         0x0675u32 => {
             if decode_first_person_item_offset_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -3425,6 +3432,7 @@ test "bmod_layers_reject_ungranted_and_unbound_without_calling_trampoline" {
                         assert !Gpu.set_name_tag_style(0.5f32, NAME_TAG_SHADOW)
                         assert !Gpu.set_lightmap_night_vision(0.5f32, 0x009F_B5EAu32)
                         assert !Gpu.first_person_arm_offset(HAND_MAIN, [0.1f32, 0.0f32, 0.0f32], [0.0f32; 3], 1.0f32)
+                        assert Gpu.post_pass_final(0i32, 0u8, [0x03u8, 0x02u8, 0x23u8, 0x07u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8], [], []) == 0u32
                         assert !Gpu.entity_hitboxes(true)
                         assert !Gpu.player_arm_draw(true, [0.0f32, 0.0f32, -0.5f32], [0.0f32, 0.0f32, 0.0f32, 1.0f32], [1.0f32, 1.0f32, 1.0f32])
                         assert !Gpu.tex_destroy(1u32)
@@ -14117,6 +14125,38 @@ test "issue_1817_bmod_first_person_arm_offset_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Gpu = BmodGpuLayer(ctx_no) } {
             assert !Gpu.first_person_arm_offset(HAND_MAIN, [0.1f32, 0.0f32, 0.0f32], [0.0f32; 3], 1.0f32)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1819_bmod_post_pass_final_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let spv: [u8; 20] = [
+        0x03u8, 0x02u8, 0x23u8, 0x07u8,
+        0x00u8, 0x00u8, 0x01u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx) } {
+            assert Gpu.post_pass_final(3i32, 0u8, spv, [], []) == 21u32
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_POST_PASS_FINAL)
+            let .Some(hdr) = decode_post_pass_ex_hdr(mock_last_req(s).view_of()) else { assert false; return }
+            assert hdr.priority == 3i32 && !hdr.reads_depth && hdr.bind_count == 0u8
+            let before: u64 = mock_call_count(s)
+            assert Gpu.post_pass_final(0i32, 0u8, spv, [], [gpu_bind_opaque_depth(3u8)]) == 0u32
+            assert Gpu.post_pass_final(0i32, 5u8, spv, [], []) == 0u32
+            assert Gpu.post_pass_final(0i32, 0u8, [0u8; 4], [], []) == 0u32
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_no) } {
+            assert Gpu.post_pass_final(0i32, 0u8, spv, [], []) == 0u32
         }
         assert mock_call_count(s) == before_no
     }

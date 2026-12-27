@@ -61,6 +61,7 @@ pub fn rt_gpu_stream_state_new() -> GpuStreamBridgeState {
 pub fn rt_is_gpu_stream_op(op: u32) -> bool {
     (op >= marrow.OP_GPU_TEX_WRITE_RGBA8 && op <= marrow.OP_GPU_RESOURCE_LOOKUP)
         || op == marrow.OP_GPU_TERRAIN_SET_BINDINGS
+        || op == marrow.OP_GPU_POST_PASS_FINAL
 }
 
 @budget(max_heap_allocs: 0)
@@ -599,6 +600,35 @@ pub fn rt_svc_dispatch_gpu_stream(
         if id != 0u32 && is_new {
             let _em: bool = rt_emit_mrhi_post_pass_ex(
                 mut b_sl[0u64], id, hdr.priority, hdr.blend, hdr.reads_depth, layout, hdr.push_len.to_u32(), fspv,
+            )
+        }
+        svc_reply_u32(out_ptr, out_cap, id)
+    } else if op == marrow.OP_GPU_POST_PASS_FINAL {
+        let .Some(hdr) = marrow.decode_post_pass_ex_hdr(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if hdr.reads_depth {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        // Security: deny unregistered slots and remote server-pushed mods so a remote server can
+        // never obscure, blur, or spoof the pause menu, disconnect button, or confirmation screens.
+        if !rt_client_session_slot_allowed(b_sl[0u64], mod_slot) {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+            return svc_reply_u32(out_ptr, out_cap, 0u32)
+        }
+        let fspv: [u8] = in_bytes[hdr.frag_off..(hdr.frag_off + hdr.frag_len)]
+        let pbytes: [u8] = in_bytes[(hdr.frag_off + hdr.frag_len)..in_bytes.len()]
+        let bslice: [marrow.GpuBinding] = hdr.bindings[0u64..hdr.bind_count.to_u64()]
+        let (id, is_new, layout): (u32, bool, u8) = marrow.sim_gpu_push_post_pass_final(
+            mut b_sl[0u64].sim, mod_slot, hdr.priority, hdr.blend, fspv, pbytes, bslice,
+        )
+        if id != 0u32 && is_new {
+            let _em: bool = rt_emit_mrhi_post_pass_ex(
+                mut b_sl[0u64], id, hdr.priority, hdr.blend, false, layout, hdr.push_len.to_u32(), fspv,
             )
         }
         svc_reply_u32(out_ptr, out_cap, id)

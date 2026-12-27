@@ -18928,6 +18928,10 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9EF6883C411F7AA9L, 0L, 5141, "0.3.17"),
             HostAbi.MC_26_4_1, true).ok(), "i1817: prior 962-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 308, "i1817: at least 308 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-963.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x91698B5042851604L, 0L, 5141, "0.3.17"),
+            HostAbi.MC_26_4_1, true).ok(), "i1819: prior 963-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 309, "i1819: at least 309 compatible ABI v4 hashes");
         checkEq(940, ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT, "i1809: sync op");
         checkEq(557, CombatEntityCodec.SYNC_OP_SET_MINECART_MAX_SPEED, "i1789: sync op");
         checkEq(718, WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED, "i1793: 718");

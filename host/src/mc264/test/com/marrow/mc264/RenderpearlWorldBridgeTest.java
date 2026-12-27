@@ -4633,6 +4633,22 @@ public final class RenderpearlWorldBridgeTest {
                 check(!rb.closed, "resetUserResources preserves " + rb.label);
             }
 
+            // 5b. #1819: SUBMIT_FLAG_POST_GUI_FINAL is disjoint, isolated from UI/world queues, and drained on reset.
+            check(RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI_FINAL == 16, "SUBMIT_FLAG_POST_GUI_FINAL == 16");
+            check((RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI_FINAL & (priorFlags | RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI_OVERLAY)) == 0,
+                "SUBMIT_FLAG_POST_GUI_FINAL disjoint from existing submit flags");
+            check(!bridge.hasPendingFinalPost(), "final post initially idle");
+            MemorySegment fpSlice = bridge.resolveArenaSlice(arenaDesc(2, 0, 32), 0, 16, 16);
+            check(fpSlice != null, "final post arena slice resolved");
+            bridge.enqueueFinalPostStream(fpSlice);
+            check(bridge.hasPendingFinalPost(), "final post active after enqueue");
+            check(bridge.flushPostGuiQueues(null, dev, colorView, null, 64, 64, rfs, null) == 0,
+                "final post stream waits until after flushPostGuiQueues");
+            check(bridge.hasPendingFinalPost(), "final post still queued after flushPostGuiQueues");
+            bridge.resetUserResources();
+            check(!bridge.hasPendingFinalPost(), "resetUserResources clears hasPendingFinalPost");
+            check(arena.get(I64_LE, 16L) == 1L, "resetUserResources drains queued final post arena slice");
+
             // 6. close() also drains any remaining queued overlay UI arena slice.
             MemorySegment ovSlice2 = bridge.resolveArenaSlice(arenaDesc(1, 64, 32), 0, 16, 16);
             check(ovSlice2 != null, "second overlay arena slice resolved");

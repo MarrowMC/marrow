@@ -4132,6 +4132,21 @@ pub shareable service Gpu {
     /// The host validates `u0..u6` against the fragment shader's SPIR-V reflection on compile and
     /// skips passes cleanly if a bound resource is destroyed or not yet uploaded.
     fn post_pass_ex(priority: i32, blend: u8, reads_depth: bool, frag_spv: [u8], push_bytes: [u8], bindings: [GpuBinding]) -> u32
+    /// As `post_pass_ex`, but runs once after the GUI (hand, HUD, chat, screens, post-GUI overlays,
+    /// and deferred tooltips) on the finished frame, before screenshot readback and swapchain
+    /// present. Queued per frame and sorted by ascending `priority` (up to `16` passes per frame);
+    /// nothing runs when no mod calls it.
+    ///
+    /// No scene depth is exposed: `u0` is `FrameUbo` (256-byte `std140`), `u1` is the finished-frame
+    /// `SCENE_COLOR_COPY` (refreshed before each pass that reads `u1`), `u2` is never bound, and
+    /// `GPU_BIND_OPAQUE_DEPTH` is rejected (returns `0`). Extra bindings `u3..u6` accept
+    /// `GPU_BIND_TEXTURE` and `GPU_BIND_UBO` with the same ownership, sharing, and SPIR-V
+    /// validation rules as `post_pass_ex`.
+    ///
+    /// **Security:** Client-only (requires `.Render`); denied with `SVC_ERR_DENIED` on `.Server`
+    /// hooks, dedicated servers, unregistered slots, and **remote server-pushed mods** so a remote
+    /// server cannot obscure or spoof the pause menu, disconnect button, or confirmation screens.
+    fn post_pass_final(priority: i32, blend: u8, frag_spv: [u8], push_bytes: [u8], bindings: [GpuBinding]) -> u32
     /// Publishes, replaces, or unpublishes (`handle == 0`) a live GPU resource owned by the calling
     /// mod for read-only cross-mod binding under non-zero `key` (`marrow.gpu_resource_key("mod:name")`).
     ///

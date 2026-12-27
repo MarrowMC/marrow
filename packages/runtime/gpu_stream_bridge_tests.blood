@@ -649,3 +649,95 @@ test "gpu_stream_bridge post_pass_ex opaque depth emits request, nearest binding
         assert !saw_u2_b && saw_u6_b
     }
 }
+
+test "issue_1819_post_pass_final_denies_remote_server_mods_and_flushes_post_gui_final" {
+    provide { sys.SysC, RtC } {
+        let cc_cap: u64 = 65536u64
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        let p_in: u64 = RtC.mrt_alloc_zero(1024u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        assert cc != 0u64 && p_in != 0u64 && p_out != 0u64
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        assert dual_ring_init(cc, cc_cap)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = cc
+        b0.mods.push(cst_make_mod_meta(1u32, "colorblind"))
+        b0.mods.push(cst_make_mod_meta(2u32, "remote_evil"))
+        let _ins: bool = b0.mod_cfg.server_mod_ids.insert("remote_evil")
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _drop: HostBridge = rt_slot_take<HostBridge>(bh) }
+
+        let op: u32 = marrow.OP_GPU_POST_PASS_FINAL
+        assert rt_is_gpu_stream_op(op)
+        assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_GPU, op)
+        assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_GPU, op)
+
+        let ok_req: Vec<u8> = marrow.encode_post_pass_ex_req(10i32, 0u8, false, gsb_spv(), [], [])
+        // Remote server-pushed mod and unregistered slot MUST be denied.
+        let (rc_rem, _): (i32, u32) = gsb_call_u32(bh, 2u32, op, ok_req.view_of(), p_in, p_out)
+        assert rc_rem == abi_vtable.SVC_ERR_DENIED
+        let (rc_unreg, _): (i32, u32) = gsb_call_u32(bh, 9u32, op, ok_req.view_of(), p_in, p_out)
+        assert rc_unreg == abi_vtable.SVC_ERR_DENIED
+
+        // reads_depth=true rejected with BAD_ARG; GPU_BIND_OPAQUE_DEPTH rejected with 0.
+        let rd_req: Vec<u8> = marrow.encode_post_pass_ex_req(0i32, 0u8, true, gsb_spv(), [], [])
+        let (rc_rd, _): (i32, u32) = gsb_call_u32(bh, 1u32, op, rd_req.view_of(), p_in, p_out)
+        assert rc_rd == abi_vtable.SVC_ERR_BAD_ARG
+        let od_req: Vec<u8> = marrow.encode_post_pass_ex_req(0i32, 0u8, false, gsb_spv(), [], [marrow.gpu_bind_opaque_depth(3u8)])
+        assert gsb_call_u32(bh, 1u32, op, od_req.view_of(), p_in, p_out) == (4i32, 0u32)
+
+        // Local client mod succeeds, emits RES_CREATE_POST_PASS (reads_depth=0), then flushes with POST_GUI_FINAL.
+        let (rc_ok, pid): (i32, u32) = gsb_call_u32(bh, 1u32, op, ok_req.view_of(), p_in, p_out)
+        assert rc_ok == 4i32 && pid >= marrow.GPU_MAT_FIRST_USER
+        let pkt: [u8; 512] = [0u8; 512]
+        let .Some((opp, _, _)) = dual_ring_cmd_pop(cc, mut pkt) else { assert false; return }
+        assert opp == wire.CMD_MRHI_RESOURCE && wire.get_u32_le(pkt, 0u64) == MRHI_RES_CREATE_POST_PASS
+        assert wire.get_u32_le(pkt, 4u64) == pid
+        assert (wire.get_u32_le(pkt, 12u64) & (1u32 << 8u32)) == 0u32
+
+        rt_flush_mrhi_vfx(bh, 640i32, 480i32)
+        let .Some((osub, fl_sub, lsub)) = dual_ring_cmd_pop(cc, mut pkt) else { assert false; return }
+        let want_fl: u16 = rhi.MRHI_SUBMIT_FLAG_COPY_SCENE_COLOR
+            | rhi.MRHI_SUBMIT_FLAG_POST_GUI
+            | rhi.MRHI_SUBMIT_FLAG_POST_GUI_FINAL
+        assert osub == wire.CMD_MRHI_SUBMIT && fl_sub == want_fl && lsub.to_u64() > rhi.MRHI_HEADER_BYTES
+        // Verify u2 (MAIN_DEPTH) is never bound in the emitted stream.
+        let cur: u64 = rhi.MRHI_HEADER_BYTES
+        while cur < lsub.to_u64() {
+            let cop: u16 = wire.get_u16_le(pkt, cur)
+            let cpl: u64 = wire.get_u32_le(pkt, cur + 4u64).to_u64()
+            if cop == rhi.CMD_SET_UNIFORM_TEXTURE {
+                assert wire.get_u32_le(pkt, cur + 8u64) != 2u32
+            }
+            cur += ((8u64 + cpl + 7u64) / 8u64) * 8u64
+        }
+        assert dual_ring_cmd_pop(cc, mut pkt).is_none()
+
+        // Server hook and dedicated server denied; SIM_CMD_FORECAST suppressed.
+        {
+            let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert bc.sim.vfx.final_post_passes.len() == 0u64
+            bc.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bc)
+        }
+        assert gsb_call_u32(bh, 1u32, op, ok_req.view_of(), p_in, p_out).0 == abi_vtable.SVC_ERR_DENIED
+        {
+            let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+            bc.is_server_hook = false
+            bc.host_flags = wire.HOST_FLAG_SERVER
+            rt_slot_put<HostBridge>(bh, move bc)
+        }
+        assert gsb_call_u32(bh, 1u32, op, ok_req.view_of(), p_in, p_out).0 == abi_vtable.SVC_ERR_DENIED
+        {
+            let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+            bc.host_flags = 0u32
+            bc.sim_cmd_mode = SIM_CMD_FORECAST
+            rt_slot_put<HostBridge>(bh, move bc)
+        }
+        assert gsb_call_u32(bh, 1u32, op, ok_req.view_of(), p_in, p_out) == (4i32, 0u32)
+    }
+}

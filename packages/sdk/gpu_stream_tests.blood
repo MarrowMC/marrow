@@ -561,3 +561,58 @@ test "gpu_stream SimHost terrain_set_bindings ownership, sharing, revocation, an
     }
     assert sim_gpu_terrain_bindings(s, 2u32)[0u64].kind == GPU_BIND_NONE
 }
+
+test "issue_1819_post_pass_final_sim_host_and_depth_rejection" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let spv: [u8; 20] = [
+        0x03u8, 0x02u8, 0x23u8, 0x07u8,
+        0x00u8, 0x00u8, 0x01u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    sim_set_active_mod_slot(s, 1u16)
+    let ubo1: u32 = 0u32
+    let pid1: u32 = 0u32
+    provide { SimHost(s) } {
+        ubo1 = Gpu.ubo_create(16u32)
+        assert ubo1 != 0u32
+        // Rejects GPU_BIND_OPAQUE_DEPTH, bad blend, bad SPIR-V, unaligned push bytes.
+        assert Gpu.post_pass_final(0i32, 0u8, spv, [], [gpu_bind_opaque_depth(3u8)]) == 0u32
+        assert Gpu.post_pass_final(0i32, 5u8, spv, [], []) == 0u32
+        assert Gpu.post_pass_final(0i32, 0u8, [1u8, 2u8, 3u8, 4u8], [], []) == 0u32
+        assert Gpu.post_pass_final(0i32, 0u8, spv, [1u8, 2u8], []) == 0u32
+        // Queues separately from world post_passes and caches pipeline handle.
+        pid1 = Gpu.post_pass_final(5i32, 0u8, spv, [0u8, 0u8, 0u8, 0u8], [gpu_bind_ubo(3u8, ubo1)])
+        assert pid1 >= GPU_MAT_FIRST_USER
+        let pid2: u32 = Gpu.post_pass_final(-5i32, 0u8, spv, [1u8, 0u8, 0u8, 0u8], [gpu_bind_ubo(3u8, ubo1)])
+        assert pid2 == pid1
+    }
+    assert sim_gpu_final_post_pass_count(s) == 2u64
+    let world_n: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 { st.vfx.post_passes.len() })
+    assert world_n == 0u64
+    // Destroying bound UBO drops queued final post passes.
+    provide { SimHost(s) } {
+        assert Gpu.ubo_destroy(ubo1)
+    }
+    assert sim_gpu_final_post_pass_count(s) == 0u64
+    // Slot clear drops queued final post passes; server domain and missing .Render denied.
+    provide { SimHost(s) } {
+        assert Gpu.post_pass_final(0i32, 0u8, spv, [], []) >= GPU_MAT_FIRST_USER
+    }
+    assert sim_gpu_final_post_pass_count(s) == 1u64
+    let _f: u32 = sim_gpu_clear_slot(s, 1u32)
+    assert sim_gpu_final_post_pass_count(s) == 0u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+    provide { SimHost(s) } {
+        assert Gpu.post_pass_final(0i32, 0u8, spv, [], []) == 0u32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.active_state_domain = STATE_DOMAIN_CLIENT
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+    })
+    provide { SimHost(s) } {
+        assert Gpu.post_pass_final(0i32, 0u8, spv, [], []) == 0u32
+    }
+}
