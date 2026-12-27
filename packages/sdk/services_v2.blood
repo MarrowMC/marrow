@@ -741,6 +741,23 @@ pub fn chat_sendable(text: str) -> bool {
     words > slashes
 }
 
+/// Minimum local UTC offset in minutes returned by `Core.utc_offset_minutes` (`-18:00`).
+pub const UTC_OFFSET_MINUTES_MIN: i32 = -1080i32
+/// Maximum local UTC offset in minutes returned by `Core.utc_offset_minutes` (`+18:00`).
+pub const UTC_OFFSET_MINUTES_MAX: i32 = 1080i32
+
+/// Clamps a UTC timezone offset in minutes to `UTC_OFFSET_MINUTES_MIN..=UTC_OFFSET_MINUTES_MAX` (`-1080..=1080`).
+@budget(max_heap_allocs: 0)
+pub fn clamp_utc_offset_minutes(minutes: i32) -> i32 {
+    if minutes < UTC_OFFSET_MINUTES_MIN {
+        UTC_OFFSET_MINUTES_MIN
+    } else if minutes > UTC_OFFSET_MINUTES_MAX {
+        UTC_OFFSET_MINUTES_MAX
+    } else {
+        minutes
+    }
+}
+
 /// Service `0` (`abi_vtable.SVC_CORE`): always-granted timing, version, host capabilities,
 /// logging, mod metadata, RNG seed, active event context, GUI screen state, and camera pose queries.
 pub shareable service Core {
@@ -749,16 +766,40 @@ pub shareable service Core {
     fn tick() -> u64
     /// Returns elapsed seconds since the previous tick or frame.
     fn dt() -> f32
-    /// Returns the host timestamp in nanoseconds latched at the start of the
-    /// current tick or frame (or the deterministic virtual step clock). It stays
-    /// constant throughout a hook for deterministic simulation; call
-    /// `Core.monotonic_ns` to measure elapsed time inside a hook.
+    /// Returns monotonic elapsed host time in nanoseconds since startup, latched
+    /// at the start of the current tick or frame (or the deterministic virtual
+    /// step clock). This is not Unix time or time of day; it stays constant
+    /// throughout a hook for deterministic simulation. Call `Core.monotonic_ns`
+    /// to measure elapsed time inside a hook, or `Core.unix_time_s` and
+    /// `Core.utc_offset_minutes` for the real calendar date and time.
     fn wall_time_ns() -> u64
     /// Returns a live monotonic host clock in nanoseconds for measuring elapsed
     /// time inside a hook. Does not share an epoch with `wall_time_ns`. In
     /// `SimHost`, returns deterministic `SimState.monotonic_ns` (advancing by
     /// `SimState.monotonic_step_ns` after each read when non-zero).
     fn monotonic_ns() -> u64
+    /// Returns the current real-world Unix timestamp in seconds since
+    /// `1970-01-01T00:00:00Z` (signed `i64`; negative values precede the epoch).
+    /// Works on both client and server (including dedicated servers). In
+    /// `SimHost`, returns deterministic `SimState.unix_time_s` (defaults to `0`;
+    /// set with `sim_set_unix_time`) and never reads the OS clock. In
+    /// `CLOCK_MODE_STEP`, returns deterministic `SimState.unix_time_s` plus
+    /// whole seconds from `HF_VIRTUAL_TIME_NS` (saturating at `std.i64.MAX`).
+    /// Unlike `Core.wall_time_ns` and `Core.monotonic_ns`, the OS wall clock may
+    /// jump forward or backward when the system clock changes.
+    fn unix_time_s() -> i64
+    /// Returns the host's current local timezone offset from UTC in minutes,
+    /// including daylight saving time, clamped to
+    /// `UTC_OFFSET_MINUTES_MIN..=UTC_OFFSET_MINUTES_MAX` (`-1080..=1080`; for
+    /// example `600` for AEST, `-300` for EST, `330` for IST). Works on both
+    /// client and server (including dedicated servers). For privacy, remote
+    /// server-pushed mods (present in `server_mod_ids` and not in
+    /// `local_mod_ids`, or missing a local identity during a remote session)
+    /// always receive `0` (UTC) so an untrusted server cannot fingerprint a
+    /// player's local timezone. In `SimHost` and `CLOCK_MODE_STEP`, returns
+    /// deterministic `SimState.utc_offset_minutes` (defaults to `0`, clamped to
+    /// `-1080..=1080`; set with `sim_set_unix_time`).
+    fn utc_offset_minutes() -> i32
     /// Returns the packed Minecraft version code (for example `10710`, `12101`, or `260102`).
     fn mc_code() -> u32
     /// Returns the bitmask of `abi_vtable.SVC_BIT_*` services supported by the active host.

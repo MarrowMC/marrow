@@ -2739,6 +2739,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             cur
         })
     }
+    fn unix_time_s() -> i64 {
+        std.sync.Shared.with_mutex<SimState, i64>(s, |mut st: SimState| -> i64 { st.unix_time_s })
+    }
+    fn utc_offset_minutes() -> i32 {
+        std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
+            clamp_utc_offset_minutes(st.utc_offset_minutes)
+        })
+    }
     fn mc_code() -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 { st.mc_version })
     }
@@ -14436,6 +14444,21 @@ pub fn sim_set_monotonic_ns(s: std.sync.Shared<std.sync.Mutex<SimState>>, ns: u6
 pub fn sim_set_monotonic_step_ns(s: std.sync.Shared<std.sync.Mutex<SimState>>, step_ns: u64) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.monotonic_step_ns = step_ns
+    })
+}
+
+/// Sets the deterministic Unix timestamp (seconds since `1970-01-01T00:00:00Z`) and local UTC
+/// offset (minutes, clamped to `UTC_OFFSET_MINUTES_MIN..=UTC_OFFSET_MINUTES_MAX`, `-1080..=1080`)
+/// returned by `Core.unix_time_s` and `Core.utc_offset_minutes` on `SimHost`.
+pub fn sim_set_unix_time(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    unix_s: i64,
+    utc_offset_minutes: i32,
+) {
+    let clamped: i32 = clamp_utc_offset_minutes(utc_offset_minutes)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.unix_time_s = unix_s
+        st.utc_offset_minutes = clamped
     })
 }
 

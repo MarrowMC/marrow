@@ -704,9 +704,9 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, cross_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 796u32
+        assert total_ops == 798u32
 
-        // Contiguous Core opcodes through OP_CORE_COMMAND_SUGGESTIONS_SET (0x002A) and bounds check at 0x002B.
+        // Contiguous Core opcodes through OP_CORE_UTC_OFFSET_MINUTES (0x002C) and bounds check at 0x002D.
         let core_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_CORE)
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_JOB_STATS) == core_bit
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_TERRAIN_PREVIEW_CONFIG) == core_bit
@@ -722,7 +722,9 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_DEV_EMIT) == core_bit
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_NOTE_SIM_ACTIVITY) == core_bit
         assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_COMMAND_SUGGESTIONS_SET) == core_bit
-        assert required_cap_for_op(abi_vtable.SVC_CORE, 0x002Bu32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_UNIX_TIME_S) == core_bit
+        assert required_cap_for_op(abi_vtable.SVC_CORE, marrow.OP_CORE_UTC_OFFSET_MINUTES) == core_bit
+        assert required_cap_for_op(abi_vtable.SVC_CORE, 0x002Du32) == 0u64
 
         // Contiguous Assets opcodes through OP_ASSETS_READ_ASSET_RANGE (0x0204) and bounds check at 0x0205.
         let assets_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_ASSETS)
@@ -1924,6 +1926,244 @@ test "vtable_core_wall_time_constant_while_monotonic_advances" {
 
         RtC.mrt_slot_caps_set(slot, 0u64, BMOD_SLOT_FLAG_ACTIVE)
         assert lt_raw_mrt_call(abi_vtable.SVC_CORE, slot, marrow.OP_CORE_MONOTONIC_NS, empty_in, mut ok_out) == abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lt_zero_alloc_unix_time_probe(slot: u32, in_addr: u64, out_addr: u64, uh: u64, bh: u64) -> bool needs { sys.SysC } {
+    let r_ts: i32 = svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_CORE_UNIX_TIME_S, 0u64, 0u32, out_addr, 8u32, uh, bh)
+    let r_off: i32 = svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_CORE_UTC_OFFSET_MINUTES, 0u64, 0u32, out_addr, 4u32, uh, bh)
+    // Large invalid request must fail before the generic in_len > 256 heap spill.
+    let r_big_ts: i32 = svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_CORE_UNIX_TIME_S, in_addr, 512u32, out_addr, 8u32, uh, bh)
+    let r_big_off: i32 = svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_CORE_UTC_OFFSET_MINUTES, in_addr, 512u32, out_addr, 4u32, uh, bh)
+    r_ts == 8i32 && r_off == 4i32 && r_big_ts == abi_vtable.SVC_ERR_BAD_ARG && r_big_off == abi_vtable.SVC_ERR_BAD_ARG
+}
+
+priv fn lt_read_core_unix_s(slot: u32, out_addr: u64, uh: u64, bh: u64) -> i64 needs { sys.SysC } {
+    let rc: i32 = svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_CORE_UNIX_TIME_S, 0u64, 0u32, out_addr, 8u32, uh, bh)
+    assert rc == 8i32
+    let buf: [u8; 8] = [0u8; 8]
+    sys.SysC.msys_mem_copy(out_addr, mut buf)
+    wire.get_i64_le(buf, 0u64)
+}
+
+priv fn lt_read_core_utc_off(slot: u32, out_addr: u64, uh: u64, bh: u64) -> i32 needs { sys.SysC } {
+    let rc: i32 = svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_CORE_UTC_OFFSET_MINUTES, 0u64, 0u32, out_addr, 4u32, uh, bh)
+    assert rc == 4i32
+    let buf: [u8; 4] = [0u8; 4]
+    sys.SysC.msys_mem_copy(out_addr, mut buf)
+    wire.get_i32_le(buf, 0u64)
+}
+
+test "vtable_core_unix_time_and_utc_offset_privacy_and_step_mode" {
+    provide { sys.SysC, RtC, std.sys.Clock.Live } {
+        ensure_slots()
+        let bh: u64 = bridge_handle()
+        let uh: u64 = ui_handle()
+        let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let nb: HostBridge = HostBridge.new()
+        let s_local: u32 = BUILTIN_MOD_COUNT
+        let s_remote: u32 = BUILTIN_MOD_COUNT + 1u32
+        let s_shared: u32 = BUILTIN_MOD_COUNT + 2u32
+        let s_disabled: u32 = BUILTIN_MOD_COUNT + 3u32
+        let s_unreg: u32 = BUILTIN_MOD_COUNT + 4u32
+        rt_slot_mod_id_set(mut nb, s_local, "ownmod")
+        rt_slot_mod_id_set(mut nb, s_remote, "servermod")
+        rt_slot_mod_id_set(mut nb, s_shared, "sharedmod")
+        rt_slot_mod_id_set(mut nb, s_disabled, "offmod")
+        nb.mods.push(cst_make_mod_meta(s_local, "ownmod"))
+        nb.mods.push(cst_make_mod_meta(s_remote, "servermod"))
+        nb.mods.push(cst_make_mod_meta(s_shared, "sharedmod"))
+        let dm: ModMeta = cst_make_mod_meta(s_disabled, "offmod")
+        dm.enabled = false
+        nb.mods.push(move dm)
+        let _i1: bool = nb.mod_cfg.local_mod_ids.insert("ownmod")
+        let _i2: bool = nb.mod_cfg.local_mod_ids.insert("sharedmod")
+        let _i3: bool = nb.mod_cfg.server_mod_ids.insert("servermod")
+        let _i4: bool = nb.mod_cfg.server_mod_ids.insert("sharedmod")
+        rt_slot_put<HostBridge>(bh, move nb)
+        defer {
+            let _drop_b: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev_b)
+        }
+        RtC.mrt_slot_caps_set(s_local, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(s_local, 0u64, 0u32)
+
+        let in_addr: u64 = RtC.mrt_alloc_zero(512u64)
+        defer RtC.mrt_free(in_addr)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(out_addr)
+
+        // Fail-closed allowlists for background job workers and real-time audio tick.
+        assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_UNIX_TIME_S)
+        assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_UTC_OFFSET_MINUTES)
+        assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_UNIX_TIME_S)
+        assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_CORE, marrow.OP_CORE_UTC_OFFSET_MINUTES)
+
+        // Direct dispatcher guards: bh == 0, in_len != 0, and out_cap checked before out_ptr == 0.
+        assert rt_dispatch_core_unix_time_s(0u64, 0u32, out_addr, 8u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert rt_dispatch_core_utc_offset_minutes(0u64, s_local, 0u32, out_addr, 4u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert rt_dispatch_core_unix_time_s(bh, 1u32, out_addr, 8u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_core_utc_offset_minutes(bh, s_local, 1u32, out_addr, 4u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_core_unix_time_s(bh, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_core_unix_time_s(bh, 0u32, 0u64, 7u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_core_unix_time_s(bh, 0u32, 0u64, 8u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_core_utc_offset_minutes(bh, s_local, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_core_utc_offset_minutes(bh, s_local, 0u32, 0u64, 3u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_core_utc_offset_minutes(bh, s_local, 0u32, 0u64, 4u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Full vtable dispatch validation.
+        let empty_in: [u8; 0] = []
+        let bad_in: [u8; 1] = [1u8]
+        let small7: [u8; 7] = [0u8; 7]
+        let small3: [u8; 3] = [0u8; 3]
+        let ok8: [u8; 8] = [0u8; 8]
+        assert lt_raw_mrt_call(abi_vtable.SVC_CORE, s_local, marrow.OP_CORE_UNIX_TIME_S, bad_in, mut ok8) == abi_vtable.SVC_ERR_BAD_ARG
+        assert lt_raw_mrt_call(abi_vtable.SVC_CORE, s_local, marrow.OP_CORE_UTC_OFFSET_MINUTES, bad_in, mut ok8) == abi_vtable.SVC_ERR_BAD_ARG
+        assert lt_raw_mrt_call(abi_vtable.SVC_CORE, s_local, marrow.OP_CORE_UNIX_TIME_S, empty_in, mut small7) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert lt_raw_mrt_call(abi_vtable.SVC_CORE, s_local, marrow.OP_CORE_UTC_OFFSET_MINUTES, empty_in, mut small3) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, s_local, marrow.OP_CORE_UNIX_TIME_S, 0u64, 0u32, 0u64, 0u32, uh, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, s_local, marrow.OP_CORE_UTC_OFFSET_MINUTES, 0u64, 0u32, 0u64, 0u32, uh, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, s_local, marrow.OP_CORE_UNIX_TIME_S, 0u64, 0u32, 0u64, 8u32, uh, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, s_local, marrow.OP_CORE_UTC_OFFSET_MINUTES, 0u64, 0u32, 0u64, 4u32, uh, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert lt_zero_alloc_unix_time_probe(s_local, in_addr, out_addr, uh, bh)
+
+        // Live CLOCK_MODE_WALL matches std.sys.Clock.wall() and msys_* through BmodCoreLayer.
+        let vctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 0x1000_0000u64,
+            host_ctx: 0u64,
+            mod_slot: s_local,
+            granted_caps: abi_vtable.SVC_BIT_CORE,
+        }
+        let seen: std.sync.Shared<std.sync.Mutex<Vec<u32>>> = std.sync.Shared.new_mutex<Vec<u32>>(Vec.new<u32>())
+        defer std.sync.Shared.release_mutex<Vec<u32>>(move seen)
+        let std_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+        let sys_off: i32 = sys.SysC.msys_utc_offset_minutes()
+        provide { LiveMrtInvoker(seen) } {
+            provide { marrow.BmodCoreLayer(vctx) } {
+                let got_s: i64 = marrow.Core.unix_time_s()
+                let got_off: i32 = marrow.Core.utc_offset_minutes()
+                assert got_s >= 1_700_000_000i64
+                let delta: i64 = if got_s >= std_s { got_s - std_s } else { std_s - got_s }
+                assert delta <= 5i64
+                assert got_off >= -1080i32 && got_off <= 1080i32
+                assert got_off == sys_off
+            }
+        }
+
+        // Live CLOCK_MODE_WALL: remote server-pushed mod gets 0 (UTC); local mod keeps OS offset.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert lt_read_core_utc_off(s_remote, out_addr, uh, bh) == 0i32
+        assert lt_read_core_utc_off(s_local, out_addr, uh, bh) == sys.SysC.msys_utc_offset_minutes()
+        assert lt_read_core_unix_s(s_remote, out_addr, uh, bh) >= 1_700_000_000i64
+
+        // Dedicated server / server hook works identically with remote_session == false.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].mod_cfg.remote_session = false
+            sl[0u64].is_server_hook = true
+            sl[0u64].host_flags = wire.HOST_FLAG_SERVER
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert lt_read_core_unix_s(s_local, out_addr, uh, bh) >= 1_700_000_000i64
+        assert lt_read_core_utc_off(s_local, out_addr, uh, bh) == sys.SysC.msys_utc_offset_minutes()
+
+        // CLOCK_MODE_STEP: deterministic unix_time_s (with HF_VIRTUAL_TIME_NS) and utc_offset_minutes.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = false
+            sl[0u64].host_flags = 0u32
+            sl[0u64].clock_mode = wire.CLOCK_MODE_STEP
+            sl[0u64].virtual_time_ns = 0u64
+            sl[0u64].sim.unix_time_s = 0i64
+            sl[0u64].sim.utc_offset_minutes = 0i32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert lt_read_core_unix_s(s_local, out_addr, uh, bh) == 0i64
+        assert lt_read_core_utc_off(s_local, out_addr, uh, bh) == 0i32
+
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim.unix_time_s = 1_798_243_200i64
+            sl[0u64].virtual_time_ns = 5_999_999_999u64
+            sl[0u64].sim.utc_offset_minutes = 600i32
+            sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert lt_read_core_unix_s(s_local, out_addr, uh, bh) == 1_798_243_205i64
+        assert lt_read_core_unix_s(s_remote, out_addr, uh, bh) == 1_798_243_205i64
+        // Privacy guard verified deterministically even on UTC CI runners.
+        assert lt_read_core_utc_off(s_local, out_addr, uh, bh) == 600i32
+        assert lt_read_core_utc_off(s_shared, out_addr, uh, bh) == 600i32
+        assert lt_read_core_utc_off(s_remote, out_addr, uh, bh) == 0i32
+        assert lt_read_core_utc_off(s_disabled, out_addr, uh, bh) == 0i32
+        assert lt_read_core_utc_off(s_unreg, out_addr, uh, bh) == 0i32
+        assert lt_zero_alloc_unix_time_probe(s_remote, in_addr, out_addr, uh, bh)
+
+        // Outside a remote session, server_mod_ids alone does not mask the offset;
+        // negative base timestamps, clamping, and i64::MAX saturation all hold.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].mod_cfg.remote_session = false
+            sl[0u64].sim.unix_time_s = -100i64
+            sl[0u64].virtual_time_ns = 3_000_000_000u64
+            sl[0u64].sim.utc_offset_minutes = 2_000i32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert lt_read_core_unix_s(s_local, out_addr, uh, bh) == -97i64
+        assert lt_read_core_utc_off(s_remote, out_addr, uh, bh) == 1080i32
+
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim.unix_time_s = std.i64.MAX - 2i64
+            sl[0u64].virtual_time_ns = 5_000_000_000u64
+            sl[0u64].sim.utc_offset_minutes = -2_000i32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert lt_read_core_unix_s(s_local, out_addr, uh, bh) == std.i64.MAX
+        assert lt_read_core_utc_off(s_local, out_addr, uh, bh) == -1080i32
+
+        // HostFrame copy + sync_bridge_from_core propagates HF_CLOCK_MODE and HF_VIRTUAL_TIME_NS.
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(f_addr)
+        raw_write_u32(f_addr + wire.HF_CLOCK_MODE, wire.CLOCK_MODE_STEP)
+        raw_write_u64(f_addr + wire.HF_VIRTUAL_TIME_NS, 12_500_000_000u64)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].clock_mode = wire.CLOCK_MODE_WALL
+            sl[0u64].virtual_time_ns = 0u64
+            sl[0u64].sim.unix_time_s = 1_000i64
+            sl[0u64].sim.utc_offset_minutes = 330i32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        let sc: RuntimeCore = RuntimeCore.new()
+        rt_copy_host_frame_for_hook(mut sc, f_addr, wire.HOOK_SERVER_TICK)
+        sync_bridge_from_core(mut sc, true, false, f_addr)
+        assert lt_read_core_unix_s(s_local, out_addr, uh, bh) == 1_012i64
+        assert lt_read_core_utc_off(s_local, out_addr, uh, bh) == 330i32
+        raw_write_u32(f_addr + wire.HF_CLOCK_MODE, wire.CLOCK_MODE_WALL)
+        rt_copy_host_frame_for_hook(mut sc, f_addr, wire.HOOK_CLIENT_TICK)
+        sync_bridge_from_core(mut sc, false, false, f_addr)
+        assert lt_read_core_unix_s(s_local, out_addr, uh, bh) >= 1_700_000_000i64
+
+        // Missing capability and quarantine fail closed with SVC_ERR_DENIED.
+        RtC.mrt_slot_caps_set(s_local, 0u64, BMOD_SLOT_FLAG_ACTIVE)
+        assert lt_raw_mrt_call(abi_vtable.SVC_CORE, s_local, marrow.OP_CORE_UNIX_TIME_S, empty_in, mut ok8) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_CORE, s_local, marrow.OP_CORE_UTC_OFFSET_MINUTES, empty_in, mut ok8) == abi_vtable.SVC_ERR_DENIED
+        RtC.mrt_slot_caps_set(s_local, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_QUARANTINED)
+        assert lt_raw_mrt_call(abi_vtable.SVC_CORE, s_local, marrow.OP_CORE_UNIX_TIME_S, empty_in, mut ok8) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_CORE, s_local, marrow.OP_CORE_UTC_OFFSET_MINUTES, empty_in, mut ok8) == abi_vtable.SVC_ERR_DENIED
     }
 }
 

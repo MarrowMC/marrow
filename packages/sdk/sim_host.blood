@@ -1689,6 +1689,10 @@ pub struct SimState {
     pub monotonic_ns: u64
     /// Optional deterministic increment added to `monotonic_ns` after each `Core.monotonic_ns` read on `SimHost`.
     pub monotonic_step_ns: u64
+    /// Deterministic Unix epoch timestamp in seconds returned by `Core.unix_time_s` on `SimHost` (defaults to `0`).
+    pub unix_time_s: i64
+    /// Deterministic local UTC offset in minutes (`-1080..=1080`) returned by `Core.utc_offset_minutes` on `SimHost` (defaults to `0`).
+    pub utc_offset_minutes: i32
     /// Deterministic in-memory background job queue state for `Core.job_*`.
     pub jobs: SimJobState
     /// Deterministic in-memory async world-query queue state for `WorldRead` saved-chunk and terrain-sample ops.
@@ -2714,6 +2718,8 @@ pub fn SimState.new() -> SimState {
         time_ns: 0u64
         monotonic_ns: 0u64
         monotonic_step_ns: 0u64
+        unix_time_s: 0i64
+        utc_offset_minutes: 0i32
         jobs: sim_job_state_new()
         world_queries: sim_world_query_state_new()
         cmd_results: sim_cmd_result_state_new()

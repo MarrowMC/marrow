@@ -1528,6 +1528,18 @@ pub layer BmodCoreLayer(ctx: VtableCallCtx): Core needs { VtableInvoker } {
         }
         bmod_call_u64(ctx, abi_vtable.SVC_CORE, OP_CORE_MONOTONIC_NS, "")
     }
+    fn unix_time_s() -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) {
+            return 0i64
+        }
+        bmod_call_i64(ctx, abi_vtable.SVC_CORE, OP_CORE_UNIX_TIME_S, "")
+    }
+    fn utc_offset_minutes() -> i32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) {
+            return 0i32
+        }
+        clamp_utc_offset_minutes(bmod_call_i32(ctx, abi_vtable.SVC_CORE, OP_CORE_UTC_OFFSET_MINUTES, ""))
+    }
     fn mc_code() -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_CORE) {
             return 0u32

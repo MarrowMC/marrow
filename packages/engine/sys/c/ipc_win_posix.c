@@ -1140,6 +1140,96 @@ uint64_t msys_monotonic_ns(void) {
 #endif
 }
 
+static int64_t msys_days_from_civil(int64_t yr, int64_t mo, int64_t dy) {
+    yr -= (mo <= 2) ? 1 : 0;
+    int64_t era = (yr >= 0 ? yr : yr - 399) / 400;
+    uint64_t yoe = (uint64_t)(yr - era * 400);
+    uint64_t doy = (153u * (uint64_t)(mo + (mo > 2 ? -3 : 9)) + 2u) / 5u + (uint64_t)dy - 1u;
+    uint64_t doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+
+static int32_t msys_civil_offset_minutes(
+    int64_t loc_yr, int64_t loc_mo, int64_t loc_dy,
+    int64_t loc_hr, int64_t loc_min, int64_t loc_sec,
+    int64_t utc_yr, int64_t utc_mo, int64_t utc_dy,
+    int64_t utc_hr, int64_t utc_min, int64_t utc_sec
+) {
+    int64_t loc_days = msys_days_from_civil(loc_yr, loc_mo, loc_dy);
+    int64_t utc_days = msys_days_from_civil(utc_yr, utc_mo, utc_dy);
+    int64_t diff_sec = (loc_days - utc_days) * INT64_C(86400)
+        + (loc_hr - utc_hr) * INT64_C(3600)
+        + (loc_min - utc_min) * INT64_C(60)
+        + (loc_sec - utc_sec);
+    int64_t diff_min = diff_sec / INT64_C(60);
+    if (diff_min < INT64_C(-1080)) {
+        return -1080;
+    }
+    if (diff_min > INT64_C(1080)) {
+        return 1080;
+    }
+    return (int32_t)diff_min;
+}
+
+int64_t msys_unix_time_s(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    const uint64_t epoch_100ns = UINT64_C(116444736000000000);
+    const uint64_t per_sec = UINT64_C(10000000);
+    if (ticks >= epoch_100ns) {
+        return (int64_t)((ticks - epoch_100ns) / per_sec);
+    }
+    uint64_t before = epoch_100ns - ticks;
+    return -(int64_t)((before + per_sec - 1u) / per_sec);
+#else
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        return 0;
+    }
+    return (int64_t)ts.tv_sec;
+#endif
+}
+
+int32_t msys_utc_offset_minutes(void) {
+#ifdef _WIN32
+    SYSTEMTIME utc_st;
+    SYSTEMTIME loc_st;
+    GetSystemTime(&utc_st);
+    if (!SystemTimeToTzSpecificLocalTime(NULL, &utc_st, &loc_st)) {
+        return 0;
+    }
+    return msys_civil_offset_minutes(
+        (int64_t)loc_st.wYear, (int64_t)loc_st.wMonth, (int64_t)loc_st.wDay,
+        (int64_t)loc_st.wHour, (int64_t)loc_st.wMinute, (int64_t)loc_st.wSecond,
+        (int64_t)utc_st.wYear, (int64_t)utc_st.wMonth, (int64_t)utc_st.wDay,
+        (int64_t)utc_st.wHour, (int64_t)utc_st.wMinute, (int64_t)utc_st.wSecond
+    );
+#else
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        return 0;
+    }
+    time_t now_s = ts.tv_sec;
+    struct tm loc_tm;
+    struct tm utc_tm;
+    if (localtime_r(&now_s, &loc_tm) == NULL || gmtime_r(&now_s, &utc_tm) == NULL) {
+        return 0;
+    }
+    return msys_civil_offset_minutes(
+        (int64_t)loc_tm.tm_year + INT64_C(1900), (int64_t)loc_tm.tm_mon + INT64_C(1), (int64_t)loc_tm.tm_mday,
+        (int64_t)loc_tm.tm_hour, (int64_t)loc_tm.tm_min, (int64_t)loc_tm.tm_sec,
+        (int64_t)utc_tm.tm_year + INT64_C(1900), (int64_t)utc_tm.tm_mon + INT64_C(1), (int64_t)utc_tm.tm_mday,
+        (int64_t)utc_tm.tm_hour, (int64_t)utc_tm.tm_min, (int64_t)utc_tm.tm_sec
+    );
+#endif
+}
+
 /* ---------------------------------------------------------------------------
  * Fail-closed owner-only atomic file write helper
  * --------------------------------------------------------------------------- */

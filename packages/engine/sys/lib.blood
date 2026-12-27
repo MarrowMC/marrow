@@ -249,6 +249,17 @@ pub shareable extern service SysC {
     /// `CLOCK_MONOTONIC` on POSIX), or `0` if the OS clock query fails.
     fn msys_monotonic_ns() -> u64 = "msys_monotonic_ns"
 
+    /// Returns the current real-world Unix timestamp in seconds since
+    /// `1970-01-01T00:00:00Z` (`GetSystemTimeAsFileTime` on Windows,
+    /// `CLOCK_REALTIME` on POSIX), or `0` if the POSIX clock query fails.
+    fn msys_unix_time_s() -> i64 = "msys_unix_time_s"
+
+    /// Returns the host's current local timezone offset from UTC in minutes,
+    /// including daylight saving time, clamped to `-1080..=1080`
+    /// (`SystemTimeToTzSpecificLocalTime` on Windows, `localtime_r`/`gmtime_r`
+    /// on POSIX), or `0` if the OS timezone query fails.
+    fn msys_utc_offset_minutes() -> i32 = "msys_utc_offset_minutes"
+
     /// Atomically writes `data` to `path` with strict current-user-only permissions
     /// (protected NTFS DACL on Windows; `O_CREAT | O_EXCL | O_NOFOLLOW` mode `0600`
     /// temp file plus `fsync` and atomic rename on POSIX). Fails closed with zero

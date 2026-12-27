@@ -87,6 +87,10 @@ pub const OP_CORE_DEV_EMIT: u32 = 0x0028u32
 pub const OP_CORE_NOTE_SIM_ACTIVITY: u32 = 0x0029u32
 /// Generated SDK vtable opcode for `OP_CORE_COMMAND_SUGGESTIONS_SET`.
 pub const OP_CORE_COMMAND_SUGGESTIONS_SET: u32 = 0x002Au32
+/// Generated SDK vtable opcode for `OP_CORE_UNIX_TIME_S`.
+pub const OP_CORE_UNIX_TIME_S: u32 = 0x002Bu32
+/// Generated SDK vtable opcode for `OP_CORE_UTC_OFFSET_MINUTES`.
+pub const OP_CORE_UTC_OFFSET_MINUTES: u32 = 0x002Cu32
 /// Generated SDK vtable opcode for `OP_INPUT_KEY_DOWN`.
 pub const OP_INPUT_KEY_DOWN: u32 = 0x0101u32
 /// Generated SDK vtable opcode for `OP_INPUT_MOUSE_POS`.
@@ -1603,17 +1607,18 @@ pub const SDK_SERVICE_COUNT: u32 = 17u32
 pub const SDK_SCHEMA_PREFIX_TAG: u64 = 0x5344_4B31_0000_0000u64
 
 /// Total number of canonical SDK v3 opcodes across all services.
-pub const SDK_OP_COUNT: u32 = 796u32
+pub const SDK_OP_COUNT: u32 = 798u32
 
 /// Deterministic 64-bit FNV-1a fingerprint of the canonical SDK v3 service and opcode schema.
-pub const SDK_SCHEMA_HASH: u64 = 0x689C6CF533FC9F1Eu64
+pub const SDK_SCHEMA_HASH: u64 = 0xB59FBF25A13C0402u64
 
 /// Per-service opcode counts formatted as a compact JSON array for `release.json` and registry `SDK1` matching.
-pub const SDK_OP_COUNTS_JSON: str = "[42,28,4,22,6,144,92,204,177,6,19,17,9,7,5,6,8]"
+pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,144,92,204,177,6,19,17,9,7,5,6,8]"
 
 /// Returns `true` when `hash` equals `SDK_SCHEMA_HASH` or a verified additive ABI v4 prefix snapshot.
 pub fn is_compatible_sdk_schema_hash(hash: u64) -> bool {
     match hash {
+        0xB59FBF25A13C0402u64 => true,
         0x689C6CF533FC9F1Eu64 => true,
         0x9EA3133694F29239u64 => true,
         0x1E200CBC7DDD7F47u64 => true,
@@ -1804,7 +1809,7 @@ pub fn op_local_index(op: u32) -> u32 {
 /// Returns the number of contiguous `1..=count` opcodes for `svc_id`, or `0` if unknown.
 pub fn op_count_for_service(svc_id: u32) -> u32 {
     match svc_id {
-        0u32 => 42u32,
+        0u32 => 44u32,
         1u32 => 28u32,
         2u32 => 4u32,
         3u32 => 22u32,

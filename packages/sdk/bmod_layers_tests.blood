@@ -203,6 +203,8 @@ priv fn mock_dispatch(
         0x0010u32 => abi_vtable.SVC_ERR_OK,
         0x0011u32 => { let _ = encode_u64_resp(mut out, 1_234_567_890u64); mock_finish(lm, 8u64) },
         0x002Au32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
+        0x002Bu32 => { let _ = encode_i64_resp(mut out, 1_798_243_200i64); mock_finish(lm, 8u64) },
+        0x002Cu32 => { let _ = encode_i32_resp(mut out, 600i32); mock_finish(lm, 4u64) },
 
         // 1: Input
         0x0101u32 => {
@@ -1818,6 +1820,8 @@ priv fn run_all_118_methods(s: std.sync.Shared<std.sync.Mutex<MockInvokerState>>
             assert Ui.send_chat("hello")
             Core.suppress_vanilla_drops()
             assert Core.monotonic_ns() == 1_234_567_890u64
+            assert Core.unix_time_s() == 1_798_243_200i64
+            assert Core.utc_offset_minutes() == 600i32
             assert Core.command_suggestions_set("home", "name", 7u32, "base\nmine")
             assert decode_cmd_suggest_req(mock_last_req(s).view_of()) == .Some(("home", "name", 7u32, "base\nmine"))
 
@@ -2072,9 +2076,9 @@ priv fn run_all_118_methods(s: std.sync.Shared<std.sync.Mutex<MockInvokerState>>
         }
     }
 
-    // Verify all 148 distinct opcodes ran and that every call forwarded `ctx` + valid `(svc_id, op)`.
+    // Verify all 150 distinct opcodes ran and that every call forwarded `ctx` + valid `(svc_id, op)`.
     let ok: bool = std.sync.Shared.with_mutex<MockInvokerState, bool>(s, |mut st: MockInvokerState| -> bool {
-        if st.calls.len() != 148u64 {
+        if st.calls.len() != 150u64 {
             return false
         }
         let i: u64 = 0u64
@@ -2159,6 +2163,8 @@ test "bmod_layers_reject_ungranted_and_unbound_without_calling_trampoline" {
                         assert Core.combat_info() == combat_event_info_empty()
                         Core.suppress_vanilla_drops()
                         assert Core.monotonic_ns() == 0u64
+                        assert Core.unix_time_s() == 0i64
+                        assert Core.utc_offset_minutes() == 0i32
                         assert !Core.command_suggestions_set("home", "name", 0u32, "base")
                     },
                     1u32 => {
@@ -2654,6 +2660,8 @@ priv layer ZeroAllocInvoker(): VtableInvoker {
             0x0525u32 => { let _ = encode_bool_resp(mut out, true); 1i32 },
             0x0010u32 => abi_vtable.SVC_ERR_OK,
             0x0011u32 => { let _ = encode_u64_resp(mut out, 555u64); 8i32 },
+            0x002Bu32 => { let _ = encode_i64_resp(mut out, -86_400i64); 8i32 },
+            0x002Cu32 => { let _ = encode_i32_resp(mut out, -300i32); 4i32 },
             0x0101u32 => { let _ = encode_bool_resp(mut out, true); 1i32 },
             0x0107u32 => { let _ = encode_bool_resp(mut out, true); 1i32 },
             0x0108u32 => { let _ = encode_bool_resp(mut out, true); 1i32 },
@@ -2747,6 +2755,8 @@ priv fn bmod_zero_alloc_hot_paths() -> bool {
             if !Ui.send_chat("hi") { ok = false }
             Core.suppress_vanilla_drops()
             if Core.monotonic_ns() != 555u64 { ok = false }
+            if Core.unix_time_s() != -86_400i64 { ok = false }
+            if Core.utc_offset_minutes() != -300i32 { ok = false }
             if !Input.key_down(KEY_SPACE) { ok = false }
             if !Input.key_just_pressed(KEY_SPACE) { ok = false }
             if !Input.key_just_released(KEY_SPACE) { ok = false }
@@ -2828,6 +2838,8 @@ priv fn bmod_zero_alloc_hot_paths() -> bool {
             if Ui.send_chat("blocked chat string") { ok = false }
             Core.suppress_vanilla_drops()
             if Core.monotonic_ns() != 0u64 { ok = false }
+            if Core.unix_time_s() != 0i64 { ok = false }
+            if Core.utc_offset_minutes() != 0i32 { ok = false }
             if Net.send_server(1u64, "another payload that must not allocate when denied") { ok = false }
             if Ui.scroll_offset("denied.scroll.id.long", rect(0.0f32, 0.0f32, 10.0f32, 10.0f32), 100.0f32, 20.0f32, 8.0f32) != 0.0f32 { ok = false }
             Ui.set_scroll_offset("denied.scroll.id.long", 12.0f32)
@@ -8875,5 +8887,53 @@ test "issue_1250_bmod_ui_set_crosshair_offset_wire_and_gates" {
             assert !Ui.set_crosshair_offset(0.5f32, 0.5f32)
         }
         assert mock_call_count(s) == before_no
+    }
+}
+
+priv layer BltUnixTimeClampInvoker(ts: i64, off: i32, short_reply: bool): VtableInvoker {
+    fn on_error(_ctx: VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {
+        assert false
+    }
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out: [u8]) -> i32 {
+        assert svc_id == abi_vtable.SVC_CORE
+        assert in_bytes.len() == 0u64
+        if op == OP_CORE_UNIX_TIME_S {
+            if short_reply { return 4i32 }
+            let _ = encode_i64_resp(mut out, ts)
+            return 8i32
+        }
+        if op == OP_CORE_UTC_OFFSET_MINUTES {
+            if short_reply { return 2i32 }
+            let _ = encode_i32_resp(mut out, off)
+            return 4i32
+        }
+        abi_vtable.SVC_ERR_UNKNOWN_OP
+    }
+}
+
+test "issue_1257_bmod_core_unix_time_and_utc_offset_clamp_and_short_reply" {
+    let ctx: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0x1000u64,
+        host_ctx: 0u64,
+        mod_slot: 1u32,
+        granted_caps: abi_vtable.SVC_BIT_CORE,
+    }
+    provide { BltUnixTimeClampInvoker(1_798_243_200i64, 9_999i32, false) } {
+        provide { BmodCoreLayer(ctx) } {
+            assert Core.unix_time_s() == 1_798_243_200i64
+            assert Core.utc_offset_minutes() == 1080i32
+        }
+    }
+    provide { BltUnixTimeClampInvoker(-86_400i64, -9_999i32, false) } {
+        provide { BmodCoreLayer(ctx) } {
+            assert Core.unix_time_s() == -86_400i64
+            assert Core.utc_offset_minutes() == -1080i32
+        }
+    }
+    provide { BltUnixTimeClampInvoker(123i64, 330i32, true) } {
+        provide { BmodCoreLayer(ctx) } {
+            assert Core.unix_time_s() == 0i64
+            assert Core.utc_offset_minutes() == 0i32
+        }
     }
 }

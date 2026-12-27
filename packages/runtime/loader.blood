@@ -11988,6 +11988,84 @@ priv fn rt_dispatch_core_note_sim_activity(bh: u64, in_len: u32) -> i32 {
     abi_vtable.SVC_ERR_OK
 }
 
+/// Dispatches `OP_CORE_UNIX_TIME_S` (`0x002B`) with zero heap allocation before
+/// the generic `in_len > 256` heap spill. In `CLOCK_MODE_STEP`, returns
+/// deterministic `sim.unix_time_s + virtual_time_ns / 1_000_000_000`
+/// (saturating at `std.i64.MAX`) without reading the OS wall clock.
+@budget(max_heap_allocs: 0)
+priv fn rt_dispatch_core_unix_time_s(
+    bh: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if in_len != 0u32 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 8u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let stepped: bool = b_sl[0u64].clock_mode == wire.CLOCK_MODE_STEP
+    let base_s: i64 = b_sl[0u64].sim.unix_time_s
+    let virt_ns: u64 = b_sl[0u64].virtual_time_ns
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let secs: i64 = if stepped {
+        let add_s: i64 = (virt_ns / 1_000_000_000u64).to_i64()
+        if base_s > std.i64.MAX - add_s { std.i64.MAX } else { base_s + add_s }
+    } else {
+        sys.SysC.msys_unix_time_s()
+    }
+    svc_reply_i64(out_ptr, out_cap, secs)
+}
+
+/// Dispatches `OP_CORE_UTC_OFFSET_MINUTES` (`0x002C`) with zero heap allocation
+/// before the generic `in_len > 256` heap spill. Always returns `0` (UTC) for
+/// remote server-pushed mods so they cannot fingerprint a player's local
+/// timezone. In `CLOCK_MODE_STEP`, returns clamped `sim.utc_offset_minutes`.
+@budget(max_heap_allocs: 0)
+priv fn rt_dispatch_core_utc_offset_minutes(
+    bh: u64,
+    mod_slot: u32,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if in_len != 0u32 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 4u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let remote: bool = rt_is_remote_pushed_mod_slot(b_sl[0u64], mod_slot)
+    let stepped: bool = b_sl[0u64].clock_mode == wire.CLOCK_MODE_STEP
+    let sim_off: i32 = b_sl[0u64].sim.utc_offset_minutes
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let raw_off: i32 = if remote {
+        0i32
+    } else if stepped {
+        sim_off
+    } else {
+        sys.SysC.msys_utc_offset_minutes()
+    }
+    svc_reply_i32(out_ptr, out_cap, marrow.clamp_utc_offset_minutes(raw_off))
+}
+
 priv fn svc_dispatch_with_handles_aux(
     svc_id: u32,
     granted_caps: u64,
@@ -12071,6 +12149,12 @@ priv fn svc_dispatch_with_handles_aux_raw(
     }
     if svc_id == abi_vtable.SVC_CORE && op == marrow.OP_CORE_COMMAND_SUGGESTIONS_SET {
         return rt_dispatch_core_command_suggestions_set(bh, ah, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    }
+    if svc_id == abi_vtable.SVC_CORE && op == marrow.OP_CORE_UNIX_TIME_S {
+        return rt_dispatch_core_unix_time_s(bh, in_len, out_ptr, out_cap)
+    }
+    if svc_id == abi_vtable.SVC_CORE && op == marrow.OP_CORE_UTC_OFFSET_MINUTES {
+        return rt_dispatch_core_utc_offset_minutes(bh, mod_slot, in_len, out_ptr, out_cap)
     }
     if svc_id == abi_vtable.SVC_UI && rt_is_ui_debug_op(op) {
         return rt_dispatch_ui_debug_svc(bh, granted_caps, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)

@@ -178,3 +178,20 @@ test "msys_monotonic_ns is non-zero, monotonic, and advances" {
         assert t1 > t0
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn sys_t_read_wall_clock_zero_alloc() -> (i64, i32) needs { SysC } {
+    (SysC.msys_unix_time_s(), SysC.msys_utc_offset_minutes())
+}
+
+test "msys_unix_time_s and msys_utc_offset_minutes return sane bounded values" {
+    provide { SysC } {
+        let (t0, off0): (i64, i32) = sys_t_read_wall_clock_zero_alloc()
+        let (t1, off1): (i64, i32) = sys_t_read_wall_clock_zero_alloc()
+        // 2023-11-14T22:13:20Z sanity floor; avoids flaking on real clocks.
+        assert t0 >= 1_700_000_000i64
+        assert t1 >= t0 - 1i64
+        assert off0 >= -1080i32 && off0 <= 1080i32
+        assert off1 >= -1080i32 && off1 <= 1080i32
+    }
+}

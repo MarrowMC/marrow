@@ -834,6 +834,10 @@ pub struct HostBridge {
     pub dt_sec: f32
     /// Wall-clock or virtual-clock timestamp in nanoseconds.
     pub time_ns: u64
+    /// Active host clock mode from `HF_CLOCK_MODE` (`wire.CLOCK_MODE_WALL` or `wire.CLOCK_MODE_STEP`).
+    pub clock_mode: u32
+    /// Deterministic virtual clock timestamp in nanoseconds from `HF_VIRTUAL_TIME_NS`.
+    pub virtual_time_ns: u64
     /// World time in ticks (`24000` ticks per day).
     pub world_time: i64
     /// Camera world-space position `(x, y, z)`.
@@ -2105,6 +2109,8 @@ pub fn HostBridge.new() -> HostBridge {
         frame_index: 0u64,
         dt_sec: 1.0f32 / 60.0f32,
         time_ns: 0u64,
+        clock_mode: wire.CLOCK_MODE_WALL,
+        virtual_time_ns: 0u64,
         world_time: 0i64,
         cam_x: 0.0f64,
         cam_y: 0.0f64,

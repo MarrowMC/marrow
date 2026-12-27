@@ -100,6 +100,78 @@ test "sdk_v2_core_monotonic_ns_is_deterministic_and_saturates" {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn v2t_read_unix_time_zero_alloc() -> (i64, i32) needs { Core } {
+    (Core.unix_time_s(), Core.utc_offset_minutes())
+}
+
+test "sdk_v2_core_unix_time_is_deterministic_and_clamps" {
+    assert UTC_OFFSET_MINUTES_MIN == -1080i32
+    assert UTC_OFFSET_MINUTES_MAX == 1080i32
+    assert clamp_utc_offset_minutes(0i32) == 0i32
+    assert clamp_utc_offset_minutes(600i32) == 600i32
+    assert clamp_utc_offset_minutes(-300i32) == -300i32
+    assert clamp_utc_offset_minutes(330i32) == 330i32
+    assert clamp_utc_offset_minutes(-1080i32) == -1080i32
+    assert clamp_utc_offset_minutes(1080i32) == 1080i32
+    assert clamp_utc_offset_minutes(-1081i32) == -1080i32
+    assert clamp_utc_offset_minutes(1081i32) == 1080i32
+    assert clamp_utc_offset_minutes(std.i32.MIN) == -1080i32
+    assert clamp_utc_offset_minutes(std.i32.MAX) == 1080i32
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.time_ns = 777_000u64
+    })
+    // Deterministic zero default: never leaks the OS wall clock or timezone.
+    provide { SimHost(s) } {
+        assert v2t_read_unix_time_zero_alloc() == (0i64, 0i32)
+        assert Core.wall_time_ns() == 777_000u64
+    }
+    // 2026-12-26T00:00:00Z with AEST (+600), EST (-300), IST (+330), and Nepal (+345).
+    sim_set_unix_time(s, 1_798_243_200i64, 600i32)
+    provide { SimHost(s) } {
+        assert v2t_read_unix_time_zero_alloc() == (1_798_243_200i64, 600i32)
+        assert Core.wall_time_ns() == 777_000u64
+        assert Core.monotonic_ns() == 0u64
+    }
+    sim_set_unix_time(s, -86_400i64, -300i32)
+    provide { SimHost(s) } {
+        assert v2t_read_unix_time_zero_alloc() == (-86_400i64, -300i32)
+    }
+    sim_set_unix_time(s, 0i64, 330i32)
+    provide { SimHost(s) } {
+        assert Core.utc_offset_minutes() == 330i32
+    }
+    sim_set_unix_time(s, 0i64, 345i32)
+    provide { SimHost(s) } {
+        assert Core.utc_offset_minutes() == 345i32
+    }
+    // Clamping on setter and extremes on unix_s.
+    sim_set_unix_time(s, std.i64.MIN, std.i32.MIN)
+    provide { SimHost(s) } {
+        assert v2t_read_unix_time_zero_alloc() == (std.i64.MIN, -1080i32)
+    }
+    sim_set_unix_time(s, std.i64.MAX, std.i32.MAX)
+    provide { SimHost(s) } {
+        assert v2t_read_unix_time_zero_alloc() == (std.i64.MAX, 1080i32)
+    }
+    // Direct SimState field mutation is also clamped on read.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.utc_offset_minutes = 5_000i32
+    })
+    provide { SimHost(s) } {
+        assert Core.utc_offset_minutes() == 1080i32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.utc_offset_minutes = -5_000i32
+    })
+    provide { SimHost(s) } {
+        assert Core.utc_offset_minutes() == -1080i32
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 2. All 11 services exercised via `SimHost`
 // ---------------------------------------------------------------------------
@@ -4884,7 +4956,8 @@ test "issue_351_sim_host_block_acks_and_codec" {
     }
 
     assert OP_WR_BLOCK_ACKS == 0x072Bu32
-    assert SDK_OP_COUNT == 796u32
+    assert SDK_OP_COUNT == 798u32
+    assert is_compatible_sdk_schema_hash(0x689C6CF533FC9F1Eu64)
     assert is_compatible_sdk_schema_hash(0x9EA3133694F29239u64)
     assert is_compatible_sdk_schema_hash(0x1E200CBC7DDD7F47u64)
     assert is_compatible_sdk_schema_hash(0x400F7700150C623Du64)

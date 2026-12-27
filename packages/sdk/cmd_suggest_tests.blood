@@ -67,8 +67,8 @@ priv fn cst_validate_zero_alloc() {
 test "cmd_suggest_validators_bounds_and_wire_codec" {
     assert OP_CORE_COMMAND_SUGGESTIONS_SET == 0x002Au32
     assert op_is_valid(abi_vtable.SVC_CORE, OP_CORE_COMMAND_SUGGESTIONS_SET)
-    assert !op_is_valid(abi_vtable.SVC_CORE, 0x002Bu32)
-    assert op_count_for_service(abi_vtable.SVC_CORE) == 42u32
+    assert !op_is_valid(abi_vtable.SVC_CORE, 0x002Du32)
+    assert op_count_for_service(abi_vtable.SVC_CORE) == 44u32
     assert CMD_SUGGEST_MAX_REQ_BYTES
         == CMD_SUGGEST_REQ_HDR_BYTES + CMD_SUGGEST_MAX_COMMAND_BYTES + CMD_SUGGEST_MAX_ARG_BYTES + CMD_SUGGEST_MAX_WORDS_BYTES
 

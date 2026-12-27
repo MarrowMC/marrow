@@ -4475,6 +4475,8 @@ priv fn sync_bridge_from_core(
         b_sl21[0u64].server_tick = wire.get_u64_le(core.frame.bytes, wire.HF_SERVER_TICK)
     }
     b_sl21[0u64].time_ns = wire.get_u64_le(core.frame.bytes, wire.HF_WALL_TIME_NS)
+    b_sl21[0u64].clock_mode = wire.get_u32_le(core.frame.bytes, wire.HF_CLOCK_MODE)
+    b_sl21[0u64].virtual_time_ns = wire.get_u64_le(core.frame.bytes, wire.HF_VIRTUAL_TIME_NS)
     b_sl21[0u64].world_time = wire.get_i64_le(core.frame.bytes, wire.HF_WORLD_TIME_TICKS)
     b_sl21[0u64].dim = wire.get_i32_le(core.frame.bytes, wire.HF_DIMENSION_ID)
     b_sl21[0u64].rain = wire.get_f32_le(core.frame.bytes, wire.HF_RAIN_STRENGTH)

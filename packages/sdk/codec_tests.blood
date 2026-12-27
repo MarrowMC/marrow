@@ -473,6 +473,8 @@ test "every operation keeps its number" {
         OP_CORE_DEV_EMIT,
         OP_CORE_NOTE_SIM_ACTIVITY,
         OP_CORE_COMMAND_SUGGESTIONS_SET,
+        OP_CORE_UNIX_TIME_S,
+        OP_CORE_UTC_OFFSET_MINUTES,
     ])
     check_opcodes(abi_vtable.SVC_INPUT, [
         OP_INPUT_KEY_DOWN, OP_INPUT_MOUSE_POS, OP_INPUT_MOUSE_BUTTONS, OP_INPUT_SCROLL_DELTA, OP_INPUT_TYPED_CHARS,
