@@ -764,6 +764,50 @@ public final class Mc264BuilderOpsTest {
         check(!Mc264ScreenOffset.isActive() && Float.floatToRawIntBits(Mc264ScreenOffset.totalDx()) == 0, "folded +0.0");
         Mc264ScreenOffset.reset();
 
+        // #1763: Ui.set_death_screen validation, highest-slot precedence, fade math, disconnect & reset.
+        Mc264DeathScreen.resetAll();
+        try {
+            check(!Mc264DeathScreen.isActive() && Mc264DeathScreen.activeStyle() == null, "ds initially inactive");
+            check(!Mc264DeathScreen.onExtractBackground(null, null), "ds bg null fast-path");
+            check(!Mc264DeathScreen.onVisitText(null, null), "ds text null fast-path");
+            checkEq(-1, Mc264DeathScreen.handleSyncSetDeathScreen(new byte[35], 35, out, 1), "ds short req");
+            byte[] dsReq = new byte[36];
+            HostCallCodec.putLe32(dsReq, 0, 1024);
+            checkEq(-1, Mc264DeathScreen.handleSyncSetDeathScreen(dsReq, 36, out, 1), "ds slot 1024 rejected");
+            HostCallCodec.putLe32(dsReq, 0, 2);
+            HostCallCodec.putLe32(dsReq, 20, 101);
+            checkEq(-1, Mc264DeathScreen.handleSyncSetDeathScreen(dsReq, 36, out, 1), "ds fade 101 rejected");
+            // Slot 2 sets title + extra; slot 5 overrides; clearing slot 5 restores slot 2.
+            check(Mc264DeathScreen.setForSlot(2, "YOU DIED", 0xAA0000FF, 3.0f, 0x00000000, 0x200000CC, 40,
+                com.marrow.hostcore.ClientMediaCodec.DEATH_SCREEN_CUSTOM_BG | com.marrow.hostcore.ClientMediaCodec.DEATH_SCREEN_HIDE_SCORE,
+                "X: 10 Y: 64 Z: -5", 0xCCCCCCFF), "ds slot 2 set");
+            check(Mc264DeathScreen.setForSlot(5, "SLAIN", 0, -1.0f, 0, 0, 0, 0, "", 0), "ds slot 5 set");
+            check(Mc264DeathScreen.isActive() && "SLAIN".equals(Mc264DeathScreen.activeStyle().title()), "ds highest slot wins");
+            check(Mc264DeathScreen.activeStyle().effectiveTitleScale() == 2.0f, "ds -1 scale -> 2.0f");
+            Mc264DeathScreen.clearSlot(5);
+            check("YOU DIED".equals(Mc264DeathScreen.activeStyle().title()), "ds clear slot 5 restores slot 2");
+            checkEq(0x00000000, Mc264DeathScreen.activeStyle().bgTopArgb(), "ds transparent custom bg top");
+            checkEq(0xCC200000, Mc264DeathScreen.activeStyle().bgBottomArgb(), "ds custom bg bottom ARGB");
+            // Fade math.
+            check(Mc264DeathScreen.computeFade(0, 0) == 1.0f, "ds fade 0 ticks -> 1.0");
+            check(Mc264DeathScreen.computeFade(0, 40) == 0.0f, "ds fade start -> 0.0");
+            check(Mc264DeathScreen.computeFade(20, 40) == 0.5f, "ds fade mid -> 0.5");
+            check(Mc264DeathScreen.computeFade(80, 40) == 1.0f, "ds fade clamped -> 1.0");
+            checkEq(0x80112233, Mc264DeathScreen.scaleArgbAlpha(0xFF112233, 0.5f), "ds scaleArgbAlpha half");
+            checkEq(0x00112233, Mc264DeathScreen.scaleArgbAlpha(0xFF112233, 0.0f), "ds scaleArgbAlpha zero");
+            // Disconnect clears transient extra while keeping local style; extra-only slot is removed.
+            check(Mc264DeathScreen.setForSlot(9, "", 0, 0.0f, 0, 0, 0, 0, "coords", 0), "ds extra-only slot 9");
+            Mc264DeathScreen.onDisconnect();
+            checkEq(1, Mc264DeathScreen.activeSlotCount(), "ds disconnect removes extra-only slot 9");
+            check("".equals(Mc264DeathScreen.activeStyle().extra()) && "YOU DIED".equals(Mc264DeathScreen.activeStyle().title()),
+                "ds disconnect clears extra and keeps local title");
+            // All-default clears slot 2.
+            check(Mc264DeathScreen.setForSlot(2, "", 0, 0.0f, 0, 0, 0, 0, "", 0), "ds default clears slot 2");
+            check(!Mc264DeathScreen.isActive(), "ds inactive after clear");
+        } finally {
+            Mc264DeathScreen.resetAll();
+        }
+
         // #1682: Ui.set_screen_backdrop & Ui.set_hotbar_selection_offset state, math & lifecycle.
         check(!Mc264ScreenOffset.isBackdropActive(), "backdrop initially inactive");
         check(Mc264ScreenOffset.backdropAlpha() == 1.0f && Mc264ScreenOffset.backdropBlur() == 1.0f, "backdrop default (1,1)");

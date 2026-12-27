@@ -10328,6 +10328,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_screen_offset_locked(mut st, slot, dx, dy)
         })
     }
+    fn set_death_screen(style: DeathScreenStyle) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_death_screen_locked(mut st, slot, style)
+        })
+    }
     fn set_screen_backdrop(alpha: f32, blur: f32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }

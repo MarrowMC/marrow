@@ -215,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 363] = [
+    let ops: [u32; 364] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -543,6 +543,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_MUSIC_STATE,
         SYNC_OP_MUSIC_HOLD,
         SYNC_OP_MUSIC_DISC_PLAYING,
+        SYNC_OP_SET_DEATH_SCREEN,
         SYNC_OP_KEEP_BREAK_PROGRESS,
         SYNC_OP_BLOCK_SCENE_COLLIDE,
         SYNC_OP_LECTERN_GET,
@@ -711,6 +712,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_MUSIC_STATE == 619u32
     assert SYNC_OP_MUSIC_HOLD == 622u32
     assert SYNC_OP_MUSIC_DISC_PLAYING == 623u32
+    assert SYNC_OP_SET_DEATH_SCREEN == 624u32
     assert SYNC_OP_BLOCK_SCENE_COLLIDE == 621u32
     assert SYNC_OP_KEEP_BREAK_PROGRESS == 620u32
     assert SYNC_OP_STRUCTURES_AT == 709u32

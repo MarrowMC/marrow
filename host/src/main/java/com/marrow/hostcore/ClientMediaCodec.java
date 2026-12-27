@@ -178,6 +178,92 @@ public final class ClientMediaCodec {
     public static final int MUSIC_HOLD_MAX_MOD_SLOTS = 1024;
     /** Read whether a jukebox music disc is actively playing within audible range (0 B -> 1 B bool, read-only). */
     public static final int SYNC_OP_MUSIC_DISC_PLAYING = 623;
+    /** Set or clear one local mod slot's {@code Ui.set_death_screen} style (36..292 B -> 1 B bool, mutating). */
+    public static final int SYNC_OP_SET_DEATH_SCREEN = 624;
+    /** {@code DeathScreenStyle.flags} bit 0: hide the vanilla score line. */
+    public static final int DEATH_SCREEN_HIDE_SCORE = 1 << 0;
+    /** {@code DeathScreenStyle.flags} bit 1: hide the vanilla cause-of-death line. */
+    public static final int DEATH_SCREEN_HIDE_CAUSE = 1 << 1;
+    /** {@code DeathScreenStyle.flags} bit 2: treat non-empty {@code title} as a translation key. */
+    public static final int DEATH_SCREEN_TITLE_KEY = 1 << 2;
+    /** {@code DeathScreenStyle.flags} bit 3: apply {@code background_top}/{@code background_bottom} (including {@code 0x00000000}). */
+    public static final int DEATH_SCREEN_CUSTOM_BG = 1 << 3;
+    /** Bitmask of all valid {@code DeathScreenStyle.flags} bits ({@code 0x0F}). */
+    public static final int DEATH_SCREEN_FLAGS_MASK =
+        DEATH_SCREEN_HIDE_SCORE | DEATH_SCREEN_HIDE_CAUSE | DEATH_SCREEN_TITLE_KEY | DEATH_SCREEN_CUSTOM_BG;
+    /** Maximum UTF-8 byte length of {@code DeathScreenStyle.title} and {@code extra}. */
+    public static final int DEATH_SCREEN_TEXT_MAX_BYTES = 128;
+    /** Maximum {@code DeathScreenStyle.fade_ticks}. */
+    public static final int DEATH_SCREEN_FADE_MAX_TICKS = 100;
+    /** Minimum custom {@code DeathScreenStyle.title_scale}. */
+    public static final float DEATH_SCREEN_TITLE_SCALE_MIN = 0.5f;
+    /** Maximum custom {@code DeathScreenStyle.title_scale}. */
+    public static final float DEATH_SCREEN_TITLE_SCALE_MAX = 4.0f;
+    /** Vanilla {@code DeathScreen} title scale. */
+    public static final float DEATH_SCREEN_TITLE_SCALE_DEFAULT = 2.0f;
+    /** SDK vtable header byte length for {@code OP_UI_SET_DEATH_SCREEN}. */
+    public static final int DEATH_SCREEN_SDK_HDR_BYTES = 32;
+    /** Host sync header byte length for {@link #SYNC_OP_SET_DEATH_SCREEN} ({@code owner_slot:u32} + 32 B SDK header). */
+    public static final int DEATH_SCREEN_SYNC_HDR_BYTES = 36;
+    /** Maximum host sync request byte length for {@link #SYNC_OP_SET_DEATH_SCREEN}. */
+    public static final int DEATH_SCREEN_SYNC_MAX_BYTES =
+        DEATH_SCREEN_SYNC_HDR_BYTES + 2 * DEATH_SCREEN_TEXT_MAX_BYTES;
+
+    /** Returns {@code true} when {@code titleScale}, {@code fadeTicks}, and {@code flags} are valid for {@code Ui.set_death_screen}. */
+    public static boolean isValidDeathScreenParams(float titleScale, int fadeTicks, int flags) {
+        if ((flags & ~DEATH_SCREEN_FLAGS_MASK) != 0) {
+            return false;
+        }
+        if (fadeTicks < 0 || fadeTicks > DEATH_SCREEN_FADE_MAX_TICKS) {
+            return false;
+        }
+        if (!Float.isFinite(titleScale)) {
+            return false;
+        }
+        return titleScale == 0.0f
+            || titleScale == -1.0f
+            || (titleScale >= DEATH_SCREEN_TITLE_SCALE_MIN && titleScale <= DEATH_SCREEN_TITLE_SCALE_MAX);
+    }
+
+    /** Returns {@code true} when a validated {@code DeathScreenStyle} represents the all-default clear value. */
+    public static boolean isDefaultDeathScreen(
+        boolean titleEmpty, boolean extraEmpty, int titleColorRgba,
+        float titleScale, int fadeTicks, int flags, int extraColorRgba
+    ) {
+        return titleEmpty && extraEmpty && titleColorRgba == 0
+            && (titleScale == 0.0f || titleScale == -1.0f)
+            && fadeTicks == 0 && flags == 0 && extraColorRgba == 0;
+    }
+
+    /**
+     * Strictly decodes a {@code DeathScreenStyle} text field (UTF-8, {@code <= 128} B, no NUL/C0/C1/DEL/newlines
+     * or legacy section sign {@code U+00A7}). Returns {@code null} when invalid.
+     */
+    public static String decodeDeathScreenText(byte[] buf, int off, int len) {
+        if (buf == null || off < 0 || len < 0 || len > DEATH_SCREEN_TEXT_MAX_BYTES || off > buf.length - len) {
+            return null;
+        }
+        if (len == 0) {
+            return "";
+        }
+        final String s;
+        try {
+            s = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(buf, off, len))
+                .toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return null;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F) || c == 0x00A7) {
+                return null;
+            }
+        }
+        return s;
+    }
     /**
      * Fixed reply byte length of {@link #SYNC_OP_MUSIC_STATE} when present
      * ({@code event_hash: u64 LE, track_hash: u64 LE, next_song_delay: i32 LE, playing: u8}); {@code 0} when absent.
@@ -409,7 +495,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_MUSIC_DISC_PLAYING;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_SET_DEATH_SCREEN;
     }
 
     /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */

@@ -3775,6 +3775,8 @@ public final class HostCoreRuntimeTest {
                 "i1486: dedicated server denies SET_SCREEN_OFFSET");
             checkEq(-1, h.onHostSyncCall(ClientVfxCodec.SYNC_OP_SET_SCREEN_BACKDROP, new byte[12], 12, new byte[1], 1),
                 "i1682: dedicated server denies SET_SCREEN_BACKDROP");
+            checkEq(-1, h.onHostSyncCall(ClientMediaCodec.SYNC_OP_SET_DEATH_SCREEN, new byte[36], 36, new byte[1], 1),
+                "i1763: dedicated server denies SET_DEATH_SCREEN");
             checkEq(-1, h.onHostSyncCall(ClientVfxCodec.SYNC_OP_SET_HOTBAR_SELECTION_OFFSET, new byte[8], 8, new byte[1], 1),
                 "i1682: dedicated server denies SET_HOTBAR_SELECTION_OFFSET");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, new byte[4], 4, new byte[16], 16),
@@ -18187,7 +18189,20 @@ public final class HostCoreRuntimeTest {
         check(ClientMediaCodec.isClientSyncOp(622) && !ClientMediaCodec.isCommonSyncOp(622), "i1653: client-only 622");
         checkEq(623, ClientMediaCodec.SYNC_OP_MUSIC_DISC_PLAYING, "i1653: SYNC_OP_MUSIC_DISC_PLAYING == 623");
         check(ClientMediaCodec.isClientSyncOp(623) && !ClientMediaCodec.isCommonSyncOp(623), "i1653: client-only 623");
-        check(!ClientMediaCodec.isClientSyncOp(624) && !ClientMediaCodec.isCommonSyncOp(624), "i1653: 624 unassigned");
+        checkEq(624, ClientMediaCodec.SYNC_OP_SET_DEATH_SCREEN, "i1763: SYNC_OP_SET_DEATH_SCREEN == 624");
+        check(ClientMediaCodec.isClientSyncOp(624) && !ClientMediaCodec.isCommonSyncOp(624), "i1763: client-only 624");
+        check(!ClientMediaCodec.isClientSyncOp(625) && !ClientMediaCodec.isCommonSyncOp(625), "i1763: 625 unassigned");
+        check(ClientMediaCodec.isValidDeathScreenParams(0.0f, 0, 0), "i1763: default params valid");
+        check(ClientMediaCodec.isValidDeathScreenParams(-1.0f, 100, ClientMediaCodec.DEATH_SCREEN_FLAGS_MASK), "i1763: -1 scale/100/mask valid");
+        check(ClientMediaCodec.isValidDeathScreenParams(0.5f, 20, 0) && ClientMediaCodec.isValidDeathScreenParams(4.0f, 20, 0), "i1763: scale bounds valid");
+        check(!ClientMediaCodec.isValidDeathScreenParams(0.49f, 0, 0) && !ClientMediaCodec.isValidDeathScreenParams(4.01f, 0, 0), "i1763: scale oob");
+        check(!ClientMediaCodec.isValidDeathScreenParams(Float.NaN, 0, 0) && !ClientMediaCodec.isValidDeathScreenParams(Float.POSITIVE_INFINITY, 0, 0), "i1763: scale non-finite");
+        check(!ClientMediaCodec.isValidDeathScreenParams(0.0f, 101, 0) && !ClientMediaCodec.isValidDeathScreenParams(0.0f, -1, 0), "i1763: fade oob");
+        check(!ClientMediaCodec.isValidDeathScreenParams(0.0f, 0, 16), "i1763: unknown flag");
+        check("You Were Slain".equals(ClientMediaCodec.decodeDeathScreenText("You Were Slain".getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, 14)), "i1763: valid text");
+        check(ClientMediaCodec.decodeDeathScreenText(new byte[] { 'a', '\n', 'b' }, 0, 3) == null, "i1763: reject newline");
+        check(ClientMediaCodec.decodeDeathScreenText(new byte[] { (byte) 0xC2, (byte) 0xA7, 'c' }, 0, 3) == null, "i1763: reject section sign");
+        check(ClientMediaCodec.decodeDeathScreenText(new byte[] { (byte) 0xFF }, 0, 1) == null, "i1763: reject bad utf8");
         check(VersionPolicy.checkClotCompat("prev-860.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD74F964DF7FEDE9BL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1494: prior 860-op SDK_SCHEMA_HASH stays compatible");
@@ -20581,7 +20596,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-946.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x4ABC036FC64ADD96L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1753: prior 946-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 292, "i1753: at least 292 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-947.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x229B97292D22BB64L, 0L, 5141, "0.3.17"),
+            HostAbi.MC_26_4_1, true).ok(), "i1763: prior 947-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 293, "i1763: at least 293 compatible ABI v4 hashes");
         checkEq(555, CombatEntityCodec.SYNC_OP_ENTITY_FUSE, "i1753: SYNC_OP_ENTITY_FUSE == 555");
         checkEq(934, ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER, "i1740: sync op");
         checkEq(554, CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY, "i1733: SYNC_OP_LOCAL_PLAYER_ENTITY == 554");

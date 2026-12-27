@@ -623,6 +623,8 @@ pub struct SimClientMediaState {
     pub heart_blink_suppressed_slots: [u64; 16]
     /// Simulated `HUD_BAR_*` discriminant returned by `Ui.contextual_bar` in `SimHost`.
     pub contextual_bar: u8
+    /// Active per-mod-slot `Ui.set_death_screen` styles in `SimHost` (highest slot wins).
+    pub death_screen_styles: Vec<SimDeathScreenEntry>
     /// When `true`, `SimHost` rejects `Ui.open_chat` (simulating outside-world, unclosable screen, or disallowed chat).
     pub open_chat_blocked: bool
     /// Active per-mod-slot `Ui.set_screen_offset` contributions in `SimHost`.
@@ -692,6 +694,7 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         keep_break_progress_slots: [0u64; 16],
         heart_blink_suppressed_slots: [0u64; 16],
         contextual_bar: HUD_BAR_NONE,
+        death_screen_styles: Vec.new<SimDeathScreenEntry>(),
         open_chat_blocked: false,
         screen_offsets: Vec.new<SimScreenOffset>(),
         screen_offset_sum: (0.0f32, 0.0f32),
@@ -2595,6 +2598,7 @@ pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32
         cm.keep_break_progress_slots[kw] = cm.keep_break_progress_slots[kw] & (~kbit)
         cm.heart_blink_suppressed_slots[kw] = cm.heart_blink_suppressed_slots[kw] & (~kbit)
     }
+    sim_clear_death_screen_slot_locked(mut cm, slot)
     if cm.sound_watches.len() > 0u64 {
         let old_w: Vec<SimSoundWatchEntry> = std.mem.replace<Vec<SimSoundWatchEntry>>(mut cm.sound_watches, Vec.new<SimSoundWatchEntry>())
         let keep_w: Vec<SimSoundWatchEntry> = Vec.with_capacity<SimSoundWatchEntry>(old_w.len())
@@ -3212,5 +3216,280 @@ pub fn sim_heart_blink_suppressed_for_slot(s: std.sync.Shared<std.sync.Mutex<Sim
 pub fn sim_clear_heart_blink(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         sim_clear_heart_blink_locked(mut st)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Ui.set_death_screen (#1763)
+// ---------------------------------------------------------------------------
+
+/// `DeathScreenStyle.flags` bit 0: hide the vanilla score line.
+pub const DEATH_SCREEN_HIDE_SCORE: u32 = 1u32 << 0u32
+/// `DeathScreenStyle.flags` bit 1: hide the vanilla cause-of-death line.
+pub const DEATH_SCREEN_HIDE_CAUSE: u32 = 1u32 << 1u32
+/// `DeathScreenStyle.flags` bit 2: interpret non-empty `title` as a translation key (`Component.translatable`).
+pub const DEATH_SCREEN_TITLE_KEY: u32 = 1u32 << 2u32
+/// `DeathScreenStyle.flags` bit 3: apply `background_top` and `background_bottom` (allows `0x00000000` for transparent).
+pub const DEATH_SCREEN_CUSTOM_BG: u32 = 1u32 << 3u32
+/// Bitmask of all valid `DeathScreenStyle.flags` bits (`0x0F`).
+pub const DEATH_SCREEN_FLAGS_MASK: u32 =
+    DEATH_SCREEN_HIDE_SCORE | DEATH_SCREEN_HIDE_CAUSE | DEATH_SCREEN_TITLE_KEY | DEATH_SCREEN_CUSTOM_BG
+/// Maximum UTF-8 byte length of `DeathScreenStyle.title` and `DeathScreenStyle.extra`.
+pub const DEATH_SCREEN_TEXT_MAX_BYTES: u64 = 128u64
+/// Maximum `DeathScreenStyle.fade_ticks` (`0..=100`).
+pub const DEATH_SCREEN_FADE_MAX_TICKS: u32 = 100u32
+/// Minimum custom `DeathScreenStyle.title_scale`.
+pub const DEATH_SCREEN_TITLE_SCALE_MIN: f32 = 0.5f32
+/// Maximum custom `DeathScreenStyle.title_scale`.
+pub const DEATH_SCREEN_TITLE_SCALE_MAX: f32 = 4.0f32
+/// Fixed SDK vtable request header byte length for `OP_UI_SET_DEATH_SCREEN`.
+pub const UI_DEATH_SCREEN_REQ_HDR_BYTES: u64 = 32u64
+/// Maximum SDK vtable request byte length for `OP_UI_SET_DEATH_SCREEN` (`32 + 128 + 128`).
+pub const UI_DEATH_SCREEN_REQ_MAX_BYTES: u64 = 288u64
+
+/// Declarative visual style for vanilla `DeathScreen` passed to `Ui.set_death_screen`.
+///
+/// Buttons (`Respawn`, `Spectate World`, `Title Screen`), their enable delay, and `DeathScreen`
+/// replacement protection are never altered. Pass `death_screen_style_default()` to clear the
+/// calling mod slot's style.
+@derive(Eq)
+pub struct DeathScreenStyle {
+    /// Custom title text (or translation key when `DEATH_SCREEN_TITLE_KEY` is set); empty keeps vanilla's title.
+    /// Strict UTF-8 `<= 128` bytes; rejects NUL, C0/C1 controls, newlines, DEL, and `U+00A7`.
+    pub title: str
+    /// Title color as `0xRRGGBBAA` (`0` keeps vanilla `0xFFFFFFFF`).
+    pub title_color: u32
+    /// Title scale: `0.0` or `-1.0` keeps vanilla `2.0`; otherwise finite `0.5..=4.0`.
+    pub title_scale: f32
+    /// Top gradient color as `0xRRGGBBAA` (used when `DEATH_SCREEN_CUSTOM_BG` is set).
+    pub background_top: u32
+    /// Bottom gradient color as `0xRRGGBBAA` (used when `DEATH_SCREEN_CUSTOM_BG` is set).
+    pub background_bottom: u32
+    /// Ticks (`0..=100`) to fade background and text alpha in; never fades or delays buttons.
+    pub fade_ticks: u32
+    /// Bitmask of `DEATH_SCREEN_*` flags (subset of `DEATH_SCREEN_FLAGS_MASK`).
+    pub flags: u32
+    /// Optional single plain line centered below the score (for example, coordinates); empty draws none.
+    /// Strict UTF-8 `<= 128` bytes; rejects NUL, C0/C1 controls, newlines, DEL, and `U+00A7`.
+    pub extra: str
+    /// Color of `extra` as `0xRRGGBBAA` (`0` uses `0xFFFFFFFF`).
+    pub extra_color: u32
+}
+
+/// Recorded per-mod-slot `Ui.set_death_screen` entry in `SimHost`.
+@derive(Eq)
+pub struct SimDeathScreenEntry {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Stored style.
+    pub style: DeathScreenStyle
+}
+
+/// Returns the all-default `DeathScreenStyle` (passing it to `Ui.set_death_screen` clears the slot's style).
+pub fn death_screen_style_default() -> DeathScreenStyle {
+    DeathScreenStyle {
+        title: "",
+        title_color: 0u32,
+        title_scale: 0.0f32,
+        background_top: 0u32,
+        background_bottom: 0u32,
+        fade_ticks: 0u32,
+        flags: 0u32,
+        extra: "",
+        extra_color: 0u32,
+    }
+}
+
+/// Returns a copy of `style`.
+pub fn death_screen_style_clone(style: DeathScreenStyle) -> DeathScreenStyle {
+    DeathScreenStyle {
+        title: style.title.clone(),
+        title_color: style.title_color,
+        title_scale: style.title_scale,
+        background_top: style.background_top,
+        background_bottom: style.background_bottom,
+        fade_ticks: style.fade_ticks,
+        flags: style.flags,
+        extra: style.extra.clone(),
+        extra_color: style.extra_color,
+    }
+}
+
+/// Returns `true` when `title_scale`, `fade_ticks`, and `flags` satisfy `Ui.set_death_screen` bounds.
+@budget(max_heap_allocs: 0)
+pub fn death_screen_params_valid(title_scale: f32, fade_ticks: u32, flags: u32) -> bool {
+    if (flags & (~DEATH_SCREEN_FLAGS_MASK)) != 0u32 || fade_ticks > DEATH_SCREEN_FADE_MAX_TICKS {
+        return false
+    }
+    if !title_scale.is_finite() {
+        return false
+    }
+    title_scale == 0.0f32
+        || title_scale == -1.0f32
+        || (title_scale >= DEATH_SCREEN_TITLE_SCALE_MIN && title_scale <= DEATH_SCREEN_TITLE_SCALE_MAX)
+}
+
+/// Returns `true` when `style` is valid for `Ui.set_death_screen`.
+@budget(max_heap_allocs: 0)
+pub fn death_screen_style_valid(style: DeathScreenStyle) -> bool {
+    let tb: [u8] = style.title
+    let eb: [u8] = style.extra
+    death_screen_params_valid(style.title_scale, style.fade_ticks, style.flags)
+        && tb.len() <= DEATH_SCREEN_TEXT_MAX_BYTES
+        && eb.len() <= DEATH_SCREEN_TEXT_MAX_BYTES
+        && chat_line_decor_bytes_valid(tb)
+        && chat_line_decor_bytes_valid(eb)
+}
+
+/// Returns `true` when `style` is the all-default clear value.
+@budget(max_heap_allocs: 0)
+pub fn death_screen_style_is_default(style: DeathScreenStyle) -> bool {
+    let tb: [u8] = style.title
+    let eb: [u8] = style.extra
+    tb.is_empty()
+        && eb.is_empty()
+        && style.title_color == 0u32
+        && (style.title_scale == 0.0f32 || style.title_scale == -1.0f32)
+        && style.fade_ticks == 0u32
+        && style.flags == 0u32
+        && style.extra_color == 0u32
+}
+
+/// Encodes `style` into `out` for `OP_UI_SET_DEATH_SCREEN`, returning the written byte count or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn encode_ui_death_screen_req(mut out: [u8], style: DeathScreenStyle) -> Option<u64> {
+    if !death_screen_style_valid(style) {
+        return .None
+    }
+    let tb: [u8] = style.title
+    let eb: [u8] = style.extra
+    let total: u64 = UI_DEATH_SCREEN_REQ_HDR_BYTES + tb.len() + eb.len()
+    if out.len() < total {
+        return .None
+    }
+    let sc: f32 = if style.title_scale == 0.0f32 { 0.0f32 } else { style.title_scale }
+    wire.put_u32_le(mut out, 0u64, style.title_color)
+    wire.put_u32_le(mut out, 4u64, sc.to_bits())
+    wire.put_u32_le(mut out, 8u64, style.background_top)
+    wire.put_u32_le(mut out, 12u64, style.background_bottom)
+    wire.put_u32_le(mut out, 16u64, style.fade_ticks)
+    wire.put_u32_le(mut out, 20u64, style.flags)
+    wire.put_u32_le(mut out, 24u64, style.extra_color)
+    wire.put_u16_le(mut out, 28u64, tb.len().to_u16())
+    wire.put_u16_le(mut out, 30u64, eb.len().to_u16())
+    let _c1: u64 = copy_bytes_into(tb, mut out[32u64..(32u64 + tb.len())])
+    let _c2: u64 = copy_bytes_into(eb, mut out[(32u64 + tb.len())..total])
+    .Some(total)
+}
+
+/// Strictly validates an `OP_UI_SET_DEATH_SCREEN` wire payload and returns `(is_default)` or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn validate_ui_death_screen_req(src: [u8]) -> Option<bool> {
+    if src.len() < UI_DEATH_SCREEN_REQ_HDR_BYTES || src.len() > UI_DEATH_SCREEN_REQ_MAX_BYTES {
+        return .None
+    }
+    let title_color: u32 = wire.get_u32_le(src, 0u64)
+    let title_scale: f32 = f32.from_bits(wire.get_u32_le(src, 4u64))
+    let fade_ticks: u32 = wire.get_u32_le(src, 16u64)
+    let flags: u32 = wire.get_u32_le(src, 20u64)
+    let extra_color: u32 = wire.get_u32_le(src, 24u64)
+    let tlen: u64 = wire.get_u16_le(src, 28u64).to_u64()
+    let elen: u64 = wire.get_u16_le(src, 30u64).to_u64()
+    if tlen > DEATH_SCREEN_TEXT_MAX_BYTES
+        || elen > DEATH_SCREEN_TEXT_MAX_BYTES
+        || src.len() != UI_DEATH_SCREEN_REQ_HDR_BYTES + tlen + elen
+        || !death_screen_params_valid(title_scale, fade_ticks, flags)
+    {
+        return .None
+    }
+    let tb: [u8] = src[32u64..(32u64 + tlen)]
+    let eb: [u8] = src[(32u64 + tlen)..src.len()]
+    if !chat_line_decor_bytes_valid(tb) || !chat_line_decor_bytes_valid(eb) {
+        return .None
+    }
+    let is_def: bool = tlen == 0u64
+        && elen == 0u64
+        && title_color == 0u32
+        && (title_scale == 0.0f32 || title_scale == -1.0f32)
+        && fade_ticks == 0u32
+        && flags == 0u32
+        && extra_color == 0u32
+    .Some(is_def)
+}
+
+/// Decodes a validated `OP_UI_SET_DEATH_SCREEN` wire payload into a `DeathScreenStyle`.
+pub fn decode_ui_death_screen_req(src: [u8]) -> Option<DeathScreenStyle> {
+    if validate_ui_death_screen_req(src) is .None {
+        return .None
+    }
+    let tlen: u64 = wire.get_u16_le(src, 28u64).to_u64()
+    let title: str = try { std.text.from_utf8_slice(src[32u64..(32u64 + tlen)])? } catch { std.Malformed { .. } => return .None }
+    let extra: str = try { std.text.from_utf8_slice(src[(32u64 + tlen)..src.len()])? } catch { std.Malformed { .. } => return .None }
+    .Some(DeathScreenStyle {
+        title: move title,
+        title_color: wire.get_u32_le(src, 0u64),
+        title_scale: f32.from_bits(wire.get_u32_le(src, 4u64)),
+        background_top: wire.get_u32_le(src, 8u64),
+        background_bottom: wire.get_u32_le(src, 12u64),
+        fade_ticks: wire.get_u32_le(src, 16u64),
+        flags: wire.get_u32_le(src, 20u64),
+        extra: move extra,
+        extra_color: wire.get_u32_le(src, 24u64),
+    })
+}
+
+/// Removes `slot`'s simulated `Ui.set_death_screen` entry from `cm`.
+pub fn sim_clear_death_screen_slot_locked(mut cm: SimClientMediaState, slot: u32) {
+    let i: u64 = 0u64
+    while i < cm.death_screen_styles.len() {
+        if cm.death_screen_styles[i].owner_slot == slot {
+            let _rm = cm.death_screen_styles.swap_remove(i) ?? SimDeathScreenEntry {
+                owner_slot: 0u32,
+                style: death_screen_style_default(),
+            }
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Applies `Ui.set_death_screen(style)` for `slot` on a locked `SimState`.
+pub fn sim_set_death_screen_locked(mut st: SimState, slot: u32, style: DeathScreenStyle) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || slot >= 1024u32
+        || !death_screen_style_valid(style)
+    {
+        return false
+    }
+    sim_clear_death_screen_slot_locked(mut st.client_media, slot)
+    if !death_screen_style_is_default(style) {
+        st.client_media.death_screen_styles.push(SimDeathScreenEntry {
+            owner_slot: slot,
+            style: death_screen_style_clone(style),
+        })
+    }
+    true
+}
+
+/// Returns the winning (highest active mod slot) simulated `DeathScreenStyle` on `SimHost`, or `.None`.
+pub fn sim_death_screen_style(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+) -> Option<DeathScreenStyle> {
+    std.sync.Shared.with_mutex<SimState, Option<DeathScreenStyle>>(s, |mut st: SimState| -> Option<DeathScreenStyle> {
+        let best_idx: Option<u64> = .None
+        let best_slot: u32 = 0u32
+        let i: u64 = 0u64
+        while i < st.client_media.death_screen_styles.len() {
+            let sl: u32 = st.client_media.death_screen_styles[i].owner_slot
+            if best_idx is .None || sl >= best_slot {
+                best_idx = .Some(i)
+                best_slot = sl
+            }
+            i += 1u64
+        }
+        match best_idx {
+            .Some(idx) => .Some(death_screen_style_clone(st.client_media.death_screen_styles[idx].style)),
+            .None => .None,
+        }
     })
 }

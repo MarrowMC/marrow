@@ -171,6 +171,8 @@ public final class Mc264Hooks {
     public static final String MULTI_LINE_EDIT_BOX_ACCESS = "com/marrow/mc264/MultiLineEditBoxAccess";
     public static final String MUSIC_MANAGER_ACCESS = "com/marrow/mc264/MusicManagerAccess";
     public static final String HUD_TITLE_ACCESS = "com/marrow/mc264/HudTitleAccess";
+    public static final String DEATH_SCREEN = "com/marrow/mc264/Mc264DeathScreen";
+    public static final String DEATH_SCREEN_ACCESS = "com/marrow/mc264/DeathScreenAccess";
     public static final String CHAT_COMPONENT_ACCESS = "com/marrow/mc264/ChatComponentAccess";
     public static final String ENTITY_INSPECT = "com/marrow/mc264/Mc264EntityInspect";
     public static final String CRAFT_BLOCK_OPS = "com/marrow/mc264/Mc264CraftBlockOps";
@@ -568,6 +570,7 @@ public final class Mc264Hooks {
     public static final String CLS_SCREEN = "net/minecraft/client/gui/screens/Screen";
     public static final String CLS_TITLE_SCREEN = "net/minecraft/client/gui/screens/TitleScreen";
     public static final String CLS_PAUSE_SCREEN = "net/minecraft/client/gui/screens/PauseScreen";
+    public static final String CLS_DEATH_SCREEN = "net/minecraft/client/gui/screens/DeathScreen";
     public static final String CLS_CREATE_WORLD_MORE_TAB =
         "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen$MoreTab";
     public static final String CLS_WORLD_CREATION_UI_STATE =
@@ -6074,6 +6077,18 @@ public final class Mc264Hooks {
                 InvokeMatch.first("net/minecraft/client/resources/language/I18n", "get", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"),
                 SCREEN_HOOKS, "onTitleModdedText", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;")
         )),
+        // Ui.set_death_screen (#1763): restyle background gradient and visitText only; buttons,
+        // delayTicker, init/tick, TitleConfirmScreen, and Mc264ScreenHooks protection stay untouched.
+        Map.entry(CLS_DEATH_SCREEN, List.of(
+            Hook.headVeto("extractBackground", DESC_TOAST_EXTRACT,
+                DEATH_SCREEN, "onExtractBackground",
+                "(Lnet/minecraft/client/gui/screens/DeathScreen;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)Z",
+                Arg.THIS, Arg.aload(1)),
+            Hook.headVeto("visitText", "(Lnet/minecraft/client/gui/ActiveTextCollector;)V",
+                DEATH_SCREEN, "onVisitText",
+                "(Lnet/minecraft/client/gui/screens/DeathScreen;Lnet/minecraft/client/gui/ActiveTextCollector;)Z",
+                Arg.THIS, Arg.aload(1))
+        )),
         Map.entry(CLS_PAUSE_SCREEN, List.of(
             Hook.redirectInvoke("createPauseMenu", "()V",
                 new InvokeMatch("net/minecraft/client/gui/layouts/GridLayout$RowHelper", "addChild",
@@ -6809,6 +6824,23 @@ public final class Mc264Hooks {
                     "refreshTrimmedMessages", "()V", "marrow$refreshTrimmedMessages")),
                 resolver);
             return acc != null ? acc : patched;
+        }
+        if (!dedicatedServer && CLS_DEATH_SCREEN.equals(internalName)) {
+            byte[] base = patched != null ? patched : classBytes;
+            byte[] next = ClassFileHooker.implementFieldAccessors(
+                base,
+                DEATH_SCREEN_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor("delayTicker", "I", "marrow$getDelayTicker", null),
+                    new ClassFileHooker.FieldAccessor(
+                        "causeOfDeath", "Lnet/minecraft/network/chat/Component;", "marrow$getCauseOfDeath", null),
+                    new ClassFileHooker.FieldAccessor(
+                        "deathScore", "Lnet/minecraft/network/chat/Component;", "marrow$getDeathScore", null)
+                ),
+                List.of(),
+                resolver
+            );
+            return next != null ? next : patched;
         }
         if (!dedicatedServer && CLS_HUD.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;

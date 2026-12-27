@@ -10212,13 +10212,16 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 317,
-            "expected 317 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 318,
+            "expected 318 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 318,
-            "expected 318 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 319,
+            "expected 319 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 319, "expected 319 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 320, "expected 320 client target classes, got " + clientTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, true), "dedicated server skips DeathScreen");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_DEATH_SCREEN, false).size() == 2, "DeathScreen has 2 client hooks");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CHAT_COMPONENT_LINE_CONSUMER, false, false, false), "client targets ChatComponent$1");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CHAT_COMPONENT_LINE_CONSUMER, true), "dedicated server skips ChatComponent$1");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");

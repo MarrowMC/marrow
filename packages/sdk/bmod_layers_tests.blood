@@ -1416,6 +1416,12 @@ priv fn mock_dispatch(
             out[0u64] = HUD_BAR_LOCATOR
             mock_finish(lm, 1u64)
         },
+        0x05AEu32 => {
+            if validate_ui_death_screen_req(in_bytes) is .None { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x05A4u32 => {
             let .Some(_en) = decode_ui_heart_blink_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -13640,4 +13646,65 @@ test "issue_1753_bmod_entity_fuse_wire_and_gates" {
         }
         assert mock_call_count(s) == before_no
     }
+}
+
+test "issue_1763_bmod_and_sim_ui_set_death_screen" {
+    assert DEATH_SCREEN_HIDE_SCORE == 1u32
+    assert DEATH_SCREEN_HIDE_CAUSE == 2u32
+    assert DEATH_SCREEN_TITLE_KEY == 4u32
+    assert DEATH_SCREEN_CUSTOM_BG == 8u32
+    assert DEATH_SCREEN_FLAGS_MASK == 15u32
+
+    let def: DeathScreenStyle = death_screen_style_default()
+    assert death_screen_style_valid(def) && death_screen_style_is_default(def)
+
+    let st: DeathScreenStyle = DeathScreenStyle {
+        title: "You Were Slain",
+        title_color: 0xCC22_22FFu32,
+        title_scale: 2.5f32,
+        background_top: 0x0000_0000u32,
+        background_bottom: 0x2200_00CCu32,
+        fade_ticks: 30u32,
+        flags: DEATH_SCREEN_CUSTOM_BG | DEATH_SCREEN_HIDE_SCORE,
+        extra: "X: 12 Y: 64 Z: -8",
+        extra_color: 0xDDDD_DDFFu32,
+    }
+    assert death_screen_style_valid(st) && !death_screen_style_is_default(st)
+    let buf: [u8; 288] = [0u8; 288]
+    let .Some(n) = encode_ui_death_screen_req(mut buf, st) else { assert false; return }
+    let .Some(dec) = decode_ui_death_screen_req(buf[0u64..n]) else { assert false; return }
+    assert dec == st
+
+    let bad: DeathScreenStyle = death_screen_style_default()
+    bad.fade_ticks = 101u32; assert !death_screen_style_valid(bad)
+    bad = death_screen_style_default(); bad.title_scale = 0.25f32; assert !death_screen_style_valid(bad)
+    bad = death_screen_style_default(); bad.title_scale = 4.5f32; assert !death_screen_style_valid(bad)
+    bad = death_screen_style_default(); bad.title_scale = 0.0f32 / 0.0f32; assert !death_screen_style_valid(bad)
+    bad = death_screen_style_default(); bad.flags = 16u32; assert !death_screen_style_valid(bad)
+    bad = death_screen_style_default(); bad.title = "bad\nline"; assert !death_screen_style_valid(bad)
+    bad = death_screen_style_default(); bad.extra = "§cbad"; assert !death_screen_style_valid(bad)
+
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.set_death_screen(st)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SET_DEATH_SCREEN)
+            assert !Ui.set_death_screen(bad)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.set_death_screen(st) }
+        assert mock_call_count(s) == before_no
+    }
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    assert sim_death_screen_style(sim) is .None
+    provide { SimHost(sim) } { assert Ui.set_death_screen(st) }
+    let .Some(got) = sim_death_screen_style(sim) else { assert false; return }
+    assert got == st
+    provide { SimHost(sim) } { assert Ui.set_death_screen(death_screen_style_default()) }
+    assert sim_death_screen_style(sim) is .None
 }

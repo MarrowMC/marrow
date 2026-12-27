@@ -2500,6 +2500,18 @@ pub shareable service Ui {
     /// servers, and remote server-pushed slots with `SVC_ERR_DENIED`; suppressed outside
     /// `SIM_CMD_LIVE`).
     fn set_screen_backdrop(alpha: f32, blur: f32) -> bool
+    /// Sets, replaces, or clears (with `death_screen_style_default()`) the calling mod slot's
+    /// declarative visual style for vanilla `DeathScreen` (title, color, scale, gradient background,
+    /// fade-in ticks, hide-score/hide-cause flags, and one optional plain `extra` line below the score).
+    ///
+    /// Vanilla `DeathScreen` protection, all buttons (`Respawn`, `Spectate World`, `Title Screen`),
+    /// their enable delay, and `TitleConfirmScreen` remain untouched. Highest active mod slot wins;
+    /// `extra` is read live so updating it on death appears immediately, and `extra` clears on
+    /// disconnect while the local style persists until slot clear/disable/unload, pack swap, client
+    /// close, or uninstall. Client-only (`.Hud`), `.Init`-safe, suppressed outside `SIM_CMD_LIVE`,
+    /// and denied with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, and remote
+    /// server-pushed mods.
+    fn set_death_screen(style: DeathScreenStyle) -> bool
     /// Sets or clears the calling mod slot's horizontal offset (in scaled GUI pixels) applied
     /// **only** to the vanilla hotbar selection frame (`HOTBAR_SELECTION_SPRITE`) in
     /// `Hud.extractItemHotbar`, leaving hotbar slots, items, offhand, and attack indicator

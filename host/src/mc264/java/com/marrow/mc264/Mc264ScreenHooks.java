@@ -108,6 +108,7 @@ public final class Mc264ScreenHooks {
         inSetScreenHook = false;
         openingVanillaChild = false;
         Mc264ScreenOffset.reset();
+        Mc264DeathScreen.resetAll();
         Mc264ClientSession.reset();
         Mc264ModMeta.reset();
     }

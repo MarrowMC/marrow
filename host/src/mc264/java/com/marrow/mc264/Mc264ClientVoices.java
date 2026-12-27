@@ -227,6 +227,7 @@ public final class Mc264ClientVoices {
             clearSoundWatchForSlot(slot);
             Mc264WorldOps.clearKeepBreakProgressForSlot(slot);
             Mc264ClientBlockCollider.clearSlot(slot);
+            Mc264DeathScreen.clearSlot(slot);
             out[0] = 1;
             return 1;
         }
@@ -280,6 +281,8 @@ public final class Mc264ClientVoices {
                 syncMusicHold(ad, ad.clientInstance(), in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_MUSIC_DISC_PLAYING ->
                 syncMusicDiscPlaying(ad.clientInstance(), inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_SET_DEATH_SCREEN ->
+                Mc264DeathScreen.handleSyncSetDeathScreen(in, inLen, out, outCap);
             default -> -1;
         };
     }

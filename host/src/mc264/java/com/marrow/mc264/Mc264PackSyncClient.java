@@ -2414,6 +2414,7 @@ public final class Mc264PackSyncClient {
         Mc264PosedBlockScene.reset();
         Mc264ClientBlockCollider.reset();
         Mc264ItemMarks.resetAll();
+        Mc264DeathScreen.resetAll();
         Mc264DebugScreen.clearAllHiddenLines();
         Mc264HudPhases.resetHeartBlink();
         Mc264SpawnHooks.resetCache();

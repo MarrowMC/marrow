@@ -4580,6 +4580,12 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_SCREEN_OFFSET, req)
     }
+    fn set_death_screen(style: DeathScreenStyle) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
+        let req: [u8; 288] = [0u8; 288]
+        let .Some(n) = encode_ui_death_screen_req(mut req, style) else { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_DEATH_SCREEN, req[0u64..n])
+    }
     fn set_screen_backdrop(alpha: f32, blur: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
         let req: [u8; 8] = [0u8; 8]

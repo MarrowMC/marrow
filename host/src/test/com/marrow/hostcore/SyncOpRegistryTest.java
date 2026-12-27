@@ -326,6 +326,7 @@ public final class SyncOpRegistryTest {
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_BLOCK_SCENE_COLLIDE), "block_scene_collide routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_MUSIC_HOLD), "music_hold routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_MUSIC_DISC_PLAYING), "music_disc_playing routed to clientMedia");
+        check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SET_DEATH_SCREEN), "set_death_screen routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_KEEP_BREAK_PROGRESS), "keep_break_progress routed to clientMedia");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_ENTITY_EYE_HEIGHT), "entity_eye_height routed to playerOps");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURES_AT), "structures_at routed to worldGen");
@@ -609,6 +610,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_MUSIC_STATE"), "music_state must stay read-only");
         check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_COLLIDE"), "block_scene_collide must be mutating");
         check(mutatingOps.contains("SYNC_OP_MUSIC_HOLD"), "music_hold must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_DEATH_SCREEN"), "set_death_screen must be mutating");
         check(readOnlyOps.contains("SYNC_OP_MUSIC_DISC_PLAYING"), "music_disc_playing must be read-only");
         check(mutatingOps.contains("SYNC_OP_PLAYER_USE_BLOCK"), "player_use_block must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_BREAK_BLOCK_LATER"), "player_break_block_later must be mutating");

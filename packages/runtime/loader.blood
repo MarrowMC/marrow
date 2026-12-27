@@ -12434,6 +12434,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_SET_SCREEN_BACKDROP {
         return rt_dispatch_ui_set_screen_backdrop(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_SET_DEATH_SCREEN {
+        return rt_dispatch_ui_set_death_screen(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_SET_HOTBAR_SELECTION_OFFSET {
         return rt_dispatch_ui_set_hotbar_selection_offset(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }
