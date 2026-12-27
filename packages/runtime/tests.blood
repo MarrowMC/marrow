@@ -13306,11 +13306,21 @@ test "issue_56_escape_closes_active_screen_and_respects_cancel_and_focus" {
             assert rt_bridge_active_screen_id() == 17u32
             assert issue_56_get_state_body(ch, uh, tok, port).contains("\"mc_screen_open\":true")
 
-            // (a1) KEY_E does not close an active mod screen.
+            // (a1) The inventory key (E) closes an active mod screen, as a Minecraft container screen.
             issue_56_post_act_key(ch, uh, tok, port, "e")
             let _out_e: u32 = rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK)
-            assert rt_bridge_active_screen_id() == 17u32
+            assert rt_bridge_active_screen_id() == 0u32
+            assert issue_56_get_state_body(ch, uh, tok, port).contains("\"mc_screen_open\":false")
+            let .Some((op_e, fl_e, _le)) = dual_ring_cmd_pop(cc, mut pop_buf) else { assert false; return }
+            assert op_e == wire.CMD_OPEN_SCREEN && fl_e == 0u16
             assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+
+            // Reopen the screen for the rest of the test.
+            let b_re: HostBridge = rt_slot_take<HostBridge>(bh)
+            b_re.active_screen_id = 17u32
+            b_re.screen_open = true
+            rt_slot_put<HostBridge>(bh, move b_re)
+            assert rt_bridge_active_screen_id() == 17u32
 
             // (a2) Focused text input consumes the first Escape to clear focus without closing the screen.
             let ctx_f: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
@@ -13428,6 +13438,53 @@ test "issue_56_escape_closes_active_screen_and_respects_cancel_and_focus" {
             let .Some((op_p, fl_p, _lp)) = dual_ring_cmd_pop(cc, mut pop_buf) else { assert false; return }
             assert op_p == wire.CMD_OPEN_SCREEN && fl_p == 0u16
             assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+
+            // (e) Physical E on HOOK_INPUT closes an open screen and returns OUT_CANCEL_EVENT.
+            let c_pe: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            let b_pe: HostBridge = rt_slot_take<HostBridge>(bh)
+            b_pe.active_screen_id = 17u32
+            b_pe.screen_open = true
+            rt_slot_put<HostBridge>(bh, move b_pe)
+            rt_slot_put<RuntimeCore>(ch, move c_pe)
+
+            assert dual_ring_event_push(ce, wire.EventRecord {
+                kind: wire.EV_KEY,
+                mods: 0u16,
+                a: marrow.KEY_E.to_i32(),
+                b: 1i32,
+                c: 0u32,
+            })
+            let out_phys_e: u32 = rt_dispatch(f_addr, wire.HOOK_INPUT)
+            assert (out_phys_e & wire.OUT_CANCEL_EVENT) != 0u32
+            assert (out_phys_e & wire.OUT_GRAB_CURSOR) != 0u32
+            assert rt_bridge_active_screen_id() == 0u32
+            let .Some((op_pe, fl_pe, _lpe)) = dual_ring_cmd_pop(cc, mut pop_buf) else { assert false; return }
+            assert op_pe == wire.CMD_OPEN_SCREEN && fl_pe == 0u16
+            assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+
+            // (f) With a focused text field, E types and leaves the screen open.
+            let c_pf: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            let b_pf: HostBridge = rt_slot_take<HostBridge>(bh)
+            b_pf.active_screen_id = 17u32
+            b_pf.screen_open = true
+            rt_slot_put<HostBridge>(bh, move b_pf)
+            rt_slot_put<RuntimeCore>(ch, move c_pf)
+            let ctx_e: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            ui.begin_frame_logical(mut ctx_e, 320, 240, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+            let _ = ui.sense(mut ctx_e, "demo:search", .Input, "", marrow.rect(10.0f32, 10.0f32, 100.0f32, 18.0f32))
+            ctx_e.focused_id = ctx_e.nodes[0u64].id.clone()
+            rt_slot_put<ui.UiContext>(uh, move ctx_e)
+            assert dual_ring_event_push(ce, wire.EventRecord {
+                kind: wire.EV_KEY,
+                mods: 0u16,
+                a: marrow.KEY_E.to_i32(),
+                b: 1i32,
+                c: 0u32,
+            })
+            let _out_focus_e: u32 = rt_dispatch(f_addr, wire.HOOK_INPUT)
+            assert rt_bridge_active_screen_id() == 17u32
+            assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+            assert ui_has_focused_input()
         }
     }
 }

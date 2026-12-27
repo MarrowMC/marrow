@@ -560,6 +560,8 @@ priv struct RtGlAux {
     pub agent_key_down_pending: bool
     /// True when a synthetic agent Escape key press arrived since the previous `HOOK_CLIENT_TICK`.
     pub agent_escape_pending: bool
+    /// True when a synthetic agent inventory key (E) press arrived since the previous `HOOK_CLIENT_TICK`.
+    pub agent_inventory_pending: bool
     /// Bitmask of built-in mod slots (`0..BUILTIN_MOD_COUNT`) shadowed by mounted `.clot` entries.
     pub builtin_shadowed_mask: u8
     /// Maps 1-based `HostBridge` `Gpu.mesh_upload_v32` handles to `batch3d` mesh slot IDs.
@@ -696,6 +698,7 @@ priv fn RtGlAux.new() -> RtGlAux {
         agent_key_mirror_active: false,
         agent_key_down_pending: false,
         agent_escape_pending: false,
+        agent_inventory_pending: false,
         builtin_shadowed_mask: 0u8,
         batch3d_mesh_map: Map.new<u32, u32>(),
         batch3d_tex_map: Map.new<u32, u32>(),
@@ -945,6 +948,7 @@ priv fn rt_gl_aux_reset_cpu(mut aux: RtGlAux) {
     aux.agent_key_mirror_active = false
     aux.agent_key_down_pending = false
     aux.agent_escape_pending = false
+    aux.agent_inventory_pending = false
     aux.builtin_shadowed_mask = 0u8
     aux.batch3d_mesh_map.clear()
     aux.batch3d_tex_map.clear()
@@ -2852,6 +2856,8 @@ priv fn rt_gl_aux_record_agent_key(code: u32, down: bool) needs { RtC } {
         aux_sl31[0u64].agent_key_down_pending = true
         if code == marrow.KEY_ESCAPE {
             aux_sl31[0u64].agent_escape_pending = true
+        } else if code == marrow.KEY_E {
+            aux_sl31[0u64].agent_inventory_pending = true
         }
     }
     if mirrorable {
@@ -2864,16 +2870,17 @@ priv fn rt_gl_aux_record_agent_key(code: u32, down: bool) needs { RtC } {
     }
 }
 
-priv fn rt_gl_aux_take_agent_key_pending() -> (bool, bool) needs { RtC } {
+priv fn rt_gl_aux_take_agent_key_pending() -> (bool, bool, bool) needs { RtC } {
     let h: u64 = RtC.mrt_slot_get(SLOT_GL_AUX)
     if h == 0u64 {
-        return (false, false)
+        return (false, false, false)
     }
     let aux_bx32: std.Box<RtGlAux> = rt_box_take<RtGlAux>(h)
     let aux_sl32: [RtGlAux] = std.Box.view_of_mut<RtGlAux>(mut aux_bx32)
-    let out: (bool, bool) = (aux_sl32[0u64].agent_key_down_pending, aux_sl32[0u64].agent_escape_pending)
+    let out: (bool, bool, bool) = (aux_sl32[0u64].agent_key_down_pending, aux_sl32[0u64].agent_escape_pending, aux_sl32[0u64].agent_inventory_pending)
     aux_sl32[0u64].agent_key_down_pending = false
     aux_sl32[0u64].agent_escape_pending = false
+    aux_sl32[0u64].agent_inventory_pending = false
     rt_box_put<RtGlAux>(h, move aux_bx32)
     out
 }
@@ -2889,6 +2896,8 @@ priv fn rt_gl_aux_clear_agent_key(code: u32) needs { RtC } {
     aux_sl33[0u64].agent_key_tap = bitmap_set(mut aux_sl33[0u64].agent_key_tap, code, false)
     if code == marrow.KEY_ESCAPE {
         aux_sl33[0u64].agent_escape_pending = false
+    } else if code == marrow.KEY_E {
+        aux_sl33[0u64].agent_inventory_pending = false
     }
     rt_box_put<RtGlAux>(h, move aux_bx33)
 }
