@@ -1,0 +1,87 @@
+namespace runtime
+
+priv const AP_FRAME_NS: u64 = 16_000_000u64
+
+/// Polls as the frame at `at_ns` would. Returns the handled requests and whether the poll ran.
+priv fn ap_frame(f_addr: u64, frame: u64, at_ns: u64) -> (i32, bool) needs { sys.SysC, RtC, std.sys.Clock, std.sys.Fs } {
+    raw_write_u64(f_addr + wire.HF_FRAME_INDEX, frame)
+    raw_write_u64(f_addr + wire.HF_WALL_TIME_NS, at_ns)
+    let handled: i32 = rt_poll_control(f_addr)
+    let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+    let c: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+    let ran: bool = c.last_control_poll_ns == at_ns
+    rt_slot_put<RuntimeCore>(ch, move c)
+    (handled, ran)
+}
+
+test "agent requests are polled on every frame after a reply, and at 20 Hz when idle" {
+    provide { std.tasks.PoolTasks } {
+        if std.tasks.Tasks.width() < 2u64 {
+            return
+        }
+        let (f_addr, port, token): (u64, u32, str) = provide {
+            sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv,
+        } {
+            let dir: str = test_temp_subdir("agent_poll")
+            assert try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+            let fa: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+            let flags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_AGENT | wire.HOST_FLAG_SPLASH_DONE
+            test_init_offheap_frame(fa, 0u64, 0u64, 0u64, wire.MC_26_4_1, flags)
+            rt_shutdown()
+            assert test_set_cfg(flags.to_u64(), "game_dir", dir) == 0i32
+            assert rt_init(fa, 0u64) == 0i32
+            let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+            let c: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            assert c.agent.ready
+            let p: u32 = c.agent.port
+            let tok: str = c.agent.token.clone()
+            rt_slot_put<RuntimeCore>(ch, move c)
+            (fa, p, move tok)
+        }
+
+        let req: str = "GET /state HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\n\r\n"
+        let (rc, replied_ns): (i32, u64) = scope {
+            let t_cli = fork {
+                provide { sys.SysC } {
+                    let buf: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
+                    sys.SysC.msys_http_get_local(port, req, mut buf.view_of_mut(), 4000u32)
+                }
+            }
+            let t_srv = fork {
+                provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live } {
+                    let start: u64 = std.sys.Clock.now()
+                    // Frames a second apart are never held back.
+                    let at: u64 = 1_000_000_000u64
+                    let handled: i32 = 0i32
+                    while handled == 0i32 && std.sys.Clock.now() - start < 3_500_000_000u64 {
+                        at += 1_000_000_000u64
+                        let (n, _ran) = ap_frame(f_addr, 1u64, at)
+                        handled = n
+                    }
+                    at
+                }
+            }
+            let got: i32 = std.tasks.Task.join_ok(move t_cli)
+            (got, std.tasks.Task.join_ok(move t_srv))
+        }
+
+        provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live } {
+            assert rc > 0i32
+            let (_, next_ran) = ap_frame(f_addr, 2u64, replied_ns + AP_FRAME_NS)
+            assert next_ran
+            let (_, second_ran) = ap_frame(f_addr, 3u64, replied_ns + 2u64 * AP_FRAME_NS)
+            assert second_ran
+
+            let idle_ns: u64 = replied_ns + RT_POLL_CONTROL_ACTIVE_NS + RT_POLL_CONTROL_IDLE_INTERVAL_NS
+            let (_, idle_ran) = ap_frame(f_addr, 4u64, idle_ns)
+            assert idle_ran
+            let (_, held_ran) = ap_frame(f_addr, 5u64, idle_ns + AP_FRAME_NS)
+            assert !held_ran
+            let (_, later_ran) = ap_frame(f_addr, 6u64, idle_ns + RT_POLL_CONTROL_IDLE_INTERVAL_NS)
+            assert later_ran
+
+            rt_shutdown()
+            RtC.mrt_free(f_addr)
+        }
+    }
+}

@@ -29,6 +29,8 @@ priv const CFG_GL_HOST_SHADOW_ADDR: str = "gl.host_shadow_addr"
 priv const CFG_MRHI_ARENA_REGION: str = "mrhi.arena_region"
 priv const CFG_UI_CLIPBOARD: str = "ui.clipboard"
 priv const RT_POLL_CONTROL_IDLE_INTERVAL_NS: u64 = 50_000_000u64
+// A driver sends its next request right after a reply, so polling stays per frame this long after one.
+priv const RT_POLL_CONTROL_ACTIVE_NS: u64 = 250_000_000u64
 // EventContext.flags / HF_INTERACT_FLAGS bit 2 for creative-mode block and item events.
 priv const RT_EV_FLAG_CREATIVE: u32 = marrow.EV_FLAG_CREATIVE
 // EventContext.flags / HF_INTERACT_FLAGS bit 3 for committed, non-cancellable EV_BLOCK_BREAK.
@@ -10678,6 +10680,7 @@ priv fn poll_control_inner(
         && frame_idx != 0u64
         && !capture_active
         && !rt_agent_has_pending_work(core.agent)
+        && now_ns >= core.control_active_until_ns
         && now_ns >= core.last_control_poll_ns
         && (now_ns - core.last_control_poll_ns) < RT_POLL_CONTROL_IDLE_INTERVAL_NS
         && !ui_has_injected_input()
@@ -10719,6 +10722,9 @@ priv fn poll_control_inner(
     let ctx_bx55: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
     let ctx_sl55: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut ctx_bx55)
     let handled: u32 = poll_agent_control(mut core, mut ctx_sl55[0u64])
+    if handled > 0u32 {
+        core.control_active_until_ns = now_ns + RT_POLL_CONTROL_ACTIVE_NS
+    }
     rt_box_put<ui.UiContext>(uh, move ctx_bx55)
     if core.agent.pending_asset_reloads.len() > 0u64 {
         agent.expire_asset_reloads(mut core.agent, std.sys.Clock.now())
@@ -10899,6 +10905,7 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
     agent.clear_client_player_pose(mut core_sl56[0u64].agent)
     core_sl56[0u64].frame_begin_ns = 0u64
     core_sl56[0u64].last_control_poll_ns = 0u64
+    core_sl56[0u64].control_active_until_ns = 0u64
     core_sl56[0u64].has_polled_control = false
     core_sl56[0u64].shader_host_last_zip_cfg = ""
     core_sl56[0u64].shader_host_last_gbuf_cfg = ""
@@ -11326,6 +11333,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     core_sl59[0u64].world_seed = prim.CANONICAL_SEED
     core_sl59[0u64].world_seed_explicit = false
     core_sl59[0u64].last_control_poll_ns = 0u64
+    core_sl59[0u64].control_active_until_ns = 0u64
     core_sl59[0u64].has_polled_control = false
     core_sl59[0u64].shader_host_enabled = true
     core_sl59[0u64].shader_host_explicit_on = false
