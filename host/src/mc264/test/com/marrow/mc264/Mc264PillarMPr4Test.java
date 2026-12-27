@@ -193,6 +193,9 @@ public final class Mc264PillarMPr4Test {
         // 12. Issue #1322: bytecode contract and guards for .InventoryAdd.
         testIssue1322InventoryAddBytecode();
 
+        // 13. Issue #1382: SYNC_OP_ANVIL_ADJUST bounds, merge, precedence, and AnvilMenu/AnvilScreen helpers.
+        testIssue1382AnvilAdjust();
+
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarMPr4Test] PASS (" + checks + " checks, including bootstrap)");
@@ -297,6 +300,118 @@ public final class Mc264PillarMPr4Test {
                 check(HostCoreRuntime.AnvilEvalResult.VETO.equals(
                     rt.dispatchAnvilEval(1, 1L, 0, 0xAAAL, 0, 1, 0xBBBL, 0, 1, "")),
                     "i901: OUT_CANCEL_EVENT beats sync override");
+            } finally {
+                rt.shutdown();
+            }
+        } finally {
+            deleteDir(tmp);
+        }
+    }
+
+    private static byte[] anvilAdjustReq(int limit, int renameCost) {
+        byte[] b = new byte[CombatEntityCodec.ANVIL_ADJUST_REQ_BYTES];
+        java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(0, limit).putInt(4, renameCost);
+        return b;
+    }
+
+    private static void testIssue1382AnvilAdjust() throws Exception {
+        check(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST == 535, "i1382: sync 535");
+        check(CombatEntityCodec.ANVIL_ADJUST_REQ_BYTES == 8, "i1382: req 8 B");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "i1382: 535 in range");
+        check(CombatEntityCodec.isValidAnvilAdjust(-1, -1), "i1382: valid (-1,-1)");
+        check(CombatEntityCodec.isValidAnvilAdjust(0, 0), "i1382: valid (0,0)");
+        check(CombatEntityCodec.isValidAnvilAdjust(1_000_000, 1_000_000), "i1382: valid max");
+        check(!CombatEntityCodec.isValidAnvilAdjust(-2, 0), "i1382: reject limit -2");
+        check(!CombatEntityCodec.isValidAnvilAdjust(0, -2), "i1382: reject rename -2");
+        check(!CombatEntityCodec.isValidAnvilAdjust(1_000_001, 0), "i1382: reject limit > max");
+        check(!CombatEntityCodec.isValidAnvilAdjust(0, 1_000_001), "i1382: reject rename > max");
+
+        byte[] out = new byte[1];
+        byte[] okReq = anvilAdjustReq(0, 1);
+        check(Mc264PickupAnvil.syncAnvilAdjust(null, 8, out, 1) == -1, "i1382: null in");
+        check(Mc264PickupAnvil.syncAnvilAdjust(okReq, 7, out, 1) == -1, "i1382: short inLen");
+        check(Mc264PickupAnvil.syncAnvilAdjust(new byte[9], 9, out, 1) == -1, "i1382: long inLen");
+        check(Mc264PickupAnvil.syncAnvilAdjust(new byte[4], 8, out, 1) == -1, "i1382: short in array");
+        check(Mc264PickupAnvil.syncAnvilAdjust(okReq, 8, null, 1) == -1, "i1382: null out");
+        check(Mc264PickupAnvil.syncAnvilAdjust(okReq, 8, out, 0) == -1, "i1382: zero outCap");
+        check(Mc264PickupAnvil.syncAnvilAdjust(okReq, 8, new byte[0], 1) == -1, "i1382: empty out");
+        // Outside active .AnvilEval -> false (also via Mc264EntityCombat).
+        out[0] = 9;
+        check(Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ANVIL_ADJUST, okReq, 8, out, 1) == 1
+            && out[0] == 0, "i1382: rejected outside active dispatch");
+
+        // effectiveLimit and PENDING_ANVIL_ADJUST helpers.
+        check(Mc264PickupAnvil.activeAnvilLimit() == 40, "i1382: default limit 40");
+        Mc264PickupAnvil.setPendingAnvilAdjustForTest(new HostCoreRuntime.AnvilAdjust(-1, -1));
+        check(Mc264PickupAnvil.activeAnvilLimit() == 40, "i1382: -1 keeps 40");
+        Mc264PickupAnvil.setPendingAnvilAdjustForTest(new HostCoreRuntime.AnvilAdjust(0, -1));
+        check(Mc264PickupAnvil.activeAnvilLimit() == Integer.MAX_VALUE, "i1382: 0 -> MAX_VALUE");
+        Mc264PickupAnvil.setPendingAnvilAdjustForTest(new HostCoreRuntime.AnvilAdjust(120, 1));
+        check(Mc264PickupAnvil.activeAnvilLimit() == 120, "i1382: custom limit 120");
+        Mc264PickupAnvil.clearActiveAnvilAdjust();
+        check(Mc264PickupAnvil.activeAnvilLimit() == 40, "i1382: cleared back to 40");
+
+        // shouldShowAnvilCost null/creative guards (slot-2 item cases tested in BootstrapRunner).
+        check(Mc264PickupAnvil.shouldShowAnvilCost(true, null), "i1382: creative always shows cost");
+        check(!Mc264PickupAnvil.shouldShowAnvilCost(false, null), "i1382: survival null menu keeps Too Expensive");
+
+        // Active .AnvilEval dispatch: merge, bounds, and anvil_set_result / cancel precedence.
+        Path tmp = Files.createTempDirectory("marrow-pm4-adj-");
+        try {
+            StubAnvilBackend be = new StubAnvilBackend(NativeBackend.create());
+            HostCoreRuntime rt = new HostCoreRuntime(be, tmp, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                check(rt.init(0L), "i1382: stub runtime init");
+                rt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                rt.syncHooksMask();
+
+                be.onDispatch = hb -> {
+                    check(Mc264PickupAnvil.syncAnvilAdjust(anvilAdjustReq(-2, 1), 8, out, 1) == 1 && out[0] == 0, "i1382: bad -2");
+                    check(Mc264PickupAnvil.syncAnvilAdjust(anvilAdjustReq(0, 1_000_001), 8, out, 1) == 1 && out[0] == 0, "i1382: bad >max");
+                    check(Mc264PickupAnvil.syncAnvilAdjust(anvilAdjustReq(0, -1), 8, out, 1) == 1 && out[0] == 1, "i1382: set limit 0");
+                    check(Mc264PickupAnvil.syncAnvilAdjust(anvilAdjustReq(-1, 1), 8, out, 1) == 1 && out[0] == 1, "i1382: merge rename 1");
+                    return 0;
+                };
+                HostCoreRuntime.AnvilEvalOutcome oc1 =
+                    rt.dispatchAnvilEvalOutcome(1, 1L, 0, 0xAAAL, 0, 1, 0L, 0, 0, "Excalibur");
+                check(oc1 != null && oc1.result() == null && oc1.adjust() != null
+                    && oc1.adjust().limit() == 0 && oc1.adjust().renameCost() == 1,
+                    "i1382: merged outcome (0, 1)");
+                check(Mc264PickupAnvil.syncAnvilAdjust(okReq, 8, out, 1) == 1 && out[0] == 0,
+                    "i1382: ThreadLocal cleared after dispatch");
+
+                // anvil_set_result already called -> anvil_adjust returns false and result wins.
+                byte[] ovReq = anvilReq(0x1234L, 0, 1, 3, 2);
+                be.onDispatch = hb -> {
+                    check(Mc264PickupAnvil.syncAnvilSetResult(ovReq, 24, out, 1) == 1 && out[0] == 1, "i1382: set_result first");
+                    check(Mc264PickupAnvil.syncAnvilAdjust(okReq, 8, out, 1) == 1 && out[0] == 0, "i1382: adjust rejected after set_result");
+                    return 0;
+                };
+                HostCoreRuntime.AnvilEvalOutcome oc2 =
+                    rt.dispatchAnvilEvalOutcome(1, 1L, 0, 0xAAAL, 0, 1, 0xBBBL, 0, 1, "");
+                check(oc2 != null && oc2.result() != null && oc2.result().itemHash() == 0x1234L && oc2.adjust() == null,
+                    "i1382: earlier set_result wins");
+
+                // anvil_adjust called first, then anvil_set_result -> set_result wins.
+                be.onDispatch = hb -> {
+                    check(Mc264PickupAnvil.syncAnvilAdjust(okReq, 8, out, 1) == 1 && out[0] == 1, "i1382: adjust first");
+                    check(Mc264PickupAnvil.syncAnvilSetResult(ovReq, 24, out, 1) == 1 && out[0] == 1, "i1382: set_result second");
+                    return 0;
+                };
+                HostCoreRuntime.AnvilEvalOutcome oc3 =
+                    rt.dispatchAnvilEvalOutcome(1, 1L, 0, 0xAAAL, 0, 1, 0xBBBL, 0, 1, "");
+                check(oc3 != null && oc3.result() != null && oc3.result().itemHash() == 0x1234L && oc3.adjust() == null,
+                    "i1382: later set_result wins");
+
+                // OUT_CANCEL_EVENT beats anvil_adjust.
+                be.onDispatch = hb -> {
+                    check(Mc264PickupAnvil.syncAnvilAdjust(okReq, 8, out, 1) == 1 && out[0] == 1, "i1382: adjust before cancel");
+                    return HostAbi.OUT_CANCEL_EVENT;
+                };
+                HostCoreRuntime.AnvilEvalOutcome oc4 =
+                    rt.dispatchAnvilEvalOutcome(1, 1L, 0, 0xAAAL, 0, 1, 0xBBBL, 0, 1, "");
+                check(oc4 != null && HostCoreRuntime.AnvilEvalResult.VETO.equals(oc4.result()) && oc4.adjust() == null,
+                    "i1382: cancel beats adjust");
             } finally {
                 rt.shutdown();
             }
@@ -1805,6 +1920,47 @@ public final class Mc264PillarMPr4Test {
                         "i901/bs: malformed zero-count returns -1");
                     check(resultSlots.getItem(0).is(Items.IRON_SWORD) && cost.get() == 3,
                         "i901/bs: malformed records leave slot unchanged");
+
+                    // 6. Issue #1382: applyAnvilRenameCost (keep, 1, 0 -> ZERO_COST_ANVILS) & shouldShowAnvilCost.
+                    cost.set(39);
+                    Mc264PickupAnvil.setPendingAnvilAdjustForTest(new HostCoreRuntime.AnvilAdjust(0, -1));
+                    Mc264PickupAnvil.applyAnvilRenameCost(cost);
+                    check(cost.get() == 39 && !Mc264PickupAnvil.isZeroCostAnvil(cost),
+                        "i1382/bs: rename_cost=-1 preserves vanilla cost");
+                    Mc264PickupAnvil.setPendingAnvilAdjustForTest(new HostCoreRuntime.AnvilAdjust(-1, 1));
+                    Mc264PickupAnvil.applyAnvilRenameCost(cost);
+                    check(cost.get() == 1 && !Mc264PickupAnvil.isZeroCostAnvil(cost),
+                        "i1382/bs: rename_cost=1 overrides cost");
+                    Mc264PickupAnvil.setPendingAnvilAdjustForTest(new HostCoreRuntime.AnvilAdjust(-1, 0));
+                    Mc264PickupAnvil.applyAnvilRenameCost(cost);
+                    check(cost.get() == 0 && Mc264PickupAnvil.isZeroCostAnvil(cost),
+                        "i1382/bs: rename_cost=0 sets cost=0 and marks ZERO_COST_ANVILS");
+                    // Calling onAnvilCreateResult clears both PENDING_ANVIL_ADJUST and ZERO_COST_ANVILS.
+                    check(Mc264PickupAnvil.onAnvilCreateResult(null, null, resultSlots, cost, "") == -1,
+                        "i1382/bs: onAnvilCreateResult null player passes");
+                    check(Mc264PickupAnvil.activeAnvilLimit() == 40 && !Mc264PickupAnvil.isZeroCostAnvil(cost),
+                        "i1382/bs: onAnvilCreateResult clears pending adjust and ZERO_COST_ANVILS");
+
+                    // shouldShowAnvilCost with a real 3-slot AbstractContainerMenu.
+                    net.minecraft.world.SimpleContainer sc3 = new net.minecraft.world.SimpleContainer(3);
+                    net.minecraft.world.inventory.AbstractContainerMenu stubMenu =
+                        new net.minecraft.world.inventory.AbstractContainerMenu(null, 99) {
+                            {
+                                var sec = net.minecraft.world.inventory.Slot.Section.SECOND_INPUT;
+                                addSlot(new net.minecraft.world.inventory.Slot(sc3, 0, 0, 0, sec));
+                                addSlot(new net.minecraft.world.inventory.Slot(sc3, 1, 0, 0, sec));
+                                addSlot(new net.minecraft.world.inventory.Slot(sc3, 2, 0, 0, sec));
+                            }
+                            @Override public ItemStack quickMoveStack(net.minecraft.world.entity.player.Player p, int i) { return ItemStack.EMPTY; }
+                            @Override public boolean stillValid(net.minecraft.world.entity.player.Player p) { return true; }
+                        };
+                    check(!Mc264PickupAnvil.shouldShowAnvilCost(false, stubMenu),
+                        "i1382/bs: empty slot 2 keeps Too Expensive in survival");
+                    check(Mc264PickupAnvil.shouldShowAnvilCost(true, stubMenu),
+                        "i1382/bs: creative returns true even when slot 2 empty");
+                    sc3.setItem(2, new ItemStack(Items.DIAMOND_SWORD));
+                    check(Mc264PickupAnvil.shouldShowAnvilCost(false, stubMenu),
+                        "i1382/bs: populated slot 2 shows actual cost in survival");
                 } finally {
                     rt.shutdown();
                 }

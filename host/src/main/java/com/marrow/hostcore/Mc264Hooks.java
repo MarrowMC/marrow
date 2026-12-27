@@ -5670,7 +5670,9 @@ public final class Mc264Hooks {
                 List.of(),
                 resolver
             );
-            return next != null ? next : patched;
+            byte[] cur = next != null ? next : patched;
+            byte[] screenNext = patchAnvilScreen(cur != null ? cur : classBytes, resolver);
+            return screenNext != null ? screenNext : cur;
         }
         if (!dedicatedServer && CLS_HUD.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;
@@ -6370,8 +6372,13 @@ public final class Mc264Hooks {
         var mtdSetItem = java.lang.constant.MethodTypeDesc.ofDescriptor("(ILnet/minecraft/world/item/ItemStack;)V");
         var mtdSetInt = java.lang.constant.MethodTypeDesc.ofDescriptor("(I)V");
         var mtdVoid = java.lang.constant.MethodTypeDesc.ofDescriptor("()V");
+        var mtdGetInt = java.lang.constant.MethodTypeDesc.ofDescriptor("()I");
+        var mtdApplyRename = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/world/inventory/DataSlot;)V");
         var mtdValidate = java.lang.constant.MethodTypeDesc.ofDescriptor(
             "(Ljava/lang/String;Lnet/minecraft/world/inventory/AnvilMenu;)Ljava/lang/String;");
+        int[] renameHits = { 0 };
+        int[] limitHits = { 0 };
         var createResultXform = java.lang.classfile.ClassTransform.transformingMethodBodies(
             mm -> "createResult".equals(mm.methodName().stringValue())
                 && "()V".equals(mm.methodType().stringValue()),
@@ -6429,8 +6436,52 @@ public final class Mc264Hooks {
                         .pop();
                 }
 
+                private boolean prevWasIconst1;
+                private boolean prevWasDataSlotGet;
+                private boolean sawOnlyRenamingTrue;
+
                 @Override
                 public void accept(java.lang.classfile.CodeBuilder cb, java.lang.classfile.CodeElement ce) {
+                    if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                        && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                        && CLS_ANVIL_MENU.equals(fi.owner().asInternalName())
+                        && "onlyRenaming".equals(fi.name().stringValue())
+                        && prevWasIconst1) {
+                        cb.with(ce);
+                        cb.aload(0)
+                            .getfield(cdSelf, "cost", cdDataSlot)
+                            .invokestatic(cdPickupAnvil, "applyAnvilRenameCost", mtdApplyRename);
+                        sawOnlyRenamingTrue = true;
+                        renameHits[0]++;
+                        prevWasIconst1 = false;
+                        prevWasDataSlotGet = false;
+                        return;
+                    }
+                    if (sawOnlyRenamingTrue
+                        && prevWasDataSlotGet
+                        && ce instanceof java.lang.classfile.instruction.ConstantInstruction.ArgumentConstantInstruction ci
+                        && ci.opcode() == java.lang.classfile.Opcode.BIPUSH
+                        && Integer.valueOf(40).equals(ci.constantValue())) {
+                        cb.invokestatic(cdPickupAnvil, "activeAnvilLimit", mtdGetInt);
+                        limitHits[0]++;
+                        prevWasIconst1 = false;
+                        prevWasDataSlotGet = false;
+                        return;
+                    }
+                    if (ce instanceof java.lang.classfile.instruction.ReturnInstruction) {
+                        cb.invokestatic(cdPickupAnvil, "clearActiveAnvilAdjust", mtdVoid);
+                        cb.with(ce);
+                        prevWasIconst1 = false;
+                        prevWasDataSlotGet = false;
+                        return;
+                    }
+                    if (ce instanceof java.lang.classfile.Instruction ins) {
+                        prevWasIconst1 = ins.opcode() == java.lang.classfile.Opcode.ICONST_1;
+                        prevWasDataSlotGet = ins instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && "net/minecraft/world/inventory/DataSlot".equals(inv.owner().asInternalName())
+                            && "get".equals(inv.name().stringValue())
+                            && "()I".equals(inv.typeSymbol().descriptorString());
+                    }
                     cb.with(ce);
                 }
             }
@@ -6467,8 +6518,59 @@ public final class Mc264Hooks {
             }
         );
         byte[] step1 = cf.transformClass(model, createResultXform);
+        if (renameHits[0] != 1 || limitHits[0] != 1) {
+            throw new IllegalStateException(
+                "AnvilMenu.createResult adjust hook mismatch: renameHits=" + renameHits[0]
+                    + " limitHits=" + limitHits[0]);
+        }
         byte[] step2 = cf.transformClass(cf.parse(step1), setItemNameXform);
         return cf.transformClass(cf.parse(step2), mayPickupXform);
+    }
+
+    /**
+     * Client-only patch on {@code AnvilScreen.extractLabels(GuiGraphicsExtractor)} so that when
+     * {@code cost >= 40} and result slot {@code 2} holds an item, the client shows the actual
+     * {@code container.repair.cost} instead of {@code TOO_EXPENSIVE_TEXT}. Empty result slots keep
+     * vanilla "Too Expensive!".
+     */
+    static byte[] patchAnvilScreen(byte[] classBytes, ClassHierarchyResolver resolver) {
+        String desc = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V";
+        if (methodCalls(classBytes, "extractLabels", desc, PICKUP_ANVIL, "shouldShowAnvilCost")) {
+            return null;
+        }
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        java.lang.classfile.ClassFile cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        java.lang.classfile.ClassModel model = cf.parse(classBytes);
+        requireMethod(model, "extractLabels", desc);
+        var cdSelf = java.lang.constant.ClassDesc.ofInternalName(CLS_ANVIL_SCREEN);
+        var cdMenu = java.lang.constant.ClassDesc.ofInternalName("net/minecraft/world/inventory/AbstractContainerMenu");
+        var cdPickupAnvil = java.lang.constant.ClassDesc.ofInternalName(PICKUP_ANVIL);
+        var mtdShowCost = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(ZLnet/minecraft/world/inventory/AbstractContainerMenu;)Z");
+        int[] hits = { 0 };
+        var xform = java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> "extractLabels".equals(mm.methodName().stringValue())
+                && desc.equals(mm.methodType().stringValue()),
+            (cb, ce) -> {
+                cb.with(ce);
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                    && "net/minecraft/client/player/LocalPlayer".equals(inv.owner().asInternalName())
+                    && "hasInfiniteMaterials".equals(inv.name().stringValue())
+                    && "()Z".equals(inv.typeSymbol().descriptorString())) {
+                    cb.aload(0)
+                        .getfield(cdSelf, "menu", cdMenu)
+                        .invokestatic(cdPickupAnvil, "shouldShowAnvilCost", mtdShowCost);
+                    hits[0]++;
+                }
+            }
+        );
+        byte[] out = cf.transformClass(model, xform);
+        if (hits[0] != 1) {
+            throw new IllegalStateException(
+                "AnvilScreen.extractLabels hasInfiniteMaterials hook mismatch: hits=" + hits[0]);
+        }
+        return out;
     }
 
     /**

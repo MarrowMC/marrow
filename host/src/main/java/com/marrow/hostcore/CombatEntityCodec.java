@@ -112,6 +112,25 @@ public final class CombatEntityCodec {
     /** Exact present response byte length for {@link #SYNC_OP_ENTITY_OWNER} ({@code present: u8, owner: u64} LE). */
     public static final int ENTITY_OWNER_RESP_BYTES = 9;
 
+    /** Server-only, mutating: adjust vanilla anvil cost limit and pure-rename cost during {@code .AnvilEval} (8 B -> 1 B bool). */
+    public static final int SYNC_OP_ANVIL_ADJUST = 535;
+    /** Exact request byte length for {@link #SYNC_OP_ANVIL_ADJUST} ({@code limit: i32, rename_cost: i32} LE). */
+    public static final int ANVIL_ADJUST_REQ_BYTES = 8;
+    /** Sentinel keeping the vanilla (or earlier-mod) anvil limit or pure-rename cost. */
+    public static final int ANVIL_ADJUST_KEEP = -1;
+    /** {@code limit} value removing the vanilla "Too Expensive!" cap ({@link Integer#MAX_VALUE}). */
+    public static final int ANVIL_ADJUST_NO_LIMIT = 0;
+    /** Maximum inclusive {@code limit} or {@code rename_cost} accepted by {@link #SYNC_OP_ANVIL_ADJUST}. */
+    public static final int ANVIL_ADJUST_MAX = 1_000_000;
+    /** Vanilla {@code AnvilMenu} "Too Expensive!" threshold ({@code cost >= 40}). */
+    public static final int ANVIL_ADJUST_VANILLA_LIMIT = 40;
+
+    /** Returns {@code true} when {@code (limit, renameCost)} lie in {@code [-1, 1_000_000]}. */
+    public static boolean isValidAnvilAdjust(int limit, int renameCost) {
+        return limit >= ANVIL_ADJUST_KEEP && limit <= ANVIL_ADJUST_MAX
+            && renameCost >= ANVIL_ADJUST_KEEP && renameCost <= ANVIL_ADJUST_MAX;
+    }
+
     // --- WorldRead.entity_navigation wire bounds & flags ---
     public static final int ENTITY_NAV_MAX_NODES = 128;
     public static final int ENTITY_NAV_REQ_BYTES = 12;

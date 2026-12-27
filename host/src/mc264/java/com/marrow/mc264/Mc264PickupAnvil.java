@@ -23,6 +23,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.DataSlot;
 import net.minecraft.world.inventory.ResultContainer;
 import net.minecraft.world.item.Item;
@@ -40,6 +41,8 @@ public final class Mc264PickupAnvil {
     /** Tracks server-side {@code AnvilMenu.cost} slots whose active {@code .AnvilEval} result set {@code xp_cost == 0}. */
     private static final java.util.Set<DataSlot> ZERO_COST_ANVILS =
         java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
+    /** Per-thread {@code WorldWrite.anvil_adjust} armed for the currently executing {@code AnvilMenu.createResult()}. */
+    private static final ThreadLocal<HostCoreRuntime.AnvilAdjust> PENDING_ANVIL_ADJUST = new ThreadLocal<>();
 
     /**
      * Tail filter on {@code AnvilMenu.mayPickup(Player, boolean)} allowing pickup when a custom
@@ -341,6 +344,7 @@ public final class Mc264PickupAnvil {
     public static int onAnvilCreateResult(
         Player player, Container inputSlots, ResultContainer resultSlots, DataSlot cost, String itemName
     ) {
+        PENDING_ANVIL_ADJUST.remove();
         if (cost != null) {
             ZERO_COST_ANVILS.remove(cost);
         }
@@ -372,14 +376,23 @@ public final class Mc264PickupAnvil {
             if (rh == 0L || rm == ComponentInternBridge.META_ID_INVALID) return -1;
             rc = right.getCount();
         }
-        HostCoreRuntime.AnvilEvalResult res = rt.dispatchAnvilEval(
+        HostCoreRuntime.AnvilEvalOutcome outcome = rt.dispatchAnvilEvalOutcome(
             sp.getId(), Mc264Adapter.liveEntityId(sp.getId()),
             Mc264Adapter.dimensionId(sp.level()),
             lh, lm, left.getCount(),
             rh, rm, rc,
             itemName
         );
-        return applyAnvilEvalResult(ad, res, resultSlots, cost);
+        if (outcome == null) {
+            return -1;
+        }
+        if (outcome.result() != null) {
+            return applyAnvilEvalResult(ad, outcome.result(), resultSlots, cost);
+        }
+        if (outcome.adjust() != null) {
+            PENDING_ANVIL_ADJUST.set(outcome.adjust());
+        }
+        return -1;
     }
 
     /**
@@ -420,6 +433,77 @@ public final class Mc264PickupAnvil {
 
     static boolean isZeroCostAnvil(DataSlot cost) {
         return cost != null && ZERO_COST_ANVILS.contains(cost);
+    }
+
+    /**
+     * Hook invoked immediately after {@code this.onlyRenaming = true} in
+     * {@code AnvilMenu.createResult()}. Applies an active {@code WorldWrite.anvil_adjust}
+     * pure-rename cost override (including {@code 0}, enabling pickup via
+     * {@link #filterAnvilMayPickup}).
+     */
+    public static void applyAnvilRenameCost(DataSlot cost) {
+        HostCoreRuntime.AnvilAdjust adj = PENDING_ANVIL_ADJUST.get();
+        if (adj == null || cost == null || adj.renameCost() < 0) {
+            return;
+        }
+        int rc = adj.renameCost();
+        cost.set(rc);
+        if (rc == 0) {
+            ZERO_COST_ANVILS.add(cost);
+        } else {
+            ZERO_COST_ANVILS.remove(cost);
+        }
+    }
+
+    /**
+     * Hook replacing the {@code 40} constant in {@code AnvilMenu.createResult()}'s
+     * {@code cost.get() >= 40 && !player.hasInfiniteMaterials()} check.
+     */
+    public static int activeAnvilLimit() {
+        HostCoreRuntime.AnvilAdjust adj = PENDING_ANVIL_ADJUST.get();
+        return adj != null ? adj.effectiveLimit() : CombatEntityCodec.ANVIL_ADJUST_VANILLA_LIMIT;
+    }
+
+    /** Clears any armed {@code WorldWrite.anvil_adjust} on every exit of {@code AnvilMenu.createResult()}. */
+    public static void clearActiveAnvilAdjust() {
+        PENDING_ANVIL_ADJUST.remove();
+    }
+
+    static void setPendingAnvilAdjustForTest(HostCoreRuntime.AnvilAdjust adj) {
+        if (adj == null) {
+            PENDING_ANVIL_ADJUST.remove();
+        } else {
+            PENDING_ANVIL_ADJUST.set(adj);
+        }
+    }
+
+    /**
+     * Client-hooked (dedicated-server-safe signature) predicate injected into
+     * {@code AnvilScreen.extractLabels} right after {@code LocalPlayer.hasInfiniteMaterials()}.
+     * Shows the actual {@code container.repair.cost} when {@code cost >= 40} and the result slot
+     * (index {@code 2}) holds an item, keeping vanilla "Too Expensive!" when slot 2 is empty.
+     */
+    public static boolean shouldShowAnvilCost(boolean hasInfiniteMaterials, AbstractContainerMenu menu) {
+        if (hasInfiniteMaterials) {
+            return true;
+        }
+        return menu != null && menu.slots.size() > 2 && menu.getSlot(2).hasItem();
+    }
+
+    /** Handles {@link CombatEntityCodec#SYNC_OP_ANVIL_ADJUST} (8 B -> 1 B bool). */
+    static int syncAnvilAdjust(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || out == null || inLen != CombatEntityCodec.ANVIL_ADJUST_REQ_BYTES
+            || in.length < CombatEntityCodec.ANVIL_ADJUST_REQ_BYTES || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int limit = le32(in, 0);
+        int renameCost = le32(in, 4);
+        if (!CombatEntityCodec.isValidAnvilAdjust(limit, renameCost)) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = HostCoreRuntime.setActiveAnvilAdjust(limit, renameCost) ? (byte) 1 : (byte) 0;
+        return 1;
     }
 
     /** Handles {@link CombatEntityCodec#SYNC_OP_ANVIL_SET_RESULT} (24 B -> 1 B bool). */

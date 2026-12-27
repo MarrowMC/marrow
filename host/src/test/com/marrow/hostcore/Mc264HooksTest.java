@@ -11780,6 +11780,15 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "createResult", "()V")
                                 .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilCreateResult"),
                             "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.onAnvilCreateResult");
+                        check(methodInvokes(patched, "createResult", "()V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".applyAnvilRenameCost"),
+                            "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.applyAnvilRenameCost");
+                        check(methodInvokes(patched, "createResult", "()V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".activeAnvilLimit"),
+                            "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.activeAnvilLimit");
+                        check(methodInvokes(patched, "createResult", "()V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".clearActiveAnvilAdjust"),
+                            "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.clearActiveAnvilAdjust");
                         check(methodInvokes(patched, "setItemName", "(Ljava/lang/String;)Z")
                                 .contains(Mc264Hooks.ITEM_DISPLAY + ".validateAnvilName"),
                             "patched 26.4.1 AnvilMenu.setItemName calls Mc264ItemDisplay.validateAnvilName");
@@ -11865,6 +11874,13 @@ public final class Mc264HooksTest {
                     } else if (Mc264Hooks.CLS_ANVIL_SCREEN.equals(internal)) {
                         check(ClassFile.of().parse(patched).interfaces().stream().anyMatch(ie -> Mc264Hooks.ANVIL_SCREEN_ACCESS.equals(ie.asInternalName())),
                             "patched 26.4.1 AnvilScreen implements AnvilScreenAccess");
+                        check(methodInvokes(patched, "extractLabels", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".shouldShowAnvilCost"),
+                            "patched 26.4.1 AnvilScreen.extractLabels calls Mc264PickupAnvil.shouldShowAnvilCost");
+                        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANVIL_SCREEN, true),
+                            "dedicated server does not target AnvilScreen");
+                        check(Mc264Hooks.patchAnvilScreen(patched, resolver) == null,
+                            "AnvilScreen extractLabels patch is idempotent");
                     } else if (Mc264Hooks.CLS_MERCHANT_SCREEN.equals(internal)) {
                         var msModel = ClassFile.of().parse(patched);
                         check(msModel.interfaces().stream()

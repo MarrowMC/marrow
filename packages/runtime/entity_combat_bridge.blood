@@ -127,6 +127,8 @@ pub fn rtw_trade_set_price_diff(
 }
 /// Synchronous host upcall opcode: read an entity's live owner ID (read-only, server and client).
 pub const SYNC_OP_ENTITY_OWNER: u32 = 531u32
+/// Synchronous host upcall opcode: adjust vanilla anvil cost limit and pure-rename cost during `.AnvilEval` (mutating, server-only).
+pub const SYNC_OP_ANVIL_ADJUST: u32 = 535u32
 
 priv fn rt_entity_nav_denied(b: HostBridge) -> bool {
     b.mod_cfg.remote_session
@@ -962,6 +964,23 @@ pub fn rtw_anvil_set_result(
     marrow.sim_anvil_set_result_locked(mut b.sim, result, xp_cost, material_cost)
 }
 
+/// Runtime implementation of `WorldWrite.anvil_adjust` (server-only, active `.AnvilEval`).
+@budget(max_heap_allocs: 0)
+pub fn rtw_anvil_adjust(mut b: HostBridge, limit: i32, rename_cost: i32) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || !marrow.anvil_adjust_args_valid(limit, rename_cost) {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 { return false }
+        let req: [u8; 8] = [0u8; 8]
+        if !marrow.encode_anvil_adjust_req(mut req, limit, rename_cost) { return false }
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_ANVIL_ADJUST, req, mut resp)
+        return rc == 1i32 && resp[0u64] == 1u8
+    }
+    marrow.sim_anvil_adjust_locked(mut b.sim, limit, rename_cost)
+}
+
 priv fn rt_is_wr_entity_combat_op(op: u32) -> bool {
     op == marrow.OP_WR_MATCH_COOKING
         || op == marrow.OP_WR_COMBAT_DAMAGE_EXTRA
@@ -1209,6 +1228,7 @@ priv fn rt_is_ww_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WW_TRADE_SET_PRICE_DIFF
         || op == marrow.OP_WW_FIREWORK_BURST
         || op == marrow.OP_WW_LOOT_ENTITIES
+        || op == marrow.OP_WW_ANVIL_ADJUST
 }
 
 priv fn rt_dispatch_ww_entity_combat(
@@ -1766,6 +1786,29 @@ priv fn rt_dispatch_ww_entity_combat(
             return abi_vtable.SVC_ERR_DENIED
         }
         let ok: bool = rtw_anvil_set_result(mut b_sl[0u64], sh, xp, mat)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if op == marrow.OP_WW_ANVIL_ADJUST {
+        if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64)
+                && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let .Some((limit, rename_cost)) = marrow.decode_anvil_adjust_req(in_bytes) else {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_anvil_adjust(mut b_sl[0u64], limit, rename_cost)
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }

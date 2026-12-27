@@ -371,6 +371,7 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "entity_set_custom_name routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MERGE_NBT), "entity_merge_nbt routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "entity_owner routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "anvil_adjust routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK),
             "player_set_movement_check routed to serverPolicy");
@@ -495,6 +496,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_ENTITY_SET_CUSTOM_NAME"), "entity_set_custom_name must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENTITY_MERGE_NBT"), "entity_merge_nbt must be mutating");
         check(mutatingOps.contains("SYNC_OP_FIREWORK_BURST"), "firework_burst must be mutating");
+        check(mutatingOps.contains("SYNC_OP_ANVIL_ADJUST"), "anvil_adjust must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RESERVE"), "exec_cmd_reserve must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RELEASE"), "exec_cmd_release must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_TAKE"), "exec_cmd_take must be mutating");

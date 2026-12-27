@@ -824,3 +824,103 @@ test "issue_1375_rt_trade_prices_vtable_and_gates" {
         assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op_w, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1382_anvil_adjust_vtable_gates_and_precedence" {
+    assert SYNC_OP_ANVIL_ADJUST == 535u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_ANVIL_ADJUST)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_ANVIL_ADJUST)
+
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        assert in_addr != 0u64 && out_addr != 0u64
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.world_borrowed = false
+        b0.is_headless_sim = true
+        b0.is_server_hook = true
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let ww_cap: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let op: u32 = marrow.OP_WW_ANVIL_ADJUST
+
+        let req: [u8; 8] = [0u8; 8]
+        assert marrow.encode_anvil_adjust_req(mut req, 0i32, 1i32)
+        sys.SysC.msys_mem_write(in_addr, req)
+
+        // Cap denial, short/long input, too-small output, and out-of-range args.
+        assert svc_dispatch_with_handles(ww, 0u64, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 7u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 9u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+
+        let bad_pairs: [(i32, i32); 4] = [
+            (-2i32, -1i32),
+            (-1i32, -2i32),
+            (1000001i32, 0i32),
+            (0i32, 1000001i32),
+        ]
+        for p in bad_pairs {
+            wire.put_i32_le(mut req, 0u64, p.0)
+            wire.put_i32_le(mut req, 4u64, p.1)
+            sys.SysC.msys_mem_write(in_addr, req)
+            assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        }
+
+        // Valid offline sim dispatch + merge + anvil_set_result precedence.
+        assert marrow.encode_anvil_adjust_req(mut req, 0i32, -1i32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        let resp: [u8; 1] = [0u8; 1]
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut resp)
+        assert resp[0u64] == 1u8
+        provide { RuntimeWorldWrite(bh) } {
+            assert marrow.WorldWrite.anvil_adjust(-1i32, 0i32)
+        }
+        {
+            let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b1.sim.entity_combat.last_anvil_adjust == .Some(marrow.SimAnvilAdjust { limit: 0i32, rename_cost: 0i32 })
+            rt_slot_put<HostBridge>(bh, move b1)
+        }
+        provide { RuntimeWorldWrite(bh) } {
+            assert marrow.WorldWrite.anvil_set_result(marrow.stack_handle_empty(), 0i32, 0i32)
+            assert !marrow.WorldWrite.anvil_adjust(50i32, 1i32)
+        }
+
+        // remote_session denied with SVC_ERR_DENIED.
+        {
+            let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+            b2.mod_cfg.remote_session = true
+            rt_slot_put<HostBridge>(bh, move b2)
+        }
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        provide { RuntimeWorldWrite(bh) } {
+            assert !marrow.WorldWrite.anvil_adjust(0i32, 1i32)
+        }
+
+        // Live client hook denied with SVC_ERR_DENIED; live server hook without sync_call returns 0.
+        {
+            let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+            b3.mod_cfg.remote_session = false
+            b3.world_borrowed = true
+            b3.is_headless_sim = false
+            b3.is_server_hook = false
+            rt_slot_put<HostBridge>(bh, move b3)
+        }
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let b4: HostBridge = rt_slot_take<HostBridge>(bh)
+            b4.is_server_hook = true
+            b4.host_sync_call_fn = 0u64
+            rt_slot_put<HostBridge>(bh, move b4)
+        }
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut resp)
+        assert resp[0u64] == 0u8
+    }
+}

@@ -840,7 +840,26 @@ public final class HostCoreRuntime {
             return itemHash == 0L && metaId == 0 && count == 0 && xpCost == 0 && materialCost == 0;
         }
     }
+    /**
+     * Vanilla anvil cost adjustment recorded by {@code WorldWrite.anvil_adjust} during
+     * {@link #dispatchAnvilEvalOutcome}.
+     */
+    public record AnvilAdjust(int limit, int renameCost) {
+        /** Returns the effective {@code cost >= threshold} limit for {@code AnvilMenu.createResult}. */
+        public int effectiveLimit() {
+            if (limit == CombatEntityCodec.ANVIL_ADJUST_KEEP) {
+                return CombatEntityCodec.ANVIL_ADJUST_VANILLA_LIMIT;
+            }
+            if (limit == CombatEntityCodec.ANVIL_ADJUST_NO_LIMIT) {
+                return Integer.MAX_VALUE;
+            }
+            return limit;
+        }
+    }
+    /** Combined outcome of one server-side {@code .AnvilEval} dispatch ({@code result} always beats {@code adjust}). */
+    public record AnvilEvalOutcome(AnvilEvalResult result, AnvilAdjust adjust) {}
     private static final ThreadLocal<AnvilEvalResult[]> ACTIVE_ANVIL_RESULT = new ThreadLocal<>();
+    private static final ThreadLocal<AnvilAdjust[]> ACTIVE_ANVIL_ADJUST = new ThreadLocal<>();
     /** 1-based extended hook ID for server-side {@code .ExplosionDetonate} ({@code on_explosion_detonate}). */
     public static final int EXT_HOOK_ID_EXPLOSION_DETONATE = 16;
     /** Little-endian {@code "MEX1"} magic for {@code .ExplosionDetonate} mailbox payloads (56 B). */
@@ -10967,6 +10986,27 @@ public final class HostCoreRuntime {
         long rightHash, int rightMeta, int rightCount,
         String renameText
     ) {
+        AnvilEvalOutcome oc = dispatchAnvilEvalOutcome(
+            playerId, playerActorId, dim,
+            leftHash, leftMeta, leftCount,
+            rightHash, rightMeta, rightCount,
+            renameText
+        );
+        return oc != null ? oc.result() : null;
+    }
+
+    /**
+     * Dispatches the server-side {@code .AnvilEval} extended hook ({@link #EXT_HOOK_ID_ANVIL_EVAL},
+     * {@code MAV1}, 184 B), returning either a winning {@link AnvilEvalResult} (veto or custom
+     * output), an {@link AnvilAdjust} for vanilla {@code AnvilMenu.createResult}, or {@code null}
+     * to pass to vanilla unchanged.
+     */
+    public AnvilEvalOutcome dispatchAnvilEvalOutcome(
+        int playerId, long playerActorId, int dim,
+        long leftHash, int leftMeta, int leftCount,
+        long rightHash, int rightMeta, int rightCount,
+        String renameText
+    ) {
         if (leftHash == 0L || leftCount <= 0 || shutdownDone || !initialized
             || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
             return null;
@@ -10981,6 +11021,8 @@ public final class HostCoreRuntime {
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         AnvilEvalResult[] box = new AnvilEvalResult[1];
         AnvilEvalResult[] prevBox = ACTIVE_ANVIL_RESULT.get();
+        AnvilAdjust[] adjBox = new AnvilAdjust[1];
+        AnvilAdjust[] prevAdjBox = ACTIVE_ANVIL_ADJUST.get();
         int out;
         synchronized (eventContextLock) {
             OffHeapRegion frame = this.hostFrame;
@@ -10990,6 +11032,7 @@ public final class HostCoreRuntime {
             long[] saved = new long[23];
             for (int i = 0; i < 23; i++) saved[i] = frame.getLong(base + (long) i * 8L);
             ACTIVE_ANVIL_RESULT.set(box);
+            ACTIVE_ANVIL_ADJUST.set(adjBox);
             try {
                 for (int i = 0; i < 23; i++) frame.putLong(base + (long) i * 8L, 0L);
                 frame.putInt(base, ANVIL_EVAL_MAGIC);
@@ -11010,6 +11053,8 @@ public final class HostCoreRuntime {
             } finally {
                 if (prevBox != null) ACTIVE_ANVIL_RESULT.set(prevBox);
                 else ACTIVE_ANVIL_RESULT.remove();
+                if (prevAdjBox != null) ACTIVE_ANVIL_ADJUST.set(prevAdjBox);
+                else ACTIVE_ANVIL_ADJUST.remove();
                 for (int i = 0; i < 23; i++) frame.putLong(base + (long) i * 8L, saved[i]);
             }
         }
@@ -11018,9 +11063,15 @@ public final class HostCoreRuntime {
             return null;
         }
         if ((out & HostAbi.OUT_CANCEL_EVENT) != 0) {
-            return AnvilEvalResult.VETO;
+            return new AnvilEvalOutcome(AnvilEvalResult.VETO, null);
         }
-        return box[0];
+        if (box[0] != null) {
+            return new AnvilEvalOutcome(box[0], null);
+        }
+        if (adjBox[0] != null) {
+            return new AnvilEvalOutcome(null, adjBox[0]);
+        }
+        return null;
     }
 
     /**
@@ -11103,6 +11154,35 @@ public final class HostCoreRuntime {
         if (box[0] == null || !box[0].isVeto()) {
             box[0] = res;
         }
+        return true;
+    }
+
+    /**
+     * Records a {@code WorldWrite.anvil_adjust} override for the active {@code .AnvilEval}
+     * dispatch on the current thread. Returns {@code false} outside {@code .AnvilEval}, on
+     * out-of-range arguments, or when {@link #setActiveAnvilResult} has already been called.
+     * Non-{@code -1} fields merge onto any earlier adjustment in the same dispatch.
+     */
+    public static boolean setActiveAnvilAdjust(int limit, int renameCost) {
+        if (!CombatEntityCodec.isValidAnvilAdjust(limit, renameCost)) {
+            return false;
+        }
+        AnvilAdjust[] adjBox = ACTIVE_ANVIL_ADJUST.get();
+        if (adjBox == null) {
+            return false;
+        }
+        AnvilEvalResult[] resBox = ACTIVE_ANVIL_RESULT.get();
+        if (resBox != null && resBox[0] != null) {
+            return false;
+        }
+        AnvilAdjust prev = adjBox[0];
+        int effLimit = limit != CombatEntityCodec.ANVIL_ADJUST_KEEP
+            ? limit
+            : (prev != null ? prev.limit() : CombatEntityCodec.ANVIL_ADJUST_KEEP);
+        int effRename = renameCost != CombatEntityCodec.ANVIL_ADJUST_KEEP
+            ? renameCost
+            : (prev != null ? prev.renameCost() : CombatEntityCodec.ANVIL_ADJUST_KEEP);
+        adjBox[0] = new AnvilAdjust(effLimit, effRename);
         return true;
     }
 

@@ -345,7 +345,9 @@ pub fn sim_raise_client_item_pickup(
 /// `WorldWrite.anvil_set_result(marrow.stack_handle_empty(), 0i32, 0i32)`) to veto and clear
 /// the output (`resultSlots[0] = EMPTY`, `cost = 0`, `repairItemCountCost = 0`), skipping
 /// vanilla in both Survival and Creative. A veto is sticky for the dispatch and overrides any
-/// earlier or later custom output from another mod. Omit both calls to pass to vanilla.
+/// earlier or later custom output from another mod. Call `WorldWrite.anvil_adjust(limit, rename_cost)`
+/// to let vanilla compute the result with a custom "Too Expensive!" limit and/or pure-rename cost
+/// (`anvil_set_result` and vetoes always win). Omit all calls to pass to vanilla unchanged.
 @derive(Copy)
 pub struct AnvilEvalEvent {
     /// Player using the anvil.
@@ -614,7 +616,96 @@ pub fn sim_last_anvil_result(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Op
 pub fn sim_clear_anvil_result(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.entity_combat.last_anvil_result = .None
+        st.entity_combat.last_anvil_adjust = .None
         st.event_cancelled = false
+    })
+}
+
+/// Sentinel for `WorldWrite.anvil_adjust` keeping the vanilla (or earlier-mod) value (`-1`).
+pub const ANVIL_ADJUST_KEEP: i32 = -1i32
+/// `limit` value for `WorldWrite.anvil_adjust` removing the "Too Expensive!" cap (`0` -> `Integer.MAX_VALUE`).
+pub const ANVIL_ADJUST_NO_LIMIT: i32 = 0i32
+/// Maximum inclusive `limit` or `rename_cost` accepted by `WorldWrite.anvil_adjust` (`1_000_000`).
+pub const ANVIL_ADJUST_MAX: i32 = 1000000i32
+/// Vanilla `AnvilMenu` "Too Expensive!" threshold (`cost >= 40` clears the result in Survival).
+pub const ANVIL_ADJUST_VANILLA_LIMIT: i32 = 40i32
+/// Wire byte length of an `OP_WW_ANVIL_ADJUST` request (`limit: i32`, `rename_cost: i32` LE).
+pub const ANVIL_ADJUST_REQ_WIRE_BYTES: u64 = 8u64
+
+/// Simulated `WorldWrite.anvil_adjust` record for the active `.AnvilEval` dispatch.
+@derive(Copy, Eq)
+pub struct SimAnvilAdjust {
+    /// "Too Expensive!" threshold (`-1` = keep vanilla `40`, `0` = no limit, `1..=1_000_000` = `cost >= limit` blocked).
+    pub limit: i32
+    /// Pure-rename XP level cost override (`-1` = keep vanilla, `0..=1_000_000` = override cost).
+    pub rename_cost: i32
+}
+
+/// Returns `true` when `(limit, rename_cost)` are both within `[-1, ANVIL_ADJUST_MAX]`.
+@budget(max_heap_allocs: 0)
+pub fn anvil_adjust_args_valid(limit: i32, rename_cost: i32) -> bool {
+    limit >= ANVIL_ADJUST_KEEP && limit <= ANVIL_ADJUST_MAX
+        && rename_cost >= ANVIL_ADJUST_KEEP && rename_cost <= ANVIL_ADJUST_MAX
+}
+
+/// Encodes a validated `OP_WW_ANVIL_ADJUST` request (`8` B LE) into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_anvil_adjust_req(mut dst: [u8], limit: i32, rename_cost: i32) -> bool {
+    if dst.len() < ANVIL_ADJUST_REQ_WIRE_BYTES || !anvil_adjust_args_valid(limit, rename_cost) {
+        return false
+    }
+    wire.put_i32_le(mut dst, 0u64, limit)
+    wire.put_i32_le(mut dst, 4u64, rename_cost)
+    true
+}
+
+/// Decodes and validates an `OP_WW_ANVIL_ADJUST` request (`8` B LE).
+@budget(max_heap_allocs: 0)
+pub fn decode_anvil_adjust_req(raw: [u8]) -> Option<(i32, i32)> {
+    if raw.len() != ANVIL_ADJUST_REQ_WIRE_BYTES {
+        return .None
+    }
+    let limit: i32 = wire.get_i32_le(raw, 0u64)
+    let rename_cost: i32 = wire.get_i32_le(raw, 4u64)
+    if !anvil_adjust_args_valid(limit, rename_cost) {
+        return .None
+    }
+    .Some((limit, rename_cost))
+}
+
+/// Locked `SimHost` handler for `WorldWrite.anvil_adjust`.
+///
+/// Matches live host precedence: returns `false` on out-of-range arguments or when
+/// `anvil_set_result` / `Core.cancel_event()` has already claimed the dispatch. Merges
+/// non-`-1` fields onto any earlier `anvil_adjust` in the same dispatch.
+@budget(max_heap_allocs: 0)
+pub fn sim_anvil_adjust_locked(mut st: SimState, limit: i32, rename_cost: i32) -> bool {
+    if !anvil_adjust_args_valid(limit, rename_cost) {
+        return false
+    }
+    if st.event_cancelled || st.entity_combat.last_anvil_result is .Some(_) {
+        return false
+    }
+    let prev: SimAnvilAdjust = match st.entity_combat.last_anvil_adjust {
+        .Some(p) => p,
+        .None => SimAnvilAdjust { limit: ANVIL_ADJUST_KEEP, rename_cost: ANVIL_ADJUST_KEEP },
+    }
+    st.entity_combat.last_anvil_adjust = .Some(SimAnvilAdjust {
+        limit: if limit != ANVIL_ADJUST_KEEP { limit } else { prev.limit },
+        rename_cost: if rename_cost != ANVIL_ADJUST_KEEP { rename_cost } else { prev.rename_cost },
+    })
+    true
+}
+
+/// Returns the effective simulated `WorldWrite.anvil_adjust` for the active `.AnvilEval`
+/// dispatch, or `.None` when none was recorded or when `anvil_set_result` /
+/// `Core.cancel_event()` overrode vanilla evaluation.
+pub fn sim_last_anvil_adjust(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<SimAnvilAdjust> {
+    std.sync.Shared.with_mutex<SimState, Option<SimAnvilAdjust>>(s, |mut st: SimState| -> Option<SimAnvilAdjust> {
+        if st.event_cancelled || st.entity_combat.last_anvil_result is .Some(_) {
+            return .None
+        }
+        st.entity_combat.last_anvil_adjust
     })
 }
 

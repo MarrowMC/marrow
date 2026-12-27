@@ -18513,7 +18513,27 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-833.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB13FE775ED372B54L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1402: prior 833-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 208, "i1418: at least 208 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-837.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2707C4C0571BC7D2L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1382: prior 837-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-838.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x552B3AAE462F4064L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1382: prior 838-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 210, "i1382: at least 210 compatible ABI v4 hashes");
+        checkEq(535, CombatEntityCodec.SYNC_OP_ANVIL_ADJUST, "i1382: SYNC_OP_ANVIL_ADJUST == 535");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "i1382: 535 in range");
+        checkEq(8, CombatEntityCodec.ANVIL_ADJUST_REQ_BYTES, "i1382: req == 8");
+        checkEq(-1, CombatEntityCodec.ANVIL_ADJUST_KEEP, "i1382: KEEP == -1");
+        checkEq(0, CombatEntityCodec.ANVIL_ADJUST_NO_LIMIT, "i1382: NO_LIMIT == 0");
+        checkEq(1_000_000, CombatEntityCodec.ANVIL_ADJUST_MAX, "i1382: MAX == 1_000_000");
+        checkEq(40, CombatEntityCodec.ANVIL_ADJUST_VANILLA_LIMIT, "i1382: VANILLA_LIMIT == 40");
+        checkEq(535, CombatEntityCodec.SYNC_OP_ANVIL_ADJUST, "i1382: SYNC_OP_ANVIL_ADJUST == 535");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "i1382: 535 in range");
+        checkEq(8, CombatEntityCodec.ANVIL_ADJUST_REQ_BYTES, "i1382: req == 8");
+        checkEq(-1, CombatEntityCodec.ANVIL_ADJUST_KEEP, "i1382: KEEP == -1");
+        checkEq(0, CombatEntityCodec.ANVIL_ADJUST_NO_LIMIT, "i1382: NO_LIMIT == 0");
+        checkEq(1_000_000, CombatEntityCodec.ANVIL_ADJUST_MAX, "i1382: MAX == 1_000_000");
+        checkEq(40, CombatEntityCodec.ANVIL_ADJUST_VANILLA_LIMIT, "i1382: VANILLA_LIMIT == 40");
         checkEq(901, ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE, "i1374: SYNC_OP_SET_ITEM_MERGE_RULE == 901");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE), "i1374: 901 in range");
         checkEq(16, ServerPolicyCodec.ITEM_MERGE_RULE_SDK_REQ_BYTES, "i1374: sdk req == 16");

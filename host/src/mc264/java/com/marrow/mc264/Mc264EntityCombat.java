@@ -158,6 +158,14 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_ENTITY_OWNER) {
             return Mc264EntityInspect.syncEntityOwner(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_ANVIL_ADJUST) {
+            if (srv != null && !srv.isSameThread()) {
+                if (out == null || outCap < 1 || out.length < 1) return -1;
+                out[0] = 0;
+                return 1;
+            }
+            return Mc264PickupAnvil.syncAnvilAdjust(in, inLen, out, outCap);
+        }
         return -3;
     }
 

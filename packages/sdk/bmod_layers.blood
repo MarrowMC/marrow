@@ -12024,6 +12024,14 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_i32_le(mut req, 20u64, material_cost)
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ANVIL_SET_RESULT, req)
     }
+    fn anvil_adjust(limit: i32, rename_cost: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !anvil_adjust_args_valid(limit, rename_cost) {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_anvil_adjust_req(mut req, limit, rename_cost) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ANVIL_ADJUST, req)
+    }
     fn trade_set_price_diff(index: u32, diff: i32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         let req: [u8; 8] = [0u8; 8]

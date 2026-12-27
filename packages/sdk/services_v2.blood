@@ -7335,6 +7335,26 @@ pub shareable service WorldWrite {
     /// output (`cost = 0`, `repairItemCountCost = 0`); a veto is sticky and beats any non-empty
     /// override in the same dispatch. Other empty, zero-count, or non-zero-cost empty tuples return `false`.
     fn anvil_set_result(result: StackHandle, xp_cost: i32, material_cost: i32) -> bool
+    /// Adjusts vanilla `AnvilMenu.createResult` for the active server-side `.AnvilEval` dispatch
+    /// without replacing vanilla enchantment merging, repair, or prior-work math.
+    ///
+    /// - `limit`: `-1` (`ANVIL_ADJUST_KEEP`) keeps vanilla `40`, `0` (`ANVIL_ADJUST_NO_LIMIT`)
+    ///   removes the cap (`Integer.MAX_VALUE`), and `1..=1_000_000` sets a custom "Too Expensive!"
+    ///   threshold matching vanilla's `cost >= limit` check in Survival (for example `40` allows up
+    ///   to `39` levels).
+    /// - `rename_cost`: `-1` keeps vanilla's pure-rename cost (including its `>= 40 -> 39` clamp);
+    ///   `0..=1_000_000` overrides the total XP level cost when the operation is a pure rename
+    ///   (`0` is allowed and enables free pickup through Marrow's `AnvilMenu.mayPickup` filter).
+    ///
+    /// Multiple calls in the same dispatch merge non-`-1` fields (last write wins per field).
+    /// Returns `false` outside `.AnvilEval`, on client/remote sessions, for values outside
+    /// `-1..=1_000_000`, or when `anvil_set_result` / `Core.cancel_event()` already claimed the
+    /// dispatch (a later `anvil_set_result` or veto in the same dispatch also wins). Marrow clients
+    /// show the actual cost instead of "Too Expensive!" when `cost >= 40` and the result slot is
+    /// populated; note that vanilla's `ClientboundContainerSetDataPacket` syncs `DataSlot` values
+    /// as a signed 16-bit `short`, so displayed costs above `32767` wrap on the wire while the
+    /// server enforces the full `i32` cost.
+    fn anvil_adjust(limit: i32, rename_cost: i32) -> bool
     /// Sets `MerchantOffer.specialPriceDiff` for offer `index` during the active `.TradePrices`
     /// (`on_trade_prices`) dispatch, clamped via `clamp_trade_price_diff` so the modified cost
     /// stays within `1..=max_stack_size` without 32-bit overflow.

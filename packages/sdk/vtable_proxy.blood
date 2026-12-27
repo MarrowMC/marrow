@@ -11390,6 +11390,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_anvil_set_result_locked(mut st, result, xp_cost, material_cost)
         })
     }
+    fn anvil_adjust(limit: i32, rename_cost: i32) -> bool {
+        if !anvil_adjust_args_valid(limit, rename_cost) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_anvil_adjust_locked(mut st, limit, rename_cost)
+        })
+    }
     fn trade_set_price_diff(index: u32, diff: i32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }

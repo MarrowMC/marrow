@@ -8894,6 +8894,12 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_anvil_set_result(mut b_sl[0u64], result, xp_cost, material_cost)
     }
+    fn anvil_adjust(limit: i32, rename_cost: i32) -> bool {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_anvil_adjust(mut b_sl[0u64], limit, rename_cost)
+    }
     fn trade_set_price_diff(index: u32, diff: i32) -> bool {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
