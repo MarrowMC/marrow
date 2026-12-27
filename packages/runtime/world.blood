@@ -9392,6 +9392,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_anvil_adjust(mut b_sl[0u64], limit, rename_cost)
     }
+    fn player_consume_stack(player_id: u32, item_hash: u64, meta_id: u32) -> Option<marrow.StackHandle> {
+        if h == 0u64 || !marrow.player_consume_stack_args_valid(player_id, item_hash, meta_id) { return .None }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_player_consume_stack(mut b_sl[0u64], player_id, item_hash, meta_id)
+    }
     fn anvil_set_consume(left: i32, right: i32) -> bool {
         if h == 0u64 || !marrow.anvil_set_consume_args_valid(left, right) { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

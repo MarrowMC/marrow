@@ -2669,6 +2669,151 @@ public final class Mc264ItemComponentsTest {
                     serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
                 }
 
+
+                // 10c. #1928: WorldWrite.player_consume_stack (detached count-1, guard, remainder, cap, reset).
+                {
+                    byte[] req16 = new byte[16];
+                    byte[] out25 = new byte[25];
+                    checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                        Mc264ItemComponents.syncPlayerConsumeStack(ad, req16, 15, out25, 25), "i1928: short req");
+                    checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+                        Mc264ItemComponents.syncPlayerConsumeStack(ad, req16, 16, out25, 24), "i1928: short out");
+                    checkEq(25, Mc264ItemComponents.syncPlayerConsumeStack(null, req16, 16, out25, 25), "i1928: null ad");
+                    checkEq((byte) 0, out25[0], "i1928: null ad ok=0");
+                    checkEq(25, Mc264ItemComponents.syncPlayerConsumeStack(ad, req16, 16, out25, 25), "i1928: zero args");
+                    checkEq((byte) 0, out25[0], "i1928: zero args ok=0");
+
+                    // Verify 26.4.1 vanilla consumables all carry DataComponents.CONSUMABLE.
+                    for (Item vi : new Item[] {
+                        Items.APPLE, Items.POTION, Items.MILK_BUCKET, Items.HONEY_BOTTLE,
+                        Items.OMINOUS_BOTTLE, Items.SUSPICIOUS_STEW, Items.CHORUS_FRUIT
+                    }) {
+                        check(new ItemStack(vi, 1).get(DataComponents.CONSUMABLE) != null,
+                            "i1928: vanilla consumable has CONSUMABLE: " + vi);
+                    }
+                    // Verify UseRemainder returns remainder directly when count==1 shrinks to empty.
+                    net.minecraft.world.item.component.UseRemainder potRem =
+                        new ItemStack(Items.POTION, 1).get(DataComponents.USE_REMAINDER);
+                    check(potRem != null, "i1928: potion has USE_REMAINDER");
+                    int[] extraCalls = { 0 };
+                    ItemStack conv = potRem.convertIntoRemainder(ItemStack.EMPTY, 1, false, st -> extraCalls[0]++);
+                    check(conv.is(Items.GLASS_BOTTLE) && extraCalls[0] == 0,
+                        "i1928: UseRemainder returns bottle directly without touching inventory");
+
+                    // Register a consumable probe whose finishUsingItem returns a patched bottle or EMPTY.
+                    int[] probeCalls = { 0 };
+                    boolean[] returnEmpty = { false };
+                    boolean[] returnPatched = { true };
+                    ResourceKey<Item> cKey = ResourceKey.create(Registries.ITEM, Identifier.parse("marrowtest:consume_probe"));
+                    Item cProbe = Registry.register(
+                        BuiltInRegistries.ITEM, cKey,
+                        new Item(new Item.Properties().setId(cKey).stacksTo(16)) {
+                            @Override
+                            public ItemStack finishUsingItem(ItemStack st, Level lvl, LivingEntity ent) {
+                                probeCalls[0]++;
+                                if (returnEmpty[0]) return ItemStack.EMPTY;
+                                ItemStack b = new ItemStack(Items.GLASS_BOTTLE, 1);
+                                if (returnPatched[0]) {
+                                    b.set(DataComponents.CUSTOM_DATA, CustomData.of(patchTag));
+                                }
+                                return b;
+                            }
+                        });
+                    DataComponentMap cMap = DataComponentMap.builder()
+                        .addAll(stack64)
+                        .set(DataComponents.CONSUMABLE, net.minecraft.world.item.component.Consumable.builder().build())
+                        .build();
+                    BuiltInRegistries.ITEM.getOrThrow(cKey).bindComponents(cMap);
+                    long cHash = Xxh64.hash("marrowtest:consume_probe");
+                    long bottleHash = Xxh64.hash("minecraft:glass_bottle");
+                    long airHash = Xxh64.hash("minecraft:air");
+                    long appleHash = Xxh64.hash("minecraft:apple");
+
+                    setField(serverPlayer, Player.class, "foodData", new net.minecraft.world.food.FoodData());
+                    boolean[] sawGuardInFinish = { false };
+                    boolean[] reentrantAllowed = { true };
+                    Runnable prevDisp = onDispatch[0];
+                    onDispatch[0] = () -> {
+                        int fl = fr.getInt(HostAbi.HF_INTERACT_FLAGS);
+                        events.add(new long[] {
+                            fr.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR),
+                            fr.getLong(HostAbi.HF_COMBAT_LOOT_HASH),
+                            fr.getInt(HostAbi.HF_HELD_STACK + 8L),
+                            probeCalls[0],
+                            fr.getInt(HostAbi.HF_HELD_STACK + 12L),
+                            fl,
+                        });
+                        if ((fl & HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE) != 0) {
+                            sawGuardInFinish[0] = Mc264ItemComponents.isConsumeGuardActive(serverPlayer.getId());
+                            byte[] tmpOut = new byte[25];
+                            reentrantAllowed[0] = Mc264ItemComponents.consumeStackForPlayer(
+                                ad, null, serverPlayer, cHash, 0, tmpOut);
+                        }
+                    };
+                    try {
+                        Mc264ServerPolicy.reset();
+                        events.clear();
+                        serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+
+                        // Refusals: air, unknown hash, invalid/unknown meta, non-consumable, full-hunger apple.
+                        check(!Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, airHash, 0, out25), "i1928: air refused");
+                        check(!Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, 0xDEAD_BEEFL, 0, out25), "i1928: unknown refused");
+                        check(!Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, cHash, ComponentInternBridge.META_ID_INVALID, out25), "i1928: invalid meta refused");
+                        check(!Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, cHash, 0x7FFF_0001, out25), "i1928: unknown meta refused");
+                        check(!Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, drinkHash, 0, out25), "i1928: non-consumable refused");
+                        check(!Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, appleHash, 0, out25), "i1928: full-hunger apple refused");
+                        checkEq(0, probeCalls[0], "i1928: no probe call on refusals");
+
+                        // Happy path with patched remainder + EV_FLAG_ITEM_FINISH_USE + re-entrancy refusal.
+                        check(Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, cHash, 0, out25), "i1928: consume ok");
+                        checkEq((byte) 1, out25[0], "i1928: ok=1");
+                        checkEq(bottleHash, com.marrow.hostcore.HostCallCodec.getLe64(out25, 1), "i1928: rem hash");
+                        checkEq(1L, com.marrow.hostcore.HostCallCodec.getLe64(out25, 9), "i1928: rem count");
+                        check(com.marrow.hostcore.HostCallCodec.getLe64(out25, 17) != 0L, "i1928: rem meta interned");
+                        check(serverPlayer.getItemInHand(InteractionHand.MAIN_HAND).isEmpty(), "i1928: hand untouched");
+                        checkEq(1, events.size(), "i1928: FINISH_USE fired");
+                        checkEq(cHash, events.get(0)[1], "i1928: FINISH_USE itemHash");
+                        checkEq(1L, events.get(0)[2], "i1928: FINISH_USE count=1");
+                        check(sawGuardInFinish[0], "i1928: guard active during FINISH_USE");
+                        check(!reentrantAllowed[0], "i1928: re-entrant consume refused");
+                        check(!Mc264ItemComponents.isConsumeGuardActive(serverPlayer.getId()), "i1928: guard cleared after");
+
+                        // Happy path with empty remainder (ok=1, key=0, amount=0).
+                        returnEmpty[0] = true;
+                        check(Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, cHash, 0, out25), "i1928: empty rem ok");
+                        checkEq((byte) 1, out25[0], "i1928: empty rem ok=1");
+                        checkEq(0L, com.marrow.hostcore.HostCallCodec.getLe64(out25, 1), "i1928: empty rem key=0");
+                        checkEq(0L, com.marrow.hostcore.HostCallCodec.getLe64(out25, 9), "i1928: empty rem amount=0");
+
+                        // onFinishUsingItem also holds the guard against player_consume_stack.
+                        sawGuardInFinish[0] = false;
+                        reentrantAllowed[0] = true;
+                        Mc264ItemComponents.onFinishUsingItem(new ItemStack(drinkProbe, 1), serverLevel, serverPlayer);
+                        check(sawGuardInFinish[0] && !reentrantAllowed[0], "i1928: onFinishUsingItem blocks re-entry");
+                        check(!Mc264ItemComponents.isConsumeGuardActive(serverPlayer.getId()), "i1928: guard cleared after onFinishUsingItem");
+
+                        // Per-tick cap (2 already used this tick -> 62 more allowed, 65th refused).
+                        for (int k = 0; k < 62; k++) {
+                            check(Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, cHash, 0, out25), "i1928: budget " + k);
+                        }
+                        check(!Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, cHash, 0, out25), "i1928: 65th refused");
+                        Mc264ServerPolicy.reset();
+                        check(Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, cHash, 0, out25), "i1928: reset restores budget");
+
+                        // Removed player refused.
+                        setField(serverPlayer, Entity.class, "removalReason", Entity.RemovalReason.DISCARDED);
+                        try {
+                            check(!Mc264ItemComponents.consumeStackForPlayer(ad, null, serverPlayer, cHash, 0, out25), "i1928: removed refused");
+                        } finally {
+                            setField(serverPlayer, Entity.class, "removalReason", null);
+                        }
+                    } finally {
+                        Mc264ServerPolicy.reset();
+                        onDispatch[0] = prevDisp;
+                        serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+                    }
+                }
+
                 // 11. ThreadLocal cleanup on exceptions (onCraftedBy, onQuickCraft, dispatch).
                 throwInCraft[0] = true;
                 try {

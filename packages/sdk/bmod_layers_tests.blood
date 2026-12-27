@@ -2444,6 +2444,16 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x08FFu32 => {
+            let .Some((_pid, ih, _mid)) = decode_player_consume_stack_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let rem: StackHandle = if ih == prim.id_hash_full("minecraft:potion") {
+                StackHandle { key: resource.key_from_bits(prim.id_hash_full("minecraft:glass_bottle")), amount: 1i64, aux_val: 9u64 }
+            } else {
+                stack_handle_empty()
+            }
+            let _ = encode_player_consume_stack_resp(mut out, .Some(rem))
+            mock_finish(lm, PLAYER_CONSUME_STACK_RESP_BYTES)
+        },
         0x08FEu32 => {
             if decode_anvil_set_consume_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, true)
@@ -14796,4 +14806,89 @@ test "issue_1931_bmod_entity_query_infos_wire_and_gates" {
             assert mock_call_count(s) == before
         }
     }
+}
+
+test "issue_1928_bmod_and_sim_player_consume_stack" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let potion_h: u64 = prim.id_hash_full("minecraft:potion")
+    let bottle_h: u64 = prim.id_hash_full("minecraft:glass_bottle")
+    let apple_h: u64 = prim.id_hash_full("minecraft:apple")
+    let stone_h: u64 = prim.id_hash_full("minecraft:stone")
+
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            let r1: Option<StackHandle> = WorldWrite.player_consume_stack(7u32, potion_h, 3u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_CONSUME_STACK)
+            assert decode_player_consume_stack_req(mock_last_req(s).view_of()) == .Some((7u32, potion_h, 3u32))
+            let .Some(sh1) = r1 else { assert false; return }
+            assert sh1.key.bits == bottle_h && sh1.amount == 1i64 && sh1.aux_val == 9u64
+            let r2: Option<StackHandle> = WorldWrite.player_consume_stack(7u32, apple_h, 0u32)
+            let .Some(sh2) = r2 else { assert false; return }
+            assert stack_handle_is_empty(sh2)
+            let before: u64 = mock_call_count(s)
+            assert WorldWrite.player_consume_stack(0u32, potion_h, 0u32) is .None
+            assert WorldWrite.player_consume_stack(7u32, 0u64, 0u32) is .None
+            assert WorldWrite.player_consume_stack(7u32, potion_h, META_ID_INVALID) is .None
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert WorldWrite.player_consume_stack(7u32, potion_h, 0u32) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+
+    // Codec round-trip for .None, .Some(empty), and .Some(non-empty).
+    let buf: [u8; 25] = [0u8; 25]
+    assert encode_player_consume_stack_resp(mut buf, .None)
+    assert decode_player_consume_stack_resp(buf) is .None
+    assert encode_player_consume_stack_resp(mut buf, .Some(stack_handle_empty()))
+    let .Some(emp) = decode_player_consume_stack_resp(buf) else { assert false; return }
+    assert stack_handle_is_empty(emp)
+
+    // SimHost parity: food check, full hunger, remainder, re-entrancy guard, dead player.
+    let sim = sim_new()
+    defer std.sync.Shared.release_mutex(move sim)
+    let pid: u32 = 5u32
+    let _eid = sim_add_player(sim, pid, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let vit: PlayerVitals = spo_default_vitals(20.0f32, 20.0f32)
+    vit.food = 20u32
+    sim_set_player_vitals(sim, pid, .Some(vit))
+
+    let drink_info: ItemFoodInfo = item_food_info_empty()
+    drink_info.flags = FOOD_FLAG_HAS_CONSUMABLE
+    drink_info.use_remainder_hash = bottle_h
+    sim_set_item_food(sim, potion_h, 0u32, drink_info, [])
+
+    let apple_info: ItemFoodInfo = item_food_info_empty()
+    apple_info.flags = FOOD_FLAG_HAS_CONSUMABLE | FOOD_FLAG_HAS_FOOD
+    apple_info.nutrition = 4i32
+    apple_info.saturation = 2.4f32
+    sim_set_item_food(sim, apple_h, 0u32, apple_info, [])
+
+    let custom_rem: StackHandle = StackHandle { key: resource.key_from_bits(bottle_h), amount: 1i64, aux_val: 11u64 }
+    sim_set_consume_remainder(sim, potion_h, 0u32, custom_rem)
+
+    provide { marrow.WorldWrite = SimHost(sim), marrow.WorldRead = SimHost(sim) } {
+        assert WorldWrite.player_consume_stack(pid, stone_h, 0u32) is .None
+        assert WorldWrite.player_consume_stack(pid, apple_h, 0u32) is .None
+        assert WorldWrite.player_consume_stack(pid, potion_h, 0u32) == .Some(custom_rem)
+        assert WorldWrite.player_set_food(pid, 10i32, 0.0f32, 0.0f32, FOOD_MASK_FOOD)
+        let ar: Option<StackHandle> = WorldWrite.player_consume_stack(pid, apple_h, 0u32)
+        let .Some(ash) = ar else { assert false; return }
+        assert stack_handle_is_empty(ash)
+        sim_set_player_consuming(sim, pid, true)
+        assert WorldWrite.player_consume_stack(pid, potion_h, 0u32) is .None
+        sim_set_player_consuming(sim, pid, false)
+        assert WorldWrite.player_set_health(pid, 0.0f32)
+        assert WorldWrite.player_consume_stack(pid, potion_h, 0u32) is .None
+        assert WorldWrite.player_set_health(pid, 20.0f32)
+    }
+    let rec: Vec<SimConsumedStack> = sim_consumed_stacks(sim)
+    assert rec.len() == 2u64
+    assert rec[0u64].item_hash == potion_h && rec[0u64].remainder == custom_rem
+    assert rec[1u64].item_hash == apple_h && stack_handle_is_empty(rec[1u64].remainder)
 }

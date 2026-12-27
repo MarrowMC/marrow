@@ -1427,6 +1427,16 @@ pub struct SimItemCompState {
     pub comp_overrides: Vec<SimComponentOverride>
     /// Simulated open-menu `slot -> meta_id` overrides (use `MENU_SLOT_CARRIED` for carried stack).
     pub menu_meta: Map<u32, u32>
+    /// Simulated `(item_hash, meta_id)` remainder overrides for `WorldWrite.player_consume_stack`.
+    pub consume_remainders: Vec<SimConsumeRemainder>
+    /// Recorded `WorldWrite.player_consume_stack` executions.
+    pub consumed_stacks: Vec<SimConsumedStack>
+    /// Player IDs currently guarded against re-entrant `WorldWrite.player_consume_stack`.
+    pub active_consume_players: Vec<u32>
+    /// Last tick observed by the simulated per-tick `player_consume_stack` cap.
+    pub consume_budget_tick: u64
+    /// Calls consumed during `consume_budget_tick`.
+    pub consume_budget_used: u32
 }
 
 /// Returns an empty `SimItemCompState`.
@@ -1438,6 +1448,11 @@ pub fn sim_item_comp_state_new() -> SimItemCompState {
         details_for: Vec.new<SimItemDetailsKeyed>()
         comp_overrides: Vec.new<SimComponentOverride>()
         menu_meta: Map.new<u32, u32>()
+        consume_remainders: Vec.new<SimConsumeRemainder>()
+        consumed_stacks: Vec.new<SimConsumedStack>()
+        active_consume_players: Vec.new<u32>()
+        consume_budget_tick: 0xFFFF_FFFF_FFFF_FFFFu64
+        consume_budget_used: 0u32
     }
 }
 
@@ -2030,4 +2045,252 @@ priv fn bmod_call_u32_or(ctx: VtableCallCtx, svc_id: u32, op: u32, req: [u8], fa
         return fallback
     }
     wire.get_u32_le(resp, 0u64)
+}
+
+/// Exact wire size of a `WorldWrite.player_consume_stack` request (`16` bytes).
+pub const PLAYER_CONSUME_STACK_REQ_BYTES: u64 = 16u64
+/// Exact wire size of a `WorldWrite.player_consume_stack` response (`1 + 24 = 25` bytes).
+pub const PLAYER_CONSUME_STACK_RESP_BYTES: u64 = 25u64
+/// Maximum `WorldWrite.player_consume_stack` executions per server tick.
+pub const PLAYER_CONSUME_STACK_MAX_PER_TICK: u32 = 64u32
+
+/// Returns `true` when `player_consume_stack` arguments pass basic non-empty validation.
+@budget(max_heap_allocs: 0)
+pub fn player_consume_stack_args_valid(player_id: u32, item_hash: u64, meta_id: u32) -> bool {
+    player_id != 0u32 && item_hash != 0u64 && meta_id != META_ID_INVALID
+}
+
+/// Encodes a `WorldWrite.player_consume_stack` request (`16` bytes: `player_id:u32@0, item_hash:u64@4, meta_id:u32@12`).
+@budget(max_heap_allocs: 0)
+pub fn encode_player_consume_stack_req(mut out: [u8], player_id: u32, item_hash: u64, meta_id: u32) -> bool {
+    if !prim.has_range(out.len(), 0u64, PLAYER_CONSUME_STACK_REQ_BYTES)
+        || !player_consume_stack_args_valid(player_id, item_hash, meta_id)
+    {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_u64_le(mut out, 4u64, item_hash)
+    wire.put_u32_le(mut out, 12u64, meta_id)
+    true
+}
+
+/// Decodes a `WorldWrite.player_consume_stack` request (`16` bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_player_consume_stack_req(src: [u8]) -> Option<(u32, u64, u32)> {
+    if src.len() != PLAYER_CONSUME_STACK_REQ_BYTES {
+        return .None
+    }
+    let player_id: u32 = wire.get_u32_le(src, 0u64)
+    let item_hash: u64 = wire.get_u64_le(src, 4u64)
+    let meta_id: u32 = wire.get_u32_le(src, 12u64)
+    if !player_consume_stack_args_valid(player_id, item_hash, meta_id) {
+        return .None
+    }
+    .Some((player_id, item_hash, meta_id))
+}
+
+/// Encodes a `WorldWrite.player_consume_stack` response (`25` bytes: `ok:u8@0, remainder:StackHandle@1`).
+@budget(max_heap_allocs: 0)
+pub fn encode_player_consume_stack_resp(mut out: [u8], res: Option<StackHandle>) -> bool {
+    if !prim.has_range(out.len(), 0u64, PLAYER_CONSUME_STACK_RESP_BYTES) {
+        return false
+    }
+    match res {
+        .None => {
+            out[0u64] = 0u8
+            let _ = encode_stack_handle(mut out[1u64..25u64], stack_handle_empty())
+            true
+        },
+        .Some(rem) => {
+            out[0u64] = 1u8
+            encode_stack_handle(mut out[1u64..25u64], rem)
+        },
+    }
+}
+
+/// Decodes a `WorldWrite.player_consume_stack` response (`25` bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_player_consume_stack_resp(src: [u8]) -> Option<StackHandle> {
+    if !prim.has_range(src.len(), 0u64, PLAYER_CONSUME_STACK_RESP_BYTES) || src[0u64] != 1u8 {
+        return .None
+    }
+    decode_stack_handle(src[1u64..25u64])
+}
+
+/// Simulated remainder override returned by `SimHost`'s `WorldWrite.player_consume_stack`.
+@derive(Copy, Eq)
+pub struct SimConsumeRemainder {
+    /// Consumed item hash.
+    pub item_hash: u64
+    /// Consumed interned `meta_id`.
+    pub meta_id: u32
+    /// Remainder `StackHandle` returned after consuming one item.
+    pub remainder: StackHandle
+}
+
+/// Record of one accepted `WorldWrite.player_consume_stack` call in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimConsumedStack {
+    /// Target player ID.
+    pub player_id: u32
+    /// Consumed item hash.
+    pub item_hash: u64
+    /// Consumed interned `meta_id`.
+    pub meta_id: u32
+    /// Remainder `StackHandle` returned to the caller.
+    pub remainder: StackHandle
+}
+
+/// Configures the remainder `StackHandle` returned by `SimHost` when `(item_hash, meta_id)` is consumed.
+pub fn sim_set_consume_remainder(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    item_hash: u64,
+    meta_id: u32,
+    remainder: StackHandle,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.item_comp.consume_remainders.len() {
+            if st.item_comp.consume_remainders[i].item_hash == item_hash
+                && st.item_comp.consume_remainders[i].meta_id == meta_id
+            {
+                st.item_comp.consume_remainders[i].remainder = remainder
+                return
+            }
+            i += 1u64
+        }
+        st.item_comp.consume_remainders.push(SimConsumeRemainder {
+            item_hash: item_hash
+            meta_id: meta_id
+            remainder: remainder
+        })
+    })
+}
+
+/// Returns a copy of all `WorldWrite.player_consume_stack` calls accepted by `SimHost`.
+pub fn sim_consumed_stacks(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimConsumedStack> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimConsumedStack>>(s, |mut st: SimState| -> Vec<SimConsumedStack> {
+        let out: Vec<SimConsumedStack> = Vec.with_capacity<SimConsumedStack>(st.item_comp.consumed_stacks.len())
+        let i: u64 = 0u64
+        while i < st.item_comp.consumed_stacks.len() {
+            out.push(st.item_comp.consumed_stacks[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Marks `player_id` as currently inside `EV_FLAG_ITEM_BEFORE_FINISH` or `EV_FLAG_ITEM_FINISH_USE` in `SimHost`.
+pub fn sim_set_player_consuming(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+    active: bool,
+) {
+    if player_id == 0u32 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.item_comp.active_consume_players.len() {
+            if st.item_comp.active_consume_players[i] == player_id {
+                if !active {
+                    let _ = st.item_comp.active_consume_players.swap_remove(i) ?? 0u32
+                }
+                return
+            }
+            i += 1u64
+        }
+        if active {
+            st.item_comp.active_consume_players.push(player_id)
+        }
+    })
+}
+
+/// Applies simulated `WorldWrite.player_consume_stack` on a locked `SimState`.
+pub fn sim_player_consume_stack_locked(
+    mut st: SimState,
+    player_id: u32,
+    item_hash: u64,
+    meta_id: u32,
+) -> Option<StackHandle> {
+    if !player_consume_stack_args_valid(player_id, item_hash, meta_id) {
+        return .None
+    }
+    if st.item_comp.active_consume_players.contains(player_id) {
+        return .None
+    }
+    let .Some(v0) = spo_get_or_init_vitals(st, player_id) else {
+        return .None
+    }
+    if v0.health <= 0.0f32 {
+        return .None
+    }
+    let found_food: Option<ItemFoodInfo> = .None
+    let i: u64 = 0u64
+    while i < st.item_comp.foods.len() {
+        if st.item_comp.foods[i].item_hash == item_hash && st.item_comp.foods[i].meta_id == meta_id {
+            found_food = .Some(st.item_comp.foods[i].info)
+            break
+        }
+        i += 1u64
+    }
+    let .Some(info) = found_food else {
+        return .None
+    }
+    if (info.flags & FOOD_FLAG_HAS_CONSUMABLE) == 0u32 {
+        return .None
+    }
+    let has_food: bool = (info.flags & FOOD_FLAG_HAS_FOOD) != 0u32
+    let food_max: i32 = sim_player_food_max_locked(st.block_policy, player_id)
+    if has_food && (info.flags & FOOD_FLAG_CAN_ALWAYS_EAT) == 0u32 {
+        let always_eat: bool = false
+        let ei: u64 = 0u64
+        while ei < st.player_ops.player_ext.len() {
+            if st.player_ops.player_ext[ei].player_id == player_id {
+                always_eat = st.player_ops.player_ext[ei].can_always_eat
+                break
+            }
+            ei += 1u64
+        }
+        if !always_eat && v0.food.to_i32() >= food_max {
+            return .None
+        }
+    }
+    let now_tick: u64 = st.frame
+    if st.item_comp.consume_budget_tick != now_tick {
+        st.item_comp.consume_budget_tick = now_tick
+        st.item_comp.consume_budget_used = 0u32
+    }
+    if st.item_comp.consume_budget_used >= PLAYER_CONSUME_STACK_MAX_PER_TICK {
+        return .None
+    }
+    st.item_comp.consume_budget_used += 1u32
+    if has_food {
+        let v: PlayerVitals = v0
+        let nf: i64 = v.food.to_i64() + info.nutrition.to_i64()
+        let fm: i64 = food_max.to_i64()
+        v.food = if nf < 0i64 { 0u32 } else if nf > fm { food_max.to_u32() } else { nf.to_u32() }
+        v.saturation = spo_clamp_f32(v.saturation + info.saturation, 0.0f32, v.food.to_f32())
+        spo_store_vitals(mut st, player_id, v)
+    }
+    let rem: StackHandle = if info.use_remainder_hash != 0u64 {
+        StackHandle { key: resource.key_from_bits(info.use_remainder_hash), amount: 1i64, aux_val: 0u64 }
+    } else {
+        stack_handle_empty()
+    }
+    let ri: u64 = 0u64
+    while ri < st.item_comp.consume_remainders.len() {
+        if st.item_comp.consume_remainders[ri].item_hash == item_hash
+            && st.item_comp.consume_remainders[ri].meta_id == meta_id
+        {
+            rem = st.item_comp.consume_remainders[ri].remainder
+            break
+        }
+        ri += 1u64
+    }
+    st.item_comp.consumed_stacks.push(SimConsumedStack {
+        player_id: player_id
+        item_hash: item_hash
+        meta_id: meta_id
+        remainder: rem
+    })
+    .Some(rem)
 }

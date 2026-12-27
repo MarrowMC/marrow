@@ -13279,6 +13279,19 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_anvil_adjust_req(mut req, limit, rename_cost) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ANVIL_ADJUST, req)
     }
+    fn player_consume_stack(player_id: u32, item_hash: u64, meta_id: u32) -> Option<StackHandle> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !player_consume_stack_args_valid(player_id, item_hash, meta_id) {
+            return .None
+        }
+        let req: [u8; 16] = [0u8; 16]
+        if !encode_player_consume_stack_req(mut req, player_id, item_hash, meta_id) { return .None }
+        let resp: [u8; 25] = [0u8; 25]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_CONSUME_STACK, req, mut resp) else {
+            return .None
+        }
+        if n < PLAYER_CONSUME_STACK_RESP_BYTES { return .None }
+        decode_player_consume_stack_resp(resp)
+    }
     fn anvil_set_consume(left: i32, right: i32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !anvil_set_consume_args_valid(left, right) {
             return false

@@ -3,7 +3,9 @@ package com.marrow.mc264;
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.ComponentInternBridge.ComponentEntry;
 import com.marrow.hostcore.HostAbi;
+import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
+import com.marrow.hostcore.ServerPolicyCodec;
 import com.marrow.hostcore.HostQueryCodec;
 import com.marrow.hostcore.ItemDef88;
 import com.marrow.hostcore.ItemDetailsCodec;
@@ -1286,61 +1288,330 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
         if (rt == null || (rt.activeHooksMask() & HostAbi.HOOK_ITEM_ACTION) == 0L) {
             return stack.finishUsingItem(level, entity);
         }
-        InteractionHand hand = player.getUsedItemHand();
-        long itemHash = hashOfItem(stack.getItem());
-        int count = stack.getCount();
-        int metaId = ad.internItemStackMeta(stack);
-        if (Mc264ItemUses.isActive()
-            && player instanceof ServerPlayer sp
-            && !sp.isRemoved()
-            && !Mc264FakePlayer.isSyntheticPlayer(sp)
-            && Mc264ItemUses.matches(stack.getItem())) {
-            ItemStack preHandBefore = sp.getItemInHand(hand);
-            Mc264Adapter.refreshActingPlayer(sp);
-            BlockPos prePos = sp.blockPosition();
-            boolean cancelled = rt.dispatchItemUseLifecycle(
-                sp.getId(),
+        boolean enteredGuard = enterConsumeGuard(player.getId());
+        try {
+            InteractionHand hand = player.getUsedItemHand();
+            long itemHash = hashOfItem(stack.getItem());
+            int count = stack.getCount();
+            int metaId = ad.internItemStackMeta(stack);
+            if (Mc264ItemUses.isActive()
+                && player instanceof ServerPlayer sp
+                && !sp.isRemoved()
+                && !Mc264FakePlayer.isSyntheticPlayer(sp)
+                && Mc264ItemUses.matches(stack.getItem())) {
+                ItemStack preHandBefore = sp.getItemInHand(hand);
+                Mc264Adapter.refreshActingPlayer(sp);
+                BlockPos prePos = sp.blockPosition();
+                boolean cancelled = rt.dispatchItemUseLifecycle(
+                    sp.getId(),
+                    Mc264Adapter.dimensionId(level),
+                    prePos.getX(), prePos.getY(), prePos.getZ(),
+                    hand.ordinal(),
+                    sp.isShiftKeyDown(),
+                    sp.isCreative(),
+                    itemHash,
+                    count,
+                    metaId,
+                    HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH,
+                    0
+                );
+                if (cancelled) {
+                    ItemStack preHandAfter = sp.getItemInHand(hand);
+                    if (sp.inventoryMenu != null) {
+                        sp.inventoryMenu.sendAllDataToRemote();
+                    }
+                    return preHandAfter != preHandBefore ? preHandAfter : stack;
+                }
+            }
+            ItemStack result = stack.finishUsingItem(level, entity);
+            ItemStack handBefore = player.getItemInHand(hand);
+            Mc264Adapter.refreshActingPlayer(player);
+            BlockPos pos = player.blockPosition();
+            rt.dispatchItemUseLifecycle(
+                player.getId(),
                 Mc264Adapter.dimensionId(level),
-                prePos.getX(), prePos.getY(), prePos.getZ(),
+                pos.getX(), pos.getY(), pos.getZ(),
                 hand.ordinal(),
-                sp.isShiftKeyDown(),
-                sp.isCreative(),
+                player.isShiftKeyDown(),
+                player.isCreative(),
                 itemHash,
                 count,
                 metaId,
-                HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH,
+                HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE,
                 0
             );
-            if (cancelled) {
-                ItemStack preHandAfter = sp.getItemInHand(hand);
-                if (sp.inventoryMenu != null) {
-                    sp.inventoryMenu.sendAllDataToRemote();
-                }
-                return preHandAfter != preHandBefore ? preHandAfter : stack;
+            ItemStack handAfter = player.getItemInHand(hand);
+            if (handAfter != handBefore) {
+                return handAfter;
+            }
+            return result;
+        } finally {
+            if (enteredGuard) {
+                exitConsumeGuard(player.getId());
             }
         }
-        ItemStack result = stack.finishUsingItem(level, entity);
-        ItemStack handBefore = player.getItemInHand(hand);
-        Mc264Adapter.refreshActingPlayer(player);
-        BlockPos pos = player.blockPosition();
-        rt.dispatchItemUseLifecycle(
-            player.getId(),
-            Mc264Adapter.dimensionId(level),
-            pos.getX(), pos.getY(), pos.getZ(),
-            hand.ordinal(),
-            player.isShiftKeyDown(),
-            player.isCreative(),
-            itemHash,
-            count,
-            metaId,
-            HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE,
-            0
-        );
-        ItemStack handAfter = player.getItemInHand(hand);
-        if (handAfter != handBefore) {
-            return handAfter;
+    }
+
+    // -----------------------------------------------------------------------
+    // #1928: WorldWrite.player_consume_stack + per-player consume guard
+    // -----------------------------------------------------------------------
+
+    private record PendingConsumeFinish(
+        int playerId,
+        int dimId,
+        int x,
+        int y,
+        int z,
+        boolean sneaking,
+        boolean creative,
+        long itemHash,
+        int metaId
+    ) {}
+
+    private static final ThreadLocal<java.util.HashSet<Integer>> ACTIVE_CONSUME_PLAYERS =
+        ThreadLocal.withInitial(java.util.HashSet::new);
+    private static final Object CONSUME_LOCK = new Object();
+    private static final java.util.ArrayDeque<PendingConsumeFinish> PENDING_CONSUME_FINISH =
+        new java.util.ArrayDeque<>();
+    private static volatile boolean hasPendingConsumeFinish;
+    private static java.lang.ref.WeakReference<net.minecraft.server.MinecraftServer> lastConsumeServerRef;
+    private static int lastConsumeTick = Integer.MIN_VALUE;
+    private static int consumesThisTick;
+
+    static boolean enterConsumeGuard(int playerId) {
+        return ACTIVE_CONSUME_PLAYERS.get().add(Integer.valueOf(playerId));
+    }
+
+    static void exitConsumeGuard(int playerId) {
+        ACTIVE_CONSUME_PLAYERS.get().remove(Integer.valueOf(playerId));
+    }
+
+    static boolean isConsumeGuardActive(int playerId) {
+        return ACTIVE_CONSUME_PLAYERS.get().contains(Integer.valueOf(playerId));
+    }
+
+    private static boolean tryAcquireConsumeBudget(net.minecraft.server.MinecraftServer srv, int tick) {
+        synchronized (CONSUME_LOCK) {
+            net.minecraft.server.MinecraftServer prev =
+                lastConsumeServerRef != null ? lastConsumeServerRef.get() : null;
+            if (prev != srv || lastConsumeTick != tick) {
+                lastConsumeServerRef = srv != null ? new java.lang.ref.WeakReference<>(srv) : null;
+                lastConsumeTick = tick;
+                consumesThisTick = 0;
+            }
+            if (consumesThisTick >= ServerPolicyCodec.PLAYER_CONSUME_STACK_MAX_PER_TICK) {
+                return false;
+            }
+            consumesThisTick++;
+            return true;
         }
-        return result;
+    }
+
+    /** Clears queued deferred finish-use events, the per-tick consume budget, and the calling thread's guard. */
+    static void resetConsumeState() {
+        synchronized (CONSUME_LOCK) {
+            PENDING_CONSUME_FINISH.clear();
+            hasPendingConsumeFinish = false;
+            lastConsumeServerRef = null;
+            lastConsumeTick = Integer.MIN_VALUE;
+            consumesThisTick = 0;
+        }
+        ACTIVE_CONSUME_PLAYERS.get().clear();
+    }
+
+    static int pendingConsumeFinishCountForTest() {
+        synchronized (CONSUME_LOCK) {
+            return PENDING_CONSUME_FINISH.size();
+        }
+    }
+
+    private static void enqueueConsumeFinish(HostCoreRuntime rt, Mc264Adapter ad, PendingConsumeFinish ev) {
+        synchronized (CONSUME_LOCK) {
+            if (PENDING_CONSUME_FINISH.size() >= ServerPolicyCodec.PLAYER_CONSUME_FINISH_QUEUE_MAX) {
+                return;
+            }
+            PENDING_CONSUME_FINISH.addLast(ev);
+            hasPendingConsumeFinish = true;
+        }
+        if (rt.isInHostCall() || rt.isInNativeDispatch()) {
+            rt.deferPostDispatch(() -> drainDeferredConsumeFinish(ad));
+        } else {
+            drainDeferredConsumeFinish(ad);
+        }
+    }
+
+    /**
+     * Drains queued {@link HostCoreRuntime#EV_FLAG_ITEM_FINISH_USE} notifications created by
+     * {@code WorldWrite.player_consume_stack} outside any active host call or native dispatch,
+     * holding the per-player consume guard so recursive calls for the same player are refused.
+     */
+    static void drainDeferredConsumeFinish(Mc264Adapter ad) {
+        if (!hasPendingConsumeFinish || ad == null || ad.isServerStoppingOrStopped()) {
+            return;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || rt.isInHostCall() || rt.isInNativeDispatch()) {
+            return;
+        }
+        net.minecraft.server.MinecraftServer srv = ad.server();
+        if (srv != null && !srv.isSameThread()) {
+            return;
+        }
+        for (int i = 0; i < ServerPolicyCodec.PLAYER_CONSUME_FINISH_QUEUE_MAX; i++) {
+            PendingConsumeFinish ev;
+            synchronized (CONSUME_LOCK) {
+                ev = PENDING_CONSUME_FINISH.pollFirst();
+                if (PENDING_CONSUME_FINISH.isEmpty()) {
+                    hasPendingConsumeFinish = false;
+                }
+            }
+            if (ev == null) {
+                return;
+            }
+            if ((rt.activeHooksMask() & HostAbi.HOOK_ITEM_ACTION) == 0L) {
+                continue;
+            }
+            if (srv != null && srv.getPlayerList() != null) {
+                ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, ev.playerId());
+                if (sp != null && !sp.isRemoved()) {
+                    Mc264Adapter.refreshActingPlayer(sp);
+                }
+            }
+            boolean enteredGuard = enterConsumeGuard(ev.playerId());
+            try {
+                rt.dispatchItemUseLifecycle(
+                    ev.playerId(),
+                    ev.dimId(),
+                    ev.x(), ev.y(), ev.z(),
+                    InteractionHand.MAIN_HAND.ordinal(),
+                    ev.sneaking(),
+                    ev.creative(),
+                    ev.itemHash(),
+                    1,
+                    ev.metaId(),
+                    HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE,
+                    0
+                );
+            } finally {
+                if (enteredGuard) {
+                    exitConsumeGuard(ev.playerId());
+                }
+            }
+        }
+    }
+
+    /**
+     * Handles {@link ServerPolicyCodec#SYNC_OP_PLAYER_CONSUME_STACK}: builds a detached count-1
+     * {@link ItemStack}, runs {@link ItemStack#finishUsingItem} without touching the player's
+     * inventory, returns {@code ok:u8@0 + remainder:StackHandle(24B)@1}, and queues
+     * {@link HostCoreRuntime#EV_FLAG_ITEM_FINISH_USE}.
+     */
+    static int syncPlayerConsumeStack(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_CONSUME_STACK_REQ_BYTES) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_CONSUME_STACK_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        Arrays.fill(out, 0, ServerPolicyCodec.PLAYER_CONSUME_STACK_RESP_BYTES, (byte) 0);
+        int playerId = HostCallCodec.getLe32(in, 0);
+        long itemHash = HostCallCodec.getLe64(in, 4);
+        int metaId = HostCallCodec.getLe32(in, 12);
+        if (ad == null || ad.isServerStoppingOrStopped()
+            || playerId == 0 || itemHash == 0L || metaId == ComponentInternBridge.META_ID_INVALID) {
+            return ServerPolicyCodec.PLAYER_CONSUME_STACK_RESP_BYTES;
+        }
+        net.minecraft.server.MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()
+            || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.PLAYER_CONSUME_STACK_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        consumeStackForPlayer(ad, srv, sp, itemHash, metaId, out);
+        return ServerPolicyCodec.PLAYER_CONSUME_STACK_RESP_BYTES;
+    }
+
+    /** Executes a detached count-1 consume for {@code sp}, writing the 25-byte response into {@code out}. */
+    static boolean consumeStackForPlayer(
+        Mc264Adapter ad,
+        net.minecraft.server.MinecraftServer srv,
+        ServerPlayer sp,
+        long itemHash,
+        int metaId,
+        byte[] out
+    ) {
+        Arrays.fill(out, 0, ServerPolicyCodec.PLAYER_CONSUME_STACK_RESP_BYTES, (byte) 0);
+        if (ad == null || ad.isServerStoppingOrStopped() || sp == null
+            || itemHash == 0L || metaId == ComponentInternBridge.META_ID_INVALID) {
+            return false;
+        }
+        if (sp.isRemoved() || !sp.isAlive() || sp.isDeadOrDying()
+            || sp.isSpectator() || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return false;
+        }
+        Level level = sp.level();
+        if (level == null || level.isClientSide()) {
+            return false;
+        }
+        int playerId = sp.getId();
+        if (isConsumeGuardActive(playerId)) {
+            return false;
+        }
+        Item item = ad.resolveItemByHash(itemHash);
+        if (item == null || item == Items.AIR) {
+            return false;
+        }
+        ItemStack stack = ad.buildItemStack(item, itemHash, 1, metaId, "PLAYER_CONSUME_STACK");
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        Consumable consumable = stack.get(DataComponents.CONSUMABLE);
+        if (consumable == null || !consumable.canConsume(sp, stack)) {
+            return false;
+        }
+        int tick = srv != null ? srv.getTickCount() : 0;
+        if (!tryAcquireConsumeBudget(srv, tick)) {
+            return false;
+        }
+        if (!enterConsumeGuard(playerId)) {
+            return false;
+        }
+        ItemStack result;
+        try {
+            result = stack.finishUsingItem(level, sp);
+        } finally {
+            exitConsumeGuard(playerId);
+        }
+        out[0] = 1;
+        if (result != null && !result.isEmpty()) {
+            long remHash = hashOfItem(result.getItem());
+            int remCount = result.getCount();
+            if (remHash != 0L && remCount > 0) {
+                int remMeta = result.getComponentsPatch().isEmpty()
+                    ? ComponentInternBridge.META_ID_EMPTY
+                    : ad.internItemStackMeta(result);
+                if (remMeta == ComponentInternBridge.META_ID_INVALID) {
+                    remMeta = ComponentInternBridge.META_ID_EMPTY;
+                }
+                HostCallCodec.putLe64(out, 1, remHash);
+                HostCallCodec.putLe64(out, 9, remCount);
+                HostCallCodec.putLe64(out, 17, Integer.toUnsignedLong(remMeta));
+            }
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt != null && (rt.activeHooksMask() & HostAbi.HOOK_ITEM_ACTION) != 0L) {
+            BlockPos pos = sp.blockPosition();
+            enqueueConsumeFinish(rt, ad, new PendingConsumeFinish(
+                playerId,
+                Mc264Adapter.dimensionId(level),
+                pos.getX(), pos.getY(), pos.getZ(),
+                sp.isShiftKeyDown(),
+                sp.isCreative(),
+                itemHash,
+                metaId
+            ));
+        }
+        return true;
     }
 
     /** Dispatches {@code EV_FLAG_ITEM_USE_TICK} or {@code EV_FLAG_ITEM_RELEASE_USE} for Marrow items. */

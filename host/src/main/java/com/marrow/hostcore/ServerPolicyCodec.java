@@ -837,6 +837,17 @@ public final class ServerPolicyCodec {
             && right >= ANVIL_CONSUME_DEFAULT && right <= ANVIL_CONSUME_MAX;
     }
 
+    /** {@code WorldWrite.player_consume_stack}: {@code player_id:u32@0, item_hash:u64@4, meta_id:u32@12 -> ok:u8@0, remainder:StackHandle(24B)@1}. */
+    public static final int SYNC_OP_PLAYER_CONSUME_STACK = 948;
+    /** Exact request byte size for {@link #SYNC_OP_PLAYER_CONSUME_STACK}. */
+    public static final int PLAYER_CONSUME_STACK_REQ_BYTES = 16;
+    /** Exact response byte size for {@link #SYNC_OP_PLAYER_CONSUME_STACK} ({@code 1 + 24}). */
+    public static final int PLAYER_CONSUME_STACK_RESP_BYTES = 25;
+    /** Maximum {@link #SYNC_OP_PLAYER_CONSUME_STACK} executions per server tick. */
+    public static final int PLAYER_CONSUME_STACK_MAX_PER_TICK = 64;
+    /** Maximum queued deferred {@code EV_FLAG_ITEM_FINISH_USE} notifications from {@link #SYNC_OP_PLAYER_CONSUME_STACK}. */
+    public static final int PLAYER_CONSUME_FINISH_QUEUE_MAX = 256;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

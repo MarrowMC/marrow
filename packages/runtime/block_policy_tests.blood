@@ -4909,3 +4909,64 @@ test "issue_1917_weather_timers_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem).0 == 1u64 && tlt_spy_read(spy_mem).1 == SYNC_OP_WEATHER_TIMERS
     }
 }
+
+test "issue_1928_player_consume_stack_dispatch_and_gates" {
+    assert rt_is_ww_block_policy_op(marrow.OP_WW_PLAYER_CONSUME_STACK)
+    assert rt_host_sync_op_is_mutating(SYNC_OP_PLAYER_CONSUME_STACK)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_PLAYER_CONSUME_STACK)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let p_in: u64 = RtC.mrt_alloc_zero(32u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(32u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let req: [u8; 16] = [0u8; 16]
+        assert marrow.encode_player_consume_stack_req(mut req, 7u32, 0x1234u64, 0u32)
+        sys.SysC.msys_mem_write(p_in, req)
+
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let wwb: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let act: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let op: u32 = marrow.OP_WW_PLAYER_CONSUME_STACK
+
+        assert svc_dispatch_with_handles(ww, wwb, act, 0u64, 1u32, op, p_in, 16u32, p_out, 24u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(ww, wwb, act, 0u64, 1u32, op, p_in, 15u32, p_out, 25u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, abi_vtable.SVC_BIT_WORLD_READ, act, 0u64, 1u32, op, p_in, 16u32, p_out, 25u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(ww, wwb, act, 0u64, 1u32, op, p_in, 16u32, p_out, 25u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = true
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, wwb, act, 0u64, 1u32, op, p_in, 16u32, p_out, 25u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert tlt_spy_read(spy_mem).0 == 0u64
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, wwb, act, 0u64, 1u32, op, p_in, 16u32, p_out, 25u32, 0u64, bh) == 25i32
+        assert tlt_spy_read(spy_mem).0 == 1u64 && tlt_spy_read(spy_mem).1 == SYNC_OP_PLAYER_CONSUME_STACK
+    }
+}

@@ -450,6 +450,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_SET_PICK_ITEM), "block_set_pick_item routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ANVIL_ADJUST_WEAR), "anvil_adjust_wear routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ANVIL_SET_CONSUME), "anvil_set_consume routed");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_CONSUME_STACK), "player_consume_stack routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR), "enchantment_deny_pair routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY), "enchantment_deny routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
@@ -665,6 +666,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_BLOCK_SET_PICK_ITEM"), "block_set_pick_item must be mutating");
         check(mutatingOps.contains("SYNC_OP_ANVIL_ADJUST_WEAR"), "anvil_adjust_wear must be mutating");
         check(mutatingOps.contains("SYNC_OP_ANVIL_SET_CONSUME"), "anvil_set_consume must be mutating");
+        check(mutatingOps.contains("SYNC_OP_PLAYER_CONSUME_STACK"), "player_consume_stack must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENCHANTMENT_DENY_PAIR"), "enchantment_deny_pair must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENCHANTMENT_DENY"), "enchantment_deny must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MINECART_MAX_SPEED"), "set_minecart_max_speed must be mutating");

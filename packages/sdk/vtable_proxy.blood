@@ -12714,6 +12714,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_anvil_adjust_locked(mut st, limit, rename_cost)
         })
     }
+    fn player_consume_stack(player_id: u32, item_hash: u64, meta_id: u32) -> Option<StackHandle> {
+        if !player_consume_stack_args_valid(player_id, item_hash, meta_id) { return .None }
+        std.sync.Shared.with_mutex<SimState, Option<StackHandle>>(s, |mut st: SimState| -> Option<StackHandle> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return .None }
+            sim_player_consume_stack_locked(mut st, player_id, item_hash, meta_id)
+        })
+    }
     fn anvil_set_consume(left: i32, right: i32) -> bool {
         if !anvil_set_consume_args_valid(left, right) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

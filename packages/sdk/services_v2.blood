@@ -9063,6 +9063,19 @@ pub shareable service WorldWrite {
     /// swap, server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and
     /// `remote_session`).
     fn anvil_set_consume(left: i32, right: i32) -> bool
+    /// Builds a detached count-1 stack for `(item_hash, meta_id)`, runs Minecraft's
+    /// `ItemStack.finishUsingItem` for `player_id` without touching the player's inventory, and
+    /// returns `.Some(remainder)` (with an empty `StackHandle` when nothing is left, so callers
+    /// can tell consumed-with-no-remainder apart from `.None` refused; non-empty remainders carry
+    /// their interned `meta_id` in the low 32 bits of `aux_val`). Returns `.None` when the player
+    /// is offline, removed, dead/dying, spectator, or synthetic, the server is stopping, the item
+    /// or `meta_id` is invalid, the stack lacks `minecraft:consumable` or fails
+    /// `Consumable.canConsume`, the player is currently inside `EV_FLAG_ITEM_BEFORE_FINISH`,
+    /// `EV_FLAG_ITEM_FINISH_USE`, or `player_consume_stack`, or the per-tick server cap
+    /// (`PLAYER_CONSUME_STACK_MAX_PER_TICK` = `64`) is reached. Queues `EV_FLAG_ITEM_FINISH_USE`
+    /// to fire right after the active native dispatch (holding the same per-player guard).
+    /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`, returning `.None`).
+    fn player_consume_stack(player_id: u32, item_hash: u64, meta_id: u32) -> Option<StackHandle>
     /// Overrides the hurt and death `SoundEvent` hashes (`xxh64("ns:path", 0)`) for a single live
     /// Marrow living entity (`MarrowEntity`, `MarrowRaiderEntity`, `MarrowSlimeEntity`,
     /// `MarrowArmorStandEntity`, or `MarrowZombieEntity`). Passing `0` for either hash reverts

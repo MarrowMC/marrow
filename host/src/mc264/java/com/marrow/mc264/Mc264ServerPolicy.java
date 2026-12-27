@@ -730,6 +730,8 @@ public final class Mc264ServerPolicy {
                 Mc264PickupAnvil.syncAnvilAdjustWear(in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ANVIL_SET_CONSUME ->
                 Mc264PickupAnvil.syncAnvilSetConsume(in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_CONSUME_STACK ->
+                Mc264ItemComponents.syncPlayerConsumeStack(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->
@@ -2531,6 +2533,7 @@ public final class Mc264ServerPolicy {
 
     /** Flushes coalesced boat-friction changes to confirmed remote Marrow clients once per server tick. */
     static void onServerTickAfter(Mc264Adapter ad, MinecraftServer srv) {
+        Mc264ItemComponents.drainDeferredConsumeFinish(ad);
         if (!boatFrictionSyncDirty) {
             return;
         }
@@ -4940,6 +4943,7 @@ public final class Mc264ServerPolicy {
             broadcastDisplayNameUpdates(Mc264Adapter.activeAdapter(), hadDisplayNames);
         }
         resetPlayerSoundBudget();
+        Mc264ItemComponents.resetConsumeState();
         synchronized (SPRINT_LOCK) {
             SPRINT_BLOCKED_BY_PLAYER.clear();
             sprintBlockedSnapshot = Set.of();
