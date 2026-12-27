@@ -511,6 +511,21 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x0677u32 => {
+            if in_bytes.len() < ENTITY_PREVIEW_INTERN_REQ_HDR_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let sl: u64 = wire.get_u32_le(in_bytes, 8u64).to_u64()
+            if in_bytes.len() != ENTITY_PREVIEW_INTERN_REQ_HDR_BYTES + sl { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_u32_resp(mut out, 77u32)
+            mock_finish(lm, 4u64)
+        },
+        0x0678u32 => {
+            if (in_bytes.len() % WORLD_ENTITY_EX_INSTANCE_BYTES) != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let cnt: u32 = (in_bytes.len() / WORLD_ENTITY_EX_INSTANCE_BYTES).to_u32()
+            let _ = encode_u32_resp(mut out, cnt)
+            mock_finish(lm, 4u64)
+        },
         0x0676u32 => {
             let .Some(hdr) = decode_post_pass_ex_hdr(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             if hdr.reads_depth { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -14553,6 +14568,47 @@ test "issue_1892_bmod_command_arg_entities_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
             assert WorldRead.command_arg_entities("player", mut out) == -1i64
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1878_bmod_entity_preview_and_draw_ex_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let sheep: u64 = std.hash.xxh64("minecraft:sheep", 0u64)
+    let wi: WorldEntityInstance = WorldEntityInstance {
+        type_hash: sheep, pos: [1.0f64, 64.0f64, 2.0f64],
+        yaw_deg: 15.0f32, pitch_deg: 0.0f32, scale: 1.0f32, flags: WORLD_ENTITY_FLAG_SPAWNER_FIT,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx) } {
+            assert Gpu.entity_preview_intern(sheep, "{Color:14b}") == 77u32
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_ENTITY_PREVIEW_INTERN)
+            let req1: Vec<u8> = mock_last_req(s)
+            assert req1.len() == 12u64 + 11u64
+            assert wire.get_u64_le(req1.view_of(), 0u64) == sheep
+            assert wire.get_u32_le(req1.view_of(), 8u64) == 11u32
+
+            assert Gpu.world_entity_draw_ex([wi], [77u32]) == 1u32
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_WORLD_ENTITY_DRAW_EX)
+            let req2: Vec<u8> = mock_last_req(s)
+            assert req2.len() == WORLD_ENTITY_EX_INSTANCE_BYTES
+            assert wire.get_u32_le(req2.view_of(), WORLD_ENTITY_INSTANCE_BYTES) == 77u32
+
+            let before: u64 = mock_call_count(s)
+            assert Gpu.entity_preview_intern(0u64, "{Color:14b}") == 0u32
+            assert Gpu.entity_preview_intern(sheep, "") == 0u32
+            assert Gpu.world_entity_draw_ex([wi], []) == 0u32
+            assert Gpu.world_entity_draw_ex([], []) == 0u32
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_no) } {
+            assert Gpu.entity_preview_intern(sheep, "{Color:14b}") == 0u32
+            assert Gpu.world_entity_draw_ex([wi], [77u32]) == 0u32
         }
         assert mock_call_count(s) == before_no
     }

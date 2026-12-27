@@ -5359,6 +5359,35 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             accepted
         })
     }
+    fn entity_preview_intern(type_hash: u64, snbt: str) -> u32 {
+        if type_hash == 0u64 || !entity_preview_snbt_valid(snbt) { return 0u32 }
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
+            sim_entity_preview_intern_locked(mut st.crop_query, 0u32, type_hash, snbt)
+        })
+    }
+    fn world_entity_draw_ex(instances: [WorldEntityInstance], previews: [u32]) -> u32 {
+        if instances.len() == 0u64 || instances.len() != previews.len() { return 0u32 }
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
+            let accepted: u32 = if st.record_draws {
+                sim_world_entity_draw_ex_locked(mut st.crop_query, 0u32, instances, previews)
+            } else {
+                let base_n: u64 = st.crop_query.world_entities.len()
+                let cnt: u32 = 0u32
+                let i: u64 = 0u64
+                while i < instances.len() && base_n + cnt.to_u64() < WORLD_ENTITY_MAX_PER_FRAME {
+                    if world_entity_instance_valid(instances[i]) {
+                        cnt += 1u32
+                    }
+                    i += 1u64
+                }
+                cnt
+            }
+            if accepted > 0u32 { st.draw_count += 1u64 }
+            accepted
+        })
+    }
     fn set_block_tint_layer_batch(dim: i32, tint_index: u8, tint_rgba: u32, coords: [i32]) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }

@@ -37,6 +37,69 @@ pub const WORLD_ENTITY_FLAG_FULLBRIGHT: u32 = 1u32 << 1u32
 pub const WORLD_ENTITY_FLAGS_MASK: u32 = WORLD_ENTITY_FLAG_SPAWNER_FIT | WORLD_ENTITY_FLAG_FULLBRIGHT
 /// Maximum finite `WorldEntityInstance.scale`.
 pub const WORLD_ENTITY_MAX_SCALE: f32 = 64.0f32
+/// Fixed wire byte size of one `Gpu.world_entity_draw_ex` record (`48` B instance + `4` B preview handle).
+pub const WORLD_ENTITY_EX_INSTANCE_BYTES: u64 = 52u64
+/// Fixed SDK vtable request header size for `Gpu.entity_preview_intern` (`type_hash: u64, snbt_len: u32`).
+pub const ENTITY_PREVIEW_INTERN_REQ_HDR_BYTES: u64 = 12u64
+/// Maximum UTF-8 byte length of `snbt` accepted by `Gpu.entity_preview_intern`.
+pub const ENTITY_PREVIEW_SNBT_MAX_BYTES: u64 = 16384u64
+/// Maximum brace/bracket nesting depth accepted by `Gpu.entity_preview_intern`.
+pub const ENTITY_PREVIEW_SNBT_MAX_DEPTH: u32 = 32u32
+/// Maximum interned entity preview handles retained per mod slot.
+pub const ENTITY_PREVIEW_MAX_PER_SLOT: u64 = 256u64
+/// Maximum interned entity preview handles retained globally across all mod slots.
+pub const ENTITY_PREVIEW_MAX_GLOBAL: u64 = 1024u64
+
+/// Returns `true` when `snbt` is non-empty, not whitespace-only, NUL-free, within
+/// `ENTITY_PREVIEW_SNBT_MAX_BYTES`, and within `ENTITY_PREVIEW_SNBT_MAX_DEPTH` lexical nesting.
+@budget(max_heap_allocs: 0)
+pub fn entity_preview_snbt_valid(snbt: str) -> bool {
+    let b: [u8] = snbt
+    if b.len() == 0u64 || b.len() > ENTITY_PREVIEW_SNBT_MAX_BYTES { return false }
+    let has_non_ws: bool = false
+    let depth: u32 = 0u32
+    let quote: u8 = 0u8
+    let escaped: bool = false
+    let i: u64 = 0u64
+    while i < b.len() {
+        let c: u8 = b[i]
+        if c == 0u8 { return false }
+        if c != 32u8 && c != 9u8 && c != 10u8 && c != 13u8 {
+            has_non_ws = true
+        }
+        if quote != 0u8 {
+            if escaped {
+                escaped = false
+            } else if c == 92u8 {
+                escaped = true
+            } else if c == quote {
+                quote = 0u8
+            }
+        } else if c == 34u8 || c == 39u8 {
+            quote = c
+        } else if c == 123u8 || c == 91u8 {
+            depth += 1u32
+            if depth > ENTITY_PREVIEW_SNBT_MAX_DEPTH { return false }
+        } else if c == 125u8 || c == 93u8 {
+            if depth == 0u32 { return false }
+            depth -= 1u32
+        }
+        i += 1u64
+    }
+    has_non_ws && quote == 0u8 && depth == 0u32
+}
+
+/// One simulated `Gpu.entity_preview_intern` cache entry in `SimCropQueryState`.
+pub struct SimEntityPreviewEntry {
+    /// Non-zero interned preview handle.
+    pub handle: u32
+    /// Owning mod slot.
+    pub slot: u32
+    /// Entity type `xxh64("ns:path", 0)`.
+    pub type_hash: u64
+    /// Exact SNBT string passed to `entity_preview_intern`.
+    pub snbt: str
+}
 
 /// Resolved `DataComponents.COOKING_FUEL` burn properties and crafting remainder for an item stack.
 @derive(Copy, Eq)
@@ -362,8 +425,14 @@ pub struct SimCropQueryState {
     pub stonecutting: Vec<SimStonecuttingEntry>
     /// Recorded `random_tick_block` and `apply_bonemeal_ex` calls.
     pub crop_ops: Vec<SimCropOpRecord>
-    /// Recorded `Gpu.world_entity_draw` instances for the current simulated frame.
+    /// Recorded `Gpu.world_entity_draw` and `Gpu.world_entity_draw_ex` instances for the current simulated frame.
     pub world_entities: Vec<WorldEntityInstance>
+    /// Resolved preview handle paired 1:1 with `world_entities` (`0` for default preview).
+    pub world_entity_previews: Vec<u32>
+    /// Interned simulated preview entities created by `Gpu.entity_preview_intern`.
+    pub entity_previews: Vec<SimEntityPreviewEntry>
+    /// Next non-zero handle allocated by `sim_entity_preview_intern_locked`.
+    pub next_entity_preview_handle: u32
 }
 
 /// Returns an empty `SimCropQueryState`.
@@ -375,7 +444,50 @@ pub fn sim_crop_query_state_new() -> SimCropQueryState {
         stonecutting: Vec.new<SimStonecuttingEntry>(),
         crop_ops: Vec.new<SimCropOpRecord>(),
         world_entities: Vec.new<WorldEntityInstance>(),
+        world_entity_previews: Vec.new<u32>(),
+        entity_previews: Vec.new<SimEntityPreviewEntry>(),
+        next_entity_preview_handle: 1u32,
     }
+}
+
+/// Returns the number of interned entity preview handles currently cached on `s`.
+pub fn sim_entity_preview_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.crop_query.entity_previews.len()
+    })
+}
+
+/// Returns a copy of recorded `Gpu.world_entity_draw` / `world_entity_draw_ex` instances on `s`.
+pub fn sim_world_entity_draws(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<WorldEntityInstance> {
+    std.sync.Shared.with_mutex<SimState, Vec<WorldEntityInstance>>(s, |mut st: SimState| -> Vec<WorldEntityInstance> {
+        let out: Vec<WorldEntityInstance> = Vec.with_capacity<WorldEntityInstance>(st.crop_query.world_entities.len())
+        let i: u64 = 0u64
+        while i < st.crop_query.world_entities.len() {
+            out.push(st.crop_query.world_entities[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Returns a copy of resolved preview handles paired 1:1 with `sim_world_entity_draws(s)`.
+pub fn sim_world_entity_draw_previews(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<u32> {
+    std.sync.Shared.with_mutex<SimState, Vec<u32>>(s, |mut st: SimState| -> Vec<u32> {
+        let out: Vec<u32> = Vec.with_capacity<u32>(st.crop_query.world_entity_previews.len())
+        let i: u64 = 0u64
+        while i < st.crop_query.world_entity_previews.len() {
+            out.push(st.crop_query.world_entity_previews[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears all interned simulated entity previews on `s` (modeling a level change or disconnect).
+pub fn sim_clear_entity_previews(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.crop_query.entity_previews.clear()
+    })
 }
 
 /// Registers a simulated `FuelInfo` for `item_hash` on `s`.
@@ -556,6 +668,83 @@ pub fn sim_world_entity_draw_locked(mut cq: SimCropQueryState, instances: [World
     while i < instances.len() && cq.world_entities.len() < WORLD_ENTITY_MAX_PER_FRAME {
         if world_entity_instance_valid(instances[i]) {
             cq.world_entities.push(instances[i])
+            cq.world_entity_previews.push(0u32)
+            accepted += 1u32
+        }
+        i += 1u64
+    }
+    accepted
+}
+
+/// Locked `SimCropQueryState` interning for `Gpu.entity_preview_intern`.
+pub fn sim_entity_preview_intern_locked(
+    mut cq: SimCropQueryState,
+    slot: u32,
+    type_hash: u64,
+    snbt: str,
+) -> u32 {
+    if type_hash == 0u64 || type_hash == std.hash.xxh64("minecraft:player", 0u64) { return 0u32 }
+    if !entity_preview_snbt_valid(snbt) { return 0u32 }
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < cq.entity_previews.len() {
+        let e: SimEntityPreviewEntry = cq.entity_previews[i]
+        if e.slot == slot {
+            if e.type_hash == type_hash && e.snbt == snbt {
+                return e.handle
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if slot_count >= ENTITY_PREVIEW_MAX_PER_SLOT || cq.entity_previews.len() >= ENTITY_PREVIEW_MAX_GLOBAL {
+        return 0u32
+    }
+    let h: u32 = if cq.next_entity_preview_handle == 0u32 { 1u32 } else { cq.next_entity_preview_handle }
+    cq.next_entity_preview_handle = if h == 0xFFFF_FFFFu32 { 1u32 } else { h + 1u32 }
+    cq.entity_previews.push(SimEntityPreviewEntry {
+        handle: h,
+        slot: slot,
+        type_hash: type_hash,
+        snbt: snbt.clone(),
+    })
+    h
+}
+
+/// Returns `true` when `handle` is currently interned in `cq` for `(slot, type_hash)`.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_preview_matches(cq: SimCropQueryState, slot: u32, type_hash: u64, handle: u32) -> bool {
+    if handle == 0u32 || type_hash == 0u64 { return false }
+    let i: u64 = 0u64
+    while i < cq.entity_previews.len() {
+        if cq.entity_previews[i].handle == handle {
+            return cq.entity_previews[i].slot == slot && cq.entity_previews[i].type_hash == type_hash
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Locked `SimCropQueryState` recording for `Gpu.world_entity_draw_ex`.
+pub fn sim_world_entity_draw_ex_locked(
+    mut cq: SimCropQueryState,
+    slot: u32,
+    instances: [WorldEntityInstance],
+    previews: [u32],
+) -> u32 {
+    if instances.len() != previews.len() { return 0u32 }
+    let accepted: u32 = 0u32
+    let i: u64 = 0u64
+    while i < instances.len() && cq.world_entities.len() < WORLD_ENTITY_MAX_PER_FRAME {
+        if world_entity_instance_valid(instances[i]) {
+            let raw_h: u32 = previews[i]
+            let resolved: u32 = if sim_entity_preview_matches(cq, slot, instances[i].type_hash, raw_h) {
+                raw_h
+            } else {
+                0u32
+            }
+            cq.world_entities.push(instances[i])
+            cq.world_entity_previews.push(resolved)
             accepted += 1u32
         }
         i += 1u64

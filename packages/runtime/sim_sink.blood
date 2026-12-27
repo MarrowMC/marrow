@@ -1669,6 +1669,8 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_WEATHER_LEAN
         || op == SYNC_OP_SET_BLOCK_TINT_BATCH
         || op == SYNC_OP_WORLD_ENTITY_DRAW
+        || op == SYNC_OP_ENTITY_PREVIEW_INTERN
+        || op == SYNC_OP_WORLD_ENTITY_DRAW_EX
         || op == SYNC_OP_SET_ENTITY_GLOW_OVERRIDES
         || op == SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES
         || op == SYNC_OP_SET_SKY_OVERRIDE

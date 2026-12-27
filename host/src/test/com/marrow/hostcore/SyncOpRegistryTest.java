@@ -870,6 +870,12 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_LIGHTMAP_NIGHT_VISION"), "set_lightmap_night_vision must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_LIGHTMAP_NIGHT_VISION), "set_lightmap_night_vision routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_LIGHTMAP_NIGHT_VISION), "set_lightmap_night_vision not common");
+        check(mutatingOps.contains("SYNC_OP_ENTITY_PREVIEW_INTERN"), "entity_preview_intern must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_PREVIEW_INTERN), "entity_preview_intern routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_PREVIEW_INTERN), "entity_preview_intern not common");
+        check(mutatingOps.contains("SYNC_OP_WORLD_ENTITY_DRAW_EX"), "world_entity_draw_ex must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW_EX), "world_entity_draw_ex routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW_EX), "world_entity_draw_ex not common");
         check(mutatingOps.contains("SYNC_OP_ENTITY_HITBOXES"), "entity_hitboxes must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES), "entity_hitboxes routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES), "entity_hitboxes not common");

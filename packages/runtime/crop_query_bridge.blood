@@ -23,6 +23,10 @@ pub const HC_RANDOM_TICK_BLOCK: u32 = 149u32
 pub const HC_APPLY_BONEMEAL_EX: u32 = 150u32
 /// Host sync opcode: queue batched in-world 3D miniature entity draws for the current frame.
 pub const SYNC_OP_WORLD_ENTITY_DRAW: u32 = 422u32
+/// Host sync opcode: intern a slot-scoped, unspawned client preview entity from bounded SNBT.
+pub const SYNC_OP_ENTITY_PREVIEW_INTERN: u32 = 458u32
+/// Host sync opcode: queue batched in-world 3D miniature entity draws with per-instance preview handles.
+pub const SYNC_OP_WORLD_ENTITY_DRAW_EX: u32 = 459u32
 
 /// Returns `true` when `op` is a PR 3 `WorldRead` crop/item-query opcode.
 @budget(max_heap_allocs: 0)
@@ -367,6 +371,107 @@ pub fn rt_dispatch_gpu_world_entity_draw_raw(
     if !rt_host_sync_mut_allowed(b_sl[0u64]) { return bp_reply_u32(out_ptr, out_cap, 0u32) }
     let out: [u8; 4] = [0u8; 4]
     let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WORLD_ENTITY_DRAW, buf.view_of(), mut out)
+    let n: u32 = if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
+    bp_reply_u32(out_ptr, out_cap, n)
+}
+
+/// Raw-pointer dispatcher for `OP_GPU_ENTITY_PREVIEW_INTERN` (`SYNC_OP_ENTITY_PREVIEW_INTERN = 458`).
+pub fn rt_dispatch_gpu_entity_preview_intern_raw(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    let il: u64 = in_len.to_u64()
+    let hdr: u64 = marrow.ENTITY_PREVIEW_INTERN_REQ_HDR_BYTES
+    if in_ptr == 0u64 || il < hdr || il > hdr + marrow.ENTITY_PREVIEW_SNBT_MAX_BYTES {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(4u64 + il, 0u8)
+    let bm: [u8] = buf.view_of_mut()
+    wire.put_u32_le(mut bm, 0u64, mod_slot)
+    sys.SysC.msys_mem_copy(in_ptr, mut bm[4u64..(4u64 + il)])
+    let bv: [u8] = buf.view_of()
+    let type_hash: u64 = wire.get_u64_le(bv, 4u64)
+    let snbt_len: u64 = wire.get_u32_le(bv, 12u64).to_u64()
+    if snbt_len > marrow.ENTITY_PREVIEW_SNBT_MAX_BYTES || il != hdr + snbt_len {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if type_hash == 0u64 || snbt_len == 0u64 {
+        return bp_reply_u32(out_ptr, out_cap, 0u32)
+    }
+    if b_sl[0u64].host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b_sl[0u64]) { return bp_reply_u32(out_ptr, out_cap, 0u32) }
+        let sb: std.bytes.Bytes = std.bytes.Bytes.new()
+        sb.push_bytes(bv[16u64..(16u64 + snbt_len)])
+        let snbt: str = try { sb.to_str()? } catch { std.Malformed { .. } => "" }
+        if snbt.len() == 0u64 { return bp_reply_u32(out_ptr, out_cap, 0u32) }
+        let h: u32 = marrow.sim_entity_preview_intern_locked(mut b_sl[0u64].sim.crop_query, mod_slot, type_hash, snbt)
+        return bp_reply_u32(out_ptr, out_cap, h)
+    }
+    if !rt_host_sync_mut_allowed(b_sl[0u64]) { return bp_reply_u32(out_ptr, out_cap, 0u32) }
+    let out: [u8; 4] = [0u8; 4]
+    let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_ENTITY_PREVIEW_INTERN, bv, mut out)
+    let h: u32 = if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
+    bp_reply_u32(out_ptr, out_cap, h)
+}
+
+/// Raw-pointer dispatcher for `OP_GPU_WORLD_ENTITY_DRAW_EX` (`SYNC_OP_WORLD_ENTITY_DRAW_EX = 459`).
+pub fn rt_dispatch_gpu_world_entity_draw_ex_raw(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    let il: u64 = in_len.to_u64()
+    if il == 0u64 { return bp_reply_u32(out_ptr, out_cap, 0u32) }
+    let stride: u64 = marrow.WORLD_ENTITY_EX_INSTANCE_BYTES
+    if in_ptr == 0u64 || (il % stride) != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let count: u64 = il / stride
+    if count > marrow.WORLD_ENTITY_MAX_PER_FRAME { return abi_vtable.SVC_ERR_BAD_ARG }
+    let buf: Vec<u8> = Vec.filled<u8>(8u64 + il, 0u8)
+    let bm: [u8] = buf.view_of_mut()
+    wire.put_u32_le(mut bm, 0u64, mod_slot)
+    wire.put_u32_le(mut bm, 4u64, count.to_u32())
+    sys.SysC.msys_mem_copy(in_ptr, mut bm[8u64..(8u64 + il)])
+    if b_sl[0u64].host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b_sl[0u64]) { return bp_reply_u32(out_ptr, out_cap, 0u32) }
+        let bv: [u8] = buf.view_of()
+        let acc: u32 = 0u32
+        let i: u64 = 0u64
+        while i < count {
+            let off: u64 = 8u64 + i * stride
+            if marrow.decode_world_entity_instance(bv, off) is .Some(inst) {
+                let ph: u32 = wire.get_u32_le(bv, off + marrow.WORLD_ENTITY_INSTANCE_BYTES)
+                acc += marrow.sim_world_entity_draw_ex_locked(mut b_sl[0u64].sim.crop_query, mod_slot, [inst], [ph])
+            }
+            i += 1u64
+        }
+        return bp_reply_u32(out_ptr, out_cap, acc)
+    }
+    if !rt_host_sync_mut_allowed(b_sl[0u64]) { return bp_reply_u32(out_ptr, out_cap, 0u32) }
+    let out: [u8; 4] = [0u8; 4]
+    let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WORLD_ENTITY_DRAW_EX, buf.view_of(), mut out)
     let n: u32 = if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
     bp_reply_u32(out_ptr, out_cap, n)
 }

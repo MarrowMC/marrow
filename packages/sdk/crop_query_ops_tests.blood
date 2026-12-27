@@ -116,3 +116,79 @@ test "crop_query_sim_host_and_snbt_mcp1_merge" {
         assert rn > 12i64 && wire.get_u32_le(rbuf, 8u64) == 1u32 && sim_mcp1_payloads_valid(rbuf[0u64..rn.to_u64()])
     }
 }
+test "issue_1878_entity_preview_intern_and_draw_ex_sim" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let sheep: u64 = std.hash.xxh64("minecraft:sheep", 0u64)
+    let fox: u64 = std.hash.xxh64("minecraft:fox", 0u64)
+    let player: u64 = std.hash.xxh64("minecraft:player", 0u64)
+
+    assert !entity_preview_snbt_valid("")
+    assert !entity_preview_snbt_valid("   ")
+    assert !entity_preview_snbt_valid("{a:1\0}")
+    assert !entity_preview_snbt_valid("{unclosed:1")
+    assert entity_preview_snbt_valid("{Color:14b}")
+    let deep: std.bytes.Bytes = std.bytes.Bytes.new()
+    let di: u32 = 0u32
+    while di < 33u32 { deep.push_str("{a:"); di += 1u32 }
+    deep.push_str("1")
+    di = 0u32
+    while di < 33u32 { deep.push_str("}"); di += 1u32 }
+    let deep_s: str = deep.to_str() ?? ""
+    assert !entity_preview_snbt_valid(deep_s)
+
+    provide { SimHost(sim) } {
+        assert Gpu.entity_preview_intern(0u64, "{Color:14b}") == 0u32
+        assert Gpu.entity_preview_intern(player, "{}") == 0u32
+        assert Gpu.entity_preview_intern(sheep, "") == 0u32
+        let h1: u32 = Gpu.entity_preview_intern(sheep, "{Color:14b}")
+        let h1_dup: u32 = Gpu.entity_preview_intern(sheep, "{Color:14b}")
+        let h2: u32 = Gpu.entity_preview_intern(fox, "{Sleeping:1b}")
+        assert h1 != 0u32 && h1 == h1_dup && h2 != 0u32 && h2 != h1
+        assert sim_entity_preview_count(sim) == 2u64
+
+        let ws: WorldEntityInstance = WorldEntityInstance {
+            type_hash: sheep, pos: [0.0f64, 64.0f64, 0.0f64],
+            yaw_deg: 0.0f32, pitch_deg: 0.0f32, scale: 1.0f32, flags: 0u32,
+        }
+        let wf: WorldEntityInstance = WorldEntityInstance {
+            type_hash: fox, pos: [1.0f64, 64.0f64, 0.0f64],
+            yaw_deg: 90.0f32, pitch_deg: 0.0f32, scale: 0.5f32, flags: WORLD_ENTITY_FLAG_FULLBRIGHT,
+        }
+        // Length mismatch rejected.
+        assert Gpu.world_entity_draw_ex([ws, wf], [h1]) == 0u32
+        assert Gpu.world_entity_draw_ex([ws], []) == 0u32
+        // Valid, wrong-type (h1 on fox -> 0), default (0), and unknown (999 -> 0).
+        assert Gpu.world_entity_draw_ex([ws, wf, wf, ws], [h1, h1, h2, 999u32]) == 4u32
+        let draws: Vec<WorldEntityInstance> = sim_world_entity_draws(sim)
+        let phs: Vec<u32> = sim_world_entity_draw_previews(sim)
+        assert draws.len() == 4u64 && phs.len() == 4u64
+        assert phs[0u64] == h1 && phs[1u64] == 0u32 && phs[2u64] == h2 && phs[3u64] == 0u32
+
+        sim_clear_entity_previews(sim)
+        assert sim_entity_preview_count(sim) == 0u64
+        assert Gpu.world_entity_draw_ex([ws], [h1]) == 1u32
+        let phs2: Vec<u32> = sim_world_entity_draw_previews(sim)
+        assert phs2[4u64] == 0u32
+    }
+
+    // Slot isolation and 256/slot cap.
+    let cq: SimCropQueryState = sim_crop_query_state_new()
+    let s1: u32 = sim_entity_preview_intern_locked(mut cq, 1u32, sheep, "{Color:1b}")
+    let s2: u32 = sim_entity_preview_intern_locked(mut cq, 2u32, sheep, "{Color:1b}")
+    assert s1 != 0u32 && s2 != 0u32 && s1 != s2
+    assert sim_entity_preview_matches(cq, 1u32, sheep, s1)
+    assert !sim_entity_preview_matches(cq, 2u32, sheep, s1)
+    let k: u64 = 1u64
+    while k < ENTITY_PREVIEW_MAX_PER_SLOT {
+        let nb: std.bytes.Bytes = std.bytes.Bytes.new()
+        nb.push_str("{k:")
+        nb.push_u64(k)
+        nb.push_str("}")
+        let ns: str = nb.to_str() ?? ""
+        assert sim_entity_preview_intern_locked(mut cq, 1u32, sheep, ns) != 0u32
+        k += 1u64
+    }
+    assert sim_entity_preview_intern_locked(mut cq, 1u32, sheep, "{overflow:1}") == 0u32
+    assert sim_entity_preview_intern_locked(mut cq, 2u32, sheep, "{still_ok:1}") != 0u32
+}

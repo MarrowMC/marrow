@@ -56,7 +56,7 @@ public final class Mc264PillarOPr3Test {
 
         checkEq(422, ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW, "SYNC_OP_WORLD_ENTITY_DRAW");
         check(ClientVfxCodec.isClientSyncOp(422), "isClientSyncOp 422");
-        check(!ClientVfxCodec.isClientSyncOp(458), "!isClientSyncOp 458");
+        check(!ClientVfxCodec.isClientSyncOp(460), "!isClientSyncOp 460");
         checkEq(48, ClientVfxCodec.WORLD_ENTITY_INSTANCE_BYTES, "WORLD_ENTITY_INSTANCE_BYTES");
         checkEq(256, ClientVfxCodec.WORLD_ENTITY_MAX_PER_FRAME, "WORLD_ENTITY_MAX_PER_FRAME");
 
@@ -195,7 +195,210 @@ public final class Mc264PillarOPr3Test {
         // 6. Issue #936: HC_MATCH_CRAFTING custom recipe hash cap (> 255), validation, and overflow diagnostics.
         testMatchCraftingCustomRecipeCap();
 
-        System.out.println("[Mc264PillarOPr3Test] PASS (" + checks + " checks)");
+        // 7. Issue #1878: SYNC_OP_ENTITY_PREVIEW_INTERN (458) & SYNC_OP_WORLD_ENTITY_DRAW_EX (459).
+        boolean rt = testIssue1878EntityPreviewAndDrawEx();
+
+        System.out.println("[Mc264PillarOPr3Test] PASS (" + checks + " checks, runtimeCp=" + rt + ")");
+    }
+
+    private static boolean hasRuntimeCp() {
+        try {
+            Class.forName("io.netty.handler.codec.DecoderException", false, Mc264PillarOPr3Test.class.getClassLoader());
+            Class.forName("com.mojang.util.UndashedUuid", false, Mc264PillarOPr3Test.class.getClassLoader());
+            Class.forName("org.apache.commons.lang3.StringEscapeUtils", false, Mc264PillarOPr3Test.class.getClassLoader());
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static byte[] buildInternReq(int slot, long typeHash, byte[] snbt) {
+        ByteBuffer bb = ByteBuffer.allocate(ClientVfxCodec.ENTITY_PREVIEW_INTERN_HDR_BYTES + snbt.length)
+            .order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(slot).putLong(typeHash).putInt(snbt.length).put(snbt);
+        return bb.array();
+    }
+
+    private static int internHelper(net.minecraft.world.level.Level lvl, int slot, long typeHash, String snbt) {
+        byte[] req = buildInternReq(slot, typeHash, snbt.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        byte[] out = new byte[4];
+        int rc = Mc264WorldItemText.syncEntityPreviewInternForLevel(lvl, req, req.length, out, 4);
+        checkEq(4, rc, "i1878: intern rc for " + snbt);
+        return HostCallCodec.getLe32(out, 0);
+    }
+
+    private static final class StubClientLevel extends net.minecraft.client.multiplayer.ClientLevel {
+        private StubClientLevel() { super(null, null, null, null, 0, 0, null, 0); }
+        @Override public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() {
+            return net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS;
+        }
+        @Override public net.minecraft.world.Difficulty getDifficulty() {
+            return net.minecraft.world.Difficulty.NORMAL;
+        }
+        @Override public long getGameTime() {
+            return 0L;
+        }
+        @Override public net.minecraft.world.attribute.EnvironmentAttributeSystem environmentAttributes() {
+            return net.minecraft.world.attribute.EnvironmentAttributeSystem.builder().build();
+        }
+    }
+
+    private static net.minecraft.client.multiplayer.ClientLevel makeStubClientLevel(
+        net.minecraft.core.RegistryAccess regs
+    ) throws Exception {
+        Class<?> uc = Class.forName("sun.misc.Unsafe");
+        java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+        uf.setAccessible(true);
+        Object unsafe = uf.get(null);
+        net.minecraft.client.multiplayer.ClientLevel lvl =
+            (net.minecraft.client.multiplayer.ClientLevel) uc.getMethod("allocateInstance", Class.class)
+                .invoke(unsafe, StubClientLevel.class);
+        setLevelField(lvl, "isClientSide", Boolean.TRUE);
+        setLevelField(lvl, "random", net.minecraft.util.RandomSource.create(1L));
+        setLevelField(lvl, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+        setLevelField(lvl, "registryAccess", regs);
+        return lvl;
+    }
+
+    private static void setLevelField(Object o, String name, Object val) throws Exception {
+        java.lang.reflect.Field f = net.minecraft.world.level.Level.class.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(o, val);
+    }
+
+    private static boolean testIssue1878EntityPreviewAndDrawEx() {
+        checkEq(458, ClientVfxCodec.SYNC_OP_ENTITY_PREVIEW_INTERN, "i1878: op 458");
+        checkEq(459, ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW_EX, "i1878: op 459");
+        checkEq(52, ClientVfxCodec.WORLD_ENTITY_EX_INSTANCE_BYTES, "i1878: ex stride 52");
+        checkEq(16, ClientVfxCodec.ENTITY_PREVIEW_INTERN_HDR_BYTES, "i1878: intern hdr 16");
+        checkEq(16_384, ClientVfxCodec.ENTITY_PREVIEW_SNBT_MAX_BYTES, "i1878: max snbt 16384");
+        checkEq(256, ClientVfxCodec.ENTITY_PREVIEW_MAX_PER_SLOT, "i1878: max per slot 256");
+        checkEq(1_024, ClientVfxCodec.ENTITY_PREVIEW_MAX_GLOBAL, "i1878: max global 1024");
+        check(ClientVfxCodec.isClientSyncOp(458) && !ClientVfxCodec.isCommonSyncOp(458), "i1878: 458 client-only");
+        check(ClientVfxCodec.isClientSyncOp(459) && !ClientVfxCodec.isCommonSyncOp(459), "i1878: 459 client-only");
+
+        // Framing & null-mc/null-level guards.
+        byte[] out = new byte[4];
+        byte[] req = buildInternReq(1, 0x1234L, "{Color:14b}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        checkEq(4, Mc264WorldItemText.syncEntityPreviewIntern(null, req, req.length, out, 4), "i1878: null mc rc");
+        checkEq(0, HostCallCodec.getLe32(out, 0), "i1878: null mc -> 0");
+        checkEq(-1, Mc264WorldItemText.syncEntityPreviewInternForLevel(null, req, 15, out, 4), "i1878: short hdr");
+        checkEq(-1, Mc264WorldItemText.syncEntityPreviewInternForLevel(null, req, req.length - 1, out, 4), "i1878: len mismatch");
+        byte[] over = buildInternReq(1, 0x1234L, new byte[ClientVfxCodec.ENTITY_PREVIEW_SNBT_MAX_BYTES + 1]);
+        checkEq(-1, Mc264WorldItemText.syncEntityPreviewInternForLevel(null, over, over.length, out, 4), "i1878: oversized");
+        checkEq(0, internHelper(null, 1, 0x1234L, "{Color:14b}"), "i1878: null level -> 0");
+        checkEq(0, internHelper(null, 1, 0L, "{Color:14b}"), "i1878: zero type -> 0");
+        checkEq(0, internHelper(null, 1, 0x1234L, ""), "i1878: empty snbt -> 0");
+
+        // SYNC_OP_WORLD_ENTITY_DRAW_EX framing, preview handle retention, and per-slot clear.
+        Mc264WorldItemText.clearPendingWorldEntities();
+        try {
+            ByteBuffer bb = ByteBuffer.allocate(8 + 2 * 52).order(ByteOrder.LITTLE_ENDIAN);
+            bb.putInt(3).putInt(2);
+            bb.putLong(0x1111L).putDouble(1.0).putDouble(64.0).putDouble(2.0)
+                .putFloat(15.0f).putFloat(0.0f).putFloat(1.0f).putInt(0).putInt(55);
+            bb.putLong(0x2222L).putDouble(1.0).putDouble(64.0).putDouble(2.0)
+                .putFloat(0.0f).putFloat(0.0f).putFloat(Float.NaN).putInt(0).putInt(66);
+            checkEq(4, Mc264WorldItemText.syncWorldEntityDrawEx(null, bb.array(), bb.capacity(), out, 4), "i1878: ex null mc");
+            checkEq(0, HostCallCodec.getLe32(out, 0), "i1878: ex null mc -> 0");
+            checkEq(-1, Mc264WorldItemText.syncWorldEntityDrawExUncheckedThread(bb.array(), 8 + 2 * 48, out, 4), "i1878: ex rejects 48B stride");
+            checkEq(4, Mc264WorldItemText.syncWorldEntityDrawExUncheckedThread(bb.array(), bb.capacity(), out, 4), "i1878: ex rc");
+            checkEq(1, HostCallCodec.getLe32(out, 0), "i1878: ex accepted 1/2");
+            checkEq(55, Mc264WorldItemText.pendingWorldEntityPreviewHandle(0), "i1878: ex handle preserved");
+            Mc264WorldItemText.clearWorldEntitiesBySlot(3);
+            checkEq(0, Mc264WorldItemText.pendingWorldEntityCount(), "i1878: ex cleared by slot");
+        } finally {
+            Mc264WorldItemText.clearPendingWorldEntities();
+        }
+
+        if (!hasRuntimeCp()) return false;
+        // Tag stripping keeps visual tags and removes identity/transform/AI/inventory/command tags.
+        net.minecraft.nbt.CompoundTag tag = new net.minecraft.nbt.CompoundTag();
+        String[] stripped = {
+            "id", "UUID", "Pos", "Motion", "Rotation", "Passengers", "PortalCooldown", "fall_distance",
+            "Brain", "ActiveEffects", "active_effects", "Offers", "Inventory", "Items",
+            "Command", "command_storage"
+        };
+        String[] kept = {
+            "equipment", "HandItems", "ArmorItems", "carriedBlockState", "VillagerData", "variant",
+            "MainGene", "HiddenGene", "Color", "Size", "Sleeping", "Sitting", "CollarColor"
+        };
+        for (String k : stripped) tag.putInt(k, 1);
+        for (String k : kept) tag.putInt(k, 2);
+        Mc264WorldItemText.stripPreviewEntityTag(tag);
+        for (String k : stripped) check(!tag.contains(k), "i1878: stripped " + k);
+        for (String k : kept) check(tag.contains(k), "i1878: kept " + k);
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+        Mc264WorldItemText.clearEntityPreviews();
+        try {
+            net.minecraft.core.RegistryAccess regs =
+                net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+            net.minecraft.client.multiplayer.ClientLevel lvl1 = makeStubClientLevel(regs);
+            net.minecraft.client.multiplayer.ClientLevel lvl2 = makeStubClientLevel(regs);
+            long sheepH = com.marrow.hostcore.Xxh64.hash("minecraft:sheep");
+            long slimeH = com.marrow.hostcore.Xxh64.hash("minecraft:slime");
+            long foxH = com.marrow.hostcore.Xxh64.hash("minecraft:fox");
+            long villagerH = com.marrow.hostcore.Xxh64.hash("minecraft:villager");
+            long playerH = com.marrow.hostcore.Xxh64.hash("minecraft:player");
+
+            // Rejections: player, NUL, invalid UTF-8, bad SNBT, depth > 32.
+            checkEq(0, internHelper(lvl1, 1, playerH, "{}"), "i1878: player rejected");
+            checkEq(0, internHelper(lvl1, 1, sheepH, "{Color:14b\0}"), "i1878: NUL rejected");
+            byte[] badUtf8 = buildInternReq(1, sheepH, new byte[] { '{', (byte) 0xFF, '}' });
+            checkEq(4, Mc264WorldItemText.syncEntityPreviewInternForLevel(lvl1, badUtf8, badUtf8.length, out, 4), "i1878: bad utf8 rc");
+            checkEq(0, HostCallCodec.getLe32(out, 0), "i1878: bad utf8 -> 0");
+            checkEq(0, internHelper(lvl1, 1, sheepH, "{not valid snbt"), "i1878: malformed snbt -> 0");
+            String deep = "{a:".repeat(33) + "1" + "}".repeat(33);
+            checkEq(0, internHelper(lvl1, 1, sheepH, deep), "i1878: depth > 32 rejected");
+
+            // Real 26.4.1 Sheep Color, Slime Size, Fox Sleeping, Villager VillagerData + Pos stripped/reset.
+            int hSheep = internHelper(lvl1, 1, sheepH, "{Color:14b,Pos:[99.0d,88.0d,77.0d]}");
+            int hSheepDup = internHelper(lvl1, 1, sheepH, "{Color:14b,Pos:[99.0d,88.0d,77.0d]}");
+            check(hSheep != 0 && hSheep == hSheepDup, "i1878: sheep interned & deduped");
+            var sheep = (net.minecraft.world.entity.animal.sheep.Sheep)
+                Mc264WorldItemText.resolveInternedPreview(lvl1, 1, sheepH, hSheep);
+            check(sheep != null && sheep.getColor() == net.minecraft.world.item.DyeColor.RED, "i1878: sheep Color=RED");
+            check(sheep.getX() == 0.0d && sheep.getY() == 0.0d && sheep.getZ() == 0.0d, "i1878: sheep pos reset to origin");
+
+            // Slot isolation & type mismatch.
+            check(Mc264WorldItemText.resolveInternedPreview(lvl1, 2, sheepH, hSheep) == null, "i1878: wrong slot blocked");
+            check(Mc264WorldItemText.resolveInternedPreview(lvl1, 1, foxH, hSheep) == null, "i1878: wrong type blocked");
+            int hSheepSlot2 = internHelper(lvl1, 2, sheepH, "{Color:14b,Pos:[99.0d,88.0d,77.0d]}");
+            check(hSheepSlot2 != 0 && hSheepSlot2 != hSheep, "i1878: distinct handle per slot");
+
+            int hSlime = internHelper(lvl1, 1, slimeH, "{Size:3}");
+            var slime = (net.minecraft.world.entity.monster.cubemob.Slime)
+                Mc264WorldItemText.resolveInternedPreview(lvl1, 1, slimeH, hSlime);
+            check(slime != null && slime.getSize() == 4, "i1878: slime Size:3 -> getSize()==4");
+
+            int hFox = internHelper(lvl1, 1, foxH, "{Sleeping:1b}");
+            var fox = (net.minecraft.world.entity.animal.fox.Fox)
+                Mc264WorldItemText.resolveInternedPreview(lvl1, 1, foxH, hFox);
+            check(fox != null && fox.isSleeping(), "i1878: fox Sleeping=true");
+
+            int hVill = internHelper(lvl1, 1, villagerH,
+                "{VillagerData:{profession:\"minecraft:weaponsmith\",type:\"minecraft:plains\",level:2}}");
+            var vill = (net.minecraft.world.entity.npc.villager.Villager)
+                Mc264WorldItemText.resolveInternedPreview(lvl1, 1, villagerH, hVill);
+            check(vill != null && vill.getVillagerData().profession().is(
+                net.minecraft.world.entity.npc.villager.VillagerProfession.WEAPONSMITH),
+                "i1878: villager profession=weaponsmith");
+
+            // Slot clear removes only slot 1; slot 2 stays.
+            Mc264WorldItemText.clearWorldEntitiesBySlot(1);
+            check(Mc264WorldItemText.resolveInternedPreview(lvl1, 1, sheepH, hSheep) == null, "i1878: slot 1 cleared");
+            check(Mc264WorldItemText.resolveInternedPreview(lvl1, 2, sheepH, hSheepSlot2) != null, "i1878: slot 2 intact");
+
+            // Level change clears all handles.
+            check(Mc264WorldItemText.resolveInternedPreview(lvl2, 2, sheepH, hSheepSlot2) == null, "i1878: level change invalidates");
+            checkEq(0, Mc264WorldItemText.internedPreviewCount(), "i1878: cache empty after level change");
+        } catch (Exception ex) {
+            throw new RuntimeException("i1878 runtimeCp check failed", ex);
+        } finally {
+            Mc264WorldItemText.clearEntityPreviews();
+        }
+        return true;
     }
 
     private static void testMatchCraftingCustomRecipeCap() {

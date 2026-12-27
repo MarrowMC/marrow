@@ -299,6 +299,7 @@ public final class Mc264ClientParticles {
         Mc264WeatherControl.onWorldSwap();
         Mc264PosedBlockScene.onWorldSwap();
         Mc264ClientBlockCollider.reset();
+        Mc264WorldItemText.clearEntityPreviews();
         Mc264EntityGlow.reset();
         Mc264HiddenBlocks.onWorldSwap();
         Mc264EntityTextures.reset();
@@ -345,6 +346,7 @@ public final class Mc264ClientParticles {
         Mc264ScreenOffset.reset();
         Mc264PosedBlockScene.reset();
         Mc264ClientBlockCollider.reset();
+        Mc264WorldItemText.clearEntityPreviews();
     }
 
     private static void clearFilterOnly(int slot) {
@@ -1428,6 +1430,8 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_SET_WEATHER_LEAN -> Mc264WeatherControl.syncSetWeatherLean(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_BLOCK_TINT_BATCH -> Mc264MimicModels.syncSetBlockTintBatch(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW -> Mc264WorldItemText.syncWorldEntityDraw(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_ENTITY_PREVIEW_INTERN -> Mc264WorldItemText.syncEntityPreviewIntern(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW_EX -> Mc264WorldItemText.syncWorldEntityDrawEx(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_ENTITY_GLOW_OVERRIDES -> Mc264EntityGlow.syncSetEntityGlowOverrides(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES -> Mc264EntityGlow.syncSetEntityHiddenOverrides(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES -> Mc264EntityGlow.syncSetEntityInvisibleOverrides(ad, mc, in, inLen, out, outCap);

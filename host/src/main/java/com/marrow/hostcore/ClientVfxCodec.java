@@ -162,6 +162,10 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_SET_NAME_TAG_STYLE = 456;
     /** Set or clear one mod slot's lightmap night-vision override ({@code Gpu.set_lightmap_night_vision}). */
     public static final int SYNC_OP_SET_LIGHTMAP_NIGHT_VISION = 457;
+    /** Intern a slot-scoped, unspawned client preview entity from bounded SNBT ({@code Gpu.entity_preview_intern}). */
+    public static final int SYNC_OP_ENTITY_PREVIEW_INTERN = 458;
+    /** Queue batched in-world 3D entity draws with per-instance preview handles ({@code Gpu.world_entity_draw_ex}). */
+    public static final int SYNC_OP_WORLD_ENTITY_DRAW_EX = 459;
     /** Fixed byte size of a {@link #SYNC_OP_SET_LIGHTMAP_NIGHT_VISION} request ({@code slot: u32, intensity: f32, rgb: u32}). */
     public static final int SET_LIGHTMAP_NIGHT_VISION_SYNC_BYTES = 12;
     /** Sentinel {@code intensity} clearing a slot's lightmap night-vision override (any finite {@code < 0} clears). */
@@ -421,12 +425,22 @@ public final class ClientVfxCodec {
         WORLD_ENTITY_FLAG_SPAWNER_FIT | WORLD_ENTITY_FLAG_FULLBRIGHT;
     /** Maximum finite {@code WorldEntityInstance.scale}. */
     public static final float WORLD_ENTITY_MAX_SCALE = 64.0f;
+    /** Fixed wire byte size of one {@code Gpu.world_entity_draw_ex} record ({@code 48} B instance + {@code 4} B preview handle). */
+    public static final int WORLD_ENTITY_EX_INSTANCE_BYTES = WORLD_ENTITY_INSTANCE_BYTES + 4;
+    /** Fixed header byte size of {@link #SYNC_OP_ENTITY_PREVIEW_INTERN} ({@code slot: u32, type_hash: u64, snbt_len: u32}). */
+    public static final int ENTITY_PREVIEW_INTERN_HDR_BYTES = 16;
+    /** Maximum UTF-8 byte length of {@code snbt} accepted by {@link #SYNC_OP_ENTITY_PREVIEW_INTERN}. */
+    public static final int ENTITY_PREVIEW_SNBT_MAX_BYTES = PlayerOpsCodec.SNBT_MAX_BYTES;
+    /** Maximum interned preview entity handles retained per mod slot. */
+    public static final int ENTITY_PREVIEW_MAX_PER_SLOT = 256;
+    /** Maximum interned preview entity handles retained globally across all mod slots. */
+    public static final int ENTITY_PREVIEW_MAX_GLOBAL = 1_024;
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientVfxCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_LIGHTMAP_NIGHT_VISION);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_WORLD_ENTITY_DRAW_EX);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

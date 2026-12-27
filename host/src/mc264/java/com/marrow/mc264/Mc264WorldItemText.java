@@ -116,10 +116,25 @@ public final class Mc264WorldItemText implements AutoCloseable {
 
     private record WorldEntityCmd(
         int slot, long typeHash, double x, double y, double z,
-        float yawDeg, float pitchDeg, float scale, int flags
+        float yawDeg, float pitchDeg, float scale, int flags, int previewHandle
     ) {}
+    private record PreviewKey(int slot, long typeHash, String snbt) {}
+    private record PreviewEntry(int handle, int slot, long typeHash, String snbt, Entity entity) {}
     private static final float SPAWNER_BASE_SCALE = 0.53125f;
     private static final ArrayList<WorldEntityCmd> PENDING_WORLD_ENTITIES = new ArrayList<>();
+    private static final String[] PREVIEW_STRIPPED_TAGS = {
+        "id", "UUID", "Pos", "Motion", "Rotation", "Passengers", "PortalCooldown", "fall_distance",
+        "Brain", "ActiveEffects", "active_effects", "Offers", "Inventory", "Items",
+        "Command", "command_storage"
+    };
+    private static final Object PREVIEW_LOCK = new Object();
+    private static final HashMap<PreviewKey, Integer> PREVIEW_BY_KEY = new HashMap<>();
+    private static final HashMap<Integer, PreviewEntry> PREVIEW_BY_HANDLE = new HashMap<>();
+    private static final HashMap<Integer, Integer> PREVIEW_COUNT_BY_SLOT = new HashMap<>();
+    private static final HashMap<Long, EntityType<?>> STATIC_ENTITY_TYPE_BY_HASH = new HashMap<>();
+    private static int staticIndexedEntityTypeCount = -1;
+    private static net.minecraft.world.level.Level internedPreviewLevel;
+    private static int nextPreviewHandle = 1;
 
     /** Handles {@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_WORLD_ENTITY_DRAW}. */
     static int syncWorldEntityDraw(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
@@ -131,12 +146,33 @@ public final class Mc264WorldItemText implements AutoCloseable {
         return syncWorldEntityDrawUncheckedThread(in, inLen, out, outCap);
     }
 
+    /** Handles {@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_WORLD_ENTITY_DRAW_EX}. */
+    static int syncWorldEntityDrawEx(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 4) return -1;
+        if (mc == null || !mc.isSameThread() || mc.level == null) {
+            com.marrow.hostcore.HostCallCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        return syncWorldEntityDrawExUncheckedThread(in, inLen, out, outCap);
+    }
+
     /** Thread-check-free {@code SYNC_OP_WORLD_ENTITY_DRAW} handler shared with unit tests. */
     static int syncWorldEntityDrawUncheckedThread(byte[] in, int inLen, byte[] out, int outCap) {
+        return enqueueWorldEntities(in, inLen, out, outCap, false);
+    }
+
+    /** Thread-check-free {@code SYNC_OP_WORLD_ENTITY_DRAW_EX} handler shared with unit tests. */
+    static int syncWorldEntityDrawExUncheckedThread(byte[] in, int inLen, byte[] out, int outCap) {
+        return enqueueWorldEntities(in, inLen, out, outCap, true);
+    }
+
+    private static int enqueueWorldEntities(byte[] in, int inLen, byte[] out, int outCap, boolean hasPreview) {
         if (in == null || inLen < 8 || out == null || outCap < 4) return -1;
         int slot = com.marrow.hostcore.HostCallCodec.getLe32(in, 0);
         int count = com.marrow.hostcore.HostCallCodec.getLe32(in, 4);
-        int stride = com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_INSTANCE_BYTES;
+        int stride = hasPreview
+            ? com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_EX_INSTANCE_BYTES
+            : com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_INSTANCE_BYTES;
         int maxPerFrame = com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_MAX_PER_FRAME;
         if (count < 0 || count > maxPerFrame || inLen != 8 + count * stride) return -1;
         int accepted = 0;
@@ -151,6 +187,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
                 float pitch = Float.intBitsToFloat(com.marrow.hostcore.HostCallCodec.getLe32(in, at + 36));
                 float scale = Float.intBitsToFloat(com.marrow.hostcore.HostCallCodec.getLe32(in, at + 40));
                 int flags = com.marrow.hostcore.HostCallCodec.getLe32(in, at + 44);
+                int previewHandle = hasPreview ? com.marrow.hostcore.HostCallCodec.getLe32(in, at + 48) : 0;
                 if (typeHash == 0L
                     || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
                     || !Float.isFinite(yaw) || !Float.isFinite(pitch)
@@ -159,7 +196,8 @@ public final class Mc264WorldItemText implements AutoCloseable {
                     || (flags & ~com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_FLAGS_MASK) != 0) {
                     continue;
                 }
-                PENDING_WORLD_ENTITIES.add(new WorldEntityCmd(slot, typeHash, x, y, z, yaw, pitch, scale, flags));
+                PENDING_WORLD_ENTITIES.add(new WorldEntityCmd(
+                    slot, typeHash, x, y, z, yaw, pitch, scale, flags, previewHandle));
                 accepted++;
             }
         }
@@ -167,11 +205,221 @@ public final class Mc264WorldItemText implements AutoCloseable {
         return 4;
     }
 
-    /** Removes queued in-world entity draws submitted by {@code slot}. */
+    /** Handles {@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_ENTITY_PREVIEW_INTERN}. */
+    static int syncEntityPreviewIntern(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 4) return -1;
+        if (mc == null || !mc.isSameThread() || mc.level == null) {
+            com.marrow.hostcore.HostCallCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        return syncEntityPreviewInternForLevel(mc.level, in, inLen, out, outCap);
+    }
+
+    /**
+     * Thread-check-free {@code SYNC_OP_ENTITY_PREVIEW_INTERN} handler shared with unit tests.
+     * Creates and loads the preview entity without ever adding it to {@code level}.
+     */
+    static int syncEntityPreviewInternForLevel(
+        net.minecraft.world.level.Level level, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        int hdr = com.marrow.hostcore.ClientVfxCodec.ENTITY_PREVIEW_INTERN_HDR_BYTES;
+        if (in == null || inLen < hdr || inLen > in.length || out == null || outCap < 4) return -1;
+        int slot = com.marrow.hostcore.HostCallCodec.getLe32(in, 0);
+        long typeHash = com.marrow.hostcore.HostCallCodec.getLe64(in, 4);
+        int snbtLen = com.marrow.hostcore.HostCallCodec.getLe32(in, 12);
+        if (snbtLen < 0 || snbtLen > com.marrow.hostcore.ClientVfxCodec.ENTITY_PREVIEW_SNBT_MAX_BYTES
+            || inLen != hdr + snbtLen) {
+            return -1;
+        }
+        if (level == null || typeHash == 0L || snbtLen == 0) {
+            com.marrow.hostcore.HostCallCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        String snbt = Mc264WorldOps.decodeStrictUtf8(in, hdr, snbtLen);
+        if (snbt == null || snbt.indexOf('\0') >= 0 || snbt.trim().isEmpty()) {
+            com.marrow.hostcore.HostCallCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        PreviewKey key = new PreviewKey(slot, typeHash, snbt);
+        Integer slotKey = Integer.valueOf(slot);
+        synchronized (PREVIEW_LOCK) {
+            if (internedPreviewLevel != level) {
+                clearEntityPreviewsLocked();
+                internedPreviewLevel = level;
+            }
+            Integer existing = PREVIEW_BY_KEY.get(key);
+            if (existing != null) {
+                com.marrow.hostcore.HostCallCodec.putLe32(out, 0, existing.intValue());
+                return 4;
+            }
+            if (PREVIEW_BY_HANDLE.size() >= com.marrow.hostcore.ClientVfxCodec.ENTITY_PREVIEW_MAX_GLOBAL
+                || PREVIEW_COUNT_BY_SLOT.getOrDefault(slotKey, 0).intValue()
+                    >= com.marrow.hostcore.ClientVfxCodec.ENTITY_PREVIEW_MAX_PER_SLOT) {
+                com.marrow.hostcore.HostCallCodec.putLe32(out, 0, 0);
+                return 4;
+            }
+        }
+        EntityType<?> type = resolveEntityTypeStatic(typeHash);
+        if (type == null || type == net.minecraft.world.entity.EntityTypes.PLAYER) {
+            com.marrow.hostcore.HostCallCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        net.minecraft.nbt.CompoundTag tag = Mc264WorldOps.parseBoundedSnbt(in, hdr, snbtLen);
+        if (tag == null) {
+            com.marrow.hostcore.HostCallCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        stripPreviewEntityTag(tag);
+        Entity created = createLoadedPreviewEntity(level, type, tag);
+        if (created == null) {
+            com.marrow.hostcore.HostCallCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        int handle;
+        synchronized (PREVIEW_LOCK) {
+            if (internedPreviewLevel != level) {
+                clearEntityPreviewsLocked();
+                internedPreviewLevel = level;
+            }
+            Integer existing = PREVIEW_BY_KEY.get(key);
+            if (existing != null) {
+                com.marrow.hostcore.HostCallCodec.putLe32(out, 0, existing.intValue());
+                return 4;
+            }
+            int slotCount = PREVIEW_COUNT_BY_SLOT.getOrDefault(slotKey, 0).intValue();
+            if (PREVIEW_BY_HANDLE.size() >= com.marrow.hostcore.ClientVfxCodec.ENTITY_PREVIEW_MAX_GLOBAL
+                || slotCount >= com.marrow.hostcore.ClientVfxCodec.ENTITY_PREVIEW_MAX_PER_SLOT) {
+                com.marrow.hostcore.HostCallCodec.putLe32(out, 0, 0);
+                return 4;
+            }
+            handle = nextPreviewHandle;
+            while (handle == 0 || PREVIEW_BY_HANDLE.containsKey(Integer.valueOf(handle))) {
+                handle++;
+            }
+            nextPreviewHandle = handle + 1;
+            if (nextPreviewHandle == 0) nextPreviewHandle = 1;
+            Integer hKey = Integer.valueOf(handle);
+            PREVIEW_BY_KEY.put(key, hKey);
+            PREVIEW_BY_HANDLE.put(hKey, new PreviewEntry(handle, slot, typeHash, snbt, created));
+            PREVIEW_COUNT_BY_SLOT.put(slotKey, Integer.valueOf(slotCount + 1));
+        }
+        com.marrow.hostcore.HostCallCodec.putLe32(out, 0, handle);
+        return 4;
+    }
+
+    /** Strips non-visual, identity, transform, AI, inventory, and command tags from a preview SNBT compound. */
+    static void stripPreviewEntityTag(net.minecraft.nbt.CompoundTag tag) {
+        if (tag == null) return;
+        for (String k : PREVIEW_STRIPPED_TAGS) {
+            tag.remove(k);
+        }
+    }
+
+    /** Creates an unspawned preview entity for {@code type}, loads {@code tag}, and resets position to origin. */
+    static Entity createLoadedPreviewEntity(
+        net.minecraft.world.level.Level level, EntityType<?> type, net.minecraft.nbt.CompoundTag tag
+    ) {
+        if (level == null || type == null || type == net.minecraft.world.entity.EntityTypes.PLAYER) {
+            return null;
+        }
+        try {
+            Entity created = type.create(level, EntitySpawnReason.LOAD);
+            if (created == null) return null;
+            created.setId(-1);
+            if (tag != null && !tag.isEmpty()) {
+                net.minecraft.world.level.storage.ValueInput vi =
+                    net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess(), tag);
+                created.load(vi);
+            }
+            created.setId(-1);
+            created.setPos(0.0d, 0.0d, 0.0d);
+            return created;
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    private static EntityType<?> resolveEntityTypeStatic(long typeHash) {
+        if (typeHash == 0L) return null;
+        synchronized (STATIC_ENTITY_TYPE_BY_HASH) {
+            int sz = BuiltInRegistries.ENTITY_TYPE.size();
+            if (sz != staticIndexedEntityTypeCount) {
+                STATIC_ENTITY_TYPE_BY_HASH.clear();
+                for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+                    Identifier key = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+                    if (key != null) {
+                        STATIC_ENTITY_TYPE_BY_HASH.put(Long.valueOf(Xxh64.hash(key.toString())), type);
+                    }
+                }
+                staticIndexedEntityTypeCount = sz;
+            }
+            return STATIC_ENTITY_TYPE_BY_HASH.get(Long.valueOf(typeHash));
+        }
+    }
+
+    /** Resolves a slot-scoped interned preview entity matching {@code (level, slot, typeHash, handle)}, or {@code null}. */
+    static Entity resolveInternedPreview(
+        net.minecraft.world.level.Level level, int slot, long typeHash, int handle
+    ) {
+        if (handle == 0 || level == null || typeHash == 0L) return null;
+        synchronized (PREVIEW_LOCK) {
+            if (internedPreviewLevel != level) {
+                clearEntityPreviewsLocked();
+                return null;
+            }
+            PreviewEntry e = PREVIEW_BY_HANDLE.get(Integer.valueOf(handle));
+            if (e == null || e.slot() != slot || e.typeHash() != typeHash) {
+                return null;
+            }
+            return e.entity();
+        }
+    }
+
+    /** Removes all interned preview entities owned by {@code slot}. */
+    static void clearEntityPreviewsBySlot(int slot) {
+        synchronized (PREVIEW_LOCK) {
+            Integer slotKey = Integer.valueOf(slot);
+            if (PREVIEW_COUNT_BY_SLOT.remove(slotKey) == null) return;
+            PREVIEW_BY_KEY.keySet().removeIf(k -> k.slot() == slot);
+            PREVIEW_BY_HANDLE.values().removeIf(e -> e.slot() == slot);
+        }
+    }
+
+    /** Clears all interned preview entities across all slots (level change, disconnect, pack swap, close, uninstall). */
+    static void clearEntityPreviews() {
+        synchronized (PREVIEW_LOCK) {
+            clearEntityPreviewsLocked();
+        }
+    }
+
+    private static void clearEntityPreviewsLocked() {
+        PREVIEW_BY_KEY.clear();
+        PREVIEW_BY_HANDLE.clear();
+        PREVIEW_COUNT_BY_SLOT.clear();
+        internedPreviewLevel = null;
+    }
+
+    static int internedPreviewCount() {
+        synchronized (PREVIEW_LOCK) {
+            return PREVIEW_BY_HANDLE.size();
+        }
+    }
+
+    static int pendingWorldEntityPreviewHandle(int index) {
+        synchronized (PENDING_WORLD_ENTITIES) {
+            return index >= 0 && index < PENDING_WORLD_ENTITIES.size()
+                ? PENDING_WORLD_ENTITIES.get(index).previewHandle()
+                : -1;
+        }
+    }
+
+    /** Removes queued in-world entity draws and interned entity previews owned by {@code slot}. */
     static void clearWorldEntitiesBySlot(int slot) {
         synchronized (PENDING_WORLD_ENTITIES) {
             PENDING_WORLD_ENTITIES.removeIf(c -> c.slot() == slot);
         }
+        clearEntityPreviewsBySlot(slot);
     }
 
     /** Clears all queued in-world entity draws (used by frame end, reset, and unit tests). */
@@ -776,7 +1024,12 @@ public final class Mc264WorldItemText implements AutoCloseable {
                 if (erd != null) {
                     for (WorldEntityCmd cmd : batch) {
                         try {
-                            Entity ent = resolvePreviewEntity(level, 0L, cmd.typeHash());
+                            Entity ent = cmd.previewHandle() != 0
+                                ? resolveInternedPreview(level, cmd.slot(), cmd.typeHash(), cmd.previewHandle())
+                                : null;
+                            if (ent == null) {
+                                ent = resolvePreviewEntity(level, 0L, cmd.typeHash());
+                            }
                             if (ent == null) continue;
                             boolean spawnerFit = (cmd.flags() & com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_FLAG_SPAWNER_FIT) != 0;
                             boolean fullbright = (cmd.flags() & com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_FLAG_FULLBRIGHT) != 0;
@@ -1391,6 +1644,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
         stackCache.clear();
         previewEntities.clear();
         previewEntityLevel = null;
+        clearEntityPreviews();
         itemStatePool.clear();
         blockStatePool.clear();
         warnedWorldFail = false;

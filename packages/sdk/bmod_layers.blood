@@ -6200,6 +6200,52 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_WORLD_ENTITY_DRAW, bv[0u64..(n * WORLD_ENTITY_INSTANCE_BYTES)], mut out)
         if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
     }
+    fn entity_preview_intern(type_hash: u64, snbt: str) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU)
+            || type_hash == 0u64
+            || !entity_preview_snbt_valid(snbt) {
+            return 0u32
+        }
+        let sb: [u8] = snbt
+        let total: u64 = ENTITY_PREVIEW_INTERN_REQ_HDR_BYTES + sb.len()
+        let buf: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        wire.put_u64_le(mut bm, 0u64, type_hash)
+        wire.put_u32_le(mut bm, 8u64, sb.len().to_u32())
+        let i: u64 = 0u64
+        while i < sb.len() {
+            bm[ENTITY_PREVIEW_INTERN_REQ_HDR_BYTES + i] = sb[i]
+            i += 1u64
+        }
+        let out: [u8; 4] = [0u8; 4]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_ENTITY_PREVIEW_INTERN, buf.view_of(), mut out)
+        if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
+    }
+    fn world_entity_draw_ex(instances: [WorldEntityInstance], previews: [u32]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU)
+            || instances.len() == 0u64
+            || instances.len() != previews.len() {
+            return 0u32
+        }
+        let cap: u64 = if instances.len() < WORLD_ENTITY_MAX_PER_FRAME { instances.len() } else { WORLD_ENTITY_MAX_PER_FRAME }
+        let buf: Vec<u8> = Vec.filled<u8>(cap * WORLD_ENTITY_EX_INSTANCE_BYTES, 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        let n: u64 = 0u64
+        let i: u64 = 0u64
+        while i < instances.len() && n < cap {
+            let off: u64 = n * WORLD_ENTITY_EX_INSTANCE_BYTES
+            if encode_world_entity_instance(mut bm, off, instances[i]) {
+                wire.put_u32_le(mut bm, off + WORLD_ENTITY_INSTANCE_BYTES, previews[i])
+                n += 1u64
+            }
+            i += 1u64
+        }
+        if n == 0u64 { return 0u32 }
+        let bv: [u8] = buf.view_of()
+        let out: [u8; 4] = [0u8; 4]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_WORLD_ENTITY_DRAW_EX, bv[0u64..(n * WORLD_ENTITY_EX_INSTANCE_BYTES)], mut out)
+        if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
+    }
     fn set_block_tint_layer_batch(dim: i32, tint_index: u8, tint_rgba: u32, coords: [i32]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || (coords.len() % 3u64) != 0u64 { return 0u32 }
         if tint_index > BLOCK_TINT_LAYER_MAX && tint_index != BLOCK_TINT_LAYER_ALL { return 0u32 }

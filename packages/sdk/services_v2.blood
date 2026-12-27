@@ -4644,6 +4644,25 @@ pub shareable service Gpu {
     /// current frame using cached preview entities cleared on level change or disconnect. Returns the
     /// number of accepted instances. Client-only.
     fn world_entity_draw(instances: [WorldEntityInstance]) -> u32
+    /// Interns a client-only, unspawned preview entity for `type_hash` loaded from compound `snbt`
+    /// (strict UTF-8, NUL-free, max `ENTITY_PREVIEW_SNBT_MAX_BYTES = 16384` bytes, nesting depth
+    /// `<= 32`) and returns a non-zero handle scoped to the calling mod slot, or `0` for empty
+    /// `snbt`, `minecraft:player`, unknown types, parse/load failure, off-thread/no-level calls,
+    /// or when the cache is full (`256` per slot, `1024` global). The same slot, type, and `snbt`
+    /// return the same handle. Non-visual tags (`id`, `UUID`, `Pos`, `Motion`, `Rotation`,
+    /// `Passengers`, `PortalCooldown`, `fall_distance`, `Brain`, `ActiveEffects`,
+    /// `active_effects`, `Offers`, `Inventory`, `Items`, `Command`, `command_storage`) are
+    /// stripped before loading and position is reset to `(0, 0, 0)`. Cleared on level change,
+    /// disconnect, slot clear/disable/unload, pack swap, client close, and uninstall. Client-only.
+    fn entity_preview_intern(type_hash: u64, snbt: str) -> u32
+    /// Queues up to `WORLD_ENTITY_MAX_PER_FRAME` (`256`) in-world 3D miniature entity renders for the
+    /// current frame, pairing each `instances[i]` with a preview handle from `entity_preview_intern`
+    /// in `previews[i]` (`0` draws the default preview for `type_hash`). Requires
+    /// `previews.len() == instances.len()` (returns `0` on mismatch). Unknown, stale (for example
+    /// after a level change), wrong-slot, or mismatched-`type_hash` handles fall back to the
+    /// default preview for `instances[i].type_hash`. Returns the number of accepted instances.
+    /// Client-only.
+    fn world_entity_draw_ex(instances: [WorldEntityInstance], previews: [u32]) -> u32
     /// Replaces the calling mod slot's client-side glowing entity override set (max `256` IDs; empty
     /// slice clears). Auto-cleared on disable, quarantine, trap, unload, world swap, disconnect, and
     /// shutdown. Client-only.
