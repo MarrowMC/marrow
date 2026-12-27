@@ -886,7 +886,7 @@ priv fn ps_check_mmet_bytes(
         }
     }
     if host_mc_code != 0u32 && mc_code != host_mc_code {
-        return .Err("pack Minecraft version ${mc_code} does not match host ${host_mc_code}")
+        return .Err("pack Minecraft version ${format_mc_version(mc_code)} does not match host ${format_mc_version(host_mc_code)}")
     }
     if has_any_bmod {
         if bmod_abi != abi_vtable.ABI_VTABLE_VERSION {

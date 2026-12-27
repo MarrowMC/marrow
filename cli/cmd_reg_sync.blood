@@ -1136,7 +1136,7 @@ pub fn verify_remote_clot_bytes(raw: [u8], declared_caps_mask: u64) -> Result<Cl
         .Err { error } => return .Err(move error),
     }
     if meta.mc_code != wire.MC_26_4_1 {
-        return .Err(".clot targets incompatible Minecraft code ${meta.mc_code} (expected ${wire.MC_26_4_1})")
+        return .Err(".clot targets incompatible Minecraft version ${mmet_format_mc_code(meta.mc_code)} (expected ${mmet_format_mc_code(wire.MC_26_4_1)})")
     }
     if has_bmod {
         if meta.bmod_abi != abi_vtable.ABI_VTABLE_VERSION {
@@ -1458,7 +1458,7 @@ pub fn verify_data_clot_bytes(raw: [u8], expected_blake3_hex: str) -> Result<Dat
         return .Err("data-only .clot is missing required MMET metadata subtable")
     }
     if meta.mc_code != wire.MC_26_4_1 {
-        return .Err("data-only .clot targets incompatible Minecraft code ${meta.mc_code} (expected ${wire.MC_26_4_1})")
+        return .Err("data-only .clot targets incompatible Minecraft version ${mmet_format_mc_code(meta.mc_code)} (expected ${mmet_format_mc_code(wire.MC_26_4_1)})")
     }
 
     let s10: [u8] = pack.section_slice(raw, pack.SECT_CONTENT_DEFS)

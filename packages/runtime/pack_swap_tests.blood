@@ -433,6 +433,16 @@ priv fn pst_ample_budget() -> CdylibBudget {
     CdylibBudget { total_loaded: 0u32, warn_at: 100u32, hard_cap: 200u32, os_limit: 512u32 }
 }
 
+test "pack_swap_minecraft_mismatch_names_dotted_versions" {
+    let old: Vec<u8> = pst_build_mmet(wire.MC_26_1_2, abi_vtable.ABI_VTABLE_VERSION, marrow.SDK_SCHEMA_HASH, 0u64, wire.MARROW_VERSION)
+    match ps_check_mmet_bytes(old.view_of(), old.len(), wire.MC_26_4_1, false) {
+        .Ok { .. } => assert false,
+        .Err { error } => assert error == "pack Minecraft version 26.1.2 does not match host 26.4.1",
+    }
+    let cur: Vec<u8> = pst_default_mmet()
+    assert ps_check_mmet_bytes(cur.view_of(), cur.len(), wire.MC_26_4_1, false) is .Ok
+}
+
 test "pack_swap_full_baseline_a_b_baseline_and_preservation" {
     provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
         let tmp: std.r#test.TempDir = try {
