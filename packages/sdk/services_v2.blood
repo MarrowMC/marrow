@@ -6541,6 +6541,8 @@ pub shareable service WorldWrite {
     /// When called from inside a server hook, any nested `.BlockInteract` for the target block is
     /// deferred until the outer hook exits (Marrow's native server dispatch is non-re-entrant), so
     /// other mods observe it after the call and cannot synchronously veto the vanilla `useItemOn`.
+    /// Call `player_use_block_later` instead when protection or claim mods must be able to cancel
+    /// `.BlockInteract` before the block reacts.
     /// Direct and deferred-chain nesting is capped at `PLAYER_USE_BLOCK_MAX_DEPTH` (`4`).
     ///
     /// Returns `false` for an invalid `face`, an unknown, removed, dead, disconnected, or synthetic
@@ -6549,6 +6551,34 @@ pub shareable service WorldWrite {
     /// a block beyond `isWithinBlockInteractionRange(pos, 1.0)`, depth overflow, a client hook, a
     /// remote session, an off-thread or stopping server, or during chunk generation.
     fn player_use_block(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8) -> bool
+    /// Queues a deferred use of the loaded block at `(dim, x, y, z)` on `face` (`0..=5`,
+    /// `prim.FACE_DOWN..=prim.FACE_EAST`) as `player_id` to run immediately after the active outer
+    /// server hook exits (outside native dispatch), via `ServerPlayerGameMode.useItemOn` with
+    /// `ItemStack.EMPTY` and `MAIN_HAND` at the center of `face`. Server-only; gated on `.WorldWrite`.
+    ///
+    /// Unlike `player_use_block`, `.BlockInteract` fires synchronously before vanilla `useItemOn`,
+    /// so any mod calling `Core.cancel_event()` genuinely stops the block (such as a claimed chest
+    /// behind a wall sign or item frame) from opening or reacting. Any prior same-tick main-hand
+    /// `.BlockInteract` dedup slot for the same `(player, dim, pos)` is released right before
+    /// execution so a repeated same-tick deferred use cannot skip protection checks.
+    ///
+    /// Returns `true` when the request was accepted onto the bounded server-thread queue (at most
+    /// `PLAYER_USE_BLOCK_MAX_PENDING` = `64` pending entries, keyed by player UUID), not whether
+    /// the block later reacted. Queued entries drain immediately when the outer hook exits (with a
+    /// safety-net drain at the tail of the server tick) and are dropped on player disconnect, world
+    /// load, server stop, or adapter uninstall. All player, dimension, loaded-chunk (`getChunkNow`),
+    /// build-height, world-bounds, world-border, spawn-protection (`ServerLevel.mayInteract`),
+    /// non-spectator, and reach (`isWithinBlockInteractionRange(pos, 1.0)`) checks run at enqueue
+    /// time and are re-checked before execution. Chain depth is shared with `player_use_block` and
+    /// `player_place_from_slot` and capped at `PLAYER_USE_BLOCK_MAX_DEPTH` (`4`).
+    ///
+    /// Returns `false` for `player_id == 0`, an invalid `face`, an unknown, removed, dead,
+    /// disconnected, spectator, or synthetic player, a player in another dimension, an unloaded
+    /// chunk (never loads chunks), a position outside build height, world bounds, or world border,
+    /// spawn protection, a block beyond reach, a full queue, depth overflow, a client hook, a
+    /// remote session, non-live `SimCmdSink` mode, an off-thread or stopping server, or during
+    /// chunk generation.
+    fn player_use_block_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8) -> bool
     /// Requests a coalesced, rate-limited save of `player_id` (`PlayerList.save`, covering player
     /// data, stats, and advancements) paired with an immediate flush of dirty mod `Save` blobs at
     /// the end of the server tick. Server-only.

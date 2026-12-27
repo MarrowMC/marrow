@@ -430,7 +430,7 @@ public final class Mc264PillarKPwTest {
         Mc264PlayerOps ops = new Mc264PlayerOps(null);
         check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, null, 21, out, 1) == -1, "null in rejected");
         check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, req, 20, out, 1) == -1, "short inLen rejected");
-        check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, new byte[22], 22, out, 1) == -1, "long inLen rejected");
+        check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, new byte[23], 23, out, 1) == -1, "long inLen rejected");
         check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, new byte[20], 21, out, 1) == -1, "short backing in rejected");
         check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, req, 21, null, 1) == -1, "null out rejected");
         check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, req, 21, out, 0) == -1, "zero outCap rejected");
@@ -1747,6 +1747,649 @@ public final class Mc264PillarKPwTest {
         }
     }
 
+    private static void testPlayerUseBlockLater() {
+        check(PlayerOpsCodec.PLAYER_USE_BLOCK_EX_REQ_BYTES == 22, "PLAYER_USE_BLOCK_EX_REQ_BYTES == 22");
+        check(PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED == 1, "PLAYER_USE_FLAG_DEFERRED == 1");
+        check(PlayerOpsCodec.PLAYER_USE_FLAG_MASK == 1, "PLAYER_USE_FLAG_MASK == 1");
+        check(PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING == 64, "PLAYER_USE_BLOCK_MAX_PENDING == 64");
+        check(PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PER_DRAIN == 256, "PLAYER_USE_BLOCK_MAX_PER_DRAIN == 256");
+
+        Mc264PlayerOps ops = new Mc264PlayerOps(null);
+        byte[] req22 = new byte[PlayerOpsCodec.PLAYER_USE_BLOCK_EX_REQ_BYTES];
+        PlayerOpsCodec.putLe32(req22, 0, 42);
+        PlayerOpsCodec.putLe32(req22, 4, 0);
+        PlayerOpsCodec.putLe32(req22, 8, 2);
+        PlayerOpsCodec.putLe32(req22, 12, 64);
+        PlayerOpsCodec.putLe32(req22, 16, 0);
+        req22[20] = 2;
+        byte[] out = new byte[2];
+
+        // 22 B with valid flags (0 or DEFERRED) passes framing and returns 1B false on null server.
+        for (int fl : new int[] { 0, PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED }) {
+            req22[21] = (byte) fl;
+            out[0] = 9;
+            check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, req22, 22, out, 1) == 1,
+                "22B flags=" + fl + " returns 1B on null server");
+            check(out[0] == 0, "22B flags=" + fl + " returns false on null server");
+        }
+        // Unknown flag bits, short backing buffer, and 23 B rejected with -1.
+        for (int bad : new int[] { 2, 3, 0x80, 0xFF }) {
+            req22[21] = (byte) bad;
+            check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, req22, 22, out, 1) == -1,
+                "22B bad flags=" + bad + " rejected");
+        }
+        check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, new byte[21], 22, out, 1) == -1,
+            "22B short backing rejected");
+        check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, new byte[23], 23, out, 1) == -1,
+            "23B long inLen rejected");
+        check(!Mc264PlayerOps.canUseBlockDeferred(null, null, null, null), "canUseBlockDeferred rejects nulls");
+        check(ops.drainDeferredUseBlocks(null, null) == 0, "drainDeferredUseBlocks null server returns 0");
+
+        // DeferredUseBlockQueue: FIFO, cap 64, depth cap, validation, UUID-scoped removal, clear.
+        Mc264PlayerOps.DeferredUseBlockQueue q =
+            new Mc264PlayerOps.DeferredUseBlockQueue(PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING);
+        java.util.UUID u1 = new java.util.UUID(0L, 1L);
+        java.util.UUID u2 = new java.util.UUID(0L, 2L);
+        check(!q.enqueue(null, 0, 0, 64, 0, 1, 0), "queue rejects null uuid");
+        check(!q.enqueue(u1, 0, 0, 64, 0, -1, 0), "queue rejects face -1");
+        check(!q.enqueue(u1, 0, 0, 64, 0, 6, 0), "queue rejects face 6");
+        check(!q.enqueue(u1, 0, 0, 64, 0, 1, -1), "queue rejects parentDepth -1");
+        check(!q.enqueue(u1, 0, 0, 64, 0, 1, PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_DEPTH),
+            "queue rejects parentDepth == MAX_DEPTH");
+        check(q.isEmpty(), "queue stays empty after rejections");
+
+        for (int i = 0; i < PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING; i++) {
+            check(q.enqueue((i % 2 == 0) ? u1 : u2, 0, i, 64, 0, i % 6, i % 4), "queue accepts #" + i);
+        }
+        check(q.pendingCount() == 64, "queue full at 64");
+        check(!q.enqueue(u1, 0, 99, 64, 0, 1, 0), "queue rejects 65th entry");
+        check(q.removeForPlayer(u1) == 32, "removeForPlayer drops only u1 (32)");
+        check(q.pendingCount() == 32, "32 u2 entries remain");
+        Mc264PlayerOps.DeferredUseBlock first = q.poll();
+        check(first != null && first.playerUuid().equals(u2) && first.x() == 1 && first.parentDepth() == 1,
+            "FIFO preserves order for u2");
+        q.clear();
+        check(q.isEmpty() && q.poll() == null, "clear empties queue");
+
+        // Fallback parent-depth helper (no HostCoreRuntime).
+        check(!Mc264PlayerOps.runAtParentUseBlockDepth(null, -1, () -> true), "fallback neg depth rejected");
+        check(!Mc264PlayerOps.runAtParentUseBlockDepth(null, 4, () -> true), "fallback max depth rejected");
+        check(Mc264PlayerOps.runAtParentUseBlockDepth(null, 3, () -> {
+            check(Mc264PlayerOps.currentUseBlockDepth(null) == 3, "fallback depth == 3");
+            return Mc264PlayerOps.runGuardedPlayerUseBlock(null, ops, () -> {
+                check(Mc264PlayerOps.currentUseBlockDepth(null) == 4, "fallback entered 4");
+                return !Mc264PlayerOps.runGuardedPlayerUseBlock(null, ops, () -> true);
+            });
+        }), "fallback 5th nested blocked");
+        check(Mc264PlayerOps.currentUseBlockDepth(null) == 0, "fallback depth restored to 0");
+
+        // Bytecode contract checks (18-JAR safe).
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "syncPlayerUseBlock",
+            "isValidPlayerUseBlockFlags", "enqueuePlayerUseBlock", "applyPlayerUseBlock"),
+            "syncPlayerUseBlock checks flags and routes deferred/sync");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "enqueuePlayerUseBlock",
+            "isSameThread", "isServerStoppingOrStopped", "isInChunkGen", "currentUseBlockDepth",
+            "canUseBlockDeferred", "deferPostDispatch"),
+            "enqueuePlayerUseBlock validates and schedules deferPostDispatch");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "drainDeferredUseBlocks",
+            "isSameThread", "isServerStoppingOrStopped", "isInChunkGen", "isInHostCall",
+            "isInNativeDispatch", "getPlayer", "levelForDim", "canUseBlockDeferred",
+            "releaseBlockInteractDedup", "runAtParentUseBlockDepth", "clearDeferredUseBlocks"),
+            "drainDeferredUseBlocks runs outside dispatch, re-validates by UUID, and releases dedup");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "canUseBlockDeferred",
+            "isRemoved", "isAlive", "hasDisconnected", "isSyntheticPlayer", "isSpectator",
+            "SPECTATOR", "isInWorldBounds", "getWorldBorder", "isWithinBounds", "getChunkNow",
+            "mayInteract", "isWithinBlockInteractionRange"),
+            "canUseBlockDeferred enforces all guards including non-spectator and getChunkNow");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "onPlayerLeave", "removeForPlayer"),
+            "onPlayerLeave removes pending deferred uses for leaving player UUID");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "onWorldLoad", "clearDeferredUseBlocks"),
+            "onWorldLoad clears deferred uses");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "onServerStop", "clearDeferredUseBlocks"),
+            "onServerStop clears deferred uses");
+        check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "onServerTick", "drainDeferredUseBlocks"),
+            "onServerTick tail drains deferred uses as safety net");
+        check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "onBeforeServerStop", "clearDeferredUseBlocks"),
+            "onBeforeServerStop clears deferred uses");
+        check(methodReferences("com/marrow/hostcore/HostCoreRuntime.class", "dispatchEntityInteractRaw",
+            "drainDeferredPostDispatch"),
+            "dispatchEntityInteractRaw drains deferred post-dispatch tasks immediately");
+        check(com.marrow.hostcore.Mc264Hooks.class != null
+            && hasMethod("com/marrow/mc264/Mc264Adapter.class", "onBeforeUseItemOn",
+                "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/BlockHitResult;Lnet/minecraft/world/level/GameType;)Lnet/minecraft/world/InteractionResult;"),
+            "Mc264Adapter.onBeforeUseItemOn head hook present");
+    }
+
+    /**
+     * Full-runtime-CP tests for {@code WorldWrite.player_use_block_later}: verifies immediate
+     * post-dispatch drain from {@code .EntityInteract} and {@code .BlockInteract}, synchronous
+     * {@code .BlockInteract} veto preventing vanilla {@code useItemOn}, same-tick dedup release,
+     * non-veto execution, depth-4 chain cap, queue cap 64, disconnect/world-load/stop/uninstall
+     * clearing, and drain-time re-validation.
+     */
+    private static final class PlayerUseBlockLaterBootstrapChecks {
+        private PlayerUseBlockLaterBootstrapChecks() {}
+
+        private static final class DispatchStubBackend implements com.marrow.hostcore.NativeBackend {
+            private final com.marrow.hostcore.NativeBackend delegate;
+            long hooksMask;
+            HostSyncCallHandler syncHandler;
+            java.util.function.LongToIntFunction onDispatch = hb -> 0;
+
+            DispatchStubBackend(com.marrow.hostcore.NativeBackend delegate, long hooksMask) {
+                this.delegate = delegate;
+                this.hooksMask = hooksMask;
+            }
+
+            @Override public String backendName() { return delegate.backendName(); }
+            @Override public long hostCapBit() { return delegate.hostCapBit(); }
+            @Override public boolean bind(String absDllPath) { return true; }
+            @Override public boolean isBound() { return true; }
+            @Override public com.marrow.hostcore.OffHeapRegion allocAligned(long bytes, long align) {
+                return delegate.allocAligned(bytes, align);
+            }
+            @Override public int abiVersion() { return com.marrow.hostcore.HostAbi.ABI_VERSION; }
+            @Override public int init(long frameAddr, long glLoaderAddr) {
+                if (frameAddr != 0L && hooksMask != 0L) {
+                    delegate.storeLongRelease(frameAddr + com.marrow.hostcore.HostAbi.HF_ACTIVE_HOOKS_MASK, hooksMask);
+                }
+                return 0;
+            }
+            @Override public void shutdown() {}
+            @Override public long bindHostSyncCall(HostSyncCallHandler handler) {
+                this.syncHandler = handler;
+                return handler != null ? 0x51C0_1346L : 0L;
+            }
+            @Override public int dispatch(long frameAddr, long hookBit) {
+                return onDispatch.applyAsInt(hookBit);
+            }
+            @Override public int pollControl(long frameAddr) { return 0; }
+            @Override public void onResize(long frameAddr, int width, int height) {}
+            @Override public long mmapClot(long slot, String clotPath) { return 0L; }
+            @Override public int reloadMod(long slot, String dllPath, String shadowDir) { return 0; }
+            @Override public int setConfig(long flags, String key, String val) { return 0; }
+            @Override public long query(long kind, long arg, long outAddr, long outCap) {
+                if (kind == com.marrow.hostcore.HostCoreRuntime.QUERY_ABI_SCHEMA_HASH && outAddr != 0L && outCap >= 8L) {
+                    delegate.storeLongRelease(outAddr, com.marrow.hostcore.HostAbi.ABI_SCHEMA_HASH);
+                    return 8L;
+                }
+                return -1L;
+            }
+            @Override public int threadEnter() { return 0; }
+            @Override public void threadLeave() {}
+            @Override public int lastTrap() { return 0; }
+            @Override public void releaseFence() { delegate.releaseFence(); }
+            @Override public void acquireFence() { delegate.acquireFence(); }
+            @Override public long loadLongAcquire(long addr) { return delegate.loadLongAcquire(addr); }
+            @Override public void storeLongRelease(long addr, long value) { delegate.storeLongRelease(addr, value); }
+        }
+
+        private static final class StubChunkCache extends net.minecraft.server.level.ServerChunkCache {
+            net.minecraft.world.level.chunk.LevelChunk chunk;
+            boolean loaded = true;
+
+            StubChunkCache() {
+                super(null, null, null, null, null, null, 0, 0, false, null);
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunkNow(int cx, int cz) {
+                return loaded ? chunk : null;
+            }
+
+            @Override
+            public boolean hasChunk(int cx, int cz) {
+                return loaded;
+            }
+        }
+
+        private static final class StubLevel extends net.minecraft.server.level.ServerLevel {
+            net.minecraft.server.MinecraftServer srv;
+            StubChunkCache cache;
+            net.minecraft.world.level.border.WorldBorder border;
+            boolean inBounds = true;
+            boolean mayInteract = true;
+            long gameTime = 100L;
+
+            StubLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            @Override public net.minecraft.server.MinecraftServer getServer() { return srv; }
+            @Override public net.minecraft.server.level.ServerChunkCache getChunkSource() { return cache; }
+            @SuppressWarnings("deprecation")
+            @Override public boolean hasChunk(int cx, int cz) { return cache != null && cache.hasChunk(cx, cz); }
+            @Override public boolean isInWorldBounds(net.minecraft.core.BlockPos pos) { return inBounds; }
+            @Override public net.minecraft.world.level.border.WorldBorder getWorldBorder() { return border; }
+            @Override public boolean mayInteract(net.minecraft.world.entity.Entity e, net.minecraft.core.BlockPos pos) {
+                return mayInteract;
+            }
+            @Override public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                return net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState();
+            }
+            @Override public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() {
+                return net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS;
+            }
+            @Override public long getGameTime() { return gameTime; }
+        }
+
+        private static final class StubConn extends net.minecraft.server.network.ServerGamePacketListenerImpl {
+            int sentPackets;
+
+            StubConn() {
+                super(null, null, null, null);
+            }
+
+            @Override
+            public void send(net.minecraft.network.protocol.Packet<?> packet) {
+                sentPackets++;
+            }
+        }
+
+        /** Mirrors the {@code Mc264Hooks} headOverrideRef on {@code ServerPlayerGameMode.useItemOn}. */
+        private static final class HookedGameMode extends net.minecraft.server.level.ServerPlayerGameMode {
+            net.minecraft.world.level.GameType mode = net.minecraft.world.level.GameType.SURVIVAL;
+            int vetoedCalls;
+            int vanillaCalls;
+            net.minecraft.core.BlockPos lastVanillaPos;
+
+            HookedGameMode() {
+                super(null);
+            }
+
+            @Override
+            public net.minecraft.world.level.GameType getGameModeForPlayer() {
+                return mode;
+            }
+
+            @Override
+            public net.minecraft.world.InteractionResult useItemOn(
+                net.minecraft.server.level.ServerPlayer player,
+                net.minecraft.world.level.Level level,
+                net.minecraft.world.item.ItemStack stack,
+                net.minecraft.world.InteractionHand hand,
+                net.minecraft.world.phys.BlockHitResult hit
+            ) {
+                net.minecraft.world.InteractionResult override =
+                    Mc264Adapter.onBeforeUseItemOn(player, level, stack, hand, hit, mode);
+                if (override != null) {
+                    vetoedCalls++;
+                    return override;
+                }
+                vanillaCalls++;
+                lastVanillaPos = hit.getBlockPos();
+                return net.minecraft.world.InteractionResult.SUCCESS;
+            }
+        }
+
+        /**
+         * Builds a {@code ServerPlayer} subclass at runtime via {@code java.lang.classfile} so the
+         * test compiles on the 18-JAR classpath without {@code com.mojang.authlib.GameProfile}.
+         */
+        private static Class<?> defineStubPlayerClass() throws Exception {
+            java.lang.constant.ClassDesc cdSelf =
+                java.lang.constant.ClassDesc.of("com.marrow.mc264.KpwUseBlockLaterStubPlayer");
+            java.lang.constant.ClassDesc cdSuper =
+                java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer");
+            java.lang.constant.ClassDesc cdBlockPos =
+                java.lang.constant.ClassDesc.of("net.minecraft.core.BlockPos");
+            java.lang.constant.MethodTypeDesc mtdBool =
+                java.lang.constant.MethodTypeDesc.of(java.lang.constant.ConstantDescs.CD_boolean);
+            java.lang.constant.MethodTypeDesc mtdRange = java.lang.constant.MethodTypeDesc.of(
+                java.lang.constant.ConstantDescs.CD_boolean, cdBlockPos, java.lang.constant.ConstantDescs.CD_double);
+            int pub = java.lang.classfile.ClassFile.ACC_PUBLIC;
+            byte[] bytes = java.lang.classfile.ClassFile.of().build(cdSelf, cb -> {
+                cb.withFlags(pub | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(cdSuper);
+                cb.withField("testAlive", java.lang.constant.ConstantDescs.CD_boolean, pub);
+                cb.withField("testSpectator", java.lang.constant.ConstantDescs.CD_boolean, pub);
+                cb.withField("testInRange", java.lang.constant.ConstantDescs.CD_boolean, pub);
+                cb.withMethodBody("isAlive", mtdBool, pub, code ->
+                    code.aload(0).getfield(cdSelf, "testAlive", java.lang.constant.ConstantDescs.CD_boolean).ireturn());
+                cb.withMethodBody("isSpectator", mtdBool, pub, code ->
+                    code.aload(0).getfield(cdSelf, "testSpectator", java.lang.constant.ConstantDescs.CD_boolean).ireturn());
+                cb.withMethodBody("isCreative", mtdBool, pub, code -> code.iconst_0().ireturn());
+                cb.withMethodBody("isCrouching", mtdBool, pub, code -> code.iconst_0().ireturn());
+                cb.withMethodBody("isShiftKeyDown", mtdBool, pub, code -> code.iconst_0().ireturn());
+                cb.withMethodBody("isWithinBlockInteractionRange", mtdRange, pub, code ->
+                    code.aload(0).getfield(cdSelf, "testInRange", java.lang.constant.ConstantDescs.CD_boolean).ireturn());
+            });
+            return java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+        }
+
+        private static <T> T alloc(Object unsafe, Class<T> cls) throws Exception {
+            return cls.cast(unsafe.getClass().getMethod("allocateInstance", Class.class).invoke(unsafe, cls));
+        }
+
+        private static void setField(Object target, Class<?> owner, String name, Object val) throws Exception {
+            java.lang.reflect.Field f = owner.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(target, val);
+        }
+
+        private static byte[] makeDeferredReq(int mcId, int dim, int x, int y, int z, int face) {
+            byte[] req = new byte[PlayerOpsCodec.PLAYER_USE_BLOCK_EX_REQ_BYTES];
+            PlayerOpsCodec.putLe32(req, 0, mcId);
+            PlayerOpsCodec.putLe32(req, 4, dim);
+            PlayerOpsCodec.putLe32(req, 8, x);
+            PlayerOpsCodec.putLe32(req, 12, y);
+            PlayerOpsCodec.putLe32(req, 16, z);
+            req[20] = (byte) face;
+            req[21] = (byte) PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED;
+            return req;
+        }
+
+        static void run() {
+            try {
+                runInner();
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264PillarKPwTest] PlayerUseBlockLaterBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runInner() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+
+            Class<?> stubPlayerCls = defineStubPlayerClass();
+            net.minecraft.server.dedicated.DedicatedServer srv =
+                alloc(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+            setField(srv, net.minecraft.server.MinecraftServer.class, "running", Boolean.TRUE);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "stopped", Boolean.FALSE);
+
+            StubChunkCache cache = alloc(unsafe, StubChunkCache.class);
+            cache.chunk = alloc(unsafe, net.minecraft.world.level.chunk.LevelChunk.class);
+            cache.loaded = true;
+
+            StubLevel overworld = alloc(unsafe, StubLevel.class);
+            overworld.srv = srv;
+            overworld.cache = cache;
+            overworld.border = new net.minecraft.world.level.border.WorldBorder();
+            overworld.inBounds = true;
+            overworld.mayInteract = true;
+            overworld.gameTime = 100L;
+            setField(overworld, net.minecraft.world.level.Level.class, "isClientSide", Boolean.FALSE);
+            setField(overworld, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+
+            StubLevel nether = alloc(unsafe, StubLevel.class);
+            nether.srv = srv;
+            nether.cache = cache;
+            nether.border = new net.minecraft.world.level.border.WorldBorder();
+            nether.inBounds = true;
+            nether.mayInteract = true;
+            setField(nether, net.minecraft.world.level.Level.class, "isClientSide", Boolean.FALSE);
+            setField(nether, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.NETHER);
+
+            java.util.HashMap<net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level>,
+                net.minecraft.server.level.ServerLevel> levels = new java.util.HashMap<>();
+            levels.put(net.minecraft.world.level.Level.OVERWORLD, overworld);
+            levels.put(net.minecraft.world.level.Level.NETHER, nether);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "levels", levels);
+
+            StubConn conn = alloc(unsafe, StubConn.class);
+            HookedGameMode gm = alloc(unsafe, HookedGameMode.class);
+            gm.mode = net.minecraft.world.level.GameType.SURVIVAL;
+
+            java.util.UUID u1 = new java.util.UUID(0L, 101L);
+            java.util.UUID u2 = new java.util.UUID(0L, 102L);
+            net.minecraft.server.level.ServerPlayer sp1 =
+                (net.minecraft.server.level.ServerPlayer) alloc(unsafe, stubPlayerCls);
+            setField(sp1, net.minecraft.world.entity.Entity.class, "id", Integer.valueOf(101));
+            setField(sp1, net.minecraft.world.entity.Entity.class, "uuid", u1);
+            setField(sp1, net.minecraft.world.entity.Entity.class, "level", overworld);
+            setField(sp1, net.minecraft.server.level.ServerPlayer.class, "gameMode", gm);
+            sp1.connection = conn;
+            setField(sp1, stubPlayerCls, "testAlive", Boolean.TRUE);
+            setField(sp1, stubPlayerCls, "testSpectator", Boolean.FALSE);
+            setField(sp1, stubPlayerCls, "testInRange", Boolean.TRUE);
+
+            HookedGameMode gm2 = alloc(unsafe, HookedGameMode.class);
+            gm2.mode = net.minecraft.world.level.GameType.SURVIVAL;
+            net.minecraft.server.level.ServerPlayer sp2 =
+                (net.minecraft.server.level.ServerPlayer) alloc(unsafe, stubPlayerCls);
+            setField(sp2, net.minecraft.world.entity.Entity.class, "id", Integer.valueOf(102));
+            setField(sp2, net.minecraft.world.entity.Entity.class, "uuid", u2);
+            setField(sp2, net.minecraft.world.entity.Entity.class, "level", overworld);
+            setField(sp2, net.minecraft.server.level.ServerPlayer.class, "gameMode", gm2);
+            sp2.connection = conn;
+            setField(sp2, stubPlayerCls, "testAlive", Boolean.TRUE);
+            setField(sp2, stubPlayerCls, "testSpectator", Boolean.FALSE);
+            setField(sp2, stubPlayerCls, "testInRange", Boolean.TRUE);
+
+            net.minecraft.server.dedicated.DedicatedPlayerList plist =
+                alloc(unsafe, net.minecraft.server.dedicated.DedicatedPlayerList.class);
+            setField(plist, net.minecraft.server.players.PlayerList.class, "players", java.util.List.of(sp1, sp2));
+            java.util.HashMap<java.util.UUID, net.minecraft.server.level.ServerPlayer> byUuid = new java.util.HashMap<>();
+            byUuid.put(u1, sp1);
+            byUuid.put(u2, sp2);
+            setField(plist, net.minecraft.server.players.PlayerList.class, "playersByUUID", byUuid);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "playerList", plist);
+
+            long mask = com.marrow.hostcore.HostAbi.HOOK_ENTITY_INTERACT
+                | com.marrow.hostcore.HostAbi.HOOK_BLOCK_INTERACT
+                | com.marrow.hostcore.HostAbi.HOOK_ITEM_ACTION;
+            DispatchStubBackend be = new DispatchStubBackend(com.marrow.hostcore.NativeBackend.create(), mask);
+            java.nio.file.Path tmpDir = java.nio.file.Files.createTempDirectory("marrow-kpw-ubl-");
+            com.marrow.hostcore.HostCoreRuntime rt = new com.marrow.hostcore.HostCoreRuntime(
+                be, tmpDir, com.marrow.hostcore.HostAbi.MC_26_4_1, true, false, true);
+            java.lang.reflect.Field activeField = Mc264Adapter.class.getDeclaredField("active");
+            activeField.setAccessible(true);
+            Object prevActive = activeField.get(null);
+            try {
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                setField(ad, Mc264Adapter.class, "server", srv);
+                activeField.set(null, ad);
+                Mc264PlayerOps ops = ad.playerOps();
+                rt.setBlockDefIdResolver(new com.marrow.hostcore.WorldEventGate.DefIdResolver() {
+                    @Override public int resolveDefId(Object obj) { return 0; }
+                    @Override public int resolveStateMeta(Object obj) { return 0; }
+                });
+                rt.setHostSyncCallHandler((op, in, inLen, out, outCap) ->
+                    ops.handleSyncCall(srv, ad, op, in, inLen, out, outCap));
+                check(rt.init(0L), "ubl: rt.init");
+                check(be.syncHandler != null, "ubl: syncHandler bound");
+
+                byte[] dummyPayload = new byte[com.marrow.hostcore.ServerEventCodec.ENTITY_INTERACT_EVENT_BYTES];
+                boolean[] veto = { true };
+                int[] interactCount = { 0 };
+                int[] duringHookVanilla = { -1 };
+                boolean[] sawNotInHostCall = { false };
+
+                // 1. Veto from .BlockInteract prevents vanilla useItemOn when queued from .EntityInteract.
+                be.onDispatch = hb -> {
+                    if (hb == com.marrow.hostcore.HostAbi.HOOK_ENTITY_INTERACT) {
+                        byte[] req = makeDeferredReq(101, 0, 2, 64, 0, 2);
+                        byte[] out = new byte[1];
+                        int rc = be.syncHandler.onHostSyncCall(
+                            PlayerOpsCodec.SYNC_OP_PLAYER_USE_BLOCK, req, req.length, out, 1);
+                        check(rc == 1 && out[0] == 1, "ubl: queued from ENTITY_INTERACT");
+                        duringHookVanilla[0] = gm.vanillaCalls + gm.vetoedCalls;
+                        return com.marrow.hostcore.HostAbi.OUT_CANCEL_EVENT;
+                    }
+                    if (hb == com.marrow.hostcore.HostAbi.HOOK_BLOCK_INTERACT) {
+                        interactCount[0]++;
+                        sawNotInHostCall[0] = !rt.isInHostCall();
+                        return veto[0] ? com.marrow.hostcore.HostAbi.OUT_CANCEL_EVENT : 0;
+                    }
+                    return 0;
+                };
+                rt.dispatchServerEvent(com.marrow.hostcore.HostAbi.HOOK_ENTITY_INTERACT,
+                    com.marrow.hostcore.ServerEventCodec.KIND_ENTITY_INTERACT,
+                    dummyPayload, dummyPayload.length, 0, 2, 64, -1);
+                check(duringHookVanilla[0] == 0, "ubl: did not run synchronously inside ENTITY_INTERACT");
+                check(sawNotInHostCall[0], "ubl: .BlockInteract ran outside isInHostCall");
+                check(interactCount[0] == 1, "ubl: .BlockInteract fired immediately after ENTITY_INTERACT");
+                check(gm.vetoedCalls == 1 && gm.vanillaCalls == 0, "ubl: veto prevented vanilla useItemOn");
+                check(ops.pendingDeferredUseBlockCount() == 0, "ubl: queue drained");
+
+                // 2. Second deferred call to the SAME chest on the SAME tick still fires .BlockInteract and is vetoed.
+                rt.dispatchServerEvent(com.marrow.hostcore.HostAbi.HOOK_ENTITY_INTERACT,
+                    com.marrow.hostcore.ServerEventCodec.KIND_ENTITY_INTERACT,
+                    dummyPayload, dummyPayload.length, 0, 2, 64, -1);
+                check(interactCount[0] == 2, "ubl: same-tick dedup released so .BlockInteract re-fired");
+                check(gm.vetoedCalls == 2 && gm.vanillaCalls == 0, "ubl: second same-tick veto still blocked useItemOn");
+
+                // 3. Non-veto runs vanilla useItemOn immediately (no extra tick).
+                veto[0] = false;
+                rt.dispatchServerEvent(com.marrow.hostcore.HostAbi.HOOK_ENTITY_INTERACT,
+                    com.marrow.hostcore.ServerEventCodec.KIND_ENTITY_INTERACT,
+                    dummyPayload, dummyPayload.length, 0, 2, 64, -1);
+                check(interactCount[0] == 3, "ubl: .BlockInteract fired for allowed click");
+                check(gm.vanillaCalls == 1 && new net.minecraft.core.BlockPos(2, 64, 0).equals(gm.lastVanillaPos),
+                    "ubl: non-veto executed vanilla useItemOn");
+
+                // 4. Chain depth cap: .BlockInteract calling player_use_block_later stops at depth 4.
+                java.util.ArrayList<Integer> seenDepths = new java.util.ArrayList<>();
+                int[] chainAccepted = { 0 };
+                int[] chainRefused = { 0 };
+                be.onDispatch = hb -> {
+                    if (hb == com.marrow.hostcore.HostAbi.HOOK_BLOCK_INTERACT) {
+                        int d = rt.playerUseBlockDepth();
+                        seenDepths.add(Integer.valueOf(d));
+                        byte[] req = makeDeferredReq(101, 0, 10 + d, 64, 0, 2);
+                        byte[] out = new byte[1];
+                        int rc = be.syncHandler.onHostSyncCall(
+                            PlayerOpsCodec.SYNC_OP_PLAYER_USE_BLOCK, req, req.length, out, 1);
+                        check(rc == 1, "ubl: chain sync rc == 1");
+                        if (out[0] == 1) chainAccepted[0]++;
+                        else chainRefused[0]++;
+                        return com.marrow.hostcore.HostAbi.OUT_CANCEL_EVENT;
+                    }
+                    return 0;
+                };
+                rt.onBlockEvent(false, false, com.marrow.hostcore.HostAbi.EV_BLOCK_INTERACT,
+                    101L, 0, 9, 64, 0, 2, net.minecraft.world.level.block.Blocks.OAK_SIGN.defaultBlockState(),
+                    0, false, null, 0, 0x9999L);
+                check(seenDepths.equals(java.util.List.of(0, 1, 2, 3, 4)),
+                    "ubl: chain depths 0..4, got " + seenDepths);
+                check(chainAccepted[0] == 4 && chainRefused[0] == 1, "ubl: 4 accepted, 5th refused");
+                check(rt.playerUseBlockDepth() == 0, "ubl: depth restored to 0 after chain");
+                check(ops.pendingDeferredUseBlockCount() == 0, "ubl: chain queue empty");
+
+                // 5. Enqueue guards: mcId 0, spectator, off-thread, queue cap 64.
+                be.onDispatch = hb -> 0;
+                byte[] out = new byte[1];
+                check(Mc264PlayerOps.syncPlayerUseBlock(srv, ad, ops, makeDeferredReq(0, 0, 2, 64, 0, 2), 22, out, 1) == 1
+                    && out[0] == 0, "ubl: mcId 0 rejected");
+                setField(sp1, stubPlayerCls, "testSpectator", Boolean.TRUE);
+                check(Mc264PlayerOps.syncPlayerUseBlock(srv, ad, ops, makeDeferredReq(101, 0, 2, 64, 0, 2), 22, out, 1) == 1
+                    && out[0] == 0, "ubl: spectator rejected at enqueue");
+                setField(sp1, stubPlayerCls, "testSpectator", Boolean.FALSE);
+                setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", new Thread("ubl-other"));
+                check(Mc264PlayerOps.syncPlayerUseBlock(srv, ad, ops, makeDeferredReq(101, 0, 2, 64, 0, 2), 22, out, 1) == 1
+                    && out[0] == 0, "ubl: off-thread rejected");
+                setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+
+                for (int i = 0; i < PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING; i++) {
+                    int rc = Mc264PlayerOps.syncPlayerUseBlock(srv, ad, ops, makeDeferredReq(101, 0, 2, 64, 0, 2), 22, out, 1);
+                    check(rc == 1 && out[0] == 1, "ubl: enqueue #" + i);
+                }
+                check(Mc264PlayerOps.syncPlayerUseBlock(srv, ad, ops, makeDeferredReq(101, 0, 2, 64, 0, 2), 22, out, 1) == 1
+                    && out[0] == 0, "ubl: 65th enqueue rejected");
+
+                // 6. Disconnect / world load / server stop / uninstall / serverStopping clearing.
+                ops.onWorldLoad();
+                check(ops.pendingDeferredUseBlockCount() == 0, "ubl: onWorldLoad cleared queue");
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, new net.minecraft.core.BlockPos(2, 64, 0), net.minecraft.core.Direction.NORTH), "ubl: q sp1");
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp2, overworld, 0, new net.minecraft.core.BlockPos(2, 64, 0), net.minecraft.core.Direction.NORTH), "ubl: q sp2");
+                ops.onPlayerLeave(sp1);
+                check(ops.pendingDeferredUseBlockCount() == 1, "ubl: onPlayerLeave removed only sp1");
+                ops.onServerStop();
+                check(ops.pendingDeferredUseBlockCount() == 0, "ubl: onServerStop cleared queue");
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, new net.minecraft.core.BlockPos(2, 64, 0), net.minecraft.core.Direction.NORTH), "ubl: q before detach");
+                ops.onDetach();
+                check(ops.pendingDeferredUseBlockCount() == 0, "ubl: onDetach cleared queue");
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, new net.minecraft.core.BlockPos(2, 64, 0), net.minecraft.core.Direction.NORTH), "ubl: q before stopping");
+                setField(ad, Mc264Adapter.class, "serverStopping", Boolean.TRUE);
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0 && ops.pendingDeferredUseBlockCount() == 0,
+                    "ubl: drain clears queue when serverStopping");
+                setField(ad, Mc264Adapter.class, "serverStopping", Boolean.FALSE);
+
+                // 7. Drain-time re-validation (each mutation happens between enqueue and drain).
+                net.minecraft.core.BlockPos target = new net.minecraft.core.BlockPos(2, 64, 0);
+                int beforeVanilla = gm.vanillaCalls;
+
+                // 7a. Player becomes spectator
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: reval spec q");
+                gm.mode = net.minecraft.world.level.GameType.SPECTATOR;
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0, "ubl: reval drops spectator");
+                gm.mode = net.minecraft.world.level.GameType.SURVIVAL;
+
+                // 7b. Player disconnects (without onPlayerLeave yet)
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: reval disc q");
+                setField(sp1, net.minecraft.server.level.ServerPlayer.class, "disconnected", Boolean.TRUE);
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0, "ubl: reval drops disconnected");
+                setField(sp1, net.minecraft.server.level.ServerPlayer.class, "disconnected", Boolean.FALSE);
+
+                // 7c. Player dies
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: reval dead q");
+                setField(sp1, stubPlayerCls, "testAlive", Boolean.FALSE);
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0, "ubl: reval drops dead");
+                setField(sp1, stubPlayerCls, "testAlive", Boolean.TRUE);
+
+                // 7d. Player changes dimension
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: reval dim q");
+                setField(sp1, net.minecraft.world.entity.Entity.class, "level", nether);
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0, "ubl: reval drops wrong dim");
+                setField(sp1, net.minecraft.world.entity.Entity.class, "level", overworld);
+
+                // 7e. Player moves out of reach
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: reval reach q");
+                setField(sp1, stubPlayerCls, "testInRange", Boolean.FALSE);
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0, "ubl: reval drops out of reach");
+                setField(sp1, stubPlayerCls, "testInRange", Boolean.TRUE);
+
+                // 7f. Spawn protection denies
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: reval mayInteract q");
+                overworld.mayInteract = false;
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0, "ubl: reval drops !mayInteract");
+                overworld.mayInteract = true;
+
+                // 7g. Chunk unloaded
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: reval chunk q");
+                cache.loaded = false;
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0, "ubl: reval drops unloaded chunk");
+                cache.loaded = true;
+
+                // 7h. Outside build height / world bounds
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: reval bounds q");
+                overworld.inBounds = false;
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0, "ubl: reval drops out of bounds");
+                overworld.inBounds = true;
+
+                // 7i. Outside world border
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: reval border q");
+                overworld.border.setSize(1.0d);
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0, "ubl: reval drops outside world border");
+                overworld.border.setSize(1000.0d);
+
+                // 7j. Player removed from PlayerList (UUID lookup misses)
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: reval uuid q");
+                byUuid.remove(u1);
+                check(ops.drainDeferredUseBlocks(srv, ad) == 0, "ubl: reval drops missing UUID");
+                byUuid.put(u1, sp1);
+
+                check(gm.vanillaCalls == beforeVanilla, "ubl: zero vanilla calls across all failed re-validations");
+
+                // 8. Safety-net drain executes valid queued entry directly.
+                check(ops.enqueuePlayerUseBlock(srv, ad, sp1, overworld, 0, target, net.minecraft.core.Direction.NORTH), "ubl: safety-net q");
+                check(ops.drainDeferredUseBlocks(srv, ad) == 1 && gm.vanillaCalls == beforeVanilla + 1,
+                    "ubl: safety-net drain executes valid entry");
+            } finally {
+                activeField.set(null, prevActive);
+                rt.shutdown();
+            }
+        }
+    }
+
     public static void main(String[] args) {
         testPlayerTeamCodecAndFormatting();
         testCameraMatricesAndEffects();
@@ -1754,6 +2397,7 @@ public final class Mc264PillarKPwTest {
         testPlayerOpenMenuTracker();
         testPlayerSetGameMode();
         testPlayerUseBlock();
+        testPlayerUseBlockLater();
         testPlayerSave();
         testPlayerPlaceFromSlot();
         testPlayerRespawn();
@@ -1763,6 +2407,7 @@ public final class Mc264PillarKPwTest {
             ClientJsonBootstrapChecks.run();
             PlayerSaveBootstrapChecks.run();
             PlaceFromSlotBootstrapChecks.run();
+            PlayerUseBlockLaterBootstrapChecks.run();
             ranBoot = true;
         }
         System.out.println("[Mc264PillarKPwTest] PASS (" + checks + " checks, clientJsonBootstrap=" + ranBoot + ")");

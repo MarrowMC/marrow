@@ -228,12 +228,22 @@ public final class PlayerOpsCodec {
      */
     public static final int SYNC_OP_PLAYER_USE_BLOCK = 35;
 
-    /** Exact request byte size of {@link #SYNC_OP_PLAYER_USE_BLOCK} ({@code mc_id:u32, dim/x/y/z:i32, face:u8}). */
+    /** Exact request byte size of synchronous {@link #SYNC_OP_PLAYER_USE_BLOCK} ({@code mc_id:u32, dim/x/y/z:i32, face:u8}). */
     public static final int PLAYER_USE_BLOCK_REQ_BYTES = 21;
+    /** Extended request byte size of {@link #SYNC_OP_PLAYER_USE_BLOCK} with trailing {@code flags:u8 @ 21}. */
+    public static final int PLAYER_USE_BLOCK_EX_REQ_BYTES = 22;
+    /** {@link #SYNC_OP_PLAYER_USE_BLOCK} flag bit 0: queue for post-dispatch execution so {@code .BlockInteract} can veto. */
+    public static final int PLAYER_USE_FLAG_DEFERRED = 1;
+    /** Bitmask of all valid {@link #SYNC_OP_PLAYER_USE_BLOCK} flag bits. */
+    public static final int PLAYER_USE_FLAG_MASK = PLAYER_USE_FLAG_DEFERRED;
     /** Exact response byte size of {@link #SYNC_OP_PLAYER_USE_BLOCK} ({@code ok:u8}). */
     public static final int PLAYER_USE_BLOCK_RESP_BYTES = 1;
     /** Maximum nested (and deferred block-event-chained) {@link #SYNC_OP_PLAYER_USE_BLOCK} depth per thread. */
     public static final int PLAYER_USE_BLOCK_MAX_DEPTH = 4;
+    /** Maximum pending deferred {@link #SYNC_OP_PLAYER_USE_BLOCK} requests queued on the server thread. */
+    public static final int PLAYER_USE_BLOCK_MAX_PENDING = 64;
+    /** Maximum deferred {@link #SYNC_OP_PLAYER_USE_BLOCK} entries processed in one drain pass. */
+    public static final int PLAYER_USE_BLOCK_MAX_PER_DRAIN = PLAYER_USE_BLOCK_MAX_PENDING * PLAYER_USE_BLOCK_MAX_DEPTH;
 
     /**
      * Read-only query for {@code Entity.getEyeHeight()} on the server or client thread.
@@ -719,6 +729,11 @@ public final class PlayerOpsCodec {
     /** Returns {@code true} when {@code face} is in {@code FACE_DOWN..=FACE_EAST} ({@code 0..5}). */
     public static boolean isValidBlockFace(int face) {
         return face >= 0 && face <= 5;
+    }
+
+    /** Returns {@code true} when {@code flags} contains only known {@link #PLAYER_USE_FLAG_MASK} bits. */
+    public static boolean isValidPlayerUseBlockFlags(int flags) {
+        return (flags & ~PLAYER_USE_FLAG_MASK) == 0;
     }
     /**
      * Returns {@code true} when {@code slot} is a valid {@link #SYNC_OP_PLAYER_PLACE_FROM_SLOT}

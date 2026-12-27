@@ -18175,7 +18175,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-816.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x137700760A324FE8L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1376: prior 816-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 192, "i1376: at least 192 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-817.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x75F15C6989243113L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1346: prior 817-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 193, "i1346: at least 193 compatible ABI v4 hashes");
         checkEq(529, CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION, "i1376: SYNC_OP_ENTITY_NAVIGATION == 529");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION), "i1376: 529 in range");
         checkEq(900, ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK, "i1373: SYNC_OP_PLAYER_SET_MOVEMENT_CHECK == 900");
@@ -18355,6 +18358,81 @@ public final class HostCoreRuntimeTest {
                 checkEq(0, uRt.playerUseBlockDepth(), "i1064: depth restored to 0 after drain");
             } finally {
                 uRt.shutdown();
+            }
+        }
+
+        // #1346: runAtPlayerUseBlockParentDepth, releaseBlockInteractDedup, and immediate drain after dispatchEntityInteract.
+        {
+            Path dDir = Files.createDirectories(tmp.resolve("i1346-use-block-later"));
+            MockBackend dBe = new MockBackend();
+            dBe.hooksMask = HostAbi.HOOK_BLOCK_INTERACT | HostAbi.HOOK_ITEM_ACTION | HostAbi.HOOK_ENTITY_INTERACT;
+            HostCoreRuntime dRt = new HostCoreRuntime(dBe, dDir, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                dRt.setBlockDefIdResolver(new WorldEventGate.DefIdResolver() {
+                    @Override public int resolveDefId(Object obj) { return 0; }
+                    @Override public int resolveStateMeta(Object obj) { return 0; }
+                });
+                check(!dRt.runAtPlayerUseBlockParentDepth(-1, () -> true), "i1346: neg parentDepth rejected");
+                check(!dRt.runAtPlayerUseBlockParentDepth(PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_DEPTH, () -> true),
+                    "i1346: max parentDepth rejected");
+                check(!dRt.runAtPlayerUseBlockParentDepth(0, null), "i1346: null action rejected");
+                check(dRt.runAtPlayerUseBlockParentDepth(3, () -> {
+                    checkEq(3, dRt.playerUseBlockDepth(), "i1346: parentDepth 3 applied");
+                    check(dRt.tryEnterPlayerUseBlock(), "i1346: enter 4th level");
+                    check(!dRt.tryEnterPlayerUseBlock(), "i1346: 5th level refused");
+                    dRt.exitPlayerUseBlock();
+                    return true;
+                }), "i1346: runAtPlayerUseBlockParentDepth returns true");
+                checkEq(0, dRt.playerUseBlockDepth(), "i1346: depth restored to 0");
+
+                AtomicInteger drainedFromMarrowEnt = new AtomicInteger();
+                AtomicInteger interactCalls = new AtomicInteger();
+                AtomicInteger vetoRc = new AtomicInteger();
+                dBe.onDispatchHook = (fa, hb) -> {
+                    if (hb == HostAbi.HOOK_ITEM_ACTION) {
+                        dRt.deferPostDispatch(() -> {
+                            check(!dRt.isInNativeDispatch() && !dRt.isInHostCall() && !dRt.holdsEventContextLockForTest(),
+                                "i1346: drained outside native dispatch, host call, and eventContextLock");
+                            drainedFromMarrowEnt.incrementAndGet();
+                            int rc = dRt.onBlockEvent(
+                                false, false, HostAbi.EV_BLOCK_INTERACT, 7L, 0,
+                                10, 64, 11, 2, "chest", 0, false, null, 0, 0x5678L
+                            );
+                            vetoRc.set(rc);
+                        });
+                        return HostAbi.OUT_CANCEL_EVENT;
+                    }
+                    if (hb == HostAbi.HOOK_BLOCK_INTERACT) {
+                        interactCalls.incrementAndGet();
+                        return HostAbi.OUT_CANCEL_EVENT;
+                    }
+                    return 0L;
+                };
+                check(dRt.init(0L), "i1346: init");
+                check(dRt.dispatchEntityInteract(7L, 99L, 0, WorldEventGate.packBlockPos(10, 64, 10), 0, false, 0L, 1),
+                    "i1346: dispatchEntityInteract returns cancelled");
+                checkEq(1, drainedFromMarrowEnt.get(), "i1346: dispatchEntityInteract drains deferred tasks immediately");
+                checkEq(1, interactCalls.get(), "i1346: deferred EV_BLOCK_INTERACT fired synchronously");
+                check((vetoRc.get() & HostAbi.OUT_CANCEL_EVENT) != 0, "i1346: deferred EV_BLOCK_INTERACT returned veto");
+
+                // Same-tick duplicate is dropped (0) until releaseBlockInteractDedup clears it.
+                int dupRc = dRt.onBlockEvent(
+                    false, false, HostAbi.EV_BLOCK_INTERACT, 7L, 0,
+                    10, 64, 11, 2, "chest", 0, false, null, 0, 0x5678L
+                );
+                checkEq(0, dupRc, "i1346: same-tick duplicate deduped before release");
+                check(!dRt.releaseBlockInteractDedup(7L, 0, WorldEventGate.packBlockPos(10, 64, 11), 1),
+                    "i1346: offhand dedup slot untouched");
+                check(dRt.releaseBlockInteractDedup(7L, 0, WorldEventGate.packBlockPos(10, 64, 11), 0),
+                    "i1346: main-hand dedup slot released");
+                int freshRc = dRt.onBlockEvent(
+                    false, false, HostAbi.EV_BLOCK_INTERACT, 7L, 0,
+                    10, 64, 11, 2, "chest", 0, false, null, 0, 0x5678L
+                );
+                check((freshRc & HostAbi.OUT_CANCEL_EVENT) != 0, "i1346: released same-tick EV_BLOCK_INTERACT re-fires and vetoes");
+                checkEq(2, interactCalls.get(), "i1346: 2 total EV_BLOCK_INTERACT dispatches");
+            } finally {
+                dRt.shutdown();
             }
         }
 

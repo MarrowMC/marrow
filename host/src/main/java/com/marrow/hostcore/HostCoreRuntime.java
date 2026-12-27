@@ -11091,6 +11091,7 @@ public final class HostCoreRuntime {
             }
         }
         drainServerCommandsForActor(playerEntityId);
+        drainDeferredPostDispatch();
         return out;
     }
 
@@ -15979,6 +15980,15 @@ public final class HostCoreRuntime {
     public boolean releaseCancelledBlockPlace(long playerEntityId, int dimId, long blockPos64) {
         return worldEventGate.releaseBlockPlaceDedup(serverTickCount, playerEntityId, dimId, blockPos64);
     }
+
+    /**
+     * Releases any same-tick {@link HostAbi#EV_BLOCK_INTERACT} dedup slot for
+     * {@code (playerEntityId, dimId, blockPos64, handOrdinal)} before executing a deferred
+     * {@code WorldWrite.player_use_block_later} call so protection mods always observe it.
+     */
+    public boolean releaseBlockInteractDedup(long playerEntityId, int dimId, long blockPos64, int handOrdinal) {
+        return worldEventGate.releaseBlockInteractDedup(serverTickCount, playerEntityId, dimId, blockPos64, handOrdinal);
+    }
     private static final int USE_ON_SLOT_OFFHAND_USE_ON = 2;
     private static final int USE_ON_SLOT_OFFHAND_USE_ITEM = 3;
 
@@ -20638,6 +20648,25 @@ public final class HostCoreRuntime {
         int[] slot = playerUseBlockDepth.get();
         if (slot[0] > 0) {
             slot[0]--;
+        }
+    }
+
+    /**
+     * Runs {@code action} with the calling thread's {@code player_use_block} depth temporarily set
+     * to {@code parentDepth} ({@code 0..PLAYER_USE_BLOCK_MAX_DEPTH - 1}), restoring the previous
+     * depth in {@code finally}. Used when draining queued {@code player_use_block_later} entries.
+     */
+    public boolean runAtPlayerUseBlockParentDepth(int parentDepth, java.util.function.BooleanSupplier action) {
+        if (action == null || parentDepth < 0 || parentDepth >= PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_DEPTH) {
+            return false;
+        }
+        int[] slot = playerUseBlockDepth.get();
+        int prev = slot[0];
+        slot[0] = parentDepth;
+        try {
+            return action.getAsBoolean();
+        } finally {
+            slot[0] = prev;
         }
     }
 

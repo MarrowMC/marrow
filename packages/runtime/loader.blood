@@ -9138,6 +9138,7 @@ priv fn svc_dispatch_world_write(
     } else if (op >= marrow.OP_WW_PLAYER_ADD_EXHAUSTION && op <= marrow.OP_WW_GRANT_ADVANCEMENT)
         || op == marrow.OP_WW_PLAYER_SET_GAME_MODE
         || op == marrow.OP_WW_PLAYER_USE_BLOCK
+        || op == marrow.OP_WW_PLAYER_USE_BLOCK_LATER
         || op == marrow.OP_WW_PLAYER_SAVE
         || op == marrow.OP_WW_PLAYER_PLACE_FROM_SLOT
     {

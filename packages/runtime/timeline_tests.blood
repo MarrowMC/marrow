@@ -2488,6 +2488,21 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
                 {
                     r[0u64] = 1u8
                 }
+            } else if in_addr != 0u64 && in_len == 22i32 {
+                let req: [u8; 22] = [0u8; 22]
+                sys.SysC.msys_mem_copy(in_addr, mut req)
+                let mc_id: u32 = wire.get_u32_le(req, 0u64)
+                let dim: i32 = wire.get_i32_le(req, 4u64)
+                let x: i32 = wire.get_i32_le(req, 8u64)
+                let y: i32 = wire.get_i32_le(req, 12u64)
+                let z: i32 = wire.get_i32_le(req, 16u64)
+                let face: u8 = req[20u64]
+                let flags: u8 = req[21u64]
+                if mc_id != 0u32 && mc_id != 0xBADu32 && face <= prim.FACE_EAST
+                    && flags == 1u8 && dim == -1i32 && x == -12i32 && y == 64i32 && z == 205i32
+                {
+                    r[0u64] = 1u8
+                }
             }
             sys.SysC.msys_mem_write(out_addr, r)
             return 1i32

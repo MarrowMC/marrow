@@ -352,6 +352,23 @@ public final class WorldEventGate {
         return true;
     }
 
+    /**
+     * Releases any recorded same-tick {@link #EV_BLOCK_INTERACT} dedup reservation for
+     * {@code (serverTick, playerEntityId, dimId, blockPos64, handOrdinal)} so a deferred
+     * {@code WorldWrite.player_use_block_later} execution always dispatches a fresh, cancellable
+     * {@code .BlockInteract} instead of being dropped with {@code 0}.
+     */
+    public boolean releaseBlockInteractDedup(
+            long serverTick, long playerEntityId, int dimId, long blockPos64, int handOrdinal) {
+        int slot = findDedupSlot(
+                serverTick, dedupKindFor(EV_BLOCK_INTERACT, handOrdinal), playerEntityId, dimId, blockPos64);
+        if (slot < 0) {
+            return false;
+        }
+        releaseReservation(slot, ringSeq[slot], false);
+        return true;
+    }
+
     private void releaseReservation(int slot, long expectedSeq, boolean upgraded) {
         if (slot >= filled || !ringOccupied[slot] || ringSeq[slot] != expectedSeq) {
             return;

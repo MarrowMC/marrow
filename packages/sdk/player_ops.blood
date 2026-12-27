@@ -29,6 +29,8 @@ pub const HAND_OFF: u8 = 1u8
 
 /// Maximum nested (and deferred `.BlockInteract`-chained) `WorldWrite.player_use_block` depth.
 pub const PLAYER_USE_BLOCK_MAX_DEPTH: u32 = 4u32
+/// Maximum pending `WorldWrite.player_use_block_later` requests held in the server-thread queue.
+pub const PLAYER_USE_BLOCK_MAX_PENDING: u32 = 64u32
 /// Maximum nested (and deferred `.BlockPlace`-chained) `WorldWrite.player_place_from_slot` depth
 /// (shared with `PLAYER_USE_BLOCK_MAX_DEPTH`).
 pub const PLAYER_PLACE_FROM_SLOT_MAX_DEPTH: u32 = 4u32
@@ -632,6 +634,25 @@ pub struct SimAdvancementGrant {
     pub criterion: str
 }
 
+/// Queued `WorldWrite.player_use_block_later` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimDeferredPlayerUseBlock {
+    /// Non-zero acting player ID.
+    pub player_id: u32
+    /// Target dimension ID.
+    pub dim: i32
+    /// Target block X coordinate.
+    pub x: i32
+    /// Target block Y coordinate.
+    pub y: i32
+    /// Target block Z coordinate.
+    pub z: i32
+    /// Clicked block face (`0..=5`, `prim.FACE_DOWN..=prim.FACE_EAST`).
+    pub face: u8
+    /// Active `use_block_depth` captured when queued (`0..PLAYER_USE_BLOCK_MAX_DEPTH`).
+    pub parent_depth: u32
+}
+
 /// Recorded `WorldWrite.player_use_block` call in `SimHost`.
 @derive(Copy, Eq)
 pub struct SimPlayerUseBlock {
@@ -725,6 +746,10 @@ pub struct SimPlayerOpsState {
     pub used_blocks: Vec<SimPlayerUseBlock>
     /// Per-position outcome overrides for `WorldWrite.player_use_block`.
     pub use_block_results: Vec<SimUseBlockResult>
+    /// Pending `WorldWrite.player_use_block_later` queue (capped at `PLAYER_USE_BLOCK_MAX_PENDING`).
+    pub deferred_use_blocks: Vec<SimDeferredPlayerUseBlock>
+    /// Per-position simulated `.BlockInteract` vetoes applied by `sim_drain_player_use_blocks`.
+    pub use_block_vetoes: Vec<SimUseBlockResult>
     /// Recorded `WorldWrite.player_place_from_slot` calls that passed all pre-placement guards.
     pub placed_from_slot: Vec<SimPlayerPlaceFromSlot>
     /// Per-clicked-position outcome overrides for `WorldWrite.player_place_from_slot`.
@@ -749,6 +774,8 @@ pub fn SimPlayerOpsState.new() -> SimPlayerOpsState {
         advancements: Vec.new<SimAdvancementGrant>(),
         used_blocks: Vec.new<SimPlayerUseBlock>(),
         use_block_results: Vec.new<SimUseBlockResult>(),
+        deferred_use_blocks: Vec.new<SimDeferredPlayerUseBlock>(),
+        use_block_vetoes: Vec.new<SimUseBlockResult>(),
         placed_from_slot: Vec.new<SimPlayerPlaceFromSlot>(),
         place_from_slot_results: Vec.new<SimUseBlockResult>(),
         use_block_depth: 0u32,
@@ -1155,6 +1182,144 @@ priv fn spo_axis_dist_to_unit(p: f64, lo: f64) -> f64 {
     } else {
         0.0f64
     }
+}
+
+priv fn spo_can_use_block(
+    st: SimState,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    allow_spectator: bool,
+) -> bool {
+    let .Some(pi) = find_player_idx(st, player_id) else {
+        return false
+    }
+    let p_dim: i32 = st.players[pi].dim
+    let p_pos: Vec3d = st.players[pi].pos
+    let p_hp: f32 = st.players[pi].hp
+    if p_dim != dim || p_hp <= 0.0f32 {
+        return false
+    }
+    let game_mode: u8 = GAME_MODE_SURVIVAL
+    if sim_player_vitals_locked(st, player_id) is .Some(v) {
+        if v.health <= 0.0f32 || (v.flags & PLAYER_FLAG_DEAD) != 0u32 {
+            return false
+        }
+        game_mode = v.game_mode
+    }
+    if !allow_spectator && game_mode == GAME_MODE_SPECTATOR {
+        return false
+    }
+    if x < -30000000i32 || x >= 30000000i32 || z < -30000000i32 || z >= 30000000i32 {
+        return false
+    }
+    if !sim_player_may_interact_locked(st, player_id, dim, x, y, z)
+        || !spo_in_world_border(st, dim, x, z)
+        || !spo_chunk_loaded(st, dim, x, z)
+    {
+        return false
+    }
+    let eye_h: f32 = match sim_player_eye_height_locked(st, player_id) {
+        .Some(h) => h,
+        .None => DEFAULT_PLAYER_EYE_HEIGHT,
+    }
+    let eye_y: f64 = p_pos.y + eye_h.to_f64()
+    let dx: f64 = spo_axis_dist_to_unit(p_pos.x, x.to_f64())
+    let dy: f64 = spo_axis_dist_to_unit(eye_y, y.to_f64())
+    let dz: f64 = spo_axis_dist_to_unit(p_pos.z, z.to_f64())
+    let base_reach: f64 = if game_mode == GAME_MODE_CREATIVE { 5.0f64 } else { 4.5f64 }
+    let max_reach: f64 = base_reach + 1.0f64
+    dx * dx + dy * dy + dz * dz < max_reach * max_reach
+}
+
+/// Applies simulated `WorldWrite.player_use_block_later` on a locked `SimState`.
+/// Validates capability, non-zero `player_id`, `face` (`0..=5`), nesting depth
+/// (`PLAYER_USE_BLOCK_MAX_DEPTH`), queue capacity (`PLAYER_USE_BLOCK_MAX_PENDING`), known alive
+/// non-spectator player in `dim`, build height, horizontal bounds, protected boxes, world border,
+/// loaded chunk, and reach. Appends to `st.player_ops.deferred_use_blocks` and returns `true`
+/// without executing `useItemOn` until `sim_drain_player_use_blocks` runs.
+pub fn sim_player_use_block_later_locked(
+    mut st: SimState,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+) -> bool {
+    if player_id == 0u32
+        || face > prim.FACE_EAST
+        || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+    {
+        return false
+    }
+    if st.player_ops.use_block_depth >= PLAYER_USE_BLOCK_MAX_DEPTH {
+        return false
+    }
+    if st.player_ops.deferred_use_blocks.len() >= PLAYER_USE_BLOCK_MAX_PENDING.to_u64() {
+        return false
+    }
+    if !spo_can_use_block(st, player_id, dim, x, y, z, false) {
+        return false
+    }
+    st.player_ops.deferred_use_blocks.push(SimDeferredPlayerUseBlock {
+        player_id: player_id,
+        dim: dim,
+        x: x,
+        y: y,
+        z: z,
+        face: face,
+        parent_depth: st.player_ops.use_block_depth,
+    })
+    true
+}
+
+/// Drains queued `WorldWrite.player_use_block_later` entries on a locked `SimState` in FIFO order.
+/// Re-validates each entry (including non-spectator and depth `< PLAYER_USE_BLOCK_MAX_DEPTH`),
+/// skips entries vetoed via `sim_set_player_use_block_veto` without recording a block use, and
+/// executes remaining entries via `sim_player_use_block_locked` at their captured `parent_depth`.
+/// Returns the number of entries that reached `useItemOn` (non-vetoed and still valid).
+pub fn sim_drain_player_use_blocks_locked(mut st: SimState) -> u32 {
+    if st.player_ops.deferred_use_blocks.is_empty() {
+        return 0u32
+    }
+    let batch: Vec<SimDeferredPlayerUseBlock> =
+        std.mem.replace(mut st.player_ops.deferred_use_blocks, Vec.new<SimDeferredPlayerUseBlock>())
+    let executed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < batch.len() {
+        let e: SimDeferredPlayerUseBlock = batch[i]
+        i += 1u64
+        if e.player_id == 0u32
+            || e.face > prim.FACE_EAST
+            || e.parent_depth >= PLAYER_USE_BLOCK_MAX_DEPTH
+            || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+            || !spo_can_use_block(st, e.player_id, e.dim, e.x, e.y, e.z, false)
+        {
+            continue
+        }
+        let vetoed: bool = false
+        let vi: u64 = 0u64
+        while vi < st.player_ops.use_block_vetoes.len() {
+            let ov: SimUseBlockResult = st.player_ops.use_block_vetoes[vi]
+            if ov.dim == e.dim && ov.x == e.x && ov.y == e.y && ov.z == e.z {
+                vetoed = ov.consumed
+                break
+            }
+            vi += 1u64
+        }
+        if vetoed {
+            continue
+        }
+        let prev_depth: u32 = st.player_ops.use_block_depth
+        st.player_ops.use_block_depth = e.parent_depth
+        let _consumed: bool = sim_player_use_block_locked(mut st, e.player_id, e.dim, e.x, e.y, e.z, e.face)
+        st.player_ops.use_block_depth = prev_depth
+        executed += 1u32
+    }
+    executed
 }
 
 /// Applies simulated `WorldWrite.player_use_block` on a locked `SimState`.
@@ -1953,6 +2118,58 @@ pub fn sim_set_player_use_block_result(
         if consumed is .Some(c) {
             st.player_ops.use_block_results.push(SimUseBlockResult { dim, x, y, z, consumed: c })
         }
+    })
+}
+
+/// Returns a copy of all currently queued `WorldWrite.player_use_block_later` entries on `s`.
+pub fn sim_pending_player_use_blocks(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimDeferredPlayerUseBlock> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimDeferredPlayerUseBlock>>(s, |mut st: SimState| -> Vec<SimDeferredPlayerUseBlock> {
+        st.player_ops.deferred_use_blocks.clone()
+    })
+}
+
+/// Clears all currently queued `WorldWrite.player_use_block_later` entries on `s`.
+pub fn sim_clear_pending_player_use_blocks(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.player_ops.deferred_use_blocks.clear()
+    })
+}
+
+/// Sets or clears a simulated `.BlockInteract` veto at `(dim, x, y, z)` checked when draining
+/// `WorldWrite.player_use_block_later` via `sim_drain_player_use_blocks`.
+pub fn sim_set_player_use_block_veto(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    vetoed: bool,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.player_ops.use_block_vetoes.len() {
+            let ov: SimUseBlockResult = st.player_ops.use_block_vetoes[i]
+            if ov.dim == dim && ov.x == x && ov.y == y && ov.z == z {
+                if vetoed {
+                    st.player_ops.use_block_vetoes[i].consumed = true
+                } else {
+                    let _ = try { st.player_ops.use_block_vetoes.swap_remove(i)? } catch { std.NotFound { .. } => ov }
+                }
+                return
+            }
+            i += 1u64
+        }
+        if vetoed {
+            st.player_ops.use_block_vetoes.push(SimUseBlockResult { dim, x, y, z, consumed: true })
+        }
+    })
+}
+
+/// Drains queued `WorldWrite.player_use_block_later` entries on `s` in FIFO order and returns the
+/// number of entries that passed re-validation and were not vetoed.
+pub fn sim_drain_player_use_blocks(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        sim_drain_player_use_blocks_locked(mut st)
     })
 }
 

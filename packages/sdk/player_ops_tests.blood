@@ -768,3 +768,100 @@ test "issue_1261_player_place_from_slot_codec_and_sim" {
 
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_1346_sim_player_use_block_later" {
+    assert PLAYER_USE_BLOCK_MAX_PENDING == 64u32
+    let s = sim_new()
+    let pid: u32 = 7u32
+    let pid_dead: u32 = 8u32
+    let _ = sim_add_player(s, LOCAL_PLAYER_ID, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    let _ = sim_add_player(s, pid, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    let _ = sim_add_player(s, pid_dead, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    let vd: PlayerVitals = player_vitals_empty()
+    vd.health = 0.0f32
+    vd.max_health = 20.0f32
+    vd.flags = PLAYER_FLAG_DEAD
+    sim_set_player_vitals(s, pid_dead, .Some(vd))
+
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, -1i32, 0i32, false)
+    provide { SimHost(s) } {
+        let _ = WorldWrite.set_block(0i32, 2i32, 65i32, 0i32, 54u32)
+        let _ = WorldWrite.set_block(0i32, 3i32, 65i32, 0i32, 54u32)
+
+        // Enqueue does not execute immediately; returns true meaning queued.
+        assert WorldWrite.player_use_block_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+        assert WorldWrite.player_use_block_later(pid, 0i32, 3i32, 65i32, 0i32, prim.FACE_WEST)
+        // Rejections: player_id 0, invalid face, unknown/dead/spectator, wrong dim, unloaded chunk, out of reach.
+        assert !WorldWrite.player_use_block_later(0u32, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+        assert !WorldWrite.player_use_block_later(pid, 0i32, 2i32, 65i32, 0i32, 6u8)
+        assert !WorldWrite.player_use_block_later(999u32, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+        assert !WorldWrite.player_use_block_later(pid_dead, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+        assert !WorldWrite.player_use_block_later(pid, -1i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+        assert !WorldWrite.player_use_block_later(pid, 0i32, -2i32, 65i32, 0i32, prim.FACE_EAST)
+        assert !WorldWrite.player_use_block_later(pid, 0i32, 10i32, 65i32, 0i32, prim.FACE_WEST)
+        assert WorldWrite.player_set_game_mode(pid, GAME_MODE_SPECTATOR)
+        assert !WorldWrite.player_use_block_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+        assert WorldWrite.player_set_game_mode(pid, GAME_MODE_SURVIVAL)
+    }
+    assert sim_pending_player_use_blocks(s).len() == 2u64
+    assert sim_player_used_blocks(s).is_empty()
+
+    // Veto (2, 65, 0) while allowing (3, 65, 0).
+    sim_set_player_use_block_veto(s, 0i32, 2i32, 65i32, 0i32, true)
+    assert sim_drain_player_use_blocks(s) == 1u32
+    assert sim_pending_player_use_blocks(s).is_empty()
+    let used: Vec<SimPlayerUseBlock> = sim_player_used_blocks(s)
+    assert used.len() == 1u64 && used[0u64].x == 3i32 && used[0u64].consumed
+    sim_set_player_use_block_veto(s, 0i32, 2i32, 65i32, 0i32, false)
+
+    // Drain-time re-validation drops entry if player becomes spectator before drain.
+    provide { SimHost(s) } {
+        assert WorldWrite.player_use_block_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+        assert WorldWrite.player_set_game_mode(pid, GAME_MODE_SPECTATOR)
+    }
+    assert sim_drain_player_use_blocks(s) == 0u32
+    assert sim_player_used_blocks(s).len() == 1u64
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_game_mode(pid, GAME_MODE_SURVIVAL)
+    }
+
+    // Queue cap (64) and clear.
+    provide { SimHost(s) } {
+        for _i in 0u32..PLAYER_USE_BLOCK_MAX_PENDING {
+            assert WorldWrite.player_use_block_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+        }
+        assert !WorldWrite.player_use_block_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+    }
+    assert sim_pending_player_use_blocks(s).len() == 64u64
+    sim_clear_pending_player_use_blocks(s)
+    assert sim_pending_player_use_blocks(s).is_empty()
+
+    // Depth cap (4) and capability gate.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.player_ops.use_block_depth = PLAYER_USE_BLOCK_MAX_DEPTH
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_use_block_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.player_ops.use_block_depth = 3u32
+    })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_use_block_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+    }
+    assert sim_pending_player_use_blocks(s)[0u64].parent_depth == 3u32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.player_ops.use_block_depth = 0u32
+    })
+    assert sim_drain_player_use_blocks(s) == 1u32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.player_ops.use_block_depth == 0u32
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_use_block_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
+    }
+
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

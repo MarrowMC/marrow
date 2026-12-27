@@ -15105,6 +15105,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.worldQuery.onServerTickAfter(srv);
             ad.xraySync.onServerTick(srv, ad.runtime);
             Mc264CropQueryOps.drainDeferred(ad, srv);
+            ad.playerOps.drainDeferredUseBlocks(srv, ad);
             Mc264StagedChunkGen.flushPendingBiomeResends(ad, srv);
             if (!ad.timelineSidecar.isJobActive() && !ad.timelineSidecar.isFlushPending()) {
                 ad.playerOps.flushPendingPlayerSaves(srv, ad);
@@ -15159,6 +15160,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         ad.serverStopping = true;
         ad.serverSavedDuringStop = false;
+        ad.playerOps.clearDeferredUseBlocks();
         if (srv != null && ad.runtime.isInitialized() && Thread.currentThread() == srv.getRunningThread()) {
             try {
                 ad.timelineSidecar.onBeforeServerStop(ad.runtime);

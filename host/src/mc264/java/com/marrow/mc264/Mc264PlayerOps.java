@@ -17,6 +17,7 @@ import com.marrow.hostcore.PlayerOpsCodec;
 import com.marrow.hostcore.ScreenMetaCodec;
 import com.marrow.hostcore.ScreenMetaCodec.ScreenFrame;
 import com.marrow.hostcore.VersionPolicy;
+import com.marrow.hostcore.WorldEventGate;
 import com.marrow.hostcore.WorldMetaCodec;
 import com.marrow.hostcore.Xxh64;
 import com.mojang.serialization.DataResult;
@@ -29,6 +30,7 @@ import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -150,6 +152,9 @@ public final class Mc264PlayerOps {
         PlayerOpsCodec.PLAYER_SAVE_MAX_PENDING,
         PlayerOpsCodec.PLAYER_SAVE_MAX_TRACKED
     );
+    private final DeferredUseBlockQueue deferredUses =
+        new DeferredUseBlockQueue(PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING);
+    private boolean deferredUseDrainScheduled;
     private int lastScreenToken;
     private boolean pendingUseValid;
     private int pendingUsePlayerId;
@@ -516,6 +521,7 @@ public final class Mc264PlayerOps {
         openMenus.remove(pid);
         UUID uuid = player.getUUID();
         screenPeers.remove(uuid);
+        deferredUses.removeForPlayer(uuid);
         // PlayerList.remove calls save(player) right after onPlayerLeave returns, so drop the
         // queued save and flush dirty mod blobs now to keep both writes back-to-back.
         if (playerSaves.removePending(uuid)) {
@@ -804,6 +810,7 @@ public final class Mc264PlayerOps {
     void onWorldLoad() {
         openMenus.clear();
         playerSaves.clear();
+        clearDeferredUseBlocks();
         endUseItemOn();
     }
 
@@ -886,6 +893,7 @@ public final class Mc264PlayerOps {
         openMenus.clear();
         screenPeers.clear();
         playerSaves.clear();
+        clearDeferredUseBlocks();
         endUseItemOn();
     }
 
@@ -2677,6 +2685,274 @@ public final class Mc264PlayerOps {
         return playerSaves.enqueue(uuid);
     }
 
+    /** UUID-keyed pending entry for {@code WorldWrite.player_use_block_later}. */
+    record DeferredUseBlock(UUID playerUuid, int dim, int x, int y, int z, int face, int parentDepth) {}
+
+    /**
+     * Bounded, server-thread-only FIFO queue for deferred {@code WorldWrite.player_use_block_later}
+     * requests. Entries are keyed by player {@link UUID} so disconnect and respawn never retain a
+     * stale {@link ServerPlayer} or {@link ServerLevel} reference.
+     */
+    static final class DeferredUseBlockQueue {
+        private final int maxPending;
+        private final ArrayDeque<DeferredUseBlock> pending = new ArrayDeque<>();
+        private boolean draining;
+
+        DeferredUseBlockQueue(int maxPending) {
+            this.maxPending = Math.max(1, maxPending);
+        }
+
+        boolean enqueue(UUID playerUuid, int dim, int x, int y, int z, int face, int parentDepth) {
+            if (playerUuid == null
+                || !PlayerOpsCodec.isValidBlockFace(face)
+                || parentDepth < 0
+                || parentDepth >= PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_DEPTH
+                || pending.size() >= maxPending) {
+                return false;
+            }
+            pending.addLast(new DeferredUseBlock(playerUuid, dim, x, y, z, face, parentDepth));
+            return true;
+        }
+
+        DeferredUseBlock poll() {
+            return pending.pollFirst();
+        }
+
+        int removeForPlayer(UUID playerUuid) {
+            if (playerUuid == null || pending.isEmpty()) {
+                return 0;
+            }
+            int removed = 0;
+            Iterator<DeferredUseBlock> it = pending.iterator();
+            while (it.hasNext()) {
+                if (playerUuid.equals(it.next().playerUuid())) {
+                    it.remove();
+                    removed++;
+                }
+            }
+            return removed;
+        }
+
+        void clear() {
+            pending.clear();
+        }
+
+        int pendingCount() {
+            return pending.size();
+        }
+
+        boolean isEmpty() {
+            return pending.isEmpty();
+        }
+
+        boolean isDraining() {
+            return draining;
+        }
+
+        void setDraining(boolean draining) {
+            this.draining = draining;
+        }
+    }
+
+    /** Returns the calling thread's active {@code player_use_block} chain depth. */
+    static int currentUseBlockDepth(HostCoreRuntime rt) {
+        return rt != null ? rt.playerUseBlockDepth() : LOCAL_USE_BLOCK_DEPTH.get()[0];
+    }
+
+    /**
+     * Runs {@code action} with the calling thread's {@code player_use_block} depth temporarily set
+     * to {@code parentDepth} ({@code 0..PLAYER_USE_BLOCK_MAX_DEPTH - 1}), restoring the previous
+     * depth in {@code finally}.
+     */
+    static boolean runAtParentUseBlockDepth(HostCoreRuntime rt, int parentDepth, BooleanSupplier action) {
+        if (action == null || parentDepth < 0 || parentDepth >= PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_DEPTH) {
+            return false;
+        }
+        if (rt != null) {
+            return rt.runAtPlayerUseBlockParentDepth(parentDepth, action);
+        }
+        int[] slot = LOCAL_USE_BLOCK_DEPTH.get();
+        int prev = slot[0];
+        slot[0] = parentDepth;
+        try {
+            return action.getAsBoolean();
+        } finally {
+            slot[0] = prev;
+        }
+    }
+
+    /**
+     * Validates player, dimension, non-spectator game mode, world bounds/build height, world border,
+     * loaded chunk ({@link ServerChunkCache#getChunkNow}, never loading chunks), spawn protection,
+     * and reach for {@code WorldWrite.player_use_block_later}. Called at both enqueue and drain.
+     */
+    static boolean canUseBlockDeferred(ServerPlayer sp, ServerLevel sl, BlockPos pos, Direction dir) {
+        if (sp == null || sl == null || pos == null || dir == null
+            || sp.getUUID() == null
+            || sp.isRemoved() || !sp.isAlive() || sp.gameMode == null
+            || sp.connection == null || sp.hasDisconnected()
+            || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return false;
+        }
+        GameType gt = sp.gameMode.getGameModeForPlayer();
+        if (sp.isSpectator() || gt == null || gt == GameType.SPECTATOR) {
+            return false;
+        }
+        if (sp.level() != sl) {
+            return false;
+        }
+        ServerChunkCache cs = sl.getChunkSource();
+        if (cs == null
+            || !sl.isInWorldBounds(pos)
+            || !sl.getWorldBorder().isWithinBounds(pos)
+            || cs.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) == null) {
+            return false;
+        }
+        if (!sl.mayInteract(sp, pos)) {
+            return false;
+        }
+        return sp.isWithinBlockInteractionRange(pos, ServerPlayer.BLOCK_INTERACTION_DISTANCE_VERIFICATION_BUFFER);
+    }
+
+    /** Returns the number of queued {@code WorldWrite.player_use_block_later} requests. */
+    int pendingDeferredUseBlockCount() {
+        return deferredUses.pendingCount();
+    }
+
+    /** Clears all queued {@code WorldWrite.player_use_block_later} requests. */
+    void clearDeferredUseBlocks() {
+        deferredUses.clear();
+        deferredUseDrainScheduled = false;
+    }
+
+    /**
+     * Enqueues a validated {@code WorldWrite.player_use_block_later} request and schedules an
+     * immediate post-dispatch drain on {@link HostCoreRuntime#deferPostDispatch} when not already
+     * draining or scheduled. Returns {@code true} when queued.
+     */
+    boolean enqueuePlayerUseBlock(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        ServerPlayer sp,
+        ServerLevel sl,
+        int dim,
+        BlockPos pos,
+        Direction dir
+    ) {
+        if (srv == null || !srv.isSameThread() || adapter == null
+            || adapter.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(adapter)) {
+            return false;
+        }
+        HostCoreRuntime rt = adapter.runtime();
+        if (rt != null && rt.isShutdown()) {
+            return false;
+        }
+        int parentDepth = currentUseBlockDepth(rt);
+        if (parentDepth >= PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_DEPTH
+            || deferredUses.pendingCount() >= PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING) {
+            return false;
+        }
+        if (!canUseBlockDeferred(sp, sl, pos, dir)) {
+            return false;
+        }
+        if (!deferredUses.enqueue(sp.getUUID(), dim, pos.getX(), pos.getY(), pos.getZ(), dir.get3DDataValue(), parentDepth)) {
+            return false;
+        }
+        if (rt != null && !deferredUses.isDraining() && !deferredUseDrainScheduled) {
+            deferredUseDrainScheduled = true;
+            rt.deferPostDispatch(() -> drainDeferredUseBlocks(srv, adapter));
+        }
+        return true;
+    }
+
+    /**
+     * Iteratively drains up to {@link PlayerOpsCodec#PLAYER_USE_BLOCK_MAX_PER_DRAIN} queued
+     * {@code WorldWrite.player_use_block_later} entries on the server thread outside native
+     * dispatch and host calls, so {@code .BlockInteract} fires synchronously before vanilla
+     * {@code ServerPlayerGameMode.useItemOn} and protection mods can veto it.
+     *
+     * <p>Returns the number of entries that passed drain-time re-validation and were dispatched.
+     */
+    int drainDeferredUseBlocks(MinecraftServer srv, Mc264Adapter adapter) {
+        if (adapter != null && adapter.isServerStoppingOrStopped()) {
+            clearDeferredUseBlocks();
+            return 0;
+        }
+        if (srv == null || !srv.isSameThread() || adapter == null
+            || Mc264StagedChunkGen.isInChunkGen(adapter)) {
+            return 0;
+        }
+        MinecraftServer boundSrv = adapter.server();
+        if (boundSrv != null && boundSrv != srv) {
+            return 0;
+        }
+        HostCoreRuntime rt = adapter.runtime();
+        if (rt != null && rt.isShutdown()) {
+            clearDeferredUseBlocks();
+            return 0;
+        }
+        if (rt != null && (rt.isInHostCall() || rt.isInNativeDispatch())) {
+            return 0;
+        }
+        if (deferredUses.isDraining()) {
+            return 0;
+        }
+        deferredUseDrainScheduled = false;
+        if (deferredUses.isEmpty()) {
+            return 0;
+        }
+        deferredUses.setDraining(true);
+        int processed = 0;
+        int executed = 0;
+        try {
+            while (processed < PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PER_DRAIN) {
+                if (adapter.isServerStoppingOrStopped() || (rt != null && rt.isShutdown())) {
+                    clearDeferredUseBlocks();
+                    break;
+                }
+                DeferredUseBlock entry = deferredUses.poll();
+                if (entry == null) {
+                    break;
+                }
+                processed++;
+                PlayerList pl = srv.getPlayerList();
+                if (pl == null) {
+                    continue;
+                }
+                ServerPlayer sp = pl.getPlayer(entry.playerUuid());
+                ServerLevel sl = adapter.levelForDim(entry.dim());
+                Direction dir = directionForFace(entry.face());
+                BlockPos pos = new BlockPos(entry.x(), entry.y(), entry.z());
+                if (!canUseBlockDeferred(sp, sl, pos, dir)) {
+                    continue;
+                }
+                try {
+                    if (rt != null) {
+                        rt.releaseBlockInteractDedup(
+                            sp.getId(),
+                            entry.dim(),
+                            WorldEventGate.packBlockPos(entry.x(), entry.y(), entry.z()),
+                            InteractionHand.MAIN_HAND.ordinal()
+                        );
+                    }
+                    runAtParentUseBlockDepth(rt, entry.parentDepth(),
+                        () -> applyPlayerUseBlock(rt, this, sp, sl, pos, dir));
+                    executed++;
+                } catch (RuntimeException ex) {
+                    if (rt != null) {
+                        rt.diagnostics().warn(
+                            "DEFERRED_USE_BLOCK_FAIL",
+                            "Deferred player_use_block_later threw " + ex.getClass().getSimpleName() + ": " + ex.getMessage()
+                        );
+                    }
+                }
+            }
+        } finally {
+            deferredUses.setDraining(false);
+        }
+        return executed;
+    }
+
     /** Synchronous server-thread handler for {@link PlayerOpsCodec#SYNC_OP_PLAYER_USE_BLOCK}. */
     static int syncPlayerUseBlock(
         MinecraftServer srv,
@@ -2687,11 +2963,19 @@ public final class Mc264PlayerOps {
         byte[] out,
         int outCap
     ) {
-        if (in == null || inLen != PlayerOpsCodec.PLAYER_USE_BLOCK_REQ_BYTES || in.length < inLen
+        if (in == null
+            || (inLen != PlayerOpsCodec.PLAYER_USE_BLOCK_REQ_BYTES
+                && inLen != PlayerOpsCodec.PLAYER_USE_BLOCK_EX_REQ_BYTES)
+            || in.length < inLen
             || out == null || outCap < PlayerOpsCodec.PLAYER_USE_BLOCK_RESP_BYTES
             || out.length < PlayerOpsCodec.PLAYER_USE_BLOCK_RESP_BYTES) {
             return -1;
         }
+        int flags = (inLen == PlayerOpsCodec.PLAYER_USE_BLOCK_EX_REQ_BYTES) ? (in[21] & 0xFF) : 0;
+        if (!PlayerOpsCodec.isValidPlayerUseBlockFlags(flags)) {
+            return -1;
+        }
+        boolean deferred = (flags & PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED) != 0;
         out[0] = 0;
         if (srv == null || !srv.isSameThread() || adapter == null
             || adapter.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(adapter)) {
@@ -2704,7 +2988,7 @@ public final class Mc264PlayerOps {
         int z = PlayerOpsCodec.le32(in, 16);
         int rawFace = in[20] & 0xFF;
         Direction dir = directionForFace(rawFace);
-        if (dir == null || srv.getPlayerList() == null) {
+        if (dir == null || srv.getPlayerList() == null || (deferred && (mcId == 0 || ops == null))) {
             return PlayerOpsCodec.PLAYER_USE_BLOCK_RESP_BYTES;
         }
         ServerLevel sl = adapter.levelForDim(dim);
@@ -2712,7 +2996,10 @@ public final class Mc264PlayerOps {
             return PlayerOpsCodec.PLAYER_USE_BLOCK_RESP_BYTES;
         }
         ServerPlayer sp = findPlayerByMcId(srv, mcId);
-        boolean ok = applyPlayerUseBlock(adapter.runtime(), ops, sp, sl, new BlockPos(x, y, z), dir);
+        BlockPos pos = new BlockPos(x, y, z);
+        boolean ok = deferred
+            ? ops.enqueuePlayerUseBlock(srv, adapter, sp, sl, dim, pos, dir)
+            : applyPlayerUseBlock(adapter.runtime(), ops, sp, sl, pos, dir);
         out[0] = (byte) (ok ? 1 : 0);
         return PlayerOpsCodec.PLAYER_USE_BLOCK_RESP_BYTES;
     }

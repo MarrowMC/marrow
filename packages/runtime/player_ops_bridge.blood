@@ -25,8 +25,9 @@ pub const SYNC_OP_PLAYER_SET_GAME_MODE: u32 = 33u32
 
 /// Synchronous host upcall opcode: use a loaded block as a `ServerPlayer` on the server thread
 /// via `ServerPlayerGameMode.useItemOn` with `ItemStack.EMPTY` and `MAIN_HAND`.
-/// Request (`21 B`): `mc_id: u32 @ 0, dim: i32 @ 4, x: i32 @ 8, y: i32 @ 12, z: i32 @ 16, face: u8 @ 20`.
-/// Response (`1 B`): `ok: u8 @ 0` (`1` when `InteractionResult.consumesAction()`, `0` otherwise).
+/// Request (`21 B` sync, or `22 B` with trailing `flags: u8 @ 21`, bit 0 = deferred/vetoable):
+/// `mc_id: u32 @ 0, dim: i32 @ 4, x: i32 @ 8, y: i32 @ 12, z: i32 @ 16, face: u8 @ 20[, flags: u8 @ 21]`.
+/// Response (`1 B`): `ok: u8 @ 0` (`1` when consumed, or queued when deferred; `0` otherwise).
 pub const SYNC_OP_PLAYER_USE_BLOCK: u32 = 35u32
 
 /// Synchronous read-only host upcall opcode: read a `ServerPlayer`'s stored respawn block
@@ -57,7 +58,9 @@ priv const SYNC_ENDER_RESP_MAX_BYTES: u64 = 872u64
 priv const SYNC_SET_GAME_MODE_REQ_BYTES: u64 = 5u64
 priv const SYNC_SET_GAME_MODE_RESP_BYTES: u64 = 1u64
 priv const SYNC_USE_BLOCK_REQ_BYTES: u64 = 21u64
+priv const SYNC_USE_BLOCK_EX_REQ_BYTES: u64 = 22u64
 priv const SYNC_USE_BLOCK_RESP_BYTES: u64 = 1u64
+priv const PLAYER_USE_FLAG_DEFERRED: u8 = 1u8
 priv const SYNC_PLAYER_RESPAWN_REQ_BYTES: u64 = 4u64
 priv const SYNC_PLAYER_RESPAWN_RESP_BYTES: u64 = 25u64
 priv const SYNC_PLAYER_SAVE_REQ_BYTES: u64 = 4u64
@@ -579,6 +582,55 @@ pub fn rtw_player_use_block(
         return rc == SYNC_USE_BLOCK_RESP_BYTES.to_i32() && resp[0u64] == 1u8
     }
     marrow.sim_player_use_block_locked(mut b.sim, player_id, dim, x, y, z, face)
+}
+
+/// Runtime implementation of `WorldWrite.player_use_block_later`.
+/// Reuses `SYNC_OP_PLAYER_USE_BLOCK` (`35`) with a `22 B` request and trailing
+/// `PLAYER_USE_FLAG_DEFERRED` (`1`) byte so no extra sync-op ID is consumed.
+pub fn rtw_player_use_block_later(
+    mut b: HostBridge,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+) -> bool needs { sys.SysC } {
+    if player_id == 0u32 || face > prim.FACE_EAST {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !b.is_server_hook || b.mod_cfg.remote_session || !rt_host_sync_mut_allowed(b) {
+            return false
+        }
+        let .Some((_eid, mc_id)) = rtp_resolve_live_player(mut b, player_id) else {
+            return false
+        }
+        let req: [u8; 22] = [0u8; 22]
+        wire.put_u32_le(mut req, 0u64, mc_id)
+        wire.put_i32_le(mut req, 4u64, dim)
+        wire.put_i32_le(mut req, 8u64, x)
+        wire.put_i32_le(mut req, 12u64, y)
+        wire.put_i32_le(mut req, 16u64, z)
+        req[20u64] = face
+        req[21u64] = PLAYER_USE_FLAG_DEFERRED
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(
+            b,
+            SYNC_OP_PLAYER_USE_BLOCK,
+            req[0u64..SYNC_USE_BLOCK_EX_REQ_BYTES],
+            mut resp,
+        )
+        return rc == SYNC_USE_BLOCK_RESP_BYTES.to_i32() && resp[0u64] == 1u8
+    }
+    if b.mod_cfg.remote_session {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    marrow.sim_player_use_block_later_locked(mut b.sim, player_id, dim, x, y, z, face)
 }
 /// Runtime implementation of `WorldWrite.player_place_from_slot`.
 pub fn rtw_player_place_from_slot(
@@ -1166,7 +1218,7 @@ priv fn svc_ww_player_ops(
         let ok: bool = rtw_player_set_game_mode(mut b_sl[0u64], pid, mode)
         rt_box_put<HostBridge>(bh, move b_bx)
         svc_reply_bool(out_ptr, out_cap, ok)
-    } else if op == marrow.OP_WW_PLAYER_USE_BLOCK {
+    } else if op == marrow.OP_WW_PLAYER_USE_BLOCK || op == marrow.OP_WW_PLAYER_USE_BLOCK_LATER {
         if in_bytes.len() != 21u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
         let pid: u32 = wire.get_u32_le(in_bytes, 0u64)
@@ -1183,7 +1235,11 @@ priv fn svc_ww_player_ops(
             rt_box_put<HostBridge>(bh, move b_bx)
             return abi_vtable.SVC_ERR_DENIED
         }
-        let ok: bool = rtw_player_use_block(mut b_sl[0u64], pid, dim, x, y, z, face)
+        let ok: bool = if op == marrow.OP_WW_PLAYER_USE_BLOCK_LATER {
+            rtw_player_use_block_later(mut b_sl[0u64], pid, dim, x, y, z, face)
+        } else {
+            rtw_player_use_block(mut b_sl[0u64], pid, dim, x, y, z, face)
+        }
         rt_box_put<HostBridge>(bh, move b_bx)
         svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_WW_PLAYER_PLACE_FROM_SLOT {

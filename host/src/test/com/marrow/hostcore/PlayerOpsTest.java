@@ -390,8 +390,18 @@ public final class PlayerOpsTest {
     private static void testPlayerUseBlockSyncCodec() {
         checkEq(35, PlayerOpsCodec.SYNC_OP_PLAYER_USE_BLOCK, "SYNC_OP_PLAYER_USE_BLOCK == 35");
         checkEq(21, PlayerOpsCodec.PLAYER_USE_BLOCK_REQ_BYTES, "player use block req == 21");
+        checkEq(22, PlayerOpsCodec.PLAYER_USE_BLOCK_EX_REQ_BYTES, "player use block ex req == 22");
+        checkEq(1, PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED, "PLAYER_USE_FLAG_DEFERRED == 1");
+        checkEq(1, PlayerOpsCodec.PLAYER_USE_FLAG_MASK, "PLAYER_USE_FLAG_MASK == 1");
         checkEq(1, PlayerOpsCodec.PLAYER_USE_BLOCK_RESP_BYTES, "player use block resp == 1");
         checkEq(4, PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_DEPTH, "player use block max depth == 4");
+        checkEq(64, PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING, "player use block max pending == 64");
+        checkEq(256, PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PER_DRAIN, "player use block max per drain == 256");
+        check(PlayerOpsCodec.isValidPlayerUseBlockFlags(0), "flags 0 valid");
+        check(PlayerOpsCodec.isValidPlayerUseBlockFlags(PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED), "flags DEFERRED valid");
+        for (int bad : new int[] { -1, 2, 3, 4, 0x80, 0xFF, Integer.MIN_VALUE }) {
+            check(!PlayerOpsCodec.isValidPlayerUseBlockFlags(bad), "invalid use block flags " + bad);
+        }
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_USE_BLOCK), "in player sync op range");
         for (int f = 0; f <= 5; f++) {
             check(PlayerOpsCodec.isValidBlockFace(f), "valid block face " + f);
