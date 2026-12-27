@@ -96,7 +96,7 @@ export const SITE_COUNTS = {
   gradingPresets: 30,
   builtinShaders: 44,
   modPorts: 5,
-  conventionalTags: 320,
+  conventionalTags: 349,
 } as const;
 
 export interface ComingFromLink {

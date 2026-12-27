@@ -11274,7 +11274,7 @@ test "cli_fuse_include_and_only_c_tags" {
     let expected_plus_one: u64 = 1u64 + expected_count
     let count_str: str = fmt_u64(expected_count)
     let plus_one_str: str = fmt_u64(expected_plus_one)
-    assert expected_count == 320u64
+    assert expected_count == 349u64
     assert expected_tags.len() == expected_count
 
     provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
@@ -11374,6 +11374,10 @@ test "cli_fuse_include_and_only_c_tags" {
             return
         }
         assert std.bytes.eq(iron_only, "{\"replace\":false,\"values\":[\"minecraft:iron_ingot\"]}")
+        assert pack.lookup_asset(only_raw, "data/c/tags/worldgen/biome/is_ocean.json").is_some()
+        assert pack.lookup_asset(only_raw, "data/c/tags/worldgen/biome/is_aquatic.json").is_some()
+        assert pack.lookup_asset(only_raw, "data/c/tags/item/foods/raw_fish.json").is_some()
+        assert pack.lookup_asset(only_raw, "data/c/tags/item/foods.json").is_some()
 
         // 3. Default fuse omits c:* tags; --include-c-tags embeds datapack.C_TAG_COUNT alongside mod assets.
         let plain_path: str = pjoin(base, "plain.clot")

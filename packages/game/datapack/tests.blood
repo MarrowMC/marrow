@@ -58,9 +58,9 @@ priv fn t_contains_u32(xs: [u32], len: u32, want: u32) -> bool {
 }
 
 test "conventional_c_tags_314_coverage_and_no_hardcoded_mods" {
-    assert C_TAG_COUNT == 320u64
+    assert C_TAG_COUNT == 349u64
     let entries: Vec<CTagEntry> = build_conventional_c_tags()
-    assert entries.len() == 320u64
+    assert entries.len() == 349u64
 
     // Strictly ascending paths, valid JSON objects, and exact lookup round-trip.
     let i: u64 = 0u64
@@ -95,7 +95,7 @@ test "conventional_c_tags_314_coverage_and_no_hardcoded_mods" {
     assert verify_mtag(mtag.view_of())
     assert mtag_kind_tag_count(mtag.view_of(), .EntityType) == 5u32
     assert mtag_kind_tag_count(mtag.view_of(), .Fluid) == 1u32
-    assert mtag_kind_tag_count(mtag.view_of(), .Biome) == 6u32
+    assert mtag_kind_tag_count(mtag.view_of(), .Biome) == 27u32
 
     // Transitive `#c:*` expansion and optional post-1.21.1 vanilla entry retention.
     assert tag_has(mtag.view_of(), .Item, id_hash("c:ingots"), id_hash("minecraft:iron_ingot"))
@@ -138,6 +138,177 @@ test "conventional_c_tags_314_coverage_and_no_hardcoded_mods" {
     assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/berry"), id_hash("minecraft:sweet_berries"))
     assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/berry"), id_hash("minecraft:glow_berries"))
     assert tag_member_count(mtag.view_of(), .Item, id_hash("c:foods/berry")) == 2u32
+
+    // Issue #1335: zero duplicate values, every #c:* ref resolves in the same registry,
+    // and zero cycles across all built-in conventional c:* tags.
+    let c_edges_from: Vec<str> = Vec.new<str>()
+    let c_edges_to: Vec<str> = Vec.new<str>()
+    let ei: u64 = 0u64
+    while ei < entries.len() {
+        let ep: str = entries[ei].path.clone()
+        let ej: str = entries[ei].json.clone()
+        let doc_opt: Option<std.json.Doc> = try {
+            .Some(std.json.Doc.parse_bytes(ej)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        let .Some(doc) = doc_opt else {
+            assert false
+            return
+        }
+        let root: std.json.DocNode = doc.root()
+        assert root.is_object()
+        assert root.get("replace") is .Some(rn) && rn.as_bool() == .Some(false)
+        let .Some(vals) = root.get("values") else { assert false; return }
+        assert vals.is_array()
+        let reg_pfx: str = if ep.starts_with("data/c/tags/block/") {
+            "data/c/tags/block/"
+        } else if ep.starts_with("data/c/tags/entity_type/") {
+            "data/c/tags/entity_type/"
+        } else if ep.starts_with("data/c/tags/fluid/") {
+            "data/c/tags/fluid/"
+        } else if ep.starts_with("data/c/tags/item/") {
+            "data/c/tags/item/"
+        } else {
+            "data/c/tags/worldgen/biome/"
+        }
+        let seen_vals: Map<str, bool> = Map.new<str, bool>()
+        let vi: u64 = 0u64
+        while vi < vals.len() {
+            let .Some(vn) = vals.at(vi) else { assert false; return }
+            let vid: str = if vn.as_str() is .Some(s) {
+                move s
+            } else if vn.is_object() {
+                let .Some(idn) = vn.get("id") else { assert false; return }
+                let .Some(s) = idn.as_str() else { assert false; return }
+                move s
+            } else {
+                assert false
+                return
+            }
+            assert !seen_vals.contains(vid)
+            seen_vals.insert(vid.clone(), true)
+            if vid.starts_with("#c:") {
+                let sub: str = vid[3u64..vid.len()].clone()
+                let target_path: str = "${reg_pfx}${sub}.json"
+                assert target_path != ep
+                assert lookup_conventional_c_tag(target_path).is_some()
+                c_edges_from.push(ep.clone())
+                c_edges_to.push(move target_path)
+            } else {
+                assert vid.starts_with("minecraft:") || vid.starts_with("#minecraft:")
+            }
+            vi += 1u64
+        }
+        ei += 1u64
+    }
+    // Iterative sink-peeling proves the #c:* reference graph is a DAG (zero cycles of any length).
+    let resolved_paths: Map<str, bool> = Map.new<str, bool>()
+    let resolved_count: u64 = 0u64
+    loop {
+        let progressed: bool = false
+        let ni: u64 = 0u64
+        while ni < entries.len() {
+            let np: str = entries[ni].path.clone()
+            if !resolved_paths.contains(np) {
+                let deps_ok: bool = true
+                let ki: u64 = 0u64
+                while ki < c_edges_from.len() {
+                    if c_edges_from[ki] == np && !resolved_paths.contains(c_edges_to[ki]) {
+                        deps_ok = false
+                        break
+                    }
+                    ki += 1u64
+                }
+                if deps_ok {
+                    resolved_paths.insert(move np, true)
+                    resolved_count += 1u64
+                    progressed = true
+                }
+            }
+            ni += 1u64
+        }
+        if !progressed {
+            break
+        }
+    }
+    assert resolved_count == entries.len()
+
+    // Issue #1335: conventional worldgen/biome tags (21 added, 27 total).
+    let expected_biomes: [str; 21] = [
+        "is_aquatic", "is_beach", "is_cave", "is_cold", "is_deep_ocean",
+        "is_desert", "is_dry", "is_end", "is_forest", "is_hot",
+        "is_jungle", "is_mountain", "is_nether", "is_ocean", "is_plains",
+        "is_river", "is_savanna", "is_shallow_ocean", "is_snowy", "is_swamp",
+        "is_taiga",
+    ]
+    let bi: u64 = 0u64
+    while bi < expected_biomes.len() {
+        let bn: str = expected_biomes[bi]
+        assert lookup_conventional_c_tag("data/c/tags/worldgen/biome/${bn}.json").is_some()
+        assert tag_exists(mtag.view_of(), .Biome, id_hash("c:${bn}"))
+        bi += 1u64
+    }
+    assert tag_member_count(mtag.view_of(), .Biome, id_hash("c:is_shallow_ocean")) == 5u32
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_shallow_ocean"), id_hash("minecraft:ocean"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_shallow_ocean"), id_hash("minecraft:warm_ocean"))
+    assert !tag_has(mtag.view_of(), .Biome, id_hash("c:is_shallow_ocean"), id_hash("minecraft:deep_ocean"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_ocean"), id_hash("minecraft:ocean"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_aquatic"), id_hash("minecraft:lukewarm_ocean"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_swamp"), id_hash("minecraft:swamp"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_swamp"), id_hash("minecraft:mangrove_swamp"))
+    assert tag_member_count(mtag.view_of(), .Biome, id_hash("c:is_swamp")) == 2u32
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_desert"), id_hash("minecraft:desert"))
+    assert tag_member_count(mtag.view_of(), .Biome, id_hash("c:is_desert")) == 1u32
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_plains"), id_hash("minecraft:plains"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_plains"), id_hash("minecraft:sunflower_plains"))
+    assert !tag_has(mtag.view_of(), .Biome, id_hash("c:is_plains"), id_hash("minecraft:snowy_plains"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_snowy"), id_hash("minecraft:snowy_plains"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_snowy"), id_hash("minecraft:ice_caves"))
+    assert !tag_has(mtag.view_of(), .Biome, id_hash("c:is_snowy"), id_hash("minecraft:frozen_ocean"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_cold"), id_hash("minecraft:ice_caves"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_cold"), id_hash("minecraft:frozen_ocean"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_cold"), id_hash("minecraft:taiga"))
+    assert !tag_has(mtag.view_of(), .Biome, id_hash("c:is_cold"), id_hash("minecraft:stony_peaks"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_hot"), id_hash("minecraft:desert"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_hot"), id_hash("minecraft:warm_ocean"))
+    assert tag_has(mtag.view_of(), .Biome, id_hash("c:is_dry"), id_hash("minecraft:desert"))
+    assert !tag_has(mtag.view_of(), .Biome, id_hash("c:is_dry"), id_hash("minecraft:ice_caves"))
+
+    // Issue #1335: conventional c:foods and c:foods/* item tags (all 40 vanilla foods, no buckets).
+    assert tag_member_count(mtag.view_of(), .Item, id_hash("c:foods/raw_fish")) == 4u32
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/raw_fish"), id_hash("minecraft:cod"))
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/raw_fish"), id_hash("minecraft:salmon"))
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/raw_fish"), id_hash("minecraft:tropical_fish"))
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/raw_fish"), id_hash("minecraft:pufferfish"))
+    assert !tag_has(mtag.view_of(), .Item, id_hash("c:foods/raw_fish"), id_hash("minecraft:cooked_cod"))
+    assert tag_member_count(mtag.view_of(), .Item, id_hash("c:foods/cooked_fish")) == 2u32
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/cooked_fish"), id_hash("minecraft:cooked_cod"))
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/cooked_fish"), id_hash("minecraft:cooked_salmon"))
+    assert tag_member_count(mtag.view_of(), .Item, id_hash("c:foods/raw_meat")) == 5u32
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/raw_meat"), id_hash("minecraft:beef"))
+    assert !tag_has(mtag.view_of(), .Item, id_hash("c:foods/raw_meat"), id_hash("minecraft:rotten_flesh"))
+    assert tag_member_count(mtag.view_of(), .Item, id_hash("c:foods/cooked_meat")) == 5u32
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/cooked_meat"), id_hash("minecraft:cooked_beef"))
+    assert tag_member_count(mtag.view_of(), .Item, id_hash("c:foods/bread")) == 1u32
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/bread"), id_hash("minecraft:bread"))
+    assert tag_member_count(mtag.view_of(), .Item, id_hash("c:foods/fruit")) == 5u32
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/fruit"), id_hash("minecraft:apple"))
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/fruit"), id_hash("minecraft:melon_slice"))
+    assert tag_member_count(mtag.view_of(), .Item, id_hash("c:foods/vegetable")) == 3u32
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods/vegetable"), id_hash("minecraft:carrot"))
+    assert !tag_has(mtag.view_of(), .Item, id_hash("c:foods/vegetable"), id_hash("minecraft:poisonous_potato"))
+    assert !tag_has(mtag.view_of(), .Item, id_hash("c:foods/vegetable"), id_hash("minecraft:baked_potato"))
+    assert !tag_has(mtag.view_of(), .Item, id_hash("c:foods/vegetable"), id_hash("minecraft:golden_carrot"))
+    assert tag_member_count(mtag.view_of(), .Item, id_hash("c:foods")) == 40u32
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods"), id_hash("minecraft:cod"))
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods"), id_hash("minecraft:bread"))
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods"), id_hash("minecraft:sweet_berries"))
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods"), id_hash("minecraft:baked_potato"))
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods"), id_hash("minecraft:rotten_flesh"))
+    assert tag_has(mtag.view_of(), .Item, id_hash("c:foods"), id_hash("minecraft:honey_bottle"))
+    assert !tag_has(mtag.view_of(), .Item, id_hash("c:foods"), id_hash("minecraft:cod_bucket"))
+    assert !tag_has(mtag.view_of(), .Item, id_hash("c:foods"), id_hash("minecraft:cake"))
 
     let dyed_colors: [str; 16] = [
         "black", "blue", "brown", "cyan", "gray", "green",
@@ -748,7 +919,7 @@ test "compile_pack_zip_end_to_end_determinism_and_zero_alloc_budget" {
     assert std.bytes.eq(r1.mloc.view_of(), r2.mloc.view_of())
 
     assert r1.stats.zip_entries == 8u32
-    assert r1.stats.conventional_tags_seeded == 320u32
+    assert r1.stats.conventional_tags_seeded == 349u32
     assert r1.stats.tag_files == 1u32
     assert r1.stats.recipe_files == 3u32
     assert r1.stats.recipes_filtered == 1u32
