@@ -2605,7 +2605,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 120] = [
+        let read_ops: [u32; 121] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2726,8 +2726,9 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_READ_STAGED_BLOCKS,
             SYNC_OP_STRUCTURES_AT,
             SYNC_OP_WORLD_SPAWN,
+            SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 178] = [
+        let mut_ops: [u32; 181] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2753,6 +2754,9 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_CONTAINER_DRAIN_DELTAS,
             SYNC_OP_CONTAINER_UNLOAD_OWNER,
             SYNC_OP_CONTAINER_UNLOAD_ALL,
+            SYNC_OP_DETACHED_CONTAINER_OPEN,
+            SYNC_OP_DETACHED_CONTAINER_POLL,
+            SYNC_OP_DETACHED_CONTAINER_CLOSE,
             HC_PLACE_BLOCK_AS,
             HC_STORAGE_TRANSFER_EX,
             HC_REDSTONE_SET_SIDED,

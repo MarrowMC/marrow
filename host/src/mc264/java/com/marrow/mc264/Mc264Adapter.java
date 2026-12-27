@@ -1096,6 +1096,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return serverStopping || serverStopped;
     }
 
+    boolean isServerStopped() {
+        return serverStopped;
+    }
+
     /** Chat, commands and clipboard as the game's own chat box and text fields do them; signing is the game's. */
     private final ClientText.Game clientText = new ClientText.Game() {
         @Override
@@ -1249,6 +1253,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             if (PublishedSlotTable.isContainerSyncOp(op)) {
                 return publishedContainers.handleSyncCall(this.server, this, op, in, inLen, out, outCap);
+            }
+            if (com.marrow.hostcore.DetachedContainerCodec.isDetachedContainerSyncOp(op)) {
+                return Mc264DetachedContainers.handleSyncCall(this, op, in, inLen, out, outCap);
             }
             return playerOps.handleSyncCall(this.server, this, op, in, inLen, out, outCap);
         });
@@ -1555,6 +1562,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         publishedContainers.onServerStop();
         Mc264ChunkTickets.reset();
         Mc264ServerPolicy.reset();
+        Mc264DetachedContainers.reset();
         Mc264ExplosionAnimalOps.resetPanics();
         Mc264WorldOps.resetAll();
         warnedNonMarrowRedstoneSet = false;
@@ -12127,6 +12135,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.acts.stop(ad.server != null ? ad.server : srv);
         Mc264ChunkTickets.reset();
         Mc264ServerPolicy.reset();
+        Mc264DetachedContainers.reset();
         Mc264ExplosionAnimalOps.resetPanics();
         ad.commandResults.resetAndOpen();
         ad.runtime.commandSuggestions().clearSide(CommandTreeCodec.SIDE_SERVER);
@@ -15313,6 +15322,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.runtime.drainAllNativeDiag();
             }
         }
+        Mc264DetachedContainers.onBeforeServerStop(ad, srv);
         Mc264ChunkTickets.onBeforeServerStop(ad, srv);
         Mc264EntityCarrier.reset();
         ad.acts.stop(srv);
@@ -15416,6 +15426,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.publishedContainers.onServerStop();
             Mc264ChunkTickets.reset();
             Mc264ServerPolicy.reset();
+            Mc264DetachedContainers.reset();
             Mc264ExplosionAnimalOps.resetPanics();
             Mc264WorldOps.resetAll();
             ad.warnedNonMarrowRedstoneSet = false;
@@ -18100,6 +18111,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.packSync.onPlayerLeave(player);
             Mc264EntityCarrier.onPlayerLeave(player);
             Mc264ServerPolicy.onPlayerLeave(player);
+            Mc264DetachedContainers.onPlayerLeave(player);
             ad.playerOps.onPlayerLeave(player);
             ad.runtime.commandSuggestions().clearPlayer(player.getId());
             if (ad.runtime.isAgentEnabled()) {

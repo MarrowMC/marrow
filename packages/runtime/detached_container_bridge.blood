@@ -1,0 +1,483 @@
+namespace runtime
+
+// Runtime bridge for server-only detached container menus and comparator signal queries:
+// - `SYNC_OP_DETACHED_CONTAINER_OPEN = 55` (mutating, chunked <= 256 KiB, up to 2 MiB)
+// - `SYNC_OP_DETACHED_CONTAINER_POLL = 56` (mutating, chunked <= 256 KiB, up to 2 MiB)
+// - `SYNC_OP_DETACHED_CONTAINER_CLOSE = 57` (mutating)
+// - `SYNC_OP_CONTAINER_SIGNAL_OF = 58` (read-only, chunked <= 256 KiB, up to 2 MiB)
+// Reserved `CFG_HOST_SYNC_CALL` sub-range `55..58` inside `50..99` (`DetachedContainerCodec.java`).
+// Per-slot cleanup on disable/quarantine/trap/unload rides `HC_BLOCK_POLICY_CLEAR_SLOT`.
+
+/// Synchronous host-call opcode: `WorldWrite.detached_container_open` (chunked, server-only).
+pub const SYNC_OP_DETACHED_CONTAINER_OPEN: u32 = 55u32
+/// Synchronous host-call opcode: `WorldWrite.detached_container_poll` (chunked, server-only).
+pub const SYNC_OP_DETACHED_CONTAINER_POLL: u32 = 56u32
+/// Synchronous host-call opcode: `WorldWrite.detached_container_close` (server-only).
+pub const SYNC_OP_DETACHED_CONTAINER_CLOSE: u32 = 57u32
+/// Synchronous host-call opcode: `WorldWrite.container_signal_of` (chunked, server-only, read-only).
+pub const SYNC_OP_CONTAINER_SIGNAL_OF: u32 = 58u32
+
+/// Per-upcall chunk size (`256 KiB`), strictly below `FfmNativeBackend.SYNC_MAX_BYTES` (`1 MiB`).
+priv const DC_SYNC_CHUNK_BYTES: u64 = 262_144u64
+priv const DC_POLL_STATUS_NONE: u8 = 0u8
+priv const DC_POLL_STATUS_OK: u8 = 1u8
+priv const DC_POLL_STATUS_TOO_SMALL: u8 = 2u8
+priv const DC_SIGNAL_STATUS_SOME: u8 = 1u8
+priv const DC_SIGNAL_STATUS_CONTINUE: u8 = 2u8
+
+/// Returns `true` when `op` is a detached-container `WorldWrite` opcode.
+@budget(max_heap_allocs: 0)
+pub fn rt_is_ww_detached_container_op(op: u32) -> bool {
+    op == marrow.OP_WW_DETACHED_CONTAINER_OPEN
+        || op == marrow.OP_WW_DETACHED_CONTAINER_POLL
+        || op == marrow.OP_WW_DETACHED_CONTAINER_CLOSE
+        || op == marrow.OP_WW_CONTAINER_SIGNAL_OF
+}
+
+priv fn dc_open_live_from_addr(
+    b: HostBridge,
+    owner_slot: u32,
+    player_id: u32,
+    id: u64,
+    dim: i32,
+    pos: [f64; 3],
+    state_id: u32,
+    src_addr: u64,
+    total: u64,
+) -> bool needs { sys.SysC } {
+    if total > marrow.BE_NBT_MAX_BYTES { return false }
+    let out: [u8; 1] = [0u8; 1]
+    if total == 0u64 {
+        let req0: [u8; 56] = [0u8; 56]
+        wire.put_u32_le(mut req0, 0u64, owner_slot)
+        wire.put_u32_le(mut req0, 4u64, player_id)
+        wire.put_u64_le(mut req0, 8u64, id)
+        wire.put_i32_le(mut req0, 16u64, dim)
+        wire.put_u32_le(mut req0, 20u64, state_id)
+        wire.put_f64_le(mut req0, 24u64, pos[0u64])
+        wire.put_f64_le(mut req0, 32u64, pos[1u64])
+        wire.put_f64_le(mut req0, 40u64, pos[2u64])
+        wire.put_u32_le(mut req0, 48u64, 0u32)
+        wire.put_u32_le(mut req0, 52u64, 0u32)
+        let rc0: i32 = rt_host_sync_call_mut(b, SYNC_OP_DETACHED_CONTAINER_OPEN, req0, mut out)
+        return rc0 >= 1i32 && out[0u64] != 0u8
+    }
+    let max_c: u64 = if total < DC_SYNC_CHUNK_BYTES { total } else { DC_SYNC_CHUNK_BYTES }
+    let req: Vec<u8> = Vec.filled<u8>(56u64 + max_c, 0u8)
+    let off: u64 = 0u64
+    while off < total {
+        let rem: u64 = total - off
+        let cw: u64 = if rem < DC_SYNC_CHUNK_BYTES { rem } else { DC_SYNC_CHUNK_BYTES }
+        let rm: [u8] = req.view_of_mut()
+        wire.put_u32_le(mut rm, 0u64, owner_slot)
+        wire.put_u32_le(mut rm, 4u64, player_id)
+        wire.put_u64_le(mut rm, 8u64, id)
+        wire.put_i32_le(mut rm, 16u64, dim)
+        wire.put_u32_le(mut rm, 20u64, state_id)
+        wire.put_f64_le(mut rm, 24u64, pos[0u64])
+        wire.put_f64_le(mut rm, 32u64, pos[1u64])
+        wire.put_f64_le(mut rm, 40u64, pos[2u64])
+        wire.put_u32_le(mut rm, 48u64, off.to_u32())
+        wire.put_u32_le(mut rm, 52u64, total.to_u32())
+        sys.SysC.msys_mem_copy(src_addr + off, mut rm[56u64..(56u64 + cw)])
+        out[0u64] = 0u8
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_DETACHED_CONTAINER_OPEN, req.view_of()[0u64..(56u64 + cw)], mut out)
+        if rc < 1i32 || out[0u64] == 0u8 { return false }
+        off += cw
+    }
+    true
+}
+
+priv fn dc_poll_live_to_addr(
+    b: HostBridge,
+    owner_slot: u32,
+    id: u64,
+    dim: i32,
+    pos: [f64; 3],
+    dst_addr: u64,
+    want: u64,
+) -> (Option<marrow.DetachedContainer>, u64) needs { sys.SysC } {
+    let capped_want: u64 = if want < marrow.BE_NBT_MAX_BYTES { want } else { marrow.BE_NBT_MAX_BYTES }
+    let req: [u8; 56] = [0u8; 56]
+    wire.put_u32_le(mut req, 0u64, owner_slot)
+    wire.put_i32_le(mut req, 4u64, dim)
+    wire.put_u64_le(mut req, 8u64, id)
+    wire.put_f64_le(mut req, 16u64, pos[0u64])
+    wire.put_f64_le(mut req, 24u64, pos[1u64])
+    wire.put_f64_le(mut req, 32u64, pos[2u64])
+    wire.put_u32_le(mut req, 40u64, capped_want.to_u32())
+    wire.put_u32_le(mut req, 44u64, 0u32)
+    wire.put_u64_le(mut req, 48u64, 0u64)
+
+    let first_cap: u64 = if capped_want < DC_SYNC_CHUNK_BYTES { capped_want } else { DC_SYNC_CHUNK_BYTES }
+    let resp: Vec<u8> = Vec.filled<u8>(16u64 + first_cap, 0u8)
+    let rm0: [u8] = resp.view_of_mut()
+    let rc0: i32 = rt_host_sync_call_mut(b, SYNC_OP_DETACHED_CONTAINER_POLL, req, mut rm0)
+    if rc0 < 16i32 { return (.None, 0u64) }
+    let rv0: [u8] = resp.view_of()
+    let status0: u8 = rv0[0u64]
+    let open0: bool = rv0[1u64] != 0u8
+    let nbt_len: u32 = wire.get_u32_le(rv0, 4u64)
+    let gen: u64 = wire.get_u64_le(rv0, 8u64)
+    if status0 == DC_POLL_STATUS_NONE { return (.None, 0u64) }
+    if status0 == DC_POLL_STATUS_TOO_SMALL {
+        return (.Some(marrow.DetachedContainer { open: open0, nbt_len }), 0u64)
+    }
+    if status0 != DC_POLL_STATUS_OK { return (.None, 0u64) }
+    let total: u64 = nbt_len.to_u64()
+    if total == 0u64 {
+        return (.Some(marrow.DetachedContainer { open: open0, nbt_len: 0u32 }), 0u64)
+    }
+    if total > capped_want || dst_addr == 0u64 {
+        return (.Some(marrow.DetachedContainer { open: open0, nbt_len }), 0u64)
+    }
+    let got0: u64 = rc0.to_u64() - 16u64
+    let n0: u64 = if got0 < total { got0 } else { total }
+    if n0 > 0u64 {
+        sys.SysC.msys_mem_write(dst_addr, rv0[16u64..(16u64 + n0)])
+    }
+    let copied: u64 = n0
+    while copied < total {
+        let rem: u64 = total - copied
+        let cw: u64 = if rem < DC_SYNC_CHUNK_BYTES { rem } else { DC_SYNC_CHUNK_BYTES }
+        wire.put_u32_le(mut req, 44u64, copied.to_u32())
+        wire.put_u64_le(mut req, 48u64, gen)
+        let rmk: [u8] = resp.view_of_mut()
+        let rck: i32 = rt_host_sync_call_mut(b, SYNC_OP_DETACHED_CONTAINER_POLL, req, mut rmk[0u64..(16u64 + cw)])
+        if rck < 16i32 { return (.None, 0u64) }
+        let rvk: [u8] = resp.view_of()
+        if rvk[0u64] != DC_POLL_STATUS_OK
+            || wire.get_u32_le(rvk, 4u64) != nbt_len
+            || wire.get_u64_le(rvk, 8u64) != gen
+        {
+            return (.None, 0u64)
+        }
+        let gotk: u64 = rck.to_u64() - 16u64
+        if gotk == 0u64 { return (.None, 0u64) }
+        let nk: u64 = if gotk < rem { gotk } else { rem }
+        sys.SysC.msys_mem_write(dst_addr + copied, rvk[16u64..(16u64 + nk)])
+        copied += nk
+    }
+    (.Some(marrow.DetachedContainer { open: open0, nbt_len }), copied)
+}
+
+priv fn dc_close_live(b: HostBridge, owner_slot: u32, id: u64) -> bool needs { sys.SysC } {
+    let req: [u8; 16] = [0u8; 16]
+    wire.put_u32_le(mut req, 0u64, owner_slot)
+    wire.put_u32_le(mut req, 4u64, 0u32)
+    wire.put_u64_le(mut req, 8u64, id)
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_DETACHED_CONTAINER_CLOSE, req, mut out)
+    rc >= 1i32 && out[0u64] != 0u8
+}
+
+priv fn dc_signal_live_from_addr(b: HostBridge, state_id: u32, src_addr: u64, total: u64) -> Option<u8> needs { sys.SysC } {
+    if total == 0u64 || total > marrow.BE_NBT_MAX_BYTES { return .None }
+    let max_c: u64 = if total < DC_SYNC_CHUNK_BYTES { total } else { DC_SYNC_CHUNK_BYTES }
+    let req: Vec<u8> = Vec.filled<u8>(12u64 + max_c, 0u8)
+    let out: [u8; 2] = [0u8; 2]
+    let off: u64 = 0u64
+    while off < total {
+        let rem: u64 = total - off
+        let cw: u64 = if rem < DC_SYNC_CHUNK_BYTES { rem } else { DC_SYNC_CHUNK_BYTES }
+        let rm: [u8] = req.view_of_mut()
+        wire.put_u32_le(mut rm, 0u64, state_id)
+        wire.put_u32_le(mut rm, 4u64, off.to_u32())
+        wire.put_u32_le(mut rm, 8u64, total.to_u32())
+        sys.SysC.msys_mem_copy(src_addr + off, mut rm[12u64..(12u64 + cw)])
+        out[0u64] = 0u8
+        out[1u64] = 0u8
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_CONTAINER_SIGNAL_OF, req.view_of()[0u64..(12u64 + cw)], mut out)
+        if rc < 2i32 { return .None }
+        off += cw
+        if off < total {
+            if out[0u64] != DC_SIGNAL_STATUS_CONTINUE { return .None }
+        } else {
+            if out[0u64] == DC_SIGNAL_STATUS_SOME && out[1u64] <= 15u8 {
+                return .Some(out[1u64])
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+/// Runtime implementation of `WorldWrite.detached_container_open`.
+pub fn rtw_detached_container_open(
+    mut b: HostBridge,
+    owner_slot: u32,
+    player_id: u32,
+    id: u64,
+    dim: i32,
+    pos: [f64; 3],
+    state_id: u32,
+    nbt: [u8],
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session
+        || owner_slot >= MAX_MOD_SLOTS
+        || player_id == 0u32
+        || !marrow.detached_container_pos_valid(pos)
+        || nbt.len() > marrow.BE_NBT_MAX_BYTES
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        let ok: bool = marrow.sim_detached_container_open_locked(mut b.sim, owner_slot, player_id, id, dim, pos, state_id, nbt)
+        if ok { rt_block_policy_mark_slot(mut b, owner_slot) }
+        return ok
+    }
+    if !b.is_server_hook || b.sim_cmd_mode != SIM_CMD_LIVE { return false }
+    rt_block_policy_flush_pending(mut b)
+    if nbt.is_empty() {
+        let ok0: bool = dc_open_live_from_addr(b, owner_slot, player_id, id, dim, pos, state_id, 0u64, 0u64)
+        if ok0 { rt_block_policy_mark_slot(mut b, owner_slot) }
+        return ok0
+    }
+    let tmp: u64 = sys.SysC.msys_mem_alloc_zero(nbt.len())
+    if tmp == 0u64 { return false }
+    defer sys.SysC.msys_mem_free(tmp)
+    sys.SysC.msys_mem_write(tmp, nbt)
+    let ok: bool = dc_open_live_from_addr(b, owner_slot, player_id, id, dim, pos, state_id, tmp, nbt.len())
+    if ok { rt_block_policy_mark_slot(mut b, owner_slot) }
+    ok
+}
+
+/// Runtime implementation of `WorldWrite.detached_container_poll`.
+pub fn rtw_detached_container_poll(
+    mut b: HostBridge,
+    owner_slot: u32,
+    id: u64,
+    dim: i32,
+    pos: [f64; 3],
+    mut nbt: [u8],
+) -> Option<marrow.DetachedContainer> needs { sys.SysC } {
+    if b.mod_cfg.remote_session
+        || owner_slot >= MAX_MOD_SLOTS
+        || !marrow.detached_container_pos_valid(pos)
+    {
+        return .None
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return .None }
+        let (res, cp): (Option<marrow.DetachedContainer>, Vec<u8>) =
+            marrow.sim_detached_container_poll_locked(mut b.sim, owner_slot, id, dim, pos, nbt.len())
+        let i: u64 = 0u64
+        while i < cp.len() && i < nbt.len() { nbt[i] = cp[i]; i += 1u64 }
+        return res
+    }
+    if !b.is_server_hook || b.sim_cmd_mode != SIM_CMD_LIVE { return .None }
+    rt_block_policy_flush_pending(mut b)
+    let want: u64 = if nbt.len() < marrow.BE_NBT_MAX_BYTES { nbt.len() } else { marrow.BE_NBT_MAX_BYTES }
+    if want == 0u64 {
+        let (res0, _c0): (Option<marrow.DetachedContainer>, u64) =
+            dc_poll_live_to_addr(b, owner_slot, id, dim, pos, 0u64, 0u64)
+        return res0
+    }
+    let tmp: u64 = sys.SysC.msys_mem_alloc_zero(want)
+    if tmp == 0u64 { return .None }
+    defer sys.SysC.msys_mem_free(tmp)
+    let (res, copied): (Option<marrow.DetachedContainer>, u64) =
+        dc_poll_live_to_addr(b, owner_slot, id, dim, pos, tmp, want)
+    if res is .Some(dc) {
+        if copied > 0u64 && copied == dc.nbt_len.to_u64() && copied <= nbt.len() {
+            sys.SysC.msys_mem_copy(tmp, mut nbt[0u64..copied])
+        }
+    }
+    res
+}
+
+/// Runtime implementation of `WorldWrite.detached_container_close`.
+pub fn rtw_detached_container_close(mut b: HostBridge, owner_slot: u32, id: u64) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || owner_slot >= MAX_MOD_SLOTS { return false }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        return marrow.sim_detached_container_close_locked(mut b.sim, owner_slot, id)
+    }
+    if !b.is_server_hook || b.sim_cmd_mode != SIM_CMD_LIVE { return false }
+    rt_block_policy_flush_pending(mut b)
+    dc_close_live(b, owner_slot, id)
+}
+
+/// Runtime implementation of `WorldWrite.container_signal_of`.
+pub fn rtw_container_signal_of(b: HostBridge, state_id: u32, nbt: [u8]) -> Option<u8> needs { sys.SysC } {
+    if b.mod_cfg.remote_session || nbt.is_empty() || nbt.len() > marrow.BE_NBT_MAX_BYTES {
+        return .None
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return .None }
+        return marrow.sim_container_signal_of_locked(b.sim, state_id, nbt)
+    }
+    if !b.is_server_hook { return .None }
+    let tmp: u64 = sys.SysC.msys_mem_alloc_zero(nbt.len())
+    if tmp == 0u64 { return .None }
+    defer sys.SysC.msys_mem_free(tmp)
+    sys.SysC.msys_mem_write(tmp, nbt)
+    dc_signal_live_from_addr(b, state_id, tmp, nbt.len())
+}
+
+priv fn dc_reply_poll_none(out_ptr: u64) -> i32 needs { sys.SysC } {
+    let hdr: [u8; 8] = [0u8; 8]
+    sys.SysC.msys_mem_write(out_ptr, hdr)
+    8i32
+}
+
+priv fn dc_reply_signal(out_ptr: u64, out_cap: u32, sig: Option<u8>) -> i32 needs { sys.SysC } {
+    if out_cap < 2u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    let buf: [u8; 2] = [0u8; 2]
+    if sig is .Some(v) {
+        buf[0u64] = 1u8
+        buf[1u64] = v
+    }
+    sys.SysC.msys_mem_write(out_ptr, buf)
+    2i32
+}
+
+/// Raw vtable dispatcher for detached-container `WorldWrite` opcodes.
+/// Enforces `.WorldWrite`, rejects `remote_session` and client hooks with `SVC_ERR_DENIED`,
+/// and namespaces entries by `mod_slot`.
+pub fn rt_dispatch_ww_detached_container_raw(
+    bh: u64,
+    granted_caps: u64,
+    mod_slot: u32,
+    op: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if (granted_caps & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if mod_slot >= MAX_MOD_SLOTS { return abi_vtable.SVC_ERR_DENIED }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].mod_cfg.remote_session {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if (b_sl[0u64].host_sync_call_fn != 0u64 || rt_bridge_uses_live_world(b_sl[0u64])) && !b_sl[0u64].is_server_hook {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if op == marrow.OP_WW_DETACHED_CONTAINER_OPEN {
+        if in_len < 48u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let hdr: [u8; 48] = [0u8; 48]
+        sys.SysC.msys_mem_copy(in_ptr, mut hdr)
+        let player_id: u32 = wire.get_u32_le(hdr, 0u64)
+        let state_id: u32 = wire.get_u32_le(hdr, 4u64)
+        let id: u64 = wire.get_u64_le(hdr, 8u64)
+        let dim: i32 = wire.get_i32_le(hdr, 16u64)
+        let pad: u32 = wire.get_u32_le(hdr, 20u64)
+        if pad != 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let pos: [f64; 3] = [
+            wire.get_f64_le(hdr, 24u64),
+            wire.get_f64_le(hdr, 32u64),
+            wire.get_f64_le(hdr, 40u64),
+        ]
+        let nbt_len: u64 = (in_len - 48u32).to_u64()
+        if player_id == 0u32 || !marrow.detached_container_pos_valid(pos) || nbt_len > marrow.BE_NBT_MAX_BYTES {
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) { return svc_reply_bool(out_ptr, out_cap, false) }
+            let raw: Vec<u8> = Vec.filled<u8>(nbt_len, 0u8)
+            if nbt_len > 0u64 {
+                let rm: [u8] = raw.view_of_mut()
+                sys.SysC.msys_mem_copy(in_ptr + 48u64, mut rm)
+            }
+            let ok: bool = marrow.sim_detached_container_open_locked(
+                mut b_sl[0u64].sim, mod_slot, player_id, id, dim, pos, state_id, raw.view_of(),
+            )
+            if ok { rt_block_policy_mark_slot(mut b_sl[0u64], mod_slot) }
+            return svc_reply_bool(out_ptr, out_cap, ok)
+        }
+        if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE { return svc_reply_bool(out_ptr, out_cap, false) }
+        rt_block_policy_flush_pending(mut b_sl[0u64])
+        let ok: bool = dc_open_live_from_addr(
+            b_sl[0u64], mod_slot, player_id, id, dim, pos, state_id, in_ptr + 48u64, nbt_len,
+        )
+        if ok { rt_block_policy_mark_slot(mut b_sl[0u64], mod_slot) }
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_DETACHED_CONTAINER_POLL {
+        if in_len != 40u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 8u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let req: [u8; 40] = [0u8; 40]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let id: u64 = wire.get_u64_le(req, 0u64)
+        let dim: i32 = wire.get_i32_le(req, 8u64)
+        let want_raw: u64 = wire.get_u32_le(req, 12u64).to_u64()
+        let pos: [f64; 3] = [
+            wire.get_f64_le(req, 16u64),
+            wire.get_f64_le(req, 24u64),
+            wire.get_f64_le(req, 32u64),
+        ]
+        if !marrow.detached_container_pos_valid(pos) {
+            return dc_reply_poll_none(out_ptr)
+        }
+        let avail_out: u64 = out_cap.to_u64() - 8u64
+        let want0: u64 = if want_raw < avail_out { want_raw } else { avail_out }
+        let want: u64 = if want0 < marrow.BE_NBT_MAX_BYTES { want0 } else { marrow.BE_NBT_MAX_BYTES }
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) { return dc_reply_poll_none(out_ptr) }
+            let (res, cp): (Option<marrow.DetachedContainer>, Vec<u8>) =
+                marrow.sim_detached_container_poll_locked(mut b_sl[0u64].sim, mod_slot, id, dim, pos, want)
+            let .Some(dc) = res else { return dc_reply_poll_none(out_ptr) }
+            let hdr: [u8; 8] = [0u8; 8]
+            hdr[0u64] = 1u8
+            hdr[1u64] = if dc.open { 1u8 } else { 0u8 }
+            wire.put_u32_le(mut hdr, 4u64, dc.nbt_len)
+            sys.SysC.msys_mem_write(out_ptr, hdr)
+            if !cp.is_empty() && cp.len() <= avail_out {
+                sys.SysC.msys_mem_write(out_ptr + 8u64, cp.view_of())
+                return (8u64 + cp.len()).to_i32()
+            }
+            return 8i32
+        }
+        if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE { return dc_reply_poll_none(out_ptr) }
+        rt_block_policy_flush_pending(mut b_sl[0u64])
+        let dst: u64 = if want > 0u64 { out_ptr + 8u64 } else { 0u64 }
+        let (res, copied): (Option<marrow.DetachedContainer>, u64) =
+            dc_poll_live_to_addr(b_sl[0u64], mod_slot, id, dim, pos, dst, want)
+        let .Some(dc) = res else { return dc_reply_poll_none(out_ptr) }
+        let hdr: [u8; 8] = [0u8; 8]
+        hdr[0u64] = 1u8
+        hdr[1u64] = if dc.open { 1u8 } else { 0u8 }
+        wire.put_u32_le(mut hdr, 4u64, dc.nbt_len)
+        sys.SysC.msys_mem_write(out_ptr, hdr)
+        return (8u64 + copied).to_i32()
+    }
+    if op == marrow.OP_WW_DETACHED_CONTAINER_CLOSE {
+        if in_len != 8u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let req: [u8; 8] = [0u8; 8]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let id: u64 = wire.get_u64_le(req, 0u64)
+        let ok: bool = rtw_detached_container_close(mut b_sl[0u64], mod_slot, id)
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_CONTAINER_SIGNAL_OF {
+        if in_len < 4u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 2u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let hdr: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(in_ptr, mut hdr)
+        let state_id: u32 = wire.get_u32_le(hdr, 0u64)
+        let nbt_len: u64 = (in_len - 4u32).to_u64()
+        if nbt_len == 0u64 || nbt_len > marrow.BE_NBT_MAX_BYTES {
+            return dc_reply_signal(out_ptr, out_cap, .None)
+        }
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) { return dc_reply_signal(out_ptr, out_cap, .None) }
+            let raw: Vec<u8> = Vec.filled<u8>(nbt_len, 0u8)
+            let rm: [u8] = raw.view_of_mut()
+            sys.SysC.msys_mem_copy(in_ptr + 4u64, mut rm)
+            let sig: Option<u8> = marrow.sim_container_signal_of_locked(b_sl[0u64].sim, state_id, raw.view_of())
+            return dc_reply_signal(out_ptr, out_cap, sig)
+        }
+        let sig: Option<u8> = dc_signal_live_from_addr(b_sl[0u64], state_id, in_ptr + 4u64, nbt_len)
+        return dc_reply_signal(out_ptr, out_cap, sig)
+    }
+    abi_vtable.SVC_ERR_UNKNOWN_OP
+}

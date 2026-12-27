@@ -1719,6 +1719,8 @@ pub struct SimState {
     pub redstone_wire: SimRedstoneWireState
     /// Deterministic in-memory BE NBT, block-state query, loot-roll, and enchant-filter state.
     pub builder_ops: SimBuilderOpsState
+    /// Deterministic in-memory detached container menu and comparator signal state.
+    pub detached_containers: SimDetachedContainerState
     /// Deterministic in-memory retained block-scene and immediate world-block draw state.
     pub block_scene: SimBlockSceneState
     /// Deterministic in-memory collision policies, blast-resistance overrides, and block tints.
@@ -2751,6 +2753,7 @@ pub fn SimState.new() -> SimState {
         fluid_block: sim_fluid_block_state_new()
         redstone_wire: sim_redstone_wire_state_new()
         builder_ops: sim_builder_ops_state_new()
+        detached_containers: sim_detached_container_state_new()
         block_scene: sim_block_scene_state_new()
         block_policy: sim_block_policy_state_new()
         automation: sim_automation_state_new()

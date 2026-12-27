@@ -267,6 +267,8 @@ public final class SyncOpRegistryTest {
             PlayerOpsCodec.PLAYER_SYNC_OP_BASE, PlayerOpsCodec.PLAYER_SYNC_OP_END, reflected);
         checkReflectedClass(PublishedSlotTable.class,
             PublishedSlotTable.CONTAINER_SYNC_OP_BASE, PublishedSlotTable.CONTAINER_SYNC_OP_END, reflected);
+        checkReflectedClass(DetachedContainerCodec.class,
+            DetachedContainerCodec.DETACHED_SYNC_OP_BASE, DetachedContainerCodec.DETACHED_SYNC_OP_END, reflected);
         checkReflectedClass(HostCallCodec.class,
             HostCallCodec.HC_BLOCK_OPS_BASE, HostCallCodec.HC_BLOCK_OPS_END, reflected);
         checkReflectedClass(DebugScreenCodec.class,
@@ -293,6 +295,7 @@ public final class SyncOpRegistryTest {
             int hits = 0;
             if (PlayerOpsCodec.isPlayerSyncOp(op)) hits++;
             if (PublishedSlotTable.isContainerSyncOp(op)) hits++;
+            if (DetachedContainerCodec.isDetachedContainerSyncOp(op)) hits++;
             if (HostCallCodec.isHostCallOp(op)) hits++;
             if (DebugScreenCodec.isDebugSyncOp(op)) hits++;
             if (WearablesCodec.isClientSyncOp(op)) hits++;
@@ -465,6 +468,20 @@ public final class SyncOpRegistryTest {
             "SYNC_OP_POLL_INTERCEPTED_PARTICLES drains host queue and must be mutating");
         check(mutatingOps.contains("SYNC_OP_CONTAINER_DRAIN_DELTAS"),
             "SYNC_OP_CONTAINER_DRAIN_DELTAS drains host deltas and must be mutating");
+        check(DetachedContainerCodec.isDetachedContainerSyncOp(DetachedContainerCodec.SYNC_OP_DETACHED_CONTAINER_OPEN),
+            "detached_container_open routed to detachedContainer");
+        check(DetachedContainerCodec.isDetachedContainerSyncOp(DetachedContainerCodec.SYNC_OP_DETACHED_CONTAINER_POLL),
+            "detached_container_poll routed to detachedContainer");
+        check(DetachedContainerCodec.isDetachedContainerSyncOp(DetachedContainerCodec.SYNC_OP_DETACHED_CONTAINER_CLOSE),
+            "detached_container_close routed to detachedContainer");
+        check(DetachedContainerCodec.isDetachedContainerSyncOp(DetachedContainerCodec.SYNC_OP_CONTAINER_SIGNAL_OF),
+            "container_signal_of routed to detachedContainer");
+        check(!DetachedContainerCodec.isDetachedContainerSyncOp(54) && !DetachedContainerCodec.isDetachedContainerSyncOp(59),
+            "detachedContainer sub-range is strictly 55..58");
+        check(mutatingOps.contains("SYNC_OP_DETACHED_CONTAINER_OPEN"), "detached_container_open must be mutating");
+        check(mutatingOps.contains("SYNC_OP_DETACHED_CONTAINER_POLL"), "detached_container_poll must be mutating");
+        check(mutatingOps.contains("SYNC_OP_DETACHED_CONTAINER_CLOSE"), "detached_container_close must be mutating");
+        check(readOnlyOps.contains("SYNC_OP_CONTAINER_SIGNAL_OF"), "container_signal_of must stay read-only");
         check(mutatingOps.contains("SYNC_OP_DAMAGE_PLAYER_ITEM"), "damage_player_item must be mutating");
         check(mutatingOps.contains("HC_PLACE_BLOCK_AS"), "place_block_as must be mutating");
         check(mutatingOps.contains("HC_SET_BLOCK_FLAGS"), "set_block_flags must be mutating");

@@ -1,0 +1,267 @@
+namespace runtime
+
+priv shareable extern service DcSyncMockSym {
+    @c_symbol("mrt_dc_sync_mock")
+    fn entry() -> std.ffi.CFn<u64>
+}
+
+/// Stateless test-only C-ABI `CFG_HOST_SYNC_CALL` mock for `SYNC_OP_DETACHED_CONTAINER_*` (55..58).
+/// - `OPEN` (55): accepts chunked payloads with `owner_slot == 7`, `player_id == 11`, `state_id == 22`.
+/// - `POLL` (56):
+///   - `id == 1`: returns `NONE`.
+///   - `id == 2`: returns a deterministic `300_000`-byte snapshot (`> 256 KiB`, 2 chunks), or `TOO_SMALL`
+///     when `caller_cap < 300_000`.
+/// - `CLOSE` (57): returns `1` for `id == 2`, else `0`.
+/// - `SIGNAL_OF` (58): returns `CONTINUE` on intermediate chunks, `SOME(9)` on final chunk for `state_id == 22`.
+@c_fn("mrt_dc_sync_mock")
+priv fn mrt_dc_sync_mock(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_cap: i32) -> i32 {
+    provide { sys.SysC } {
+        if op == HC_BLOCK_POLICY_CLEAR_SLOT.to_i32() {
+            if out_addr != 0u64 && out_cap >= 1i32 {
+                let b: [u8; 1] = [1u8]
+                sys.SysC.msys_mem_write(out_addr, b)
+                return 1i32
+            }
+            return 0i32
+        }
+        if op == SYNC_OP_DETACHED_CONTAINER_OPEN.to_i32() {
+            if in_addr == 0u64 || in_len < 56i32 || out_addr == 0u64 || out_cap < 1i32 { return -2i32 }
+            let hdr: [u8; 56] = [0u8; 56]
+            sys.SysC.msys_mem_copy(in_addr, mut hdr)
+            let slot: u32 = wire.get_u32_le(hdr, 0u64)
+            let pid: u32 = wire.get_u32_le(hdr, 4u64)
+            let sid: u32 = wire.get_u32_le(hdr, 20u64)
+            let off: u32 = wire.get_u32_le(hdr, 48u64)
+            let total: u32 = wire.get_u32_le(hdr, 52u64)
+            let chunk: u32 = (in_len - 56i32).to_u32()
+            let ok: bool = slot == 7u32 && pid == 11u32 && sid == 22u32
+                && chunk <= 262_144u32 && off <= total && chunk <= total - off
+            let out: [u8; 1] = [if ok { 1u8 } else { 0u8 }]
+            sys.SysC.msys_mem_write(out_addr, out)
+            return 1i32
+        }
+        if op == SYNC_OP_DETACHED_CONTAINER_POLL.to_i32() {
+            if in_addr == 0u64 || in_len != 56i32 || out_addr == 0u64 || out_cap < 16i32 { return -2i32 }
+            let req: [u8; 56] = [0u8; 56]
+            sys.SysC.msys_mem_copy(in_addr, mut req)
+            let id: u64 = wire.get_u64_le(req, 8u64)
+            let caller_cap: u32 = wire.get_u32_le(req, 40u64)
+            let off: u32 = wire.get_u32_le(req, 44u64)
+            let gen: u64 = wire.get_u64_le(req, 48u64)
+            let hdr: [u8; 16] = [0u8; 16]
+            if id != 2u64 {
+                sys.SysC.msys_mem_write(out_addr, hdr)
+                return 16i32
+            }
+            let total: u32 = 300_000u32
+            if caller_cap < total {
+                hdr[0u64] = 2u8 // TOO_SMALL
+                hdr[1u64] = 1u8 // open
+                wire.put_u32_le(mut hdr, 4u64, total)
+                sys.SysC.msys_mem_write(out_addr, hdr)
+                return 16i32
+            }
+            if off > 0u32 && gen != 0xCAFEu64 {
+                hdr[0u64] = 3u8 // CHANGED
+                sys.SysC.msys_mem_write(out_addr, hdr)
+                return 16i32
+            }
+            let rem: u64 = (total - off).to_u64()
+            let max_c: u64 = (out_cap - 16i32).to_u64()
+            let n0: u64 = if rem < 262_144u64 { rem } else { 262_144u64 }
+            let n: u64 = if n0 < max_c { n0 } else { max_c }
+            hdr[0u64] = 1u8 // OK
+            hdr[1u64] = 0u8 // closed
+            wire.put_u32_le(mut hdr, 4u64, total)
+            wire.put_u64_le(mut hdr, 8u64, 0xCAFEu64)
+            sys.SysC.msys_mem_write(out_addr, hdr)
+            let scratch: [u8; 4096] = [0u8; 4096]
+            let done: u64 = 0u64
+            while done < n {
+                let step: u64 = if n - done < 4096u64 { n - done } else { 4096u64 }
+                let i: u64 = 0u64
+                while i < step {
+                    scratch[i] = ((off.to_u64() + done + i) & 0xFFu64).to_u8()
+                    i += 1u64
+                }
+                sys.SysC.msys_mem_write(out_addr + 16u64 + done, scratch[0u64..step])
+                done += step
+            }
+            return (16u64 + n).to_i32()
+        }
+        if op == SYNC_OP_DETACHED_CONTAINER_CLOSE.to_i32() {
+            if in_addr == 0u64 || in_len != 16i32 || out_addr == 0u64 || out_cap < 1i32 { return -2i32 }
+            let req: [u8; 16] = [0u8; 16]
+            sys.SysC.msys_mem_copy(in_addr, mut req)
+            let id: u64 = wire.get_u64_le(req, 8u64)
+            let out: [u8; 1] = [if id == 2u64 { 1u8 } else { 0u8 }]
+            sys.SysC.msys_mem_write(out_addr, out)
+            return 1i32
+        }
+        if op == SYNC_OP_CONTAINER_SIGNAL_OF.to_i32() {
+            if in_addr == 0u64 || in_len < 12i32 || out_addr == 0u64 || out_cap < 2i32 { return -2i32 }
+            let hdr: [u8; 12] = [0u8; 12]
+            sys.SysC.msys_mem_copy(in_addr, mut hdr)
+            let sid: u32 = wire.get_u32_le(hdr, 0u64)
+            let off: u32 = wire.get_u32_le(hdr, 4u64)
+            let total: u32 = wire.get_u32_le(hdr, 8u64)
+            let chunk: u32 = (in_len - 12i32).to_u32()
+            let out: [u8; 2] = [0u8; 2]
+            if sid == 22u32 && chunk > 0u32 && chunk <= 262_144u32 && off + chunk < total {
+                out[0u64] = 2u8 // CONTINUE
+            } else if sid == 22u32 && off + chunk == total {
+                out[0u64] = 1u8 // SOME
+                out[1u64] = 9u8
+            }
+            sys.SysC.msys_mem_write(out_addr, out)
+            return 2i32
+        }
+        -1i32
+    }
+}
+
+test "issue_1443_detached_container_vtable_gating_and_chunked_sync" {
+    assert rt_host_sync_op_is_mutating(SYNC_OP_DETACHED_CONTAINER_OPEN)
+    assert rt_host_sync_op_is_mutating(SYNC_OP_DETACHED_CONTAINER_POLL)
+    assert rt_host_sync_op_is_mutating(SYNC_OP_DETACHED_CONTAINER_CLOSE)
+    assert rt_host_sync_op_is_read_only(SYNC_OP_CONTAINER_SIGNAL_OF)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_CONTAINER_SIGNAL_OF)
+
+    provide { sys.SysC, RtC, DcSyncMockSym } {
+        let mock_fn: u64 = std.ffi.CFn.raw(DcSyncMockSym.entry())
+        assert mock_fn != 0u64
+
+        let b0: HostBridge = HostBridge.new()
+        b0.host_sync_call_fn = mock_fn
+        b0.is_server_hook = true
+        let bh: u64 = rt_slot_new_local<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let in_buf: u64 = sys.SysC.msys_mem_alloc_zero(300_100u64)
+        let out_buf: u64 = sys.SysC.msys_mem_alloc_zero(300_100u64)
+        assert in_buf != 0u64 && out_buf != 0u64
+        defer sys.SysC.msys_mem_free(in_buf)
+        defer sys.SysC.msys_mem_free(out_buf)
+
+        let ww: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let close_req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut close_req, 0u64, 2u64)
+        sys.SysC.msys_mem_write(in_buf, close_req)
+
+        // Missing .WorldWrite -> SVC_ERR_DENIED.
+        assert rt_dispatch_ww_detached_container_raw(
+            bh, 0u64, 7u32, marrow.OP_WW_DETACHED_CONTAINER_CLOSE, in_buf, 8u32, out_buf, 1u32,
+        ) == abi_vtable.SVC_ERR_DENIED
+
+        // Client hook -> SVC_ERR_DENIED.
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.is_server_hook = false
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        assert rt_dispatch_ww_detached_container_raw(
+            bh, ww, 7u32, marrow.OP_WW_DETACHED_CONTAINER_CLOSE, in_buf, 8u32, out_buf, 1u32,
+        ) == abi_vtable.SVC_ERR_DENIED
+
+        // remote_session -> SVC_ERR_DENIED even if is_server_hook is true.
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.is_server_hook = true
+            bs.mod_cfg.remote_session = true
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        assert rt_dispatch_ww_detached_container_raw(
+            bh, ww, 7u32, marrow.OP_WW_DETACHED_CONTAINER_CLOSE, in_buf, 8u32, out_buf, 1u32,
+        ) == abi_vtable.SVC_ERR_DENIED
+
+        // Restore live server hook.
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.mod_cfg.remote_session = false
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+
+        // Chunked > 256 KiB OPEN (300_000 B) + marks slot 7 for HC_BLOCK_POLICY_CLEAR_SLOT.
+        let open_hdr: [u8; 48] = [0u8; 48]
+        wire.put_u32_le(mut open_hdr, 0u64, 11u32)
+        wire.put_u32_le(mut open_hdr, 4u64, 22u32)
+        wire.put_u64_le(mut open_hdr, 8u64, 2u64)
+        wire.put_i32_le(mut open_hdr, 16u64, 0i32)
+        wire.put_u32_le(mut open_hdr, 20u64, 1u32) // non-zero pad rejected
+        sys.SysC.msys_mem_write(in_buf, open_hdr)
+        assert rt_dispatch_ww_detached_container_raw(
+            bh, ww, 7u32, marrow.OP_WW_DETACHED_CONTAINER_OPEN, in_buf, 48u32, out_buf, 1u32,
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+
+        wire.put_u32_le(mut open_hdr, 20u64, 0u32)
+        wire.put_f64_le(mut open_hdr, 24u64, 1.5f64)
+        wire.put_f64_le(mut open_hdr, 32u64, 64.0f64)
+        wire.put_f64_le(mut open_hdr, 40u64, -2.5f64)
+        sys.SysC.msys_mem_write(in_buf, open_hdr)
+        assert rt_dispatch_ww_detached_container_raw(
+            bh, ww, 7u32, marrow.OP_WW_DETACHED_CONTAINER_OPEN, in_buf, 300_048u32, out_buf, 1u32,
+        ) == 1i32
+        let r1: [u8; 1] = [0u8]
+        sys.SysC.msys_mem_copy(out_buf, mut r1)
+        assert r1[0u64] == 1u8
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert (bs.block_policy.active_slots[0u64] & (1u64 << 7u64)) != 0u64
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+
+        // POLL TOO_SMALL (want = 1024 < 300_000) returns 8-byte header only.
+        let poll_req: [u8; 40] = [0u8; 40]
+        wire.put_u64_le(mut poll_req, 0u64, 2u64)
+        wire.put_i32_le(mut poll_req, 8u64, 0i32)
+        wire.put_u32_le(mut poll_req, 12u64, 1024u32)
+        wire.put_f64_le(mut poll_req, 16u64, 1.5f64)
+        wire.put_f64_le(mut poll_req, 24u64, 64.0f64)
+        wire.put_f64_le(mut poll_req, 32u64, -2.5f64)
+        sys.SysC.msys_mem_write(in_buf, poll_req)
+        assert rt_dispatch_ww_detached_container_raw(
+            bh, ww, 7u32, marrow.OP_WW_DETACHED_CONTAINER_POLL, in_buf, 40u32, out_buf, 1032u32,
+        ) == 8i32
+        let ph: [u8; 8] = [0u8; 8]
+        sys.SysC.msys_mem_copy(out_buf, mut ph)
+        assert ph[0u64] == 1u8 && ph[1u64] == 1u8 && wire.get_u32_le(ph, 4u64) == 300_000u32
+
+        // POLL full multi-chunk (300_000 B across 2 chunks).
+        wire.put_u32_le(mut poll_req, 12u64, 300_000u32)
+        sys.SysC.msys_mem_write(in_buf, poll_req)
+        assert rt_dispatch_ww_detached_container_raw(
+            bh, ww, 7u32, marrow.OP_WW_DETACHED_CONTAINER_POLL, in_buf, 40u32, out_buf, 300_008u32,
+        ) == 300_008i32
+        sys.SysC.msys_mem_copy(out_buf, mut ph)
+        assert ph[0u64] == 1u8 && ph[1u64] == 0u8 && wire.get_u32_le(ph, 4u64) == 300_000u32
+        let probe: [u8; 1] = [0u8]
+        sys.SysC.msys_mem_copy(out_buf + 8u64 + 262_144u64, mut probe)
+        assert probe[0u64] == 0u8
+        sys.SysC.msys_mem_copy(out_buf + 8u64 + 299_999u64, mut probe)
+        assert probe[0u64] == (299_999u64 & 0xFFu64).to_u8()
+
+        // Chunked > 256 KiB container_signal_of works even under SIM_CMD_FORECAST (read-only),
+        // while mutating close is suppressed.
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.sim_cmd_mode = SIM_CMD_FORECAST
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        let sig_hdr: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut sig_hdr, 0u64, 22u32)
+        sys.SysC.msys_mem_write(in_buf, sig_hdr)
+        assert rt_dispatch_ww_detached_container_raw(
+            bh, ww, 7u32, marrow.OP_WW_CONTAINER_SIGNAL_OF, in_buf, 300_004u32, out_buf, 2u32,
+        ) == 2i32
+        let sr: [u8; 2] = [0u8; 2]
+        sys.SysC.msys_mem_copy(out_buf, mut sr)
+        assert sr[0u64] == 1u8 && sr[1u64] == 9u8
+
+        sys.SysC.msys_mem_write(in_buf, close_req)
+        assert rt_dispatch_ww_detached_container_raw(
+            bh, ww, 7u32, marrow.OP_WW_DETACHED_CONTAINER_CLOSE, in_buf, 8u32, out_buf, 1u32,
+        ) == 1i32
+        sys.SysC.msys_mem_copy(out_buf, mut r1)
+        assert r1[0u64] == 0u8
+    }
+}

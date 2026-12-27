@@ -725,6 +725,7 @@ public final class Mc264CollisionPolicy {
         Mc264ChunkTickets.clearSlot(ad, slot);
         Mc264EnchantRules.clearSlot(slot);
         Mc264ServerPolicy.clearSlot(slot);
+        Mc264DetachedContainers.clearSlot(ad, slot);
         Mc264RecipeFilter.clearSlot(slot);
         Mc264StructureSpacing.clearSlot(slot);
         Mc264EntityControl.clearMeleeGoalsForSlot(ad != null ? ad.server() : null, slot);
