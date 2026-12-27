@@ -67,7 +67,7 @@ priv fn mex_slot(grp: u16, cslot: u16, item: u64, eq: u64, cnt: u32, flags: u32)
 
 test "menu_ex codecs zero-alloc, validation, and SimHost client/server menu ops" {
     assert MENU_SCREEN_FLAG_INVENTORY_SCREEN == (1u32 << 10u32)
-    assert HUD_PHASE_CONTAINER_WIDGETS == 15u8 && HUD_PHASE_COUNT == 16u8
+    assert HUD_PHASE_CONTAINER_WIDGETS == 15u8 && HUD_PHASE_TABLIST_HEARTS == 16u8 && HUD_PHASE_COUNT == 17u8
     assert mex_roundtrip_zero_alloc()
 
     // Reject reserved/unknown bits and alpha byte in dye_rgb.

@@ -161,6 +161,24 @@ public final class HostQueryCodec {
     /** Maximum retained UTF-8 byte length of a root translation key for {@link #OP_CLIENT_MESSAGE_KEY}. */
     public static final int CLIENT_MESSAGE_KEY_MAX_BYTES = 256;
 
+    /** Client: set or clear one per-slot player-list ping text override (28..60-byte req, 1-byte bool resp). */
+    public static final int OP_SET_TAB_PING_TEXT = 56;
+
+    /** Fixed request header byte size for {@link #OP_SET_TAB_PING_TEXT}: {@code owner_slot: u32, uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32}. */
+    public static final int SET_TAB_PING_TEXT_REQ_HDR_BYTES = 28;
+    /** Reply byte size for {@link #OP_SET_TAB_PING_TEXT}: one boolean byte ({@code 0} or {@code 1}). */
+    public static final int SET_TAB_PING_TEXT_REPLY_BYTES = 1;
+    /** Maximum UTF-8 byte length of a {@link #OP_SET_TAB_PING_TEXT} label. */
+    public static final int TAB_PING_TEXT_MAX_BYTES = 32;
+    /** Maximum active {@link #OP_SET_TAB_PING_TEXT} overrides kept across all mod slots. */
+    public static final int TAB_PING_TEXT_MAX_ENTRIES = 256;
+    /** {@link #OP_SET_TAB_PING_TEXT} flag: replace vanilla's ping bars with the custom text. */
+    public static final int TAB_PING_FLAG_NONE = 0;
+    /** {@link #OP_SET_TAB_PING_TEXT} flag bit 0: keep vanilla's 10x8 ping bars and draw the text to their left. */
+    public static final int TAB_PING_FLAG_KEEP_BARS = 1 << 0;
+    /** Bitmask of all valid {@link #OP_SET_TAB_PING_TEXT} flag bits. */
+    public static final int TAB_PING_FLAGS_MASK = TAB_PING_FLAG_KEEP_BARS;
+
     /** Request byte size for {@link #OP_TITLE_STATE} (empty). */
     public static final int TITLE_STATE_REQ_BYTES = 0;
     /** Reply byte size for {@link #OP_TITLE_STATE}: 4 little-endian {@code u32} values ({@code ticks_left, fade_in, stay, fade_out}). */

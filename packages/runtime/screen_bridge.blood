@@ -235,6 +235,8 @@ pub struct ScreenMetaState {
     pub last_session_owner: u32
     /// Bitset of mod slots (`0..1023`) that queued `Ui.hide_sidebar_chars` so slot cleanup clears them on the host.
     pub sidebar_hide_slots: [u64; 16]
+    /// Bitset of mod slots (`0..1023`) that set `Ui.set_tab_ping_text` so slot cleanup clears them on the host.
+    pub tab_ping_slots: [u64; 16]
 }
 
 /// Constructs an empty `ScreenMetaState`.
@@ -285,6 +287,7 @@ pub fn rt_screen_meta_state_new() -> ScreenMetaState {
         rate_window_count: 0u32,
         last_session_owner: NO_ACTIVE_MOD_SLOT,
         sidebar_hide_slots: [0u64; 16],
+        tab_ping_slots: [0u64; 16],
     }
 }
 
@@ -445,6 +448,11 @@ pub fn rt_screen_meta_clear_slot(mut b: HostBridge, slot: u32) {
             b.screen_meta.sidebar_hide_slots[wi] = b.screen_meta.sidebar_hide_slots[wi] & (~bit)
             had = true
         }
+        if (b.screen_meta.tab_ping_slots[wi] & bit) != 0u64 {
+            b.screen_meta.tab_ping_slots[wi] = b.screen_meta.tab_ping_slots[wi] & (~bit)
+            marrow.sim_clear_tab_ping_text_slot_locked(mut b.sim, slot)
+            had = true
+        }
     }
     let i: u64 = 0u64
     while i < b.screen_meta.menu_buttons.len() {
@@ -541,6 +549,8 @@ pub fn rt_screen_meta_clear_all_pack(mut b: HostBridge) {
     rt_screen_stack_reset(mut b.screen_meta)
     b.screen_meta.last_session_owner = NO_ACTIVE_MOD_SLOT
     b.screen_meta.sidebar_hide_slots = [0u64; 16]
+    b.screen_meta.tab_ping_slots = [0u64; 16]
+    b.sim.tab_ping_texts.clear()
     b.screen_meta.pending_actions.clear()
     let w: prim.ByteWriter = rt_msa_header(MSA1_CLEAR_ALL_MENU, 0u32, 0u64)
     let _ = rt_msa_enqueue(mut b.screen_meta, w.into_vec())

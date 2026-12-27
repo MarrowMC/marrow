@@ -53,6 +53,95 @@ pub fn sidebar_char_range_valid(first: u32, last: u32) -> bool {
     first <= last && last <= 0x10_FFFFu32 && (first > 0xDFFFu32 || last < 0xD800u32)
 }
 
+/// `Ui.set_tab_ping_text` flag: replace vanilla's ping bars with the custom text.
+pub const TAB_PING_FLAG_NONE: u32 = 0u32
+/// `Ui.set_tab_ping_text` flag bit 0: keep vanilla's 10x8 ping bars and draw the text to their left.
+pub const TAB_PING_FLAG_KEEP_BARS: u32 = 1u32 << 0u32
+/// Bitmask of all valid `Ui.set_tab_ping_text` flag bits.
+pub const TAB_PING_FLAGS_MASK: u32 = 0x1u32
+/// Maximum UTF-8 byte length of a `Ui.set_tab_ping_text` label.
+pub const TAB_PING_TEXT_MAX_BYTES: u64 = 32u64
+/// Maximum active `Ui.set_tab_ping_text` entries stored across all mod slots.
+pub const TAB_PING_TEXT_MAX_ENTRIES: u64 = 256u64
+/// Fixed header byte size of an `OP_UI_SET_TAB_PING_TEXT` request (`uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32`).
+pub const UI_SET_TAB_PING_TEXT_REQ_HDR_BYTES: u64 = 24u64
+
+/// Returns `true` when `raw` is valid UTF-8 of at most `TAB_PING_TEXT_MAX_BYTES` bytes
+/// containing no NUL, C0 control (`0x00..=0x1F`), DEL (`0x7F`), or C1 control (`U+0080..=U+009F`) characters.
+/// Empty slices return `true` (they clear the calling slot's override for that UUID).
+@budget(max_heap_allocs: 0)
+pub fn tab_ping_text_bytes_valid(raw: [u8]) -> bool {
+    if raw.len() > TAB_PING_TEXT_MAX_BYTES || !std.bytes.is_valid_utf8(raw) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b < 0x20u8 || b == 0x7Fu8 {
+            return false
+        }
+        if b == 0xC2u8 && i + 1u64 < raw.len() {
+            let b1: u8 = raw[i + 1u64]
+            if b1 >= 0x80u8 && b1 <= 0x9Fu8 {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes a validated `OP_UI_SET_TAB_PING_TEXT` request (`24 + text.len()` bytes) into `out`,
+/// returning the written byte count or `.None` on unknown `flags`, invalid/oversized `text`, or a short buffer.
+@budget(max_heap_allocs: 0)
+pub fn encode_ui_set_tab_ping_text_req(
+    mut out: [u8],
+    uuid_hi: u64,
+    uuid_lo: u64,
+    text: str,
+    rgba: u32,
+    flags: u32,
+) -> Option<u64> {
+    if (flags & (~TAB_PING_FLAGS_MASK)) != 0u32 {
+        return .None
+    }
+    let raw: [u8] = text
+    if !tab_ping_text_bytes_valid(raw) {
+        return .None
+    }
+    let total: u64 = UI_SET_TAB_PING_TEXT_REQ_HDR_BYTES + raw.len()
+    if out.len() < total {
+        return .None
+    }
+    wire.put_u64_le(mut out, 0u64, uuid_hi)
+    wire.put_u64_le(mut out, 8u64, uuid_lo)
+    wire.put_u32_le(mut out, 16u64, rgba)
+    wire.put_u32_le(mut out, 20u64, flags)
+    let i: u64 = 0u64
+    while i < raw.len() {
+        out[UI_SET_TAB_PING_TEXT_REQ_HDR_BYTES + i] = raw[i]
+        i += 1u64
+    }
+    .Some(total)
+}
+
+/// One simulated `Ui.set_tab_ping_text` override stored on `SimState`.
+@derive(Eq)
+pub struct SimTabPingText {
+    /// Owning mod slot (`0` for direct `SimHost` calls).
+    pub owner_slot: u32
+    /// Most-significant 64 bits of the target player's UUID.
+    pub uuid_hi: u64
+    /// Least-significant 64 bits of the target player's UUID.
+    pub uuid_lo: u64
+    /// Validated non-empty UTF-8 label (`1..=TAB_PING_TEXT_MAX_BYTES` bytes).
+    pub text: str
+    /// Canonical `0xRRGGBBAA` text color.
+    pub rgba: u32
+    /// Validated `TAB_PING_FLAG_*` bitmask.
+    pub flags: u32
+}
+
 /// `Ui.client_text` request byte size: `source: u8, zero: [u8; 3], want: u32, index: u64`.
 pub const CLIENT_TEXT_REQ_BYTES: u64 = 16u64
 

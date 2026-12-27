@@ -1531,6 +1531,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (styledText != null) {
             styledText.clearHidden(client);
             styledText.clearSidebarHidden();
+            styledText.clearTabPingText();
             styledText.clearMessages();
             styledText.closeSkins(client != null && client.isSameThread());
         }
@@ -10146,6 +10147,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad.styledText != null) {
             ad.styledText.clearHidden(ad.client != null ? ad.client : Minecraft.getInstance());
             ad.styledText.clearSidebarHidden();
+            ad.styledText.clearTabPingText();
         }
         if (ad.playerTab != null) {
             ad.playerTab.clear();
@@ -10767,6 +10769,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad.styledText != null) {
             ad.styledText.clearHidden(mc != null ? mc : ad.client);
             ad.styledText.clearSidebarHidden();
+            ad.styledText.clearTabPingText();
         }
         if (ad.playerTab != null) {
             ad.playerTab.clear();
@@ -10944,6 +10947,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Minecraft closeMc = mc != null ? mc : ad.client;
             ad.styledText.clearHidden(closeMc);
             ad.styledText.clearSidebarHidden();
+            ad.styledText.clearTabPingText();
             ad.styledText.closeSkins(closeMc != null && closeMc.isSameThread());
         }
         if (ad.playerTab != null) {
@@ -13391,6 +13395,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         if (newLevel == null) {
             Mc264BlockOps.clearClientRenderStacks();
+            if (ad.styledText != null) {
+                ad.styledText.clearTabPingText();
+            }
             if (prev != null) {
                 ad.runtime.clearHudStateRegion();
             }

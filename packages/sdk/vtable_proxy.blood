@@ -9268,6 +9268,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.hud_phase_ctx
         })
     }
+    fn tab_hearts_context() -> Option<TabHeartsContext> {
+        std.sync.Shared.with_mutex<SimState, Option<TabHeartsContext>>(s, |mut st: SimState| -> Option<TabHeartsContext> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return .None
+            }
+            st.tab_hearts_ctx
+        })
+    }
     fn hud_bars() -> Option<HudBarsInfo> {
         std.sync.Shared.with_mutex<SimState, Option<HudBarsInfo>>(s, |mut st: SimState| -> Option<HudBarsInfo> {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
@@ -9352,6 +9360,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64 && sim_hide_sidebar_chars_locked(mut st, first, last)
+        })
+    }
+    fn set_tab_ping_text(uuid_hi: u64, uuid_lo: u64, text: str, rgba: u32, flags: u32) -> bool {
+        if (flags & (~TAB_PING_FLAGS_MASK)) != 0u32 || !tab_ping_text_bytes_valid(text) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64
+                && sim_set_tab_ping_text_locked(mut st, uuid_hi, uuid_lo, text, rgba, flags)
         })
     }
     fn player_skin(uuid_hi: u64, uuid_lo: u64, mut rgba: [u8]) -> u8 {
@@ -14107,6 +14124,8 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.hud.msg_len = 0u64
         st.hidden_messages.clear()
         st.hidden_sidebar_chars.clear()
+        st.tab_ping_texts.clear()
+        st.tab_hearts_ctx = .None
         st.delta_tracker = .None
         st.title_state = .None
         st.menu_selected_offer = .None
@@ -15424,6 +15443,27 @@ pub fn sim_set_hud_phase_context(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.hud_phase_ctx = ctx
         st.hud_pose_depth = 0u32
+    })
+}
+
+/// Sets or clears the active simulated `TabHeartsContext` returned by `Ui.tab_hearts_context()` on `SimHost`.
+pub fn sim_set_tab_hearts_context(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ctx: Option<TabHeartsContext>,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.tab_hearts_ctx = ctx
+    })
+}
+
+/// Returns the winning simulated `Ui.set_tab_ping_text` override for `(uuid_hi, uuid_lo)` on `SimHost`, if any.
+pub fn sim_tab_ping_text(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    uuid_hi: u64,
+    uuid_lo: u64,
+) -> Option<SimTabPingText> {
+    std.sync.Shared.with_mutex<SimState, Option<SimTabPingText>>(s, |mut st: SimState| -> Option<SimTabPingText> {
+        sim_lookup_tab_ping_text_locked(st, uuid_hi, uuid_lo)
     })
 }
 

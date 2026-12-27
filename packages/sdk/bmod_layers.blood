@@ -4200,6 +4200,19 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         decode_hud_phase_context(out[1u64..57u64])
     }
+    fn tab_hearts_context() -> Option<TabHeartsContext> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+            return .None
+        }
+        let out: [u8; 41] = [0u8; 41]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_TAB_HEARTS_CONTEXT, "", mut out) else {
+            return .None
+        }
+        if n < 41u64 || out[0u64] != 1u8 {
+            return .None
+        }
+        decode_tab_hearts_context(out[1u64..41u64])
+    }
     fn hud_bars() -> Option<HudBarsInfo> {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return .None
@@ -4273,6 +4286,17 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         wire.put_u32_le(mut req, 0u64, first)
         wire.put_u32_le(mut req, 4u64, last)
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_HIDE_SIDEBAR_CHARS, req)
+    }
+    fn set_tab_ping_text(uuid_hi: u64, uuid_lo: u64, text: str, rgba: u32, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+            return false
+        }
+        let req: [u8; 56] = [0u8; 56]
+        let .Some(n) = encode_ui_set_tab_ping_text_req(mut req, uuid_hi, uuid_lo, text, rgba, flags) else {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_UI, OP_UI_SET_TAB_PING_TEXT, abi_vtable.SVC_ERR_BAD_ARG)
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_TAB_PING_TEXT, req[0u64..n])
     }
     fn client_text(source: u8, index: u64, mut out: [u8]) -> u32 {
         bmod_call_client_text(ctx, OP_UI_CLIENT_TEXT, source, index, mut out)

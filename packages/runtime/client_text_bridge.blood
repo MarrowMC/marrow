@@ -1,7 +1,7 @@
 namespace runtime
 
 // Runtime bridge for client text and options (`Ui.client_text`, `Ui.hide_client_message`,
-// `Ui.scoreboard`, `Ui.client_option`, `Ui.player_skin`, `Ui.hide_sidebar_chars`, `Ui.delta_tracker`, and `Ui.title_state`, `HostQueryCodec` ops 44..50 and 54).
+// `Ui.scoreboard`, `Ui.client_option`, `Ui.player_skin`, `Ui.hide_sidebar_chars`, `Ui.delta_tracker`, `Ui.title_state`, and `Ui.set_tab_ping_text`, `HostQueryCodec` ops 44..50 and 54..55).
 
 /// `HostQueryCodec.OP_CLIENT_TEXT = 44`.
 pub const HQ_CLIENT_TEXT: u32 = 44u32
@@ -21,6 +21,8 @@ pub const HQ_DELTA_TRACKER: u32 = 50u32
 pub const HQ_TITLE_STATE: u32 = 54u32
 /// `HostQueryCodec.OP_CLIENT_MESSAGE_KEY = 55`.
 pub const HQ_CLIENT_MESSAGE_KEY: u32 = 55u32
+/// `HostQueryCodec.OP_SET_TAB_PING_TEXT = 56`.
+pub const HQ_SET_TAB_PING_TEXT: u32 = 56u32
 
 /// Dispatches `OP_UI_CLIENT_TEXT` and `OP_UI_SCOREBOARD` directly from `svc_dispatch_with_handles_aux_raw`.
 priv fn rt_dispatch_ui_client_text(
@@ -216,6 +218,82 @@ priv fn rt_dispatch_ui_hide_sidebar_chars(
         let wi: u64 = (mod_slot >> 6u32).to_u64()
         let bit: u64 = 1u64 << (mod_slot & 63u32)
         b_sl[0u64].screen_meta.sidebar_hide_slots[wi] = b_sl[0u64].screen_meta.sidebar_hide_slots[wi] | bit
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+    svc_reply_bool(out_ptr, out_cap, ok)
+}
+
+/// Dispatches `OP_UI_SET_TAB_PING_TEXT` directly from `svc_dispatch_with_handles_aux_raw`.
+priv fn rt_dispatch_ui_set_tab_ping_text(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let denied: bool = b_sl0[0u64].is_server_hook
+        || svc_recipes_is_dedicated_server(b_sl0[0u64])
+        || !rt_client_session_slot_allowed(b_sl0[0u64], mod_slot)
+    let sim_mode: u8 = b_sl0[0u64].sim_cmd_mode
+    let sink_h: u64 = b_sl0[0u64].sim_sink_handle
+    let live: bool = sys.SysC.msys_host_query_get_fn() != 0u64
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    let len: u64 = in_len.to_u64()
+    let hdr: u64 = marrow.UI_SET_TAB_PING_TEXT_REQ_HDR_BYTES
+    if len < hdr || len > hdr + marrow.TAB_PING_TEXT_MAX_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 56] = [0u8; 56]
+    sys.SysC.msys_mem_copy(in_ptr, mut req[0u64..len])
+    let uuid_hi: u64 = wire.get_u64_le(req, 0u64)
+    let uuid_lo: u64 = wire.get_u64_le(req, 8u64)
+    let rgba: u32 = wire.get_u32_le(req, 16u64)
+    let flags: u32 = wire.get_u32_le(req, 20u64)
+    let text_bytes: [u8] = req[hdr..len]
+    if (flags & (~marrow.TAB_PING_FLAGS_MASK)) != 0u32 || !marrow.tab_ping_text_bytes_valid(text_bytes) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if sim_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(sink_h)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let non_empty: bool = text_bytes.len() > 0u64
+    if live {
+        let hq_req: [u8; 60] = [0u8; 60]
+        wire.put_u32_le(mut hq_req, 0u64, mod_slot)
+        let i: u64 = 0u64
+        while i < len {
+            hq_req[4u64 + i] = req[i]
+            i += 1u64
+        }
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i64 = sys.SysC.msys_host_query_call(HQ_SET_TAB_PING_TEXT, hq_req[0u64..(4u64 + len)], mut resp)
+        let ok: bool = rc == 1i64 && resp[0u64] == 1u8
+        if ok && non_empty && mod_slot < MAX_MOD_SLOTS {
+            let m_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let m_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut m_bx)
+            let wi: u64 = (mod_slot >> 6u32).to_u64()
+            let bit: u64 = 1u64 << (mod_slot & 63u32)
+            m_sl[0u64].screen_meta.tab_ping_slots[wi] = m_sl[0u64].screen_meta.tab_ping_slots[wi] | bit
+            rt_box_put<HostBridge>(bh, move m_bx)
+        }
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
+    let text: str = std.text.from_utf8_slice(text_bytes) ?? ""
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let ok: bool = marrow.sim_set_tab_ping_text_slot_locked(mut b_sl[0u64].sim, mod_slot, uuid_hi, uuid_lo, text, rgba, flags)
+    if ok && non_empty && mod_slot < MAX_MOD_SLOTS {
+        let wi: u64 = (mod_slot >> 6u32).to_u64()
+        let bit: u64 = 1u64 << (mod_slot & 63u32)
+        b_sl[0u64].screen_meta.tab_ping_slots[wi] = b_sl[0u64].screen_meta.tab_ping_slots[wi] | bit
     }
     rt_box_put<HostBridge>(bh, move b_bx)
     svc_reply_bool(out_ptr, out_cap, ok)

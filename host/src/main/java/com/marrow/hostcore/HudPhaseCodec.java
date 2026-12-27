@@ -70,6 +70,12 @@ public final class HudPhaseCodec {
     public static final int MHP1_STREAM_DATA_OFF = 80;
     /** Maximum byte capacity of packed {@code MHP_CMD_*} records. */
     public static final int MHP1_STREAM_CAP = HUD_PHASE_REGION_BYTES - MHP1_STREAM_DATA_OFF;
+    /** Little-endian magic {@code "MHT1"} ({@code 0x3154484D}) staging {@code TabHeartsContext} at {@link #MHP1_STREAM_DATA_OFF} before {@link #PHASE_TABLIST_HEARTS}. */
+    public static final int MHT1_MAGIC = 0x3154_484D;
+    /** Exact byte size of the encoded {@code TabHeartsContext} payload. */
+    public static final int TAB_HEARTS_CONTEXT_BYTES = 40;
+    /** Total byte size of the staged {@code MHT1} magic word and {@code TabHeartsContext} payload. */
+    public static final int MHT1_WIRE_BYTES = 4 + TAB_HEARTS_CONTEXT_BYTES;
     /** Common header size of every {@code MHP_CMD_*} record. */
     public static final int MHP_CMD_HDR_BYTES = 8;
     /** Maximum UTF-8 byte length of a single {@code MHP_CMD_TEXT} payload. */
@@ -95,7 +101,8 @@ public final class HudPhaseCodec {
     public static final int PHASE_PRE_DEBUG = 13;
     public static final int PHASE_POST_DEBUG = 14;
     public static final int PHASE_CONTAINER_WIDGETS = 15;
-    public static final int PHASE_COUNT = 16;
+    public static final int PHASE_TABLIST_HEARTS = 16;
+    public static final int PHASE_COUNT = 17;
 
     public static final int PHASE_FLAG_BLINKING = 1;
     public static final int PHASE_FLAG_HARDCORE = 1 << 1;
@@ -405,6 +412,34 @@ public final class HudPhaseCodec {
         putLe32(dst, off + 44, vehicleMaxHearts);
         putLe32(dst, off + 48, Float.floatToRawIntBits(mh));
         putLe32(dst, off + 52, Float.floatToRawIntBits(pt));
+        return true;
+    }
+
+    /** Encodes a 40-byte {@code TabHeartsContext} into {@code dst[off..off+40)}. */
+    public static boolean encodeTabHeartsContext(
+        byte[] dst,
+        int off,
+        long uuidHi,
+        long uuidLo,
+        int x,
+        int y,
+        int width,
+        int score,
+        int displayScore,
+        int flags
+    ) {
+        if (dst == null || off < 0 || off > dst.length - TAB_HEARTS_CONTEXT_BYTES
+            || width < 0 || (flags & ~PHASE_FLAG_MASK) != 0) {
+            return false;
+        }
+        putLe64(dst, off, uuidHi);
+        putLe64(dst, off + 8, uuidLo);
+        putLe32(dst, off + 16, x);
+        putLe32(dst, off + 20, y);
+        putLe32(dst, off + 24, width);
+        putLe32(dst, off + 28, score);
+        putLe32(dst, off + 32, displayScore);
+        putLe32(dst, off + 36, flags);
         return true;
     }
 

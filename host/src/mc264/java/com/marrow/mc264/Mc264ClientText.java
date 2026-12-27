@@ -46,9 +46,10 @@ import net.minecraft.world.scores.Scoreboard;
  * {@link HostQueryCodec#OP_CLIENT_OPTION} (op 47) for allowlisted vanilla options (see {@link Mc264ClientOptions}),
  * {@link HostQueryCodec#OP_PLAYER_SKIN} (op 48) for player skin pixels (see {@link Mc264PlayerSkins}),
  * {@link HostQueryCodec#OP_HIDE_SIDEBAR_CHARS} (op 49) for per-frame, per-slot sidebar character filtering,
- * {@link HostQueryCodec#OP_DELTA_TRACKER} (op 50) for the active GUI/HUD frame {@code DeltaTracker} snapshot, and
- * {@link HostQueryCodec#OP_TITLE_STATE} (op 54) for the active vanilla {@code Hud} title timing, and
- * {@link HostQueryCodec#OP_CLIENT_MESSAGE_KEY} (op 55) for a retained message's root translation key.
+ * {@link HostQueryCodec#OP_DELTA_TRACKER} (op 50) for the active GUI/HUD frame {@code DeltaTracker} snapshot,
+ * {@link HostQueryCodec#OP_TITLE_STATE} (op 54) for the active vanilla {@code Hud} title timing,
+ * {@link HostQueryCodec#OP_CLIENT_MESSAGE_KEY} (op 55) for a retained message's root translation key, and
+ * {@link HostQueryCodec#OP_SET_TAB_PING_TEXT} (op 56) for per-slot player-list ping text overrides.
  */
 final class Mc264ClientText implements HostQueryCodec.Handler {
     /** Source IDs matching {@code packages/sdk/client_text.blood}. */
@@ -77,7 +78,48 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
     static final int CHAT_CAP = 100;
     /** Matches {@code SIDEBAR_HIDDEN_RANGES_MAX} in {@code packages/sdk/client_text.blood}. */
     static final int SIDEBAR_HIDDEN_RANGES_MAX = 64;
+    /** Matches {@code TAB_PING_TEXT_MAX_BYTES} in {@code packages/sdk/client_text.blood}. */
+    static final int TAB_PING_TEXT_MAX_BYTES = HostQueryCodec.TAB_PING_TEXT_MAX_BYTES;
+    /** Matches {@code TAB_PING_TEXT_MAX_ENTRIES} in {@code packages/sdk/client_text.blood}. */
+    static final int TAB_PING_TEXT_MAX_ENTRIES = HostQueryCodec.TAB_PING_TEXT_MAX_ENTRIES;
 
+    /** Immutable player-list ping text override with a lazily cached literal {@link FormattedCharSequence}. */
+    static final class TabPingEntry {
+        private final int ownerSlot;
+        private final long uuidHi;
+        private final long uuidLo;
+        private final String text;
+        private final int rgba;
+        private final int flags;
+        private volatile FormattedCharSequence cachedSeq;
+
+        TabPingEntry(int ownerSlot, long uuidHi, long uuidLo, String text, int rgba, int flags) {
+            this.ownerSlot = ownerSlot;
+            this.uuidHi = uuidHi;
+            this.uuidLo = uuidLo;
+            this.text = text;
+            this.rgba = rgba;
+            this.flags = flags;
+        }
+
+        int ownerSlot() { return ownerSlot; }
+        long uuidHi() { return uuidHi; }
+        long uuidLo() { return uuidLo; }
+        String text() { return text; }
+        int rgba() { return rgba; }
+        int flags() { return flags; }
+
+        FormattedCharSequence literalSequence() {
+            FormattedCharSequence seq = cachedSeq;
+            if (seq == null) {
+                seq = FormattedCharSequence.forward(text, Style.EMPTY);
+                cachedSeq = seq;
+            }
+            return seq;
+        }
+    }
+
+    private static final TabPingEntry[] EMPTY_TAB_PING = new TabPingEntry[0];
     private static final int[] EMPTY_INTS = new int[0];
     private static final byte[] EMPTY_BYTES = new byte[0];
     private static final byte[] NEW_LINE_BYTES = new byte[] { '\n' };
@@ -107,6 +149,10 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
     private int sidebarHiddenNextCount;
     /** Immutable {@code (first, last)} snapshot for the active frame (empty when inactive). */
     private volatile int[] activeSidebarSnapshot = EMPTY_INTS;
+    /** Per-slot player-list ping text overrides (guarded by {@code this}, capped at {@link #TAB_PING_TEXT_MAX_ENTRIES}). */
+    private final ArrayList<TabPingEntry> tabPingEntries = new ArrayList<>();
+    /** Immutable per-UUID winning (highest {@code ownerSlot}) snapshot for lock-free, zero-alloc render reads. */
+    private volatile TabPingEntry[] tabPingSnapshot = EMPTY_TAB_PING;
 
     Mc264ClientText(Mc264Adapter adapter, Mc264PlayerTab playerTab) {
         this.adapter = adapter;
@@ -182,6 +228,226 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             return false;
         }
         return first > Character.MAX_SURROGATE || last < Character.MIN_SURROGATE;
+    }
+
+    /**
+     * Strictly validates and decodes {@code buf[off..off+len)} as UTF-8 for {@code Ui.set_tab_ping_text}.
+     * Rejects {@code len > 32}, malformed/overlong/surrogate UTF-8, NUL, C0 controls ({@code 0x00..0x1F}),
+     * DEL ({@code 0x7F}), and C1 controls ({@code U+0080..U+009F}). Returns {@code null} when invalid.
+     */
+    static String decodeValidTabPingText(byte[] buf, int off, int len) {
+        if (buf == null || off < 0 || len < 0 || len > TAB_PING_TEXT_MAX_BYTES || off > buf.length - len) {
+            return null;
+        }
+        if (len == 0) {
+            return "";
+        }
+        int end = off + len;
+        int i = off;
+        while (i < end) {
+            int b0 = buf[i] & 0xFF;
+            if (b0 < 0x80) {
+                if (b0 < 0x20 || b0 == 0x7F) {
+                    return null;
+                }
+                i++;
+            } else if (b0 >= 0xC2 && b0 <= 0xDF) {
+                if (i + 1 >= end) {
+                    return null;
+                }
+                int b1 = buf[i + 1] & 0xFF;
+                if ((b1 & 0xC0) != 0x80 || (b0 == 0xC2 && b1 <= 0x9F)) {
+                    return null;
+                }
+                i += 2;
+            } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+                if (i + 2 >= end) {
+                    return null;
+                }
+                int b1 = buf[i + 1] & 0xFF;
+                int b2 = buf[i + 2] & 0xFF;
+                if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) {
+                    return null;
+                }
+                if ((b0 == 0xE0 && b1 < 0xA0) || (b0 == 0xED && b1 >= 0xA0)) {
+                    return null;
+                }
+                i += 3;
+            } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+                if (i + 3 >= end) {
+                    return null;
+                }
+                int b1 = buf[i + 1] & 0xFF;
+                int b2 = buf[i + 2] & 0xFF;
+                int b3 = buf[i + 3] & 0xFF;
+                if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) {
+                    return null;
+                }
+                if ((b0 == 0xF0 && b1 < 0x90) || (b0 == 0xF4 && b1 > 0x8F)) {
+                    return null;
+                }
+                i += 4;
+            } else {
+                return null;
+            }
+        }
+        return new String(buf, off, len, StandardCharsets.UTF_8);
+    }
+
+    /** Returns {@code true} when {@code text} is valid for {@code Ui.set_tab_ping_text} (including empty to clear). */
+    static boolean isValidTabPingText(String text) {
+        if (text == null) {
+            return false;
+        }
+        int utf8Bytes = 0;
+        for (int i = 0, n = text.length(); i < n; ) {
+            char ch = text.charAt(i);
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 >= n || !Character.isLowSurrogate(text.charAt(i + 1))) {
+                    return false;
+                }
+                utf8Bytes += 4;
+                i += 2;
+            } else if (Character.isLowSurrogate(ch)) {
+                return false;
+            } else {
+                if (ch < 0x20 || ch == 0x7F || (ch >= 0x80 && ch <= 0x9F)) {
+                    return false;
+                }
+                utf8Bytes += ch < 0x80 ? 1 : (ch < 0x800 ? 2 : 3);
+                i++;
+            }
+            if (utf8Bytes > TAB_PING_TEXT_MAX_BYTES) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Sets or clears ({@code text.isEmpty()}) {@code ownerSlot}'s ping text override for {@code (uuidHi, uuidLo)}. */
+    synchronized boolean setTabPingText(int ownerSlot, long uuidHi, long uuidLo, String text, int rgba, int flags) {
+        if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || (flags & ~HostQueryCodec.TAB_PING_FLAGS_MASK) != 0
+            || !isValidTabPingText(text)) {
+            return false;
+        }
+        boolean remove = text.isEmpty();
+        for (int i = 0, n = tabPingEntries.size(); i < n; i++) {
+            TabPingEntry cur = tabPingEntries.get(i);
+            if (cur.ownerSlot == ownerSlot && cur.uuidHi == uuidHi && cur.uuidLo == uuidLo) {
+                if (remove) {
+                    int last = n - 1;
+                    if (i != last) {
+                        tabPingEntries.set(i, tabPingEntries.get(last));
+                    }
+                    tabPingEntries.remove(last);
+                    publishTabPingSnapshotLocked();
+                    return true;
+                }
+                if (cur.rgba == rgba && cur.flags == flags && cur.text.equals(text)) {
+                    return true;
+                }
+                tabPingEntries.set(i, new TabPingEntry(ownerSlot, uuidHi, uuidLo, text, rgba, flags));
+                publishTabPingSnapshotLocked();
+                return true;
+            }
+        }
+        if (remove) {
+            return true;
+        }
+        if (tabPingEntries.size() >= TAB_PING_TEXT_MAX_ENTRIES) {
+            return false;
+        }
+        tabPingEntries.add(new TabPingEntry(ownerSlot, uuidHi, uuidLo, text, rgba, flags));
+        publishTabPingSnapshotLocked();
+        return true;
+    }
+
+    /** Removes only {@code ownerSlot}'s player-list ping text overrides (on unload, disable, or quarantine). */
+    synchronized void clearTabPingTextForSlot(int ownerSlot) {
+        if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS || tabPingEntries.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (int i = tabPingEntries.size() - 1; i >= 0; i--) {
+            if (tabPingEntries.get(i).ownerSlot == ownerSlot) {
+                int last = tabPingEntries.size() - 1;
+                if (i != last) {
+                    tabPingEntries.set(i, tabPingEntries.get(last));
+                }
+                tabPingEntries.remove(last);
+                changed = true;
+            }
+        }
+        if (changed) {
+            publishTabPingSnapshotLocked();
+        }
+    }
+
+    /** Clears all player-list ping text overrides (on disconnect, level drop, close, or uninstall). */
+    synchronized void clearTabPingText() {
+        if (tabPingEntries.isEmpty() && tabPingSnapshot.length == 0) {
+            syncTabPingFastFlag(false);
+            return;
+        }
+        tabPingEntries.clear();
+        tabPingSnapshot = EMPTY_TAB_PING;
+        syncTabPingFastFlag(false);
+    }
+
+    /** Lock-free, zero-allocation check for whether any player-list ping text override is active. */
+    boolean hasTabPingText() {
+        return tabPingSnapshot.length > 0;
+    }
+
+    /** Returns the winning (highest {@code ownerSlot}) override for {@code (uuidHi, uuidLo)}, or {@code null}. */
+    TabPingEntry lookupTabPingText(long uuidHi, long uuidLo) {
+        TabPingEntry[] snap = tabPingSnapshot;
+        for (int i = 0, n = snap.length; i < n; i++) {
+            TabPingEntry e = snap[i];
+            if (e.uuidHi == uuidHi && e.uuidLo == uuidLo) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    private void publishTabPingSnapshotLocked() {
+        int n = tabPingEntries.size();
+        if (n == 0) {
+            tabPingSnapshot = EMPTY_TAB_PING;
+            syncTabPingFastFlag(false);
+            return;
+        }
+        TabPingEntry[] tmp = new TabPingEntry[n];
+        int unique = 0;
+        for (int i = 0; i < n; i++) {
+            TabPingEntry cand = tabPingEntries.get(i);
+            int match = -1;
+            for (int j = 0; j < unique; j++) {
+                if (tmp[j].uuidHi == cand.uuidHi && tmp[j].uuidLo == cand.uuidLo) {
+                    match = j;
+                    break;
+                }
+            }
+            if (match < 0) {
+                tmp[unique++] = cand;
+            } else if (cand.ownerSlot >= tmp[match].ownerSlot) {
+                tmp[match] = cand;
+            }
+        }
+        tabPingSnapshot = unique == n ? tmp : java.util.Arrays.copyOf(tmp, unique);
+        syncTabPingFastFlag(unique > 0);
+    }
+
+    private void syncTabPingFastFlag(boolean active) {
+        if (adapter == null) {
+            return;
+        }
+        Mc264Adapter cur = Mc264Adapter.activeAdapter();
+        if (cur == adapter || (!active && cur == null)) {
+            Mc264HudPhases.setTabPingActive(active);
+        }
     }
 
     /** Clears active and queued per-frame sidebar character filter ranges (on disconnect, level drop, close, or uninstall). */
@@ -584,6 +850,42 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
                 return HostQueryCodec.ERR_NOT_FOUND;
             }
             return readMessageKey(seq, out);
+        }
+        if (op == HostQueryCodec.OP_SET_TAB_PING_TEXT) {
+            int hdr = HostQueryCodec.SET_TAB_PING_TEXT_REQ_HDR_BYTES;
+            if (in == null || out == null
+                || in.length < hdr
+                || in.length > hdr + TAB_PING_TEXT_MAX_BYTES
+                || out.length < HostQueryCodec.SET_TAB_PING_TEXT_REPLY_BYTES
+                || (adapter != null && (adapter.hostRuntime().isDedicatedServer()
+                    || Mc264Adapter.activeAdapter() != adapter))) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            int ownerSlot = Mc264ServerMenu.le32(in, 0);
+            long uuidHi = (Mc264ServerMenu.le32(in, 4) & 0xFFFF_FFFFL)
+                | ((long) Mc264ServerMenu.le32(in, 8) << 32);
+            long uuidLo = (Mc264ServerMenu.le32(in, 12) & 0xFFFF_FFFFL)
+                | ((long) Mc264ServerMenu.le32(in, 16) << 32);
+            int rgba = Mc264ServerMenu.le32(in, 20);
+            int flags = Mc264ServerMenu.le32(in, 24);
+            if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS
+                || (flags & ~HostQueryCodec.TAB_PING_FLAGS_MASK) != 0) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            String text = decodeValidTabPingText(in, hdr, in.length - hdr);
+            if (text == null) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || !mc.isSameThread()) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            if (mc.level == null && !text.isEmpty()) {
+                out[0] = 0;
+                return HostQueryCodec.SET_TAB_PING_TEXT_REPLY_BYTES;
+            }
+            out[0] = (byte) (setTabPingText(ownerSlot, uuidHi, uuidLo, text, rgba, flags) ? 1 : 0);
+            return HostQueryCodec.SET_TAB_PING_TEXT_REPLY_BYTES;
         }
         if (op != HostQueryCodec.OP_CLIENT_TEXT
             || in == null || out == null

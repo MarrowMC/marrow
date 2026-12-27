@@ -4085,6 +4085,34 @@ public final class HostCoreRuntimeTest {
             checkEq(1, gotCount[0], "hp: consumer count");
             checkEq(8, gotBytes[0], "hp: consumer bytes");
             checkEq(0, rt.hudPhaseRegionForTest().getInt(0L), "hp: MHP1 magic cleared");
+
+            // PHASE_TABLIST_HEARTS stages MHT1 + 40-byte TabHeartsContext, returns OUT_CANCEL_EVENT, and zeroes MHT1.
+            byte[] thCtx = new byte[HudPhaseCodec.HUD_PHASE_CONTEXT_BYTES];
+            byte[] th40 = new byte[HudPhaseCodec.TAB_HEARTS_CONTEXT_BYTES];
+            check(HudPhaseCodec.encodePhaseContext(thCtx, 0, HudPhaseCodec.PHASE_TABLIST_HEARTS,
+                HudPhaseCodec.PHASE_FLAG_BLINKING, 640, 360, 5, 110, 14, 9, -1, 16, 20, 0, 0, 20f, 0.5f), "th: ctx");
+            check(HudPhaseCodec.encodeTabHeartsContext(th40, 0, 0xAAAAL, 0xBBBBL, 110, 14, 90, 16, 20,
+                HudPhaseCodec.PHASE_FLAG_BLINKING), "th: payload");
+            final int[] thSeen = new int[2];
+            be.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT;
+            be.onDispatch = () -> {
+                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                if (last != HostAbi.HOOK_HUD_PHASE) return;
+                OffHeapRegion ph = rt.hudPhaseRegionForTest();
+                thSeen[0] = ph.getInt(HudPhaseCodec.MHP1_STREAM_DATA_OFF);
+                thSeen[1] = ph.getInt(HudPhaseCodec.MHP1_STREAM_DATA_OFF + 4L + 24L);
+                checkEq(0xAAAAL, ph.getLong(HudPhaseCodec.MHP1_STREAM_DATA_OFF + 4L), "th: uuidHi");
+                checkEq(0xBBBBL, ph.getLong(HudPhaseCodec.MHP1_STREAM_DATA_OFF + 12L), "th: uuidLo");
+                ph.putInt(HudPhaseCodec.MHP1_STREAM_HDR_OFF, 0);
+                ph.putInt(HudPhaseCodec.MHP1_STREAM_HDR_OFF + 4L, 0);
+            };
+            int thFlags = rt.dispatchHudPhase(thCtx, th40, null);
+            be.nextDispatchRc = 0;
+            checkEq(HudPhaseCodec.MHT1_MAGIC, thSeen[0], "th: MHT1 magic staged");
+            checkEq(90, thSeen[1], "th: width staged");
+            checkEq(HostAbi.OUT_CANCEL_EVENT, thFlags & HostAbi.OUT_CANCEL_EVENT, "th: cancel propagated");
+            checkEq(0, rt.hudPhaseRegionForTest().getInt(HudPhaseCodec.MHP1_STREAM_DATA_OFF), "th: MHT1 cleared");
+            checkEq(0L, rt.hudPhaseRegionForTest().getLong(HudPhaseCodec.MHP1_STREAM_DATA_OFF + 4L), "th: uuid cleared");
             rt.shutdown();
             check(rt.hudStateRegionForTest() == null && rt.hudPhaseRegionForTest() == null, "hp: cleared on shutdown");
         }
@@ -18333,7 +18361,11 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-822.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xAC1022912082B98EL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1366: prior 822-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 198, "i1366: at least 198 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-823.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x91EF5BCA501BE19BL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1361: prior 823-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 199, "i1361: at least 199 compatible ABI v4 hashes");
+        checkEq(56, HostQueryCodec.OP_SET_TAB_PING_TEXT, "i1361: OP_SET_TAB_PING_TEXT == 56");
         checkEq(530, CombatEntityCodec.SYNC_OP_FIREWORK_BURST, "i1357: SYNC_OP_FIREWORK_BURST == 530");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "i1357: 530 in range");
         checkEq(14, HostCallCodec.MBS1_FIREWORK_BURST, "i1357: MBS1_FIREWORK_BURST == 14");

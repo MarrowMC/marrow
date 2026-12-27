@@ -362,3 +362,97 @@ test "issue_1395_ui_client_message_key_sim_host_parity" {
         assert Ui.client_message_key(s_fresh, mut buf) == -1i64
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ct_t_tab_ping_encode_zero_alloc() -> bool {
+    let buf: [u8; 56] = [0u8; 56]
+    let .Some(n) = encode_ui_set_tab_ping_text_req(mut buf, 0x0102_0304_0506_0708u64, 0x1112_1314_1516_1718u64, "42ms", 0x55FF_55FFu32, TAB_PING_FLAG_KEEP_BARS) else {
+        return false
+    }
+    n == 28u64
+        && wire.get_u64_le(buf, 0u64) == 0x0102_0304_0506_0708u64
+        && wire.get_u64_le(buf, 8u64) == 0x1112_1314_1516_1718u64
+        && wire.get_u32_le(buf, 16u64) == 0x55FF_55FFu32
+        && wire.get_u32_le(buf, 20u64) == TAB_PING_FLAG_KEEP_BARS
+        && tab_ping_text_bytes_valid("")
+        && !tab_ping_text_bytes_valid([0x00u8])
+        && !tab_ping_text_bytes_valid([0x0Au8])
+        && !tab_ping_text_bytes_valid([0x0Du8])
+        && !tab_ping_text_bytes_valid([0x1Fu8])
+        && !tab_ping_text_bytes_valid([0x7Fu8])
+        && !tab_ping_text_bytes_valid([0xC2u8, 0x80u8])
+        && !tab_ping_text_bytes_valid([0xC2u8, 0x9Fu8])
+        && tab_ping_text_bytes_valid([0xC2u8, 0xA0u8])
+        && !tab_ping_text_bytes_valid([0xFFu8])
+        && !tab_ping_text_bytes_valid([0xC3u8])
+}
+
+test "set_tab_ping_text_validates_bounds_slots_and_clears" {
+    assert TAB_PING_FLAG_NONE == 0u32
+    assert TAB_PING_FLAG_KEEP_BARS == 1u32
+    assert TAB_PING_FLAGS_MASK == 1u32
+    assert TAB_PING_TEXT_MAX_BYTES == 32u64
+    assert TAB_PING_TEXT_MAX_ENTRIES == 256u64
+    assert ct_t_tab_ping_encode_zero_alloc()
+
+    let ok32: str = "0123456789abcdef0123456789abcdef"
+    let bad33: str = "0123456789abcdef0123456789abcdefX"
+    let short_buf: [u8; 27] = [0u8; 27]
+    assert encode_ui_set_tab_ping_text_req(mut short_buf, 1u64, 2u64, "42ms", 0xFFFF_FFFFu32, 0u32) is .None
+    let full_buf: [u8; 56] = [0u8; 56]
+    assert encode_ui_set_tab_ping_text_req(mut full_buf, 1u64, 2u64, ok32, 0xFFFF_FFFFu32, 0u32) == .Some(56u64)
+    assert encode_ui_set_tab_ping_text_req(mut full_buf, 1u64, 2u64, bad33, 0xFFFF_FFFFu32, 0u32) is .None
+    assert encode_ui_set_tab_ping_text_req(mut full_buf, 1u64, 2u64, "42ms", 0xFFFF_FFFFu32, 2u32) is .None
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    provide { SimHost(s) } {
+        assert !Ui.set_tab_ping_text(1u64, 2u64, "42ms", 0x55FF_55FFu32, 0x2u32)
+        assert !Ui.set_tab_ping_text(1u64, 2u64, "", 0u32, 0x2u32)
+        assert !Ui.set_tab_ping_text(1u64, 2u64, bad33, 0x55FF_55FFu32, 0u32)
+        assert !Ui.set_tab_ping_text(1u64, 2u64, "42\nms", 0x55FF_55FFu32, 0u32)
+        assert !Ui.set_tab_ping_text(1u64, 2u64, "42\tms", 0x55FF_55FFu32, 0u32)
+        assert Ui.set_tab_ping_text(1u64, 2u64, "42ms", 0x55FF_55FFu32, TAB_PING_FLAG_NONE)
+        assert Ui.set_tab_ping_text(1u64, 2u64, "18ms", 0x00FF_00FFu32, TAB_PING_FLAG_KEEP_BARS)
+    }
+    let .Some(got) = sim_tab_ping_text(s, 1u64, 2u64) else { assert false; return }
+    assert got.text == "18ms" && got.rgba == 0x00FF_00FFu32 && got.flags == TAB_PING_FLAG_KEEP_BARS
+    // Persists across frames until cleared or removed.
+    sim_advance_frame(s)
+    assert sim_tab_ping_text(s, 1u64, 2u64).is_some()
+    // Higher owner_slot wins; clearing higher slot reveals lower slot.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        assert sim_set_tab_ping_text_slot_locked(mut st, 3u32, 1u64, 2u64, "99ms", 0xFF55_55FFu32, 0u32)
+        let .Some(w) = sim_lookup_tab_ping_text_locked(st, 1u64, 2u64) else { assert false; return }
+        assert w.owner_slot == 3u32 && w.text == "99ms"
+        sim_clear_tab_ping_text_slot_locked(mut st, 3u32)
+        let .Some(fb) = sim_lookup_tab_ping_text_locked(st, 1u64, 2u64) else { assert false; return }
+        assert fb.owner_slot == 0u32 && fb.text == "18ms"
+    })
+    provide { SimHost(s) } {
+        assert Ui.set_tab_ping_text(1u64, 2u64, "", 0u32, 0u32)
+        assert Ui.set_tab_ping_text(1u64, 2u64, "", 0u32, 0u32)
+    }
+    assert sim_tab_ping_text(s, 1u64, 2u64) is .None
+    // 256-entry cap: updating an existing entry and removing still succeed when full.
+    provide { SimHost(s) } {
+        let i: u64 = 0u64
+        while i < TAB_PING_TEXT_MAX_ENTRIES {
+            assert Ui.set_tab_ping_text(0xAAu64, i, "1ms", 0xFFFF_FFFFu32, 0u32)
+            i += 1u64
+        }
+        assert Ui.set_tab_ping_text(0xAAu64, 0u64, ok32, 0xFFFF_FFFFu32, TAB_PING_FLAG_KEEP_BARS)
+        assert !Ui.set_tab_ping_text(0xAAu64, 999u64, "1ms", 0xFFFF_FFFFu32, 0u32)
+        assert Ui.set_tab_ping_text(0xAAu64, 0u64, "", 0u32, 0u32)
+        assert Ui.set_tab_ping_text(0xAAu64, 999u64, "2ms", 0xFFFF_FFFFu32, 0u32)
+    }
+    sim_clear_client_hud(s)
+    assert sim_tab_ping_text(s, 0xAAu64, 999u64) is .None
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        assert st.tab_ping_texts.len() == 0u64
+        st.host_caps_mask = 0u64
+    })
+    provide { SimHost(s) } {
+        assert !Ui.set_tab_ping_text(1u64, 2u64, "42ms", 0xFFFF_FFFFu32, 0u32)
+    }
+}

@@ -1263,3 +1263,180 @@ test "rt_ui_show_toast_validation_security_and_lifecycle" {
         assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 18u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+priv struct ThTestState {
+    priv cancel_slot: u32
+    priv trap_slot: u32
+    priv saw_ctx: Option<marrow.TabHeartsContext>
+    priv saw_phase: u8
+    priv no_ui_cancel_rc: i32
+}
+
+priv layer ThTestDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, _a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        if op != wire.BMOD_OP_DISPATCH || a1 != wire.HOOK_HUD_PHASE {
+            return 0i64
+        }
+        let st_in: ThTestState = std.hot.box_take<ThTestState>(sh)
+        let do_cancel: bool = slot == st_in.cancel_slot
+        let do_trap: bool = slot == st_in.trap_slot
+        std.hot.box_put<ThTestState>(sh, move st_in)
+
+        if slot == BUILTIN_MOD_COUNT + 2u32 {
+            let rc: i32 = svc_dispatch_with_handles(abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_CORE_CANCEL_EVENT, 0u64, 0u32, 0u64, 0u32, 0u64, bridge_handle())
+            let st_u: ThTestState = std.hot.box_take<ThTestState>(sh)
+            st_u.no_ui_cancel_rc = rc
+            std.hot.box_put<ThTestState>(sh, move st_u)
+            return 0i64
+        }
+
+        let seen_ops: std.sync.Shared<std.sync.Mutex<Vec<u32>>> = std.sync.Shared.new_mutex<Vec<u32>>(Vec.new<u32>())
+        defer std.sync.Shared.release_mutex<Vec<u32>>(move seen_ops)
+        let vctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 0x1000_0000u64,
+            host_ctx: 0u64,
+            mod_slot: slot,
+            granted_caps: abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI,
+        }
+        let got_phase: u8 = 255u8
+        let got_th: Option<marrow.TabHeartsContext> = .None
+        provide { LiveMrtInvoker(seen_ops) } {
+            provide { marrow.BmodCoreLayer(vctx), marrow.BmodUiLayer(vctx) } {
+                if marrow.Ui.hud_phase_context() is .Some(pc) {
+                    got_phase = pc.phase
+                }
+                got_th = marrow.Ui.tab_hearts_context()
+                let r: marrow.Rect = marrow.Rect { x: 100.0f32, y: 12.0f32, w: 9.0f32, h: 9.0f32 }
+                let style: marrow.SurfaceStyle = marrow.SurfaceStyle {
+                    mode: marrow.SURF_SOLID_RECT,
+                    rgba0: 0xFF00_FFFFu32,
+                    rgba1: 0u32,
+                    radius_px: 0u8,
+                    border_half_px: 0u8,
+                    uv: (0u16, 0u16, 0u16, 0u16),
+                    aux: (0u8, 0u8, 0u8, 0u8),
+                    flags: 0u8,
+                }
+                marrow.Ui.surface(r, style)
+                if do_cancel {
+                    marrow.Core.cancel_event()
+                }
+            }
+        }
+        let st_out: ThTestState = std.hot.box_take<ThTestState>(sh)
+        st_out.saw_phase = got_phase
+        st_out.saw_ctx = got_th
+        std.hot.box_put<ThTestState>(sh, move st_out)
+        if do_trap {
+            mock_write_trap(mut trap_out, "boom")
+        }
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "issue_1361_runtime_tablist_hearts_phase_mht1_cancel_and_trap_rollback" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let ph_addr: u64 = RtC.mrt_alloc_zero(HUD_PHASE_REGION_BYTES)
+        let out_s: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(ph_addr)
+        defer RtC.mrt_free(out_s)
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+        assert test_set_cfg(0u64, CFG_HUD_PHASE_REGION, "${ph_addr}:${HUD_PHASE_REGION_BYTES}") == 0i32
+
+        let s0: u32 = BUILTIN_MOD_COUNT
+        let s_noui: u32 = BUILTIN_MOD_COUNT + 2u32
+        RtC.mrt_slot_caps_set(s0, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s_noui, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        defer {
+            RtC.mrt_slot_caps_set(s0, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(s_noui, 0u64, 0u32)
+        }
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (s_noui + 1u32).to_u64())
+        c0.mod_count = s_noui + 1u32
+        test_mount_module(mut c0, s0, wire.HOOK_HUD_PHASE)
+        test_mount_module(mut c0, s_noui, wire.HOOK_HUD_PHASE)
+        c0.agent.mod_enabled[s0.to_u64()] = true
+        c0.agent.mod_enabled[s_noui.to_u64()] = true
+        b0.mods[s0.to_u64()].hooks_mask = wire.HOOK_HUD_PHASE
+        b0.mods[s_noui.to_u64()].hooks_mask = wire.HOOK_HUD_PHASE
+        sync_mod_tables(mut c0, mut b0)
+        c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        let want: marrow.TabHeartsContext = marrow.TabHeartsContext {
+            uuid_hi: 0x0102_0304_0506_0708u64,
+            uuid_lo: 0x1112_1314_1516_1718u64,
+            x: 100i32, y: 12i32, width: 90i32,
+            score: 13i32, display_score: 18i32,
+            flags: marrow.HUD_PHASE_FLAG_BLINKING.to_u32(),
+        }
+        let cbuf: [u8; 56] = [0u8; 56]
+        let tbuf: [u8; 40] = [0u8; 40]
+        assert marrow.encode_hud_phase_context(mut cbuf, marrow.hud_phase_context_empty(marrow.HUD_PHASE_TABLIST_HEARTS))
+        assert marrow.encode_tab_hearts_context(mut tbuf, want)
+
+        // 1. Trapped slot calling Core.cancel_event() has both its draw and cancel rolled back; no-.Hud slot denied.
+        raw_write_u32(ph_addr + 4u64, MHP1_VERSION)
+        sys.SysC.msys_mem_write(ph_addr + MHP1_CTX_OFF, cbuf)
+        raw_write_u32(ph_addr + MHP1_STREAM_DATA_OFF, MHT1_MAGIC)
+        sys.SysC.msys_mem_write(ph_addr + MHP1_STREAM_DATA_OFF + 4u64, tbuf)
+        raw_write_u32(ph_addr, MHP1_MAGIC)
+
+        let sh: u64 = std.hot.box_new<ThTestState>(ThTestState {
+            cancel_slot: s0, trap_slot: s0, saw_ctx: .None, saw_phase: 255u8, no_ui_cancel_rc: 0i32,
+        })
+        defer { let _drop: ThTestState = std.hot.box_take<ThTestState>(sh) }
+        let rc_trap: u32 = provide { ThTestDyn(sh) } {
+            rt_dispatch_inner(f_addr, wire.HOOK_HUD_PHASE)
+        }
+        assert (rc_trap & wire.OUT_CANCEL_EVENT) == 0u32
+        assert raw_read_u32(ph_addr + MHP1_STREAM_HDR_OFF) == 0u32
+        let st1: ThTestState = std.hot.box_take<ThTestState>(sh)
+        assert st1.saw_phase == marrow.HUD_PHASE_TABLIST_HEARTS
+        assert st1.saw_ctx == .Some(want)
+        assert st1.no_ui_cancel_rc == abi_vtable.SVC_ERR_DENIED
+        st1.trap_slot = 0xFFFF_FFFFu32
+        st1.saw_ctx = .None
+        std.hot.box_put<ThTestState>(sh, move st1)
+
+        // 2. Healthy slot emits 1 FILL (36 B) and cancels vanilla hearts.
+        raw_write_u32(ph_addr + 4u64, MHP1_VERSION)
+        sys.SysC.msys_mem_write(ph_addr + MHP1_CTX_OFF, cbuf)
+        raw_write_u32(ph_addr + MHP1_STREAM_DATA_OFF, MHT1_MAGIC)
+        sys.SysC.msys_mem_write(ph_addr + MHP1_STREAM_DATA_OFF + 4u64, tbuf)
+        raw_write_u32(ph_addr, MHP1_MAGIC)
+        let rc_ok: u32 = provide { ThTestDyn(sh) } {
+            rt_dispatch_inner(f_addr, wire.HOOK_HUD_PHASE)
+        }
+        assert (rc_ok & wire.OUT_CANCEL_EVENT) != 0u32
+        assert raw_read_u32(ph_addr + MHP1_STREAM_HDR_OFF) == 1u32
+        assert raw_read_u32(ph_addr + MHP1_STREAM_HDR_OFF + 4u64) == 36u32
+        assert !rt_hud_phase_is_tablist_hearts(bh)
+
+        // 3. Outside the phase, OP_UI_TAB_HEARTS_CONTEXT returns [0] and validates out_cap/in_len/out_ptr.
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s0, marrow.OP_UI_TAB_HEARTS_CONTEXT, 0u64, 0u32, out_s, 41u32) == 41i32
+        let tag: [u8; 1] = [9u8]
+        sys.SysC.msys_mem_copy(out_s, mut tag)
+        assert tag[0u64] == 0u8
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s0, marrow.OP_UI_TAB_HEARTS_CONTEXT, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s0, marrow.OP_UI_TAB_HEARTS_CONTEXT, 0u64, 0u32, out_s, 40u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s0, marrow.OP_UI_TAB_HEARTS_CONTEXT, 0u64, 0u32, 0u64, 41u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s0, marrow.OP_UI_TAB_HEARTS_CONTEXT, out_s, 1u32, out_s, 41u32) == abi_vtable.SVC_ERR_BAD_ARG
+    }
+}

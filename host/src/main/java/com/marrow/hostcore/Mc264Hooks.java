@@ -6497,44 +6497,258 @@ public final class Mc264Hooks {
         });
     }
 
-    /** Implements {@link PlayerTabAccess} on {@code PlayerTabOverlay} with zero reflection. */
+    /**
+     * Implements {@link PlayerTabAccess} on {@code PlayerTabOverlay} and installs the
+     * {@code Ui.set_tab_ping_text} (row width + ping icon) and {@code HUD_PHASE_TABLIST_HEARTS}
+     * hooks with zero reflection and no {@code authlib} compile dependency.
+     */
     static byte[] patchPlayerTabAccess(byte[] classBytes, ClassHierarchyResolver resolver) {
         ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
         java.lang.classfile.ClassFile cf = java.lang.classfile.ClassFile.of(
             java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
         java.lang.classfile.ClassModel model = cf.parse(classBytes);
-        if (hasInterface(model, PLAYER_TAB_ACCESS)) {
+        String contentsDesc = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;ILnet/minecraft/world/scores/Scoreboard;Lnet/minecraft/world/scores/Objective;)V";
+        String pingDesc = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIILnet/minecraft/client/multiplayer/PlayerInfo;)V";
+        String heartsDesc = "(IIILjava/util/UUID;Lnet/minecraft/client/gui/GuiGraphicsExtractor;I)V";
+        String uuidDesc = "(Ljava/lang/Object;)Ljava/util/UUID;";
+        boolean needAccess = !hasInterface(model, PLAYER_TAB_ACCESS);
+        boolean needInfos = !hasMethod(model, "marrow$playerInfos", "()Ljava/util/List;");
+        boolean needUuid = !hasMethod(model, "marrow$playerInfoUuid", uuidDesc);
+        boolean needContents = !methodCalls(classBytes, "extractContents", contentsDesc, HUD_PHASES, "tabPingExtraWidth");
+        boolean needPing = !methodCalls(classBytes, "extractPingIcon", pingDesc, HUD_PHASES, "onTabPingIcon");
+        boolean needHearts = !methodCalls(classBytes, "extractTablistHearts", heartsDesc, HUD_PHASES, "onTablistHearts");
+        if (!needAccess && !needInfos && !needUuid && !needContents && !needPing && !needHearts) {
             return null;
         }
         if (!hasMethod(model, "getPlayerInfos", "()Ljava/util/List;")) {
             throw new IllegalArgumentException(
                 "Required PlayerTabOverlay.getPlayerInfos method missing for PlayerTabAccess");
         }
+        if (!hasMethod(model, "extractContents", contentsDesc)
+            || !hasMethod(model, "extractPingIcon", pingDesc)
+            || !hasMethod(model, "extractTablistHearts", heartsDesc)) {
+            throw new IllegalArgumentException(
+                "Required PlayerTabOverlay extractContents/extractPingIcon/extractTablistHearts method missing");
+        }
+        String healthStateInternal = CLS_PLAYER_TAB_OVERLAY + "$HealthState";
         java.lang.constant.ClassDesc cdSelf = java.lang.constant.ClassDesc.ofInternalName(CLS_PLAYER_TAB_OVERLAY);
         java.lang.constant.ClassDesc cdAccess = java.lang.constant.ClassDesc.ofInternalName(PLAYER_TAB_ACCESS);
+        java.lang.constant.ClassDesc cdHudPhases = java.lang.constant.ClassDesc.ofInternalName(HUD_PHASES);
+        java.lang.constant.ClassDesc cdPlayerInfo =
+            java.lang.constant.ClassDesc.ofInternalName("net/minecraft/client/multiplayer/PlayerInfo");
+        java.lang.constant.ClassDesc cdGameProfile =
+            java.lang.constant.ClassDesc.ofInternalName("com/mojang/authlib/GameProfile");
+        java.lang.constant.ClassDesc cdHealthState =
+            java.lang.constant.ClassDesc.ofInternalName(healthStateInternal);
         java.lang.constant.MethodTypeDesc mtdList = java.lang.constant.MethodTypeDesc.ofDescriptor("()Ljava/util/List;");
+        java.lang.constant.MethodTypeDesc mtdUuid = java.lang.constant.MethodTypeDesc.ofDescriptor(uuidDesc);
+        java.lang.constant.MethodTypeDesc mtdExtraWidth = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/client/gui/components/PlayerTabOverlay;Ljava/util/List;)I");
+        java.lang.constant.MethodTypeDesc mtdOnPing = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/client/gui/components/PlayerTabOverlay;Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIILnet/minecraft/client/multiplayer/PlayerInfo;)Z");
+        java.lang.constant.MethodTypeDesc mtdOnHearts = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Ljava/util/UUID;IIIIIZ)Z");
         int pubSynth = java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_SYNTHETIC;
         java.util.List<java.lang.constant.ClassDesc> ifaces = new java.util.ArrayList<>();
         for (java.lang.classfile.constantpool.ClassEntry ie : model.interfaces()) {
             ifaces.add(ie.asSymbol());
         }
-        ifaces.add(cdAccess);
-        return cf.transformClass(model, new java.lang.classfile.ClassTransform() {
+        if (needAccess) {
+            ifaces.add(cdAccess);
+        }
+        int[] widthHits = new int[1];
+        int[] heartsHits = new int[1];
+        byte[] out = cf.transformClass(model, new java.lang.classfile.ClassTransform() {
             @Override
             public void accept(java.lang.classfile.ClassBuilder cb, java.lang.classfile.ClassElement ce) {
-                if (ce instanceof java.lang.classfile.Interfaces) {
+                if (needAccess && ce instanceof java.lang.classfile.Interfaces) {
                     return;
+                }
+                if (ce instanceof java.lang.classfile.MethodModel mm) {
+                    String mn = mm.methodName().stringValue();
+                    String md = mm.methodType().stringValue();
+                    if (needContents && "extractContents".equals(mn) && contentsDesc.equals(md)) {
+                        cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode(
+                            new java.lang.classfile.CodeTransform() {
+                                private boolean sawGetInfos;
+                                private int infosSlot = -1;
+
+                                @Override
+                                public void accept(java.lang.classfile.CodeBuilder c, java.lang.classfile.CodeElement e) {
+                                    if (sawGetInfos && e instanceof java.lang.classfile.Instruction) {
+                                        sawGetInfos = false;
+                                        if (e instanceof java.lang.classfile.instruction.StoreInstruction si
+                                            && si.typeKind() == java.lang.classfile.TypeKind.REFERENCE) {
+                                            infosSlot = si.slot();
+                                        }
+                                    }
+                                    if (infosSlot < 0
+                                        && e instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                                        && CLS_PLAYER_TAB_OVERLAY.equals(ii.owner().asInternalName())
+                                        && "getPlayerInfos".equals(ii.name().stringValue())
+                                        && "()Ljava/util/List;".equals(ii.type().stringValue())) {
+                                        sawGetInfos = true;
+                                    }
+                                    c.with(e);
+                                    if (e instanceof java.lang.classfile.instruction.ConstantInstruction.ArgumentConstantInstruction ci
+                                        && ci.opcode() == java.lang.classfile.Opcode.BIPUSH
+                                        && ci.constantValue() instanceof Integer iv
+                                        && iv.intValue() == 13) {
+                                        if (infosSlot < 0) {
+                                            throw new IllegalArgumentException(
+                                                "PlayerTabOverlay.extractContents playerInfos local not found before ping width 13");
+                                        }
+                                        c.aload(0)
+                                            .aload(infosSlot)
+                                            .invokestatic(cdHudPhases, "tabPingExtraWidth", mtdExtraWidth)
+                                            .iadd();
+                                        widthHits[0]++;
+                                    }
+                                }
+                            }));
+                        return;
+                    }
+                    if (needPing && "extractPingIcon".equals(mn) && pingDesc.equals(md)) {
+                        cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode(
+                            new java.lang.classfile.CodeTransform() {
+                                @Override
+                                public void atStart(java.lang.classfile.CodeBuilder c) {
+                                    java.lang.classfile.Label cont = c.newLabel();
+                                    c.aload(0)
+                                        .aload(1)
+                                        .iload(2)
+                                        .iload(3)
+                                        .iload(4)
+                                        .aload(5)
+                                        .invokestatic(cdHudPhases, "onTabPingIcon", mtdOnPing)
+                                        .ifeq(cont)
+                                        .return_()
+                                        .labelBinding(cont);
+                                }
+
+                                @Override
+                                public void accept(java.lang.classfile.CodeBuilder c, java.lang.classfile.CodeElement e) {
+                                    c.with(e);
+                                }
+                            }));
+                        return;
+                    }
+                    if (needHearts && "extractTablistHearts".equals(mn) && heartsDesc.equals(md)) {
+                        cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode(
+                            new java.lang.classfile.CodeTransform() {
+                                private boolean sawHealthCast;
+                                private int healthSlot = -1;
+                                private boolean sawIsBlinking;
+
+                                @Override
+                                public void accept(java.lang.classfile.CodeBuilder c, java.lang.classfile.CodeElement e) {
+                                    boolean injectAfter = false;
+                                    int blinkSlot = -1;
+                                    if (e instanceof java.lang.classfile.Instruction) {
+                                        if (sawHealthCast) {
+                                            sawHealthCast = false;
+                                            if (e instanceof java.lang.classfile.instruction.StoreInstruction si
+                                                && si.typeKind() == java.lang.classfile.TypeKind.REFERENCE) {
+                                                healthSlot = si.slot();
+                                            }
+                                        }
+                                        if (sawIsBlinking) {
+                                            sawIsBlinking = false;
+                                            if (e instanceof java.lang.classfile.instruction.StoreInstruction si
+                                                && si.typeKind() == java.lang.classfile.TypeKind.INT) {
+                                                blinkSlot = si.slot();
+                                                injectAfter = true;
+                                            }
+                                        }
+                                        if (healthSlot < 0
+                                            && e instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+                                            && tci.opcode() == java.lang.classfile.Opcode.CHECKCAST
+                                            && healthStateInternal.equals(tci.type().asInternalName())) {
+                                            sawHealthCast = true;
+                                        }
+                                        if (e instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                                            && healthStateInternal.equals(ii.owner().asInternalName())
+                                            && "isBlinking".equals(ii.name().stringValue())
+                                            && "(J)Z".equals(ii.type().stringValue())) {
+                                            sawIsBlinking = true;
+                                        }
+                                    }
+                                    c.with(e);
+                                    if (injectAfter) {
+                                        if (healthSlot < 0) {
+                                            throw new IllegalArgumentException(
+                                                "PlayerTabOverlay.extractTablistHearts HealthState local not found");
+                                        }
+                                        java.lang.classfile.Label cont = c.newLabel();
+                                        c.aload(5)
+                                            .aload(4)
+                                            .iload(2)
+                                            .iload(1)
+                                            .iload(3)
+                                            .iload(2)
+                                            .isub()
+                                            .iload(6)
+                                            .aload(healthSlot)
+                                            .invokevirtual(cdHealthState, "displayedValue",
+                                                java.lang.constant.MethodTypeDesc.ofDescriptor("()I"))
+                                            .iload(blinkSlot)
+                                            .invokestatic(cdHudPhases, "onTablistHearts", mtdOnHearts)
+                                            .ifeq(cont)
+                                            .return_()
+                                            .labelBinding(cont);
+                                        heartsHits[0]++;
+                                    }
+                                }
+                            }));
+                        return;
+                    }
                 }
                 cb.with(ce);
             }
 
             @Override
             public void atEnd(java.lang.classfile.ClassBuilder cb) {
-                cb.withInterfaceSymbols(ifaces);
-                cb.withMethodBody("marrow$playerInfos", mtdList, pubSynth,
-                    c -> c.aload(0).invokevirtual(cdSelf, "getPlayerInfos", mtdList).areturn());
+                if (needAccess) {
+                    cb.withInterfaceSymbols(ifaces);
+                }
+                if (needInfos) {
+                    cb.withMethodBody("marrow$playerInfos", mtdList, pubSynth,
+                        c -> c.aload(0).invokevirtual(cdSelf, "getPlayerInfos", mtdList).areturn());
+                }
+                if (needUuid) {
+                    cb.withMethodBody("marrow$playerInfoUuid", mtdUuid, pubSynth, c -> {
+                        java.lang.classfile.Label popNull = c.newLabel();
+                        java.lang.classfile.Label retNull = c.newLabel();
+                        c.aload(1)
+                            .instanceOf(cdPlayerInfo)
+                            .ifeq(retNull)
+                            .aload(1)
+                            .checkcast(cdPlayerInfo)
+                            .invokevirtual(cdPlayerInfo, "getProfile",
+                                java.lang.constant.MethodTypeDesc.ofDescriptor("()Lcom/mojang/authlib/GameProfile;"))
+                            .dup()
+                            .ifnull(popNull)
+                            .invokevirtual(cdGameProfile, "id",
+                                java.lang.constant.MethodTypeDesc.ofDescriptor("()Ljava/util/UUID;"))
+                            .areturn()
+                            .labelBinding(popNull)
+                            .pop()
+                            .labelBinding(retNull)
+                            .aconst_null()
+                            .areturn();
+                    });
+                }
             }
         });
+        if (needContents && widthHits[0] != 1) {
+            throw new IllegalArgumentException(
+                "Expected exactly 1 ping-width bipush 13 in PlayerTabOverlay.extractContents, found " + widthHits[0]);
+        }
+        if (needHearts && heartsHits[0] != 1) {
+            throw new IllegalArgumentException(
+                "Expected exactly 1 HealthState.isBlinking store in PlayerTabOverlay.extractTablistHearts, found " + heartsHits[0]);
+        }
+        return out;
     }
 
     /**

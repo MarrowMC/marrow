@@ -61,6 +61,8 @@ test "hud_phase_codecs_roundtrip_validation_and_zero_alloc" {
     let cbuf: [u8; 56] = [0u8; 56]
     assert encode_hud_phase_context(mut cbuf, hud_phase_context_empty(HUD_PHASE_CONTAINER_WIDGETS))
     assert decode_hud_phase_context(cbuf) == .Some(hud_phase_context_empty(HUD_PHASE_CONTAINER_WIDGETS))
+    assert encode_hud_phase_context(mut cbuf, hud_phase_context_empty(HUD_PHASE_TABLIST_HEARTS))
+    assert decode_hud_phase_context(cbuf) == .Some(hud_phase_context_empty(HUD_PHASE_TABLIST_HEARTS))
     assert !encode_hud_phase_context(mut cbuf, hud_phase_context_empty(HUD_PHASE_COUNT))
     let bad_c: HudPhaseContext = hud_phase_context_empty(HUD_PHASE_POST_FOOD)
     bad_c.flags = 0x80u8
@@ -1194,5 +1196,79 @@ test "issue_1366_ui_show_toast_validation_and_sim_host_parity" {
     })
     provide { SimHost(s) } {
         assert !Ui.show_toast(5u64, "Denied", "", TOAST_FLAG_NONE)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hp_t_tab_hearts_zero_alloc() -> bool {
+    let tc: TabHeartsContext = TabHeartsContext {
+        uuid_hi: 0xDEAD_BEEF_0102_0304u64,
+        uuid_lo: 0xCAFE_BABE_1112_1314u64,
+        x: 120i32,
+        y: 19i32,
+        width: 90i32,
+        score: 17i32,
+        display_score: 20i32,
+        flags: (HUD_PHASE_FLAG_BLINKING | HUD_PHASE_FLAG_HARDCORE).to_u32(),
+    }
+    let buf: [u8; 40] = [0u8; 40]
+    if !encode_tab_hearts_context(mut buf, tc) {
+        return false
+    }
+    decode_tab_hearts_context(buf) == .Some(tc)
+}
+
+test "issue_1361_tab_hearts_context_codec_and_sim_host" {
+    assert HUD_PHASE_TABLIST_HEARTS == 16u8 && HUD_PHASE_COUNT == 17u8
+    assert TAB_HEARTS_CONTEXT_WIRE_BYTES == 40u64
+    assert hp_t_tab_hearts_zero_alloc()
+
+    let buf: [u8; 40] = [0u8; 40]
+    let neg_w: TabHeartsContext = tab_hearts_context_empty()
+    neg_w.width = -1i32
+    assert !encode_tab_hearts_context(mut buf, neg_w)
+    let bad_f: TabHeartsContext = tab_hearts_context_empty()
+    bad_f.flags = 0x4u32
+    assert !encode_tab_hearts_context(mut buf, bad_f)
+    let short_b: [u8; 39] = [0u8; 39]
+    assert !encode_tab_hearts_context(mut short_b, tab_hearts_context_empty())
+    assert decode_tab_hearts_context(short_b) is .None
+
+    let neg_score: TabHeartsContext = tab_hearts_context_empty()
+    neg_score.score = -5i32
+    neg_score.display_score = -2i32
+    assert encode_tab_hearts_context(mut buf, neg_score)
+    assert decode_tab_hearts_context(buf) == .Some(neg_score)
+    wire.put_i32_le(mut buf, 24u64, -1i32)
+    assert decode_tab_hearts_context(buf) is .None
+    wire.put_i32_le(mut buf, 24u64, 90i32)
+    wire.put_u32_le(mut buf, 36u64, 0x80u32)
+    assert decode_tab_hearts_context(buf) is .None
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    provide { SimHost(s) } {
+        assert Ui.tab_hearts_context() is .None
+    }
+    let tc: TabHeartsContext = TabHeartsContext {
+        uuid_hi: 11u64, uuid_lo: 22u64, x: 50i32, y: 10i32, width: 90i32,
+        score: 14i32, display_score: 18i32, flags: HUD_PHASE_FLAG_BLINKING.to_u32(),
+    }
+    sim_set_tab_hearts_context(s, .Some(tc))
+    provide { SimHost(s) } {
+        assert Ui.tab_hearts_context() == .Some(tc)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = 0u64
+    })
+    provide { SimHost(s) } {
+        assert Ui.tab_hearts_context() is .None
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = abi_vtable.SVC_BIT_UI
+    })
+    sim_clear_client_hud(s)
+    provide { SimHost(s) } {
+        assert Ui.tab_hearts_context() is .None
     }
 }

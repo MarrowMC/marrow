@@ -46,6 +46,10 @@ pub const MHP1_STREAM_HDR_OFF: u64 = 64u64
 pub const MHP1_STREAM_DATA_OFF: u64 = 80u64
 /// Maximum byte capacity of packed `MHP_CMD_*` records per `HOOK_HUD_PHASE` dispatch.
 pub const MHP1_STREAM_CAP: u64 = HUD_PHASE_REGION_BYTES - MHP1_STREAM_DATA_OFF
+/// Little-endian magic `"MHT1"` (`0x3154484D`) staging a 40-byte `TabHeartsContext` at `MHP1_STREAM_DATA_OFF` before `HUD_PHASE_TABLIST_HEARTS`.
+pub const MHT1_MAGIC: u32 = 0x3154_484Du32
+/// Total byte size of the staged `MHT1` header and `TabHeartsContext` payload (`4 + 40`).
+pub const MHT1_WIRE_BYTES: u64 = 44u64
 /// Common header byte size of every `MHP_CMD_*` record (`kind: u8, flags: u8, pad: u16, rec_len: u32`).
 pub const MHP_CMD_HDR_BYTES: u64 = 8u64
 /// Maximum nested scissor depth per mod slot inside a single `HOOK_HUD_PHASE` dispatch.
@@ -113,6 +117,8 @@ pub struct HudPhaseState {
     pub phase_len: u64
     /// Active `HudPhaseContext` strictly while dispatching `HOOK_HUD_PHASE`.
     pub current_ctx: Option<marrow.HudPhaseContext>
+    /// Active `TabHeartsContext` strictly while dispatching `HUD_PHASE_TABLIST_HEARTS`.
+    pub current_tab_hearts: Option<marrow.TabHeartsContext>
     /// Bytes appended into `MHP1` stream data during the active `HOOK_HUD_PHASE`.
     pub stream_bytes: u64
     /// Number of `MHP_CMD_*` records appended during the active `HOOK_HUD_PHASE`.
@@ -129,6 +135,8 @@ pub struct HudPhaseState {
     pub slot_saved_count: u32
     /// Saved `stream_dropped` before the currently executing mod slot (for trap rollback).
     pub slot_saved_dropped: u32
+    /// Saved `OUT_CANCEL_EVENT` state before the currently executing mod slot (for trap rollback).
+    pub slot_saved_cancel: bool
     /// Per-mod-slot `HUD_SUPPRESS_*` bitmasks (heap-backed, indexed by `mod_slot` in `0..1024`).
     pub slot_suppress: Vec<u32>
     /// Per-mod-slot `HUD_INSET_BOSSBAR_TOP` offsets (`0..=2048`).
@@ -171,6 +179,7 @@ pub fn hud_phase_state_new() -> HudPhaseState {
         phase_addr: 0u64,
         phase_len: 0u64,
         current_ctx: .None,
+        current_tab_hearts: .None,
         stream_bytes: 0u64,
         stream_count: 0u32,
         stream_dropped: 0u32,
@@ -179,6 +188,7 @@ pub fn hud_phase_state_new() -> HudPhaseState {
         slot_saved_bytes: 0u64,
         slot_saved_count: 0u32,
         slot_saved_dropped: 0u32,
+        slot_saved_cancel: false,
         slot_suppress: Vec.filled<u32>(MAX_MOD_SLOTS.to_u64(), 0u32),
         slot_inset_bossbar: Vec.filled<i32>(MAX_MOD_SLOTS.to_u64(), 0i32),
         slot_inset_effects: Vec.filled<i32>(MAX_MOD_SLOTS.to_u64(), 0i32),
@@ -613,6 +623,8 @@ pub fn rt_begin_hud_phase() -> Option<marrow.HudPhaseContext> needs { sys.SysC, 
     b_sl[0u64].hud_phase.slot_saved_bytes = 0u64
     b_sl[0u64].hud_phase.slot_saved_count = 0u32
     b_sl[0u64].hud_phase.slot_saved_dropped = 0u32
+    b_sl[0u64].hud_phase.slot_saved_cancel = false
+    b_sl[0u64].hud_phase.current_tab_hearts = .None
     let addr: u64 = b_sl[0u64].hud_phase.phase_addr
     let cap: u64 = b_sl[0u64].hud_phase.phase_len
     if addr == 0u64 || cap < HUD_PHASE_REGION_BYTES {
@@ -627,6 +639,17 @@ pub fn rt_begin_hud_phase() -> Option<marrow.HudPhaseContext> needs { sys.SysC, 
     }
     let ctx_opt: Option<marrow.HudPhaseContext> = marrow.decode_hud_phase_context(hdr[MHP1_CTX_OFF..64u64])
     b_sl[0u64].hud_phase.current_ctx = ctx_opt
+    if ctx_opt is .Some(pc) {
+        if pc.phase == marrow.HUD_PHASE_TABLIST_HEARTS {
+            let th_buf: [u8; 44] = [0u8; 44]
+            sys.SysC.msys_mem_copy(addr + MHP1_STREAM_DATA_OFF, mut th_buf)
+            if wire.get_u32_le(th_buf, 0u64) == MHT1_MAGIC {
+                b_sl[0u64].hud_phase.current_tab_hearts = marrow.decode_tab_hearts_context(th_buf[4u64..MHT1_WIRE_BYTES])
+                let zero_th: [u8; 44] = [0u8; 44]
+                sys.SysC.msys_mem_write(addr + MHP1_STREAM_DATA_OFF, zero_th)
+            }
+        }
+    }
     let zero_hdr: [u8; 16] = [0u8; 16]
     sys.SysC.msys_mem_write(addr + MHP1_STREAM_HDR_OFF, zero_hdr)
     ctx_opt
@@ -653,6 +676,8 @@ pub fn rt_end_hud_phase() needs { sys.SysC, RtC } {
         raw_write_u32(addr, 0u32)
     }
     b_sl[0u64].hud_phase.current_ctx = .None
+    b_sl[0u64].hud_phase.current_tab_hearts = .None
+    b_sl[0u64].hud_phase.slot_saved_cancel = false
     b_sl[0u64].hud_phase.slot_clip_depth = 0u32
     b_sl[0u64].hud_phase.slot_pose_depth = 0u32
     rt_hud_ctrl_flush(mut b_sl[0u64])
@@ -670,6 +695,7 @@ pub fn rt_hud_phase_enter_slot() needs { RtC } {
     b_sl[0u64].hud_phase.slot_saved_bytes = b_sl[0u64].hud_phase.stream_bytes
     b_sl[0u64].hud_phase.slot_saved_count = b_sl[0u64].hud_phase.stream_count
     b_sl[0u64].hud_phase.slot_saved_dropped = b_sl[0u64].hud_phase.stream_dropped
+    b_sl[0u64].hud_phase.slot_saved_cancel = (b_sl[0u64].out_flags & wire.OUT_CANCEL_EVENT) != 0u32
     b_sl[0u64].hud_phase.slot_clip_depth = 0u32
     b_sl[0u64].hud_phase.slot_pose_depth = 0u32
 }
@@ -687,6 +713,12 @@ pub fn rt_hud_phase_leave_slot(trapped: bool) needs { sys.SysC, RtC } {
         b_sl[0u64].hud_phase.stream_bytes = b_sl[0u64].hud_phase.slot_saved_bytes
         b_sl[0u64].hud_phase.stream_count = b_sl[0u64].hud_phase.slot_saved_count
         b_sl[0u64].hud_phase.stream_dropped = b_sl[0u64].hud_phase.slot_saved_dropped
+        if !b_sl[0u64].hud_phase.slot_saved_cancel {
+            b_sl[0u64].out_flags = b_sl[0u64].out_flags & (~wire.OUT_CANCEL_EVENT)
+            if b_sl[0u64].frame_addr == 0u64 {
+                b_sl[0u64].sim.event_cancelled = false
+            }
+        }
         b_sl[0u64].hud_phase.slot_clip_depth = 0u32
         b_sl[0u64].hud_phase.slot_pose_depth = 0u32
         return
@@ -710,6 +742,22 @@ pub fn rt_hud_phase_is_active(bh: u64) -> bool {
     let active: bool = b_sl[0u64].hud_phase.current_ctx.is_some()
     rt_box_put<HostBridge>(bh, move b_bx)
     active
+}
+
+/// Returns `true` when `bh` is currently executing inside `HUD_PHASE_TABLIST_HEARTS`.
+@budget(max_heap_allocs: 0)
+pub fn rt_hud_phase_is_tablist_hearts(bh: u64) -> bool {
+    if bh == 0u64 {
+        return false
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let is_th: bool = match b_sl[0u64].hud_phase.current_ctx {
+        .Some(pc) => pc.phase == marrow.HUD_PHASE_TABLIST_HEARTS,
+        .None => false,
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+    is_th
 }
 
 @budget(max_heap_allocs: 0)
@@ -1245,6 +1293,24 @@ pub fn svc_dispatch_ui_hud_phase(
         }
         if ctx_opt is .Some(pc) {
             if marrow.encode_hud_phase_context(mut out_buf[1u64..57u64], pc) {
+                out_buf[0u64] = 1u8
+            }
+        }
+        svc_reply_bytes(out_ptr, out_cap, out_buf)
+    } else if op == marrow.OP_UI_TAB_HEARTS_CONTEXT {
+        if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 41u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let out_buf: [u8; 41] = [0u8; 41]
+        let ctx_opt: Option<marrow.TabHeartsContext> = if b_sl[0u64].hud_phase.current_ctx.is_some() {
+            b_sl[0u64].hud_phase.current_tab_hearts
+        } else if b_sl[0u64].frame_addr == 0u64 {
+            b_sl[0u64].sim.tab_hearts_ctx
+        } else {
+            .None
+        }
+        if ctx_opt is .Some(tc) {
+            if marrow.encode_tab_hearts_context(mut out_buf[1u64..41u64], tc) {
                 out_buf[0u64] = 1u8
             }
         }

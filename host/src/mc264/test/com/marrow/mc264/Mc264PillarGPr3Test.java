@@ -125,7 +125,8 @@ public final class Mc264PillarGPr3Test {
         // Pure constant & codec checks (always run on compile-only CP).
         checkEq(1 << 10, MenuScreenCodec.SCREEN_FLAG_INVENTORY_SCREEN, "SCREEN_FLAG_INVENTORY_SCREEN");
         checkEq(15, HudPhaseCodec.PHASE_CONTAINER_WIDGETS, "PHASE_CONTAINER_WIDGETS");
-        checkEq(16, HudPhaseCodec.PHASE_COUNT, "PHASE_COUNT");
+        checkEq(16, HudPhaseCodec.PHASE_TABLIST_HEARTS, "PHASE_TABLIST_HEARTS");
+        checkEq(17, HudPhaseCodec.PHASE_COUNT, "PHASE_COUNT");
         checkEq(16, HostQueryCodec.MENU_SLOT_META_EX_BYTES, "MENU_SLOT_META_EX_BYTES");
         checkEq(24, HostQueryCodec.SERVER_MENU_INFO_BYTES, "SERVER_MENU_INFO_BYTES");
         checkEq(32, HostQueryCodec.SERVER_MENU_SLOT_BYTES, "SERVER_MENU_SLOT_BYTES");

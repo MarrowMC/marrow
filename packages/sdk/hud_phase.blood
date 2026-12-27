@@ -198,8 +198,10 @@ pub const HUD_PHASE_PRE_DEBUG: u8 = 13u8
 pub const HUD_PHASE_POST_DEBUG: u8 = 14u8
 /// End of `AbstractContainerScreen.extractContents` (after background, widgets, labels, and slots; strictly before carried item and vanilla tooltips, including while F1 `hudHidden` is true). `x`/`y` hold `leftPos`/`topPos`.
 pub const HUD_PHASE_CONTAINER_WIDGETS: u8 = 15u8
-/// Total number of defined `HUD_PHASE_*` discriminants (`0..15`).
-pub const HUD_PHASE_COUNT: u8 = 16u8
+/// Inside `PlayerTabOverlay.extractTablistHearts`, after vanilla updates the player's `HealthState` and before vanilla draws hearts or the numeric HP fallback. Read the player UUID, column width, and scores via `Ui.tab_hearts_context()`, draw with `Ui.*`, and call `Core.cancel_event()` (requires `.Hud`) to skip vanilla's drawing for that row.
+pub const HUD_PHASE_TABLIST_HEARTS: u8 = 16u8
+/// Total number of defined `HUD_PHASE_*` discriminants (`0..16`).
+pub const HUD_PHASE_COUNT: u8 = 17u8
 
 /// `HudPhaseContext.flags` bit: vanilla health bar is in its damage/heal blink state.
 pub const HUD_PHASE_FLAG_BLINKING: u8 = 1u8 << 0u8
@@ -218,7 +220,7 @@ pub const HUD_PHASE_CONTEXT_WIRE_BYTES: u64 = 56u64
 /// onto Minecraft's `GuiGraphicsExtractor` at the active phase stratum.
 @derive(Copy, Eq)
 pub struct HudPhaseContext {
-    /// Active `HUD_PHASE_*` discriminant (`0..14`).
+    /// Active `HUD_PHASE_*` discriminant (`0..16`).
     pub phase: u8
     /// Bitmask of `HUD_PHASE_FLAG_*` bits.
     pub flags: u8
@@ -334,6 +336,90 @@ pub fn decode_hud_phase_context(src: [u8]) -> Option<HudPhaseContext> {
         vehicle_max_hearts: wire.get_i32_le(src, 44u64)
         max_health: mh
         partial_tick: pt
+    })
+}
+
+/// Fixed little-endian wire byte length of `TabHeartsContext`.
+pub const TAB_HEARTS_CONTEXT_WIRE_BYTES: u64 = 40u64
+
+/// Active `PlayerTabOverlay.extractTablistHearts` row metadata returned by `Ui.tab_hearts_context`
+/// during `HUD_PHASE_TABLIST_HEARTS`.
+@derive(Copy, Eq)
+pub struct TabHeartsContext {
+    /// Most-significant 64 bits of the listed player's UUID.
+    pub uuid_hi: u64
+    /// Least-significant 64 bits of the listed player's UUID.
+    pub uuid_lo: u64
+    /// Left X of the row's score/hearts column in logical GUI pixels.
+    pub x: i32
+    /// Top Y of the row in logical GUI pixels.
+    pub y: i32
+    /// Width of the row's score/hearts column in logical GUI pixels (`>= 0`, normally `90`).
+    pub width: i32
+    /// Raw scoreboard score passed to `PlayerTabOverlay.extractTablistHearts` (half-hearts).
+    pub score: i32
+    /// Vanilla trailing `HealthState.displayedValue()` (half-hearts).
+    pub display_score: i32
+    /// Bitmask of `HUD_PHASE_FLAG_*` bits (`HUD_PHASE_FLAG_BLINKING`, `HUD_PHASE_FLAG_HARDCORE`).
+    pub flags: u32
+}
+
+/// Returns a zeroed `TabHeartsContext`.
+pub fn tab_hearts_context_empty() -> TabHeartsContext {
+    TabHeartsContext {
+        uuid_hi: 0u64
+        uuid_lo: 0u64
+        x: 0i32
+        y: 0i32
+        width: 0i32
+        score: 0i32
+        display_score: 0i32
+        flags: 0u32
+    }
+}
+
+/// Encodes `ctx` into `out[0..40]` in canonical little-endian wire layout.
+/// Returns `false` when `out` is shorter than `40` bytes, `width < 0`, or unknown `flags` bits are set.
+@budget(max_heap_allocs: 0)
+pub fn encode_tab_hearts_context(mut out: [u8], ctx: TabHeartsContext) -> bool {
+    if out.len() < TAB_HEARTS_CONTEXT_WIRE_BYTES
+        || ctx.width < 0i32
+        || (ctx.flags & (~HUD_PHASE_FLAG_MASK.to_u32())) != 0u32
+    {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, ctx.uuid_hi)
+    wire.put_u64_le(mut out, 8u64, ctx.uuid_lo)
+    wire.put_i32_le(mut out, 16u64, ctx.x)
+    wire.put_i32_le(mut out, 20u64, ctx.y)
+    wire.put_i32_le(mut out, 24u64, ctx.width)
+    wire.put_i32_le(mut out, 28u64, ctx.score)
+    wire.put_i32_le(mut out, 32u64, ctx.display_score)
+    wire.put_u32_le(mut out, 36u64, ctx.flags)
+    true
+}
+
+/// Decodes a 40-byte little-endian `TabHeartsContext`, returning `.None` on short input,
+/// negative `width`, or unknown `flags` bits.
+@budget(max_heap_allocs: 0)
+pub fn decode_tab_hearts_context(src: [u8]) -> Option<TabHeartsContext> {
+    if src.len() < TAB_HEARTS_CONTEXT_WIRE_BYTES {
+        return .None
+    }
+    let width: i32 = wire.get_i32_le(src, 24u64)
+    let flags: u32 = wire.get_u32_le(src, 36u64)
+    if width < 0i32 || (flags & (~HUD_PHASE_FLAG_MASK.to_u32())) != 0u32 {
+        return .None
+    }
+    .Some(TabHeartsContext {
+        uuid_hi: wire.get_u64_le(src, 0u64)
+        uuid_lo: wire.get_u64_le(src, 8u64)
+        x: wire.get_i32_le(src, 16u64)
+        y: wire.get_i32_le(src, 20u64)
+        width
+        score: wire.get_i32_le(src, 28u64)
+        display_score: wire.get_i32_le(src, 32u64)
+        flags
     })
 }
 

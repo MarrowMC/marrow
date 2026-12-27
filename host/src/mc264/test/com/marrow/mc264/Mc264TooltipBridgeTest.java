@@ -243,6 +243,7 @@ public final class Mc264TooltipBridgeTest {
             runTitleStateChecks(ct);
             runClientMessageKeyPureChecks();
             runHideSidebarCharsChecks();
+            runTabPingTextChecks();
             runScoreboardChecks(ct);
             runClientOptionChecks(ct);
             runPlayerSkinChecks(ct);
@@ -550,6 +551,120 @@ public final class Mc264TooltipBridgeTest {
                 check(hasCase55, "msgkey: Mc264ItemComponents.handle switches on OP_CLIENT_MESSAGE_KEY (55)");
             } catch (java.io.IOException ioe) {
                 throw new AssertionError("msgkey: failed reading Mc264ItemComponents.class", ioe);
+            }
+        }
+
+        private static void runTabPingTextChecks() {
+            Mc264ClientText tab = new Mc264ClientText(null, null);
+            int op = HostQueryCodec.OP_SET_TAB_PING_TEXT;
+            int hdr = HostQueryCodec.SET_TAB_PING_TEXT_REQ_HDR_BYTES;
+            byte[] out = new byte[1];
+            byte[] req = new byte[hdr];
+            checkEq(56, op, "tab-ping: OP_SET_TAB_PING_TEXT == 56");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, tab.handle(op, null, out), "tab-ping: reject null in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, tab.handle(op, req, null), "tab-ping: reject null out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, tab.handle(op, new byte[hdr - 1], out), "tab-ping: reject short in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, tab.handle(op, new byte[hdr + 33], out), "tab-ping: reject >32B text");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, tab.handle(op, req, new byte[0]), "tab-ping: reject short out");
+            byte[] badFlags = new byte[hdr];
+            badFlags[24] = 2;
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, tab.handle(op, badFlags, out), "tab-ping: reject unknown flags");
+            byte[] badUtf8 = new byte[hdr + 1];
+            badUtf8[hdr] = (byte) 0xFF;
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, tab.handle(op, badUtf8, out), "tab-ping: reject bad utf8");
+            byte[] badSlot = new byte[hdr];
+            badSlot[0] = (byte) 0xFF;
+            badSlot[1] = (byte) 0xFF;
+            badSlot[2] = (byte) 0xFF;
+            badSlot[3] = (byte) 0xFF;
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, tab.handle(op, badSlot, out), "tab-ping: reject negative slot");
+
+            // Strict UTF-8 + control character checks.
+            checkEq("", Mc264ClientText.decodeValidTabPingText(new byte[0], 0, 0), "tab-ping: empty ok");
+            checkEq("42ms", Mc264ClientText.decodeValidTabPingText("42ms".getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, 4), "tab-ping: ascii ok");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { 0x00 }, 0, 1) == null, "tab-ping: NUL rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { 0x0A }, 0, 1) == null, "tab-ping: LF rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { 0x0D }, 0, 1) == null, "tab-ping: CR rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { 0x1F }, 0, 1) == null, "tab-ping: C0 rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { 0x7F }, 0, 1) == null, "tab-ping: DEL rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { (byte) 0xC2, (byte) 0x80 }, 0, 2) == null, "tab-ping: C1 0x80 rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { (byte) 0xC2, (byte) 0x9F }, 0, 2) == null, "tab-ping: C1 0x9F rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { (byte) 0xC0, (byte) 0xAF }, 0, 2) == null, "tab-ping: overlong 2B rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { (byte) 0xE0, (byte) 0x80, (byte) 0xAF }, 0, 3) == null, "tab-ping: overlong 3B rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { (byte) 0xED, (byte) 0xA0, (byte) 0x80 }, 0, 3) == null, "tab-ping: surrogate rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { (byte) 0xF4, (byte) 0x90, (byte) 0x80, (byte) 0x80 }, 0, 4) == null, "tab-ping: >U+10FFFF rejected");
+            check(Mc264ClientText.decodeValidTabPingText(new byte[] { (byte) 0xC3 }, 0, 1) == null, "tab-ping: truncated rejected");
+            check(!Mc264ClientText.isValidTabPingText("\uD800"), "tab-ping: unpaired high surrogate rejected");
+            check(!Mc264ClientText.isValidTabPingText("\uDC00"), "tab-ping: unpaired low surrogate rejected");
+            String ok32 = "0123456789abcdef0123456789abcdef";
+            check(Mc264ClientText.isValidTabPingText(ok32), "tab-ping: 32B ok");
+            check(!Mc264ClientText.isValidTabPingText(ok32 + "x"), "tab-ping: 33B rejected");
+
+            // Per-slot ownership, highest slot wins, identical update no-op, remove, and 256 cap.
+            check(!tab.hasTabPingText(), "tab-ping: initially empty");
+            check(!tab.setTabPingText(-1, 1L, 2L, "1ms", -1, 0), "tab-ping: neg slot");
+            check(!tab.setTabPingText(com.marrow.hostcore.ClientMediaCodec.MAX_MOD_SLOTS, 1L, 2L, "1ms", -1, 0), "tab-ping: oob slot");
+            check(!tab.setTabPingText(1, 1L, 2L, "1ms", -1, 2), "tab-ping: bad flag");
+            check(tab.setTabPingText(1, 10L, 20L, "42ms", 0x55FF55FF, HostQueryCodec.TAB_PING_FLAG_NONE), "tab-ping: slot 1 set");
+            Mc264ClientText.TabPingEntry e1 = tab.lookupTabPingText(10L, 20L);
+            check(e1 != null && "42ms".equals(e1.text()), "tab-ping: slot 1 lookup");
+            check(tab.setTabPingText(1, 10L, 20L, "42ms", 0x55FF55FF, HostQueryCodec.TAB_PING_FLAG_NONE), "tab-ping: identical update");
+            check(tab.lookupTabPingText(10L, 20L) == e1, "tab-ping: identical update reuses entry");
+            check(tab.setTabPingText(5, 10L, 20L, "99ms", 0xFF5555FF, HostQueryCodec.TAB_PING_FLAG_KEEP_BARS), "tab-ping: slot 5 set");
+            checkEq("99ms", tab.lookupTabPingText(10L, 20L).text(), "tab-ping: higher slot wins");
+            check(tab.setTabPingText(1, 10L, 20L, "40ms", 0x55FF55FF, 0), "tab-ping: lower slot update");
+            checkEq("99ms", tab.lookupTabPingText(10L, 20L).text(), "tab-ping: higher slot still wins");
+            tab.clearTabPingTextForSlot(5);
+            checkEq("40ms", tab.lookupTabPingText(10L, 20L).text(), "tab-ping: clearing slot 5 reveals slot 1");
+            check(tab.setTabPingText(1, 10L, 20L, "", 0, 0), "tab-ping: empty removes");
+            check(!tab.hasTabPingText() && tab.lookupTabPingText(10L, 20L) == null, "tab-ping: removed");
+            for (int i = 0; i < HostQueryCodec.TAB_PING_TEXT_MAX_ENTRIES; i++) {
+                check(tab.setTabPingText(1, 0xAAL, i, "1ms", -1, 0), "tab-ping: fill " + i);
+            }
+            check(tab.setTabPingText(1, 0xAAL, 0, ok32, -1, 1), "tab-ping: update when full");
+            check(!tab.setTabPingText(1, 0xAAL, 999, "1ms", -1, 0), "tab-ping: 257th rejected");
+            check(tab.setTabPingText(1, 0xAAL, 0, "", 0, 0), "tab-ping: remove when full");
+            check(tab.setTabPingText(1, 0xAAL, 999, "2ms", -1, 0), "tab-ping: insert after remove");
+            tab.clearTabPingText();
+            check(!tab.hasTabPingText(), "tab-ping: clearTabPingText empties");
+
+            // Layout math & overflow safety & inactive fast paths.
+            checkEq(13, Mc264HudPhases.tabPingColumnWidth(6, false), "tab-ping: narrow keeps vanilla 13");
+            checkEq(28, Mc264HudPhases.tabPingColumnWidth(24, false), "tab-ping: 24px replace -> 28");
+            checkEq(40, Mc264HudPhases.tabPingColumnWidth(24, true), "tab-ping: 24px keep bars -> 40");
+            checkEq(0, Mc264HudPhases.tabPingExtraWidthFor(13), "tab-ping: extra 0");
+            checkEq(15, Mc264HudPhases.tabPingExtraWidthFor(28), "tab-ping: extra 15");
+            checkEq(27, Mc264HudPhases.tabPingExtraWidthFor(40), "tab-ping: extra 27");
+            checkEq(512, Mc264HudPhases.tabPingExtraWidthFor(Mc264HudPhases.tabPingColumnWidth(Integer.MAX_VALUE, true)),
+                "tab-ping: extra clamped without overflow");
+            checkEq(75, Mc264HudPhases.tabPingTextX(0, 100, 24, false), "tab-ping: textX replace");
+            checkEq(63, Mc264HudPhases.tabPingTextX(0, 100, 24, true), "tab-ping: textX keep bars");
+            Mc264HudPhases.setTabPingActive(false);
+            checkEq(0, Mc264HudPhases.tabPingExtraWidth(null, null), "tab-ping: inactive extraWidth == 0");
+            check(!Mc264HudPhases.onTabPingIcon(null, null, 100, 0, 0, null), "tab-ping: inactive onTabPingIcon == false");
+            check(!Mc264HudPhases.onTablistHearts(null, null, 0, 0, 90, 20, 20, false), "tab-hearts: inactive == false");
+
+            // Verify Mc264ItemComponents.handle routes OP_SET_TAB_PING_TEXT (55) and Mc264ClientText has no authlib/reflection.
+            try (java.io.InputStream is = Mc264ItemComponents.class.getResourceAsStream("Mc264ItemComponents.class")) {
+                check(is != null, "tab-ping: Mc264ItemComponents.class readable");
+                boolean hasCase55 = false;
+                for (var mm : java.lang.classfile.ClassFile.of().parse(is.readAllBytes()).methods()) {
+                    if (!"handle".equals(mm.methodName().stringValue()) || mm.code().isEmpty()) continue;
+                    for (var ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.TableSwitchInstruction ts) {
+                            for (var c : ts.cases()) {
+                                if (c.caseValue() == op) hasCase55 = true;
+                            }
+                        } else if (ce instanceof java.lang.classfile.instruction.LookupSwitchInstruction ls) {
+                            for (var c : ls.cases()) {
+                                if (c.caseValue() == op) hasCase55 = true;
+                            }
+                        }
+                    }
+                }
+                check(hasCase55, "tab-ping: Mc264ItemComponents.handle switches on OP_SET_TAB_PING_TEXT (56)");
+            } catch (java.io.IOException ioe) {
+                throw new AssertionError("tab-ping: failed reading Mc264ItemComponents.class", ioe);
             }
         }
 
@@ -1298,6 +1413,25 @@ public final class Mc264TooltipBridgeTest {
             checkEq(java.util.function.Supplier.class,
                 net.minecraft.client.resources.SkinManager.class.getMethod("createLookup", gpCls, boolean.class).getReturnType(),
                 "skin: SkinManager.createLookup(GameProfile, boolean) -> Supplier");
+            // Issue #1361: verify PlayerInfo, PlayerTabOverlay$HealthState, and Mc264HudPhases hook descriptors.
+            checkEq(gpCls, net.minecraft.client.multiplayer.PlayerInfo.class.getMethod("getProfile").getReturnType(),
+                "tab: PlayerInfo.getProfile() -> GameProfile");
+            Class<?> hsCls = Class.forName("net.minecraft.client.gui.components.PlayerTabOverlay$HealthState", false, cl);
+            checkEq(int.class, hsCls.getMethod("displayedValue").getReturnType(), "tab: HealthState.displayedValue() -> int");
+            checkEq(boolean.class, hsCls.getMethod("isBlinking", long.class).getReturnType(), "tab: HealthState.isBlinking(long) -> boolean");
+            checkEq(int.class, Mc264HudPhases.class.getMethod("tabPingExtraWidth",
+                net.minecraft.client.gui.components.PlayerTabOverlay.class, java.util.List.class).getReturnType(),
+                "tab: Mc264HudPhases.tabPingExtraWidth signature");
+            checkEq(boolean.class, Mc264HudPhases.class.getMethod("onTabPingIcon",
+                net.minecraft.client.gui.components.PlayerTabOverlay.class,
+                net.minecraft.client.gui.GuiGraphicsExtractor.class,
+                int.class, int.class, int.class,
+                net.minecraft.client.multiplayer.PlayerInfo.class).getReturnType(),
+                "tab: Mc264HudPhases.onTabPingIcon signature");
+            checkEq(boolean.class, Mc264HudPhases.class.getMethod("onTablistHearts",
+                net.minecraft.client.gui.GuiGraphicsExtractor.class,
+                java.util.UUID.class, int.class, int.class, int.class, int.class, int.class, boolean.class).getReturnType(),
+                "tab: Mc264HudPhases.onTablistHearts signature");
             // Issue #1184: verify all PlayerModelPart and SoundSource keys match the explicit allowlist.
             for (net.minecraft.world.entity.player.PlayerModelPart part : net.minecraft.world.entity.player.PlayerModelPart.values()) {
                 String k = "modelPart_" + part.getId();

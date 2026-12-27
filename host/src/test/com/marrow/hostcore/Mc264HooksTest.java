@@ -13943,6 +13943,22 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "marrow$playerInfos", "()Ljava/util/List;")
                                 .contains(Mc264Hooks.CLS_PLAYER_TAB_OVERLAY + ".getPlayerInfos"),
                             "patched 26.4.1 PlayerTabOverlay.marrow$playerInfos returns getPlayerInfos");
+                        Set<String> uuidInv = methodInvokes(patched, "marrow$playerInfoUuid", "(Ljava/lang/Object;)Ljava/util/UUID;");
+                        check(uuidInv.contains("net/minecraft/client/multiplayer/PlayerInfo.getProfile")
+                                && uuidInv.contains("com/mojang/authlib/GameProfile.id"),
+                            "patched 26.4.1 PlayerTabOverlay.marrow$playerInfoUuid reads PlayerInfo.getProfile().id()");
+                        check(methodInvokes(patched, "extractContents",
+                                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;ILnet/minecraft/world/scores/Scoreboard;Lnet/minecraft/world/scores/Objective;)V")
+                                .contains(Mc264Hooks.HUD_PHASES + ".tabPingExtraWidth"),
+                            "patched 26.4.1 PlayerTabOverlay.extractContents calls tabPingExtraWidth");
+                        check(methodInvokes(patched, "extractPingIcon",
+                                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIILnet/minecraft/client/multiplayer/PlayerInfo;)V")
+                                .contains(Mc264Hooks.HUD_PHASES + ".onTabPingIcon"),
+                            "patched 26.4.1 PlayerTabOverlay.extractPingIcon calls onTabPingIcon");
+                        check(methodInvokes(patched, "extractTablistHearts",
+                                "(IIILjava/util/UUID;Lnet/minecraft/client/gui/GuiGraphicsExtractor;I)V")
+                                .contains(Mc264Hooks.HUD_PHASES + ".onTablistHearts"),
+                            "patched 26.4.1 PlayerTabOverlay.extractTablistHearts calls onTablistHearts");
                         Set<String> listInv = methodInvokes(raw, "getPlayerInfos", "()Ljava/util/List;");
                         check(listInv.contains(Mc264Hooks.CLS_CLIENT_PACKET_LISTENER + ".getListedOnlinePlayers")
                                 && listInv.contains("java/util/stream/Stream.sorted")

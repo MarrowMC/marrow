@@ -166,6 +166,30 @@ public final class HudPhaseCodecTest {
             "short buf rejected");
         check(HudPhaseCodec.encodePhaseContext(buf, 0, HudPhaseCodec.PHASE_CONTAINER_WIDGETS, 0, 640, 360, 1, 100, 50, 0, -1, 20, 20, 0, 0, 20f, 0f),
             "PHASE_CONTAINER_WIDGETS accepted");
+        checkEq(16, HudPhaseCodec.PHASE_TABLIST_HEARTS, "PHASE_TABLIST_HEARTS == 16");
+        checkEq(17, HudPhaseCodec.PHASE_COUNT, "PHASE_COUNT == 17");
+        check(HudPhaseCodec.encodePhaseContext(buf, 0, HudPhaseCodec.PHASE_TABLIST_HEARTS, HudPhaseCodec.PHASE_FLAG_BLINKING, 640, 360, 1, 100, 12, 9, -1, 15, 20, 0, 0, 20f, 0.25f),
+            "PHASE_TABLIST_HEARTS accepted");
+        byte[] th = new byte[HudPhaseCodec.TAB_HEARTS_CONTEXT_BYTES];
+        checkEq(40, HudPhaseCodec.TAB_HEARTS_CONTEXT_BYTES, "TAB_HEARTS_CONTEXT_BYTES");
+        checkEq(44, HudPhaseCodec.MHT1_WIRE_BYTES, "MHT1_WIRE_BYTES");
+        checkEq(0x3154_484D, HudPhaseCodec.MHT1_MAGIC, "MHT1_MAGIC");
+        check(!HudPhaseCodec.encodeTabHeartsContext(null, 0, 1L, 2L, 0, 0, 90, 20, 20, 0), "th null rejected");
+        check(!HudPhaseCodec.encodeTabHeartsContext(new byte[39], 0, 1L, 2L, 0, 0, 90, 20, 20, 0), "th short rejected");
+        check(!HudPhaseCodec.encodeTabHeartsContext(th, 1, 1L, 2L, 0, 0, 90, 20, 20, 0), "th oob off rejected");
+        check(!HudPhaseCodec.encodeTabHeartsContext(th, 0, 1L, 2L, 0, 0, -1, 20, 20, 0), "th neg width rejected");
+        check(!HudPhaseCodec.encodeTabHeartsContext(th, 0, 1L, 2L, 0, 0, 90, 20, 20, 0x04), "th bad flag rejected");
+        check(HudPhaseCodec.encodeTabHeartsContext(th, 0, 0x0102030405060708L, 0x1112131415161718L, 120, 19, 90, -3, 18,
+            HudPhaseCodec.PHASE_FLAG_BLINKING | HudPhaseCodec.PHASE_FLAG_HARDCORE), "th encode ok");
+        ByteBuffer thb = ByteBuffer.wrap(th).order(ByteOrder.LITTLE_ENDIAN);
+        check(thb.getLong(0) == 0x0102030405060708L, "th uuidHi");
+        check(thb.getLong(8) == 0x1112131415161718L, "th uuidLo");
+        checkEq(120, thb.getInt(16), "th x");
+        checkEq(19, thb.getInt(20), "th y");
+        checkEq(90, thb.getInt(24), "th width");
+        checkEq(-3, thb.getInt(28), "th score");
+        checkEq(18, thb.getInt(32), "th displayScore");
+        checkEq(3, thb.getInt(36), "th flags");
         check(!HudPhaseCodec.encodePhaseContext(buf, 0, HudPhaseCodec.PHASE_COUNT, 0, 640, 360, 1, 0, 0, 0, -1, 20, 20, 0, 0, 20f, 0f),
             "invalid phase rejected");
         check(!HudPhaseCodec.encodePhaseContext(buf, 0, 0, 0x04, 640, 360, 1, 0, 0, 0, -1, 20, 20, 0, 0, 20f, 0f),

@@ -1575,6 +1575,26 @@ pub shareable service Ui {
     /// Denied on `.Server` hooks, dedicated servers, unregistered/disabled/quarantined slots, and
     /// remote server-pushed mods not verified in the player's local baseline with `SVC_ERR_DENIED`.
     fn hide_sidebar_chars(first: u32, last: u32) -> bool
+    /// Sets or clears a right-aligned ping label drawn at the end of one player's row in vanilla's
+    /// player list (`PlayerTabOverlay`). `text` is drawn literally in canonical `0xRRGGBBAA` color
+    /// with vanilla's hard 1px drop shadow, and the player list widens its rows to fit the widest
+    /// active label among currently listed players (still clamped to `screenWidth - 50` like vanilla).
+    ///
+    /// Pass `TAB_PING_FLAG_NONE` (`0`) to replace the 10x8 ping bars, or `TAB_PING_FLAG_KEEP_BARS`
+    /// to draw the text immediately to the left of the bars. Pass `text == ""` to remove the calling
+    /// mod slot's override for `(uuid_hi, uuid_lo)`. Non-empty `text` must be valid UTF-8 of at most
+    /// `TAB_PING_TEXT_MAX_BYTES` (`32`) bytes with no NUL, C0/C1 control, DEL, or newline characters.
+    /// Unknown `flags` bits and invalid or oversized `text` fail with `SVC_ERR_BAD_ARG` and return
+    /// `false`. Up to `TAB_PING_TEXT_MAX_ENTRIES` (`256`) entries are kept across all mod slots;
+    /// when two slots override the same UUID, the higher slot index wins deterministically, and
+    /// disabling, quarantining, or unloading a mod clears only its own entries. Cleared when leaving
+    /// the world, disconnecting, closing the client, or uninstalling. Returns `false` outside a live
+    /// client world, when the 256-entry cap is full, or while simulation is not live.
+    ///
+    /// Client-only (`.Hud`): denied with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers,
+    /// unregistered/disabled/quarantined slots, and remote server-pushed mods not verified in the
+    /// player's local baseline.
+    fn set_tab_ping_text(uuid_hi: u64, uuid_lo: u64, text: str, rgba: u32, flags: u32) -> bool
     /// Reads, and with `.Some(position)` first sets, an allowlisted vanilla client option by its
     /// `options.txt` key (for example `fov`, `soundCategory_master`, or `modelPart_cape`). Copies a
     /// UTF-8-boundary-safe prefix of its localized vanilla button caption (such as `"FOV: 90"`) into
@@ -1870,6 +1890,13 @@ pub shareable service Ui {
     /// Returns the active `HudPhaseContext` while executing inside `HOOK_HUD_PHASE`, or `.None`
     /// outside it. Denied on `.Server` hooks with `SVC_ERR_DENIED`.
     fn hud_phase_context() -> Option<HudPhaseContext>
+    /// Returns the active `TabHeartsContext` (player UUID, column `x`/`y`/`width`, raw `score`,
+    /// trailing `display_score`, and `HUD_PHASE_FLAG_*` bits) while executing inside
+    /// `HOOK_HUD_PHASE` for `HUD_PHASE_TABLIST_HEARTS`, or `.None` outside it. Call
+    /// `Core.cancel_event()` during `HUD_PHASE_TABLIST_HEARTS` (requires `.Hud`) to skip vanilla's
+    /// `PlayerTabOverlay.extractTablistHearts` drawing for that row. Denied on `.Server` hooks and
+    /// dedicated servers with `SVC_ERR_DENIED`.
+    fn tab_hearts_context() -> Option<TabHeartsContext>
     /// Returns the latest vanilla `Hud` bar anchors, `Hud.getGuiTicks()`, `displayHealth`,
     /// `vehicle_max_hearts`, main arm, attack indicator, and `HUD_BAR_FLAG_*` visibility flags
     /// (including `HUD_BAR_FLAG_BELOW_NAME`), or `.None` before a client HUD frame is published or

@@ -581,6 +581,14 @@ public final class ClientTextTest {
         check(HostQueryCodec.CLIENT_MESSAGE_KEY_REQ_BYTES == 8, "CLIENT_MESSAGE_KEY_REQ_BYTES == 8");
         check(HostQueryCodec.CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES == 4, "CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES == 4");
         check(HostQueryCodec.CLIENT_MESSAGE_KEY_MAX_BYTES == 256, "CLIENT_MESSAGE_KEY_MAX_BYTES == 256");
+        check(HostQueryCodec.OP_SET_TAB_PING_TEXT == 56, "OP_SET_TAB_PING_TEXT == 56");
+        check(HostQueryCodec.SET_TAB_PING_TEXT_REQ_HDR_BYTES == 28, "SET_TAB_PING_TEXT_REQ_HDR_BYTES == 28");
+        check(HostQueryCodec.SET_TAB_PING_TEXT_REPLY_BYTES == 1, "SET_TAB_PING_TEXT_REPLY_BYTES == 1");
+        check(HostQueryCodec.TAB_PING_TEXT_MAX_BYTES == 32, "TAB_PING_TEXT_MAX_BYTES == 32");
+        check(HostQueryCodec.TAB_PING_TEXT_MAX_ENTRIES == 256, "TAB_PING_TEXT_MAX_ENTRIES == 256");
+        check(HostQueryCodec.TAB_PING_FLAG_NONE == 0, "TAB_PING_FLAG_NONE == 0");
+        check(HostQueryCodec.TAB_PING_FLAG_KEEP_BARS == 1, "TAB_PING_FLAG_KEEP_BARS == 1");
+        check(HostQueryCodec.TAB_PING_FLAGS_MASK == 1, "TAB_PING_FLAGS_MASK == 1");
         check(HostQueryCodec.HIDE_SIDEBAR_CHARS_REQ_BYTES == 12, "HIDE_SIDEBAR_CHARS_REQ_BYTES == 12");
         check(HostQueryCodec.PLAYER_SKIN_REQ_BYTES == 16, "PLAYER_SKIN_REQ_BYTES == 16");
         check(HostQueryCodec.PLAYER_SKIN_REPLY_BYTES == 16_385, "PLAYER_SKIN_REPLY_BYTES == 16385");

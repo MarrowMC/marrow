@@ -9004,6 +9004,16 @@ public final class HostCoreRuntime {
      * {@code eventContextLock}. Returns {@code 0} immediately when unsubscribed or re-entered.
      */
     public int dispatchHudPhase(byte[] ctx56, HudPhaseStreamConsumer consumer) {
+        return dispatchHudPhase(ctx56, null, consumer);
+    }
+
+    /**
+     * Dispatches client-only {@link HostAbi#HOOK_HUD_PHASE} with an optional 40-byte
+     * {@code TabHeartsContext} staged as {@code MHT1} when {@code ctx56} carries
+     * {@link HudPhaseCodec#PHASE_TABLIST_HEARTS}. Returns the native {@code out_flags}
+     * (including {@link HostAbi#OUT_CANCEL_EVENT} when cancelled), or {@code 0} when skipped.
+     */
+    public int dispatchHudPhase(byte[] ctx56, byte[] tabHearts40, HudPhaseStreamConsumer consumer) {
         if (shutdownDone || dedicatedServer || !initialized
             || ctx56 == null || ctx56.length < HudPhaseCodec.HUD_PHASE_CONTEXT_BYTES
             || (activeHooksMask & HostAbi.HOOK_HUD_PHASE) == 0L
@@ -9031,10 +9041,21 @@ public final class HostCoreRuntime {
                 if (reg == null) {
                     return 0;
                 }
+                boolean wroteTabHearts = false;
                 try {
                     reg.putInt(4L, HudPhaseCodec.MHP1_VERSION);
                     reg.putBytes(HudPhaseCodec.MHP1_CTX_OFF, ctx56, 0, HudPhaseCodec.HUD_PHASE_CONTEXT_BYTES);
                     reg.fillZero(HudPhaseCodec.MHP1_STREAM_HDR_OFF, 16L);
+                    if (tabHearts40 != null
+                        && tabHearts40.length >= HudPhaseCodec.TAB_HEARTS_CONTEXT_BYTES
+                        && (ctx56[0] & 0xFF) == HudPhaseCodec.PHASE_TABLIST_HEARTS) {
+                        reg.putInt(HudPhaseCodec.MHP1_STREAM_DATA_OFF, HudPhaseCodec.MHT1_MAGIC);
+                        reg.putBytes(HudPhaseCodec.MHP1_STREAM_DATA_OFF + 4L, tabHearts40, 0,
+                            HudPhaseCodec.TAB_HEARTS_CONTEXT_BYTES);
+                        wroteTabHearts = true;
+                    } else {
+                        reg.putInt(HudPhaseCodec.MHP1_STREAM_DATA_OFF, 0);
+                    }
                     backend.releaseFence();
                     reg.putInt(0L, HudPhaseCodec.MHP1_MAGIC);
                     backend.releaseFence();
@@ -9055,6 +9076,9 @@ public final class HostCoreRuntime {
                 } finally {
                     reg.putInt(0L, 0);
                     reg.fillZero(HudPhaseCodec.MHP1_STREAM_HDR_OFF, 16L);
+                    if (wroteTabHearts) {
+                        reg.fillZero(HudPhaseCodec.MHP1_STREAM_DATA_OFF, HudPhaseCodec.MHT1_WIRE_BYTES);
+                    }
                     backend.releaseFence();
                 }
             }

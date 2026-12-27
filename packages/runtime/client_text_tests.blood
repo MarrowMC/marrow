@@ -958,3 +958,133 @@ test "issue_1395_ui_client_message_key_runtime_dispatch" {
         assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, in_addr, 8u32, out_addr, 64u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+priv fn ct_t_set_tab_ping(
+    bh: u64,
+    slot: u32,
+    caps: u64,
+    in_addr: u64,
+    out_addr: u64,
+    hi: u64,
+    lo: u64,
+    rgba: u32,
+    flags: u32,
+    text: [u8],
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    let req: [u8; 64] = [0u8; 64]
+    wire.put_u64_le(mut req, 0u64, hi)
+    wire.put_u64_le(mut req, 8u64, lo)
+    wire.put_u32_le(mut req, 16u64, rgba)
+    wire.put_u32_le(mut req, 20u64, flags)
+    let i: u64 = 0u64
+    while i < text.len() && 24u64 + i < 64u64 {
+        req[24u64 + i] = text[i]
+        i += 1u64
+    }
+    let total: u64 = 24u64 + text.len()
+    sys.SysC.msys_mem_write(in_addr, req[0u64..total])
+    svc_dispatch_with_handles(abi_vtable.SVC_UI, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_UI_SET_TAB_PING_TEXT, in_addr, total.to_u32(), out_addr, out_cap, 0u64, bh)
+}
+
+test "issue_1361_set_tab_ping_text_dispatch_gates_and_slot_cleanup" {
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let b: HostBridge = HostBridge.new()
+        b.sim.host_caps_mask = abi_vtable.SVC_BIT_UI
+        b.mods.push(cst_make_mod_meta(1u32, "ping_a"))
+        b.mods.push(cst_make_mod_meta(4u32, "ping_b"))
+        let dm: ModMeta = cst_make_mod_meta(3u32, "disabled_ping")
+        dm.enabled = false
+        b.mods.push(move dm)
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+
+        let ui: u64 = abi_vtable.SVC_BIT_UI
+        let out: [u8; 1] = [0u8]
+        assert HQ_SET_TAB_PING_TEXT == 56u32
+
+        // Unregistered and disabled slots denied even outside remote_session.
+        assert ct_t_set_tab_ping(bh, 2u32, ui, in_addr, out_addr, 1u64, 2u64, 0xFFFF_FFFFu32, 0u32, "42ms", 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert ct_t_set_tab_ping(bh, 3u32, ui, in_addr, out_addr, 1u64, 2u64, 0xFFFF_FFFFu32, 0u32, "42ms", 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert ct_t_set_tab_ping(bh, 1u32, 0u64, in_addr, out_addr, 1u64, 2u64, 0xFFFF_FFFFu32, 0u32, "42ms", 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert ct_t_set_tab_ping(0u64, 1u32, ui, in_addr, out_addr, 1u64, 2u64, 0xFFFF_FFFFu32, 0u32, "42ms", 1u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+
+        // Bounds, out_cap before out_ptr, unknown flags, invalid UTF-8, and control chars.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_SET_TAB_PING_TEXT, in_addr, 23u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_SET_TAB_PING_TEXT, in_addr, 57u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_SET_TAB_PING_TEXT, 0u64, 24u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_set_tab_ping(bh, 1u32, ui, in_addr, 0u64, 1u64, 2u64, 0xFFFF_FFFFu32, 0u32, "42ms", 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert ct_t_set_tab_ping(bh, 1u32, ui, in_addr, 0u64, 1u64, 2u64, 0xFFFF_FFFFu32, 0u32, "42ms", 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_set_tab_ping(bh, 1u32, ui, in_addr, out_addr, 1u64, 2u64, 0xFFFF_FFFFu32, 2u32, "42ms", 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_set_tab_ping(bh, 1u32, ui, in_addr, out_addr, 1u64, 2u64, 0xFFFF_FFFFu32, 0u32, [0x34u8, 0x00u8], 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_set_tab_ping(bh, 1u32, ui, in_addr, out_addr, 1u64, 2u64, 0xFFFF_FFFFu32, 0u32, [0x34u8, 0x0Au8], 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_set_tab_ping(bh, 1u32, ui, in_addr, out_addr, 1u64, 2u64, 0xFFFF_FFFFu32, 0u32, [0xC2u8, 0x85u8], 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_set_tab_ping(bh, 1u32, ui, in_addr, out_addr, 1u64, 2u64, 0xFFFF_FFFFu32, 0u32, [0xFFu8], 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Per-slot ownership, cleanup emits MSA1_CLEAR_SLOT_MENU and preserves other slot.
+        assert ct_t_set_tab_ping(bh, 1u32, ui, in_addr, out_addr, 10u64, 20u64, 0x55FF_55FFu32, 0u32, "42ms", 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8
+        assert ct_t_set_tab_ping(bh, 4u32, ui, in_addr, out_addr, 10u64, 20u64, 0xFFAA_00FFu32, marrow.TAB_PING_FLAG_KEEP_BARS, "88ms", 1u32) == 1i32
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert (sl[0u64].screen_meta.tab_ping_slots[0u64] & (1u64 << 4u32)) != 0u64
+            let .Some(w) = marrow.sim_lookup_tab_ping_text_locked(sl[0u64].sim, 10u64, 20u64) else { assert false; return }
+            assert w.owner_slot == 4u32 && w.text == "88ms"
+            rt_screen_meta_clear_slot(mut sl[0u64], 4u32)
+            assert (sl[0u64].screen_meta.tab_ping_slots[0u64] & (1u64 << 4u32)) == 0u64
+            assert sl[0u64].screen_meta.pending_actions.len() == 1u64
+            assert wire.get_u16_le(sl[0u64].screen_meta.pending_actions[0u64].view_of(), 6u64) == MSA1_CLEAR_SLOT_MENU
+            assert wire.get_u32_le(sl[0u64].screen_meta.pending_actions[0u64].view_of(), 8u64) == 4u32
+            let .Some(rem) = marrow.sim_lookup_tab_ping_text_locked(sl[0u64].sim, 10u64, 20u64) else { assert false; return }
+            assert rem.owner_slot == 1u32 && rem.text == "42ms"
+            rt_hud_clear_local(mut sl[0u64])
+            assert sl[0u64].sim.tab_ping_texts.len() == 0u64
+            assert sl[0u64].screen_meta.tab_ping_slots[0u64] == 0u64
+            sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // Suppressed when sim_cmd_mode != SIM_CMD_LIVE.
+        assert ct_t_set_tab_ping(bh, 1u32, ui, in_addr, out_addr, 10u64, 20u64, 0xFFFF_FFFFu32, 0u32, "5ms", 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].sim.tab_ping_texts.len() == 0u64
+            sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            sl[0u64].mod_cfg.remote_session = true
+            let _ins: bool = sl[0u64].mod_cfg.server_mod_ids.insert("ping_a")
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        // Remote server-pushed mod denied; retained local mod allowed.
+        assert ct_t_set_tab_ping(bh, 1u32, ui, in_addr, out_addr, 10u64, 20u64, 0xFFFF_FFFFu32, 0u32, "5ms", 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert ct_t_set_tab_ping(bh, 4u32, ui, in_addr, out_addr, 10u64, 20u64, 0xFFFF_FFFFu32, 0u32, "5ms", 1u32) == 1i32
+
+        // Denied on .Server hook and dedicated server.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = true
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert ct_t_set_tab_ping(bh, 4u32, ui, in_addr, out_addr, 10u64, 20u64, 0xFFFF_FFFFu32, 0u32, "5ms", 1u32) == abi_vtable.SVC_ERR_DENIED
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = false
+            sl[0u64].host_flags = sl[0u64].host_flags | wire.HOST_FLAG_SERVER
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert ct_t_set_tab_ping(bh, 4u32, ui, in_addr, out_addr, 10u64, 20u64, 0xFFFF_FFFFu32, 0u32, "5ms", 1u32) == abi_vtable.SVC_ERR_DENIED
+    }
+}

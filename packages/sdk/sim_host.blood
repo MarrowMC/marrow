@@ -2186,6 +2186,8 @@ pub struct SimState {
     pub current_screen_mouse_event: Option<ScreenMouseEvent>
     /// Active simulated `HudPhaseContext` returned by `Ui.hud_phase_context()`.
     pub hud_phase_ctx: Option<HudPhaseContext>
+    /// Active simulated `TabHeartsContext` returned by `Ui.tab_hearts_context()`.
+    pub tab_hearts_ctx: Option<TabHeartsContext>
     /// Simulated vanilla HUD bar snapshot returned by `Ui.hud_bars()`.
     pub hud_bars: Option<HudBarsInfo>
     /// Simulated client GUI/HUD frame `DeltaTrackerInfo` returned by `Ui.delta_tracker()`.
@@ -2198,6 +2200,8 @@ pub struct SimState {
     pub hidden_messages: Vec<u64>
     /// `Ui.hide_sidebar_chars` ranges queued since the last `sim_advance_frame`, in call order.
     pub hidden_sidebar_chars: Vec<(u32, u32)>
+    /// Active `Ui.set_tab_ping_text` overrides across mod slots (capped at `TAB_PING_TEXT_MAX_ENTRIES`).
+    pub tab_ping_texts: Vec<SimTabPingText>
     /// Simulated `Ui.client_text` and `Ui.scoreboard` entries.
     pub client_texts: Vec<SimClientText>
     /// Simulated `Ui.client_option` entries.
@@ -2979,12 +2983,14 @@ pub fn SimState.new() -> SimState {
         menu_continue_requested: false
         current_screen_mouse_event: .None
         hud_phase_ctx: .None
+        tab_hearts_ctx: .None
         hud_bars: .None
         delta_tracker: .None
         title_state: .None
         hud_suppress_mask: 0u32
         hidden_messages: Vec.new<u64>()
         hidden_sidebar_chars: Vec.new<(u32, u32)>()
+        tab_ping_texts: Vec.new<SimTabPingText>()
         client_texts: Vec.new<SimClientText>()
         client_options: Vec.new<SimClientOption>()
         player_skins: Vec.new<SimPlayerSkin>()
@@ -3685,6 +3691,135 @@ pub fn sim_hide_sidebar_chars_locked(mut st: SimState, first: u32, last: u32) ->
     }
     st.hidden_sidebar_chars.push((first, last))
     true
+}
+
+/// Sets or removes one per-slot `Ui.set_tab_ping_text` override on a locked `SimState`.
+pub fn sim_set_tab_ping_text_slot_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    uuid_hi: u64,
+    uuid_lo: u64,
+    text: str,
+    rgba: u32,
+    flags: u32,
+) -> bool {
+    if (flags & (~TAB_PING_FLAGS_MASK)) != 0u32 {
+        return false
+    }
+    let raw: [u8] = text
+    if !tab_ping_text_bytes_valid(raw) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.tab_ping_texts.len() {
+        if st.tab_ping_texts[i].owner_slot == owner_slot
+            && st.tab_ping_texts[i].uuid_hi == uuid_hi
+            && st.tab_ping_texts[i].uuid_lo == uuid_lo
+        {
+            if raw.len() == 0u64 {
+                let last: u64 = st.tab_ping_texts.len() - 1u64
+                if i != last {
+                    let tail_opt: Option<SimTabPingText> = try { .Some(st.tab_ping_texts.pop()?) } catch { NotFound { .. } => .None }
+                    if tail_opt is .Some(tail) {
+                        st.tab_ping_texts[i] = move tail
+                    }
+                } else {
+                    let _ = try { let _d: SimTabPingText = st.tab_ping_texts.pop()?; () } catch { NotFound { .. } => () }
+                }
+                return true
+            }
+            st.tab_ping_texts[i].text = text.clone()
+            st.tab_ping_texts[i].rgba = rgba
+            st.tab_ping_texts[i].flags = flags
+            return true
+        }
+        i += 1u64
+    }
+    if raw.len() == 0u64 {
+        return true
+    }
+    if st.tab_ping_texts.len() >= TAB_PING_TEXT_MAX_ENTRIES {
+        return false
+    }
+    st.tab_ping_texts.push(SimTabPingText {
+        owner_slot,
+        uuid_hi,
+        uuid_lo,
+        text: text.clone(),
+        rgba,
+        flags,
+    })
+    true
+}
+
+/// Sets or removes one `Ui.set_tab_ping_text` override for slot `0` on a locked `SimState`.
+pub fn sim_set_tab_ping_text_locked(
+    mut st: SimState,
+    uuid_hi: u64,
+    uuid_lo: u64,
+    text: str,
+    rgba: u32,
+    flags: u32,
+) -> bool {
+    sim_set_tab_ping_text_slot_locked(mut st, 0u32, uuid_hi, uuid_lo, text, rgba, flags)
+}
+
+/// Removes all `Ui.set_tab_ping_text` overrides owned by `owner_slot` on a locked `SimState`.
+pub fn sim_clear_tab_ping_text_slot_locked(mut st: SimState, owner_slot: u32) {
+    if st.tab_ping_texts.len() == 0u64 {
+        return
+    }
+    let old: Vec<SimTabPingText> = std.mem.replace<Vec<SimTabPingText>>(
+        mut st.tab_ping_texts,
+        Vec.new<SimTabPingText>(),
+    )
+    let keep: Vec<SimTabPingText> = Vec.with_capacity<SimTabPingText>(old.len())
+    let i: u64 = 0u64
+    while i < old.len() {
+        if old[i].owner_slot != owner_slot {
+            let txt: str = std.mem.replace<str>(mut old[i].text, "")
+            keep.push(SimTabPingText {
+                owner_slot: old[i].owner_slot,
+                uuid_hi: old[i].uuid_hi,
+                uuid_lo: old[i].uuid_lo,
+                text: move txt,
+                rgba: old[i].rgba,
+                flags: old[i].flags,
+            })
+        }
+        i += 1u64
+    }
+    st.tab_ping_texts = move keep
+}
+
+/// Returns the winning (highest `owner_slot`) `SimTabPingText` for `(uuid_hi, uuid_lo)`, if any.
+pub fn sim_lookup_tab_ping_text_locked(st: SimState, uuid_hi: u64, uuid_lo: u64) -> Option<SimTabPingText> {
+    let best_idx: u64 = 0u64
+    let found: bool = false
+    let best_slot: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.tab_ping_texts.len() {
+        if st.tab_ping_texts[i].uuid_hi == uuid_hi && st.tab_ping_texts[i].uuid_lo == uuid_lo {
+            let sl: u32 = st.tab_ping_texts[i].owner_slot
+            if !found || sl >= best_slot {
+                found = true
+                best_slot = sl
+                best_idx = i
+            }
+        }
+        i += 1u64
+    }
+    if !found {
+        return .None
+    }
+    .Some(SimTabPingText {
+        owner_slot: st.tab_ping_texts[best_idx].owner_slot,
+        uuid_hi: st.tab_ping_texts[best_idx].uuid_hi,
+        uuid_lo: st.tab_ping_texts[best_idx].uuid_lo,
+        text: st.tab_ping_texts[best_idx].text.clone(),
+        rgba: st.tab_ping_texts[best_idx].rgba,
+        flags: st.tab_ping_texts[best_idx].flags,
+    })
 }
 
 /// Appends one simulated block change to `st.block_changes`, returning its assigned `seq`.

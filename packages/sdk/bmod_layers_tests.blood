@@ -1274,6 +1274,43 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, tlen > 0u64 && tid != 0xDEADu64)
             mock_finish(lm, 1u64)
         },
+        0x0597u32 => {
+            if in_bytes.len() < UI_SET_TAB_PING_TEXT_REQ_HDR_BYTES
+                || in_bytes.len() > UI_SET_TAB_PING_TEXT_REQ_HDR_BYTES + TAB_PING_TEXT_MAX_BYTES
+            {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let hi: u64 = wire.get_u64_le(in_bytes, 0u64)
+            let fl: u32 = wire.get_u32_le(in_bytes, 20u64)
+            if (fl & (~TAB_PING_FLAGS_MASK)) != 0u32
+                || !tab_ping_text_bytes_valid(in_bytes[UI_SET_TAB_PING_TEXT_REQ_HDR_BYTES..in_bytes.len()])
+            {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if hi == 99u64 {
+                return abi_vtable.SVC_ERR_DENIED
+            }
+            let _ = encode_bool_resp(mut out, hi != 98u64)
+            mock_finish(lm, 1u64)
+        },
+        0x0598u32 => {
+            if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 41u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            if ctx.mod_slot == 219u32 {
+                return abi_vtable.SVC_ERR_DENIED
+            }
+            if ctx.mod_slot == 220u32 {
+                out[0u64] = 0u8
+                return mock_finish(lm, 41u64)
+            }
+            out[0u64] = 1u8
+            let _ = encode_tab_hearts_context(mut out[1u64..41u64], TabHeartsContext {
+                uuid_hi: 0x1122u64, uuid_lo: 0x3344u64, x: 80i32, y: 12i32, width: 90i32,
+                score: 15i32, display_score: 20i32, flags: HUD_PHASE_FLAG_BLINKING.to_u32(),
+            })
+            mock_finish(lm, 41u64)
+        },
         0x0590u32 => {
             if in_bytes.len() != UI_CROSSHAIR_OFFSET_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -10201,6 +10238,76 @@ test "issue_1366_bmod_ui_show_toast_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.show_toast(1u64, "Hi", "", TOAST_FLAG_NONE) }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.show_toast(1u64, "Hi", "", TOAST_FLAG_NONE) }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1361_bmod_ui_tab_ping_and_tab_hearts_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.set_tab_ping_text(0x11u64, 0x22u64, "42ms", 0x55FF_55FFu32, TAB_PING_FLAG_KEEP_BARS)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SET_TAB_PING_TEXT)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 28u64
+            assert wire.get_u64_le(req.view_of(), 0u64) == 0x11u64
+            assert wire.get_u64_le(req.view_of(), 8u64) == 0x22u64
+            assert wire.get_u32_le(req.view_of(), 16u64) == 0x55FF_55FFu32
+            assert wire.get_u32_le(req.view_of(), 20u64) == TAB_PING_FLAG_KEEP_BARS
+            assert std.bytes.eq(req.view_of()[24u64..28u64], "42ms")
+
+            assert Ui.set_tab_ping_text(0x11u64, 0x22u64, "", 0u32, TAB_PING_FLAG_NONE)
+            assert mock_last_req(s).len() == 24u64
+            assert !Ui.set_tab_ping_text(98u64, 0x22u64, "1ms", 0xFFFF_FFFFu32, 0u32)
+
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.set_tab_ping_text(0x11u64, 0x22u64, "42ms", 0xFFFF_FFFFu32, 2u32)
+            assert !Ui.set_tab_ping_text(0x11u64, 0x22u64, "bad\nline", 0xFFFF_FFFFu32, 0u32)
+            assert !Ui.set_tab_ping_text(0x11u64, 0x22u64, "0123456789abcdef0123456789abcdefX", 0xFFFF_FFFFu32, 0u32)
+            assert mock_call_count(s) == before_bad
+
+            assert !Ui.set_tab_ping_text(99u64, 0x22u64, "42ms", 0xFFFF_FFFFu32, 0u32)
+
+            let .Some(tc) = Ui.tab_hearts_context() else { assert false; return }
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_TAB_HEARTS_CONTEXT)
+            assert tc.uuid_hi == 0x1122u64 && tc.uuid_lo == 0x3344u64
+            assert tc.x == 80i32 && tc.y == 12i32 && tc.width == 90i32
+            assert tc.score == 15i32 && tc.display_score == 20i32 && tc.flags == HUD_PHASE_FLAG_BLINKING.to_u32()
+        }
+        let c_none: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.Ui = BmodUiLayer(c_none) } {
+            assert Ui.tab_hearts_context() is .None
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 219u32, granted_caps: ctx.granted_caps }
+        provide { marrow.Ui = BmodUiLayer(c_deny) } {
+            assert Ui.tab_hearts_context() is .None
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 5u64
+        assert errs[0u64].op == OP_UI_SET_TAB_PING_TEXT && errs[0u64].code == abi_vtable.SVC_ERR_BAD_ARG
+        assert errs[1u64].op == OP_UI_SET_TAB_PING_TEXT && errs[1u64].code == abi_vtable.SVC_ERR_BAD_ARG
+        assert errs[2u64].op == OP_UI_SET_TAB_PING_TEXT && errs[2u64].code == abi_vtable.SVC_ERR_BAD_ARG
+        assert errs[3u64].op == OP_UI_SET_TAB_PING_TEXT && errs[3u64].code == abi_vtable.SVC_ERR_DENIED
+        assert errs[4u64].op == OP_UI_TAB_HEARTS_CONTEXT && errs[4u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert !Ui.set_tab_ping_text(1u64, 2u64, "1ms", 0xFFFF_FFFFu32, 0u32)
+            assert Ui.tab_hearts_context() is .None
+        }
+        provide { marrow.Ui = BmodUiLayer(unbound) } {
+            assert !Ui.set_tab_ping_text(1u64, 2u64, "1ms", 0xFFFF_FFFFu32, 0u32)
+            assert Ui.tab_hearts_context() is .None
+        }
         assert mock_call_count(s) == before_no
     }
 }

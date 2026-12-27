@@ -121,7 +121,23 @@ public final class Mc264HudPhases {
     record SpriteRef(Identifier textureId, int width, int height) {}
 
     private static final byte[] CTX_SCRATCH = new byte[HudPhaseCodec.HUD_PHASE_CONTEXT_BYTES];
+    private static final byte[] TAB_HEARTS_SCRATCH = new byte[HudPhaseCodec.TAB_HEARTS_CONTEXT_BYTES];
     private static final byte[] BARS_SCRATCH = new byte[HudPhaseCodec.HUD_BARS_INFO_BYTES];
+
+    /** Vanilla {@code PlayerTabOverlay.extractContents} ping column width in GUI pixels. */
+    static final int VANILLA_TAB_PING_COL_WIDTH = 13;
+    /** Left gap from player name end to ping text (leaves 2px after {@code scoreRight = nameEnd + 1 + scoreW}). */
+    static final int TAB_PING_LEFT_GAP = 3;
+    /** Right margin inside a player-list row (matches vanilla's {@code xo + slotWidth - 11} for 10px bars). */
+    static final int TAB_PING_RIGHT_PAD = 1;
+    /** Vanilla ping-bar sprite width in GUI pixels. */
+    static final int TAB_PING_BAR_WIDTH = 10;
+    /** Gap between ping text and vanilla ping bars when {@code TAB_PING_FLAG_KEEP_BARS} is set. */
+    static final int TAB_PING_BAR_GAP = 2;
+    /** Upper bound on extra per-row width added for custom ping text to prevent {@code int} overflow. */
+    static final int TAB_PING_MAX_EXTRA_WIDTH = 512;
+    /** Single volatile fast-path flag: {@code false} when no {@code Ui.set_tab_ping_text} override is active. */
+    private static volatile boolean hasTabPingText;
     private static final byte[] PNG_HDR_SCRATCH = new byte[24];
 
     // Render-thread cached bar anchors captured directly from vanilla Hud extraction calls.
@@ -364,6 +380,7 @@ public final class Mc264HudPhases {
 
     /** Resets cached anchors and replay state on disconnect, uninstall, or shutdown. */
     static void reset() {
+        hasTabPingText = false;
         pendingItemTintPremulArgb = -1;
         TINTED_ITEMS.clear();
         lastHealthLeft = 0;
@@ -1535,6 +1552,181 @@ public final class Mc264HudPhases {
             vehicleMaxHearts(cameraPlayer(mc)), lastHealthMax, lastHealthBlinking);
     }
 
+    /** Updates the single-read fast-path flag for {@code Ui.set_tab_ping_text}. */
+    static void setTabPingActive(boolean active) {
+        hasTabPingText = active;
+    }
+
+    /** Returns the current single-read fast-path flag for {@code Ui.set_tab_ping_text}. */
+    static boolean isTabPingActive() {
+        return hasTabPingText;
+    }
+
+    /** Computes the required ping column width (in GUI pixels) for a label of {@code textWidth} pixels. */
+    static int tabPingColumnWidth(int textWidth, boolean keepBars) {
+        int tw = Math.min(Math.max(0, textWidth), TAB_PING_MAX_EXTRA_WIDTH + VANILLA_TAB_PING_COL_WIDTH);
+        int tail = keepBars ? (TAB_PING_BAR_GAP + TAB_PING_BAR_WIDTH + TAB_PING_RIGHT_PAD) : TAB_PING_RIGHT_PAD;
+        return Math.max(VANILLA_TAB_PING_COL_WIDTH, TAB_PING_LEFT_GAP + tw + tail);
+    }
+
+    /** Computes the clamped extra width beyond vanilla's 13px ping column for {@code maxColWidth}. */
+    static int tabPingExtraWidthFor(int maxColWidth) {
+        if (maxColWidth <= VANILLA_TAB_PING_COL_WIDTH) {
+            return 0;
+        }
+        return Math.min(TAB_PING_MAX_EXTRA_WIDTH, maxColWidth - VANILLA_TAB_PING_COL_WIDTH);
+    }
+
+    /** Computes the right-aligned draw X for a ping label of {@code textWidth} pixels inside a tab row. */
+    static int tabPingTextX(int xo, int slotWidth, int textWidth, boolean keepBars) {
+        int rightInset = keepBars ? (TAB_PING_RIGHT_PAD + TAB_PING_BAR_WIDTH + TAB_PING_BAR_GAP) : TAB_PING_RIGHT_PAD;
+        return xo + slotWidth - rightInset - Math.max(0, textWidth);
+    }
+
+    /**
+     * Injected after vanilla's {@code 13} ping-column constant in {@code PlayerTabOverlay.extractContents}
+     * (before {@code Math.min(cols * rowWidth, screenWidth - 50) / cols}). Zero-allocation single
+     * {@code volatile boolean} fast path when no ping text override is active.
+     */
+    public static int tabPingExtraWidth(
+        net.minecraft.client.gui.components.PlayerTabOverlay overlay,
+        java.util.List<?> playerInfos
+    ) {
+        if (!hasTabPingText) {
+            return 0;
+        }
+        if (!(overlay instanceof com.marrow.hostcore.PlayerTabAccess access)
+            || playerInfos == null || playerInfos.isEmpty()) {
+            return 0;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        Mc264ClientText ct = ad != null ? ad.styledText() : null;
+        if (ct == null || !ct.hasTabPingText()) {
+            return 0;
+        }
+        Minecraft mc = ad.clientInstance();
+        Font font = mc != null ? mc.font : null;
+        if (font == null) {
+            return 0;
+        }
+        int maxCol = VANILLA_TAB_PING_COL_WIDTH;
+        for (int i = 0, n = playerInfos.size(); i < n; i++) {
+            java.util.UUID id = access.marrow$playerInfoUuid(playerInfos.get(i));
+            if (id == null) {
+                continue;
+            }
+            Mc264ClientText.TabPingEntry entry = ct.lookupTabPingText(
+                id.getMostSignificantBits(), id.getLeastSignificantBits());
+            if (entry == null) {
+                continue;
+            }
+            int textW = font.width(entry.literalSequence());
+            boolean keepBars = (entry.flags() & com.marrow.hostcore.HostQueryCodec.TAB_PING_FLAG_KEEP_BARS) != 0;
+            int col = tabPingColumnWidth(textW, keepBars);
+            if (col > maxCol) {
+                maxCol = col;
+            }
+        }
+        return tabPingExtraWidthFor(maxCol);
+    }
+
+    /**
+     * {@code HEAD} hook on {@code PlayerTabOverlay.extractPingIcon}. Draws the active
+     * {@code Ui.set_tab_ping_text} label right-aligned with vanilla's hard 1px drop shadow and
+     * returns {@code true} to skip vanilla's ping bars unless {@code TAB_PING_FLAG_KEEP_BARS} is set.
+     * Zero-allocation single {@code volatile boolean} fast path when no override is active.
+     */
+    public static boolean onTabPingIcon(
+        net.minecraft.client.gui.components.PlayerTabOverlay overlay,
+        GuiGraphicsExtractor graphics,
+        int slotWidth,
+        int xo,
+        int yo,
+        net.minecraft.client.multiplayer.PlayerInfo playerInfo
+    ) {
+        if (!hasTabPingText) {
+            return false;
+        }
+        if (!(overlay instanceof com.marrow.hostcore.PlayerTabAccess access)
+            || graphics == null || playerInfo == null) {
+            return false;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        Mc264ClientText ct = ad != null ? ad.styledText() : null;
+        if (ct == null || !ct.hasTabPingText()) {
+            return false;
+        }
+        java.util.UUID id = access.marrow$playerInfoUuid(playerInfo);
+        if (id == null) {
+            return false;
+        }
+        Mc264ClientText.TabPingEntry entry = ct.lookupTabPingText(
+            id.getMostSignificantBits(), id.getLeastSignificantBits());
+        if (entry == null) {
+            return false;
+        }
+        Minecraft mc = ad.clientInstance();
+        Font font = mc != null ? mc.font : null;
+        if (font == null) {
+            return false;
+        }
+        boolean keepBars = (entry.flags() & com.marrow.hostcore.HostQueryCodec.TAB_PING_FLAG_KEEP_BARS) != 0;
+        int rgba = entry.rgba();
+        if ((rgba & 0xFF) != 0) {
+            net.minecraft.util.FormattedCharSequence seq = entry.literalSequence();
+            int textW = font.width(seq);
+            int textX = tabPingTextX(xo, slotWidth, textW, keepBars);
+            graphics.text(font, seq, textX, yo, HudPhaseCodec.rgbaToArgb(rgba), true);
+        }
+        return !keepBars;
+    }
+
+    /**
+     * Hook in {@code PlayerTabOverlay.extractTablistHearts} after {@code HealthState.update} and
+     * {@code HealthState.isBlinking}. Dispatches {@link HudPhaseCodec#PHASE_TABLIST_HEARTS} with a
+     * staged {@code TabHeartsContext} and returns {@code true} when a mod calls
+     * {@code Core.cancel_event()} to skip vanilla's hearts drawing for this row.
+     */
+    public static boolean onTablistHearts(
+        GuiGraphicsExtractor graphics,
+        java.util.UUID uuid,
+        int x,
+        int y,
+        int width,
+        int score,
+        int displayScore,
+        boolean blinking
+    ) {
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null || graphics == null || uuid == null) {
+            return false;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || (rt.activeHooksMask() & HostAbi.HOOK_HUD_PHASE) == 0L) {
+            return false;
+        }
+        Minecraft mc = ad.clientInstance();
+        if (mc == null || mc.gui == null || !mc.isGameLoadFinished()) {
+            return false;
+        }
+        int flags = blinking ? HudPhaseCodec.PHASE_FLAG_BLINKING : 0;
+        if (mc.level != null && mc.level.getLevelData() != null && mc.level.getLevelData().isHardcore()) {
+            flags |= HudPhaseCodec.PHASE_FLAG_HARDCORE;
+        }
+        int safeWidth = Math.max(0, width);
+        if (!HudPhaseCodec.encodeTabHeartsContext(
+            TAB_HEARTS_SCRATCH, 0,
+            uuid.getMostSignificantBits(), uuid.getLeastSignificantBits(),
+            x, y, safeWidth, score, displayScore, flags
+        )) {
+            return false;
+        }
+        float maxHealth = (float) Math.max(score, Math.max(displayScore, 20));
+        int outFlags = dispatchPhase(ad, rt, mc, mc.gui.hud, graphics, HudPhaseCodec.PHASE_TABLIST_HEARTS,
+            x, y, 9, -1, score, displayScore, 0, 0, maxHealth, blinking, TAB_HEARTS_SCRATCH);
+        return (outFlags & HostAbi.OUT_CANCEL_EVENT) != 0;
+    }
+
     private static void onDebug(Hud hud, GuiGraphicsExtractor graphics, int phase) {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null || hud == null || graphics == null) {
@@ -1791,6 +1983,29 @@ public final class Mc264HudPhases {
         float maxHealth,
         boolean blinking
     ) {
+        dispatchPhase(ad, rt, mc, hud, graphics, phase, x, y, rowHeight, regenHeartIndex,
+            health, displayHealth, absorption, vehicleHearts, maxHealth, blinking, null);
+    }
+
+    private static int dispatchPhase(
+        Mc264Adapter ad,
+        HostCoreRuntime rt,
+        Minecraft mc,
+        Hud hud,
+        GuiGraphicsExtractor graphics,
+        int phase,
+        int x,
+        int y,
+        int rowHeight,
+        int regenHeartIndex,
+        int health,
+        int displayHealth,
+        int absorption,
+        int vehicleHearts,
+        float maxHealth,
+        boolean blinking,
+        byte[] tabHearts40
+    ) {
         int flags = 0;
         if (blinking) flags |= HudPhaseCodec.PHASE_FLAG_BLINKING;
         if (mc.level != null && mc.level.getLevelData() != null && mc.level.getLevelData().isHardcore()) {
@@ -1807,7 +2022,7 @@ public final class Mc264HudPhases {
             health, displayHealth, absorption, vehicleHearts,
             maxHealth, pt
         )) {
-            return;
+            return 0;
         }
         Mc264HostAssets.syncSpritesIfDirty(ad, mc);
         boolean pushedDelta = beginDeltaTrackerIfAbsent(graphics.deltaTracker());
@@ -1816,7 +2031,7 @@ public final class Mc264HudPhases {
         activeReplayMc = mc;
         activeReplayPhase = phase;
         try {
-            rt.dispatchHudPhase(CTX_SCRATCH, REPLAY_CONSUMER);
+            return rt.dispatchHudPhase(CTX_SCRATCH, tabHearts40, REPLAY_CONSUMER);
         } finally {
             activeGraphics = null;
             activeReplayAdapter = null;

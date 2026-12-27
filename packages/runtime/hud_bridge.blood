@@ -287,6 +287,9 @@ pub fn rt_hud_clear_local(mut b: HostBridge) {
     b.sim.hud.msg_len = 0u64
     b.sim.hidden_messages.clear()
     b.sim.hidden_sidebar_chars.clear()
+    b.sim.tab_ping_texts.clear()
+    b.sim.tab_hearts_ctx = .None
+    b.screen_meta.tab_ping_slots = [0u64; 16]
     b.sim.delta_tracker = .None
     b.sim.title_state = .None
     b.sim.menu_selected_offer = .None

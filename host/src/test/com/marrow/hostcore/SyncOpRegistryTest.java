@@ -384,6 +384,7 @@ public final class SyncOpRegistryTest {
         check(HostQueryCodec.OP_TOOLTIP_HIDE_COMPONENT == 53, "HostQueryCodec.OP_TOOLTIP_HIDE_COMPONENT == 53");
         check(HostQueryCodec.OP_TITLE_STATE == 54, "HostQueryCodec.OP_TITLE_STATE == 54");
         check(HostQueryCodec.OP_CLIENT_MESSAGE_KEY == 55, "HostQueryCodec.OP_CLIENT_MESSAGE_KEY == 55");
+        check(HostQueryCodec.OP_SET_TAB_PING_TEXT == 56, "HostQueryCodec.OP_SET_TAB_PING_TEXT == 56");
         checkUniqueIntPrefix(PlayerOpsCodec.class, "SUB_");
         checkUniqueIntPrefix(DebugScreenCodec.class, "OPT_");
 
