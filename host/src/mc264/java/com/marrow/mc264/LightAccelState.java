@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.LongAdder;
  *
  * <p>Disabled by default on bare Marrow. Enable via {@code -Dmarrow.accel.light=true} or
  * {@code -Dmarrow.accel.force=true}, and ablate individual features via
- * {@code -Dmarrow.accel.disable=light_sky_height,light_threaded}. Contains zero client-only
+ * {@code -Dmarrow.accel.disable=light_sky_height,light_threaded,light_cow,light_block_bfs,light_sky_bfs}. Contains zero client-only
  * references so it loads cleanly on dedicated servers.
  */
 public final class LightAccelState {
@@ -27,6 +27,9 @@ public final class LightAccelState {
     /** Static ablation kill-switches parsed once from {@code -Dmarrow.accel.disable=...}. */
     public static final boolean DISABLE_SKY_HEIGHT;
     public static final boolean DISABLE_THREADED;
+    public static final boolean DISABLE_COW;
+    public static final boolean DISABLE_BLOCK_BFS;
+    public static final boolean DISABLE_SKY_BFS;
 
     /** Dynamic activation gate; {@code false} by default on bare Marrow. */
     public static volatile boolean lightAccel = FORCE;
@@ -39,6 +42,13 @@ public final class LightAccelState {
     public static final LongAdder threadedFlushes = new LongAdder();
     public static final LongAdder threadedSlicesSubmitted = new LongAdder();
     public static final LongAdder threadedRunUpdates = new LongAdder();
+    public static final LongAdder cowSnapshots = new LongAdder();
+    public static final LongAdder cowDirtyBucketsCloned = new LongAdder();
+    public static final LongAdder cowTopSectionsZeroCopy = new LongAdder();
+    public static final LongAdder cowTopSectionsClones = new LongAdder();
+    public static final LongAdder blockBfsRuns = new LongAdder();
+    public static final LongAdder skyBfsRuns = new LongAdder();
+    public static final LongAdder skyColumnDedupSkips = new LongAdder();
 
     private static final AtomicBoolean STATS_PRINTED = new AtomicBoolean(false);
 
@@ -47,6 +57,9 @@ public final class LightAccelState {
         boolean all = disabled.contains("all") || disabled.contains("light");
         DISABLE_SKY_HEIGHT = all || disabled.contains("light_sky_height");
         DISABLE_THREADED = all || disabled.contains("light_threaded");
+        DISABLE_COW = all || disabled.contains("light_cow");
+        DISABLE_BLOCK_BFS = all || disabled.contains("light_block_bfs");
+        DISABLE_SKY_BFS = all || disabled.contains("light_sky_bfs");
 
         if (STATS) {
             Thread hook = new Thread(LightAccelState::printStatsOnce, "marrow-light-accel-stats");
@@ -85,6 +98,21 @@ public final class LightAccelState {
         return lightAccel && !DISABLE_THREADED;
     }
 
+    /** Returns {@code true} when 64-bucket COW {@code DataLayerStorageMap} storage is active. */
+    public static boolean isCowEnabled() {
+        return lightAccel && !DISABLE_COW;
+    }
+
+    /** Returns {@code true} when the in-place {@code BlockLightEngine} BFS fast path is active. */
+    public static boolean isBlockBfsEnabled() {
+        return lightAccel && !DISABLE_BLOCK_BFS;
+    }
+
+    /** Returns {@code true} when the in-place {@code SkyLightEngine} BFS fast path is active. */
+    public static boolean isSkyBfsEnabled() {
+        return lightAccel && !DISABLE_SKY_BFS;
+    }
+
     /** Formats a single-line summary of lighting acceleration activity for logs and benchmarks. */
     public static String statsSummary() {
         return "lightAccel=" + lightAccel
@@ -94,7 +122,14 @@ public final class LightAccelState {
             + ",deduped=" + threadedCheckBlockDeduped.sum()
             + ",flushes=" + threadedFlushes.sum()
             + ",slices=" + threadedSlicesSubmitted.sum()
-            + ",runs=" + threadedRunUpdates.sum() + ")";
+            + ",runs=" + threadedRunUpdates.sum() + ")"
+            + " cow(snaps=" + cowSnapshots.sum()
+            + ",dirtyBuckets=" + cowDirtyBucketsCloned.sum()
+            + ",topZeroCopy=" + cowTopSectionsZeroCopy.sum()
+            + ",topClones=" + cowTopSectionsClones.sum() + ")"
+            + " bfs(blockRuns=" + blockBfsRuns.sum()
+            + ",skyRuns=" + skyBfsRuns.sum()
+            + ",skyColDedup=" + skyColumnDedupSkips.sum() + ")";
     }
 
     /** Prints {@link #statsSummary()} once when {@link #STATS} is enabled. */
@@ -114,5 +149,12 @@ public final class LightAccelState {
         threadedFlushes.reset();
         threadedSlicesSubmitted.reset();
         threadedRunUpdates.reset();
+        cowSnapshots.reset();
+        cowDirtyBucketsCloned.reset();
+        cowTopSectionsZeroCopy.reset();
+        cowTopSectionsClones.reset();
+        blockBfsRuns.reset();
+        skyBfsRuns.reset();
+        skyColumnDedupSkips.reset();
     }
 }
