@@ -95,6 +95,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.item.SolidBucketItem;
 import net.minecraft.world.item.ScaffoldingBlockItem;
 import net.minecraft.world.item.PlaceOnFluidBlockItem;
@@ -2685,8 +2686,10 @@ public final class Mc264PlayerOps {
         return playerSaves.enqueue(uuid);
     }
 
-    /** UUID-keyed pending entry for {@code WorldWrite.player_use_block_later}. */
-    record DeferredUseBlock(UUID playerUuid, int dim, int x, int y, int z, int face, int parentDepth) {}
+    /** UUID-keyed pending entry for {@code WorldWrite.player_use_block_later} and {@code player_use_item_on_later}. */
+    record DeferredUseBlock(
+        UUID playerUuid, int dim, int x, int y, int z, int face, int parentDepth, boolean itemOnly, int hand
+    ) {}
 
     /**
      * Bounded, server-thread-only FIFO queue for deferred {@code WorldWrite.player_use_block_later}
@@ -2703,14 +2706,22 @@ public final class Mc264PlayerOps {
         }
 
         boolean enqueue(UUID playerUuid, int dim, int x, int y, int z, int face, int parentDepth) {
+            return enqueue(playerUuid, dim, x, y, z, face, parentDepth, false, PlayerOpsCodec.HAND_MAIN);
+        }
+
+        boolean enqueue(
+            UUID playerUuid, int dim, int x, int y, int z, int face, int parentDepth, boolean itemOnly, int hand
+        ) {
             if (playerUuid == null
                 || !PlayerOpsCodec.isValidBlockFace(face)
+                || (hand != PlayerOpsCodec.HAND_MAIN && hand != PlayerOpsCodec.HAND_OFF)
+                || (!itemOnly && hand != PlayerOpsCodec.HAND_MAIN)
                 || parentDepth < 0
                 || parentDepth >= PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_DEPTH
                 || pending.size() >= maxPending) {
                 return false;
             }
-            pending.addLast(new DeferredUseBlock(playerUuid, dim, x, y, z, face, parentDepth));
+            pending.addLast(new DeferredUseBlock(playerUuid, dim, x, y, z, face, parentDepth, itemOnly, hand));
             return true;
         }
 
@@ -2825,11 +2836,110 @@ public final class Mc264PlayerOps {
         deferredUseDrainScheduled = false;
     }
 
+    /** Returns {@code true} when {@code sp}'s held stack in {@code hand} is non-empty and not on cooldown. */
+    static boolean isHeldItemReadyForUseOn(ServerPlayer sp, InteractionHand hand) {
+        if (sp == null || hand == null) {
+            return false;
+        }
+        ItemStack stack = sp.getItemInHand(hand);
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        return sp.getCooldowns() == null || !sp.getCooldowns().isOnCooldown(stack);
+    }
+
     /**
-     * Enqueues a validated {@code WorldWrite.player_use_block_later} request and schedules an
-     * immediate post-dispatch drain on {@link HostCoreRuntime#deferPostDispatch} when not already
-     * draining or scheduled. Returns {@code true} when queued.
+     * Uses the item held in {@code sp}'s {@code hand} on {@code pos} ({@code dir}) while skipping
+     * {@code BlockState.useItemOn} and {@code BlockState.useWithoutItem}. Fires {@code .BlockInteract}
+     * first so claim/protection mods can veto, then mirrors the item-use tail of vanilla
+     * {@code ServerPlayerGameMode.useItemOn} (including creative-mode stack-count preservation,
+     * {@code heldItemTransformedTo}, {@code CriteriaTriggers.ITEM_USED_ON_BLOCK}, and inventory/menu
+     * sync). {@code ItemStack.useOn} enforces adventure-mode {@code canPlaceOnBlockInAdventureMode}
+     * and naturally fires {@code .BlockPlace} for {@code BlockItem}.
      */
+    static boolean applyPlayerUseItemOn(
+        HostCoreRuntime rt,
+        Mc264PlayerOps ops,
+        ServerPlayer sp,
+        ServerLevel sl,
+        BlockPos pos,
+        Direction dir,
+        InteractionHand hand
+    ) {
+        if (hand == null || !canUseBlockDeferred(sp, sl, pos, dir)) {
+            return false;
+        }
+        BlockState state = sl.getBlockState(pos);
+        if (state == null || !state.getBlock().isEnabled(sl.enabledFeatures())) {
+            return false;
+        }
+        if (!isHeldItemReadyForUseOn(sp, hand)) {
+            return false;
+        }
+        return runGuardedPlayerUseBlock(rt, ops, () -> {
+            ItemStack initial = sp.getItemInHand(hand);
+            if (initial == null || initial.isEmpty()
+                || (sp.getCooldowns() != null && sp.getCooldowns().isOnCooldown(initial))) {
+                return false;
+            }
+            BlockHitResult hit = faceCenterHit(pos, dir);
+            GameType gt = sp.gameMode.getGameModeForPlayer();
+            InteractionResult pre = Mc264Adapter.onBeforeUseItemOnForItemOnly(sp, sl, initial, hand, hit, gt);
+            if (pre != null) {
+                return false;
+            }
+            try {
+                if (!canUseBlockDeferred(sp, sl, pos, dir)) {
+                    return false;
+                }
+                ItemStack cur = sp.getItemInHand(hand);
+                if (cur == null || cur.isEmpty()
+                    || (sp.getCooldowns() != null && sp.getCooldowns().isOnCooldown(cur))) {
+                    return false;
+                }
+                BlockState curState = sl.getBlockState(pos);
+                if (curState == null || !curState.getBlock().isEnabled(sl.enabledFeatures())) {
+                    return false;
+                }
+                ItemStack beforeCopy = cur.copy();
+                UseOnContext ctx = new UseOnContext(sp, hand, hit);
+                InteractionResult res;
+                if (sp.hasInfiniteMaterials()) {
+                    int prevCount = cur.getCount();
+                    res = cur.useOn(ctx);
+                    cur.setCount(prevCount);
+                } else {
+                    res = cur.useOn(ctx);
+                    if (res instanceof InteractionResult.Success success) {
+                        ItemStack transformed = success.heldItemTransformedTo();
+                        if (transformed == null) {
+                            transformed = sp.getItemInHand(hand);
+                        }
+                        if (transformed != cur) {
+                            sp.setItemInHand(hand, transformed);
+                        }
+                    }
+                }
+                if (res != null && res.consumesAction()) {
+                    CriteriaTriggers.ITEM_USED_ON_BLOCK.trigger(sp, pos, beforeCopy);
+                    if (sp.getInventory() != null) {
+                        sp.getInventory().setChanged();
+                    }
+                    if (sp.inventoryMenu != null) {
+                        sp.inventoryMenu.broadcastChanges();
+                    }
+                    if (sp.containerMenu != null && sp.containerMenu != sp.inventoryMenu) {
+                        sp.containerMenu.broadcastChanges();
+                    }
+                    return true;
+                }
+                return false;
+            } finally {
+                Mc264Adapter.onAfterUseItemOn();
+            }
+        });
+    }
+
     boolean enqueuePlayerUseBlock(
         MinecraftServer srv,
         Mc264Adapter adapter,
@@ -2837,10 +2947,18 @@ public final class Mc264PlayerOps {
         ServerLevel sl,
         int dim,
         BlockPos pos,
-        Direction dir
+        Direction dir,
+        boolean itemOnly,
+        int handCode
     ) {
         if (srv == null || !srv.isSameThread() || adapter == null
             || adapter.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(adapter)) {
+            return false;
+        }
+        if (handCode != PlayerOpsCodec.HAND_MAIN && handCode != PlayerOpsCodec.HAND_OFF) {
+            return false;
+        }
+        if (!itemOnly && handCode != PlayerOpsCodec.HAND_MAIN) {
             return false;
         }
         HostCoreRuntime rt = adapter.runtime();
@@ -2855,7 +2973,16 @@ public final class Mc264PlayerOps {
         if (!canUseBlockDeferred(sp, sl, pos, dir)) {
             return false;
         }
-        if (!deferredUses.enqueue(sp.getUUID(), dim, pos.getX(), pos.getY(), pos.getZ(), dir.get3DDataValue(), parentDepth)) {
+        if (itemOnly) {
+            InteractionHand hand = handCode == PlayerOpsCodec.HAND_OFF
+                ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+            if (!isHeldItemReadyForUseOn(sp, hand)) {
+                return false;
+            }
+        }
+        if (!deferredUses.enqueue(
+            sp.getUUID(), dim, pos.getX(), pos.getY(), pos.getZ(), dir.get3DDataValue(), parentDepth, itemOnly, handCode
+        )) {
             return false;
         }
         if (rt != null && !deferredUses.isDraining() && !deferredUseDrainScheduled) {
@@ -2863,6 +2990,18 @@ public final class Mc264PlayerOps {
             rt.deferPostDispatch(() -> drainDeferredUseBlocks(srv, adapter));
         }
         return true;
+    }
+
+    boolean enqueuePlayerUseBlock(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        ServerPlayer sp,
+        ServerLevel sl,
+        int dim,
+        BlockPos pos,
+        Direction dir
+    ) {
+        return enqueuePlayerUseBlock(srv, adapter, sp, sl, dim, pos, dir, false, PlayerOpsCodec.HAND_MAIN);
     }
 
     /**
@@ -2926,17 +3065,27 @@ public final class Mc264PlayerOps {
                 if (!canUseBlockDeferred(sp, sl, pos, dir)) {
                     continue;
                 }
+                InteractionHand hand = (entry.itemOnly() && entry.hand() == PlayerOpsCodec.HAND_OFF)
+                    ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+                if (entry.itemOnly() && !isHeldItemReadyForUseOn(sp, hand)) {
+                    continue;
+                }
                 try {
                     if (rt != null) {
                         rt.releaseBlockInteractDedup(
                             sp.getId(),
                             entry.dim(),
                             WorldEventGate.packBlockPos(entry.x(), entry.y(), entry.z()),
-                            InteractionHand.MAIN_HAND.ordinal()
+                            hand.ordinal()
                         );
                     }
-                    runAtParentUseBlockDepth(rt, entry.parentDepth(),
-                        () -> applyPlayerUseBlock(rt, this, sp, sl, pos, dir));
+                    if (entry.itemOnly()) {
+                        runAtParentUseBlockDepth(rt, entry.parentDepth(),
+                            () -> applyPlayerUseItemOn(rt, this, sp, sl, pos, dir, hand));
+                    } else {
+                        runAtParentUseBlockDepth(rt, entry.parentDepth(),
+                            () -> applyPlayerUseBlock(rt, this, sp, sl, pos, dir));
+                    }
                     executed++;
                 } catch (RuntimeException ex) {
                     if (rt != null) {
@@ -2976,6 +3125,9 @@ public final class Mc264PlayerOps {
             return -1;
         }
         boolean deferred = (flags & PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED) != 0;
+        boolean itemOnly = (flags & PlayerOpsCodec.PLAYER_USE_FLAG_ITEM_ON) != 0;
+        int handCode = (flags & PlayerOpsCodec.PLAYER_USE_FLAG_OFF_HAND) != 0
+            ? PlayerOpsCodec.HAND_OFF : PlayerOpsCodec.HAND_MAIN;
         out[0] = 0;
         if (srv == null || !srv.isSameThread() || adapter == null
             || adapter.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(adapter)) {
@@ -2998,7 +3150,7 @@ public final class Mc264PlayerOps {
         ServerPlayer sp = findPlayerByMcId(srv, mcId);
         BlockPos pos = new BlockPos(x, y, z);
         boolean ok = deferred
-            ? ops.enqueuePlayerUseBlock(srv, adapter, sp, sl, dim, pos, dir)
+            ? ops.enqueuePlayerUseBlock(srv, adapter, sp, sl, dim, pos, dir, itemOnly, handCode)
             : applyPlayerUseBlock(adapter.runtime(), ops, sp, sl, pos, dir);
         out[0] = (byte) (ok ? 1 : 0);
         return PlayerOpsCodec.PLAYER_USE_BLOCK_RESP_BYTES;

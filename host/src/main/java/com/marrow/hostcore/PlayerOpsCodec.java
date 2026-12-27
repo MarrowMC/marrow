@@ -234,14 +234,19 @@ public final class PlayerOpsCodec {
     public static final int PLAYER_USE_BLOCK_EX_REQ_BYTES = 22;
     /** {@link #SYNC_OP_PLAYER_USE_BLOCK} flag bit 0: queue for post-dispatch execution so {@code .BlockInteract} can veto. */
     public static final int PLAYER_USE_FLAG_DEFERRED = 1;
+    /** {@link #SYNC_OP_PLAYER_USE_BLOCK} flag bit 1: invoke held {@code ItemStack.useOn} and skip block reaction (requires {@link #PLAYER_USE_FLAG_DEFERRED}). */
+    public static final int PLAYER_USE_FLAG_ITEM_ON = 1 << 1;
+    /** {@link #SYNC_OP_PLAYER_USE_BLOCK} flag bit 2: use {@code OFF_HAND} instead of {@code MAIN_HAND} (requires {@link #PLAYER_USE_FLAG_ITEM_ON}). */
+    public static final int PLAYER_USE_FLAG_OFF_HAND = 1 << 2;
     /** Bitmask of all valid {@link #SYNC_OP_PLAYER_USE_BLOCK} flag bits. */
-    public static final int PLAYER_USE_FLAG_MASK = PLAYER_USE_FLAG_DEFERRED;
+    public static final int PLAYER_USE_FLAG_MASK =
+        PLAYER_USE_FLAG_DEFERRED | PLAYER_USE_FLAG_ITEM_ON | PLAYER_USE_FLAG_OFF_HAND;
     /** Exact response byte size of {@link #SYNC_OP_PLAYER_USE_BLOCK} ({@code ok:u8}). */
     public static final int PLAYER_USE_BLOCK_RESP_BYTES = 1;
     /** Maximum nested (and deferred block-event-chained) {@link #SYNC_OP_PLAYER_USE_BLOCK} depth per thread. */
     public static final int PLAYER_USE_BLOCK_MAX_DEPTH = 4;
     /** Maximum pending deferred {@link #SYNC_OP_PLAYER_USE_BLOCK} requests queued on the server thread. */
-    public static final int PLAYER_USE_BLOCK_MAX_PENDING = 64;
+    public static final int PLAYER_USE_BLOCK_MAX_PENDING = 256;
     /** Maximum deferred {@link #SYNC_OP_PLAYER_USE_BLOCK} entries processed in one drain pass. */
     public static final int PLAYER_USE_BLOCK_MAX_PER_DRAIN = PLAYER_USE_BLOCK_MAX_PENDING * PLAYER_USE_BLOCK_MAX_DEPTH;
 
@@ -742,7 +747,16 @@ public final class PlayerOpsCodec {
 
     /** Returns {@code true} when {@code flags} contains only known {@link #PLAYER_USE_FLAG_MASK} bits. */
     public static boolean isValidPlayerUseBlockFlags(int flags) {
-        return (flags & ~PLAYER_USE_FLAG_MASK) == 0;
+        if ((flags & ~PLAYER_USE_FLAG_MASK) != 0) {
+            return false;
+        }
+        if ((flags & PLAYER_USE_FLAG_ITEM_ON) != 0 && (flags & PLAYER_USE_FLAG_DEFERRED) == 0) {
+            return false;
+        }
+        if ((flags & PLAYER_USE_FLAG_OFF_HAND) != 0 && (flags & PLAYER_USE_FLAG_ITEM_ON) == 0) {
+            return false;
+        }
+        return true;
     }
     /**
      * Returns {@code true} when {@code slot} is a valid {@link #SYNC_OP_PLAYER_PLACE_FROM_SLOT}

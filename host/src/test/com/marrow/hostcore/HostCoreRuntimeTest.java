@@ -18576,7 +18576,7 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-854.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xED12912531D6278FL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1406: prior 854-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 221, "i1406: at least 221 compatible ABI v4 hashes");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 224, "i1480: at least 224 compatible ABI v4 hashes");
         checkEq(541, CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY, "i1406: SYNC_OP_OPEN_PLAYER_INVENTORY == 541");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY), "i1406: 541 in range");
         checkEq(12, CombatEntityCodec.OPEN_PLAYER_INV_REQ_BYTES, "i1406: req == 12");

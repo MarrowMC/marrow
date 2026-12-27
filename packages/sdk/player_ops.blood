@@ -29,8 +29,9 @@ pub const HAND_OFF: u8 = 1u8
 
 /// Maximum nested (and deferred `.BlockInteract`-chained) `WorldWrite.player_use_block` depth.
 pub const PLAYER_USE_BLOCK_MAX_DEPTH: u32 = 4u32
-/// Maximum pending `WorldWrite.player_use_block_later` requests held in the server-thread queue.
-pub const PLAYER_USE_BLOCK_MAX_PENDING: u32 = 64u32
+/// Maximum pending `WorldWrite.player_use_block_later` and `WorldWrite.player_use_item_on_later`
+/// requests held in the shared server-thread queue.
+pub const PLAYER_USE_BLOCK_MAX_PENDING: u32 = 256u32
 /// Maximum nested (and deferred `.BlockPlace`-chained) `WorldWrite.player_place_from_slot` depth
 /// (shared with `PLAYER_USE_BLOCK_MAX_DEPTH`).
 pub const PLAYER_PLACE_FROM_SLOT_MAX_DEPTH: u32 = 4u32
@@ -651,6 +652,31 @@ pub struct SimDeferredPlayerUseBlock {
     pub face: u8
     /// Active `use_block_depth` captured when queued (`0..PLAYER_USE_BLOCK_MAX_DEPTH`).
     pub parent_depth: u32
+    /// `true` for `WorldWrite.player_use_item_on_later` (runs held `ItemStack.useOn`, skips block reaction).
+    pub item_only: bool
+    /// Hand discriminant (`HAND_MAIN = 0` or `HAND_OFF = 1`) when `item_only` is `true`.
+    pub hand: u8
+}
+
+/// Recorded drained `WorldWrite.player_use_item_on_later` execution in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimPlayerUseItemOn {
+    /// Acting player ID.
+    pub player_id: u32
+    /// Target dimension ID.
+    pub dim: i32
+    /// Target block X coordinate.
+    pub x: i32
+    /// Target block Y coordinate.
+    pub y: i32
+    /// Target block Z coordinate.
+    pub z: i32
+    /// Clicked block face (`0..=5`).
+    pub face: u8
+    /// Hand discriminant (`HAND_MAIN = 0` or `HAND_OFF = 1`).
+    pub hand: u8
+    /// Canonical item hash of the held stack when drained.
+    pub item_hash: u64
 }
 
 /// Recorded `WorldWrite.player_use_block` call in `SimHost`.
@@ -748,6 +774,8 @@ pub struct SimPlayerOpsState {
     pub use_block_results: Vec<SimUseBlockResult>
     /// Pending `WorldWrite.player_use_block_later` queue (capped at `PLAYER_USE_BLOCK_MAX_PENDING`).
     pub deferred_use_blocks: Vec<SimDeferredPlayerUseBlock>
+    /// Recorded drained `WorldWrite.player_use_item_on_later` executions (skips block reaction).
+    pub used_items_on: Vec<SimPlayerUseItemOn>
     /// Per-position simulated `.BlockInteract` vetoes applied by `sim_drain_player_use_blocks`.
     pub use_block_vetoes: Vec<SimUseBlockResult>
     /// Recorded `WorldWrite.player_place_from_slot` calls that passed all pre-placement guards.
@@ -775,6 +803,7 @@ pub fn SimPlayerOpsState.new() -> SimPlayerOpsState {
         used_blocks: Vec.new<SimPlayerUseBlock>(),
         use_block_results: Vec.new<SimUseBlockResult>(),
         deferred_use_blocks: Vec.new<SimDeferredPlayerUseBlock>(),
+        used_items_on: Vec.new<SimPlayerUseItemOn>(),
         use_block_vetoes: Vec.new<SimUseBlockResult>(),
         placed_from_slot: Vec.new<SimPlayerPlaceFromSlot>(),
         place_from_slot_results: Vec.new<SimUseBlockResult>(),
@@ -1272,6 +1301,85 @@ pub fn sim_player_use_block_later_locked(
         z: z,
         face: face,
         parent_depth: st.player_ops.use_block_depth,
+        item_only: false,
+        hand: HAND_MAIN,
+    })
+    true
+}
+
+priv fn spo_held_item_ready(st: SimState, player_id: u32, hand: u8) -> Option<u64> {
+    if hand > HAND_OFF {
+        return .None
+    }
+    let .Some(pi) = find_player_idx(st, player_id) else {
+        return .None
+    }
+    let su: u64 = if hand == HAND_OFF {
+        40u64
+    } else if st.players[pi].selected_slot <= 8u32 {
+        st.players[pi].selected_slot.to_u64()
+    } else {
+        0u64
+    }
+    if su >= st.players[pi].inv.len() {
+        return .None
+    }
+    let sh: StackHandle = st.players[pi].inv[su]
+    if stack_handle_is_empty(sh) {
+        return .None
+    }
+    let ck: u64 = wo_cooldown_key(player_id, sh.key.bits)
+    if st.world_ops.cooldowns.lookup(ck) is .Some((rem, _tot)) {
+        if rem > 0i32 {
+            return .None
+        }
+    }
+    .Some(sh.key.bits)
+}
+
+/// Applies simulated `WorldWrite.player_use_item_on_later` on a locked `SimState`.
+/// Shares the queue (`PLAYER_USE_BLOCK_MAX_PENDING = 256`), depth cap (`4`), and guards of
+/// `sim_player_use_block_later_locked`, additionally requiring `hand` in `{HAND_MAIN, HAND_OFF}`
+/// and a non-empty held stack not on cooldown.
+pub fn sim_player_use_item_on_later_locked(
+    mut st: SimState,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    hand: u8,
+) -> bool {
+    if player_id == 0u32
+        || face > prim.FACE_EAST
+        || hand > HAND_OFF
+        || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+    {
+        return false
+    }
+    if st.player_ops.use_block_depth >= PLAYER_USE_BLOCK_MAX_DEPTH {
+        return false
+    }
+    if st.player_ops.deferred_use_blocks.len() >= PLAYER_USE_BLOCK_MAX_PENDING.to_u64() {
+        return false
+    }
+    if !spo_can_use_block(st, player_id, dim, x, y, z, false) {
+        return false
+    }
+    if spo_held_item_ready(st, player_id, hand) is .None {
+        return false
+    }
+    st.player_ops.deferred_use_blocks.push(SimDeferredPlayerUseBlock {
+        player_id: player_id,
+        dim: dim,
+        x: x,
+        y: y,
+        z: z,
+        face: face,
+        parent_depth: st.player_ops.use_block_depth,
+        item_only: true,
+        hand: hand,
     })
     true
 }
@@ -1311,6 +1419,26 @@ pub fn sim_drain_player_use_blocks_locked(mut st: SimState) -> u32 {
             vi += 1u64
         }
         if vetoed {
+            continue
+        }
+        if e.item_only {
+            let .Some(ih) = spo_held_item_ready(st, e.player_id, e.hand) else {
+                continue
+            }
+            let prev_depth: u32 = st.player_ops.use_block_depth
+            st.player_ops.use_block_depth = e.parent_depth + 1u32
+            st.player_ops.used_items_on.push(SimPlayerUseItemOn {
+                player_id: e.player_id,
+                dim: e.dim,
+                x: e.x,
+                y: e.y,
+                z: e.z,
+                face: e.face,
+                hand: e.hand,
+                item_hash: ih,
+            })
+            st.player_ops.use_block_depth = prev_depth
+            executed += 1u32
             continue
         }
         let prev_depth: u32 = st.player_ops.use_block_depth
@@ -2120,6 +2248,13 @@ pub fn sim_set_player_use_block_result(
         if consumed is .Some(c) {
             st.player_ops.use_block_results.push(SimUseBlockResult { dim, x, y, z, consumed: c })
         }
+    })
+}
+
+/// Returns a copy of all drained `WorldWrite.player_use_item_on_later` executions on `s`.
+pub fn sim_player_used_items_on(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimPlayerUseItemOn> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimPlayerUseItemOn>>(s, |mut st: SimState| -> Vec<SimPlayerUseItemOn> {
+        st.player_ops.used_items_on.clone()
     })
 }
 

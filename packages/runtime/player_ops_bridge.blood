@@ -61,6 +61,8 @@ priv const SYNC_USE_BLOCK_REQ_BYTES: u64 = 21u64
 priv const SYNC_USE_BLOCK_EX_REQ_BYTES: u64 = 22u64
 priv const SYNC_USE_BLOCK_RESP_BYTES: u64 = 1u64
 priv const PLAYER_USE_FLAG_DEFERRED: u8 = 1u8
+priv const PLAYER_USE_FLAG_ITEM_ON: u8 = 2u8
+priv const PLAYER_USE_FLAG_OFF_HAND: u8 = 4u8
 priv const SYNC_PLAYER_RESPAWN_REQ_BYTES: u64 = 4u64
 priv const SYNC_PLAYER_RESPAWN_RESP_BYTES: u64 = 25u64
 priv const SYNC_PLAYER_SAVE_REQ_BYTES: u64 = 4u64
@@ -631,6 +633,58 @@ pub fn rtw_player_use_block_later(
         return false
     }
     marrow.sim_player_use_block_later_locked(mut b.sim, player_id, dim, x, y, z, face)
+}
+
+/// Runtime implementation of `WorldWrite.player_use_item_on_later`.
+/// Reuses `SYNC_OP_PLAYER_USE_BLOCK` (`35`) with a `22 B` request and trailing flags
+/// `PLAYER_USE_FLAG_DEFERRED | PLAYER_USE_FLAG_ITEM_ON` (`3`, or `7` with `PLAYER_USE_FLAG_OFF_HAND`).
+pub fn rtw_player_use_item_on_later(
+    mut b: HostBridge,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    hand: u8,
+) -> bool needs { sys.SysC } {
+    if player_id == 0u32 || face > prim.FACE_EAST || hand > marrow.HAND_OFF {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !b.is_server_hook || b.mod_cfg.remote_session || !rt_host_sync_mut_allowed(b) {
+            return false
+        }
+        let .Some((_eid, mc_id)) = rtp_resolve_live_player(mut b, player_id) else {
+            return false
+        }
+        let req: [u8; 22] = [0u8; 22]
+        wire.put_u32_le(mut req, 0u64, mc_id)
+        wire.put_i32_le(mut req, 4u64, dim)
+        wire.put_i32_le(mut req, 8u64, x)
+        wire.put_i32_le(mut req, 12u64, y)
+        wire.put_i32_le(mut req, 16u64, z)
+        req[20u64] = face
+        let fl: u8 = PLAYER_USE_FLAG_DEFERRED | PLAYER_USE_FLAG_ITEM_ON
+            | (if hand == marrow.HAND_OFF { PLAYER_USE_FLAG_OFF_HAND } else { 0u8 })
+        req[21u64] = fl
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(
+            b,
+            SYNC_OP_PLAYER_USE_BLOCK,
+            req[0u64..SYNC_USE_BLOCK_EX_REQ_BYTES],
+            mut resp,
+        )
+        return rc == SYNC_USE_BLOCK_RESP_BYTES.to_i32() && resp[0u64] == 1u8
+    }
+    if b.mod_cfg.remote_session {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    marrow.sim_player_use_item_on_later_locked(mut b.sim, player_id, dim, x, y, z, face, hand)
 }
 /// Runtime implementation of `WorldWrite.player_place_from_slot`.
 pub fn rtw_player_place_from_slot(
@@ -1240,6 +1294,27 @@ priv fn svc_ww_player_ops(
         } else {
             rtw_player_use_block(mut b_sl[0u64], pid, dim, x, y, z, face)
         }
+        rt_box_put<HostBridge>(bh, move b_bx)
+        svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_WW_PLAYER_USE_ITEM_ON_LATER {
+        if in_bytes.len() != 22u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let pid: u32 = wire.get_u32_le(in_bytes, 0u64)
+        let dim: i32 = wire.get_i32_le(in_bytes, 4u64)
+        let x: i32 = wire.get_i32_le(in_bytes, 8u64)
+        let y: i32 = wire.get_i32_le(in_bytes, 12u64)
+        let z: i32 = wire.get_i32_le(in_bytes, 16u64)
+        let face: u8 = in_bytes[20u64]
+        let hand: u8 = in_bytes[21u64]
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || (rt_bridge_uses_live_world(b_sl[0u64]) && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let ok: bool = rtw_player_use_item_on_later(mut b_sl[0u64], pid, dim, x, y, z, face, hand)
         rt_box_put<HostBridge>(bh, move b_bx)
         svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_WW_PLAYER_PLACE_FROM_SLOT {

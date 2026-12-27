@@ -16771,6 +16771,35 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         BlockHitResult hit,
         GameType gameType
     ) {
+        return onBeforeUseItemOnInternal(player, level, stack, hand, hit, gameType, false);
+    }
+
+    /**
+     * Dispatches pre-use {@code .BlockInteract} (and {@code tryDispatchItemUseFirst}) for
+     * {@code WorldWrite.player_use_item_on_later}, which skips {@code BlockState.useItemOn} and
+     * {@code BlockState.useWithoutItem}. Callers must pair a {@code null} return with
+     * {@link #onAfterUseItemOn()} in a {@code finally} block.
+     */
+    static InteractionResult onBeforeUseItemOnForItemOnly(
+        ServerPlayer player,
+        Level level,
+        ItemStack stack,
+        InteractionHand hand,
+        BlockHitResult hit,
+        GameType gameType
+    ) {
+        return onBeforeUseItemOnInternal(player, level, stack, hand, hit, gameType, true);
+    }
+
+    private static InteractionResult onBeforeUseItemOnInternal(
+        ServerPlayer player,
+        Level level,
+        ItemStack stack,
+        InteractionHand hand,
+        BlockHitResult hit,
+        GameType gameType,
+        boolean skipBlockUse
+    ) {
         Mc264Adapter ad = active;
         if (ad == null || player == null || !(level instanceof ServerLevel sl) || hand == null || hit == null) {
             return null;
@@ -16778,7 +16807,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         BlockPos pos = hit.getBlockPos();
         Direction face = hit.getDirection();
         long gameTime = sl.getGameTime();
-        if (hand == InteractionHand.OFF_HAND
+        if (!skipBlockUse && hand == InteractionHand.OFF_HAND
             && ad.runtime.consumeSuppressedOffhandUseOn(player.getId(), gameTime)) {
             resendInteractState(player, sl, pos, face);
             return InteractionResult.PASS;
@@ -16824,7 +16853,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             beginVanillaUseItemOn(ad, player, sl, pos);
             return null;
         }
-        if (block instanceof MarrowBlockBases.MarrowBlockRef) {
+        if (!skipBlockUse && block instanceof MarrowBlockBases.MarrowBlockRef) {
             // Vanilla ServerPlayerGameMode.useItemOn skips BlockState.useItemOn when sneaking
             // with a non-empty hand. Forward sneak-RMB with vanilla items here; MarrowItem and
             // MarrowBlockItem already dispatch HOOK_ITEM_ACTION from their own useOn().

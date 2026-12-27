@@ -2136,6 +2136,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, idx == 0u32)
             mock_finish(lm, 1u64)
         },
+        0x08CEu32 => {
+            if in_bytes.len() != 22u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            let pid: u32 = wire.get_u32_le(in_bytes, 0u64)
+            let _ = encode_bool_resp(mut out, pid != 0u32 && pid != 999u32 && in_bytes[20u64] <= prim.FACE_EAST && in_bytes[21u64] <= HAND_OFF)
+            mock_finish(lm, 1u64)
+        },
         0x08BAu32 => {
             if in_bytes.len() != 21u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             let pid: u32 = wire.get_u32_le(in_bytes, 0u64)

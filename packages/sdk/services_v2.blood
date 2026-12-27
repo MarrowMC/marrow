@@ -6899,7 +6899,7 @@ pub shareable service WorldWrite {
     /// execution so a repeated same-tick deferred use cannot skip protection checks.
     ///
     /// Returns `true` when the request was accepted onto the bounded server-thread queue (at most
-    /// `PLAYER_USE_BLOCK_MAX_PENDING` = `64` pending entries, keyed by player UUID), not whether
+    /// `PLAYER_USE_BLOCK_MAX_PENDING` = `256` pending entries, keyed by player UUID), not whether
     /// the block later reacted. Queued entries drain immediately when the outer hook exits (with a
     /// safety-net drain at the tail of the server tick) and are dropped on player disconnect, world
     /// load, server stop, or adapter uninstall. All player, dimension, loaded-chunk (`getChunkNow`),
@@ -6915,6 +6915,22 @@ pub shareable service WorldWrite {
     /// remote session, non-live `SimCmdSink` mode, an off-thread or stopping server, or during
     /// chunk generation.
     fn player_use_block_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8) -> bool
+    /// Queues a deferred, vetoable use of the item currently held in `player_id`'s `hand`
+    /// (`HAND_MAIN = 0` or `HAND_OFF = 1`) on the loaded block at `(dim, x, y, z)` and `face`
+    /// (`0..=5`), skipping the block's own `useItemOn` / `useWithoutItem` reaction (so a chest in
+    /// the area does not open). Server-only.
+    ///
+    /// Shares the UUID-keyed queue (`PLAYER_USE_BLOCK_MAX_PENDING = 256`), depth limit
+    /// (`PLAYER_USE_BLOCK_MAX_DEPTH = 4`), post-dispatch drain, `releaseBlockInteractDedup`,
+    /// lifecycle cleanup, and enqueue/drain guards of `player_use_block_later` (including
+    /// `isWithinBlockInteractionRange(pos, 1.0)`). Also rejects invalid `hand`, empty held stack,
+    /// and items on cooldown at enqueue and drain. At drain, fires `.BlockInteract` first so claim
+    /// and protection mods can veto, then invokes `ItemStack.useOn(UseOnContext)` (so adventure-mode
+    /// `canPlaceOn`, durability, sounds, game events, stats, `BlockItem` `.BlockPlace`, and
+    /// creative-mode count preservation behave like vanilla `ServerPlayerGameMode.useItemOn`),
+    /// triggers `CriteriaTriggers.ITEM_USED_ON_BLOCK`, and syncs inventory/menu changes when the
+    /// action is consumed. Denied (`SVC_ERR_DENIED`) on client hooks and `remote_session`.
+    fn player_use_item_on_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool
     /// Requests a coalesced, rate-limited save of `player_id` (`PlayerList.save`, covering player
     /// data, stats, and advancements) paired with an immediate flush of dirty mod `Save` blobs at
     /// the end of the server tick. Server-only.
