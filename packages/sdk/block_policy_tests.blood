@@ -351,3 +351,86 @@ test "issue_1373_player_set_movement_check_codec_and_simhost" {
     }
     assert sim_player_movement_check_enabled(s, 7u32)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1374_codec_zero_alloc_probe() -> bool {
+    let buf: [u8; 16] = [0u8; 16]
+    let short_b: [u8; 15] = [0u8; 15]
+    let long_b: [u8; 17] = [0u8; 17]
+    let nan: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = f32.from_bits(0x7F80_0000u32)
+    let ninf: f32 = f32.from_bits(0xFF80_0000u32)
+    if encode_item_merge_rule_req(mut short_b, 0u64, 2.0f32, 1.0f32) { return false }
+    if encode_item_merge_rule_req(mut buf, 0u64, nan, 0.0f32) { return false }
+    if encode_item_merge_rule_req(mut buf, 0u64, 1.0f32, nan) { return false }
+    if encode_item_merge_rule_req(mut buf, 0u64, inf, 0.0f32) { return false }
+    if encode_item_merge_rule_req(mut buf, 0u64, ninf, 0.0f32) { return false }
+    if encode_item_merge_rule_req(mut buf, 0u64, 16.01f32, 0.0f32) { return false }
+    if encode_item_merge_rule_req(mut buf, 0u64, 1.0f32, 16.01f32) { return false }
+    if encode_item_merge_rule_req(mut buf, 0u64, 1.0f32, -0.1f32) { return false }
+    if encode_item_merge_rule_req(mut buf, 0u64, 0.0f32, -0.1f32) { return false }
+    if !encode_item_merge_rule_req(mut buf, 0xABCDu64, -1.0f32, -5.0f32) { return false }
+    if decode_item_merge_rule_req(buf) != .Some((0xABCDu64, -1.0f32, -5.0f32)) { return false }
+    if !encode_item_merge_rule_req(mut buf, 0x1234u64, 16.0f32, 0.0f32) { return false }
+    if decode_item_merge_rule_req(buf) != .Some((0x1234u64, 16.0f32, 0.0f32)) { return false }
+    if decode_item_merge_rule_req(short_b).is_some() || decode_item_merge_rule_req(long_b).is_some() { return false }
+    wire.put_u32_le(mut buf, 8u64, nan.to_bits())
+    decode_item_merge_rule_req(buf).is_none()
+}
+
+test "issue_1374_set_item_merge_rule_codec_and_simhost" {
+    assert ITEM_MERGE_RULE_REQ_WIRE_BYTES == 16u64
+    assert ITEM_MERGE_MAX_RADIUS == 16.0f32
+    assert ITEM_MERGE_MAX_RULES == 256u64
+    assert i1374_codec_zero_alloc_probe()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let t_a: u64 = std.hash.xxh64("example:gems", 0u64)
+    let t_b: u64 = std.hash.xxh64("example:rare", 0u64)
+    assert sim_eval_item_merge_rule(s, [t_a]).is_none()
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.set_item_merge_rule(0u64, 17.0f32, 0.0f32)
+        assert !WorldWrite.set_item_merge_rule(0u64, 1.0f32, -1.0f32)
+        assert WorldWrite.set_item_merge_rule(0u64, 2.5f32, 1.0f32)
+        assert WorldWrite.set_item_merge_rule(t_a, 4.0f32, 2.0f32)
+    }
+    // Tag rule wins over all-items rule even when wider.
+    assert sim_eval_item_merge_rule(s, []) == .Some((2.5f32, 1.0f32))
+    assert sim_eval_item_merge_rule(s, [t_a]) == .Some((4.0f32, 2.0f32))
+
+    // Slot 2 adds t_b = 0.0 (never merge) and tighter all-items 1.5; smallest radius wins within each tier.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.set_item_merge_rule(t_b, 0.0f32, 0.0f32)
+        assert WorldWrite.set_item_merge_rule(0u64, 1.5f32, 0.5f32)
+    }
+    assert sim_eval_item_merge_rule(s, [t_a, t_b]) == .Some((0.0f32, 0.0f32))
+    assert sim_eval_item_merge_rule(s, []) == .Some((1.5f32, 0.5f32))
+
+    // Removing slot 2's all-items rule reveals slot 1's 2.5; clearing slot 2 removes t_b.
+    provide { SimHost(s) } {
+        assert WorldWrite.set_item_merge_rule(0u64, -1.0f32, 0.0f32)
+        assert WorldWrite.set_item_merge_rule(0x9999u64, -1.0f32, 0.0f32)
+    }
+    assert sim_eval_item_merge_rule(s, []) == .Some((2.5f32, 1.0f32))
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 2u32) == 1u32
+    })
+    assert sim_eval_item_merge_rule(s, [t_a, t_b]) == .Some((4.0f32, 2.0f32))
+    assert sim_item_merge_rules(s).len() == 2u64
+
+    // 256-rule cap allows replace and remove, rejects 257th.
+    let bp: SimBlockPolicyState = sim_block_policy_state_new()
+    let i: u64 = 0u64
+    while i < ITEM_MERGE_MAX_RULES {
+        assert sim_set_item_merge_rule_locked(mut bp, 1u32, 1000u64 + i, 1.0f32, 0.0f32)
+        i += 1u64
+    }
+    assert !sim_set_item_merge_rule_locked(mut bp, 1u32, 999_999u64, 1.0f32, 0.0f32)
+    assert sim_set_item_merge_rule_locked(mut bp, 1u32, 1000u64, 3.0f32, 0.5f32)
+    assert sim_set_item_merge_rule_locked(mut bp, 1u32, 1000u64, -1.0f32, 0.0f32)
+    assert sim_set_item_merge_rule_locked(mut bp, 1u32, 999_999u64, 1.0f32, 0.0f32)
+}

@@ -687,6 +687,88 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    private static byte[] encodeMergeRuleHc(int ownerSlot, long tagHash, float radius, float radiusY) {
+        byte[] buf = new byte[com.marrow.hostcore.ServerPolicyCodec.ITEM_MERGE_RULE_HC_REQ_BYTES];
+        HostCallCodec.putLe32(buf, 0, ownerSlot);
+        HostCallCodec.putLe64(buf, 4, tagHash);
+        HostCallCodec.putLe32(buf, 12, Float.floatToRawIntBits(radius));
+        HostCallCodec.putLe32(buf, 16, Float.floatToRawIntBits(radiusY));
+        return buf;
+    }
+
+    private static void testIssue1374ItemMergeRule() {
+        Mc264ServerPolicy.reset();
+        try {
+            byte[] out = new byte[1];
+            byte[] ok = encodeMergeRuleHc(1, 0L, 2.0f, 0.5f);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 901, null, 20, out, 1), "i1374: null in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 901, ok, 19, out, 1), "i1374: short in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 901, new byte[21], 21, out, 1), "i1374: long in");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, 901, ok, 20, out, 0), "i1374: small out");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 901, encodeMergeRuleHc(1024, 0L, 1f, 0f), 20, out, 1), "i1374: bad slot");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 901, encodeMergeRuleHc(1, 0L, Float.NaN, 0f), 20, out, 1), "i1374: NaN r");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 901, encodeMergeRuleHc(1, 0L, 1f, Float.POSITIVE_INFINITY), 20, out, 1), "i1374: Inf ry");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 901, encodeMergeRuleHc(1, 0L, Float.NEGATIVE_INFINITY, 0f), 20, out, 1), "i1374: -Inf r");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 901, encodeMergeRuleHc(1, 0L, 16.01f, 0f), 20, out, 1), "i1374: r>16");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 901, encodeMergeRuleHc(1, 0L, 1f, 16.01f), 20, out, 1), "i1374: ry>16");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 901, encodeMergeRuleHc(1, 0L, 0f, -0.1f), 20, out, 1), "i1374: ry<0");
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, 901, ok, 20, out, 1), "i1374: null ad rc");
+            checkEq(0, out[0], "i1374: null ad false");
+            check(!Mc264ServerPolicy.hasAnyItemMergeRule(), "i1374: empty fast path");
+            check(!Mc264ServerPolicy.shouldBlockItemMerge(null), "i1374: null entity false");
+
+            // Snapshot ordering, -0.0 normalization, per-slot ownership, and onTagsUpdated refresh.
+            check(Mc264ServerPolicy.setItemMergeRule(2, 0L, 3.0f, 1.0f), "i1374: s2 default");
+            check(Mc264ServerPolicy.setItemMergeRule(1, 0L, 1.5f, 0.5f), "i1374: s1 default");
+            check(Mc264ServerPolicy.setItemMergeRule(2, 100L, 4.0f, 2.0f), "i1374: s2 tag 100");
+            check(Mc264ServerPolicy.setItemMergeRule(1, 200L, -0.0f, -0.0f), "i1374: s1 tag 200 -0.0");
+            Mc264ServerPolicy.MergeSnapshot snap = Mc264ServerPolicy.itemMergeSnapshot();
+            check(snap.hasZeroRadius && snap.defaultRule.radius() == 1.5f, "i1374: smallest default wins");
+            check(snap.tagRules.length == 2 && snap.tagRules[0].tagHash() == 200L
+                && Float.floatToRawIntBits(snap.tagRules[0].radius()) == 0
+                && snap.tagRules[1].tagHash() == 100L, "i1374: tagRules sorted by smallest radius, +0.0");
+            long ep0 = snap.tagEpoch;
+            Mc264CollisionPolicy.onTagsUpdated();
+            Mc264ServerPolicy.MergeSnapshot snap2 = Mc264ServerPolicy.itemMergeSnapshot();
+            check(snap2 != snap && snap2.tagEpoch == ep0 + 1, "i1374: onTagsUpdated publishes fresh snapshot");
+
+            // Removing slot 1's rules via clearSlot leaves slot 2 and clears hasZeroRadius.
+            Mc264CollisionPolicy.clearSlot(null, 1);
+            Mc264ServerPolicy.MergeSnapshot snap3 = Mc264ServerPolicy.itemMergeSnapshot();
+            check(!snap3.hasZeroRadius && snap3.defaultRule.radius() == 3.0f && snap3.tagRules.length == 1,
+                "i1374: clearSlot(1) preserves slot 2");
+            check(Mc264ServerPolicy.setItemMergeRule(2, 0L, -1.0f, 0.0f), "i1374: remove s2 default");
+            check(Mc264ServerPolicy.setItemMergeRule(2, 100L, -1.0f, -9.0f), "i1374: remove s2 tag");
+            check(!Mc264ServerPolicy.hasAnyItemMergeRule() && Mc264ServerPolicy.itemMergeRuleCount() == 0,
+                "i1374: empty after remove");
+
+            // 256-rule cap: replace/remove succeed at cap, 257th rejected.
+            for (int i = 0; i < com.marrow.hostcore.ServerPolicyCodec.ITEM_MERGE_MAX_RULES; i++) {
+                check(Mc264ServerPolicy.setItemMergeRule(i & 3, 10_000L + i, 1.0f, 0.0f), "i1374: fill " + i);
+            }
+            check(!Mc264ServerPolicy.setItemMergeRule(0, 999_999L, 1.0f, 0.0f), "i1374: 257th rejected");
+            check(Mc264ServerPolicy.setItemMergeRule(0, 10_000L, 2.0f, 1.0f), "i1374: replace at cap ok");
+            check(Mc264ServerPolicy.setItemMergeRule(0, 10_000L, -1.0f, 0.0f), "i1374: remove at cap ok");
+            check(Mc264ServerPolicy.setItemMergeRule(0, 999_999L, 1.0f, 0.0f), "i1374: insert after remove ok");
+            Mc264CollisionPolicy.reset();
+            check(!Mc264ServerPolicy.hasAnyItemMergeRule() && Mc264ServerPolicy.itemMergeRuleCount() == 0,
+                "i1374: reset clears all");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static final String[] REQUIRED_RUNTIME_RESOURCES = {
         "org/slf4j/LoggerFactory.class",
         "com/mojang/logging/LogUtils.class",
@@ -844,6 +926,133 @@ public final class Mc264PillarOPr1Test {
                 check(Mc264ServerPolicy.shouldSkipMovementCheck(listener), "i1373/bs: re-disabled");
                 Mc264ServerPolicy.onPlayerLeave(sp);
                 check(!Mc264ServerPolicy.shouldSkipMovementCheck(listener), "i1373/bs: cleared on leave");
+            } finally {
+                srvF.set(adapter, prevSrv);
+                stopF.setBoolean(adapter, prevStop);
+                Mc264ServerPolicy.reset();
+            }
+        }
+
+        private static final class StubMergeItemEntity extends net.minecraft.world.entity.item.ItemEntity {
+            net.minecraft.world.item.ItemStack stack;
+            private StubMergeItemEntity() { super(null, 0.0, 0.0, 0.0, net.minecraft.world.item.ItemStack.EMPTY); }
+            @Override public net.minecraft.world.item.ItemStack getItem() { return stack; }
+        }
+
+        private static net.minecraft.world.entity.item.ItemEntity allocStubItemEntity(
+            Object unsafe, java.lang.reflect.Method alloc, net.minecraft.world.level.Level lvl,
+            net.minecraft.world.item.ItemStack stack
+        ) throws Exception {
+            StubMergeItemEntity e = (StubMergeItemEntity) alloc.invoke(unsafe, StubMergeItemEntity.class);
+            java.lang.reflect.Field lf = net.minecraft.world.entity.Entity.class.getDeclaredField("level");
+            lf.setAccessible(true);
+            lf.set(e, lvl);
+            e.stack = stack;
+            return e;
+        }
+
+        private static void testIssue1374ItemMergeRuleBootstrap(
+            Object unsafe, Mc264Adapter adapter, ServerLevel serverLevel, ServerLevel clientLevel
+        ) throws Exception {
+            java.lang.reflect.Method alloc = unsafe.getClass().getMethod("allocateInstance", Class.class);
+            PolicyStubServer srv = (PolicyStubServer) alloc.invoke(unsafe, PolicyStubServer.class);
+            srv.sameThread = true;
+
+            net.minecraft.tags.TagKey<net.minecraft.world.item.Item> wideTag =
+                net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.ITEM,
+                    net.minecraft.resources.Identifier.parse("example:merge_wide"));
+            net.minecraft.tags.TagKey<net.minecraft.world.item.Item> blockTag =
+                net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.ITEM,
+                    net.minecraft.resources.Identifier.parse("example:merge_never"));
+            long wideHash = Xxh64.hash("example:merge_wide");
+            long blockHash = Xxh64.hash("example:merge_never");
+            net.minecraft.core.Holder.Reference<net.minecraft.world.item.Item> cobbleH =
+                BuiltInRegistries.ITEM.getOrThrow(net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.ITEM, net.minecraft.resources.Identifier.parse("minecraft:cobblestone")));
+            net.minecraft.core.Holder.Reference<net.minecraft.world.item.Item> diamondH =
+                BuiltInRegistries.ITEM.getOrThrow(net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.ITEM, net.minecraft.resources.Identifier.parse("minecraft:diamond")));
+            BuiltInRegistries.ITEM.prepareTagReload(
+                new net.minecraft.tags.TagLoader.LoadResult<>(
+                    net.minecraft.core.registries.Registries.ITEM,
+                    Map.of(wideTag, List.of(cobbleH, diamondH), blockTag, List.of(diamondH)))).apply();
+            Mc264CollisionPolicy.onTagsUpdated();
+
+            net.minecraft.core.Holder.Reference<net.minecraft.world.item.Item> dirtH =
+                BuiltInRegistries.ITEM.getOrThrow(net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.ITEM, net.minecraft.resources.Identifier.parse("minecraft:dirt")));
+            cobbleH.bindComponents(net.minecraft.core.component.DataComponentMap.EMPTY);
+            diamondH.bindComponents(net.minecraft.core.component.DataComponentMap.EMPTY);
+            dirtH.bindComponents(net.minecraft.core.component.DataComponentMap.EMPTY);
+            net.minecraft.world.entity.item.ItemEntity cobble = allocStubItemEntity(
+                unsafe, alloc, serverLevel, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.COBBLESTONE, 1));
+            net.minecraft.world.entity.item.ItemEntity diamond = allocStubItemEntity(
+                unsafe, alloc, serverLevel, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 1));
+            net.minecraft.world.entity.item.ItemEntity dirt = allocStubItemEntity(
+                unsafe, alloc, serverLevel, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIRT, 1));
+            net.minecraft.world.entity.item.ItemEntity cliDiamond = allocStubItemEntity(
+                unsafe, alloc, clientLevel, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 1));
+            net.minecraft.world.phys.AABB base = new net.minecraft.world.phys.AABB(0, 0, 0, 1, 1, 1);
+
+            java.lang.reflect.Field srvF = Mc264Adapter.class.getDeclaredField("server");
+            srvF.setAccessible(true);
+            Object prevSrv = srvF.get(adapter);
+            java.lang.reflect.Field stopF = Mc264Adapter.class.getDeclaredField("serverStopping");
+            stopF.setAccessible(true);
+            boolean prevStop = stopF.getBoolean(adapter);
+            Mc264ServerPolicy.reset();
+            try {
+                srvF.set(adapter, srv);
+                stopF.setBoolean(adapter, false);
+                byte[] out = new byte[1];
+
+                // Default (no rules): vanilla inflate (0.5, 0.0, 0.5), never blocked.
+                check(!Mc264ServerPolicy.shouldBlockItemMerge(cobble), "i1374/bs: default not blocked");
+                check(Mc264ServerPolicy.inflateItemMergeBox(base, 0.5, 0.0, 0.5, cobble).equals(base.inflate(0.5, 0.0, 0.5)),
+                    "i1374/bs: default box");
+
+                // Off-thread and stopping server fail closed.
+                byte[] allReq = encodeMergeRuleHc(1, 0L, 2.0f, 0.75f);
+                srv.sameThread = false;
+                Mc264ServerPolicy.handleSyncCall(adapter, 901, allReq, 20, out, 1);
+                checkEq(0, out[0], "i1374/bs: off-thread false");
+                srv.sameThread = true;
+                stopF.setBoolean(adapter, true);
+                Mc264ServerPolicy.handleSyncCall(adapter, 901, allReq, 20, out, 1);
+                checkEq(0, out[0], "i1374/bs: stopping false");
+                stopF.setBoolean(adapter, false);
+
+                // Apply all-items (2.0, 0.75), wideTag (5.0, 1.5), blockTag (0.0, 0.0).
+                Mc264ServerPolicy.handleSyncCall(adapter, 901, allReq, 20, out, 1);
+                checkEq(1, out[0], "i1374/bs: set all");
+                Mc264ServerPolicy.handleSyncCall(adapter, 901, encodeMergeRuleHc(1, wideHash, 5.0f, 1.5f), 20, out, 1);
+                checkEq(1, out[0], "i1374/bs: set wide");
+                Mc264ServerPolicy.handleSyncCall(adapter, 901, encodeMergeRuleHc(2, blockHash, 0.0f, 0.0f), 20, out, 1);
+                checkEq(1, out[0], "i1374/bs: set never");
+
+                // dirt -> all-items (2.0, 0.75); cobble -> wideTag (5.0, 1.5); diamond -> blockTag (0.0, blocked!).
+                check(Mc264ServerPolicy.inflateItemMergeBox(base, 0.5, 0.0, 0.5, dirt).equals(base.inflate(2.0, 0.75, 2.0)),
+                    "i1374/bs: dirt uses all-items rule");
+                check(Mc264ServerPolicy.inflateItemMergeBox(base, 0.5, 0.0, 0.5, cobble).equals(base.inflate(5.0, 1.5, 5.0)),
+                    "i1374/bs: cobble tag rule beats all-items");
+                check(!Mc264ServerPolicy.shouldBlockItemMerge(cobble) && !Mc264ServerPolicy.shouldBlockItemMerge(dirt),
+                    "i1374/bs: cobble/dirt not blocked");
+                check(Mc264ServerPolicy.shouldBlockItemMerge(diamond),
+                    "i1374/bs: diamond blocked by smallest matching tag rule (0.0)");
+                // Client-side level is ignored.
+                check(!Mc264ServerPolicy.shouldBlockItemMerge(cliDiamond), "i1374/bs: client level ignored");
+                check(Mc264ServerPolicy.inflateItemMergeBox(base, 0.5, 0.0, 0.5, cliDiamond).equals(base.inflate(0.5, 0.0, 0.5)),
+                    "i1374/bs: client level keeps vanilla box");
+
+                // Tag reload removes diamond from blockTag -> diamond immediately falls back to wideTag (5.0, 1.5).
+                BuiltInRegistries.ITEM.prepareTagReload(
+                    new net.minecraft.tags.TagLoader.LoadResult<>(
+                        net.minecraft.core.registries.Registries.ITEM,
+                        Map.of(wideTag, List.of(cobbleH, diamondH), blockTag, List.of()))).apply();
+                Mc264CollisionPolicy.onTagsUpdated();
+                check(!Mc264ServerPolicy.shouldBlockItemMerge(diamond), "i1374/bs: diamond unblocked after tag reload");
+                check(Mc264ServerPolicy.inflateItemMergeBox(base, 0.5, 0.0, 0.5, diamond).equals(base.inflate(5.0, 1.5, 5.0)),
+                    "i1374/bs: diamond uses wideTag after tag reload");
             } finally {
                 srvF.set(adapter, prevSrv);
                 stopF.setBoolean(adapter, prevStop);
@@ -2355,6 +2564,7 @@ public final class Mc264PillarOPr1Test {
                 // --- Issue #1372: vanilla block-type collision policies, no suffocation, COLL_MATCH_VEHICLE ---
                 testIssue1372VanillaCollisionPolicy(unsafe, adapter, facade, gratePane);
                 testIssue1373MovementCheckBootstrap(unsafe, adapter, rt);
+                testIssue1374ItemMergeRuleBootstrap(unsafe, adapter, serverLevel, clientLevel);
             } finally {
                 Mc264BlockOps.setClientLookup(null);
                 Mc264BlockExtras.reset();
@@ -2375,6 +2585,7 @@ public final class Mc264PillarOPr1Test {
         testIssue910TagMatchersAndBlockTypePolicy();
         testBlockTintBatch();
         testIssue1373PlayerMovementCheck();
+        testIssue1374ItemMergeRule();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

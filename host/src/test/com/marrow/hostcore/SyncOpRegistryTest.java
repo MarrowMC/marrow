@@ -369,6 +369,8 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK),
             "player_set_movement_check routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE),
+            "set_item_merge_rule routed to serverPolicy");
         check(!ServerPolicyCodec.isServerPolicySyncOp(899) && !ServerPolicyCodec.isServerPolicySyncOp(1000),
             "serverPolicy range is strictly 900..999");
         check(!HostCallCodec.isHostCallOp(300), "op 300 not swallowed by hostCall range");
@@ -493,6 +495,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_ALL"), "cmd_suggest_clear_all must be mutating");
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_SERVER"), "cmd_suggest_clear_server must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_MOVEMENT_CHECK"), "player_set_movement_check must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_ITEM_MERGE_RULE"), "set_item_merge_rule must be mutating");
         check(readOnlyOps.contains("HC_MATCH_CRAFTING"), "match_crafting must stay read-only");
         check(readOnlyOps.contains("HC_CONTAINER_NAME"), "container_name must stay read-only");
         check(readOnlyOps.contains("HC_CAMPFIRE_INFO"), "campfire_info must stay read-only");

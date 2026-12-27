@@ -290,6 +290,8 @@ pub struct SimBlockPolicyState {
     pub chunk_tickets: Vec<SimChunkTicket>
     /// Active per-slot `WorldWrite.player_set_movement_check(..., false)` overrides.
     pub movement_check_disables: Vec<SimMovementCheckDisable>
+    /// Active per-slot `WorldWrite.set_item_merge_rule` entries.
+    pub item_merge_rules: Vec<SimItemMergeRule>
 }
 
 /// Recorded client-side per-position, per-layer block-tint override in `SimHost`.
@@ -580,6 +582,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         home_bindings: Vec.new<SimEntityHomeBinding>(),
         chunk_tickets: Vec.new<SimChunkTicket>(),
         movement_check_disables: Vec.new<SimMovementCheckDisable>(),
+        item_merge_rules: Vec.new<SimItemMergeRule>(),
     }
 }
 
@@ -989,6 +992,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.movement_check_disables.len() {
         if st.movement_check_disables[i].owner_slot == slot {
             let _rm = st.movement_check_disables.swap_remove(i) ?? SimMovementCheckDisable { owner_slot: 0u32, player_id: 0u32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.item_merge_rules.len() {
+        if st.item_merge_rules[i].owner_slot == slot {
+            let _rm = st.item_merge_rules.swap_remove(i) ?? SimItemMergeRule { owner_slot: 0u32, item_tag_hash: 0u64, radius: 0.0f32, radius_y: 0.0f32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -1548,6 +1560,175 @@ pub fn sim_clear_player_movement_check(
             } else {
                 i += 1u64
             }
+        }
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.set_item_merge_rule` (`16` bytes: `item_tag_hash:u64, radius:f32, radius_y:f32`).
+pub const ITEM_MERGE_RULE_REQ_WIRE_BYTES: u64 = 16u64
+/// Maximum allowed horizontal or vertical item-merge inflation radius in blocks (`16.0`).
+pub const ITEM_MERGE_MAX_RADIUS: f32 = 16.0f32
+/// Maximum total active `(owner_slot, item_tag_hash)` item-merge rules across all mod slots (`256`).
+pub const ITEM_MERGE_MAX_RULES: u64 = 256u64
+
+/// Recorded per-slot `WorldWrite.set_item_merge_rule` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimItemMergeRule {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Item tag `xxh64("ns:path", 0)` (no leading `#`), or `0` for all items.
+    pub item_tag_hash: u64
+    /// Horizontal AABB inflation radius in blocks (`0.0` means never merge; `0.0..=ITEM_MERGE_MAX_RADIUS`).
+    pub radius: f32
+    /// Vertical AABB inflation radius in blocks (`0.0..=ITEM_MERGE_MAX_RADIUS`).
+    pub radius_y: f32
+}
+
+/// Returns `true` when `(radius, radius_y)` is valid for `WorldWrite.set_item_merge_rule`.
+/// Rejects `NaN`/`Inf`, `radius > ITEM_MERGE_MAX_RADIUS`, and (when `radius >= 0.0`)
+/// `radius_y < 0.0` or `radius_y > ITEM_MERGE_MAX_RADIUS`. Any finite `radius < 0.0` removes the rule.
+@budget(max_heap_allocs: 0)
+pub fn item_merge_rule_args_valid(radius: f32, radius_y: f32) -> bool {
+    if !radius.is_finite() || !radius_y.is_finite() {
+        return false
+    }
+    if radius < 0.0f32 {
+        return true
+    }
+    radius <= ITEM_MERGE_MAX_RADIUS && radius_y >= 0.0f32 && radius_y <= ITEM_MERGE_MAX_RADIUS
+}
+
+/// Encodes a 16-byte little-endian `WorldWrite.set_item_merge_rule` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_item_merge_rule_req(mut out: [u8], item_tag_hash: u64, radius: f32, radius_y: f32) -> bool {
+    if out.len() < ITEM_MERGE_RULE_REQ_WIRE_BYTES || !item_merge_rule_args_valid(radius, radius_y) {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, item_tag_hash)
+    wire.put_u32_le(mut out, 8u64, radius.to_bits())
+    wire.put_u32_le(mut out, 12u64, radius_y.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 16-byte `WorldWrite.set_item_merge_rule` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_item_merge_rule_req(raw: [u8]) -> Option<(u64, f32, f32)> {
+    if raw.len() != ITEM_MERGE_RULE_REQ_WIRE_BYTES {
+        return .None
+    }
+    let tag_hash: u64 = wire.get_u64_le(raw, 0u64)
+    let radius: f32 = f32.from_bits(wire.get_u32_le(raw, 8u64))
+    let radius_y: f32 = f32.from_bits(wire.get_u32_le(raw, 12u64))
+    if !item_merge_rule_args_valid(radius, radius_y) {
+        return .None
+    }
+    .Some((tag_hash, radius, radius_y))
+}
+
+/// Applies `WorldWrite.set_item_merge_rule` for `owner_slot` against `SimBlockPolicyState`.
+pub fn sim_set_item_merge_rule_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    item_tag_hash: u64,
+    radius: f32,
+    radius_y: f32,
+) -> bool {
+    if !item_merge_rule_args_valid(radius, radius_y) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.item_merge_rules.len() {
+        let cur: SimItemMergeRule = st.item_merge_rules[i]
+        if cur.owner_slot == owner_slot && cur.item_tag_hash == item_tag_hash {
+            if radius < 0.0f32 {
+                let _rm = st.item_merge_rules.swap_remove(i)
+                    ?? SimItemMergeRule { owner_slot: 0u32, item_tag_hash: 0u64, radius: 0.0f32, radius_y: 0.0f32 }
+            } else {
+                let nr: f32 = if radius == 0.0f32 { 0.0f32 } else { radius }
+                let ny: f32 = if radius_y == 0.0f32 { 0.0f32 } else { radius_y }
+                st.item_merge_rules[i] = SimItemMergeRule { owner_slot, item_tag_hash, radius: nr, radius_y: ny }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if radius < 0.0f32 {
+        return true
+    }
+    if st.item_merge_rules.len() >= ITEM_MERGE_MAX_RULES {
+        return false
+    }
+    let nr: f32 = if radius == 0.0f32 { 0.0f32 } else { radius }
+    let ny: f32 = if radius_y == 0.0f32 { 0.0f32 } else { radius_y }
+    st.item_merge_rules.push(SimItemMergeRule { owner_slot, item_tag_hash, radius: nr, radius_y: ny })
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_merge_rule_beats(a: SimItemMergeRule, b: SimItemMergeRule) -> bool {
+    if a.radius != b.radius { return a.radius < b.radius }
+    if a.radius_y != b.radius_y { return a.radius_y < b.radius_y }
+    if a.owner_slot != b.owner_slot { return a.owner_slot < b.owner_slot }
+    a.item_tag_hash < b.item_tag_hash
+}
+
+/// Returns a copy of all active `SimHost` item-merge rules.
+pub fn sim_item_merge_rules(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimItemMergeRule> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimItemMergeRule>>(s, |mut st: SimState| -> Vec<SimItemMergeRule> {
+        let out: Vec<SimItemMergeRule> = Vec.with_capacity<SimItemMergeRule>(st.block_policy.item_merge_rules.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.item_merge_rules.len() {
+            out.push(st.block_policy.item_merge_rules[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Evaluates the winning `SimHost` item-merge `(radius, radius_y)` for an item belonging to
+/// `matching_tag_hashes` (or `.None` when vanilla defaults `0.5, 0.0` apply). Tag rules win over
+/// `0` (all items); ties within a tier choose the smallest `radius`, then smallest `radius_y`,
+/// then lowest `owner_slot`, then lowest `item_tag_hash`.
+pub fn sim_eval_item_merge_rule(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    matching_tag_hashes: [u64],
+) -> Option<(f32, f32)> {
+    std.sync.Shared.with_mutex<SimState, Option<(f32, f32)>>(s, |mut st: SimState| -> Option<(f32, f32)> {
+        let best_tag: Option<SimItemMergeRule> = .None
+        let best_def: Option<SimItemMergeRule> = .None
+        let i: u64 = 0u64
+        while i < st.block_policy.item_merge_rules.len() {
+            let r: SimItemMergeRule = st.block_policy.item_merge_rules[i]
+            if r.item_tag_hash == 0u64 {
+                best_def = match best_def {
+                    .Some(cur) => if sim_merge_rule_beats(r, cur) { .Some(r) } else { .Some(cur) },
+                    .None => .Some(r),
+                }
+            } else {
+                let hit: bool = false
+                let j: u64 = 0u64
+                while j < matching_tag_hashes.len() {
+                    if matching_tag_hashes[j] == r.item_tag_hash {
+                        hit = true
+                        break
+                    }
+                    j += 1u64
+                }
+                if hit {
+                    best_tag = match best_tag {
+                        .Some(cur) => if sim_merge_rule_beats(r, cur) { .Some(r) } else { .Some(cur) },
+                        .None => .Some(r),
+                    }
+                }
+            }
+            i += 1u64
+        }
+        match best_tag {
+            .Some(r) => .Some((r.radius, r.radius_y)),
+            .None => match best_def {
+                .Some(r) => .Some((r.radius, r.radius_y)),
+                .None => .None,
+            },
         }
     })
 }

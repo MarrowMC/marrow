@@ -7385,6 +7385,21 @@ pub shareable service WorldWrite {
     /// stopping servers, or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and
     /// `remote_session`).
     fn player_set_movement_check(player_id: u32, enabled: bool) -> bool
+    /// Sets, replaces, or removes this mod slot's dropped-item merge rule for `item_tag_hash`
+    /// (`0` for all items, or `xxh64("ns:path", 0)` of an item tag with no leading `#`).
+    ///
+    /// Replaces vanilla `ItemEntity.mergeWithNeighbours`'s fixed `0.5` horizontal and `0.0` vertical
+    /// AABB inflation with `(radius, radius_y, radius)`. `radius == 0.0` disables merging completely
+    /// (both outgoing and incoming, via `ItemEntity.isMergable`). Any finite `radius < 0.0` (for
+    /// example `-1.0`) removes only the calling slot's rule for `item_tag_hash`. Tag rules always
+    /// win over the `0` (all-items) rule; when multiple rules match in the same tier, the smallest
+    /// `radius` wins (ties break by smallest `radius_y`, lowest `owner_slot`, then lowest
+    /// `item_tag_hash`). Rejects `NaN`/`Inf`, `radius > ITEM_MERGE_MAX_RADIUS` (`16.0`), and (when
+    /// `radius >= 0.0`) `radius_y < 0.0` or `radius_y > 16.0`. Bounded to `ITEM_MERGE_MAX_RULES`
+    /// (`256`) total rules across all slots; cleared on slot disable/quarantine/unload, world load,
+    /// server stop, and uninstall, and refreshed on tag reload. Server-only (`SVC_ERR_DENIED` on
+    /// client hooks and `remote_session`).
+    fn set_item_merge_rule(item_tag_hash: u64, radius: f32, radius_y: f32) -> bool
     /// Calls `BlockStateBase.spawnAfterBreak(level, pos, toolStack, drop_xp, null)` on a loaded chunk
     /// (for ore XP and infested-block spawns, honoring Silk Touch on `tool_meta_id`). Server-only.
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool

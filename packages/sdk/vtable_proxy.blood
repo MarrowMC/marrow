@@ -11478,6 +11478,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_set_movement_check_locked(mut st, slot, player_id, enabled)
         })
     }
+    fn set_item_merge_rule(item_tag_hash: u64, radius: f32, radius_y: f32) -> bool {
+        if !item_merge_rule_args_valid(radius, radius_y) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return false
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_item_merge_rule_locked(mut st.block_policy, slot, item_tag_hash, radius, radius_y)
+        })
+    }
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool {
         if state_id == 0u32 || tool_meta_id == META_ID_INVALID { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

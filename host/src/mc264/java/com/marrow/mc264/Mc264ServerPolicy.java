@@ -37,6 +37,35 @@ public final class Mc264ServerPolicy {
     private static volatile Set<UUID> moveDisabledSnapshot = Set.of();
     private static volatile boolean hasAnyMovementCheckDisabled;
 
+    /** Key for one mod slot's item-merge rule ({@code tagHash == 0L} is the all-items rule). */
+    record MergeRuleKey(int ownerSlot, long tagHash) {}
+
+    /** Immutable item-merge rule entry. {@code radius == 0.0f} means never merge. */
+    record MergeRule(int ownerSlot, long tagHash, float radius, float radiusY) {}
+
+    /** Lock-free immutable snapshot of active item-merge rules, refreshed on mutation and {@link #onTagsUpdated()}. */
+    static final class MergeSnapshot {
+        static final MergeSnapshot EMPTY = new MergeSnapshot(new MergeRule[0], null, false, 0L);
+
+        final MergeRule[] tagRules;
+        final MergeRule defaultRule;
+        final boolean hasZeroRadius;
+        final long tagEpoch;
+
+        MergeSnapshot(MergeRule[] tagRules, MergeRule defaultRule, boolean hasZeroRadius, long tagEpoch) {
+            this.tagRules = tagRules;
+            this.defaultRule = defaultRule;
+            this.hasZeroRadius = hasZeroRadius;
+            this.tagEpoch = tagEpoch;
+        }
+    }
+
+    private static final Object MERGE_LOCK = new Object();
+    private static final Map<MergeRuleKey, MergeRule> ITEM_MERGE_RULES = new HashMap<>();
+    private static long mergeTagEpoch;
+    private static volatile MergeSnapshot itemMergeSnapshot = MergeSnapshot.EMPTY;
+    private static volatile boolean hasAnyItemMergeRule;
+
     private Mc264ServerPolicy() {}
 
     /** Dispatches {@link ServerPolicyCodec} ({@code 900..999}) synchronous host calls. */
@@ -44,6 +73,8 @@ public final class Mc264ServerPolicy {
         return switch (op) {
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK ->
                 hcPlayerSetMovementCheck(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE ->
+                hcSetItemMergeRule(ad, in, inLen, out, outCap);
             default -> HostCallCodec.HC_ERR_BAD_ARG;
         };
     }
@@ -195,6 +226,224 @@ public final class Mc264ServerPolicy {
         return false;
     }
 
+    /**
+     * {@code HEAD_VETO} on {@code ItemEntity.isMergable()}. Returns {@code true} (forcing
+     * {@code isMergable()} to return {@code false}) when the winning server-side merge rule for
+     * {@code self} sets {@code radius == 0.0f}. Because {@code ItemEntity.mergeWithNeighbours()}
+     * checks {@code isMergable()} on both {@code this} and every candidate neighbour, this blocks
+     * both outgoing and incoming merges.
+     */
+    public static boolean shouldBlockItemMerge(net.minecraft.world.entity.item.ItemEntity self) {
+        if (!hasAnyItemMergeRule || self == null) {
+            return false;
+        }
+        MergeSnapshot snap = itemMergeSnapshot;
+        if (!snap.hasZeroRadius) {
+            return false;
+        }
+        net.minecraft.world.level.Level lvl = self.level();
+        if (lvl == null || lvl.isClientSide()) {
+            return false;
+        }
+        MergeRule rule = resolveItemMergeRule(snap, self.getItem());
+        return rule != null && rule.radius() == 0.0f;
+    }
+
+    /**
+     * Redirects {@code AABB.inflate(0.5, 0.0, 0.5)} inside {@code ItemEntity.mergeWithNeighbours()}.
+     * Uses the winning server-side rule's {@code (radius, radiusY, radius)} when present, or the
+     * vanilla arguments otherwise.
+     */
+    public static net.minecraft.world.phys.AABB inflateItemMergeBox(
+        net.minecraft.world.phys.AABB box,
+        double defX,
+        double defY,
+        double defZ,
+        net.minecraft.world.entity.item.ItemEntity self
+    ) {
+        if (!hasAnyItemMergeRule || self == null) {
+            return box.inflate(defX, defY, defZ);
+        }
+        net.minecraft.world.level.Level lvl = self.level();
+        if (lvl == null || lvl.isClientSide()) {
+            return box.inflate(defX, defY, defZ);
+        }
+        MergeRule rule = resolveItemMergeRule(itemMergeSnapshot, self.getItem());
+        if (rule == null) {
+            return box.inflate(defX, defY, defZ);
+        }
+        return box.inflate(rule.radius(), rule.radiusY(), rule.radius());
+    }
+
+    /** Returns {@code true} when at least one item-merge rule is currently active. */
+    static boolean hasAnyItemMergeRule() {
+        return hasAnyItemMergeRule;
+    }
+
+    /** Returns the current total number of active {@code (ownerSlot, tagHash)} item-merge rules. */
+    static int itemMergeRuleCount() {
+        synchronized (MERGE_LOCK) {
+            return ITEM_MERGE_RULES.size();
+        }
+    }
+
+    /** Returns the current immutable {@link MergeSnapshot} for tests. */
+    static MergeSnapshot itemMergeSnapshot() {
+        return itemMergeSnapshot;
+    }
+
+    /**
+     * Resolves the winning item-merge rule for {@code stack} against {@code snap}, or {@code null}
+     * if vanilla defaults apply. Tag rules ({@code tagHash != 0}) always beat the all-items rule
+     * ({@code tagHash == 0}); ties within a tier pick the smallest {@code radius}, then smallest
+     * {@code radiusY}, then lowest {@code ownerSlot}, then lowest unsigned {@code tagHash}.
+     */
+    static MergeRule resolveItemMergeRule(MergeSnapshot snap, net.minecraft.world.item.ItemStack stack) {
+        if (snap == null || stack == null || stack.isEmpty()) {
+            return null;
+        }
+        MergeRule[] tags = snap.tagRules;
+        if (tags.length > 0) {
+            net.minecraft.core.Holder<net.minecraft.world.item.Item> holder = stack.typeHolder();
+            for (int i = 0; i < tags.length; i++) {
+                MergeRule r = tags[i];
+                if (Mc264CollisionPolicy.matchesItemHolderTag(holder, r.tagHash())) {
+                    return r;
+                }
+            }
+        }
+        return snap.defaultRule;
+    }
+
+    /** Validates {@code (radius, radiusY)} for {@code WorldWrite.set_item_merge_rule}. */
+    static boolean isValidItemMergeArgs(float radius, float radiusY) {
+        if (!Float.isFinite(radius) || !Float.isFinite(radiusY)) {
+            return false;
+        }
+        if (radius < 0.0f) {
+            return true;
+        }
+        return radius <= ServerPolicyCodec.ITEM_MERGE_MAX_RADIUS
+            && radiusY >= 0.0f
+            && radiusY <= ServerPolicyCodec.ITEM_MERGE_MAX_RADIUS;
+    }
+
+    private static int hcSetItemMergeRule(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.ITEM_MERGE_RULE_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.ITEM_MERGE_RULE_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long tagHash = HostCallCodec.getLe64(in, 4);
+        float radius = Float.intBitsToFloat(HostCallCodec.getLe32(in, 12));
+        float radiusY = Float.intBitsToFloat(HostCallCodec.getLe32(in, 16));
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !isValidItemMergeArgs(radius, radiusY)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.ITEM_MERGE_RULE_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return ServerPolicyCodec.ITEM_MERGE_RULE_RESP_BYTES;
+        }
+        out[0] = setItemMergeRule(ownerSlot, tagHash, radius, radiusY) ? (byte) 1 : (byte) 0;
+        return ServerPolicyCodec.ITEM_MERGE_RULE_RESP_BYTES;
+    }
+
+    /** Inserts, replaces, or removes ({@code radius < 0}) {@code ownerSlot}'s rule for {@code tagHash}. */
+    static boolean setItemMergeRule(int ownerSlot, long tagHash, float radius, float radiusY) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !isValidItemMergeArgs(radius, radiusY)) {
+            return false;
+        }
+        MergeRuleKey key = new MergeRuleKey(ownerSlot, tagHash);
+        synchronized (MERGE_LOCK) {
+            if (radius < 0.0f) {
+                if (ITEM_MERGE_RULES.remove(key) != null) {
+                    publishMergeSnapshotLocked();
+                }
+                return true;
+            }
+            float normR = radius == 0.0f ? 0.0f : radius;
+            float normY = radiusY == 0.0f ? 0.0f : radiusY;
+            MergeRule existing = ITEM_MERGE_RULES.get(key);
+            if (existing == null && ITEM_MERGE_RULES.size() >= ServerPolicyCodec.ITEM_MERGE_MAX_RULES) {
+                return false;
+            }
+            if (existing != null
+                && Float.floatToRawIntBits(existing.radius()) == Float.floatToRawIntBits(normR)
+                && Float.floatToRawIntBits(existing.radiusY()) == Float.floatToRawIntBits(normY)) {
+                return true;
+            }
+            ITEM_MERGE_RULES.put(key, new MergeRule(ownerSlot, tagHash, normR, normY));
+            publishMergeSnapshotLocked();
+            return true;
+        }
+    }
+
+    /** Refreshes the immutable item-merge snapshot after a tag bind or reload (safe before bootstrap). */
+    public static void onTagsUpdated() {
+        synchronized (MERGE_LOCK) {
+            mergeTagEpoch++;
+            if (!ITEM_MERGE_RULES.isEmpty()) {
+                publishMergeSnapshotLocked();
+            }
+        }
+    }
+
+    private static int compareMergeRules(MergeRule a, MergeRule b) {
+        int c = Float.compare(a.radius(), b.radius());
+        if (c != 0) return c;
+        c = Float.compare(a.radiusY(), b.radiusY());
+        if (c != 0) return c;
+        c = Integer.compare(a.ownerSlot(), b.ownerSlot());
+        if (c != 0) return c;
+        return Long.compareUnsigned(a.tagHash(), b.tagHash());
+    }
+
+    private static void publishMergeSnapshotLocked() {
+        if (ITEM_MERGE_RULES.isEmpty()) {
+            hasAnyItemMergeRule = false;
+            itemMergeSnapshot = MergeSnapshot.EMPTY;
+            return;
+        }
+        int tagCount = 0;
+        MergeRule bestDefault = null;
+        boolean anyZero = false;
+        for (MergeRule r : ITEM_MERGE_RULES.values()) {
+            if (r.tagHash() == 0L) {
+                if (bestDefault == null || compareMergeRules(r, bestDefault) < 0) {
+                    bestDefault = r;
+                }
+            } else {
+                tagCount++;
+                if (r.radius() == 0.0f) {
+                    anyZero = true;
+                }
+            }
+        }
+        if (bestDefault != null && bestDefault.radius() == 0.0f) {
+            anyZero = true;
+        }
+        MergeRule[] tags = new MergeRule[tagCount];
+        if (tagCount > 0) {
+            int idx = 0;
+            for (MergeRule r : ITEM_MERGE_RULES.values()) {
+                if (r.tagHash() != 0L) {
+                    tags[idx++] = r;
+                }
+            }
+            java.util.Arrays.sort(tags, Mc264ServerPolicy::compareMergeRules);
+        }
+        itemMergeSnapshot = new MergeSnapshot(tags, bestDefault, anyZero, mergeTagEpoch);
+        hasAnyItemMergeRule = true;
+    }
+
     /** Thread-safely clears all server runtime policies owned by {@code slot}. */
     public static void clearSlot(int slot) {
         if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
@@ -216,6 +465,11 @@ public final class Mc264ServerPolicy {
             MOVE_AUDIT_LAST_NS.keySet().removeIf(k -> k.ownerSlot() == slot);
             if (snapshotDirty) {
                 publishMoveSnapshotLocked();
+            }
+        }
+        synchronized (MERGE_LOCK) {
+            if (ITEM_MERGE_RULES.keySet().removeIf(k -> k.ownerSlot() == slot)) {
+                publishMergeSnapshotLocked();
             }
         }
     }
@@ -248,6 +502,11 @@ public final class Mc264ServerPolicy {
             MOVE_AUDIT_LAST_NS.clear();
             hasAnyMovementCheckDisabled = false;
             moveDisabledSnapshot = Set.of();
+        }
+        synchronized (MERGE_LOCK) {
+            ITEM_MERGE_RULES.clear();
+            hasAnyItemMergeRule = false;
+            itemMergeSnapshot = MergeSnapshot.EMPTY;
         }
     }
 

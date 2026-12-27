@@ -1915,6 +1915,14 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x08BDu32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some((_th, _r, _ry)) = decode_item_merge_rule_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08BCu32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -10562,6 +10570,43 @@ test "issue_1381_bmod_entity_owner_and_loot_entities_wire_and_gates" {
         }
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert WorldWrite.loot_entities() is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1374_bmod_set_item_merge_rule_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.set_item_merge_rule(0xCAFEu64, 2.0f32, 0.5f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_ITEM_MERGE_RULE)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 16u64
+            assert decode_item_merge_rule_req(req.view_of()) == .Some((0xCAFEu64, 2.0f32, 0.5f32))
+            assert WorldWrite.set_item_merge_rule(0xCAFEu64, -1.0f32, 0.0f32)
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.set_item_merge_rule(0u64, 16.5f32, 0.0f32)
+            assert !WorldWrite.set_item_merge_rule(0u64, 1.0f32, -0.5f32)
+            assert !WorldWrite.set_item_merge_rule(0u64, f32.from_bits(0x7FC0_0000u32), 0.0f32)
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert !WorldWrite.set_item_merge_rule(0u64, 2.0f32, 0.0f32)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.set_item_merge_rule(0u64, 2.0f32, 0.0f32)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert !WorldWrite.set_item_merge_rule(0u64, 2.0f32, 0.0f32)
         }
         assert mock_call_count(s) == before_no
     }

@@ -1133,6 +1133,17 @@ public final class Mc264Hooks {
                 BLOCK_EXTRAS, "getBlockFrictionBelow",
                 "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/Entity;)F",
                 Arg.THIS),
+            Hook.headVeto(
+                "isMergable", "()Z",
+                SERVER_POLICY, "shouldBlockItemMerge",
+                "(Lnet/minecraft/world/entity/item/ItemEntity;)Z",
+                Arg.THIS),
+            Hook.redirectInvoke(
+                "mergeWithNeighbours", "()V",
+                InvokeMatch.first("net/minecraft/world/phys/AABB", "inflate", "(DDD)Lnet/minecraft/world/phys/AABB;"),
+                SERVER_POLICY, "inflateItemMergeBox",
+                "(Lnet/minecraft/world/phys/AABB;DDDLnet/minecraft/world/entity/item/ItemEntity;)Lnet/minecraft/world/phys/AABB;",
+                Arg.THIS),
             Hook.tail(
                 "tick", "()V",
                 ENTITY_CONTROL, "onItemEntityTick",

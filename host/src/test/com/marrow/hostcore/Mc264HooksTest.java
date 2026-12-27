@@ -11448,6 +11448,15 @@ public final class Mc264HooksTest {
                         check(tInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionBelow")
                                 && !tInv.contains("net/minecraft/world/level/block/Block.getFriction"),
                             "patched 26.4.1 " + internal + ".tick redirects Block.getFriction: " + tInv);
+                        if (Mc264Hooks.CLS_ITEM_ENTITY.equals(internal)) {
+                            Set<String> imInv = methodInvokes(patched, "isMergable", "()Z");
+                            check(imInv.contains(Mc264Hooks.SERVER_POLICY + ".shouldBlockItemMerge"),
+                                "i1374: ItemEntity.isMergable calls shouldBlockItemMerge: " + imInv);
+                            Set<String> mwInv = methodInvokes(patched, "mergeWithNeighbours", "()V");
+                            check(mwInv.contains(Mc264Hooks.SERVER_POLICY + ".inflateItemMergeBox")
+                                    && !mwInv.contains("net/minecraft/world/phys/AABB.inflate"),
+                                "i1374: ItemEntity.mergeWithNeighbours redirects AABB.inflate: " + mwInv);
+                        }
                     }
                     if (Mc264Hooks.CLS_LIVING_ENTITY.equals(internal)) {
                         Set<String> taInv = methodInvokes(patched, "travelInAir", "(Lnet/minecraft/world/phys/Vec3;)V");

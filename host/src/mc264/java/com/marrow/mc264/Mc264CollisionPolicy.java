@@ -963,6 +963,7 @@ public final class Mc264CollisionPolicy {
         entityTagsByHash = null;
         itemTagsByHash = null;
         TAG_GENERATION.incrementAndGet();
+        Mc264ServerPolicy.onTagsUpdated();
     }
 
     private static void warmTagIndex(Rule[] rules) {
