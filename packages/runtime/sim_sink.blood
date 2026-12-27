@@ -1461,6 +1461,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_CONTAINER_SIGNAL_OF
         // 600..699: ClientMediaCodec (2 read-only)
         || op == SYNC_OP_MUSIC_STATE
+        || op == SYNC_OP_MUSIC_DISC_PLAYING
         || op == SYNC_OP_LECTERN_GET
         // 700..799: WorldGenCodec (5 read-only)
         || op == SYNC_OP_SAMPLE_GEN_COLUMNS
@@ -1682,6 +1683,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SHOW_TOAST
         || op == SYNC_OP_SOUND_WATCH
         || op == SYNC_OP_SET_MUSIC_DELAY
+        || op == SYNC_OP_MUSIC_HOLD
         || op == SYNC_OP_KEEP_BREAK_PROGRESS
         || op == SYNC_OP_BLOCK_SCENE_COLLIDE
         || op == SYNC_OP_LECTERN_SET

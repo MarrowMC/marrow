@@ -68,6 +68,8 @@ pub fn rt_audio_tick_svc_op_allowed(svc_id: u32, op: u32) -> bool {
     if svc_id == abi_vtable.SVC_AUDIO {
         return op != marrow.OP_AUDIO_SET_MUSIC_DELAY
             && op != marrow.OP_AUDIO_MUSIC_STATE
+            && op != marrow.OP_AUDIO_MUSIC_HOLD
+            && op != marrow.OP_AUDIO_MUSIC_DISC_PLAYING
     }
     if svc_id == abi_vtable.SVC_MIC {
         return true

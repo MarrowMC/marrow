@@ -18165,7 +18165,11 @@ public final class HostCoreRuntimeTest {
         check(ClientMediaCodec.isClientSyncOp(620) && !ClientMediaCodec.isCommonSyncOp(620), "i1494: client-only 620");
         checkEq(621, ClientMediaCodec.SYNC_OP_BLOCK_SCENE_COLLIDE, "i1440: SYNC_OP_BLOCK_SCENE_COLLIDE == 621");
         check(ClientMediaCodec.isClientSyncOp(621) && !ClientMediaCodec.isCommonSyncOp(621), "i1440: client-only 621");
-        check(!ClientMediaCodec.isClientSyncOp(622) && !ClientMediaCodec.isCommonSyncOp(622), "i1440: 622 unassigned");
+        checkEq(622, ClientMediaCodec.SYNC_OP_MUSIC_HOLD, "i1653: SYNC_OP_MUSIC_HOLD == 622");
+        check(ClientMediaCodec.isClientSyncOp(622) && !ClientMediaCodec.isCommonSyncOp(622), "i1653: client-only 622");
+        checkEq(623, ClientMediaCodec.SYNC_OP_MUSIC_DISC_PLAYING, "i1653: SYNC_OP_MUSIC_DISC_PLAYING == 623");
+        check(ClientMediaCodec.isClientSyncOp(623) && !ClientMediaCodec.isCommonSyncOp(623), "i1653: client-only 623");
+        check(!ClientMediaCodec.isClientSyncOp(624) && !ClientMediaCodec.isCommonSyncOp(624), "i1653: 624 unassigned");
         check(VersionPolicy.checkClotCompat("prev-860.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD74F964DF7FEDE9BL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1494: prior 860-op SDK_SCHEMA_HASH stays compatible");
@@ -20488,7 +20492,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-926.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x7D75EE00C375C025L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1660: prior 926-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 277, "i1660: at least 277 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-927.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB7038E3111BB48B2L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1653: prior 927-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 278, "i1653: at least 278 compatible ABI v4 hashes");
         checkEq(932, ServerPolicyCodec.SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT, "i1660: SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT == 932");
         checkEq(17, HostCallCodec.MBS1_BLOCK_TYPE_INSIDE_EFFECT_SET, "i1660: MBS1 17");
         checkEq(450, ClientVfxCodec.SYNC_OP_TOOLTIP_SET_POSITION, "i1681: SYNC_OP_TOOLTIP_SET_POSITION");

@@ -1819,6 +1819,10 @@ pub const OP_AUDIO_STREAM_CATEGORY: u32 = 0x0D07u32
 pub const OP_AUDIO_SET_MUSIC_DELAY: u32 = 0x0D08u32
 /// Generated SDK vtable opcode for `OP_AUDIO_MUSIC_STATE`.
 pub const OP_AUDIO_MUSIC_STATE: u32 = 0x0D09u32
+/// Generated SDK vtable opcode for `OP_AUDIO_MUSIC_HOLD`.
+pub const OP_AUDIO_MUSIC_HOLD: u32 = 0x0D0Au32
+/// Generated SDK vtable opcode for `OP_AUDIO_MUSIC_DISC_PLAYING`.
+pub const OP_AUDIO_MUSIC_DISC_PLAYING: u32 = 0x0D0Bu32
 /// Generated SDK vtable opcode for `OP_MIC_OPEN`.
 pub const OP_MIC_OPEN: u32 = 0x0E01u32
 /// Generated SDK vtable opcode for `OP_MIC_CLOSE`.
@@ -1865,17 +1869,18 @@ pub const SDK_SERVICE_COUNT: u32 = 17u32
 pub const SDK_SCHEMA_PREFIX_TAG: u64 = 0x5344_4B31_0000_0000u64
 
 /// Total number of canonical SDK v3 opcodes across all services.
-pub const SDK_OP_COUNT: u32 = 927u32
+pub const SDK_OP_COUNT: u32 = 929u32
 
 /// Deterministic 64-bit FNV-1a fingerprint of the canonical SDK v3 service and opcode schema.
-pub const SDK_SCHEMA_HASH: u64 = 0xB7038E3111BB48B2u64
+pub const SDK_SCHEMA_HASH: u64 = 0x8433B3134DAD5F74u64
 
 /// Per-service opcode counts formatted as a compact JSON array for `release.json` and registry `SDK1` matching.
-pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,166,112,224,236,6,20,22,9,9,5,6,8]"
+pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,166,112,224,236,6,20,22,9,11,5,6,8]"
 
 /// Returns `true` when `hash` equals `SDK_SCHEMA_HASH` or a verified additive ABI v4 prefix snapshot.
 pub fn is_compatible_sdk_schema_hash(hash: u64) -> bool {
     match hash {
+        0x8433B3134DAD5F74u64 => true,
         0xB7038E3111BB48B2u64 => true,
         0x7D75EE00C375C025u64 => true,
         0xD8C4734000376529u64 => true,
@@ -2183,7 +2188,7 @@ pub fn op_count_for_service(svc_id: u32) -> u32 {
         10u32 => 20u32,
         11u32 => 22u32,
         12u32 => 9u32,
-        13u32 => 9u32,
+        13u32 => 11u32,
         14u32 => 5u32,
         15u32 => 6u32,
         16u32 => 8u32,

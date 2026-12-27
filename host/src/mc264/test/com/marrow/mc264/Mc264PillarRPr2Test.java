@@ -65,7 +65,9 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(622), "622 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
+        check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(624), "624 unassigned");
         check(!ClientMediaCodec.isCommonSyncOp(610), "610 not common");
 
         // Narrate payload validation & rate limit helper (pure, no MC classes).
@@ -309,7 +311,9 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(622), "622 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
+        check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(624), "624 unassigned");
 
         // Pure player eligibility predicate.
         check(Mc264ClientVoices.canPlayerDropHeld(false, true, false, false), "eligible player can drop");
@@ -428,7 +432,9 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(622), "622 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
+        check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(624), "624 unassigned");
 
         // All 20 safety flags are individually required.
         check(evalUseBlockGate(-1), "all 20 use_block gates green");
@@ -638,8 +644,48 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(619) && !ClientMediaCodec.isCommonSyncOp(619), "619 client-only");
         check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(622), "622 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
+        check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(624), "624 unassigned");
 
+
+        // Issue #1653: Audio.music_hold (622) & Audio.music_disc_playing (623).
+        Mc264ClientVoices.resetMusicHolds();
+        Mc264ClientVoices.clearJukeboxSongs();
+        checkEq(622, ClientMediaCodec.SYNC_OP_MUSIC_HOLD, "i1653: SYNC_OP_MUSIC_HOLD");
+        checkEq(623, ClientMediaCodec.SYNC_OP_MUSIC_DISC_PLAYING, "i1653: SYNC_OP_MUSIC_DISC_PLAYING");
+        checkEq(5, ClientMediaCodec.MUSIC_HOLD_SYNC_BYTES, "i1653: MUSIC_HOLD_SYNC_BYTES");
+        check(!Mc264ClientVoices.isMusicHeld(), "i1653: starts unheld");
+        byte[] mhReq = new byte[5];
+        byte[] mhOut = new byte[1];
+        checkEq(-1, Mc264ClientVoices.syncMusicHold(null, null, null, 5, mhOut, 1), "i1653: null in");
+        checkEq(-1, Mc264ClientVoices.syncMusicHold(null, null, mhReq, 4, mhOut, 1), "i1653: short in");
+        checkEq(-1, Mc264ClientVoices.syncMusicHold(null, null, mhReq, 5, null, 1), "i1653: null out");
+        checkEq(-1, Mc264ClientVoices.syncMusicHold(null, null, mhReq, 5, mhOut, 0), "i1653: zero outCap");
+        mhReq[4] = 2;
+        checkEq(1, Mc264ClientVoices.syncMusicHold(null, null, mhReq, 5, mhOut, 1), "i1653: bad bool -> 1B");
+        checkEq(0, mhOut[0], "i1653: bad bool -> false");
+        checkEq(-1, Mc264ClientVoices.setMusicHold(-1, true), "i1653: neg slot");
+        checkEq(-1, Mc264ClientVoices.setMusicHold(1024, true), "i1653: over slot");
+        checkEq(1, Mc264ClientVoices.setMusicHold(3, true), "i1653: 0->1 returns 1");
+        check(Mc264ClientVoices.isMusicHeld(), "i1653: held after slot 3");
+        checkEq(0, Mc264ClientVoices.setMusicHold(3, true), "i1653: repeat 1->1 returns 0");
+        checkEq(0, Mc264ClientVoices.setMusicHold(70, true), "i1653: second slot (word 1) returns 0");
+        Mc264ClientVoices.clearMusicHoldSlot(3);
+        check(Mc264ClientVoices.isMusicHeld(), "i1653: still held by slot 70");
+        checkEq(0, Mc264ClientVoices.setMusicHold(70, false), "i1653: release slot 70");
+        check(!Mc264ClientVoices.isMusicHeld(), "i1653: unheld after last release");
+        checkEq(1, Mc264ClientVoices.setMusicHold(1023, true), "i1653: slot 1023 0->1");
+        Mc264ClientVoices.reset();
+        check(!Mc264ClientVoices.isMusicHeld(), "i1653: reset() clears holds");
+        checkEq(-1, Mc264ClientVoices.syncMusicDiscPlaying(null, 1, mhOut, 1), "i1653: disc non-empty req");
+        checkEq(-1, Mc264ClientVoices.syncMusicDiscPlaying(null, 0, mhOut, 0), "i1653: disc zero outCap");
+        checkEq(1, Mc264ClientVoices.syncMusicDiscPlaying(null, 0, mhOut, 1), "i1653: disc null mc -> 1B");
+        checkEq(0, mhOut[0], "i1653: disc null mc -> false");
+        check(Mc264ClientVoices.isWithinDiscRange(0, 64, 0, 64, 64, 0, 64.0), "i1653: 64 blocks in range");
+        check(!Mc264ClientVoices.isWithinDiscRange(0, 64, 0, 64.1, 64, 0, 64.0), "i1653: 64.1 blocks out of range");
+        check(!Mc264ClientVoices.isWithinDiscRange(0, 64, 0, 0, 64, 0, 0.0), "i1653: zero range false");
+        check(!Mc264ClientVoices.isWithinDiscRange(0, 64, 0, 0, 64, 0, Double.NaN), "i1653: NaN range false");
         // Issue #1494: InputWrite.keep_break_progress per-slot OR, framing guards, 603 clear, and reset().
         Mc264WorldOps.clearAllKeepBreakProgress();
         check(!Mc264WorldOps.isKeepBreakProgressActive(), "i1494: starts inactive");

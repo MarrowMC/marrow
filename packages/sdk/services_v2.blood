@@ -9678,6 +9678,32 @@ pub shareable service Audio {
     /// when called off the client thread. Denied with `SVC_ERR_DENIED` on `.Server` hooks,
     /// dedicated servers, and `.AudioTick`.
     fn music_state() -> Option<MusicState>
+    /// Holds or releases vanilla background music (`MusicManager`) for the calling mod slot
+    /// (per-slot OR across active mods).
+    ///
+    /// On the `0 -> 1` transition (first active hold), calls `MusicManager.stopPlaying()` on the
+    /// client thread (no-op when headless), which stops any playing track and resets
+    /// `nextSongDelay` using the active delay rules. While any slot holds, `MusicManager.tick()`
+    /// returns early so no new track starts and the delay does not count down. When the last hold
+    /// releases, normal delay countdown resumes. Cleared automatically on slot disable,
+    /// quarantine, unload, world leave/disconnect, pack swap, client close, and adapter uninstall.
+    ///
+    /// Client-only (`.Audio`), suppressed outside live command mode, and strictly denied with
+    /// `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, `.AudioTick`, job workers,
+    /// unregistered/disabled/quarantined slots, and remote server-pushed mods not also installed
+    /// locally.
+    fn music_hold(on: bool) -> bool
+    /// Returns `true` when a jukebox music disc (`LevelEventHandler.playingJukeboxSongs`) is
+    /// currently active in `SoundManager` and within audible range of the local camera/player
+    /// (`max(volume, 1.0) * attenuationDistance`, `64` blocks for vanilla discs). Note blocks do
+    /// not trigger this.
+    ///
+    /// Added as a separate opcode rather than a field on `MusicState` so `OP_AUDIO_MUSIC_STATE`'s
+    /// exact 21-byte ABI v4 wire format remains compatible with `v0.3.16` `.bmod` binaries.
+    /// Client-only (`.Audio`), read-only, client-thread only (returns `false` off-thread or
+    /// outside a world); denied with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, and
+    /// `.AudioTick`.
+    fn music_disc_playing() -> bool
 }
 
 /// Service `14` (`abi_vtable.SVC_MIC`, client-only, `.Mic`): 48 kHz mono signed 16-bit PCM

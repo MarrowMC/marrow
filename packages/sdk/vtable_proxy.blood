@@ -13904,6 +13904,23 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.client_media.music_state
         })
     }
+    fn music_hold(on: bool) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_AUDIO) == 0u64 {
+                return false
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_music_hold_locked(mut st.client_media, slot, on)
+        })
+    }
+    fn music_disc_playing() -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_AUDIO) == 0u64 {
+                return false
+            }
+            st.client_media.music_disc_playing
+        })
+    }
 
     // --- 14: Mic ---
     fn mic_open(device: str) -> bool {

@@ -160,6 +160,14 @@ public final class ClientMediaCodec {
     public static final int BLOCK_SCENE_COLLIDE_RESP_BYTES = 4;
     /** Fixed byte length of {@link #SYNC_OP_KEEP_BREAK_PROGRESS} ({@code mod_slot: u32 LE, enabled: u8}). */
     public static final int KEEP_BREAK_PROGRESS_SYNC_BYTES = 5;
+    /** Set or clear one local mod slot's {@code Audio.music_hold} flag (5 B -> 1 B bool). */
+    public static final int SYNC_OP_MUSIC_HOLD = 622;
+    /** Fixed byte length of {@link #SYNC_OP_MUSIC_HOLD} ({@code mod_slot: u32 LE, on: u8}). */
+    public static final int MUSIC_HOLD_SYNC_BYTES = 5;
+    /** Maximum valid mod slot count (exclusive) for {@link #SYNC_OP_MUSIC_HOLD}. */
+    public static final int MUSIC_HOLD_MAX_MOD_SLOTS = 1024;
+    /** Read whether a jukebox music disc is actively playing within audible range (0 B -> 1 B bool, read-only). */
+    public static final int SYNC_OP_MUSIC_DISC_PLAYING = 623;
     /**
      * Fixed reply byte length of {@link #SYNC_OP_MUSIC_STATE} when present
      * ({@code event_hash: u64 LE, track_hash: u64 LE, next_song_delay: i32 LE, playing: u8}); {@code 0} when absent.
@@ -391,7 +399,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_BLOCK_SCENE_COLLIDE;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_MUSIC_DISC_PLAYING;
     }
 
     /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */

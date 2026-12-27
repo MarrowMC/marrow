@@ -50,6 +50,10 @@ pub const SYNC_OP_MUSIC_STATE: u32 = 619u32
 pub const SYNC_OP_KEEP_BREAK_PROGRESS: u32 = 620u32
 /// Host sync opcode: make retained `block_scene`s solid for the local player (`InputWrite.block_scene_collide`).
 pub const SYNC_OP_BLOCK_SCENE_COLLIDE: u32 = 621u32
+/// Host sync opcode: set or clear one local mod slot's `Audio.music_hold` flag (mutating, client-only).
+pub const SYNC_OP_MUSIC_HOLD: u32 = 622u32
+/// Host sync opcode: read whether a jukebox music disc is actively playing nearby (read-only, client-only).
+pub const SYNC_OP_MUSIC_DISC_PLAYING: u32 = 623u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -108,6 +112,7 @@ pub fn rt_client_media_clear_slot(mut b: HostBridge, slot: u32) {
     rt_sound_watch_clear_slot(mut b.sound_watches, slot)
     if b.frame_addr == 0u64 {
         marrow.sim_client_media_clear_slot_locked(mut b.sim.client_media, slot)
+        marrow.sim_clear_music_hold_slot_locked(mut b.sim.client_media, slot)
         marrow.sim_frame_capture_clear_slot_locked(mut b.sim.frame_capture, slot)
         marrow.sim_media_extras_clear_slot_locked(mut b.sim.media_extras, slot)
         marrow.sim_block_scene_collide_clear_slot_locked(mut b.sim.block_scene, slot)
@@ -678,6 +683,50 @@ pub fn rt_audio_music_state(b: HostBridge) -> Option<marrow.MusicState> needs { 
         return .None
     }
     marrow.decode_music_state_resp(out)
+}
+
+/// Applies `Audio.music_hold` via `SYNC_OP_MUSIC_HOLD` (or offline `SimState`).
+pub fn rt_audio_music_hold(mut b: HostBridge, mod_slot: u32, on: bool) -> bool needs { sys.SysC } {
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    if b.frame_addr == 0u64 && b.host_sync_call_fn == 0u64 {
+        let ok: bool = marrow.sim_set_music_hold_locked(mut b.sim.client_media, mod_slot, on)
+        if ok && on {
+            cm_mark_slot_active(mut b.client_media, mod_slot)
+        }
+        return ok
+    }
+    if b.host_sync_call_fn == 0u64 {
+        return false
+    }
+    rt_client_media_flush_pending(mut b)
+    let req: [u8; 5] = [0u8; 5]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    req[4u64] = if on { 1u8 } else { 0u8 }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_MUSIC_HOLD, req, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && on {
+        cm_mark_slot_active(mut b.client_media, mod_slot)
+    }
+    ok
+}
+
+/// Reads `Audio.music_disc_playing` via `SYNC_OP_MUSIC_DISC_PLAYING` (or offline `SimState`).
+@budget(max_heap_allocs: 0)
+pub fn rt_audio_music_disc_playing(b: HostBridge) -> bool needs { sys.SysC } {
+    if b.frame_addr == 0u64 && b.host_sync_call_fn == 0u64 {
+        return b.sim.client_media.music_disc_playing
+    }
+    if b.host_sync_call_fn == 0u64 {
+        return false
+    }
+    let empty: [u8; 0] = []
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_MUSIC_DISC_PLAYING, empty, mut out)
+    rc == 1i32 && out[0u64] == 1u8
 }
 
 /// Returns `true` when `op` is a non-`UiContext` `SVC_UI` opcode handled by `svc_dispatch_ui_client_media`.

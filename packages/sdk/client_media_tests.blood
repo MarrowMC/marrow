@@ -1052,3 +1052,62 @@ test "issue_1657_heart_blink_codec_and_sim_host" {
     }
     assert sim_heart_blink_enabled(s)
 }
+
+test "issue_1653_audio_music_hold_and_disc_playing_sim_host" {
+    assert OP_AUDIO_MUSIC_HOLD == 0x0D0Au32
+    assert OP_AUDIO_MUSIC_DISC_PLAYING == 0x0D0Bu32
+    assert MUSIC_HOLD_REQ_WIRE_BYTES == 1u64
+    // MusicState wire layout stays exact 21 B for ABI v4 compatibility.
+    assert MUSIC_STATE_RESP_WIRE_BYTES == 21u64
+
+    let s = sim_new()
+    defer sim_close(move s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.active_mod_slot = 1u16
+        st.client_media.music_state = .Some(MusicState {
+            event_hash: 11u64, track_hash: 22u64, next_song_delay: 400i32, playing: true,
+        })
+    })
+    provide { SimHost(s) } {
+        assert !Audio.music_disc_playing()
+        assert !sim_music_held(s)
+        // 0 -> 1 stops active music once.
+        assert Audio.music_hold(true)
+        assert sim_music_held(s)
+        assert sim_music_hold_stop_count(s) == 1u64
+        let .Some(ms) = Audio.music_state() else { assert false; return }
+        assert !ms.playing && ms.event_hash == 0u64
+        // Idempotent repeat does not re-stop.
+        assert Audio.music_hold(true)
+        assert sim_music_hold_stop_count(s) == 1u64
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert Audio.music_hold(true)
+        assert sim_music_hold_stop_count(s) == 1u64
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert Audio.music_hold(false)
+        assert sim_music_held(s)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert Audio.music_hold(false)
+        assert !sim_music_held(s)
+        // Re-acquiring triggers a second 0 -> 1 stop.
+        assert Audio.music_hold(true)
+        assert sim_music_hold_stop_count(s) == 2u64
+    }
+    sim_clear_music_holds(s)
+    assert !sim_music_held(s)
+    sim_set_music_disc_playing(s, true)
+    provide { SimHost(s) } { assert Audio.music_disc_playing() }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_AUDIO)
+    })
+    provide { SimHost(s) } {
+        assert !Audio.music_hold(true)
+        assert !Audio.music_disc_playing()
+    }
+}

@@ -213,6 +213,7 @@ public final class Mc264ClientVoices {
             clearMovementSlot(slot);
             clearUseBlockSlot(slot);
             clearMusicDelaySlot(slot);
+            clearMusicHoldSlot(slot);
             Mc264CreativeVariants.clearSlot(slot);
             Mc264FrameReadback.clearSlot(slot);
             Mc264HeldCanvas.clearSlot(slot);
@@ -275,6 +276,10 @@ public final class Mc264ClientVoices {
                 syncKeepBreakProgress(in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_BLOCK_SCENE_COLLIDE ->
                 Mc264ClientBlockCollider.handleSyncCollide(ad, ad.clientInstance(), in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_MUSIC_HOLD ->
+                syncMusicHold(ad, ad.clientInstance(), in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_MUSIC_DISC_PLAYING ->
+                syncMusicDiscPlaying(ad.clientInstance(), inLen, out, outCap);
             default -> -1;
         };
     }
@@ -1414,6 +1419,195 @@ public final class Mc264ClientVoices {
         return encodeMusicState(acc, mc.getSoundManager(), out);
     }
 
+    // -----------------------------------------------------------------------
+    // Audio.music_hold (622) & Audio.music_disc_playing (623) (#1653)
+    // -----------------------------------------------------------------------
+
+    private static final Object MUSIC_HOLD_LOCK = new Object();
+    private static final long[] MUSIC_HOLD_MASK = new long[ClientMediaCodec.MUSIC_HOLD_MAX_MOD_SLOTS / 64];
+    private static volatile boolean musicHeld;
+    /** Active jukebox disc {@code SoundInstance}s keyed by {@code BlockPos.asLong()} (client thread only). */
+    private static final HashMap<Long, SoundInstance> ACTIVE_JUKEBOX_SONGS = new HashMap<>();
+
+    /** Head-veto hook target on {@code MusicManager.tick()} (single {@code volatile boolean} read). */
+    public static boolean isMusicHeld() {
+        return musicHeld;
+    }
+
+    /**
+     * Sets or clears {@code slot}'s music hold (per-slot OR).
+     * Returns {@code -1} on invalid slot, {@code 1} on a {@code 0 -> 1} transition (caller should
+     * stop the active track), and {@code 0} otherwise.
+     */
+    static int setMusicHold(int slot, boolean on) {
+        if (slot < 0 || slot >= ClientMediaCodec.MUSIC_HOLD_MAX_MOD_SLOTS) {
+            return -1;
+        }
+        int w = slot >>> 6;
+        long bit = 1L << (slot & 63);
+        synchronized (MUSIC_HOLD_LOCK) {
+            boolean wasHeld = musicHeld;
+            if (on) {
+                MUSIC_HOLD_MASK[w] |= bit;
+                musicHeld = true;
+                return wasHeld ? 0 : 1;
+            }
+            if ((MUSIC_HOLD_MASK[w] & bit) != 0L) {
+                MUSIC_HOLD_MASK[w] &= ~bit;
+                musicHeld = anyMusicHoldLocked();
+            }
+            return 0;
+        }
+    }
+
+    private static boolean anyMusicHoldLocked() {
+        for (long word : MUSIC_HOLD_MASK) {
+            if (word != 0L) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Thread-safely clears {@code slot}'s {@code Audio.music_hold} bit. */
+    static void clearMusicHoldSlot(int slot) {
+        if (!musicHeld || slot < 0 || slot >= ClientMediaCodec.MUSIC_HOLD_MAX_MOD_SLOTS) {
+            return;
+        }
+        setMusicHold(slot, false);
+    }
+
+    /** Thread-safely clears all {@code Audio.music_hold} bits (world leave, disconnect, pack swap, close, uninstall). */
+    static void resetMusicHolds() {
+        synchronized (MUSIC_HOLD_LOCK) {
+            java.util.Arrays.fill(MUSIC_HOLD_MASK, 0L);
+            musicHeld = false;
+        }
+    }
+
+    /** Handles {@link ClientMediaCodec#SYNC_OP_MUSIC_HOLD} ({@code mod_slot:u32, on:u8} = 5 B -> 1 B bool). */
+    static int syncMusicHold(Mc264Adapter ad, Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientMediaCodec.MUSIC_HOLD_SYNC_BYTES || in.length < inLen
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        int onByte = in[4] & 0xFF;
+        if (onByte > 1) {
+            out[0] = 0;
+            return 1;
+        }
+        int tr = setMusicHold(slot, onByte == 1);
+        if (tr < 0) {
+            out[0] = 0;
+            return 1;
+        }
+        if (tr == 1 && mc != null && (ad == null || !Mc264ScreenHooks.isHeadless(ad.hostRuntime()))) {
+            MusicManager mm = mc.getMusicManager();
+            if (mm != null) {
+                mm.stopPlaying();
+            }
+        }
+        out[0] = 1;
+        return 1;
+    }
+
+    /** Tail hook on {@code LevelEventHandler.playJukeboxSong(Holder, BlockPos)}. */
+    public static void onJukeboxSongPlayed(java.util.Map<?, ?> playingJukeboxSongs, net.minecraft.core.BlockPos pos) {
+        if (playingJukeboxSongs == null || pos == null) {
+            return;
+        }
+        Object v = playingJukeboxSongs.get(pos);
+        if (v instanceof SoundInstance si) {
+            synchronized (ACTIVE_JUKEBOX_SONGS) {
+                ACTIVE_JUKEBOX_SONGS.put(Long.valueOf(pos.asLong()), si);
+            }
+        }
+    }
+
+    /** Head hook on {@code LevelEventHandler.stopJukeboxSong(BlockPos)}. */
+    public static void onJukeboxSongStopped(net.minecraft.core.BlockPos pos) {
+        if (pos == null) {
+            return;
+        }
+        synchronized (ACTIVE_JUKEBOX_SONGS) {
+            if (!ACTIVE_JUKEBOX_SONGS.isEmpty()) {
+                ACTIVE_JUKEBOX_SONGS.remove(Long.valueOf(pos.asLong()));
+            }
+        }
+    }
+
+    static void clearJukeboxSongs() {
+        synchronized (ACTIVE_JUKEBOX_SONGS) {
+            ACTIVE_JUKEBOX_SONGS.clear();
+        }
+    }
+
+    static boolean isWithinDiscRange(double lx, double ly, double lz, double sx, double sy, double sz, double range) {
+        if (!Double.isFinite(range) || range <= 0.0) {
+            return false;
+        }
+        double dx = lx - sx;
+        double dy = ly - sy;
+        double dz = lz - sz;
+        return dx * dx + dy * dy + dz * dz <= range * range;
+    }
+
+    /** Handles {@link ClientMediaCodec#SYNC_OP_MUSIC_DISC_PLAYING} ({@code 0 B} req -> {@code 1 B} bool). */
+    static int syncMusicDiscPlaying(Minecraft mc, int inLen, byte[] out, int outCap) {
+        if (inLen != 0 || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        out[0] = (byte) (isMusicDiscPlaying(mc) ? 1 : 0);
+        return 1;
+    }
+
+    static boolean isMusicDiscPlaying(Minecraft mc) {
+        if (mc == null || !mc.isSameThread() || mc.level == null) {
+            return false;
+        }
+        SoundManager sm = mc.getSoundManager();
+        if (sm == null) {
+            return false;
+        }
+        net.minecraft.world.entity.Entity listener = mc.getCameraEntity();
+        if (listener == null) {
+            listener = mc.player;
+        }
+        if (listener == null) {
+            return false;
+        }
+        double lx = listener.getX();
+        double ly = listener.getY();
+        double lz = listener.getZ();
+        synchronized (ACTIVE_JUKEBOX_SONGS) {
+            if (ACTIVE_JUKEBOX_SONGS.isEmpty()) {
+                return false;
+            }
+            java.util.Iterator<SoundInstance> it = ACTIVE_JUKEBOX_SONGS.values().iterator();
+            while (it.hasNext()) {
+                SoundInstance si = it.next();
+                if (si == null || !sm.isActive(si)) {
+                    it.remove();
+                    continue;
+                }
+                if (si.isRelative()) {
+                    return true;
+                }
+                net.minecraft.client.resources.sounds.Sound snd = si.getSound();
+                double att = snd != null ? snd.getAttenuationDistance() : 16.0;
+                double range = Math.max(si.getVolume(), 1.0f) * att;
+                if (isWithinDiscRange(lx, ly, lz, si.getX(), si.getY(), si.getZ(), range)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
     /** Called once per client tick on the render thread to refresh open creative-tab icons, drain deferred stops, and stop voices on pause. */
     static void onClientTick(Minecraft mc) {
         if (mc == null) {
@@ -1897,6 +2091,8 @@ public final class Mc264ClientVoices {
     static void reset() {
         resetMovementHeld();
         resetUseBlock();
+        resetMusicHolds();
+        clearJukeboxSongs();
         Mc264WorldOps.clearAllKeepBreakProgress();
         resetNarrateRateLimit();
         resetToasts();

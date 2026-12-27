@@ -14901,6 +14901,16 @@ pub layer BmodAudioLayer(ctx: VtableCallCtx): Audio needs { VtableInvoker } {
         }
         decode_music_state_resp(resp)
     }
+    fn music_hold(on: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_AUDIO) { return false }
+        let req: [u8; 1] = [if on { 1u8 } else { 0u8 }]
+        bmod_call_bool(ctx, abi_vtable.SVC_AUDIO, OP_AUDIO_MUSIC_HOLD, req)
+    }
+    fn music_disc_playing() -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_AUDIO) { return false }
+        let empty: [u8; 0] = []
+        bmod_call_bool(ctx, abi_vtable.SVC_AUDIO, OP_AUDIO_MUSIC_DISC_PLAYING, empty)
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -2400,6 +2400,7 @@ public final class Mc264PackSyncClient {
         Mc264HudPhases.resetHeartBlink();
         Mc264ScreenOffset.reset();
         Mc264ChatPolicy.reset();
+        Mc264ClientVoices.resetMusicHolds();
         Mc264HiddenBlocks.reset(adapter.clientInstance());
         Mc264BlockScene.clearAllBlockEntityData();
         Mc264MimicModels.reset();

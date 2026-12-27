@@ -119,7 +119,7 @@ Every mod crosses two capability firewalls:
 
 ## 4. SDK v3 & Append-Only `.bmod` Vtable ABI v4
 
-`packages/sdk` (`namespace marrow`, `SDK_VERSION = 3`) exposes **17** capability-split, side-scoped services and **927** opcodes generated from `packages/core/wire/sdk_schema.blood` into `packages/sdk/opcodes_gen.blood` (`SDK_SCHEMA_HASH = 0xB7038E3111BB48B2`):
+`packages/sdk` (`namespace marrow`, `SDK_VERSION = 3`) exposes **17** capability-split, side-scoped services and **929** opcodes generated from `packages/core/wire/sdk_schema.blood` into `packages/sdk/opcodes_gen.blood` (`SDK_SCHEMA_HASH = 0x8433B3134DAD5F74`):
 
 | ID | Service | Ops | Capability | Side |
 |---:|---|---:|---|---|
@@ -136,7 +136,7 @@ Every mod crosses two capability firewalls:
 | `10` | `Data` | 20 | `.WorldRead`, `.Assets`, `.Gen`, or `.Machine` | Common |
 | `11` | `InputWrite` | 22 | `.InputWrite` | Client |
 | `12` | `MenuWrite` | 8 | `.MenuWrite` | Client |
-| `13` | `Audio` | 9 | `.Audio` | Client |
+| `13` | `Audio` | 11 | `.Audio` | Client |
 | `14` | `Mic` | 5 | `.Mic` | Client |
 | `15` | `Files` | 6 | `.Files` | Common |
 | `16` | `Cache` | 8 | `.Cache` | Common |

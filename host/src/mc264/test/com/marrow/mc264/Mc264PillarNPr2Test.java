@@ -119,7 +119,9 @@ public final class Mc264PillarNPr2Test {
         check(ClientMediaCodec.isClientSyncOp(619), "619 client sync");
         check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(622), "622 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
+        check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(624), "624 unassigned");
 
         check(ClientMediaCodec.isValidCaptureRequest(0, 0, 1, 1, 0), "min capture req");
         check(ClientMediaCodec.isValidCaptureRequest(0, 1, 1024, 1024, ClientMediaCodec.CAPTURE_FLAG_MASK), "max capture req");

@@ -10124,13 +10124,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 314,
-            "expected 314 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 315,
+            "expected 315 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 315,
-            "expected 315 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 316,
+            "expected 316 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 316, "expected 316 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 317, "expected 317 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -13800,6 +13800,15 @@ public final class Mc264HooksTest {
                             "KeyboardInput patch is idempotent");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 KeyboardInput");
+                    } else if (Mc264Hooks.CLS_LEVEL_EVENT_HANDLER.equals(internal)) {
+                        check(methodInvokes(patched, "playJukeboxSong", "(Lnet/minecraft/core/Holder;Lnet/minecraft/core/BlockPos;)V")
+                                .contains(Mc264Hooks.CLIENT_VOICES + ".onJukeboxSongPlayed"),
+                            "patched 26.4.1 LevelEventHandler.playJukeboxSong calls onJukeboxSongPlayed");
+                        check(methodInvokes(patched, "stopJukeboxSong", "(Lnet/minecraft/core/BlockPos;)V")
+                                .contains(Mc264Hooks.CLIENT_VOICES + ".onJukeboxSongStopped"),
+                            "patched 26.4.1 LevelEventHandler.stopJukeboxSong calls onJukeboxSongStopped");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 LevelEventHandler");
                     } else if (Mc264Hooks.CLS_MUSIC_MANAGER.equals(internal)) {
                         ClassModel mmModel = ClassFile.of().parse(patched);
                         check(mmModel.interfaces().stream().anyMatch(
@@ -13813,6 +13822,8 @@ public final class Mc264HooksTest {
                                 "marrow$getNextSongDelay".equals(mm.methodName().stringValue())
                                     && "()I".equals(mm.methodType().stringValue())),
                             "patched 26.4.1 MusicManager exposes marrow$getNextSongDelay");
+                        check(methodInvokes(patched, "tick", "()V").contains(Mc264Hooks.CLIENT_VOICES + ".isMusicHeld"),
+                            "patched 26.4.1 MusicManager.tick checks Mc264ClientVoices.isMusicHeld");
                         int minCalls = 0;
                         int maxCalls = 0;
                         int ovCalls = 0;

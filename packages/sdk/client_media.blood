@@ -637,6 +637,14 @@ pub struct SimClientMediaState {
     pub chat_keeps: Vec<SimChatKeep>
     /// Effective OR'd `Ui.set_chat_keep` bitmask in `SimHost` (`0` when unset).
     pub chat_keep_flags: u8
+    /// Mod slots currently holding `Audio.music_hold(true)` in `SimHost`.
+    pub music_hold_slots: Vec<u32>
+    /// `true` when any mod slot holds `Audio.music_hold(true)` in `SimHost`.
+    pub music_held: bool
+    /// Number of `0 -> 1` `Audio.music_hold` stop transitions observed in `SimHost`.
+    pub music_hold_stop_count: u64
+    /// Simulated `Audio.music_disc_playing()` return value in `SimHost`.
+    pub music_disc_playing: bool
 }
 
 /// Creates an empty `SimClientMediaState`.
@@ -671,6 +679,10 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         chat_history_limit: CHAT_HISTORY_LIMIT_DEFAULT,
         chat_keeps: Vec.new<SimChatKeep>(),
         chat_keep_flags: 0u8,
+        music_hold_slots: Vec.new<u32>(),
+        music_held: false,
+        music_hold_stop_count: 0u64,
+        music_disc_playing: false,
     }
 }
 
@@ -1768,6 +1780,89 @@ pub fn sim_disconnect_chat_clear(s: std.sync.Shared<std.sync.Mutex<SimState>>, c
             st.client_media.chat_history.clear()
         }
         (f & CHAT_KEEP_MESSAGES) == 0u8
+    })
+}
+
+/// Fixed wire byte length of an `OP_AUDIO_MUSIC_HOLD` request (`on: u8`, `0` or `1`).
+pub const MUSIC_HOLD_REQ_WIRE_BYTES: u64 = 1u64
+/// Maximum valid mod slot count (exclusive) for `Audio.music_hold`.
+pub const MUSIC_HOLD_MAX_MOD_SLOTS: u32 = 1024u32
+
+/// Applies `Audio.music_hold(on)` for `slot` on a locked `SimClientMediaState` (per-slot OR).
+/// On a `0 -> 1` transition, increments `music_hold_stop_count` and clears `playing` on any
+/// simulated `music_state`.
+pub fn sim_set_music_hold_locked(mut cm: SimClientMediaState, slot: u32, on: bool) -> bool {
+    if slot >= MUSIC_HOLD_MAX_MOD_SLOTS {
+        return false
+    }
+    if !on {
+        sim_clear_music_hold_slot_locked(mut cm, slot)
+        return true
+    }
+    let i: u64 = 0u64
+    while i < cm.music_hold_slots.len() {
+        if cm.music_hold_slots[i] == slot {
+            return true
+        }
+        i += 1u64
+    }
+    let was_held: bool = cm.music_held
+    cm.music_hold_slots.push(slot)
+    cm.music_held = true
+    if !was_held {
+        cm.music_hold_stop_count += 1u64
+        if cm.music_state is .Some(ms) {
+            cm.music_state = .Some(MusicState {
+                event_hash: 0u64,
+                track_hash: 0u64,
+                next_song_delay: ms.next_song_delay,
+                playing: false,
+            })
+        }
+    }
+    true
+}
+
+/// Removes `slot`'s simulated `Audio.music_hold` on a locked `SimClientMediaState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_music_hold_slot_locked(mut cm: SimClientMediaState, slot: u32) {
+    let i: u64 = 0u64
+    while i < cm.music_hold_slots.len() {
+        if cm.music_hold_slots[i] == slot {
+            let _rm: u32 = cm.music_hold_slots.swap_remove(i) ?? 0u32
+            cm.music_held = cm.music_hold_slots.len() > 0u64
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns `true` when any mod slot holds `Audio.music_hold(true)` on `SimHost`.
+pub fn sim_music_held(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.client_media.music_held
+    })
+}
+
+/// Returns the number of `0 -> 1` `Audio.music_hold` stop transitions observed on `SimHost`.
+pub fn sim_music_hold_stop_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.client_media.music_hold_stop_count
+    })
+}
+
+/// Clears all simulated `Audio.music_hold` slots on `SimHost` (simulating world leave / disconnect).
+pub fn sim_clear_music_holds(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.music_hold_slots.clear()
+        st.client_media.music_held = false
+    })
+}
+
+/// Sets the simulated `Audio.music_disc_playing()` value on `SimHost`.
+pub fn sim_set_music_disc_playing(s: std.sync.Shared<std.sync.Mutex<SimState>>, playing: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.music_disc_playing = playing
     })
 }
 

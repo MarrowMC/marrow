@@ -579,6 +579,7 @@ public final class Mc264Hooks {
     public static final String CLS_KEYBOARD_INPUT = "net/minecraft/client/player/KeyboardInput";
     public static final String CLS_SOUND_ENGINE = "net/minecraft/client/sounds/SoundEngine";
     public static final String CLS_MUSIC_MANAGER = "net/minecraft/client/sounds/MusicManager";
+    public static final String CLS_LEVEL_EVENT_HANDLER = "net/minecraft/client/renderer/LevelEventHandler";
     public static final String CLS_LIGHTMAP = "net/minecraft/client/renderer/Lightmap";
     public static final String CLS_ENTITY_RENDER_DISPATCHER =
         "net/minecraft/client/renderer/entity/EntityRenderDispatcher";
@@ -5145,6 +5146,20 @@ public final class Mc264Hooks {
                     "(Ljava/util/function/Consumer;)V"),
                 HUD_PHASES, "onChatBeforeUpdatePose",
                 "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;)V",
+                Arg.aload(1))
+        )),
+        // Audio.music_disc_playing (#1653): track active jukebox disc SoundInstances (not note blocks).
+        Map.entry(CLS_LEVEL_EVENT_HANDLER, List.of(
+            Hook.tail("playJukeboxSong",
+                "(Lnet/minecraft/core/Holder;Lnet/minecraft/core/BlockPos;)V",
+                CLIENT_VOICES, "onJukeboxSongPlayed",
+                "(Ljava/util/Map;Lnet/minecraft/core/BlockPos;)V",
+                Arg.field(CLS_LEVEL_EVENT_HANDLER, "playingJukeboxSongs", "Ljava/util/Map;"),
+                Arg.aload(2)),
+            Hook.head("stopJukeboxSong",
+                "(Lnet/minecraft/core/BlockPos;)V",
+                CLIENT_VOICES, "onJukeboxSongStopped",
+                "(Lnet/minecraft/core/BlockPos;)V",
                 Arg.aload(1))
         )),
         Map.entry(CLS_BOSS_HEALTH_OVERLAY, List.of(
@@ -9945,6 +9960,7 @@ public final class Mc264Hooks {
         int[] minCount = { 0 };
         int[] maxCount = { 0 };
         int[] nextCount = { 0 };
+        int[] holdCount = { 0 };
 
         byte[] out = cf.transformClass(model, (cb, ce) -> {
             if (ce instanceof java.lang.classfile.MethodModel mm
@@ -9958,7 +9974,21 @@ public final class Mc264Hooks {
                 if (isTick || isStop || isSetMin) {
                     int[] musicSlot = { -1 };
                     int[] randSlot = { -1 };
-                    cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode((code, el) -> {
+                    cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode(new java.lang.classfile.CodeTransform() {
+                        @Override
+                        public void atStart(java.lang.classfile.CodeBuilder code) {
+                            if (isTick) {
+                                var cont = code.newLabel();
+                                code.invokestatic(cdClientVoices, "isMusicHeld",
+                                    java.lang.constant.MethodTypeDesc.ofDescriptor("()Z"));
+                                code.ifeq(cont);
+                                code.return_();
+                                code.labelBinding(cont);
+                                holdCount[0]++;
+                            }
+                        }
+                        @Override
+                        public void accept(java.lang.classfile.CodeBuilder code, java.lang.classfile.CodeElement el) {
                         if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
                             && inv.opcode() == java.lang.classfile.Opcode.INVOKEVIRTUAL) {
                             String owner = inv.owner().asInternalName();
@@ -9996,16 +10026,18 @@ public final class Mc264Hooks {
                             }
                         }
                         code.with(el);
+                        }
                     }));
                     return;
                 }
             }
             cb.with(ce);
         });
-        if (minCount[0] != 1 || maxCount[0] != 1 || nextCount[0] != 3) {
+        if (minCount[0] != 1 || maxCount[0] != 1 || nextCount[0] != 3 || holdCount[0] != 1) {
             throw new IllegalStateException(
                 "Mc264Hooks: unexpected " + CLS_MUSIC_MANAGER + " anchors (minDelay=" + minCount[0]
-                    + ", maxDelay=" + maxCount[0] + ", getNextSongDelay=" + nextCount[0] + ")");
+                    + ", maxDelay=" + maxCount[0] + ", getNextSongDelay=" + nextCount[0]
+                    + ", hold=" + holdCount[0] + ")");
         }
         return out;
     }
