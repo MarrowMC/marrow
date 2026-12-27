@@ -13,7 +13,7 @@ layout(location = 7) in vec4 inModel2;     // model column 2
 layout(location = 8) in vec4 inModel3;     // model column 3 (camera-relative translation, f64-subtracted on CPU)
 layout(location = 9) in vec4 inTint;       // unpacked RGBA8 instance tint
 layout(location = 10) in vec4 inUvRect;    // normalized [u0, v0, u1, v1] atlas sub-rectangle
-layout(location = 11) in uvec4 inFlagsPad; // x = effective MESH_FLAG_* bitmask, y = packed light_mat[0..3] (blk, sky, em, ao)
+layout(location = 11) in uvec4 inFlagsPad; // x = effective MESH_FLAG_* bitmask, y = packed light_mat[0..3] (blk, sky, em, ao), z = bone_base
 
 layout(set = 0, binding = 0, std140) uniform FrameUbo {
     mat4 viewProj;
@@ -85,16 +85,17 @@ vec4 evalWorldLight(uint packedLm, vec4 env) {
 }
 
 void main() {
+    uvec4 joints = inJoints + inFlagsPad.z;
     vec4 lp = vec4(inPos, 1.0);
     vec3 ln = octDecode(inOctNormTan.xy);
-    vec3 sp = applyBonePos(inJoints.x, lp) * inWeights.x
-            + applyBonePos(inJoints.y, lp) * inWeights.y
-            + applyBonePos(inJoints.z, lp) * inWeights.z
-            + applyBonePos(inJoints.w, lp) * inWeights.w;
-    vec3 sn = applyBoneDir(inJoints.x, ln) * inWeights.x
-            + applyBoneDir(inJoints.y, ln) * inWeights.y
-            + applyBoneDir(inJoints.z, ln) * inWeights.z
-            + applyBoneDir(inJoints.w, ln) * inWeights.w;
+    vec3 sp = applyBonePos(joints.x, lp) * inWeights.x
+            + applyBonePos(joints.y, lp) * inWeights.y
+            + applyBonePos(joints.z, lp) * inWeights.z
+            + applyBonePos(joints.w, lp) * inWeights.w;
+    vec3 sn = applyBoneDir(joints.x, ln) * inWeights.x
+            + applyBoneDir(joints.y, ln) * inWeights.y
+            + applyBoneDir(joints.z, ln) * inWeights.z
+            + applyBoneDir(joints.w, ln) * inWeights.w;
     mat4 model = mat4(inModel0, inModel1, inModel2, inModel3);
     vec4 worldRel = model * vec4(sp, 1.0);
     gl_Position = u0.viewProj * worldRel;
