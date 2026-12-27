@@ -1309,6 +1309,30 @@ priv fn format_sdk_install_json(sum: SdkInstallSummary) -> str {
     bytes_to_str_lossy(jb)
 }
 
+priv fn format_sdk_install_already_json(
+    abs_dest: str,
+    manifest_path: str,
+    package_count: u64,
+    abi_schema_hash: str,
+    full: bool,
+) -> str {
+    let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+    jb.push_str("{\"ok\":true,\"already_installed\":true,\"full\":")
+    jb.push_str(if full { "true" } else { "false" })
+    jb.push_str(",\"from\":")
+    json_push_str(mut jb, abs_dest)
+    jb.push_str(",\"dest\":")
+    json_push_str(mut jb, abs_dest)
+    jb.push_str(",\"manifest\":")
+    json_push_str(mut jb, manifest_path)
+    jb.push_str(",\"package_count\":")
+    jb.push_u64(package_count)
+    jb.push_str(",\"abi_schema_hash\":")
+    json_push_str(mut jb, abi_schema_hash)
+    jb.push_byte('}')
+    bytes_to_str_lossy(jb)
+}
+
 priv fn sdk_is_regular_dir(path: str) -> bool needs { std.sys.Fs } {
     match parity_lstat_kind(path) {
         .Some(k) => k == std.sys.FileKind.Dir,
@@ -1352,6 +1376,69 @@ pub fn install_sdk_packages_with_opts(
     if parity_path_is_ancestor_or_same(abs_dest, abs_from) {
         return .Err("--dest cannot be an ancestor of --from")
     }
+    let rels: Vec<str> = match sdk_collect_install_rels(abs_from, full) {
+        .Ok(v) => move v,
+        .Err(msg) => return .Err(msg),
+    }
+    if !fs_mkdir_all(dest_dir) {
+        return .Err("failed to create SDK destination directory '${dest_dir}'")
+    }
+    let file_count: u64 = 0u64
+    let total_bytes: u64 = 0u64
+    let si: u64 = 0u64
+    while si < rels.len() {
+        let rel: str = rels[si].clone()
+        let src_pkg: str = pjoin(abs_from, rel)
+        let dst_pkg: str = pjoin(dest_dir, rel)
+        fs_remove_tree_quiet(dst_pkg)
+        let files: Vec<str> = Vec.new<str>()
+        sdk_collect_pkg_files(src_pkg, "", 0u32, mut files)
+        let fi: u64 = 0u64
+        while fi < files.len() {
+            let frel: str = files[fi].clone()
+            let src_file: str = pjoin(src_pkg, frel)
+            let dst_file: str = pjoin(dst_pkg, frel)
+            let data: Vec<u8> = match fs_read_bytes(src_file) {
+                .Some(v) => move v,
+                .None => return .Err("failed to read SDK file '${src_file}'"),
+            }
+            if !fs_write_bytes(dst_file, data.view_of()) {
+                return .Err("failed to write SDK file '${dst_file}'")
+            }
+            file_count += 1u64
+            total_bytes += data.len()
+            fi += 1u64
+        }
+        si += 1u64
+    }
+
+    if !write_workspace_blood(dest_dir, rels) {
+        return .Err("failed to write SDK workspace.blood in '${dest_dir}'")
+    }
+
+    let abi_hash: u64 = wire.compute_abi_schema_hash(wire.canonical_abi_schema())
+    let abi_hash_hex: str = wire.format_abi_hash_hex(abi_hash)
+    let manifest_path: str = pjoin(dest_dir, "sdk_manifest.json")
+    let manifest_json: str = format_sdk_manifest_json(rels, file_count, total_bytes, abi_hash_hex, full)
+    if !fs_write_text(manifest_path, manifest_json) {
+        return .Err("failed to write SDK manifest '${manifest_path}'")
+    }
+
+    let final_dest: str = resolve_abs_path(dest_dir)
+    let final_manifest: str = pjoin_os(final_dest, "sdk_manifest.json")
+    .Ok(SdkInstallSummary {
+        from_dir: move abs_from
+        dest_dir: move final_dest
+        manifest_path: move final_manifest
+        package_count: rels.len()
+        file_count: file_count
+        total_bytes: total_bytes
+        abi_schema_hash: move abi_hash_hex
+        full: full
+    })
+}
+
+priv fn sdk_collect_install_rels(abs_from: str, full: bool) -> Result<Vec<str>, str> needs { std.sys.Fs } {
     let rels: Vec<str> = sdk_stage_rel_dirs()
     let staged_names: Map<str, bool> = Map.new<str, bool>()
     let staged_rels: Map<str, bool> = Map.new<str, bool>()
@@ -1428,65 +1515,14 @@ pub fn install_sdk_packages_with_opts(
         rels.push(move erel)
         ei += 1u64
     }
-    if !fs_mkdir_all(dest_dir) {
-        return .Err("failed to create SDK destination directory '${dest_dir}'")
-    }
-    let file_count: u64 = 0u64
-    let total_bytes: u64 = 0u64
-    let si: u64 = 0u64
-    while si < rels.len() {
-        let rel: str = rels[si].clone()
-        let src_pkg: str = pjoin(abs_from, rel)
-        let dst_pkg: str = pjoin(dest_dir, rel)
-        fs_remove_tree_quiet(dst_pkg)
-        let files: Vec<str> = Vec.new<str>()
-        sdk_collect_pkg_files(src_pkg, "", 0u32, mut files)
-        let fi: u64 = 0u64
-        while fi < files.len() {
-            let frel: str = files[fi].clone()
-            let src_file: str = pjoin(src_pkg, frel)
-            let dst_file: str = pjoin(dst_pkg, frel)
-            let data: Vec<u8> = match fs_read_bytes(src_file) {
-                .Some(v) => move v,
-                .None => return .Err("failed to read SDK file '${src_file}'"),
-            }
-            if !fs_write_bytes(dst_file, data.view_of()) {
-                return .Err("failed to write SDK file '${dst_file}'")
-            }
-            file_count += 1u64
-            total_bytes += data.len()
-            fi += 1u64
-        }
-        si += 1u64
-    }
-
-    if !write_workspace_blood(dest_dir, rels) {
-        return .Err("failed to write SDK workspace.blood in '${dest_dir}'")
-    }
-
-    let abi_hash: u64 = wire.compute_abi_schema_hash(wire.canonical_abi_schema())
-    let abi_hash_hex: str = wire.format_abi_hash_hex(abi_hash)
-    let manifest_path: str = pjoin(dest_dir, "sdk_manifest.json")
-    let manifest_json: str = format_sdk_manifest_json(rels, file_count, total_bytes, abi_hash_hex, full)
-    if !fs_write_text(manifest_path, manifest_json) {
-        return .Err("failed to write SDK manifest '${manifest_path}'")
-    }
-
-    let final_dest: str = resolve_abs_path(dest_dir)
-    let final_manifest: str = pjoin_os(final_dest, "sdk_manifest.json")
-    .Ok(SdkInstallSummary {
-        from_dir: move abs_from
-        dest_dir: move final_dest
-        manifest_path: move final_manifest
-        package_count: rels.len()
-        file_count: file_count
-        total_bytes: total_bytes
-        abi_schema_hash: move abi_hash_hex
-        full: full
-    })
+    .Ok(move rels)
 }
 
 priv fn cmd_sdk_install(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    cmd_sdk_install_in(args, ".")
+}
+
+priv fn cmd_sdk_install_in(args: Vec<str>, cwd_hint: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let dest_arg: str = ""
     let from_arg: str = ""
     let as_json: bool = false
@@ -1530,12 +1566,14 @@ priv fn cmd_sdk_install(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs,
         i += 1u64
     }
 
-    let from_root: str = if from_arg.len() > 0u64 {
+    let has_from: bool = from_arg.len() > 0u64
+    let has_dest: bool = dest_arg.len() > 0u64
+    let from_root: str = if has_from {
         move from_arg
     } else {
-        match find_sdk_workspace_ancestor(".") {
+        match find_sdk_workspace_ancestor(cwd_hint) {
             .Some(ws) => move ws,
-            .None => match resolve_sdk_root("", ".") {
+            .None => match resolve_sdk_root("", cwd_hint) {
                 .Ok(r) => move r,
                 .Err(msg) => {
                     parity_emit_err(as_json, msg)
@@ -1544,7 +1582,7 @@ priv fn cmd_sdk_install(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs,
             },
         }
     }
-    let dest_dir: str = if dest_arg.len() > 0u64 {
+    let dest_dir: str = if has_dest {
         move dest_arg
     } else {
         match default_sdk_install_dir() {
@@ -1553,6 +1591,33 @@ priv fn cmd_sdk_install(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs,
                 parity_emit_err(as_json, msg)
                 return 1u8
             },
+        }
+    }
+
+    // Outside a Marrow checkout, the installer has already placed the SDK at the default install
+    // dir, so running `marrow sdk install` with neither `--from` nor `--dest` resolves both to the
+    // same folder. Treat a valid, complete install there as a clean no-op (#1958).
+    if !has_from && !has_dest {
+        let abs_from: str = resolve_abs_path(from_root)
+        let abs_dest: str = resolve_abs_path(dest_dir)
+        if parity_paths_equal(abs_from, abs_dest) && is_sdk_root(abs_dest) {
+            match sdk_collect_install_rels(abs_dest, full_mode) {
+                .Ok(rels) => {
+                    if as_json {
+                        let abi_hash_hex: str = wire.format_abi_hash_hex(wire.compute_abi_schema_hash(wire.canonical_abi_schema()))
+                        let manifest_path: str = pjoin_os(abs_dest, "sdk_manifest.json")
+                        out_line(format_sdk_install_already_json(abs_dest, manifest_path, rels.len(), abi_hash_hex, full_mode))
+                    } else {
+                        let label: str = if full_mode { "full Marrow SDK" } else { "Marrow SDK" }
+                        out_line("ok: ${label} is already installed at ${abs_dest}")
+                    }
+                    return 0u8
+                },
+                .Err(msg) => {
+                    parity_emit_err(as_json, msg)
+                    return 1u8
+                },
+            }
         }
     }
 
@@ -2517,11 +2582,60 @@ test "cli_sdk_install_and_resolve_sdk_root" {
             assert rc_path == 0u8
             assert parity_paths_equal(printed, expected_cwd_sdk)
 
-            // Same-dir and ancestor-dir installs must be rejected.
+            // Same-dir and ancestor-dir installs must be rejected when --from or --dest is explicit.
             assert cmd_sdk(["sdk", "install", "--from", fake_repo.clone(), "--dest", fake_repo.clone()]) == 1u8
             let _ = parity_test_capture_take(cap)
             assert cmd_sdk(["sdk", "install", "--from", fake_repo.clone(), "--dest", base.clone()]) == 1u8
             let _ = parity_test_capture_take(cap)
+
+            // #1958: outside a checkout (or inside the installed SDK itself), with neither --from
+            // nor --dest passed, an already-installed default SDK is a clean exit-0 no-op.
+            if find_sdk_workspace_ancestor(ext_hint) is .None {
+                let rc_noop: u8 = cmd_sdk_install_in(["sdk", "install"], ext_hint)
+                let msg_noop: str = parity_test_capture_take(cap)
+                assert rc_noop == 0u8
+                assert msg_noop.contains("ok: Marrow SDK is already installed at ")
+
+                let rc_noop_json: u8 = cmd_sdk_install_in(["sdk", "install", "--json"], ext_hint)
+                let msg_noop_json: str = parity_test_capture_take(cap)
+                assert rc_noop_json == 0u8
+                assert msg_noop_json.contains("\"ok\":true")
+                assert msg_noop_json.contains("\"already_installed\":true")
+                assert msg_noop_json.contains("\"full\":false")
+
+                // Running with --full when only the default SDK is installed must still fail honestly.
+                // (Pass --json when inspecting error text because ParityCaptureStdio captures stdout only.)
+                assert cmd_sdk_install_in(["sdk", "install", "--full"], ext_hint) == 1u8
+                let rc_need_full: u8 = cmd_sdk_install_in(["sdk", "install", "--full", "--json"], ext_hint)
+                let msg_need_full: str = parity_test_capture_take(cap)
+                assert rc_need_full == 1u8
+                assert msg_need_full.contains("\"ok\":false")
+                assert msg_need_full.contains("missing required --full SDK package")
+
+                // Explicit --from or --dest resolving to the same directory must still fail with exit 1.
+                assert cmd_sdk_install_in(["sdk", "install", "--from", expected_def.clone()], ext_hint) == 1u8
+                let rc_exp_from: u8 = cmd_sdk_install_in(["sdk", "install", "--from", expected_def.clone(), "--json"], ext_hint)
+                let msg_exp_from: str = parity_test_capture_take(cap)
+                assert rc_exp_from == 1u8
+                assert msg_exp_from.contains("--dest cannot be the same directory as --from")
+
+                assert cmd_sdk_install_in(["sdk", "install", "--dest", expected_def.clone()], ext_hint) == 1u8
+                let rc_exp_dest: u8 = cmd_sdk_install_in(["sdk", "install", "--dest", expected_def.clone(), "--json"], ext_hint)
+                let msg_exp_dest: str = parity_test_capture_take(cap)
+                assert rc_exp_dest == 1u8
+                assert msg_exp_dest.contains("--dest cannot be the same directory as --from")
+
+                let rc_exp_both: u8 = cmd_sdk_install_in(["sdk", "install", "--from", expected_def.clone(), "--dest", expected_def.clone(), "--json"], ext_hint)
+                let msg_exp_both: str = parity_test_capture_take(cap)
+                assert rc_exp_both == 1u8
+                assert msg_exp_both.contains("\"ok\":false")
+                assert msg_exp_both.contains("--dest cannot be the same directory as --from")
+            }
+            // Also a clean no-op when invoked with cwd inside the installed default SDK directory.
+            let rc_in_sdk: u8 = cmd_sdk_install_in(["sdk", "install"], expected_def)
+            let msg_in_sdk: str = parity_test_capture_take(cap)
+            assert rc_in_sdk == 0u8
+            assert msg_in_sdk.contains("ok: Marrow SDK is already installed at ")
         }
 
         provide { ParityTestEnv(fake_la, fake_home, custom_dest.clone()) } {
