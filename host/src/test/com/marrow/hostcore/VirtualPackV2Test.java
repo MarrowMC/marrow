@@ -7965,6 +7965,94 @@ public final class VirtualPackV2Test {
         );
         String gotWeighted = new String(expVp.getResource(false, "demo", "blockstates/weighted.json"), StandardCharsets.UTF_8);
         check(gotWeighted.contains("\"facing=east\":[{\"model\":\"demo:block/a\",\"weight\":2,\"y\":90},{\"model\":\"demo:block/b\",\"y\":90}]"), "weighted east: " + gotWeighted);
+
+        // #1894: synthesized blockstates (MBMD / cube_all, no shipped blockstates/*.json) also expand
+        // STATE_AXIS, STATE_FACING, and STATE_FACING_6 via expandOrientationVariants; explicit files win.
+        String explicitAxisBs = "{\"variants\":{\"axis=y\":{\"model\":\"cb:block/custom_y\"},"
+            + "\"axis=x\":{\"model\":\"cb:block/custom_x\"},"
+            + "\"axis=z\":{\"model\":\"cb:block/custom_z\"}}}";
+        byte[] synthStateMcnt = buildMcntWithBlockStates(
+            new String[] { "cb:log_1", "cb:furnace_1", "cb:obs_1", "cb:plain_1", "cb:tex_log", "cb:explicit_log" },
+            new int[] {
+                McntDefs.STATE_AXIS,
+                McntDefs.STATE_FACING | McntDefs.STATE_LIT,
+                McntDefs.STATE_FACING_6,
+                0,
+                McntDefs.STATE_AXIS,
+                McntDefs.STATE_AXIS
+            }
+        );
+        byte[] synthMbmdMcnt = buildMbmdOnlyMcnt(
+            new String[] { "cb:log_1", "cb:furnace_1", "cb:obs_1", "cb:plain_1", "cb:explicit_log" },
+            new String[] {
+                "minecraft:block/cube_column",
+                "minecraft:block/orientable",
+                "minecraft:block/orientable",
+                "minecraft:block/cube_all",
+                "minecraft:block/cube_column"
+            },
+            new String[] {
+                "end=minecraft:block/oak_log_top,side=minecraft:block/oak_log",
+                "front=minecraft:block/furnace_front,side=minecraft:block/furnace_side,top=minecraft:block/furnace_top",
+                "front=minecraft:block/observer_front,side=minecraft:block/observer_side,top=minecraft:block/observer_top",
+                "all=minecraft:block/stone",
+                "end=minecraft:block/oak_log_top,side=minecraft:block/oak_log"
+            }
+        );
+        VfsSection synthVfs = buildVfs(
+            entry("assets/cb/textures/block/tex_log.png", "PNG"),
+            entry("assets/cb/blockstates/explicit_log.json", explicitAxisBs)
+        );
+        VirtualPackV2 synthVp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        synthVp.mountClotImage(0, buildClotImageWithMcnt(synthVfs.vfs, synthVfs.count, synthVfs.arena, synthStateMcnt), true);
+        synthVp.mountClotImage(1, buildMcntOnlyClotImage(synthMbmdMcnt), true);
+
+        checkStr(
+            "{\"variants\":{"
+                + "\"axis=y\":{\"model\":\"cb:block/log_1\"},"
+                + "\"axis=z\":{\"model\":\"cb:block/log_1\",\"x\":90},"
+                + "\"axis=x\":{\"model\":\"cb:block/log_1\",\"x\":90,\"y\":90}}}",
+            synthVp.getResource(false, "cb", "blockstates/log_1.json"),
+            "i1894: MBMD + STATE_AXIS expands to y/z/x"
+        );
+        checkStr(
+            "{\"variants\":{"
+                + "\"facing=north\":{\"model\":\"cb:block/furnace_1\"},"
+                + "\"facing=east\":{\"model\":\"cb:block/furnace_1\",\"y\":90},"
+                + "\"facing=south\":{\"model\":\"cb:block/furnace_1\",\"y\":180},"
+                + "\"facing=west\":{\"model\":\"cb:block/furnace_1\",\"y\":270}}}",
+            synthVp.getResource(false, "cb", "blockstates/furnace_1.json"),
+            "i1894: MBMD + STATE_FACING expands to 4 cardinal rotations"
+        );
+        checkStr(
+            "{\"variants\":{"
+                + "\"facing=north\":{\"model\":\"cb:block/obs_1\"},"
+                + "\"facing=east\":{\"model\":\"cb:block/obs_1\",\"y\":90},"
+                + "\"facing=south\":{\"model\":\"cb:block/obs_1\",\"y\":180},"
+                + "\"facing=west\":{\"model\":\"cb:block/obs_1\",\"y\":270},"
+                + "\"facing=up\":{\"model\":\"cb:block/obs_1\",\"x\":270},"
+                + "\"facing=down\":{\"model\":\"cb:block/obs_1\",\"x\":90}}}",
+            synthVp.getResource(false, "cb", "blockstates/obs_1.json"),
+            "i1894: MBMD + STATE_FACING_6 expands to 6 rotations"
+        );
+        checkStr(
+            "{\"variants\":{\"\":{\"model\":\"cb:block/plain_1\"}}}",
+            synthVp.getResource(false, "cb", "blockstates/plain_1.json"),
+            "i1894: MBMD without orientation stays single empty variant"
+        );
+        checkStr(
+            "{\"variants\":{"
+                + "\"axis=y\":{\"model\":\"cb:block/tex_log\"},"
+                + "\"axis=z\":{\"model\":\"cb:block/tex_log\",\"x\":90},"
+                + "\"axis=x\":{\"model\":\"cb:block/tex_log\",\"x\":90,\"y\":90}}}",
+            synthVp.getResource(false, "cb", "blockstates/tex_log.json"),
+            "i1894: cube_all + STATE_AXIS expands to y/z/x"
+        );
+        checkStr(
+            explicitAxisBs,
+            synthVp.getResource(false, "cb", "blockstates/explicit_log.json"),
+            "i1894: explicit blockstate wins over synthesized expansion"
+        );
     }
 
     private static byte[] buildMcntWithEntities(String... entityIds) {

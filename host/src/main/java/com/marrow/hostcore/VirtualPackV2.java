@@ -5724,7 +5724,7 @@ public final class VirtualPackV2 {
                 }
                 if (knownBlockIds != null && !knownBlockIds.isEmpty() && !clientMap.isEmpty()) {
                     synthesizedClientAssets = synthesizeSimpleBlockClientAssets(
-                        knownBlockIds, baseBlockIds, clientMap, clientNs, synthesizedClientAssets);
+                        snap, mounted, mcVersion, knownBlockIds, baseBlockIds, clientMap, clientNs, synthesizedClientAssets);
                 }
                 if (knownItemIds != null && !knownItemIds.isEmpty() && !clientMap.isEmpty()) {
                     synthesizedClientAssets = synthesizeSimpleItemModels(
@@ -6106,6 +6106,40 @@ public final class VirtualPackV2 {
         return utf8(sb.toString());
     }
 
+    private static byte[] buildSynthesizedBlockstateJson(String modelRef, McntDefs.BlockDef bd) {
+        if (bd != null && bd.base().isNone()
+            && (bd.stateBits() & (McntDefs.STATE_FACING | McntDefs.STATE_FACING_6 | McntDefs.STATE_AXIS)) != 0) {
+            JsonObj entry = new JsonObj();
+            entry.put("model", new JsonStr(modelRef));
+            JsonObj variants = new JsonObj();
+            variants.put("", entry);
+            JsonObj expanded = expandOrientationVariants(variants, allowedBlockProperties(bd));
+            if (expanded != null) {
+                JsonObj root = new JsonObj();
+                root.put("variants", expanded);
+                return serializeJson(root);
+            }
+        }
+        return buildSingleVariantBlockstateJson(modelRef);
+    }
+
+    private static McntDefs.BlockDef findMountedContentBlockDef(Slot[] slots, int[] mounted, String blockId) {
+        if (mounted == null) {
+            return findContentBlockDef(slots, blockId);
+        }
+        for (int i = 0; i < mounted.length; i++) {
+            Slot s = slots[mounted[i]];
+            if (s == null || s.contentBlockDefs == null) {
+                continue;
+            }
+            McntDefs.BlockDef bd = s.contentBlockDefs.get(blockId);
+            if (bd != null) {
+                return bd;
+            }
+        }
+        return null;
+    }
+
     private static Map<String, byte[]> synthesizeDeclaredBlockModels(
         Set<String> knownBlockIds,
         Map<Long, McntExtDir.BlockModelDef> blockModels,
@@ -6154,6 +6188,9 @@ public final class VirtualPackV2 {
     }
 
     private static Map<String, byte[]> synthesizeSimpleBlockClientAssets(
+        Slot[] snap,
+        int[] mounted,
+        int mcVersion,
         Set<String> knownBlockIds,
         Set<String> baseBlockIds,
         Map<String, TreeSet<String>> clientMap,
@@ -6201,8 +6238,10 @@ public final class VirtualPackV2 {
                         if (out == null) {
                             out = new HashMap<String, byte[]>(Math.max(16, Math.min(knownBlockIds.size() * 2, 65536)));
                         }
-                        if (out.putIfAbsent(fullKey, buildSingleVariantBlockstateJson(
-                            ns + ":" + PFX_SPRITE_BLOCK + path)) == null) {
+                        McntDefs.BlockDef bd = mcVersion >= HostAbi.MC_26_4_1
+                            ? findMountedContentBlockDef(snap, mounted, blockId) : null;
+                        if (out.putIfAbsent(fullKey, buildSynthesizedBlockstateJson(
+                            ns + ":" + PFX_SPRITE_BLOCK + path, bd)) == null) {
                             rels.add(bsRel);
                             clientNs.add(ns);
                         }
