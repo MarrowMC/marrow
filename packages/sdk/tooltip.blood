@@ -1259,6 +1259,10 @@ pub struct SimTooltipState {
     pub positions: Vec<SimTooltipPosition>
     /// Monotonic write sequence for `positions` last-writer-wins ordering.
     pub position_seq: u64
+    /// Active per-mod-slot `Ui.tooltip_set_colors` overrides.
+    pub colors: Vec<SimTooltipColors>
+    /// Monotonic write sequence for `colors` last-writer-wins-per-part ordering.
+    pub color_seq: u64
     /// Most recent `Ui.tooltip_show_item` request, if any.
     pub show_req: Option<SimTooltipShowReq>
     /// Injected `Ui.item_tooltip_lines` fixtures.
@@ -1292,6 +1296,8 @@ pub fn sim_tooltip_state_new() -> SimTooltipState {
         max_width_eff: 0u32,
         positions: Vec.new<SimTooltipPosition>(),
         position_seq: 0u64,
+        colors: Vec.new<SimTooltipColors>(),
+        color_seq: 0u64,
         show_req: .None,
         fixtures: [],
         stack_click_ctx: .None,
@@ -2040,5 +2046,143 @@ pub fn sim_tooltip_position(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Opt
             i += 1u64
         }
         best
+    })
+}
+
+/// Exact little-endian wire size of `OP_UI_TOOLTIP_SET_COLORS`
+/// (`border_top: u32, border_bottom: u32, bg_top: u32, bg_bottom: u32`, all `0xRRGGBBAA`).
+pub const TOOLTIP_COLORS_REQ_WIRE_BYTES: u64 = 16u64
+
+/// Simulated per-mod-slot `Ui.tooltip_set_colors` override stored on `SimHost` (`0xRRGGBBAA`).
+@derive(Copy, Eq)
+pub struct SimTooltipColors {
+    /// Owning mod slot.
+    pub slot: u32
+    /// Normalized top border color (`0xRRGGBBAA`, `0` keeps vanilla's frame sprite).
+    pub border_top: u32
+    /// Normalized bottom border color (`0xRRGGBBAA`, `0` keeps vanilla's frame sprite).
+    pub border_bottom: u32
+    /// Normalized top background color (`0xRRGGBBAA`, `0` keeps vanilla's background sprite).
+    pub bg_top: u32
+    /// Normalized bottom background color (`0xRRGGBBAA`, `0` keeps vanilla's background sprite).
+    pub bg_bottom: u32
+    /// Monotonic write sequence for last-writer-wins-per-part ordering across slots.
+    pub seq: u64
+}
+
+/// Normalizes `(border_top, border_bottom, bg_top, bg_bottom)` (`0xRRGGBBAA`): when only one end
+/// of a border or background gradient is non-zero, copies the non-zero color to both ends.
+@budget(max_heap_allocs: 0)
+pub fn normalize_tooltip_colors(border_top: u32, border_bottom: u32, bg_top: u32, bg_bottom: u32) -> (u32, u32, u32, u32) {
+    let bt: u32 = if border_top != 0u32 { border_top } else { border_bottom }
+    let bb: u32 = if border_bottom != 0u32 { border_bottom } else { border_top }
+    let bgt: u32 = if bg_top != 0u32 { bg_top } else { bg_bottom }
+    let bgb: u32 = if bg_bottom != 0u32 { bg_bottom } else { bg_top }
+    (bt, bb, bgt, bgb)
+}
+
+/// Encodes a 16-byte little-endian `OP_UI_TOOLTIP_SET_COLORS` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_tooltip_colors_req(mut dst: [u8], border_top: u32, border_bottom: u32, bg_top: u32, bg_bottom: u32) -> bool {
+    if dst.len() < TOOLTIP_COLORS_REQ_WIRE_BYTES { return false }
+    wire.put_u32_le(mut dst, 0u64, border_top)
+    wire.put_u32_le(mut dst, 4u64, border_bottom)
+    wire.put_u32_le(mut dst, 8u64, bg_top)
+    wire.put_u32_le(mut dst, 12u64, bg_bottom)
+    true
+}
+
+/// Decodes an exact 16-byte `OP_UI_TOOLTIP_SET_COLORS` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_tooltip_colors_req(src: [u8]) -> Option<(u32, u32, u32, u32)> {
+    if src.len() != TOOLTIP_COLORS_REQ_WIRE_BYTES { return .None }
+    .Some((
+        wire.get_u32_le(src, 0u64),
+        wire.get_u32_le(src, 4u64),
+        wire.get_u32_le(src, 8u64),
+        wire.get_u32_le(src, 12u64),
+    ))
+}
+
+/// Applies `Ui.tooltip_set_colors` for `slot` on a locked `SimState` (all-zero clears `slot`).
+pub fn sim_tooltip_set_colors_locked(
+    mut st: SimState,
+    slot: u32,
+    border_top: u32,
+    border_bottom: u32,
+    bg_top: u32,
+    bg_bottom: u32,
+) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS {
+        return false
+    }
+    let (bt, bb, bgt, bgb) = normalize_tooltip_colors(border_top, border_bottom, bg_top, bg_bottom)
+    let is_clear: bool = bt == 0u32 && bgt == 0u32
+    let i: u64 = 0u64
+    while i < st.tooltip.colors.len() {
+        if st.tooltip.colors[i].slot == slot {
+            if is_clear {
+                let _rm: SimTooltipColors = st.tooltip.colors.swap_remove(i)
+                    ?? SimTooltipColors { slot: 0u32, border_top: 0u32, border_bottom: 0u32, bg_top: 0u32, bg_bottom: 0u32, seq: 0u64 }
+            } else {
+                st.tooltip.color_seq += 1u64
+                st.tooltip.colors[i] = SimTooltipColors {
+                    slot, border_top: bt, border_bottom: bb, bg_top: bgt, bg_bottom: bgb, seq: st.tooltip.color_seq,
+                }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if !is_clear {
+        st.tooltip.color_seq += 1u64
+        st.tooltip.colors.push(SimTooltipColors {
+            slot, border_top: bt, border_bottom: bb, bg_top: bgt, bg_bottom: bgb, seq: st.tooltip.color_seq,
+        })
+    }
+    true
+}
+
+/// Removes one mod slot's simulated tooltip color override.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_tooltip_colors_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.tooltip.colors.len() {
+        if st.tooltip.colors[i].slot == slot {
+            let _rm: SimTooltipColors = st.tooltip.colors.swap_remove(i)
+                ?? SimTooltipColors { slot: 0u32, border_top: 0u32, border_bottom: 0u32, bg_top: 0u32, bg_bottom: 0u32, seq: 0u64 }
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns the effective simulated tooltip colors `(border_top, border_bottom, bg_top, bg_bottom)`
+/// (`0xRRGGBBAA`, last writer wins per part) on `SimHost`, or `.None` when no slot has an override.
+pub fn sim_tooltip_colors(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<(u32, u32, u32, u32)> {
+    std.sync.Shared.with_mutex<SimState, Option<(u32, u32, u32, u32)>>(s, |mut st: SimState| -> Option<(u32, u32, u32, u32)> {
+        if st.tooltip.colors.len() == 0u64 { return .None }
+        let bt: u32 = 0u32
+        let bb: u32 = 0u32
+        let bd_seq: u64 = 0u64
+        let bgt: u32 = 0u32
+        let bgb: u32 = 0u32
+        let bg_seq: u64 = 0u64
+        let i: u64 = 0u64
+        while i < st.tooltip.colors.len() {
+            let e: SimTooltipColors = st.tooltip.colors[i]
+            if e.border_top != 0u32 && e.seq >= bd_seq {
+                bd_seq = e.seq
+                bt = e.border_top
+                bb = e.border_bottom
+            }
+            if e.bg_top != 0u32 && e.seq >= bg_seq {
+                bg_seq = e.seq
+                bgt = e.bg_top
+                bgb = e.bg_bottom
+            }
+            i += 1u64
+        }
+        .Some((bt, bb, bgt, bgb))
     })
 }

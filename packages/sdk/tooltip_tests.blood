@@ -412,6 +412,36 @@ priv fn check_tooltip_max_width_codec_zero_alloc() -> bool {
 }
 
 
+test "issue_1700_tooltip_set_colors_codec_and_sim_host" {
+    assert OP_UI_TOOLTIP_SET_COLORS == 0x05AAu32
+    assert TOOLTIP_COLORS_REQ_WIRE_BYTES == 16u64
+    assert normalize_tooltip_colors(0xFFAA00FFu32, 0u32, 0u32, 0x100010F0u32)
+        == (0xFFAA00FFu32, 0xFFAA00FFu32, 0x100010F0u32, 0x100010F0u32)
+    let buf: [u8; 16] = [0u8; 16]
+    let short: [u8; 15] = [0u8; 15]
+    assert !encode_tooltip_colors_req(mut short, 1u32, 2u32, 3u32, 4u32)
+    assert encode_tooltip_colors_req(mut buf, 0xFFAA00FFu32, 0x804400FFu32, 0x100010F0u32, 0x200020F0u32)
+    assert decode_tooltip_colors_req(buf) == .Some((0xFFAA00FFu32, 0x804400FFu32, 0x100010F0u32, 0x200020F0u32))
+    assert decode_tooltip_colors_req(short) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    assert sim_tooltip_colors(s) is .None
+    provide { SimHost(s) } {
+        // Single-end border copies to both ends; bg stays 0 (vanilla sprite).
+        assert Ui.tooltip_set_colors(0xFFAA00FFu32, 0u32, 0u32, 0u32)
+        assert sim_tooltip_colors(s) == .Some((0xFFAA00FFu32, 0xFFAA00FFu32, 0u32, 0u32))
+        // Slot 2 sets bg only -> merges with slot 1's border (last writer wins per part).
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert Ui.tooltip_set_colors(0u32, 0u32, 0x100010F0u32, 0x200020F0u32)
+        assert sim_tooltip_colors(s) == .Some((0xFFAA00FFu32, 0xFFAA00FFu32, 0x100010F0u32, 0x200020F0u32))
+        // Slot 2 clears itself with all zeros.
+        assert Ui.tooltip_set_colors(0u32, 0u32, 0u32, 0u32)
+        assert sim_tooltip_colors(s) == .Some((0xFFAA00FFu32, 0xFFAA00FFu32, 0u32, 0u32))
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert !Ui.tooltip_set_colors(0xFF0000FFu32, 0u32, 0u32, 0u32)
+    }
+}
 test "issue_1681_tooltip_set_position_codec_and_sim_host" {
     assert OP_UI_TOOLTIP_SET_POSITION == 0x05A6u32
     assert TOOLTIP_POSITION_REQ_WIRE_BYTES == 12u64

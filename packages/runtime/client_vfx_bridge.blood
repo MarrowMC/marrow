@@ -64,6 +64,8 @@ pub const SYNC_OP_TOOLTIP_SET_OFFSET: u32 = 432u32
 pub const SYNC_OP_TOOLTIP_SET_MAX_WIDTH: u32 = 442u32
 /// Host sync opcode: set or clear one mod slot's fixed/centered vanilla tooltip position.
 pub const SYNC_OP_TOOLTIP_SET_POSITION: u32 = 450u32
+/// Host sync opcode: set or clear one mod slot's per-tooltip border and background colors.
+pub const SYNC_OP_TOOLTIP_SET_COLORS: u32 = 453u32
 /// Host sync opcode: set or clear one mod slot's open-screen backdrop alpha and blur multipliers.
 pub const SYNC_OP_SET_SCREEN_BACKDROP: u32 = 451u32
 /// Host sync opcode: set or clear one mod slot's hotbar selection frame horizontal offset.
@@ -118,6 +120,8 @@ pub struct ClientVfxBridgeState {
     pub active_tooltip_max_width: [u64; 16]
     /// 1024-bit mask of mod slots with an active `Ui.tooltip_set_position` override.
     pub active_tooltip_position: [u64; 16]
+    /// 1024-bit mask of mod slots with an active `Ui.tooltip_set_colors` override.
+    pub active_tooltip_colors: [u64; 16]
     /// Bitset of mod slots with a non-zero `Ui.set_screen_offset` contribution.
     pub active_screen_offset: [u64; 16]
     /// Bitset of mod slots with an active `Ui.set_screen_backdrop` multiplier.
@@ -153,6 +157,7 @@ pub fn client_vfx_bridge_state_new() -> ClientVfxBridgeState {
         active_tooltip_offset: [0u64; 16],
         active_tooltip_max_width: [0u64; 16],
         active_tooltip_position: [0u64; 16],
+        active_tooltip_colors: [0u64; 16],
         active_screen_offset: [0u64; 16],
         active_screen_backdrop: [0u64; 16],
         active_hotbar_selection_offset: [0u64; 16],
@@ -175,6 +180,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_tooltip_offset_slot_locked(mut b.sim, slot)
     marrow.sim_clear_tooltip_max_width_slot_locked(mut b.sim, slot)
     marrow.sim_clear_tooltip_position_slot_locked(mut b.sim, slot)
+    marrow.sim_clear_tooltip_colors_slot_locked(mut b.sim, slot)
     marrow.sim_clear_screen_offset_slot_locked(mut b.sim, slot)
     marrow.sim_clear_screen_backdrop_slot_locked(mut b.sim, slot)
     marrow.sim_clear_hotbar_selection_offset_slot_locked(mut b.sim, slot)
@@ -183,7 +189,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_animated_blocks_slot_locked(mut b.sim, slot)
     let w: u64 = (slot / 64u32).to_u64()
     let bit: u64 = 1u64 << (slot % 64u32).to_u64()
-    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_fire_overlay[w] | b.client_vfx.active_void_darkness[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w] | b.client_vfx.active_tooltip_max_width[w] | b.client_vfx.active_tooltip_position[w] | b.client_vfx.active_screen_offset[w] | b.client_vfx.active_screen_backdrop[w] | b.client_vfx.active_hotbar_selection_offset[w] | b.client_vfx.active_name_tag_hidden[w] | b.client_vfx.active_blocks_hidden[w] | b.client_vfx.active_entity_textures[w] | b.client_vfx.active_animated_blocks[w]) & bit) != 0u64 {
+    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_fire_overlay[w] | b.client_vfx.active_void_darkness[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w] | b.client_vfx.active_tooltip_max_width[w] | b.client_vfx.active_tooltip_position[w] | b.client_vfx.active_tooltip_colors[w] | b.client_vfx.active_screen_offset[w] | b.client_vfx.active_screen_backdrop[w] | b.client_vfx.active_hotbar_selection_offset[w] | b.client_vfx.active_name_tag_hidden[w] | b.client_vfx.active_blocks_hidden[w] | b.client_vfx.active_entity_textures[w] | b.client_vfx.active_animated_blocks[w]) & bit) != 0u64 {
         b.client_vfx.active_filters[w] = b.client_vfx.active_filters[w] & (~bit)
         b.client_vfx.active_weather[w] = b.client_vfx.active_weather[w] & (~bit)
         b.client_vfx.active_scenes[w] = b.client_vfx.active_scenes[w] & (~bit)
@@ -199,6 +205,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
         b.client_vfx.active_tooltip_offset[w] = b.client_vfx.active_tooltip_offset[w] & (~bit)
         b.client_vfx.active_tooltip_max_width[w] = b.client_vfx.active_tooltip_max_width[w] & (~bit)
         b.client_vfx.active_tooltip_position[w] = b.client_vfx.active_tooltip_position[w] & (~bit)
+        b.client_vfx.active_tooltip_colors[w] = b.client_vfx.active_tooltip_colors[w] & (~bit)
         b.client_vfx.active_screen_offset[w] = b.client_vfx.active_screen_offset[w] & (~bit)
         b.client_vfx.active_screen_backdrop[w] = b.client_vfx.active_screen_backdrop[w] & (~bit)
         b.client_vfx.active_hotbar_selection_offset[w] = b.client_vfx.active_hotbar_selection_offset[w] & (~bit)

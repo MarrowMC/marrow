@@ -152,6 +152,8 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_SET_SCREEN_BACKDROP = 451;
     /** Set or clear one mod slot's hotbar selection frame horizontal offset ({@code Ui.set_hotbar_selection_offset}). */
     public static final int SYNC_OP_SET_HOTBAR_SELECTION_OFFSET = 452;
+    /** Set or clear one mod slot's per-tooltip border and background colors ({@code Ui.tooltip_set_colors}). */
+    public static final int SYNC_OP_TOOLTIP_SET_COLORS = 453;
     /** Fixed byte size of a {@link #SYNC_OP_SET_VOID_DARKNESS_SUPPRESS} request ({@code slot: u32, suppress: u8, pad: u8[3]}). */
     public static final int SET_VOID_DARKNESS_SUPPRESS_SYNC_BYTES = 8;
     /** SDK vtable request byte size for {@code OP_UI_MAP} ({@code map_id:i32, r:f32[4]}). */
@@ -211,6 +213,8 @@ public final class ClientVfxCodec {
     public static final int TOOLTIP_SET_MAX_WIDTH_SYNC_BYTES = 8;
     /** Fixed byte size of a {@link #SYNC_OP_TOOLTIP_SET_POSITION} request ({@code slot: u32, x: i32, y: i32, flags: u32}). */
     public static final int TOOLTIP_SET_POSITION_SYNC_BYTES = 16;
+    /** Fixed byte size of a {@link #SYNC_OP_TOOLTIP_SET_COLORS} request ({@code slot: u32, border_top: u32, border_bottom: u32, bg_top: u32, bg_bottom: u32, in_hook: u8, pad: u8[3]}). */
+    public static final int TOOLTIP_SET_COLORS_SYNC_BYTES = 24;
     /** Fixed byte size of a {@link #SYNC_OP_SET_SCREEN_BACKDROP} request ({@code slot: u32, alpha: f32, blur: f32}). */
     public static final int SCREEN_BACKDROP_SYNC_BYTES = 12;
     /** Minimum {@code alpha}/{@code blur} multiplier for {@link #SYNC_OP_SET_SCREEN_BACKDROP}. */
@@ -354,7 +358,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_HOTBAR_SELECTION_OFFSET);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_TOOLTIP_SET_COLORS);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

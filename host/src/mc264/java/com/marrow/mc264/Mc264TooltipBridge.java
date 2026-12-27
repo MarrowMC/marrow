@@ -239,6 +239,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     /** Clears all transient tooltip state, caches, and any active slot lock (for example on disconnect). */
     void reset() {
         OffsetState.reset();
+        ColorState.reset();
         MaxWidthState.reset();
         PositionState.reset();
         Minecraft mc = Minecraft.getInstance();
@@ -271,6 +272,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     /** Called at the tail of {@code Mc264Adapter.onGuiExtract} after {@code onHud2d} completes. */
     static void endGuiFrame() {
         OffsetState.endFrame();
+        ColorState.endFrame();
         Mc264TooltipBridge b = activeInstance;
         if (b == null) {
             return;
@@ -343,6 +345,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     /** Head hook on {@code Screen.init(int, int)}. Clears any active slot tooltip lock. */
     public static void onScreenInit(Screen screen) {
         OffsetState.reset();
+        ColorState.reset();
         Mc264TooltipBridge b = activeInstance;
         if (b == null) {
             return;
@@ -354,6 +357,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     /** Head hook on {@code Screen.removed()} and {@code AbstractContainerScreen.removed()}. */
     public static void onScreenRemoved(Screen screen) {
         OffsetState.reset();
+        ColorState.reset();
         Mc264TooltipBridge b = activeInstance;
         if (b == null) {
             return;
@@ -613,7 +617,9 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             activeMouseX, activeMouseY,
             HostQueryCodec.TT_KIND_LINES
         );
-        OffsetState.onBeforeItemTooltipHook(hashSessionSource(cid, sidx, itemHash, metaId, stack.getCount()));
+        long hookSourceKey = hashSessionSource(cid, sidx, itemHash, metaId, stack.getCount());
+        OffsetState.onBeforeItemTooltipHook(hookSourceKey);
+        ColorState.onBeforeItemTooltipHook(hookSourceKey);
         TooltipSession prev = activeSession;
         activeSession = session;
         suppressHookDepth++;
@@ -958,7 +964,16 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         Identifier style,
         List<ClientTooltipComponent> components
     ) {
-        TooltipRenderUtil.extractTooltipBackground(gge, x, y, w, h, style);
+        if (ColorState.hasAny) {
+            ColorState.Entry ce = ColorState.effective;
+            if (ce != null) {
+                drawColoredTooltipBackground(gge, x, y, w, h, style, ce);
+            } else {
+                TooltipRenderUtil.extractTooltipBackground(gge, x, y, w, h, style);
+            }
+        } else {
+            TooltipRenderUtil.extractTooltipBackground(gge, x, y, w, h, style);
+        }
         Mc264TooltipBridge b = activeInstance;
         if (b == null) {
             return;
@@ -2333,6 +2348,9 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         }
         long key = computeTooltipKey(sourceKey, width, height, style, positioner, font, components);
         long packed = OffsetState.applyForTooltip(key, sourceKey);
+        if (ColorState.hasAny) {
+            ColorState.applyForTooltip(key, sourceKey);
+        }
         int dx = OffsetState.unpackDx(packed);
         int dy = OffsetState.unpackDy(packed);
         if (base == null) {
@@ -2358,6 +2376,246 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         return new org.joml.Vector2i(nx, ny);
     }
 
+    private static final Identifier DEFAULT_TOOLTIP_BG_SPRITE =
+        Identifier.withDefaultNamespace("tooltip/background");
+    private static final Identifier DEFAULT_TOOLTIP_FRAME_SPRITE =
+        Identifier.withDefaultNamespace("tooltip/frame");
+
+    private static void drawColoredTooltipBackground(
+        GuiGraphicsExtractor g,
+        int x,
+        int y,
+        int w,
+        int h,
+        Identifier style,
+        ColorState.Entry ce
+    ) {
+        int i = x - 3;
+        int j = y - 3;
+        int k = w + 6;
+        int l = h + 6;
+        int sx = i - 9;
+        int sy = j - 9;
+        int sw = k + 18;
+        int sh = l + 18;
+        if (ce.bgTop != 0) {
+            int bgT = ColorState.rgbaToArgb(ce.bgTop);
+            int bgB = ColorState.rgbaToArgb(ce.bgBottom);
+            // Classic crisp Minecraft 1 px notched-corner tooltip background.
+            g.fillGradient(i, j, i + k, j + l, bgT, bgB);
+            g.fill(i, j - 1, i + k, j, bgT);
+            g.fill(i, j + l, i + k, j + l + 1, bgB);
+            g.fillGradient(i - 1, j, i, j + l, bgT, bgB);
+            g.fillGradient(i + k, j, i + k + 1, j + l, bgT, bgB);
+        } else {
+            Identifier bgSprite = style == null
+                ? DEFAULT_TOOLTIP_BG_SPRITE
+                : style.withPath(p -> "tooltip/" + p + "_background");
+            g.blitSprite(GuiPipeline.TEXTURED, bgSprite, sx, sy, sw, sh);
+        }
+        if (ce.borderTop != 0) {
+            int bdT = ColorState.rgbaToArgb(ce.borderTop);
+            int bdB = ColorState.rgbaToArgb(ce.borderBottom);
+            // Classic crisp 1 px integer-grid top-to-bottom gradient frame (no double-blended corners).
+            g.fill(i, j, i + k, j + 1, bdT);
+            g.fill(i, j + l - 1, i + k, j + l, bdB);
+            if (l > 2) {
+                g.fillGradient(i, j + 1, i + 1, j + l - 1, bdT, bdB);
+                g.fillGradient(i + k - 1, j + 1, i + k, j + l - 1, bdT, bdB);
+            }
+        } else {
+            Identifier frameSprite = style == null
+                ? DEFAULT_TOOLTIP_FRAME_SPRITE
+                : style.withPath(p -> "tooltip/" + p + "_frame");
+            g.blitSprite(GuiPipeline.TEXTURED, frameSprite, sx, sy, sw, sh);
+        }
+    }
+
+    /**
+     * Pure {@code java.base} per-mod-slot tooltip color override table for
+     * {@code Ui.tooltip_set_colors}
+     * ({@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_TOOLTIP_SET_COLORS}). Kept in a static
+     * nested class so {@link Mc264ClientParticles#reset()} and
+     * {@link Mc264ClientParticles#clearSlot(int)} never trigger
+     * {@link Mc264TooltipBridge}'s class initializer on compile-only 18-JAR classpaths.
+     *
+     * <p>Colors are stored as normalized {@code 0xRRGGBBAA} ({@code 0} keeps vanilla's part; when
+     * only one end of a gradient is non-zero, it is copied to both ends). Last writer wins per part
+     * (border and background independently) across active mod slots. Scoped to the current tooltip,
+     * mirroring {@link OffsetState}'s lifetime.
+     */
+    static final class ColorState {
+        record Entry(int borderTop, int borderBottom, int bgTop, int bgBottom) {}
+
+        private static final Object LOCK = new Object();
+        private static final java.util.LinkedHashMap<Integer, Entry> BY_SLOT = new java.util.LinkedHashMap<>();
+        static volatile boolean hasAny;
+        static volatile Entry effective;
+        private static boolean hasLastKey;
+        private static long lastKey;
+        private static long lastSourceKey;
+        private static boolean sawThisFrame;
+        private static boolean freshForNextDraw;
+
+        private ColorState() {}
+
+        /** Converts {@code 0xRRGGBBAA} to {@code 0xAARRGGBB} for {@code GuiGraphicsExtractor}. */
+        static int rgbaToArgb(int rgba) {
+            return (rgba << 24) | (rgba >>> 8);
+        }
+
+        static int syncSet(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+            int reqLen = com.marrow.hostcore.ClientVfxCodec.TOOLTIP_SET_COLORS_SYNC_BYTES;
+            if (in == null || inLen != reqLen || in.length < reqLen
+                || out == null || outCap < 1 || out.length < 1) {
+                return -1;
+            }
+            if (mc != null && !mc.isSameThread()) {
+                out[0] = 0;
+                return 1;
+            }
+            int slot = com.marrow.hostcore.HostCallCodec.getLe32(in, 0);
+            int bt = com.marrow.hostcore.HostCallCodec.getLe32(in, 4);
+            int bb = com.marrow.hostcore.HostCallCodec.getLe32(in, 8);
+            int bgt = com.marrow.hostcore.HostCallCodec.getLe32(in, 12);
+            int bgb = com.marrow.hostcore.HostCallCodec.getLe32(in, 16);
+            int flags = in[20] & 0xFF;
+            if (flags > 1 || in[21] != 0 || in[22] != 0 || in[23] != 0) {
+                out[0] = 0;
+                return 1;
+            }
+            out[0] = (byte) (set(slot, bt, bb, bgt, bgb, flags == 1) ? 1 : 0);
+            return 1;
+        }
+
+        static boolean set(int slot, int borderTop, int borderBottom, int bgTop, int bgBottom, boolean inTooltipHook) {
+            if (slot < 0 || slot >= com.marrow.hostcore.ClientVfxCodec.TOOLTIP_OFFSET_MAX_MOD_SLOTS) {
+                return false;
+            }
+            int bt = borderTop != 0 ? borderTop : borderBottom;
+            int bb = borderBottom != 0 ? borderBottom : borderTop;
+            int bgt = bgTop != 0 ? bgTop : bgBottom;
+            int bgb = bgBottom != 0 ? bgBottom : bgTop;
+            Integer key = Integer.valueOf(slot);
+            synchronized (LOCK) {
+                if (bt == 0 && bgt == 0) {
+                    if (BY_SLOT.remove(key) != null) {
+                        recomputeLocked();
+                    }
+                    return true;
+                }
+                BY_SLOT.remove(key);
+                BY_SLOT.put(key, new Entry(bt, bb, bgt, bgb));
+                recomputeLocked();
+                if (inTooltipHook || !hasLastKey) {
+                    freshForNextDraw = true;
+                }
+                return true;
+            }
+        }
+
+        /** Clears stale colors before {@code HOOK_ITEM_TOOLTIP} fires for a different item/slot. */
+        static void onBeforeItemTooltipHook(long sourceKey) {
+            if (!hasAny || sourceKey == 0L) {
+                return;
+            }
+            synchronized (LOCK) {
+                if (hasLastKey && lastSourceKey != 0L && sourceKey != lastSourceKey) {
+                    clearLocked();
+                }
+            }
+        }
+
+        /** Binds or clears active colors when {@code GuiGraphicsExtractor.tooltip} places a tooltip. */
+        static void applyForTooltip(long key, long sourceKey) {
+            if (!hasAny) {
+                return;
+            }
+            synchronized (LOCK) {
+                if (!hasAny) {
+                    return;
+                }
+                if (hasLastKey && key != lastKey && !freshForNextDraw) {
+                    clearLocked();
+                    return;
+                }
+                lastKey = key;
+                lastSourceKey = sourceKey;
+                hasLastKey = true;
+                sawThisFrame = true;
+                freshForNextDraw = false;
+            }
+        }
+
+        /** Clears colors when a GUI frame finishes without drawing any tooltip. */
+        static void endFrame() {
+            if (!hasAny) {
+                return;
+            }
+            synchronized (LOCK) {
+                if (!sawThisFrame) {
+                    clearLocked();
+                } else {
+                    sawThisFrame = false;
+                    freshForNextDraw = false;
+                }
+            }
+        }
+
+        static void clearSlot(int slot) {
+            if (!hasAny || slot < 0 || slot >= com.marrow.hostcore.ClientVfxCodec.TOOLTIP_OFFSET_MAX_MOD_SLOTS) {
+                return;
+            }
+            synchronized (LOCK) {
+                if (BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                    recomputeLocked();
+                }
+            }
+        }
+
+        static void reset() {
+            if (!hasAny) {
+                return;
+            }
+            synchronized (LOCK) {
+                clearLocked();
+            }
+        }
+
+        private static void clearLocked() {
+            BY_SLOT.clear();
+            effective = null;
+            hasAny = false;
+            hasLastKey = false;
+            lastKey = 0L;
+            lastSourceKey = 0L;
+            sawThisFrame = false;
+            freshForNextDraw = false;
+        }
+
+        private static void recomputeLocked() {
+            if (BY_SLOT.isEmpty()) {
+                clearLocked();
+                return;
+            }
+            int bt = 0;
+            int bb = 0;
+            int bgt = 0;
+            int bgb = 0;
+            for (Entry e : BY_SLOT.values()) {
+                if (e.borderTop != 0) {
+                    bt = e.borderTop;
+                    bb = e.borderBottom;
+                }
+                if (e.bgTop != 0) {
+                    bgt = e.bgTop;
+                    bgb = e.bgBottom;
+                }
+            }
+            effective = new Entry(bt, bb, bgt, bgb);
+            hasAny = true;
+        }
+    }
     /**
      * Pure {@code java.base} per-mod-slot tooltip position override table for
      * {@code Ui.tooltip_set_position}

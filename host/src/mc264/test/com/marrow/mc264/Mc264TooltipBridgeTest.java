@@ -187,9 +187,52 @@ public final class Mc264TooltipBridgeTest {
                 check(Mc264TooltipBridge.PositionState.set(3, 10, 10, com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CENTER_X | com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CENTER_Y), "tp s3");
                 Mc264ClientParticles.reset();
                 check(!Mc264TooltipBridge.PositionState.hasAny, "tp cleared on reset");
+
+                // #1700: ColorState pure validation, RGBA->ARGB, normalization, per-part merge & per-tooltip lifetime.
+                check(!Mc264TooltipBridge.ColorState.hasAny, "tc initially inactive");
+                check(Mc264TooltipBridge.ColorState.rgbaToArgb(0xFF8800CC) == 0xCCFF8800, "tc rgbaToArgb");
+                byte[] tcReq = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(1).putInt(0xFFAA00FF).putInt(0).putInt(0).putInt(0).put((byte) 1).put((byte) 0).put((byte) 0).put((byte) 0).array();
+                check(Mc264TooltipBridge.ColorState.syncSet(null, new byte[23], 23, out, 1) == -1, "tc reject short");
+                byte[] tcBadPad = tcReq.clone();
+                tcBadPad[21] = 1;
+                check(Mc264TooltipBridge.ColorState.syncSet(null, tcBadPad, 24, out, 1) == 1 && out[0] == 0, "tc reject bad pad");
+                check(Mc264TooltipBridge.ColorState.syncSet(null, tcReq, 24, out, 1) == 1 && out[0] == 1, "tc s1 set");
+                check(Mc264TooltipBridge.ColorState.hasAny, "tc active");
+                check(Mc264TooltipBridge.ColorState.effective.borderTop() == 0xFFAA00FF
+                    && Mc264TooltipBridge.ColorState.effective.borderBottom() == 0xFFAA00FF
+                    && Mc264TooltipBridge.ColorState.effective.bgTop() == 0, "tc single-end border copied");
+                check(Mc264TooltipBridge.ColorState.set(2, 0, 0, 0, 0x100010F0, true), "tc s2 bg only");
+                check(Mc264TooltipBridge.ColorState.effective.borderTop() == 0xFFAA00FF
+                    && Mc264TooltipBridge.ColorState.effective.bgTop() == 0x100010F0
+                    && Mc264TooltipBridge.ColorState.effective.bgBottom() == 0x100010F0, "tc per-part merge");
+                // Bind to sword (key=100, src=10), stays on same tooltip, clears on different item/tooltip.
+                Mc264TooltipBridge.ColorState.applyForTooltip(100L, 10L);
+                check(Mc264TooltipBridge.ColorState.hasAny, "tc kept for sword");
+                Mc264TooltipBridge.ColorState.endFrame();
+                check(Mc264TooltipBridge.ColorState.hasAny, "tc kept after frame that drew sword");
+                Mc264TooltipBridge.ColorState.onBeforeItemTooltipHook(10L);
+                check(Mc264TooltipBridge.ColorState.hasAny, "tc kept for same sourceKey");
+                Mc264TooltipBridge.ColorState.onBeforeItemTooltipHook(20L);
+                check(!Mc264TooltipBridge.ColorState.hasAny, "tc cleared on different item sourceKey");
+                // Non-item tooltip switch clears; empty frame clears; 403 clearSlot & reset clear.
+                check(Mc264TooltipBridge.ColorState.set(1, 0x00FF00FF, 0x008800FF, 0, 0, true), "tc s1 re-set");
+                Mc264TooltipBridge.ColorState.applyForTooltip(200L, 20L);
+                Mc264TooltipBridge.ColorState.applyForTooltip(300L, 0L);
+                check(!Mc264TooltipBridge.ColorState.hasAny, "tc cleared on different tooltip key");
+                check(Mc264TooltipBridge.ColorState.set(1, 0x00FF00FF, 0, 0, 0, false), "tc s1 outside hook");
+                Mc264TooltipBridge.ColorState.endFrame();
+                check(!Mc264TooltipBridge.ColorState.hasAny, "tc cleared on frame with no tooltip");
+                check(Mc264TooltipBridge.ColorState.set(1, 0x00FF00FF, 0, 0, 0, false), "tc s1 for clearSlot");
+                Mc264ClientParticles.clearSlot(1);
+                check(!Mc264TooltipBridge.ColorState.hasAny, "tc cleared on slot clear 403");
+                check(Mc264TooltipBridge.ColorState.set(3, 0, 0, 0x112233FF, 0, false), "tc s3 for reset");
+                Mc264ClientParticles.reset();
+                check(!Mc264TooltipBridge.ColorState.hasAny, "tc cleared on reset");
             } finally {
                 Mc264TooltipBridge.MaxWidthState.reset();
                 Mc264TooltipBridge.PositionState.reset();
+                Mc264TooltipBridge.ColorState.reset();
             }
             return checks;
         }

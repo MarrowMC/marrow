@@ -4525,6 +4525,12 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         if !encode_tooltip_position_req(mut req, x, y, flags) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_TOOLTIP_SET_POSITION, req)
     }
+    fn tooltip_set_colors(border_top: u32, border_bottom: u32, bg_top: u32, bg_bottom: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
+        let req: [u8; 16] = [0u8; 16]
+        if !encode_tooltip_colors_req(mut req, border_top, border_bottom, bg_top, bg_bottom) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_TOOLTIP_SET_COLORS, req)
+    }
     fn item_tooltip_lines(item_hash: u64, meta_id: u32, mut out: [u8]) -> i64 {
         bmod_call_item_tooltip_lines(ctx, item_hash, meta_id, mut out)
     }

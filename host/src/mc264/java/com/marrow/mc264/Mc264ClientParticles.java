@@ -337,6 +337,7 @@ public final class Mc264ClientParticles {
         Mc264TooltipBridge.OffsetState.reset();
         Mc264TooltipBridge.MaxWidthState.reset();
         Mc264TooltipBridge.PositionState.reset();
+        Mc264TooltipBridge.ColorState.reset();
         Mc264ScreenOffset.reset();
         Mc264PosedBlockScene.reset();
         Mc264ClientBlockCollider.reset();
@@ -368,6 +369,7 @@ public final class Mc264ClientParticles {
         Mc264TooltipBridge.OffsetState.clearSlot(slot);
         Mc264TooltipBridge.MaxWidthState.clearSlot(slot);
         Mc264TooltipBridge.PositionState.clearSlot(slot);
+        Mc264TooltipBridge.ColorState.clearSlot(slot);
         Mc264ScreenOffset.clearSlot(slot);
         Mc264HudPhases.clearHeartBlinkSlot(slot);
     }
@@ -1436,6 +1438,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_OFFSET -> Mc264TooltipBridge.OffsetState.syncSet(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_MAX_WIDTH -> Mc264TooltipBridge.MaxWidthState.syncSet(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_POSITION -> Mc264TooltipBridge.PositionState.syncSet(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_COLORS -> Mc264TooltipBridge.ColorState.syncSet(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_SCREEN_BACKDROP -> Mc264ScreenOffset.handleSyncSetBackdrop(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_HOTBAR_SELECTION_OFFSET -> Mc264ScreenOffset.handleSyncSetHotbarSelectionOffset(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED,

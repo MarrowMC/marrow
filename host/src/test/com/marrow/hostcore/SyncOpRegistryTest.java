@@ -798,6 +798,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_TOOLTIP_SET_POSITION"), "tooltip_set_position must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_POSITION), "tooltip_set_position routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_POSITION), "tooltip_set_position not common");
+        check(mutatingOps.contains("SYNC_OP_TOOLTIP_SET_COLORS"), "tooltip_set_colors must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_COLORS), "tooltip_set_colors routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_COLORS), "tooltip_set_colors not common");
         check(mutatingOps.contains("SYNC_OP_SET_SCREEN_BACKDROP"), "set_screen_backdrop must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_SCREEN_BACKDROP), "set_screen_backdrop routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_SCREEN_BACKDROP), "set_screen_backdrop not common");

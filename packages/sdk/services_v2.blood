@@ -2261,6 +2261,25 @@ pub shareable service Ui {
     /// servers, and remote server-pushed slots with `SVC_ERR_DENIED`; suppressed outside
     /// `SIM_CMD_LIVE`).
     fn tooltip_set_position(x: i32, y: i32, flags: u32) -> bool
+    /// Sets or clears the calling mod slot's border and background gradient colors for the current
+    /// vanilla tooltip drawn through `GuiGraphicsExtractor.tooltip`.
+    ///
+    /// Colors are `0xRRGGBBAA`. `0` keeps Minecraft's sprite for that part; when only one end of
+    /// a gradient is non-zero (for example `border_top != 0 && border_bottom == 0`), the non-zero
+    /// color is used for both ends. Passing all four as `0` clears the calling slot's override.
+    /// When a background color is set, the host draws a classic crisp Minecraft 1 px notched-corner
+    /// gradient background instead of `tooltip/<style>_background`; when a border color is set,
+    /// the host draws a crisp 1 px integer-grid top-to-bottom gradient frame instead of
+    /// `tooltip/<style>_frame`; when only one of background or border is set, the other keeps
+    /// vanilla's sprite. Last writer wins per part (border and background independently) across
+    /// active mod slots.
+    ///
+    /// Scoped to the current tooltip (matching `tooltip_set_offset`): cleared when a different
+    /// item/tooltip is shown, when a frame draws no tooltip, and on screen change/close, slot clear,
+    /// pack swap, disconnect, client close, and shutdown. Client-only, local-slot only (requires
+    /// `.Hud`; denies `.Server` hooks, dedicated servers, and remote server-pushed slots with
+    /// `SVC_ERR_DENIED`; suppressed outside `SIM_CMD_LIVE`).
+    fn tooltip_set_colors(border_top: u32, border_bottom: u32, bg_top: u32, bg_bottom: u32) -> bool
     /// Queries vanilla `Screen.getTooltipFromItem` lines for `(item_hash, meta_id)` with `HOOK_ITEM_TOOLTIP`
     /// suppressed (line 0 is `getStyledHoverName()`). Writes a 4-byte header plus complete line records
     /// (decode via `decode_tooltip_lines_header` and `decode_tooltip_line_at`), setting
