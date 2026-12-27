@@ -6438,7 +6438,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn block_state_id(name: str) -> Option<u32> {
         std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
-            sim_block_state_id_locked(st, name)
+            sim_block_state_id_or_gen_locked(mut st, name)
         })
     }
     fn block_break_ticks(player_id: u32, slot: u32, states: [u32], mut out: [i32]) -> u32 {
@@ -7514,7 +7514,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn block_state_with(state_id: u32, prop_name: str, value: str) -> Option<u32> {
         std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
-            sim_block_state_with_locked(st, state_id, prop_name, value)
+            if sim_block_state_with_locked(st, state_id, prop_name, value) is .Some(hit) {
+                return .Some(hit)
+            }
+            if st.content_pack.len() == 0u64 {
+                return .None
+            }
+            let .Some(sid) = sim_resolve_block_state_locked(st, state_id) else { return .None }
+            let .Some(cur_name) = st.block_state_names.lookup(sid) else { return .None }
+            let cb: [u8] = cur_name
+            let .Some((vs, ve)) = ei_find_prop_value_span(cb, prop_name) else { return .None }
+            let cand: str = "${cur_name[0u64..vs]}${value}${cur_name[ve..cb.len()]}"
+            sim_block_state_id_or_gen_locked(mut st, cand)
         })
     }
     fn beehive_info(dim: i32, x: i32, y: i32, z: i32) -> Option<BeehiveInfo> {

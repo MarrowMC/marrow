@@ -1997,6 +1997,14 @@ pub struct SimState {
     pub block_state_ids: Map<str, u32>
     /// Simulated `MCNT` mod block `def_idx -> default_state_id` table.
     pub mod_block_states: Map<u32, u32>
+    /// Next candidate ID for lazily generated `content_pack` block states (`0x2000_0000..=0x3FFF_FFFF`).
+    priv gen_block_state_next: u32
+    /// Set of block-state IDs lazily generated from `content_pack` (cleared on `sim_set_content_pack`).
+    priv gen_block_state_set: Map<u32, bool>
+    /// Ordered list of lazily generated block-state IDs for fast cleanup.
+    priv gen_block_state_ids: Vec<u32>
+    /// Name keys inserted into `block_state_ids` for lazily generated `content_pack` states.
+    priv gen_block_state_keys: Vec<str>
     /// Explicit simulated `WorldRead.block_break_ticks` overrides.
     pub block_break_overrides: Vec<SimBreakTicksEntry>
     /// Recorded worldgen column emissions `(cx, cz, lx, lz, height, biome)`.
@@ -2958,6 +2966,10 @@ pub fn SimState.new() -> SimState {
         block_state_names: Map.new<u32, str>()
         block_state_ids: Map.new<str, u32>()
         mod_block_states: Map.new<u32, u32>()
+        gen_block_state_next: SIM_GEN_BLOCK_STATE_BASE
+        gen_block_state_set: Map.new<u32, bool>()
+        gen_block_state_ids: Vec.new<u32>()
+        gen_block_state_keys: Vec.new<str>()
         block_break_overrides: Vec.new<SimBreakTicksEntry>()
         columns: Vec.new<(i32, i32, u32, u32, i32, u16)>()
         ores: Vec.new<(i32, i32, i32, u16)>()
@@ -5326,6 +5338,7 @@ pub fn sim_register_block_state(
             first_box
             box_count: box_cnt.to_u32()
         })
+        let _old_gen: Option<bool> = st.gen_block_state_set.remove(state)
         let _old_outline: Option<(u32, u32)> = st.block_outline_spans.remove(state)
         if owned_name.len() > 0u64 {
             st.block_state_names.insert(state, owned_name.clone())
@@ -5359,6 +5372,7 @@ pub fn sim_set_block_facts(
             let _r: Option<BlockFacts> = st.block_facts.remove(state)
             let _ro: Option<(u32, u32)> = st.block_outline_spans.remove(state)
         } else {
+            let _old_gen: Option<bool> = st.gen_block_state_set.remove(state)
             st.block_facts.insert(state, facts)
         }
     })
@@ -6384,10 +6398,227 @@ pub fn sim_set_content_pack(s: std.sync.Shared<std.sync.Mutex<SimState>>, move r
     let pack: Option<Vec<u8>> = .Some(move raw)
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         if std.mem.take(mut pack) is .Some(bytes) {
+            sim_clear_gen_block_states_locked(mut st)
             st.content_pack = move bytes
         }
     })
 }
+
+/// Starting ID for block states lazily resolved from `SimState.content_pack` (above typical test
+/// IDs and strictly below `MOD_BLOCK_STATE_BIT = 0x4000_0000` and `BLOCK_UNLOADED = 0xFFFF_FFFF`).
+priv const SIM_GEN_BLOCK_STATE_BASE: u32 = 0x2000_0000u32
+priv const SIM_GEN_BLOCK_STATE_LIMIT: u32 = 0x3FFF_FFFFu32
+
+priv fn sim_clear_gen_block_states_locked(mut st: SimState) {
+    let ki: u64 = 0u64
+    while ki < st.gen_block_state_keys.len() {
+        let k: str = st.gen_block_state_keys[ki].clone()
+        if st.block_state_ids.lookup(k) is .Some(sid) {
+            if st.gen_block_state_set.contains(sid) {
+                let _rk: Option<u32> = st.block_state_ids.remove(k)
+            }
+        }
+        ki += 1u64
+    }
+    let ii: u64 = 0u64
+    while ii < st.gen_block_state_ids.len() {
+        let sid: u32 = st.gen_block_state_ids[ii]
+        if st.gen_block_state_set.contains(sid) {
+            let _rn: Option<str> = st.block_state_names.remove(sid)
+            let _rf: Option<BlockFacts> = st.block_facts.remove(sid)
+            let _ro: Option<(u32, u32)> = st.block_outline_spans.remove(sid)
+        }
+        ii += 1u64
+    }
+    st.gen_block_state_set = Map.new<u32, bool>()
+    st.gen_block_state_ids = Vec.new<u32>()
+    st.gen_block_state_keys = Vec.new<str>()
+    st.gen_block_state_next = SIM_GEN_BLOCK_STATE_BASE
+}
+
+priv fn sim_base_has_no_collision(kind: u8) -> bool {
+    kind == content.BLOCK_BASE_BUTTON
+        || kind == content.BLOCK_BASE_PRESSURE_PLATE
+        || kind == content.BLOCK_BASE_STANDING_SIGN
+        || kind == content.BLOCK_BASE_WALL_SIGN
+        || kind == content.BLOCK_BASE_CEILING_HANGING_SIGN
+        || kind == content.BLOCK_BASE_CROP
+        || kind == content.BLOCK_BASE_BERRY_BUSH
+        || kind == content.BLOCK_BASE_VINE
+        || kind == content.BLOCK_BASE_GROWING_PLANT
+        || kind == content.BLOCK_BASE_GROWING_PLANT_BODY
+        || kind == content.BLOCK_BASE_DOUBLE_PLANT
+        || kind == content.BLOCK_BASE_TORCH
+        || kind == content.BLOCK_BASE_WALL_TORCH
+}
+
+priv fn sim_push_quarter_box(mut out: Vec<f32>, qb: content.QuarterBox, facing: u8) {
+    let r: content.QuarterBox = if facing != prim.FACE_NORTH {
+        content.quarter_box_rotate_facing(qb, prim.FACE_NORTH, facing)
+    } else {
+        qb
+    }
+    if r.max_x <= r.min_x || r.max_y <= r.min_y || r.max_z <= r.min_z {
+        return
+    }
+    let inv: f32 = 1.0f32 / 64.0f32
+    out.push(r.min_x.to_f32() * inv)
+    out.push(r.min_y.to_f32() * inv)
+    out.push(r.min_z.to_f32() * inv)
+    out.push(r.max_x.to_f32() * inv)
+    out.push(r.max_y.to_f32() * inv)
+    out.push(r.max_z.to_f32() * inv)
+}
+
+/// Resolves `name` via `sim_block_state_id_locked` first (so explicit `sim_register_block_state`
+/// entries always win), and otherwise lazily resolves and caches a state from `st.content_pack`
+/// (with `BlockFacts` from `BlockDef` and collision boxes from `MSH2` / `block_shape` / full cube).
+pub fn sim_block_state_id_or_gen_locked(mut st: SimState, name: str) -> Option<u32> {
+    if sim_block_state_id_locked(st, name) is .Some(sid) {
+        return .Some(sid)
+    }
+    if st.content_pack.len() == 0u64 {
+        return .None
+    }
+    let raw: [u8] = st.content_pack.view_of()
+    let .Ok { value: v } = content.ContentPackView.open_fast(raw) else {
+        return .None
+    }
+    let .Some(res) = content.resolve_block_state_name(v, raw, name) else {
+        return .None
+    }
+    if st.block_state_ids.lookup(res.canonical) is .Some(sid) {
+        return .Some(sid)
+    }
+    if res.is_default {
+        if st.block_state_ids.lookup(res.bare_id) is .Some(sid) {
+            return .Some(sid)
+        }
+    }
+    let .Some(bd) = content.block_at(raw, res.block_idx) else {
+        return .None
+    }
+    let base_kind: u8 = match v.block_base(raw, res.block_idx) {
+        .Some(bb) => bb.kind,
+        .None => content.BLOCK_BASE_NONE,
+    }
+    let is_air: bool = (bd.flags & content.BLK_AIR) != 0u32
+    let no_col: bool = is_air
+        || res.is_fluid
+        || (bd.flags & content.BLK_NO_COLLISION) != 0u32
+        || sim_base_has_no_collision(base_kind)
+
+    let boxes: Vec<f32> = Vec.new<f32>()
+    if !no_col {
+        let msh_opt: Option<(u64, u32)> = match content.find_block_shape_msh2_by_hash(raw, res.block_hash, content.MSH2_STATE_DEFAULT, content.MSH2_CH_COLLISION) {
+            .Some(hit) => .Some(hit),
+            .None => content.find_block_shape_msh2_by_hash(raw, res.block_hash, content.MSH2_STATE_DEFAULT, content.MSH2_CH_OUTLINE),
+        }
+        if msh_opt is .Some((boff, bcnt)) {
+            let bi: u32 = 0u32
+            while bi < bcnt {
+                if content.msh2_read_box(raw, boff, bi) is .Some(qb) {
+                    sim_push_quarter_box(mut boxes, qb, res.facing)
+                }
+                bi += 1u32
+            }
+        } else {
+            let sb: content.BlockShapeBox = v.block_shape(raw, res.block_idx)
+            let is_full: bool = sb.min_x == 0u8 && sb.min_y == 0u8 && sb.min_z == 0u8
+                && sb.max_x == 16u8 && sb.max_y == 16u8 && sb.max_z == 16u8
+            if is_full {
+                boxes.push(0.0f32); boxes.push(0.0f32); boxes.push(0.0f32)
+                boxes.push(1.0f32); boxes.push(1.0f32); boxes.push(1.0f32)
+            } else {
+                sim_push_quarter_box(mut boxes, content.QuarterBox.from_block_shape(sb), res.facing)
+            }
+        }
+    }
+
+    let flags: u32 = BLOCK_KNOWN
+    if is_air {
+        flags = flags | BLOCK_AIR | BLOCK_REPLACEABLE
+    }
+    if (bd.flags & content.BLK_REPLACEABLE) != 0u32 {
+        flags = flags | BLOCK_REPLACEABLE
+    }
+    if (bd.flags & content.BLK_REQUIRES_TOOL) != 0u32 {
+        flags = flags | BLOCK_NEEDS_TOOL
+    }
+    if (bd.flags & content.BLK_OPAQUE) != 0u32 && !is_air && !res.is_fluid {
+        flags = flags | BLOCK_OCCLUDES | BLOCK_SOLID_RENDER
+    }
+    if (bd.flags & content.BLK_CROP) != 0u32 || base_kind == content.BLOCK_BASE_CROP {
+        flags = flags | BLOCK_CROP
+    }
+    if base_kind == content.BLOCK_BASE_FALLING {
+        flags = flags | BLOCK_FALLS
+    }
+    if (bd.flags & content.BLK_EMITS_REDSTONE) != 0u32 || v.block_signal_prop_for(raw, res.block_hash).is_some() {
+        flags = flags | BLOCK_SIGNAL_SOURCE
+    }
+    if res.is_fluid {
+        flags = flags | BLOCK_FLUID_ANY | BLOCK_REPLACEABLE
+        if res.fluid_level == 0u8 {
+            flags = flags | BLOCK_FLUID_SOURCE
+        }
+    }
+    if res.is_waterlogged || (bd.flags & content.BLK_ALWAYS_WATERLOGGED) != 0u32 {
+        flags = flags | BLOCK_FLUID_WATER | BLOCK_FLUID_ANY | BLOCK_FLUID_SOURCE
+    }
+    if boxes.len() == 6u64
+        && boxes[0u64] == 0.0f32 && boxes[1u64] == 0.0f32 && boxes[2u64] == 0.0f32
+        && boxes[3u64] == 1.0f32 && boxes[4u64] == 1.0f32 && boxes[5u64] == 1.0f32
+    {
+        flags = flags | BLOCK_FULL_CUBE
+            | BLOCK_STURDY_DOWN | BLOCK_STURDY_UP | BLOCK_STURDY_NORTH
+            | BLOCK_STURDY_SOUTH | BLOCK_STURDY_WEST | BLOCK_STURDY_EAST
+            | BLOCK_SUPPORT_CENTER_DOWN | BLOCK_SUPPORT_CENTER_UP
+    }
+
+    let sid: u32 = st.gen_block_state_next
+    while sid <= SIM_GEN_BLOCK_STATE_LIMIT && (st.block_facts.contains(sid) || st.block_state_names.contains(sid)) {
+        if sid == SIM_GEN_BLOCK_STATE_LIMIT {
+            return .None
+        }
+        sid += 1u32
+    }
+    if sid > SIM_GEN_BLOCK_STATE_LIMIT {
+        return .None
+    }
+    st.gen_block_state_next = if sid < SIM_GEN_BLOCK_STATE_LIMIT { sid + 1u32 } else { SIM_GEN_BLOCK_STATE_LIMIT }
+
+    let box_cnt: u64 = boxes.len() / BLOCK_BOX_FLOATS
+    let first_box: u32 = if box_cnt > 0u64 {
+        (st.block_boxes.len() / BLOCK_BOX_FLOATS).to_u32()
+    } else {
+        0u32
+    }
+    let fi: u64 = 0u64
+    while fi < boxes.len() {
+        st.block_boxes.push(boxes[fi])
+        fi += 1u64
+    }
+    let safe_hard: f32 = if std.f32.is_finite(bd.hardness) { bd.hardness } else { -1.0f32 }
+    st.block_facts.insert(sid, BlockFacts {
+        flags
+        hardness: safe_hard
+        first_box
+        box_count: box_cnt.to_u32()
+    })
+    st.block_state_names.insert(sid, res.canonical.clone())
+    st.block_state_ids.insert(res.canonical.clone(), sid)
+    st.gen_block_state_keys.push(res.canonical.clone())
+    if res.is_default && res.bare_id != res.canonical && !st.block_state_ids.contains(res.bare_id) {
+        st.block_state_ids.insert(res.bare_id.clone(), sid)
+        st.gen_block_state_keys.push(res.bare_id.clone())
+    }
+    st.gen_block_state_set.insert(sid, true)
+    st.gen_block_state_ids.push(sid)
+    .Some(sid)
+}
+
+
 
 /// Enables or disables live-server entity timing and `EntityDef` sizing in `SimHost`
 /// (default `false` so existing immediate-spawn tests keep working).

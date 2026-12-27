@@ -1,0 +1,538 @@
+namespace content
+
+// Shared canonical block-state property specification and lazy state-name resolver for `MCNT`
+// blocks, matching `VirtualPackV2.allowedBlockProperties`, `MarrowBlock`, `MarrowBlockBases`, and
+// `Mc264Fluids` on Minecraft `26.4.1`. Reused by `marrow check` (`cli`) and `SimHost` (`marrow`).
+
+/// One canonical block-state property of a registered `MCNT` block.
+pub struct BlockPropInfo {
+    /// Property name (for example `"facing"`, `"lit"`, or `"age"`).
+    pub name: str
+    /// `|`-separated legal serialized values (empty means any value is accepted).
+    pub values: str
+    /// Canonical default serialized value for the block's default state.
+    pub default_val: str
+}
+
+/// Result of lazily resolving a bare `ns:path` or `ns:path[k=v,...]` string against an `MCNT` pack.
+pub struct ResolvedBlockState {
+    /// Sorted index of the block inside `TBL_BLOCK`.
+    pub block_idx: u32
+    /// `xxh64(bare_id, 0)` of the block.
+    pub block_hash: u64
+    /// Bare `ns:path` block identifier.
+    pub bare_id: str
+    /// Canonical state name (`ns:path` when the block has no properties, else `ns:path[a=...,b=...]` sorted alphabetically).
+    pub canonical: str
+    /// `true` when every property equals its default value.
+    pub is_default: bool
+    /// `true` when the block is registered as a fluid's liquid block (`is_fluid_block`).
+    pub is_fluid: bool
+    /// `true` when the resolved state has `waterlogged=true`.
+    pub is_waterlogged: bool
+    /// Fluid `level` (`0..=15`) when `is_fluid` is `true`, else `0`.
+    pub fluid_level: u8
+    /// Resolved `facing` (`prim.FACE_*`), or `prim.FACE_NORTH` when the block has no `facing` property.
+    pub facing: u8
+}
+
+priv fn bss_int_values(first: i64, count: i64) -> str {
+    if count <= 0i64 || count > 256i64 {
+        return ""
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity((count * 4i64).to_u64())
+    b.push_i64(first)
+    let i: i64 = 1i64
+    while i < count {
+        b.push_byte('|')
+        b.push_i64(first + i)
+        i += 1i64
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn bss_push(mut out: Vec<BlockPropInfo>, name: str, values: str, default_val: str) {
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].name == name {
+            return
+        }
+        i += 1u64
+    }
+    out.push(BlockPropInfo {
+        name: name.clone()
+        values: values.clone()
+        default_val: default_val.clone()
+    })
+}
+
+priv fn bss_push_bool(mut out: Vec<BlockPropInfo>, name: str, def_true: bool) {
+    bss_push(mut out, name, "false|true", if def_true { "true" } else { "false" })
+}
+
+priv fn bss_sort_props(mut out: Vec<BlockPropInfo>) {
+    let n: u64 = out.len()
+    if n <= 1u64 {
+        return
+    }
+    let i: u64 = 1u64
+    while i < n {
+        let j: u64 = i
+        while j > 0u64 && out[j].name < out[j - 1u64].name {
+            let tmp_n: str = out[j - 1u64].name.clone()
+            let tmp_v: str = out[j - 1u64].values.clone()
+            let tmp_d: str = out[j - 1u64].default_val.clone()
+            out[j - 1u64].name = out[j].name.clone()
+            out[j - 1u64].values = out[j].values.clone()
+            out[j - 1u64].default_val = out[j].default_val.clone()
+            out[j].name = move tmp_n
+            out[j].values = move tmp_v
+            out[j].default_val = move tmp_d
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+priv fn bss_csv_at(csv: str, idx: u64) -> str {
+    let raw: [u8] = csv
+    let n: u64 = raw.len()
+    if n == 0u64 {
+        return ""
+    }
+    let start: u64 = 0u64
+    let cur: u64 = 0u64
+    let last_s: u64 = 0u64
+    let last_e: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || raw[i] == ',' {
+            if cur == idx {
+                return std.text.from_utf8_lossy(raw[start..i])
+            }
+            last_s = start
+            last_e = i
+            cur += 1u64
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(raw[last_s..last_e])
+}
+
+priv fn bss_dir_name(idx: u16) -> str {
+    match idx {
+        0u16 => "down",
+        1u16 => "up",
+        2u16 => "north",
+        3u16 => "south",
+        4u16 => "west",
+        _ => "east",
+    }
+}
+
+priv fn bss_axis_name(idx: u16) -> str {
+    match idx {
+        0u16 => "x",
+        1u16 => "y",
+        _ => "z",
+    }
+}
+
+priv fn bss_parse_facing(val: str) -> u8 {
+    if val == "down" { prim.FACE_DOWN }
+    else if val == "up" { prim.FACE_UP }
+    else if val == "south" { prim.FACE_SOUTH }
+    else if val == "west" { prim.FACE_WEST }
+    else if val == "east" { prim.FACE_EAST }
+    else { prim.FACE_NORTH }
+}
+
+priv fn bss_pipe_contains(values: str, needle: [u8]) -> bool {
+    let raw: [u8] = values
+    let n: u64 = raw.len()
+    if n == 0u64 {
+        return true
+    }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || raw[i] == '|' {
+            if std.bytes.eq(raw[start..i], needle) {
+                return true
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns the alphabetically sorted block-state properties (with legal values and defaults) of
+/// the registered block at `block_idx`, matching `VirtualPackV2.allowedBlockProperties`,
+/// `MarrowBlock`, and `Mc264Fluids`, or `.None` for an unknown `BLOCK_BASE_*` kind.
+pub fn block_prop_specs(
+    view: ContentPackView,
+    raw: [u8],
+    block_idx: u32,
+    block_hash: u64,
+    state_bits: u16,
+) -> Option<Vec<BlockPropInfo>> {
+    let out: Vec<BlockPropInfo> = Vec.new<BlockPropInfo>()
+    if is_fluid_block(raw, view, block_hash) {
+        bss_push(mut out, "level", "0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15", "0")
+        return .Some(move out)
+    }
+    let f4: str = "north|south|west|east"
+    let f6: str = "north|south|west|east|up|down"
+    let rot16: str = "0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
+    if view.block_base(raw, block_idx) is .Some(base) {
+        let k: u8 = base.kind
+        if k != BLOCK_BASE_NONE {
+            if k == BLOCK_BASE_STAIRS {
+                bss_push(mut out, "facing", f4, "north")
+                bss_push(mut out, "half", "top|bottom", "bottom")
+                bss_push(mut out, "shape", "straight|inner_left|inner_right|outer_left|outer_right", "straight")
+                bss_push_bool(mut out, "waterlogged", false)
+            } else if k == BLOCK_BASE_SLAB {
+                bss_push(mut out, "type", "top|bottom|double", "bottom")
+                bss_push_bool(mut out, "waterlogged", false)
+            } else if k == BLOCK_BASE_WALL {
+                let ws: str = "none|low|tall"
+                bss_push(mut out, "east", ws, "none")
+                bss_push(mut out, "north", ws, "none")
+                bss_push(mut out, "south", ws, "none")
+                bss_push_bool(mut out, "up", true)
+                bss_push_bool(mut out, "waterlogged", false)
+                bss_push(mut out, "west", ws, "none")
+            } else if k == BLOCK_BASE_FENCE || k == BLOCK_BASE_PANE {
+                bss_push_bool(mut out, "east", false)
+                bss_push_bool(mut out, "north", false)
+                bss_push_bool(mut out, "south", false)
+                bss_push_bool(mut out, "waterlogged", false)
+                bss_push_bool(mut out, "west", false)
+            } else if k == BLOCK_BASE_VINE {
+                bss_push_bool(mut out, "east", false)
+                bss_push_bool(mut out, "north", false)
+                bss_push_bool(mut out, "south", false)
+                bss_push_bool(mut out, "up", false)
+                bss_push_bool(mut out, "west", false)
+            } else if k == BLOCK_BASE_FENCE_GATE {
+                bss_push(mut out, "facing", f4, "north")
+                bss_push_bool(mut out, "in_wall", false)
+                bss_push_bool(mut out, "open", false)
+                bss_push_bool(mut out, "powered", false)
+            } else if k == BLOCK_BASE_DOOR {
+                bss_push(mut out, "facing", f4, "north")
+                bss_push(mut out, "half", "upper|lower", "lower")
+                bss_push(mut out, "hinge", "left|right", "left")
+                bss_push_bool(mut out, "open", false)
+                bss_push_bool(mut out, "powered", false)
+            } else if k == BLOCK_BASE_TRAPDOOR {
+                bss_push(mut out, "facing", f4, "north")
+                bss_push(mut out, "half", "top|bottom", "bottom")
+                bss_push_bool(mut out, "open", false)
+                bss_push_bool(mut out, "powered", false)
+                bss_push_bool(mut out, "waterlogged", false)
+            } else if k == BLOCK_BASE_BUTTON {
+                bss_push(mut out, "face", "floor|wall|ceiling", "wall")
+                bss_push(mut out, "facing", f4, "north")
+                bss_push_bool(mut out, "powered", false)
+            } else if k == BLOCK_BASE_PRESSURE_PLATE {
+                bss_push_bool(mut out, "powered", false)
+            } else if k == BLOCK_BASE_PILLAR {
+                bss_push(mut out, "axis", "x|y|z", "y")
+            } else if k == BLOCK_BASE_STANDING_SIGN {
+                bss_push(mut out, "rotation", rot16, "0")
+                bss_push_bool(mut out, "waterlogged", false)
+            } else if k == BLOCK_BASE_CEILING_HANGING_SIGN {
+                bss_push_bool(mut out, "attached", false)
+                bss_push(mut out, "rotation", rot16, "0")
+                bss_push_bool(mut out, "waterlogged", false)
+            } else if k == BLOCK_BASE_WALL_SIGN || k == BLOCK_BASE_WALL_HANGING_SIGN {
+                bss_push(mut out, "facing", f4, "north")
+                bss_push_bool(mut out, "waterlogged", false)
+            } else if k == BLOCK_BASE_SKULL {
+                bss_push_bool(mut out, "powered", false)
+                bss_push(mut out, "rotation", rot16, "0")
+            } else if k == BLOCK_BASE_WALL_SKULL {
+                bss_push(mut out, "facing", f4, "north")
+                bss_push_bool(mut out, "powered", false)
+            } else if k == BLOCK_BASE_CHEST {
+                bss_push(mut out, "facing", f4, "north")
+                bss_push(mut out, "type", "single|left|right", "single")
+                bss_push_bool(mut out, "waterlogged", false)
+            } else if k == BLOCK_BASE_SHULKER_BOX {
+                bss_push(mut out, "facing", f6, "up")
+            } else if k == BLOCK_BASE_BARREL {
+                bss_push(mut out, "facing", f6, "north")
+                bss_push_bool(mut out, "open", false)
+            } else if k == BLOCK_BASE_CROP {
+                let max_age: u8 = if base.param < BLOCK_BASE_CROP_MIN_AGE {
+                    BLOCK_BASE_CROP_MIN_AGE
+                } else if base.param > BLOCK_BASE_CROP_MAX_AGE {
+                    BLOCK_BASE_CROP_MAX_AGE
+                } else {
+                    base.param
+                }
+                bss_push(mut out, "age", bss_int_values(0i64, max_age.to_i64() + 1i64), "0")
+            } else if k == BLOCK_BASE_BERRY_BUSH {
+                bss_push(mut out, "age", "0|1|2|3", "0")
+            } else if k == BLOCK_BASE_GROWING_PLANT {
+                bss_push(mut out, "age", bss_int_values(0i64, 26i64), "0")
+            } else if k == BLOCK_BASE_DOUBLE_PLANT {
+                bss_push(mut out, "half", "upper|lower", "lower")
+            } else if k == BLOCK_BASE_LEAVES {
+                bss_push(mut out, "distance", "1|2|3|4|5|6|7", "7")
+                bss_push_bool(mut out, "persistent", false)
+                bss_push_bool(mut out, "waterlogged", false)
+            } else if k == BLOCK_BASE_TORCH || k == BLOCK_BASE_WALL_TORCH {
+                if k == BLOCK_BASE_WALL_TORCH {
+                    bss_push(mut out, "facing", f4, "north")
+                }
+                if (base.param & BLOCK_BASE_TORCH_WATERLOGGABLE) != 0u8 {
+                    bss_push_bool(mut out, "waterlogged", false)
+                }
+            } else if k == BLOCK_BASE_FLOWER_POT || k == BLOCK_BASE_FALLING || k == BLOCK_BASE_GROWING_PLANT_BODY {
+                // No state properties.
+            } else {
+                return .None
+            }
+            bss_sort_props(mut out)
+            return .Some(move out)
+        }
+    }
+    if (state_bits & STATE_FACING_6) != 0u16 {
+        bss_push(mut out, "facing", f6, "north")
+    } else if (state_bits & STATE_FACING) != 0u16 {
+        bss_push(mut out, "facing", f4, "north")
+    }
+    if (state_bits & STATE_LIT) != 0u16 { bss_push_bool(mut out, "lit", false) }
+    if (state_bits & STATE_TIER) != 0u16 { bss_push(mut out, "tier", "0|1|2|3", "0") }
+    if (state_bits & STATE_AXIS) != 0u16 { bss_push(mut out, "axis", "x|y|z", "y") }
+    if (state_bits & STATE_OPEN) != 0u16 { bss_push_bool(mut out, "open", false) }
+    if (state_bits & STATE_POWERED) != 0u16 { bss_push_bool(mut out, "powered", false) }
+    if (state_bits & STATE_WATERLOGGED) != 0u16 { bss_push_bool(mut out, "waterlogged", false) }
+    if (state_bits & STATE_ACTIVE) != 0u16 { bss_push_bool(mut out, "active", false) }
+    if (state_bits & STATE_DOUBLE_HALF) != 0u16 { bss_push(mut out, "half", "upper|lower", "lower") }
+    if view.block_state_props(raw, block_idx) is .Some(span) {
+        let i: u8 = 0u8
+        while i < span.prop_count {
+            if view.linked_state_prop(raw, span, i) is .Some(p) {
+                let id: str = std.text.from_utf8_lossy(view.read_str(raw, p.name_off, p.name_len))
+                let at: u64 = id.len()
+                while at > 0u64 && id.byte(at - 1u64) != '/' && id.byte(at - 1u64) != ':' {
+                    at -= 1u64
+                }
+                let pname: str = id[at..id.len()].clone()
+                if p.kind == PROP_BOOL {
+                    bss_push_bool(mut out, pname, p.default_val != 0u16)
+                } else if p.kind == PROP_INT {
+                    let vc: i64 = p.value_count.to_i64()
+                    let mn: i64 = p.min_val.to_i64()
+                    let di: i64 = if vc <= 0i64 { 0i64 } else if p.default_val.to_i64() >= vc { vc - 1i64 } else { p.default_val.to_i64() }
+                    bss_push(mut out, pname, bss_int_values(mn, vc), "${mn + di}")
+                } else if p.kind == PROP_DIR {
+                    bss_push(mut out, pname, f6, bss_dir_name(p.default_val))
+                } else if p.kind == PROP_AXIS {
+                    bss_push(mut out, pname, "x|y|z", bss_axis_name(p.default_val))
+                } else {
+                    let csv: str = std.text.from_utf8_lossy(view.read_str(raw, p.values_off, p.values_len))
+                    let def_v: str = bss_csv_at(csv, p.default_val.to_u64())
+                    bss_push(mut out, pname, csv.replace(",", "|"), def_v)
+                }
+            }
+            i += 1u8
+        }
+    }
+    bss_sort_props(mut out)
+    .Some(move out)
+}
+
+/// Encodes `block_prop_specs` as `;name=value|value` entries for compact map storage (used by
+/// `marrow check`), or `.None` for an unknown `BLOCK_BASE_*` kind.
+pub fn block_prop_specs_encoded(
+    view: ContentPackView,
+    raw: [u8],
+    block_idx: u32,
+    block_hash: u64,
+    state_bits: u16,
+) -> Option<str> {
+    let .Some(specs) = block_prop_specs(view, raw, block_idx, block_hash, state_bits) else {
+        return .None
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < specs.len() {
+        b.push_byte(';')
+        b.push_str(specs[i].name)
+        b.push_byte('=')
+        b.push_str(specs[i].values)
+        i += 1u64
+    }
+    .Some(std.text.from_utf8_lossy(b.view_of()))
+}
+
+/// Lazily validates and canonicalizes a bare `ns:path` or partial/full `ns:path[k=v,...]` block
+/// state name against `view` without enumerating the block's Cartesian state space.
+///
+/// Omitted properties are filled with their defaults, and property names are sorted alphabetically.
+/// Returns `.None` for unknown blocks, unknown `BLOCK_BASE_*` kinds, unknown properties or values,
+/// duplicate keys, empty `[]`, malformed brackets, or names over `512` bytes / `32` properties.
+pub fn resolve_block_state_name(
+    view: ContentPackView,
+    raw: [u8],
+    name: str,
+) -> Option<ResolvedBlockState> {
+    let nb: [u8] = name
+    let n: u64 = nb.len()
+    if n == 0u64 || n > 512u64 || raw.len() < view.total_bytes {
+        return .None
+    }
+    let lb: u64 = n
+    let i: u64 = 0u64
+    while i < n {
+        let ch: u8 = nb[i]
+        if ch == '[' {
+            lb = i
+            break
+        }
+        if ch == ']' {
+            return .None
+        }
+        i += 1u64
+    }
+    let has_brackets: bool = lb < n
+    if has_brackets && (lb == 0u64 || nb[n - 1u64] != ']' || lb + 2u64 >= n) {
+        return .None
+    }
+    let bare_bytes: [u8] = nb[0u64..lb]
+    let block_hash: u64 = std.hash.xxh64(bare_bytes, 0u64)
+    let blk_span: TableSpan = TableSpan {
+        off: view.tab_off[TBL_BLOCK].to_u64()
+        count: view.tab_count[TBL_BLOCK].to_u64()
+        stride: view.tab_stride[TBL_BLOCK].to_u64()
+    }
+    if blk_span.count == 0u64 {
+        return .None
+    }
+    let .Some(blk_idx) = lower_bound_hash(raw, blk_span, block_hash) else {
+        return .None
+    }
+    let .Some(bd) = block_at(raw, blk_idx) else {
+        return .None
+    }
+    let is_fluid: bool = is_fluid_block(raw, view, block_hash)
+    let .Some(specs) = block_prop_specs(view, raw, blk_idx, block_hash, bd.state_bits) else {
+        return .None
+    }
+    let sp_n: u64 = specs.len()
+    if sp_n > 32u64 {
+        return .None
+    }
+    let chosen: Vec<str> = Vec.with_capacity<str>(sp_n)
+    let seen: [bool; 32] = [false; 32]
+    i = 0u64
+    while i < sp_n {
+        chosen.push(specs[i].default_val.clone())
+        i += 1u64
+    }
+    if has_brackets {
+        let cur: u64 = lb + 1u64
+        let inner_end: u64 = n - 1u64
+        let p_cnt: u64 = 0u64
+        while cur <= inner_end {
+            if cur == inner_end {
+                // Trailing comma (e.g. `ns:b[a=1,]`).
+                return .None
+            }
+            if p_cnt >= 32u64 {
+                return .None
+            }
+            let seg_end: u64 = cur
+            let eq_pos: u64 = inner_end
+            while seg_end < inner_end && nb[seg_end] != ',' {
+                let ch: u8 = nb[seg_end]
+                if ch == '[' || ch == ']' { return .None }
+                if ch == '=' {
+                    if eq_pos != inner_end { return .None }
+                    eq_pos = seg_end
+                }
+                seg_end += 1u64
+            }
+            if eq_pos == inner_end || eq_pos == cur || eq_pos + 1u64 == seg_end {
+                return .None
+            }
+            let kb: [u8] = nb[cur..eq_pos]
+            let vb: [u8] = nb[(eq_pos + 1u64)..seg_end]
+            let hit: u64 = sp_n
+            let si: u64 = 0u64
+            while si < sp_n {
+                if std.bytes.eq(specs[si].name, kb) {
+                    hit = si
+                    break
+                }
+                si += 1u64
+            }
+            if hit >= sp_n || seen[hit] {
+                return .None
+            }
+            if !bss_pipe_contains(specs[hit].values, vb) {
+                return .None
+            }
+            seen[hit] = true
+            chosen[hit] = std.text.from_utf8_lossy(vb)
+            p_cnt += 1u64
+            if seg_end == inner_end {
+                break
+            }
+            cur = seg_end + 1u64
+        }
+    }
+    let bare_id: str = std.text.from_utf8_lossy(bare_bytes)
+    let is_default: bool = true
+    let is_waterlogged: bool = false
+    let fluid_level: u8 = 0u8
+    let facing: u8 = prim.FACE_NORTH
+    let cb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(lb + sp_n * 16u64 + 2u64)
+    cb.push_str(bare_id)
+    if sp_n > 0u64 {
+        cb.push_byte('[')
+        let si: u64 = 0u64
+        while si < sp_n {
+            if si > 0u64 { cb.push_byte(',') }
+            cb.push_str(specs[si].name)
+            cb.push_byte('=')
+            cb.push_str(chosen[si])
+            if chosen[si] != specs[si].default_val {
+                is_default = false
+            }
+            if specs[si].name == "waterlogged" && chosen[si] == "true" {
+                is_waterlogged = true
+            } else if specs[si].name == "facing" {
+                facing = bss_parse_facing(chosen[si])
+            } else if is_fluid && specs[si].name == "level" {
+                if mbcp_parse_uint(chosen[si]) is .Some(lv) {
+                    if lv <= 15u64 { fluid_level = lv.to_u8() }
+                }
+            }
+            si += 1u64
+        }
+        cb.push_byte(']')
+    }
+    if cb.len() > 512u64 {
+        return .None
+    }
+    let canonical: str = std.text.from_utf8_lossy(cb.view_of())
+    .Some(ResolvedBlockState {
+        block_idx: blk_idx
+        block_hash: block_hash
+        bare_id: move bare_id
+        canonical: move canonical
+        is_default: is_default
+        is_fluid: is_fluid
+        is_waterlogged: is_waterlogged
+        fluid_level: fluid_level
+        facing: facing
+    })
+}

@@ -1435,3 +1435,122 @@ test "issue_1570_sim_dropped_items_returns_drop_block_loot" {
     }
     assert sim_dropped_items(sim).len() == 2u64
 }
+
+test "issue_1932_sim_host_lazy_block_states_from_content_pack" {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    let base_bd: content.BlockDef = content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 2.5f32, blast_res: 6.0f32, light_level: 0u8, min_tool_tier: 0u8,
+        tool_kind_mask: 0u16, render_layer: content.RENDER_SOLID,
+        flags: content.BLK_OPAQUE | content.BLK_REQUIRES_TOOL,
+        state_bits: content.STATE_FACING | content.STATE_LIT,
+        model_id: 0u32, loot_table_id: 0u32, map_color: 0xFF888888u32,
+    }
+    let sp_mode: content.StatePropSpec = content.StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: content.PROP_ENUM, bit_width: 2u8, value_count: 2u16, min_val: 0i16, default_val: 1u16,
+    }
+    b.add_state_prop("demo", "lamp/mode", "idle,fast", sp_mode)
+    b.add_block_with_state_props("demo", "lamp", base_bd, [content.id_hash("demo", "lamp/mode")])
+    // North-oriented thin front plate (0..16, 0..16, 0..4 px) via MSH2 -> rotates to east (12..16, 0..16, 0..16 px).
+    b.add_block("demo", "panel", content.BlockDef { hardness: 1.0f32, flags: 0u32, state_bits: content.STATE_FACING, ..base_bd })
+    let _ = b.set_block_shape_msh2("demo", "panel", content.MSH2_STATE_DEFAULT, [
+        content.QuarterBox { min_x: 0i16, min_y: 0i16, min_z: 0i16, max_x: 64i16, max_y: 64i16, max_z: 16i16 },
+    ])
+    // Air-like and no-collision blocks, plus a slab base, wall base (many states, lazy!), and fluid block.
+    b.add_block("demo", "ghost", content.BlockDef { hardness: 0.0f32, flags: content.BLK_AIR, state_bits: 0u16, ..base_bd })
+    b.add_block_with_base("demo", "slab", content.BlockDef { hardness: 1.5f32, flags: 0u32, state_bits: 0u16, ..base_bd }, .Slab)
+    b.add_block_with_base("demo", "wall", content.BlockDef { hardness: 2.0f32, flags: 0u32, state_bits: 0u16, ..base_bd }, .Wall)
+    b.add_block("demo", "oil_block", content.BlockDef { hardness: 100.0f32, flags: 0u32, state_bits: 0u16, ..base_bd })
+    b.add_fluid("demo", "oil", content.FluidDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        color_rgba: 0u32, density: 1000i32, viscosity: 1000u32, temp_mk: 300_000u32,
+        luminosity: 0u8, is_gas: false, flags: 0u32,
+        block_id: 0u32, bucket_id: 0u32, tex_still_id: 0u32, tex_flow_id: 0u32,
+    })
+    let oil_ex: content.FluidExtras = content.fluid_extras_default()
+    oil_ex.block_hash = content.id_hash("demo", "oil_block")
+    b.set_fluid_extras("demo", "oil", oil_ex)
+    let .Ok(mcnt) = b.finish_checked() else { assert false; return }
+
+    let s = sim_new()
+    defer sim_close(move s)
+    // Explicit registration BEFORE sim_set_content_pack always wins.
+    sim_register_block_state(s, 77u32, "demo:slab[type=top,waterlogged=false]", false, 0u32, 9.0f32, [])
+    sim_set_content_pack(s, move mcnt)
+
+    provide { SimHost(s) } {
+        // 1. Bare name == full default == partial/unsorted default; ID is high and below MOD_BLOCK_STATE_BIT.
+        let .Some(def_id) = WorldRead.block_state_id("demo:lamp") else { assert false; return }
+        assert def_id >= 0x2000_0000u32 && (def_id & 0xC000_0000u32) == 0u32
+        assert WorldRead.block_state_id("demo:lamp[facing=north,lit=false,mode=fast]") == .Some(def_id)
+        assert WorldRead.block_state_id("demo:lamp[mode=fast,lit=false]") == .Some(def_id)
+
+        let nbuf: [u8; 128] = [0u8; 128]
+        let nlen: i64 = WorldRead.block_state_name(def_id, mut nbuf)
+        assert nlen > 0i64
+        assert std.text.from_utf8_lossy(nbuf[0u64..nlen.to_u64()]) == "demo:lamp[facing=north,lit=false,mode=fast]"
+
+        // 2. Partial/unsorted non-default + block_state_with lazily resolve to the same canonical ID.
+        let .Some(lit_id) = WorldRead.block_state_id("demo:lamp[lit=true,facing=east]") else { assert false; return }
+        assert lit_id != def_id
+        assert WorldRead.block_state_id("demo:lamp[facing=east,lit=true,mode=fast]") == .Some(lit_id)
+        let .Some(lit_idle) = WorldRead.block_state_with(lit_id, "mode", "idle") else { assert false; return }
+        assert WorldRead.block_state_id("demo:lamp[facing=east,lit=true,mode=idle]") == .Some(lit_idle)
+
+        // 3. Unknown block, unknown prop/value, duplicate key, empty brackets, trailing comma -> .None.
+        assert WorldRead.block_state_id("demo:missing") is .None
+        assert WorldRead.block_state_id("demo:lamp[lti=true]") is .None
+        assert WorldRead.block_state_id("demo:lamp[facing=up]") is .None
+        assert WorldRead.block_state_id("demo:lamp[lit=true,lit=false]") is .None
+        assert WorldRead.block_state_id("demo:lamp[]") is .None
+        assert WorldRead.block_state_id("demo:lamp[lit=true,]") is .None
+
+        // 4. block_facts & block_boxes: full cube + hardness + flags on lamp; rotated MSH2 on panel; empty on ghost & fluid.
+        let bf: [BlockFacts; 1] = [block_facts_empty()]
+        assert WorldRead.block_facts([def_id], mut bf) == 1u32
+        assert bf[0u64].hardness == 2.5f32
+        assert (bf[0u64].flags & (BLOCK_KNOWN | BLOCK_OCCLUDES | BLOCK_SOLID_RENDER | BLOCK_NEEDS_TOOL | BLOCK_FULL_CUBE))
+            == (BLOCK_KNOWN | BLOCK_OCCLUDES | BLOCK_SOLID_RENDER | BLOCK_NEEDS_TOOL | BLOCK_FULL_CUBE)
+        assert bf[0u64].box_count == 1u32
+        let bx: [f32; 6] = [0.0f32; 6]
+        assert WorldRead.block_boxes(bf[0u64].first_box, mut bx) == 1u32
+        assert bx[0u64] == 0.0f32 && bx[3u64] == 1.0f32 && bx[5u64] == 1.0f32
+
+        let .Some(pe) = WorldRead.block_state_id("demo:panel[facing=east]") else { assert false; return }
+        assert WorldRead.block_facts([pe], mut bf) == 1u32
+        assert bf[0u64].box_count == 1u32 && (bf[0u64].flags & BLOCK_FULL_CUBE) == 0u32
+        assert WorldRead.block_boxes(bf[0u64].first_box, mut bx) == 1u32
+        assert bx[0u64] == 0.75f32 && bx[3u64] == 1.0f32 && bx[2u64] == 0.0f32 && bx[5u64] == 1.0f32
+
+        let .Some(gh) = WorldRead.block_state_id("demo:ghost") else { assert false; return }
+        assert WorldRead.block_facts([gh], mut bf) == 1u32
+        assert bf[0u64].box_count == 0u32 && (bf[0u64].flags & BLOCK_AIR) != 0u32
+
+        let .Some(oil0) = WorldRead.block_state_id("demo:oil_block") else { assert false; return }
+        let .Some(oil3) = WorldRead.block_state_id("demo:oil_block[level=3]") else { assert false; return }
+        assert WorldRead.block_facts([oil0], mut bf) == 1u32
+        assert (bf[0u64].flags & (BLOCK_FLUID_ANY | BLOCK_FLUID_SOURCE)) == (BLOCK_FLUID_ANY | BLOCK_FLUID_SOURCE)
+        assert bf[0u64].box_count == 0u32
+        assert WorldRead.block_facts([oil3], mut bf) == 1u32
+        assert (bf[0u64].flags & BLOCK_FLUID_ANY) != 0u32 && (bf[0u64].flags & BLOCK_FLUID_SOURCE) == 0u32
+
+        // 5. Wall base default (up=true, sides=none) + explicit sim_register_block_state wins!
+        let .Some(wd) = WorldRead.block_state_id("demo:wall") else { assert false; return }
+        let wlen: i64 = WorldRead.block_state_name(wd, mut nbuf)
+        assert std.text.from_utf8_lossy(nbuf[0u64..wlen.to_u64()]) == "demo:wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]"
+        assert WorldRead.block_state_id("demo:slab[type=top]") == .Some(77u32)
+        assert WorldRead.block_facts([77u32], mut bf) == 1u32 && bf[0u64].hardness == 9.0f32
+    }
+
+    // 6. Replacing content_pack clears generated states while preserving explicit registrations.
+    let b2: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b2.add_block("demo", "only_new", content.BlockDef { hardness: 4.0f32, state_bits: 0u16, ..base_bd })
+    let .Ok(mcnt2) = b2.finish_checked() else { assert false; return }
+    sim_set_content_pack(s, move mcnt2)
+    provide { SimHost(s) } {
+        assert WorldRead.block_state_id("demo:lamp") is .None
+        assert WorldRead.block_state_id("demo:only_new").is_some()
+        assert WorldRead.block_state_id("demo:slab[type=top,waterlogged=false]") == .Some(77u32)
+    }
+}

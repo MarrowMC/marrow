@@ -618,129 +618,6 @@ priv fn car_report_missing_file(
 // Input collection (mod_dir, --assets-dir trees, content.mcnt, *.clot)
 // ---------------------------------------------------------------------------
 
-priv fn car_int_values(first: i64, count: i64) -> str {
-    if count <= 0i64 || count > 256i64 {
-        return ""
-    }
-    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity((count * 4i64).to_u64())
-    b.push_i64(first)
-    let i: i64 = 1i64
-    while i < count {
-        b.push_byte('|')
-        b.push_i64(first + i)
-        i += 1i64
-    }
-    bytes_to_str_lossy(b)
-}
-
-/// Returns the block-state properties of a registered block as `;name=value|value` entries, the
-/// same set as `VirtualPackV2.allowedBlockProperties`, or `.None` for an unknown block base.
-/// An entry without values accepts any value.
-priv fn car_block_props(view: content.ContentPackView, raw: [u8], block_idx: u32, state_bits: u16) -> Option<str> {
-    let facing4: str = ";facing=north|south|west|east"
-    let facing6: str = "${facing4}|up|down"
-    let half: str = ";half=upper|lower"
-    let open: str = ";open=false|true"
-    let powered: str = ";powered=false|true"
-    let water: str = ";waterlogged=false|true"
-    if view.block_base(raw, block_idx) is .Some(base) {
-        let k: u8 = base.kind
-        if k == content.BLOCK_BASE_STAIRS {
-            return .Some("${facing4};half=top|bottom;shape=straight|inner_left|inner_right|outer_left|outer_right${water}")
-        }
-        if k == content.BLOCK_BASE_SLAB { return .Some(";type=top|bottom|double${water}") }
-        if k == content.BLOCK_BASE_WALL {
-            let side: str = "none|low|tall"
-            return .Some(";up=false|true;north=${side};east=${side};south=${side};west=${side}${water}")
-        }
-        let sides: str = ";north=false|true;east=false|true;south=false|true;west=false|true"
-        if k == content.BLOCK_BASE_FENCE || k == content.BLOCK_BASE_PANE { return .Some("${sides}${water}") }
-        if k == content.BLOCK_BASE_VINE { return .Some("${sides};up=false|true") }
-        if k == content.BLOCK_BASE_FENCE_GATE { return .Some("${facing4}${open}${powered};in_wall=false|true") }
-        if k == content.BLOCK_BASE_DOOR { return .Some("${facing4}${half};hinge=left|right${open}${powered}") }
-        if k == content.BLOCK_BASE_TRAPDOOR { return .Some("${facing4};half=top|bottom${open}${powered}${water}") }
-        if k == content.BLOCK_BASE_BUTTON { return .Some(";face=floor|wall|ceiling${facing4}${powered}") }
-        if k == content.BLOCK_BASE_PRESSURE_PLATE { return .Some(powered) }
-        if k == content.BLOCK_BASE_PILLAR { return .Some(";axis=x|y|z") }
-        let rotation: str = ";rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
-        if k == content.BLOCK_BASE_STANDING_SIGN { return .Some("${rotation}${water}") }
-        if k == content.BLOCK_BASE_CEILING_HANGING_SIGN { return .Some("${rotation};attached=false|true${water}") }
-        if k == content.BLOCK_BASE_WALL_SIGN || k == content.BLOCK_BASE_WALL_HANGING_SIGN {
-            return .Some("${facing4}${water}")
-        }
-        if k == content.BLOCK_BASE_SKULL { return .Some("${rotation}${powered}") }
-        if k == content.BLOCK_BASE_WALL_SKULL { return .Some("${facing4}${powered}") }
-        if k == content.BLOCK_BASE_CHEST { return .Some("${facing4};type=single|left|right${water}") }
-        if k == content.BLOCK_BASE_SHULKER_BOX { return .Some(facing6) }
-        if k == content.BLOCK_BASE_BARREL { return .Some("${facing6}${open}") }
-        if k == content.BLOCK_BASE_CROP {
-            let max_age: u8 = if base.param < content.BLOCK_BASE_CROP_MIN_AGE {
-                content.BLOCK_BASE_CROP_MIN_AGE
-            } else if base.param > content.BLOCK_BASE_CROP_MAX_AGE {
-                content.BLOCK_BASE_CROP_MAX_AGE
-            } else {
-                base.param
-            }
-            return .Some(";age=${car_int_values(0i64, max_age.to_i64() + 1i64)}")
-        }
-        if k == content.BLOCK_BASE_BERRY_BUSH { return .Some(";age=0|1|2|3") }
-        if k == content.BLOCK_BASE_GROWING_PLANT { return .Some(";age=${car_int_values(0i64, 26i64)}") }
-        if k == content.BLOCK_BASE_DOUBLE_PLANT { return .Some(half) }
-        if k == content.BLOCK_BASE_LEAVES {
-            return .Some(";distance=${car_int_values(1i64, 7i64)};persistent=false|true${water}")
-        }
-        if k == content.BLOCK_BASE_TORCH || k == content.BLOCK_BASE_WALL_TORCH {
-            let wall: str = if k == content.BLOCK_BASE_WALL_TORCH { facing4 } else { "" }
-            let wet: str = if (base.param & content.BLOCK_BASE_TORCH_WATERLOGGABLE) != 0u8 { water } else { "" }
-            return .Some("${wall}${wet}")
-        }
-        if k == content.BLOCK_BASE_FLOWER_POT || k == content.BLOCK_BASE_FALLING || k == content.BLOCK_BASE_GROWING_PLANT_BODY {
-            return .Some("")
-        }
-        if k != content.BLOCK_BASE_NONE { return .None }
-    }
-    let out: str = ""
-    if (state_bits & content.STATE_FACING_6) != 0u16 {
-        out = facing6
-    } else if (state_bits & content.STATE_FACING) != 0u16 {
-        out = facing4
-    }
-    if (state_bits & content.STATE_LIT) != 0u16 { out = "${out};lit=false|true" }
-    if (state_bits & content.STATE_TIER) != 0u16 { out = "${out};tier=0|1|2|3" }
-    if (state_bits & content.STATE_AXIS) != 0u16 { out = "${out};axis=x|y|z" }
-    if (state_bits & content.STATE_OPEN) != 0u16 { out = "${out}${open}" }
-    if (state_bits & content.STATE_POWERED) != 0u16 { out = "${out}${powered}" }
-    if (state_bits & content.STATE_WATERLOGGED) != 0u16 { out = "${out}${water}" }
-    if (state_bits & content.STATE_ACTIVE) != 0u16 { out = "${out};active=false|true" }
-    if (state_bits & content.STATE_DOUBLE_HALF) != 0u16 { out = "${out}${half}" }
-    if view.block_state_props(raw, block_idx) is .Some(span) {
-        let i: u8 = 0u8
-        while i < span.prop_count {
-            if view.linked_state_prop(raw, span, i) is .Some(p) {
-                let id: str = std.text.from_utf8_lossy(view.read_str(raw, p.name_off, p.name_len))
-                let at: u64 = id.len()
-                while at > 0u64 && id.byte(at - 1u64) != '/' && id.byte(at - 1u64) != ':' {
-                    at -= 1u64
-                }
-                let values: str = if p.kind == content.PROP_BOOL {
-                    "false|true"
-                } else if p.kind == content.PROP_INT {
-                    car_int_values(p.min_val.to_i64(), p.value_count.to_i64())
-                } else if p.kind == content.PROP_DIR {
-                    "north|south|west|east|up|down"
-                } else if p.kind == content.PROP_AXIS {
-                    "x|y|z"
-                } else {
-                    std.text.from_utf8_lossy(view.read_str(raw, p.values_off, p.values_len)).replace(",", "|")
-                }
-                out = "${out};${id[at..id.len()]}=${values}"
-            }
-            i += 1u8
-        }
-    }
-    .Some(out)
-}
-
 /// Warns once per file about a property, or a `|`-separated value of it (`!` negates), that `block` lacks.
 /// Blocks outside the checked content are skipped.
 priv fn car_check_state_term(
@@ -936,9 +813,7 @@ priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
             let drops_self: bool = (d.flags & content.BLK_DROPS_SELF) != 0u32
             let props_of: str = std.text.from_utf8_lossy(view.read_str(mcnt_bytes, d.name_off, d.name_len))
             if !ctx.mcnt_block_props.contains(props_of) {
-                if content.is_fluid_block(mcnt_bytes, view, d.id_hash) {
-                    ctx.mcnt_block_props.insert(move props_of, ";level=${car_int_values(0i64, 16i64)}")
-                } else if car_block_props(view, mcnt_bytes, i, d.state_bits) is .Some(props) {
+                if content.block_prop_specs_encoded(view, mcnt_bytes, i, d.id_hash, d.state_bits) is .Some(props) {
                     ctx.mcnt_block_props.insert(move props_of, move props)
                 }
             }
