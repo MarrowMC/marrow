@@ -6569,6 +6569,31 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
+/// Advances the simulation by one server tick: adds `1` to `game_time` and `day_time` of every
+/// `sim_set_world_info` snapshot (`day_time` stays `0` in the Nether, which has no clock), moves
+/// entity carriers as `sim_step_carriers` does, and then calls `sim_advance_frame`. Call it before
+/// each call of the mod's own tick hook. Dimensions without a snapshot stay without one.
+pub fn sim_advance_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let now: i64 = 0i64
+        let i: u64 = 0u64
+        while i < st.world_info.len() {
+            st.world_info[i].info.game_time += 1i64
+            if st.world_info[i].dim != -1i32 {
+                st.world_info[i].info.day_time += 1i64
+            }
+            if st.world_info[i].info.game_time > now {
+                now = st.world_info[i].info.game_time
+            }
+            i += 1u64
+        }
+        if now > 0i64 {
+            let _moved: u32 = sim_step_carriers_locked(mut st, now.to_u64())
+        }
+    })
+    sim_advance_frame(s)
+}
+
 /// One simulated `(vehicle, rider, seat)` riding link inside `SimState`.
 @derive(Copy, Eq)
 pub struct SimRideLink {

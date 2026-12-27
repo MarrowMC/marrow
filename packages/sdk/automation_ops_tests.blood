@@ -533,3 +533,24 @@ test "issue_1318_anger_piglins_codec_and_simhost" {
     sim_clear_anger_piglins_calls(s)
     assert sim_anger_piglins_calls(s).len() == 0u64
 }
+
+test "sim_advance_tick_moves_the_clock_and_carriers_together" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let z: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let cow: ai.EntityId = sim_add_entity(s, "minecraft:cow", 0i32, z, 0.45f32, 1.4f32, 10.0f32)
+    sim_advance_tick(s)
+    provide { SimHost(s) } { assert WorldRead.world_info(0i32) is .None }
+
+    sim_set_world_info(s, 0i32, WorldInfo { game_time: 100i64, day_time: 40i64, rain: 0.5f32, ..world_info_empty() })
+    sim_set_world_info(s, -1i32, WorldInfo { game_time: 100i64, ..world_info_empty() })
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_set_carrier(cow, 0i32, z, Vec3d { x: 20.0f64, y: 64.0f64, z: 0.0f64 }, 0u64, 20u32, 0u32)
+        let frame: u64 = Core.tick()
+        for _i in 0..5 { sim_advance_tick(s) }
+        assert Core.tick() == frame + 5u64
+        assert WorldRead.world_info(0i32) is .Some(w) && w.game_time == 105i64 && w.day_time == 45i64 && w.rain == 0.5f32
+        assert WorldRead.world_info(-1i32) is .Some(n) && n.game_time == 105i64 && n.day_time == 0i64
+        assert WorldRead.entity_get(cow) is .Some(e) && e.pos.x == 5.0f64
+    }
+}
