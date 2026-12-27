@@ -1593,7 +1593,7 @@ pub struct SimBlockOpsState {
     pub loot_stacks: Vec<LootStack>
     /// Queued `LootEdit` operations from the active `HOOK_LOOT_MODIFY` dispatch.
     pub loot_edits: Vec<LootEdit>
-    /// Named sub-tables available to `LOOT_EDIT_ADD_TABLE` in `sim_apply_loot_edits`.
+    /// Named loot tables available to `LOOT_EDIT_ADD_TABLE` in `sim_apply_loot_edits` and `WorldWrite.roll_loot_table` in `SimHost`.
     pub named_loot_tables: Map<u64, Vec<LootStack>>
     /// Simulated named tags for `Data.tag_ids`, `Data.tag_name`, `Data.entry_tags`, and `Data.tag_entries`.
     pub named_tags: Vec<SimNamedTag>
@@ -2226,7 +2226,7 @@ pub fn sim_set_block_loot(s: std.sync.Shared<std.sync.Mutex<SimState>>, state_id
     })
 }
 
-/// Registers a simulated named loot table (`table_hash`) used by `LOOT_EDIT_ADD_TABLE`.
+/// Registers a simulated named loot table (`table_hash`) used by `LOOT_EDIT_ADD_TABLE` and `WorldWrite.roll_loot_table` in `SimHost`.
 pub fn sim_set_named_loot_table(s: std.sync.Shared<std.sync.Mutex<SimState>>, table_hash: u64, drops: [LootStack]) {
     let owned: Vec<LootStack> = Vec.with_capacity<LootStack>(drops.len())
     let i: u64 = 0u64

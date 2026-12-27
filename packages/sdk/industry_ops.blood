@@ -514,12 +514,20 @@ pub fn sim_entity_shear_locked(mut st: SimState, entity: ai.EntityId, capture_dr
 /// Locked `SimHost` implementation of `WorldWrite.roll_loot_table`.
 pub fn sim_roll_loot_table_locked(st: SimState, table_hash: u64, param_set: u8, origin: Vec3d, luck: f32, flags: u32, mut out: [LootStack]) -> u32 {
     if !roll_loot_table_args_ok(param_set, origin, luck, flags) || out.len() == 0u64 { return 0u32 }
-    let .Some(drops) = st.world_ops.industry.loot_tables.lookup(table_hash) else { return 0u32 }
     let cap0: u64 = if out.len() < LOOT_MAX_STACKS { out.len() } else { LOOT_MAX_STACKS }
-    let n: u64 = if drops.len() < cap0 { drops.len() } else { cap0 }
-    let i: u64 = 0u64
-    while i < n { out[i] = drops[i]; i += 1u64 }
-    n.to_u32()
+    if st.world_ops.industry.loot_tables.get_view(table_hash) is .Some(drops) {
+        let n: u64 = if drops.len() < cap0 { drops.len() } else { cap0 }
+        let i: u64 = 0u64
+        while i < n { out[i] = drops[i]; i += 1u64 }
+        return n.to_u32()
+    }
+    if st.block_ops.named_loot_tables.get_view(table_hash) is .Some(drops) {
+        let n: u64 = if drops.len() < cap0 { drops.len() } else { cap0 }
+        let i: u64 = 0u64
+        while i < n { out[i] = drops[i]; i += 1u64 }
+        return n.to_u32()
+    }
+    0u32
 }
 
 /// Locked `SimHost` implementation of `WorldWrite.enchant_item_random`.

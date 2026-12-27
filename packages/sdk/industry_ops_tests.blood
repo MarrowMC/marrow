@@ -218,3 +218,44 @@ test "issue_1357_firework_burst_codec_and_simhost" {
     }
     assert sim_firework_bursts(s).len() == 0u64
 }
+test "issue_1880_sim_roll_loot_table_reads_named_loot_table" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let chest_tbl: u64 = std.hash.xxh64("demo:chests/reward", 0u64)
+    let missing_tbl: u64 = std.hash.xxh64("demo:chests/missing", 0u64)
+    let gold_h: u64 = std.hash.xxh64("minecraft:gold_ingot", 0u64)
+    let gem_h: u64 = std.hash.xxh64("minecraft:emerald", 0u64)
+    let cod_h: u64 = std.hash.xxh64("minecraft:cod", 0u64)
+    let origin: Vec3d = Vec3d { x: 1.0f64, y: 64.0f64, z: 2.0f64 }
+
+    sim_set_named_loot_table(s, chest_tbl, [
+        LootStack { item_hash: gold_h, count: 3u32, meta_id: 7u32 },
+        LootStack { item_hash: gem_h, count: 1u32, meta_id: 0u32 },
+    ])
+
+    provide { SimHost(s) } {
+        let out4: [LootStack; 4] = [loot_stack_empty(); 4]
+        assert WorldWrite.roll_loot_table(0i32, chest_tbl, LOOT_SET_CHEST, origin, ai.ENTITY_NULL, 0u64, 0u32, 0.0f32, 0u32, mut out4) == 2u32
+        assert out4[0u64].item_hash == gold_h && out4[0u64].count == 3u32 && out4[0u64].meta_id == 7u32
+        assert out4[1u64].item_hash == gem_h && out4[1u64].count == 1u32 && out4[1u64].meta_id == 0u32
+
+        // Truncates cleanly to out.len(), returns 0 for empty out, missing table, or bad args.
+        let out1: [LootStack; 1] = [loot_stack_empty(); 1]
+        assert WorldWrite.roll_loot_table(0i32, chest_tbl, LOOT_SET_CHEST, origin, ai.ENTITY_NULL, 0u64, 0u32, 0.0f32, 0u32, mut out1) == 1u32
+        assert out1[0u64].item_hash == gold_h && out1[0u64].count == 3u32
+        let out0: [LootStack; 0] = []
+        assert WorldWrite.roll_loot_table(0i32, chest_tbl, LOOT_SET_CHEST, origin, ai.ENTITY_NULL, 0u64, 0u32, 0.0f32, 0u32, mut out0) == 0u32
+        assert WorldWrite.roll_loot_table(0i32, missing_tbl, LOOT_SET_CHEST, origin, ai.ENTITY_NULL, 0u64, 0u32, 0.0f32, 0u32, mut out4) == 0u32
+        assert WorldWrite.roll_loot_table(0i32, chest_tbl, 99u8, origin, ai.ENTITY_NULL, 0u64, 0u32, 0.0f32, 0u32, mut out4) == 0u32
+    }
+
+    // Explicit industry.loot_tables entry still takes precedence when present.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let _ = st.world_ops.industry.loot_tables.insert(chest_tbl, [LootStack { item_hash: cod_h, count: 5u32, meta_id: 0u32 }])
+    })
+    provide { SimHost(s) } {
+        let out4: [LootStack; 4] = [loot_stack_empty(); 4]
+        assert WorldWrite.roll_loot_table(0i32, chest_tbl, LOOT_SET_CHEST, origin, ai.ENTITY_NULL, 0u64, 0u32, 0.0f32, 0u32, mut out4) == 1u32
+        assert out4[0u64].item_hash == cod_h && out4[0u64].count == 5u32
+    }
+}

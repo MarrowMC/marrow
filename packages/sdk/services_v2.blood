@@ -9398,6 +9398,7 @@ pub shareable service WorldWrite {
     /// Rolls a reloadable server `LootTable` (`LOOT_SET_CHEST`/`FISHING`/`ENTITY`/`GIFT`) into `out`
     /// (up to `min(out.len(), LOOT_MAX_STACKS)`). For `LOOT_SET_ENTITY` with `table_hash == 0`, uses
     /// `entity.getLootTable()`. `flags` accepts `LOOT_ROLL_AS_PLAYER`. Returns count written. Server-only.
+    /// In `SimHost`, seed results with `sim_set_named_loot_table`.
     fn roll_loot_table(dim: i32, table_hash: u64, param_set: u8, origin: Vec3d, entity: ai.EntityId, tool_hash: u64, tool_meta: u32, luck: f32, flags: u32, mut out: [LootStack]) -> u32
     /// Rolls `EnchantmentHelper.enchantItem` on a 1-count copy of `stack` at `level` (`1..=ENCHANT_LEVEL_MAX`).
     /// `tag_hash == 0` passes `Optional.empty()` (all registered enchantments); otherwise restricts to the
