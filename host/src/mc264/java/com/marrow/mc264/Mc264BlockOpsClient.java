@@ -155,7 +155,32 @@ public final class Mc264BlockOpsClient {
                 DeltaTracker dt = mc != null ? mc.getDeltaTracker() : null;
                 return dt != null ? dt.getGameTimeDeltaPartialTick(true) : Float.NaN;
             }
+
+            @Override
+            public void scheduleLightCheck(int dim, long posLong, boolean afterQueuedLight) {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc == null) return;
+                if (afterQueuedLight) {
+                    // Defer past handleLevelChunkWithLight's applyLightData so checkBlock runs after queueSectionData.
+                    mc.execute(() -> {
+                        ClientLevel lvl = mc.level;
+                        if (lvl != null && Mc264Adapter.dimensionId(lvl) == dim) {
+                            lvl.queueLightUpdate(() -> Mc264BlockExtras.checkLevelLightAt(lvl, posLong));
+                        }
+                    });
+                } else if (mc.isSameThread()) {
+                    runClientLightCheck(mc, dim, posLong);
+                } else {
+                    mc.execute(() -> runClientLightCheck(mc, dim, posLong));
+                }
+            }
         });
+    }
+
+    private static void runClientLightCheck(Minecraft mc, int dim, long posLong) {
+        ClientLevel lvl = mc.level;
+        if (lvl == null || Mc264Adapter.dimensionId(lvl) != dim) return;
+        Mc264BlockExtras.checkLevelLightAt(lvl, posLong);
     }
 
     /** Filters {@code Abilities.instabuild} in {@code MultiPlayerGameMode.{startDestroyBlock,continueDestroyBlock}}. */

@@ -153,6 +153,7 @@ public final class Mc264BlockOps {
         default float clientPartialTick() {
             return Float.NaN;
         }
+        default void scheduleLightCheck(int dim, long posLong, boolean afterQueuedLight) {}
     }
 
     private record LootTableIndex(

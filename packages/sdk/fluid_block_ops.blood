@@ -39,8 +39,12 @@ pub const IMITATE_EXPLOSION_RESISTANCE: u32 = 1u32 << 5u32
 pub const IMITATE_REDSTONE: u32 = 1u32 << 6u32
 /// `WorldWrite.set_block_imitate` flag bit 7: append `"..?"` to `DataComponents.ITEM_NAME` on pick-block (`IMITATE_CLONE_ITEM`).
 pub const IMITATE_CLONE_GHOST_SUFFIX: u32 = 1u32 << 7u32
+/// `WorldWrite.set_block_imitate` flag bit 8: emit `state_id`'s block light level (`0..=15`) at the position and trigger a light-engine `checkBlock` on both sides when changed or cleared (synced to clients).
+pub const IMITATE_LIGHT: u32 = 1u32 << 8u32
+/// `WorldWrite.set_block_imitate` flag bit 9: delegate `state_id`'s block friction, speed factor, and jump factor at the position (synced to clients).
+pub const IMITATE_FRICTION: u32 = 1u32 << 9u32
 /// Bitmask of all valid `IMITATE_*` flags.
-pub const IMITATE_FLAGS_MASK: u32 = IMITATE_CLONE_ITEM | IMITATE_DESTROY_PROGRESS | IMITATE_SHAPE | IMITATE_COLLISION_SHAPE | IMITATE_EMPTY_OUTLINE | IMITATE_EXPLOSION_RESISTANCE | IMITATE_REDSTONE | IMITATE_CLONE_GHOST_SUFFIX
+pub const IMITATE_FLAGS_MASK: u32 = IMITATE_CLONE_ITEM | IMITATE_DESTROY_PROGRESS | IMITATE_SHAPE | IMITATE_COLLISION_SHAPE | IMITATE_EMPTY_OUTLINE | IMITATE_EXPLOSION_RESISTANCE | IMITATE_REDSTONE | IMITATE_CLONE_GHOST_SUFFIX | IMITATE_LIGHT | IMITATE_FRICTION
 
 /// Returns `true` when `BlockFacts.flags` marks `face` (`0=down, 1=up, 2=north, 3=south, 4=west, 5=east`) sturdy (`SupportType.FULL`).
 @budget(max_heap_allocs: 0)

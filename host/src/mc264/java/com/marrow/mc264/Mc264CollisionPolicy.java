@@ -560,7 +560,7 @@ public final class Mc264CollisionPolicy {
         if (blastCount > 0 && BLAST_OVERRIDES.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot)) {
             recountBlast();
         }
-        if (Mc264BlockExtras.clearImitatesBySlot(slot)) {
+        if (Mc264BlockExtras.clearImitatesBySlot(ad, slot)) {
             changed = true;
         }
         if (Mc264BlockLifecycle.clearFlagOverridesBySlot(slot)) {

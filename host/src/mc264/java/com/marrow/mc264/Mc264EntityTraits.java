@@ -719,12 +719,15 @@ public final class Mc264EntityTraits {
     }
 
     /** {@code LivingEntity.travelInAir} redirectInvoke on {@code Block.getFriction()}. */
-    public static float getBlockFriction(Block block, LivingEntity entity) {
-        float base = block.getFriction();
+    public static float getBlockFriction(Block block, LivingEntity entity, BlockPos pos) {
+        Block effective = Mc264BlockExtras.resolveImitateFrictionBlock(block, entity, pos);
+        float base = effective == block
+            ? block.getFriction()
+            : Mc264BlockExtras.sanitizeFriction(effective.getFriction(), block.getFriction());
         if (activeScalarCount == 0 && activeRemoteCount == 0) return base;
         MergedScalars sc = scalarsOf(entity);
         if (sc == null || sc.iceSlipResistance() <= 0.0f) return base;
-        if (block.defaultBlockState().is(BlockTags.ICE)) {
+        if (effective.defaultBlockState().is(BlockTags.ICE)) {
             return base + (0.6f - base) * sc.iceSlipResistance();
         }
         return base;

@@ -207,6 +207,10 @@ public final class Mc264Hooks {
         "net/minecraft/client/renderer/entity/layers/EquipmentLayerRenderer";
     public static final String CLS_BLOCK_COLORS = "net/minecraft/client/color/block/BlockColors";
     public static final String CLS_BLOCK_COLLISIONS = "net/minecraft/world/level/BlockCollisions";
+    public static final String CLS_BLOCK_GETTER = "net/minecraft/world/level/BlockGetter";
+    public static final String CLS_BLOCK_LIGHT_ENGINE = "net/minecraft/world/level/lighting/BlockLightEngine";
+    public static final String CLS_ABSTRACT_BOAT = "net/minecraft/world/entity/vehicle/boat/AbstractBoat";
+    public static final String CLS_LEASHABLE = "net/minecraft/world/entity/Leashable";
     public static final String CLS_EXPLOSION_DAMAGE_CALC = "net/minecraft/world/level/ExplosionDamageCalculator";
     public static final String CLS_WITHER_SKULL = "net/minecraft/world/entity/projectile/hurtingprojectile/WitherSkull";
     public static final String CLS_WITHER_BOSS = "net/minecraft/world/entity/boss/wither/WitherBoss";
@@ -970,8 +974,8 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/phys/Vec3;)V",
                 InvokeMatch.first("net/minecraft/world/level/block/Block", "getFriction", "()F"),
                 ENTITY_TRAITS, "getBlockFriction",
-                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/LivingEntity;)F",
-                Arg.THIS),
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/core/BlockPos;)F",
+                Arg.THIS, Arg.aload(2)),
             Hook.redirectInvoke(
                 "travelInWater",
                 "(Lnet/minecraft/world/phys/Vec3;DZD)V",
@@ -1098,6 +1102,12 @@ public final class Mc264Hooks {
                 PICKUP_ANVIL, "onItemEntityInventoryAdd",
                 "(Lnet/minecraft/world/entity/player/Inventory;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/item/ItemEntity;Lnet/minecraft/world/entity/player/Player;)Z",
                 Arg.THIS, Arg.aload(1)),
+            Hook.redirectInvoke(
+                "tick", "()V",
+                InvokeMatch.first("net/minecraft/world/level/block/Block", "getFriction", "()F"),
+                BLOCK_EXTRAS, "getBlockFrictionBelow",
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/Entity;)F",
+                Arg.THIS),
             Hook.tail(
                 "tick", "()V",
                 ENTITY_CONTROL, "onItemEntityTick",
@@ -1867,7 +1877,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/entity/player/Player;)V",
                 XP_ORB_BRIDGE, "onPlayerTouch",
                 "(Lnet/minecraft/world/entity/ExperienceOrb;Lnet/minecraft/world/entity/player/Player;)Z",
-                Arg.THIS, Arg.aload(1))
+                Arg.THIS, Arg.aload(1)),
+            Hook.redirectInvoke(
+                "tick", "()V",
+                InvokeMatch.first("net/minecraft/world/level/block/Block", "getFriction", "()F"),
+                BLOCK_EXTRAS, "getBlockFrictionBelow",
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/Entity;)F",
+                Arg.THIS)
         )),
         Map.entry(CLS_ENTITY, List.of(
             // Record client-predicted hurtClient events (no-op on server levels and dedicated servers).
@@ -1914,7 +1930,32 @@ public final class Mc264Hooks {
                 "getGravity", "()D",
                 ENTITY_CARRIER, "isCarried",
                 "(Lnet/minecraft/world/entity/Entity;)Z",
-                Arg.THIS)
+                Arg.THIS),
+            // Position-aware speed and jump factors for MarrowBlock IMITATE_FRICTION.
+            Hook.redirectInvoke(
+                "getBlockSpeedFactor", "()F",
+                new InvokeMatch("net/minecraft/world/level/block/Block", "getSpeedFactor", "()F", 0),
+                BLOCK_EXTRAS, "getBlockSpeedFactor",
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/Entity;Z)F",
+                Arg.THIS, Arg.iconst(0)),
+            Hook.redirectInvoke(
+                "getBlockSpeedFactor", "()F",
+                new InvokeMatch("net/minecraft/world/level/block/Block", "getSpeedFactor", "()F", 1),
+                BLOCK_EXTRAS, "getBlockSpeedFactor",
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/Entity;Z)F",
+                Arg.THIS, Arg.iconst(1)),
+            Hook.redirectInvoke(
+                "getBlockJumpFactor", "()F",
+                new InvokeMatch("net/minecraft/world/level/block/Block", "getJumpFactor", "()F", 0),
+                BLOCK_EXTRAS, "getBlockJumpFactor",
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/Entity;Z)F",
+                Arg.THIS, Arg.iconst(0)),
+            Hook.redirectInvoke(
+                "getBlockJumpFactor", "()F",
+                new InvokeMatch("net/minecraft/world/level/block/Block", "getJumpFactor", "()F", 1),
+                BLOCK_EXTRAS, "getBlockJumpFactor",
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/Entity;Z)F",
+                Arg.THIS, Arg.iconst(1))
         )),
         Map.entry(CLS_SERVER_ENTITY, List.of(
             Hook.tail(
@@ -2657,6 +2698,60 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/phys/shapes/CollisionContext;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/CollisionGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/AABB;Z)Lnet/minecraft/world/phys/shapes/VoxelShape;",
                 Arg.field(CLS_BLOCK_COLLISIONS, "box", "Lnet/minecraft/world/phys/AABB;"),
                 Arg.field(CLS_BLOCK_COLLISIONS, "onlySuffocatingBlocks", "Z"))
+        )),
+        // Position-aware block light emission for MarrowBlock IMITATE_LIGHT (lock-free on ServerLighting).
+        Map.entry(CLS_BLOCK_LIGHT_ENGINE, List.of(
+            Hook.redirectInvoke(
+                "getEmission",
+                "(JLnet/minecraft/world/level/block/state/BlockState;)I",
+                InvokeMatch.first("net/minecraft/world/level/block/state/BlockState", "getLightEmission", "()I"),
+                BLOCK_EXTRAS, "getBlockLightEmission",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/chunk/LightChunkGetter;J)I",
+                Arg.field(CLS_BLOCK_LIGHT_ENGINE, "chunkSource", "Lnet/minecraft/world/level/chunk/LightChunkGetter;"),
+                Arg.lload(1)),
+            Hook.redirectInvoke(
+                "propagateLightSources",
+                "(Lnet/minecraft/world/level/ChunkPos;)V",
+                InvokeMatch.first("net/minecraft/world/level/chunk/LightChunk", "findBlockLightSources", "(Ljava/util/function/BiConsumer;)V"),
+                BLOCK_EXTRAS, "findBlockLightSources",
+                "(Lnet/minecraft/world/level/chunk/LightChunk;Ljava/util/function/BiConsumer;Lnet/minecraft/world/level/chunk/LightChunkGetter;Lnet/minecraft/world/level/ChunkPos;)V",
+                Arg.field(CLS_BLOCK_LIGHT_ENGINE, "chunkSource", "Lnet/minecraft/world/level/chunk/LightChunkGetter;"),
+                Arg.aload(1)),
+            Hook.redirectInvoke(
+                "lambda$propagateLightSources$0",
+                "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V",
+                InvokeMatch.first("net/minecraft/world/level/block/state/BlockState", "getLightEmission", "()I"),
+                BLOCK_EXTRAS, "getBlockLightEmissionAt",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/chunk/LightChunkGetter;Lnet/minecraft/core/BlockPos;)I",
+                Arg.field(CLS_BLOCK_LIGHT_ENGINE, "chunkSource", "Lnet/minecraft/world/level/chunk/LightChunkGetter;"),
+                Arg.aload(1))
+        )),
+        Map.entry(CLS_BLOCK_GETTER, List.of(
+            Hook.redirectInvoke(
+                "getLightEmission",
+                "(Lnet/minecraft/core/BlockPos;)I",
+                InvokeMatch.first("net/minecraft/world/level/block/state/BlockState", "getLightEmission", "()I"),
+                BLOCK_EXTRAS, "getLightEmission",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)I",
+                Arg.THIS, Arg.aload(1))
+        )),
+        // Position-aware block friction for MarrowBlock IMITATE_FRICTION on boats and leashed entities.
+        Map.entry(CLS_ABSTRACT_BOAT, List.of(
+            Hook.redirectInvoke(
+                "getGroundFriction", "()F",
+                InvokeMatch.first("net/minecraft/world/level/block/Block", "getFriction", "()F"),
+                BLOCK_EXTRAS, "getBlockFrictionAt",
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/BlockPos;)F",
+                Arg.THIS, Arg.aload(12))
+        )),
+        Map.entry(CLS_LEASHABLE, List.of(
+            Hook.redirectInvoke(
+                "angularFriction",
+                "(Lnet/minecraft/world/entity/Entity;)F",
+                InvokeMatch.first("net/minecraft/world/level/block/Block", "getFriction", "()F"),
+                BLOCK_EXTRAS, "getBlockFrictionBelow",
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/Entity;)F",
+                Arg.aload(0))
         )),
         Map.entry(CLS_EXPLOSION_DAMAGE_CALC, List.of(
             Hook.tailFilterReturn(

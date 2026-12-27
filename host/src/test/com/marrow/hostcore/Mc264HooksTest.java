@@ -3715,6 +3715,17 @@ public final class Mc264HooksTest {
             cb.withMethodBody("isInWall", MethodTypeDesc.ofDescriptor("()Z"), pub, c -> c.iconst_0().ireturn());
             cb.withMethodBody("getGravity", MethodTypeDesc.ofDescriptor("()D"), pub | ClassFile.ACC_FINAL,
                 c -> c.dconst_0().dreturn());
+            ClassDesc cdBlock = ClassDesc.ofInternalName("net/minecraft/world/level/block/Block");
+            cb.withMethodBody("getBlockSpeedFactor", MethodTypeDesc.ofDescriptor("()F"), ClassFile.ACC_PROTECTED, c ->
+                c.aconst_null().invokevirtual(cdBlock, "getSpeedFactor", MethodTypeDesc.ofDescriptor("()F"))
+                    .pop()
+                    .aconst_null().invokevirtual(cdBlock, "getSpeedFactor", MethodTypeDesc.ofDescriptor("()F"))
+                    .freturn());
+            cb.withMethodBody("getBlockJumpFactor", MethodTypeDesc.ofDescriptor("()F"), ClassFile.ACC_PROTECTED, c ->
+                c.aconst_null().invokevirtual(cdBlock, "getJumpFactor", MethodTypeDesc.ofDescriptor("()F"))
+                    .pop()
+                    .aconst_null().invokevirtual(cdBlock, "getJumpFactor", MethodTypeDesc.ofDescriptor("()F"))
+                    .freturn());
             cb.withMethodBody("resetFallDistance", MethodTypeDesc.ofDescriptor("()V"), pub, c -> c.return_());
             cb.withMethodBody("checkFallDamage",
                 MethodTypeDesc.ofDescriptor("(ZLnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)V"),
@@ -9788,7 +9799,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 165, "expected 165 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 169, "expected 169 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_NOTE_BLOCK, true), "server targets NoteBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DOOR_BLOCK, true), "server targets DoorBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TRAP_DOOR_BLOCK, true), "server targets TrapDoorBlock");
@@ -9803,13 +9814,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 274,
-            "expected 274 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 278,
+            "expected 278 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 275,
-            "expected 275 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 279,
+            "expected 279 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 276, "expected 276 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 280, "expected 280 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -9873,6 +9884,23 @@ public final class Mc264HooksTest {
             "base client targets BlockCollisions");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_BLOCK_COLLISIONS, true).size() == 2,
             "BlockCollisions has 2 common hooks");
+        for (String imitateCls : List.of(
+            Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE,
+            Mc264Hooks.CLS_BLOCK_GETTER,
+            Mc264Hooks.CLS_ABSTRACT_BOAT,
+            Mc264Hooks.CLS_LEASHABLE
+        )) {
+            check(Mc264Hooks.isTargetClass(imitateCls, true), "server targets " + imitateCls);
+            check(Mc264Hooks.isTargetClass(imitateCls, false, false, false), "base client targets " + imitateCls);
+        }
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE, true).size() == 3,
+            "BlockLightEngine has 3 common hooks");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_BLOCK_GETTER, true).size() == 1,
+            "BlockGetter has 1 common hook");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ABSTRACT_BOAT, true).size() == 1,
+            "AbstractBoat has 1 common hook");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_LEASHABLE, true).size() == 1,
+            "Leashable has 1 common hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MOB, true), "server targets Mob");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_HORSE, true), "server targets AbstractHorse");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PISTON_STRUCTURE_RESOLVER, true), "server targets PistonStructureResolver");
@@ -10097,7 +10125,7 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PALETTED_CONTAINER, false, false, false),
             "base client targets PalettedContainer");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_EXPERIENCE_ORB, true), "server targets ExperienceOrb");
-        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_EXPERIENCE_ORB, true).size() == 4, "ExperienceOrb has 4 hooks");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_EXPERIENCE_ORB, true).size() == 5, "ExperienceOrb has 5 hooks");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_ENTITY_CALLBACKS, true).stream().anyMatch(h ->
             h.methodName().equals("onTrackingStart") && h.targetOwner().equals(Mc264Hooks.XP_ORB_BRIDGE)),
             "EntityCallbacks hooks onTrackingStart for XP_ORB_BRIDGE");
@@ -11098,6 +11126,18 @@ public final class Mc264HooksTest {
                         check(inv.contains(Mc264Hooks.ADAPTER + ".onFogUpdateBuffer"),
                             "patched 26.4.1 FogRenderer.updateBuffer invokes onFogUpdateBuffer: " + inv);
                     }
+                    if (Mc264Hooks.CLS_ITEM_ENTITY.equals(internal) || Mc264Hooks.CLS_EXPERIENCE_ORB.equals(internal)) {
+                        Set<String> tInv = methodInvokes(patched, "tick", "()V");
+                        check(tInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionBelow")
+                                && !tInv.contains("net/minecraft/world/level/block/Block.getFriction"),
+                            "patched 26.4.1 " + internal + ".tick redirects Block.getFriction: " + tInv);
+                    }
+                    if (Mc264Hooks.CLS_LIVING_ENTITY.equals(internal)) {
+                        Set<String> taInv = methodInvokes(patched, "travelInAir", "(Lnet/minecraft/world/phys/Vec3;)V");
+                        check(taInv.contains(Mc264Hooks.ENTITY_TRAITS + ".getBlockFriction")
+                                && !taInv.contains("net/minecraft/world/level/block/Block.getFriction"),
+                            "patched 26.4.1 LivingEntity.travelInAir redirects Block.getFriction: " + taInv);
+                    }
                     if (Mc264Hooks.CLS_ENTITY.equals(internal)) {
                         Set<String> inv = methodInvokes(patched, "startRiding", "(Lnet/minecraft/world/entity/Entity;ZZ)Z");
                         check(inv.contains(Mc264Hooks.ADAPTER + ".canEntityAcceptServerRider")
@@ -11110,6 +11150,45 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "getGravity", "()D")
                                 .contains(Mc264Hooks.ENTITY_CARRIER + ".isCarried"),
                             "patched 26.4.1 Entity.getGravity vetoes via Mc264EntityCarrier.isCarried");
+                        Set<String> spdInv = methodInvokes(patched, "getBlockSpeedFactor", "()F");
+                        check(spdInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockSpeedFactor")
+                                && !spdInv.contains("net/minecraft/world/level/block/Block.getSpeedFactor"),
+                            "patched 26.4.1 Entity.getBlockSpeedFactor redirects both Block.getSpeedFactor calls: " + spdInv);
+                        Set<String> jmpInv = methodInvokes(patched, "getBlockJumpFactor", "()F");
+                        check(jmpInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockJumpFactor")
+                                && !jmpInv.contains("net/minecraft/world/level/block/Block.getJumpFactor"),
+                            "patched 26.4.1 Entity.getBlockJumpFactor redirects both Block.getJumpFactor calls: " + jmpInv);
+                    } else if (Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE.equals(internal)) {
+                        Set<String> emInv = methodInvokes(patched, "getEmission",
+                            "(JLnet/minecraft/world/level/block/state/BlockState;)I");
+                        check(emInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockLightEmission")
+                                && !emInv.contains("net/minecraft/world/level/block/state/BlockState.getLightEmission"),
+                            "patched 26.4.1 BlockLightEngine.getEmission redirects getLightEmission: " + emInv);
+                        Set<String> propInv = methodInvokes(patched, "propagateLightSources",
+                            "(Lnet/minecraft/world/level/ChunkPos;)V");
+                        check(propInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".findBlockLightSources")
+                                && !propInv.contains("net/minecraft/world/level/chunk/LightChunk.findBlockLightSources"),
+                            "patched 26.4.1 BlockLightEngine.propagateLightSources redirects findBlockLightSources: " + propInv);
+                        Set<String> lamInv = methodInvokes(patched, "lambda$propagateLightSources$0",
+                            "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V");
+                        check(lamInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockLightEmissionAt")
+                                && !lamInv.contains("net/minecraft/world/level/block/state/BlockState.getLightEmission"),
+                            "patched 26.4.1 BlockLightEngine.lambda$propagateLightSources$0 redirects getLightEmission: " + lamInv);
+                    } else if (Mc264Hooks.CLS_BLOCK_GETTER.equals(internal)) {
+                        Set<String> bgInv = methodInvokes(patched, "getLightEmission", "(Lnet/minecraft/core/BlockPos;)I");
+                        check(bgInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getLightEmission")
+                                && !bgInv.contains("net/minecraft/world/level/block/state/BlockState.getLightEmission"),
+                            "patched 26.4.1 BlockGetter.getLightEmission redirects getLightEmission: " + bgInv);
+                    } else if (Mc264Hooks.CLS_ABSTRACT_BOAT.equals(internal)) {
+                        Set<String> bInv = methodInvokes(patched, "getGroundFriction", "()F");
+                        check(bInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionAt")
+                                && !bInv.contains("net/minecraft/world/level/block/Block.getFriction"),
+                            "patched 26.4.1 AbstractBoat.getGroundFriction redirects Block.getFriction: " + bInv);
+                    } else if (Mc264Hooks.CLS_LEASHABLE.equals(internal)) {
+                        Set<String> lInv = methodInvokes(patched, "angularFriction", "(Lnet/minecraft/world/entity/Entity;)F");
+                        check(lInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionBelow")
+                                && !lInv.contains("net/minecraft/world/level/block/Block.getFriction"),
+                            "patched 26.4.1 Leashable.angularFriction redirects Block.getFriction: " + lInv);
                     } else if (Mc264Hooks.CLS_ENTITY_TYPE.equals(internal)) {
                         String etCreateDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/EntitySpawnRequest;)Lnet/minecraft/world/entity/Entity;";
                         int hookCalls = 0;
@@ -13673,6 +13752,11 @@ public final class Mc264HooksTest {
                         || Mc264Hooks.CLS_THROWN_ENDERPEARL.equals(internal)
                         || Mc264Hooks.CLS_TELEPORT_RANDOMLY_EFFECT.equals(internal)
                         || Mc264Hooks.CLS_BLOCK_COLLISIONS.equals(internal)
+                        || Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE.equals(internal)
+                        || Mc264Hooks.CLS_BLOCK_GETTER.equals(internal)
+                        || Mc264Hooks.CLS_ABSTRACT_BOAT.equals(internal)
+                        || Mc264Hooks.CLS_LEASHABLE.equals(internal)
+                        || Mc264Hooks.CLS_EXPERIENCE_ORB.equals(internal)
                         || Mc264Hooks.CLS_NODE_EVALUATOR.equals(internal)
                         || Mc264Hooks.CLS_ABSTRACT_THROWN_POTION.equals(internal)
                         || Mc264Hooks.CLS_APPLY_BONUS_COUNT.equals(internal)

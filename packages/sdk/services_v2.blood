@@ -6755,8 +6755,10 @@ pub shareable service WorldWrite {
     fn block_lid_set(dim: i32, x: i32, y: i32, z: i32, open: bool) -> bool
     /// Delegates the `MarrowBlock` behaviors selected by `IMITATE_*` `flags` (pick-block, destroy
     /// progress, outline/interaction/visual shape, collision shape including `> 1.0`-tall blocks,
-    /// empty outline, explosion resistance, redstone, and ghost suffix) at `(dim, x, y, z)` to
-    /// `state_id` (capped by `max_destroy_progress` when `> 0.0`). Pass `flags = 0` or `state_id = 0`
+    /// empty outline, explosion resistance, redstone, ghost suffix, block light emission `0..=15`,
+    /// and friction/speed/jump factors) at `(dim, x, y, z)` to `state_id` (capped by
+    /// `max_destroy_progress` when `> 0.0`). Changing or clearing `IMITATE_LIGHT` runs the light
+    /// engine's `checkBlock` on both server and client. Pass `flags = 0` or `state_id = 0`
     /// (except with `IMITATE_EMPTY_OUTLINE` alone) to clear. Ignores self-imitation and clears
     /// automatically when the block is removed.
     fn set_block_imitate(dim: i32, x: i32, y: i32, z: i32, state_id: u32, max_destroy_progress: f32, flags: u32) -> bool

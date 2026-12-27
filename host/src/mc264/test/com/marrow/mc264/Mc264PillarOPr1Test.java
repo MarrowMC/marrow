@@ -82,7 +82,28 @@ public final class Mc264PillarOPr1Test {
         checkEq(1 << 5, Mc264BlockExtras.IMITATE_EXPLOSION_RESISTANCE, "IMITATE_EXPLOSION_RESISTANCE");
         checkEq(1 << 6, Mc264BlockExtras.IMITATE_REDSTONE, "IMITATE_REDSTONE");
         checkEq(1 << 7, Mc264BlockExtras.IMITATE_CLONE_GHOST_SUFFIX, "IMITATE_CLONE_GHOST_SUFFIX");
-        checkEq(0xFF, Mc264BlockExtras.IMITATE_FLAGS_MASK, "IMITATE_FLAGS_MASK");
+        checkEq(1 << 8, Mc264BlockExtras.IMITATE_LIGHT, "IMITATE_LIGHT");
+        checkEq(1 << 9, Mc264BlockExtras.IMITATE_FRICTION, "IMITATE_FRICTION");
+        checkEq(0x3FF, Mc264BlockExtras.IMITATE_FLAGS_MASK, "IMITATE_FLAGS_MASK");
+
+        // Sanitization guards for IMITATE_FRICTION (non-finite, negative, zero, and out-of-range).
+        check(Mc264BlockExtras.sanitizeFriction(0.98f, 0.6f) == 0.98f, "sanitizeFriction ice");
+        check(Mc264BlockExtras.sanitizeFriction(0.989f, 0.6f) == 0.989f, "sanitizeFriction blue ice");
+        check(Mc264BlockExtras.sanitizeFriction(1.0f, 0.6f) == 1.0f, "sanitizeFriction 1.0");
+        check(Mc264BlockExtras.sanitizeFriction(1.5f, 0.6f) == 1.0f, "sanitizeFriction clamps > 1");
+        check(Mc264BlockExtras.sanitizeFriction(0.0f, 0.6f) == 0.6f, "sanitizeFriction rejects 0");
+        check(Mc264BlockExtras.sanitizeFriction(-0.5f, 0.6f) == 0.6f, "sanitizeFriction rejects negative");
+        check(Mc264BlockExtras.sanitizeFriction(Float.NaN, 0.6f) == 0.6f, "sanitizeFriction rejects NaN");
+        check(Mc264BlockExtras.sanitizeFriction(Float.POSITIVE_INFINITY, 0.6f) == 0.6f, "sanitizeFriction rejects +Inf");
+        check(Mc264BlockExtras.sanitizeFriction(Float.NEGATIVE_INFINITY, 0.6f) == 0.6f, "sanitizeFriction rejects -Inf");
+        check(Mc264BlockExtras.sanitizeMovementFactor(0.4f, 1.0f) == 0.4f, "sanitizeMovementFactor soul sand");
+        check(Mc264BlockExtras.sanitizeMovementFactor(0.0f, 1.0f) == 0.0f, "sanitizeMovementFactor allows 0");
+        check(Mc264BlockExtras.sanitizeMovementFactor(25.0f, 1.0f) == 16.0f, "sanitizeMovementFactor clamps > 16");
+        check(Mc264BlockExtras.sanitizeMovementFactor(-0.1f, 1.0f) == 1.0f, "sanitizeMovementFactor rejects negative");
+        check(Mc264BlockExtras.sanitizeMovementFactor(Float.NaN, 1.0f) == 1.0f, "sanitizeMovementFactor rejects NaN");
+        check(Mc264BlockExtras.sanitizeMovementFactor(Float.POSITIVE_INFINITY, 1.0f) == 1.0f, "sanitizeMovementFactor rejects +Inf");
+        check(!Mc264BlockExtras.hasAnyLightImitates(), "no light imitates initially");
+        check(!Mc264BlockExtras.hasAnyFrictionImitates(), "no friction imitates initially");
 
         checkEq(1 << 19, McntDefs.MBLX_SKIP_SAME_NEIGHBOR, "MBLX_SKIP_SAME_NEIGHBOR");
         checkEq(1 << 20, McntDefs.MBLX_EMPTY_OCCLUSION, "MBLX_EMPTY_OCCLUSION");
@@ -242,6 +263,27 @@ public final class Mc264PillarOPr1Test {
             checkEq(1, Mc264BlockExtras.remoteImitateCount(), "1 remote imitate");
             checkEq(0, Mc264BlockExtras.remoteLargeImitateCount(), "empty outline is not large collision");
             check(!Mc264BlockExtras.hasAnyLargeImitates(), "no large imitates for empty outline");
+            check(!Mc264BlockExtras.hasAnyLightImitates(), "no light imitates for empty outline");
+            check(!Mc264BlockExtras.hasAnyFrictionImitates(), "no friction imitates for empty outline");
+            // Unknown bit 10 is rejected fail-closed by both MBS1_IMITATE_SET and HC_SET_BLOCK_IMITATE.
+            byte[] badFrame = encodeImitateFrame(0, p2, 0, 0.0f, Mc264BlockExtras.IMITATE_EMPTY_OUTLINE | (1 << 10), 3);
+            check(Mc264CollisionPolicy.onClientPayload(null, badFrame), "MBS1 frame parses");
+            checkEq(1, Mc264BlockExtras.remoteImitateCount(), "unknown flag bit ignored in remote MBS1_IMITATE_SET");
+            byte[] badHc = new byte[32];
+            HostCallCodec.putLe32(badHc, 16, 1);
+            HostCallCodec.putLe32(badHc, 24, 1 << 10);
+            byte[] badOut = new byte[1];
+            checkEq(1, Mc264BlockExtras.handleHostCall(null, HostCallCodec.HC_SET_BLOCK_IMITATE, badHc, 32, badOut, 1),
+                "HC_SET_BLOCK_IMITATE returns 1-byte bool for unknown flag");
+            checkEq(0, badOut[0], "HC_SET_BLOCK_IMITATE rejects bit 10");
+            HostCallCodec.putLe32(badHc, 24, Mc264BlockExtras.IMITATE_LIGHT | (1 << 31));
+            checkEq(1, Mc264BlockExtras.handleHostCall(null, HostCallCodec.HC_SET_BLOCK_IMITATE, badHc, 32, badOut, 1),
+                "HC_SET_BLOCK_IMITATE returns 1-byte bool for bit 31");
+            checkEq(0, badOut[0], "HC_SET_BLOCK_IMITATE rejects bit 31");
+            // IMITATE_LIGHT / IMITATE_FRICTION with stateId=0 clears (never inserts).
+            check(Mc264CollisionPolicy.onClientPayload(null,
+                encodeImitateFrame(0, p1, 0, 0.0f, Mc264BlockExtras.IMITATE_LIGHT, 3)), "remote light stateId=0 clears");
+            checkEq(0, Mc264BlockExtras.remoteImitateCount(), "remote imitate cleared by stateId=0 with IMITATE_LIGHT");
             Mc264CollisionPolicy.resetRemoteClient();
             checkEq(0, Mc264BlockExtras.remoteImitateCount(), "remote imitate cleared on disconnect");
             checkEq(0, Mc264BlockExtras.remoteLargeImitateCount(), "remote large imitate count stays 0");
@@ -523,10 +565,138 @@ public final class Mc264PillarOPr1Test {
         private static final double STAND_HEIGHT = 0.9875;
         private static final double EPS = 1.0e-6;
 
+        private static final class StubLightEngine extends net.minecraft.server.level.ThreadedLevelLightEngine {
+            List<BlockPos> checked;
+
+            StubLightEngine() {
+                super(null, null, false, null, null);
+            }
+
+            @Override
+            public void checkBlock(BlockPos pos) {
+                if (checked != null) checked.add(pos.immutable());
+            }
+        }
+
+        private static final class StubChunkCache extends net.minecraft.server.level.ServerChunkCache {
+            StubLightEngine lightEngine;
+
+            StubChunkCache() {
+                super(null, null, null, null, null, null, 0, 0, false, null);
+            }
+
+            @Override
+            public net.minecraft.server.level.ThreadedLevelLightEngine getLightEngine() {
+                return lightEngine;
+            }
+        }
+
+        private static final class StubLevelChunk extends net.minecraft.world.level.chunk.LevelChunk {
+            Level owner;
+            net.minecraft.world.level.ChunkPos cpos;
+
+            StubLevelChunk() {
+                super(null, null);
+            }
+
+            @Override
+            public Level getLevel() {
+                return owner;
+            }
+
+            @Override
+            public net.minecraft.world.level.ChunkPos getPos() {
+                return cpos;
+            }
+
+            @Override
+            public BlockState getBlockState(BlockPos pos) {
+                return owner.getBlockState(pos);
+            }
+        }
+
+        private static final class StubLiving extends net.minecraft.world.entity.decoration.ArmorStand {
+            Level lvl;
+            BlockPos atPos;
+            BlockPos belowPos;
+            boolean grounded;
+
+            StubLiving() {
+                super(null, null);
+            }
+
+            @Override
+            public Level level() {
+                return lvl;
+            }
+
+            @Override
+            public BlockPos blockPosition() {
+                return atPos;
+            }
+
+            @Override
+            public BlockPos getBlockPosBelowThatAffectsMyMovement() {
+                return belowPos;
+            }
+
+            @Override
+            public boolean onGround() {
+                return grounded;
+            }
+
+            @Override
+            public boolean isInLiquid() {
+                return false;
+            }
+        }
+
+        /** Loads one entire package inside a child loader so package-private/protected access stays valid. */
+        private static final class PackagePatchLoader extends ClassLoader {
+            private final String pkgPrefix;
+            private final String patchedName;
+            private final byte[] patchedBytes;
+
+            PackagePatchLoader(ClassLoader parent, String pkgPrefix, String patchedName, byte[] patchedBytes) {
+                super(parent);
+                this.pkgPrefix = pkgPrefix;
+                this.patchedName = patchedName;
+                this.patchedBytes = patchedBytes;
+            }
+
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.startsWith(pkgPrefix)) {
+                    synchronized (getClassLoadingLock(name)) {
+                        Class<?> c = findLoadedClass(name);
+                        if (c == null) {
+                            byte[] bytes;
+                            if (name.equals(patchedName)) {
+                                bytes = patchedBytes;
+                            } else {
+                                String res = name.replace('.', '/') + ".class";
+                                try (InputStream in = getParent().getResourceAsStream(res)) {
+                                    if (in == null) throw new ClassNotFoundException(name);
+                                    bytes = in.readAllBytes();
+                                } catch (IOException ex) {
+                                    throw new ClassNotFoundException(name, ex);
+                                }
+                            }
+                            c = defineClass(name, bytes, 0, bytes.length);
+                        }
+                        if (resolve) resolveClass(c);
+                        return c;
+                    }
+                }
+                return super.loadClass(name, resolve);
+            }
+        }
+
         private static final class StubLevel extends ServerLevel {
             private Map<Long, BlockState> blocks;
             private ResourceKey<Level> dimKey;
             private boolean clientSide;
+            private StubChunkCache chunkCache;
 
             StubLevel() {
                 super(null, null, null, null, null, null, null, false);
@@ -554,6 +724,37 @@ public final class Mc264PillarOPr1Test {
             @Override
             public ResourceKey<Level> dimension() {
                 return dimKey;
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean hasChunk(int chunkX, int chunkZ) {
+                return true;
+            }
+
+            @Override
+            public boolean isInValidBounds(BlockPos pos) {
+                return pos.getY() >= -64 && pos.getY() < 320;
+            }
+
+            @Override
+            public int getMinY() {
+                return -64;
+            }
+
+            @Override
+            public int getHeight() {
+                return 384;
+            }
+
+            @Override
+            public net.minecraft.server.level.ServerChunkCache getChunkSource() {
+                return chunkCache;
+            }
+
+            @Override
+            public net.minecraft.server.MinecraftServer getServer() {
+                return null;
             }
         }
 
@@ -663,6 +864,507 @@ public final class Mc264PillarOPr1Test {
 
         private static void checkNear(double exp, double got, String msg) {
             check(Math.abs(exp - got) <= EPS, msg + ": expected " + exp + " got " + got);
+        }
+
+        private static net.minecraft.world.level.chunk.LightChunkGetter makeLightChunkGetter(StubLevel level) {
+            return new net.minecraft.world.level.chunk.LightChunkGetter() {
+                @Override
+                public net.minecraft.world.level.chunk.LightChunk getChunkForLighting(int cx, int cz) {
+                    return new net.minecraft.world.level.chunk.LightChunk() {
+                        @Override
+                        public void findBlockLightSources(java.util.function.BiConsumer<BlockPos, BlockState> out) {
+                            for (Map.Entry<Long, BlockState> e : level.blocks.entrySet()) {
+                                long pl = e.getKey().longValue();
+                                int bx = BlockPos.getX(pl);
+                                int bz = BlockPos.getZ(pl);
+                                if ((bx >> 4) == cx && (bz >> 4) == cz && e.getValue().getLightEmission() != 0) {
+                                    out.accept(new BlockPos(bx, BlockPos.getY(pl), bz), e.getValue());
+                                }
+                            }
+                        }
+
+                        @Override
+                        public net.minecraft.world.level.lighting.ChunkSkyLightSources getSkyLightSources() {
+                            return null;
+                        }
+
+                        @Override
+                        public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos pos) {
+                            return null;
+                        }
+
+                        @Override
+                        public BlockState getBlockState(BlockPos pos) {
+                            return level.getBlockState(pos);
+                        }
+
+                        @Override
+                        public net.minecraft.world.level.material.FluidState getFluidState(BlockPos pos) {
+                            return net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState();
+                        }
+
+                        @Override
+                        public int getHeight() {
+                            return 384;
+                        }
+
+                        @Override
+                        public int getMinY() {
+                            return -64;
+                        }
+                    };
+                }
+
+                @Override
+                public BlockGetter getLevel() {
+                    return level;
+                }
+            };
+        }
+
+        private static Object newPatchedBlockLightEngine(
+            ClassLoader parent, byte[] rawBle, boolean dedicated, ClassHierarchyResolver resolver,
+            net.minecraft.world.level.chunk.LightChunkGetter getter
+        ) throws Exception {
+            byte[] patched = Mc264Hooks.patchClass(Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE, rawBle, dedicated, resolver);
+            check(patched != null && patched.length > 0, "patched BlockLightEngine (dedicated=" + dedicated + ")");
+            List<VerifyError> errs = ClassFileHooker.verify(patched, resolver);
+            check(errs.isEmpty(), "verified patched BlockLightEngine (dedicated=" + dedicated + "): " + errs);
+            String bin = Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE.replace('/', '.');
+            PackagePatchLoader loader = new PackagePatchLoader(
+                parent, "net.minecraft.world.level.lighting.", bin, patched);
+            Class<?> cls = loader.loadClass(bin);
+            return cls.getConstructor(net.minecraft.world.level.chunk.LightChunkGetter.class).newInstance(getter);
+        }
+
+        private static void testIssue1325ImitateLightAndFriction(
+            Object unsafe, Mc264Adapter adapter, MarrowBlock facade, ClassLoader cl, ClassHierarchyResolver resolver
+        ) throws Exception {
+            Mc264BlockExtras.reset();
+            var alloc = Class.forName("sun.misc.Unsafe").getMethod("allocateInstance", Class.class);
+
+            MarrowBlock brightFacade = adapter.registerBlock(
+                1325, "elev_test:bright_facade",
+                BlockBehaviour.Properties.of().lightLevel(_ -> 15),
+                false, Shapes.block(), Shapes.block());
+            // Custom block with non-finite/out-of-range movement values to verify runtime clamping/fallback.
+            MarrowBlock weirdBlock = adapter.registerBlock(
+                1326, "elev_test:weird_surface",
+                BlockBehaviour.Properties.of().friction(Float.NaN).speedFactor(42.0f).jumpFactor(-2.0f),
+                false, Shapes.block(), Shapes.block());
+
+            BlockState facadeState = facade.defaultBlockState();
+            BlockState brightState = brightFacade.defaultBlockState();
+            BlockState light7 = Blocks.REDSTONE_TORCH.defaultBlockState();
+            BlockState light12 = Blocks.LIGHT.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.LightBlock.LEVEL, 12);
+            BlockState light14 = Blocks.TORCH.defaultBlockState();
+            BlockState light15 = Blocks.REDSTONE_LAMP.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.RedstoneLampBlock.LIT, true);
+            BlockState stone = Blocks.STONE.defaultBlockState();
+            BlockState ice = Blocks.ICE.defaultBlockState();
+            BlockState blueIce = Blocks.BLUE_ICE.defaultBlockState();
+            BlockState slime = Blocks.SLIME_BLOCK.defaultBlockState();
+            BlockState soulSand = Blocks.SOUL_SAND.defaultBlockState();
+            BlockState honey = Blocks.HONEY_BLOCK.defaultBlockState();
+            checkEq(0, facadeState.getLightEmission(), "i1325 facade base light 0");
+            checkEq(15, brightState.getLightEmission(), "i1325 brightFacade base light 15");
+            checkEq(7, light7.getLightEmission(), "i1325 redstone_torch light 7");
+            checkEq(12, light12.getLightEmission(), "i1325 light[level=12] is 12");
+            checkEq(14, light14.getLightEmission(), "i1325 torch light 14");
+            checkEq(15, light15.getLightEmission(), "i1325 lit redstone_lamp light 15");
+
+            ResourceKey<Level> customDimKey = ResourceKey.create(
+                net.minecraft.core.registries.Registries.DIMENSION,
+                net.minecraft.resources.Identifier.parse("elev_test:pocket"));
+            int customDimId = Mc264WorldIdentity.dimensionId(customDimKey);
+
+            StubLevel srvLvl = makeLevel(unsafe, Level.OVERWORLD, false);
+            srvLvl.blocks.clear();
+            StubLightEngine srvLe = (StubLightEngine) alloc.invoke(unsafe, StubLightEngine.class);
+            srvLe.checked = new ArrayList<>();
+            StubChunkCache srvCc = (StubChunkCache) alloc.invoke(unsafe, StubChunkCache.class);
+            srvCc.lightEngine = srvLe;
+            srvLvl.chunkCache = srvCc;
+
+            StubLevel netherLvl = makeLevel(unsafe, Level.NETHER, false);
+            netherLvl.blocks.clear();
+            StubLevel customLvl = makeLevel(unsafe, customDimKey, false);
+            customLvl.blocks.clear();
+            StubLevel cliLvl = makeLevel(unsafe, Level.OVERWORLD, true);
+            cliLvl.blocks.clear();
+
+            List<String> clientChecks = new ArrayList<>();
+            Mc264BlockOps.setClientLookup(new Mc264BlockOps.ClientLookup() {
+                @Override public Level levelForDim(int dim) { return dim == 0 ? cliLvl : null; }
+                @Override public net.minecraft.world.entity.player.Player localPlayer() { return null; }
+                @Override public boolean isClientThread() { return true; }
+                @Override public void scheduleLightCheck(int dim, long posLong, boolean afterQueuedLight) {
+                    clientChecks.add(dim + ":" + posLong + ":" + afterQueuedLight);
+                }
+            });
+
+            // 1. Two instances of the SAME MarrowBlock in chunk (0, 0) emitting light 7 and 12.
+            BlockPos posA = new BlockPos(2, 70, 2);
+            BlockPos posB = new BlockPos(12, 70, 12);
+            BlockPos posBright = new BlockPos(2, 70, 12);
+            srvLvl.put(posA, facadeState);
+            srvLvl.put(posB, facadeState);
+            srvLvl.put(posBright, brightState);
+            netherLvl.put(posA, facadeState);
+            customLvl.put(posA, facadeState);
+            cliLvl.put(posA, facadeState);
+            cliLvl.put(posB, facadeState);
+
+            byte[] rawBle;
+            try (InputStream in = cl.getResourceAsStream(Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE + ".class")) {
+                check(in != null, "BlockLightEngine.class present");
+                rawBle = in.readAllBytes();
+            }
+            var srvGetter = makeLightChunkGetter(srvLvl);
+            var cliGetter = makeLightChunkGetter(cliLvl);
+            Object ble = newPatchedBlockLightEngine(cl, rawBle, true, resolver, srvGetter);
+            Class<?> bleCls = ble.getClass();
+            var mUpdateSec = bleCls.getMethod("updateSectionStatus", net.minecraft.core.SectionPos.class, boolean.class);
+            var mSetEnabled = bleCls.getMethod("setLightEnabled", net.minecraft.world.level.ChunkPos.class, boolean.class);
+            var mCheckBlock = bleCls.getMethod("checkBlock", BlockPos.class);
+            var mRun = bleCls.getMethod("runLightUpdates");
+            var mGetVal = bleCls.getMethod("getLightValue", BlockPos.class);
+
+            net.minecraft.world.level.ChunkPos cp0 = new net.minecraft.world.level.ChunkPos(0, 0);
+            mUpdateSec.invoke(ble, net.minecraft.core.SectionPos.of(0, 4, 0), false);
+            mSetEnabled.invoke(ble, cp0, true);
+            mRun.invoke(ble);
+
+            // Reject unknown flag bits, accept IMITATE_LIGHT.
+            check(!setImitate(adapter, 0, posA, Block.getId(light7), 1 << 10, 1), "i1325 reject bit 10");
+            check(!Mc264BlockExtras.hasAnyLightImitates(), "i1325 still no light imitates");
+            check(setImitate(adapter, 0, posA, Block.getId(light7), Mc264BlockExtras.IMITATE_LIGHT, 1),
+                "i1325 set posA light 7");
+            check(setImitate(adapter, 0, posB, Block.getId(light12), Mc264BlockExtras.IMITATE_LIGHT, 1),
+                "i1325 set posB light 12");
+            check(setImitate(adapter, 0, posBright, Block.getId(stone), Mc264BlockExtras.IMITATE_LIGHT, 2),
+                "i1325 set posBright stone (0)");
+            check(Mc264BlockExtras.hasAnyLightImitates(), "i1325 hasAnyLightImitates true");
+            checkEq(3, Mc264BlockExtras.lightImitateCount(), "i1325 lightImitateCount 3");
+            check(!Mc264BlockExtras.hasAnyFrictionImitates(), "i1325 IMITATE_LIGHT does not set friction flag");
+            // Dedicated-server adapter does not invoke client lookup.
+            checkEq(0, clientChecks.size(), "i1325 dedicated adapter skips client light lookup");
+
+            // Direct hook checks: dimension isolation, custom dim, non-MarrowBlock, self-imitation.
+            checkEq(7, Mc264BlockExtras.getLightEmission(facadeState, srvLvl, posA), "i1325 getLightEmission posA=7");
+            checkEq(12, Mc264BlockExtras.getLightEmission(facadeState, srvLvl, posB), "i1325 getLightEmission posB=12");
+            checkEq(0, Mc264BlockExtras.getLightEmission(brightState, srvLvl, posBright), "i1325 bright->stone=0");
+            checkEq(0, Mc264BlockExtras.getLightEmission(facadeState, netherLvl, posA), "i1325 nether isolated");
+            checkEq(0, Mc264BlockExtras.getLightEmission(facadeState, customLvl, posA), "i1325 custom dim isolated");
+            checkEq(0, Mc264BlockExtras.getLightEmission(stone, srvLvl, posA), "i1325 vanilla stone unaffected");
+            check(setImitate(adapter, customDimId, posA, Block.getId(light14), Mc264BlockExtras.IMITATE_LIGHT, 1),
+                "i1325 set custom dim light 14");
+            checkEq(14, Mc264BlockExtras.getLightEmission(facadeState, customLvl, posA), "i1325 custom dim=14");
+            checkEq(14, Mc264BlockExtras.getLightEmission(facadeState, customLvl, posA), "i1325 custom dim cached=14");
+            // Self-imitation falls back to own base emission.
+            BlockPos posSelf = new BlockPos(6, 70, 6);
+            check(setImitate(adapter, 0, posSelf, Block.getId(brightState), Mc264BlockExtras.IMITATE_LIGHT, 1),
+                "i1325 set self imitate");
+            checkEq(15, Mc264BlockExtras.getLightEmission(brightState, srvLvl, posSelf), "i1325 self imitate ignored");
+            check(setImitate(adapter, 0, posSelf, 0, 0, 1), "i1325 clear self imitate");
+
+            // Real patched BlockLightEngine.checkBlock + runLightUpdates (posA=7, posB=12, posBright=0).
+            mCheckBlock.invoke(ble, posA);
+            mCheckBlock.invoke(ble, posB);
+            mCheckBlock.invoke(ble, posBright);
+            mRun.invoke(ble);
+            checkEq(7, ((Integer) mGetVal.invoke(ble, posA)).intValue(), "i1325 BLE posA == 7");
+            checkEq(6, ((Integer) mGetVal.invoke(ble, posA.above())).intValue(), "i1325 BLE posA.above == 6");
+            checkEq(12, ((Integer) mGetVal.invoke(ble, posB)).intValue(), "i1325 BLE posB == 12");
+            checkEq(11, ((Integer) mGetVal.invoke(ble, posB.above())).intValue(), "i1325 BLE posB.above == 11");
+            checkEq(0, ((Integer) mGetVal.invoke(ble, posBright)).intValue(), "i1325 BLE posBright->stone == 0");
+
+            // Update posA 7 -> 15 -> 0 (clear) and verify decrease propagation.
+            check(setImitate(adapter, 0, posA, Block.getId(light15), Mc264BlockExtras.IMITATE_LIGHT, 1),
+                "i1325 posA -> 15");
+            mCheckBlock.invoke(ble, posA);
+            mRun.invoke(ble);
+            checkEq(15, ((Integer) mGetVal.invoke(ble, posA)).intValue(), "i1325 BLE posA == 15");
+            checkEq(14, ((Integer) mGetVal.invoke(ble, posA.above())).intValue(), "i1325 BLE posA.above == 14");
+            check(setImitate(adapter, 0, posA, 0, 0, 1), "i1325 clear posA");
+            mCheckBlock.invoke(ble, posA);
+            mRun.invoke(ble);
+            checkEq(0, ((Integer) mGetVal.invoke(ble, posA)).intValue(), "i1325 BLE posA cleared == 0");
+            checkEq(0, ((Integer) mGetVal.invoke(ble, posA.above())).intValue(), "i1325 BLE posA.above cleared == 0");
+            // posB (12) is 20 Manhattan blocks away, still 12.
+            checkEq(12, ((Integer) mGetVal.invoke(ble, posB)).intValue(), "i1325 BLE posB still 12");
+
+            // 2. Real patched BlockLightEngine.propagateLightSources (chunk relight) seeds base-0 posB (12)
+            //    and suppresses base-15 posBright (imitating stone 0).
+            Object bleRelight = newPatchedBlockLightEngine(cl, rawBle, true, resolver, srvGetter);
+            Class<?> brCls = bleRelight.getClass();
+            brCls.getMethod("updateSectionStatus", net.minecraft.core.SectionPos.class, boolean.class)
+                .invoke(bleRelight, net.minecraft.core.SectionPos.of(0, 4, 0), false);
+            brCls.getMethod("propagateLightSources", net.minecraft.world.level.ChunkPos.class)
+                .invoke(bleRelight, cp0);
+            brCls.getMethod("runLightUpdates").invoke(bleRelight);
+            var brGet = brCls.getMethod("getLightValue", BlockPos.class);
+            checkEq(12, ((Integer) brGet.invoke(bleRelight, posB)).intValue(), "i1325 relight seeds posB=12");
+            checkEq(11, ((Integer) brGet.invoke(bleRelight, posB.above())).intValue(), "i1325 relight posB.above=11");
+            checkEq(0, ((Integer) brGet.invoke(bleRelight, posBright)).intValue(), "i1325 relight suppresses posBright=0");
+            // Also verify brightFacade imitating light 7 relights to 7 (not 15).
+            check(setImitate(adapter, 0, posBright, Block.getId(light7), Mc264BlockExtras.IMITATE_LIGHT, 2),
+                "i1325 posBright -> 7");
+            Object bleRelight7 = newPatchedBlockLightEngine(cl, rawBle, true, resolver, srvGetter);
+            Class<?> br7Cls = bleRelight7.getClass();
+            br7Cls.getMethod("updateSectionStatus", net.minecraft.core.SectionPos.class, boolean.class)
+                .invoke(bleRelight7, net.minecraft.core.SectionPos.of(0, 4, 0), false);
+            br7Cls.getMethod("propagateLightSources", net.minecraft.world.level.ChunkPos.class)
+                .invoke(bleRelight7, cp0);
+            br7Cls.getMethod("runLightUpdates").invoke(bleRelight7);
+            checkEq(7, ((Integer) br7Cls.getMethod("getLightValue", BlockPos.class).invoke(bleRelight7, posBright)).intValue(),
+                "i1325 relight posBright=7 (not 15)");
+
+            // 3. onChunkLoaded, onBlockChanged, and clearImitate(level, dim, pos) trigger checkBlock.
+            StubLevelChunk srvChunk = (StubLevelChunk) alloc.invoke(unsafe, StubLevelChunk.class);
+            srvChunk.owner = srvLvl;
+            srvChunk.cpos = cp0;
+            srvLe.checked.clear();
+            Mc264BlockExtras.onChunkLoaded(srvChunk);
+            check(srvLe.checked.contains(posB) && srvLe.checked.contains(posBright),
+                "i1325 onChunkLoaded queues checkBlock for active IMITATE_LIGHT positions");
+
+            // Placing/updating MarrowBlock at posB triggers checkBlock without clearing.
+            srvLe.checked.clear();
+            Mc264BlockExtras.onBlockChanged(srvChunk, posB);
+            checkEq(1, srvLe.checked.size(), "i1325 onBlockChanged on MarrowBlock checks light");
+            checkEq(12, Mc264BlockExtras.getLightEmission(facadeState, srvLvl, posB), "i1325 posB kept");
+
+            // Replacing MarrowBlock with stone (e.g. set_block_flags without UPDATE_NEIGHBORS) clears & checks light.
+            srvLvl.put(posB, stone);
+            srvLe.checked.clear();
+            Mc264BlockExtras.onBlockChanged(srvChunk, posB);
+            checkEq(1, srvLe.checked.size(), "i1325 onBlockChanged to stone checks light");
+            checkEq(0, Mc264BlockExtras.getLightEmission(facadeState, srvLvl, posB), "i1325 posB cleared on replace");
+            srvLvl.put(posB, facadeState);
+
+            // Block break via clearImitate(level, dim, pos) triggers checkBlock and restores base 15.
+            srvLe.checked.clear();
+            Mc264BlockExtras.clearImitate(srvLvl, 0, posBright);
+            check(srvLe.checked.contains(posBright), "i1325 clearImitate calls checkBlock");
+            checkEq(15, Mc264BlockExtras.getLightEmission(brightState, srvLvl, posBright), "i1325 posBright restored to 15");
+
+            // 4. Server vs remote-client MBS1_IMITATE_SET isolation + client checkBlock notifications.
+            clientChecks.clear();
+            check(setImitate(adapter, 0, posA, Block.getId(light14), Mc264BlockExtras.IMITATE_LIGHT, 1),
+                "i1325 server posA=14");
+            // Remote client receives IMITATE_LIGHT=7 at posA (different from server's 14).
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                encodeImitateFrame(0, posA.asLong(), Block.getId(light7), 0.0f, Mc264BlockExtras.IMITATE_LIGHT, 5)),
+                "i1325 remote MBS1 posA=7");
+            checkEq(1, clientChecks.size(), "i1325 remote MBS1 schedules client checkBlock");
+            check(clientChecks.get(0).equals("0:" + posA.asLong() + ":false"), "i1325 remote checkBlock immediate");
+            // Same block & same emission is a no-op for checkBlock.
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                encodeImitateFrame(0, posA.asLong(), Block.getId(light7), 0.0f,
+                    Mc264BlockExtras.IMITATE_LIGHT | Mc264BlockExtras.IMITATE_SHAPE, 5)),
+                "i1325 remote MBS1 same light");
+            checkEq(1, clientChecks.size(), "i1325 remote unchanged light skips redundant checkBlock");
+            // Changing emission triggers checkBlock.
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                encodeImitateFrame(0, posA.asLong(), Block.getId(light12), 0.0f, Mc264BlockExtras.IMITATE_LIGHT, 5)),
+                "i1325 remote MBS1 posA=12");
+            checkEq(2, clientChecks.size(), "i1325 remote changed light schedules checkBlock");
+            // Server sees 14, remote client sees 12 (and client-patched BlockLightEngine sees 12).
+            checkEq(14, Mc264BlockExtras.getBlockLightEmission(facadeState, srvGetter, posA.asLong()),
+                "i1325 server still 14");
+            checkEq(12, Mc264BlockExtras.getBlockLightEmission(facadeState, cliGetter, posA.asLong()),
+                "i1325 remote client sees 12");
+            Object cliBle = newPatchedBlockLightEngine(cl, rawBle, false, resolver, cliGetter);
+            Class<?> cbCls = cliBle.getClass();
+            cbCls.getMethod("updateSectionStatus", net.minecraft.core.SectionPos.class, boolean.class)
+                .invoke(cliBle, net.minecraft.core.SectionPos.of(0, 4, 0), false);
+            cbCls.getMethod("setLightEnabled", net.minecraft.world.level.ChunkPos.class, boolean.class)
+                .invoke(cliBle, cp0, true);
+            cbCls.getMethod("checkBlock", BlockPos.class).invoke(cliBle, posA);
+            cbCls.getMethod("runLightUpdates").invoke(cliBle);
+            checkEq(12, ((Integer) cbCls.getMethod("getLightValue", BlockPos.class).invoke(cliBle, posA)).intValue(),
+                "i1325 client BLE posA == 12");
+            // Client chunk load schedules deferred (afterQueuedLight=true) checkBlock.
+            StubLevelChunk cliChunk = (StubLevelChunk) alloc.invoke(unsafe, StubLevelChunk.class);
+            cliChunk.owner = cliLvl;
+            cliChunk.cpos = cp0;
+            clientChecks.clear();
+            Mc264BlockExtras.onChunkLoaded(cliChunk);
+            checkEq(1, clientChecks.size(), "i1325 client onChunkLoaded schedules check");
+            check(clientChecks.get(0).equals("0:" + posA.asLong() + ":true"), "i1325 client onChunkLoaded deferred");
+            // Remote MBS1_CLEAR_SLOT clears slot 5 and schedules client checkBlock.
+            clientChecks.clear();
+            check(Mc264CollisionPolicy.onClientPayload(adapter, Mc264CollisionPolicy.encodeClearSlot(5)),
+                "i1325 remote clear slot 5");
+            checkEq(0, Mc264BlockExtras.remoteLightImitateCount(), "i1325 remote light count 0 after clear slot");
+            checkEq(1, clientChecks.size(), "i1325 remote clear slot schedules checkBlock");
+            // Remote with only a non-light entry does NOT leak server's light entry at posA.
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                encodeImitateFrame(0, posB.asLong(), Block.getId(stone), 0.0f, Mc264BlockExtras.IMITATE_SHAPE, 5)),
+                "i1325 remote shape-only entry");
+            checkEq(0, Mc264BlockExtras.getBlockLightEmission(facadeState, cliGetter, posA.asLong()),
+                "i1325 remote client does not leak server light table");
+            Mc264CollisionPolicy.resetRemoteClient();
+            Mc264BlockExtras.clearImitatesBySlot(adapter, 1);
+            checkEq(0, Mc264BlockExtras.lightImitateCount(), "i1325 server light count 0 after slot clear");
+            check(!Mc264BlockExtras.hasAnyLightImitates(), "i1325 hasAnyLightImitates false after clear");
+
+            // 5. Concurrent lock-free reader smoke test (ServerLighting thread vs writer).
+            java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean(false);
+            java.util.concurrent.atomic.AtomicReference<Throwable> err = new java.util.concurrent.atomic.AtomicReference<>();
+            Thread reader = new Thread(() -> {
+                try {
+                    while (!stop.get()) {
+                        int v = Mc264BlockExtras.getBlockLightEmission(facadeState, srvGetter, posA.asLong());
+                        if (v != 0 && v != 7 && v != 12) {
+                            throw new AssertionError("unexpected concurrent emission: " + v);
+                        }
+                    }
+                } catch (Throwable t) {
+                    err.set(t);
+                }
+            }, "i1325-light-reader");
+            reader.start();
+            try {
+                for (int i = 0; i < 200; i++) {
+                    int mod = i % 3;
+                    if (mod == 0) setImitate(adapter, 0, posA, Block.getId(light7), Mc264BlockExtras.IMITATE_LIGHT, 1);
+                    else if (mod == 1) setImitate(adapter, 0, posA, Block.getId(light12), Mc264BlockExtras.IMITATE_LIGHT, 1);
+                    else setImitate(adapter, 0, posA, 0, 0, 1);
+                }
+            } finally {
+                stop.set(true);
+                reader.join(5000);
+            }
+            check(err.get() == null, "i1325 concurrent light reader clean: " + err.get());
+            Mc264BlockExtras.reset();
+
+            // 6. IMITATE_FRICTION: friction, speedFactor, jumpFactor, self-imitation, clamping, and real patched
+            //    Leashable.angularFriction + AbstractBoat.getGroundFriction.
+            BlockPos floorIce = new BlockPos(4, 63, 4);
+            BlockPos floorStone = new BlockPos(5, 63, 4);
+            BlockPos insidePos = new BlockPos(4, 64, 4);
+            srvLvl.put(floorIce, facadeState);
+            srvLvl.put(floorStone, stone);
+            srvLvl.put(insidePos, facadeState);
+            cliLvl.put(floorIce, facadeState);
+
+            StubLiving ent = (StubLiving) alloc.invoke(unsafe, StubLiving.class);
+            ent.lvl = srvLvl;
+            ent.atPos = insidePos;
+            ent.belowPos = floorIce;
+            ent.grounded = true;
+
+            // IMITATE_LIGHT alone does not affect friction.
+            check(setImitate(adapter, 0, floorIce, Block.getId(ice), Mc264BlockExtras.IMITATE_LIGHT, 1),
+                "i1325 ice light-only");
+            check(!Mc264BlockExtras.hasAnyFrictionImitates(), "i1325 no friction imitates yet");
+            checkNear(0.6f, Mc264BlockExtras.getBlockFrictionBelow(facade, ent), "i1325 light-only keeps 0.6 friction");
+
+            // ICE (0.98), BLUE_ICE (0.989), SLIME_BLOCK (0.8).
+            check(setImitate(adapter, 0, floorIce, Block.getId(ice), Mc264BlockExtras.IMITATE_FRICTION, 1),
+                "i1325 floorIce -> ice");
+            check(Mc264BlockExtras.hasAnyFrictionImitates(), "i1325 hasAnyFrictionImitates true");
+            check(!Mc264BlockExtras.hasAnyLightImitates(), "i1325 replacing light with friction clears light flag");
+            checkEq(1, Mc264BlockExtras.frictionImitateCount(), "i1325 friction count 1");
+            checkNear(0.98f, Mc264BlockExtras.getBlockFrictionBelow(facade, ent), "i1325 ice friction below");
+            checkNear(0.98f, Mc264BlockExtras.getBlockFrictionAt(facade, ent, floorIce), "i1325 ice friction at");
+            checkNear(0.98f, Mc264EntityTraits.getBlockFriction(facade, ent, floorIce), "i1325 LivingEntity ice friction");
+            checkNear(0.6f, Mc264BlockExtras.getBlockFrictionBelow(Blocks.STONE, ent), "i1325 vanilla stone ignores friction");
+            checkNear(0.6f, Mc264BlockExtras.getBlockFrictionAt(facade, ent, floorStone), "i1325 unrelated pos stays 0.6");
+
+            // Real patched Leashable.angularFriction(Entity).
+            byte[] rawLeash;
+            try (InputStream in = cl.getResourceAsStream(Mc264Hooks.CLS_LEASHABLE + ".class")) {
+                check(in != null, "Leashable.class present");
+                rawLeash = in.readAllBytes();
+            }
+            byte[] patchedLeash = Mc264Hooks.patchClass(Mc264Hooks.CLS_LEASHABLE, rawLeash, true, resolver);
+            check(ClassFileHooker.verify(patchedLeash, resolver).isEmpty(), "i1325 verified patched Leashable");
+            String leashBin = Mc264Hooks.CLS_LEASHABLE.replace('/', '.');
+            Class<?> leashCls = new SingleClassLoader(cl, leashBin, patchedLeash).loadClass(leashBin);
+            float angFric = ((Float) leashCls.getMethod("angularFriction", net.minecraft.world.entity.Entity.class)
+                .invoke(null, ent)).floatValue();
+            checkNear(0.98f * 0.91f, angFric, "i1325 patched Leashable.angularFriction on ice facade");
+
+            // BLUE_ICE (0.989) + real patched AbstractBoat.getGroundFriction() straddling floorIce and floorStone.
+            check(setImitate(adapter, 0, floorIce, Block.getId(blueIce), Mc264BlockExtras.IMITATE_FRICTION, 1),
+                "i1325 floorIce -> blue_ice");
+            checkNear(0.989f, Mc264BlockExtras.getBlockFrictionBelow(facade, ent), "i1325 blue_ice friction");
+            byte[] rawBoat;
+            try (InputStream in = cl.getResourceAsStream(Mc264Hooks.CLS_ABSTRACT_BOAT + ".class")) {
+                check(in != null, "AbstractBoat.class present");
+                rawBoat = in.readAllBytes();
+            }
+            byte[] patchedBoat = Mc264Hooks.patchClass(Mc264Hooks.CLS_ABSTRACT_BOAT, rawBoat, true, resolver);
+            check(ClassFileHooker.verify(patchedBoat, resolver).isEmpty(), "i1325 verified patched AbstractBoat");
+            String boatAbsBin = Mc264Hooks.CLS_ABSTRACT_BOAT.replace('/', '.');
+            PackagePatchLoader boatLoader = new PackagePatchLoader(
+                cl, "net.minecraft.world.entity.vehicle.boat.", boatAbsBin, patchedBoat);
+            Class<?> boatCls = boatLoader.loadClass("net.minecraft.world.entity.vehicle.boat.Boat");
+            Object boat = alloc.invoke(unsafe, boatCls);
+            Field fLevel = net.minecraft.world.entity.Entity.class.getDeclaredField("level");
+            fLevel.setAccessible(true);
+            fLevel.set(boat, srvLvl);
+            Field fBb = net.minecraft.world.entity.Entity.class.getDeclaredField("bb");
+            fBb.setAccessible(true);
+            fBb.set(boat, new AABB(4.2, 64.0, 4.2, 5.8, 64.5, 4.8));
+            float boatFric = ((Float) boatCls.getMethod("getGroundFriction").invoke(boat)).floatValue();
+            checkNear((0.989f + 0.6f) * 0.5f, boatFric, "i1325 patched AbstractBoat straddling blue_ice facade + stone");
+
+            // SLIME_BLOCK, SOUL_SAND (speed 0.4), HONEY_BLOCK (speed 0.4, jump 0.5) at both blockPosition and below.
+            check(setImitate(adapter, 0, floorIce, Block.getId(slime), Mc264BlockExtras.IMITATE_FRICTION, 1),
+                "i1325 floorIce -> slime");
+            checkNear(0.8f, Mc264BlockExtras.getBlockFrictionBelow(facade, ent), "i1325 slime friction");
+            check(setImitate(adapter, 0, floorIce, Block.getId(soulSand), Mc264BlockExtras.IMITATE_FRICTION, 1),
+                "i1325 floorIce -> soul_sand");
+            checkNear(0.4f, Mc264BlockExtras.getBlockSpeedFactor(facade, ent, true), "i1325 soul_sand speed below");
+            checkNear(1.0f, Mc264BlockExtras.getBlockSpeedFactor(facade, ent, false), "i1325 insidePos still 1.0");
+            check(setImitate(adapter, 0, insidePos, Block.getId(honey), Mc264BlockExtras.IMITATE_FRICTION, 1),
+                "i1325 insidePos -> honey");
+            checkNear(0.4f, Mc264BlockExtras.getBlockSpeedFactor(facade, ent, false), "i1325 honey speed at blockPos");
+            checkNear(0.5f, Mc264BlockExtras.getBlockJumpFactor(facade, ent, false), "i1325 honey jump at blockPos");
+            checkNear(1.0f, Mc264BlockExtras.getBlockJumpFactor(facade, ent, true), "i1325 soul_sand jump below 1.0");
+            check(setImitate(adapter, 0, floorIce, Block.getId(honey), Mc264BlockExtras.IMITATE_FRICTION, 1),
+                "i1325 floorIce -> honey");
+            checkNear(0.5f, Mc264BlockExtras.getBlockJumpFactor(facade, ent, true), "i1325 honey jump below");
+
+            // Non-finite / out-of-range block properties are sanitized cleanly.
+            check(setImitate(adapter, 0, floorIce, Block.getId(weirdBlock.defaultBlockState()),
+                Mc264BlockExtras.IMITATE_FRICTION, 1), "i1325 floorIce -> weird");
+            checkNear(0.6f, Mc264BlockExtras.getBlockFrictionBelow(facade, ent), "i1325 NaN friction falls back to 0.6");
+            checkNear(16.0f, Mc264BlockExtras.getBlockSpeedFactor(facade, ent, true), "i1325 speed 42 clamps to 16");
+            checkNear(1.0f, Mc264BlockExtras.getBlockJumpFactor(facade, ent, true), "i1325 jump -2 falls back to 1.0");
+
+            // Self-imitation ignored.
+            check(setImitate(adapter, 0, floorIce, Block.getId(facadeState), Mc264BlockExtras.IMITATE_FRICTION, 1),
+                "i1325 floorIce -> self");
+            check(Mc264BlockExtras.resolveImitateFrictionBlock(facade, ent, floorIce) == facade,
+                "i1325 self friction returns self");
+
+            // Remote client IMITATE_FRICTION sync + isolation + resetRemoteClient.
+            StubLiving cliEnt = (StubLiving) alloc.invoke(unsafe, StubLiving.class);
+            cliEnt.lvl = cliLvl;
+            cliEnt.atPos = insidePos;
+            cliEnt.belowPos = floorIce;
+            cliEnt.grounded = true;
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                encodeImitateFrame(0, floorIce.asLong(), Block.getId(blueIce), 0.0f, Mc264BlockExtras.IMITATE_FRICTION, 7)),
+                "i1325 remote blue_ice friction");
+            checkEq(1, Mc264BlockExtras.remoteFrictionImitateCount(), "i1325 remote friction count 1");
+            checkNear(0.989f, Mc264BlockExtras.getBlockFrictionBelow(facade, cliEnt), "i1325 remote client blue_ice");
+            checkNear(0.6f, Mc264BlockExtras.getBlockFrictionBelow(facade, ent), "i1325 server unaffected by remote");
+            Mc264CollisionPolicy.resetRemoteClient();
+            checkEq(0, Mc264BlockExtras.remoteFrictionImitateCount(), "i1325 remote friction cleared on disconnect");
+
+            Mc264BlockExtras.reset();
+            checkEq(0, Mc264BlockExtras.frictionImitateCount(), "i1325 friction count 0 after reset");
+            checkEq(0, Mc264BlockExtras.lightImitateCount(), "i1325 light count 0 after reset");
+            check(!Mc264BlockExtras.hasAnyFrictionImitates(), "i1325 no friction imitates after reset");
+            check(!Mc264BlockExtras.hasAnyLightImitates(), "i1325 no light imitates after reset");
+            Mc264BlockOps.setClientLookup(null);
         }
 
         private static boolean setImitate(
@@ -1048,7 +1750,11 @@ public final class Mc264PillarOPr1Test {
                 Mc264CollisionPolicy.resetRemoteClient();
                 check(!facadeState.getCollisionShape(clientLevel, facadePos, CollisionContext.empty()).isEmpty(),
                     "remote client restored to solid after disconnect");
+
+                // --- Issue #1325: IMITATE_LIGHT and IMITATE_FRICTION ---
+                testIssue1325ImitateLightAndFriction(unsafe, adapter, facade, cl, resolver);
             } finally {
+                Mc264BlockOps.setClientLookup(null);
                 Mc264BlockExtras.reset();
                 rt.shutdown();
                 try (Stream<Path> walk = Files.walk(tmpDir)) {

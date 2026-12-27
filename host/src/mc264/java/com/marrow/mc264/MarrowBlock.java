@@ -1809,7 +1809,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         boolean hadEmittedRedstone = runtime.setEmittedRedstoneSided(dim, x, y, z, 0L) != 0L;
         runtime.setEmittedComparator(dim, x, y, z, 0);
         runtime.setPosMiningOverride(dim, x, y, z, null);
-        Mc264BlockExtras.clearImitate(dim, pos);
+        Mc264BlockExtras.clearImitate(level, dim, pos);
         Mc264CollisionPolicy.clearPos(level, dim, pos);
         Mc264Adapter.onMarrowBlockRemoved(level, pos);
         if (runtime.isWorldReadActive()) {
@@ -1890,7 +1890,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
                 level.updateNeighbourForOutputSignal(pos, this);
             }
             runtime.setPosMiningOverride(dim, pos.getX(), pos.getY(), pos.getZ(), null);
-            Mc264BlockExtras.clearImitate(dim, pos);
+            Mc264BlockExtras.clearImitate(level, dim, pos);
             Mc264CollisionPolicy.clearPos(level, dim, pos);
             Mc264Adapter.onMarrowBlockRemoved(level, pos);
             if (runtime.isWorldReadActive()) {

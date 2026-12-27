@@ -7,7 +7,9 @@ test "block_policy_codecs_flags_and_simhost" {
     assert IMITATE_EXPLOSION_RESISTANCE == (1u32 << 5u32)
     assert IMITATE_REDSTONE == (1u32 << 6u32)
     assert IMITATE_CLONE_GHOST_SUFFIX == (1u32 << 7u32)
-    assert IMITATE_FLAGS_MASK == 0xFFu32
+    assert IMITATE_LIGHT == (1u32 << 8u32)
+    assert IMITATE_FRICTION == (1u32 << 9u32)
+    assert IMITATE_FLAGS_MASK == 0x3FFu32
     assert ED_FLAG_PISTON_IGNORE == (1u32 << 14u32)
 
     let r_name: CollisionRule = collision_rule_keyed(COLL_MATCH_PLAYER_NAME_HASH, false, 0u64, std.hash.xxh64("Steve", 0u64))
@@ -57,7 +59,12 @@ test "block_policy_codecs_flags_and_simhost" {
         assert WorldWrite.set_block_imitate(0i32, 1i32, 64i32, 2i32, 0u32, 0.0f32, IMITATE_EMPTY_OUTLINE)
         assert WorldWrite.set_block_imitate(0i32, 1i32, 64i32, 3i32, 42u32, 0.0f32,
             IMITATE_SHAPE | IMITATE_COLLISION_SHAPE | IMITATE_EXPLOSION_RESISTANCE | IMITATE_REDSTONE | IMITATE_CLONE_GHOST_SUFFIX)
-        assert !WorldWrite.set_block_imitate(0i32, 1i32, 64i32, 3i32, 42u32, 0.0f32, 1u32 << 8u32)
+        assert WorldWrite.set_block_imitate(0i32, 1i32, 64i32, 4i32, 42u32, 0.0f32, IMITATE_LIGHT)
+        assert WorldWrite.set_block_imitate(0i32, 1i32, 64i32, 5i32, 42u32, 0.0f32, IMITATE_FRICTION)
+        assert WorldWrite.set_block_imitate(0i32, 1i32, 64i32, 6i32, 42u32, 0.0f32, IMITATE_FLAGS_MASK)
+        assert !WorldWrite.set_block_imitate(0i32, 1i32, 64i32, 3i32, 42u32, 0.0f32, 1u32 << 10u32)
+        assert !WorldWrite.set_block_imitate(0i32, 1i32, 64i32, 3i32, 42u32, 0.0f32, IMITATE_LIGHT | (1u32 << 10u32))
+        assert !WorldWrite.set_block_imitate(0i32, 1i32, 64i32, 3i32, 42u32, 0.0f32, 1u32 << 31u32)
 
         // Batched block tints + cap denial.
         assert Gpu.set_block_tint_batch(0i32, 0x96FFC8FFu32, coords) == 2u32

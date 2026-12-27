@@ -5,10 +5,13 @@ import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.Xxh64;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.BiConsumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.particles.ParticleTypes;
@@ -36,10 +39,16 @@ import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.CollisionGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.chunk.ChunkSource;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LightChunk;
+import net.minecraft.world.level.chunk.LightChunkGetter;
+import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
@@ -81,21 +90,155 @@ public final class Mc264BlockExtras {
     public static final int IMITATE_EXPLOSION_RESISTANCE = 1 << 5;
     public static final int IMITATE_REDSTONE = 1 << 6;
     public static final int IMITATE_CLONE_GHOST_SUFFIX = 1 << 7;
+    public static final int IMITATE_LIGHT = 1 << 8;
+    public static final int IMITATE_FRICTION = 1 << 9;
     public static final int IMITATE_FLAGS_MASK =
         IMITATE_CLONE_ITEM | IMITATE_DESTROY_PROGRESS | IMITATE_SHAPE | IMITATE_COLLISION_SHAPE
             | IMITATE_EMPTY_OUTLINE | IMITATE_EXPLOSION_RESISTANCE | IMITATE_REDSTONE
-            | IMITATE_CLONE_GHOST_SUFFIX;
+            | IMITATE_CLONE_GHOST_SUFFIX | IMITATE_LIGHT | IMITATE_FRICTION;
+
+    private static final float MAX_IMITATE_FRICTION = 1.0f;
+    private static final float MAX_IMITATE_MOVEMENT_FACTOR = 16.0f;
 
     record DimPos(int dim, long posLong) {}
-    record ImitateEntry(BlockState state, float maxDestroyProgress, int flags, int ownerSlot, boolean largeCollision) {}
+    record ImitateEntry(
+        BlockState state,
+        float maxDestroyProgress,
+        int flags,
+        int ownerSlot,
+        boolean largeCollision,
+        boolean hasLight,
+        int lightEmission,
+        boolean hasFriction
+    ) {}
     record ImitateSnapshot(int dim, long posLong, BlockState state, float maxDestroyProgress, int flags, int ownerSlot) {}
+
+    /**
+     * Lock-free, zero-allocation-on-read striped table mapping {@code (dim, posLong)} to
+     * {@link ImitateEntry}. Writers are serialized by the owning side's lock; each stripe stores
+     * immutable parallel arrays swapped atomically via {@link AtomicReferenceArray}.
+     */
+    private static final class StripedImitateTable {
+        private static final int STRIPES = 1024;
+        private static final int MASK = STRIPES - 1;
+        private volatile AtomicReferenceArray<Stripe> stripes;
+
+        private record Stripe(int[] dims, long[] keys, ImitateEntry[] values) {}
+
+        private static int stripeOf(int dim, long posLong) {
+            long h = posLong ^ (dim * 0x9E3779B97F4A7C15L);
+            h ^= (h >>> 30);
+            h *= 0xBF58476D1CE4E5B9L;
+            h ^= (h >>> 27);
+            h *= 0x94D049BB133111EBL;
+            h ^= (h >>> 31);
+            return (int) h & MASK;
+        }
+
+        ImitateEntry get(int dim, long posLong) {
+            AtomicReferenceArray<Stripe> arr = stripes;
+            if (arr == null) return null;
+            Stripe s = arr.get(stripeOf(dim, posLong));
+            if (s == null) return null;
+            long[] keys = s.keys;
+            int[] dims = s.dims;
+            for (int i = 0; i < keys.length; i++) {
+                if (keys[i] == posLong && dims[i] == dim) {
+                    return s.values[i];
+                }
+            }
+            return null;
+        }
+
+        void put(int dim, long posLong, ImitateEntry entry) {
+            AtomicReferenceArray<Stripe> arr = stripes;
+            if (arr == null) {
+                arr = new AtomicReferenceArray<>(STRIPES);
+                stripes = arr;
+            }
+            int idx = stripeOf(dim, posLong);
+            Stripe cur = arr.get(idx);
+            if (cur == null) {
+                arr.set(idx, new Stripe(new int[] { dim }, new long[] { posLong }, new ImitateEntry[] { entry }));
+                return;
+            }
+            long[] keys = cur.keys;
+            int[] dims = cur.dims;
+            int len = keys.length;
+            for (int i = 0; i < len; i++) {
+                if (keys[i] == posLong && dims[i] == dim) {
+                    ImitateEntry[] nv = cur.values.clone();
+                    nv[i] = entry;
+                    arr.set(idx, new Stripe(dims, keys, nv));
+                    return;
+                }
+            }
+            int[] nd = Arrays.copyOf(dims, len + 1);
+            long[] nk = Arrays.copyOf(keys, len + 1);
+            ImitateEntry[] nv = Arrays.copyOf(cur.values, len + 1);
+            nd[len] = dim;
+            nk[len] = posLong;
+            nv[len] = entry;
+            arr.set(idx, new Stripe(nd, nk, nv));
+        }
+
+        void remove(int dim, long posLong) {
+            AtomicReferenceArray<Stripe> arr = stripes;
+            if (arr == null) return;
+            int idx = stripeOf(dim, posLong);
+            Stripe cur = arr.get(idx);
+            if (cur == null) return;
+            long[] keys = cur.keys;
+            int[] dims = cur.dims;
+            int len = keys.length;
+            int hit = -1;
+            for (int i = 0; i < len; i++) {
+                if (keys[i] == posLong && dims[i] == dim) {
+                    hit = i;
+                    break;
+                }
+            }
+            if (hit < 0) return;
+            if (len == 1) {
+                arr.set(idx, null);
+                return;
+            }
+            int[] nd = new int[len - 1];
+            long[] nk = new long[len - 1];
+            ImitateEntry[] nv = new ImitateEntry[len - 1];
+            if (hit > 0) {
+                System.arraycopy(dims, 0, nd, 0, hit);
+                System.arraycopy(keys, 0, nk, 0, hit);
+                System.arraycopy(cur.values, 0, nv, 0, hit);
+            }
+            int tail = len - hit - 1;
+            if (tail > 0) {
+                System.arraycopy(dims, hit + 1, nd, hit, tail);
+                System.arraycopy(keys, hit + 1, nk, hit, tail);
+                System.arraycopy(cur.values, hit + 1, nv, hit, tail);
+            }
+            arr.set(idx, new Stripe(nd, nk, nv));
+        }
+
+        void clear() {
+            stripes = null;
+        }
+    }
 
     private static final Set<Block> BURNING_PATH_BLOCKS = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static final Set<Block> WATER_EXTINGUISH_BLOCKS = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static final ConcurrentHashMap<DimPos, ImitateEntry> IMITATES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<DimPos, ImitateEntry> REMOTE_IMITATES = new ConcurrentHashMap<>();
+    private static final StripedImitateTable LIGHT_TABLE = new StripedImitateTable();
+    private static final StripedImitateTable REMOTE_LIGHT_TABLE = new StripedImitateTable();
+    private static final StripedImitateTable FRICTION_TABLE = new StripedImitateTable();
+    private static final StripedImitateTable REMOTE_FRICTION_TABLE = new StripedImitateTable();
+    private static final ConcurrentHashMap<DimPos, Set<Long>> LIGHT_CHUNKS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<DimPos, Set<Long>> REMOTE_LIGHT_CHUNKS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<ResourceKey<Level>, Integer> CUSTOM_DIM_IDS = new ConcurrentHashMap<>();
     private static final Object IMITATE_LOCK = new Object();
     private static final Object REMOTE_IMITATE_LOCK = new Object();
+    private static final Object FLAG_LOCK = new Object();
     private static final ThreadLocal<Boolean> IN_IMITATE = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static volatile int burningCount;
     private static final java.util.concurrent.ConcurrentHashMap<Block, Integer> STICKY_BLOCKS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -105,6 +248,12 @@ public final class Mc264BlockExtras {
     private static volatile int remoteImitateCount;
     private static volatile int largeImitateCount;
     private static volatile int remoteLargeImitateCount;
+    private static volatile int lightImitateCount;
+    private static volatile int remoteLightImitateCount;
+    private static volatile int frictionImitateCount;
+    private static volatile int remoteFrictionImitateCount;
+    private static volatile boolean hasAnyLightImitates;
+    private static volatile boolean hasAnyFrictionImitates;
     private static volatile boolean hasPlainEntities;
 
     private Mc264BlockExtras() {}
@@ -125,8 +274,24 @@ public final class Mc264BlockExtras {
         return largeImitateCount != 0 || remoteLargeImitateCount != 0;
     }
 
+    static boolean hasAnyLightImitates() {
+        return hasAnyLightImitates;
+    }
+
+    static boolean hasAnyFrictionImitates() {
+        return hasAnyFrictionImitates;
+    }
+
     static int largeImitateCount() {
         return largeImitateCount;
+    }
+
+    static int lightImitateCount() {
+        return lightImitateCount;
+    }
+
+    static int frictionImitateCount() {
+        return frictionImitateCount;
     }
 
     static int remoteImitateCount() {
@@ -137,16 +302,126 @@ public final class Mc264BlockExtras {
         return remoteLargeImitateCount;
     }
 
+    static int remoteLightImitateCount() {
+        return remoteLightImitateCount;
+    }
+
+    static int remoteFrictionImitateCount() {
+        return remoteFrictionImitateCount;
+    }
+
     private static boolean isLargeCollision(BlockState state, int flags) {
         return state != null && (flags & IMITATE_COLLISION_SHAPE) != 0 && state.hasLargeCollisionShape();
+    }
+
+    private static ImitateEntry makeEntry(BlockState state, float maxProg, int flags, int ownerSlot) {
+        boolean hasLight = state != null && (flags & IMITATE_LIGHT) != 0;
+        int emission = hasLight ? Math.clamp(state.getLightEmission(), 0, 15) : -1;
+        boolean hasFriction = state != null && (flags & IMITATE_FRICTION) != 0;
+        return new ImitateEntry(
+            state, maxProg, flags, ownerSlot,
+            isLargeCollision(state, flags), hasLight, emission, hasFriction);
+    }
+
+    private static boolean lightChanged(ImitateEntry prev, ImitateEntry next) {
+        boolean prevL = prev != null && prev.hasLight();
+        boolean nextL = next != null && next.hasLight();
+        if (prevL != nextL) return true;
+        if (!prevL) return false;
+        return prev.lightEmission() != next.lightEmission()
+            || prev.state().getBlock() != next.state().getBlock();
+    }
+
+    private static void refreshFastFlags() {
+        synchronized (FLAG_LOCK) {
+            hasAnyLightImitates = lightImitateCount != 0 || remoteLightImitateCount != 0;
+            hasAnyFrictionImitates = frictionImitateCount != 0 || remoteFrictionImitateCount != 0;
+        }
+    }
+
+    private static void addLightChunk(ConcurrentHashMap<DimPos, Set<Long>> map, int dim, long posLong) {
+        DimPos ck = new DimPos(dim, ChunkPos.pack(BlockPos.getX(posLong) >> 4, BlockPos.getZ(posLong) >> 4));
+        map.computeIfAbsent(ck, _ -> ConcurrentHashMap.newKeySet()).add(Long.valueOf(posLong));
+    }
+
+    private static void removeLightChunk(ConcurrentHashMap<DimPos, Set<Long>> map, int dim, long posLong) {
+        DimPos ck = new DimPos(dim, ChunkPos.pack(BlockPos.getX(posLong) >> 4, BlockPos.getZ(posLong) >> 4));
+        Set<Long> set = map.get(ck);
+        if (set != null) {
+            set.remove(Long.valueOf(posLong));
+            if (set.isEmpty()) {
+                map.remove(ck, set);
+            }
+        }
+    }
+
+    /** Updates secondary light/friction indices and counts; caller holds the matching side lock. */
+    private static void applyIndexDelta(boolean remote, int dim, long posLong, ImitateEntry prev, ImitateEntry next) {
+        StripedImitateTable lightTable = remote ? REMOTE_LIGHT_TABLE : LIGHT_TABLE;
+        StripedImitateTable frictionTable = remote ? REMOTE_FRICTION_TABLE : FRICTION_TABLE;
+        ConcurrentHashMap<DimPos, Set<Long>> lightChunks = remote ? REMOTE_LIGHT_CHUNKS : LIGHT_CHUNKS;
+
+        boolean prevL = prev != null && prev.hasLight();
+        boolean nextL = next != null && next.hasLight();
+        if (nextL) {
+            lightTable.put(dim, posLong, next);
+            if (!prevL) addLightChunk(lightChunks, dim, posLong);
+        } else if (prevL) {
+            lightTable.remove(dim, posLong);
+            removeLightChunk(lightChunks, dim, posLong);
+        }
+
+        boolean prevF = prev != null && prev.hasFriction();
+        boolean nextF = next != null && next.hasFriction();
+        if (nextF) {
+            frictionTable.put(dim, posLong, next);
+        } else if (prevF) {
+            frictionTable.remove(dim, posLong);
+        }
+
+        int largeDelta = (next != null && next.largeCollision() ? 1 : 0)
+            - (prev != null && prev.largeCollision() ? 1 : 0);
+        int lightDelta = (nextL ? 1 : 0) - (prevL ? 1 : 0);
+        int frictionDelta = (nextF ? 1 : 0) - (prevF ? 1 : 0);
+        if (remote) {
+            if (largeDelta != 0) remoteLargeImitateCount += largeDelta;
+            if (lightDelta != 0) remoteLightImitateCount += lightDelta;
+            if (frictionDelta != 0) remoteFrictionImitateCount += frictionDelta;
+        } else {
+            if (largeDelta != 0) largeImitateCount += largeDelta;
+            if (lightDelta != 0) lightImitateCount += lightDelta;
+            if (frictionDelta != 0) frictionImitateCount += frictionDelta;
+        }
+        if (lightDelta != 0 || frictionDelta != 0) {
+            refreshFastFlags();
+        }
+    }
+
+    private static int fastDimensionId(Level lvl) {
+        ResourceKey<Level> key = lvl.dimension();
+        if (key == null || Level.OVERWORLD.equals(key)) return 0;
+        if (Level.NETHER.equals(key)) return -1;
+        if (Level.END.equals(key)) return 1;
+        Integer cached = CUSTOM_DIM_IDS.get(key);
+        if (cached != null) return cached.intValue();
+        int id = Mc264WorldIdentity.dimensionId(key);
+        CUSTOM_DIM_IDS.putIfAbsent(key, Integer.valueOf(id));
+        return id;
     }
 
     static void reset() {
         synchronized (IMITATE_LOCK) {
             IMITATES.clear();
+            LIGHT_TABLE.clear();
+            FRICTION_TABLE.clear();
+            LIGHT_CHUNKS.clear();
             imitateCount = 0;
             largeImitateCount = 0;
+            lightImitateCount = 0;
+            frictionImitateCount = 0;
+            refreshFastFlags();
         }
+        CUSTOM_DIM_IDS.clear();
         Mc264CollisionPolicy.reset();
         Mc264FakePlayer.reset();
         Mc264VirtualRedstone.reset();
@@ -157,50 +432,82 @@ public final class Mc264BlockExtras {
     static void resetRemoteClient() {
         synchronized (REMOTE_IMITATE_LOCK) {
             REMOTE_IMITATES.clear();
+            REMOTE_LIGHT_TABLE.clear();
+            REMOTE_FRICTION_TABLE.clear();
+            REMOTE_LIGHT_CHUNKS.clear();
             remoteImitateCount = 0;
             remoteLargeImitateCount = 0;
+            remoteLightImitateCount = 0;
+            remoteFrictionImitateCount = 0;
+            refreshFastFlags();
         }
     }
 
     static boolean clearImitatesBySlot(int slot) {
+        return clearImitatesBySlot(Mc264Adapter.activeAdapter(), slot);
+    }
+
+    static boolean clearImitatesBySlot(Mc264Adapter ad, int slot) {
         if (imitateCount == 0 || slot < 0) return false;
+        boolean removed = false;
+        ArrayList<DimPos> lightRemoved = null;
         synchronized (IMITATE_LOCK) {
-            boolean removed = false;
-            int largeRemoved = 0;
             var it = IMITATES.entrySet().iterator();
             while (it.hasNext()) {
-                ImitateEntry v = it.next().getValue();
+                Map.Entry<DimPos, ImitateEntry> me = it.next();
+                ImitateEntry v = me.getValue();
                 if (v.ownerSlot() == slot) {
+                    DimPos k = me.getKey();
                     it.remove();
                     removed = true;
-                    if (v.largeCollision()) largeRemoved++;
+                    applyIndexDelta(false, k.dim(), k.posLong(), v, null);
+                    if (v.hasLight()) {
+                        if (lightRemoved == null) lightRemoved = new ArrayList<>();
+                        lightRemoved.add(k);
+                    }
                 }
             }
             if (removed) {
                 imitateCount = IMITATES.size();
-                if (largeRemoved != 0) largeImitateCount -= largeRemoved;
             }
-            return removed;
         }
+        if (lightRemoved != null) {
+            for (int i = 0; i < lightRemoved.size(); i++) {
+                DimPos dp = lightRemoved.get(i);
+                notifyImitateLight(ad, null, dp.dim(), dp.posLong());
+            }
+        }
+        return removed;
     }
 
     static void clearRemoteImitatesBySlot(int slot) {
         if (remoteImitateCount == 0 || slot < 0) return;
+        ArrayList<DimPos> lightRemoved = null;
         synchronized (REMOTE_IMITATE_LOCK) {
             boolean removed = false;
-            int largeRemoved = 0;
             var it = REMOTE_IMITATES.entrySet().iterator();
             while (it.hasNext()) {
-                ImitateEntry v = it.next().getValue();
+                Map.Entry<DimPos, ImitateEntry> me = it.next();
+                ImitateEntry v = me.getValue();
                 if (v.ownerSlot() == slot) {
+                    DimPos k = me.getKey();
                     it.remove();
                     removed = true;
-                    if (v.largeCollision()) largeRemoved++;
+                    applyIndexDelta(true, k.dim(), k.posLong(), v, null);
+                    if (v.hasLight()) {
+                        if (lightRemoved == null) lightRemoved = new ArrayList<>();
+                        lightRemoved.add(k);
+                    }
                 }
             }
             if (removed) {
                 remoteImitateCount = REMOTE_IMITATES.size();
-                if (largeRemoved != 0) remoteLargeImitateCount -= largeRemoved;
+            }
+        }
+        if (lightRemoved != null) {
+            for (int i = 0; i < lightRemoved.size(); i++) {
+                DimPos dp = lightRemoved.get(i);
+                notifyClientLightCheck(dp.dim(), dp.posLong(), false);
             }
         }
     }
@@ -220,12 +527,16 @@ public final class Mc264BlockExtras {
         if (!Float.isFinite(maxProg) || maxProg < 0.0f || (flags & ~IMITATE_FLAGS_MASK) != 0) return;
         DimPos key = new DimPos(dim, posLong);
         if (flags == 0 || (stateId == 0 && flags != IMITATE_EMPTY_OUTLINE)) {
+            ImitateEntry prev;
             synchronized (REMOTE_IMITATE_LOCK) {
-                ImitateEntry prev = REMOTE_IMITATES.remove(key);
+                prev = REMOTE_IMITATES.remove(key);
                 if (prev != null) {
                     remoteImitateCount = REMOTE_IMITATES.size();
-                    if (prev.largeCollision()) remoteLargeImitateCount--;
+                    applyIndexDelta(true, dim, posLong, prev, null);
                 }
+            }
+            if (prev != null && prev.hasLight()) {
+                notifyClientLightCheck(dim, posLong, false);
             }
             return;
         }
@@ -234,13 +545,16 @@ public final class Mc264BlockExtras {
             target = ad != null ? ad.resolveBlockState(stateId, "remote_block_imitate") : null;
             if (target == null || target.isAir()) return;
         }
-        ImitateEntry next = new ImitateEntry(target, maxProg, flags, ownerSlot, isLargeCollision(target, flags));
+        ImitateEntry next = makeEntry(target, maxProg, flags, ownerSlot);
+        ImitateEntry prev;
         synchronized (REMOTE_IMITATE_LOCK) {
             if (!REMOTE_IMITATES.containsKey(key) && REMOTE_IMITATES.size() >= MAX_IMITATE_ENTRIES) return;
-            ImitateEntry prev = REMOTE_IMITATES.put(key, next);
+            prev = REMOTE_IMITATES.put(key, next);
             remoteImitateCount = REMOTE_IMITATES.size();
-            int delta = (next.largeCollision() ? 1 : 0) - (prev != null && prev.largeCollision() ? 1 : 0);
-            if (delta != 0) remoteLargeImitateCount += delta;
+            applyIndexDelta(true, dim, posLong, prev, next);
+        }
+        if (lightChanged(prev, next)) {
+            notifyClientLightCheck(dim, posLong, false);
         }
     }
 
@@ -250,6 +564,31 @@ public final class Mc264BlockExtras {
             return REMOTE_IMITATES.get(key);
         }
         return imitateCount > 0 ? IMITATES.get(key) : null;
+    }
+
+    private static ImitateEntry lookupLightEntry(Level lvl, int dim, long posLong) {
+        if (lvl.isClientSide() && remoteImitateCount > 0) {
+            return remoteLightImitateCount > 0 ? REMOTE_LIGHT_TABLE.get(dim, posLong) : null;
+        }
+        return lightImitateCount > 0 ? LIGHT_TABLE.get(dim, posLong) : null;
+    }
+
+    private static Set<Long> lookupLightChunk(Level lvl, int dim, int chunkX, int chunkZ) {
+        if (lvl.isClientSide() && remoteImitateCount > 0) {
+            return remoteLightImitateCount > 0
+                ? REMOTE_LIGHT_CHUNKS.get(new DimPos(dim, ChunkPos.pack(chunkX, chunkZ)))
+                : null;
+        }
+        return lightImitateCount > 0
+            ? LIGHT_CHUNKS.get(new DimPos(dim, ChunkPos.pack(chunkX, chunkZ)))
+            : null;
+    }
+
+    private static ImitateEntry lookupFrictionEntry(Level lvl, int dim, long posLong) {
+        if (lvl.isClientSide() && remoteImitateCount > 0) {
+            return remoteFrictionImitateCount > 0 ? REMOTE_FRICTION_TABLE.get(dim, posLong) : null;
+        }
+        return frictionImitateCount > 0 ? FRICTION_TABLE.get(dim, posLong) : null;
     }
 
     static void registerBlockFlags(Block blk, McntDefs.BlockExtras ex) {
@@ -525,12 +864,15 @@ public final class Mc264BlockExtras {
                 prev = IMITATES.remove(key);
                 if (prev != null) {
                     imitateCount = IMITATES.size();
-                    if (prev.largeCollision()) largeImitateCount--;
+                    applyIndexDelta(false, dim, posLong, prev, null);
                 }
             }
             if (prev != null) {
                 if ((prev.flags & IMITATE_REDSTONE) != 0) {
                     notifyImitateRedstone(ad, dim, x, y, z);
+                }
+                if (prev.hasLight()) {
+                    notifyImitateLight(ad, null, dim, posLong);
                 }
                 Mc264CollisionPolicy.broadcastImitateDelta(ad, dim, posLong, 0, 0.0f, 0, ownerSlot);
             }
@@ -538,12 +880,13 @@ public final class Mc264BlockExtras {
         }
         BlockState target = null;
         if (stateId != 0) {
+            if (ad == null) return replyBool(out, outCap, false);
             target = ad.resolveBlockState(stateId, "set_block_imitate");
             if (target == null || target.isAir()) {
                 return replyBool(out, outCap, false);
             }
         }
-        ImitateEntry next = new ImitateEntry(target, maxProg, flags, ownerSlot, isLargeCollision(target, flags));
+        ImitateEntry next = makeEntry(target, maxProg, flags, ownerSlot);
         ImitateEntry prev;
         synchronized (IMITATE_LOCK) {
             if (!IMITATES.containsKey(key) && IMITATES.size() >= MAX_IMITATE_ENTRIES) {
@@ -551,11 +894,13 @@ public final class Mc264BlockExtras {
             }
             prev = IMITATES.put(key, next);
             imitateCount = IMITATES.size();
-            int delta = (next.largeCollision() ? 1 : 0) - (prev != null && prev.largeCollision() ? 1 : 0);
-            if (delta != 0) largeImitateCount += delta;
+            applyIndexDelta(false, dim, posLong, prev, next);
         }
         if (((flags & IMITATE_REDSTONE) != 0) || (prev != null && (prev.flags & IMITATE_REDSTONE) != 0)) {
             notifyImitateRedstone(ad, dim, x, y, z);
+        }
+        if (lightChanged(prev, next)) {
+            notifyImitateLight(ad, null, dim, posLong);
         }
         int wireSid = target != null ? Block.getId(target) : 0;
         Mc264CollisionPolicy.broadcastImitateDelta(ad, dim, posLong, wireSid, maxProg, flags, ownerSlot);
@@ -574,7 +919,105 @@ public final class Mc264BlockExtras {
         sl.updateNeighborsAt(pos, blk, null);
     }
 
+    static void checkLevelLightAt(Level lvl, long posLong) {
+        if (lvl == null) return;
+        int x = BlockPos.getX(posLong);
+        int y = BlockPos.getY(posLong);
+        int z = BlockPos.getZ(posLong);
+        if (!lvl.hasChunk(x >> 4, z >> 4)) return;
+        BlockPos pos = new BlockPos(x, y, z);
+        if (!lvl.isInValidBounds(pos)) return;
+        ChunkSource cs = lvl.getChunkSource();
+        if (cs == null) return;
+        LevelLightEngine le = cs.getLightEngine();
+        if (le != null && le != LevelLightEngine.EMPTY) {
+            le.checkBlock(pos);
+        }
+    }
+
+    private static void notifyClientLightCheck(int dim, long posLong, boolean afterQueuedLight) {
+        Mc264BlockOps.ClientLookup cl = Mc264BlockOps.clientLookup();
+        if (cl != null) {
+            cl.scheduleLightCheck(dim, posLong, afterQueuedLight);
+        }
+    }
+
+    private static void notifyImitateLight(Mc264Adapter ad, ServerLevel explicitLevel, int dim, long posLong) {
+        MinecraftServer srv = explicitLevel != null
+            ? explicitLevel.getServer()
+            : (ad != null ? ad.server() : null);
+        if (explicitLevel != null) {
+            if (srv == null || srv.isSameThread()) {
+                checkLevelLightAt(explicitLevel, posLong);
+            } else {
+                srv.execute(() -> checkLevelLightAt(explicitLevel, posLong));
+            }
+        } else if (ad != null && srv != null) {
+            if (srv.isSameThread()) {
+                checkLevelLightAt(ad.levelForDim(dim), posLong);
+            } else {
+                srv.execute(() -> checkLevelLightAt(ad.levelForDim(dim), posLong));
+            }
+        }
+        if (ad == null || !ad.runtime().isDedicatedServer()) {
+            notifyClientLightCheck(dim, posLong, false);
+        }
+    }
+
+    /** Queues {@code checkBlock} for any active {@link #IMITATE_LIGHT} positions in a newly loaded chunk. */
+    static void onChunkLoaded(LevelChunk chunk) {
+        if (!hasAnyLightImitates || chunk == null) return;
+        Level lvl = chunk.getLevel();
+        ChunkPos cp = chunk.getPos();
+        if (lvl == null || cp == null) return;
+        int dim = fastDimensionId(lvl);
+        Set<Long> positions = lookupLightChunk(lvl, dim, cp.x(), cp.z());
+        if (positions == null || positions.isEmpty()) return;
+        if (lvl.isClientSide()) {
+            for (Long plObj : positions) {
+                notifyClientLightCheck(dim, plObj.longValue(), true);
+            }
+            return;
+        }
+        ChunkSource cs = lvl.getChunkSource();
+        LevelLightEngine le = cs != null ? cs.getLightEngine() : null;
+        if (le == null || le == LevelLightEngine.EMPTY) return;
+        for (Long plObj : positions) {
+            long pl = plObj.longValue();
+            BlockPos bp = new BlockPos(BlockPos.getX(pl), BlockPos.getY(pl), BlockPos.getZ(pl));
+            if (lvl.isInValidBounds(bp)) {
+                le.checkBlock(bp);
+            }
+        }
+    }
+
+    /**
+     * Keeps {@link #IMITATE_LIGHT} lighting accurate when a block changes without triggering
+     * {@code LightEngine.hasDifferentLightProperties} or {@code affectNeighborsAfterRemoval}
+     * (for example, {@code set_block_flags} without {@code UPDATE_NEIGHBORS}, or placing a
+     * {@link MarrowBlock} after {@code set_block_imitate}).
+     */
+    static void onBlockChanged(LevelChunk chunk, BlockPos pos) {
+        if (!hasAnyLightImitates || chunk == null || pos == null) return;
+        Level lvl = chunk.getLevel();
+        if (lvl == null) return;
+        int dim = fastDimensionId(lvl);
+        long pl = pos.asLong();
+        if (lookupLightEntry(lvl, dim, pl) == null) return;
+        BlockState cur = chunk.getBlockState(pos);
+        if (!lvl.isClientSide() && lvl instanceof ServerLevel sl
+            && (cur == null || !(cur.getBlock() instanceof MarrowBlock))) {
+            clearImitate(sl, dim, pos);
+            return;
+        }
+        checkLevelLightAt(lvl, pl);
+    }
+
     static void clearImitate(int dim, BlockPos pos) {
+        clearImitate(null, dim, pos);
+    }
+
+    static void clearImitate(ServerLevel level, int dim, BlockPos pos) {
         if (imitateCount == 0 || pos == null) return;
         long pl = pos.asLong();
         ImitateEntry prev;
@@ -582,11 +1025,15 @@ public final class Mc264BlockExtras {
             prev = IMITATES.remove(new DimPos(dim, pl));
             if (prev != null) {
                 imitateCount = IMITATES.size();
-                if (prev.largeCollision()) largeImitateCount--;
+                applyIndexDelta(false, dim, pl, prev, null);
             }
         }
         if (prev != null) {
-            Mc264CollisionPolicy.broadcastImitateDelta(Mc264Adapter.activeAdapter(), dim, pl, 0, 0.0f, 0, prev.ownerSlot());
+            Mc264Adapter ad = Mc264Adapter.activeAdapter();
+            if (prev.hasLight()) {
+                notifyImitateLight(ad, level, dim, pl);
+            }
+            Mc264CollisionPolicy.broadcastImitateDelta(ad, dim, pl, 0, 0.0f, 0, prev.ownerSlot());
         }
     }
 
@@ -754,6 +1201,185 @@ public final class Mc264BlockExtras {
         } finally {
             IN_IMITATE.set(Boolean.FALSE);
         }
+    }
+
+    private static int lookupLightEmission(Level lvl, int dim, long posLong, Block self) {
+        ImitateEntry e = lookupLightEntry(lvl, dim, posLong);
+        if (e == null || !e.hasLight() || e.state == null || e.state.getBlock() == self) {
+            return -1;
+        }
+        return Math.clamp(e.state.getLightEmission(), 0, 15);
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code BlockState.getLightEmission()} inside
+     * {@code BlockLightEngine.getEmission(long, BlockState)}. Lock-free and zero-allocation on
+     * read so it is safe on the {@code ServerLighting} thread.
+     */
+    public static int getBlockLightEmission(BlockState state, LightChunkGetter chunkSource, long posLong) {
+        if (!hasAnyLightImitates) return state.getLightEmission();
+        Block self = state.getBlock();
+        if (!(self instanceof MarrowBlock) || chunkSource == null) return state.getLightEmission();
+        Level lvl = Mc264CollisionPolicy.levelOf(chunkSource.getLevel());
+        if (lvl == null) return state.getLightEmission();
+        int em = lookupLightEmission(lvl, fastDimensionId(lvl), posLong, self);
+        return em >= 0 ? em : state.getLightEmission();
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code BlockState.getLightEmission()} inside
+     * {@code BlockLightEngine.lambda$propagateLightSources$0(BlockPos, BlockState)}.
+     */
+    public static int getBlockLightEmissionAt(BlockState state, LightChunkGetter chunkSource, BlockPos pos) {
+        if (!hasAnyLightImitates || pos == null) return state.getLightEmission();
+        return getBlockLightEmission(state, chunkSource, pos.asLong());
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code BlockState.getLightEmission()} inside
+     * {@code BlockGetter.getLightEmission(BlockPos)} (covering {@code Level.getLightEmission}).
+     */
+    public static int getLightEmission(BlockState state, BlockGetter getter, BlockPos pos) {
+        if (!hasAnyLightImitates || pos == null) return state.getLightEmission();
+        Block self = state.getBlock();
+        if (!(self instanceof MarrowBlock)) return state.getLightEmission();
+        Level lvl = Mc264CollisionPolicy.levelOf(getter);
+        if (lvl == null) return state.getLightEmission();
+        int em = lookupLightEmission(lvl, fastDimensionId(lvl), pos.asLong(), self);
+        return em >= 0 ? em : state.getLightEmission();
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code LightChunk.findBlockLightSources(BiConsumer)}
+     * inside {@code BlockLightEngine.propagateLightSources(ChunkPos)} so {@link #IMITATE_LIGHT}
+     * blocks with base emission {@code 0} are seeded on chunk relight, and blocks with non-zero
+     * base emission imitating {@code 0} are skipped.
+     */
+    public static void findBlockLightSources(
+        LightChunk chunk,
+        BiConsumer<BlockPos, BlockState> consumer,
+        LightChunkGetter chunkSource,
+        ChunkPos chunkPos
+    ) {
+        if (!hasAnyLightImitates || chunkSource == null || chunkPos == null) {
+            chunk.findBlockLightSources(consumer);
+            return;
+        }
+        Level lvl = Mc264CollisionPolicy.levelOf(chunkSource.getLevel());
+        if (lvl == null) {
+            chunk.findBlockLightSources(consumer);
+            return;
+        }
+        int dim = fastDimensionId(lvl);
+        Set<Long> positions = lookupLightChunk(lvl, dim, chunkPos.x(), chunkPos.z());
+        if (positions == null || positions.isEmpty()) {
+            chunk.findBlockLightSources(consumer);
+            return;
+        }
+        chunk.findBlockLightSources((bp, st) -> {
+            if (st != null && st.getBlock() instanceof MarrowBlock
+                && lookupLightEmission(lvl, dim, bp.asLong(), st.getBlock()) >= 0) {
+                return;
+            }
+            consumer.accept(bp, st);
+        });
+        BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
+        for (Long plObj : positions) {
+            long pl = plObj.longValue();
+            mp.set(pl);
+            if (chunk.isOutsideBuildHeight(mp.getY())) continue;
+            BlockState cur = chunk.getBlockState(mp);
+            if (cur == null) continue;
+            Block self = cur.getBlock();
+            if (!(self instanceof MarrowBlock)) continue;
+            if (lookupLightEmission(lvl, dim, pl, self) > 0) {
+                consumer.accept(mp, cur);
+            }
+        }
+    }
+
+    /** Validates and clamps an imitated block friction value to {@code (0.0, 1.0]}. */
+    static float sanitizeFriction(float candidate, float fallback) {
+        if (!Float.isFinite(candidate) || candidate <= 0.0f) return fallback;
+        return Math.min(candidate, MAX_IMITATE_FRICTION);
+    }
+
+    /** Validates and clamps an imitated block speed or jump factor to {@code [0.0, 16.0]}. */
+    static float sanitizeMovementFactor(float candidate, float fallback) {
+        if (!Float.isFinite(candidate) || candidate < 0.0f) return fallback;
+        return Math.min(candidate, MAX_IMITATE_MOVEMENT_FACTOR);
+    }
+
+    /**
+     * Returns the imitated {@link Block} for {@link #IMITATE_FRICTION} at {@code (entity.level(), pos)},
+     * or {@code block} itself when inactive, not a {@link MarrowBlock}, or self-imitating.
+     */
+    static Block resolveImitateFrictionBlock(Block block, Entity entity, BlockPos pos) {
+        if (!hasAnyFrictionImitates || !(block instanceof MarrowBlock) || entity == null || pos == null) {
+            return block;
+        }
+        Level lvl = entity.level();
+        if (lvl == null) return block;
+        ImitateEntry e = lookupFrictionEntry(lvl, fastDimensionId(lvl), pos.asLong());
+        if (e == null || !e.hasFriction() || e.state == null) return block;
+        Block target = e.state.getBlock();
+        return target != block ? target : block;
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code Block.getFriction()} in {@code ItemEntity.tick},
+     * {@code ExperienceOrb.tick}, and {@code Leashable.angularFriction}.
+     */
+    public static float getBlockFrictionBelow(Block block, Entity entity) {
+        if (!hasAnyFrictionImitates || !(block instanceof MarrowBlock) || entity == null) {
+            return block.getFriction();
+        }
+        Block effective = resolveImitateFrictionBlock(block, entity, entity.getBlockPosBelowThatAffectsMyMovement());
+        float base = block.getFriction();
+        return effective == block ? base : sanitizeFriction(effective.getFriction(), base);
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code Block.getFriction()} in
+     * {@code AbstractBoat.getGroundFriction()}.
+     */
+    public static float getBlockFrictionAt(Block block, Entity entity, BlockPos pos) {
+        if (!hasAnyFrictionImitates || !(block instanceof MarrowBlock) || entity == null || pos == null) {
+            return block.getFriction();
+        }
+        Block effective = resolveImitateFrictionBlock(block, entity, pos);
+        float base = block.getFriction();
+        return effective == block ? base : sanitizeFriction(effective.getFriction(), base);
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing both {@code Block.getSpeedFactor()} calls in
+     * {@code Entity.getBlockSpeedFactor()} ({@code below=false} for {@code blockPosition()},
+     * {@code below=true} for {@code getBlockPosBelowThatAffectsMyMovement()}).
+     */
+    public static float getBlockSpeedFactor(Block block, Entity entity, boolean below) {
+        if (!hasAnyFrictionImitates || !(block instanceof MarrowBlock) || entity == null) {
+            return block.getSpeedFactor();
+        }
+        BlockPos pos = below ? entity.getBlockPosBelowThatAffectsMyMovement() : entity.blockPosition();
+        Block effective = resolveImitateFrictionBlock(block, entity, pos);
+        float base = block.getSpeedFactor();
+        return effective == block ? base : sanitizeMovementFactor(effective.getSpeedFactor(), base);
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing both {@code Block.getJumpFactor()} calls in
+     * {@code Entity.getBlockJumpFactor()} ({@code below=false} for {@code blockPosition()},
+     * {@code below=true} for {@code getBlockPosBelowThatAffectsMyMovement()}).
+     */
+    public static float getBlockJumpFactor(Block block, Entity entity, boolean below) {
+        if (!hasAnyFrictionImitates || !(block instanceof MarrowBlock) || entity == null) {
+            return block.getJumpFactor();
+        }
+        BlockPos pos = below ? entity.getBlockPosBelowThatAffectsMyMovement() : entity.blockPosition();
+        Block effective = resolveImitateFrictionBlock(block, entity, pos);
+        float base = block.getJumpFactor();
+        return effective == block ? base : sanitizeMovementFactor(effective.getJumpFactor(), base);
     }
 
     /** Returns {@code true} when {@code entity} is a {@link LivingEntity} wearing {@code minecraft:frost_walker}. */

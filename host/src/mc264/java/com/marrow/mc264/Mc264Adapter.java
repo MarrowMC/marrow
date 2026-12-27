@@ -12573,6 +12573,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         EntityMoves.onChunkSetLoaded(chunk);
+        if (loaded && Mc264BlockExtras.hasAnyLightImitates()) {
+            Mc264BlockExtras.onChunkLoaded(chunk);
+        }
         if (!loaded && ad.hasTrackedChunkGen && chunk.getLevel() instanceof ServerLevel sl) {
             MinecraftServer srv = sl.getServer();
             if (srv != null && Thread.currentThread() == srv.getRunningThread()) {
@@ -12694,6 +12697,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264Adapter ad = active;
         if (ad == null || chunk == null || pos == null || chunk.isEmpty()) {
             return;
+        }
+        if (Mc264BlockExtras.hasAnyLightImitates()) {
+            Mc264BlockExtras.onBlockChanged(chunk, pos);
         }
         boolean wantIngest = ad.shouldEnqueueChunkIngest();
         boolean trackPorts = ad.shouldTrackContainerPorts();
