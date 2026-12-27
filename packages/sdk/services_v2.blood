@@ -2093,7 +2093,9 @@ pub shareable service Ui {
     /// `Hud.extractSelectedItemName` and `Hud.extractOverlayMessage` while their timers keep
     /// ticking in `Hud.tick()`; `HUD_SUPPRESS_CHAT` skips only `Hud.extractChat` (unfocused chat
     /// while the chat box is closed) while leaving `ChatScreen`, message arrival, aging, and
-    /// narration unaffected. Fails with
+    /// narration unaffected; `HUD_SUPPRESS_EFFECTS` skips only the top-right HUD status effect
+    /// icons (`Hud.extractEffects`) without changing `HUD_INSET_EFFECTS_TOP`, inventory-screen
+    /// effects (`HUD_SUPPRESS_INVENTORY_EFFECTS`), or `.HudPhase` callbacks. Fails with
     /// `SVC_ERR_BAD_ARG` on unknown bits. Leaves the mask unchanged and returns `false` when
     /// `HUD_SUPPRESS_SCREEN` is requested by a mod without `on_hud_2d`, while still in `on_init`,
     /// or by a remote server-pushed mod not installed locally.

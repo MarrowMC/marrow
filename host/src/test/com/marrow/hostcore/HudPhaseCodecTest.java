@@ -98,7 +98,7 @@ public final class HudPhaseCodecTest {
         checkEq(24, HudPhaseCodec.clampInset(24), "clamp 24");
         checkEq(2048, HudPhaseCodec.clampInset(9999), "clamp max");
 
-        // HUD_SUPPRESS_* bits 0..21 are pairwise disjoint and exactly fill SUPPRESS_VALID_MASK.
+        // HUD_SUPPRESS_* bits 0..22 are pairwise disjoint and exactly fill SUPPRESS_VALID_MASK.
         int[] suppressBits = {
             HudPhaseCodec.SUPPRESS_DEBUG_TEXT,
             HudPhaseCodec.SUPPRESS_DEBUG_CROSSHAIR,
@@ -122,6 +122,7 @@ public final class HudPhaseCodecTest {
             HudPhaseCodec.SUPPRESS_HELD_ITEM_NAME,
             HudPhaseCodec.SUPPRESS_OVERLAY_MESSAGE,
             HudPhaseCodec.SUPPRESS_CHAT,
+            HudPhaseCodec.SUPPRESS_EFFECTS,
         };
         int combined = 0;
         for (int i = 0; i < suppressBits.length; i++) {
@@ -129,7 +130,7 @@ public final class HudPhaseCodecTest {
             checkEq(0, combined & suppressBits[i], "SUPPRESS bit " + i + " disjoint");
             combined |= suppressBits[i];
         }
-        checkEq(0x3FFFFF, combined, "SUPPRESS bits 0..21 == 0x3FFFFF");
+        checkEq(0x7FFFFF, combined, "SUPPRESS bits 0..22 == 0x7FFFFF");
         checkEq(combined, HudPhaseCodec.SUPPRESS_VALID_MASK, "SUPPRESS_VALID_MASK exact");
         checkEq(0, HudPhaseCodec.SUPPRESS_ALL_VANILLA & HudPhaseCodec.SUPPRESS_SCREEN,
             "SUPPRESS_ALL_VANILLA excludes SUPPRESS_SCREEN");
@@ -139,7 +140,11 @@ public final class HudPhaseCodecTest {
             "SUPPRESS_HOTBAR excludes held item name and overlay message");
         checkEq(0, HudPhaseCodec.SUPPRESS_ALL_VANILLA & HudPhaseCodec.SUPPRESS_CHAT,
             "SUPPRESS_ALL_VANILLA excludes SUPPRESS_CHAT");
-        checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 22), "bit 22 excluded");
+        checkEq(0, HudPhaseCodec.SUPPRESS_ALL_VANILLA & HudPhaseCodec.SUPPRESS_EFFECTS,
+            "SUPPRESS_ALL_VANILLA excludes SUPPRESS_EFFECTS");
+        checkEq(0, HudPhaseCodec.SUPPRESS_INVENTORY_EFFECTS & HudPhaseCodec.SUPPRESS_EFFECTS,
+            "SUPPRESS_INVENTORY_EFFECTS excludes SUPPRESS_EFFECTS");
+        checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 23), "bit 23 excluded");
 
         // MHC1 crosshair offset (#1250) and health-height inset (#1365) layout and sanitization.
         checkEq(152, HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF, "MHC1_CROSSHAIR_DX_OFF");

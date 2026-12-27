@@ -6233,6 +6233,8 @@ public final class Mc264HooksTest {
             "i1731: Hud.extractOverlayMessage HEAD_VETO shouldSuppressOverlayMessage");
         check(hasHudHook(hudHooks, "extractChat", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressChat"),
             "i1759: Hud.extractChat HEAD_VETO shouldSuppressChat");
+        check(hasHudHook(hudHooks, "extractEffects", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressEffects"),
+            "i1914: Hud.extractEffects HEAD_VETO shouldSuppressEffects");
         check(hasHudHook(Mc264Hooks.hooksFor(Mc264Hooks.CLS_LOADING_OVERLAY, false, false, false),
                 "extractRenderState", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressOverlay"),
             "LoadingOverlay.extractRenderState HEAD_VETO shouldSuppressOverlay");
@@ -6684,6 +6686,12 @@ public final class Mc264HooksTest {
         check(invokesBefore(patched, "extractChat", dExt,
                 hp + ".shouldSuppressChat", Mc264Hooks.CLS_CHAT_COMPONENT + ".isChatFocused"),
             "i1759: patched 26.4.1 Hud.extractChat checks shouldSuppressChat at HEAD");
+        check(invokesBefore(patched, "extractEffects", dExt,
+                hp + ".shouldSuppressEffects", hp + ".onEffectsExtractHead"),
+            "i1914: patched 26.4.1 Hud.extractEffects checks shouldSuppressEffects before onEffectsExtractHead");
+        check(invokesBefore(patched, "extractEffects", dExt,
+                hp + ".shouldSuppressEffects", "net/minecraft/client/player/LocalPlayer.getActiveEffects"),
+            "i1914: patched 26.4.1 Hud.extractEffects checks shouldSuppressEffects before getActiveEffects");
         // Verify toolHighlightTimer and overlayMessageTime are never mutated inside extract* (timers live in Hud.tick).
         for (var mm : ClassFile.of().parse(raw).methods()) {
             String mn = mm.methodName().stringValue();

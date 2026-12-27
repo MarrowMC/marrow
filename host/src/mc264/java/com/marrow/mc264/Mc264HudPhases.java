@@ -1595,6 +1595,19 @@ public final class Mc264HudPhases {
         }
     }
 
+    /**
+     * {@code HEAD_VETO} on {@code Hud.extractEffects(GuiGraphicsExtractor)}.
+     *
+     * <p>Runs before {@link #onEffectsExtractHead} (matching {@link #shouldSuppressBossbar}), so
+     * suppressing vanilla top-right status effect icons never pushes an unmatched
+     * {@code INSET_EFFECTS_TOP} matrix or alters {@code HUD_INSET_EFFECTS_TOP} for other mods.
+     * Inventory-screen effects remain controlled separately by
+     * {@link HudPhaseCodec#SUPPRESS_INVENTORY_EFFECTS}, and all {@code .HudPhase} hooks still fire.
+     */
+    public static boolean shouldSuppressEffects() {
+        return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_EFFECTS) != 0;
+    }
+
     /** {@code HEAD} on {@code Hud.extractEffects(GuiGraphicsExtractor)}. */
     public static void onEffectsExtractHead(GuiGraphicsExtractor graphics) {
         effectsInsetPushed = pushVerticalInset(graphics, HudPhaseCodec.INSET_EFFECTS_TOP, 1);

@@ -4069,9 +4069,9 @@ public final class HostCoreRuntimeTest {
                 | HudPhaseCodec.SUPPRESS_ATTACK_INDICATOR | HudPhaseCodec.SUPPRESS_TITLES
                 | HudPhaseCodec.SUPPRESS_SCREEN | HudPhaseCodec.SUPPRESS_HOTBAR_SLOTS
                 | HudPhaseCodec.SUPPRESS_HELD_ITEM_NAME | HudPhaseCodec.SUPPRESS_OVERLAY_MESSAGE
-                | HudPhaseCodec.SUPPRESS_CHAT;
+                | HudPhaseCodec.SUPPRESS_CHAT | HudPhaseCodec.SUPPRESS_EFFECTS;
             st.putInt(HudPhaseCodec.MHC1_SUPPRESS_OFF,
-                HudPhaseCodec.SUPPRESS_BOSSBAR | perBarBits | (1 << 22) | (1 << 23));
+                HudPhaseCodec.SUPPRESS_BOSSBAR | perBarBits | (1 << 23) | (1 << 24));
             st.putInt(HudPhaseCodec.MHC1_INSET_BOSSBAR_OFF, 36);
             st.putInt(HudPhaseCodec.MHC1_INSET_EFFECTS_OFF, 9999);
             st.putInt(HudPhaseCodec.MHC1_INSET_SUBTITLES_OFF, -5);

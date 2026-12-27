@@ -5476,6 +5476,8 @@ public final class Mc264Hooks {
                 HUD_PHASES, "shouldSuppressCrosshair", "()Z"),
             Hook.headVeto("extractHotbarAndDecorations", DESC_TOAST_EXTRACT,
                 HUD_PHASES, "shouldSuppressHotbar", "()Z"),
+            Hook.headVeto("extractEffects", DESC_TOAST_EXTRACT,
+                HUD_PHASES, "shouldSuppressEffects", "()Z"),
             Hook.head("extractEffects", DESC_TOAST_EXTRACT,
                 HUD_PHASES, "onEffectsExtractHead", DESC_TOAST_EXTRACT,
                 Arg.aload(1)),

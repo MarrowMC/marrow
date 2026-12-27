@@ -168,8 +168,11 @@ public final class Mc264PillarNPr2Test {
         checkEq(1 << 21, HudPhaseCodec.SUPPRESS_CHAT, "SUPPRESS_CHAT bit 21");
         checkEq(0, HudPhaseCodec.SUPPRESS_CHAT & (HudPhaseCodec.SUPPRESS_OVERLAY_MESSAGE | HudPhaseCodec.SUPPRESS_HOTBAR),
             "SUPPRESS_CHAT disjoint from overlay message and hotbar");
-        checkEq(0x3FFFFF, HudPhaseCodec.SUPPRESS_VALID_MASK, "SUPPRESS_VALID_MASK == 0x3FFFFF");
-        checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 22), "bit 22 not in valid mask");
+        checkEq(1 << 22, HudPhaseCodec.SUPPRESS_EFFECTS, "SUPPRESS_EFFECTS bit 22");
+        checkEq(0, HudPhaseCodec.SUPPRESS_EFFECTS & (HudPhaseCodec.SUPPRESS_INVENTORY_EFFECTS | HudPhaseCodec.SUPPRESS_ALL_VANILLA),
+            "SUPPRESS_EFFECTS disjoint from inventory effects and all_vanilla");
+        checkEq(0x7FFFFF, HudPhaseCodec.SUPPRESS_VALID_MASK, "SUPPRESS_VALID_MASK == 0x7FFFFF");
+        checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 23), "bit 23 not in valid mask");
 
         // No active adapter: all per-bar suppress checks and HEAD_VETO hooks fail open to vanilla (false).
         check(!Mc264HudPhases.shouldSuppressHotbarSlots(), "no adapter: hotbar slots not suppressed");
@@ -179,6 +182,7 @@ public final class Mc264PillarNPr2Test {
         check(!Mc264HudPhases.shouldSuppressHeldItemName(), "no adapter: held item name not suppressed");
         check(!Mc264HudPhases.shouldSuppressOverlayMessage(), "no adapter: overlay message not suppressed");
         check(!Mc264HudPhases.shouldSuppressChat(), "no adapter: chat not suppressed");
+        check(!Mc264HudPhases.shouldSuppressEffects(), "no adapter: effects not suppressed");
         check(!Mc264HudPhases.shouldSuppressScreens(), "no adapter: screens not suppressed");
         check(!Mc264HudPhases.shouldSuppressOverlay(), "no adapter: overlay not suppressed");
         check(!Mc264HudPhases.shouldSuppressScreen(null), "no adapter: null screen not suppressed");
