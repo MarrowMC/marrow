@@ -1056,3 +1056,68 @@ test "content_builder_finish_checked_rejects_duplicate_ids_all_16_tables" {
         t += 1u64
     }
 }
+
+test "validate_data_only_mcnt_with_deps_mpoi_cross_mod_blocks" {
+    let owned: [str; 1] = ["chefsdelight"]
+    let deps: [str; 1] = ["farmersdelight"]
+
+    // 1. Own block in TBL_BLOCK passes with and without deps.
+    let b_own: ContentPackBuilder = ContentPackBuilder.new()
+    b_own.add_block("chefsdelight", "prep_table", vdt_block())
+    b_own.add_poi_type("chefsdelight", "cook", "chefsdelight:prep_table", 1u16, 1u16)
+    let r_own: Vec<u8> = ContentPackBuilder.finish(move b_own)
+    assert validate_data_only_mcnt(r_own.view_of(), owned, true, true) is .Ok { .. }
+    assert validate_data_only_mcnt_with_deps(r_own.view_of(), owned, deps, true, true) is .Ok { .. }
+
+    // 2. Declared dep block passes with deps, rejected without deps.
+    let b_dep: ContentPackBuilder = ContentPackBuilder.new()
+    b_dep.add_block("chefsdelight", "prep_table", vdt_block())
+    b_dep.add_poi_type("chefsdelight", "chef", "farmersdelight:cooking_pot,chefsdelight:prep_table", 1u16, 1u16)
+    let r_dep: Vec<u8> = ContentPackBuilder.finish(move b_dep)
+    assert validate_data_only_mcnt(r_dep.view_of(), owned, true, true) is .Err { .. }
+    let .Ok { value: c_dep } = validate_data_only_mcnt_with_deps(r_dep.view_of(), owned, deps, true, true) else {
+        assert false; return
+    }
+    assert std.bytes.eq(c_dep.view_of(), r_dep.view_of())
+
+    // 3. Undeclared third-party mod block rejected.
+    let b_other: ContentPackBuilder = ContentPackBuilder.new()
+    b_other.add_poi_type("chefsdelight", "chef", "other_mod:stove", 1u16, 1u16)
+    let r_other: Vec<u8> = ContentPackBuilder.finish(move b_other)
+    assert validate_data_only_mcnt_with_deps(r_other.view_of(), owned, deps, true, true) is .Err { .. }
+
+    // 4. Own-namespace missing block is still rejected even if caller passes own ns in dep_namespaces.
+    let b_self: ContentPackBuilder = ContentPackBuilder.new()
+    b_self.add_poi_type("chefsdelight", "chef", "chefsdelight:missing_pot", 1u16, 1u16)
+    let r_self: Vec<u8> = ContentPackBuilder.finish(move b_self)
+    assert validate_data_only_mcnt_with_deps(r_self.view_of(), owned, ["chefsdelight", "farmersdelight"], true, true) is .Err { .. }
+
+    // 5. Reserved namespaces (minecraft, marrow, c, realms) are always rejected, even if listed in dep_namespaces.
+    let rsv_deps: [str; 5] = ["farmersdelight", "minecraft", "marrow", "c", "realms"]
+    let rsv_ids: [str; 4] = ["minecraft:barrel", "marrow:test_block", "c:workbench", "realms:portal"]
+    let ri: u64 = 0u64
+    while ri < rsv_ids.len() {
+        let br: ContentPackBuilder = ContentPackBuilder.new()
+        br.add_poi_type("chefsdelight", "bad", rsv_ids[ri], 1u16, 1u16)
+        let rr: Vec<u8> = ContentPackBuilder.finish(move br)
+        assert validate_data_only_mcnt_with_deps(rr.view_of(), owned, rsv_deps, true, true) is .Err { .. }
+        ri += 1u64
+    }
+
+    // 6. Invalid / traversal / whitespace / uppercase IDs in dep namespace rejected.
+    let bad_ids: [str; 5] = [
+        "farmersdelight:../cooking_pot",
+        "farmersdelight:CookingPot",
+        "farmersdelight: cooking_pot",
+        "farmersdelight:",
+        "farmersdelight:a//b",
+    ]
+    let bi: u64 = 0u64
+    while bi < bad_ids.len() {
+        let bb: ContentPackBuilder = ContentPackBuilder.new()
+        bb.add_poi_type("chefsdelight", "bad", bad_ids[bi], 1u16, 1u16)
+        let rb: Vec<u8> = ContentPackBuilder.finish(move bb)
+        assert validate_data_only_mcnt_with_deps(rb.view_of(), owned, deps, true, true) is .Err { .. }
+        bi += 1u64
+    }
+}

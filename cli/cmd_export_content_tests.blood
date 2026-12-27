@@ -716,3 +716,87 @@ test "cli_mvbl_v2_cfg_key_scoping_and_overlap_reporting" {
     let ovl: Vec<str> = collect_vanilla_block_light_overlaps(["gt", "ovl"], [canon, ovl_mcnt])
     assert ovl.len() == 1u64 && ovl[0u64].contains("later matching entry wins")
 }
+
+test "cli_mpoi_cross_mod_dep_validation_and_fuse_check" {
+    let chef_src: str = "Mod { id: \"chefsdelight\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both, deps: [\"farmersdelight\", \"spice-rack\"], optional_deps: [\"nethersdelight\"] }\n"
+    let fd_src: str = "Mod { id: \"farmersdelight\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both, namespaces: [\"farmersdelight\", \"fd_extra\"] }\n"
+    let nd_src: str = "Mod { id: \"nethersdelight\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both }\n"
+    let .Ok { value: chef_man } = (try manifest.parse_manifest(chef_src)) else { assert false; return }
+    let .Ok { value: fd_man } = (try manifest.parse_manifest(fd_src)) else { assert false; return }
+    let .Ok { value: nd_man } = (try manifest.parse_manifest(nd_src)) else { assert false; return }
+
+    // 1. Declared required dep (exact), hyphenated dep (- -> _), and optional dep pass validate_mod_content_mcnt_bytes.
+    let b_ok: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b_ok.add_poi_type("chefsdelight", "chef", "farmersdelight:cooking_pot", 1u16, 1u16)
+    b_ok.add_poi_type("chefsdelight", "spicer", "spice_rack:shelf", 1u16, 1u16)
+    b_ok.add_poi_type("chefsdelight", "nether_chef", "nethersdelight:blackstone_stove", 1u16, 1u16)
+    let .Ok { value: r_ok } = content.ContentPackBuilder.finish_checked(move b_ok) else { assert false; return }
+    assert validate_mod_content_mcnt_bytes(r_ok.view_of(), chef_man, true) is .Ok { .. }
+
+    // 2. Peer dependency's declared extra namespace is accepted during fuse (with_peers), rejected without peers.
+    let b_ext: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b_ext.add_poi_type("chefsdelight", "baker", "fd_extra:oven", 1u16, 1u16)
+    let .Ok { value: r_ext } = content.ContentPackBuilder.finish_checked(move b_ext) else { assert false; return }
+    assert validate_mod_content_mcnt_bytes(r_ext.view_of(), chef_man, true) is .Err { .. }
+    let peers: [manifest.ModManifest; 2] = [manifest.clone_manifest(fd_man), manifest.clone_manifest(chef_man)]
+    assert validate_mod_content_mcnt_bytes_with_peers(r_ext.view_of(), chef_man, peers, true) is .Ok { .. }
+
+    // 3. Undeclared mod, minecraft:barrel, realms:portal, and traversal IDs are rejected.
+    let bad_targets: [str; 4] = [
+        "undeclared_mod:pot",
+        "minecraft:barrel",
+        "realms:portal",
+        "farmersdelight:../cooking_pot",
+    ]
+    let bi: u64 = 0u64
+    while bi < bad_targets.len() {
+        let bb: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        bb.add_poi_type("chefsdelight", "bad", bad_targets[bi], 1u16, 1u16)
+        let .Ok { value: rb } = content.ContentPackBuilder.finish_checked(move bb) else { assert false; return }
+        assert validate_mod_content_mcnt_bytes(rb.view_of(), chef_man, true) is .Err { .. }
+        bi += 1u64
+    }
+
+    // 4. fuse_check_mpoi_blocks: required dep block present -> Ok with 0 warnings.
+    let b_chef: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b_chef.add_poi_type("chefsdelight", "chef", "farmersdelight:cooking_pot", 1u16, 1u16)
+    let .Ok { value: chef_mcnt } = content.ContentPackBuilder.finish_checked(move b_chef) else { assert false; return }
+    let fd_pot: Vec<u8> = cet_make_mcnt("farmersdelight", "cooking_pot", false, 0u16)
+    let fd_wrong: Vec<u8> = cet_make_mcnt("farmersdelight", "skillet", false, 0u16)
+
+    let .Ok { value: w_ok } = fuse_check_mpoi_blocks([fd_pot.clone(), chef_mcnt.clone()], peers, [0u32, 1u32]) else {
+        assert false; return
+    }
+    assert w_ok.is_empty()
+
+    // 5. Required dep block missing from merged TBL_BLOCK -> Err mentioning POI and block.
+    match fuse_check_mpoi_blocks([fd_wrong, chef_mcnt], peers, [0u32, 1u32]) {
+        .Ok { .. } => assert false,
+        .Err { error } => {
+            assert error.contains("chefsdelight:chef")
+            assert error.contains("farmersdelight:cooking_pot")
+        },
+    }
+
+    // 6. Absent optional dep -> Ok with warning; present optional dep missing the block -> Err.
+    let b_opt: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b_opt.add_poi_type("chefsdelight", "nether_chef", "nethersdelight:blackstone_stove", 1u16, 1u16)
+    let .Ok { value: opt_mcnt } = content.ContentPackBuilder.finish_checked(move b_opt) else { assert false; return }
+    let .Ok { value: w_opt } = fuse_check_mpoi_blocks([fd_pot.clone(), opt_mcnt.clone()], peers, [0u32, 1u32]) else {
+        assert false; return
+    }
+    assert w_opt.len() == 1u64
+    assert w_opt[0u64].contains("absent optional dependency 'nethersdelight'")
+    assert w_opt[0u64].contains("nethersdelight:blackstone_stove")
+
+    let peers_with_nd: [manifest.ModManifest; 3] = [
+        manifest.clone_manifest(fd_man),
+        manifest.clone_manifest(nd_man),
+        manifest.clone_manifest(chef_man),
+    ]
+    let nd_wrong: Vec<u8> = cet_make_mcnt("nethersdelight", "soul_compost", false, 0u16)
+    match fuse_check_mpoi_blocks([fd_pot, nd_wrong, opt_mcnt], peers_with_nd, [0u32, 1u32, 2u32]) {
+        .Ok { .. } => assert false,
+        .Err { error } => assert error.contains("nethersdelight:blackstone_stove"),
+    }
+}

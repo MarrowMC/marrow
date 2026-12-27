@@ -66,7 +66,11 @@ priv struct VillagerProfEntry {
 }
 
 /// Registers a declarative `PoiType` (`MEXT`/`MPOI`) bound to every `BlockState` of each block in `blocks_csv`
-/// (comma-separated `"ns:block"` IDs). Fails closed at host bootstrap on missing blocks or state conflicts.
+/// (comma-separated `"ns:block"` IDs). Each block must be defined in the mod's own `TBL_BLOCK` or use a
+/// non-reserved namespace from a declared `deps` / `optional_deps` entry in `marrow.blood` (never
+/// `minecraft`, `marrow`, `c`, or `realms`). `marrow fuse` checks that cross-mod blocks exist in the
+/// merged `TBL_BLOCK` (error for required/present deps, warning for absent optional deps), and the host
+/// warns and skips a POI on missing blocks or `BlockState` conflicts.
 pub fn ContentPackBuilder.add_poi_type(
     mut b: ContentPackBuilder,
     ns: str,

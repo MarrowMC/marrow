@@ -82,11 +82,105 @@ priv fn mod_owned_content_namespaces(man: manifest.ModManifest) -> Result<Vec<st
     .Ok(move out)
 }
 
-/// Validates raw `content.mcnt` bytes against `man`'s owned namespaces and side rules,
-/// returning the canonically re-encoded `MCNT` v1 bytes.
+priv fn push_valid_dep_ns(mut out: Vec<str>, owned: [str], ns: str) {
+    let nb: [u8] = ns
+    if !content.is_strict_resource_namespace(nb) || content.is_reserved_poi_dep_namespace(nb) {
+        return
+    }
+    let oi: u64 = 0u64
+    while oi < owned.len() {
+        if owned[oi] == ns {
+            return
+        }
+        oi += 1u64
+    }
+    if !str_vec_contains(out, ns) {
+        out.push(ns.clone())
+    }
+}
+
+priv fn hyphen_to_underscore_opt(s: str) -> Option<str> {
+    let b: [u8] = s
+    let has_hyphen: bool = false
+    let i: u64 = 0u64
+    while i < b.len() {
+        if b[i] == '-' {
+            has_hyphen = true
+            break
+        }
+        i += 1u64
+    }
+    if !has_hyphen {
+        return .None
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    i = 0u64
+    while i < b.len() {
+        out.push_byte(if b[i] == '-' { '_' } else { b[i] })
+        i += 1u64
+    }
+    .Some(bytes_to_str_lossy(out))
+}
+
+priv fn push_dep_spec_namespaces(
+    mut out: Vec<str>,
+    owned: [str],
+    dep_id: str,
+    peer_mods: [manifest.ModManifest],
+) {
+    push_valid_dep_ns(mut out, owned, dep_id)
+    if hyphen_to_underscore_opt(dep_id) is .Some(under) {
+        push_valid_dep_ns(mut out, owned, under)
+    }
+    let pi: u64 = 0u64
+    while pi < peer_mods.len() {
+        if peer_mods[pi].id == dep_id {
+            let ni: u64 = 0u64
+            while ni < peer_mods[pi].namespaces.len() {
+                push_valid_dep_ns(mut out, owned, peer_mods[pi].namespaces[ni])
+                ni += 1u64
+            }
+        }
+        pi += 1u64
+    }
+}
+
+/// Collects non-reserved resource namespaces allowed for cross-mod `MPOI.blocks_csv` references
+/// from `man.deps` and `man.optional_deps` (each `dep.id`, its `-` -> `_` form when hyphenated,
+/// and any `namespaces` declared by a matching manifest in `peer_mods` during `marrow fuse`).
+priv fn mod_declared_dep_namespaces(
+    man: manifest.ModManifest,
+    owned: [str],
+    peer_mods: [manifest.ModManifest],
+) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < man.deps.len() {
+        push_dep_spec_namespaces(mut out, owned, man.deps[i].id, peer_mods)
+        i += 1u64
+    }
+    let oi: u64 = 0u64
+    while oi < man.optional_deps.len() {
+        push_dep_spec_namespaces(mut out, owned, man.optional_deps[oi].id, peer_mods)
+        oi += 1u64
+    }
+    out
+}
+
+/// Validates raw `content.mcnt` bytes against `man`'s owned and declared dependency namespaces
+/// and side rules, returning the canonically re-encoded `MCNT` v1 bytes.
 priv fn validate_mod_content_mcnt_bytes(
     raw: [u8],
     man: manifest.ModManifest,
+    require_canonical: bool,
+) -> Result<Vec<u8>, str> {
+    validate_mod_content_mcnt_bytes_with_peers(raw, man, [], require_canonical)
+}
+
+priv fn validate_mod_content_mcnt_bytes_with_peers(
+    raw: [u8],
+    man: manifest.ModManifest,
+    peer_mods: [manifest.ModManifest],
     require_canonical: bool,
 ) -> Result<Vec<u8>, str> {
     if man.kind is manifest.PkgKind.Pack {
@@ -96,7 +190,8 @@ priv fn validate_mod_content_mcnt_bytes(
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
-    let checked: Vec<u8> = match content.validate_data_only_mcnt(raw, owned.view_of(), true, require_canonical) {
+    let dep_nss: Vec<str> = mod_declared_dep_namespaces(man, owned.view_of(), peer_mods)
+    let checked: Vec<u8> = match content.validate_data_only_mcnt_with_deps(raw, owned.view_of(), dep_nss.view_of(), true, require_canonical) {
         .Ok { value } => move value,
         .Err { error } => return .Err("mod '${man.id}' content.mcnt: ${error}"),
     }
@@ -161,6 +256,15 @@ priv fn read_and_validate_mod_content_mcnt(
     man: manifest.ModManifest,
     require_canonical: bool,
 ) -> Result<Option<Vec<u8>>, str> needs { std.sys.Fs } {
+    read_and_validate_mod_content_mcnt_with_peers(mod_dir, man, [], require_canonical)
+}
+
+priv fn read_and_validate_mod_content_mcnt_with_peers(
+    mod_dir: str,
+    man: manifest.ModManifest,
+    peer_mods: [manifest.ModManifest],
+    require_canonical: bool,
+) -> Result<Option<Vec<u8>>, str> needs { std.sys.Fs } {
     let entries: Vec<std.sys.DirEntry> = fs_list_dir(mod_dir)
     let ei: u64 = 0u64
     while ei < entries.len() {
@@ -180,10 +284,177 @@ priv fn read_and_validate_mod_content_mcnt(
     let .Some(raw) = raw_opt else {
         return .Ok(.None)
     }
-    match validate_mod_content_mcnt_bytes(raw.view_of(), man, require_canonical) {
+    match validate_mod_content_mcnt_bytes_with_peers(raw.view_of(), man, peer_mods, require_canonical) {
         .Ok { value } => .Ok(.Some(move value)),
         .Err { error } => .Err(move error),
     }
+}
+
+priv fn id_namespace_of(raw: [u8]) -> str {
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == ':' {
+            return std.text.from_utf8_lossy(raw[0u64..i])
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn dep_id_matches_ns(dep_id: str, ns: str) -> bool {
+    if dep_id == ns {
+        return true
+    }
+    if hyphen_to_underscore_opt(dep_id) is .Some(under) {
+        return under == ns
+    }
+    false
+}
+
+priv fn mod_owns_ns(man: manifest.ModManifest, ns: str) -> bool {
+    if man.id == ns {
+        return true
+    }
+    let i: u64 = 0u64
+    while i < man.namespaces.len() {
+        if man.namespaces[i] == ns {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn fuse_mod_id_present(mods: [manifest.ModManifest], order: [u32], dep_id: str) -> bool {
+    let i: u64 = 0u64
+    while i < order.len() {
+        let idx: u64 = order[i].to_u64()
+        if idx < mods.len() && mods[idx].id == dep_id {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn fuse_any_present_mod_owns_ns(mods: [manifest.ModManifest], order: [u32], ns: str) -> bool {
+    let i: u64 = 0u64
+    while i < order.len() {
+        let idx: u64 = order[i].to_u64()
+        if idx < mods.len() && (mod_owns_ns(mods[idx], ns) || dep_id_matches_ns(mods[idx].id, ns)) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn fuse_any_mcnt_has_block(mcnts: [Vec<u8>], views: [content.ContentPackView], h: u64) -> bool {
+    let i: u64 = 0u64
+    while i < mcnts.len() && i < views.len() {
+        if content.mcnt_has_block_hash(mcnts[i].view_of(), views[i], h) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Verifies every `MPOI.blocks_csv` block across `mcnts` exists in the merged `TBL_BLOCK`.
+/// Returns an error when a block is missing for a required or present dependency (or the owning
+/// mod itself), and appends a warning when it belongs solely to an absent `optional_deps` entry
+/// (matching `Mc264VillagerPoi`, which warns and skips that POI at runtime).
+priv fn fuse_check_mpoi_blocks(
+    mcnts: [Vec<u8>],
+    mods: [manifest.ModManifest],
+    order: [u32],
+) -> Result<Vec<str>, str> {
+    let warnings: Vec<str> = Vec.new<str>()
+    if mcnts.len() == 0u64 {
+        return .Ok(move warnings)
+    }
+    let views: Vec<content.ContentPackView> = Vec.with_capacity<content.ContentPackView>(mcnts.len())
+    let mi: u64 = 0u64
+    while mi < mcnts.len() {
+        let .Ok { value: v } = content.ContentPackView.open(mcnts[mi].view_of()) else {
+            // Let fuse_stage_finalize_sections report the malformed MCNT with its source path.
+            return .Ok(move warnings)
+        }
+        views.push(v)
+        mi += 1u64
+    }
+    mi = 0u64
+    while mi < mcnts.len() {
+        let raw: [u8] = mcnts[mi].view_of()
+        let v: content.ContentPackView = views[mi]
+        let pc: u32 = v.poi_type_count()
+        let pi: u32 = 0u32
+        while pi < pc {
+            if v.poi_type_at(raw, pi) is .Some(d) {
+                let poi_b: [u8] = v.read_str(raw, d.name_off, d.name_len)
+                let poi_id: str = std.text.from_utf8_lossy(poi_b)
+                let poi_ns: str = id_namespace_of(poi_b)
+                let bcsv: [u8] = v.read_str(raw, d.blocks_off, d.blocks_len)
+                let st: u64 = 0u64
+                let ci: u64 = 0u64
+                while ci <= bcsv.len() {
+                    if ci == bcsv.len() || bcsv[ci] == ',' {
+                        let tok: [u8] = bcsv[st..ci]
+                        if tok.len() > 0u64 && !fuse_any_mcnt_has_block(mcnts, views.view_of(), std.hash.xxh64(tok, 0u64)) {
+                            let tok_s: str = std.text.from_utf8_lossy(tok)
+                            let tok_ns: str = id_namespace_of(tok)
+                            let owner_idx: Option<u64> = .None
+                            let oi: u64 = 0u64
+                            while oi < order.len() {
+                                let idx: u64 = order[oi].to_u64()
+                                if idx < mods.len() && mod_owns_ns(mods[idx], poi_ns) {
+                                    owner_idx = .Some(idx)
+                                    break
+                                }
+                                oi += 1u64
+                            }
+                            let absent_opt_dep: Option<str> = .None
+                            if owner_idx is .Some(oidx) && !fuse_any_present_mod_owns_ns(mods, order, tok_ns) {
+                                let is_req: bool = false
+                                let ri: u64 = 0u64
+                                while ri < mods[oidx].deps.len() {
+                                    if dep_id_matches_ns(mods[oidx].deps[ri].id, tok_ns) {
+                                        is_req = true
+                                        break
+                                    }
+                                    ri += 1u64
+                                }
+                                if !is_req {
+                                    let di: u64 = 0u64
+                                    while di < mods[oidx].optional_deps.len() {
+                                        let did: str = mods[oidx].optional_deps[di].id
+                                        if dep_id_matches_ns(did, tok_ns) && !fuse_mod_id_present(mods, order, did) {
+                                            absent_opt_dep = .Some(did.clone())
+                                            break
+                                        }
+                                        di += 1u64
+                                    }
+                                }
+                            }
+                            if absent_opt_dep is .Some(dep_id) {
+                                let olabel: str = if owner_idx is .Some(oidx) { mods[oidx].id.clone() } else { poi_ns.clone() }
+                                warnings.push("mod '${olabel}': POI '${poi_id}' references block '${tok_s}' from absent optional dependency '${dep_id}'; the host will skip this POI at runtime")
+                            } else if owner_idx is .Some(oidx) {
+                                return .Err("mod '${mods[oidx].id}': POI '${poi_id}' references missing block '${tok_s}' (not defined in any fused mod's content)")
+                            } else {
+                                return .Err("POI '${poi_id}' references missing block '${tok_s}' (not defined in any fused mod's content)")
+                            }
+                        }
+                        st = ci + 1u64
+                    }
+                    ci += 1u64
+                }
+            }
+            pi += 1u32
+        }
+        mi += 1u64
+    }
+    .Ok(move warnings)
 }
 
 /// Detects a mod's canonical content exporter function without executing any mod code.
@@ -221,7 +492,7 @@ priv fn fuse_preflight_data_only_mcnt(mods_dir: str) -> Result<(), str> needs { 
     }
     let i: u64 = 0u64
     while i < mods.len() && i < mod_dirs.len() {
-        match read_and_validate_mod_content_mcnt(mod_dirs[i], mods[i], true) {
+        match read_and_validate_mod_content_mcnt_with_peers(mod_dirs[i], mods[i], mods.view_of(), true) {
             .Ok { .. } => (),
             .Err { error } => return .Err(move error),
         }
@@ -262,7 +533,7 @@ priv fn fuse_stage_apply_data_only_mcnt(
         }
         let mid: str = mods[oi].id
         let mdir: str = mod_dirs[oi]
-        let canon_opt: Option<Vec<u8>> = match read_and_validate_mod_content_mcnt(mdir, mods[oi], true) {
+        let canon_opt: Option<Vec<u8>> = match read_and_validate_mod_content_mcnt_with_peers(mdir, mods[oi], mods, true) {
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
@@ -346,7 +617,7 @@ priv fn fuse_warn_stale_content_mcnt(
                     if fs_read_bytes(cpath) is .Some(cbytes) {
                         let s10: [u8] = pack.section_slice(cbytes.view_of(), pack.SECT_CONTENT_DEFS)
                         let same: bool = if s10.len() >= 4u64 && std.bytes.load_u32_le(s10, 0u64) == content.CONTENT_MAGIC {
-                            match validate_mod_content_mcnt_bytes(s10, mods[mi], false) {
+                            match validate_mod_content_mcnt_bytes_with_peers(s10, mods[mi], mods.view_of(), false) {
                                 .Ok { value: canon } => std.bytes.eq(disk_bytes.view_of(), canon.view_of()),
                                 .Err { .. } => false,
                             }

@@ -151,6 +151,13 @@ pub fn is_reserved_content_namespace(ns: [u8]) -> bool {
     std.bytes.eq(ns, "minecraft") || std.bytes.eq(ns, "marrow") || std.bytes.eq(ns, "c")
 }
 
+/// Returns `true` when `ns` is reserved and can never be targeted as a cross-mod `MPOI` dependency
+/// namespace (`minecraft`, `marrow`, `c`, or `realms`).
+@budget(max_heap_allocs: 0)
+pub fn is_reserved_poi_dep_namespace(ns: [u8]) -> bool {
+    is_reserved_content_namespace(ns) || std.bytes.eq(ns, "realms")
+}
+
 /// Returns `true` when `path` is one of the 10 existing vanilla Minecraft item creative tabs
 /// that a mod may target as an empty `TBL_CREATIVE_TAB` stub to append its own items.
 @budget(max_heap_allocs: 0)
@@ -533,6 +540,34 @@ priv fn vd_table_has_hash(raw: [u8], view: ContentPackView, table: u64, target: 
         }
     }
     false
+}
+
+/// Returns `true` when `view`'s sorted `TBL_BLOCK` contains a block with `id_hash == target`.
+@budget(max_heap_allocs: 0)
+pub fn mcnt_has_block_hash(raw: [u8], view: ContentPackView, target: u64) -> bool {
+    if raw.len() < view.total_bytes {
+        return false
+    }
+    vd_table_has_hash(raw, view, TBL_BLOCK, target)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn vd_is_allowed_dep_poi_block(tok: [u8], owned: [str], dep_namespaces: [str]) -> bool {
+    if dep_namespaces.len() == 0u64 || !is_strict_resource_id(tok) {
+        return false
+    }
+    let .Some(colon) = vd_find_colon(tok) else {
+        return false
+    }
+    let ns: [u8] = tok[0u64..colon]
+    if !is_strict_resource_namespace(ns) || is_reserved_poi_dep_namespace(ns) {
+        return false
+    }
+    // A mod's own namespace must still resolve inside its own TBL_BLOCK.
+    if vd_ns_is_owned(ns, owned) {
+        return false
+    }
+    vd_ns_is_owned(ns, dep_namespaces)
 }
 
 @budget(max_heap_allocs: 0)
@@ -1900,6 +1935,7 @@ priv fn vd_check_mext_subtables(
     raw: [u8],
     view: ContentPackView,
     owned: [str],
+    dep_namespaces: [str],
     check_ownership: bool,
     mut expanded: u64,
     mut total_recs: u64,
@@ -2192,7 +2228,7 @@ priv fn vd_check_mext_subtables(
     }
     total_recs += b2c.to_u64()
 
-    // MPOI (defined ID; blocks_csv must reference own TBL_BLOCK)
+    // MPOI (defined ID; blocks_csv must reference own TBL_BLOCK or a declared dependency namespace)
     let pic: u32 = view.poi_type_count()
     let prev_pi: u64 = 0u64
     i = 0u32
@@ -2214,8 +2250,10 @@ priv fn vd_check_mext_subtables(
         while ci <= bcsv.len() {
             if ci == bcsv.len() || bcsv[ci] == ',' {
                 let tok: [u8] = bcsv[st..ci]
-                if !vd_table_has_hash(raw, view, TBL_BLOCK, std.hash.xxh64(tok, 0u64)) {
-                    return .Err("MPOI[${i}].blocks_csv: '${std.text.from_utf8_lossy(tok)}' must be a block defined in this content.mcnt")
+                if !vd_table_has_hash(raw, view, TBL_BLOCK, std.hash.xxh64(tok, 0u64))
+                    && !vd_is_allowed_dep_poi_block(tok, owned, dep_namespaces)
+                {
+                    return .Err("MPOI[${i}].blocks_csv: '${std.text.from_utf8_lossy(tok)}' must be a block defined in this content.mcnt or in a declared dependency namespace")
                 }
                 st = ci + 1u64
             }
@@ -2747,6 +2785,21 @@ pub fn validate_data_only_mcnt(
     check_ownership: bool,
     require_canonical: bool,
 ) -> Result<Vec<u8>, str> {
+    validate_data_only_mcnt_with_deps(raw, owned_namespaces, [], check_ownership, require_canonical)
+}
+
+/// Strictly validates a data-only `content.mcnt` blob like `validate_data_only_mcnt`, while also
+/// allowing `MPOI.blocks_csv` entries whose strict `<ns>:<path>` namespace belongs to
+/// `dep_namespaces` (declared `deps` / `optional_deps` of the owning mod). Reserved namespaces
+/// (`minecraft`, `marrow`, `c`, `realms`), `owned_namespaces` (which must still be present in the
+/// mod's own `TBL_BLOCK`), and undeclared third-party namespaces are always rejected.
+pub fn validate_data_only_mcnt_with_deps(
+    raw: [u8],
+    owned_namespaces: [str],
+    dep_namespaces: [str],
+    check_ownership: bool,
+    require_canonical: bool,
+) -> Result<Vec<u8>, str> {
     if check_ownership {
         if owned_namespaces.len() == 0u64 {
             return .Err("mod declares no valid owned resource namespace for content.mcnt")
@@ -2786,7 +2839,7 @@ pub fn validate_data_only_mcnt(
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
-    match vd_check_mext_subtables(raw, view, owned_namespaces, check_ownership, mut expanded, mut total_recs) {
+    match vd_check_mext_subtables(raw, view, owned_namespaces, dep_namespaces, check_ownership, mut expanded, mut total_recs) {
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
