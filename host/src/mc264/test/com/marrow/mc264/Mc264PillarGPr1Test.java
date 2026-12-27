@@ -367,6 +367,106 @@ public final class Mc264PillarGPr1Test {
             ItemStack probe = new ItemStack(Items.PAPER);
             check(!Mc264ItemDisplay.isBarVisible(probe, colorBar), "PARTIAL hidden at 0");
             check(!Mc264ItemDisplay.isBarVisible(probe, nonEmptyBar), "NON_EMPTY hidden at 0");
+
+            // BAR_FLAG_MISSING_IS_FULL (#1499): primary and secondary rows.
+            ItemDisplay.BarDef drillAlways = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_ALWAYS, ItemDisplay.BAR_COLOR_HSV_DURABILITY,
+                ItemDisplay.BAR_FLAG_MISSING_IS_FULL | ItemDisplay.BAR_FLAG_FOIL_WHEN_POSITIVE,
+                12_000L, 0, "demo:energy", "demo:energy_max", "");
+            ItemDisplay.BarDef drillNonEmpty = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_NON_EMPTY, ItemDisplay.BAR_COLOR_FIXED_RGB,
+                ItemDisplay.BAR_FLAG_MISSING_IS_FULL, 12_000L, 0x0033CCFF, "demo:energy", "", "");
+            ItemDisplay.BarDef drillNotFull = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_NOT_FULL, ItemDisplay.BAR_COLOR_FIXED_RGB,
+                ItemDisplay.BAR_FLAG_MISSING_IS_FULL, 12_000L, 0x0033CCFF, "demo:energy", "", "");
+            ItemDisplay.BarDef drillPartial = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_PARTIAL, ItemDisplay.BAR_COLOR_FIXED_RGB,
+                ItemDisplay.BAR_FLAG_MISSING_IS_FULL, 12_000L, 0x0033CCFF, "demo:energy", "", "");
+
+            ItemStack fresh = new ItemStack(Items.IRON_PICKAXE);
+            check(Mc264ItemDisplay.isBarVisible(fresh, drillAlways), "i1499: fresh ALWAYS visible");
+            check(Mc264ItemDisplay.isBarVisible(fresh, drillNonEmpty), "i1499: fresh NON_EMPTY visible");
+            check(!Mc264ItemDisplay.isBarVisible(fresh, drillNotFull), "i1499: fresh NOT_FULL hidden");
+            check(!Mc264ItemDisplay.isBarVisible(fresh, drillPartial), "i1499: fresh PARTIAL hidden");
+            checkEq(13, Mc264ItemDisplay.getBarWidth(fresh, drillAlways), "i1499: fresh width 13");
+            checkEq(Mth.hsvToRgb(1.0f / 3.0f, 1.0f, 1.0f), Mc264ItemDisplay.getBarColor(fresh, drillAlways), "i1499: fresh green");
+            check(Mc264ItemDisplay.isFoil(fresh, drillAlways), "i1499: fresh foil when missing is full");
+
+            // Unrelated custom_data key still counts as missing.
+            ItemStack unrelated = new ItemStack(Items.IRON_PICKAXE);
+            CompoundTag uTag = new CompoundTag();
+            uTag.putInt("demo:other", 1);
+            unrelated.set(DataComponents.CUSTOM_DATA, CustomData.of(uTag));
+            checkEq(13, Mc264ItemDisplay.getBarWidth(unrelated, drillAlways), "i1499: unrelated key still full");
+
+            // Explicit 0 (int and long) stays 0 (empty).
+            ItemStack zeroInt = new ItemStack(Items.IRON_PICKAXE);
+            CompoundTag ziTag = new CompoundTag();
+            ziTag.putInt("demo:energy", 0);
+            zeroInt.set(DataComponents.CUSTOM_DATA, CustomData.of(ziTag));
+            check(Mc264ItemDisplay.isBarVisible(zeroInt, drillAlways), "i1499: zero ALWAYS visible");
+            check(!Mc264ItemDisplay.isBarVisible(zeroInt, drillNonEmpty), "i1499: zero NON_EMPTY hidden");
+            check(Mc264ItemDisplay.isBarVisible(zeroInt, drillNotFull), "i1499: zero NOT_FULL visible");
+            check(!Mc264ItemDisplay.isBarVisible(zeroInt, drillPartial), "i1499: zero PARTIAL hidden");
+            checkEq(0, Mc264ItemDisplay.getBarWidth(zeroInt, drillAlways), "i1499: zero int width 0");
+            checkEq(Mth.hsvToRgb(0.0f, 1.0f, 1.0f), Mc264ItemDisplay.getBarColor(zeroInt, drillAlways), "i1499: zero int red");
+            check(!Mc264ItemDisplay.isFoil(zeroInt, drillAlways), "i1499: zero int no foil");
+
+            ItemStack zeroLong = new ItemStack(Items.IRON_PICKAXE);
+            CompoundTag zlTag = new CompoundTag();
+            zlTag.putLong("demo:energy", 0L);
+            zeroLong.set(DataComponents.CUSTOM_DATA, CustomData.of(zlTag));
+            checkEq(0, Mc264ItemDisplay.getBarWidth(zeroLong, drillAlways), "i1499: zero long width 0");
+
+            // Partial value uses stored value.
+            ItemStack half = new ItemStack(Items.IRON_PICKAXE);
+            CompoundTag hTag = new CompoundTag();
+            hTag.putInt("demo:energy", 6_000);
+            half.set(DataComponents.CUSTOM_DATA, CustomData.of(hTag));
+            checkEq(6, Mc264ItemDisplay.getBarWidth(half, drillAlways), "i1499: half width 6");
+            check(Mc264ItemDisplay.isBarVisible(half, drillPartial), "i1499: half PARTIAL visible");
+
+            // default_max == 0 with max_key present vs absent.
+            ItemDisplay.BarDef dynCap = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_NON_EMPTY, ItemDisplay.BAR_COLOR_HSV_DURABILITY,
+                ItemDisplay.BAR_FLAG_MISSING_IS_FULL | ItemDisplay.BAR_FLAG_FOIL_WHEN_POSITIVE,
+                0L, 0, "demo:energy", "demo:energy_max", "");
+            check(!Mc264ItemDisplay.isBarVisible(fresh, dynCap) && Mc264ItemDisplay.getBarWidth(fresh, dynCap) == 0
+                && !Mc264ItemDisplay.isFoil(fresh, dynCap), "i1499: zero capacity stays empty");
+            ItemStack withMax = new ItemStack(Items.IRON_PICKAXE);
+            CompoundTag wmTag = new CompoundTag();
+            wmTag.putInt("demo:energy_max", 500);
+            withMax.set(DataComponents.CUSTOM_DATA, CustomData.of(wmTag));
+            check(Mc264ItemDisplay.isBarVisible(withMax, dynCap) && Mc264ItemDisplay.getBarWidth(withMax, dynCap) == 13
+                && Mc264ItemDisplay.isFoil(withMax, dynCap), "i1499: missing value resolves to max_key");
+
+            // Secondary row (BAR_FLAG_SECONDARY_ROW | BAR_FLAG_MISSING_IS_FULL).
+            ItemDisplay.BarDef secBar = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_NON_EMPTY, ItemDisplay.BAR_COLOR_FIXED_RGB,
+                ItemDisplay.BAR_FLAG_SECONDARY_ROW | ItemDisplay.BAR_FLAG_MISSING_IS_FULL,
+                0L, 0x0033CCFF, "demo:coolant", "demo:coolant_max", "");
+            ItemStack secFresh = new ItemStack(Items.IRON_PICKAXE);
+            CompoundTag sfTag = new CompoundTag();
+            sfTag.putInt("demo:coolant_max", 400);
+            secFresh.set(DataComponents.CUSTOM_DATA, CustomData.of(sfTag));
+            check(Mc264ItemDisplay.isBarVisible(secFresh, secBar) && Mc264ItemDisplay.getBarWidth(secFresh, secBar) == 13,
+                "i1499: secondary row missing value is full (max_key)");
+            ItemStack secZero = new ItemStack(Items.IRON_PICKAXE);
+            CompoundTag szTag = new CompoundTag();
+            szTag.putInt("demo:coolant_max", 400);
+            szTag.putInt("demo:coolant", 0);
+            secZero.set(DataComponents.CUSTOM_DATA, CustomData.of(szTag));
+            check(!Mc264ItemDisplay.isBarVisible(secZero, secBar) && Mc264ItemDisplay.getBarWidth(secZero, secBar) == 0,
+                "i1499: secondary row explicit 0 stays empty");
+
+            // USE_DAMAGE_REMAINING takes precedence over MISSING_IS_FULL.
+            ItemDisplay.BarDef dmgBar = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_ALWAYS, ItemDisplay.BAR_COLOR_HSV_DURABILITY,
+                ItemDisplay.BAR_FLAG_USE_DAMAGE_REMAINING | ItemDisplay.BAR_FLAG_MISSING_IS_FULL,
+                100L, 0, "", "", "");
+            ItemStack worn = new ItemStack(Items.DIAMOND_SWORD);
+            worn.setDamageValue(100);
+            checkEq(0, Mc264ItemDisplay.getBarWidth(worn, dmgBar), "i1499: damage remaining ignores missingIsFull");
             check(Mc264ItemDisplay.isBarVisible(probe, notFullBar), "NOT_FULL visible at 0");
             checkEq(0x00112233, Mc264ItemDisplay.getBarColor(probe, colorBar), "color fallback to fixedRgb");
             checkEq(0x00336699, Mc264ItemDisplay.getBarColor(probe, nonEmptyBar), "fixedRgb mode");

@@ -59,7 +59,14 @@ public final class ItemDisplay {
     public static final int BAR_FLAG_ROUND_WIDTH = 1 << 2;
     /** {@code MITD} v2: draw this bar on the secondary stacked row ({@code y + 11} when primary is visible, else {@code y + 13}). */
     public static final int BAR_FLAG_SECONDARY_ROW = 1 << 3;
-    public static final int BAR_FLAGS_MASK = 15;
+    /**
+     * When {@code valueKey} is absent from the stack, resolve the value to the capacity
+     * ({@code maxKey} if present and positive, else {@code defaultMax}). A present {@code 0} stays
+     * {@code 0} (empty). Applies to both primary and secondary rows; ignored with
+     * {@link #BAR_FLAG_USE_DAMAGE_REMAINING}.
+     */
+    public static final int BAR_FLAG_MISSING_IS_FULL = 1 << 4;
+    public static final int BAR_FLAGS_MASK = 31;
 
     public static final int TAB_PLACE_PARENT_ONLY = 1 << 0;
     public static final int TAB_PLACE_SEARCH_ONLY = 1 << 1;
@@ -90,6 +97,7 @@ public final class ItemDisplay {
         public boolean useDamageRemaining() { return (flags & BAR_FLAG_USE_DAMAGE_REMAINING) != 0; }
         public boolean roundWidth() { return (flags & BAR_FLAG_ROUND_WIDTH) != 0; }
         public boolean secondaryRow() { return (flags & BAR_FLAG_SECONDARY_ROW) != 0; }
+        public boolean missingIsFull() { return (flags & BAR_FLAG_MISSING_IS_FULL) != 0; }
         /** Returns unsigned {@link #defaultMax} saturated to {@code [0, Long.MAX_VALUE]}. */
         public long defaultMaxSigned() { return defaultMax < 0L ? Long.MAX_VALUE : defaultMax; }
     }

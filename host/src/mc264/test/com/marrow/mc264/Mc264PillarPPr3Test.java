@@ -141,7 +141,8 @@ public final class Mc264PillarPPr3Test {
         checkEq((1 << 22) - 1, ItemExtras.FLAGS_MASK, "ItemExtras.FLAGS_MASK 22 bits");
         checkEq(2, ItemDisplay.VERSION_V2, "MITD VERSION_V2");
         checkEq(1 << 3, ItemDisplay.BAR_FLAG_SECONDARY_ROW, "BAR_FLAG_SECONDARY_ROW");
-        checkEq(15, ItemDisplay.BAR_FLAGS_MASK, "BAR_FLAGS_MASK");
+        checkEq(1 << 4, ItemDisplay.BAR_FLAG_MISSING_IS_FULL, "BAR_FLAG_MISSING_IS_FULL");
+        checkEq(31, ItemDisplay.BAR_FLAGS_MASK, "BAR_FLAGS_MASK");
         checkEq(5, HostCoreRuntime.ENTITY_EVENT_ITEM_IN_FLUID, "ENTITY_EVENT_ITEM_IN_FLUID");
         checkEq(1, HostCoreRuntime.ITEM_FLUID_FLAG_WATER, "ITEM_FLUID_FLAG_WATER");
         checkEq(2, HostCoreRuntime.ITEM_FLUID_FLAG_LAVA, "ITEM_FLUID_FLAG_LAVA");
@@ -397,7 +398,19 @@ public final class Mc264PillarPPr3Test {
         expectMitdReject(buildMitdMcnt(2, new int[] { 0, 0 },
             new int[] { ItemDisplay.BAR_FLAG_SECONDARY_ROW, ItemDisplay.BAR_FLAG_SECONDARY_ROW }), "v2 duplicate secondary");
         expectMitdReject(buildMitdMcnt(3, new int[] { 0 }, new int[] { 0 }), "v3 unsupported");
-        expectMitdReject(buildMitdMcnt(2, new int[] { 0 }, new int[] { 1 << 4 }), "unknown bar flag");
+        // BAR_FLAG_MISSING_IS_FULL (bit 4) is accepted on v1 primary and v2 primary + secondary.
+        ItemDef88[] v1Full = ItemDef88.decodeTableFromMcnt(
+            buildMitdMcnt(1, new int[] { 0 }, new int[] { ItemDisplay.BAR_FLAG_MISSING_IS_FULL }));
+        check(v1Full[0].display.bar.missingIsFull(), "v1 primary missingIsFull()");
+        ItemDef88[] v2Full = ItemDef88.decodeTableFromMcnt(
+            buildMitdMcnt(2, new int[] { 0, 0 }, new int[] {
+                ItemDisplay.BAR_FLAG_MISSING_IS_FULL,
+                ItemDisplay.BAR_FLAG_SECONDARY_ROW | ItemDisplay.BAR_FLAG_MISSING_IS_FULL
+            }));
+        check(v2Full[0].display.bar.missingIsFull() && v2Full[0].display.secondaryBar.missingIsFull()
+            && v2Full[0].display.secondaryBar.secondaryRow(), "v2 dual missingIsFull()");
+        expectMitdReject(buildMitdMcnt(2, new int[] { 0 }, new int[] { 1 << 5 }), "unknown bar flag bit 5");
+        expectMitdReject(buildMitdMcnt(1, new int[] { 0 }, new int[] { 1 << 5 }), "v1 unknown bar flag bit 5");
     }
 
     private static void testSyncCallGuards() {

@@ -66,8 +66,13 @@ pub const BAR_FLAG_USE_DAMAGE_REMAINING: u8 = 1u8 << 1u8
 pub const BAR_FLAG_ROUND_WIDTH: u8 = 1u8 << 2u8
 /// `ItemBarDef.flags` bit 3 (`MITD` v2): render as a secondary stacked row (`y + 11` when primary is visible, else `y + 13`).
 pub const BAR_FLAG_SECONDARY_ROW: u8 = 1u8 << 3u8
+/// `ItemBarDef.flags` bit 4: when `value_key` is absent from the stack (neither in `custom_data`
+/// nor in `marrow:mcp1`), resolve the value to the capacity (`max_key` when present and positive,
+/// else `default_max`). A present `value_key` of `0` (or negative) stays `0` (empty). Applies to
+/// both primary and secondary rows; ignored when `BAR_FLAG_USE_DAMAGE_REMAINING` is set.
+pub const BAR_FLAG_MISSING_IS_FULL: u8 = 1u8 << 4u8
 /// Bitmask of all defined `BAR_FLAG_*` bits.
-pub const BAR_FLAGS_MASK: u8 = 15u8
+pub const BAR_FLAGS_MASK: u8 = 31u8
 
 /// `ItemTabPlacement.flags` bit 0: insert only into the tab's display list, not the search tab.
 pub const TAB_PLACE_PARENT_ONLY: u32 = 1u32 << 0u32
