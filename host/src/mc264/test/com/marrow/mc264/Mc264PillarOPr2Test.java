@@ -1835,8 +1835,14 @@ public final class Mc264PillarOPr2Test {
                 + refreshCalls);
 
         List<String> useOnCalls = invokedNames(adapter, "onBeforeUseItemOn");
-        check(useOnCalls.contains("refreshActingPlayer") && !useOnCalls.contains("streamJoinedPlayer"),
-            "i855: onBeforeUseItemOn routes through refreshActingPlayer");
+        check(useOnCalls.contains("onBeforeUseItemOnInternal") && !useOnCalls.contains("streamJoinedPlayer"),
+            "i855: onBeforeUseItemOn delegates to onBeforeUseItemOnInternal");
+        List<String> useOnItemOnlyCalls = invokedNames(adapter, "onBeforeUseItemOnForItemOnly");
+        check(useOnItemOnlyCalls.contains("onBeforeUseItemOnInternal") && !useOnItemOnlyCalls.contains("streamJoinedPlayer"),
+            "i855: onBeforeUseItemOnForItemOnly delegates to onBeforeUseItemOnInternal");
+        List<String> useOnInternalCalls = invokedNames(adapter, "onBeforeUseItemOnInternal");
+        check(useOnInternalCalls.contains("refreshActingPlayer") && !useOnInternalCalls.contains("streamJoinedPlayer"),
+            "i855: onBeforeUseItemOnInternal routes through refreshActingPlayer");
 
         // Issue #1400: server-side player-triggered hooks refresh the acting player before dispatch.
         List<String> installCalls = invokedNames(adapter, "install");
