@@ -7784,6 +7784,16 @@ pub shareable service WorldWrite {
     /// `volume >= 0.0` and `pitch >= 0.0`. Rate-limited to `128` packets per server tick.
     /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn play_sound_to_player(player_id: u32, sound_hash: u64, pos: Vec3d, volume: f32, pitch: f32, flags: u16) -> bool
+    /// Sets the server's weather via `MinecraftServer.setWeatherParameters` (no `.Host` required)
+    /// when `dim` is a loaded dimension with `Level.canHaveWeather() == true`.
+    ///
+    /// `kind` must be `WEATHER_CLEAR` (`0`), `WEATHER_RAIN` (`1`), or `WEATHER_THUNDER` (`2`).
+    /// `duration_ticks` is in `0..=WEATHER_DURATION_MAX_TICKS` (`1_000_000`); `0` samples vanilla's
+    /// default random duration (`RAIN_DELAY`, `RAIN_DURATION`, or `THUNDER_DURATION`, matching
+    /// `/weather`). Server-only (`.WorldWrite`), server-thread only, suppressed outside
+    /// `SIM_CMD_LIVE`, and denied with `SVC_ERR_DENIED` on client hooks and `remote_session`.
+    /// Returns `false` on invalid args, unknown/unloaded or weatherless `dim`, or a stopping server.
+    fn set_world_weather(dim: i32, kind: u8, duration_ticks: u32) -> bool
     /// Scales positive item durability loss in `ItemStack.processDurabilityChange` for `player_id`.
     /// `items` is `0` for all items, or `xxh64("ns:path", 0)` of an item ID or item tag (refreshed
     /// on tag reload). `scale` is finite `0.0..=100.0` (`0.0` stops wear, `1.0` removes the rule).

@@ -9410,6 +9410,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
         rtw_player_set_sprint_blocked(mut b_sl[0u64], slot, player_id, blocked)
     }
+    fn set_world_weather(dim: i32, kind: u8, duration_ticks: u32) -> bool {
+        if h == 0u64 || !marrow.set_weather_args_valid(kind, duration_ticks) { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_set_weather(mut b_sl[0u64], dim, kind, duration_ticks)
+    }
     fn play_sound_to_player(player_id: u32, sound_hash: u64, pos: marrow.Vec3d, volume: f32, pitch: f32, flags: u16) -> bool {
         if h == 0u64 || !marrow.play_sound_to_player_args_valid(player_id, sound_hash, pos, volume, pitch, flags) { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

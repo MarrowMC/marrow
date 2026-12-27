@@ -669,6 +669,29 @@ public final class ServerPolicyCodec {
         return enchHash != 0L && sources != 0 && (sources & ~ENCHANT_SOURCE_VALID_MASK) == 0;
     }
 
+    /**
+     * {@code WorldWrite.set_world_weather(dim, kind, duration_ticks) -> bool}.
+     * Request: {@code dim:i32@0, kind:u8@4, pad[3]=0@5, duration_ticks:u32@8} (12 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_SET_WORLD_WEATHER = 939;
+    /** Exact request byte size for {@link #SYNC_OP_SET_WORLD_WEATHER}. */
+    public static final int SET_WEATHER_REQ_BYTES = 12;
+    /** {@code WorldWrite.set_world_weather} kind: clear skies. */
+    public static final int WEATHER_CLEAR = 0;
+    /** {@code WorldWrite.set_world_weather} kind: rain. */
+    public static final int WEATHER_RAIN = 1;
+    /** {@code WorldWrite.set_world_weather} kind: thunderstorm. */
+    public static final int WEATHER_THUNDER = 2;
+    /** Maximum explicit {@code duration_ticks} for {@link #SYNC_OP_SET_WORLD_WEATHER} ({@code 0} = vanilla default random). */
+    public static final int WEATHER_DURATION_MAX_TICKS = 1_000_000;
+
+    /** Returns {@code true} when {@code (kind, durationTicks)} satisfies {@link #SYNC_OP_SET_WORLD_WEATHER} bounds. */
+    public static boolean isValidSetWeather(int kind, int durationTicks) {
+        return kind >= WEATHER_CLEAR && kind <= WEATHER_THUNDER
+            && durationTicks >= 0 && durationTicks <= WEATHER_DURATION_MAX_TICKS;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

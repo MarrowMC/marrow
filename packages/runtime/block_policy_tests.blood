@@ -4069,3 +4069,46 @@ test "issue_1783_enchantment_deny_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem).1 == SYNC_OP_ENCHANTMENT_DENY
     }
 }
+
+test "eio37_ww_set_weather_dispatch_and_gates" {
+    assert rt_is_ww_block_policy_op(marrow.OP_WW_SET_WORLD_WEATHER)
+    assert SYNC_OP_SET_WORLD_WEATHER == 939u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_SET_WORLD_WEATHER)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_SET_WORLD_WEATHER)
+
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(8u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let b: HostBridge = HostBridge.new()
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let req: [u8; 12] = [0u8; 12]
+        assert marrow.encode_set_weather_req(mut req, 0i32, marrow.WEATHER_RAIN, 600u32)
+        sys.SysC.msys_mem_write(p_in, req)
+        let ob: [u8; 1] = [0u8; 1]
+        let op: u32 = marrow.OP_WW_SET_WORLD_WEATHER
+
+        assert rt_dispatch_ww_block_policy_raw(bh, 1u32, op, p_in, 11u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_ww_block_policy_raw(bh, 1u32, op, p_in, 12u32, p_out, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+
+        { let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh); let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx); sl[0u64].mod_cfg.remote_session = true; rt_box_put<HostBridge>(bh, move bx) }
+        assert rt_dispatch_ww_block_policy_raw(bh, 1u32, op, p_in, 12u32, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        { let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh); let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx); sl[0u64].mod_cfg.remote_session = false; sl[0u64].is_headless_sim = false; sl[0u64].frame_addr = 0x1000u64; sl[0u64].is_server_hook = false; rt_box_put<HostBridge>(bh, move bx) }
+        assert rt_dispatch_ww_block_policy_raw(bh, 1u32, op, p_in, 12u32, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        { let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh); let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx); sl[0u64].is_headless_sim = true; sl[0u64].frame_addr = 0u64; sl[0u64].sim_cmd_mode = SIM_CMD_COALESCE; rt_box_put<HostBridge>(bh, move bx) }
+        assert rt_dispatch_ww_block_policy_raw(bh, 1u32, op, p_in, 12u32, p_out, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 0u8
+
+        { let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh); let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx); sl[0u64].sim_cmd_mode = SIM_CMD_LIVE; rt_box_put<HostBridge>(bh, move bx) }
+        assert rt_dispatch_ww_block_policy_raw(bh, 1u32, op, p_in, 12u32, p_out, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 1u8
+    }
+}

@@ -5499,3 +5499,98 @@ pub fn sim_player_sounds(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<Si
         out
     })
 }
+
+// ---------------------------------------------------------------------------
+// WorldWrite.set_world_weather (MarrowMC/enderio#37)
+// ---------------------------------------------------------------------------
+
+/// `WorldWrite.set_world_weather` kind: clear skies.
+pub const WEATHER_CLEAR: u8 = 0u8
+/// `WorldWrite.set_world_weather` kind: rain.
+pub const WEATHER_RAIN: u8 = 1u8
+/// `WorldWrite.set_world_weather` kind: thunderstorm.
+pub const WEATHER_THUNDER: u8 = 2u8
+/// Maximum explicit `duration_ticks` accepted by `WorldWrite.set_world_weather` (`0` selects vanilla's default random duration).
+pub const WEATHER_DURATION_MAX_TICKS: u32 = 1_000_000u32
+/// Fixed little-endian wire byte length of an `OP_WW_SET_WORLD_WEATHER` request (`dim:i32, kind:u8, pad[3], duration_ticks:u32`).
+pub const SET_WEATHER_REQ_WIRE_BYTES: u64 = 12u64
+
+/// Returns `true` when `kind` is `WEATHER_CLEAR..=WEATHER_THUNDER` and `duration_ticks <= WEATHER_DURATION_MAX_TICKS`.
+@budget(max_heap_allocs: 0)
+pub fn set_weather_args_valid(kind: u8, duration_ticks: u32) -> bool {
+    kind <= WEATHER_THUNDER && duration_ticks <= WEATHER_DURATION_MAX_TICKS
+}
+
+/// Encodes an `OP_WW_SET_WORLD_WEATHER` request into `out` (`12` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_set_weather_req(mut out: [u8], dim: i32, kind: u8, duration_ticks: u32) -> bool {
+    if out.len() < SET_WEATHER_REQ_WIRE_BYTES || !set_weather_args_valid(kind, duration_ticks) {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    out[4u64] = kind
+    out[5u64] = 0u8
+    out[6u64] = 0u8
+    out[7u64] = 0u8
+    wire.put_u32_le(mut out, 8u64, duration_ticks)
+    true
+}
+
+/// Strictly decodes an `OP_WW_SET_WORLD_WEATHER` request (`12` bytes, zero padding).
+@budget(max_heap_allocs: 0)
+pub fn decode_set_weather_req(src: [u8]) -> Option<(i32, u8, u32)> {
+    if src.len() != SET_WEATHER_REQ_WIRE_BYTES || src[5u64] != 0u8 || src[6u64] != 0u8 || src[7u64] != 0u8 {
+        return .None
+    }
+    let dim: i32 = wire.get_i32_le(src, 0u64)
+    let kind: u8 = src[4u64]
+    let dur: u32 = wire.get_u32_le(src, 8u64)
+    if !set_weather_args_valid(kind, dur) {
+        return .None
+    }
+    .Some((dim, kind, dur))
+}
+
+/// Applies `WorldWrite.set_world_weather(dim, kind, duration_ticks)` on a locked `SimState`,
+/// updating `dims`, `world_info`, and `world_telemetry` entries for `dim`.
+/// Rejects vanilla weatherless dimensions (`-1` Nether, `1` End) and invalid arguments.
+pub fn sim_set_weather_locked(mut st: SimState, dim: i32, kind: u8, duration_ticks: u32) -> bool {
+    if !set_weather_args_valid(kind, duration_ticks) || dim == -1i32 || dim == 1i32 {
+        return false
+    }
+    let r: f32 = if kind == WEATHER_CLEAR { 0.0f32 } else { 1.0f32 }
+    let t: f32 = if kind == WEATHER_THUNDER { 1.0f32 } else { 0.0f32 }
+    let eff: i32 = if duration_ticks == 0u32 { 6000i32 } else { duration_ticks.to_i32() }
+    let idx: u64 = ensure_dim_idx(mut st, dim)
+    st.dims[idx].has_weather_override = true
+    st.dims[idx].rain = r
+    st.dims[idx].thunder = t
+    if dim == 0i32 {
+        st.rain = r
+        st.thunder = t
+    }
+    let wi: u64 = 0u64
+    while wi < st.world_info.len() {
+        if st.world_info[wi].dim == dim {
+            st.world_info[wi].info.rain = r
+            st.world_info[wi].info.thunder = t
+        }
+        wi += 1u64
+    }
+    let ti: u64 = 0u64
+    while ti < st.world_telemetry.telemetry.len() {
+        if st.world_telemetry.telemetry[ti].dim == dim {
+            if kind == WEATHER_CLEAR {
+                st.world_telemetry.telemetry[ti].info.clear_weather_time = eff
+                st.world_telemetry.telemetry[ti].info.rain_time = 0i32
+                st.world_telemetry.telemetry[ti].info.thunder_time = 0i32
+            } else {
+                st.world_telemetry.telemetry[ti].info.clear_weather_time = 0i32
+                st.world_telemetry.telemetry[ti].info.rain_time = eff
+                st.world_telemetry.telemetry[ti].info.thunder_time = eff
+            }
+        }
+        ti += 1u64
+    }
+    true
+}

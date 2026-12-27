@@ -20619,7 +20619,14 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-954.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x76CF335D45BB4371L, 0L, 5141, "0.3.17"),
             HostAbi.MC_26_4_1, true).ok(), "i1783: prior 954-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 300, "i1783: at least 300 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-956.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x186C74D50A2018E0L, 0L, 5141, "0.3.17"),
+            HostAbi.MC_26_4_1, true).ok(), "eio37: prior 956-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 301, "eio37: at least 301 compatible ABI v4 hashes");
+        checkEq(939, ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER, "eio37: SYNC_OP_SET_WORLD_WEATHER");
+        check(ServerPolicyCodec.isValidSetWeather(0, 0) && ServerPolicyCodec.isValidSetWeather(2, 1_000_000), "eio37: valid weather");
+        check(!ServerPolicyCodec.isValidSetWeather(3, 0) && !ServerPolicyCodec.isValidSetWeather(-1, 0), "eio37: invalid kind");
+        check(!ServerPolicyCodec.isValidSetWeather(1, 1_000_001) && !ServerPolicyCodec.isValidSetWeather(1, -1), "eio37: invalid dur");
         checkEq(937, ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY, "i1783: sync op");
         checkEq(936, ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR, "i1778: sync op");
         checkEq(19, HostCallCodec.MBS1_ENCHANT_DENY_PAIRS_SET, "i1778: MBS1_ENCHANT_DENY_PAIRS_SET");

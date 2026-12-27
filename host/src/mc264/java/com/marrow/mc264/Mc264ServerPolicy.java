@@ -729,6 +729,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerSetWearScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION ->
                 hcSetBoatFriction(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER ->
+                hcSetWeather(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE ->
                 hcSetRandomTickRate(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->
@@ -747,6 +749,64 @@ public final class Mc264ServerPolicy {
                 Mc264BlockCollider.hcFree(ad, in, inLen, out, outCap);
             default -> HostCallCodec.HC_ERR_BAD_ARG;
         };
+    }
+
+    /**
+     * Resolves {@code durationTicks} for {@link ServerPolicyCodec#SYNC_OP_SET_WORLD_WEATHER}, sampling
+     * vanilla's {@code WeatherCommand} {@code IntProvider} when {@code durationTicks == 0}.
+     */
+    static int resolveWeatherDuration(int kind, int durationTicks, net.minecraft.util.RandomSource rng) {
+        if (durationTicks > 0) {
+            return durationTicks;
+        }
+        return switch (kind) {
+            case ServerPolicyCodec.WEATHER_CLEAR -> ServerLevel.RAIN_DELAY.sample(rng);
+            case ServerPolicyCodec.WEATHER_RAIN -> ServerLevel.RAIN_DURATION.sample(rng);
+            case ServerPolicyCodec.WEATHER_THUNDER -> ServerLevel.THUNDER_DURATION.sample(rng);
+            default -> 0;
+        };
+    }
+
+    /** Handles {@link ServerPolicyCodec#SYNC_OP_SET_WORLD_WEATHER} (server-thread only, {@code .WorldWrite}). */
+    static int hcSetWeather(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.SET_WEATHER_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        int kind = in[4] & 0xFF;
+        if (in[5] != 0 || in[6] != 0 || in[7] != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int durationTicks = HostCallCodec.getLe32(in, 8);
+        if (!ServerPolicyCodec.isValidSetWeather(kind, durationTicks)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null || !lvl.canHaveWeather()) {
+            return 1;
+        }
+        int dur = resolveWeatherDuration(kind, durationTicks, lvl.getRandom());
+        switch (kind) {
+            case ServerPolicyCodec.WEATHER_CLEAR -> srv.setWeatherParameters(dur, 0, false, false);
+            case ServerPolicyCodec.WEATHER_RAIN -> srv.setWeatherParameters(0, dur, true, false);
+            case ServerPolicyCodec.WEATHER_THUNDER -> srv.setWeatherParameters(0, dur, true, true);
+            default -> {
+                return 1;
+            }
+        }
+        out[0] = 1;
+        return 1;
     }
 
     /**

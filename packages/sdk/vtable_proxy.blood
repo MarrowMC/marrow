@@ -12538,6 +12538,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_set_sprint_blocked_locked(mut st, slot, player_id, blocked)
         })
     }
+    fn set_world_weather(dim: i32, kind: u8, duration_ticks: u32) -> bool {
+        if !set_weather_args_valid(kind, duration_ticks) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_set_weather_locked(mut st, dim, kind, duration_ticks)
+        })
+    }
     fn play_sound_to_player(player_id: u32, sound_hash: u64, pos: Vec3d, volume: f32, pitch: f32, flags: u16) -> bool {
         if !play_sound_to_player_args_valid(player_id, sound_hash, pos, volume, pitch, flags) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

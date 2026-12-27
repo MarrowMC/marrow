@@ -1198,6 +1198,36 @@ public final class Mc264PillarOPr1Test {
             checkEq(HostCallCodec.HC_ERR_BAD_ARG,
                 Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER, req, 47, out, 1),
                 "i1740: short req");
+            {
+                byte[] wReq = new byte[12];
+                byte[] wOut = new byte[] { 9 };
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER, wReq, 11, wOut, 1),
+                    "eio37: weather short req");
+                checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                    Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER, wReq, 12, wOut, 0),
+                    "eio37: weather small out");
+                wReq[4] = 3;
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER, wReq, 12, wOut, 1),
+                    "eio37: weather bad kind");
+                wReq[4] = 1;
+                wReq[5] = 1;
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER, wReq, 12, wOut, 1),
+                    "eio37: weather nonzero pad");
+                wReq[5] = 0;
+                HostCallCodec.putLe32(wReq, 8, 1_000_001);
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER, wReq, 12, wOut, 1),
+                    "eio37: weather dur > 1M");
+                HostCallCodec.putLe32(wReq, 8, 1200);
+                checkEq(1,
+                    Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER, wReq, 12, wOut, 1),
+                    "eio37: weather null adapter -> 1B");
+                checkEq(0, wOut[0], "eio37: weather null adapter -> false");
+                checkEq(1200, Mc264ServerPolicy.resolveWeatherDuration(1, 1200, null), "eio37: explicit dur kept");
+            }
             checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
                 Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER, req, 48, out, 0),
                 "i1740: small out");

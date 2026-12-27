@@ -92,6 +92,8 @@ pub const SYNC_OP_ANVIL_ADJUST_WEAR: u32 = 935u32
 pub const SYNC_OP_ENCHANTMENT_DENY_PAIR: u32 = 936u32
 /// Host sync opcode: set or clear a per-slot enchantment source deny rule (mutating).
 pub const SYNC_OP_ENCHANTMENT_DENY: u32 = 937u32
+/// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
+pub const SYNC_OP_SET_WORLD_WEATHER: u32 = 939u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
@@ -1239,6 +1241,27 @@ pub fn rtw_play_sound_to_player(
     rc == 1i32 && out[0u64] == 1u8
 }
 
+/// Applies `WorldWrite.set_world_weather` against `b` (server-only, `.WorldWrite`).
+pub fn rtw_set_weather(mut b: HostBridge, dim: i32, kind: u8, duration_ticks: u32) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || !marrow.set_weather_args_valid(kind, duration_ticks) {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_set_weather_locked(mut b.sim, dim, kind, duration_ticks)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    let raw: [u8; 12] = [0u8; 12]
+    if !marrow.encode_set_weather_req(mut raw, dim, kind, duration_ticks) { return false }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_WORLD_WEATHER, raw, mut out)
+    rc == 1i32 && out[0u64] == 1u8
+}
+
 /// Applies `WorldWrite.anvil_adjust_wear` against `b` (server-only, active `.AnvilEval`).
 pub fn rtw_anvil_adjust_wear(
     mut b: HostBridge,
@@ -1623,6 +1646,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_SET_EXHAUSTION_SCALE
         || op == marrow.OP_WW_PLAYER_SET_SPRINT_BLOCKED
         || op == marrow.OP_WW_PLAY_SOUND_TO_PLAYER
+        || op == marrow.OP_WW_SET_WORLD_WEATHER
         || op == marrow.OP_WW_ANVIL_ADJUST_WEAR
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
         || op == marrow.OP_WW_SET_BOAT_FRICTION
@@ -2537,6 +2561,20 @@ pub fn rt_dispatch_ww_block_policy_raw(
         sys.SysC.msys_mem_copy(in_ptr, mut req)
         let .Some((player_id, max)) = marrow.decode_player_food_max_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
         let ok: bool = rtw_player_set_food_max(mut b_sl[0u64], mod_slot, player_id, max)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_SET_WORLD_WEATHER {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len != 12u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 12] = [0u8; 12]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((dim, kind, dur)) = marrow.decode_set_weather_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_set_weather(mut b_sl[0u64], dim, kind, dur)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_SET_BOAT_FRICTION {

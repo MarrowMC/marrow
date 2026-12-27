@@ -2293,6 +2293,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, enchantment_allow_pair_args_ok(v.0, v.1))
             mock_finish(lm, 1u64)
         },
+        0x08F4u32 => {
+            if decode_set_weather_req(in_bytes) is .None { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08F2u32 => {
             if decode_enchantment_deny_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, true)
@@ -13891,5 +13897,49 @@ test "issue_1780_bmod_entity_set_sounds_wire_and_gates" {
             assert !WorldWrite.entity_set_sounds(eid, h_hurt, h_death)
         }
         assert mock_call_count(s) == before_no
+    }
+}
+
+test "eio37_bmod_and_sim_ww_set_weather" {
+    assert WEATHER_CLEAR == 0u8 && WEATHER_RAIN == 1u8 && WEATHER_THUNDER == 2u8
+    assert WEATHER_DURATION_MAX_TICKS == 1_000_000u32
+    assert set_weather_args_valid(0u8, 0u32) && set_weather_args_valid(2u8, 1_000_000u32)
+    assert !set_weather_args_valid(3u8, 0u32) && !set_weather_args_valid(1u8, 1_000_001u32)
+
+    let buf: [u8; 12] = [0u8; 12]
+    assert encode_set_weather_req(mut buf, 0i32, WEATHER_THUNDER, 2400u32)
+    assert decode_set_weather_req(buf) == .Some((0i32, WEATHER_THUNDER, 2400u32))
+    buf[5u64] = 1u8
+    assert decode_set_weather_req(buf) is .None
+
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.set_world_weather(0i32, WEATHER_RAIN, 600u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_WORLD_WEATHER)
+            assert !WorldWrite.set_world_weather(0i32, 9u8, 0u32)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.set_world_weather(0i32, WEATHER_CLEAR, 0u32)
+        }
+    }
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    sim_set_world_info(sim, 0i32, world_info_empty())
+    provide { SimHost(sim) } {
+        assert !WorldWrite.set_world_weather(-1i32, WEATHER_RAIN, 100u32)
+        assert !WorldWrite.set_world_weather(1i32, WEATHER_RAIN, 100u32)
+        assert !WorldWrite.set_world_weather(0i32, 3u8, 100u32)
+        assert !WorldWrite.set_world_weather(0i32, WEATHER_RAIN, 1_000_001u32)
+        assert WorldWrite.set_world_weather(0i32, WEATHER_THUNDER, 1200u32)
+        let .Some(wi1) = WorldRead.world_info(0i32) else { assert false; return }
+        assert wi1.rain == 1.0f32 && wi1.thunder == 1.0f32
+        assert WorldWrite.set_world_weather(0i32, WEATHER_CLEAR, 0u32)
+        let .Some(wi2) = WorldRead.world_info(0i32) else { assert false; return }
+        assert wi2.rain == 0.0f32 && wi2.thunder == 0.0f32
     }
 }
