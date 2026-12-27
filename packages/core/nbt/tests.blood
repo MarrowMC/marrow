@@ -414,7 +414,7 @@ test "snbt format and parse round-trip" {
     // SNBT depth cap & bad syntax
     assert snbt_err_of("[[[[1]]]]", 3u32, 100u32) == .Some(NbtError.MaxDepth)
     assert snbt_err_of("{a:1} junk", 64u32, 100u32) == .Some(NbtError.BadSnbt)
-    assert snbt_err_of("[1, \"two\"]", 64u32, 100u32) == .Some(NbtError.BadSnbt)
+    assert snbt_err_of("[1 \"two\"]", 64u32, 100u32) == .Some(NbtError.BadSnbt)
     assert snbt_err_of("", 64u32, 100u32) == .Some(NbtError.BadSnbt)
 }
 
@@ -2279,4 +2279,117 @@ test "parse_snbt reads custom data as the host writes it" {
     let w0: u32 = edge.list_at(w, 0u32) ?? NO_NODE
     let w0_inner: u32 = edge.get_field(w0, "") ?? NO_NODE
     assert edge.as_i64(edge.get_field(w0_inner, "") ?? NO_NODE) == .Some(1i64)
+}
+
+test "parse_snbt and binary nbt round-trip heterogeneous lists (issue #1596)" {
+    // 1. Text-component list: string followed by compound.
+    let d1: NbtDoc = parse_snbt("{a:[\"\",{text:\"b\"}]}")?
+    let a1: u32 = d1.get_field(d1.root, "a") ?? NO_NODE
+    assert d1.list_elem_tag(a1) == TAG_COMPOUND
+    assert d1.list_len(a1) == 2u32
+    let a1_0: u32 = d1.list_at(a1, 0u32) ?? NO_NODE
+    let a1_1: u32 = d1.list_at(a1, 1u32) ?? NO_NODE
+    assert d1.tag_of(a1_0) == TAG_STRING
+    assert d1.as_str(a1_0) == .Some("")
+    assert d1.tag_of(a1_1) == TAG_COMPOUND
+    assert d1.as_str(d1.get_field(a1_1, "text") ?? NO_NODE) == .Some("b")
+    assert to_snbt(d1, d1.root) == "{a:[\"\",{text:\"b\"}]}"
+
+    // Exact Minecraft 26.4.1 ListTag.write wire bytes: non-compound wrapped as {"": ""}.
+    let raw1: Vec<u8> = encode_nbt(d1)
+    let exp1: [u8; 30] = [
+        TAG_COMPOUND, 0u8, 0u8,
+        TAG_LIST, 0u8, 1u8, 'a', TAG_COMPOUND, 0u8, 0u8, 0u8, 2u8,
+        TAG_STRING, 0u8, 0u8, 0u8, 0u8, TAG_END,
+        TAG_STRING, 0u8, 4u8, 't', 'e', 'x', 't', 0u8, 1u8, 'b', TAG_END,
+        TAG_END,
+    ]
+    assert raw1.len() == exp1.len()
+    let bi: u64 = 0u64
+    while bi < exp1.len() {
+        assert raw1[bi] == exp1[bi]
+        bi += 1u64
+    }
+    let rt1: NbtDoc = decode_nbt(raw1.view_of(), 64u32, 64u32)?
+    assert to_snbt(rt1, rt1.root) == "{a:[\"\",{text:\"b\"}]}"
+    let rt1_rl: NbtDoc = decode_nbt_rootless(encode_nbt_rootless(d1).view_of(), 64u32, 64u32)?
+    assert to_snbt(rt1_rl, rt1_rl.root) == "{a:[\"\",{text:\"b\"}]}"
+
+    // 2. Compound followed by string (top-level list and inside root compound).
+    let d2_top: NbtDoc = parse_snbt("[{text:\"b\"},\"\"]")?
+    assert d2_top.list_elem_tag(d2_top.root) == TAG_COMPOUND
+    assert d2_top.list_len(d2_top.root) == 2u32
+    assert to_snbt(d2_top, d2_top.root) == "[{text:\"b\"},\"\"]"
+    let d2: NbtDoc = parse_snbt("{a:[{text:\"b\"},\"\"]}")?
+    let rt2: NbtDoc = decode_nbt(encode_nbt(d2).view_of(), 64u32, 64u32)?
+    assert to_snbt(rt2, rt2.root) == "{a:[{text:\"b\"},\"\"]}"
+
+    // 3. Four distinct tag types including nested list and compound, plus typed arrays.
+    let d3_top: NbtDoc = parse_snbt("[1, \"x\", {k:2}, [3]]")?
+    assert d3_top.list_elem_tag(d3_top.root) == TAG_COMPOUND
+    assert d3_top.list_len(d3_top.root) == 4u32
+    assert to_snbt(d3_top, d3_top.root) == "[1,\"x\",{k:2},[3]]"
+    let d3: NbtDoc = parse_snbt("{a:[1, \"x\", {k:2}, [3], [B;4b], [I;5], [L;6L], []]}")?
+    let rt3: NbtDoc = decode_nbt(encode_nbt(d3).view_of(), 64u32, 128u32)?
+    assert to_snbt(rt3, rt3.root) == "{a:[1,\"x\",{k:2},[3],[B;4b],[I;5],[L;6L],[]]}"
+
+    // 4. Empty and homogeneous lists stay unchanged on the wire and in memory.
+    let d_empty: NbtDoc = parse_snbt("{e:[]}")?
+    assert d_empty.list_elem_tag(d_empty.get_field(d_empty.root, "e") ?? NO_NODE) == TAG_END
+    let raw_empty: Vec<u8> = encode_nbt(d_empty)
+    assert raw_empty[7u64] == TAG_END
+    assert to_snbt(decode_nbt(raw_empty.view_of(), 16u32, 16u32)?, 0u32) == "{e:[]}"
+
+    let d_homo: NbtDoc = parse_snbt("{i:[1,2,3],s:[\"a\",\"b\"],c:[{k:1},{k:2}]}")?
+    assert d_homo.list_elem_tag(d_homo.get_field(d_homo.root, "i") ?? NO_NODE) == TAG_INT
+    assert d_homo.list_elem_tag(d_homo.get_field(d_homo.root, "s") ?? NO_NODE) == TAG_STRING
+    assert d_homo.list_elem_tag(d_homo.get_field(d_homo.root, "c") ?? NO_NODE) == TAG_COMPOUND
+    let raw_homo_i: Vec<u8> = encode_nbt(parse_snbt("{i:[1,2]}")?)
+    assert raw_homo_i[7u64] == TAG_INT
+    assert raw_homo_i.len() == 21u64
+    let rt_homo: NbtDoc = decode_nbt(encode_nbt(d_homo).view_of(), 32u32, 64u32)?
+    assert to_snbt(rt_homo, rt_homo.root) == "{i:[1,2,3],s:[\"a\",\"b\"],c:[{k:1},{k:2}]}"
+
+    // 5. Single-empty-key compound {"": 1} is double-wrapped on the wire and unwrapped once on decode.
+    let dw: NbtDoc = parse_snbt("{a:[{\"\":1}]}")?
+    let raw_w: Vec<u8> = encode_nbt(dw)
+    let exp_w: [u8; 25] = [
+        TAG_COMPOUND, 0u8, 0u8,
+        TAG_LIST, 0u8, 1u8, 'a', TAG_COMPOUND, 0u8, 0u8, 0u8, 1u8,
+        TAG_COMPOUND, 0u8, 0u8,
+        TAG_INT, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8,
+        TAG_END,
+        TAG_END,
+        TAG_END,
+    ]
+    assert raw_w.len() == exp_w.len()
+    bi = 0u64
+    while bi < exp_w.len() {
+        assert raw_w[bi] == exp_w[bi]
+        bi += 1u64
+    }
+    let rt_w: NbtDoc = decode_nbt(raw_w.view_of(), 32u32, 32u32)?
+    assert to_snbt(rt_w, rt_w.root) == "{a:[{\"\":1}]}"
+
+    // Mixed with {"":1}, nested {"":{"":1}}, empty {}, and two-key {"":1,b:2} (not a wrapper).
+    let dw2: NbtDoc = parse_snbt("{a:[{\"\":1},{\"\":{\"\":2}},{},{\"\":3,b:4},\"x\"]}")?
+    let rt_w2: NbtDoc = decode_nbt(encode_nbt(dw2).view_of(), 32u32, 64u32)?
+    assert to_snbt(rt_w2, rt_w2.root) == "{a:[{\"\":1},{\"\":{\"\":2}},{},{\"\":3,b:4},\"x\"]}"
+
+    // 6. Depth and node-count bounds apply to both parse_snbt_limited and wire wrapper compounds in decode_nbt.
+    assert snbt_err_of("{a:[1,\"x\"]}", 1u32, 16u32) == .Some(NbtError.MaxDepth)
+    assert snbt_err_of("{a:[1,\"x\"]}", 2u32, 3u32) == .Some(NbtError.MaxNodes)
+    let d_lim: NbtDoc = parse_snbt_limited("{a:[1,\"x\"]}", 2u32, 4u32)?
+    let raw_lim: Vec<u8> = encode_nbt(d_lim)
+    // Wire form is {a:[{"":1},{"":"x"}]}: depth 3 (root, list, wrapper), 6 nodes.
+    assert decode_err_of(raw_lim.view_of(), 2u32, 16u32) == .Some(NbtError.MaxDepth)
+    assert decode_err_of(raw_lim.view_of(), 3u32, 5u32) == .Some(NbtError.MaxNodes)
+    let rt_lim: NbtDoc = decode_nbt(raw_lim.view_of(), 3u32, 6u32)?
+    assert to_snbt(rt_lim, rt_lim.root) == "{a:[1,\"x\"]}"
+
+    // Nested {"":1} wrapper on wire: {a:[{"":{"":1}}]} is depth 4 (root, list, outer, inner), 5 nodes.
+    assert decode_err_of(raw_w.view_of(), 3u32, 16u32) == .Some(NbtError.MaxDepth)
+    assert decode_err_of(raw_w.view_of(), 4u32, 4u32) == .Some(NbtError.MaxNodes)
+    let rt_w_lim: NbtDoc = decode_nbt(raw_w.view_of(), 4u32, 5u32)?
+    assert to_snbt(rt_w_lim, rt_w_lim.root) == "{a:[{\"\":1}]}"
 }

@@ -724,9 +724,25 @@ priv fn attach_parsed_value(
     let top_idx: u64 = stack.len() - 1u64
     let parent: u32 = stack[top_idx].parent
     if stack[top_idx].is_list {
-        if !NbtDoc.list_push(mut doc, parent, node_id) {
+        let pi: u64 = parent.to_u64()
+        let ci: u64 = node_id.to_u64()
+        if pi >= doc.nodes.len() || ci >= doc.nodes.len() || parent == node_id || doc.nodes[pi].tag != TAG_LIST {
             fail NbtError.BadSnbt
         }
+        let ctag: u8 = doc.nodes[ci].tag
+        if ctag == TAG_END || ctag > TAG_LONG_ARRAY {
+            fail NbtError.BadSnbt
+        }
+        let etag: u8 = doc.nodes[pi].elem_tag
+        if doc.nodes[pi].count == 0u32 && etag == TAG_END {
+            doc.nodes[pi].elem_tag = ctag
+        } else if etag != ctag {
+            // Match Minecraft 26.4.1 `ListTag.identifyRawElementType`: mixed-type
+            // lists keep their raw elements in memory and encode as `TAG_COMPOUND`
+            // lists with `{"": value}` wrappers on the wire.
+            doc.nodes[pi].elem_tag = TAG_COMPOUND
+        }
+        link_child_unchecked(mut doc, parent, 0u64, 0u32, node_id)
     } else {
         let key_off: u64 = stack[top_idx].key_off
         let key_len: u32 = stack[top_idx].key_len
@@ -743,6 +759,11 @@ priv fn attach_parsed_value(
 }
 
 /// Parses an SNBT string using explicit `max_depth` and `max_nodes` bounds.
+///
+/// Mixed-type lists (such as `["",{text:"b"}]`) are accepted per Minecraft 26.4.1
+/// `ListTag` semantics: elements stay unwrapped in the `NbtDoc` with `elem_tag`
+/// promoted to `TAG_COMPOUND`, and binary encoding wraps non-compound and
+/// single-empty-key `{"": value}` elements as `{"": value}`.
 pub fn parse_snbt_limited(src: str, max_depth: u32, max_nodes: u32) -> NbtDoc fails { NbtError } {
     let raw: [u8] = src
     let pos: u64 = 0u64

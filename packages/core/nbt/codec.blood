@@ -25,6 +25,8 @@ priv struct DecodeFrame {
     pub elem_tag: u8
     /// Remaining element count for `TAG_LIST` frames.
     pub remaining: u32
+    /// Link index in `NbtDoc.children` when decoding a `TAG_COMPOUND` directly inside a `TAG_LIST`, else `NO_NODE`.
+    pub list_link: u32
 }
 
 @derive(Copy, Eq)
@@ -384,6 +386,7 @@ priv fn decode_nbt_impl(
         is_list: false,
         elem_tag: TAG_END,
         remaining: 0u32,
+        list_link: NO_NODE,
     })
 
     while stack.len() > 0u64 {
@@ -408,6 +411,12 @@ priv fn decode_nbt_impl(
             tag = raw[pos]
             pos += 1u64
             if tag == TAG_END {
+                let llink: u32 = stack[top_idx].list_link
+                if llink != NO_NODE && llink.to_u64() < doc.children.len() {
+                    if list_wrapper_inner(doc, parent) is .Some(inner) {
+                        doc.children[llink.to_u64()].node = inner
+                    }
+                }
                 if !pop_decode_frame(mut stack) { break }
                 continue
             }
@@ -520,18 +529,21 @@ priv fn decode_nbt_impl(
                     is_list: true,
                     elem_tag: etag,
                     remaining: raw_len,
+                    list_link: NO_NODE,
                 })
             }
             continue
         } else if tag == TAG_COMPOUND {
             if stack.len() >= max_depth.to_u64() { fail NbtError.MaxDepth }
             child_id = append_node_raw(mut doc, make_empty_node(TAG_COMPOUND, TAG_END, 0u32, 0u64))
+            let llink: u32 = if is_list { doc.children.len().to_u32() } else { NO_NODE }
             link_child_unchecked(mut doc, parent, name_off, name_len, child_id)
             stack.push(DecodeFrame {
                 parent: child_id,
                 is_list: false,
                 elem_tag: TAG_END,
                 remaining: 0u32,
+                list_link: llink,
             })
             continue
         } else {
@@ -549,6 +561,10 @@ priv fn decode_nbt_impl(
 }
 
 /// Decodes a standard uncompressed big-endian NBT payload with a named root `TAG_COMPOUND`.
+///
+/// Direct `TAG_COMPOUND` list elements whose sole entry has the empty key `""`
+/// are unwrapped by one layer (matching Minecraft 26.4.1 `ListTag.tryUnwrap`);
+/// wrapper compounds still count toward `max_depth` and `max_nodes`.
 pub fn decode_nbt(raw: [u8], max_depth: u32, max_nodes: u32) -> NbtDoc fails { NbtError } {
     decode_nbt_impl(raw, RootMode.Named, max_depth, max_nodes)?
 }
@@ -655,6 +671,43 @@ priv fn write_mutf8_str(mut out: std.bytes.Bytes, raw: [u8]) {
     out.push_bytes(encoded.view_of())
 }
 
+// Matches Minecraft 26.4.1 `ListTag.isWrapper` / `tryUnwrap`: a compound whose
+// sole entry has the empty key `""` wraps one element in a `TAG_COMPOUND` list.
+priv fn list_wrapper_inner(doc: NbtDoc, node_id: u32) -> Option<u32> {
+    let ni: u64 = node_id.to_u64()
+    if ni >= doc.nodes.len() {
+        return .None
+    }
+    let nd: NbtNode = doc.nodes[ni]
+    if nd.tag != TAG_COMPOUND || nd.count != 1u32 {
+        return .None
+    }
+    let fc: u32 = nd.first_child
+    if fc == NO_NODE || fc.to_u64() >= doc.children.len() {
+        return .None
+    }
+    let ch: NbtChild = doc.children[fc.to_u64()]
+    if ch.next != NO_NODE || ch.name_len != 0u32 {
+        return .None
+    }
+    let inner_i: u64 = ch.node.to_u64()
+    if inner_i >= doc.nodes.len() {
+        return .None
+    }
+    let itag: u8 = doc.nodes[inner_i].tag
+    if itag == TAG_END || itag > TAG_LONG_ARRAY {
+        return .None
+    }
+    .Some(ch.node)
+}
+
+priv fn list_elem_matches(elem_tag: u8, child_tag: u8) -> bool {
+    if child_tag == TAG_END || child_tag > TAG_LONG_ARRAY {
+        return false
+    }
+    elem_tag == TAG_COMPOUND || child_tag == elem_tag
+}
+
 priv fn count_valid_list_children(doc: NbtDoc, nd: NbtNode, in_stack: [u8]) -> u32 {
     let cur: u32 = nd.first_child
     let max_steps: u64 = doc.children.len()
@@ -669,7 +722,7 @@ priv fn count_valid_list_children(doc: NbtDoc, nd: NbtNode, in_stack: [u8]) -> u
         cur = ch.next
         steps += 1u64
         let ni: u64 = ch.node.to_u64()
-        if ni < doc.nodes.len() && in_stack[ni] == 0u8 && doc.nodes[ni].tag == nd.elem_tag {
+        if ni < doc.nodes.len() && in_stack[ni] == 0u8 && list_elem_matches(nd.elem_tag, doc.nodes[ni].tag) {
             valid += 1u64
             if valid >= MAX_I32_U32.to_u64() {
                 break
@@ -739,10 +792,26 @@ priv fn encode_nbt_impl(doc: NbtDoc, mode: RootMode) -> Vec<u8> {
         }
         let nd: NbtNode = doc.nodes[child_ni]
         if is_list {
-            if nd.tag != stack[top_idx].elem_tag {
+            let etag: u8 = stack[top_idx].elem_tag
+            if !list_elem_matches(etag, nd.tag) {
                 continue
             }
             stack[top_idx].rem_emit -= 1u32
+            // Match Minecraft 26.4.1 `ListTag.wrapIfNeeded`: inside a `TAG_COMPOUND`
+            // list, wrap non-compounds and single-empty-key compounds as `{"": value}`.
+            if etag == TAG_COMPOUND && (nd.tag != TAG_COMPOUND || list_wrapper_inner(doc, ch.node).is_some()) {
+                out.push_byte(nd.tag)
+                out.push_byte(0u8)
+                out.push_byte(0u8)
+                stack.push(EncodeFrame {
+                    node_id: NO_NODE,
+                    next_child: NO_NODE,
+                    is_list: false,
+                    elem_tag: TAG_END,
+                    rem_steps: 0u64,
+                    rem_emit: 0u32,
+                })
+            }
         } else {
             if nd.tag == TAG_END || nd.tag > TAG_LONG_ARRAY {
                 continue
@@ -846,6 +915,10 @@ priv fn encode_nbt_impl(doc: NbtDoc, mode: RootMode) -> Vec<u8> {
 }
 
 /// Encodes `doc` as standard uncompressed big-endian Minecraft Java NBT with its `root_name`.
+///
+/// Inside a `TAG_LIST` with `elem_tag == TAG_COMPOUND`, non-compound elements
+/// and single-empty-key `{"": value}` compounds are wrapped as `{"": value}`
+/// (matching Minecraft 26.4.1 `ListTag.wrapIfNeeded`).
 pub fn encode_nbt(doc: NbtDoc) -> Vec<u8> {
     encode_nbt_impl(doc, RootMode.Named)
 }

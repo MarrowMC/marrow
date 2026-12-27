@@ -34,7 +34,7 @@ pub const TAG_BYTE_ARRAY: u8 = 7u8
 /// Tag ID 8: length-prefixed UTF-8 string.
 pub const TAG_STRING: u8 = 8u8
 
-/// Tag ID 9: homogeneous length-prefixed list of unnamed tags.
+/// Tag ID 9: length-prefixed list of unnamed tags (mixed-type lists encode as `TAG_COMPOUND` with `{"": value}` wrappers).
 pub const TAG_LIST: u8 = 9u8
 
 /// Tag ID 10: unordered/insertion-ordered collection of named tags terminated by `TAG_END`.
@@ -79,7 +79,7 @@ pub enum NbtError {
 pub struct NbtNode {
     /// Tag discriminant (`TAG_END`..=`TAG_LONG_ARRAY`).
     pub tag: u8
-    /// Element tag discriminant for `TAG_LIST` (`TAG_END` for empty lists or non-lists).
+    /// Wire element tag discriminant for `TAG_LIST` (`TAG_END` for empty lists or non-lists; `TAG_COMPOUND` for mixed-type lists).
     pub elem_tag: u8
     /// Element count for lists, compounds, and typed arrays, or byte length for strings.
     pub count: u32
@@ -595,7 +595,7 @@ pub fn NbtDoc.list_len(doc: NbtDoc, node: u32) -> u32 {
     doc.nodes[i].count
 }
 
-/// Returns the element tag ID of a `TAG_LIST` node, or `TAG_END` for empty lists or non-lists.
+/// Returns the wire element tag ID of a `TAG_LIST` node (`TAG_COMPOUND` for mixed-type lists), or `TAG_END` for empty lists or non-lists.
 pub fn NbtDoc.list_elem_tag(doc: NbtDoc, node: u32) -> u8 {
     let i: u64 = node.to_u64()
     if i >= doc.nodes.len() || doc.nodes[i].tag != TAG_LIST {
