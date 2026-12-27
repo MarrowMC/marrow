@@ -497,6 +497,7 @@ priv fn finish_merge(move b: ContentPackBuilder) -> Result<Vec<u8>, ContentMerge
         .Ok { value } => .Ok(move value),
         .Err { error } => match error {
             .PropPoolOverflow => .Err(.PropPoolOverflow),
+            .DuplicateId { table_idx, id_hash } => .Err(.DuplicateId { slot_idx: 0u32, table_idx: table_idx, id_hash: id_hash }),
             _ => .Err(.InvalidInput { slot_idx: 0u32, error: error }),
         },
     }

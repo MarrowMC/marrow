@@ -588,6 +588,11 @@ priv fn vd_fmt_fourcc(tag: u32) -> str {
     std.text.from_utf8_lossy(b.view_of())
 }
 
+/// Formats a `ContentError` into a concise human-readable diagnostic string.
+pub fn format_content_error(err: ContentError) -> str {
+    vd_fmt_content_err(err)
+}
+
 priv fn vd_fmt_content_err(err: ContentError) -> str {
     match err {
         .BadMagic => "invalid MCNT magic (expected MCNT / 0x4D434E54)",
@@ -601,6 +606,7 @@ priv fn vd_fmt_content_err(err: ContentError) -> str {
         .MalformedPacket => "malformed MCNT record, extension payload, or invalid UTF-8 string",
         .PropPoolOverflow => "MCNT MBSP state-property link pool exceeds 65535 entries",
         .InvalidBlockBase => "invalid MCNT MBLB block-base definition",
+        .DuplicateId { table_idx, .. } => "table '${mcnt_table_name(table_idx.to_u64())}': duplicate id_hash",
     }
 }
 
@@ -897,6 +903,13 @@ priv fn vd_check_envelope_pre_open(raw: [u8]) -> Result<u32, str> {
         let prev_h: u64 = wire.get_u64_le(raw, blk_off + (bi - 1u64) * blk_str)
         let cur_h: u64 = wire.get_u64_le(raw, blk_off + bi * blk_str)
         if cur_h == prev_h {
+            let b_at: u64 = blk_off + bi * blk_str
+            let b_noff: u64 = wire.get_u32_le(raw, b_at + 8u64).to_u64()
+            let b_nlen: u64 = wire.get_u32_le(raw, b_at + 12u64).to_u64()
+            if b_nlen > 0u64 && b_noff <= pool_len && b_nlen <= pool_len - b_noff {
+                let b_nm: str = mcnt_sanitize_dup_name(raw[pool_off + b_noff..pool_off + b_noff + b_nlen])
+                return .Err("table 'block': duplicate id_hash at index ${bi} ('${b_nm}')")
+            }
             return .Err("table 'block': duplicate id_hash at index ${bi}")
         }
         if cur_h < prev_h {
@@ -1197,6 +1210,10 @@ priv fn vd_check_core_tables(
             let label: str = "table '${tname}'[${i}]"
             if i > 0u64 {
                 if h == prev_h {
+                    let dup_nm: str = mcnt_sanitize_dup_name(view.read_str(raw, noff, nlen))
+                    if dup_nm.len() > 0u64 {
+                        return .Err("${label}: duplicate id_hash ('${dup_nm}')")
+                    }
                     return .Err("${label}: duplicate id_hash")
                 }
                 if h < prev_h {

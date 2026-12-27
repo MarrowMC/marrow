@@ -723,11 +723,20 @@ test "MCNT 3-mod merge assigns contiguous def_index remaps MBSP and rejects stri
         pi_a += 1u64
     }
 
-    // Intra-blob duplicate block ID is also rejected cleanly in strict mode at slot 0.
+    // Intra-blob duplicate block ID (forged past finish_checked) is also rejected cleanly in strict mode at slot 0.
     let bintra: ContentPackBuilder = ContentPackBuilder.new()
-    bintra.add_block("enderio", "dup", make_block_def(1u32))
-    bintra.add_block("enderio", "dup", make_block_def(2u32))
-    let intra_in: Vec<Vec<u8>> = [bintra.finish()]
+    bintra.add_block("enderio", "dup_a", make_block_def(1u32))
+    bintra.add_block("enderio", "dup_b", make_block_def(2u32))
+    let intra_blob: Vec<u8> = bintra.finish()
+    let intra_off: u64 = wire.get_u32_le(intra_blob.view_of(), CONTENT_HEADER_BYTES).to_u64()
+    let intra_str: u64 = expected_stride(TBL_BLOCK).to_u64()
+    let ibi: u64 = 0u64
+    while ibi < 16u64 {
+        intra_blob[intra_off + intra_str + ibi] = intra_blob[intra_off + ibi]
+        ibi += 1u64
+    }
+    resign_mcnt(mut intra_blob)
+    let intra_in: Vec<Vec<u8>> = [move intra_blob]
     assert merge_content_packs_strict(intra_in.view_of()) is .Err(.DuplicateId { slot_idx: 0u32, .. })
 
     let bad_pair: Vec<Vec<u8>> = [rkt_copy(m_rs.view_of()), rkt_copy("NOT-MCNT")]

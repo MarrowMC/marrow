@@ -595,3 +595,74 @@ test "cli_mbap_cfg_key_rewrites_extra_namespace_to_mod_id" {
     assert fuse_stage_add_mcnt(mut st_bad, "auto-bad.clot", bad_mcnt.view_of(), "SECT_CONTENT_DEFS") is .Ok { .. }
     assert fuse_stage_rewrite_auto_mcnt_mbap(mut st_bad, 0u64, "a_mod", ms) is .Err { .. }
 }
+
+test "cli_fuse_auto_export_rejects_duplicate_mcnt_ids" {
+    let specs: Vec<FuseContentBuilderSpec> = [
+        FuseContentBuilderSpec {
+            mod_id: "rocks"
+            pkg_name: "rocks"
+            file_ns: "rocks"
+            fn_name: "register_content"
+            is_registrar: true
+        },
+    ]
+    let fused_src: str = gen_fused_content_export_source(specs)
+    assert fused_src.contains("content.ContentPackBuilder.check_duplicate_ids(reg_b_0)")
+    assert fused_src.contains("err_code: 4u32, bytes: std.bytes.of_str(error)")
+    assert fused_src.contains(".DuplicateId { .. } => 4u32")
+    assert !fused_src.contains("std.sys.")
+
+    let exp_src: str = gen_content_exporter_source(specs, ["out.clot"])
+    assert exp_src.contains("content.ContentPackBuilder.check_duplicate_ids(b)")
+    assert exp_src.contains(".DuplicateId { .. } => content.format_content_error(error)")
+
+    // Craft a valid 2-property MCNT, then forge record 1's header to duplicate record 0 and resign.
+    let sp: content.StatePropSpec = content.StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: content.PROP_ENUM, bit_width: 1u8, value_count: 2u16, min_val: 0i16, default_val: 0u16,
+    }
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b.add_state_prop("m", "a/size", "small,large", sp)
+    b.add_state_prop("m", "b/size", "small,large", sp)
+    let .Ok { value: ok_mcnt } = content.ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    assert fuse_wrap_registered_mcnt_clot("rocks", ok_mcnt.view_of()) is .Ok { .. }
+
+    let forged: Vec<u8> = ok_mcnt.clone()
+    let sp_dir: u64 = 64u64 + content.TBL_STATE_PROP * 16u64
+    let sp_off: u64 = wire.get_u32_le(forged.view_of(), sp_dir).to_u64()
+    let sp_str: u64 = wire.get_u32_le(forged.view_of(), sp_dir + 8u64).to_u64()
+    let k: u64 = 0u64
+    while k < 16u64 {
+        forged[sp_off + sp_str + k] = forged[sp_off + k]
+        k += 1u64
+    }
+    let total: u64 = forged.len()
+    let hasher = std.hash.Blake3.new()
+    hasher.update(forged.view_of()[0u64..32u64])
+    hasher.update(forged.view_of()[64u64..total])
+    let dig: [u8; 32] = hasher.finish()
+    k = 0u64
+    while k < 32u64 {
+        forged[32u64 + k] = dig[k]
+        k += 1u64
+    }
+
+    match fuse_wrap_registered_mcnt_clot("rocks", forged.view_of()) {
+        .Ok { .. } => assert false,
+        .Err { error } => {
+            assert error.contains("rocks:")
+            assert error.contains("table 'state_prop'[1]: duplicate id_hash ('m:")
+            assert error.contains("/size')")
+        },
+    }
+
+    let st: FuseAssetStage = fuse_stage_new(false)
+    assert fuse_stage_add_mcnt(mut st, "auto-mcnt-0-rocks.clot", forged.view_of(), "SECT_CONTENT_DEFS") is .Ok { .. }
+    match fuse_stage_check_auto_mcnt_dups(st, 0u64, "mod 'rocks'") {
+        .Ok { .. } => assert false,
+        .Err { error } => {
+            assert error.contains("mod 'rocks':")
+            assert error.contains("table 'state_prop'[1]: duplicate id_hash ('m:")
+        },
+    }
+}

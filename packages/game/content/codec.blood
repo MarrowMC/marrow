@@ -1701,7 +1701,8 @@ priv fn prop_name_hash(name: [u8]) -> u64 {
 /// `path` may be an unscoped `name` or a scoped `scope/name` (including nested scopes such as
 /// `a/b/name`). `ns` must match `[a-z0-9_.-]+`, and every `/`-separated segment of `path` must be
 /// non-empty `[a-z0-9_]+`. The final segment is used as the Minecraft block-state property name;
-/// `finish_checked` rejects malformed IDs with `.Err(ContentError.MalformedPacket)`.
+/// `finish_checked` rejects malformed IDs with `.Err(ContentError.MalformedPacket)` and
+/// duplicate `ns:path` IDs with `.Err(ContentError.DuplicateId { .. })`.
 pub fn ContentPackBuilder.add_state_prop(
     mut b: ContentPackBuilder,
     ns: str,
@@ -1721,10 +1722,233 @@ pub fn ContentPackBuilder.add_state_prop(
     b.state_props.push(StatePropEntry { seq: b.state_props.len(), def: d })
 }
 
+priv fn mcnt_sanitize_dup_name(raw: [u8]) -> str {
+    let limit: u64 = if raw.len() > 128u64 { 128u64 } else { raw.len() }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(limit + 3u64)
+    let i: u64 = 0u64
+    while i < limit {
+        let c: u8 = raw[i]
+        if c < 0x20u8 || c == 0x7Fu8 {
+            b.push_byte('?')
+        } else {
+            b.push_byte(c)
+        }
+        i += 1u64
+    }
+    if raw.len() > limit {
+        b.push_str("...")
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_emitted_dup_id(
+    raw: [u8],
+    dir_off: [u32; 16],
+    dir_cnt: [u32; 16],
+    dir_str: [u32; 16],
+) -> Option<(u32, u64)> {
+    let t: u64 = 0u64
+    while t < TABLE_COUNT {
+        let cnt: u64 = dir_cnt[t].to_u64()
+        if cnt > 1u64 {
+            let base: u64 = dir_off[t].to_u64()
+            let stride: u64 = dir_str[t].to_u64()
+            let prev_h: u64 = wire.get_u64_le(raw, base)
+            let i: u64 = 1u64
+            while i < cnt {
+                let cur_h: u64 = wire.get_u64_le(raw, base + i * stride)
+                if cur_h == prev_h {
+                    return .Some((t.to_u32(), cur_h))
+                }
+                prev_h = cur_h
+                i += 1u64
+            }
+        }
+        t += 1u64
+    }
+    .None
+}
+
+priv fn find_dup_in_id_pairs(mut pairs: Vec<(u64, u32)>, pool: Vec<str>) -> Option<str> {
+    let n: u64 = pairs.len()
+    if n < 2u64 {
+        return .None
+    }
+    let sl = pairs.items.slice_mut(0u64, n)
+    std.slice.sort_by(mut sl, |a: (u64, u32), c: (u64, u32)| -> Ordering {
+        if a.0 < c.0 { return Ordering.Less }
+        if a.0 > c.0 { return Ordering.Greater }
+        if a.1 < c.1 { return Ordering.Less }
+        if a.1 > c.1 { return Ordering.Greater }
+        Ordering.Equal
+    })
+    let i: u64 = 1u64
+    while i < n {
+        if pairs[i].0 == pairs[i - 1u64].0 {
+            let sid: u64 = pairs[i].1.to_u64()
+            if sid < pool.len() {
+                return .Some(pool[sid].clone())
+            }
+            return .Some("")
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Returns the first duplicate `id_hash` across all 16 core `MCNT` tables as
+/// `(table_idx, "ns:path")`, or `.None` when every core table has unique IDs.
+///
+/// Tables are scanned in canonical `0..15` order and each table is checked in
+/// ascending `id_hash` order, matching `finish_checked` and `validate_data_only_mcnt`.
+pub fn ContentPackBuilder.find_duplicate_id(b: ContentPackBuilder) -> Option<(u64, str)> {
+    let pairs: Vec<(u64, u32)> = Vec.new<(u64, u32)>()
+    let i: u64 = 0u64
+    if b.blocks.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.blocks.len() { pairs.push((b.blocks[i].def.id_hash, b.blocks[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_BLOCK, move nm)) }
+    }
+    if b.items.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.items.len() { pairs.push((b.items[i].def.id_hash, b.items[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_ITEM, move nm)) }
+    }
+    if b.fluids.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.fluids.len() { pairs.push((b.fluids[i].def.id_hash, b.fluids[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_FLUID, move nm)) }
+    }
+    if b.chemicals.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.chemicals.len() { pairs.push((b.chemicals[i].def.id_hash, b.chemicals[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_CHEMICAL, move nm)) }
+    }
+    if b.entities.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.entities.len() { pairs.push((b.entities[i].def.id_hash, b.entities[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_ENTITY, move nm)) }
+    }
+    if b.enchantments.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.enchantments.len() { pairs.push((b.enchantments[i].def.id_hash, b.enchantments[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_ENCHANTMENT, move nm)) }
+    }
+    if b.effects.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.effects.len() { pairs.push((b.effects[i].def.id_hash, b.effects[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_EFFECT, move nm)) }
+    }
+    if b.damage_types.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.damage_types.len() { pairs.push((b.damage_types[i].def.id_hash, b.damage_types[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_DAMAGE_TYPE, move nm)) }
+    }
+    if b.sounds.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.sounds.len() { pairs.push((b.sounds[i].def.id_hash, b.sounds[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_SOUND, move nm)) }
+    }
+    if b.particles.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.particles.len() { pairs.push((b.particles[i].def.id_hash, b.particles[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_PARTICLE, move nm)) }
+    }
+    if b.biomes.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.biomes.len() { pairs.push((b.biomes[i].def.id_hash, b.biomes[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_BIOME, move nm)) }
+    }
+    if b.dimensions.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.dimensions.len() { pairs.push((b.dimensions[i].def.id_hash, b.dimensions[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_DIMENSION, move nm)) }
+    }
+    if b.creative_tabs.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.creative_tabs.len() { pairs.push((b.creative_tabs[i].def.id_hash, b.creative_tabs[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_CREATIVE_TAB, move nm)) }
+    }
+    if b.keybinds.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.keybinds.len() { pairs.push((b.keybinds[i].def.id_hash, b.keybinds[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_KEYBIND, move nm)) }
+    }
+    if b.advancements.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.advancements.len() { pairs.push((b.advancements[i].def.id_hash, b.advancements[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_ADVANCEMENT, move nm)) }
+    }
+    if b.state_props.len() > 1u64 {
+        pairs.clear(); i = 0u64
+        while i < b.state_props.len() { pairs.push((b.state_props[i].def.id_hash, b.state_props[i].def.name_off)); i += 1u64 }
+        if find_dup_in_id_pairs(mut pairs, b.pool_strs) is .Some(nm) { return .Some((TBL_STATE_PROP, move nm)) }
+    }
+    .None
+}
+
+/// Checks all 16 core `MCNT` tables for duplicate `id_hash` entries, returning a
+/// diagnostic naming the table and duplicate `ns:path` when one is found.
+pub fn ContentPackBuilder.check_duplicate_ids(b: ContentPackBuilder) -> Result<(), str> {
+    match ContentPackBuilder.find_duplicate_id(b) {
+        .None => .Ok(()),
+        .Some((tbl, nm)) => {
+            let tname: str = mcnt_table_name(tbl)
+            let safe: str = mcnt_sanitize_dup_name(nm)
+            if safe.len() > 0u64 {
+                .Err("table '${tname}': duplicate id_hash for '${safe}'")
+            } else {
+                .Err("table '${tname}': duplicate id_hash")
+            }
+        },
+    }
+}
+
+/// Checks an encoded `MCNT` v1 blob for duplicate `id_hash` entries across all 16
+/// core tables, returning a diagnostic naming the table, index, and `ns:path`.
+pub fn check_mcnt_duplicate_ids(raw: [u8]) -> Result<(), str> {
+    let view: ContentPackView = match ContentPackView.open_fast(raw) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(format_content_error(error)),
+    }
+    let t: u64 = 0u64
+    while t < TABLE_COUNT {
+        let cnt: u64 = view.tab_count[t].to_u64()
+        if cnt > 1u64 {
+            let base: u64 = view.tab_off[t].to_u64()
+            let stride: u64 = view.tab_stride[t].to_u64()
+            let prev_h: u64 = wire.get_u64_le(raw, base)
+            let i: u64 = 1u64
+            while i < cnt {
+                let at: u64 = base + i * stride
+                let cur_h: u64 = wire.get_u64_le(raw, at)
+                if cur_h == prev_h {
+                    let noff: u32 = wire.get_u32_le(raw, at + 8u64)
+                    let nlen: u32 = wire.get_u32_le(raw, at + 12u64)
+                    let tname: str = mcnt_table_name(t)
+                    let safe: str = mcnt_sanitize_dup_name(view.read_str(raw, noff, nlen))
+                    if safe.len() > 0u64 {
+                        return .Err("table '${tname}'[${i}]: duplicate id_hash ('${safe}')")
+                    }
+                    return .Err("table '${tname}'[${i}]: duplicate id_hash")
+                }
+                prev_h = cur_h
+                i += 1u64
+            }
+        }
+        t += 1u64
+    }
+    .Ok(())
+}
+
 /// Finalizes all 16 sorted tables, the deduplicated canonical UTF-8 string pool, and the
 /// BLAKE3-256 digest into one deterministic `MCNT` v1 byte blob.
 ///
 /// Output bytes are identical regardless of record insertion order. Returns
+/// `.Err(ContentError.DuplicateId { table_idx, id_hash })` when any of the 16 core tables
+/// contains two entries with the same `id_hash` (call `check_duplicate_ids` before moving the
+/// builder to format the table name and duplicate `ns:path`),
 /// `.Err(ContentError.PropPoolOverflow)` instead of silently omitting links when the combined
 /// resolved `MBSP` block-to-state-property index pool would exceed `65,535` entries,
 /// `.Err(ContentError.PoolOutOfBounds)` when the string pool size or start offset exceeds `u32`,
@@ -2372,6 +2596,11 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
         out.push_u16_le(d.min_val.to_u16())
         out.push_u16_le(d.default_val)
         i += 1u64
+    }
+
+    // Reject duplicate id_hash in any of the 16 sorted core tables before finalizing.
+    if find_emitted_dup_id(out.view_of(), dir_off, dir_cnt, dir_str) is .Some((dup_tbl, dup_hash)) {
+        return .Err(.DuplicateId { table_idx: dup_tbl, id_hash: dup_hash })
     }
 
     // 3. Append deduplicated string pool (8-byte aligned).

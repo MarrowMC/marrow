@@ -375,11 +375,28 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
     vdt_resign(mut forged)
     vdt_expect_err(forged.view_of(), owned, true, "id_hash mismatch")
 
-    // Duplicate ID in same table
+    // Duplicate ID in same table (rejected by finish_checked, and forged blob rejected by validate_data_only_mcnt)
     let bdup: ContentPackBuilder = ContentPackBuilder.new()
     bdup.add_block("alchemy", "ore", vdt_block())
     bdup.add_block("alchemy", "ore", vdt_block())
-    vdt_expect_err(ContentPackBuilder.finish(move bdup).view_of(), owned, true, "duplicate id_hash")
+    assert ContentPackBuilder.finish_checked(move bdup) == .Err(ContentError.DuplicateId {
+        table_idx: TBL_BLOCK.to_u32(),
+        id_hash: id_hash("alchemy", "ore"),
+    })
+    let bdup2: ContentPackBuilder = ContentPackBuilder.new()
+    bdup2.add_block("alchemy", "ore", vdt_block())
+    bdup2.add_block("alchemy", "ore2", vdt_block())
+    let dup_blob: Vec<u8> = ContentPackBuilder.finish(move bdup2)
+    let dup_boff: u64 = wire.get_u32_le(dup_blob.view_of(), CONTENT_HEADER_BYTES).to_u64()
+    let dup_bstr: u64 = expected_stride(TBL_BLOCK).to_u64()
+    let dbi: u64 = 0u64
+    while dbi < 16u64 {
+        dup_blob[dup_boff + dup_bstr + dbi] = dup_blob[dup_boff + dbi]
+        dbi += 1u64
+    }
+    vdt_resign(mut dup_blob)
+    vdt_expect_err(dup_blob.view_of(), owned, true, "duplicate id_hash")
+    vdt_expect_err(dup_blob.view_of(), owned, true, "('alchemy:ore")
 
     // Keybind translation-key collision (a/b vs a.b)
     let bkb: ContentPackBuilder = ContentPackBuilder.new()
@@ -781,4 +798,159 @@ test "validate_data_only_mcnt_accepts_mblx_light_bits_and_rejects_invalid_flags_
     vdt_put_u32(mut next_bit, rec0 + 28u64, 1u32 << 15u32)
     vdt_resign(mut next_bit)
     vdt_expect_err(next_bit.view_of(), ["doors"], true, "malformed MCNT")
+}
+
+test "content_builder_finish_checked_rejects_duplicate_ids_all_16_tables" {
+    let sp: StatePropSpec = StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: PROP_ENUM, bit_width: 1u8, value_count: 2u16, min_val: 0i16, default_val: 0u16,
+    }
+    let sp_conflict: StatePropSpec = StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: PROP_ENUM, bit_width: 2u8, value_count: 3u16, min_val: 0i16, default_val: 0u16,
+    }
+
+    // Issue #1337: identical and conflicting duplicate add_state_prop both fail closed with name.
+    let b_sp_eq: ContentPackBuilder = ContentPackBuilder.new()
+    b_sp_eq.add_state_prop("m", "size", "small,large", sp)
+    b_sp_eq.add_state_prop("m", "size", "small,large", sp)
+    assert b_sp_eq.find_duplicate_id() == .Some((TBL_STATE_PROP, "m:size"))
+    match b_sp_eq.check_duplicate_ids() {
+        .Ok { .. } => assert false,
+        .Err { error } => {
+            assert error.contains("state_prop")
+            assert error.contains("m:size")
+            assert error.contains("duplicate id_hash")
+        },
+    }
+    let sp_err: ContentError = ContentError.DuplicateId {
+        table_idx: TBL_STATE_PROP.to_u32(),
+        id_hash: id_hash("m", "size"),
+    }
+    assert ContentPackBuilder.finish_checked(move b_sp_eq) == .Err(sp_err)
+    assert format_content_error(sp_err).contains("state_prop")
+    assert format_content_error(sp_err).contains("duplicate id_hash")
+
+    let b_sp_diff: ContentPackBuilder = ContentPackBuilder.new()
+    b_sp_diff.add_state_prop("m", "size", "small,large", sp)
+    b_sp_diff.add_state_prop("m", "size", "small,med,large", sp_conflict)
+    assert ContentPackBuilder.finish(move b_sp_diff).len() == 0u64
+
+    // Distinct scoped state properties on the same builder remain valid.
+    let b_sp_ok: ContentPackBuilder = ContentPackBuilder.new()
+    b_sp_ok.add_state_prop("m", "pebble/size", "small,large", sp)
+    b_sp_ok.add_state_prop("m", "rock/size", "small,large", sp)
+    assert b_sp_ok.check_duplicate_ids() is .Ok { .. }
+    let .Ok { value: sp_ok_raw } = ContentPackBuilder.finish_checked(move b_sp_ok) else { assert false; return }
+    assert check_mcnt_duplicate_ids(sp_ok_raw.view_of()) is .Ok { .. }
+
+    // Forged duplicate state_prop blob reports table, index, and ns:path in both validators.
+    let sp_forged: Vec<u8> = sp_ok_raw.clone()
+    let sp_dir: u64 = CONTENT_HEADER_BYTES + TBL_STATE_PROP * MCNT_DIR_ENTRY_BYTES
+    let sp_off: u64 = wire.get_u32_le(sp_forged.view_of(), sp_dir).to_u64()
+    let sp_str: u64 = expected_stride(TBL_STATE_PROP).to_u64()
+    let k: u64 = 0u64
+    while k < 16u64 {
+        sp_forged[sp_off + sp_str + k] = sp_forged[sp_off + k]
+        k += 1u64
+    }
+    vdt_resign(mut sp_forged)
+    match check_mcnt_duplicate_ids(sp_forged.view_of()) {
+        .Ok { .. } => assert false,
+        .Err { error } => {
+            assert error.contains("table 'state_prop'[1]: duplicate id_hash ('m:")
+            assert error.contains("/size')")
+        },
+    }
+    vdt_expect_err(sp_forged.view_of(), ["m"], true, "table 'state_prop'[1]: duplicate id_hash ('m:")
+
+    // All 16 core MCNT tables (0..15) reject duplicate id_hash in finish_checked and check_duplicate_ids.
+    let t: u64 = 0u64
+    while t < TABLE_COUNT {
+        let b: ContentPackBuilder = ContentPackBuilder.new()
+        let r: u64 = 0u64
+        while r < 2u64 {
+            if t == TBL_BLOCK {
+                b.add_block("m", "dup", vdt_block())
+            } else if t == TBL_ITEM {
+                b.add_item("m", "dup", vdt_item(ITEM_PLAIN))
+            } else if t == TBL_FLUID {
+                b.add_fluid("m", "dup", vdt_fluid())
+            } else if t == TBL_CHEMICAL {
+                b.add_chemical("m", "dup", ChemicalDef {
+                    id_hash: 0u64, name_off: 0u32, name_len: 0u32, color_rgba: 0u32, kind: 0u8,
+                    radioactivity_usv: 0.0f32, fuel_burn_ticks: 0u32, energy_per_mb: 0u64,
+                    coolant_heat_cap: 0.0f32, flags: 0u32,
+                })
+            } else if t == TBL_ENTITY {
+                b.add_entity("m", "dup", vdt_entity())
+            } else if t == TBL_ENCHANTMENT {
+                b.add_enchantment("m", "dup", EnchantmentDef {
+                    id_hash: 0u64, name_off: 0u32, name_len: 0u32, min_level: 1u8, max_level: 3u8,
+                    weight: 1u16, min_cost_base: 1u16, min_cost_per_lvl: 1u16, max_cost_base: 10u16,
+                    max_cost_per_lvl: 5u16, anvil_cost: 1u16, target_mask: 1u16, flags: 0u32, exclusive_group: 0u32,
+                })
+            } else if t == TBL_EFFECT {
+                b.add_effect("m", "dup", EffectDef {
+                    id_hash: 0u64, name_off: 0u32, name_len: 0u32, color_rgba: 0u32,
+                    category: 0u8, is_instant: false, tick_interval: 20u32, flags: 0u32,
+                })
+            } else if t == TBL_DAMAGE_TYPE {
+                b.add_damage_type("m", "dup", DamageTypeDef {
+                    id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+                    exhaustion: 0.0f32, scaling: 0u8, effects: 0u8, flags: 0u32,
+                })
+            } else if t == TBL_SOUND {
+                b.add_sound("m", "dup", "sub.m.dup", SoundDef {
+                    id_hash: 0u64, name_off: 0u32, name_len: 0u32, subtitle_off: 0u32, subtitle_len: 0u32,
+                    volume: 1.0f32, pitch: 1.0f32, range: 16.0f32, flags: 0u32,
+                })
+            } else if t == TBL_PARTICLE {
+                b.add_particle("m", "dup", ParticleDef {
+                    id_hash: 0u64, name_off: 0u32, name_len: 0u32, color_rgba: 0u32,
+                    size: 1.0f32, gravity: 0.0f32, lifetime_ticks: 10u16, tex_id: 0u32, flags: 0u32,
+                })
+            } else if t == TBL_BIOME {
+                b.add_biome("m", "dup", BiomeDef {
+                    id_hash: 0u64, name_off: 0u32, name_len: 0u32, temperature: 0.5f32, humidity: 0.5f32,
+                    continentalness: 0.0f32, erosion: 0.0f32, depth: 0.0f32, weirdness: 0.0f32,
+                    sky_rgba: 0u32, fog_rgba: 0u32, water_rgba: 0u32, foliage_rgba: 0u32, grass_rgba: 0u32, flags: 0u32,
+                })
+            } else if t == TBL_DIMENSION {
+                b.add_dimension("m", "dup", DimensionDef {
+                    id_hash: 0u64, name_off: 0u32, name_len: 0u32, min_y: -64i32, height: 384u32,
+                    coord_scale: 1.0f64, fixed_time: -1i64, flags: 0u32,
+                })
+            } else if t == TBL_CREATIVE_TAB {
+                b.add_creative_tab("m", "dup", "itemGroup.m.dup", vdt_tab())
+            } else if t == TBL_KEYBIND {
+                b.add_keybind("m", "dup", "key.category.m", KeybindDef {
+                    id_hash: 0u64, name_off: 0u32, name_len: 0u32, category_off: 0u32, category_len: 0u32,
+                    default_key: 0u16, mod_mask: 0u16, context: 0u8, key_type: 0u8,
+                })
+            } else if t == TBL_ADVANCEMENT {
+                b.add_advancement("m", "dup", "t", "d", AdvancementDef {
+                    id_hash: 0u64, name_off: 0u32, name_len: 0u32, parent_id: 0u64,
+                    title_off: 0u32, title_len: 0u32, desc_off: 0u32, desc_len: 0u32,
+                    frame: 0u8, icon_item_id: 0u32, xp_reward: 0u32, flags: 0u32,
+                })
+            } else {
+                b.add_state_prop("m", "dup", "small,large", sp)
+            }
+            r += 1u64
+        }
+        let want_tbl: str = mcnt_table_name(t)
+        match b.check_duplicate_ids() {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("table '${want_tbl}'")
+                assert error.contains("'m:dup'")
+            },
+        }
+        assert ContentPackBuilder.finish_checked(move b) == .Err(ContentError.DuplicateId {
+            table_idx: t.to_u32(),
+            id_hash: id_hash("m", "dup"),
+        })
+        t += 1u64
+    }
 }

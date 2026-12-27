@@ -5750,6 +5750,17 @@ priv fn fuse_mcnt_has_gated_mbap(raw: [u8]) -> bool {
     false
 }
 
+priv fn fuse_stage_check_auto_mcnt_dups(st: FuseAssetStage, from_idx: u64, label: str) -> Result<(), str> {
+    let ci: u64 = from_idx
+    while ci < st.mcnts.len() {
+        if content.check_mcnt_duplicate_ids(st.mcnts[ci].view_of()) is .Err { error } {
+            return .Err("${label}: ${error}")
+        }
+        ci += 1u64
+    }
+    .Ok(())
+}
+
 priv fn fuse_stage_rewrite_auto_mcnt_mbap(
     mut st: FuseAssetStage,
     from_idx: u64,
@@ -5828,6 +5839,15 @@ priv fn fuse_stage_ingest_extra(
             .Ok { .. } => (),
             .Err { error } => return .Err(move error),
         }
+        let dup_label: str = if i < extra.auto_clot_mods.len() && extra.auto_clot_mods[i].len() > 0u64 {
+            "mod '${extra.auto_clot_mods[i]}'"
+        } else {
+            extra.auto_clots[i].clone()
+        }
+        match fuse_stage_check_auto_mcnt_dups(st, mcnt_before, dup_label) {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(move error),
+        }
         if i < extra.auto_clot_mods.len() && extra.auto_clot_mods[i].len() > 0u64 {
             match fuse_stage_rewrite_auto_mcnt_mbap(mut st, mcnt_before, extra.auto_clot_mods[i], mods) {
                 .Ok { .. } => (),
@@ -5889,6 +5909,7 @@ priv fn fuse_content_merge_err(paths: Vec<str>, mcnts: Vec<Vec<u8>>, error: cont
         },
         .InvalidInput { slot_idx, error } => match error {
             .InvalidBlockBase => "${paths[slot_idx.to_u64()]}: content cannot be merged: invalid block base definition",
+            .DuplicateId { table_idx, .. } => "${paths[slot_idx.to_u64()]}: content cannot be merged: table '${content.mcnt_table_name(table_idx.to_u64())}': duplicate id_hash",
             _ => "${paths[slot_idx.to_u64()]}: content cannot be merged: malformed or overlapping records",
         },
         _ => "content packs cannot be merged",
@@ -7467,12 +7488,20 @@ priv fn gen_content_exporter_source(
     b.push_str("}\n\n")
     if has_registrar {
         b.push_str("priv fn wrap_registered_mcnt_clot(mod_id: str, move b: content.ContentPackBuilder) -> Option<Vec<u8>> needs { std.sys.Stdio } {\n")
+        b.push_str("    if content.ContentPackBuilder.check_duplicate_ids(b) is .Err { error } {\n")
+        b.push_str("        let line: str = mod_id.clone()\n")
+        b.push_str("        line.push(\": \")\n")
+        b.push_str("        line.push(error)\n")
+        b.push_str("        std.sys.Stdio.eprintln(line)\n")
+        b.push_str("        return .None\n")
+        b.push_str("    }\n")
         b.push_str("    let mcnt: Vec<u8> = match content.ContentPackBuilder.finish_checked(move b) {\n")
         b.push_str("        .Ok { value } => move value,\n")
         b.push_str("        .Err { error } => {\n")
         b.push_str("            let msg: str = match error {\n")
         b.push_str("                .InvalidBlockBase => \"invalid block base (unknown kind/flag, missing/self/invalid stairs target, or incompatible state_bits/state props)\",\n")
         b.push_str("                .PropPoolOverflow => \"block state-property link pool exceeded 65535 entries\",\n")
+        b.push_str("                .DuplicateId { .. } => content.format_content_error(error),\n")
         b.push_str("                _ => \"failed to encode MCNT content definitions\",\n")
         b.push_str("            }\n")
         b.push_str("            let line: str = mod_id.clone()\n")
@@ -7579,6 +7608,8 @@ priv const FUSE_CEX_KIND_CLOT: u32 = 2u32
 priv const FUSE_CEX_ERR_INVALID_BLOCK_BASE: u32 = 1u32
 priv const FUSE_CEX_ERR_PROP_POOL_OVERFLOW: u32 = 2u32
 priv const FUSE_CEX_ERR_ENCODE: u32 = 3u32
+priv const FUSE_CEX_ERR_DUPLICATE_ID: u32 = 4u32
+priv const FUSE_CEX_MAX_ERR_DETAIL_BYTES: u64 = 512u64
 priv const FUSE_CEX_INIT_BUF_BYTES: u64 = 4_194_304u64
 priv const FUSE_CEX_MAX_BUF_BYTES: u64 = 268_435_456u64
 priv const FUSE_CEX_DYN_SLOT: u32 = 0u32
@@ -7622,6 +7653,7 @@ priv fn gen_fused_content_export_source(builders: Vec<FuseContentBuilderSpec>) -
         b.push_str("    match err {\n")
         b.push_str("        .InvalidBlockBase => 1u32,\n")
         b.push_str("        .PropPoolOverflow => 2u32,\n")
+        b.push_str("        .DuplicateId { .. } => 4u32,\n")
         b.push_str("        _ => 3u32,\n")
         b.push_str("    }\n")
         b.push_str("}\n\n")
@@ -7645,6 +7677,11 @@ priv fn gen_fused_content_export_source(builders: Vec<FuseContentBuilderSpec>) -
             b.push_str("(mut reg_b_")
             b.push_u64(i)
             b.push_str(")\n")
+            b.push_str("            if content.ContentPackBuilder.check_duplicate_ids(reg_b_")
+            b.push_u64(i)
+            b.push_str(") is .Err { error } {\n")
+            b.push_str("                return BmodContentExportOut { kind: 0u32, err_code: 4u32, bytes: std.bytes.of_str(error) }\n")
+            b.push_str("            }\n")
             b.push_str("            match content.ContentPackBuilder.finish_checked(move reg_b_")
             b.push_u64(i)
             b.push_str(") {\n")
@@ -7688,6 +7725,9 @@ priv fn gen_fused_content_export_source(builders: Vec<FuseContentBuilderSpec>) -
     b.push_str("        if out.err_code == 0u32 {\n")
     b.push_str("            return BMOD_ERR_BAD_ARG.to_i64()\n")
     b.push_str("        }\n")
+    b.push_str("        if olen > 0u64 && olen <= out_cap && out_ptr != 0u64 && out_ptr <= 0xFFFF_FFFF_FFFF_FFFFu64 - olen {\n")
+    b.push_str("            BmodC.mbmod_mem_write(out_ptr, out.bytes.view_of())\n")
+    b.push_str("        }\n")
     b.push_str("        return -10i64\n")
     b.push_str("    }\n")
     b.push_str("    if olen > out_cap || olen > 0x7FFF_FFFF_FFFF_FFFFu64 {\n")
@@ -7711,15 +7751,36 @@ priv fn fuse_cex_format_err_code(code: u32) -> str {
         "block state-property link pool exceeded 65535 entries"
     } else if code == FUSE_CEX_ERR_ENCODE {
         "failed to encode MCNT content definitions"
+    } else if code == FUSE_CEX_ERR_DUPLICATE_ID {
+        "duplicate id_hash in MCNT content table"
     } else {
         "failed to encode MCNT content definitions (code ${code})"
     }
+}
+
+priv fn fuse_cex_sanitize_err_detail(raw: [u8]) -> str {
+    let limit: u64 = if raw.len() > FUSE_CEX_MAX_ERR_DETAIL_BYTES { FUSE_CEX_MAX_ERR_DETAIL_BYTES } else { raw.len() }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(limit)
+    let i: u64 = 0u64
+    while i < limit {
+        let c: u8 = raw[i]
+        if c < 0x20u8 || c == 0x7Fu8 {
+            b.push_byte('?')
+        } else {
+            b.push_byte(c)
+        }
+        i += 1u64
+    }
+    bytes_to_str_lossy(b).trim()
 }
 
 priv fn fuse_wrap_registered_mcnt_clot(mod_id: str, mcnt: [u8]) -> Result<Vec<u8>, str> {
     let mv: content.ContentPackView = match content.ContentPackView.open(mcnt) {
         .Ok { value } => move value,
         .Err { .. } => return .Err("${mod_id}: exported MCNT payload failed verification"),
+    }
+    if content.check_mcnt_duplicate_ids(mcnt) is .Err { error } {
+        return .Err("${mod_id}: ${error}")
     }
     let total: u64 = fuse_mcnt_view_total_records(mv)
     if total > 0xFFFF_FFFFu64 {
@@ -7909,6 +7970,16 @@ priv fn fuse_cex_invoke_one(
     }
     if rc < 0i64 {
         if err_code != 0u32 {
+            if out_len > 0u64 && out_len <= buf_cap && buf_addr != 0u64 {
+                let dlen: u64 = if out_len > FUSE_CEX_MAX_ERR_DETAIL_BYTES { FUSE_CEX_MAX_ERR_DETAIL_BYTES } else { out_len }
+                let dbuf: std.bytes.Bytes = std.bytes.Bytes.zeroed(dlen)
+                let ddst: [u8] = dbuf.slice_mut(0u64, dlen)
+                sys.SysC.msys_mem_copy(buf_addr, mut ddst)
+                let detail: str = fuse_cex_sanitize_err_detail(dbuf.view_of())
+                if detail.len() > 0u64 {
+                    return .Err("${mod_id}: ${detail}")
+                }
+            }
             return .Err("${mod_id}: ${fuse_cex_format_err_code(err_code)}")
         }
         return .Err("${mod_id}: content export failed (rc=${rc})")
@@ -13330,7 +13401,9 @@ test "cli_fuse_content_export_worker_spec_wrap_and_errors" {
     assert fuse_cex_format_err_code(FUSE_CEX_ERR_INVALID_BLOCK_BASE).contains("invalid block base")
     assert fuse_cex_format_err_code(FUSE_CEX_ERR_PROP_POOL_OVERFLOW).contains("65535")
     assert fuse_cex_format_err_code(FUSE_CEX_ERR_ENCODE).contains("failed to encode MCNT")
+    assert fuse_cex_format_err_code(FUSE_CEX_ERR_DUPLICATE_ID).contains("duplicate id_hash")
     assert fuse_cex_format_err_code(99u32).contains("99")
+    assert fuse_cex_sanitize_err_detail("table 'state_prop':\x01dup") == "table 'state_prop':?dup"
     let tbuf: [u8; 6] = ['b', 'o', 'o', 'm', 0u8, 'x']
     assert fuse_cex_cbuf_to_str(tbuf) == "boom"
     let empty_tbuf: [u8; 2] = [0u8, 'x']

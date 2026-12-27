@@ -712,6 +712,13 @@ pub enum ContentError {
     PropPoolOverflow
     /// A trailing `MBLB` block-base entry used an unknown kind, flag, or parameter, an invalid/missing/self target, an out-of-range falling dust color, or incompatible custom block-state properties.
     InvalidBlockBase
+    /// Two records in the same core `MCNT` table shared the same `id_hash` (duplicate `ns:path`).
+    DuplicateId {
+        /// Zero-based `MCNT` table index (`0..15`, matching `TBL_*`).
+        table_idx: u32,
+        /// Canonical 64-bit `xxh64("ns:path", 0)` identifier hash that collided.
+        id_hash: u64,
+    }
 }
 
 @derive(Copy, Eq)
