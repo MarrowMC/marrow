@@ -2713,3 +2713,103 @@ pub fn sim_player_broken_blocks(s: std.sync.Shared<std.sync.Mutex<SimState>>) ->
         st.player_ops.broken_blocks.clone()
     })
 }
+
+/// Exact wire byte size of a `WorldWrite.player_set_respawn(player_id, .None)` request (`5` bytes: `player_id:u32, present:u8=0`).
+pub const PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES: u64 = 5u64
+/// Exact wire byte size of a `WorldWrite.player_set_respawn(player_id, .Some(r))` request (`30` bytes: `player_id:u32, present:u8=1, PlayerRespawn[25]`).
+pub const PLAYER_SET_RESPAWN_SET_REQ_BYTES: u64 = 30u64
+
+/// Encodes a `WorldWrite.player_set_respawn` request into `dst`.
+/// Returns `5` for `.None`, `30` for `.Some(r)`, or `0` when `dst` is too small or `yaw`/`pitch` is not finite.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_set_respawn_req(mut dst: [u8], player_id: u32, respawn: Option<PlayerRespawn>) -> u64 {
+    match respawn {
+        .None => {
+            if dst.len() < PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES {
+                return 0u64
+            }
+            wire.put_u32_le(mut dst, 0u64, player_id)
+            dst[4u64] = 0u8
+            PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES
+        },
+        .Some(r) => {
+            if dst.len() < PLAYER_SET_RESPAWN_SET_REQ_BYTES {
+                return 0u64
+            }
+            if !encode_player_respawn(r, mut dst[5u64..PLAYER_SET_RESPAWN_SET_REQ_BYTES]) {
+                return 0u64
+            }
+            wire.put_u32_le(mut dst, 0u64, player_id)
+            dst[4u64] = 1u8
+            PLAYER_SET_RESPAWN_SET_REQ_BYTES
+        },
+    }
+}
+
+/// Decodes and validates a `WorldWrite.player_set_respawn` request (`5` bytes for `.None`, `30` bytes for `.Some(r)`).
+/// Rejects wrong lengths, `present > 1`, `forced > 1`, and non-finite `yaw`/`pitch`.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_set_respawn_req(src: [u8]) -> Option<(u32, Option<PlayerRespawn>)> {
+    if src.len() < PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES {
+        return .None
+    }
+    let pid: u32 = wire.get_u32_le(src, 0u64)
+    let present: u8 = src[4u64]
+    if present == 0u8 {
+        if src.len() != PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES {
+            return .None
+        }
+        return .Some((pid, .None))
+    }
+    if present == 1u8 {
+        if src.len() != PLAYER_SET_RESPAWN_SET_REQ_BYTES {
+            return .None
+        }
+        let .Some(r) = decode_player_respawn(src[5u64..PLAYER_SET_RESPAWN_SET_REQ_BYTES]) else {
+            return .None
+        }
+        return .Some((pid, .Some(r)))
+    }
+    .None
+}
+
+/// Applies simulated `WorldWrite.player_set_respawn` on a locked `SimState`.
+/// Updates the entry read back by `WorldRead.player_respawn` (`sim_player_respawn_locked`).
+pub fn sim_player_set_respawn_locked(
+    mut st: SimState,
+    player_id: u32,
+    respawn: Option<PlayerRespawn>,
+) -> bool {
+    if player_id == 0u32 {
+        return false
+    }
+    let .Some(idx) = find_player_idx(st, player_id) else {
+        return false
+    }
+    let eid: ai.EntityId = st.players[idx].entity_id
+    if eid != ai.ENTITY_NULL && ai.EntityWorld.index_of(st.entities, eid).is_none() {
+        return false
+    }
+    match respawn {
+        .None => {
+            if spo_find_ext(st, player_id) is .Some(i) {
+                st.player_ops.player_ext[i].respawn = .None
+            }
+            true
+        },
+        .Some(r) => {
+            if !std.f32.is_finite(r.yaw) || !std.f32.is_finite(r.pitch) {
+                return false
+            }
+            if r.x < -30_000_000i32 || r.x >= 30_000_000i32
+                || r.z < -30_000_000i32 || r.z >= 30_000_000i32
+                || r.y < -2032i32 || r.y > 2031i32
+            {
+                return false
+            }
+            let ei: u64 = spo_ensure_ext(mut st, player_id)
+            st.player_ops.player_ext[ei].respawn = .Some(r)
+            true
+        },
+    }
+}

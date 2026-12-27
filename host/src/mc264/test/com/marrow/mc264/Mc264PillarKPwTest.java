@@ -644,6 +644,102 @@ public final class Mc264PillarKPwTest {
                             new net.minecraft.core.BlockPos(1, 2, 3)), 0f, Float.POSITIVE_INFINITY),
                     false), out, 25) == 0,
                 "Inf pitch returns 0");
+
+            // #1564: live-object round-trip against real 26.4.1 ServerPlayer.setRespawnPosition(cfg, false) + encodePlayerRespawnConfig.
+            try {
+                Class<?> uc = Class.forName("sun.misc.Unsafe");
+                java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+                java.lang.reflect.Method alloc = uc.getMethod("allocateInstance", Class.class);
+                net.minecraft.server.level.ServerPlayer sp =
+                    (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+                net.minecraft.world.level.storage.LevelData.RespawnData rdEndSet =
+                    net.minecraft.world.level.storage.LevelData.RespawnData.of(
+                        net.minecraft.world.level.Level.END,
+                        new net.minecraft.core.BlockPos(100, 64, -200),
+                        45.5f,
+                        -10.0f
+                    );
+                sp.setRespawnPosition(new net.minecraft.server.level.ServerPlayer.RespawnConfig(rdEndSet, true), false);
+                check(sp.getRespawnConfig() != null && sp.getRespawnConfig().forced(), "i1564/bs: set forced End respawn");
+                check(Mc264PlayerOps.encodePlayerRespawnConfig(sp.getRespawnConfig(), out, 25) == 25, "i1564/bs: encode round-trip");
+                check(PlayerOpsCodec.le32(out, 0) == 1 && PlayerOpsCodec.le32(out, 4) == 100
+                    && PlayerOpsCodec.le32(out, 8) == 64 && PlayerOpsCodec.le32(out, 12) == -200
+                    && Float.intBitsToFloat(PlayerOpsCodec.le32(out, 16)) == 45.5f
+                    && Float.intBitsToFloat(PlayerOpsCodec.le32(out, 20)) == -10.0f
+                    && out[24] == 1, "i1564/bs: round-trip fields exact");
+                sp.setRespawnPosition(null, false);
+                check(sp.getRespawnConfig() == null, "i1564/bs: clear sets null");
+            } catch (ReflectiveOperationException roe) {
+                throw new AssertionError("i1564/bs failed", roe);
+            }
+        }
+
+        // #1564: WorldWrite.player_set_respawn wire validation, routing, and bytecode contract.
+        {
+            final int setOp = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_PLAYER_SET_RESPAWN;
+            check(com.marrow.hostcore.ServerPolicyCodec.isServerPolicySyncOp(setOp), "i1564: in ServerPolicyCodec range");
+            byte[] clr = new byte[5];
+            PlayerOpsCodec.putLe32(clr, 0, 42);
+            clr[4] = 0;
+            byte[] set = new byte[30];
+            PlayerOpsCodec.putLe32(set, 0, 42);
+            set[4] = 1;
+            PlayerOpsCodec.putLe32(set, 5, 1);
+            PlayerOpsCodec.putLe32(set, 9, 100);
+            PlayerOpsCodec.putLe32(set, 13, 64);
+            PlayerOpsCodec.putLe32(set, 17, -200);
+            PlayerOpsCodec.putLe32(set, 21, Float.floatToRawIntBits(45.5f));
+            PlayerOpsCodec.putLe32(set, 25, Float.floatToRawIntBits(-10.0f));
+            set[29] = 1;
+            byte[] sOut = new byte[1];
+            final int badArg = com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+            final int tooSmall = com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, clr, 5, null, 1) == tooSmall, "i1564: null out");
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, clr, 5, sOut, 0) == tooSmall, "i1564: small out");
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, null, 5, sOut, 1) == badArg, "i1564: null in");
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, clr, 4, sOut, 1) == badArg, "i1564: len 4");
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, set, 29, sOut, 1) == badArg, "i1564: len 29");
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, new byte[31], 31, sOut, 1) == badArg, "i1564: len 31");
+            byte[] bad = clr.clone();
+            bad[4] = 1;
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, bad, 5, sOut, 1) == badArg, "i1564: present=1 with len 5");
+            bad[4] = 2;
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, bad, 5, sOut, 1) == badArg, "i1564: present=2");
+            byte[] badSet = set.clone();
+            badSet[4] = 0;
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, badSet, 30, sOut, 1) == badArg, "i1564: present=0 with len 30");
+            badSet = set.clone();
+            badSet[29] = 2;
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, badSet, 30, sOut, 1) == badArg, "i1564: forced=2");
+            badSet = set.clone();
+            PlayerOpsCodec.putLe32(badSet, 21, Float.floatToRawIntBits(Float.NaN));
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, badSet, 30, sOut, 1) == badArg, "i1564: NaN yaw");
+            badSet = set.clone();
+            PlayerOpsCodec.putLe32(badSet, 25, Float.floatToRawIntBits(Float.NEGATIVE_INFINITY));
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, badSet, 30, sOut, 1) == badArg, "i1564: -Inf pitch");
+            sOut[0] = 9;
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, clr, 5, sOut, 1) == 1 && sOut[0] == 0, "i1564: null ad clear -> false");
+            sOut[0] = 9;
+            check(Mc264ServerPolicy.handleSyncCall(null, setOp, set, 30, sOut, 1) == 1 && sOut[0] == 0, "i1564: null ad set -> false");
+
+            check(methodReferences("com/marrow/mc264/Mc264ServerPolicy.class", "handleSyncCall", "syncPlayerSetRespawn"),
+                "i1564: Mc264ServerPolicy routes to syncPlayerSetRespawn");
+            check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "syncPlayerSetRespawn",
+                "isSameThread", "isServerStoppingOrStopped", "getPlayerList", "findPlayerByMcId",
+                "isEligibleMovementCheckPlayer", "levelForDim", "isInValidBounds", "setRespawnPosition"),
+                "i1564: syncPlayerSetRespawn enforces all guards");
+            for (String forbidden : new String[] {
+                "findRespawnPositionAndUseSpawnBlock", "findRespawnAndUseSpawnBlock",
+                "getChunk", "getChunkNow", "getBlockState", "sendSystemMessage"
+            }) {
+                check(!methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "syncPlayerSetRespawn", forbidden),
+                    "i1564: syncPlayerSetRespawn must not call " + forbidden);
+            }
+            check(hasMethod("net/minecraft/server/level/ServerPlayer.class", "setRespawnPosition",
+                "(Lnet/minecraft/server/level/ServerPlayer$RespawnConfig;Z)V"),
+                "i1564: 26.4.1 ServerPlayer.setRespawnPosition present");
         }
 
         // Bytecode contract against Mc264PlayerOps and real Minecraft 26.4.1 classes (no chunk loading).

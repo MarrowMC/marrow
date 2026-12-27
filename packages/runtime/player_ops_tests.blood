@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 304] = [
+    let ops: [u32; 305] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -242,6 +242,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_ENTITY_EYE_HEIGHT,
         SYNC_OP_PLAYER_USE_BLOCK,
         SYNC_OP_PLAYER_BREAK_BLOCK_LATER,
+        SYNC_OP_PLAYER_SET_RESPAWN,
         SYNC_OP_VILLAGER_INFO,
         SYNC_OP_VILLAGER_RESTOCK,
         SYNC_OP_ENTITY_EFFECTS_EX,
@@ -580,6 +581,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert HC_PLAYER_MENU_DATA == 199u32
     assert SYNC_OP_PLAYER_USE_STATE == 916u32
     assert SYNC_OP_PLAYER_BREAK_BLOCK_LATER == 915u32
+    assert SYNC_OP_PLAYER_SET_RESPAWN == 917u32
     assert SYNC_OP_PLAYER_MENU_SLOT_GET == 905u32
     assert SYNC_OP_ENTITY_NAVIGATION == 529u32
     assert SYNC_OP_ENTITY_MERGE_NBT == 534u32
@@ -2083,5 +2085,92 @@ test "issue_1537_player_break_block_later_dispatch_and_gates" {
         b2.is_server_hook = false
         rt_slot_put<HostBridge>(bh, move b2)
         assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, op, in_addr, 20u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+test "issue_1564_player_set_respawn_dispatch_and_gates" {
+    assert rt_host_sync_op_is_mutating(SYNC_OP_PLAYER_SET_RESPAWN)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_PLAYER_SET_RESPAWN)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let p_in: u64 = RtC.mrt_alloc_zero(32u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let r: marrow.PlayerRespawn = marrow.PlayerRespawn { dim: 1i32, x: 5i32, y: 64i32, z: -5i32, yaw: 0.0f32, pitch: 0.0f32, forced: true }
+        let req: [u8; 30] = [0u8; 30]
+        assert marrow.encode_player_set_respawn_req(mut req, 7u32, .Some(r)) == 30u64
+        sys.SysC.msys_mem_write(p_in, req)
+
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 1u32, marrow.OP_WW_PLAYER_SET_RESPAWN, p_in, 30u32, p_out, 0u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 1u32, marrow.OP_WW_PLAYER_SET_RESPAWN, p_in, 29u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 1u32, marrow.OP_WW_PLAYER_SET_RESPAWN, p_in, 30u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 1u32, marrow.OP_WW_PLAYER_SET_RESPAWN, p_in, 30u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = true
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 1u32, marrow.OP_WW_PLAYER_SET_RESPAWN, p_in, 30u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = false
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 1u32, marrow.OP_WW_PLAYER_SET_RESPAWN, p_in, 30u32, p_out, 1u32, 0u64, bh
+        ) == 1i32
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 1u32, marrow.OP_WW_PLAYER_SET_RESPAWN, p_in, 30u32, p_out, 1u32, 0u64, bh
+        ) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_PLAYER_SET_RESPAWN)
     }
 }

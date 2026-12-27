@@ -3865,6 +3865,94 @@ public final class Mc264PlayerOps {
     }
 
     /**
+     * Synchronous server-thread handler for {@link ServerPolicyCodec#SYNC_OP_PLAYER_SET_RESPAWN}.
+     * Request is either 5 B ({@code mc_id:u32@0, present:u8@4 == 0}) to clear the player's respawn
+     * point, or 30 B ({@code mc_id:u32@0, present:u8@4 == 1, dim:i32@5, x:i32@9, y:i32@13, z:i32@17,
+     * yaw:f32@21, pitch:f32@25, forced:u8@29}) to set it quietly ({@code sendMessage = false})
+     * without loading chunks. Response is 1 B ({@code ok:u8@0}).
+     */
+    static int syncPlayerSetRespawn(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_SET_RESPAWN_RESP_BYTES
+            || out.length < ServerPolicyCodec.PLAYER_SET_RESPAWN_RESP_BYTES) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null || in.length < inLen
+            || (inLen != ServerPolicyCodec.PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES
+                && inLen != ServerPolicyCodec.PLAYER_SET_RESPAWN_SET_REQ_BYTES)) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int present = in[4] & 0xFF;
+        if (present == 0) {
+            if (inLen != ServerPolicyCodec.PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES) {
+                return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+            }
+        } else if (present == 1) {
+            if (inLen != ServerPolicyCodec.PLAYER_SET_RESPAWN_SET_REQ_BYTES) {
+                return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+            }
+        } else {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int dim = 0;
+        int x = 0;
+        int y = 0;
+        int z = 0;
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+        boolean forced = false;
+        if (present == 1) {
+            dim = PlayerOpsCodec.le32(in, 5);
+            x = PlayerOpsCodec.le32(in, 9);
+            y = PlayerOpsCodec.le32(in, 13);
+            z = PlayerOpsCodec.le32(in, 17);
+            yaw = Float.intBitsToFloat(PlayerOpsCodec.le32(in, 21));
+            pitch = Float.intBitsToFloat(PlayerOpsCodec.le32(in, 25));
+            int forcedRaw = in[29] & 0xFF;
+            if (forcedRaw > 1 || !Float.isFinite(yaw) || !Float.isFinite(pitch)) {
+                return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+            }
+            forced = forcedRaw == 1;
+        }
+        out[0] = 0;
+        if (srv == null || !srv.isSameThread() || adapter == null
+            || adapter.isServerStoppingOrStopped() || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.PLAYER_SET_RESPAWN_RESP_BYTES;
+        }
+        int mcId = PlayerOpsCodec.le32(in, 0);
+        if (mcId == 0) {
+            return ServerPolicyCodec.PLAYER_SET_RESPAWN_RESP_BYTES;
+        }
+        ServerPlayer sp = findPlayerByMcId(srv, mcId);
+        if (!Mc264ServerPolicy.isEligibleMovementCheckPlayer(sp)) {
+            return ServerPolicyCodec.PLAYER_SET_RESPAWN_RESP_BYTES;
+        }
+        if (present == 0) {
+            sp.setRespawnPosition(null, false);
+            out[0] = 1;
+            return ServerPolicyCodec.PLAYER_SET_RESPAWN_RESP_BYTES;
+        }
+        ServerLevel lvl = adapter.levelForDim(dim);
+        if (lvl == null) {
+            return ServerPolicyCodec.PLAYER_SET_RESPAWN_RESP_BYTES;
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        if (!lvl.isInValidBounds(pos)) {
+            return ServerPolicyCodec.PLAYER_SET_RESPAWN_RESP_BYTES;
+        }
+        LevelData.RespawnData rd = LevelData.RespawnData.of(lvl.dimension(), pos, yaw, pitch);
+        sp.setRespawnPosition(new ServerPlayer.RespawnConfig(rd, forced), false);
+        out[0] = 1;
+        return ServerPolicyCodec.PLAYER_SET_RESPAWN_RESP_BYTES;
+    }
+
+    /**
      * Encodes an already dimension-verified {@link ServerPlayer.RespawnConfig} into {@code out}.
      * Returns {@link PlayerOpsCodec#PLAYER_RESPAWN_RESP_BYTES} on success, or {@code 0} when any
      * required field is null, {@code out} is too small, or {@code yaw}/{@code pitch} is non-finite.

@@ -10974,6 +10974,13 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_u32_le(mut req, 0u64, player_id)
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SAVE, req)
     }
+    fn player_set_respawn(player_id: u32, respawn: Option<PlayerRespawn>) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 { return false }
+        let req: [u8; 30] = [0u8; 30]
+        let n: u64 = encode_player_set_respawn_req(mut req, player_id, respawn)
+        if n == 0u64 { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_RESPAWN, req[0u64..n])
+    }
     fn player_clear_effects(player_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         let req: [u8; 4] = [0u8; 4]

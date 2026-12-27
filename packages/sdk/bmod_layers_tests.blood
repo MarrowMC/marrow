@@ -2300,6 +2300,11 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, pid != 0u32 && pid != 999u32 && in_bytes[20u64] <= prim.FACE_EAST && in_bytes[21u64] <= HAND_OFF)
             mock_finish(lm, 1u64)
         },
+        0x08DBu32 => {
+            let .Some((pid, _r)) = decode_player_set_respawn_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, pid != 0u32)
+            mock_finish(lm, 1u64)
+        },
         0x08DAu32 => {
             if in_bytes.len() != 20u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             let pid: u32 = wire.get_u32_le(in_bytes, 0u64)
@@ -12285,6 +12290,35 @@ test "issue_1488_bmod_ui_clipboard_set_screenshot_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.clipboard_set_screenshot(7u32) }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.clipboard_set_screenshot(7u32) }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1564_bmod_player_set_respawn_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let r: PlayerRespawn = PlayerRespawn { dim: 1i32, x: 10i32, y: 64i32, z: -20i32, yaw: 180.0f32, pitch: 0.0f32, forced: true }
+    let r_nan: PlayerRespawn = PlayerRespawn { dim: 0i32, x: 0i32, y: 64i32, z: 0i32, yaw: f32.from_bits(0x7FC0_0000u32), pitch: 0.0f32, forced: false }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.player_set_respawn(7u32, .Some(r))
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_RESPAWN)
+            assert mock_last_req(s).len() == 30u64
+            assert decode_player_set_respawn_req(mock_last_req(s).view_of()) == .Some((7u32, .Some(r)))
+            assert WorldWrite.player_set_respawn(7u32, .None)
+            assert mock_last_req(s).len() == 5u64
+            assert decode_player_set_respawn_req(mock_last_req(s).view_of()) == .Some((7u32, .None))
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.player_set_respawn(0u32, .None)
+            assert !WorldWrite.player_set_respawn(7u32, .Some(r_nan))
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.player_set_respawn(7u32, .None)
+        }
         assert mock_call_count(s) == before_no
     }
 }

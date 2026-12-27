@@ -31,6 +31,8 @@ pub const SYNC_OP_PLAYER_SET_GAME_MODE: u32 = 33u32
 pub const SYNC_OP_PLAYER_USE_BLOCK: u32 = 35u32
 /// Synchronous host upcall opcode (`ServerPolicyCodec.SYNC_OP_PLAYER_BREAK_BLOCK_LATER = 915`): queue a deferred player block break (mutating, server-only).
 pub const SYNC_OP_PLAYER_BREAK_BLOCK_LATER: u32 = 915u32
+/// Synchronous host upcall opcode (`ServerPolicyCodec.SYNC_OP_PLAYER_SET_RESPAWN = 917`): set or clear a player's respawn point (mutating, server-only).
+pub const SYNC_OP_PLAYER_SET_RESPAWN: u32 = 917u32
 
 /// Synchronous read-only host upcall opcode: read a `ServerPlayer`'s stored respawn block
 /// configuration (`ServerPlayer.getRespawnConfig()`) on the server thread without loading chunks.
@@ -824,6 +826,49 @@ pub fn rtw_player_save(mut b: HostBridge, player_id: u32) -> bool needs { sys.Sy
     marrow.sim_player_save_locked(mut b.sim, player_id)
 }
 
+/// Runtime implementation of `WorldWrite.player_set_respawn` (server-only, mutating).
+pub fn rtw_player_set_respawn(
+    mut b: HostBridge,
+    player_id: u32,
+    respawn: Option<marrow.PlayerRespawn>,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || player_id == 0u32 {
+        return false
+    }
+    if respawn is .Some(r) {
+        if !std.f32.is_finite(r.yaw) || !std.f32.is_finite(r.pitch) {
+            return false
+        }
+    }
+    let uses_live: bool = rt_bridge_uses_live_world(b)
+    if uses_live || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 || !rt_host_sync_mut_allowed(b) {
+            return false
+        }
+        let mc_id: u32 = if uses_live {
+            let .Some((_eid, mid)) = rtp_resolve_live_player(mut b, player_id) else {
+                return false
+            }
+            mid
+        } else {
+            player_id
+        }
+        let req: [u8; 30] = [0u8; 30]
+        let n: u64 = marrow.encode_player_set_respawn_req(mut req, mc_id, respawn)
+        if n == 0u64 {
+            return false
+        }
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_PLAYER_SET_RESPAWN, req[0u64..n], mut resp)
+        return rc == 1i32 && resp[0u64] == 1u8
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    marrow.sim_player_set_respawn_locked(mut b.sim, player_id, respawn)
+}
+
 /// Runtime implementation of `WorldWrite.player_clear_effects`.
 pub fn rtw_player_clear_effects(mut b: HostBridge, player_id: u32) -> bool needs { sys.SysC } {
     if rt_bridge_uses_live_world(b) {
@@ -1411,6 +1456,26 @@ priv fn svc_ww_player_ops(
             return abi_vtable.SVC_ERR_DENIED
         }
         let ok: bool = rtw_player_save(mut b_sl[0u64], pid)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_WW_PLAYER_SET_RESPAWN {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let .Some((pid, resp)) = marrow.decode_player_set_respawn_req(in_bytes) else {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_player_set_respawn(mut b_sl[0u64], pid, resp)
         rt_box_put<HostBridge>(bh, move b_bx)
         svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_WW_PLAYER_CLEAR_EFFECTS || op == marrow.OP_WW_PLAYER_CLEAR_FIRE {

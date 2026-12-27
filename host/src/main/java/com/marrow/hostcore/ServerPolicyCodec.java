@@ -356,6 +356,20 @@ public final class ServerPolicyCodec {
     /** Request byte size for {@link #SYNC_OP_PLAYER_USE_STATE}. */
     public static final int PLAYER_USE_STATE_REQ_BYTES = 4;
 
+    /**
+     * {@code WorldWrite.player_set_respawn(player_id, respawn) -> bool}.
+     * Request: {@code 5} B ({@code mc_id:u32@0, present:u8@4 == 0}) to clear, or {@code 30} B
+     * ({@code mc_id:u32@0, present:u8@4 == 1, dim:i32@5, x:i32@9, y:i32@13, z:i32@17, yaw:f32@21, pitch:f32@25, forced:u8@29}).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_PLAYER_SET_RESPAWN = 917;
+    /** Exact request byte size for {@link #SYNC_OP_PLAYER_SET_RESPAWN} when clearing ({@code .None}). */
+    public static final int PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES = 5;
+    /** Exact request byte size for {@link #SYNC_OP_PLAYER_SET_RESPAWN} when setting ({@code .Some(r)}). */
+    public static final int PLAYER_SET_RESPAWN_SET_REQ_BYTES = 30;
+    /** Response byte size for {@link #SYNC_OP_PLAYER_SET_RESPAWN}. */
+    public static final int PLAYER_SET_RESPAWN_RESP_BYTES = 1;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

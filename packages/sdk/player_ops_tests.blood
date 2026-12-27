@@ -962,3 +962,53 @@ test "issue_1537_sim_player_break_block_later" {
     })
     assert sim_drain_player_break_blocks(s) == 0u32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1564_codec_zero_alloc_probe() -> bool {
+    let buf: [u8; 30] = [0u8; 30]
+    let short_c: [u8; 4] = [0u8; 4]
+    let short_s: [u8; 29] = [0u8; 29]
+    let r: PlayerRespawn = PlayerRespawn { dim: 1i32, x: 100i32, y: 64i32, z: -200i32, yaw: 45.5f32, pitch: -10.0f32, forced: true }
+    let r_nan: PlayerRespawn = PlayerRespawn { dim: 0i32, x: 0i32, y: 64i32, z: 0i32, yaw: f32.from_bits(0x7FC0_0000u32), pitch: 0.0f32, forced: false }
+    if encode_player_set_respawn_req(mut short_c, 7u32, .None) != 0u64 { return false }
+    if encode_player_set_respawn_req(mut short_s, 7u32, .Some(r)) != 0u64 { return false }
+    if encode_player_set_respawn_req(mut buf, 7u32, .Some(r_nan)) != 0u64 { return false }
+    if encode_player_set_respawn_req(mut buf, 7u32, .None) != 5u64 { return false }
+    if decode_player_set_respawn_req(buf[0u64..5u64]) != .Some((7u32, .None)) { return false }
+    if decode_player_set_respawn_req(buf[0u64..30u64]).is_some() { return false }
+    if encode_player_set_respawn_req(mut buf, 7u32, .Some(r)) != 30u64 { return false }
+    if decode_player_set_respawn_req(buf) != .Some((7u32, .Some(r))) { return false }
+    if decode_player_set_respawn_req(buf[0u64..5u64]).is_some() { return false }
+    buf[29u64] = 2u8
+    if decode_player_set_respawn_req(buf).is_some() { return false }
+    buf[4u64] = 2u8
+    decode_player_set_respawn_req(buf[0u64..5u64]).is_none()
+}
+
+test "issue_1564_player_set_respawn_codec_and_simhost" {
+    assert PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES == 5u64
+    assert PLAYER_SET_RESPAWN_SET_REQ_BYTES == 30u64
+    assert i1564_codec_zero_alloc_probe()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pid: u32 = 42u32
+    let _ = sim_add_player(s, pid, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let end_pt: PlayerRespawn = PlayerRespawn { dim: 1i32, x: 12i32, y: 65i32, z: -34i32, yaw: 90.0f32, pitch: -5.0f32, forced: true }
+    let oob_x: PlayerRespawn = PlayerRespawn { dim: 0i32, x: 30_000_000i32, y: 64i32, z: 0i32, yaw: 0.0f32, pitch: 0.0f32, forced: true }
+    let oob_y: PlayerRespawn = PlayerRespawn { dim: 0i32, x: 0i32, y: 2032i32, z: 0i32, yaw: 0.0f32, pitch: 0.0f32, forced: true }
+    let bad_p: PlayerRespawn = PlayerRespawn { dim: 0i32, x: 0i32, y: 64i32, z: 0i32, yaw: 0.0f32, pitch: f32.from_bits(0x7F80_0000u32), forced: false }
+
+    provide { SimHost(s) } {
+        assert WorldRead.player_respawn(pid).is_none()
+        assert !WorldWrite.player_set_respawn(0u32, .Some(end_pt))
+        assert !WorldWrite.player_set_respawn(9999u32, .Some(end_pt))
+        assert !WorldWrite.player_set_respawn(pid, .Some(oob_x))
+        assert !WorldWrite.player_set_respawn(pid, .Some(oob_y))
+        assert !WorldWrite.player_set_respawn(pid, .Some(bad_p))
+        assert WorldWrite.player_set_respawn(pid, .Some(end_pt))
+        assert WorldRead.player_respawn(pid) == .Some(end_pt)
+        assert WorldWrite.player_set_respawn(pid, .None)
+        assert WorldRead.player_respawn(pid).is_none()
+    }
+}

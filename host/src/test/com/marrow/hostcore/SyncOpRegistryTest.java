@@ -396,6 +396,8 @@ public final class SyncOpRegistryTest {
             "player_break_block_later routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_USE_STATE),
             "player_use_state routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_RESPAWN),
+            "player_set_respawn routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
             "set_map_scan routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING),
@@ -553,6 +555,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_PLAYER_USE_BLOCK"), "player_use_block must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_BREAK_BLOCK_LATER"), "player_break_block_later must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SAVE"), "player_save must be mutating");
+        check(mutatingOps.contains("SYNC_OP_PLAYER_SET_RESPAWN"), "player_set_respawn must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_PLACE_FROM_SLOT"), "player_place_from_slot must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_BIOME"), "set_biome must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_SIGN_TEXT"), "set_sign_text must be mutating");

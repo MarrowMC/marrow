@@ -20208,7 +20208,13 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-883.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6011C5D02892C0C6L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1521: prior 883-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 243, "i1543: at least 243 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-886.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2FFF68B1ACBA03E8L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1564: prior 886-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 244, "i1564: at least 244 compatible ABI v4 hashes");
+        checkEq(917, ServerPolicyCodec.SYNC_OP_PLAYER_SET_RESPAWN, "i1564: 917");
+        checkEq(5, ServerPolicyCodec.PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES, "i1564: clear 5");
+        checkEq(30, ServerPolicyCodec.PLAYER_SET_RESPAWN_SET_REQ_BYTES, "i1564: set 30");
         checkEq(318, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, "i1497: SYNC_OP_HELD_ITEM_TEXTURE_SET == 318");
         check(WearablesCodec.isClientSyncOp(318) && !WearablesCodec.isAttrSyncOp(318), "i1497: 318 client-only wearables");
         checkEq(913, ServerPolicyCodec.SYNC_OP_PLAYER_SET_FOOD_MAX, "i1485: 913");

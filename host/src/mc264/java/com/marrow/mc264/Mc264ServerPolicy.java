@@ -288,6 +288,8 @@ public final class Mc264ServerPolicy {
                 Mc264ServerMenu.hcPlayerMenuSlotGet(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_USE_STATE ->
                 Mc264EntityTraits.syncPlayerUseState(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_SET_RESPAWN ->
+                Mc264PlayerOps.syncPlayerSetRespawn(ad != null ? ad.server() : null, ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_BREAK_BLOCK_LATER ->
                 Mc264PlayerOps.syncPlayerBreakBlockLater(
                     ad != null ? ad.server() : null, ad, ad != null ? ad.playerOps() : null, in, inLen, out, outCap);

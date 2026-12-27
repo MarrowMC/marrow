@@ -7274,6 +7274,18 @@ pub shareable service WorldWrite {
     /// a full pending queue. A dead player who is not yet removed (such as during a death hook)
     /// remains eligible.
     fn player_save(player_id: u32) -> bool
+    /// Sets or clears `player_id`'s stored respawn point via `ServerPlayer.setRespawnPosition(..., false)`
+    /// (quiet: sends no "Respawn point set" chat message, and does not load chunks).
+    ///
+    /// Takes the exact `PlayerRespawn` struct returned by `WorldRead.player_respawn` so save/restore
+    /// round-trips cleanly. `.None` clears the respawn point (back to world spawn). `.Some(r)`
+    /// requires a known/loaded `ServerLevel` for `r.dim`, a `BlockPos` inside horizontal world bounds
+    /// and build height (`Level.isInValidBounds`), and finite `yaw` and `pitch`. When `r.forced` is
+    /// `true`, vanilla skips the bed/respawn-anchor block check just like `/spawnpoint`. Requires a
+    /// live, connected, non-removed, non-synthetic `ServerPlayer` on the server thread while not
+    /// stopping. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`); suppressed
+    /// outside `SIM_CMD_LIVE`.
+    fn player_set_respawn(player_id: u32, respawn: Option<PlayerRespawn>) -> bool
     /// Synchronously places the `BlockItem` stack in `player_id`'s inventory `slot` (`0..=35`
     /// hotbar/main or `40` offhand; armor slots `36..=39` and sentinels are rejected) against the
     /// loaded block at `(dim, x, y, z)` on `face` (`0..=5`, `prim.FACE_DOWN..=prim.FACE_EAST`) at
