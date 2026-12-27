@@ -928,6 +928,20 @@ public final class HostCoreRuntime {
     public static final int PLAYER_CRIT_VERSION = 1;
     /** Fixed byte size of one {@code MPCR} mailbox payload ({@code 32} bytes). */
     public static final int PLAYER_CRIT_BYTES = 32;
+    /** 1-based extended hook ID for server-side cancellable {@code .PrecipitationPlace} ({@code on_precipitation_place}). */
+    public static final int EXT_HOOK_ID_PRECIPITATION_PLACE = 43;
+    /** Little-endian {@code "MPRC"} magic for {@code .PrecipitationPlace} mailbox payloads (24 B). */
+    public static final int PRECIPITATION_PLACE_MAGIC = 0x4352_504D;
+    /** Wire format version for {@code MPRC} mailbox payloads. */
+    public static final int PRECIPITATION_PLACE_VERSION = 1;
+    /** Fixed byte size of one {@code MPRC} mailbox payload ({@code 24} bytes). */
+    public static final int PRECIPITATION_PLACE_BYTES = 24;
+    /** {@code PrecipitationPlaceEvent.kind}: freezing water into {@code minecraft:ice} ({@code layers == 0}). */
+    public static final int PRECIP_PLACE_ICE = 0;
+    /** {@code PrecipitationPlaceEvent.kind}: placing or stacking {@code minecraft:snow} ({@code layers} in {@code 1..=8}). */
+    public static final int PRECIP_PLACE_SNOW = 1;
+    /** Maximum {@code SnowLayerBlock.LAYERS} value for {@link #PRECIP_PLACE_SNOW}. */
+    public static final int PRECIP_SNOW_MAX_LAYERS = 8;
     /** Little-endian {@code "MAD1"} magic for {@code .Advancement} mailbox payloads (24 B). */
     public static final int ADVANCEMENT_MAGIC = 0x3144_414D;
     /** Wire format version for {@code MAD1} mailbox payloads. */
@@ -8491,7 +8505,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_MOB_GRIEF
             || id == EXT_HOOK_ID_ENTITY_TELEPORT
             || id == EXT_HOOK_ID_PLAYER_WAKE
-            || id == EXT_HOOK_ID_PLAYER_CRIT;
+            || id == EXT_HOOK_ID_PLAYER_CRIT
+            || id == EXT_HOOK_ID_PRECIPITATION_PLACE;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -11307,6 +11322,51 @@ public final class HostCoreRuntime {
         }
         drainServerCommandsForActor(0L);
         return true;
+    }
+
+    /**
+     * Dispatches the cancellable server-side {@code .PrecipitationPlace} extended hook
+     * ({@link #EXT_HOOK_ID_PRECIPITATION_PLACE}, {@code MPRC}, 24 B) inside
+     * {@code ServerLevel.tickPrecipitation} right before placing ice or snow.
+     * Returns {@code true} when a subscribed mod called {@code Core.cancel_event()}.
+     */
+    public boolean dispatchPrecipitationPlace(int dim, int x, int y, int z, int kind, int layers) {
+        boolean valid = (kind == PRECIP_PLACE_ICE && layers == 0)
+            || (kind == PRECIP_PLACE_SNOW && layers >= 1 && layers <= PRECIP_SNOW_MAX_LAYERS);
+        if (!valid || shutdownDone || !initialized
+            || !hasActiveExtHook(EXT_HOOK_ID_PRECIPITATION_PLACE)) {
+            return false;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_PRECIPITATION_PLACE", EXT_HOOK_ACTIVE_BIT)) {
+            return false;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        int out;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_PRECIPITATION_PLACE)) {
+                return false;
+            }
+            final long s0 = frame.getLong(base);
+            final long s1 = frame.getLong(base + 8L);
+            final long s2 = frame.getLong(base + 16L);
+            try {
+                frame.putInt(base, PRECIPITATION_PLACE_MAGIC);
+                frame.putShort(base + 4L, (short) PRECIPITATION_PLACE_VERSION);
+                frame.putByte(base + 6L, (byte) kind);
+                frame.putByte(base + 7L, (byte) layers);
+                frame.putInt(base + 8L, dim);
+                frame.putInt(base + 12L, x);
+                frame.putInt(base + 16L, y);
+                frame.putInt(base + 20L, z);
+                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PRECIPITATION_PLACE));
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+            }
+        }
+        return (out & HostAbi.OUT_CANCEL_EVENT) != 0;
     }
 
     /**

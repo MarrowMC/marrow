@@ -1043,6 +1043,8 @@ public final class Mc264PillarOPr1Test {
             checkEq(HostCallCodec.HC_ERR_BAD_ARG,
                 Mc264ServerPolicy.handleSyncCall(null, 914, encodeFoodPolicyHc(1, 7, 16), 12, out, 1), "i1862: bad mask 16");
             check(!Mc264ServerPolicy.isHungerPeacefulOff(null), "i1862: null player false");
+            checkEq(-1, Mc264ServerPolicy.classifyPrecipPlace(null), "i1873: null state -1");
+            check(!Mc264ServerPolicy.onPrecipSetBlockAndUpdate(null, null, null), "i1873: null setBlock false");
             checkEq(1, Mc264ServerPolicy.handleSyncCall(null, 913, encodeFoodPolicyHc(1, 7, 60), 12, out, 1), "i1485: null ad rc");
             checkEq(0, out[0], "i1485: null ad false");
             check(!Mc264ServerPolicy.hasAnyFoodMaxOrClient() && !Mc264ServerPolicy.hasAnyHungerRulesOff(), "i1485: idle");
@@ -1224,6 +1226,26 @@ public final class Mc264PillarOPr1Test {
                 check(parsed != null && "[VIP] Shadow".equals(parsed.getString()), "i1821: valid json parsed");
                 byte[] escNul = "{\"text\":\"a\\u0000b\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 check(Mc264ServerPolicy.parsePlayerDisplayNameJson(null, null, escNul, 0, escNul.length) == null, "i1821: escaped nul rejected");
+                // #1873: classifyPrecipPlace on real 26.4.1 BlockStates.
+                checkEq(HostCoreRuntime.PRECIP_PLACE_ICE,
+                    Mc264ServerPolicy.classifyPrecipPlace(net.minecraft.world.level.block.Blocks.ICE.defaultBlockState()),
+                    "i1873: ice -> (0, 0)");
+                checkEq((1 << 8) | HostCoreRuntime.PRECIP_PLACE_SNOW,
+                    Mc264ServerPolicy.classifyPrecipPlace(net.minecraft.world.level.block.Blocks.SNOW.defaultBlockState()),
+                    "i1873: snow default -> (1, 1)");
+                checkEq((5 << 8) | HostCoreRuntime.PRECIP_PLACE_SNOW,
+                    Mc264ServerPolicy.classifyPrecipPlace(
+                        net.minecraft.world.level.block.Blocks.SNOW.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS, Integer.valueOf(5))),
+                    "i1873: snow 5 -> (1, 5)");
+                checkEq((8 << 8) | HostCoreRuntime.PRECIP_PLACE_SNOW,
+                    Mc264ServerPolicy.classifyPrecipPlace(
+                        net.minecraft.world.level.block.Blocks.SNOW.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS, Integer.valueOf(8))),
+                    "i1873: snow 8 -> (1, 8)");
+                checkEq(-1,
+                    Mc264ServerPolicy.classifyPrecipPlace(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()),
+                    "i1873: stone -> -1");
             }
 
             // Highest active slot wins, clearSlot restores lower slot, onPlayerLeave & stop clear.

@@ -1834,3 +1834,59 @@ test "issue_1863_dragon_killed_before_codec_and_simhost" {
     sim_set_dragon_killed_before(s, .None)
     provide { SimHost(s) } { assert WorldRead.dragon_killed_before() == .None }
 }
+
+test "issue_1873_precipitation_place_codec_and_sim_cancellable" {
+    assert HOOK_ID_PRECIPITATION_PLACE == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_PRECIPITATION_PLACE.to_u16()
+    assert HOOK_ID_PRECIPITATION_PLACE == 1043u16
+    assert PRECIPITATION_PLACE_BYTES == 24u64
+    assert PRECIP_PLACE_ICE == 0u8 && PRECIP_PLACE_SNOW == 1u8 && PRECIP_SNOW_MAX_LAYERS == 8u8
+
+    let buf: [u8; 24] = [0u8; 24]
+    let ice: PrecipitationPlaceEvent = PrecipitationPlaceEvent { dim: 0i32, x: -17i32, y: 62i32, z: 33i32, kind: PRECIP_PLACE_ICE, layers: 0u8 }
+    assert encode_precipitation_place_event(mut buf, ice)
+    assert decode_precipitation_place_event(buf) == .Some(ice)
+
+    let snow1: PrecipitationPlaceEvent = PrecipitationPlaceEvent { dim: 0i32, x: 4i32, y: 70i32, z: -1i32, kind: PRECIP_PLACE_SNOW, layers: 1u8 }
+    assert encode_precipitation_place_event(mut buf, snow1)
+    assert decode_precipitation_place_event(buf) == .Some(snow1)
+
+    let snow8: PrecipitationPlaceEvent = PrecipitationPlaceEvent { layers: 8u8, ..snow1 }
+    assert encode_precipitation_place_event(mut buf, snow8)
+    assert decode_precipitation_place_event(buf) == .Some(snow8)
+
+    // Invalid pairs & framing rejected.
+    let short: [u8; 23] = [0u8; 23]
+    assert !encode_precipitation_place_event(mut short, ice)
+    assert decode_precipitation_place_event(short) is .None
+    assert !encode_precipitation_place_event(mut buf, PrecipitationPlaceEvent { layers: 1u8, ..ice })
+    assert !encode_precipitation_place_event(mut buf, PrecipitationPlaceEvent { layers: 0u8, ..snow1 })
+    assert !encode_precipitation_place_event(mut buf, PrecipitationPlaceEvent { layers: 9u8, ..snow1 })
+    assert !encode_precipitation_place_event(mut buf, PrecipitationPlaceEvent { kind: 2u8, ..ice })
+
+    assert encode_precipitation_place_event(mut buf, snow1)
+    buf[7u64] = 9u8
+    assert decode_precipitation_place_event(buf) is .None
+    buf[7u64] = 0u8
+    assert decode_precipitation_place_event(buf) is .None
+    buf[7u64] = 1u8
+    buf[6u64] = PRECIP_PLACE_ICE
+    assert decode_precipitation_place_event(buf) is .None
+    buf[6u64] = PRECIP_PLACE_SNOW
+    wire.put_u16_le(mut buf, 4u64, 2u16)
+    assert decode_precipitation_place_event(buf) is .None
+    wire.put_u16_le(mut buf, 4u64, 1u16)
+    wire.put_u32_le(mut buf, 0u64, 0u32)
+    assert decode_precipitation_place_event(buf) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_raise_precipitation_place(s, ice)
+    provide { SimHost(s) } {
+        let ctx: EventContext = Core.event_context()
+        assert ctx.hook_id == HOOK_ID_PRECIPITATION_PLACE
+        assert ctx.dim == 0i32 && ctx.x == -17i32 && ctx.y == 62i32 && ctx.z == 33i32
+        assert ctx.cx == -2i32 && ctx.cz == 2i32
+        Core.cancel_event()
+    }
+    assert sim_event_cancelled(s)
+}

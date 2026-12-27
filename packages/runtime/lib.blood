@@ -8862,6 +8862,11 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.hit_blocked_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_PRECIPITATION_PLACE {
+        match marrow.decode_precipitation_place_event(mbox) {
+            .Some(ev) => .Some(marrow.precipitation_place_event_context(ev)),
+            .None => .None,
+        }
     } else if ext_id == wire.EXT_HOOK_ID_PLAYER_CRIT {
         match marrow.decode_player_crit_event(mbox) {
             .Some(ev) => .Some(marrow.player_crit_event_context(ev)),

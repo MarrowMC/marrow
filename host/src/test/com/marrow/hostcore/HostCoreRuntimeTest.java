@@ -139,6 +139,7 @@ public final class HostCoreRuntimeTest {
             testIssue1679ChatLineAddedDispatch(tmp);
             testIssue1788AdvancementDispatch(tmp);
             testIssue1852PlayerWakeDispatch(tmp);
+            testIssue1873PrecipitationPlaceDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
@@ -20980,6 +20981,69 @@ public final class HostCoreRuntimeTest {
         }
     }
 
+    private static void testIssue1873PrecipitationPlaceDispatch(Path tmp) throws Exception {
+        checkEq(43, HostCoreRuntime.EXT_HOOK_ID_PRECIPITATION_PLACE, "i1873: ext hook id 43");
+        checkEq(0x4352_504D, HostCoreRuntime.PRECIPITATION_PLACE_MAGIC, "i1873: MPRC magic");
+        checkEq(1, HostCoreRuntime.PRECIPITATION_PLACE_VERSION, "i1873: MPRC version");
+        checkEq(24, HostCoreRuntime.PRECIPITATION_PLACE_BYTES, "i1873: MPRC bytes");
+        check(HostCoreRuntime.PRECIPITATION_PLACE_BYTES <= HostAbi.HF_COMBAT_LOOT_MAILBOX_BYTES, "i1873: fits mailbox");
+        checkEq(1L << 42, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PRECIPITATION_PLACE), "i1873: bit 42");
+        checkEq(0, HostCoreRuntime.PRECIP_PLACE_ICE, "i1873: PRECIP_PLACE_ICE");
+        checkEq(1, HostCoreRuntime.PRECIP_PLACE_SNOW, "i1873: PRECIP_PLACE_SNOW");
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(be, Files.createDirectories(tmp.resolve("i1873-ded")),
+            HostAbi.MC_26_4_1, true, false, true);
+        try {
+            check(rt.init(0L), "i1873: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+            check(!rt.dispatchPrecipitationPlace(0, 1, 64, 2, HostCoreRuntime.PRECIP_PLACE_ICE, 0), "i1873: unsub skip");
+            checkEq(before, be.dispatchedHooks.size(), "i1873: unsub no call");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, 1L << 42);
+            rt.syncHooksMask();
+            check(!rt.dispatchPrecipitationPlace(0, 1, 64, 2, HostCoreRuntime.PRECIP_PLACE_ICE, 1), "i1873: ice layers=1 skip");
+            check(!rt.dispatchPrecipitationPlace(0, 1, 64, 2, HostCoreRuntime.PRECIP_PLACE_SNOW, 0), "i1873: snow layers=0 skip");
+            check(!rt.dispatchPrecipitationPlace(0, 1, 64, 2, HostCoreRuntime.PRECIP_PLACE_SNOW, 9), "i1873: snow layers=9 skip");
+            check(!rt.dispatchPrecipitationPlace(0, 1, 64, 2, 2, 0), "i1873: bad kind skip");
+
+            for (int i = 0; i < 4; i++) {
+                frame.putLong(base + (long) i * 8L, 0x7700_0000_0000_0000L | i);
+            }
+            final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | 43L;
+            final boolean[] saw = { false };
+            be.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT;
+            be.onDispatch = () -> {
+                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                if (last != word) return;
+                saw[0] = true;
+                checkEq(HostCoreRuntime.PRECIPITATION_PLACE_MAGIC, frame.getInt(base), "i1873: magic");
+                checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1873: ver");
+                checkEq(HostCoreRuntime.PRECIP_PLACE_SNOW, frame.getByte(base + 6L) & 0xFF, "i1873: kind");
+                checkEq(3, frame.getByte(base + 7L) & 0xFF, "i1873: layers");
+                checkEq(0, frame.getInt(base + 8L), "i1873: dim");
+                checkEq(-17, frame.getInt(base + 12L), "i1873: x");
+                checkEq(72, frame.getInt(base + 16L), "i1873: y");
+                checkEq(33, frame.getInt(base + 20L), "i1873: z");
+                checkEq(0x7700_0000_0000_0003L, frame.getLong(base + 24L), "i1873: past 24 B untouched");
+                check(!rt.dispatchPrecipitationPlace(0, 0, 64, 0, HostCoreRuntime.PRECIP_PLACE_ICE, 0), "i1873: re-entry skipped");
+            };
+            check(rt.dispatchPrecipitationPlace(0, -17, 72, 33, HostCoreRuntime.PRECIP_PLACE_SNOW, 3), "i1873: cancelled");
+            check(saw[0], "i1873: dispatched");
+            for (int i = 0; i < 4; i++) {
+                checkEq(0x7700_0000_0000_0000L | i, frame.getLong(base + (long) i * 8L), "i1873: restored " + i);
+            }
+            be.nextDispatchRc = 0;
+            be.onDispatch = null;
+            check(!rt.dispatchPrecipitationPlace(0, 1, 62, 2, HostCoreRuntime.PRECIP_PLACE_ICE, 0), "i1873: allowed when not cancelled");
+        } finally {
+            rt.shutdown();
+        }
+    }
     private static void testIssue1852PlayerWakeDispatch(Path tmp) throws Exception {
         checkEq(41, HostCoreRuntime.EXT_HOOK_ID_PLAYER_WAKE, "i1852: ext hook id 41");
         checkEq(0x4B57_504D, HostCoreRuntime.PLAYER_WAKE_MAGIC, "i1852: MPWK magic");

@@ -6592,3 +6592,117 @@ pub fn sim_set_dragon_killed_before(s: std.sync.Shared<std.sync.Mutex<SimState>>
         st.block_policy.dragon_killed_before = value
     })
 }
+
+/// Fixed little-endian byte size of one `MPRC` `.PrecipitationPlace` mailbox payload (`24` bytes).
+pub const PRECIPITATION_PLACE_BYTES: u64 = wire.PRECIPITATION_PLACE_BYTES
+/// `PrecipitationPlaceEvent.kind`: `ServerLevel.tickPrecipitation` is about to freeze water into `minecraft:ice` (`layers == 0`).
+pub const PRECIP_PLACE_ICE: u8 = 0u8
+/// `PrecipitationPlaceEvent.kind`: `ServerLevel.tickPrecipitation` is about to place or stack `minecraft:snow` (`layers` in `1..=8`).
+pub const PRECIP_PLACE_SNOW: u8 = 1u8
+/// Maximum `SnowLayerBlock.LAYERS` value carried by `PrecipitationPlaceEvent.layers` (`8`).
+pub const PRECIP_SNOW_MAX_LAYERS: u8 = 8u8
+
+/// Typed server-side event passed to `pub fn on_precipitation_place(ev: marrow.PrecipitationPlaceEvent)`.
+///
+/// Fired on the server thread inside `ServerLevel.tickPrecipitation` after `Biome.shouldFreeze` or
+/// `Biome.shouldSnow` returns `true` and right before placing `minecraft:ice` or placing/stacking
+/// `minecraft:snow`. Call `Core.cancel_event()` to skip the placement (and, for snow stacking, also
+/// skip `Block.pushEntitiesUp`).
+@derive(Copy, Eq)
+pub struct PrecipitationPlaceEvent {
+    /// Dimension ID where weather is placing ice or snow (`0` Overworld, `-1` Nether, `1` End).
+    pub dim: i32
+    /// Target block X coordinate.
+    pub x: i32
+    /// Target block Y coordinate.
+    pub y: i32
+    /// Target block Z coordinate.
+    pub z: i32
+    /// Placement kind (`PRECIP_PLACE_ICE` = `0` or `PRECIP_PLACE_SNOW` = `1`).
+    pub kind: u8
+    /// New snow layer count (`1..=8`) when `kind == PRECIP_PLACE_SNOW`, or `0` when `kind == PRECIP_PLACE_ICE`.
+    pub layers: u8
+}
+
+/// Returns `true` when `(kind, layers)` is a valid `PrecipitationPlaceEvent` pair.
+@budget(max_heap_allocs: 0)
+pub fn precipitation_place_kind_layers_valid(kind: u8, layers: u8) -> bool {
+    if kind == PRECIP_PLACE_ICE {
+        layers == 0u8
+    } else if kind == PRECIP_PLACE_SNOW {
+        layers >= 1u8 && layers <= PRECIP_SNOW_MAX_LAYERS
+    } else {
+        false
+    }
+}
+
+/// Encodes `ev` as a 24-byte little-endian `MPRC` `.PrecipitationPlace` mailbox payload.
+/// Returns `false` without writing when `out.len() < PRECIPITATION_PLACE_BYTES` or `(kind, layers)` is invalid.
+@budget(max_heap_allocs: 0)
+pub fn encode_precipitation_place_event(mut out: [u8], ev: PrecipitationPlaceEvent) -> bool {
+    if out.len() < PRECIPITATION_PLACE_BYTES || !precipitation_place_kind_layers_valid(ev.kind, ev.layers) {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.PRECIPITATION_PLACE_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.PRECIPITATION_PLACE_VERSION)
+    out[6u64] = ev.kind
+    out[7u64] = ev.layers
+    wire.put_i32_le(mut out, 8u64, ev.dim)
+    wire.put_i32_le(mut out, 12u64, ev.x)
+    wire.put_i32_le(mut out, 16u64, ev.y)
+    wire.put_i32_le(mut out, 20u64, ev.z)
+    true
+}
+
+/// Decodes and validates a 24-byte little-endian `MPRC` `.PrecipitationPlace` mailbox payload.
+/// Returns `.None` on truncated input, wrong magic or version, or invalid `(kind, layers)`.
+@budget(max_heap_allocs: 0)
+pub fn decode_precipitation_place_event(src: [u8]) -> Option<PrecipitationPlaceEvent> {
+    if src.len() < PRECIPITATION_PLACE_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.PRECIPITATION_PLACE_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.PRECIPITATION_PLACE_VERSION
+    {
+        return .None
+    }
+    let kind: u8 = src[6u64]
+    let layers: u8 = src[7u64]
+    if !precipitation_place_kind_layers_valid(kind, layers) {
+        return .None
+    }
+    .Some(PrecipitationPlaceEvent {
+        dim: wire.get_i32_le(src, 8u64),
+        x: wire.get_i32_le(src, 12u64),
+        y: wire.get_i32_le(src, 16u64),
+        z: wire.get_i32_le(src, 20u64),
+        kind,
+        layers,
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_precipitation_place` runs.
+@budget(max_heap_allocs: 0)
+pub fn precipitation_place_event_context(ev: PrecipitationPlaceEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_PRECIPITATION_PLACE
+    ctx.dim = ev.dim
+    ctx.x = ev.x
+    ctx.y = ev.y
+    ctx.z = ev.z
+    ctx.cx = pl_floor_div16(ev.x)
+    ctx.cz = pl_floor_div16(ev.z)
+    ctx
+}
+
+/// Installs a simulated `.PrecipitationPlace` `EventContext` on `SimHost` and clears `event_cancelled`.
+pub fn sim_raise_precipitation_place(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: PrecipitationPlaceEvent,
+) {
+    let next_ev: EventContext = precipitation_place_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}

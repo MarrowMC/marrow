@@ -12115,6 +12115,13 @@ public final class Mc264HooksTest {
                         check(wakeAllInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onBeginWakeUpAllPlayers")
                                 && wakeAllInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onEndWakeUpAllPlayers"),
                             "i1852: patched 26.4.1 ServerLevel.wakeUpAllPlayers wraps begin/end: " + wakeAllInv);
+                        Set<String> precipInv = methodInvokes(patched, "tickPrecipitation",
+                            "(Lnet/minecraft/core/BlockPos;)V");
+                        check(precipInv.contains(Mc264Hooks.SERVER_POLICY + ".onPrecipPushEntitiesUp")
+                                && precipInv.contains(Mc264Hooks.SERVER_POLICY + ".onPrecipSetBlockAndUpdate")
+                                && !precipInv.contains("net/minecraft/world/level/block/Block.pushEntitiesUp")
+                                && !precipInv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".setBlockAndUpdate"),
+                            "i1873: patched 26.4.1 ServerLevel.tickPrecipitation redirects pushEntitiesUp and all setBlockAndUpdate: " + precipInv);
                         Set<String> tcInv = methodInvokes(patched, "tickChunk",
                             "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V");
                         check(tcInv.contains(Mc264Hooks.SERVER_POLICY + ".onBlockRandomTick")

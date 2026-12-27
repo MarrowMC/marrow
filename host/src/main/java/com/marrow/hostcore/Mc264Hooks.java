@@ -2217,7 +2217,27 @@ public final class Mc264Hooks {
                 "wakeUpAllPlayers",
                 "()V",
                 BLOCK_LIFECYCLE, "onEndWakeUpAllPlayers",
-                "()V")
+                "()V"),
+            // #1873: opt-in, cancellable .PrecipitationPlace for weather ice/snow in ServerLevel.tickPrecipitation.
+            // Defer Block.pushEntitiesUp while subscribed so cancelling snow stacking does not push entities.
+            Hook.redirectInvoke(
+                "tickPrecipitation",
+                "(Lnet/minecraft/core/BlockPos;)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/block/Block",
+                    "pushEntitiesUp",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelAccessor;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"),
+                SERVER_POLICY, "onPrecipPushEntitiesUp",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelAccessor;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"),
+            Hook.redirectInvoke(
+                "tickPrecipitation",
+                "(Lnet/minecraft/core/BlockPos;)V",
+                InvokeMatch.all(
+                    CLS_SERVER_LEVEL,
+                    "setBlockAndUpdate",
+                    "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Z"),
+                SERVER_POLICY, "onPrecipSetBlockAndUpdate",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Z")
         )),
         Map.entry(CLS_NETHER_FUNGUS_BLOCK, List.of(
             Hook.redirectInvoke(

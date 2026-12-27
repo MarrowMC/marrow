@@ -33,6 +33,8 @@ import net.minecraft.world.entity.animal.golem.SnowGolem;
 import net.minecraft.world.entity.ai.goal.BreakDoorGoal;
 import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
@@ -4816,6 +4818,80 @@ public final class Mc264ServerPolicy {
         }
     }
 
+    private static boolean isPrecipPlaceSubscribed() {
+        Mc264Adapter ad = Mc264Adapter.active();
+        if (ad == null) {
+            return false;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        return rt != null && rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PRECIPITATION_PLACE);
+    }
+
+    /**
+     * Classifies a candidate {@code ServerLevel.tickPrecipitation} block state as
+     * {@code (layers << 8) | kind}, or {@code -1} when neither {@code Blocks.ICE} nor {@code Blocks.SNOW}.
+     */
+    static int classifyPrecipPlace(BlockState state) {
+        if (state == null) {
+            return -1;
+        }
+        if (state.is(Blocks.ICE)) {
+            return HostCoreRuntime.PRECIP_PLACE_ICE;
+        }
+        if (state.is(Blocks.SNOW)) {
+            int layers = state.hasProperty(SnowLayerBlock.LAYERS)
+                ? state.getValue(SnowLayerBlock.LAYERS).intValue()
+                : 1;
+            return (layers << 8) | HostCoreRuntime.PRECIP_PLACE_SNOW;
+        }
+        return -1;
+    }
+
+    /**
+     * Redirect target for {@code Block.pushEntitiesUp} inside {@code ServerLevel.tickPrecipitation} (#1873).
+     * When {@code .PrecipitationPlace} is subscribed, defers pushing entities to
+     * {@link #onPrecipSetBlockAndUpdate} so a cancelled snow stack never nudges entities upward.
+     */
+    public static BlockState onPrecipPushEntitiesUp(
+        BlockState oldState, BlockState newState, LevelAccessor level, BlockPos pos
+    ) {
+        if (isPrecipPlaceSubscribed()) {
+            return newState;
+        }
+        return Block.pushEntitiesUp(oldState, newState, level, pos);
+    }
+
+    /**
+     * Redirect target for {@code ServerLevel.setBlockAndUpdate} inside {@code ServerLevel.tickPrecipitation} (#1873).
+     * Dispatches cancellable {@code .PrecipitationPlace} for {@code Blocks.ICE} and {@code Blocks.SNOW}.
+     */
+    public static boolean onPrecipSetBlockAndUpdate(ServerLevel level, BlockPos pos, BlockState state) {
+        if (level == null || pos == null || state == null) {
+            return false;
+        }
+        Mc264Adapter ad = Mc264Adapter.active();
+        HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PRECIPITATION_PLACE)) {
+            return level.setBlockAndUpdate(pos, state);
+        }
+        int packed = classifyPrecipPlace(state);
+        if (packed < 0) {
+            return level.setBlockAndUpdate(pos, state);
+        }
+        int kind = packed & 0xFF;
+        int layers = packed >>> 8;
+        MinecraftServer srv = level.getServer();
+        if (srv != null && srv.isSameThread() && !rt.isInHostCall() && !rt.isInNativeDispatch()) {
+            int dim = Mc264Adapter.dimensionId(level);
+            if (rt.dispatchPrecipitationPlace(dim, pos.getX(), pos.getY(), pos.getZ(), kind, layers)) {
+                return false;
+            }
+        }
+        if (kind == HostCoreRuntime.PRECIP_PLACE_SNOW && layers > 1) {
+            Block.pushEntitiesUp(level.getBlockState(pos), state, level, pos);
+        }
+        return level.setBlockAndUpdate(pos, state);
+    }
     /**
      * Redirect target for {@code BlockState.randomTick(ServerLevel, BlockPos, RandomSource)} inside
      * {@code ServerLevel.tickChunk} only. Zero-allocation single-volatile-read fast path when no
