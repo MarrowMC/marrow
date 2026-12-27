@@ -3790,11 +3790,13 @@ pub shareable service Gpu {
     fn held_item_tint_set(entity: ai.EntityId, hand: u8, rgba: u32) -> bool
     /// Sets or clears a render-only override for the time of day and weather drawn on this client.
     ///
-    /// Does not change server state, game rules, `WorldRead.world_info`, `ClientLevel` clocks,
-    /// `ClientLevel.getRainLevel`/`getThunderLevel`, or client simulation ticks. Only client
-    /// rendering reads it: sky color, sun and moon angles, moon phase, stars, sunrise/sunset glow,
-    /// cloud color, lightmap, atmospheric fog, rain/snow columns, rain splash/smoke particles and
-    /// local rain sound, and Bloodstream/atmosphere shader uniforms.
+    /// Does not change server state, game rules, `WorldRead.world_info`, `ClientLevel` world
+    /// clocks, `ClientLevel.getRainLevel`/`getThunderLevel`, or client simulation ticks. Only
+    /// client rendering reads it: sky color, sun and moon angles, moon phase, stars,
+    /// sunrise/sunset glow, cloud color, lightmap, atmospheric fog, the `minecraft:time` item
+    /// property when its source is `daytime` (such as Overworld clock items in hand, inventory, or
+    /// item frames; `moon_phase` and `random` sources stay unchanged), rain/snow columns, rain
+    /// splash/smoke particles and local rain sound, and Bloodstream/atmosphere shader uniforms.
     ///
     /// Pass a negative value (`SKY_OVERRIDE_TIME_INHERIT` / `SKY_OVERRIDE_WEATHER_INHERIT`) to
     /// leave that component un-overridden; passing all three negative clears this mod's override.

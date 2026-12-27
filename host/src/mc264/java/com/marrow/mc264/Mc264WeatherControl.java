@@ -23,6 +23,7 @@ import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LightmapRenderStateExtractor;
+import net.minecraft.client.renderer.item.properties.numeric.Time;
 import net.minecraft.client.renderer.state.level.WeatherRenderState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -31,6 +32,7 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.attribute.EnvironmentAttribute;
 import net.minecraft.world.attribute.EnvironmentAttributeProbe;
 import net.minecraft.world.attribute.EnvironmentAttributeSystem;
@@ -41,6 +43,8 @@ import net.minecraft.world.clock.ClockInstance;
 import net.minecraft.world.clock.ClockManager;
 import net.minecraft.world.clock.WorldClock;
 import net.minecraft.world.clock.WorldClocks;
+import net.minecraft.world.entity.ItemOwner;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -328,6 +332,25 @@ public final class Mc264WeatherControl {
         private Vec3 position;
         private EnvironmentAttributeProbe vanilla;
         private long lastEpoch = -1L;
+        private long lastEnvEpoch = -1L;
+
+        EnvironmentAttributeSystem syncEnv(ClientLevel level, long epoch) {
+            ClientLevel curLevel = this.levelRef != null ? this.levelRef.get() : null;
+            if (curLevel != level || this.env == null) {
+                this.levelRef = new WeakReference<>(level);
+                this.env = buildRenderEnvironment(level);
+                this.values.clear();
+                this.biomeInterpolator.clear();
+                this.position = null;
+                this.lastEnvEpoch = epoch;
+                this.lastEpoch = -1L;
+            } else if (this.lastEnvEpoch != epoch) {
+                this.env.invalidateTickCache();
+                this.values.clear();
+                this.lastEnvEpoch = epoch;
+            }
+            return this.env;
+        }
 
         void sync(ClientLevel level, Vec3 pos, EnvironmentAttributeProbe vanillaProbe, long epoch) {
             this.vanilla = vanillaProbe;
@@ -338,9 +361,13 @@ public final class Mc264WeatherControl {
                 this.values.clear();
                 this.position = pos;
                 this.biomeInterpolator.sampleBiomes(level, pos);
+                this.lastEnvEpoch = epoch;
                 this.lastEpoch = epoch;
-            } else if (this.lastEpoch != epoch) {
-                this.env.invalidateTickCache();
+            } else if (this.lastEpoch != epoch || this.position == null) {
+                if (this.lastEnvEpoch != epoch) {
+                    this.env.invalidateTickCache();
+                    this.lastEnvEpoch = epoch;
+                }
                 this.values.clear();
                 this.position = pos;
                 this.biomeInterpolator.sampleBiomes(level, pos);
@@ -356,9 +383,13 @@ public final class Mc264WeatherControl {
                 this.values.clear();
                 this.biomeInterpolator.clear();
                 this.position = pos;
+                this.lastEnvEpoch = epoch;
                 this.lastEpoch = epoch;
-            } else if (this.lastEpoch != epoch) {
-                this.env.invalidateTickCache();
+            } else if (this.lastEpoch != epoch || this.position == null) {
+                if (this.lastEnvEpoch != epoch) {
+                    this.env.invalidateTickCache();
+                    this.lastEnvEpoch = epoch;
+                }
                 this.values.clear();
                 this.position = pos;
                 this.lastEpoch = epoch;
@@ -391,6 +422,7 @@ public final class Mc264WeatherControl {
             this.position = null;
             this.vanilla = null;
             this.lastEpoch = -1L;
+            this.lastEnvEpoch = -1L;
             this.biomeInterpolator.clear();
             this.values.clear();
         }
@@ -1583,6 +1615,44 @@ public final class Mc264WeatherControl {
         }
         p.sync(mc.level, camera.position(), vanilla, skyOverrideEpoch);
         return p;
+    }
+
+    private static EnvironmentAttributeSystem renderEnvironmentFor(ClientLevel level) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level != level || !mc.isSameThread()) {
+            return null;
+        }
+        OverrideAttributeProbe p = overrideProbe;
+        if (p == null) {
+            p = new OverrideAttributeProbe();
+            overrideProbe = p;
+        }
+        return p.syncEnv(level, skyOverrideEpoch);
+    }
+
+    /**
+     * Redirect for {@code Time.TimeSource.get} inside {@code Time.calculate}: while a
+     * {@code Gpu.set_sky_override} {@code day_time} override is active, {@code DAYTIME} reads
+     * {@link EnvironmentAttributes#SUN_ANGLE} from the cached render-only
+     * {@link EnvironmentAttributeSystem} so clock items match the rendered sky without modifying
+     * {@code ClientLevel} world clocks or {@code WorldRead.world_info}. {@code MOON_PHASE} and
+     * {@code RANDOM} stay unchanged. Single volatile read when no time override is active.
+     */
+    public static float onTimePropertySourceGet(
+        Time.TimeSource source,
+        ClientLevel level,
+        ItemStack stack,
+        ItemOwner owner,
+        RandomSource random
+    ) {
+        if (skyDayTime < 0L || source != Time.TimeSource.DAYTIME || level == null || owner == null) {
+            return source.get(level, stack, owner, random);
+        }
+        EnvironmentAttributeSystem env = renderEnvironmentFor(level);
+        if (env == null) {
+            return source.get(level, stack, owner, random);
+        }
+        return env.getValue(EnvironmentAttributes.SUN_ANGLE, owner.position()) / 360.0f;
     }
 
     /**

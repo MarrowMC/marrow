@@ -9803,13 +9803,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 273,
-            "expected 273 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 274,
+            "expected 274 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 274,
-            "expected 274 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 275,
+            "expected 275 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 275, "expected 275 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 276, "expected 276 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -10175,6 +10175,7 @@ public final class Mc264HooksTest {
             Mc264Hooks.CLS_WEATHER_EFFECT_RENDERER,
             Mc264Hooks.CLS_SKY_RENDERER,
             Mc264Hooks.CLS_ATMOSPHERIC_FOG_ENV,
+            Mc264Hooks.CLS_TIME_ITEM_PROPERTY,
             Mc264Hooks.CLS_PARTICLE_ENGINE,
             Mc264Hooks.CLS_FLUID_STATE_MODEL_SET,
             Mc264Hooks.CLS_ABSTRACT_MOUNT_INVENTORY_SCREEN,
@@ -10639,6 +10640,10 @@ public final class Mc264HooksTest {
             "AtmosphericFogEnvironment has 3 client hooks (getBaseColor rain/thunder, updateRainFogState rain)");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ATMOSPHERIC_FOG_ENV, true, false, false).isEmpty(),
             "dedicated server has 0 AtmosphericFogEnvironment hooks");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TIME_ITEM_PROPERTY, false, false, false).size() == 1,
+            "Time item property has 1 client hook (calculate TimeSource.get redirect)");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TIME_ITEM_PROPERTY, true, false, false).isEmpty(),
+            "dedicated server has 0 Time item property hooks");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CLIENT_CHUNK_CACHE, false), "client targets ClientChunkCache");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CLIENT_CHUNK_CACHE, true), "dedicated server skips ClientChunkCache");
         for (String method : List.of("updateViewRadius", "updateViewCenter")) {
@@ -10993,6 +10998,15 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 AtmosphericFogEnvironment.updateRainFogState redirects getRainLevel: " + fogInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 AtmosphericFogEnvironment");
+                    }
+                    if (Mc264Hooks.CLS_TIME_ITEM_PROPERTY.equals(internal)) {
+                        Set<String> inv = methodInvokes(patched, "calculate",
+                            "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/client/multiplayer/ClientLevel;ILnet/minecraft/world/entity/ItemOwner;)F");
+                        check(inv.contains(Mc264Hooks.WEATHER_CTRL + ".onTimePropertySourceGet")
+                            && !inv.contains("net/minecraft/client/renderer/item/properties/numeric/Time$TimeSource.get"),
+                            "patched 26.4.1 Time.calculate redirects TimeSource.get -> onTimePropertySourceGet: " + inv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 Time item property");
                     }
                     if (Mc264Hooks.CLS_GAME_RENDERER.equals(internal)) {
                         Set<String> handInv = methodInvokes(patched, "renderItemInHand",

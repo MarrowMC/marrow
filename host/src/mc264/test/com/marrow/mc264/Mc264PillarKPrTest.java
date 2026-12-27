@@ -1112,11 +1112,478 @@ public final class Mc264PillarKPrTest {
         checkEq(-1L, Mc264WeatherControl.skyOverrideDayTime(), "reset restores -1 day_time");
     }
 
+    private static void testClockItemFollowsSkyOverride() throws Exception {
+        Mc264WeatherControl.reset();
+        // Compile-only 18-JAR CP check: verify hook target signature matches Mc264Hooks without
+        // initializing Time$TimeSource (whose <clinit> touches ExtraCodecs -> StringEscapeUtils).
+        java.lang.reflect.Method hook = Mc264WeatherControl.class.getMethod(
+            "onTimePropertySourceGet",
+            net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.class,
+            net.minecraft.client.multiplayer.ClientLevel.class,
+            net.minecraft.world.item.ItemStack.class,
+            net.minecraft.world.entity.ItemOwner.class,
+            net.minecraft.util.RandomSource.class);
+        check(java.lang.reflect.Modifier.isPublic(hook.getModifiers())
+            && java.lang.reflect.Modifier.isStatic(hook.getModifiers())
+            && hook.getReturnType() == float.class,
+            "i1332: onTimePropertySourceGet is public static float");
+        // Weather-only override does not activate the day_time override flag.
+        check(Mc264WeatherControl.setSkyOverride(7, -1L, 0.8f, 0.2f), "i1332: weather-only set");
+        check(!Mc264WeatherControl.hasSkyDayTimeOverride(), "i1332: weather-only has no day_time override");
+        check(Mc264WeatherControl.setSkyOverride(7, 18_000L, -1.0f, -1.0f), "i1332: day_time set");
+        check(Mc264WeatherControl.hasSkyDayTimeOverride(), "i1332: day_time override active");
+        Mc264WeatherControl.reset();
+
+        if (hasRuntimeDeps()) {
+            // RANDOM stays bit-identical with and without a sky time override (no probe built).
+            net.minecraft.util.RandomSource rWant = net.minecraft.util.RandomSource.create(1332L);
+            net.minecraft.util.RandomSource rGot = net.minecraft.util.RandomSource.create(1332L);
+            for (int i = 0; i < 4; i++) {
+                float want = net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.RANDOM
+                    .get(null, null, null, rWant);
+                float got = Mc264WeatherControl.onTimePropertySourceGet(
+                    net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.RANDOM,
+                    null, null, null, rGot);
+                checkEq(Float.floatToRawIntBits(want), Float.floatToRawIntBits(got),
+                    "i1332: RANDOM unchanged when inactive #" + i);
+            }
+            check(Mc264WeatherControl.setSkyOverride(7, 18_000L, -1.0f, -1.0f), "i1332: set override 18000");
+            for (int i = 0; i < 4; i++) {
+                float want = net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.RANDOM
+                    .get(null, null, null, rWant);
+                float got = Mc264WeatherControl.onTimePropertySourceGet(
+                    net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.RANDOM,
+                    null, null, null, rGot);
+                checkEq(Float.floatToRawIntBits(want), Float.floatToRawIntBits(got),
+                    "i1332: RANDOM unchanged when active #" + i);
+            }
+            check(!Mc264WeatherControl.hasCachedSkyProbe(), "i1332: RANDOM does not build render probe");
+            Mc264WeatherControl.reset();
+
+            if (hasClass("com.mojang.jtracy.TracyClient")) {
+                ClockSkyOverrideChecks.run();
+            }
+        }
+    }
+
+    private static boolean hasClass(String name) {
+        try {
+            Class.forName(name);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Isolated so the compile-only 18-JAR classpath never links {@code ClientLevel} or {@code Minecraft}. */
+    private static final class ClockSkyOverrideChecks {
+        private static final class StubClockLevel extends net.minecraft.client.multiplayer.ClientLevel {
+            net.minecraft.world.level.dimension.DimensionType dimType;
+            net.minecraft.core.RegistryAccess registries;
+            net.minecraft.client.ClientClockManager clocks;
+            EnvironmentAttributeSystem env;
+            net.minecraft.client.multiplayer.ClientLevel.ClientLevelData data;
+            boolean weather;
+            float rain;
+            float thunder;
+
+            StubClockLevel() {
+                super(null, null, null, null, 0, 0, null, 0);
+            }
+
+            @Override public net.minecraft.world.level.dimension.DimensionType dimensionType() { return dimType; }
+            @Override public net.minecraft.core.RegistryAccess registryAccess() { return registries; }
+            @Override public net.minecraft.client.ClientClockManager clockManager() { return clocks; }
+            @Override public EnvironmentAttributeSystem environmentAttributes() { return env; }
+            @Override public net.minecraft.client.multiplayer.ClientLevel.ClientLevelData getLevelData() { return data; }
+            @Override public boolean canHaveWeather() { return weather; }
+            @Override public float getRainLevel(float pt) { return rain; }
+            @Override public float getThunderLevel(float pt) { return thunder; }
+            @Override public int getMinY() { return -64; }
+            @Override public int getHeight() { return 384; }
+            @Override public boolean isClientSide() { return true; }
+        }
+
+        private static <T> T alloc(Object unsafe, java.lang.reflect.Method allocMethod, Class<T> type) throws Exception {
+            return type.cast(allocMethod.invoke(unsafe, type));
+        }
+
+        private static net.minecraft.world.entity.ItemOwner ownerAt(net.minecraft.world.level.Level level, Vec3 pos) {
+            return new net.minecraft.world.entity.ItemOwner() {
+                @Override public net.minecraft.world.level.Level level() { return level; }
+                @Override public Vec3 position() { return pos; }
+                @Override public float getVisualRotationYInDegrees() { return 0.0f; }
+            };
+        }
+
+        private static net.minecraft.client.renderer.item.properties.numeric.RangeSelectItemModelProperty newPatchedTime(
+            java.lang.reflect.Constructor<?> ctor,
+            boolean wobble,
+            net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource source
+        ) throws Exception {
+            return (net.minecraft.client.renderer.item.properties.numeric.RangeSelectItemModelProperty)
+                ctor.newInstance(Boolean.valueOf(wobble), source);
+        }
+
+        private static float sampleVanillaRef(
+            net.minecraft.client.ClientClockManager refClocks,
+            Holder<WorldClock> owClock,
+            EnvironmentAttributeSystem refEnv,
+            long dayTime
+        ) {
+            refClocks.handleUpdates(0L, java.util.Map.of(
+                owClock, new net.minecraft.world.clock.ClockNetworkState(dayTime, 0.0f, 0.0f)));
+            refEnv.invalidateTickCache();
+            return refEnv.getValue(EnvironmentAttributes.SUN_ANGLE, Vec3.ZERO) / 360.0f;
+        }
+
+        static void run() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            java.lang.reflect.Method allocMethod = unsafeCls.getMethod("allocateInstance", Class.class);
+
+            HolderOwner<WorldClock> clockOwner = new HolderOwner<>() {};
+            Holder<WorldClock> owClock = Holder.Reference.createStandAlone(clockOwner, WorldClocks.OVERWORLD);
+
+            // Exact vanilla 26.4.1 minecraft:day visual/sun_angle track (Timelines.bootstrap / day.json).
+            net.minecraft.util.EasingType sunEase = net.minecraft.util.EasingType.symmetricCubicBezier(0.362f, 0.241f);
+            Timeline dayTl = Timeline.builder(owClock)
+                .setPeriodTicks(24_000)
+                .addTrack(EnvironmentAttributes.SUN_ANGLE, b -> b
+                    .setEasing(sunEase)
+                    .addKeyframe(6000, 360.0f)
+                    .addKeyframe(6000, 0.0f))
+                .build();
+            Timeline moonTl = Timeline.builder(owClock)
+                .setPeriodTicks(192_000)
+                .addTrack(EnvironmentAttributes.MOON_PHASE, b -> b
+                    .setEasing(net.minecraft.util.EasingType.CONSTANT)
+                    .addKeyframe(0, net.minecraft.world.level.MoonPhase.FULL_MOON)
+                    .addKeyframe(96_000, net.minecraft.world.level.MoonPhase.NEW_MOON))
+                .build();
+
+            net.minecraft.world.level.dimension.DimensionType.MonsterSettings monsters =
+                new net.minecraft.world.level.dimension.DimensionType.MonsterSettings(
+                    net.minecraft.util.valueproviders.ConstantInt.of(0), 0);
+            net.minecraft.world.level.dimension.DimensionType owDim =
+                new net.minecraft.world.level.dimension.DimensionType(
+                    false, true, false, false, 1.0, -64, 384, 384,
+                    net.minecraft.core.HolderSet.empty(), 0.0f, monsters,
+                    net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD,
+                    net.minecraft.world.level.CardinalLighting.Type.DEFAULT,
+                    net.minecraft.world.attribute.EnvironmentAttributeMap.EMPTY,
+                    net.minecraft.core.HolderSet.direct(List.of(Holder.direct(dayTl), Holder.direct(moonTl))),
+                    java.util.Optional.of(owClock));
+            net.minecraft.world.level.dimension.DimensionType netherDim =
+                new net.minecraft.world.level.dimension.DimensionType(
+                    true, false, true, false, 8.0, 0, 256, 128,
+                    net.minecraft.core.HolderSet.empty(), 0.1f, monsters,
+                    net.minecraft.world.level.dimension.DimensionType.Skybox.NONE,
+                    net.minecraft.world.level.CardinalLighting.Type.NETHER,
+                    net.minecraft.world.attribute.EnvironmentAttributeMap.EMPTY,
+                    net.minecraft.core.HolderSet.empty(),
+                    java.util.Optional.empty());
+
+            net.minecraft.core.MappedRegistry<net.minecraft.world.level.biome.Biome> biomes =
+                new net.minecraft.core.MappedRegistry<>(
+                    net.minecraft.core.registries.Registries.BIOME,
+                    com.mojang.serialization.Lifecycle.stable());
+            net.minecraft.core.RegistryAccess registries =
+                new net.minecraft.core.RegistryAccess.ImmutableRegistryAccess(List.of(biomes));
+
+            // Reference un-overridden vanilla EnvironmentAttributeSystem for exact bit-for-bit parity.
+            net.minecraft.client.ClientClockManager refClocks = new net.minecraft.client.ClientClockManager();
+            EnvironmentAttributeSystem refEnv = EnvironmentAttributeSystem.builder()
+                .addTimelineLayer(Holder.direct(dayTl), refClocks)
+                .build();
+            float ref0 = sampleVanillaRef(refClocks, owClock, refEnv, 0L);
+            float ref6000 = sampleVanillaRef(refClocks, owClock, refEnv, 6_000L);
+            float ref12000 = sampleVanillaRef(refClocks, owClock, refEnv, 12_000L);
+            float ref18000 = sampleVanillaRef(refClocks, owClock, refEnv, 18_000L);
+            check(ref0 > 0.75f && ref0 < 0.82f, "i1332: vanilla sunrise 0 in (0.75, 0.82), got " + ref0);
+            checkNear(0.0f, net.minecraft.util.Mth.positiveModulo(ref6000, 1.0f), 1e-6f, "i1332: vanilla noon 6000");
+            check(ref12000 > 0.18f && ref12000 < 0.25f, "i1332: vanilla sunset 12000 in (0.18, 0.25), got " + ref12000);
+            checkNear(0.5f, ref18000, 1e-4f, "i1332: vanilla midnight 18000");
+
+            StubClockLevel overworld = alloc(unsafe, allocMethod, StubClockLevel.class);
+            overworld.dimType = owDim;
+            overworld.registries = registries;
+            overworld.clocks = new net.minecraft.client.ClientClockManager();
+            overworld.clocks.handleUpdates(0L, java.util.Map.of(
+                owClock, new net.minecraft.world.clock.ClockNetworkState(6_000L, 0.0f, 0.0f)));
+            overworld.data = new net.minecraft.client.multiplayer.ClientLevel.ClientLevelData(
+                net.minecraft.world.Difficulty.NORMAL, false, false);
+            overworld.data.setGameTime(1L);
+            overworld.weather = true;
+            overworld.env = EnvironmentAttributeSystem.builder().addDefaultLayers(overworld).build();
+
+            StubClockLevel nether = alloc(unsafe, allocMethod, StubClockLevel.class);
+            nether.dimType = netherDim;
+            nether.registries = registries;
+            nether.clocks = new net.minecraft.client.ClientClockManager();
+            nether.data = new net.minecraft.client.multiplayer.ClientLevel.ClientLevelData(
+                net.minecraft.world.Difficulty.NORMAL, false, false);
+            nether.data.setGameTime(1L);
+            nether.weather = false;
+            nether.env = EnvironmentAttributeSystem.builder().addDefaultLayers(nether).build();
+
+            // Load the real bytecode-patched 26.4.1 Time class in a child ClassLoader (Time$TimeSource stays shared).
+            ClassLoader parent = ClockSkyOverrideChecks.class.getClassLoader();
+            String timeInternal = com.marrow.hostcore.Mc264Hooks.CLS_TIME_ITEM_PROPERTY;
+            String timeBinary = timeInternal.replace('/', '.');
+            byte[] rawTime;
+            try (java.io.InputStream is = parent.getResourceAsStream(timeInternal + ".class")) {
+                check(is != null, "i1332: Time.class present on classpath");
+                rawTime = is.readAllBytes();
+            }
+            java.lang.classfile.ClassHierarchyResolver resolver =
+                java.lang.classfile.ClassHierarchyResolver.ofResourceParsing(parent);
+            byte[] patchedTime = com.marrow.hostcore.Mc264Hooks.patchClass(timeInternal, rawTime, false, resolver);
+            check(patchedTime != null, "i1332: Mc264Hooks patches Time.class on client");
+            check(com.marrow.hostcore.Mc264Hooks.patchClass(timeInternal, rawTime, true, resolver) == null,
+                "i1332: Mc264Hooks skips Time.class on dedicated server");
+            ClassLoader patchedLoader = new ClassLoader(parent) {
+                @Override
+                protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                    if (timeBinary.equals(name)) {
+                        Class<?> c = findLoadedClass(name);
+                        if (c == null) {
+                            c = defineClass(name, patchedTime, 0, patchedTime.length);
+                        }
+                        if (resolve) {
+                            resolveClass(c);
+                        }
+                        return c;
+                    }
+                    return super.loadClass(name, resolve);
+                }
+            };
+            Class<?> patchedCls = patchedLoader.loadClass(timeBinary);
+            java.lang.reflect.Constructor<?> ctor = patchedCls.getConstructor(
+                boolean.class, net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.class);
+            var dayNoWobble = newPatchedTime(ctor, false,
+                net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.DAYTIME);
+            var dayWobble = newPatchedTime(ctor, true,
+                net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.DAYTIME);
+            var moonNoWobble = newPatchedTime(ctor, false,
+                net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.MOON_PHASE);
+            var randNoWobble = newPatchedTime(ctor, false,
+                net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.RANDOM);
+
+            net.minecraft.world.entity.ItemOwner owOwner = ownerAt(overworld, Vec3.ZERO);
+            net.minecraft.world.entity.ItemOwner netherOwner = ownerAt(nether, Vec3.ZERO);
+            net.minecraft.world.item.ItemStack empty = net.minecraft.world.item.ItemStack.EMPTY;
+
+            java.lang.reflect.Method encodeWorldInfo = Mc264Adapter.class.getDeclaredMethod(
+                "encodeWorldInfoForLevel", byte[].class, net.minecraft.world.level.Level.class, int.class);
+            encodeWorldInfo.setAccessible(true);
+            byte[] wiBuf = new byte[com.marrow.hostcore.WorldMetaCodec.WORLD_INFO_SET_BYTES];
+
+            java.lang.reflect.Field mcInstField = net.minecraft.client.Minecraft.class.getDeclaredField("instance");
+            mcInstField.setAccessible(true);
+            java.lang.reflect.Field gameThreadField = net.minecraft.client.Minecraft.class.getDeclaredField("gameThread");
+            gameThreadField.setAccessible(true);
+            Object prevMc = mcInstField.get(null);
+            net.minecraft.client.Minecraft stubMc = alloc(unsafe, allocMethod, net.minecraft.client.Minecraft.class);
+            stubMc.level = overworld;
+            gameThreadField.set(stubMc, Thread.currentThread());
+            mcInstField.set(null, stubMc);
+            try {
+                Mc264WeatherControl.reset();
+
+                // 1. Inactive override: reads real noon (6000) without allocating a render probe.
+                float gotInactive = dayNoWobble.get(empty, overworld, owOwner, 0);
+                checkEq(Float.floatToRawIntBits(ref6000), Float.floatToRawIntBits(gotInactive),
+                    "i1332: inactive override reads real 6000");
+                check(!Mc264WeatherControl.hasCachedSkyProbe(), "i1332: inactive leaves probe null");
+
+                // 2. Weather-only override (day_time = -1): reads real noon without allocating a render probe.
+                check(Mc264WeatherControl.setSkyOverride(7, -1L, 1.0f, 0.5f), "i1332: weather-only override");
+                float gotWeatherOnly = dayNoWobble.get(empty, overworld, owOwner, 0);
+                checkEq(Float.floatToRawIntBits(ref6000), Float.floatToRawIntBits(gotWeatherOnly),
+                    "i1332: weather-only override keeps real 6000");
+                check(!Mc264WeatherControl.hasCachedSkyProbe(), "i1332: weather-only leaves probe null");
+
+                // 3. Active override 18000 (midnight) while real world is 6000 (noon).
+                check(Mc264WeatherControl.setSkyOverride(7, 18_000L, 1.0f, 0.5f), "i1332: set 18000");
+                float got18000 = dayNoWobble.get(empty, overworld, owOwner, 0);
+                checkEq(Float.floatToRawIntBits(ref18000), Float.floatToRawIntBits(got18000),
+                    "i1332: override 18000 matches vanilla midnight");
+                check(Mc264WeatherControl.hasCachedSkyProbe(), "i1332: DAYTIME lazily populates render probe");
+                // Item-frame / entity path where caller passes level=null and NeedleDirectionHelper reads owner.level().
+                float gotViaOwner = dayNoWobble.get(empty, null, owOwner, 0);
+                checkEq(Float.floatToRawIntBits(ref18000), Float.floatToRawIntBits(gotViaOwner),
+                    "i1332: level=null resolves owner.level() with override");
+
+                // Real ClientLevel clock, environmentAttributes, and WorldRead.world_info stay at 6000 / clear.
+                checkEq(6_000L, overworld.getDefaultClockTime(), "i1332: ClientLevel default clock stays 6000");
+                checkEq(Float.floatToRawIntBits(ref6000),
+                    Float.floatToRawIntBits(overworld.environmentAttributes().getValue(EnvironmentAttributes.SUN_ANGLE, Vec3.ZERO) / 360.0f),
+                    "i1332: ClientLevel environmentAttributes stays 6000");
+                int wiLen = (int) encodeWorldInfo.invoke(null, wiBuf, overworld, 0);
+                checkEq(com.marrow.hostcore.WorldMetaCodec.WORLD_INFO_SET_BYTES, wiLen, "i1332: world_info encoded len");
+                checkEq(6_000L, PlayerOpsCodec.le64(wiBuf, 20), "i1332: world_info dayTime stays 6000");
+                checkNear(0.0f, Float.intBitsToFloat(PlayerOpsCodec.le32(wiBuf, 28)), 0.0f, "i1332: world_info rain stays 0");
+                checkNear(0.0f, Float.intBitsToFloat(PlayerOpsCodec.le32(wiBuf, 32)), 0.0f, "i1332: world_info thunder stays 0");
+
+                // 4. Active override 0 (sunrise) and 12000 (sunset) and multi-day 42000 (24000 + 18000).
+                check(Mc264WeatherControl.setSkyOverride(7, 0L, -1.0f, -1.0f), "i1332: set 0");
+                float got0 = dayNoWobble.get(empty, overworld, owOwner, 0);
+                checkEq(Float.floatToRawIntBits(ref0), Float.floatToRawIntBits(got0),
+                    "i1332: override 0 matches vanilla sunrise");
+
+                check(Mc264WeatherControl.setSkyOverride(7, 12_000L, -1.0f, -1.0f), "i1332: set 12000");
+                float got12000 = dayNoWobble.get(empty, overworld, owOwner, 0);
+                checkEq(Float.floatToRawIntBits(ref12000), Float.floatToRawIntBits(got12000),
+                    "i1332: override 12000 matches vanilla sunset");
+
+                check(Mc264WeatherControl.setSkyOverride(7, 42_000L, -1.0f, -1.0f), "i1332: set 42000");
+                checkEq(Float.floatToRawIntBits(ref18000),
+                    Float.floatToRawIntBits(dayNoWobble.get(empty, overworld, owOwner, 0)),
+                    "i1332: override 42000 matches vanilla midnight");
+
+                // 5. Active override 6000 (noon) while real world is 18000 (midnight).
+                overworld.clocks.handleUpdates(0L, java.util.Map.of(
+                    owClock, new net.minecraft.world.clock.ClockNetworkState(18_000L, 0.0f, 0.0f)));
+                overworld.env.invalidateTickCache();
+                check(Mc264WeatherControl.setSkyOverride(7, 6_000L, -1.0f, -1.0f), "i1332: set 6000");
+                float got6000 = dayNoWobble.get(empty, overworld, owOwner, 0);
+                checkEq(Float.floatToRawIntBits(ref6000), Float.floatToRawIntBits(got6000),
+                    "i1332: override 6000 matches vanilla noon");
+                encodeWorldInfo.invoke(null, wiBuf, overworld, 0);
+                checkEq(18_000L, PlayerOpsCodec.le64(wiBuf, 20), "i1332: world_info dayTime stays 18000");
+
+                // 6. Wobble (default for clock.json): smooth per-gameTime convergence toward overridden target.
+                check(Mc264WeatherControl.setSkyOverride(7, 18_000L, -1.0f, -1.0f), "i1332: set 18000 for wobble");
+                overworld.data.setGameTime(10L);
+                float w1 = dayWobble.get(empty, overworld, owOwner, 0);
+                float w1SameTick = dayWobble.get(empty, overworld, owOwner, 0);
+                checkEq(Float.floatToRawIntBits(w1), Float.floatToRawIntBits(w1SameTick),
+                    "i1332: wobble stable within same gameTime tick");
+                check(Math.abs(w1 - ref18000) > 0.1f, "i1332: wobble eases instead of snapping on tick 1 (got " + w1 + ")");
+                float wEnd = w1;
+                for (long t = 11L; t <= 160L; t++) {
+                    overworld.data.setGameTime(t);
+                    wEnd = dayWobble.get(empty, overworld, owOwner, 0);
+                    check(wEnd >= 0.0f && wEnd < 1.0f, "i1332: wobble stays in [0, 1), got " + wEnd);
+                }
+                checkNear(ref18000, wEnd, 0.01f, "i1332: wobble converges to midnight 18000");
+                check(Mc264WeatherControl.setSkyOverride(7, 0L, -1.0f, -1.0f), "i1332: set 0 for wobble");
+                for (long t = 161L; t <= 310L; t++) {
+                    overworld.data.setGameTime(t);
+                    wEnd = dayWobble.get(empty, overworld, owOwner, 0);
+                }
+                checkNear(ref0, wEnd, 0.01f, "i1332: wobble converges to sunrise 0");
+
+                // 7. MOON_PHASE untouched: real world is 6000 (FULL_MOON), override is 114000 (NEW_MOON + midnight).
+                overworld.clocks.handleUpdates(0L, java.util.Map.of(
+                    owClock, new net.minecraft.world.clock.ClockNetworkState(6_000L, 0.0f, 0.0f)));
+                overworld.env.invalidateTickCache();
+                check(Mc264WeatherControl.setSkyOverride(7, 114_000L, -1.0f, -1.0f), "i1332: set 114000 (new moon)");
+                float wantMoon = (float) net.minecraft.world.level.MoonPhase.FULL_MOON.index()
+                    / (float) net.minecraft.world.level.MoonPhase.COUNT;
+                float gotMoon = moonNoWobble.get(empty, overworld, owOwner, 0);
+                checkEq(Float.floatToRawIntBits(wantMoon), Float.floatToRawIntBits(gotMoon),
+                    "i1332: MOON_PHASE stays real FULL_MOON");
+                checkEq(Float.floatToRawIntBits(ref18000),
+                    Float.floatToRawIntBits(dayNoWobble.get(empty, overworld, owOwner, 0)),
+                    "i1332: DAYTIME still reads midnight at 114000");
+
+                // 8. RANDOM untouched on patched Time and direct hook.
+                net.minecraft.util.RandomSource rA = net.minecraft.util.RandomSource.create(99L);
+                net.minecraft.util.RandomSource rB = net.minecraft.util.RandomSource.create(99L);
+                for (int i = 0; i < 6; i++) {
+                    float wantR = net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.RANDOM
+                        .get(overworld, empty, owOwner, rA);
+                    float gotR = Mc264WeatherControl.onTimePropertySourceGet(
+                        net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.RANDOM,
+                        overworld, empty, owOwner, rB);
+                    checkEq(Float.floatToRawIntBits(wantR), Float.floatToRawIntBits(gotR),
+                        "i1332: RANDOM untouched in overworld #" + i);
+                }
+                float rVal = randNoWobble.get(empty, overworld, owOwner, 0);
+                check(rVal >= 0.0f && rVal < 1.0f, "i1332: patched RANDOM in [0, 1)");
+
+                // 9. Non-natural dimension (Nether: hasFixedTime=true, no SUN_ANGLE timeline; clock.json uses RANDOM).
+                stubMc.level = nether;
+                Mc264WeatherControl.onWorldSwap();
+                check(Mc264WeatherControl.hasSkyDayTimeOverride(), "i1332: override persists across dim swap");
+                float wantNetherDay = net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.DAYTIME
+                    .get(nether, empty, netherOwner, rA);
+                float gotNetherDay = dayNoWobble.get(empty, nether, netherOwner, 0);
+                checkEq(Float.floatToRawIntBits(wantNetherDay), Float.floatToRawIntBits(gotNetherDay),
+                    "i1332: Nether DAYTIME stays unchanged (no SUN_ANGLE timeline)");
+                check(Math.abs(gotNetherDay - ref18000) > 0.1f, "i1332: Nether DAYTIME is not forced to midnight");
+                net.minecraft.util.RandomSource rnA = net.minecraft.util.RandomSource.create(77L);
+                net.minecraft.util.RandomSource rnB = net.minecraft.util.RandomSource.create(77L);
+                checkEq(
+                    Float.floatToRawIntBits(net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.RANDOM
+                        .get(nether, empty, netherOwner, rnA)),
+                    Float.floatToRawIntBits(Mc264WeatherControl.onTimePropertySourceGet(
+                        net.minecraft.client.renderer.item.properties.numeric.Time.TimeSource.RANDOM,
+                        nether, empty, netherOwner, rnB)),
+                    "i1332: Nether RANDOM clock fallback untouched");
+
+                // 10. Off-thread guard: falls back to vanilla without touching cached probe.
+                stubMc.level = overworld;
+                Mc264WeatherControl.onWorldSwap();
+                gameThreadField.set(stubMc, new Thread("other-thread"));
+                checkEq(Float.floatToRawIntBits(ref6000),
+                    Float.floatToRawIntBits(dayNoWobble.get(empty, overworld, owOwner, 0)),
+                    "i1332: off-thread call reads vanilla level time");
+                check(!Mc264WeatherControl.hasCachedSkyProbe(), "i1332: off-thread call leaves probe null");
+                gameThreadField.set(stubMc, Thread.currentThread());
+
+                // 11. syncEnv epoch invalidation before probe getValue/bindForTest keeps camera probe fresh.
+                ClockManager wrapped = Mc264WeatherControl.wrapClockManager(overworld.clocks, owClock);
+                EnvironmentAttributeSystem sharedEnv = EnvironmentAttributeSystem.builder()
+                    .addTimelineLayer(Holder.direct(dayTl), wrapped)
+                    .build();
+                Mc264WeatherControl.OverrideAttributeProbe probe = new Mc264WeatherControl.OverrideAttributeProbe();
+                check(Mc264WeatherControl.setSkyOverride(7, 6_000L, -1.0f, -1.0f), "i1332: probe ep1 6000");
+                probe.bindForTest(sharedEnv, Vec3.ZERO, new EnvironmentAttributeProbe(), Mc264WeatherControl.skyOverrideEpoch());
+                checkEq(Float.floatToRawIntBits(ref6000 * 360.0f),
+                    Float.floatToRawIntBits(probe.getValue(EnvironmentAttributes.SUN_ANGLE, 0.0f)),
+                    "i1332: probe ep1 cached 6000");
+                check(Mc264WeatherControl.setSkyOverride(7, 18_000L, -1.0f, -1.0f), "i1332: probe ep2 18000");
+                EnvironmentAttributeSystem synced = probe.syncEnv(null, Mc264WeatherControl.skyOverrideEpoch());
+                checkEq(Float.floatToRawIntBits(ref18000),
+                    Float.floatToRawIntBits(synced.getValue(EnvironmentAttributes.SUN_ANGLE, Vec3.ZERO) / 360.0f),
+                    "i1332: syncEnv invalidates tick cache on epoch bump");
+                checkEq(Float.floatToRawIntBits(ref18000 * 360.0f),
+                    Float.floatToRawIntBits(probe.getValue(EnvironmentAttributes.SUN_ANGLE, 0.0f)),
+                    "i1332: syncEnv clears stale probe value for camera");
+
+                // 12. Clearing override restores real noon (6000) immediately and drops probe.
+                checkEq(Float.floatToRawIntBits(ref18000),
+                    Float.floatToRawIntBits(dayNoWobble.get(empty, overworld, owOwner, 0)),
+                    "i1332: active 18000 before clear");
+                check(Mc264WeatherControl.setSkyOverride(7, -1L, -1.0f, -1.0f), "i1332: clear override");
+                check(!Mc264WeatherControl.hasCachedSkyProbe(), "i1332: clear drops cached probe");
+                checkEq(Float.floatToRawIntBits(ref6000),
+                    Float.floatToRawIntBits(dayNoWobble.get(empty, overworld, owOwner, 0)),
+                    "i1332: cleared override restores real 6000");
+
+                System.out.println("[Mc264PillarKPrTest] i1332 daytime fractions: 0=" + ref0
+                    + " 6000=" + ref6000 + " 12000=" + ref12000 + " 18000=" + ref18000);
+            } finally {
+                mcInstField.set(null, prevMc);
+                Mc264WeatherControl.reset();
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testCodecAndWindScale();
         testWeatherSuppressAndSlotIsolation();
         testWeatherLean();
         testSkyOverride();
+        testClockItemFollowsSkyOverride();
         testTintRules();
         testWindTracking();
         testWindField();

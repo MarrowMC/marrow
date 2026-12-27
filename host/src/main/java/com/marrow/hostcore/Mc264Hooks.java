@@ -258,6 +258,8 @@ public final class Mc264Hooks {
         "net/minecraft/client/renderer/SkyRenderer";
     public static final String CLS_ATMOSPHERIC_FOG_ENV =
         "net/minecraft/client/renderer/fog/environment/AtmosphericFogEnvironment";
+    public static final String CLS_TIME_ITEM_PROPERTY =
+        "net/minecraft/client/renderer/item/properties/numeric/Time";
     public static final String CLS_PARTICLE_ENGINE =
         "net/minecraft/client/particle/ParticleEngine";
     public static final String CLS_LEAVES_BLOCK = "net/minecraft/world/level/block/LeavesBlock";
@@ -3196,6 +3198,18 @@ public final class Mc264Hooks {
                 InvokeMatch.all(CLS_CLIENT_LEVEL, "getRainLevel", "(F)F"),
                 WEATHER_CTRL, "onRenderRainLevel",
                 "(Lnet/minecraft/client/multiplayer/ClientLevel;F)F")
+        )),
+        Map.entry(CLS_TIME_ITEM_PROPERTY, List.of(
+            // Per-mod-slot render-only daytime override for minecraft:time (Gpu.set_sky_override).
+            Hook.redirectInvoke(
+                "calculate",
+                "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/client/multiplayer/ClientLevel;ILnet/minecraft/world/entity/ItemOwner;)F",
+                InvokeMatch.all(
+                    "net/minecraft/client/renderer/item/properties/numeric/Time$TimeSource",
+                    "get",
+                    "(Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/ItemOwner;Lnet/minecraft/util/RandomSource;)F"),
+                WEATHER_CTRL, "onTimePropertySourceGet",
+                "(Lnet/minecraft/client/renderer/item/properties/numeric/Time$TimeSource;Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/ItemOwner;Lnet/minecraft/util/RandomSource;)F")
         )),
         Map.entry(CLS_PARTICLE_ENGINE, List.of(
             // Per-mod-slot SingleQuadParticle tint rules & wind-coupled spawn tracking.
