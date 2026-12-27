@@ -523,13 +523,24 @@ priv fn cfg_resolve_texts_localized(
     choice_offsets.push(0u64)
     let i: u64 = 0u64
     while i < n {
-        let raw_lbl: str = if schema.fields[i].label.is_empty() {
-            schema.fields[i].key
+        let lbl_txt: str = if schema.fields[i].label.is_empty() {
+            let def_lbl: str = content.CfgField.default_label_key(schema.mod_id, schema.fields[i].key)
+            cfg_localize_self(def_lbl)
         } else {
-            schema.fields[i].label
+            cfg_localize_self(schema.fields[i].label)
         }
-        field_labels.push(cfg_localize_self(raw_lbl))
-        field_comments.push(cfg_localize_self(schema.fields[i].comment))
+        let cmt_txt: str = if schema.fields[i].comment.is_empty() {
+            if schema.mod_id.is_empty() {
+                ""
+            } else {
+                let def_tip: str = content.CfgField.default_tooltip_key(schema.mod_id, schema.fields[i].key)
+                cfg_localize_or(def_tip, "")
+            }
+        } else {
+            cfg_localize_self(schema.fields[i].comment)
+        }
+        field_labels.push(move lbl_txt)
+        field_comments.push(move cmt_txt)
         if schema.fields[i].kind == content.CfgKind.Enum {
             let ci: u64 = 0u64
             while ci < schema.fields[i].choices.len() {

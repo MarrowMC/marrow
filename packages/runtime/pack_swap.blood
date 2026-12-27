@@ -3412,6 +3412,7 @@ priv fn ps_reset_mod_meta_slot(mut core: RuntimeCore, slot: u32) needs { RtC } {
             b_sl[0u64].mods[idx].version = ""
             b_sl[0u64].mods[idx].trap_reason = ""
             b_sl[0u64].mods[idx].hooks_mask = 0u64
+            b_sl[0u64].mods[idx].has_config_schema = false
         }
         rt_slot_mod_id_clear(mut b_sl[0u64], slot)
         rt_box_put<HostBridge>(bh, move b_bx)

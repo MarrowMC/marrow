@@ -1,0 +1,173 @@
+namespace marrow
+
+// Typed `content.CfgStore` load/save helpers over `marrow.Save` (and read-only
+// loading over `marrow.Core` for mods without `.Save`). Uses strictly existing
+// `Save.cfg_get` / `Save.cfg_set` / `Save.cfg_flush` and `Core.cfg_get_str`
+// operations with zero ABI or `SDK_SCHEMA_HASH` changes.
+
+priv const CFG_ABSENT_PROBE_A: str = "__marrow_cfg_absent_a__"
+priv const CFG_ABSENT_PROBE_B: str = "__marrow_cfg_absent_b__"
+
+// Distinguishes an absent key from any stored string (including `""` and either
+// probe literal) with one `Save.cfg_get` call on the common present path.
+priv fn cfg_save_lookup(key: str) -> Option<str> needs { Save } {
+    let first: str = Save.cfg_get(key, CFG_ABSENT_PROBE_A)
+    if first != CFG_ABSENT_PROBE_A {
+        return .Some(move first)
+    }
+    let second: str = Save.cfg_get(key, CFG_ABSENT_PROBE_B)
+    if second == CFG_ABSENT_PROBE_B {
+        .None
+    } else {
+        .Some(move first)
+    }
+}
+
+priv fn cfg_core_lookup(key: str) -> Option<str> needs { Core } {
+    let first: str = Core.cfg_get_str(key, CFG_ABSENT_PROBE_A)
+    if first != CFG_ABSENT_PROBE_A {
+        return .Some(move first)
+    }
+    let second: str = Core.cfg_get_str(key, CFG_ABSENT_PROBE_B)
+    if second == CFG_ABSENT_PROBE_B {
+        .None
+    } else {
+        .Some(move first)
+    }
+}
+
+/// Loads and validates every field in `schema` from `marrow.Save`, writing
+/// normalized defaults for any missing keys so players find all options in the
+/// mod's `.bcfg` file.
+///
+/// Present values are validated and clamped via `content.CfgStore.set_str`;
+/// invalid stored entries keep the schema default in the returned store without
+/// overwriting the user's file. Calls `Save.cfg_flush()` when at least one
+/// missing default was written (if rate-limited, writes remain dirty for the
+/// normal autosave). On a remote client, pass `write_server = false` via
+/// `cfg_load_ex` to avoid writing missing `CfgScope.Server` defaults; keys
+/// locked by an active `MCS1` server overlay are also ignored by `Save.cfg_set`.
+pub fn cfg_load(schema: content.CfgSchema) -> content.CfgStore needs { Save } {
+    cfg_load_ex(schema, true, true)
+}
+
+/// Loads and validates every field in `schema` from `marrow.Save` with explicit
+/// control over writing missing defaults (`write_defaults`) and whether missing
+/// `CfgScope.Server` defaults may be written (`write_server`).
+///
+/// Empty keys and `__`-prefixed session-only keys are never seeded as defaults.
+/// Existing `""` values on `CfgKind.Str` fields count as present and are not
+/// overwritten with the default.
+pub fn cfg_load_ex(
+    schema: content.CfgSchema,
+    write_defaults: bool,
+    write_server: bool,
+) -> content.CfgStore needs { Save } {
+    let store: content.CfgStore = content.CfgStore.from_schema(schema)
+    let wrote_any: bool = false
+    let i: u64 = 0u64
+    while i < schema.fields.len() {
+        let key: str = schema.fields[i].key
+        if !key.is_empty() {
+            match cfg_save_lookup(key) {
+                .Some(raw) => {
+                    let _ok: bool = content.CfgStore.set_str(mut store, schema, key, raw)
+                }
+                .None => {
+                    let allow_scope: bool = write_server || schema.fields[i].scope != content.CfgScope.Server
+                    if write_defaults && allow_scope && !key.starts_with("__") {
+                        if content.CfgField.normalize(schema.fields[i], schema.fields[i].def_str) is .Some(norm) {
+                            Save.cfg_set(key, norm)
+                            wrote_any = true
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    if wrote_any {
+        let _flushed: bool = Save.cfg_flush()
+    }
+    store
+}
+
+/// Writes every valid, changed (or missing) field of `store` for `schema` to
+/// `marrow.Save`, returning the number of keys written.
+///
+/// Calls `Save.cfg_flush()` when at least one key was written (if rate-limited,
+/// writes remain dirty for the normal autosave). On a remote client, use
+/// `cfg_save_ex(schema, store, false)` to skip `CfgScope.Server` fields.
+pub fn cfg_save(schema: content.CfgSchema, store: content.CfgStore) -> u32 needs { Save } {
+    cfg_save_ex(schema, store, true)
+}
+
+/// Writes every valid, changed (or missing) field of `store` for `schema` to
+/// `marrow.Save`, skipping `CfgScope.Server` fields when `write_server` is `false`.
+///
+/// Values are validated and normalized with `content.CfgField.normalize`; invalid
+/// values and empty keys are skipped. Returns the number of keys written.
+pub fn cfg_save_ex(
+    schema: content.CfgSchema,
+    store: content.CfgStore,
+    write_server: bool,
+) -> u32 needs { Save } {
+    let written: u32 = 0u32
+    let i: u64 = 0u64
+    while i < schema.fields.len() {
+        let key: str = schema.fields[i].key
+        let allow_scope: bool = write_server || schema.fields[i].scope != content.CfgScope.Server
+        if !key.is_empty() && allow_scope {
+            let raw: str = if i < store.values.len() {
+                store.values[i]
+            } else {
+                schema.fields[i].def_str
+            }
+            if content.CfgField.normalize(schema.fields[i], raw) is .Some(norm) {
+                let changed: bool = match cfg_save_lookup(key) {
+                    .Some(cur) => cur != norm,
+                    .None => true,
+                }
+                if changed {
+                    Save.cfg_set(key, norm)
+                    written = std.u32.saturating_add(written, 1u32)
+                }
+            }
+        }
+        i += 1u64
+    }
+    if written > 0u32 {
+        let _flushed: bool = Save.cfg_flush()
+    }
+    written
+}
+
+/// Reads and validates every field in `schema` for `mod_id` from `marrow.Core.cfg_get_str`
+/// without requiring `.Save` in `caps` (never writes to disk).
+///
+/// Looks up `<mod_id>.<key>` (or `key` directly when it already starts with `<mod_id>.`),
+/// matching how `Save.cfg_set` and the loader-opened settings screen store mod config keys.
+/// Returns normalized schema defaults when `mod_id` is empty.
+pub fn cfg_read(schema: content.CfgSchema, mod_id: str) -> content.CfgStore needs { Core } {
+    let store: content.CfgStore = content.CfgStore.from_schema(schema)
+    if mod_id.is_empty() {
+        return store
+    }
+    let prefix: str = "${mod_id}."
+    let i: u64 = 0u64
+    while i < schema.fields.len() {
+        let key: str = schema.fields[i].key
+        if !key.is_empty() {
+            let scoped: str = if key.starts_with(prefix) {
+                key.clone()
+            } else {
+                "${prefix}${key}"
+            }
+            if cfg_core_lookup(scoped) is .Some(raw) {
+                let _ok: bool = content.CfgStore.set_str(mut store, schema, key, raw)
+            }
+        }
+        i += 1u64
+    }
+    store
+}

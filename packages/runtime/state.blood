@@ -745,6 +745,8 @@ pub struct ModMeta {
     pub version: str = ""
     /// Most recent trap reason string recorded for this slot (empty when none).
     pub trap_reason: str = ""
+    /// `true` when this slot exports a pure `config_schema()` (`BMOD_OP_CONFIG_SCHEMA`).
+    pub has_config_schema: bool = false
 }
 
 /// Native diagnostic code carrying a forwarded `marrow.Core.log` line (`<mod_id>\t<msg>`).
@@ -2059,8 +2061,12 @@ pub struct RuntimeCore {
     pub mod_log_min_level: u8
     /// Monotonic pack-swap epoch incremented across runtime pack rebuilds and live appends.
     pub pack_epoch: u64
-    /// Currently open built-in `MarrowScreen` ID (`0`, `SCREEN_WORKBENCH`, or `SCREEN_TIMELINE`).
+    /// Currently open built-in `MarrowScreen` ID (`0`, `SCREEN_WORKBENCH`, `SCREEN_TIMELINE`, or `SCREEN_MOD_CONFIG`).
     pub builtin_screen: u16
+    /// Lazily boxed state for the active built-in `SCREEN_MOD_CONFIG` (`0xFF03`) modal (`.None` when closed).
+    pub mod_cfg_ui: Option<std.Box<ModConfigUiState>>
+    /// `true` when `SCREEN_MOD_CONFIG` just closed back to a vanilla parent menu (suppresses `OUT_GRAB_CURSOR`).
+    pub builtin_closed_to_vanilla_parent: bool
     /// Built-in `MarrowScreen` ID queued for 1-tick deferred open once `HF_MC_SCREEN_OPEN == 0`.
     pub pending_builtin_screen: u16
     /// `true` when the `PortBus` X-Ray 3D overlay and HUD plate are enabled.
@@ -3555,6 +3561,8 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         mod_log_min_level: DIAG_SEV_INFO,
         pack_epoch: 0u64,
         builtin_screen: 0u16,
+        mod_cfg_ui: .None,
+        builtin_closed_to_vanilla_parent: false,
         pending_builtin_screen: 0u16,
         xray_enabled: false,
         prev_builtin_screen_open: false,
@@ -11546,6 +11554,7 @@ pub fn clone_mod_meta(m: ModMeta) -> ModMeta {
         has_manifest_caps: m.has_manifest_caps,
         version: m.version.clone(),
         trap_reason: m.trap_reason.clone(),
+        has_config_schema: m.has_config_schema,
     }
 }
 

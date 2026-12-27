@@ -1,0 +1,578 @@
+namespace runtime
+
+// Runtime tests for the built-in loader-opened mod settings screen
+// (`SCREEN_MOD_CONFIG = 0xFF03`, `BMOD_OP_CONFIG_SCHEMA = 14`, `BMF1` bit 128).
+
+priv const MCUT_MODE_NORMAL: u32 = 0u32
+priv const MCUT_MODE_LARGE: u32 = 1u32
+priv const MCUT_MODE_TRAP: u32 = 2u32
+priv const MCUT_MODE_HOSTILE_KEY: u32 = 3u32
+priv const MCUT_MODE_BAD_BYTES: u32 = 4u32
+
+priv struct McutState {
+    pub menu_slot: u32
+    pub cfg_slot: u32
+    pub custom_slot: u32
+    pub mode: u32
+    pub custom_opens: bool
+    pub schema_calls: u32
+    pub reload_calls: u32
+    pub menu_hud_draws: u32
+    pub custom_open_events: u32
+    pub last_slot_off: u64
+    pub schema_bytes: Vec<u8>
+    pub large_bytes: Vec<u8>
+    pub hostile_bytes: Vec<u8>
+}
+
+priv fn mcut_write_schema_reply(desc_addr: u64, payload: [u8]) -> i64 needs { sys.SysC } {
+    let hdr: [u8; 16] = [0u8; 16]
+    sys.SysC.msys_mem_copy(desc_addr, mut hdr)
+    let out_ptr: u64 = wire.get_u64_le(hdr, 0u64)
+    let out_cap: u64 = wire.get_u64_le(hdr, 8u64)
+    let olen: u64 = payload.len()
+    let tail: [u8; 16] = [0u8; 16]
+    wire.put_u64_le(mut tail, 0u64, olen)
+    wire.put_u32_le(mut tail, 8u64, 1u32)
+    wire.put_u32_le(mut tail, 12u64, 0u32)
+    sys.SysC.msys_mem_write(desc_addr + 16u64, tail)
+    if olen > out_cap {
+        return abi_vtable.SVC_ERR_TOO_SMALL.to_i64()
+    }
+    if olen > 0u64 {
+        sys.SysC.msys_mem_write(out_ptr, payload)
+    }
+    olen.to_i64()
+}
+
+priv layer McutDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st_bx: std.Box<McutState> = rt_box_take<McutState>(sh)
+        let st_sl: [McutState] = std.Box.view_of_mut<McutState>(mut st_bx)
+        let menu_slot: u32 = st_sl[0u64].menu_slot
+        let cfg_slot: u32 = st_sl[0u64].cfg_slot
+        let custom_slot: u32 = st_sl[0u64].custom_slot
+        let mode: u32 = st_sl[0u64].mode
+        let custom_opens: bool = st_sl[0u64].custom_opens
+        if op == wire.BMOD_OP_ABI_VER && a0 == 4u64 {
+            rt_box_put<McutState>(sh, move st_bx)
+            if slot == cfg_slot {
+                return (wire.BMOD_SLOT_FEAT_TAG | wire.BMOD_SLOT_FEAT_CONFIG_SCHEMA).to_i64()
+            }
+            return wire.BMOD_SLOT_FEAT_TAG.to_i64()
+        }
+        if op == wire.BMOD_OP_CONFIG_SCHEMA {
+            st_sl[0u64].schema_calls += 1u32
+            st_sl[0u64].last_slot_off = a1
+            if mode == MCUT_MODE_TRAP {
+                rt_box_put<McutState>(sh, move st_bx)
+                mock_write_trap(mut trap_out, "boom in config_schema")
+                return -1i64
+            }
+            let payload: Vec<u8> = if mode == MCUT_MODE_LARGE {
+                st_sl[0u64].large_bytes.clone()
+            } else if mode == MCUT_MODE_HOSTILE_KEY {
+                st_sl[0u64].hostile_bytes.clone()
+            } else if mode == MCUT_MODE_BAD_BYTES {
+                [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+            } else {
+                st_sl[0u64].schema_bytes.clone()
+            }
+            rt_box_put<McutState>(sh, move st_bx)
+            return mcut_write_schema_reply(a0, payload.view_of())
+        }
+        if op == wire.BMOD_OP_DISPATCH {
+            if slot == cfg_slot && a1 == wire.HOOK_CONFIG_RELOAD {
+                st_sl[0u64].reload_calls += 1u32
+                rt_box_put<McutState>(sh, move st_bx)
+                return 0i64
+            }
+            if slot == menu_slot && a1 == wire.HOOK_HUD_2D {
+                st_sl[0u64].menu_hud_draws += 1u32
+                rt_box_put<McutState>(sh, move st_bx)
+                return 0i64
+            }
+            if slot == custom_slot && a1 == wire.HOOK_SCREEN_LIFECYCLE {
+                st_sl[0u64].custom_open_events += 1u32
+                rt_box_put<McutState>(sh, move st_bx)
+                if custom_opens {
+                    let vctx: marrow.VtableCallCtx = lt_mock_vctx(slot, abi_vtable.SVC_ALL_MASK)
+                    let in_s: u64 = RtC.mrt_alloc_zero(1024u64)
+                    let out_s: u64 = RtC.mrt_alloc_zero(1024u64)
+                    defer RtC.mrt_free(in_s)
+                    defer RtC.mrt_free(out_s)
+                    let _ok: bool = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+                        provide { marrow.Ui = marrow.BmodUiLayer(vctx) } {
+                            marrow.Ui.open_local_screen_ex(200u16, 0u32)
+                        }
+                    }
+                }
+                return 0i64
+            }
+        }
+        rt_box_put<McutState>(sh, move st_bx)
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+priv fn mcut_find_node(uh: u64, full_id: str) -> Option<(marrow.Rect, str)> {
+    let bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+    defer rt_box_put<ui.UiContext>(uh, move bx)
+    let sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut bx)
+    let i: u64 = 0u64
+    while i < sl[0u64].nodes.len() {
+        if sl[0u64].nodes[i].id == full_id {
+            return .Some((sl[0u64].nodes[i].bounds, sl[0u64].nodes[i].owner_mod.clone()))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn mcut_click_gui_rect(
+    f_addr: u64,
+    ce: u64,
+    r: marrow.Rect,
+) -> u32 needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock, LoaderDyn } {
+    // uit_init_dual_frame uses 1280x720 at gui_scale 2 (logical 640x360).
+    let cx: f32 = (r.x + r.w * 0.5f32) * 2.0f32
+    let cy: f32 = (r.y + r.h * 0.5f32) * 2.0f32
+    raw_write_f32(f_addr + wire.HF_MOUSE_X, cx)
+    raw_write_f32(f_addr + wire.HF_MOUSE_Y, cy)
+    raw_write_u32(f_addr + wire.HF_MOUSE_BUTTONS, 1u32)
+    uit_push_mouse_btn(ce, 0i32, 1i32)
+    let _in: u32 = rt_dispatch_inner(f_addr, wire.HOOK_INPUT)
+    let h: u32 = rt_dispatch_inner(f_addr, wire.HOOK_HUD_2D)
+    let _e: u32 = rt_dispatch_inner(f_addr, wire.HOOK_FRAME_END)
+    // Release button on the next input/frame so a subsequent click is a fresh edge.
+    raw_write_u32(f_addr + wire.HF_MOUSE_BUTTONS, 0u32)
+    uit_push_mouse_btn(ce, 0i32, 0i32)
+    let _in_up: u32 = rt_dispatch_inner(f_addr, wire.HOOK_INPUT)
+    h
+}
+
+test "mod_config_ui_key_scoping_and_remote_isolation" {
+    // Strict scoping: valid keys stay under <mod_id>.*, reserved/ephemeral/invalid rejected.
+    assert rt_mod_cfg_ui_scoped_key("alpha", "enabled") == .Some(("alpha.enabled", "enabled"))
+    assert rt_mod_cfg_ui_scoped_key("alpha", "alpha.enabled") == .Some(("alpha.enabled", "enabled"))
+    // Attempting to name another mod's key or marrow.* stays strictly inside alpha.*!
+    assert rt_mod_cfg_ui_scoped_key("alpha", "beta.secret") == .Some(("alpha.beta.secret", "beta.secret"))
+    assert rt_mod_cfg_ui_scoped_key("alpha", "marrow.host_sync_call") == .Some(("alpha.marrow.host_sync_call", "marrow.host_sync_call"))
+    assert rt_mod_cfg_ui_scoped_key("marrow", "host_sync_call") is .None
+    assert rt_mod_cfg_ui_scoped_key("", "enabled") is .None
+    assert rt_mod_cfg_ui_scoped_key("../evil", "enabled") is .None
+    assert rt_mod_cfg_ui_scoped_key("alpha", "") is .None
+    assert rt_mod_cfg_ui_scoped_key("alpha", "jei.search") is .None
+    assert rt_mod_cfg_ui_scoped_key("jei", "search") is .None
+    assert rt_mod_cfg_ui_scoped_key("alpha", "__session") is .None
+    assert rt_mod_cfg_ui_scoped_key("alpha", "alpha.__session") is .None
+    assert rt_mod_cfg_ui_scoped_key("alpha", "a..b") is .None
+    assert rt_mod_cfg_ui_scoped_key("alpha", "a=b") is .None
+
+    // Duplicate after scoping ("enabled" and "alpha.enabled") rejected.
+    let dup_sc: content.CfgSchema = content.CfgSchema.new()
+    dup_sc.add(content.CfgField.flag("enabled", true))
+    dup_sc.add(content.CfgField.flag("alpha.enabled", false))
+    assert !rt_mod_cfg_ui_validate_schema_keys("alpha", dup_sc)
+
+    // Remote session: server-scoped and MCS1 overlay-locked keys are skipped,
+    // and server-pushed mods write strictly to remote_cfg_dir (never local config/).
+    provide { std.sys.Host, sys.SysC } {
+        let base: str = path_join(std.sys.temp_dir(), "marrow-mcut-iso-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        let local_cfg: str = path_join(base, "config")
+        let rem_cfg: str = path_join(path_join(path_join(base, ".marrow"), "servers"), "srv1")
+        let _ = try { std.sys.Fs.make_dir_all(local_cfg)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(rem_cfg)? } catch { std.sys.IoError { .. } => () }
+        defer {
+            let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        }
+
+        let b: HostBridge = HostBridge.new()
+        b.game_dir = base.clone()
+        b.mod_cfg.remote_session = true
+        b.mod_cfg.remote_cfg_dir = rem_cfg.clone()
+        let _ = b.mod_cfg.server_mod_ids.insert("pushed")
+        b.mod_cfg.server_overlay.insert("pushed.locked_key", "from_server")
+        b.config.insert("pushed.srv_rate", "2")
+        b.config.insert("other.flag", "keep")
+
+        let sc: content.CfgSchema = content.CfgSchema.for_mod("other") // spoofed schema.mod_id ignored for writes!
+        sc.add(content.CfgField.flag("show_hud", true))
+        sc.add(content.CfgField.text("locked_key", "local"))
+        sc.add(content.CfgField.int("srv_rate", 1i64, 10i64, 2i64).server())
+        sc.add(content.CfgField.text("other.flag", "pwned"))
+        sc.add(content.CfgField.text("jei.search", "pwned"))
+
+        let store: content.CfgStore = rt_mod_cfg_ui_load_store(b, "pushed", sc)
+        assert store.get_str(sc, "locked_key") == .Some("from_server")
+        assert content.CfgStore.set_str(mut store, sc, "show_hud", "false")
+        assert content.CfgStore.set_str(mut store, sc, "locked_key", "override")
+        assert content.CfgStore.set_str(mut store, sc, "srv_rate", "9")
+
+        let written: u32 = rt_mod_cfg_ui_commit(mut b, "pushed", sc, store, 10_000_000_000u64)
+        // Only pushed.show_hud and pushed.other.flag are writable.
+        assert written == 2u32
+        assert b.config.lookup("pushed.show_hud") == .Some("false")
+        assert b.config.lookup("pushed.other.flag") == .Some("pwned")
+        assert b.config.lookup("other.flag") == .Some("keep")
+        assert b.config.lookup("pushed.srv_rate") == .Some("2")
+        assert b.config.lookup("pushed.locked_key") is .None
+        assert b.config.lookup("jei.search") is .None
+
+        let local_file: str = path_join(local_cfg, "pushed.bcfg")
+        let rem_file: str = path_join(rem_cfg, "pushed.bcfg")
+        let has_local: bool = try { std.sys.Fs.exists(local_file)? } catch { std.sys.IoError { .. } => true }
+        let has_rem: bool = try { std.sys.Fs.exists(rem_file)? } catch { std.sys.IoError { .. } => false }
+        assert !has_local
+        assert has_rem
+    }
+}
+
+test "mod_config_ui_open_draw_save_reload_escape_trap_and_custom_screen" {
+    provide { std.sys.Host, sys.SysC, RtC } {
+        let base: str = path_join(std.sys.temp_dir(), "marrow-mcut-e2e-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        let _ = try { std.sys.Fs.make_dir_all(base)? } catch { std.sys.IoError { .. } => () }
+        defer {
+            let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        }
+
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc_ring: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc_ring)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+
+        uit_init_dual_frame(f_addr, ce, se, cc, sc_ring, dg)
+        raw_write_u32(f_addr + wire.HF_MC_SCREEN_OPEN, 1u32 | RT_MC_SCREEN_MARROW)
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", base) == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+
+        let menu_slot: u32 = BUILTIN_MOD_COUNT + 1u32
+        let cfg_slot: u32 = BUILTIN_MOD_COUNT + 2u32
+        let custom_slot: u32 = BUILTIN_MOD_COUNT + 3u32
+        RtC.mrt_slot_caps_set(menu_slot, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        // Zero UI/Input/Assets/Save caps on fast_trading (Core only)!
+        RtC.mrt_slot_caps_set(cfg_slot, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(custom_slot, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(menu_slot, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(cfg_slot, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(custom_slot, 0u64, 0u32)
+
+        // Build normal, >16 KiB large, and hostile schemas.
+        let norm_sc: content.CfgSchema = content.CfgSchema.new()
+        norm_sc.add(content.CfgField.flag("enabled", true))
+        norm_sc.add(content.CfgField.int("delay", 0i64, 20i64, 2i64))
+        let .Ok { value: norm_bytes } = content.encode_cfg_schema(norm_sc) else { assert false; return }
+
+        let large_sc: content.CfgSchema = content.CfgSchema.new()
+        let pad_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+        let pi: u64 = 0u64
+        while pi < 1000u64 { pad_b.push_byte('a'); pi += 1u64 }
+        let pad_s: str = std.text.from_utf8_lossy(pad_b.view_of())
+        let li_k: u64 = 0u64
+        while li_k < 20u64 {
+            large_sc.add(content.CfgField.flag("opt_${li_k}", true).with_tooltip(pad_s))
+            li_k += 1u64
+        }
+        let .Ok { value: large_bytes } = content.encode_cfg_schema(large_sc) else { assert false; return }
+        assert large_bytes.len() > MOD_CFG_UI_INIT_SCHEMA_BYTES
+
+        let host_sc: content.CfgSchema = content.CfgSchema.new()
+        host_sc.add(content.CfgField.text("jei.search", "evil"))
+        let .Ok { value: host_bytes } = content.encode_cfg_schema(host_sc) else { assert false; return }
+
+        let sh: u64 = rt_slot_new_local<McutState>(McutState {
+            menu_slot,
+            cfg_slot,
+            custom_slot,
+            mode: MCUT_MODE_NORMAL,
+            custom_opens: true,
+            schema_calls: 0u32,
+            reload_calls: 0u32,
+            menu_hud_draws: 0u32,
+            custom_open_events: 0u32,
+            last_slot_off: 999u64,
+            schema_bytes: move norm_bytes,
+            large_bytes: move large_bytes,
+            hostile_bytes: move host_bytes,
+        })
+        defer { let _d: bool = rt_slot_try_drop<McutState>(sh) }
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let uh: u64 = ui_handle()
+
+        provide { McutDyn(sh) } {
+            {
+                let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+                uit_mount_named_mod(mut c0, mut b0, menu_slot, "modmenu", wire.HOOK_HUD_2D | wire.HOOK_CLIENT_TICK)
+                uit_mount_named_mod(mut c0, mut b0, cfg_slot, "fast_trading", wire.HOOK_CONFIG_RELOAD)
+                uit_mount_named_mod(mut c0, mut b0, custom_slot, "custom_mod", wire.HOOK_SCREEN_LIFECYCLE)
+                c0.loader.slots[cfg_slot.to_u64()].granted_caps = abi_vtable.SVC_BIT_CORE
+                c0.loader.slots[custom_slot.to_u64()].granted_caps = abi_vtable.SVC_ALL_MASK
+
+                // Probe BMF1 bit 128 via the real loader helper!
+                let sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "fast_trading", caps_mask: 0u64, hooks_mask: wire.HOOK_CONFIG_RELOAD }]
+                apply_slot_run_job_features(mut c0.loader, cfg_slot, 1u32, cfg_slot, sib)
+                assert c0.loader.slots[cfg_slot.to_u64()].has_config_schema
+                b0.mods[menu_slot.to_u64()].id = "modmenu"
+                b0.mods[menu_slot.to_u64()].hooks_mask = wire.HOOK_HUD_2D | wire.HOOK_CLIENT_TICK
+                b0.mods[cfg_slot.to_u64()].id = "fast_trading"
+                b0.mods[cfg_slot.to_u64()].hooks_mask = wire.HOOK_CONFIG_RELOAD
+                b0.mods[custom_slot.to_u64()].id = "custom_mod"
+                b0.mods[custom_slot.to_u64()].hooks_mask = wire.HOOK_SCREEN_LIFECYCLE
+                sync_mod_tables(mut c0, mut b0)
+                b0.mods[cfg_slot.to_u64()].has_config_schema = c0.loader.slots[cfg_slot.to_u64()].has_config_schema
+
+                // Populate MCAT records with has_config_screen: true.
+                let r_ft: manifest.CatalogRecord = manifest.catalog_record_minimal("fast_trading", "Fast Trading", "0.1.0")
+                r_ft.flags = r_ft.flags | manifest.CATALOG_FLAG_HAS_CONFIG
+                b0.screen_meta.mcat.records.push(move r_ft)
+                let r_cu: manifest.CatalogRecord = manifest.catalog_record_minimal("custom_mod", "Custom Mod", "0.1.0")
+                r_cu.flags = r_cu.flags | manifest.CATALOG_FLAG_HAS_CONFIG
+                b0.screen_meta.mcat.records.push(move r_cu)
+                let r_lib: manifest.CatalogRecord = manifest.catalog_record_minimal("helper_lib", "Helper", "0.1.0")
+                b0.screen_meta.mcat.records.push(move r_lib)
+                b0.screen_meta.mcat.config_providers.push(manifest.CatalogConfigProvider {
+                    target_id: "helper_lib",
+                    provider_id: "custom_mod",
+                })
+
+                // Naked rt_builtin_ui_request_open(SCREEN_MOD_CONFIG) is refused.
+                rt_builtin_ui_request_open(mut c0, SCREEN_MOD_CONFIG)
+                assert c0.pending_builtin_screen == 0u16
+
+                // Open modmenu's MarrowScreen (100) and request fast_trading's config screen.
+                b0.active_screen_id = 100u32
+                b0.marrow_screen_open = true
+                b0.marrow_screen_host_acked = true
+                b0.screen_open = true
+                b0.screen_meta.active_screen_owner = menu_slot
+                b0.screen_meta.has_vanilla_parent = true
+                assert rt_resolve_open_mod_config(mut b0, menu_slot, "fast_trading") == marrow.CONFIG_OPEN_OK
+                rt_slot_put<HostBridge>(bh, move b0)
+                rt_slot_put<RuntimeCore>(ch, move c0)
+            }
+            let _ = sbt_drain_close_screen_cmds(cc)
+
+            // 1. Drain pending open_mod_config on HOOK_CLIENT_TICK -> pushes 100, opens 0xFF03.
+            let _t0: u32 = rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK)
+            {
+                let c1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+                assert c1.builtin_screen == SCREEN_MOD_CONFIG
+                assert c1.mod_cfg_ui.is_some()
+                assert b1.active_screen_id == SCREEN_MOD_CONFIG.to_u32()
+                assert b1.screen_meta.stack.len() == 1u64
+                assert b1.screen_meta.stack[0u64].screen_id == 100u16
+                assert b1.screen_meta.last_config_open_status == marrow.CONFIG_OPEN_OK
+                rt_slot_put<HostBridge>(bh, move b1)
+                rt_slot_put<RuntimeCore>(ch, move c1)
+            }
+
+            // 2. Render HOOK_HUD_2D -> modmenu stays isolated, real kit_vanilla nodes appear under owner_mod="marrow".
+            let _h0: u32 = rt_dispatch_inner(f_addr, wire.HOOK_HUD_2D)
+            let _e0: u32 = rt_dispatch_inner(f_addr, wire.HOOK_FRAME_END)
+            {
+                let st: McutState = rt_slot_take<McutState>(sh)
+                assert st.menu_hud_draws == 0u32
+                assert st.schema_calls == 1u32
+                assert st.last_slot_off == 0u64
+                rt_slot_put<McutState>(sh, move st)
+            }
+            let .Some((en_rect, en_owner)) = mcut_find_node(uh, "mod:marrow/marrow.cfg.fast_trading.field.enabled") else {
+                assert false; return
+            }
+            assert en_owner == "marrow"
+            let .Some((done_rect, done_owner)) = mcut_find_node(uh, "mod:marrow/marrow.cfg.fast_trading.done") else {
+                assert false; return
+            }
+            assert done_owner == "marrow"
+
+            // 3. Toggle `enabled` (true -> false) and click `Done`.
+            let gen_before: u32 = raw_read_u32(f_addr + wire.HF_CFG_GENERATION)
+            let _ht: u32 = mcut_click_gui_rect(f_addr, ce, en_rect)
+            let _hr: u32 = rt_dispatch_inner(f_addr, wire.HOOK_HUD_2D)
+            let _er: u32 = rt_dispatch_inner(f_addr, wire.HOOK_FRAME_END)
+            let hd: u32 = mcut_click_gui_rect(f_addr, ce, done_rect)
+
+            // Popped back to modmenu (100): cursor stays ungrabbed, no CMD_OPEN_SCREEN(0),
+            // config saved + flushed to disk, HF_CFG_GENERATION bumped, HOOK_CONFIG_RELOAD fired!
+            assert (hd & wire.OUT_GRAB_CURSOR) == 0u32
+            assert (hd & wire.OUT_UNGRAB_CURSOR) != 0u32
+            assert sbt_drain_close_screen_cmds(cc) == 0u32
+            assert raw_read_u32(f_addr + wire.HF_CFG_GENERATION) == gen_before + 1u32
+            {
+                let c2: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+                assert c2.builtin_screen == 0u16
+                assert c2.mod_cfg_ui is .None
+                assert b2.active_screen_id == 100u32
+                assert b2.screen_meta.stack.is_empty()
+                assert b2.config.lookup("fast_trading.enabled") == .Some("false")
+                assert b2.config.lookup("fast_trading.delay") == .Some("2")
+                rt_slot_put<HostBridge>(bh, move b2)
+                rt_slot_put<RuntimeCore>(ch, move c2)
+            }
+            {
+                let st: McutState = rt_slot_take<McutState>(sh)
+                assert st.reload_calls == 1u32
+                rt_slot_put<McutState>(sh, move st)
+            }
+            let bcfg_path: str = path_join(path_join(base, "config"), "fast_trading.bcfg")
+            let bcfg_txt: str = try { std.sys.Fs.read_text(bcfg_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+            assert bcfg_txt.contains("enabled") && bcfg_txt.contains("false")
+
+            // 4. Re-open, toggle enabled, then press Escape -> discards draft and pops back to 100.
+            {
+                let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+                assert rt_resolve_open_mod_config(mut b3, menu_slot, "fast_trading") == marrow.CONFIG_OPEN_OK
+                rt_slot_put<HostBridge>(bh, move b3)
+            }
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK)
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_HUD_2D)
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_FRAME_END)
+            let _ = mcut_click_gui_rect(f_addr, ce, en_rect)
+            {
+                let c3: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                let esc_fl: u32 = rt_finish_escape_press(mut c3, true, 0u32, true)
+                assert (esc_fl & wire.OUT_CANCEL_EVENT) != 0u32
+                assert (esc_fl & wire.OUT_UNGRAB_CURSOR) != 0u32
+                assert c3.builtin_screen == 0u16 && c3.mod_cfg_ui is .None
+                rt_slot_put<RuntimeCore>(ch, move c3)
+            }
+            {
+                let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+                assert b3.active_screen_id == 100u32
+                assert b3.config.lookup("fast_trading.enabled") == .Some("false")
+                rt_slot_put<HostBridge>(bh, move b3)
+                let st: McutState = rt_slot_take<McutState>(sh)
+                assert st.reload_calls == 1u32
+                rt_slot_put<McutState>(sh, move st)
+            }
+
+            // 5. Large schema (>16 KiB) retries after SVC_ERR_TOO_SMALL and opens cleanly;
+            //    disabling the target mod while open closes/pops back to 100.
+            {
+                let st: McutState = rt_slot_take<McutState>(sh)
+                st.mode = MCUT_MODE_LARGE
+                st.schema_calls = 0u32
+                rt_slot_put<McutState>(sh, move st)
+                let b4: HostBridge = rt_slot_take<HostBridge>(bh)
+                assert rt_resolve_open_mod_config(mut b4, menu_slot, "fast_trading") == marrow.CONFIG_OPEN_OK
+                rt_slot_put<HostBridge>(bh, move b4)
+            }
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK)
+            {
+                let st: McutState = rt_slot_take<McutState>(sh)
+                assert st.schema_calls == 2u32
+                rt_slot_put<McutState>(sh, move st)
+                let c4: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                assert c4.builtin_screen == SCREEN_MOD_CONFIG
+                c4.loader.slots[cfg_slot.to_u64()].enabled = false
+                rt_builtin_ui_sync_from_bridge(mut c4, f_addr)
+                assert c4.builtin_screen == 0u16 && c4.mod_cfg_ui is .None
+                c4.loader.slots[cfg_slot.to_u64()].enabled = true
+                rt_slot_put<RuntimeCore>(ch, move c4)
+                let b4: HostBridge = rt_slot_take<HostBridge>(bh)
+                assert b4.active_screen_id == 100u32
+                rt_slot_put<HostBridge>(bh, move b4)
+            }
+
+            // 6. Hostile key (jei.search), malformed bytes, and trapping config_schema() all fail closed.
+            let bad_modes: [u32; 3] = [MCUT_MODE_HOSTILE_KEY, MCUT_MODE_BAD_BYTES, MCUT_MODE_TRAP]
+            let bmi: u64 = 0u64
+            while bmi < 3u64 {
+                {
+                    let st: McutState = rt_slot_take<McutState>(sh)
+                    st.mode = bad_modes[bmi]
+                    rt_slot_put<McutState>(sh, move st)
+                    let b5: HostBridge = rt_slot_take<HostBridge>(bh)
+                    assert rt_resolve_open_mod_config(mut b5, menu_slot, "fast_trading") == marrow.CONFIG_OPEN_OK
+                    rt_slot_put<HostBridge>(bh, move b5)
+                }
+                let _ = rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK)
+                {
+                    let c5: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                    let b5: HostBridge = rt_slot_take<HostBridge>(bh)
+                    assert c5.builtin_screen == 0u16 && c5.mod_cfg_ui is .None
+                    assert b5.active_screen_id == 100u32
+                    assert b5.screen_meta.last_config_open_status == marrow.CONFIG_OPEN_FAILED_OR_TRAPPED
+                    if bad_modes[bmi] == MCUT_MODE_TRAP {
+                        assert c5.loader.slots[cfg_slot.to_u64()].trap_count == 1u32
+                    }
+                    rt_slot_put<HostBridge>(bh, move b5)
+                    rt_slot_put<RuntimeCore>(ch, move c5)
+                }
+                bmi += 1u64
+            }
+
+            // 7. Existing custom SCREEN_EVENT_OPEN_CONFIG mod still opens its own screen (200).
+            {
+                let b6: HostBridge = rt_slot_take<HostBridge>(bh)
+                assert rt_resolve_open_mod_config(mut b6, menu_slot, "custom_mod") == marrow.CONFIG_OPEN_OK
+                rt_slot_put<HostBridge>(bh, move b6)
+            }
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK)
+            {
+                let c6: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                let b6: HostBridge = rt_slot_take<HostBridge>(bh)
+                assert c6.builtin_screen == 0u16
+                assert b6.active_screen_id == 200u32
+                assert b6.screen_meta.last_config_open_status == marrow.CONFIG_OPEN_OK
+                assert rtw_pop_local_screen_stack(mut b6)
+                // Now also enable has_config_schema on custom_mod and make it ignore OPEN_CONFIG:
+                // - for helper_lib (provides_config_for), must NOT open custom_mod's own schema!
+                c6.loader.slots[custom_slot.to_u64()].has_config_schema = true
+                b6.mods[custom_slot.to_u64()].has_config_schema = true
+                assert rt_resolve_open_mod_config(mut b6, menu_slot, "helper_lib") == marrow.CONFIG_OPEN_OK
+                rt_slot_put<HostBridge>(bh, move b6)
+                rt_slot_put<RuntimeCore>(ch, move c6)
+                let st: McutState = rt_slot_take<McutState>(sh)
+                st.mode = MCUT_MODE_NORMAL
+                st.custom_opens = false
+                rt_slot_put<McutState>(sh, move st)
+            }
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK)
+            {
+                let c7: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                let b7: HostBridge = rt_slot_take<HostBridge>(bh)
+                assert c7.builtin_screen == 0u16
+                assert b7.active_screen_id == 100u32
+                assert b7.screen_meta.last_config_open_status == marrow.CONFIG_OPEN_FAILED_OR_TRAPPED
+                // - for custom_mod itself, ignoring OPEN_CONFIG opens its generated 0xFF03 screen!
+                assert rt_resolve_open_mod_config(mut b7, menu_slot, "custom_mod") == marrow.CONFIG_OPEN_OK
+                rt_slot_put<HostBridge>(bh, move b7)
+                rt_slot_put<RuntimeCore>(ch, move c7)
+            }
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK)
+            {
+                let c8: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                assert c8.builtin_screen == SCREEN_MOD_CONFIG
+                rt_slot_put<RuntimeCore>(ch, move c8)
+            }
+
+            // 8. External host close (e.g. DeathScreen clears HF_MC_SCREEN_OPEN) clears 0xFF03 cleanly.
+            raw_write_u32(f_addr + wire.HF_MC_SCREEN_OPEN, 0u32)
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_HUD_2D)
+            {
+                let c9: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                assert c9.builtin_screen == 0u16 && c9.mod_cfg_ui is .None
+                rt_slot_put<RuntimeCore>(ch, move c9)
+            }
+        }
+    }
+}

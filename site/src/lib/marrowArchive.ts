@@ -2026,9 +2026,9 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
           configScreenLine
         );
       }
-      if (!caps.includes("Hud") || !hooks.includes("ScreenLifecycle")) {
+      if (providesConfigFor.length > 0 && (!caps.includes("Hud") || !hooks.includes("ScreenLifecycle"))) {
         throw new ParseError(
-          `has_config_screen / provides_config_for requires .Hud in caps and .ScreenLifecycle in hooks at line ${configScreenLine}`,
+          `provides_config_for requires .Hud in caps and .ScreenLifecycle in hooks at line ${configScreenLine}`,
           configScreenLine
         );
       }

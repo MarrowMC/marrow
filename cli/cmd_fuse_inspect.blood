@@ -840,13 +840,22 @@ priv fn fuse_dir_has_blockstates(mod_dir: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn fuse_mod_expects_mcnt(mod_dir: str) -> bool needs { std.sys.Fs } {
+    if fuse_dir_has_blockstates(mod_dir) {
+        return true
+    }
     if fs_read_text(pjoin(mod_dir, "package.blood")) is .Some(psrc) {
         let parsed: ParsedPkg = parse_package_blood(psrc)
         if str_vec_contains(parsed.deps, "content") {
+            // Mods depending on `content` solely for `config_schema()` (no content exporter or blockstates) emit no MCNT.
+            if fuse_cfg_schema_scan_mod_dir(mod_dir, parsed.name, parsed.name).is_some()
+                && fuse_cex_scan_mod_dir(mod_dir, parsed.name, parsed.name).is_none()
+            {
+                return false
+            }
             return true
         }
     }
-    fuse_dir_has_blockstates(mod_dir)
+    false
 }
 
 priv fn fuse_detect_missing_mcnt_warnings(
@@ -1321,6 +1330,16 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
     let solved: manifest.ResolvedPackV2 = match manifest.solve_pack_v2_with_external_deps(mods, mc_ver, allowed_caps, extra.allow_external_deps) {
         .Ok { value } => move value,
         .Err { error } => return empty_fuse_run_err("pack solve failed: ${manifest.format_solve_error(error)}"),
+    }
+    let cfg_chk_i: u64 = 0u64
+    while cfg_chk_i < solved.order.len() {
+        let orig_idx: u64 = solved.order[cfg_chk_i].to_u64()
+        if orig_idx < mods.len() && orig_idx < mod_dirs.len() && mods[orig_idx].has_config_screen {
+            if verify_mod_config_screen(mod_dirs[orig_idx], mods[orig_idx]) is .Err { error } {
+                return empty_fuse_run_err(error)
+            }
+        }
+        cfg_chk_i += 1u64
     }
     let solve_ns: u64 = std.sys.Clock.now() - t_solve0
 
@@ -7034,6 +7053,274 @@ priv fn fuse_cex_scan_mod_dir(
     best
 }
 
+priv struct FuseConfigSchemaHit {
+    /// Blood namespace declared by the file containing `config_schema`.
+    pub file_ns: str
+    /// Unqualified function name (`"config_schema"`).
+    pub fn_name: str
+}
+
+priv struct FuseConfigSchemaSpec {
+    /// Zero-based fused pack slot offset matching `SECT_MOD_TABLE` and `bmod_slot_features`.
+    pub slot_off: u64
+    /// Resolved manifest mod identifier.
+    pub mod_id: str
+    /// Blood namespace containing `config_schema`.
+    pub file_ns: str
+    /// Unqualified function name (`"config_schema"`).
+    pub fn_name: str
+}
+
+// Matches a strictly pure top-level `pub fn config_schema() -> content.CfgSchema {`
+// (or unqualified `-> CfgSchema {`), rejecting generics, parameters, `needs`, and `fails`.
+priv fn fuse_cfg_schema_match_pub_fn(src: str, start: u64, file_ns: str) -> Option<FuseConfigSchemaHit> {
+    let n: u64 = src.len()
+    let cur: u64 = start
+    pkg_skip_trivia(src, mut cur)
+    if cur >= n || !fuse_cex_is_ident_start(src.byte(cur)) {
+        return .None
+    }
+    if pkg_read_ident(src, mut cur) != "fn" {
+        return .None
+    }
+    pkg_skip_trivia(src, mut cur)
+    if cur >= n || !fuse_cex_is_ident_start(src.byte(cur)) {
+        return .None
+    }
+    let fname: str = pkg_read_ident(src, mut cur)
+    if fname != "config_schema" {
+        return .None
+    }
+    pkg_skip_trivia(src, mut cur)
+    if cur >= n || src.byte(cur) != '(' {
+        return .None
+    }
+    cur += 1u64
+    pkg_skip_trivia(src, mut cur)
+    if cur >= n || src.byte(cur) != ')' {
+        return .None
+    }
+    cur += 1u64
+    pkg_skip_trivia(src, mut cur)
+    if cur + 1u64 >= n || src.byte(cur) != '-' || src.byte(cur + 1u64) != '>' {
+        return .None
+    }
+    cur += 2u64
+    pkg_skip_trivia(src, mut cur)
+    if cur >= n || !fuse_cex_is_ident_start(src.byte(cur)) {
+        return .None
+    }
+    let rty: str = pkg_read_ident(src, mut cur)
+    if rty == "content" {
+        pkg_skip_trivia(src, mut cur)
+        if cur >= n || src.byte(cur) != '.' {
+            return .None
+        }
+        cur += 1u64
+        pkg_skip_trivia(src, mut cur)
+        if cur >= n || !fuse_cex_is_ident_start(src.byte(cur)) {
+            return .None
+        }
+        rty = pkg_read_ident(src, mut cur)
+    }
+    if rty != "CfgSchema" {
+        return .None
+    }
+    pkg_skip_trivia(src, mut cur)
+    if cur >= n || src.byte(cur) != '{' {
+        return .None
+    }
+    .Some(FuseConfigSchemaHit {
+        file_ns: file_ns.clone()
+        fn_name: move fname
+    })
+}
+
+priv fn fuse_cfg_schema_scan_source(src: str, mod_id: str, pkg_name: str) -> Option<FuseConfigSchemaHit> {
+    let clean: str = strip_utf8_bom(src)
+    let n: u64 = clean.len()
+    let mod_slug: str = sanitize_ident(mod_id)
+    let file_ns: str = if pkg_name.len() > 0u64 { pkg_name.clone() } else { mod_slug }
+    let depth: u32 = 0u32
+    let pos: u64 = 0u64
+    while pos < n {
+        pkg_skip_trivia(clean, mut pos)
+        if pos >= n {
+            break
+        }
+        let c: u8 = clean.byte(pos)
+        if c == '"' {
+            fuse_cex_skip_str_or_block(clean, mut pos)
+        } else if c == '\'' {
+            fuse_cex_skip_char_lit(clean, mut pos)
+        } else if c == '{' {
+            depth += 1u32
+            pos += 1u64
+        } else if c == '}' {
+            if depth > 0u32 {
+                depth -= 1u32
+            }
+            pos += 1u64
+        } else if fuse_cex_is_ident_start(c) {
+            let tok: str = pkg_read_ident(clean, mut pos)
+            if tok == "r" && pos < n && (clean.byte(pos) == '"' || clean.byte(pos) == '#') {
+                let _ = fuse_cex_skip_raw_str(clean, mut pos)
+            } else if depth == 0u32 && tok == "namespace" {
+                let parsed_ns: str = fuse_cex_read_dotted_ns(clean, pos)
+                if parsed_ns.len() > 0u64 {
+                    file_ns = move parsed_ns
+                }
+            } else if depth == 0u32 && tok == "pub" {
+                if fuse_cfg_schema_match_pub_fn(clean, pos, file_ns) is .Some(hit) {
+                    return .Some(move hit)
+                }
+            }
+        } else if c >= '0' && c <= '9' {
+            while pos < n && stage_is_ident_char(clean.byte(pos)) {
+                pos += 1u64
+            }
+        } else {
+            pos += 1u64
+        }
+    }
+    .None
+}
+
+priv fn fuse_cfg_schema_scan_mod_dir(
+    mod_dir: str,
+    mod_id: str,
+    pkg_name: str,
+) -> Option<FuseConfigSchemaHit> needs { std.sys.Fs } {
+    if !fs_is_dir(mod_dir) {
+        return .None
+    }
+    let unloaded: Vec<str> = match fs_read_text(pjoin(mod_dir, "package.blood")) {
+        .Some(psrc) => fuse_cex_parse_unloaded(psrc),
+        .None => Vec.new<str>(),
+    }
+    let files: Vec<str> = Vec.new<str>()
+    collect_files_rec(mod_dir, "", mut files)
+    files.sort()
+    let inner_pkg_prefixes: Vec<str> = Vec.new<str>()
+    let pi: u64 = 0u64
+    while pi < files.len() {
+        let prel: str = doc_normalize_path(files[pi])
+        if prel != "package.blood" && prel.ends_with("/package.blood") {
+            let pdir: str = pparent(prel)
+            if pdir.len() > 0u64 {
+                inner_pkg_prefixes.push("${pdir}/")
+            }
+        }
+        pi += 1u64
+    }
+    let i: u64 = 0u64
+    while i < files.len() {
+        let rel: str = doc_normalize_path(files[i])
+        let base: str = pbase(rel)
+        let in_inner_pkg: bool = false
+        let ii: u64 = 0u64
+        while ii < inner_pkg_prefixes.len() {
+            if rel.starts_with(inner_pkg_prefixes[ii]) {
+                in_inner_pkg = true
+                break
+            }
+            ii += 1u64
+        }
+        let skip: bool = !rel.ends_with(".blood")
+            || rel == "package.blood"
+            || rel == "marrow.blood"
+            || base == "package.blood"
+            || in_inner_pkg
+            || is_excluded_build_dir_rel(rel)
+            || is_sdk_test_file(rel)
+            || fuse_cex_is_unloaded_rel(rel, unloaded)
+        if !skip {
+            if fs_read_text(pjoin(mod_dir, files[i])) is .Some(src) {
+                if fuse_cfg_schema_scan_source(src, mod_id, pkg_name) is .Some(hit) {
+                    return .Some(move hit)
+                }
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Emits `fused_pack/config_schema_export.blood` backing `wire.BMOD_OP_CONFIG_SCHEMA` (`14`).
+/// Mod `config_schema()` functions run inside the needs-free `bmod_run_config_schema`
+/// and are never executed during `marrow fuse` or `marrow pack` (only on demand at runtime
+/// when the player opens that mod's settings screen).
+priv fn gen_fused_config_schema_export_source(specs: Vec<FuseConfigSchemaSpec>) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("// Generated by marrow fuse --compile for BMOD_OP_CONFIG_SCHEMA (14).\n")
+    b.push_str("namespace fused_pack\n\n")
+    b.push_str("priv struct BmodCfgSchemaOut {\n")
+    b.push_str("    pub kind: u32\n")
+    b.push_str("    pub err_code: u32\n")
+    b.push_str("    pub bytes: Vec<u8>\n")
+    b.push_str("}\n\n")
+    b.push_str("// Intentionally needs-free so mod config_schema() functions stay strictly pure.\n")
+    b.push_str("priv fn bmod_run_config_schema(slot_off: u64) -> BmodCfgSchemaOut {\n")
+    b.push_str("    match slot_off {\n")
+    let i: u64 = 0u64
+    while i < specs.len() {
+        b.push_str("        ")
+        b.push_u64(specs[i].slot_off)
+        b.push_str("u64 => {\n")
+        b.push_str("            let cfg_sc_")
+        b.push_u64(i)
+        b.push_str(": content.CfgSchema = ")
+        b.push_str(specs[i].file_ns)
+        b.push_str(".")
+        b.push_str(specs[i].fn_name)
+        b.push_str("()\n")
+        b.push_str("            match content.encode_cfg_schema(cfg_sc_")
+        b.push_u64(i)
+        b.push_str(") {\n")
+        b.push_str("                .Ok { value } => BmodCfgSchemaOut { kind: 1u32, err_code: 0u32, bytes: move value },\n")
+        b.push_str("                .Err { .. } => BmodCfgSchemaOut { kind: 0u32, err_code: 1u32, bytes: Vec.new<u8>() },\n")
+        b.push_str("            }\n")
+        b.push_str("        },\n")
+        i += 1u64
+    }
+    b.push_str("        _ => BmodCfgSchemaOut { kind: 0u32, err_code: 0u32, bytes: Vec.new<u8>() },\n")
+    b.push_str("    }\n")
+    b.push_str("}\n\n")
+    b.push_str("priv fn bmod_export_config_schema(desc_ptr: u64, slot_off: u64) -> i64 needs { BmodC } {\n")
+    b.push_str("    if desc_ptr == 0u64 || desc_ptr > 0xFFFF_FFFF_FFFF_FFDFu64 {\n")
+    b.push_str("        return BMOD_ERR_BAD_ARG.to_i64()\n")
+    b.push_str("    }\n")
+    b.push_str("    let hdr: [u8; 16] = [0u8; 16]\n")
+    b.push_str("    BmodC.mbmod_mem_read(desc_ptr, mut hdr)\n")
+    b.push_str("    let out_ptr: u64 = wire.get_u64_le(hdr, 0u64)\n")
+    b.push_str("    let out_cap: u64 = wire.get_u64_le(hdr, 8u64)\n")
+    b.push_str("    let out: BmodCfgSchemaOut = bmod_run_config_schema(slot_off)\n")
+    b.push_str("    let olen: u64 = out.bytes.len()\n")
+    b.push_str("    let tail: [u8; 16] = [0u8; 16]\n")
+    b.push_str("    wire.put_u64_le(mut tail, 0u64, olen)\n")
+    b.push_str("    wire.put_u32_le(mut tail, 8u64, out.kind)\n")
+    b.push_str("    wire.put_u32_le(mut tail, 12u64, out.err_code)\n")
+    b.push_str("    BmodC.mbmod_mem_write(desc_ptr + 16u64, tail)\n")
+    b.push_str("    if out.kind == 0u32 {\n")
+    b.push_str("        if out.err_code == 0u32 {\n")
+    b.push_str("            return BMOD_ERR_BAD_ARG.to_i64()\n")
+    b.push_str("        }\n")
+    b.push_str("        return -10i64\n")
+    b.push_str("    }\n")
+    b.push_str("    if olen > out_cap || olen > 0x7FFF_FFFF_FFFF_FFFFu64 {\n")
+    b.push_str("        return BMOD_ERR_TOO_SMALL.to_i64()\n")
+    b.push_str("    }\n")
+    b.push_str("    if olen > 0u64 {\n")
+    b.push_str("        if out_ptr == 0u64 || out_ptr > 0xFFFF_FFFF_FFFF_FFFFu64 - olen {\n")
+    b.push_str("            return BMOD_ERR_BAD_ARG.to_i64()\n")
+    b.push_str("        }\n")
+    b.push_str("        BmodC.mbmod_mem_write(out_ptr, out.bytes.view_of())\n")
+    b.push_str("    }\n")
+    b.push_str("    olen.to_i64()\n")
+    b.push_str("}\n")
+    bytes_to_str_lossy(b)
+}
+
 // Standalone exporter codegen used by `marrow export-content` (cli/cmd_export_content.blood);
 // `marrow fuse --compile` exports directly from `fused_pack` via `BMOD_OP_EXPORT_CONTENT`.
 priv fn gen_content_exporter_package(builders: Vec<FuseContentBuilderSpec>) -> str {
@@ -8637,8 +8924,55 @@ priv fn emit_and_build_fused_bmod(
     }
     all_members.push("fused_pack")
 
-    let pkg_src: str = gen_fused_pack_package(mod_pkg_names, has_registrar)
-    let shim_src: str = match manifest.emit_fused_bmod_shim_with_content_export("fused_pack", pack_id, mods, order, mod_namespaces, want_export) {
+    // Statically discover pure `pub fn config_schema() -> content.CfgSchema` for mods
+    // declaring `has_config_screen: true`. Compiled into `fused_pack` for on-demand
+    // runtime query (BMOD_OP_CONFIG_SCHEMA = 14); never executed at fuse time, so it
+    // also works cleanly under `--no-export-content`.
+    let slot_off_by_orig: Vec<u64> = Vec.filled<u64>(mods.len(), std.u64.MAX)
+    let seen_ord: Vec<bool> = Vec.filled<bool>(mods.len(), false)
+    let next_slot_off: u64 = 0u64
+    let oi_cs: u64 = 0u64
+    while oi_cs < order.len() {
+        let oidx: u64 = order[oi_cs].to_u64()
+        if oidx < mods.len() && !seen_ord[oidx] {
+            seen_ord[oidx] = true
+            slot_off_by_orig[oidx] = next_slot_off
+            next_slot_off += 1u64
+        }
+        oi_cs += 1u64
+    }
+    let cfg_schema_mods: Vec<bool> = Vec.filled<bool>(mods.len(), false)
+    let cfg_schema_specs: Vec<FuseConfigSchemaSpec> = Vec.new<FuseConfigSchemaSpec>()
+    let csi: u64 = 0u64
+    while csi < staged.mods.len() {
+        if csi < stage_mod_orig_idx.len() {
+            let orig_idx: u64 = stage_mod_orig_idx[csi]
+            if orig_idx < mods.len()
+                && mods[orig_idx].has_config_screen
+                && !(mods[orig_idx].side is manifest.Side.Server)
+                && slot_off_by_orig[orig_idx] != std.u64.MAX
+                && manifest.is_valid_mcfg_mod_id(mods[orig_idx].id)
+            {
+                let mid: str = mods[orig_idx].id.clone()
+                let pname: str = staged.mods[csi].pkg_name.clone()
+                let sdir: str = staged.mods[csi].staged_dir.clone()
+                if fuse_cfg_schema_scan_mod_dir(sdir, mid, pname) is .Some(hit) {
+                    cfg_schema_mods[orig_idx] = true
+                    cfg_schema_specs.push(FuseConfigSchemaSpec {
+                        slot_off: slot_off_by_orig[orig_idx]
+                        mod_id: move mid
+                        file_ns: move hit.file_ns
+                        fn_name: move hit.fn_name
+                    })
+                }
+            }
+        }
+        csi += 1u64
+    }
+    let want_cfg_schema: bool = cfg_schema_specs.len() > 0u64
+
+    let pkg_src: str = gen_fused_pack_package(mod_pkg_names, has_registrar || want_cfg_schema)
+    let shim_src: str = match manifest.emit_fused_bmod_shim_with_exports("fused_pack", pack_id, mods, order, mod_namespaces, want_export, cfg_schema_mods.view_of()) {
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
@@ -8656,6 +8990,12 @@ priv fn emit_and_build_fused_bmod(
         let exp_src: str = gen_fused_content_export_source(builders)
         if !fs_write_text(pjoin_os(pkg_dir, "content_export.blood"), exp_src) {
             return .Err("failed to emit fused content export source under '${pkg_dir}'")
+        }
+    }
+    if want_cfg_schema {
+        let cs_src: str = gen_fused_config_schema_export_source(cfg_schema_specs)
+        if !fs_write_text(pjoin_os(pkg_dir, "config_schema_export.blood"), cs_src) {
+            return .Err("failed to emit fused config schema export source under '${pkg_dir}'")
         }
     }
 
@@ -9460,6 +9800,8 @@ priv fn compile_mods_to_bmod_with_opts(
             return .Err("mod '${mods[orig_idx].id}' declares hooks but is missing package.blood in '${mdir}'")
         } else if mods[orig_idx].has_jobs || mods[orig_idx].terrain_preview || mods[orig_idx].has_services {
             return .Err("mod '${mods[orig_idx].id}' declares worker or service entrypoints but is missing package.blood in '${mdir}'")
+        } else if mods[orig_idx].has_config_screen {
+            return .Err("mod '${mods[orig_idx].id}' declares has_config_screen: true but is missing package.blood in '${mdir}'")
         }
         oi += 1u64
     }

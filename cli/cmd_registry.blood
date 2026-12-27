@@ -3434,6 +3434,11 @@ priv fn pack_mod_layers_with_exports(
     if validate_declared_data_packs_in_dir(mod_dir, man.data_packs.view_of(), true) is .Err { error } {
         return .Err(move error)
     }
+    if man.kind is manifest.PkgKind.Mod && man.has_config_screen {
+        if verify_mod_config_screen(mod_dir, man) is .Err { error } {
+            return .Err(move error)
+        }
+    }
 
     let all: Vec<str> = Vec.new<str>()
     collect_files_rec(mod_dir, "", mut all)

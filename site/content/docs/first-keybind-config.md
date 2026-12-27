@@ -242,9 +242,46 @@ Mod {
 - **Bounds and side:** Up to `256` entries per mod (`4096` total across a fused pack). Non-empty `keybinds` is rejected on `side: .Server`; `keybinds: []` is allowed. Duplicate IDs and `key.<ns>.<path>` collisions (such as `ember:a/b` and `ember:a.b`) are rejected.
 - **Merging with `register_content`, `content.mcnt`, and `--merge-clot`:** Disjoint `TBL_KEYBIND` entries merge cleanly, exact-match entries deduplicate to one row, and differing definitions (or duplicate declarations across two mods' manifests) fail the fuse with an error naming the keybind ID and source.
 
-## 2d. Draw a settings screen from CfgSchema {#config-screen}
+## 2d. Settings screen, short constructors, and Save helpers {#config-screen}
 
-Call `kit_vanilla.config_screen` inside `on_hud_2d` (while your mod's local screen is open) to render a complete Minecraft-native settings screen directly from your `content.CfgSchema` and `content.CfgStore`. Add `Dep { name: "kit_vanilla", caps: [] }` to `package.blood` and include `.Hud`, `.Input`, and `.Assets` in `marrow.blood` `caps` (or call `kit_vanilla.config_screen_literal` when your mod omits `.Assets` and uses literal strings only).
+Use the short `content.CfgField` constructors instead of filling all 11 struct fields by hand: `CfgField.flag(key, default)`, `CfgField.int(key, min, max, default)`, `CfgField.float(key, min, max, default)`, `CfgField.text(key, default)`, and `CfgField.choice(key, choices, default)`. Fields default to `CfgScope.Client`; chain `.server()`, `.common()`, `.client()`, `.with_label(...)`, or `.with_tooltip(...)` as needed. When `CfgSchema.for_mod(mod_id)` (or the loader-opened screen below) sets `mod_id`, empty labels resolve `config.<mod_id>.<key>` and empty comments resolve `config.<mod_id>.<key>.tooltip` (omitted when untranslated so no raw tooltip key pops up).
+
+To load and save every field of a schema over `marrow.Save` without per-field boilerplate:
+
+- `marrow.cfg_load(schema)` reads, validates, and clamps every field from `Save.cfg_get`, writes normalized defaults for missing keys (skipping `__`-prefixed session-only keys and preserving explicit `""` values), and calls `Save.cfg_flush()` when anything was written. Use `marrow.cfg_load_ex(schema, write_defaults, write_server)` to pass `write_server = false` on a remote client.
+- `marrow.cfg_save(schema, store)` writes only valid, changed (or missing) keys via `Save.cfg_set`, flushes when at least one key changed, and returns the count written. Use `marrow.cfg_save_ex(schema, store, false)` on a remote client to skip `CfgScope.Server` fields.
+- `marrow.cfg_read(schema, mod_id)` reads and validates `<mod_id>.<key>` via `marrow.Core.cfg_get_str` without requiring `.Save` in `caps` (never writes to disk).
+
+### Open the screen with no UI code in your mod
+
+Set `has_config_screen: true` in `marrow.blood` (on `side: .Client` or `side: .Both`) and define a pure top-level `pub fn config_schema() -> content.CfgSchema` (no parameters, generics, `needs`, or `fails`). `marrow fuse --compile` discovers it statically (including under `--no-export-content`, without running mod code at build time) and wires it into the compiled `.bmod`. When a player clicks your mod's settings button in a mod list (`Ui.open_mod_config`), Marrow opens the built-in `kit_vanilla.config_screen` modal (`0xFF03`), pushes the mod list onto the screen stack, scopes saves strictly to `<mod_id>.<key>` (locking `CfgScope.Server` fields on remote servers and keeping server-pushed mods in their per-server `.bcfg`), flushes, and fires `on_config_reload`. Your mod needs no `kit_vanilla` dependency, no `.Hud`/`.Input`/`.Assets`/`.Save` capability, and no `.ScreenLifecycle` hook. (If `config.<mod_id>.title` is translated, it is used as the panel title; otherwise the mod's display `name` is used.)
+
+```blood title=fast_trading/lib.blood
+namespace fast_trading
+
+/// Pure settings schema discovered by `marrow fuse --compile`.
+pub fn config_schema() -> content.CfgSchema {
+    let s: content.CfgSchema = content.CfgSchema.new()
+    s.add(content.CfgField.flag("enabled", true))
+    s.add(content.CfgField.int("delay_ticks", 0i64, 20i64, 2i64))
+    s.add(content.CfgField.choice("mode", ["Fast", "Safe"], "Fast"))
+    s.add(content.CfgField.int("max_trades", 1i64, 64i64, 16i64).server())
+    s
+}
+
+/// Reloads validated values after the player clicks Done (no `.Save` cap needed).
+pub fn on_config_reload() needs { marrow.Core } {
+    let sc: content.CfgSchema = config_schema()
+    let store: content.CfgStore = marrow.cfg_read(sc, "fast-trading")
+    let _enabled: bool = store.get_bool(sc, "enabled") ?? true
+}
+```
+
+Existing mods that declare `has_config_screen: true` with `.Hud` and `.ScreenLifecycle` and open their own screen on `SCREEN_EVENT_OPEN_CONFIG` keep working unchanged (and `provides_config_for` still requires `.Hud` and `.ScreenLifecycle`). If a mod also exposes `config_schema()` and subscribes to `.ScreenLifecycle` for another event without opening a screen on `SCREEN_EVENT_OPEN_CONFIG`, the loader opens the generated screen.
+
+### Draw a custom settings screen manually
+
+When you need extra sub-screen rows (such as a HUD position editor) or a custom layout, call `kit_vanilla.config_screen` inside `on_hud_2d` (while your mod's local screen is open). Add `Dep { name: "kit_vanilla", caps: [] }` to `package.blood` and include `.Hud`, `.Input`, and `.Assets` in `marrow.blood` `caps` (or call `kit_vanilla.config_screen_literal` when your mod omits `.Assets` and uses literal strings only).
 
 ```blood title=ember/settings_ui.blood
 namespace ember

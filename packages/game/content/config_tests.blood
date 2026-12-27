@@ -1,0 +1,196 @@
+namespace content
+
+// Tests for `CfgField` short constructors/builders, `CfgSchema.for_mod` default
+// translation keys, and the bounded fail-closed `BCS1` v1 `CfgSchema` codec.
+
+test "cfg_field_short_constructors_builders_and_default_keys" {
+    let sc: CfgSchema = CfgSchema.for_mod("fast_trading")
+    assert sc.mod_id == "fast_trading"
+
+    sc.add(CfgField.flag("enabled", true))
+    sc.add(CfgField.int("delay_ticks", 10i64, 0i64, 99i64).server())
+    sc.add(CfgField.float("scale", 2.0f64, 0.5f64, 0.1f64).common())
+    sc.add(CfgField.text("prefix", "hi").with_label("Prefix").with_tooltip("Shown before name"))
+    let modes: Vec<str> = ["Fast", "Safe", "Off"]
+    sc.add(CfgField.choice("mode", modes, "safe").server().client())
+    sc.add(CfgField.choice("theme", ["Stone", "Slate"], "Slate"))
+
+    assert sc.len() == 6u64
+
+    // flag
+    assert sc.fields[0u64].kind == CfgKind.Bool
+    assert sc.fields[0u64].scope == CfgScope.Client
+    assert sc.fields[0u64].def_str == "true"
+    assert sc.fields[0u64].label == ""
+    assert sc.fields[0u64].comment == ""
+
+    // int: inverted bounds ordered and default clamped
+    assert sc.fields[1u64].kind == CfgKind.Int
+    assert sc.fields[1u64].scope == CfgScope.Server
+    assert sc.fields[1u64].min_i == 0i64 && sc.fields[1u64].max_i == 10i64
+    assert sc.fields[1u64].def_str == "10"
+
+    // float: inverted bounds ordered and default clamped
+    assert sc.fields[2u64].kind == CfgKind.Float
+    assert sc.fields[2u64].scope == CfgScope.Common
+    assert sc.fields[2u64].min_f == 0.5f64 && sc.fields[2u64].max_f == 2.0f64
+    assert sc.fields[2u64].def_str == "0.5"
+
+    // text: custom label and tooltip
+    assert sc.fields[3u64].kind == CfgKind.Str
+    assert sc.fields[3u64].label == "Prefix"
+    assert sc.fields[3u64].comment == "Shown before name"
+    assert sc.fields[3u64].def_str == "hi"
+
+    // choice: case-insensitive default normalized, .server().client() returns to Client
+    assert sc.fields[4u64].kind == CfgKind.Enum
+    assert sc.fields[4u64].scope == CfgScope.Client
+    assert sc.fields[4u64].def_str == "Safe"
+    assert sc.fields[4u64].choices.len() == 3u64
+    assert sc.fields[5u64].def_str == "Slate"
+
+    // NaN default on float falls back to finite lower bound
+    let fnan: CfgField = CfgField.float("alpha", 0.25f64, 1.0f64, std.f64.NAN)
+    assert fnan.def_str == "0.25"
+
+    // normalize helper
+    assert CfgField.normalize(sc.fields[0u64], "YES") == .Some("true")
+    assert CfgField.normalize(sc.fields[0u64], "bogus") is .None
+    assert CfgField.normalize(sc.fields[1u64], "-5") == .Some("0")
+    assert CfgField.normalize(sc.fields[4u64], "OFF") == .Some("Off")
+    assert CfgField.normalize(sc.fields[4u64], "nope") is .None
+
+    // Default translation keys
+    assert CfgField.default_label_key("fast_trading", "enabled") == "config.fast_trading.enabled"
+    assert CfgField.default_tooltip_key("fast_trading", "enabled") == "config.fast_trading.enabled.tooltip"
+    assert CfgField.default_label_key("", "enabled") == "enabled"
+    assert CfgField.default_tooltip_key("", "enabled") == ""
+
+    // Empty comment stays absent from encode_bcfg (no raw translation key leaked as comment)
+    let store: CfgStore = CfgStore.from_schema(sc)
+    let text: str = encode_bcfg(sc, store)
+    assert !text.contains("config.fast_trading.enabled.tooltip")
+    assert text.contains("# Shown before name")
+
+    // set_mod_id updates CfgSchema.new()
+    let sc2: CfgSchema = CfgSchema.new()
+    assert sc2.mod_id == ""
+    CfgSchema.set_mod_id(mut sc2, "gravestones")
+    assert sc2.mod_id == "gravestones"
+}
+
+test "cfg_schema_bcs1_round_trip_and_fail_closed_validation" {
+    let sc: CfgSchema = CfgSchema.for_mod("ember")
+    sc.add(CfgField.flag("show_hud", true))
+    sc.add(CfgField.int("kiln_speed", -10i64, 100i64, 4i64).server().with_label("Kiln Speed").with_tooltip("Rate"))
+    sc.add(CfgField.float("opacity", 0.0f64, 1.0f64, 0.75f64).common())
+    sc.add(CfgField.text("note", ""))
+    sc.add(CfgField.choice("theme", ["Stone", "Slate", "Obsidian"], "Slate"))
+
+    let .Ok { value: raw } = encode_cfg_schema(sc) else { assert false; return }
+    assert raw.len() >= CFG_SCHEMA_HEADER_BYTES + 2u64
+    assert wire.get_u32_le(raw.view_of(), 0u64) == CFG_SCHEMA_MAGIC
+
+    let .Ok { value: dec } = decode_cfg_schema(raw.view_of()) else { assert false; return }
+    assert dec.mod_id == "ember"
+    assert dec.len() == 5u64
+    assert dec.fields[0u64].key == "show_hud" && dec.fields[0u64].kind == CfgKind.Bool && dec.fields[0u64].scope == CfgScope.Client
+    assert dec.fields[1u64].min_i == -10i64 && dec.fields[1u64].max_i == 100i64 && dec.fields[1u64].scope == CfgScope.Server
+    assert dec.fields[1u64].label == "Kiln Speed" && dec.fields[1u64].comment == "Rate" && dec.fields[1u64].def_str == "4"
+    assert dec.fields[2u64].min_f == 0.0f64 && dec.fields[2u64].max_f == 1.0f64 && dec.fields[2u64].def_str == "0.75"
+    assert dec.fields[3u64].kind == CfgKind.Str && dec.fields[3u64].def_str == ""
+    assert dec.fields[4u64].kind == CfgKind.Enum && dec.fields[4u64].choices.len() == 3u64 && dec.fields[4u64].choices[2u64] == "Obsidian"
+
+    // Empty schema round-trips cleanly.
+    let empty: CfgSchema = CfgSchema.new()
+    let .Ok { value: empty_raw } = encode_cfg_schema(empty) else { assert false; return }
+    let .Ok { value: empty_dec } = decode_cfg_schema(empty_raw.view_of()) else { assert false; return }
+    assert empty_dec.mod_id == "" && empty_dec.len() == 0u64
+
+    // Truncation at every byte offset fails closed.
+    let cut: u64 = 0u64
+    while cut < raw.len() {
+        assert decode_cfg_schema(raw.view_of()[0u64..cut]) is .Err
+        cut += 1u64
+    }
+
+    // Trailing byte rejected.
+    let trailing: Vec<u8> = raw.clone()
+    trailing.push(0u8)
+    assert decode_cfg_schema(trailing.view_of()) is .Err
+
+    // Bad magic, bad version, non-zero flags rejected.
+    let bad_magic: Vec<u8> = raw.clone()
+    bad_magic[0u64] = 0xFFu8
+    assert decode_cfg_schema(bad_magic.view_of()) is .Err(.BadMagic)
+
+    let bad_ver: Vec<u8> = raw.clone()
+    bad_ver[4u64] = 2u8
+    assert decode_cfg_schema(bad_ver.view_of()) is .Err(.BadVersion)
+
+    let bad_flags: Vec<u8> = raw.clone()
+    bad_flags[6u64] = 1u8
+    assert decode_cfg_schema(bad_flags.view_of()) is .Err(.BadVersion)
+
+    // Field 0 starts at 12 + 2 + len("ember") = 19.
+    let f0: u64 = 19u64
+    let bad_scope: Vec<u8> = raw.clone()
+    bad_scope[f0] = 3u8
+    assert decode_cfg_schema(bad_scope.view_of()) is .Err
+
+    let bad_kind: Vec<u8> = raw.clone()
+    bad_kind[f0 + 1u64] = 5u8
+    assert decode_cfg_schema(bad_kind.view_of()) is .Err
+
+    let bad_rsv: Vec<u8> = raw.clone()
+    bad_rsv[f0 + 2u64] = 1u8
+    assert decode_cfg_schema(bad_rsv.view_of()) is .Err
+
+    // NaN float bound rejected on both encode and decode.
+    let bad_nan: Vec<u8> = raw.clone()
+    wire.put_f64_le(mut bad_nan.view_of_mut(), f0 + 20u64, std.f64.NAN)
+    assert decode_cfg_schema(bad_nan.view_of()) is .Err
+
+    let sc_nan: CfgSchema = CfgSchema.new()
+    sc_nan.add(CfgField.float("x", std.f64.NAN, 1.0f64, 0.0f64))
+    assert encode_cfg_schema(sc_nan) is .Err
+
+    // Invalid UTF-8 in key rejected.
+    let bad_utf8: Vec<u8> = raw.clone()
+    bad_utf8[f0 + 38u64] = 0xFFu8
+    assert decode_cfg_schema(bad_utf8.view_of()) is .Err
+
+    // Empty key rejected on encode.
+    let sc_empty_k: CfgSchema = CfgSchema.new()
+    sc_empty_k.add(CfgField.flag("", true))
+    assert encode_cfg_schema(sc_empty_k) is .Err
+
+    // Duplicate key rejected on decode (craft 2-field payload with identical key "a").
+    let one: CfgSchema = CfgSchema.new()
+    one.add(CfgField.flag("a", true))
+    let .Ok { value: one_raw } = encode_cfg_schema(one) else { assert false; return }
+    let dup: std.bytes.Bytes = std.bytes.Bytes.new()
+    dup.push_u32_le(CFG_SCHEMA_MAGIC)
+    dup.push_u16_le(CFG_SCHEMA_VERSION)
+    dup.push_u16_le(0u16)
+    dup.push_u32_le(2u32)
+    dup.push_u16_le(0u16)
+    let rec: [u8] = one_raw.view_of()[14u64..one_raw.len()]
+    dup.push_bytes(rec)
+    dup.push_bytes(rec)
+    assert decode_cfg_schema(dup.view_of()) is .Err
+
+    // Non-enum field carrying a choice is rejected.
+    let bad_ch: Vec<u8> = one_raw.clone()
+    let clen_off: u64 = bad_ch.len() - 2u64
+    bad_ch[clen_off] = 1u8
+    bad_ch.push(1u8)
+    bad_ch.push(0u8)
+    bad_ch.push('x')
+    assert decode_cfg_schema(bad_ch.view_of()) is .Err
+
+    // Over-limit field count rejected without allocating.
+    let huge_cnt: Vec<u8> = empty_raw.clone()
+    wire.put_u32_le(mut huge_cnt.view_of_mut(), 8u64, 1025u32)
+    assert decode_cfg_schema(huge_cnt.view_of()) is .Err
+}

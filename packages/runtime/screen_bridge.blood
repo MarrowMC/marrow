@@ -1733,8 +1733,12 @@ priv fn rt_resolve_open_mod_config(mut b: HostBridge, caller_slot: u32, mod_id: 
         if !mm.enabled || mm.quarantined {
             return marrow.CONFIG_OPEN_DISABLED_OR_QUARANTINED
         }
-        if (mm.hooks_mask & wire.HOOK_SCREEN_LIFECYCLE) == 0u64 {
+        let has_hook: bool = (mm.hooks_mask & wire.HOOK_SCREEN_LIFECYCLE) != 0u64
+        if !has_hook && !mm.has_config_schema {
             return marrow.CONFIG_OPEN_NO_CONFIG_SCREEN
+        }
+        if !has_hook && !is_valid_mod_cfg_id(mod_id) {
+            return marrow.CONFIG_OPEN_DENIED_OR_DEPTH_LIMIT
         }
         b.screen_meta.pending_open_config = .Some(PendingOpenConfig {
             caller_slot: caller_slot,

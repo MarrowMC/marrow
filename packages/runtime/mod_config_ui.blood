@@ -1,0 +1,957 @@
+namespace runtime
+
+// Built-in loader-opened mod settings screen (`SCREEN_MOD_CONFIG = 0xFF03`).
+//
+// When a mod declares `has_config_screen: true` in `marrow.blood` and defines a
+// pure `pub fn config_schema() -> content.CfgSchema`, `marrow fuse --compile`
+// marks its slot with `wire.BMOD_SLOT_FEAT_CONFIG_SCHEMA` (`128`) and routes
+// `wire.BMOD_OP_CONFIG_SCHEMA` (`14`) to encode the schema as `BCS1` v1.
+//
+// On `Ui.open_mod_config(mod_id)`, the runtime queries the schema on demand
+// (with full trap isolation and bounded fail-closed decoding), pushes any open
+// `MarrowScreen` (such as the mod list) onto `screen_meta.stack`, and renders
+// `kit_vanilla.config_screen` directly under `owner_mod = "marrow"`. The mod
+// itself needs no `.Hud`, `.Input`, `.Assets`, or `.Save` capability or screen
+// lifecycle hook.
+
+priv const MOD_CFG_UI_INIT_SCHEMA_BYTES: u64 = 16_384u64
+priv const MOD_CFG_UI_SCRATCH_BYTES: u64 = 8_192u64
+
+/// Retained state for the currently open built-in `SCREEN_MOD_CONFIG` (`0xFF03`) modal.
+pub struct ModConfigUiState {
+    /// Authoritative target mod ID (validated by `is_valid_mod_cfg_id`).
+    pub mod_id: str
+    /// Owning dynamic loader slot index.
+    pub slot: u32
+    /// `RuntimeCore.pack_epoch` captured when the screen opened.
+    pub pack_epoch: u64
+    /// Decoded and key-validated `content.CfgSchema`.
+    pub schema: content.CfgSchema
+    /// Working `content.CfgStore` populated from `HostBridge` on open and committed on Done.
+    pub store: content.CfgStore
+    /// Retained draft, scroll, and focus state owned by `kit_vanilla.config_screen`.
+    pub ui_state: kit_vanilla.ConfigScreenState
+}
+
+/// Validates `raw_key` for `mod_id` and returns the strictly scoped `(scoped_key, subkey)` pair.
+///
+/// Rejects invalid/reserved mod IDs (including `"marrow"`), host-only keys, shared
+/// cross-mod ephemeral UI keys (such as `jei.search`), `__`-prefixed session-only
+/// subkeys, ephemeral `bloodstream.*` keys, and invalid `.bcfg` identifiers.
+/// A key starting with another mod's name is always prefixed with `<mod_id>.`, so
+/// a mod can never read or write outside its own `<mod_id>.*` namespace.
+pub fn rt_mod_cfg_ui_scoped_key(mod_id: str, raw_key: str) -> Option<(str, str)> {
+    if !is_valid_mod_cfg_id(mod_id) || raw_key.is_empty() {
+        return .None
+    }
+    if rt_is_shared_ephemeral_ui_cfg_key(raw_key) {
+        return .None
+    }
+    let mod_raw: [u8] = mod_id
+    let key_raw: [u8] = raw_key
+    let subkey: str = if rtw_cfg_key_has_mod_prefix(mod_raw, key_raw) {
+        let start: u64 = mod_id.len() + 1u64
+        raw_key[start..raw_key.len()].clone()
+    } else {
+        raw_key.clone()
+    }
+    if rt_is_ephemeral_mod_cfg_subkey(subkey) || !is_valid_mod_cfg_key(subkey) {
+        return .None
+    }
+    let scoped: str = "${mod_id}.${subkey}"
+    if rt_is_host_only_cfg_key(scoped)
+        || rt_is_shared_ephemeral_ui_cfg_key(scoped)
+        || rt_is_ephemeral_bs_key(scoped)
+    {
+        return .None
+    }
+    .Some((move scoped, move subkey))
+}
+
+/// Returns `true` when every field key in `schema` passes `rt_mod_cfg_ui_scoped_key`
+/// and maps to a distinct scoped `<mod_id>.<subkey>` entry.
+pub fn rt_mod_cfg_ui_validate_schema_keys(mod_id: str, schema: content.CfgSchema) -> bool {
+    if !is_valid_mod_cfg_id(mod_id) {
+        return false
+    }
+    let seen: Set<str> = Set.new<str>()
+    let i: u64 = 0u64
+    while i < schema.fields.len() {
+        let .Some((scoped, _sub)) = rt_mod_cfg_ui_scoped_key(mod_id, schema.fields[i].key) else {
+            return false
+        }
+        if !seen.insert(move scoped) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when the client is connected to a remote multiplayer server.
+@budget(max_heap_allocs: 0)
+pub fn rt_mod_cfg_ui_is_remote(b: HostBridge) -> bool {
+    b.mod_cfg.remote_session || b.hud.server_address.len() > 0u64
+}
+
+priv fn rt_mod_cfg_ui_lookup_opt(b: HostBridge, scoped: str) -> Option<str> {
+    let is_client: bool = rt_cfg_is_declared_client_key(b.mod_cfg, scoped)
+    if !is_client && b.mod_cfg.server_overlay.len() > 0u64 {
+        if b.mod_cfg.server_overlay.lookup(scoped) is .Some(v) {
+            return .Some(move v)
+        }
+    }
+    b.config.lookup(scoped)
+}
+
+/// Builds a `content.CfgStore` for `mod_id` from `b` using `server_overlay` -> `b.config` -> default
+/// precedence (preserving explicit empty strings `""` and validating/clamping each entry).
+pub fn rt_mod_cfg_ui_load_store(
+    b: HostBridge,
+    mod_id: str,
+    schema: content.CfgSchema,
+) -> content.CfgStore {
+    let store: content.CfgStore = content.CfgStore.from_schema(schema)
+    if !is_valid_mod_cfg_id(mod_id) {
+        return store
+    }
+    let i: u64 = 0u64
+    while i < schema.fields.len() {
+        let key: str = schema.fields[i].key
+        if rt_mod_cfg_ui_scoped_key(mod_id, key) is .Some((scoped, _sub)) {
+            if rt_mod_cfg_ui_lookup_opt(b, scoped) is .Some(raw) {
+                let _ok: bool = content.CfgStore.set_str(mut store, schema, key, raw)
+            }
+        }
+        i += 1u64
+    }
+    store
+}
+
+/// Commits valid, changed (or missing) unlocked entries from `store` strictly into `mod_id`'s
+/// own `<mod_id>.*` config scope via `rtw_save_cfg_set`, and flushes when at least one key changed.
+///
+/// On remote sessions, `CfgScope.Server` fields and `MCS1` overlay-locked keys are never written,
+/// and `rtw_save_cfg_set` / `rtw_save_cfg_flush` keep server-pushed mods strictly isolated in
+/// `<game_dir>/.marrow/servers/<key>/config/<mod_id>.bcfg` (never touching local `config/`).
+/// Returns the number of keys written.
+pub fn rt_mod_cfg_ui_commit(
+    mut b: HostBridge,
+    mod_id: str,
+    schema: content.CfgSchema,
+    store: content.CfgStore,
+    now_ns: u64,
+) -> u32 needs { std.sys.Fs } {
+    if !is_valid_mod_cfg_id(mod_id) || b.is_server_hook {
+        return 0u32
+    }
+    let is_remote: bool = rt_mod_cfg_ui_is_remote(b)
+    let written: u32 = 0u32
+    let i: u64 = 0u64
+    while i < schema.fields.len() {
+        let f: view content.CfgField = schema.fields[i]
+        if !(is_remote && f.scope == content.CfgScope.Server) {
+            if rt_mod_cfg_ui_scoped_key(mod_id, f.key) is .Some((scoped, _sub)) {
+                if !rt_cfg_is_overlay_locked(b.mod_cfg, scoped) {
+                    let norm_opt: Option<str> = if i < store.values.len() {
+                        content.CfgField.normalize(schema.fields[i], store.values[i])
+                    } else {
+                        content.CfgField.normalize(schema.fields[i], schema.fields[i].def_str)
+                    }
+                    if norm_opt is .Some(norm) {
+                        if is_valid_mod_cfg_val(norm) {
+                            let changed: bool = match b.config.get_view(scoped) {
+                                .Some(cur) => cur != norm,
+                                .None => true,
+                            }
+                            if changed {
+                                rtw_save_cfg_set(mut b, mod_id, scoped, norm)
+                                written = std.u32.saturating_add(written, 1u32)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    if written > 0u32 {
+        let _flushed: bool = rtw_save_cfg_flush(mut b, mod_id, now_ns)
+    }
+    written
+}
+
+priv fn rt_mod_cfg_ui_slot_matches_id(b: HostBridge, slot: u32, mod_id: str) -> bool {
+    let su: u64 = slot.to_u64()
+    if su < b.mod_ids.len() && b.mod_ids[su].len() > 0u64 {
+        return b.mod_ids[su] == mod_id
+    }
+    if su < b.mods.len() && b.mods[su].slot == slot && b.mods[su].id.len() > 0u64 {
+        return b.mods[su].id == mod_id
+    }
+    let mi: i64 = rt_find_mod_meta_by_id(b.mods.view_of(), mod_id)
+    mi >= 0i64 && b.mods[mi.to_u64()].slot == slot
+}
+
+priv fn rt_mod_config_ui_target_alive(mut core: RuntimeCore, b: HostBridge) -> bool {
+    let .Some(bx) = std.mem.take<Option<std.Box<ModConfigUiState>>>(mut core.mod_cfg_ui) else {
+        return false
+    }
+    let sl: [ModConfigUiState] = std.Box.view_of_mut<ModConfigUiState>(mut bx)
+    let slot: u32 = sl[0u64].slot
+    let epoch: u64 = sl[0u64].pack_epoch
+    let su: u64 = slot.to_u64()
+    let alive: bool = epoch == core.pack_epoch
+        && su < core.loader.slots.len()
+        && core.loader.slots[su].active
+        && core.loader.slots[su].enabled
+        && !core.loader.slots[su].quarantined
+        && core.loader.slots[su].has_config_schema
+        && rt_mod_cfg_ui_slot_matches_id(b, slot, sl[0u64].mod_id)
+    core.mod_cfg_ui = .Some(move bx)
+    alive
+}
+
+priv fn rt_mod_cfg_ui_resolve_title(bh: u64, mod_id: str) -> str needs { sys.SysC } {
+    let tkey: str = "config.${mod_id}.title"
+    let probe: [u8; 4] = [0u8; 4]
+    let total: u32 = provide { RuntimeData(bh) } {
+        RtData.localize(prim.id_hash_full(tkey), mut probe)
+    }
+    if total > 0u32 {
+        return tkey
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let ri: u64 = 0u64
+    while ri < b_sl[0u64].screen_meta.mcat.records.len() {
+        let rec: view manifest.CatalogRecord = b_sl[0u64].screen_meta.mcat.records[ri]
+        if rec.id == mod_id && rec.name.len() > 0u64 {
+            return rec.name.clone()
+        }
+        ri += 1u64
+    }
+    mod_id.clone()
+}
+
+/// Opens `SCREEN_MOD_CONFIG` (`0xFF03`) on `b`, pushing an already-open `MarrowScreen`
+/// (such as the mod list) onto `screen_meta.stack` without tearing down the host screen,
+/// or opening over an eligible vanilla menu or empty viewport.
+priv fn rtw_open_builtin_config_screen(mut b: HostBridge) -> bool needs { sys.SysC } {
+    if rt_bridge_has_marrow_screen(b) {
+        if b.active_screen_id == SCREEN_MOD_CONFIG.to_u32() {
+            return false
+        }
+        if b.screen_meta.stack.len() >= marrow.MAX_SCREEN_STACK_DEPTH {
+            return false
+        }
+        b.screen_meta.stack.push(ScreenStackEntry {
+            owner_slot: b.screen_meta.active_screen_owner,
+            owner_mod_hash: b.screen_meta.active_screen_owner_hash,
+            screen_id: b.active_screen_id.to_u16(),
+            flags: b.screen_meta.active_screen_flags,
+            from_server: b.screen_meta.active_screen_from_server,
+        })
+        let inherited: u32 = b.screen_meta.active_screen_flags.to_u32()
+            & (marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG)
+        b.active_screen_id = SCREEN_MOD_CONFIG.to_u32()
+        b.screen_meta.active_screen_owner = NO_ACTIVE_MOD_SLOT
+        b.screen_meta.active_screen_owner_hash = 0u64
+        b.screen_meta.active_screen_from_server = false
+        b.screen_meta.active_screen_orphaned = false
+        b.screen_meta.active_screen_flags = (inherited | marrow.SCREEN_FLAG_NO_OVERLAYS).to_u16()
+        b.screen_meta.pop_suspend_pending = false
+        b.screen_meta.accept_mod_drop = false
+        b.screen_meta.clear_focus_pending = true
+        b.menu.ui_text_focused = false
+        rt_virt_menu_clear(mut b.menu.virt)
+        if !rt_bridge_uses_live_world(b) {
+            b.sim.gui_screen_open = true
+            b.sim.gui_screen_id = SCREEN_MOD_CONFIG.to_u32()
+            b.sim.screen_meta.active_screen_owner = NO_ACTIVE_MOD_SLOT
+            b.sim.screen_meta.active_screen_owner_hash = 0u64
+            b.sim.screen_meta.active_screen_orphaned = false
+        }
+        b.out_flags = (b.out_flags & (~wire.OUT_GRAB_CURSOR)) | wire.OUT_UNGRAB_CURSOR
+        return true
+    }
+    let shown: u32 = if b.frame_addr != 0u64 {
+        raw_read_u32(b.frame_addr + wire.HF_MC_SCREEN_OPEN)
+    } else {
+        0u32
+    }
+    let over_vanilla_menu: bool = false
+    if shown != 0u32 || b.screen_open {
+        let is_eligible_menu: bool = (shown & RT_MC_SCREEN_ALLOW_OVER_MENU) != 0u32
+            && (shown & RT_MC_SCREEN_MARROW) == 0u32
+            && (shown & RT_MC_SCREEN_CONTAINER) == 0u32
+        if !is_eligible_menu {
+            return false
+        }
+        over_vanilla_menu = true
+    }
+    let cmd_flags: u16 = if over_vanilla_menu {
+        1u16 | RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU | RT_OPEN_SCREEN_FLAG_PAUSE | RT_OPEN_SCREEN_FLAG_MENU_BG
+    } else {
+        1u16
+    }
+    if rt_bridge_has_cmd_ring(b) {
+        let payload: [u8; 16] = [0u8; 16]
+        wire.put_u16_le(mut payload, 2u64, SCREEN_MOD_CONFIG)
+        if !rt_bridge_cmd_push(b, wire.CMD_OPEN_SCREEN, cmd_flags, payload) {
+            return false
+        }
+    }
+    if !rt_bridge_uses_live_world(b) {
+        marrow.sim_reset_screen_owner_locked(mut b.sim)
+        b.sim.gui_screen_open = true
+        b.sim.gui_screen_id = SCREEN_MOD_CONFIG.to_u32()
+        b.sim.screen_meta.active_screen_owner = NO_ACTIVE_MOD_SLOT
+        b.sim.screen_meta.active_screen_owner_hash = 0u64
+        b.sim.screen_meta.active_screen_orphaned = false
+    }
+    let stored_flags: u32 = if over_vanilla_menu {
+        marrow.SCREEN_FLAG_NO_OVERLAYS | marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG
+    } else {
+        marrow.SCREEN_FLAG_NO_OVERLAYS
+    }
+    b.active_screen_id = SCREEN_MOD_CONFIG.to_u32()
+    b.marrow_screen_open = true
+    b.marrow_screen_host_acked = false
+    b.screen_open = true
+    b.screen_meta.active_screen_owner = NO_ACTIVE_MOD_SLOT
+    b.screen_meta.active_screen_owner_hash = 0u64
+    b.screen_meta.active_screen_from_server = false
+    b.screen_meta.active_screen_orphaned = false
+    b.screen_meta.active_screen_flags = stored_flags.to_u16()
+    b.screen_meta.has_vanilla_parent = over_vanilla_menu
+    b.screen_meta.suspended_for_vanilla_child = false
+    b.screen_meta.pop_suspend_pending = false
+    b.screen_meta.accept_mod_drop = false
+    b.screen_meta.clear_focus_pending = true
+    b.menu.ui_text_focused = false
+    rt_virt_menu_clear(mut b.menu.virt)
+    b.out_flags = (b.out_flags & (~wire.OUT_GRAB_CURSOR)) | wire.OUT_UNGRAB_CURSOR
+    true
+}
+
+/// Closes `SCREEN_MOD_CONFIG`, popping back to a saved parent `MarrowScreen` (such as
+/// the mod list) when `screen_meta.stack` is non-empty, or closing the host `MarrowScreen`
+/// otherwise. Returns `(closed_ok, extra_out_flags)`.
+priv fn rt_mod_config_ui_close(
+    mut core: RuntimeCore,
+    bh: u64,
+    uh: u64,
+) -> (bool, u32) needs { sys.SysC, RtC } {
+    let popped: bool = false
+    let had_vanilla_parent: bool = false
+    let extra_flags: u32 = 0u32
+    if bh != 0u64 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let owns_bridge: bool = rt_bridge_has_marrow_screen(b_sl[0u64])
+            && b_sl[0u64].active_screen_id == SCREEN_MOD_CONFIG.to_u32()
+        let ok: bool = if owns_bridge {
+            if rtw_pop_local_screen_stack(mut b_sl[0u64]) {
+                b_sl[0u64].screen_meta.clear_focus_pending = false
+                popped = true
+                true
+            } else {
+                had_vanilla_parent = b_sl[0u64].screen_meta.has_vanilla_parent
+                rtw_close_screen(mut b_sl[0u64])
+            }
+        } else {
+            true
+        }
+        if ok {
+            extra_flags = b_sl[0u64].out_flags
+            b_sl[0u64].out_flags = 0u32
+        }
+        rt_box_put<HostBridge>(bh, move b_bx)
+        if !ok {
+            return (false, 0u32)
+        }
+    }
+    core.builtin_screen = 0u16
+    core.pending_builtin_screen = 0u16
+    core.mod_cfg_ui = .None
+    core.builtin_closed_to_vanilla_parent = !popped && had_vanilla_parent
+    core.typed_chars.clear()
+    core.typed_keys.clear()
+    core.typed_keys_repeat_mask = 0u64
+    core.typed_slot_actions.clear()
+    core.keys_tapped_frame = [0u64; 8]
+    core.keys_tapped_tick = [0u64; 8]
+    core.mouse_clicked = false
+    core.mouse_right_clicked = false
+    core.mouse_middle_clicked = false
+    if !popped {
+        let shown_now: u32 = wire.get_u32_le(core.frame.bytes, wire.HF_MC_SCREEN_OPEN)
+        wire.put_u32_le(mut core.frame.bytes, wire.HF_MC_SCREEN_OPEN, shown_now & (~RT_MC_SCREEN_MARROW))
+    }
+    if uh != 0u64 {
+        rt_clear_ui_handle_on_screen_transition(uh)
+    } else {
+        rt_clear_ui_focus()
+    }
+    core.hud_focus_slot = NO_ACTIVE_MOD_SLOT
+    rt_release_focused_captured_keys(mut core)
+    if core.initialized {
+        rt_refresh_active_hooks_mask(mut core, core.frame_addr)
+    }
+    (true, extra_flags)
+}
+
+priv fn rt_mod_cfg_ui_set_status(bh: u64, status: i32) {
+    if bh == 0u64 {
+        return
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    b_sl[0u64].screen_meta.last_config_open_status = status
+    rt_box_put<HostBridge>(bh, move b_bx)
+}
+
+priv fn rt_mod_cfg_ui_call_export(
+    dslot: u32,
+    slot_off: u64,
+    desc_addr: u64,
+    out_addr: u64,
+    out_cap: u64,
+    can_unlock: bool,
+    bh: u64,
+    dom_u8: u8,
+    mut trap_buf: [u8; 256],
+) -> (i64, u64, u32, u64) needs { sys.SysC, std.sys.Clock, RtC, LoaderDyn } {
+    let hdr: [u8; 32] = [0u8; 32]
+    wire.put_u64_le(mut hdr, 0u64, out_addr)
+    wire.put_u64_le(mut hdr, 8u64, out_cap)
+    sys.SysC.msys_mem_write(desc_addr, hdr)
+    trap_buf[0u64] = 0u8
+    if can_unlock {
+        RtC.mrt_state_unlock()
+    }
+    let rc: i64 = LoaderDyn.call(dslot, wire.BMOD_OP_CONFIG_SCHEMA, desc_addr, slot_off, mut trap_buf)
+    let now_ns: u64 = std.sys.Clock.now()
+    if can_unlock {
+        RtC.mrt_state_lock()
+        rt_bridge_mount_domain_boxed(bh, dom_u8)
+    }
+    let tail: [u8; 16] = [0u8; 16]
+    sys.SysC.msys_mem_copy(desc_addr + 16u64, mut tail)
+    let out_len: u64 = wire.get_u64_le(tail, 0u64)
+    let kind: u32 = wire.get_u32_le(tail, 8u64)
+    (rc, out_len, kind, now_ns)
+}
+
+/// Queries `slot_u`'s pure `config_schema()` via `wire.BMOD_OP_CONFIG_SCHEMA` (`14`),
+/// validates the `BCS1` v1 payload and every key, and opens `SCREEN_MOD_CONFIG` (`0xFF03`).
+priv fn rt_open_generated_mod_config_boxed(
+    ch: u64,
+    bh: u64,
+    domain: u32,
+    frame_addr: u64,
+    slot_u: u32,
+    target_mod_id: str,
+) -> u32 needs { sys.SysC, std.sys.Clock, RtC, LoaderDyn } {
+    if !is_valid_mod_cfg_id(target_mod_id) {
+        rt_mod_cfg_ui_set_status(bh, marrow.CONFIG_OPEN_DENIED_OR_DEPTH_LIMIT)
+        return 0u32
+    }
+    let li: u64 = slot_u.to_u64()
+    let (ready, dslot, slot_off, need_lock, epoch): (bool, u32, u64, bool, u64) = {
+        let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+        defer rt_box_put<RuntimeCore>(ch, move core_bx)
+        let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+        if (core_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32
+            || li >= core_sl[0u64].loader.slots.len()
+            || !core_sl[0u64].loader.slots[li].active
+            || !core_sl[0u64].loader.slots[li].enabled
+            || core_sl[0u64].loader.slots[li].quarantined
+            || !core_sl[0u64].loader.slots[li].has_config_schema
+        {
+            (false, NO_DYN_SLOT, 0u64, false, 0u64)
+        } else {
+            let (ds, off): (u32, u64) = loader_config_schema_target(core_sl[0u64].loader, slot_u)
+            let nl: bool = domain < MRT_DOMAIN_EXCLUSIVE
+                && RtC.mrt_is_entered() == 0i32
+                && rt_slot_needs_hook_lock(core_sl[0u64].loader.slots[li])
+            (ds != NO_DYN_SLOT, ds, off, nl, core_sl[0u64].pack_epoch)
+        }
+    }
+    if !ready {
+        rt_mod_cfg_ui_set_status(bh, marrow.CONFIG_OPEN_DISABLED_OR_QUARANTINED)
+        return 0u32
+    }
+    let id_ok: bool = {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rt_mod_cfg_ui_slot_matches_id(b_sl[0u64], slot_u, target_mod_id)
+    }
+    if !id_ok {
+        rt_mod_cfg_ui_set_status(bh, marrow.CONFIG_OPEN_DENIED_OR_DEPTH_LIMIT)
+        return 0u32
+    }
+    let can_unlock: bool = domain < MRT_DOMAIN_EXCLUSIVE && RtC.mrt_is_entered() == 0i32
+    let dom_u8: u8 = domain.to_u8()
+    let slot_locked: bool = false
+    if need_lock && can_unlock {
+        RtC.mrt_state_unlock()
+        slot_locked = RtC.mrt_slot_lock(slot_u) != 0i32
+        RtC.mrt_state_lock()
+        rt_bridge_mount_domain_boxed(bh, dom_u8)
+        let still_ready: bool = if !slot_locked {
+            false
+        } else {
+            let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            defer rt_box_put<RuntimeCore>(ch, move core_bx)
+            let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+            if (core_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32
+                || core_sl[0u64].pack_epoch != epoch
+                || li >= core_sl[0u64].loader.slots.len()
+                || !core_sl[0u64].loader.slots[li].active
+                || !core_sl[0u64].loader.slots[li].enabled
+                || core_sl[0u64].loader.slots[li].quarantined
+                || !core_sl[0u64].loader.slots[li].has_config_schema
+            {
+                false
+            } else {
+                let (ds2, off2): (u32, u64) = loader_config_schema_target(core_sl[0u64].loader, slot_u)
+                dslot = ds2
+                slot_off = off2
+                ds2 != NO_DYN_SLOT
+            }
+        }
+        if !still_ready {
+            if slot_locked {
+                RtC.mrt_slot_unlock(slot_u)
+            }
+            rt_mod_cfg_ui_set_status(
+                bh,
+                if slot_locked { marrow.CONFIG_OPEN_DISABLED_OR_QUARANTINED } else { marrow.CONFIG_OPEN_FAILED_OR_TRAPPED },
+            )
+            return 0u32
+        }
+    }
+
+    let desc_addr: u64 = RtC.mrt_alloc_zero(wire.CONFIG_SCHEMA_DESC_BYTES)
+    let out_cap: u64 = MOD_CFG_UI_INIT_SCHEMA_BYTES
+    let out_addr: u64 = RtC.mrt_alloc_zero(out_cap)
+    if desc_addr == 0u64 || out_addr == 0u64 {
+        if desc_addr != 0u64 { RtC.mrt_free(desc_addr) }
+        if out_addr != 0u64 { RtC.mrt_free(out_addr) }
+        if slot_locked { RtC.mrt_slot_unlock(slot_u) }
+        rt_mod_cfg_ui_set_status(bh, marrow.CONFIG_OPEN_FAILED_OR_TRAPPED)
+        return 0u32
+    }
+    defer RtC.mrt_free(desc_addr)
+    let trap_buf: [u8; 256] = [0u8; 256]
+    let (rc, out_len, kind, trap_ns): (i64, u64, u32, u64) = rt_mod_cfg_ui_call_export(
+        dslot, slot_off, desc_addr, out_addr, out_cap, can_unlock, bh, dom_u8, mut trap_buf,
+    )
+    if trap_buf[0u64] == 0u8
+        && rc == abi_vtable.SVC_ERR_TOO_SMALL.to_i64()
+        && kind == 1u32
+        && out_len > out_cap
+        && out_len <= content.CFG_SCHEMA_MAX_BYTES
+    {
+        RtC.mrt_free(out_addr)
+        out_cap = out_len
+        out_addr = RtC.mrt_alloc_zero(out_cap)
+        if out_addr != 0u64 {
+            let (rc2, len2, kind2, ns2): (i64, u64, u32, u64) = rt_mod_cfg_ui_call_export(
+                dslot, slot_off, desc_addr, out_addr, out_cap, can_unlock, bh, dom_u8, mut trap_buf,
+            )
+            rc = rc2
+            out_len = len2
+            kind = kind2
+            trap_ns = ns2
+        } else {
+            rc = abi_vtable.SVC_ERR_BAD_ARG.to_i64()
+        }
+    }
+    if slot_locked {
+        RtC.mrt_slot_unlock(slot_u)
+    }
+    let trapped: bool = trap_buf[0u64] != 0u8
+    let raw_opt: Option<Vec<u8>> = if !trapped
+        && out_addr != 0u64
+        && kind == 1u32
+        && rc >= (content.CFG_SCHEMA_HEADER_BYTES + 2u64).to_i64()
+        && out_len == rc.to_u64()
+        && out_len <= out_cap
+        && out_len <= content.CFG_SCHEMA_MAX_BYTES
+    {
+        let buf: Vec<u8> = Vec.filled<u8>(out_len, 0u8)
+        sys.SysC.msys_mem_copy(out_addr, mut buf.view_of_mut())
+        .Some(move buf)
+    } else {
+        .None
+    }
+    if out_addr != 0u64 {
+        RtC.mrt_free(out_addr)
+    }
+
+    if trapped {
+        rt_mod_cfg_ui_set_status(bh, marrow.CONFIG_OPEN_FAILED_OR_TRAPPED)
+        let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+        defer rt_box_put<RuntimeCore>(ch, move core_bx)
+        let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+        let mid: str = resolve_dynamic_mod_label(core_sl[0u64], slot_u)
+        let msg: str = rt_attach_last_svc_error(slot_u, cbuf_to_str(trap_buf))
+        core_sl[0u64].last_error = msg.clone()
+        if li < core_sl[0u64].loader.slots.len() {
+            let was_q: bool = core_sl[0u64].loader.slots[li].quarantined
+            let newly_q: bool = !was_q && record_slot_trap_raw(mut core_sl[0u64].loader, slot_u, trap_ns, msg.clone())
+            agent.note_loader_trap(mut core_sl[0u64].agent, slot_u, mid, msg, newly_q)
+            if newly_q {
+                rt_sync_after_dyn_quarantine(mut core_sl[0u64], frame_addr)
+            }
+        }
+        return flush_bridge_outputs(mut core_sl[0u64], frame_addr)
+    }
+
+    let .Some(raw) = raw_opt else {
+        rt_mod_cfg_ui_set_status(bh, marrow.CONFIG_OPEN_FAILED_OR_TRAPPED)
+        return 0u32
+    }
+    let schema: content.CfgSchema = match content.decode_cfg_schema(raw.view_of()) {
+        .Ok { value } => move value,
+        .Err { .. } => {
+            rt_mod_cfg_ui_set_status(bh, marrow.CONFIG_OPEN_FAILED_OR_TRAPPED)
+            return 0u32
+        }
+    }
+    if !rt_mod_cfg_ui_validate_schema_keys(target_mod_id, schema) {
+        let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+        let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+        core_sl[0u64].last_error = "mod '${target_mod_id}' config_schema() declared an invalid, duplicate, or reserved config key"
+        rt_box_put<RuntimeCore>(ch, move core_bx)
+        rt_mod_cfg_ui_set_status(bh, marrow.CONFIG_OPEN_FAILED_OR_TRAPPED)
+        return 0u32
+    }
+    // `schema.mod_id` is used strictly for default `config.<mod_id>.<key>` i18n lookup;
+    // config reads and writes always bind to the authoritative `target_mod_id`.
+    if schema.mod_id.is_empty() || !is_valid_mod_cfg_id(schema.mod_id) {
+        content.CfgSchema.set_mod_id(mut schema, target_mod_id)
+    }
+
+    let title: str = rt_mod_cfg_ui_resolve_title(bh, target_mod_id)
+    let (opened, store, is_remote): (bool, content.CfgStore, bool) = {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if !rt_mod_cfg_ui_slot_matches_id(b_sl[0u64], slot_u, target_mod_id) {
+            b_sl[0u64].screen_meta.last_config_open_status = marrow.CONFIG_OPEN_DISABLED_OR_QUARANTINED
+            (false, content.CfgStore.from_schema(schema), false)
+        } else {
+            let loaded: content.CfgStore = rt_mod_cfg_ui_load_store(b_sl[0u64], target_mod_id, schema)
+            let rem: bool = rt_mod_cfg_ui_is_remote(b_sl[0u64])
+            let ok: bool = rtw_open_builtin_config_screen(mut b_sl[0u64])
+            b_sl[0u64].screen_meta.last_config_open_status = if ok {
+                marrow.CONFIG_OPEN_OK
+            } else {
+                marrow.CONFIG_OPEN_FAILED_OR_TRAPPED
+            }
+            (ok, move loaded, rem)
+        }
+    }
+    if !opened {
+        return 0u32
+    }
+    let ui_st: kit_vanilla.ConfigScreenState = kit_vanilla.ConfigScreenState.new("marrow.cfg.${target_mod_id}", title)
+    kit_vanilla.ConfigScreenState.set_server_locked(mut ui_st, is_remote)
+    let st: ModConfigUiState = ModConfigUiState {
+        mod_id: target_mod_id.clone(),
+        slot: slot_u,
+        pack_epoch: epoch,
+        schema: move schema,
+        store: move store,
+        ui_state: move ui_st,
+    }
+    let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+    defer rt_box_put<RuntimeCore>(ch, move core_bx)
+    let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+    core_sl[0u64].builtin_screen = SCREEN_MOD_CONFIG
+    core_sl[0u64].pending_builtin_screen = 0u16
+    core_sl[0u64].builtin_closed_to_vanilla_parent = false
+    core_sl[0u64].mod_cfg_ui = .Some(std.Box.new<ModConfigUiState>(move st))
+    core_sl[0u64].typed_chars.clear()
+    core_sl[0u64].typed_keys.clear()
+    core_sl[0u64].typed_keys_repeat_mask = 0u64
+    core_sl[0u64].typed_slot_actions.clear()
+    core_sl[0u64].keys_tapped_frame = [0u64; 8]
+    core_sl[0u64].keys_tapped_tick = [0u64; 8]
+    core_sl[0u64].mouse_clicked = false
+    core_sl[0u64].mouse_right_clicked = false
+    core_sl[0u64].mouse_middle_clicked = false
+    core_sl[0u64].hud_focus_slot = NO_ACTIVE_MOD_SLOT
+    rt_release_focused_captured_keys(mut core_sl[0u64])
+    rt_refresh_active_hooks_mask(mut core_sl[0u64], frame_addr)
+    flush_bridge_outputs(mut core_sl[0u64], frame_addr)
+}
+
+// Narrow in-process `VtableInvoker` used strictly while rendering the built-in
+// `SCREEN_MOD_CONFIG` modal via `kit_vanilla.config_screen`. Routes only widget
+// drawing ops (`svc_dispatch_ui_bytes_aux`), `OP_UI_SERVER_ADDRESS`, read-only
+// input queries, and `OP_ASSETS_LOCALIZE`; denies every other service and opcode.
+priv fn builtin_cfg_dispatch_raw(
+    bh: u64,
+    uh: u64,
+    svc_id: u32,
+    op: u32,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if svc_id == abi_vtable.SVC_UI {
+        if op == marrow.OP_UI_SERVER_ADDRESS {
+            if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+            return svc_dispatch_ui_hud(bh, NO_ACTIVE_MOD_SLOT, op, in_bytes, out_ptr, out_cap)
+        }
+        if uh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let ctx_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+        defer rt_box_put<ui.UiContext>(uh, move ctx_bx)
+        let ctx_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut ctx_bx)
+        return svc_dispatch_ui_bytes_aux(mut ctx_sl[0u64], bh, 0u64, op, in_bytes, out_ptr, out_cap)
+    }
+    if svc_id == abi_vtable.SVC_INPUT {
+        if op == marrow.OP_INPUT_KEY_JUST_PRESSED
+            || op == marrow.OP_INPUT_MODS_MASK
+            || op == marrow.OP_INPUT_KEY_DOWN
+            || op == marrow.OP_INPUT_MOUSE_POS
+            || op == marrow.OP_INPUT_MOUSE_BUTTONS
+            || op == marrow.OP_INPUT_SCROLL_DELTA
+        {
+            return svc_dispatch_input(bh, op, in_bytes, out_ptr, out_cap)
+        }
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if svc_id == abi_vtable.SVC_ASSETS && op == marrow.OP_ASSETS_LOCALIZE {
+        return svc_dispatch_assets(bh, op, in_bytes, out_ptr, out_cap)
+    }
+    abi_vtable.SVC_ERR_DENIED
+}
+
+priv layer BuiltinCfgInvoker(bh: u64, uh: u64, scratch_addr: u64, scratch_cap: u64): marrow.VtableInvoker needs { sys.SysC, RtC } {
+    fn on_error(_ctx: marrow.VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {}
+    fn call(_ctx: marrow.VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out_buf: [u8]) -> i32 {
+        let olen: u64 = out_buf.len()
+        if olen == 0u64 {
+            return builtin_cfg_dispatch_raw(bh, uh, svc_id, op, in_bytes, 0u64, 0u32)
+        }
+        if olen > marrow.BMOD_MAX_RESP_BYTES {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let use_scratch: bool = scratch_addr != 0u64 && olen <= scratch_cap
+        let out_ptr: u64 = if use_scratch { scratch_addr } else { RtC.mrt_alloc_zero(olen) }
+        if out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        defer {
+            if !use_scratch {
+                RtC.mrt_free(out_ptr)
+            }
+        }
+        let rc: i32 = builtin_cfg_dispatch_raw(bh, uh, svc_id, op, in_bytes, out_ptr, olen.to_u32())
+        if rc > 0i32 {
+            let n: u64 = if rc.to_u64() < olen { rc.to_u64() } else { olen }
+            sys.SysC.msys_mem_copy(out_ptr, mut out_buf[0u64..n])
+        }
+        rc
+    }
+}
+
+/// Renders the active `SCREEN_MOD_CONFIG` (`0xFF03`) modal while `bh` and `uh` sit in
+/// their runtime slots (not currently taken). Handles `.Saved` (strictly scoped commit,
+/// flush, `HF_CFG_GENERATION` bump, deferred `HOOK_CONFIG_RELOAD`, and close/pop) and
+/// `.Closed` (discard draft and close/pop). Returns any extra `wire.OUT_*` flags.
+priv fn rt_mod_config_ui_draw_boxed(
+    mut core: RuntimeCore,
+    bh: u64,
+    uh: u64,
+    log_w: f32,
+    log_h: f32,
+    push_deferred_input: bool,
+) -> u32 needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock } {
+    if bh == 0u64 || uh == 0u64 {
+        let (_ok, fl): (bool, u32) = rt_mod_config_ui_close(mut core, bh, uh)
+        return fl
+    }
+    let alive: bool = {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rt_mod_config_ui_target_alive(mut core, b_sl[0u64])
+    }
+    if !alive {
+        let (_ok, fl): (bool, u32) = rt_mod_config_ui_close(mut core, bh, uh)
+        return fl
+    }
+    let .Some(st_bx) = std.mem.take<Option<std.Box<ModConfigUiState>>>(mut core.mod_cfg_ui) else {
+        let (_ok, fl): (bool, u32) = rt_mod_config_ui_close(mut core, bh, uh)
+        return fl
+    }
+
+    let prev_owner: str = {
+        let ctx_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+        defer rt_box_put<ui.UiContext>(uh, move ctx_bx)
+        let ctx_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut ctx_bx)
+        if push_deferred_input {
+            let tci: u64 = 0u64
+            while tci < core.typed_chars.len() {
+                ui.push_char_input(mut ctx_sl[0u64], core.typed_chars[tci])
+                tci += 1u64
+            }
+            let tki: u64 = 0u64
+            while tki < core.typed_keys.len() {
+                let is_rep: bool = tki < 64u64 && ((core.typed_keys_repeat_mask >> tki) & 1u64) != 0u64
+                ui.push_key_input_ex(mut ctx_sl[0u64], core.typed_keys[tki], is_rep)
+                tki += 1u64
+            }
+        }
+        let po: str = ctx_sl[0u64].owner_mod.clone()
+        ui.set_owner_mod(mut ctx_sl[0u64], "marrow")
+        // Flat modal backdrop matching SCREEN_WORKBENCH and SCREEN_TIMELINE.
+        wb_fill(mut ctx_sl[0u64], 0.0f32, 0.0f32, log_w, log_h, BUILTIN_COL_BACKDROP)
+        ui.set_capture_mouse(mut ctx_sl[0u64], true)
+        po
+    }
+
+    // Expose this frame's key taps and modifiers strictly while rendering the built-in
+    // config screen (mods stay isolated because `sync_bridge_from_core` zeroes them).
+    let tapped: [u64; 8] = if push_deferred_input { core.keys_tapped_frame } else { [0u64; 8] }
+    if push_deferred_input {
+        let tki: u64 = 0u64
+        while tki < core.typed_keys.len() {
+            let is_rep: bool = tki < 64u64 && ((core.typed_keys_repeat_mask >> tki) & 1u64) != 0u64
+            let code: u32 = core.typed_keys[tki]
+            if !is_rep && code < 512u32 {
+                tapped = bitmap_set(mut tapped, code, true)
+            }
+            tki += 1u64
+        }
+    }
+    let (prev_down, prev_tapped, prev_mods, prev_tick_edges, prev_is_srv, is_remote): ([u64; 8], [u64; 8], u8, bool, bool, bool) = {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let pd: [u64; 8] = b_sl[0u64].keys_down
+        let pt: [u64; 8] = b_sl[0u64].keys_tapped
+        let pm: u8 = b_sl[0u64].key_mods
+        let pte: bool = b_sl[0u64].tick_edges
+        let pis: bool = b_sl[0u64].is_server_hook
+        let rem: bool = rt_mod_cfg_ui_is_remote(b_sl[0u64])
+        b_sl[0u64].keys_down = [0u64; 8]
+        b_sl[0u64].keys_tapped = tapped
+        b_sl[0u64].key_mods = if push_deferred_input { core.key_mods } else { 0u8 }
+        b_sl[0u64].tick_edges = false
+        b_sl[0u64].is_server_hook = false
+        (pd, pt, pm, pte, pis, rem)
+    }
+
+    let scratch_addr: u64 = RtC.mrt_alloc_zero(MOD_CFG_UI_SCRATCH_BYTES)
+    let vctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+        vtable_addr: 1u64,
+        host_ctx: 0u64,
+        mod_slot: NO_ACTIVE_MOD_SLOT,
+        granted_caps: abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_INPUT | abi_vtable.SVC_BIT_ASSETS,
+    }
+    let st_sl: [ModConfigUiState] = std.Box.view_of_mut<ModConfigUiState>(mut st_bx)
+    let ui_st: kit_vanilla.ConfigScreenState = std.mem.replace<kit_vanilla.ConfigScreenState>(
+        mut st_sl[0u64].ui_state,
+        kit_vanilla.ConfigScreenState.new("cfg", ""),
+    )
+    let store_cur: content.CfgStore = std.mem.replace<content.CfgStore>(
+        mut st_sl[0u64].store,
+        content.CfgStore { values: Vec.new<str>() },
+    )
+    let schema_cur: content.CfgSchema = std.mem.replace<content.CfgSchema>(
+        mut st_sl[0u64].schema,
+        content.CfgSchema.new(),
+    )
+    kit_vanilla.ConfigScreenState.set_server_locked(mut ui_st, is_remote)
+    let action: kit_vanilla.ConfigScreenAction = provide {
+        marrow.VtableInvoker = BuiltinCfgInvoker(bh, uh, scratch_addr, MOD_CFG_UI_SCRATCH_BYTES)
+    } {
+        provide {
+            marrow.Ui = marrow.BmodUiLayer(vctx),
+            marrow.Input = marrow.BmodInputLayer(vctx),
+            marrow.Assets = marrow.BmodAssetsLayer(vctx),
+        } {
+            kit_vanilla.config_screen(mut ui_st, schema_cur, mut store_cur)
+        }
+    }
+    st_sl[0u64].ui_state = move ui_st
+    st_sl[0u64].store = move store_cur
+    st_sl[0u64].schema = move schema_cur
+    if scratch_addr != 0u64 {
+        RtC.mrt_free(scratch_addr)
+    }
+    {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        b_sl[0u64].keys_down = prev_down
+        b_sl[0u64].keys_tapped = prev_tapped
+        b_sl[0u64].key_mods = prev_mods
+        b_sl[0u64].tick_edges = prev_tick_edges
+        b_sl[0u64].is_server_hook = prev_is_srv
+        rt_box_put<HostBridge>(bh, move b_bx)
+    }
+    {
+        let ctx_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+        let ctx_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut ctx_bx)
+        ui.set_owner_mod(mut ctx_sl[0u64], prev_owner)
+        rt_box_put<ui.UiContext>(uh, move ctx_bx)
+    }
+
+    match action {
+        .Saved => {
+            let now_ns: u64 = std.sys.Clock.now()
+            let written: u32 = {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                defer rt_box_put<HostBridge>(bh, move b_bx)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                let n: u32 = rt_mod_cfg_ui_commit(
+                    mut b_sl[0u64],
+                    st_sl[0u64].mod_id,
+                    st_sl[0u64].schema,
+                    st_sl[0u64].store,
+                    now_ns,
+                )
+                if n > 0u32 {
+                    b_sl[0u64].mod_cfg.host_gen_dirty = false
+                }
+                n
+            }
+            if written > 0u32 {
+                rt_cfg_bump_generation(mut core)
+                if has_subscribed_dyn_mods_with(core, wire.HOOK_CONFIG_RELOAD) {
+                    core.pending_cfg_reload = true
+                }
+            }
+            let (closed, fl): (bool, u32) = rt_mod_config_ui_close(mut core, bh, uh)
+            if !closed {
+                core.mod_cfg_ui = .Some(move st_bx)
+            }
+            fl
+        }
+        .Closed => {
+            let (closed, fl): (bool, u32) = rt_mod_config_ui_close(mut core, bh, uh)
+            if !closed {
+                core.mod_cfg_ui = .Some(move st_bx)
+            }
+            fl
+        }
+        .None => {
+            core.mod_cfg_ui = .Some(move st_bx)
+            0u32
+        }
+        .Extra(_) => {
+            core.mod_cfg_ui = .Some(move st_bx)
+            0u32
+        }
+    }
+}

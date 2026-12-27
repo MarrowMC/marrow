@@ -1032,3 +1032,40 @@ test "config_screen handles empty schema, zero viewport, empty id, and schema ch
     assert ctest_step(s, mut ui_st, sc2, mut short_store) == ConfigScreenAction.Saved
     assert short_store.get_bool(sc2, "x") == .Some(true)
 }
+
+test "config_screen resolves default config.<mod_id>.<key> labels and optional tooltips" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    ctest_set_viewport(s, 427i32, 240i32)
+    ctest_set_pointer(s, -10.0f32, -10.0f32, 0u32)
+
+    ctest_put_locale(s, "config.fast_trading.enabled", "Fast Trading")
+    ctest_put_locale(s, "config.fast_trading.enabled.tooltip", "Trade in one click")
+    // Intentionally omit config.fast_trading.delay and its .tooltip.
+
+    let sc: content.CfgSchema = content.CfgSchema.for_mod("fast_trading")
+    sc.add(content.CfgField.flag("enabled", true))
+    sc.add(content.CfgField.int("delay", 0i64, 20i64, 2i64))
+    sc.add(content.CfgField.text("note", "ok").with_label("Custom Note"))
+    let store: content.CfgStore = content.CfgStore.from_schema(sc)
+    let ui_st: ConfigScreenState = ConfigScreenState.new("ft", "Fast Trading")
+
+    assert ctest_step(s, mut ui_st, sc, mut store) == ConfigScreenAction.None
+    assert ctest_has_glyph(s, "Fast Trading")
+    assert ctest_has_glyph(s, "config.fast_trading.delay")
+    assert ctest_has_glyph(s, "Custom Note")
+
+    // Hovering translated row shows its default tooltip translation.
+    let .Some(r_en) = ctest_node_bounds(s, "ft.field.enabled") else { assert false; return }
+    marrow.sim_advance_frame(s)
+    ctest_set_pointer(s, r_en.x + 2.0f32, r_en.y + 2.0f32, 0u32)
+    assert ctest_step(s, mut ui_st, sc, mut store) == ConfigScreenAction.None
+    assert ctest_has_glyph(s, "Trade in one click")
+
+    // Hovering row without a .tooltip translation does NOT show the raw key.
+    let .Some(r_dl) = ctest_node_bounds(s, "ft.field.delay") else { assert false; return }
+    marrow.sim_advance_frame(s)
+    ctest_set_pointer(s, r_dl.x + 2.0f32, r_dl.y + 2.0f32, 0u32)
+    assert ctest_step(s, mut ui_st, sc, mut store) == ConfigScreenAction.None
+    assert !ctest_has_glyph(s, "config.fast_trading.delay.tooltip")
+}

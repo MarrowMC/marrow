@@ -1055,12 +1055,22 @@ test "manifest rich metadata parses, clones, and round-trips through MCAT v1 and
 }
 
 test "manifest rejects invalid has_config_screen, provides_config_for, and badge values" {
-    // Missing .ScreenLifecycle hook.
+    // has_config_screen: true without .Hud / .ScreenLifecycle parses for loader-opened config_schema() mods.
+    let ok_auto: ModManifest = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Client, has_config_screen: true }")?
+    assert ok_auto.has_config_screen
+    let ok_auto_both: ModManifest = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Both, has_config_screen: true }")?
+    assert ok_auto_both.has_config_screen
+    // provides_config_for still requires .Hud in caps and .ScreenLifecycle in hooks.
     let bad1: bool = try {
-        let _ = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Client, caps: [.Hud], has_config_screen: true }")?
+        let _ = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Client, caps: [.Hud], provides_config_for: [\"b\"] }")?
         false
     } catch { _ => true }
     assert bad1
+    let bad1b: bool = try {
+        let _ = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Client, hooks: [.ScreenLifecycle], provides_config_for: [\"b\"] }")?
+        false
+    } catch { _ => true }
+    assert bad1b
     // Server-only mod cannot declare has_config_screen.
     let bad2: bool = try {
         let _ = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Server, caps: [.Hud], hooks: [.ScreenLifecycle], has_config_screen: true }")?

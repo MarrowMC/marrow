@@ -1,0 +1,156 @@
+namespace marrow
+
+// `SimHost` tests for `cfg_load`, `cfg_load_ex`, `cfg_save`, `cfg_save_ex`, and `cfg_read`.
+
+priv fn sdk_cfg_sample_schema() -> content.CfgSchema {
+    let sc: content.CfgSchema = content.CfgSchema.for_mod("snow_trees")
+    sc.add(content.CfgField.flag("enabled", true))
+    sc.add(content.CfgField.int("radius", 1i64, 16i64, 4i64))
+    sc.add(content.CfgField.float("chance", 0.0f64, 1.0f64, 0.5f64))
+    sc.add(content.CfgField.text("label", "default_label"))
+    sc.add(content.CfgField.choice("mode", ["Normal", "Heavy"], "Normal"))
+    sc.add(content.CfgField.int("server_rate", 1i64, 10i64, 3i64).server())
+    sc.add(content.CfgField.flag("__ephemeral", false))
+    sc
+}
+
+test "sdk_cfg_load_seeds_missing_defaults_clamps_and_preserves_empty_and_sentinel" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let sc: content.CfgSchema = sdk_cfg_sample_schema()
+
+    // Seed an out-of-range int, an invalid bool, and an explicit empty string.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.config.insert("radius", "999")
+        st.config.insert("enabled", "not_a_bool")
+        st.config.insert("label", "")
+    })
+
+    let store: content.CfgStore = provide { SimHost(s) } {
+        cfg_load(sc)
+    }
+    assert store.get_bool(sc, "enabled") == .Some(true)
+    assert store.get_int(sc, "radius") == .Some(16i64)
+    assert store.get_float(sc, "chance") == .Some(0.5f64)
+    assert store.get_str(sc, "label") == .Some("")
+    assert store.get_str(sc, "mode") == .Some("Normal")
+    assert store.get_int(sc, "server_rate") == .Some(3i64)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        // Missing defaults were written; existing entries (including "" and invalid) were not clobbered.
+        assert st.config.lookup("chance") == .Some("0.5")
+        assert st.config.lookup("mode") == .Some("Normal")
+        assert st.config.lookup("server_rate") == .Some("3")
+        assert st.config.lookup("label") == .Some("")
+        assert st.config.lookup("enabled") == .Some("not_a_bool")
+        // Ephemeral __-prefixed keys are never seeded.
+        assert st.config.lookup("__ephemeral") is .None
+        assert st.config_flush_count == 1u32
+        // Store the internal probe literal directly to verify zero collision.
+        st.config.insert("label", "__marrow_cfg_absent_a__")
+    })
+
+    let store2: content.CfgStore = provide { SimHost(s) } {
+        cfg_load(sc)
+    }
+    assert store2.get_str(sc, "label") == .Some("__marrow_cfg_absent_a__")
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        // Nothing missing on second load -> no extra flush.
+        assert st.config_flush_count == 1u32
+    })
+}
+
+test "sdk_cfg_load_ex_and_save_ex_respect_server_scope_and_only_write_changes" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let sc: content.CfgSchema = sdk_cfg_sample_schema()
+
+    // Remote client load: write_defaults=true, write_server=false skips CfgScope.Server.
+    let store: content.CfgStore = provide { SimHost(s) } {
+        cfg_load_ex(sc, true, false)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.config.lookup("enabled") == .Some("true")
+        assert st.config.lookup("server_rate") is .None
+    })
+
+    // Remote client save: skips server_rate and unchanged keys, writes only changed client key.
+    assert content.CfgStore.set_str(mut store, sc, "enabled", "false")
+    assert content.CfgStore.set_str(mut store, sc, "server_rate", "9")
+    // Also corrupt an entry directly to confirm invalid values are skipped.
+    store.values[1u64] = "bad_int"
+    let n_rem: u32 = provide { SimHost(s) } {
+        cfg_save_ex(sc, store, false)
+    }
+    // enabled changed + __ephemeral absent = 2; server_rate and bad_int skipped.
+    assert n_rem == 2u32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.config.lookup("enabled") == .Some("false")
+        assert st.config.lookup("radius") == .Some("4")
+        assert st.config.lookup("server_rate") is .None
+    })
+
+    // Saving again with no changes writes 0 keys and does not flush.
+    let flushes_before: u32 = std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        st.config_flush_count
+    })
+    let n_noop: u32 = provide { SimHost(s) } {
+        cfg_save_ex(sc, store, false)
+    }
+    assert n_noop == 0u32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.config_flush_count == flushes_before
+    })
+
+    // Full cfg_save writes server_rate too (and handles flush failure without trapping).
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.config_flush_fail = true
+    })
+    let n_all: u32 = provide { SimHost(s) } {
+        cfg_save(sc, store)
+    }
+    assert n_all == 1u32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.config.lookup("server_rate") == .Some("9")
+        assert st.config_dirty
+    })
+
+    // cfg_load_ex with write_defaults=false never writes.
+    let s2: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s2)
+    let _ro: content.CfgStore = provide { SimHost(s2) } {
+        cfg_load_ex(sc, false, true)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s2, |mut st: SimState| {
+        assert st.config.len() == 0u64
+        assert st.config_flush_count == 0u32
+    })
+}
+
+test "sdk_cfg_read_reads_scoped_keys_via_core_without_save" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let sc: content.CfgSchema = content.CfgSchema.for_mod("snow_trees")
+    sc.add(content.CfgField.flag("enabled", true))
+    sc.add(content.CfgField.int("snow_trees.radius", 1i64, 8i64, 2i64))
+    sc.add(content.CfgField.text("label", "orig"))
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.config.insert("snow_trees.enabled", "false")
+        st.config.insert("snow_trees.radius", "42")
+        st.config.insert("snow_trees.label", "")
+        st.config.insert("other.enabled", "true")
+    })
+
+    let store: content.CfgStore = provide { SimHost(s) } {
+        cfg_read(sc, "snow_trees")
+    }
+    assert store.get_bool(sc, "enabled") == .Some(false)
+    assert store.get_int(sc, "snow_trees.radius") == .Some(8i64)
+    assert store.get_str(sc, "label") == .Some("")
+
+    let empty_id: content.CfgStore = provide { SimHost(s) } {
+        cfg_read(sc, "")
+    }
+    assert empty_id.get_bool(sc, "enabled") == .Some(true)
+}

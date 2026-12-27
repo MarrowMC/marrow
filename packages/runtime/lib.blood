@@ -1074,6 +1074,7 @@ pub fn sync_loader_mods_into_tables(mut core: RuntimeCore, mut b: HostBridge) {
                 b.mods[idx].caps_mask = core.loader.slots[idx].granted_caps
             }
             b.mods[idx].hooks_mask = core.loader.slots[idx].hooks_mask
+            b.mods[idx].has_config_schema = core.loader.slots[idx].has_config_schema
             if core.loader.slots[idx].last_trap_reason.len() > 0u64 {
                 b.mods[idx].trap_reason = core.loader.slots[idx].last_trap_reason.clone()
             }
@@ -1331,6 +1332,7 @@ priv fn sync_clot_mod_tables(mut core: RuntimeCore, mut b: HostBridge) needs { s
                     b.mods[idx].version = ""
                     b.mods[idx].trap_reason = ""
                     b.mods[idx].hooks_mask = 0u64
+                    b.mods[idx].has_config_schema = false
                 }
             }
         }
@@ -1432,6 +1434,7 @@ priv fn sync_clot_mod_tables(mut core: RuntimeCore, mut b: HostBridge) needs { s
                 b.mods[bidx].has_manifest_caps = true
                 if bidx < core.loader.slots.len() {
                     b.mods[bidx].granted_svc_mask = core.loader.slots[bidx].granted_caps
+                    b.mods[bidx].has_config_schema = core.loader.slots[bidx].has_config_schema
                 }
                 if bmod_slot + 1u32 > new_count {
                     new_count = bmod_slot + 1u32
@@ -1462,10 +1465,12 @@ priv fn sync_clot_mod_tables(mut core: RuntimeCore, mut b: HostBridge) needs { s
                         core.agent.traps.counts[tidx] = core.loader.slots[tidx].trap_count
                     }
                     b.mods[tidx].hooks_mask = core.loader.slots[tidx].hooks_mask
+                    b.mods[tidx].has_config_schema = core.loader.slots[tidx].has_config_schema
                 } else {
                     core.agent.mod_enabled[tidx] = sibling_enabled
                     core.agent.mod_last_us[tidx] = 0u32
                     b.mods[tidx].hooks_mask = 0u64
+                    b.mods[tidx].has_config_schema = false
                 }
                 if target + 1u32 > new_count {
                     new_count = target + 1u32
@@ -1492,6 +1497,7 @@ priv fn sync_clot_mod_tables(mut core: RuntimeCore, mut b: HostBridge) needs { s
                 b.mods[tidx].has_manifest_caps = true
                 b.mods[tidx].granted_svc_mask = 0u64
                 b.mods[tidx].hooks_mask = 0u64
+                b.mods[tidx].has_config_schema = false
                 if target + 1u32 > new_count {
                     new_count = target + 1u32
                 }
@@ -3376,6 +3382,8 @@ priv fn rt_reset_live_world_mirror(mut core: RuntimeCore, bh: u64) needs { RtC }
         b_sl17[0u64].known_item_max_stack.clear()
     }
     core.builtin_screen = 0u16
+    core.mod_cfg_ui = .None
+    core.builtin_closed_to_vanilla_parent = false
     core.pending_builtin_screen = 0u16
     core.local_player_entity_id = 0u64
     world_mirror.clear_all(mut core.world_mirror)
@@ -5586,6 +5594,8 @@ priv fn rt_finish_escape_press(
     if (wire.get_u32_le(core.frame.bytes, wire.HF_MC_SCREEN_OPEN) & RT_MC_SCREEN_MARROW_SUSPENDED) != 0u32 {
         return 0u32
     }
+    let was_mod_cfg: bool = core.builtin_screen == SCREEN_MOD_CONFIG
+    let had_vanilla_parent: bool = false
     let extra_flags: u32 = 0u32
     let closed: bool = false
     let popped: bool = false
@@ -5594,10 +5604,11 @@ priv fn rt_finish_escape_press(
         if bh != 0u64 {
             let b_bx34: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let b_sl34: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx34)
-            if !had_builtin && rtw_pop_local_screen_stack(mut b_sl34[0u64]) {
+            if (!had_builtin || was_mod_cfg) && rtw_pop_local_screen_stack(mut b_sl34[0u64]) {
                 b_sl34[0u64].screen_meta.clear_focus_pending = false
                 popped = true
             } else {
+                had_vanilla_parent = b_sl34[0u64].screen_meta.has_vanilla_parent
                 closed = rtw_close_screen(mut b_sl34[0u64])
             }
             extra_flags = b_sl34[0u64].out_flags
@@ -5609,6 +5620,17 @@ priv fn rt_finish_escape_press(
         extra_flags = wire.OUT_GRAB_CURSOR
     }
     if popped {
+        if was_mod_cfg {
+            core.builtin_screen = 0u16
+            core.pending_builtin_screen = 0u16
+            core.mod_cfg_ui = .None
+            core.builtin_closed_to_vanilla_parent = false
+            core.typed_chars.clear()
+            core.typed_keys.clear()
+            core.typed_keys_repeat_mask = 0u64
+            core.keys_tapped_frame = [0u64; 8]
+            core.keys_tapped_tick = [0u64; 8]
+        }
         rt_clear_ui_handle_on_screen_transition(ui_handle())
         core.hud_focus_slot = NO_ACTIVE_MOD_SLOT
         core.mouse_clicked = false
@@ -5617,6 +5639,9 @@ priv fn rt_finish_escape_press(
         core.typed_slot_actions.clear()
         rt_clear_consumed_escape_keys(mut core)
         rt_gl_aux_clear_agent_key(marrow.KEY_ESCAPE)
+        if was_mod_cfg {
+            rt_refresh_active_hooks_mask(mut core, core.frame_addr)
+        }
         return cancel_bit | extra_flags
     }
     if closed {
@@ -5632,6 +5657,8 @@ priv fn rt_finish_escape_press(
         if had_builtin {
             core.builtin_screen = 0u16
             core.pending_builtin_screen = 0u16
+            core.mod_cfg_ui = .None
+            core.builtin_closed_to_vanilla_parent = was_mod_cfg && had_vanilla_parent
             core.typed_chars.clear()
             core.typed_keys.clear()
             core.typed_keys_repeat_mask = 0u64
@@ -6199,6 +6226,12 @@ priv fn rt_drain_agent_reloads_locked(mut core: RuntimeCore) needs { sys.SysC, R
 }
 
 priv fn rt_drain_deferred_exclusive_agent_ops(ch: u64) needs { sys.SysC, RtC, std.sys.Fs } {
+    provide { LiveLoaderDyn } {
+        rt_drain_deferred_exclusive_agent_ops_with(ch)
+    }
+}
+
+priv fn rt_drain_deferred_exclusive_agent_ops_with(ch: u64) needs { sys.SysC, RtC, std.sys.Fs, LoaderDyn } {
     if ch == 0u64 {
         return
     }
@@ -6208,10 +6241,10 @@ priv fn rt_drain_deferred_exclusive_agent_ops(ch: u64) needs { sys.SysC, RtC, st
     defer RtC.mrt_domain_downgrade_server()
     RtC.mrt_state_lock()
     defer RtC.mrt_state_unlock()
-    rt_drain_deferred_exclusive_agent_ops_locked(ch)
+    rt_drain_deferred_exclusive_agent_ops_locked_with(ch)
 }
 
-priv fn rt_drain_deferred_exclusive_agent_ops_locked(ch: u64) needs { sys.SysC, RtC, std.sys.Fs } {
+priv fn rt_drain_deferred_exclusive_agent_ops_locked_with(ch: u64) needs { sys.SysC, RtC, std.sys.Fs, LoaderDyn } {
     let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
     defer rt_box_put<RuntimeCore>(ch, move core_bx)
     let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
@@ -6227,7 +6260,8 @@ priv fn rt_drain_deferred_exclusive_agent_ops_locked(ch: u64) needs { sys.SysC, 
         rt_drain_agent_reloads_locked(mut core_sl[0u64])
     }
     if do_cfg {
-        rt_dispatch_config_reload(mut core_sl[0u64])
+        rt_dispatch_config_reload_with(mut core_sl[0u64])
+        rt_refresh_active_hooks_mask(mut core_sl[0u64], core_sl[0u64].frame_addr)
     }
     rt_audio_tick_reconcile()
 }
@@ -10917,6 +10951,8 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
     rt_reset_mod_log_rates(mut core_sl56[0u64])
     core_sl56[0u64].xray_enabled = false
     core_sl56[0u64].builtin_screen = 0u16
+    core_sl56[0u64].mod_cfg_ui = .None
+    core_sl56[0u64].builtin_closed_to_vanilla_parent = false
     core_sl56[0u64].pending_builtin_screen = 0u16
     core_sl56[0u64].prev_builtin_screen_open = false
     core_sl56[0u64].wb_toast_active = false
@@ -11350,6 +11386,8 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     rt_shutdown_ext_slots()
     core_sl59[0u64].pack_epoch = 0u64
     core_sl59[0u64].builtin_screen = 0u16
+    core_sl59[0u64].mod_cfg_ui = .None
+    core_sl59[0u64].builtin_closed_to_vanilla_parent = false
     core_sl59[0u64].pending_builtin_screen = 0u16
     core_sl59[0u64].xray_enabled = false
     core_sl59[0u64].prev_builtin_screen_open = false
@@ -11657,13 +11695,13 @@ priv fn rt_dispatch_inner(frame_addr: u64, hook_bit: u64) -> u32 needs {
     }
     let (out_flags, need_excl): (u32, bool) = rt_dispatch_boxed(ch, domain, frame_addr, hook_bit)
     if upgraded && need_excl {
-        rt_drain_deferred_exclusive_agent_ops_locked(ch)
+        rt_drain_deferred_exclusive_agent_ops_locked_with(ch)
     }
     RtC.mrt_state_unlock()
     if upgraded {
         RtC.mrt_domain_downgrade_server()
     } else if domain == MRT_DOMAIN_CLIENT && need_excl {
-        rt_drain_deferred_exclusive_agent_ops(ch)
+        rt_drain_deferred_exclusive_agent_ops_with(ch)
     }
     rt_audio_tick_reconcile()
     out_flags
@@ -12761,17 +12799,33 @@ priv fn rt_dispatch_hud_post(
     let out_flags: u32 = in_flags
     if ph.run_dyn {
         out_flags = out_flags | flush_bridge_outputs(mut core, frame_addr)
+        let drew_mod_cfg: bool = core.builtin_screen == SCREEN_MOD_CONFIG
+        if drew_mod_cfg {
+            if bh != 0u64 {
+                let ctx_pre_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+                let ctx_pre_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut ctx_pre_bx)
+                let b_vm_post_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_vm_post_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_vm_post_bx)
+                rt_virt_menu_end_hud(mut b_vm_post_sl[0u64], mut ctx_pre_sl[0u64])
+                rt_tooltip_lines_pack_and_clear(mut b_vm_post_sl[0u64].hud, mut core.tooltip_lines_wire)
+                rt_box_put<HostBridge>(bh, move b_vm_post_bx)
+                rt_box_put<ui.UiContext>(uh, move ctx_pre_bx)
+            }
+            out_flags = out_flags | rt_mod_config_ui_draw_boxed(mut core, bh, uh, ph.log_w.to_f32(), ph.log_h.to_f32(), ph.builtin_open_before)
+        }
         let ctx_cur_bx70: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
         let ctx_cur_sl70: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut ctx_cur_bx70)
-        if bh != 0u64 {
-            let b_vm_post_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
-            let b_vm_post_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_vm_post_bx)
-            rt_virt_menu_end_hud(mut b_vm_post_sl[0u64], mut ctx_cur_sl70[0u64])
-            rt_tooltip_lines_pack_and_clear(mut b_vm_post_sl[0u64].hud, mut core.tooltip_lines_wire)
-            rt_box_put<HostBridge>(bh, move b_vm_post_bx)
-        }
-        if core.builtin_screen != 0u16 || core.xray_enabled || core.wb_toast_active {
-            rt_builtin_ui_draw(mut core, mut ctx_cur_sl70[0u64], ph.hud_hidden, ph.log_w.to_f32(), ph.log_h.to_f32(), ph.builtin_open_before && core.builtin_screen != 0u16)
+        if !drew_mod_cfg {
+            if bh != 0u64 {
+                let b_vm_post_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_vm_post_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_vm_post_bx)
+                rt_virt_menu_end_hud(mut b_vm_post_sl[0u64], mut ctx_cur_sl70[0u64])
+                rt_tooltip_lines_pack_and_clear(mut b_vm_post_sl[0u64].hud, mut core.tooltip_lines_wire)
+                rt_box_put<HostBridge>(bh, move b_vm_post_bx)
+            }
+            if core.builtin_screen != 0u16 || core.xray_enabled || core.wb_toast_active {
+                rt_builtin_ui_draw(mut core, mut ctx_cur_sl70[0u64], ph.hud_hidden, ph.log_w.to_f32(), ph.log_h.to_f32(), ph.builtin_open_before && core.builtin_screen != 0u16)
+            }
         }
         let clip_write: Option<str> = ui.text_field_take_clipboard_write(mut ctx_cur_sl70[0u64])
         let keep_ui_visible: bool = !ph.hud_hidden || core.builtin_screen != 0u16
@@ -12818,8 +12872,15 @@ priv fn rt_dispatch_hud_post(
         let released_drawer: bool = !overlay_open && core.shader_prev_drawer_open
         let bi_open: bool = core.builtin_screen != 0u16
         let released_bi: bool = !bi_open && core.prev_builtin_screen_open
-        if overlay_open || bi_open {
+        let keep_ungrabbed: bool = released_bi && !released_drawer && rt_bridge_has_marrow_screen(b_tm_sl71[0u64])
+        let to_vanilla_parent: bool = released_bi && !released_drawer && core.builtin_closed_to_vanilla_parent
+        if released_bi {
+            core.builtin_closed_to_vanilla_parent = false
+        }
+        if overlay_open || bi_open || keep_ungrabbed {
             out_flags = (out_flags & (~wire.OUT_GRAB_CURSOR)) | wire.OUT_UNGRAB_CURSOR
+        } else if to_vanilla_parent {
+            out_flags = out_flags & (~wire.OUT_GRAB_CURSOR)
         } else if released_drawer || released_bi {
             out_flags = (out_flags & (~wire.OUT_UNGRAB_CURSOR)) | wire.OUT_GRAB_CURSOR
         }
@@ -13915,7 +13976,13 @@ priv fn rt_drain_pending_open_config_boxed(
     }
     let slot_u: u32 = req.provider_slot
     let li: u64 = slot_u.to_u64()
-    let (ready, dslot, dispatch_a1, need_lock, in_world): (bool, u32, u64, bool, bool) = {
+    let is_own_target: bool = {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rt_mod_cfg_ui_slot_matches_id(b_sl[0u64], slot_u, req.target_mod_id)
+    }
+    let (ready, use_schema_direct, has_schema, dslot, dispatch_a1, need_lock, in_world): (bool, bool, bool, u32, u64, bool, bool) = {
         let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
         defer rt_box_put<RuntimeCore>(ch, move core_bx)
         let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
@@ -13924,16 +13991,24 @@ priv fn rt_drain_pending_open_config_boxed(
             || !core_sl[0u64].loader.slots[li].active
             || !core_sl[0u64].loader.slots[li].enabled
             || core_sl[0u64].loader.slots[li].quarantined
-            || (core_sl[0u64].loader.slots[li].hooks_mask & wire.HOOK_SCREEN_LIFECYCLE) == 0u64
         {
-            (false, 0u32, 0u64, false, false)
+            (false, false, false, 0u32, 0u64, false, false)
         } else {
-            let (ds, a1): (u32, u64) = loader_dispatch_target(core_sl[0u64].loader, slot_u, wire.HOOK_SCREEN_LIFECYCLE)
-            let nl: bool = domain < MRT_DOMAIN_EXCLUSIVE
-                && RtC.mrt_is_entered() == 0i32
-                && rt_slot_needs_hook_lock(core_sl[0u64].loader.slots[li])
-            let iw: bool = wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY) != 0u64
-            (true, ds, a1, nl, iw)
+            let has_hook: bool = (core_sl[0u64].loader.slots[li].hooks_mask & wire.HOOK_SCREEN_LIFECYCLE) != 0u64
+            let has_ui: bool = (core_sl[0u64].loader.slots[li].granted_caps & abi_vtable.SVC_BIT_UI) != 0u64
+            let hs: bool = is_own_target && core_sl[0u64].loader.slots[li].has_config_schema
+            if hs && (!has_hook || !has_ui) {
+                (true, true, true, 0u32, 0u64, false, false)
+            } else if !has_hook {
+                (false, false, false, 0u32, 0u64, false, false)
+            } else {
+                let (ds, a1): (u32, u64) = loader_dispatch_target(core_sl[0u64].loader, slot_u, wire.HOOK_SCREEN_LIFECYCLE)
+                let nl: bool = domain < MRT_DOMAIN_EXCLUSIVE
+                    && RtC.mrt_is_entered() == 0i32
+                    && rt_slot_needs_hook_lock(core_sl[0u64].loader.slots[li])
+                let iw: bool = wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY) != 0u64
+                (true, false, hs, ds, a1, nl, iw)
+            }
         }
     }
     if !ready {
@@ -13942,6 +14017,9 @@ priv fn rt_drain_pending_open_config_boxed(
         b_sl[0u64].screen_meta.last_config_open_status = marrow.CONFIG_OPEN_DISABLED_OR_QUARANTINED
         rt_box_put<HostBridge>(bh, move b_bx)
         return 0u32
+    }
+    if use_schema_direct {
+        return rt_open_generated_mod_config_boxed(ch, bh, domain, frame_addr, slot_u, req.target_mod_id)
     }
     let can_unlock: bool = domain < MRT_DOMAIN_EXCLUSIVE && RtC.mrt_is_entered() == 0i32
     let dom_u8: u8 = domain.to_u8()
@@ -14033,7 +14111,7 @@ priv fn rt_drain_pending_open_config_boxed(
         RtC.mrt_slot_unlock(slot_u)
     }
     let trapped: bool = trap_buf[0u64] != 0u8
-    {
+    let hook_opened: bool = {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         defer rt_box_put<HostBridge>(bh, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
@@ -14054,9 +14132,15 @@ priv fn rt_drain_pending_open_config_boxed(
             b_sl[0u64].screen_meta.clear_focus_pending = true
             b_sl[0u64].menu.ui_text_focused = false
         }
+        opened
     }
     rt_set_bridge_current_event(marrow.event_context_empty())
     set_active_mod_slot_and_id(NO_ACTIVE_MOD_SLOT, "")
+    if !trapped && !hook_opened && has_schema {
+        // Mod subscribes to .ScreenLifecycle (for example OPEN_PRE) without opening
+        // a custom screen on SCREEN_EVENT_OPEN_CONFIG, and exposes config_schema().
+        return rt_open_generated_mod_config_boxed(ch, bh, domain, frame_addr, slot_u, req.target_mod_id)
+    }
     let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
     defer rt_box_put<RuntimeCore>(ch, move core_bx)
     let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)

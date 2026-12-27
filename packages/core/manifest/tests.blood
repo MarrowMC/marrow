@@ -3815,6 +3815,36 @@ test "emit_fused_bmod_shim_with_content_export wires BMOD_OP_EXPORT_CONTENT only
     assert !on.contains("std.sys.")
 }
 
+test "emit_fused_bmod_shim_with_exports wires BMOD_OP_CONFIG_SCHEMA and BMF1 bit 128" {
+    let quiet: ModManifest = parse_manifest(
+        "Mod { id: \"quiet\", version: \"0.1.0\", side: .Client, caps: [], hooks: [] }",
+    )?
+    let cfg: ModManifest = parse_manifest(
+        "Mod { id: \"fast_trading\", version: \"0.1.0\", side: .Client, caps: [], hooks: [], has_config_screen: true }",
+    )?
+    let off: str = match emit_fused_bmod_shim_with_exports("fused_pack", "pack", [clone_manifest(quiet), clone_manifest(cfg)], [0u32, 1u32], ["quiet", "fast_trading"], false, [false, false]) {
+        .Ok { value } => move value,
+        .Err { .. } => { assert false; "" },
+    }
+    assert off.contains("pub const BMOD_OP_CONFIG_SCHEMA: u64 = 14u64")
+    assert off.contains("pub const BMOD_SLOT_FEAT_CONFIG_SCHEMA: u64 = 128u64")
+    assert !off.contains("14u64 =>")
+    assert !off.contains("bmod_export_config_schema")
+
+    let on: str = match emit_fused_bmod_shim_with_exports("fused_pack", "pack", [clone_manifest(quiet), clone_manifest(cfg)], [0u32, 1u32], ["quiet", "fast_trading"], false, [false, true]) {
+        .Ok { value } => move value,
+        .Err { .. } => { assert false; "" },
+    }
+    assert on.contains("1u64 => BMOD_SLOT_FEAT_CONFIG_SCHEMA,")
+    assert on.contains("else if a0 == 4u64 { (BMOD_SLOT_FEAT_TAG | bmod_slot_features(a1)).to_i64() }")
+    assert on.contains("14u64 => provide { BmodC } { bmod_export_config_schema(a0, a1) },")
+    assert !on.contains("13u64 =>")
+    assert !on.contains("std.sys.")
+
+    // Two zero-hook config_schema mods colliding on the same namespace are rejected.
+    assert emit_fused_bmod_shim_with_exports("fused_pack", "pack", [quiet, cfg], [0u32, 1u32], ["same", "same"], false, [true, true]) is .Err
+}
+
 test "include_c_tags defaults to false, parses across sides, round-trips, and rejects invalid values" {
     let plain: ModManifest = parse_manifest(
         "Mod { id: \"rain\", version: \"0.0.1\", side: .Client, caps: [], hooks: [] }",

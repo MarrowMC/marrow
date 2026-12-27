@@ -21,6 +21,9 @@ pub const SCREEN_WORKBENCH: u16 = 0xFF01u16
 /// Reserved built-in `MarrowScreen` ID for Timeline and offline Catch-Up (`0xFF02`).
 pub const SCREEN_TIMELINE: u16 = 0xFF02u16
 
+/// Reserved built-in `MarrowScreen` ID for the loader-opened mod settings screen (`0xFF03`).
+pub const SCREEN_MOD_CONFIG: u16 = 0xFF03u16
+
 /// Canonical `0xRRGGBBAA` outer pixel outline (`#060606`).
 pub const BUILTIN_COL_OUTLINE: u32 = 0x060606FFu32
 
@@ -107,7 +110,7 @@ pub fn is_reserved_builtin_screen_id(screen_id: u16) -> bool {
 @inline
 @budget(max_heap_allocs: 0)
 pub fn is_known_builtin_screen_id(screen_id: u16) -> bool {
-    screen_id == SCREEN_WORKBENCH || screen_id == SCREEN_TIMELINE
+    screen_id == SCREEN_WORKBENCH || screen_id == SCREEN_TIMELINE || screen_id == SCREEN_MOD_CONFIG
 }
 
 /// Returns the strictly achromatic neutral-deepslate `kit_studio.StudioTheme`
@@ -201,6 +204,9 @@ pub fn rt_builtin_ui_extra_hooks(core: RuntimeCore) -> u64 {
     if core.wb_toast_active {
         extra = extra | wire.HOOK_HUD_2D | wire.HOOK_FRAME_BEGIN | wire.HOOK_FRAME_END
     }
+    if core.pending_cfg_reload {
+        extra = extra | wire.HOOK_CLIENT_TICK
+    }
     extra
 }
 
@@ -217,7 +223,10 @@ priv fn rt_has_live_focused_input_for(core: RuntimeCore) -> bool needs { RtC } {
 /// Queues a 1-tick deferred open for a registered built-in screen and refreshes
 /// the active hooks mask so `HOOK_CLIENT_TICK` fires even with zero mods loaded.
 priv fn rt_builtin_ui_request_open(mut core: RuntimeCore, screen_id: u16) needs { sys.SysC, RtC } {
-    if !is_known_builtin_screen_id(screen_id) || (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+    if !is_known_builtin_screen_id(screen_id)
+        || screen_id == SCREEN_MOD_CONFIG
+        || (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32
+    {
         return
     }
     core.pending_builtin_screen = screen_id
@@ -237,6 +246,10 @@ priv fn rt_builtin_ui_request_close(mut core: RuntimeCore) -> bool needs { sys.S
             rt_refresh_active_hooks_mask(mut core, core.frame_addr)
         }
         return true
+    }
+    if active == SCREEN_MOD_CONFIG {
+        let (ok, _fl): (bool, u32) = rt_mod_config_ui_close(mut core, bridge_handle(), ui_handle())
+        return ok
     }
     let bh: u64 = bridge_handle()
     if bh != 0u64 {
@@ -273,7 +286,8 @@ priv fn rt_builtin_ui_request_close(mut core: RuntimeCore) -> bool needs { sys.S
 }
 
 /// Clears `core.builtin_screen` when the host replaced or closed the underlying
-/// `MarrowScreen` (for example on `DeathScreen` or disconnect).
+/// `MarrowScreen` (for example on `DeathScreen` or disconnect), or when the target
+/// mod of `SCREEN_MOD_CONFIG` was unloaded, disabled, reloaded, or quarantined.
 priv fn rt_builtin_ui_sync_from_bridge(mut core: RuntimeCore, frame_addr: u64) needs { sys.SysC, RtC } {
     if core.builtin_screen == 0u16 {
         return
@@ -287,6 +301,9 @@ priv fn rt_builtin_ui_sync_from_bridge(mut core: RuntimeCore, frame_addr: u64) n
     let still_open: bool = rt_bridge_has_marrow_screen(b_sl[0u64])
         && b_sl[0u64].active_screen_id == core.builtin_screen.to_u32()
     if !still_open {
+        if core.builtin_screen == SCREEN_MOD_CONFIG {
+            core.mod_cfg_ui = .None
+        }
         core.builtin_screen = 0u16
         core.typed_chars.clear()
         core.typed_keys.clear()
@@ -302,7 +319,12 @@ priv fn rt_builtin_ui_sync_from_bridge(mut core: RuntimeCore, frame_addr: u64) n
         }
         return
     }
+    let drop_cfg: bool = core.builtin_screen == SCREEN_MOD_CONFIG
+        && !rt_mod_config_ui_target_alive(mut core, b_sl[0u64])
     rt_box_put<HostBridge>(bh, move b_bx)
+    if drop_cfg {
+        let (_ok, _fl): (bool, u32) = rt_mod_config_ui_close(mut core, bh, ui_handle())
+    }
 }
 
 /// Steps the 1-tick deferred built-in screen open on `HOOK_CLIENT_TICK`.
@@ -345,6 +367,7 @@ priv fn rt_builtin_ui_tick(mut core: RuntimeCore, frame_addr: u64) -> u32 needs 
         rt_box_put<HostBridge>(bh, move b_cl_bx)
         if closed {
             core.builtin_screen = 0u16
+            core.mod_cfg_ui = .None
             core.typed_chars.clear()
             core.typed_keys.clear()
             core.typed_keys_repeat_mask = 0u64

@@ -1,0 +1,119 @@
+namespace cli
+
+// Tests for static `pub fn config_schema() -> content.CfgSchema` discovery,
+// `config_schema_export.blood` codegen, `verify_mod_config_screen` preflight,
+// `marrow pack`, and `fuse_mod_expects_mcnt` (never executing mod code).
+
+test "cli_config_schema_scanner_and_export_codegen" {
+    // 1. Qualified and unqualified pure signatures match.
+    let s1: str = "namespace fast_trading\npub fn config_schema() -> content.CfgSchema { content.CfgSchema.new() }\n"
+    match fuse_cfg_schema_scan_source(s1, "fast-trading", "fast_trading") {
+        .Some(h) => assert h.file_ns == "fast_trading" && h.fn_name == "config_schema",
+        .None => assert false,
+    }
+    let s2: str = "namespace ft.cfg\npub fn config_schema() -> CfgSchema {\n    content.CfgSchema.new()\n}\n"
+    match fuse_cfg_schema_scan_source(s2, "fast-trading", "fast_trading") {
+        .Some(h) => assert h.file_ns == "ft.cfg" && h.fn_name == "config_schema",
+        .None => assert false,
+    }
+
+    // 2. Non-pub, nested, generic, parameterized, wrong return, needs, fails, comments, and strings are rejected.
+    let bad: std.bytes.Bytes = std.bytes.Bytes.new()
+    bad.push_str("namespace demo\n")
+    bad.push_str("// pub fn config_schema() -> content.CfgSchema {}\n")
+    bad.push_str("priv const S: str = \"pub fn config_schema() -> content.CfgSchema {}\"\n")
+    bad.push_str("priv fn config_schema() -> content.CfgSchema {}\n")
+    bad.push_str("fn config_schema() -> content.CfgSchema {}\n")
+    bad.push_str("pub fn config_schema(x: u32) -> content.CfgSchema {}\n")
+    bad.push_str("pub fn config_schema<T>() -> content.CfgSchema {}\n")
+    bad.push_str("pub fn config_schema() -> other.CfgSchema {}\n")
+    bad.push_str("pub fn config_schema() -> u32 { 0u32 }\n")
+    bad.push_str("pub fn config_schema() -> content.CfgSchema needs { marrow.Core } {}\n")
+    bad.push_str("pub fn config_schema() -> content.CfgSchema fails { Err } {}\n")
+    bad.push_str("pub fn outer() { pub fn config_schema() -> content.CfgSchema {} }\n")
+    assert fuse_cfg_schema_scan_source(bytes_to_str_lossy(bad), "demo", "demo") is .None
+
+    // 3. Generated config_schema_export.blood invokes config_schema() inside a needs-free helper.
+    let specs: Vec<FuseConfigSchemaSpec> = [
+        FuseConfigSchemaSpec { slot_off: 1u64, mod_id: "fast-trading", file_ns: "fast_trading", fn_name: "config_schema" },
+    ]
+    let gen: str = gen_fused_config_schema_export_source(specs)
+    assert gen.contains("priv fn bmod_run_config_schema(slot_off: u64) -> BmodCfgSchemaOut {")
+    assert gen.contains("1u64 => {")
+    assert gen.contains("fast_trading.config_schema()")
+    assert gen.contains("content.encode_cfg_schema(cfg_sc_0)")
+    assert gen.contains("priv fn bmod_export_config_schema(desc_ptr: u64, slot_off: u64) -> i64 needs { BmodC }")
+    assert !gen.contains("std.sys.")
+    let call_pos: u64 = gen.find("fast_trading.config_schema()") ?? 999999u64
+    let exp_pos: u64 = gen.find("priv fn bmod_export_config_schema(") ?? 0u64
+    assert call_pos < exp_pos
+
+    // 4. gen_fused_pack_package includes content dep when want_cfg_schema is true.
+    let pkg: str = gen_fused_pack_package(["fast_trading"], true)
+    assert pkg.contains("Dep { name: \"content\", caps: [] }")
+}
+
+test "cli_config_schema_preflight_pack_and_no_mcnt_warning" {
+    provide { std.sys.Host, sys.SysC } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-cfgsc-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        defer fs_remove_tree_quiet(base)
+
+        // 1. Valid zero-cap, zero-hook mod with has_config_screen: true and poisoned config_schema()
+        //    (proves preflight, fuse_mod_expects_mcnt, and pack never execute config_schema()).
+        let d_ok: str = pjoin(base, "fast-trading")
+        assert fs_mkdir_all(d_ok)
+        assert fs_write_text(pjoin(d_ok, "marrow.blood"), "Mod {\n  id: \"fast-trading\"\n  version: \"0.1.0\"\n  side: .Client\n  mc: [\"26.4.1\"]\n  caps: []\n  hooks: []\n  has_config_screen: true\n}\n")
+        assert fs_write_text(pjoin(d_ok, "package.blood"), "Package {\n  name: \"fast_trading\"\n  caps: []\n  unloaded: [\"marrow.blood\"]\n  deps: [\n    Dep { name: \"content\", caps: [] },\n  ]\n}\n")
+        assert fs_write_text(pjoin(d_ok, "lib.blood"), "namespace fast_trading\npub fn config_schema() -> content.CfgSchema { assert false; content.CfgSchema.new() }\n")
+        assert check_mod_dir_manifest_hooks(d_ok) is .Ok
+        assert !fuse_mod_expects_mcnt(d_ok)
+
+        let out_dir: str = pjoin(base, "packed")
+        assert fs_mkdir_all(out_dir)
+        let packed: Result<Vec<PackedLayer>, str> = pack_mod_layers(d_ok, out_dir)
+        assert packed is .Ok
+
+        // 2. Missing config_schema() without .Hud + .ScreenLifecycle is rejected by preflight and pack.
+        let d_miss: str = pjoin(base, "no-schema")
+        assert fs_mkdir_all(d_miss)
+        assert fs_write_text(pjoin(d_miss, "marrow.blood"), "Mod {\n  id: \"no-schema\"\n  version: \"0.1.0\"\n  side: .Client\n  caps: [.Hud]\n  has_config_screen: true\n}\n")
+        assert fs_write_text(pjoin(d_miss, "package.blood"), "Package {\n  name: \"no_schema\"\n  caps: []\n  deps: []\n}\n")
+        assert fs_write_text(pjoin(d_miss, "lib.blood"), "namespace no_schema\n")
+        match check_mod_dir_manifest_hooks(d_miss) {
+            .Err { error } => assert error.contains("config_schema") && error.contains("ScreenLifecycle"),
+            .Ok { .. } => assert false,
+        }
+        assert pack_mod_layers(d_miss, out_dir) is .Err
+
+        // 3. Impure config_schema() (with needs) gets a clear diagnostic.
+        let d_impure: str = pjoin(base, "impure")
+        assert fs_mkdir_all(d_impure)
+        assert fs_write_text(pjoin(d_impure, "marrow.blood"), "Mod {\n  id: \"impure\"\n  version: \"0.1.0\"\n  side: .Client\n  has_config_screen: true\n}\n")
+        assert fs_write_text(pjoin(d_impure, "package.blood"), "Package {\n  name: \"impure\"\n  caps: []\n  deps: []\n}\n")
+        assert fs_write_text(pjoin(d_impure, "lib.blood"), "namespace impure\npub fn config_schema() -> content.CfgSchema needs { marrow.Core } { content.CfgSchema.new() }\n")
+        match check_mod_dir_manifest_hooks(d_impure) {
+            .Err { error } => assert error.contains("must be pure"),
+            .Ok { .. } => assert false,
+        }
+
+        // 4. Custom config screen mod (.Hud + .ScreenLifecycle, no config_schema) still passes.
+        let d_custom: str = pjoin(base, "custom")
+        assert fs_mkdir_all(d_custom)
+        assert fs_write_text(pjoin(d_custom, "marrow.blood"), "Mod {\n  id: \"custom\"\n  version: \"0.1.0\"\n  side: .Client\n  caps: [.Hud]\n  hooks: [.ScreenLifecycle]\n  has_config_screen: true\n}\n")
+        assert fs_write_text(pjoin(d_custom, "package.blood"), "Package {\n  name: \"custom\"\n  caps: []\n  deps: []\n}\n")
+        assert fs_write_text(pjoin(d_custom, "lib.blood"), "namespace custom\npub fn on_screen_lifecycle() needs { marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_custom) is .Ok
+
+        // 5. Reserved mod id "marrow" cannot use loader-opened config_schema().
+        let d_res: str = pjoin(base, "marrow-res")
+        assert fs_mkdir_all(d_res)
+        assert fs_write_text(pjoin(d_res, "marrow.blood"), "Mod {\n  id: \"marrow\"\n  version: \"0.1.0\"\n  side: .Client\n  has_config_screen: true\n}\n")
+        assert fs_write_text(pjoin(d_res, "package.blood"), "Package {\n  name: \"marrow_res\"\n  caps: []\n  deps: []\n}\n")
+        assert fs_write_text(pjoin(d_res, "lib.blood"), "namespace marrow_res\npub fn config_schema() -> content.CfgSchema { content.CfgSchema.new() }\n")
+        assert check_mod_dir_manifest_hooks(d_res) is .Err
+
+        // 6. Mod with BOTH config_schema() and register_content() still expects MCNT.
+        assert fs_write_text(pjoin(d_ok, "defs.blood"), "namespace fast_trading\npub fn register_content(mut b: content.ContentPackBuilder) {}\n")
+        assert fuse_mod_expects_mcnt(d_ok)
+    }
+}

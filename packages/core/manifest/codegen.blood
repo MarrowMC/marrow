@@ -352,6 +352,16 @@ priv fn resolve_slot_namespaces(
     valid_slots: [u32],
     mod_namespaces: Vec<str>,
 ) -> Result<Vec<str>, str> {
+    let no_cfg: [bool; 0] = []
+    resolve_slot_namespaces_ex(mods, valid_slots, mod_namespaces, no_cfg)
+}
+
+priv fn resolve_slot_namespaces_ex(
+    mods: Vec<ModManifest>,
+    valid_slots: [u32],
+    mod_namespaces: Vec<str>,
+    config_schema_mods: [bool],
+) -> Result<Vec<str>, str> {
     let count: u64 = valid_slots.len()
     let resolved: Vec<str> = Vec.with_capacity<str>(count)
     let seen_ns: Map<str, u64> = Map.new<str, u64>()
@@ -371,6 +381,7 @@ priv fn resolve_slot_namespaces(
             || mods[midx].has_jobs
             || mods[midx].terrain_preview
             || mods[midx].has_services
+            || (midx < config_schema_mods.len() && config_schema_mods[midx])
         {
             match seen_ns.lookup(clean_ns) {
                 .Some(prev_s) => {
@@ -870,6 +881,8 @@ priv fn push_bmod_shim_prelude(
     b.push_str("pub const BMOD_OP_SERVICE_CALL: u64 = 12u64\n")
     b.push_str("/// Opcode 13: export build-time mod content payload (`wire.BMOD_OP_EXPORT_CONTENT`).\n")
     b.push_str("pub const BMOD_OP_EXPORT_CONTENT: u64 = 13u64\n")
+    b.push_str("/// Opcode 14: export pure mod `config_schema()` as `BCS1` v1 (`wire.BMOD_OP_CONFIG_SCHEMA`).\n")
+    b.push_str("pub const BMOD_OP_CONFIG_SCHEMA: u64 = 14u64\n")
     b.push_str("/// Upper-32-bit magic tag (`\"BMF1\"`) for `bmod_entry(0, 4, slot_off)` feature queries.\n")
     b.push_str("pub const BMOD_SLOT_FEAT_TAG: u64 = 0x424D_4631_0000_0000u64\n")
     b.push_str("/// Per-slot feature bit marking `has_jobs: true`.\n")
@@ -882,6 +895,8 @@ priv fn push_bmod_shim_prelude(
     b.push_str("pub const BMOD_SLOT_FEAT_AUDIO_TICK: u64 = 32u64\n")
     b.push_str("/// Per-slot feature bit marking `has_services: true` (`BMOD_OP_SERVICE_CALL`).\n")
     b.push_str("pub const BMOD_SLOT_FEAT_HAS_SERVICES: u64 = 64u64\n")
+    b.push_str("/// Per-slot feature bit marking a pure `config_schema()` (`BMOD_OP_CONFIG_SCHEMA`).\n")
+    b.push_str("pub const BMOD_SLOT_FEAT_CONFIG_SCHEMA: u64 = 128u64\n")
     b.push_str("/// Upper-32-bit magic tag (`\"BMH1\"`) for `bmod_entry(0, 5, (word << 16) | slot_off)` queries.\n")
     b.push_str("pub const BMOD_EXT_HOOKS_TAG: u64 = 0x424D_4831_0000_0000u64\n")
     b.push_str("/// Upper-32-bit magic tag (`\"BMS1\"`) for `bmod_entry(0, 6/7, arg)` service list queries.\n")
@@ -1121,6 +1136,7 @@ priv fn push_bmod_slot_features_fn(
     mut b: std.bytes.Bytes,
     mods: Vec<ModManifest>,
     slots: Vec<u32>,
+    config_schema_mods: [bool],
 ) {
     b.push_str("priv fn bmod_slot_features(slot_off: u64) -> u64 {\n")
     b.push_str("    match slot_off {\n")
@@ -1132,7 +1148,8 @@ priv fn push_bmod_slot_features_fn(
         let he: bool = (mods[midx].ext_hooks_mask & EXT_HOOK_VALID_MASK) != 0u64
         let ha: bool = mods[midx].audio_tick
         let hs: bool = mods[midx].has_services
-        if hj || hp || he || ha || hs {
+        let hc: bool = midx < config_schema_mods.len() && config_schema_mods[midx]
+        if hj || hp || he || ha || hs || hc {
             b.push_str("        ${s}u64 => ")
             let first: bool = true
             if hj {
@@ -1157,6 +1174,11 @@ priv fn push_bmod_slot_features_fn(
             if hs {
                 if !first { b.push_str(" | ") }
                 b.push_str("BMOD_SLOT_FEAT_HAS_SERVICES")
+                first = false
+            }
+            if hc {
+                if !first { b.push_str(" | ") }
+                b.push_str("BMOD_SLOT_FEAT_CONFIG_SCHEMA")
             }
             b.push_str(",\n")
         }
@@ -1860,13 +1882,14 @@ priv fn push_bmod_entry_fn(
     has_audio_tick: bool,
     has_services: bool,
     has_content_export: bool,
+    has_config_schema: bool,
 ) {
     b.push_str("/// Dynamic `.bmod` C-ABI entrypoint resolved by `msys_dyn_load_slot` in `dynload.c`.\n")
     b.push_str("@export(\"bmod_entry\")\n")
     b.push_str("pub fn bmod_entry(op: u64, a0: u64, a1: u64) -> i64 {\n")
     b.push_str("    match op {\n")
     b.push_str("        0u64 => if a0 == 1u64 { (marrow.SDK_SCHEMA_HASH & 0x7FFF_FFFF_FFFF_FFFFu64).to_i64() } else if a0 == 2u64 { (marrow.SDK_SCHEMA_PREFIX_TAG | marrow.SDK_SERVICE_COUNT.to_u64()).to_i64() } else if a0 == 3u64 { if a1 <= 0xFFFF_FFFFu64 { marrow.op_count_for_service(a1.to_u32()).to_i64() } else { 0i64 } }")
-    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services {
+    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services || has_config_schema {
         b.push_str(" else if a0 == 4u64 { (BMOD_SLOT_FEAT_TAG | bmod_slot_features(a1)).to_i64() }")
     }
     if has_ext_hooks {
@@ -1952,6 +1975,9 @@ priv fn push_bmod_entry_fn(
     }
     if has_content_export {
         b.push_str("        13u64 => provide { BmodC } { bmod_export_content(a0, a1) },\n")
+    }
+    if has_config_schema {
+        b.push_str("        14u64 => provide { BmodC } { bmod_export_config_schema(a0, a1) },\n")
     }
     b.push_str("        _ => BMOD_ERR_UNKNOWN_OP.to_i64(),\n")
     b.push_str("    }\n")
@@ -2042,7 +2068,7 @@ pub fn emit_bmod_entry_shim(mod_id: str, hooks_mask: u64, caps_mask: u64, hook_f
         b.push_str("}\n\n")
     }
 
-    push_bmod_entry_fn(mut b, clean_hooks, false, false, false, false, false, false, false)
+    push_bmod_entry_fn(mut b, clean_hooks, false, false, false, false, false, false, false, false)
     finish_utf8(b)
 }
 
@@ -2100,6 +2126,23 @@ pub fn emit_fused_bmod_shim_with_content_export(
     mod_namespaces: Vec<str>,
     has_content_export: bool,
 ) -> Result<str, str> {
+    let no_cfg: [bool; 0] = []
+    emit_fused_bmod_shim_with_exports(pkg_ns, pack_id, mods, order, mod_namespaces, has_content_export, no_cfg)
+}
+
+/// Same as `emit_fused_bmod_shim_with_content_export`, also marking slots whose original
+/// `mods` index is `true` in `config_schema_mods` with `BMOD_SLOT_FEAT_CONFIG_SCHEMA` (`128`)
+/// and routing `wire.BMOD_OP_CONFIG_SCHEMA` (`14`) to a sibling
+/// `bmod_export_config_schema(desc_ptr: u64, slot_off: u64) -> i64` helper in `fused_pack`.
+pub fn emit_fused_bmod_shim_with_exports(
+    pkg_ns: str,
+    pack_id: str,
+    mods: Vec<ModManifest>,
+    order: [u32],
+    mod_namespaces: Vec<str>,
+    has_content_export: bool,
+    config_schema_mods: [bool],
+) -> Result<str, str> {
     let n_mods: u64 = mods.len()
     let seen: Vec<bool> = Vec.filled<bool>(n_mods, false)
     let valid_slots: Vec<u32> = Vec.with_capacity<u32>(order.len())
@@ -2111,6 +2154,7 @@ pub fn emit_fused_bmod_shim_with_content_export(
     let has_preview: bool = false
     let has_audio_tick: bool = false
     let has_services: bool = false
+    let has_config_schema: bool = false
 
     let i: u64 = 0u64
     while i < order.len() {
@@ -2136,6 +2180,9 @@ pub fn emit_fused_bmod_shim_with_content_export(
             has_preview = has_preview || mods[idx].terrain_preview
             has_audio_tick = has_audio_tick || mods[idx].audio_tick
             has_services = has_services || mods[idx].has_services
+            if idx < config_schema_mods.len() && config_schema_mods[idx] {
+                has_config_schema = true
+            }
             seen[idx] = true
             valid_slots.push(order[i])
             union_hooks = union_hooks | (mods[idx].hooks_mask & HOOK_VALID_MASK)
@@ -2146,7 +2193,7 @@ pub fn emit_fused_bmod_shim_with_content_export(
     }
     let has_ext_hooks: bool = union_ext_hooks != 0u64
 
-    let slot_ns: Vec<str> = match resolve_slot_namespaces(mods, valid_slots.view_of(), mod_namespaces) {
+    let slot_ns: Vec<str> = match resolve_slot_namespaces_ex(mods, valid_slots.view_of(), mod_namespaces, config_schema_mods) {
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
@@ -2238,8 +2285,8 @@ pub fn emit_fused_bmod_shim_with_content_export(
     if keeps_state {
         push_bmod_state_fns(mut b, mods, valid_slots, slot_ns)
     }
-    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services {
-        push_bmod_slot_features_fn(mut b, mods, valid_slots)
+    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services || has_config_schema {
+        push_bmod_slot_features_fn(mut b, mods, valid_slots, config_schema_mods)
     }
     if has_ext_hooks {
         push_bmod_ext_hook_fns(mut b, mods, valid_slots, slot_ns, union_ext_hooks)
@@ -2253,6 +2300,6 @@ pub fn emit_fused_bmod_shim_with_content_export(
     if has_jobs || has_preview {
         push_bmod_job_fns(mut b, mods, valid_slots, slot_ns, has_jobs, has_preview)
     }
-    push_bmod_entry_fn(mut b, union_hooks, keeps_state, has_jobs, has_preview, has_ext_hooks, has_audio_tick, has_services, has_content_export)
+    push_bmod_entry_fn(mut b, union_hooks, keeps_state, has_jobs, has_preview, has_ext_hooks, has_audio_tick, has_services, has_content_export, has_config_schema)
     .Ok(finish_utf8(b))
 }

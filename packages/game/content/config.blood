@@ -6,6 +6,44 @@ pub const CFG_SYNC_MAGIC: u32 = 0x42434653u32
 /// Binary wire format version for `encode_sync_packet` / `decode_sync_packet`.
 pub const CFG_SYNC_VERSION: u16 = 1u16
 
+/// Little-endian magic word (`"BCS1"`) for binary `CfgSchema` payloads (`encode_cfg_schema` / `decode_cfg_schema`).
+pub const CFG_SCHEMA_MAGIC: u32 = 0x3153_4342u32
+
+/// Binary wire format version for `encode_cfg_schema` / `decode_cfg_schema`.
+pub const CFG_SCHEMA_VERSION: u16 = 1u16
+
+/// Fixed header byte size of a `BCS1` v1 `CfgSchema` payload (before the `mod_id` length prefix).
+pub const CFG_SCHEMA_HEADER_BYTES: u64 = 12u64
+
+/// Maximum accepted `BCS1` v1 `CfgSchema` payload size in bytes (1 MiB).
+pub const CFG_SCHEMA_MAX_BYTES: u64 = 1_048_576u64
+
+/// Maximum number of `CfgField` entries accepted in one `BCS1` v1 `CfgSchema` payload.
+pub const CFG_SCHEMA_MAX_FIELDS: u64 = 1024u64
+
+/// Maximum UTF-8 byte length of `CfgSchema.mod_id` in `BCS1` v1.
+pub const CFG_SCHEMA_MAX_MOD_ID_BYTES: u64 = 64u64
+
+/// Maximum UTF-8 byte length of a `CfgField.key` in `BCS1` v1.
+pub const CFG_SCHEMA_MAX_KEY_BYTES: u64 = 1024u64
+
+/// Maximum UTF-8 byte length of a `CfgField` `label`, `comment`, or `Enum` choice in `BCS1` v1.
+pub const CFG_SCHEMA_MAX_TEXT_BYTES: u64 = 4096u64
+
+/// Maximum UTF-8 byte length of a `CfgField.def_str` in `BCS1` v1.
+pub const CFG_SCHEMA_MAX_DEF_BYTES: u64 = 65_535u64
+
+/// Maximum `choices` entries on a single `CfgKind.Enum` field in `BCS1` v1.
+pub const CFG_SCHEMA_MAX_CHOICES: u64 = 256u64
+
+/// Maximum combined `choices` entries across all fields in one `BCS1` v1 payload.
+pub const CFG_SCHEMA_MAX_TOTAL_CHOICES: u64 = 4096u64
+
+// Minimum encoded byte size of one BCS1 field record:
+// scope(1) + kind(1) + rsv(2) + min_i(8) + max_i(8) + min_f(8) + max_f(8)
+// + key_len(2) + key(>=1) + label_len(2) + comment_len(2) + def_len(2) + choice_cnt(2).
+priv const CFG_SCHEMA_MIN_FIELD_BYTES: u64 = 47u64
+
 /// Synchronization and ownership scope for a configuration field.
 @derive(Copy, Eq)
 pub enum CfgScope {
@@ -63,6 +101,9 @@ pub struct CfgField {
 
 /// Ordered collection of typed `CfgField` descriptors indexed by `key`.
 pub struct CfgSchema {
+    /// Optional owning mod ID used for default `config.<mod_id>.<key>` and
+    /// `config.<mod_id>.<key>.tooltip` translation keys when a field leaves `label` or `comment` empty.
+    pub mod_id: str
     /// Registered fields in declaration order.
     pub fields: Vec<CfgField>
     priv key_index: Map<str, u32>
@@ -163,15 +204,200 @@ priv fn normalize_field_value(field: CfgField, raw: str) -> Option<str> {
 }
 
 // ---------------------------------------------------------------------------
+// CfgField constructors & builders
+// ---------------------------------------------------------------------------
+
+/// Creates a `.Client`-scoped boolean `CfgField` with empty `label` and `comment`
+/// (resolved to `config.<mod_id>.<key>` and `config.<mod_id>.<key>.tooltip` when `CfgSchema.mod_id` is set).
+pub fn CfgField.flag(key: str, default_val: bool) -> CfgField {
+    CfgField {
+        key: key.clone()
+        label: ""
+        comment: ""
+        scope: CfgScope.Client
+        kind: CfgKind.Bool
+        min_i: 0i64
+        max_i: 0i64
+        min_f: 0.0f64
+        max_f: 0.0f64
+        def_str: if default_val { "true" } else { "false" }
+        choices: Vec.new<str>()
+    }
+}
+
+/// Creates a `.Client`-scoped integer `CfgField` bounded to `[min_val, max_val]` (swapped if inverted)
+/// with `default_val` clamped into range and empty `label` and `comment`.
+pub fn CfgField.int(key: str, min_val: i64, max_val: i64, default_val: i64) -> CfgField {
+    let lo: i64 = if min_val <= max_val { min_val } else { max_val }
+    let hi: i64 = if min_val <= max_val { max_val } else { min_val }
+    let clamped: i64 = if default_val < lo { lo } else if default_val > hi { hi } else { default_val }
+    CfgField {
+        key: key.clone()
+        label: ""
+        comment: ""
+        scope: CfgScope.Client
+        kind: CfgKind.Int
+        min_i: lo
+        max_i: hi
+        min_f: 0.0f64
+        max_f: 0.0f64
+        def_str: fmt_i64_canon(clamped)
+        choices: Vec.new<str>()
+    }
+}
+
+/// Creates a `.Client`-scoped floating-point `CfgField` bounded to `[min_val, max_val]` (swapped if inverted)
+/// with `default_val` clamped into range and empty `label` and `comment`.
+pub fn CfgField.float(key: str, min_val: f64, max_val: f64, default_val: f64) -> CfgField {
+    let has_nan_bound: bool = std.f64.is_nan(min_val) || std.f64.is_nan(max_val)
+    let lo: f64 = if has_nan_bound || min_val <= max_val { min_val } else { max_val }
+    let hi: f64 = if has_nan_bound || min_val <= max_val { max_val } else { min_val }
+    let def_f: f64 = if has_nan_bound {
+        if std.f64.is_finite(default_val) { default_val } else { 0.0f64 }
+    } else if std.f64.is_nan(default_val) {
+        if std.f64.is_finite(lo) { lo } else if std.f64.is_finite(hi) { hi } else { 0.0f64 }
+    } else {
+        let c: f64 = std.num.clamp<f64>(default_val, lo, hi)
+        if std.f64.is_finite(c) { c } else { 0.0f64 }
+    }
+    CfgField {
+        key: key.clone()
+        label: ""
+        comment: ""
+        scope: CfgScope.Client
+        kind: CfgKind.Float
+        min_i: 0i64
+        max_i: 0i64
+        min_f: lo
+        max_f: hi
+        def_str: fmt_f64_canon(def_f)
+        choices: Vec.new<str>()
+    }
+}
+
+/// Creates a `.Client`-scoped string `CfgField` with empty `label` and `comment`.
+pub fn CfgField.text(key: str, default_val: str) -> CfgField {
+    CfgField {
+        key: key.clone()
+        label: ""
+        comment: ""
+        scope: CfgScope.Client
+        kind: CfgKind.Str
+        min_i: 0i64
+        max_i: 0i64
+        min_f: 0.0f64
+        max_f: 0.0f64
+        def_str: default_val.clone()
+        choices: Vec.new<str>()
+    }
+}
+
+/// Creates a `.Client`-scoped enum `CfgField` constrained to `choices` with empty `label` and `comment`.
+pub fn CfgField.choice(key: str, choices: [str], default_val: str) -> CfgField {
+    let owned: Vec<str> = Vec.with_capacity<str>(choices.len())
+    let i: u64 = 0u64
+    while i < choices.len() {
+        owned.push(choices[i].clone())
+        i += 1u64
+    }
+    let f: CfgField = CfgField {
+        key: key.clone()
+        label: ""
+        comment: ""
+        scope: CfgScope.Client
+        kind: CfgKind.Enum
+        min_i: 0i64
+        max_i: 0i64
+        min_f: 0.0f64
+        max_f: 0.0f64
+        def_str: default_val.clone()
+        choices: move owned
+    }
+    if normalize_field_value(f, default_val) is .Some(norm) {
+        f.def_str = move norm
+    }
+    f
+}
+
+/// Marks `field` as `CfgScope.Server` (server-authoritative, synced via `BCFS`, locked on remote clients).
+pub fn CfgField.server(move field: CfgField) -> CfgField {
+    field.scope = CfgScope.Server
+    move field
+}
+
+/// Marks `field` as `CfgScope.Common` (shared locally by both sides, not pushed in `BCFS` sync packets).
+pub fn CfgField.common(move field: CfgField) -> CfgField {
+    field.scope = CfgScope.Common
+    move field
+}
+
+/// Marks `field` as `CfgScope.Client` (client-only preference, never pushed in `BCFS` sync packets).
+pub fn CfgField.client(move field: CfgField) -> CfgField {
+    field.scope = CfgScope.Client
+    move field
+}
+
+/// Overrides the display label or translation key on `field`.
+pub fn CfgField.with_label(move field: CfgField, label: str) -> CfgField {
+    field.label = label.clone()
+    move field
+}
+
+/// Overrides the tooltip comment or translation key on `field`.
+pub fn CfgField.with_tooltip(move field: CfgField, comment: str) -> CfgField {
+    field.comment = comment.clone()
+    move field
+}
+
+/// Validates and clamps `raw` against `field`, returning its canonical string encoding or `.None` if invalid.
+pub fn CfgField.normalize(field: CfgField, raw: str) -> Option<str> {
+    normalize_field_value(field, raw)
+}
+
+/// Returns the default label translation key `config.<mod_id>.<key>`, or `key` when `mod_id` is empty.
+pub fn CfgField.default_label_key(mod_id: str, key: str) -> str {
+    if mod_id.is_empty() {
+        key.clone()
+    } else {
+        "config.${mod_id}.${key}"
+    }
+}
+
+/// Returns the default tooltip translation key `config.<mod_id>.<key>.tooltip`, or `""` when `mod_id` is empty.
+pub fn CfgField.default_tooltip_key(mod_id: str, key: str) -> str {
+    if mod_id.is_empty() {
+        ""
+    } else {
+        "config.${mod_id}.${key}.tooltip"
+    }
+}
+
+// ---------------------------------------------------------------------------
 // CfgSchema & CfgStore API
 // ---------------------------------------------------------------------------
 
-/// Creates an empty `CfgSchema`.
+/// Creates an empty `CfgSchema` with no `mod_id`.
 pub fn CfgSchema.new() -> CfgSchema {
     CfgSchema {
+        mod_id: ""
         fields: Vec.new<CfgField>()
         key_index: Map.new<str, u32>()
     }
+}
+
+/// Creates an empty `CfgSchema` tagged with `mod_id` for default `config.<mod_id>.<key>` and
+/// `config.<mod_id>.<key>.tooltip` translation keys.
+pub fn CfgSchema.for_mod(mod_id: str) -> CfgSchema {
+    CfgSchema {
+        mod_id: mod_id.clone()
+        fields: Vec.new<CfgField>()
+        key_index: Map.new<str, u32>()
+    }
+}
+
+/// Sets the `mod_id` used for default `config.<mod_id>.<key>` translation keys.
+pub fn CfgSchema.set_mod_id(mut schema: CfgSchema, mod_id: str) {
+    schema.mod_id = mod_id.clone()
 }
 
 /// Registers `field` in `schema`, replacing an existing field with the same `key`.
@@ -450,4 +676,279 @@ pub fn decode_sync_packet(
         i += 1u64
     }
     .Ok(applied)
+}
+
+// ---------------------------------------------------------------------------
+// Bounded, fail-closed `BCS1` v1 binary `CfgSchema` codec
+// ---------------------------------------------------------------------------
+
+priv fn cfg_scope_to_u8(scope: CfgScope) -> u8 {
+    match scope {
+        CfgScope.Client => 0u8,
+        CfgScope.Common => 1u8,
+        CfgScope.Server => 2u8,
+    }
+}
+
+priv fn cfg_scope_from_u8(tag: u8) -> Option<CfgScope> {
+    match tag {
+        0u8 => .Some(CfgScope.Client),
+        1u8 => .Some(CfgScope.Common),
+        2u8 => .Some(CfgScope.Server),
+        _ => .None,
+    }
+}
+
+priv fn cfg_kind_to_u8(kind: CfgKind) -> u8 {
+    match kind {
+        CfgKind.Bool => 0u8,
+        CfgKind.Int => 1u8,
+        CfgKind.Float => 2u8,
+        CfgKind.Str => 3u8,
+        CfgKind.Enum => 4u8,
+    }
+}
+
+priv fn cfg_kind_from_u8(tag: u8) -> Option<CfgKind> {
+    match tag {
+        0u8 => .Some(CfgKind.Bool),
+        1u8 => .Some(CfgKind.Int),
+        2u8 => .Some(CfgKind.Float),
+        3u8 => .Some(CfgKind.Str),
+        4u8 => .Some(CfgKind.Enum),
+        _ => .None,
+    }
+}
+
+priv fn bcs_push_str16(mut out: std.bytes.Bytes, s: str) {
+    out.push_u16_le(s.len().to_u16())
+    out.push_str(s)
+}
+
+priv fn bcs_read_str16(raw: [u8], mut pos: u64, min_len: u64, max_len: u64) -> Option<str> {
+    if raw.len() - pos < 2u64 {
+        return .None
+    }
+    let slen: u64 = wire.get_u16_le(raw, pos).to_u64()
+    pos += 2u64
+    if slen < min_len || slen > max_len || slen > raw.len() - pos {
+        return .None
+    }
+    let slice: [u8] = raw[pos..pos + slen]
+    if !std.bytes.is_valid_utf8(slice) {
+        return .None
+    }
+    pos += slen
+    .Some(std.text.from_utf8_lossy(slice))
+}
+
+/// Encodes `schema` into a bounded little-endian `BCS1` v1 binary payload.
+///
+/// Rejects schemas exceeding `CFG_SCHEMA_MAX_*` limits, empty or duplicate keys,
+/// or `NaN` float bounds on `CfgKind.Float` fields with `.Err(.MalformedPacket)`.
+pub fn encode_cfg_schema(schema: CfgSchema) -> Result<Vec<u8>, ContentError> {
+    let nf: u64 = schema.fields.len()
+    if nf > CFG_SCHEMA_MAX_FIELDS || schema.mod_id.len() > CFG_SCHEMA_MAX_MOD_ID_BYTES {
+        return .Err(.MalformedPacket)
+    }
+    let total_bytes: u64 = CFG_SCHEMA_HEADER_BYTES + 2u64 + schema.mod_id.len()
+    let total_choices: u64 = 0u64
+    let seen_keys: Set<str> = Set.new<str>()
+    let i: u64 = 0u64
+    while i < nf {
+        let f: view CfgField = schema.fields[i]
+        let klen: u64 = f.key.len()
+        let llen: u64 = f.label.len()
+        let clen: u64 = f.comment.len()
+        let dlen: u64 = f.def_str.len()
+        if klen == 0u64
+            || klen > CFG_SCHEMA_MAX_KEY_BYTES
+            || llen > CFG_SCHEMA_MAX_TEXT_BYTES
+            || clen > CFG_SCHEMA_MAX_TEXT_BYTES
+            || dlen > CFG_SCHEMA_MAX_DEF_BYTES
+        {
+            return .Err(.MalformedPacket)
+        }
+        if f.kind == CfgKind.Float && (std.f64.is_nan(f.min_f) || std.f64.is_nan(f.max_f)) {
+            return .Err(.MalformedPacket)
+        }
+        if !seen_keys.insert(f.key.clone()) {
+            return .Err(.MalformedPacket)
+        }
+        let rec_bytes: u64 = 46u64 + klen + llen + clen + dlen
+        if rec_bytes > CFG_SCHEMA_MAX_BYTES - total_bytes {
+            return .Err(.MalformedPacket)
+        }
+        total_bytes += rec_bytes
+        if f.kind == CfgKind.Enum {
+            let nc: u64 = f.choices.len()
+            if nc > CFG_SCHEMA_MAX_CHOICES || nc > CFG_SCHEMA_MAX_TOTAL_CHOICES - total_choices {
+                return .Err(.MalformedPacket)
+            }
+            total_choices += nc
+            let ci: u64 = 0u64
+            while ci < nc {
+                let chlen: u64 = f.choices[ci].len()
+                if chlen > CFG_SCHEMA_MAX_TEXT_BYTES || 2u64 + chlen > CFG_SCHEMA_MAX_BYTES - total_bytes {
+                    return .Err(.MalformedPacket)
+                }
+                total_bytes += 2u64 + chlen
+                ci += 1u64
+            }
+        }
+        i += 1u64
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total_bytes)
+    out.push_u32_le(CFG_SCHEMA_MAGIC)
+    out.push_u16_le(CFG_SCHEMA_VERSION)
+    out.push_u16_le(0u16)
+    out.push_u32_le(nf.to_u32())
+    bcs_push_str16(mut out, schema.mod_id)
+    let nums: [u8; 32] = [0u8; 32]
+    i = 0u64
+    while i < nf {
+        let f: view CfgField = schema.fields[i]
+        out.push_byte(cfg_scope_to_u8(f.scope))
+        out.push_byte(cfg_kind_to_u8(f.kind))
+        out.push_u16_le(0u16)
+        wire.put_i64_le(mut nums, 0u64, f.min_i)
+        wire.put_i64_le(mut nums, 8u64, f.max_i)
+        wire.put_f64_le(mut nums, 16u64, if f.kind == CfgKind.Float { f.min_f } else { 0.0f64 })
+        wire.put_f64_le(mut nums, 24u64, if f.kind == CfgKind.Float { f.max_f } else { 0.0f64 })
+        out.push_bytes(nums)
+        bcs_push_str16(mut out, f.key)
+        bcs_push_str16(mut out, f.label)
+        bcs_push_str16(mut out, f.comment)
+        bcs_push_str16(mut out, f.def_str)
+        if f.kind == CfgKind.Enum {
+            out.push_u16_le(f.choices.len().to_u16())
+            let ci: u64 = 0u64
+            while ci < f.choices.len() {
+                bcs_push_str16(mut out, f.choices[ci])
+                ci += 1u64
+            }
+        } else {
+            out.push_u16_le(0u16)
+        }
+        i += 1u64
+    }
+    .Ok(std.bytes.Bytes.into_vec(move out))
+}
+
+/// Strictly decodes and validates a `BCS1` v1 binary `CfgSchema` payload (fail-closed, bounded).
+///
+/// Rejects bad magic/version, non-zero reserved/flag fields, oversized payloads, invalid UTF-8,
+/// unknown `CfgScope`/`CfgKind` tags, `NaN` float bounds, choices on non-`Enum` fields,
+/// empty or duplicate keys, truncation, and trailing bytes.
+pub fn decode_cfg_schema(raw: [u8]) -> Result<CfgSchema, ContentError> {
+    if raw.len() > CFG_SCHEMA_MAX_BYTES {
+        return .Err(.MalformedPacket)
+    }
+    if raw.len() < 4u64 {
+        return .Err(.Truncated)
+    }
+    if wire.get_u32_le(raw, 0u64) != CFG_SCHEMA_MAGIC {
+        return .Err(.BadMagic)
+    }
+    if raw.len() < CFG_SCHEMA_HEADER_BYTES + 2u64 {
+        return .Err(.Truncated)
+    }
+    let ver: u16 = wire.get_u16_le(raw, 4u64)
+    let flags: u16 = wire.get_u16_le(raw, 6u64)
+    if ver != CFG_SCHEMA_VERSION || flags != 0u16 {
+        return .Err(.BadVersion)
+    }
+    let nf: u64 = wire.get_u32_le(raw, 8u64).to_u64()
+    if nf > CFG_SCHEMA_MAX_FIELDS {
+        return .Err(.MalformedPacket)
+    }
+    let pos: u64 = CFG_SCHEMA_HEADER_BYTES
+    let .Some(mod_id) = bcs_read_str16(raw, mut pos, 0u64, CFG_SCHEMA_MAX_MOD_ID_BYTES) else {
+        return .Err(.MalformedPacket)
+    }
+    if nf > (raw.len() - pos) / CFG_SCHEMA_MIN_FIELD_BYTES {
+        return .Err(.Truncated)
+    }
+    let schema: CfgSchema = CfgSchema.for_mod(mod_id)
+    let total_choices: u64 = 0u64
+    let i: u64 = 0u64
+    while i < nf {
+        if raw.len() - pos < CFG_SCHEMA_MIN_FIELD_BYTES {
+            return .Err(.Truncated)
+        }
+        let .Some(scope) = cfg_scope_from_u8(raw[pos]) else {
+            return .Err(.MalformedPacket)
+        }
+        let .Some(kind) = cfg_kind_from_u8(raw[pos + 1u64]) else {
+            return .Err(.MalformedPacket)
+        }
+        if wire.get_u16_le(raw, pos + 2u64) != 0u16 {
+            return .Err(.MalformedPacket)
+        }
+        let min_i: i64 = wire.get_i64_le(raw, pos + 4u64)
+        let max_i: i64 = wire.get_i64_le(raw, pos + 12u64)
+        let min_f: f64 = wire.get_f64_le(raw, pos + 20u64)
+        let max_f: f64 = wire.get_f64_le(raw, pos + 28u64)
+        if std.f64.is_nan(min_f) || std.f64.is_nan(max_f) {
+            return .Err(.MalformedPacket)
+        }
+        pos += 36u64
+        let .Some(key) = bcs_read_str16(raw, mut pos, 1u64, CFG_SCHEMA_MAX_KEY_BYTES) else {
+            return .Err(.MalformedPacket)
+        }
+        if schema.key_index.contains(key) {
+            return .Err(.MalformedPacket)
+        }
+        let .Some(label) = bcs_read_str16(raw, mut pos, 0u64, CFG_SCHEMA_MAX_TEXT_BYTES) else {
+            return .Err(.MalformedPacket)
+        }
+        let .Some(comment) = bcs_read_str16(raw, mut pos, 0u64, CFG_SCHEMA_MAX_TEXT_BYTES) else {
+            return .Err(.MalformedPacket)
+        }
+        let .Some(def_str) = bcs_read_str16(raw, mut pos, 0u64, CFG_SCHEMA_MAX_DEF_BYTES) else {
+            return .Err(.MalformedPacket)
+        }
+        if raw.len() - pos < 2u64 {
+            return .Err(.Truncated)
+        }
+        let nc: u64 = wire.get_u16_le(raw, pos).to_u64()
+        pos += 2u64
+        if kind != CfgKind.Enum && nc != 0u64 {
+            return .Err(.MalformedPacket)
+        }
+        if nc > CFG_SCHEMA_MAX_CHOICES || nc > CFG_SCHEMA_MAX_TOTAL_CHOICES - total_choices {
+            return .Err(.MalformedPacket)
+        }
+        if nc > (raw.len() - pos) / 2u64 {
+            return .Err(.Truncated)
+        }
+        total_choices += nc
+        let choices: Vec<str> = Vec.with_capacity<str>(nc)
+        let ci: u64 = 0u64
+        while ci < nc {
+            let .Some(ch) = bcs_read_str16(raw, mut pos, 0u64, CFG_SCHEMA_MAX_TEXT_BYTES) else {
+                return .Err(.MalformedPacket)
+            }
+            choices.push(move ch)
+            ci += 1u64
+        }
+        CfgSchema.add(mut schema, CfgField {
+            key: move key
+            label: move label
+            comment: move comment
+            scope
+            kind
+            min_i
+            max_i
+            min_f
+            max_f
+            def_str: move def_str
+            choices: move choices
+        })
+        i += 1u64
+    }
+    if pos != raw.len() {
+        return .Err(.MalformedPacket)
+    }
+    .Ok(move schema)
 }

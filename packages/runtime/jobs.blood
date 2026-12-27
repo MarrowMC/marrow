@@ -631,6 +631,7 @@ priv fn apply_slot_run_job_features(
         let gen_preview: bool = (bits & wire.BMOD_SLOT_FEAT_GEN_PREVIEW) != 0u64 && has_gen
         let audio_tick: bool = (bits & wire.BMOD_SLOT_FEAT_AUDIO_TICK) != 0u64
         let has_services: bool = (bits & wire.BMOD_SLOT_FEAT_HAS_SERVICES) != 0u64
+        let has_config_schema: bool = (bits & wire.BMOD_SLOT_FEAT_CONFIG_SCHEMA) != 0u64
         let ext_hooks: u64 = if (bits & wire.BMOD_SLOT_FEAT_EXT_HOOKS) != 0u64 {
             let raw_ext: u64 = (query_slot_ext_hooks_word0(dyn_slot, k) ?? 0u64) & wire.EXT_HOOK_VALID_MASK
             let allowed_ext: u64 = 0u64
@@ -661,6 +662,7 @@ priv fn apply_slot_run_job_features(
             ldr.slots[su].gen_preview = gen_preview
             ldr.slots[su].audio_tick = audio_tick
             ldr.slots[su].has_services = has_services
+            ldr.slots[su].has_config_schema = has_config_schema
             ldr.slots[su].ext_hooks_mask = ext_hooks
             ldr.slots[su].has_cap_gen = has_gen
             ldr.slots[su].version = mver.clone()

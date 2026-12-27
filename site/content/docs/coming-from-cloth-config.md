@@ -43,30 +43,12 @@ public class EmberConfig implements ConfigData {
 namespace ember
 
 /// Declares typed config fields with explicit bounds and sync scopes.
-pub fn build_config_schema() -> content.CfgSchema {
-    let s: content.CfgSchema = content.CfgSchema.new()
-    s.add(content.CfgField {
-        key: "client.show_hud",
-        label: "Show HUD",
-        comment: "Display the Ember status plate",
-        scope: content.CfgScope.Client,
-        kind: content.CfgKind.Bool,
-        min_i: 0i64, max_i: 0i64,
-        min_f: 0.0f64, max_f: 0.0f64,
-        def_str: "true",
-        choices: Vec.new<str>(),
-    })
-    s.add(content.CfgField {
-        key: "server.kiln_speed",
-        label: "Kiln Speed",
-        comment: "Smelting multiplier (1..10)",
-        scope: content.CfgScope.Server,
-        kind: content.CfgKind.Int,
-        min_i: 1i64, max_i: 10i64,
-        min_f: 0.0f64, max_f: 0.0f64,
-        def_str: "2",
-        choices: Vec.new<str>(),
-    })
+/// Labels and tooltips default to `config.ember.<key>` and `config.ember.<key>.tooltip`.
+pub fn config_schema() -> content.CfgSchema {
+    let s: content.CfgSchema = content.CfgSchema.for_mod("ember")
+    s.add(content.CfgField.flag("client.show_hud", true))
+    s.add(content.CfgField.int("server.kiln_speed", 1i64, 10i64, 2i64).server())
+    s.add(content.CfgField.choice("client.theme", ["Stone", "Slate"], "Stone"))
     s
 }
 ```
@@ -118,7 +100,9 @@ server.kiln_speed = 2
 
 ## 4. Settings panel and live updates {#cfg-ui}
 
-Call `kit_vanilla.config_screen(mut state, schema, mut store)` to turn your `content.CfgSchema` straight into a scrollable, Minecraft-native settings screen (with `ConfigScreenAction` returning `.None`, `.Saved`, `.Closed`, or `.Extra(id)` for optional sub-screen rows; use `config_screen_literal` if your mod omits `.Assets`). For bespoke layouts, render controls directly inside a `kit_studio.drawer` or `kit_vanilla.container_panel`. During development or automated tests, push live key/value overrides with `POST /config` and keep `marrow dev` running for automatic hot reload on every `.blood` save.
+For a zero-boilerplate settings screen, set `has_config_screen: true` in `marrow.blood` and export a pure `pub fn config_schema() -> content.CfgSchema`. Marrow discovers it at compile time (including under `--no-export-content`, without executing mod code during `marrow fuse`), opens the built-in `kit_vanilla.config_screen` modal when the player clicks your mod in the mod list, saves changes scoped strictly to `<mod_id>.<key>`, and calls `on_config_reload`. No `.Hud`, `.Input`, `.Assets`, `.Save`, or `.ScreenLifecycle` boilerplate is needed; read values back with `marrow.cfg_read(schema, mod_id)` (via `Core`) or use `marrow.cfg_load` / `marrow.cfg_save` (via `Save`, with `cfg_load_ex` / `cfg_save_ex` to skip `.Server` writes on remote clients).
+
+When you need optional sub-screen rows or custom embedding, call `kit_vanilla.config_screen(mut state, schema, mut store)` directly (with `ConfigScreenAction` returning `.None`, `.Saved`, `.Closed`, or `.Extra(id)`; use `config_screen_literal` if your mod omits `.Assets`). For bespoke layouts, render controls directly inside a `kit_studio.drawer` or `kit_vanilla.container_panel`. During development or automated tests, push live key/value overrides with `POST /config` and keep `marrow dev` running for automatic hot reload on every `.blood` save.
 
 :::tabs
 ```java label="In Cloth Config you wrote"
