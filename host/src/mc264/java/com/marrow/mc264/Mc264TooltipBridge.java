@@ -46,6 +46,7 @@ import net.minecraft.network.chat.FormattedText;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.TextColor;
+import net.minecraft.locale.Language;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.Unit;
@@ -113,6 +114,8 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     private final Map<Integer, int[]> placements = new HashMap<>();
     private final IdentityHashMap<List<?>, int[]> zeroTrackers = new IdentityHashMap<>();
     private final IdentityHashMap<List<?>, Long> pendingTooltipKeys = new IdentityHashMap<>();
+    private static final int MAX_PENDING_SOURCE_LINES = 256;
+    private final IdentityHashMap<FormattedCharSequence, Component> pendingSourceLines = new IdentityHashMap<>();
 
     // Slot tooltip lock state (render thread).
     private volatile boolean resetPending;
@@ -263,6 +266,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         placements.clear();
         zeroTrackers.clear();
         pendingTooltipKeys.clear();
+        pendingSourceLines.clear();
         activeSlotSourceKey = 0L;
         nameCache.clear();
         componentTypeIndex = null;
@@ -280,6 +284,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         b.placements.clear();
         b.zeroTrackers.clear();
         b.pendingTooltipKeys.clear();
+        b.pendingSourceLines.clear();
         b.pendingSession = null;
         b.nameCache.clear();
         b.nextSlotTag = 1;
@@ -379,6 +384,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             b.placements.clear();
             b.zeroTrackers.clear();
             b.pendingTooltipKeys.clear();
+        b.pendingSourceLines.clear();
             b.pendingSession = null;
             b.activeSlot = null;
             b.nextSlotTag = 1;
@@ -673,6 +679,14 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         }
         if (!session.addedLines.isEmpty()) {
             list.addAll(session.addedLines);
+        }
+        if (MaxWidthState.effectiveMaxWidth > 0 && pendingSourceLines.size() < MAX_PENDING_SOURCE_LINES) {
+            for (int i = 0; i < list.size() && pendingSourceLines.size() < MAX_PENDING_SOURCE_LINES; i++) {
+                Component line = list.get(i);
+                if (line != null) {
+                    pendingSourceLines.put(line.getVisualOrderText(), line);
+                }
+            }
         }
         if ((session.suppressMask & HostQueryCodec.TT_SUPPRESS_IMAGE) != 0
             || !session.addedComponents.isEmpty()
@@ -2846,17 +2860,196 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         return parts.size() == 1 ? parts.get(0) : FormattedText.composite(parts);
     }
 
+    /** Returns {@code 1} for strong LTR, {@code -1} for strong RTL/Arabic, and {@code 0} otherwise. */
+    static int strongDirection(int codePoint) {
+        return switch (Character.getDirectionality(codePoint)) {
+            case Character.DIRECTIONALITY_LEFT_TO_RIGHT -> 1;
+            case Character.DIRECTIONALITY_RIGHT_TO_LEFT,
+                 Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> -1;
+            default -> 0;
+        };
+    }
+
     /**
-     * Wraps {@link ClientTextTooltip} entries wider than {@code maxWidth} using
-     * {@link Font#split}, leaving non-text components untouched and shifting
-     * {@code linesBeforeExtraSpace} when a header line splits. Returns {@code null} with zero
-     * allocation when no text component exceeds {@code maxWidth} (or none actually splits).
+     * Converts a {@link FormattedText} that is already in visual order into a
+     * {@link FormattedCharSequence} using {@link FormattedCharSequence#forward} per style run,
+     * without invoking {@code Language.getVisualOrder} / {@code FormattedBidiReorder}.
+     */
+    static FormattedCharSequence toForwardSequence(FormattedText text) {
+        if (text == null) {
+            return FormattedCharSequence.EMPTY;
+        }
+        ArrayList<FormattedCharSequence> runs = new ArrayList<>(2);
+        text.visitUnbounded((style, s) -> {
+            if (!s.isEmpty()) {
+                runs.add(FormattedCharSequence.forward(s, style != null ? style : Style.EMPTY));
+            }
+            return Optional.empty();
+        }, Style.EMPTY);
+        if (runs.isEmpty()) {
+            return FormattedCharSequence.EMPTY;
+        }
+        return runs.size() == 1 ? runs.get(0) : FormattedCharSequence.composite(runs);
+    }
+
+    /**
+     * Reverses a {@link FormattedText} by Unicode code point (preserving each code point's
+     * {@link Style} and surrogate pairs) into a {@link FormattedCharSequence} without invoking
+     * {@code FormattedBidiReorder}, Arabic shaping, or bracket mirroring.
+     */
+    static FormattedCharSequence toReversedSequence(FormattedText text) {
+        if (text == null) {
+            return FormattedCharSequence.EMPTY;
+        }
+        ArrayList<FormattedCharSequence> runs = new ArrayList<>(2);
+        text.visitUnbounded((style, s) -> {
+            if (!s.isEmpty()) {
+                String rev = new StringBuilder(s).reverse().toString();
+                runs.add(FormattedCharSequence.forward(rev, style != null ? style : Style.EMPTY));
+            }
+            return Optional.empty();
+        }, Style.EMPTY);
+        if (runs.isEmpty()) {
+            return FormattedCharSequence.EMPTY;
+        }
+        if (runs.size() == 1) {
+            return runs.get(0);
+        }
+        java.util.Collections.reverse(runs);
+        return FormattedCharSequence.composite(runs);
+    }
+
+    /**
+     * Reverses an already-visual-order {@link FormattedText} by Unicode code point (preserving
+     * per-run {@link Style} and surrogate pairs) so {@link Font#splitIgnoringLanguage} breaks an
+     * RTL paragraph starting from the logical start (right end) of the sentence.
+     */
+    private static FormattedText reverseFormattedText(FormattedText text) {
+        ArrayList<FormattedText> runs = new ArrayList<>(2);
+        text.visitUnbounded((style, s) -> {
+            if (!s.isEmpty()) {
+                String rev = new StringBuilder(s).reverse().toString();
+                runs.add(FormattedText.of(rev, style != null ? style : Style.EMPTY));
+            }
+            return Optional.empty();
+        }, Style.EMPTY);
+        if (runs.isEmpty()) {
+            return FormattedText.EMPTY;
+        }
+        if (runs.size() == 1) {
+            return runs.get(0);
+        }
+        java.util.Collections.reverse(runs);
+        return FormattedText.composite(runs);
+    }
+
+    /**
+     * Splits a tooltip {@link FormattedCharSequence} (already in visual order from
+     * {@code Component.getVisualOrderText()}) to {@code maxWidth} without running
+     * {@code FormattedBidiReorder} a second time. When the original logical {@link Component} is
+     * present in {@code sourceLines}, delegates directly to {@link Font#split(FormattedText, int)}
+     * for exact vanilla bidi and Arabic shaping.
+     */
+    static List<FormattedCharSequence> splitTooltipLine(
+        Font font,
+        FormattedCharSequence seq,
+        int maxWidth,
+        java.util.Map<FormattedCharSequence, Component> sourceLines
+    ) {
+        if (sourceLines != null && !sourceLines.isEmpty()) {
+            Component src = sourceLines.get(seq);
+            if (src != null) {
+                return font.split(src, maxWidth);
+            }
+        }
+        return splitVisualSequence(font, seq, maxWidth, Language.getInstance().isDefaultRightToLeft());
+    }
+
+    /**
+     * Splits an already-visual-order {@link FormattedCharSequence} to {@code maxWidth} using
+     * {@link Font#splitIgnoringLanguage} so already-reordered RTL text and already-shaped Arabic
+     * glyphs are never passed through {@code FormattedBidiReorder} twice.
+     *
+     * <p>For RTL paragraphs, reverses the visual code points before splitting so line breaks start
+     * at the beginning of the sentence (the right edge in visual order), then reverses each wrapped
+     * line back to visual order.
+     */
+    static List<FormattedCharSequence> splitVisualSequence(
+        Font font,
+        FormattedCharSequence seq,
+        int maxWidth,
+        boolean defaultRtl
+    ) {
+        if (seq == null) {
+            return List.of();
+        }
+        ArrayList<FormattedText> parts = new ArrayList<>(2);
+        StringBuilder sb = new StringBuilder();
+        Style[] cur = new Style[1];
+        // dir[0] = firstStrong, dir[1] = lastStrong, dir[2] = hasRtl (0/1)
+        int[] dir = new int[3];
+        seq.accept((idx, style, cp) -> {
+            Style s = style != null ? style : Style.EMPTY;
+            if (sb.length() > 0 && !s.equals(cur[0])) {
+                parts.add(FormattedText.of(sb.toString(), cur[0]));
+                sb.setLength(0);
+            }
+            cur[0] = s;
+            sb.appendCodePoint(cp);
+            int d = strongDirection(cp);
+            if (d != 0) {
+                if (dir[0] == 0) {
+                    dir[0] = d;
+                }
+                dir[1] = d;
+                if (d < 0) {
+                    dir[2] = 1;
+                }
+            }
+            return true;
+        });
+        if (sb.length() > 0) {
+            parts.add(FormattedText.of(sb.toString(), cur[0]));
+        }
+        if (parts.isEmpty()) {
+            return List.of();
+        }
+        FormattedText ft = parts.size() == 1 ? parts.get(0) : FormattedText.composite(parts);
+        boolean rtlParagraph = dir[2] != 0
+            && ((dir[0] < 0 && dir[1] < 0) || (dir[0] != dir[1] && defaultRtl));
+        FormattedText toSplit = rtlParagraph ? reverseFormattedText(ft) : ft;
+        List<FormattedText> lines = font.splitIgnoringLanguage(toSplit, maxWidth);
+        if (lines.size() <= 1) {
+            return List.of(seq);
+        }
+        ArrayList<FormattedCharSequence> out = new ArrayList<>(lines.size());
+        for (int i = 0; i < lines.size(); i++) {
+            out.add(rtlParagraph ? toReversedSequence(lines.get(i)) : toForwardSequence(lines.get(i)));
+        }
+        return out;
+    }
+
+    /**
+     * Wraps {@link ClientTextTooltip} entries wider than {@code maxWidth} without double-reordering
+     * RTL text, leaving non-text components untouched and shifting {@code linesBeforeExtraSpace}
+     * when a header line splits. Returns {@code null} with zero allocation when no text component
+     * exceeds {@code maxWidth} (or none actually splits).
      */
     static WrappedTooltip wrapTooltipComponents(
         Font font,
         List<ClientTooltipComponent> components,
         int maxWidth,
         int linesBeforeExtraSpace
+    ) {
+        return wrapTooltipComponents(font, components, maxWidth, linesBeforeExtraSpace, null);
+    }
+
+    static WrappedTooltip wrapTooltipComponents(
+        Font font,
+        List<ClientTooltipComponent> components,
+        int maxWidth,
+        int linesBeforeExtraSpace,
+        java.util.Map<FormattedCharSequence, Component> sourceLines
     ) {
         int n = components.size();
         ArrayList<ClientTooltipComponent> out = null;
@@ -2868,7 +3061,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
                 && c.getWidth(font) > maxWidth) {
                 FormattedCharSequence seq = acc.marrow$getText();
                 if (seq != null) {
-                    List<FormattedCharSequence> split = font.split(toFormattedText(seq), maxWidth);
+                    List<FormattedCharSequence> split = splitTooltipLine(font, seq, maxWidth, sourceLines);
                     if (split.size() > 1) {
                         if (out == null) {
                             out = new ArrayList<>(n + split.size());
@@ -2918,11 +3111,12 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             || components == null || components.isEmpty()) {
             return false;
         }
-        WrappedTooltip wt = wrapTooltipComponents(font, components, maxW, linesBeforeExtraSpace);
+        Mc264TooltipBridge b = activeInstance;
+        WrappedTooltip wt = wrapTooltipComponents(
+            font, components, maxW, linesBeforeExtraSpace, b != null ? b.pendingSourceLines : null);
         if (wt == null) {
             return false;
         }
-        Mc264TooltipBridge b = activeInstance;
         if (b != null) {
             Long sk = b.pendingTooltipKeys.remove(components);
             if (sk != null) {

@@ -285,7 +285,180 @@ public final class Mc264TooltipBridgeTest {
                 "wrapped line 2 preserves blueItalic style: " + line1Styles);
             check(Mc264TooltipBridge.toFormattedText(net.minecraft.util.FormattedCharSequence.EMPTY)
                 == net.minecraft.network.chat.FormattedText.EMPTY, "empty seq -> EMPTY");
+
+            // #1792: RTL (Hebrew, Arabic, mixed LTR/RTL) wrapping must not run FormattedBidiReorder twice
+            // and must match font.split(component, width) line order, code points, and styles.
+            net.minecraft.client.gui.Font monoFont = makeMonospaceFont(6.0f);
+            net.minecraft.locale.Language prevLang = net.minecraft.locale.Language.getInstance();
+            try {
+                net.minecraft.locale.Language rtlLang = net.minecraft.client.resources.language.ClientLanguage.loadFrom(
+                    net.minecraft.server.packs.resources.ResourceManager.Empty.INSTANCE, List.of(), true);
+                net.minecraft.locale.Language ltrLang = net.minecraft.client.resources.language.ClientLanguage.loadFrom(
+                    net.minecraft.server.packs.resources.ResourceManager.Empty.INSTANCE, List.of(), false);
+
+                // 1. RTL default language: Hebrew, styled Hebrew, Arabic (incl. lam-alef shaping), mixed RTL+LTR.
+                net.minecraft.locale.Language.inject(rtlLang);
+                assertWrapMatchesFontSplit(monoFont,
+                    net.minecraft.network.chat.Component.literal("\u05E9\u05DC\u05D5\u05DD \u05E2\u05D5\u05DC\u05DD \u05D8\u05D5\u05D1 \u05DE\u05D0\u05D5\u05D3"),
+                    60, "hebrew rtlLang");
+                assertWrapMatchesFontSplit(monoFont,
+                    net.minecraft.network.chat.Component.literal("\u05E9\u05DC\u05D5\u05DD \u05E2\u05D5\u05DC\u05DD \u05D8\u05D5\u05D1"),
+                    54, "hebrew 3-word asymmetric break");
+                net.minecraft.network.chat.MutableComponent styledHeb =
+                    net.minecraft.network.chat.Component.literal("\u05E9\u05DC\u05D5\u05DD").withStyle(redBold)
+                        .append(net.minecraft.network.chat.Component.literal(" "))
+                        .append(net.minecraft.network.chat.Component.literal("\u05E2\u05D5\u05DC\u05DD").withStyle(blueItalic))
+                        .append(net.minecraft.network.chat.Component.literal(" "))
+                        .append(net.minecraft.network.chat.Component.literal("\u05D8\u05D5\u05D1").withStyle(redBold));
+                assertWrapMatchesFontSplit(monoFont, styledHeb, 54, "styled hebrew");
+                assertWrapMatchesFontSplit(monoFont,
+                    net.minecraft.network.chat.Component.literal("\u0645\u0631\u062D\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u062C\u0645\u064A\u0644"),
+                    78, "arabic shaped");
+                assertWrapMatchesFontSplit(monoFont,
+                    net.minecraft.network.chat.Component.literal("\u0633\u0644\u0627\u0645 \u0639\u0644\u064A\u0643\u0645 \u062C\u0645\u064A\u0639\u0627"),
+                    66, "arabic lam-alef");
+                assertWrapMatchesFontSplit(monoFont,
+                    net.minecraft.network.chat.Component.literal("\u05E9\u05DC\u05D5\u05DD ABC \u05E2\u05D5\u05DC\u05DD"),
+                    48, "mixed rtl+ltr+rtl");
+                assertWrapMatchesFontSplit(monoFont,
+                    net.minecraft.network.chat.Component.literal("\u05E9\u05DC\u05D5\u05DD hello"),
+                    36, "two-run rtl+ltr under rtlLang");
+
+                // Paired Component path handles multi-word embedded LTR split identically to font.split.
+                net.minecraft.network.chat.Component multiLtrInRtl =
+                    net.minecraft.network.chat.Component.literal("\u05E9\u05DC\u05D5\u05DD foo bar \u05E2\u05D5\u05DC\u05DD");
+                net.minecraft.util.FormattedCharSequence multiSeq = multiLtrInRtl.getVisualOrderText();
+                java.util.IdentityHashMap<net.minecraft.util.FormattedCharSequence, net.minecraft.network.chat.Component> srcMap =
+                    new java.util.IdentityHashMap<>();
+                srcMap.put(multiSeq, multiLtrInRtl);
+                List<net.minecraft.util.FormattedCharSequence> wantMulti = monoFont.split(multiLtrInRtl, 54);
+                List<net.minecraft.util.FormattedCharSequence> gotMulti =
+                    Mc264TooltipBridge.splitTooltipLine(monoFont, multiSeq, 54, srcMap);
+                check(seqSignature(gotMulti).equals(seqSignature(wantMulti)),
+                    "i1792: paired Component multi-word LTR in RTL: got=" + seqSignature(gotMulti) + " want=" + seqSignature(wantMulti));
+
+                // 2. LTR default language: pure LTR, Hebrew, and mixed LTR+RTL.
+                net.minecraft.locale.Language.inject(ltrLang);
+                assertWrapMatchesFontSplit(monoFont,
+                    net.minecraft.network.chat.Component.literal("hello world from marrow"),
+                    72, "pure ltr");
+                assertWrapMatchesFontSplit(monoFont,
+                    net.minecraft.network.chat.Component.literal("\u05E9\u05DC\u05D5\u05DD \u05E2\u05D5\u05DC\u05DD \u05D8\u05D5\u05D1"),
+                    54, "hebrew under ltrLang");
+                assertWrapMatchesFontSplit(monoFont,
+                    net.minecraft.network.chat.Component.literal("hello \u05E9\u05DC\u05D5\u05DD world"),
+                    66, "mixed ltr+rtl+ltr");
+                assertWrapMatchesFontSplit(monoFont,
+                    net.minecraft.network.chat.Component.literal("hello \u05E9\u05DC\u05D5\u05DD"),
+                    36, "two-run ltr+rtl under ltrLang");
+
+                // 3. wrapTooltipComponents returns null when width <= maxWidth (no-op fast path),
+                // and shifts linesBeforeExtraSpace when a header line splits.
+                net.minecraft.network.chat.Component shortHeb =
+                    net.minecraft.network.chat.Component.literal("\u05E9\u05DC\u05D5\u05DD");
+                check(Mc264TooltipBridge.wrapTooltipComponents(
+                    monoFont, List.of(new StubTextTooltip(shortHeb.getVisualOrderText())), 200, 1) == null,
+                    "i1792: width <= maxWidth returns null");
+                net.minecraft.network.chat.Component longHeb =
+                    net.minecraft.network.chat.Component.literal("\u05E9\u05DC\u05D5\u05DD \u05E2\u05D5\u05DC\u05DD \u05D8\u05D5\u05D1");
+                Mc264TooltipBridge.WrappedTooltip wtHeb = Mc264TooltipBridge.wrapTooltipComponents(
+                    monoFont, List.of(new StubTextTooltip(longHeb.getVisualOrderText())), 54, 1);
+                check(wtHeb != null && wtHeb.components().size() == 2 && wtHeb.linesBeforeExtraSpace() == 2,
+                    "i1792: wrapTooltipComponents splits Hebrew header and shifts linesBeforeExtraSpace");
+                check(wtHeb.components().get(0).getWidth(monoFont) == 54
+                    && wtHeb.components().get(1).getWidth(monoFont) == 18,
+                    "i1792: wrapTooltipComponents Hebrew line widths (9 chars then 3 chars)");
+            } finally {
+                net.minecraft.locale.Language.inject(prevLang);
+            }
             return checks;
+        }
+
+        private static void assertWrapMatchesFontSplit(
+            net.minecraft.client.gui.Font font,
+            net.minecraft.network.chat.Component comp,
+            int maxWidth,
+            String label
+        ) {
+            List<net.minecraft.util.FormattedCharSequence> want = font.split(comp, maxWidth);
+            check(want.size() > 1, "i1792: " + label + " actually wraps (got " + want.size() + ")");
+            net.minecraft.util.FormattedCharSequence visual = comp.getVisualOrderText();
+            List<net.minecraft.util.FormattedCharSequence> got =
+                Mc264TooltipBridge.splitTooltipLine(font, visual, maxWidth, null);
+            List<String> wantSig = seqSignature(want);
+            List<String> gotSig = seqSignature(got);
+            check(gotSig.equals(wantSig), "i1792: " + label + " mismatch: got=" + gotSig + " want=" + wantSig);
+        }
+
+        private static List<String> seqSignature(List<net.minecraft.util.FormattedCharSequence> seqs) {
+            List<String> out = new ArrayList<>(seqs.size());
+            for (net.minecraft.util.FormattedCharSequence s : seqs) {
+                StringBuilder sb = new StringBuilder();
+                s.accept((idx, st, cp) -> {
+                    sb.append(Integer.toHexString(cp)).append(':').append(st.hashCode()).append(',');
+                    return true;
+                });
+                out.add(sb.toString());
+            }
+            return out;
+        }
+
+        private static final class StubTextTooltip
+            extends net.minecraft.client.gui.screens.inventory.tooltip.ClientTextTooltip
+            implements ClientTextTooltipAccess {
+            private final net.minecraft.util.FormattedCharSequence seq;
+
+            StubTextTooltip(net.minecraft.util.FormattedCharSequence seq) {
+                super(seq);
+                this.seq = seq;
+            }
+
+            @Override
+            public net.minecraft.util.FormattedCharSequence marrow$getText() {
+                return seq;
+            }
+        }
+
+        private static net.minecraft.client.gui.Font makeMonospaceFont(float advance) {
+            com.mojang.blaze3d.font.GlyphInfo info = com.mojang.blaze3d.font.GlyphInfo.simple(advance);
+            net.minecraft.client.gui.font.glyphs.BakedGlyph glyph = new net.minecraft.client.gui.font.glyphs.BakedGlyph() {
+                @Override
+                public com.mojang.blaze3d.font.GlyphInfo info() {
+                    return info;
+                }
+
+                @Override
+                public net.minecraft.client.gui.font.TextRenderable.Styled createGlyph(
+                    float x, float y, int color, int shadowColor,
+                    net.minecraft.network.chat.Style style, float boldOffset, float shadowOffset
+                ) {
+                    return null;
+                }
+            };
+            net.minecraft.client.gui.GlyphSource source = new net.minecraft.client.gui.GlyphSource() {
+                @Override
+                public net.minecraft.client.gui.font.glyphs.BakedGlyph getGlyph(int codePoint) {
+                    return glyph;
+                }
+
+                @Override
+                public net.minecraft.client.gui.font.glyphs.BakedGlyph getRandomGlyph(
+                    net.minecraft.util.RandomSource random, int width
+                ) {
+                    return glyph;
+                }
+            };
+            return new net.minecraft.client.gui.Font(new net.minecraft.client.gui.Font.Provider() {
+                @Override
+                public net.minecraft.client.gui.GlyphSource glyphs(net.minecraft.network.chat.FontDescription desc) {
+                    return source;
+                }
+
+                @Override
+                public net.minecraft.client.gui.font.glyphs.EffectGlyph effect() {
+                    return null;
+                }
+            });
         }
     }
 
