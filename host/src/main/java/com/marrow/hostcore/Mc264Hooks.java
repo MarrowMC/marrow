@@ -5011,6 +5011,8 @@ public final class Mc264Hooks {
                 HUD_PHASES, "shouldSuppressHeldItemName", "()Z"),
             Hook.headVeto("extractOverlayMessage", DESC_TOAST_EXTRACT,
                 HUD_PHASES, "shouldSuppressOverlayMessage", "()Z"),
+            Hook.headVeto("extractChat", DESC_TOAST_EXTRACT,
+                HUD_PHASES, "shouldSuppressChat", "()Z"),
             Hook.head("extractRenderState", DESC_TOAST_EXTRACT,
                 HUD_PHASES, "onHudExtractHead",
                 "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",

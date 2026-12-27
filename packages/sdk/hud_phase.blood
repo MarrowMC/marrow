@@ -731,8 +731,10 @@ pub const HUD_SUPPRESS_HOTBAR_SLOTS: u32 = 1u32 << 18u32
 pub const HUD_SUPPRESS_HELD_ITEM_NAME: u32 = 1u32 << 19u32
 /// `Ui.set_hud_suppress` bit: suppress only the vanilla overlay/actionbar message above the hotbar (`Hud.extractOverlayMessage`). Its `overlayMessageTime` keeps ticking in `Hud.tick()`, and `Ui.client_message_next` still reports `MSG_KIND_ACTIONBAR`.
 pub const HUD_SUPPRESS_OVERLAY_MESSAGE: u32 = 1u32 << 20u32
+/// `Ui.set_hud_suppress` bit: suppress only the unfocused HUD chat lines while the chat box is closed (`Hud.extractChat`). `ChatScreen` renders `ChatComponent` directly and is unaffected, so opening the chat shows every line. Incoming messages still arrive, age in `Hud.tick()`, and are read by the narrator; any pending chat-line display rebuild flushes automatically when `ChatScreen` opens or the bit is cleared.
+pub const HUD_SUPPRESS_CHAT: u32 = 1u32 << 21u32
 /// Bitmask of all supported `Ui.set_hud_suppress` bits.
-pub const HUD_SUPPRESS_VALID_MASK: u32 = HUD_SUPPRESS_DEBUG_TEXT | HUD_SUPPRESS_DEBUG_CROSSHAIR | HUD_SUPPRESS_BOSSBAR | HUD_SUPPRESS_SIDEBAR | HUD_SUPPRESS_TEXTURE_OVERLAY | HUD_SUPPRESS_CROSSHAIR | HUD_SUPPRESS_HOTBAR | HUD_SUPPRESS_ALL_VANILLA | HUD_SUPPRESS_INVENTORY_EFFECTS | HUD_SUPPRESS_HEALTH | HUD_SUPPRESS_ARMOR | HUD_SUPPRESS_FOOD | HUD_SUPPRESS_AIR | HUD_SUPPRESS_VEHICLE_HEALTH | HUD_SUPPRESS_XP | HUD_SUPPRESS_ATTACK_INDICATOR | HUD_SUPPRESS_TITLES | HUD_SUPPRESS_SCREEN | HUD_SUPPRESS_HOTBAR_SLOTS | HUD_SUPPRESS_HELD_ITEM_NAME | HUD_SUPPRESS_OVERLAY_MESSAGE
+pub const HUD_SUPPRESS_VALID_MASK: u32 = HUD_SUPPRESS_DEBUG_TEXT | HUD_SUPPRESS_DEBUG_CROSSHAIR | HUD_SUPPRESS_BOSSBAR | HUD_SUPPRESS_SIDEBAR | HUD_SUPPRESS_TEXTURE_OVERLAY | HUD_SUPPRESS_CROSSHAIR | HUD_SUPPRESS_HOTBAR | HUD_SUPPRESS_ALL_VANILLA | HUD_SUPPRESS_INVENTORY_EFFECTS | HUD_SUPPRESS_HEALTH | HUD_SUPPRESS_ARMOR | HUD_SUPPRESS_FOOD | HUD_SUPPRESS_AIR | HUD_SUPPRESS_VEHICLE_HEALTH | HUD_SUPPRESS_XP | HUD_SUPPRESS_ATTACK_INDICATOR | HUD_SUPPRESS_TITLES | HUD_SUPPRESS_SCREEN | HUD_SUPPRESS_HOTBAR_SLOTS | HUD_SUPPRESS_HELD_ITEM_NAME | HUD_SUPPRESS_OVERLAY_MESSAGE | HUD_SUPPRESS_CHAT
 
 /// `Ui.set_hud_inset` target: shift vanilla `BossHealthOverlay` downward by `+offset_px`.
 pub const HUD_INSET_BOSSBAR_TOP: u8 = 0u8

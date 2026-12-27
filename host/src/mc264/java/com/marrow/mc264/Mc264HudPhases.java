@@ -1285,6 +1285,18 @@ public final class Mc264HudPhases {
     }
 
     /**
+     * {@code HEAD_VETO} on {@code Hud.extractChat(GuiGraphicsExtractor)}.
+     *
+     * <p>In Minecraft {@code 26.4.1}, {@code Hud.extractChat} draws only the unfocused
+     * {@code DisplayMode.BACKGROUND} chat while {@code ChatScreen.extractRenderState} calls
+     * {@code ChatComponent.extractRenderState} directly, so opening the chat box still displays
+     * every line (and flushes any pending {@code Mc264ChatPolicy} display rebuild).
+     */
+    public static boolean shouldSuppressChat() {
+        return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_CHAT) != 0;
+    }
+
+    /**
      * Returns {@code true} when {@link HudPhaseCodec#SUPPRESS_SCREEN} is active and a replacement
      * {@code HOOK_HUD_2D} UI can safely draw. Fails open to vanilla when no {@code HOOK_HUD_2D}
      * subscriber is active, while a vanilla child of a {@link MarrowScreen} is shown, or while F1

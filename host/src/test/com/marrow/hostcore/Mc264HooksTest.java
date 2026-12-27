@@ -6204,6 +6204,8 @@ public final class Mc264HooksTest {
             "i1731: Hud.extractSelectedItemName HEAD_VETO shouldSuppressHeldItemName");
         check(hasHudHook(hudHooks, "extractOverlayMessage", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressOverlayMessage"),
             "i1731: Hud.extractOverlayMessage HEAD_VETO shouldSuppressOverlayMessage");
+        check(hasHudHook(hudHooks, "extractChat", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressChat"),
+            "i1759: Hud.extractChat HEAD_VETO shouldSuppressChat");
         check(hasHudHook(Mc264Hooks.hooksFor(Mc264Hooks.CLS_LOADING_OVERLAY, false, false, false),
                 "extractRenderState", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressOverlay"),
             "LoadingOverlay.extractRenderState HEAD_VETO shouldSuppressOverlay");
@@ -6652,6 +6654,9 @@ public final class Mc264HooksTest {
         check(invokesBefore(patched, "extractOverlayMessage", dExt,
                 hp + ".shouldSuppressOverlayMessage", Mc264Hooks.CLS_HUD + ".getFont"),
             "i1731: patched 26.4.1 Hud.extractOverlayMessage checks shouldSuppressOverlayMessage at HEAD");
+        check(invokesBefore(patched, "extractChat", dExt,
+                hp + ".shouldSuppressChat", Mc264Hooks.CLS_CHAT_COMPONENT + ".isChatFocused"),
+            "i1759: patched 26.4.1 Hud.extractChat checks shouldSuppressChat at HEAD");
         // Verify toolHighlightTimer and overlayMessageTime are never mutated inside extract* (timers live in Hud.tick).
         for (var mm : ClassFile.of().parse(raw).methods()) {
             String mn = mm.methodName().stringValue();
