@@ -994,6 +994,52 @@ public final class Mc264PillarKPwTest {
             "parseJsonComponent never calls ComponentUtils.updateForEntity");
         check(!methodReferences("com/marrow/mc264/Mc264HudPhases.class", "handleLocalClientMessage", "updateForEntity"),
             "handleLocalClientMessage never calls ComponentUtils.updateForEntity");
+
+        // #1807: Server player message JSON click_event allowlist (pure 18-JAR checks).
+        check(Mc264PlayerOps.isSafeRunCommand("/tpaccept"), "i1807: /tpaccept allowed");
+        check(Mc264PlayerOps.isSafeRunCommand("/home base 1"), "i1807: /home base 1 allowed");
+        check(Mc264PlayerOps.isSafeRunCommand("/" + "a".repeat(255)), "i1807: 256-char run_command allowed");
+        check(!Mc264PlayerOps.isSafeRunCommand("/" + "a".repeat(256)), "i1807: 257-char run_command rejected");
+        check(!Mc264PlayerOps.isSafeRunCommand("tpaccept"), "i1807: missing leading slash rejected");
+        check(!Mc264PlayerOps.isSafeRunCommand("/"), "i1807: bare slash rejected");
+        check(!Mc264PlayerOps.isSafeRunCommand("/ tpaccept"), "i1807: space after slash rejected");
+        check(!Mc264PlayerOps.isSafeRunCommand("/tp\naccept"), "i1807: newline rejected");
+        check(!Mc264PlayerOps.isSafeRunCommand("/tp\u0000a"), "i1807: NUL rejected");
+        check(!Mc264PlayerOps.isSafeRunCommand("/tp\u007fa"), "i1807: DEL rejected");
+        check(!Mc264PlayerOps.isSafeRunCommand("/tp\u0085a"), "i1807: C1 control rejected");
+        check(!Mc264PlayerOps.isSafeRunCommand("/tp\u00a7ca"), "i1807: section sign rejected");
+        for (String okJson : java.util.List.of(
+            "{\"text\":\"[Accept]\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/tpaccept\"}}",
+            "{\"text\":\"[Fill]\",\"click_event\":{\"action\":\"suggest_command\",\"command\":\"/tpa \"}}",
+            "{\"text\":\"[Copy]\",\"click_event\":{\"action\":\"copy_to_clipboard\",\"value\":\"ABC-123\"}}",
+            "{\"text\":\"[Rules]\",\"click_event\":{\"action\":\"open_url\",\"url\":\"https://example.com/rules\"}}",
+            "{\"text\":\"[Http]\",\"click_event\":{\"action\":\"open_url\",\"url\":\"http://example.com\"}}",
+            "{\"text\":\"[Next]\",\"click_event\":{\"action\":\"change_page\",\"page\":2}}"
+        )) {
+            var parsed = net.minecraft.util.StrictJsonParser.parse(okJson);
+            check(Mc264PlayerOps.isSafeServerMessageJsonComponent(parsed), "i1807: server msg allows " + okJson);
+            check(!Mc264PlayerOps.isSafeJsonComponent(parsed, 0), "i1807: isSafeJsonComponent still rejects " + okJson);
+        }
+        for (String badJson : java.util.List.of(
+            "{\"text\":\"x\",\"click_event\":{\"action\":\"open_file\",\"path\":\"/etc/passwd\"}}",
+            "{\"text\":\"x\",\"click_event\":{\"action\":\"custom\",\"id\":\"m:x\"}}",
+            "{\"text\":\"x\",\"click_event\":{\"action\":\"show_dialog\",\"dialog\":\"m:x\"}}",
+            "{\"text\":\"x\",\"click_event\":{\"action\":\"open_url\",\"url\":\"file:///etc/passwd\"}}",
+            "{\"text\":\"x\",\"click_event\":{\"action\":\"open_url\",\"url\":\"javascript:alert(1)\"}}",
+            "{\"text\":\"x\",\"click_event\":{\"action\":\"run_command\",\"command\":\"tpaccept\"}}",
+            "{\"text\":\"x\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/tp\",\"extra\":1}}",
+            "{\"text\":\"x\",\"clickEvent\":{\"action\":\"run_command\",\"value\":\"/tpaccept\"}}",
+            "{\"text\":\"x\",\"extra\":[{\"text\":\"y\",\"click_event\":{\"action\":\"open_file\",\"path\":\"a\"}}]}"
+        )) {
+            var parsed = net.minecraft.util.StrictJsonParser.parse(badJson);
+            check(!Mc264PlayerOps.isSafeServerMessageJsonComponent(parsed), "i1807: server msg rejects " + badJson);
+        }
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "buildComponent", "parseServerMessageJsonComponent"),
+            "i1807: buildComponent routes MSG_FMT_JSON via parseServerMessageJsonComponent");
+        check(!methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "parseServerMessageJsonComponent", "resolve"),
+            "i1807: parseServerMessageJsonComponent never calls resolve");
+        check(!methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "parseServerMessageJsonComponent", "updateForEntity"),
+            "i1807: parseServerMessageJsonComponent never calls updateForEntity");
     }
 
     /** Isolated so compile-only MARROW_MC264_CP never initializes ComponentSerialization or Bootstrap. */
@@ -1117,6 +1163,31 @@ public final class Mc264PillarKPwTest {
                 "server parseJsonComponent rejects copy_to_clipboard");
             Component srvOk = Mc264PlayerOps.parseJsonComponent(regOps, "{\"text\":\"hello\",\"color\":\"green\"}", false, null, "R", "B");
             check(srvOk != null && "hello".equals(srvOk.getString()), "server parseJsonComponent allows styled text");
+
+            // #1807: Full-runtime codec + post-codec checks for parseServerMessageJsonComponent.
+            Component srvRun = Mc264PlayerOps.parseServerMessageJsonComponent(
+                regOps, "{\"text\":\"[Accept]\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/tpaccept\"}}", null);
+            check(srvRun != null && srvRun.getStyle().getClickEvent() instanceof net.minecraft.network.chat.ClickEvent.RunCommand rc
+                && "/tpaccept".equals(rc.command()), "i1807: parseServerMessageJsonComponent decodes run_command");
+            check(Mc264PlayerOps.parseClientJsonComponent(
+                regOps, "{\"text\":\"[Accept]\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/tpaccept\"}}", null) == null,
+                "i1807: client parseClientJsonComponent still rejects run_command");
+            Component srvCopy = Mc264PlayerOps.parseServerMessageJsonComponent(regOps, calc, null);
+            check(srvCopy != null, "i1807: parseServerMessageJsonComponent allows copy_to_clipboard");
+            var d1807 = new com.marrow.hostcore.HostDiagRing(8, 0L);
+            check(Mc264PlayerOps.parseServerMessageJsonComponent(
+                regOps, "{\"text\":\"x\",\"click_event\":{\"action\":\"open_file\",\"path\":\"/etc/passwd\"}}", d1807) == null,
+                "i1807: parseServerMessageJsonComponent rejects open_file");
+            check(hasDiagCode(d1807, "PLAYER_MSG_JSON_REJECTED"), "i1807: open_file warns PLAYER_MSG_JSON_REJECTED");
+            check(Mc264PlayerOps.hasOnlySafeServerClickEvents(
+                Component.literal("ok").withStyle(Style.EMPTY.withClickEvent(new net.minecraft.network.chat.ClickEvent.RunCommand("/home")))),
+                "i1807: post-codec allows /home RunCommand");
+            check(!Mc264PlayerOps.hasOnlySafeServerClickEvents(
+                Component.literal("x").withStyle(Style.EMPTY.withClickEvent(new net.minecraft.network.chat.ClickEvent.RunCommand("home")))),
+                "i1807: post-codec rejects slashless RunCommand");
+            check(!Mc264PlayerOps.hasOnlySafeServerClickEvents(
+                Component.literal("x").withStyle(Style.EMPTY.withClickEvent(new net.minecraft.network.chat.ClickEvent.OpenFile("/etc/passwd")))),
+                "i1807: post-codec rejects OpenFile");
 
             // Direct post-codec isSafeClientComponent defense-in-depth checks.
             check(Mc264PlayerOps.isSafeClientComponent(

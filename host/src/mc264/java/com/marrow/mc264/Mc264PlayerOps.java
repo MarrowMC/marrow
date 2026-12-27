@@ -1461,18 +1461,214 @@ public final class Mc264PlayerOps {
         return switch (fmt) {
             case PlayerOpsCodec.MSG_FMT_LITERAL -> Component.literal(text);
             case PlayerOpsCodec.MSG_FMT_TRANSLATABLE -> Component.translatable(text);
-            case PlayerOpsCodec.MSG_FMT_JSON -> parseJsonComponent(
+            case PlayerOpsCodec.MSG_FMT_JSON -> parseServerMessageJsonComponent(
                 srv.registryAccess().createSerializationContext(JsonOps.INSTANCE),
                 text,
-                false,
-                runtime != null ? runtime.diagnostics() : null,
-                "PLAYER_MSG_JSON_REJECTED",
-                "PLAYER_MSG_JSON_BAD"
+                runtime != null ? runtime.diagnostics() : null
             );
             default -> null;
         };
     }
 
+    /** Maximum character length (including leading {@code '/'}) for server-message {@code run_command} click events. */
+    static final int RUN_COMMAND_MAX_CHARS = 256;
+
+    /**
+     * Parses and validates a JSON text component for {@code WorldWrite.send_player_message} (and
+     * {@code Net.send_system_message}, which shares {@link PlayerOpsCodec#SUB_MESSAGE}) with
+     * {@code MSG_FLAG_JSON}. Allows the client click-event allowlist ({@code copy_to_clipboard},
+     * {@code suggest_command}, {@code change_page}, and {@code http}/{@code https}
+     * {@code open_url}) plus {@code run_command} (validated by {@link #isSafeRunCommand(String)}).
+     * Rejects {@code open_file}, {@code custom}, {@code show_dialog}, and legacy
+     * {@code clickEvent}. Never resolves {@code nbt}, {@code selector}, or {@code score} contents.
+     *
+     * <p>All other server JSON callers (entity custom names, chat rewrites, etc.) stay on
+     * {@link #isSafeJsonComponent(JsonElement, int)} and reject every click event.
+     */
+    static Component parseServerMessageJsonComponent(DynamicOps<JsonElement> ops, String text, HostDiagRing diag) {
+        final String rejectCode = "PLAYER_MSG_JSON_REJECTED";
+        final String badCode = "PLAYER_MSG_JSON_BAD";
+        if (text == null || text.isEmpty()) {
+            if (diag != null) {
+                diag.warn(badCode, "Malformed JSON message: empty input");
+            }
+            return null;
+        }
+        if (!withinJsonNestingDepth(text, PlayerOpsCodec.JSON_COMPONENT_MAX_DEPTH)) {
+            if (diag != null) {
+                diag.warn(rejectCode, "Rejected JSON message exceeding depth limit");
+            }
+            return null;
+        }
+        final JsonElement elem;
+        try {
+            elem = StrictJsonParser.parse(text);
+        } catch (JsonParseException e) {
+            if (diag != null) {
+                diag.warn(badCode, "Malformed JSON message: " + e.getMessage());
+            }
+            return null;
+        }
+        if (elem == null || elem.isJsonNull()) {
+            if (diag != null) {
+                diag.warn(badCode, "Malformed JSON message: null root");
+            }
+            return null;
+        }
+        if (!isSafeServerMessageJsonComponent(elem, 0, new int[1])) {
+            if (diag != null) {
+                diag.warn(rejectCode, "Rejected JSON player message with disallowed click_event or exceeding depth/node limit");
+            }
+            return null;
+        }
+        DynamicOps<JsonElement> effectiveOps = ops != null ? ops : JsonOps.INSTANCE;
+        DataResult<Component> res = ComponentSerialization.CODEC.parse(effectiveOps, elem);
+        Component comp = res.result().orElse(null);
+        if (comp == null) {
+            if (diag != null) {
+                String reason = res.error().map(DataResult.Error::message).orElse("invalid component");
+                diag.warn(badCode, "Malformed JSON message: " + reason);
+            }
+            return null;
+        }
+        if (!hasOnlySafeServerClickEvents(comp, 0, new int[1])) {
+            if (diag != null) {
+                diag.warn(rejectCode, "Rejected decoded JSON player message with disallowed click_event");
+            }
+            return null;
+        }
+        return comp;
+    }
+
+    /** Pre-codec validator for {@link #parseServerMessageJsonComponent}. */
+    static boolean isSafeServerMessageJsonComponent(JsonElement elem) {
+        return isSafeServerMessageJsonComponent(elem, 0, new int[1]);
+    }
+
+    private static boolean isSafeServerMessageJsonComponent(JsonElement elem, int depth, int[] nodes) {
+        if (!enterJsonNode(depth, nodes)) {
+            return false;
+        }
+        if (elem == null || elem.isJsonNull() || elem.isJsonPrimitive()) {
+            return true;
+        }
+        if (elem.isJsonArray()) {
+            JsonArray arr = elem.getAsJsonArray();
+            for (int i = 0; i < arr.size(); i++) {
+                if (!isSafeServerMessageJsonComponent(arr.get(i), depth + 1, nodes)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (elem.isJsonObject()) {
+            JsonObject obj = elem.getAsJsonObject();
+            for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+                String k = entry.getKey();
+                if ("clickEvent".equals(k)) {
+                    return false;
+                }
+                if ("click_event".equals(k)) {
+                    if (!isSafeServerClickEventJson(entry.getValue(), depth + 1, nodes)) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (!isSafeServerMessageJsonComponent(entry.getValue(), depth + 1, nodes)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isSafeServerClickEventJson(JsonElement elem, int depth, int[] nodes) {
+        if (elem != null && elem.isJsonObject()) {
+            JsonObject obj = elem.getAsJsonObject();
+            JsonElement actEl = obj.get("action");
+            if (obj.size() == 2 && isJsonString(actEl) && "run_command".equals(actEl.getAsString())) {
+                if (!enterJsonNode(depth, nodes) || !enterJsonNode(depth + 1, nodes) || !enterJsonNode(depth + 1, nodes)) {
+                    return false;
+                }
+                JsonElement cmd = obj.get("command");
+                return isJsonString(cmd) && isSafeRunCommand(cmd.getAsString());
+            }
+        }
+        return isSafeClientClickEventJson(elem, depth, nodes);
+    }
+
+    /**
+     * Validates a {@code run_command} string for server-sent player messages: requires a leading
+     * {@code '/'}, at least one non-space character after {@code '/'}, length at most
+     * {@link #RUN_COMMAND_MAX_CHARS}, and rejects NUL, C0/C1 controls, newlines, DEL, and
+     * {@code '\u00a7'}. In Minecraft {@code 26.4.1}, {@code Screen.clickCommandAction} trims the
+     * leading {@code '/'} and {@code ClientPacketListener.sendUnattendedCommand} prompts the
+     * clicking player before sending any command with parse errors, signed arguments, or
+     * {@code FLAG_RESTRICTED} permissions (anything disallowed under
+     * {@code PermissionSet.NO_PERMISSIONS}).
+     */
+    static boolean isSafeRunCommand(String s) {
+        if (s == null || s.length() < 2 || s.length() > RUN_COMMAND_MAX_CHARS) {
+            return false;
+        }
+        if (s.charAt(0) != '/' || s.charAt(1) == ' ') {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\u00a7' || c < ' ' || (c >= 0x7F && c <= 0x9F)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Post-codec defense-in-depth check for {@link #parseServerMessageJsonComponent}. */
+    static boolean hasOnlySafeServerClickEvents(Component comp) {
+        return hasOnlySafeServerClickEvents(comp, 0, new int[1]);
+    }
+
+    private static boolean hasOnlySafeServerClickEvents(Component comp, int depth, int[] nodes) {
+        if (comp == null || !enterJsonNode(depth, nodes)) {
+            return false;
+        }
+        Style style = comp.getStyle();
+        if (style != null) {
+            ClickEvent ce = style.getClickEvent();
+            if (ce != null && !isSafeServerClickEvent(ce)) {
+                return false;
+            }
+            HoverEvent he = style.getHoverEvent();
+            if (he instanceof HoverEvent.ShowText st && !hasOnlySafeServerClickEvents(st.value(), depth + 1, nodes)) {
+                return false;
+            }
+            if (he instanceof HoverEvent.ShowEntity se && se.entity() != null && se.entity().name.isPresent()
+                && !hasOnlySafeServerClickEvents(se.entity().name.get(), depth + 1, nodes)) {
+                return false;
+            }
+        }
+        if (comp.getContents() instanceof TranslatableContents tc) {
+            for (Object arg : tc.getArgs()) {
+                if (arg instanceof Component c && !hasOnlySafeServerClickEvents(c, depth + 1, nodes)) {
+                    return false;
+                }
+            }
+        }
+        for (Component sib : comp.getSiblings()) {
+            if (!hasOnlySafeServerClickEvents(sib, depth + 1, nodes)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isSafeServerClickEvent(ClickEvent ce) {
+        if (ce instanceof ClickEvent.RunCommand rc) {
+            return isSafeRunCommand(rc.command());
+        }
+        return isSafeClientClickEvent(ce);
+    }
     /**
      * Parses and validates a strictly local client-only JSON text component for
      * {@code Ui.add_client_message(..., kind | MSG_FLAG_JSON)}. Never resolves

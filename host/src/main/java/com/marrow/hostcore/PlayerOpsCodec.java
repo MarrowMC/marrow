@@ -126,7 +126,7 @@ public final class PlayerOpsCodec {
 
     /** {@link #SUB_MESSAGE} format: literal text (supports legacy section formatting codes). */
     public static final int MSG_FMT_LITERAL = 0;
-    /** {@link #SUB_MESSAGE} format: JSON text component (click events rejected). */
+    /** {@link #SUB_MESSAGE} format: JSON text component (allowlisted {@code click_event}s only). */
     public static final int MSG_FMT_JSON = 1;
     /** {@link #SUB_MESSAGE} format: translation key ({@code Component.translatable}). */
     public static final int MSG_FMT_TRANSLATABLE = 2;

@@ -8040,6 +8040,14 @@ pub shareable service WorldWrite {
     /// Sends a private system chat (`MSG_KIND_SYSTEM`) or actionbar overlay (`MSG_KIND_ACTIONBAR`)
     /// message to `player_id` (bounded to `CLIENT_MESSAGE_MAX_BYTES`, no `.Host` capability required).
     /// Combine `kind` with `MSG_FLAG_JSON` or `MSG_FLAG_TRANSLATABLE` for structured or localized text.
+    /// With `MSG_FLAG_JSON`, allows `click_event` actions `copy_to_clipboard`, `suggest_command`,
+    /// `change_page`, `open_url` (`http`/`https` only), and `run_command` (must start with `'/'`
+    /// followed by a non-space char, max 256 chars, no NUL/C0/C1/DEL/newline or `'§'`; in Minecraft
+    /// `26.4.1`, the client trims the leading `'/'` and prompts the clicking player before running
+    /// any command with parse errors, signed arguments, or permissions above `NO_PERMISSIONS`).
+    /// `open_file`, `custom`, `show_dialog`, and legacy `clickEvent` are rejected, and
+    /// `nbt`/`selector`/`score` contents are never resolved. Other JSON surfaces (such as
+    /// `entity_set_custom_name`) continue to reject all click events.
     /// On a dedicated server, `player_id == 0` with `MSG_KIND_SYSTEM` writes to the server console.
     fn send_player_message(player_id: u32, kind: u8, text: str) -> bool
     /// Awards `criterion` on advancement `adv_id` (`"ns:path"`) to `player_id`. When `criterion` is
