@@ -106,6 +106,7 @@ public final class Mc264PillarHPr3Test {
         testBlockBasesEntityInsideBytecode();
         testBlockBasesLightBytecode();
         testSpriteRequireCompileOnly();
+        testItemMarksCompileOnly();
 
         ClassLoader cl = Mc264PillarHPr3Test.class.getClassLoader();
         boolean hasRuntime = true;
@@ -116,6 +117,7 @@ public final class Mc264PillarHPr3Test {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             EntityInsideRuntime.bindVanillaComponents();
+            testItemMarksBootstrap();
             testFourWayRotateMirror();
             testBlockExtrasDescKeyAndClientLanguage();
             testBlockExtrasOffsetTypeDynamicShape();
@@ -322,7 +324,8 @@ public final class Mc264PillarHPr3Test {
         check(com.marrow.hostcore.ClientMediaCodec.SYNC_OP_SPRITE_REQUIRE == 613, "SYNC_OP_SPRITE_REQUIRE == 613");
         check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(613), "613 is client sync op");
         check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(614), "614 is client sync op");
-        check(!com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(615), "615 unassigned");
+        check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(615), "615 is client sync op");
+        check(!com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(616), "616 unassigned");
         check(Mc264ClientVoices.handleSyncCall(null, 613, new byte[24], 24, new byte[48], 48) == -1,
             "null adapter rejected for 613");
         check(Mc264HostAssets.handleSyncSpriteRequire(null, null, new byte[24], 24, new byte[48], 48) == -1,
@@ -353,6 +356,367 @@ public final class Mc264PillarHPr3Test {
         }
     }
 
+    private static byte[] encodeItemMarksReq(int slot, int reqFlags, int pad, Mc264ItemMarks.RawMark... marks) {
+        int hdr = com.marrow.hostcore.ClientMediaCodec.ITEM_MARKS_REQ_HDR_BYTES;
+        int rec = com.marrow.hostcore.ClientMediaCodec.ITEM_MARK_WIRE_BYTES;
+        byte[] buf = new byte[hdr + marks.length * rec];
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, slot);
+        buf[4] = (byte) reqFlags;
+        buf[5] = (byte) pad;
+        bb.putShort(6, (short) marks.length);
+        for (int i = 0; i < marks.length; i++) {
+            int off = hdr + i * rec;
+            Mc264ItemMarks.RawMark m = marks[i];
+            bb.putLong(off, m.targetHash());
+            bb.putLong(off + 8, m.componentHash());
+            bb.putLong(off + 16, m.spriteHash());
+            bb.putShort(off + 24, m.offsetX());
+            bb.putShort(off + 26, m.offsetY());
+            bb.putShort(off + 28, (short) m.width());
+            bb.putShort(off + 30, (short) m.height());
+            bb.putInt(off + 32, m.rgba());
+            bb.putInt(off + 36, m.flags());
+        }
+        return buf;
+    }
+
+    private static void testItemMarksCompileOnly() throws Exception {
+        var cmc = com.marrow.hostcore.ClientMediaCodec.class;
+        check(cmc != null, "ClientMediaCodec loaded");
+        check(com.marrow.hostcore.ClientMediaCodec.SYNC_OP_SET_ITEM_MARKS == 615, "SYNC_OP_SET_ITEM_MARKS == 615");
+        check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(615), "615 is client sync op");
+        check(!com.marrow.hostcore.ClientMediaCodec.isCommonSyncOp(615), "615 is not common sync op");
+        check(!com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(616), "616 unassigned");
+        check(Mc264ClientVoices.handleSyncCall(null, 615, new byte[8], 8, new byte[1], 1) == -1,
+            "null adapter rejected for 615");
+
+        // Verify Mc264ItemMarks has zero reflection, zero OpenGL, and zero filesystem/network refs.
+        try (InputStream is = Mc264ItemMarks.class.getResourceAsStream("Mc264ItemMarks.class")) {
+            check(is != null, "Mc264ItemMarks.class readable");
+            ClassModel cm = ClassFile.of().parse(is.readAllBytes());
+            for (var cpe : cm.constantPool()) {
+                if (cpe instanceof ClassEntry ce) {
+                    String name = ce.asInternalName();
+                    check(!name.startsWith("java/lang/reflect/")
+                            && !name.equals("java/lang/invoke/MethodHandle")
+                            && !name.startsWith("org/lwjgl/opengl/")
+                            && !name.equals("java/io/File")
+                            && !name.startsWith("java/nio/file/")
+                            && !name.startsWith("java/net/"),
+                        "Mc264ItemMarks must not reference forbidden class: " + name);
+                }
+            }
+        }
+
+        Mc264ItemMarks.resetAll();
+        try {
+            check(!Mc264ItemMarks.hasActiveMarks(), "initially no active marks");
+            Mc264ItemMarks.onItemDecorationsTail(null, null, 0, 0);
+
+            byte[] out = new byte[1];
+            var m1 = new Mc264ItemMarks.RawMark(0x11L, 0L, 0x33L, (short) -16, (short) 32, 1, 32, 0x112233CC, 0);
+            var m2 = new Mc264ItemMarks.RawMark(0x22L, 0x44L, 0x55L, (short) 10, (short) -1, 5, 5, 0xFFFFFFFF,
+                com.marrow.hostcore.ClientMediaCodec.ITEM_MARK_FLAGS_MASK);
+            var mZeroAlpha = new Mc264ItemMarks.RawMark(0x11L, 0L, 0x33L, (short) 0, (short) 0, 4, 4, 0xFFFFFF00, 0);
+
+            // Zero-alpha rule is stored and counted, while keeping fast-path hasActiveMarks false.
+            byte[] reqZa = encodeItemMarksReq(7, 0, 0, mZeroAlpha);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(reqZa, reqZa.length, out, 1) == 1 && out[0] == 1,
+                "zero-alpha mark accepted");
+            check(Mc264ItemMarks.totalRuleCount() == 1 && !Mc264ItemMarks.hasActiveMarks(),
+                "zero-alpha-only table keeps hasActiveMarks false");
+            Mc264ItemMarks.clearSlot(7);
+
+            // Slot ordering: insert slot 5 (remote) then slot 2 (local) -> snapshot has slot 2 before slot 5.
+            byte[] req5 = encodeItemMarksReq(5, com.marrow.hostcore.ClientMediaCodec.ITEM_MARKS_REQ_FLAG_REMOTE, 0, m2);
+            byte[] req2 = encodeItemMarksReq(2, 0, 0, m1);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(req5, req5.length, out, 1) == 1 && out[0] == 1, "slot 5 set");
+            check(Mc264ItemMarks.handleSyncSetItemMarks(req2, req2.length, out, 1) == 1 && out[0] == 1, "slot 2 set");
+            check(Mc264ItemMarks.hasActiveMarks(), "hasActiveMarks true after visible insert");
+            Mc264ItemMarks.RawMark[] snap = Mc264ItemMarks.snapshotRawMarks();
+            check(snap.length == 2 && snap[0].equals(m1) && snap[1].equals(m2),
+                "snapshot preserves ascending slot order and negative offset round-trip");
+
+            // Malformed and invalid requests return -1 and preserve prior valid rules.
+            check(Mc264ItemMarks.handleSyncSetItemMarks(req2, 7, out, 1) == -1, "short header rejected");
+            check(Mc264ItemMarks.handleSyncSetItemMarks(req2, 47, out, 1) == -1, "truncated record rejected");
+            check(Mc264ItemMarks.handleSyncSetItemMarks(req2, req2.length, out, 0) == -1, "zero outCap rejected");
+            byte[] badSlot = encodeItemMarksReq(1024, 0, 0, m1);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(badSlot, badSlot.length, out, 1) == -1, "slot 1024 rejected");
+            byte[] badReqFlag = encodeItemMarksReq(2, 2, 0, m1);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(badReqFlag, badReqFlag.length, out, 1) == -1, "bad reqFlags rejected");
+            byte[] badPad = encodeItemMarksReq(2, 0, 1, m1);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(badPad, badPad.length, out, 1) == -1, "nonzero pad rejected");
+            var badFlagMark = new Mc264ItemMarks.RawMark(0x11L, 0L, 0x33L, (short) 0, (short) 0, 4, 4, -1, 4);
+            byte[] badMarkReq = encodeItemMarksReq(2, 0, 0, badFlagMark);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(badMarkReq, badMarkReq.length, out, 1) == -1, "unknown mark flag rejected");
+            var badEmptyTarget = new Mc264ItemMarks.RawMark(0L, 0L, 0x33L, (short) 0, (short) 0, 4, 4, -1, 0);
+            byte[] badEmptyReq = encodeItemMarksReq(2, 0, 0, badEmptyTarget);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(badEmptyReq, badEmptyReq.length, out, 1) == -1, "empty target+comp rejected");
+            var badTagZero = new Mc264ItemMarks.RawMark(0L, 0x44L, 0x33L, (short) 0, (short) 0, 4, 4, -1, 1);
+            byte[] badTagReq = encodeItemMarksReq(2, 0, 0, badTagZero);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(badTagReq, badTagReq.length, out, 1) == -1, "tag flag with 0 target rejected");
+            var badOff = new Mc264ItemMarks.RawMark(0x11L, 0L, 0x33L, (short) -17, (short) 0, 4, 4, -1, 0);
+            byte[] badOffReq = encodeItemMarksReq(2, 0, 0, badOff);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(badOffReq, badOffReq.length, out, 1) == -1, "offset -17 rejected");
+            check(Mc264ItemMarks.ruleCountForSlot(2) == 1 && Mc264ItemMarks.totalRuleCount() == 2,
+                "invalid requests preserve prior valid rules");
+
+            // clearRemote keeps local slot 2 and drops remote slot 5.
+            Mc264ItemMarks.clearRemote();
+            check(Mc264ItemMarks.ruleCountForSlot(2) == 1 && Mc264ItemMarks.ruleCountForSlot(5) == 0,
+                "clearRemote drops remote slot and keeps local slot");
+            check(Mc264ItemMarks.hasActiveMarks(), "local slot keeps hasActiveMarks true");
+
+            // SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT (603) clears slot 2.
+            byte[] clr2 = new byte[] { 2, 0, 0, 0 };
+            check(Mc264ClientVoices.handleSyncCall(null,
+                com.marrow.hostcore.ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT, clr2, 4, out, 1) == 1,
+                "603 clear slot succeeds");
+            check(Mc264ItemMarks.totalRuleCount() == 0 && !Mc264ItemMarks.hasActiveMarks(),
+                "603 clears slot 2 item marks");
+
+            // Per-slot 128 cap and global 512 cap without wiping prior valid rules.
+            Mc264ItemMarks.RawMark[] full128 = new Mc264ItemMarks.RawMark[128];
+            java.util.Arrays.fill(full128, m1);
+            Mc264ItemMarks.RawMark[] over129 = new Mc264ItemMarks.RawMark[129];
+            java.util.Arrays.fill(over129, m1);
+            for (int s = 0; s < 4; s++) {
+                byte[] r = encodeItemMarksReq(s, 0, 0, full128);
+                check(Mc264ItemMarks.handleSyncSetItemMarks(r, r.length, out, 1) == 1 && out[0] == 1,
+                    "slot " + s + " accepts 128 marks");
+            }
+            check(Mc264ItemMarks.totalRuleCount() == 512, "global count == 512");
+            byte[] rOver = encodeItemMarksReq(0, 0, 0, over129);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(rOver, rOver.length, out, 1) == -1, "129 rejected on wire");
+            check(Mc264ItemMarks.ruleCountForSlot(0) == 128, "slot 0 preserved after 129 rejection");
+            // Replacing slot 0 with 128 still fits in 512.
+            byte[] rRep = encodeItemMarksReq(0, 0, 0, full128);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(rRep, rRep.length, out, 1) == 1 && out[0] == 1,
+                "replacing 128-rule slot at global 512 succeeds");
+            // 5th slot rejected with out[0] == 0.
+            byte[] r4 = encodeItemMarksReq(4, 0, 0, m2);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(r4, r4.length, out, 1) == 1 && out[0] == 0,
+                "5th slot rejected over global 512 cap");
+            // Shrink slot 3 to 127 -> slot 4 accepts 1, then rejects 2 keeping 1.
+            Mc264ItemMarks.RawMark[] sub127 = java.util.Arrays.copyOf(full128, 127);
+            check(Mc264ItemMarks.setForSlot(3, false, sub127), "slot 3 shrinks to 127");
+            check(Mc264ItemMarks.setForSlot(4, false, new Mc264ItemMarks.RawMark[] { m2 }), "slot 4 accepts 1");
+            check(!Mc264ItemMarks.setForSlot(4, false, new Mc264ItemMarks.RawMark[] { m2, m1 }), "slot 4 rejects 2");
+            check(Mc264ItemMarks.ruleCountForSlot(4) == 1 && Mc264ItemMarks.totalRuleCount() == 512,
+                "slot 4 prior rule preserved on global cap overflow");
+            // Empty list clears slot 4.
+            byte[] r4Empty = encodeItemMarksReq(4, 0, 0);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(r4Empty, r4Empty.length, out, 1) == 1 && out[0] == 1,
+                "empty list clears slot 4");
+            check(Mc264ItemMarks.ruleCountForSlot(4) == 0 && Mc264ItemMarks.totalRuleCount() == 511,
+                "slot 4 cleared");
+            Mc264ItemMarks.onItemDecorationsTail(null, null, 0, 0);
+        } finally {
+            Mc264ItemMarks.resetAll();
+        }
+    }
+
+    private static void testItemMarksBootstrap() throws Exception {
+        Mc264HostAssets.reset();
+        Mc264ItemMarks.resetAll();
+        var itemReg = net.minecraft.core.registries.BuiltInRegistries.ITEM;
+        try {
+            // Generation invalidation hooks.
+            long spGen0 = Mc264HudPhases.spriteIndexGeneration();
+            Mc264HudPhases.markSpriteIndexDirty();
+            check(Mc264HudPhases.spriteIndexGeneration() == spGen0 + 1 && Mc264ItemMarks.isSnapshotDirty(),
+                "markSpriteIndexDirty bumps generation and dirties item marks");
+            long tagGen0 = Mc264CollisionPolicy.tagGeneration();
+            Mc264CollisionPolicy.onTagsUpdated();
+            check(Mc264CollisionPolicy.tagGeneration() == tagGen0 + 1, "onTagsUpdated bumps tagGeneration");
+
+            // Build a real sprite index containing a Ui.sprite_require texture (64x64 experience_orb.png).
+            byte[] orbPng;
+            try (InputStream is = Mc264PillarHPr3Test.class.getClassLoader()
+                    .getResourceAsStream("assets/minecraft/textures/entity/experience/experience_orb.png")) {
+                check(is != null, "orb png loaded for item marks");
+                orbPng = is.readAllBytes();
+            }
+            String orbStr = "minecraft:textures/entity/experience/experience_orb.png";
+            Identifier orbId = Identifier.parse(orbStr);
+            long kOrb = Xxh64.hash(orbStr);
+            long kMissing = Xxh64.hash("minecraft:textures/gui/sprites/marrow_test/missing.png");
+            HashMap<Identifier, net.minecraft.server.packs.resources.Resource> files = new HashMap<>();
+            files.put(orbId, new net.minecraft.server.packs.resources.Resource(
+                stubPack("vanilla"), () -> new java.io.ByteArrayInputStream(orbPng)));
+            var rm = mapResourceManager(files);
+            check(Mc264HostAssets.requireSprite(rm, orbStr, 0, false) != null, "requireSprite orb for item marks");
+            Map<Long, Mc264HudPhases.SpriteRef> spriteIdx = Mc264HudPhases.buildSpriteIndex(rm, null);
+            check(spriteIdx.containsKey(kOrb), "spriteIdx includes required orb");
+
+            // Item resolver over real BuiltInRegistries.ITEM.
+            HashMap<Long, net.minecraft.world.item.Item> itemsByHash = new HashMap<>();
+            for (var it : itemReg) {
+                Identifier id = itemReg.getKey(it);
+                if (id != null) itemsByHash.put(Xxh64.hash(id.toString()), it);
+            }
+            long hChest = Xxh64.hash("minecraft:diamond_chestplate");
+            long hAir = Xxh64.hash("minecraft:air");
+            long hUnknown = Xxh64.hash("marrow_test:does_not_exist");
+            long hTag = Xxh64.hash("marrow_test:marked_armor");
+            long hEnch = Xxh64.hash("minecraft:enchantments");
+            long hFood = Xxh64.hash("minecraft:food");
+            long hName = Xxh64.hash("minecraft:custom_name");
+            long hDamage = Xxh64.hash("minecraft:damage");
+            long hLore = Xxh64.hash("minecraft:lore");
+            long hBadComp = Xxh64.hash("marrow_test:no_such_component");
+
+            int fTag = com.marrow.hostcore.ClientMediaCodec.ITEM_MARK_FLAG_TARGET_TAG;
+            int fNonDef = com.marrow.hostcore.ClientMediaCodec.ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT;
+
+            // Skipped rules: zero alpha, missing sprite, unknown item, air, unbound tag, unknown component.
+            Mc264ItemMarks.RawMark[] skipRaw = new Mc264ItemMarks.RawMark[] {
+                new Mc264ItemMarks.RawMark(hChest, 0L, kOrb, (short) 0, (short) 0, 4, 4, 0x11223300, 0),
+                new Mc264ItemMarks.RawMark(hChest, 0L, kMissing, (short) 0, (short) 0, 4, 4, -1, 0),
+                new Mc264ItemMarks.RawMark(hUnknown, 0L, kOrb, (short) 0, (short) 0, 4, 4, -1, 0),
+                new Mc264ItemMarks.RawMark(hAir, 0L, kOrb, (short) 0, (short) 0, 4, 4, -1, 0),
+                new Mc264ItemMarks.RawMark(hTag, 0L, kOrb, (short) 0, (short) 0, 4, 4, -1, fTag),
+                new Mc264ItemMarks.RawMark(hChest, hBadComp, kOrb, (short) 0, (short) 0, 4, 4, -1, 0),
+                new Mc264ItemMarks.RawMark(0L, hBadComp, kOrb, (short) 0, (short) 0, 4, 4, -1, 0),
+            };
+            Mc264ItemMarks.CompiledMark[] skipped = Mc264ItemMarks.compileMarks(
+                skipRaw, itemsByHash::get, Mc264CollisionPolicy::resolveItemTag,
+                Mc264TooltipBridge::resolveComponentType, spriteIdx::get);
+            check(skipped.length == 0, "all unresolved/zero-alpha/missing-sprite rules skipped fail-closed");
+
+            // Bind item tag and verify tag matching + reload refresh.
+            var dChest = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_CHESTPLATE);
+            var iChest = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.IRON_CHESTPLATE);
+            var apple = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.APPLE);
+            var armorTag = net.minecraft.tags.TagKey.create(
+                net.minecraft.core.registries.Registries.ITEM, Identifier.parse("marrow_test:marked_armor"));
+            itemReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                net.minecraft.core.registries.Registries.ITEM,
+                Map.of(armorTag, List.of(dChest.typeHolder())))).apply();
+            Mc264CollisionPolicy.onTagsUpdated();
+
+            Mc264ItemMarks.RawMark[] activeRaw = new Mc264ItemMarks.RawMark[] {
+                // 0: exact diamond_chestplate with negative offset and RGBA 0x112233CC -> ARGB 0xCC112233
+                new Mc264ItemMarks.RawMark(hChest, 0L, kOrb, (short) -2, (short) 11, 5, 6, 0x112233CC, 0),
+                // 1: tag marked_armor
+                new Mc264ItemMarks.RawMark(hTag, 0L, kOrb, (short) 12, (short) 0, 4, 4, 0xFFFFFFFF, fTag),
+                // 2: wildcard + prototype component minecraft:food (has)
+                new Mc264ItemMarks.RawMark(0L, hFood, kOrb, (short) 0, (short) 0, 3, 3, 0x00FF00FF, 0),
+                // 3: wildcard + minecraft:enchantments (has -> true on default items in 26.4.1)
+                new Mc264ItemMarks.RawMark(0L, hEnch, kOrb, (short) 0, (short) 0, 3, 3, 0xFFFFFFFF, 0),
+                // 4: wildcard + minecraft:enchantments (non-default -> false on plain, true when enchanted)
+                new Mc264ItemMarks.RawMark(0L, hEnch, kOrb, (short) 1, (short) 1, 3, 3, 0xAA00FFFF, fNonDef),
+                // 5: wildcard + minecraft:custom_name (has)
+                new Mc264ItemMarks.RawMark(0L, hName, kOrb, (short) 0, (short) 0, 3, 3, 0xFFFFFFFF, 0),
+                // 6: wildcard + minecraft:damage (non-default)
+                new Mc264ItemMarks.RawMark(0L, hDamage, kOrb, (short) 0, (short) 0, 3, 3, 0xFFFFFFFF, fNonDef),
+                // 7: wildcard + minecraft:lore (non-default)
+                new Mc264ItemMarks.RawMark(0L, hLore, kOrb, (short) 0, (short) 0, 3, 3, 0xFFFFFFFF, fNonDef),
+            };
+            Mc264ItemMarks.CompiledMark[] compiled = Mc264ItemMarks.compileMarks(
+                activeRaw, itemsByHash::get, Mc264CollisionPolicy::resolveItemTag,
+                Mc264TooltipBridge::resolveComponentType, spriteIdx::get);
+            check(compiled.length == 8, "all 8 valid rules compiled");
+
+            check(Mc264ItemMarks.matches(compiled[0], dChest) && !Mc264ItemMarks.matches(compiled[0], iChest),
+                "exact item match");
+            check(Mc264ItemMarks.matches(compiled[1], dChest) && !Mc264ItemMarks.matches(compiled[1], iChest),
+                "tag match before reload");
+            check(Mc264ItemMarks.matches(compiled[2], apple) && !Mc264ItemMarks.matches(compiled[2], dChest),
+                "prototype component food matches apple only");
+            check(Mc264ItemMarks.matches(compiled[3], dChest),
+                "plain chestplate has default ENCHANTMENTS component");
+            check(!Mc264ItemMarks.matches(compiled[4], dChest),
+                "plain chestplate does not match non-default ENCHANTMENTS");
+            check(!Mc264ItemMarks.matches(compiled[3], net.minecraft.world.item.ItemStack.EMPTY),
+                "empty stack never matches");
+
+            // Removed ENCHANTMENTS and reset-to-EMPTY ENCHANTMENTS do not match non-default.
+            var removedEnch = dChest.copy();
+            removedEnch.remove(net.minecraft.core.component.DataComponents.ENCHANTMENTS);
+            check(!Mc264ItemMarks.matches(compiled[3], removedEnch)
+                    && !Mc264ItemMarks.matches(compiled[4], removedEnch),
+                "removed ENCHANTMENTS fails both has and non-default");
+            var resetEnch = dChest.copy();
+            resetEnch.set(net.minecraft.core.component.DataComponents.ENCHANTMENTS,
+                net.minecraft.world.item.enchantment.ItemEnchantments.EMPTY);
+            check(!Mc264ItemMarks.matches(compiled[4], resetEnch),
+                "ENCHANTMENTS set to EMPTY stays default");
+
+            // Real enchanted chestplate matches non-default ENCHANTMENTS.
+            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var prot = worldLookup.lookupOrThrow(net.minecraft.core.registries.Registries.ENCHANTMENT)
+                .getOrThrow(net.minecraft.world.item.enchantment.Enchantments.PROTECTION);
+            var enchChest = dChest.copy();
+            enchChest.enchant(prot, 4);
+            check(Mc264ItemMarks.matches(compiled[4], enchChest),
+                "enchanted chestplate matches non-default ENCHANTMENTS");
+
+            // custom_name, damage (non-default), lore (non-default).
+            check(!Mc264ItemMarks.matches(compiled[5], dChest), "unnamed fails custom_name");
+            var named = dChest.copy();
+            named.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                net.minecraft.network.chat.Component.literal("Aegis"));
+            check(Mc264ItemMarks.matches(compiled[5], named), "renamed matches custom_name");
+
+            check(!Mc264ItemMarks.matches(compiled[6], dChest), "undamaged fails non-default damage");
+            var damaged = dChest.copy();
+            damaged.set(net.minecraft.core.component.DataComponents.DAMAGE, 5);
+            check(Mc264ItemMarks.matches(compiled[6], damaged), "damaged matches non-default damage");
+
+            check(!Mc264ItemMarks.matches(compiled[7], dChest), "plain fails non-default lore");
+            var lored = dChest.copy();
+            lored.set(net.minecraft.core.component.DataComponents.LORE,
+                new net.minecraft.world.item.component.ItemLore(
+                    List.of(net.minecraft.network.chat.Component.literal("note"))));
+            check(Mc264ItemMarks.matches(compiled[7], lored), "lored matches non-default lore");
+
+            // Tag reload switches membership from diamond to iron chestplate.
+            itemReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                net.minecraft.core.registries.Registries.ITEM,
+                Map.of(armorTag, List.of(iChest.typeHolder())))).apply();
+            Mc264CollisionPolicy.onTagsUpdated();
+            check(!Mc264ItemMarks.matches(compiled[1], dChest) && Mc264ItemMarks.matches(compiled[1], iChest),
+                "tag match updates after tag reload");
+
+            // Verify exact blit coordinates, pipeline, texture dims, ARGB conversion, and re-entrancy guard.
+            ArrayList<String> calls = new ArrayList<>();
+            int[] nested = { -1 };
+            Mc264ItemMarks.CompiledMark[] only0 = new Mc264ItemMarks.CompiledMark[] { compiled[0] };
+            int drawn = Mc264ItemMarks.drawWithGuard((pipe, tex, x, y, w, h, tw, th, argb) -> {
+                check(Mc264ItemMarks.isDrawing(), "isDrawing true inside sink");
+                check(pipe == net.minecraft.client.gui.GuiPipeline.TEXTURED, "uses GuiPipeline.TEXTURED");
+                calls.add(tex + "@" + x + "," + y + ":" + w + "x" + h + "/" + tw + "x" + th + "#"
+                    + Integer.toHexString(argb));
+                nested[0] = Mc264ItemMarks.drawWithGuard(
+                    (p2, t2, x2, y2, w2, h2, tw2, th2, a2) -> calls.add("RECURSIVE"),
+                    dChest, 100, 200, only0);
+            }, dChest, 100, 200, only0);
+            check(drawn == 1 && nested[0] == 0 && !Mc264ItemMarks.isDrawing(),
+                "drawWithGuard draws once, blocks re-entry, and clears guard");
+            check(calls.equals(List.of(orbStr + "@98,211:5x6/64x64#cc112233")),
+                "exact blit args, got " + calls);
+
+            // Exception inside sink still clears re-entrancy guard.
+            boolean threw = false;
+            try {
+                Mc264ItemMarks.drawWithGuard((pipe, tex, x, y, w, h, tw, th, argb) -> {
+                    throw new IllegalStateException("boom");
+                }, dChest, 0, 0, only0);
+            } catch (IllegalStateException expected) {
+                threw = true;
+            }
+            check(threw && !Mc264ItemMarks.isDrawing(), "drawWithGuard clears guard on throw");
+        } finally {
+            itemReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                net.minecraft.core.registries.Registries.ITEM, Map.of())).apply();
+            Mc264CollisionPolicy.onTagsUpdated();
+            Mc264ItemMarks.resetAll();
+            Mc264HostAssets.reset();
+        }
+    }
     private static byte[] fakePngHeader(int w, int h) {
         return new byte[] {
             (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,

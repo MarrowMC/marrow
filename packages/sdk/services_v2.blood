@@ -1810,6 +1810,38 @@ pub shareable service Ui {
     /// non-live simulation. Client-only (`.Hud`): denied with `SVC_ERR_DENIED` on `.Server` hooks
     /// and dedicated servers.
     fn sprite_require(path: str) -> bool
+    /// Replaces the calling mod slot's declarative `ItemMark` rule list drawn at the tail of
+    /// `GuiGraphicsExtractor.itemDecorations` (pass `[]` to clear). Matching rules draw in
+    /// ascending mod-slot order, then rule order, in the same GUI stratum right after the item's
+    /// durability bar, cooldown overlay, and stack count, so marks sit above the item and its
+    /// decorations and strictly below the carried cursor item and tooltips. No mod code runs per
+    /// item, and an empty table costs one `volatile boolean` check with zero allocation.
+    ///
+    /// Covers every place Minecraft calls `GuiGraphicsExtractor.itemDecorations` (hotbar,
+    /// container and inventory slots, carried cursor item, villager trade offers, bundle tooltips,
+    /// and decorated `Ui.item` / `Ui.item_ex` in `HOOK_HUD_PHASE`). Bare icons that never call
+    /// `itemDecorations` (such as recipe-book buttons and creative-tab icons) are not marked.
+    ///
+    /// Each rule matches a non-empty `ItemStack` by `target_hash` (item ID, item tag ID with
+    /// `ITEM_MARK_FLAG_TARGET_TAG`, or `0` wildcard when `component_hash != 0`) and optional
+    /// `component_hash` (`BuiltInRegistries.DATA_COMPONENT_TYPE`; pass
+    /// `ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT` for default-present components such as
+    /// `minecraft:enchantments`, `minecraft:lore`, or `minecraft:damage`). `sprite_hash` resolves
+    /// from the same sprite index as `HOOK_HUD_PHASE` `Ui.sprite_ex` (including mod PNGs and
+    /// `Ui.sprite_require`), and rules are re-resolved automatically on tag updates and resource
+    /// reloads. Missing sprites, unknown items/tags/components, and zero-alpha `rgba` rules are
+    /// skipped cleanly without crashing.
+    ///
+    /// Capped at `ITEM_MARKS_MAX_PER_SLOT` (`128`) per slot and `ITEM_MARKS_MAX_TOTAL` (`512`)
+    /// globally. Invalid rules or over-cap calls return `false` (raw vtable returns
+    /// `SVC_ERR_BAD_ARG` for invalid rules or `> 128` entries) without wiping the slot's prior
+    /// valid rules. Safe to call in `.Init` or any client hook. Owned per mod slot (cleared on
+    /// disable, quarantine, or unload); local rules persist across worlds and disconnects,
+    /// remote server-pushed rules clear on disconnect and baseline pack restore, and all rules
+    /// clear on pack swap, client close, or uninstall. Returns `false` when suppressed during
+    /// non-live simulation. Client-only (`.Hud`): denied with `SVC_ERR_DENIED` on `.Server` hooks,
+    /// dedicated servers, job workers, and audio ticks.
+    fn set_item_marks(marks: [ItemMark]) -> bool
     /// Returns the active `HudPhaseContext` while executing inside `HOOK_HUD_PHASE`, or `.None`
     /// outside it. Denied on `.Server` hooks with `SVC_ERR_DENIED`.
     fn hud_phase_context() -> Option<HudPhaseContext>

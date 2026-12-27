@@ -9394,6 +9394,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_sprite_require_locked(mut st, path)
         })
     }
+    fn set_item_marks(marks: [ItemMark]) -> bool {
+        if !item_marks_valid(marks) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return false
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_item_marks_locked(mut st.client_media, slot, marks)
+        })
+    }
     fn set_crosshair_offset(dx: f32, dy: f32) -> bool {
         let .Some(cdx) = clamp_crosshair_offset_px(dx) else { return false }
         let .Some(cdy) = clamp_crosshair_offset_px(dy) else { return false }
@@ -15082,6 +15094,42 @@ pub fn sim_required_sprites(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec
 pub fn sim_clear_required_sprites(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.required_sprites.clear()
+    })
+}
+
+/// Returns all active `ItemMark` rules registered via `Ui.set_item_marks` on `SimHost` in draw
+/// order (ascending owning mod slot, then rule order).
+pub fn sim_item_marks(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<ItemMark> {
+    std.sync.Shared.with_mutex<SimState, Vec<ItemMark>>(s, |mut st: SimState| -> Vec<ItemMark> {
+        let out: Vec<ItemMark> = Vec.with_capacity<ItemMark>(st.client_media.item_marks.len())
+        let i: u64 = 0u64
+        while i < st.client_media.item_marks.len() {
+            out.push(st.client_media.item_marks[i].mark)
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Returns the active `ItemMark` rules registered by `slot` via `Ui.set_item_marks` on `SimHost`.
+pub fn sim_item_marks_for_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) -> Vec<ItemMark> {
+    std.sync.Shared.with_mutex<SimState, Vec<ItemMark>>(s, |mut st: SimState| -> Vec<ItemMark> {
+        let out: Vec<ItemMark> = Vec.new<ItemMark>()
+        let i: u64 = 0u64
+        while i < st.client_media.item_marks.len() {
+            if st.client_media.item_marks[i].owner_slot == slot {
+                out.push(st.client_media.item_marks[i].mark)
+            }
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears all `ItemMark` rules registered via `Ui.set_item_marks` across all slots on `SimHost`.
+pub fn sim_clear_item_marks(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.item_marks.clear()
     })
 }
 

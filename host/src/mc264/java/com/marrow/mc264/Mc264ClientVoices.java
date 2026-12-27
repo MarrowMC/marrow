@@ -174,6 +174,7 @@ public final class Mc264ClientVoices {
             Mc264HeldCanvas.clearSlot(slot);
             Mc264ItemDisplay.clearPotionColorsForSlot(slot);
             Mc264HostAssets.clearRequiredSpritesForSlot(slot);
+            Mc264ItemMarks.clearSlot(slot);
             out[0] = 1;
             return 1;
         }
@@ -209,6 +210,8 @@ public final class Mc264ClientVoices {
                 Mc264HostAssets.handleSyncSpriteRequire(ad, ad.clientInstance(), in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_USE_BLOCK ->
                 syncLocalPlayerUseBlock(ad, ad.clientInstance(), in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_SET_ITEM_MARKS ->
+                Mc264ItemMarks.handleSyncSetItemMarks(in, inLen, out, outCap);
             default -> -1;
         };
     }

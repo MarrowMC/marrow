@@ -36,6 +36,8 @@ pub const SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD: u32 = 612u32
 pub const SYNC_OP_SPRITE_REQUIRE: u32 = 613u32
 /// Host sync opcode: queue a deferred, reach-checked local-player block use click via `MultiPlayerGameMode.useItemOn`.
 pub const SYNC_OP_LOCAL_PLAYER_USE_BLOCK: u32 = 614u32
+/// Host sync opcode: replace or clear one mod slot's declarative `Ui.set_item_marks` rule list.
+pub const SYNC_OP_SET_ITEM_MARKS: u32 = 615u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -722,6 +724,164 @@ pub fn rt_dispatch_ui_sprite_require(
         let u_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut u_bx)
         ui.clear_sprite_misses(mut u_sl[0u64])
         rt_box_put<ui.UiContext>(uh, move u_bx)
+    }
+    svc_reply_bool(out_ptr, out_cap, ok)
+}
+
+/// Fixed request header byte length for `SYNC_OP_SET_ITEM_MARKS` (`owner_slot: u32, flags: u8, pad: u8, count: u16`).
+priv const CM_ITEM_MARKS_HDR_BYTES: u64 = 8u64
+/// `SYNC_OP_SET_ITEM_MARKS` request flag bit 0: caller is a remote server-pushed mod (cleared on disconnect).
+priv const CM_ITEM_MARKS_FLAG_REMOTE: u8 = 1u8
+
+priv fn rt_apply_item_marks_offline(
+    bh: u64,
+    mod_slot: u32,
+    raw: [u8],
+    count: u64,
+) -> bool {
+    let decoded: Vec<marrow.ItemMark> = Vec.with_capacity<marrow.ItemMark>(count)
+    let i: u64 = 0u64
+    while i < count {
+        let .Some(m) = marrow.decode_item_mark(raw, i * marrow.ITEM_MARK_WIRE_BYTES) else {
+            return false
+        }
+        decoded.push(m)
+        i += 1u64
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let accepted: bool = marrow.sim_set_item_marks_locked(mut b_sl[0u64].sim.client_media, mod_slot, decoded.view_of())
+    if accepted && count > 0u64 {
+        cm_mark_slot_active(mut b_sl[0u64].client_media, mod_slot)
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+    accepted
+}
+
+priv fn rt_send_item_marks_sync(
+    bh: u64,
+    sync_ctx: HostSyncCtx,
+    mod_slot: u32,
+    is_remote: bool,
+    count: u64,
+    mut req: [u8],
+) -> bool needs { sys.SysC } {
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    req[4u64] = if is_remote { CM_ITEM_MARKS_FLAG_REMOTE } else { 0u8 }
+    req[5u64] = 0u8
+    wire.put_u16_le(mut req, 6u64, count.to_u16())
+    let b_fl: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_fl_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_fl)
+    rt_client_media_flush_pending(mut b_fl_sl[0u64])
+    rt_box_put<HostBridge>(bh, move b_fl)
+    let resp: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut_ctx(sync_ctx, SYNC_OP_SET_ITEM_MARKS, req, mut resp)
+    let accepted: bool = rc == 1i32 && resp[0u64] == 1u8
+    if accepted && count > 0u64 {
+        let b_mk: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_mk_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_mk)
+        cm_mark_slot_active(mut b_mk_sl[0u64].client_media, mod_slot)
+        rt_box_put<HostBridge>(bh, move b_mk)
+    }
+    accepted
+}
+
+/// Dispatches client-only `Ui.set_item_marks` (`OP_UI_SET_ITEM_MARKS`) from
+/// `svc_dispatch_with_handles_aux_raw`. Routes through `CFG_HOST_SYNC_CALL`
+/// (`SYNC_OP_SET_ITEM_MARKS`) so it is safe inside mod `.Init`, keeps stack frames small
+/// (heap-allocating only above 6 rules), and leaves prior valid rules untouched on rejection.
+pub fn rt_dispatch_ui_set_item_marks(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if mod_slot >= MAX_MOD_SLOTS {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let slot_blocked: bool = if svc_find_mod_meta_idx(b_sl0[0u64].mods, mod_slot) is .Some(mi) {
+        !b_sl0[0u64].mods[mi].enabled || b_sl0[0u64].mods[mi].quarantined
+    } else {
+        false
+    }
+    let denied: bool = rt_host_bridge_is_server_side(b_sl0[0u64])
+        || (b_sl0[0u64].sim.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || slot_blocked
+    let is_remote: bool = rt_is_remote_pushed_mod_slot(b_sl0[0u64], mod_slot)
+        || rt_sprite_slot_in_server_only(b_sl0[0u64], mod_slot)
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl0[0u64])
+    let frame_addr: u64 = b_sl0[0u64].frame_addr
+    let sim_mode: u8 = b_sl0[0u64].sim_cmd_mode
+    let sink_h: u64 = b_sl0[0u64].sim_sink_handle
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if denied {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let ilen: u64 = in_len.to_u64()
+    if ilen > marrow.ITEM_MARKS_MAX_WIRE_BYTES
+        || (ilen % marrow.ITEM_MARK_WIRE_BYTES) != 0u64
+        || (ilen > 0u64 && in_ptr == 0u64)
+    {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let count: u64 = ilen / marrow.ITEM_MARK_WIRE_BYTES
+    let total: u64 = CM_ITEM_MARKS_HDR_BYTES + ilen
+    if total <= 256u64 {
+        let req: [u8; 256] = [0u8; 256]
+        if ilen > 0u64 {
+            sys.SysC.msys_mem_copy(in_ptr, mut req[CM_ITEM_MARKS_HDR_BYTES..total])
+            if !marrow.item_marks_wire_valid(req[CM_ITEM_MARKS_HDR_BYTES..total]) {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+        }
+        if out_cap < 1u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if sim_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(sink_h)
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        let ok: bool = if frame_addr == 0u64 && sync_ctx.fn_addr == 0u64 {
+            rt_apply_item_marks_offline(bh, mod_slot, req[CM_ITEM_MARKS_HDR_BYTES..total], count)
+        } else if sync_ctx.fn_addr == 0u64 {
+            false
+        } else {
+            rt_send_item_marks_sync(bh, sync_ctx, mod_slot, is_remote, count, mut req[0u64..total])
+        }
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
+    let req_v: Vec<u8> = Vec.filled<u8>(total, 0u8)
+    let req_sl: [u8] = req_v.view_of_mut()
+    sys.SysC.msys_mem_copy(in_ptr, mut req_sl[CM_ITEM_MARKS_HDR_BYTES..total])
+    if !marrow.item_marks_wire_valid(req_sl[CM_ITEM_MARKS_HDR_BYTES..total]) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if sim_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(sink_h)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let ok: bool = if frame_addr == 0u64 && sync_ctx.fn_addr == 0u64 {
+        rt_apply_item_marks_offline(bh, mod_slot, req_sl[CM_ITEM_MARKS_HDR_BYTES..total], count)
+    } else if sync_ctx.fn_addr == 0u64 {
+        false
+    } else {
+        rt_send_item_marks_sync(bh, sync_ctx, mod_slot, is_remote, count, mut req_sl[0u64..total])
     }
     svc_reply_bool(out_ptr, out_cap, ok)
 }

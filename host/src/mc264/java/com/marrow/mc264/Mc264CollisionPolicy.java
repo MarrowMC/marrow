@@ -951,10 +951,18 @@ public final class Mc264CollisionPolicy {
         return !isPassableForEntity(state, getter, pos, entity);
     }
 
+    private static final java.util.concurrent.atomic.AtomicLong TAG_GENERATION = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Monotonic counter incremented on every {@link #onTagsUpdated()} call. */
+    static long tagGeneration() {
+        return TAG_GENERATION.get();
+    }
+
     /** Invalidates cached {@code xxh64("ns:path", 0) -> TagKey} indexes after a tag bind or reload. */
     public static void onTagsUpdated() {
         entityTagsByHash = null;
         itemTagsByHash = null;
+        TAG_GENERATION.incrementAndGet();
     }
 
     private static void warmTagIndex(Rule[] rules) {

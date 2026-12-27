@@ -794,6 +794,194 @@ pub fn sprite_require_path_valid(path: str) -> bool {
     let raw: [u8] = path
     sprite_require_path_bytes_valid(raw)
 }
+// ---------------------------------------------------------------------------
+// Declarative item-decoration marks (`Ui.set_item_marks`)
+// ---------------------------------------------------------------------------
+
+/// Maximum number of `ItemMark` rules one mod slot may register via `Ui.set_item_marks`.
+pub const ITEM_MARKS_MAX_PER_SLOT: u32 = 128u32
+/// Maximum number of `ItemMark` rules retained concurrently across all mod slots.
+pub const ITEM_MARKS_MAX_TOTAL: u32 = 512u32
+/// Minimum inclusive `ItemMark.offset_x` / `offset_y` in GUI pixels relative to the `16x16` item `(x, y)`.
+pub const ITEM_MARK_OFFSET_MIN: i16 = -16i16
+/// Maximum inclusive `ItemMark.offset_x` / `offset_y` in GUI pixels relative to the `16x16` item `(x, y)`.
+pub const ITEM_MARK_OFFSET_MAX: i16 = 32i16
+/// Minimum inclusive `ItemMark.width` / `height` in GUI pixels.
+pub const ITEM_MARK_SIZE_MIN: u16 = 1u16
+/// Maximum inclusive `ItemMark.width` / `height` in GUI pixels.
+pub const ITEM_MARK_SIZE_MAX: u16 = 32u16
+/// No special `ItemMark` flags: `target_hash` is an item ID (or `0` wildcard) and `component_hash` checks `stack.has(type)`.
+pub const ITEM_MARK_FLAG_NONE: u32 = 0u32
+/// `ItemMark.flags` bit 0: interpret `target_hash` as an item tag ID `xxh64("ns:path", 0)` (requires `target_hash != 0`).
+pub const ITEM_MARK_FLAG_TARGET_TAG: u32 = 1u32 << 0u32
+/// `ItemMark.flags` bit 1: require `component_hash` to be present and differ from the item's default
+/// prototype (`stack.has(type) && stack.hasNonDefault(type)`; requires `component_hash != 0`).
+/// Use this for components present by default on vanilla items in `26.4.1`, such as
+/// `minecraft:enchantments` (defaults to empty on every item), `minecraft:stored_enchantments`,
+/// `minecraft:lore`, `minecraft:damage`, `minecraft:repair_cost`, and `minecraft:attribute_modifiers`.
+pub const ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT: u32 = 1u32 << 1u32
+/// Bitmask of all valid `ItemMark.flags` bits (`0x3`).
+pub const ITEM_MARK_FLAGS_MASK: u32 = ITEM_MARK_FLAG_TARGET_TAG | ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT
+/// Fixed little-endian wire byte length of one encoded `ItemMark` record.
+pub const ITEM_MARK_WIRE_BYTES: u64 = 40u64
+/// Maximum request payload byte length for `OP_UI_SET_ITEM_MARKS` (`128 * 40` = `5120` bytes).
+pub const ITEM_MARKS_MAX_WIRE_BYTES: u64 = 5120u64
+
+/// Declarative sprite rule drawn by the host at the end of `GuiGraphicsExtractor.itemDecorations`
+/// (above the item icon, durability bar, cooldown overlay, and stack count, and strictly below
+/// carried cursor items and tooltips) with zero mod code executed per item.
+@derive(Copy, Eq)
+pub struct ItemMark {
+    /// `xxh64("ns:path", 0)` of an item ID, or an item tag ID when `ITEM_MARK_FLAG_TARGET_TAG` is set,
+    /// or `0` to match any non-empty item when `component_hash != 0`.
+    pub target_hash: u64
+    /// Optional `xxh64("ns:path", 0)` of a `BuiltInRegistries.DATA_COMPONENT_TYPE` entry (`0` = none).
+    /// Checks `stack.has(type)`, or `stack.has(type) && stack.hasNonDefault(type)` when
+    /// `ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT` is set.
+    pub component_hash: u64
+    /// Non-zero `xxh64` sprite key resolved from the host GUI sprite index (including mod PNGs and
+    /// textures registered via `Ui.sprite_require`). Missing sprites are skipped cleanly.
+    pub sprite_hash: u64
+    /// Horizontal offset in GUI pixels relative to the `16x16` item origin `x` (`-16..=32`).
+    pub offset_x: i16
+    /// Vertical offset in GUI pixels relative to the `16x16` item origin `y` (`-16..=32`).
+    pub offset_y: i16
+    /// Drawn width in GUI pixels (`1..=32`).
+    pub width: u16
+    /// Drawn height in GUI pixels (`1..=32`).
+    pub height: u16
+    /// Multiplicative `0xRRGGBBAA` tint matching `Ui.sprite_ex`. Rules with zero alpha (`(rgba & 0xFF) == 0`) are skipped when drawing.
+    pub rgba: u32
+    /// Bitmask of `ITEM_MARK_FLAG_*` bits (must be a subset of `ITEM_MARK_FLAGS_MASK`).
+    pub flags: u32
+}
+
+/// Returns `true` when `m` satisfies all `Ui.set_item_marks` field, flag, and bound invariants.
+@budget(max_heap_allocs: 0)
+pub fn item_mark_valid(m: ItemMark) -> bool {
+    if (m.flags & (~ITEM_MARK_FLAGS_MASK)) != 0u32 {
+        return false
+    }
+    if m.sprite_hash == 0u64 {
+        return false
+    }
+    if m.target_hash == 0u64 && m.component_hash == 0u64 {
+        return false
+    }
+    if (m.flags & ITEM_MARK_FLAG_TARGET_TAG) != 0u32 && m.target_hash == 0u64 {
+        return false
+    }
+    if (m.flags & ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT) != 0u32 && m.component_hash == 0u64 {
+        return false
+    }
+    if m.offset_x < ITEM_MARK_OFFSET_MIN || m.offset_x > ITEM_MARK_OFFSET_MAX {
+        return false
+    }
+    if m.offset_y < ITEM_MARK_OFFSET_MIN || m.offset_y > ITEM_MARK_OFFSET_MAX {
+        return false
+    }
+    if m.width < ITEM_MARK_SIZE_MIN || m.width > ITEM_MARK_SIZE_MAX {
+        return false
+    }
+    if m.height < ITEM_MARK_SIZE_MIN || m.height > ITEM_MARK_SIZE_MAX {
+        return false
+    }
+    true
+}
+
+/// Returns `true` when `marks.len() <= ITEM_MARKS_MAX_PER_SLOT` and every entry passes `item_mark_valid`.
+@budget(max_heap_allocs: 0)
+pub fn item_marks_valid(marks: [ItemMark]) -> bool {
+    if marks.len() > ITEM_MARKS_MAX_PER_SLOT.to_u64() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < marks.len() {
+        if !item_mark_valid(marks[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes one validated `ItemMark` as 40 little-endian bytes at `dst[off..off + 40]`.
+@budget(max_heap_allocs: 0)
+pub fn encode_item_mark(mut dst: [u8], off: u64, m: ItemMark) -> bool {
+    if off > dst.len() || dst.len() - off < ITEM_MARK_WIRE_BYTES || !item_mark_valid(m) {
+        return false
+    }
+    wire.put_u64_le(mut dst, off, m.target_hash)
+    wire.put_u64_le(mut dst, off + 8u64, m.component_hash)
+    wire.put_u64_le(mut dst, off + 16u64, m.sprite_hash)
+    wire.put_u16_le(mut dst, off + 24u64, wire.mcs1_i16_to_u16(m.offset_x))
+    wire.put_u16_le(mut dst, off + 26u64, wire.mcs1_i16_to_u16(m.offset_y))
+    wire.put_u16_le(mut dst, off + 28u64, m.width)
+    wire.put_u16_le(mut dst, off + 30u64, m.height)
+    wire.put_u32_le(mut dst, off + 32u64, m.rgba)
+    wire.put_u32_le(mut dst, off + 36u64, m.flags)
+    true
+}
+
+/// Decodes and validates one 40-byte little-endian `ItemMark` from `src[off..off + 40]`.
+@budget(max_heap_allocs: 0)
+pub fn decode_item_mark(src: [u8], off: u64) -> Option<ItemMark> {
+    if off > src.len() || src.len() - off < ITEM_MARK_WIRE_BYTES {
+        return .None
+    }
+    let m: ItemMark = ItemMark {
+        target_hash: wire.get_u64_le(src, off),
+        component_hash: wire.get_u64_le(src, off + 8u64),
+        sprite_hash: wire.get_u64_le(src, off + 16u64),
+        offset_x: wire.mcs1_u16_to_i16(wire.get_u16_le(src, off + 24u64)),
+        offset_y: wire.mcs1_u16_to_i16(wire.get_u16_le(src, off + 26u64)),
+        width: wire.get_u16_le(src, off + 28u64),
+        height: wire.get_u16_le(src, off + 30u64),
+        rgba: wire.get_u32_le(src, off + 32u64),
+        flags: wire.get_u32_le(src, off + 36u64),
+    }
+    if !item_mark_valid(m) {
+        return .None
+    }
+    .Some(m)
+}
+
+/// Encodes `marks` into `dst` (exact length `marks.len() * ITEM_MARK_WIRE_BYTES`) for `OP_UI_SET_ITEM_MARKS`.
+@budget(max_heap_allocs: 0)
+pub fn encode_item_marks_req(mut dst: [u8], marks: [ItemMark]) -> bool {
+    if marks.len() > ITEM_MARKS_MAX_PER_SLOT.to_u64() {
+        return false
+    }
+    let need: u64 = marks.len() * ITEM_MARK_WIRE_BYTES
+    if dst.len() != need {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < marks.len() {
+        if !encode_item_mark(mut dst, i * ITEM_MARK_WIRE_BYTES, marks[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `raw` is a valid `OP_UI_SET_ITEM_MARKS` payload (`0..=128` valid 40-byte records).
+@budget(max_heap_allocs: 0)
+pub fn item_marks_wire_valid(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n > ITEM_MARKS_MAX_WIRE_BYTES || (n % ITEM_MARK_WIRE_BYTES) != 0u64 {
+        return false
+    }
+    let off: u64 = 0u64
+    while off < n {
+        if decode_item_mark(raw, off) is .None {
+            return false
+        }
+        off += ITEM_MARK_WIRE_BYTES
+    }
+    true
+}
 
 // ---------------------------------------------------------------------------
 // Client-side SoundEvent playback (`Ui.play_client_sound`)

@@ -1559,6 +1559,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (!runtime.isDedicatedServer()) {
             Mc264HostAssets.reset();
             Mc264HudPhases.resetAll();
+            Mc264ItemMarks.resetAll();
             runtime.clearHudStateRegion();
             Mc264Keybinds.reset();
             Mc264DebugScreen.resetAll();
@@ -10088,6 +10089,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         Mc264DebugScreen.onDisconnect();
         Mc264HostAssets.clearRemoteRequiredSprites();
+        Mc264ItemMarks.clearRemote();
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
@@ -10113,6 +10115,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     /** Tail hook on {@code ClientPacketListener.handleUpdateTags}; re-resolves tag-backed recipe ingredients. */
     public static void onClientTagsUpdated() {
         Mc264CollisionPolicy.onTagsUpdated();
+        Mc264ItemMarks.onTagsUpdated();
         Mc264EmiMenu.invalidateSearchTreeSync();
         Mc264Adapter ad = active;
         if (ad != null) {
@@ -10707,6 +10710,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         Mc264DebugScreen.onDisconnect();
         Mc264HostAssets.clearRemoteRequiredSprites();
+        Mc264ItemMarks.clearRemote();
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
@@ -10884,6 +10888,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.resetRegistryIdsLocal();
         Mc264HostAssets.reset();
         Mc264HudPhases.resetAll();
+        Mc264ItemMarks.resetAll();
         ad.runtime.clearHudStateRegion();
         Mc264Keybinds.reset();
         Mc264DebugScreen.resetAll();

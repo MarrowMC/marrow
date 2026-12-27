@@ -4163,6 +4163,30 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SPRITE_REQUIRE, raw)
     }
+    fn set_item_marks(marks: [ItemMark]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+            return false
+        }
+        if !item_marks_valid(marks) {
+            return false
+        }
+        let need: u64 = marks.len() * ITEM_MARK_WIRE_BYTES
+        if need == 0u64 {
+            return bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_ITEM_MARKS, "")
+        }
+        if need <= 256u64 {
+            let req: [u8; 256] = [0u8; 256]
+            if !encode_item_marks_req(mut req[0u64..need], marks) {
+                return false
+            }
+            return bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_ITEM_MARKS, req[0u64..need])
+        }
+        let req: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        if !encode_item_marks_req(mut req.view_of_mut(), marks) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_ITEM_MARKS, req.view_of())
+    }
     fn hud_phase_context() -> Option<HudPhaseContext> {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return .None

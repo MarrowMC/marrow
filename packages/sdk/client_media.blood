@@ -494,6 +494,8 @@ pub struct SimClientMediaState {
     pub use_block_calls: Vec<SimClientUseBlock>
     /// `true` once `InputWrite.use_block` succeeded in the current simulated tick (reset by `sim_advance_frame`).
     pub use_block_used_this_tick: bool
+    /// Active per-slot declarative item marks installed via `Ui.set_item_marks` (ascending `owner_slot`, then rule order).
+    pub item_marks: Vec<SimItemMarkEntry>
 }
 
 /// Creates an empty `SimClientMediaState`.
@@ -512,6 +514,7 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         last_dropped_held: stack_handle_empty(),
         use_block_calls: Vec.new<SimClientUseBlock>(),
         use_block_used_this_tick: false,
+        item_marks: Vec.new<SimItemMarkEntry>(),
     }
 }
 
@@ -927,7 +930,69 @@ pub fn sim_clear_use_block_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
-/// Clears all simulated creative-tab overrides and active client voices owned by `slot`.
+/// One slot-owned `ItemMark` stored inside `SimClientMediaState`.
+@derive(Copy, Eq)
+pub struct SimItemMarkEntry {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Validated `ItemMark` rule.
+    pub mark: ItemMark
+}
+
+/// Replaces `slot`'s simulated `Ui.set_item_marks` rules in ascending `owner_slot` order (then
+/// rule order). Rejects invalid rules, `> ITEM_MARKS_MAX_PER_SLOT`, or `> ITEM_MARKS_MAX_TOTAL`
+/// across all slots without modifying prior valid rules.
+pub fn sim_set_item_marks_locked(mut cm: SimClientMediaState, slot: u32, marks: [ItemMark]) -> bool {
+    if !item_marks_valid(marks) {
+        return false
+    }
+    let other: u64 = 0u64
+    let i: u64 = 0u64
+    while i < cm.item_marks.len() {
+        if cm.item_marks[i].owner_slot != slot {
+            other += 1u64
+        }
+        i += 1u64
+    }
+    if other + marks.len() > ITEM_MARKS_MAX_TOTAL.to_u64() {
+        return false
+    }
+    if cm.item_marks.is_empty() && marks.len() == 0u64 {
+        return true
+    }
+    let old: Vec<SimItemMarkEntry> = std.mem.replace<Vec<SimItemMarkEntry>>(mut cm.item_marks, Vec.new<SimItemMarkEntry>())
+    let next: Vec<SimItemMarkEntry> = Vec.with_capacity<SimItemMarkEntry>(other + marks.len())
+    let inserted: bool = false
+    let j: u64 = 0u64
+    while j < old.len() {
+        let e: SimItemMarkEntry = old[j]
+        if e.owner_slot == slot {
+            j += 1u64
+            continue
+        }
+        if !inserted && e.owner_slot > slot {
+            let k: u64 = 0u64
+            while k < marks.len() {
+                next.push(SimItemMarkEntry { owner_slot: slot, mark: marks[k] })
+                k += 1u64
+            }
+            inserted = true
+        }
+        next.push(e)
+        j += 1u64
+    }
+    if !inserted {
+        let k: u64 = 0u64
+        while k < marks.len() {
+            next.push(SimItemMarkEntry { owner_slot: slot, mark: marks[k] })
+            k += 1u64
+        }
+    }
+    cm.item_marks = move next
+    true
+}
+
+/// Clears all simulated creative-tab overrides, active client voices, and item marks owned by `slot`.
 pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32) {
     let empty: [CreativeTabStack; 0] = []
     let _c: bool = sim_creative_tab_set_stacks_locked(mut cm, slot, 0u64, 0u64, 0u32, CREATIVE_TAB_FLAG_CLEAR, empty)
@@ -942,5 +1007,9 @@ pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32
             i += 1u64
         }
         cm.voices = move keep
+    }
+    if cm.item_marks.len() > 0u64 {
+        let empty_marks: [ItemMark; 0] = []
+        let _m: bool = sim_set_item_marks_locked(mut cm, slot, empty_marks)
     }
 }

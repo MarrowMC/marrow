@@ -1213,6 +1213,19 @@ priv fn mock_dispatch(
             })
             mock_finish(lm, 17u64)
         },
+        0x0594u32 => {
+            if !item_marks_wire_valid(in_bytes) { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let ok: bool = if in_bytes.len() == ITEM_MARK_WIRE_BYTES {
+                let sh: u64 = wire.get_u64_le(in_bytes, 16u64)
+                if sh == 0xDEADu64 { return abi_vtable.SVC_ERR_DENIED }
+                sh != 0xF00Du64
+            } else {
+                true
+            }
+            let _ = encode_bool_resp(mut out, ok)
+            mock_finish(lm, 1u64)
+        },
         0x0593u32 => {
             if !sprite_require_path_bytes_valid(in_bytes) { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -9925,6 +9938,76 @@ test "issue_1346_bmod_player_use_block_later_wire_and_gates" {
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert !WorldWrite.player_use_block_later(42u32, 0i32, 0i32, 64i32, 0i32, prim.FACE_UP)
         }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1367_bmod_ui_set_item_marks_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let m: ItemMark = ItemMark {
+        target_hash: 0x1111u64,
+        component_hash: 0x2222u64,
+        sprite_hash: 0x3333u64,
+        offset_x: -2i16,
+        offset_y: 10i16,
+        width: 6u16,
+        height: 6u16,
+        rgba: 0xFF00_FFFFu32,
+        flags: ITEM_MARK_FLAG_TARGET_TAG | ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT,
+    }
+    let m_deny: ItemMark = m
+    m_deny.sprite_hash = 0xDEADu64
+    let m_full: ItemMark = m
+    m_full.sprite_hash = 0xF00Du64
+    let m_bad: ItemMark = m
+    m_bad.flags = 0x4u32
+    let empty: [ItemMark; 0] = []
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            // Stack-buffer path (<= 6 marks).
+            assert Ui.set_item_marks([m])
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SET_ITEM_MARKS)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 40u64
+            assert decode_item_mark(req.view_of(), 0u64) == .Some(m)
+
+            // Heap-buffer path (> 6 marks, up to 128).
+            let many: Vec<ItemMark> = Vec.filled<ItemMark>(128u64, m)
+            assert Ui.set_item_marks(many.view_of())
+            assert mock_last_req(s).len() == 5120u64
+
+            // Empty clear.
+            assert Ui.set_item_marks(empty)
+            assert mock_last_req(s).is_empty()
+
+            // Host false (e.g. global cap).
+            assert !Ui.set_item_marks([m_full])
+
+            // Client-side validation rejects without invoking vtable.
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.set_item_marks([m_bad])
+            let over: Vec<ItemMark> = Vec.filled<ItemMark>(129u64, m)
+            assert !Ui.set_item_marks(over.view_of())
+            assert mock_call_count(s) == before_bad
+
+            // Host SVC_ERR_DENIED propagates into error log and returns false.
+            assert !Ui.set_item_marks([m_deny])
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_UI_SET_ITEM_MARKS && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.set_item_marks([m]) }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.set_item_marks([m]) }
         assert mock_call_count(s) == before_no
     }
 }

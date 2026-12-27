@@ -2089,6 +2089,7 @@ public final class Mc264PackSyncClient {
         this.activeRemoteHasServerModIds = false;
         this.activeRemoteServerKey = null;
         Mc264HostAssets.clearRemoteRequiredSprites();
+        Mc264ItemMarks.clearRemote();
         runtime.invalidatePublishedSessionCaches();
         runtime.publishSessionState(false, false);
         runtime.publishHostServiceCapsMask(HostCoreRuntime.computeHostServiceCapsMask(false, true));
@@ -2319,6 +2320,7 @@ public final class Mc264PackSyncClient {
         Mc264HeldItemTint.reset();
         Mc264SlotTint.reset();
         Mc264CameraOps.resetHurtTilt();
+        Mc264ItemMarks.resetAll();
         Mc264MimicModels.reset();
         RenderpearlWorldBridge wb = adapter.worldBridge();
         if (wb != null) {

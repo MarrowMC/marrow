@@ -208,6 +208,7 @@ public final class Mc264HudPhases {
 
     // Render-thread sprite alias index (rebuilt lazily when MSPR reloads or on first sprite draw).
     private static volatile boolean spriteIndexDirty = true;
+    private static final java.util.concurrent.atomic.AtomicLong SPRITE_INDEX_GEN = new java.util.concurrent.atomic.AtomicLong();
     private static volatile Map<Long, SpriteRef> spriteIndex = Map.of();
     private static boolean warnedStreamDrop;
     private static boolean warnedStreamCorrupt;
@@ -270,6 +271,13 @@ public final class Mc264HudPhases {
     /** Marks the {@code xxh64 -> Identifier} sprite index dirty after a resource reload. */
     static void markSpriteIndexDirty() {
         spriteIndexDirty = true;
+        SPRITE_INDEX_GEN.incrementAndGet();
+        Mc264ItemMarks.markSnapshotDirty();
+    }
+
+    /** Monotonic counter bumped whenever the sprite index is marked dirty or reset. */
+    static long spriteIndexGeneration() {
+        return SPRITE_INDEX_GEN.get();
     }
 
     /**
@@ -550,6 +558,7 @@ public final class Mc264HudPhases {
         reset();
         spriteIndex = Map.of();
         spriteIndexDirty = true;
+        SPRITE_INDEX_GEN.incrementAndGet();
     }
 
     /** Ensures {@code marrow.hud_state_region} is bound and refreshes {@code MHB1} on client tick. */
@@ -2568,7 +2577,7 @@ public final class Mc264HudPhases {
 
     // ---- Sprite alias index (xxh64 -> Identifier + PNG IHDR dimensions) ----
 
-    private static SpriteRef resolveSprite(HostCoreRuntime rt, Minecraft mc, long spriteKey) {
+    static SpriteRef resolveSprite(HostCoreRuntime rt, Minecraft mc, long spriteKey) {
         if (spriteKey == 0L || mc == null) {
             return null;
         }

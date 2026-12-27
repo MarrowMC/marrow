@@ -42,6 +42,7 @@ public final class Mc264Hooks {
     public static final String WEARABLES = "com/marrow/mc264/Mc264Wearables";
     public static final String HELD_ITEM_TINT = "com/marrow/mc264/Mc264HeldItemTint";
     public static final String SLOT_TINT = "com/marrow/mc264/Mc264SlotTint";
+    public static final String ITEM_MARKS = "com/marrow/mc264/Mc264ItemMarks";
     public static final String ATTRIBUTES = "com/marrow/mc264/Mc264Attributes";
     public static final String BLOCK_EXTRAS = "com/marrow/mc264/Mc264BlockExtras";
     public static final String FLOWER_POTS = "com/marrow/mc264/Mc264FlowerPots";
@@ -4856,7 +4857,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/item/ItemStack;II)V",
                 ENTITY_TRAITS_CLIENT, "onItemBarTail",
                 "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/item/ItemStack;II)V",
-                Arg.THIS, Arg.aload(1), Arg.iload(2), Arg.iload(3))
+                Arg.THIS, Arg.aload(1), Arg.iload(2), Arg.iload(3)),
+            Hook.tail(
+                "itemDecorations",
+                "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V",
+                ITEM_MARKS, "onItemDecorationsTail",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/item/ItemStack;II)V",
+                Arg.THIS, Arg.aload(2), Arg.iload(3), Arg.iload(4))
         )),
         // Per-item premultiplied RGBA tint/alpha for MHP1 Ui.item_ex (zero-cost when untinted).
         Map.entry(CLS_GUI_RENDER_STATE, List.of(

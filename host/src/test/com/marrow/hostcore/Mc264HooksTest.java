@@ -10497,6 +10497,8 @@ public final class Mc264HooksTest {
                     "dedicated server hook must not target Mc264HeldItemTint: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.SLOT_TINT.equals(h.targetOwner()),
                     "dedicated server hook must not target Mc264SlotTint: " + internal + "." + h.methodName());
+                check(!Mc264Hooks.ITEM_MARKS.equals(h.targetOwner()),
+                    "dedicated server hook must not target Mc264ItemMarks: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.CLIENT_PARTICLES.equals(h.targetOwner()),
                     "dedicated server hook must not target Mc264ClientParticles: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.WEATHER_CTRL.equals(h.targetOwner()),
@@ -13747,6 +13749,37 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "extractDeferredElements", "()V")
                                 .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onBeforeExtractDeferredElements"),
                             "patched 26.4.1 GuiGraphicsExtractor.extractDeferredElements hooked");
+                        String dDeco5 = "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V";
+                        String dDeco4 = "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/world/item/ItemStack;II)V";
+                        Set<String> deco4Inv = methodInvokes(patched, "itemDecorations", dDeco4);
+                        check(deco4Inv.contains(Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR + ".itemDecorations")
+                                && !deco4Inv.contains(Mc264Hooks.ITEM_MARKS + ".onItemDecorationsTail"),
+                            "patched 26.4.1 4-arg itemDecorations delegates to 5-arg without double-hooking");
+                        var deco5Model = ClassFile.of().parse(patched).methods().stream()
+                            .filter(mm -> "itemDecorations".equals(mm.methodName().stringValue())
+                                && dDeco5.equals(mm.methodType().stringValue()))
+                            .findFirst().orElseThrow();
+                        int lastItemCount = -1;
+                        int lastPopMatrix = -1;
+                        int lastMarkTail = -1;
+                        int idx = 0;
+                        for (var ce : deco5Model.code().orElseThrow()) {
+                            if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                                String sig = ii.owner().asInternalName() + "." + ii.name().stringValue();
+                                if ((Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR + ".itemCount").equals(sig)) {
+                                    lastItemCount = idx;
+                                } else if ("org/joml/Matrix3x2fStack.popMatrix".equals(sig)) {
+                                    lastPopMatrix = idx;
+                                } else if ((Mc264Hooks.ITEM_MARKS + ".onItemDecorationsTail").equals(sig)) {
+                                    lastMarkTail = idx;
+                                }
+                            }
+                            idx++;
+                        }
+                        check(lastItemCount >= 0 && lastPopMatrix > lastItemCount && lastMarkTail > lastPopMatrix,
+                            "patched 26.4.1 5-arg itemDecorations calls Mc264ItemMarks.onItemDecorationsTail after itemCount and popMatrix");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 GuiGraphicsExtractor");
                     } else if (Mc264Hooks.CLS_GUI.equals(internal)) {
                         String dGuiExt = "(Lnet/minecraft/client/DeltaTracker;ZZ)V";
                         check(invokesBefore(patched, "extractRenderState", dGuiExt,

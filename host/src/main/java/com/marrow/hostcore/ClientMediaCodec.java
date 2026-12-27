@@ -67,6 +67,38 @@ public final class ClientMediaCodec {
     public static final int USE_BLOCK_MAX_FACE = 5;
     /** Maximum valid {@code hand} ordinal for {@link #SYNC_OP_LOCAL_PLAYER_USE_BLOCK} ({@code 0} main, {@code 1} offhand). */
     public static final int USE_BLOCK_MAX_HAND = 1;
+    /** Replace or clear one mod slot's declarative {@code Ui.set_item_marks} rule list. */
+    public static final int SYNC_OP_SET_ITEM_MARKS = 615;
+    /** Fixed header byte length of {@link #SYNC_OP_SET_ITEM_MARKS} ({@code owner_slot: u32, flags: u8, pad: u8, count: u16}). */
+    public static final int ITEM_MARKS_REQ_HDR_BYTES = 8;
+    /** Fixed little-endian byte length of one {@code ItemMark} wire record. */
+    public static final int ITEM_MARK_WIRE_BYTES = 40;
+    /** Maximum {@code ItemMark} rules per mod slot. */
+    public static final int ITEM_MARKS_MAX_PER_SLOT = 128;
+    /** Maximum {@code ItemMark} rules across all mod slots combined. */
+    public static final int ITEM_MARKS_MAX_TOTAL = 512;
+    /** Maximum byte length of a {@link #SYNC_OP_SET_ITEM_MARKS} request ({@code 8 + 128 * 40}). */
+    public static final int ITEM_MARKS_MAX_REQ_BYTES =
+        ITEM_MARKS_REQ_HDR_BYTES + ITEM_MARKS_MAX_PER_SLOT * ITEM_MARK_WIRE_BYTES;
+    /** {@link #SYNC_OP_SET_ITEM_MARKS} request flag bit 0: caller is a remote server-pushed mod (cleared on disconnect). */
+    public static final int ITEM_MARKS_REQ_FLAG_REMOTE = 1;
+    /** Minimum inclusive {@code ItemMark} X/Y offset in GUI pixels. */
+    public static final int ITEM_MARK_OFFSET_MIN = -16;
+    /** Maximum inclusive {@code ItemMark} X/Y offset in GUI pixels. */
+    public static final int ITEM_MARK_OFFSET_MAX = 32;
+    /** Minimum inclusive {@code ItemMark} width/height in GUI pixels. */
+    public static final int ITEM_MARK_SIZE_MIN = 1;
+    /** Maximum inclusive {@code ItemMark} width/height in GUI pixels. */
+    public static final int ITEM_MARK_SIZE_MAX = 32;
+    /** No special {@code ItemMark} flags. */
+    public static final int ITEM_MARK_FLAG_NONE = 0;
+    /** {@code ItemMark} flag bit 0: {@code target_hash} is an item tag ID (requires non-zero {@code target_hash}). */
+    public static final int ITEM_MARK_FLAG_TARGET_TAG = 1 << 0;
+    /** {@code ItemMark} flag bit 1: require {@code stack.has(type) && stack.hasNonDefault(type)} (requires non-zero {@code component_hash}). */
+    public static final int ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT = 1 << 1;
+    /** Bitmask of all valid {@code ItemMark} flag bits ({@code 0x3}). */
+    public static final int ITEM_MARK_FLAGS_MASK =
+        ITEM_MARK_FLAG_TARGET_TAG | ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT;
     /** {@code InputWrite.movement_set_held} bit 0: move forward. */
     public static final int MOVE_HELD_FORWARD = 1 << 0;
     /** {@code InputWrite.movement_set_held} bit 1: move backward. */
@@ -282,7 +314,36 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_LOCAL_PLAYER_USE_BLOCK;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_SET_ITEM_MARKS;
+    }
+
+    /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */
+    public static boolean isValidItemMark(
+        long targetHash,
+        long componentHash,
+        long spriteHash,
+        int offsetX,
+        int offsetY,
+        int width,
+        int height,
+        int flags
+    ) {
+        if ((flags & ~ITEM_MARK_FLAGS_MASK) != 0 || spriteHash == 0L) {
+            return false;
+        }
+        if (targetHash == 0L && componentHash == 0L) {
+            return false;
+        }
+        if ((flags & ITEM_MARK_FLAG_TARGET_TAG) != 0 && targetHash == 0L) {
+            return false;
+        }
+        if ((flags & ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT) != 0 && componentHash == 0L) {
+            return false;
+        }
+        return offsetX >= ITEM_MARK_OFFSET_MIN && offsetX <= ITEM_MARK_OFFSET_MAX
+            && offsetY >= ITEM_MARK_OFFSET_MIN && offsetY <= ITEM_MARK_OFFSET_MAX
+            && width >= ITEM_MARK_SIZE_MIN && width <= ITEM_MARK_SIZE_MAX
+            && height >= ITEM_MARK_SIZE_MIN && height <= ITEM_MARK_SIZE_MAX;
     }
 
     /** Returns {@code true} when {@code op} is a common/server {@link ClientMediaCodec} sync op. */

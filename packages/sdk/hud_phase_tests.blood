@@ -937,3 +937,165 @@ test "sprite_ex_blend_invert_codec_and_sim_host" {
         assert st.hud_phase_draws[1u64].flags == SPRITE_BLEND_INVERT && st.hud_phase_draws[1u64].rgba == 0xFFFF_FFFFu32
     })
 }
+
+@budget(max_heap_allocs: 0)
+priv fn hp_item_mark_roundtrip_zero_alloc(m: ItemMark) -> bool {
+    let buf: [u8; 40] = [0u8; 40]
+    if !encode_item_mark(mut buf, 0u64, m) {
+        return false
+    }
+    if !item_marks_wire_valid(buf) {
+        return false
+    }
+    decode_item_mark(buf, 0u64) == .Some(m)
+}
+
+test "issue_1367_item_marks_codec_validation_and_sim_host" {
+    assert OP_UI_SET_ITEM_MARKS == 0x0594u32
+    assert ITEM_MARKS_MAX_PER_SLOT == 128u32
+    assert ITEM_MARKS_MAX_TOTAL == 512u32
+    assert ITEM_MARK_OFFSET_MIN == -16i16
+    assert ITEM_MARK_OFFSET_MAX == 32i16
+    assert ITEM_MARK_SIZE_MIN == 1u16
+    assert ITEM_MARK_SIZE_MAX == 32u16
+    assert ITEM_MARK_FLAG_NONE == 0u32
+    assert ITEM_MARK_FLAG_TARGET_TAG == 1u32
+    assert ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT == 2u32
+    assert ITEM_MARK_FLAGS_MASK == 3u32
+    assert ITEM_MARK_WIRE_BYTES == 40u64
+    assert ITEM_MARKS_MAX_WIRE_BYTES == 5120u64
+
+    let item_h: u64 = std.hash.xxh64("minecraft:diamond_chestplate", 0u64)
+    let tag_h: u64 = std.hash.xxh64("minecraft:chest_armor", 0u64)
+    let comp_h: u64 = std.hash.xxh64("minecraft:enchantments", 0u64)
+    let spr_h: u64 = std.hash.xxh64("minecraft:hud/heart/full", 0u64)
+
+    let m_item: ItemMark = ItemMark {
+        target_hash: item_h,
+        component_hash: 0u64,
+        sprite_hash: spr_h,
+        offset_x: -16i16,
+        offset_y: 32i16,
+        width: 1u16,
+        height: 32u16,
+        rgba: 0xFF88_00CCu32,
+        flags: ITEM_MARK_FLAG_NONE,
+    }
+    let m_tag_comp: ItemMark = ItemMark {
+        target_hash: tag_h,
+        component_hash: comp_h,
+        sprite_hash: spr_h,
+        offset_x: 11i16,
+        offset_y: -1i16,
+        width: 5u16,
+        height: 5u16,
+        rgba: 0xFFFF_FFFFu32,
+        flags: ITEM_MARK_FLAG_TARGET_TAG | ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT,
+    }
+    let m_any_comp: ItemMark = ItemMark {
+        target_hash: 0u64,
+        component_hash: comp_h,
+        sprite_hash: spr_h,
+        offset_x: 0i16,
+        offset_y: 0i16,
+        width: 4u16,
+        height: 4u16,
+        rgba: 0x1122_3300u32,
+        flags: ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT,
+    }
+    assert hp_item_mark_roundtrip_zero_alloc(m_item)
+    assert hp_item_mark_roundtrip_zero_alloc(m_tag_comp)
+    assert hp_item_mark_roundtrip_zero_alloc(m_any_comp)
+
+    // Verify exact little-endian two's-complement negative offset encoding.
+    let raw40: [u8; 40] = [0u8; 40]
+    assert encode_item_mark(mut raw40, 0u64, m_item)
+    assert wire.get_u16_le(raw40, 24u64) == 0xFFF0u16
+    assert wire.get_u16_le(raw40, 26u64) == 32u16
+    assert wire.get_u16_le(raw40, 28u64) == 1u16
+    assert wire.get_u16_le(raw40, 30u64) == 32u16
+    assert wire.get_u32_le(raw40, 32u64) == 0xFF88_00CCu32
+    assert wire.get_u32_le(raw40, 36u64) == 0u32
+    assert !item_marks_wire_valid(raw40[0u64..39u64])
+    let empty_b: [u8; 0] = []
+    assert item_marks_wire_valid(empty_b)
+    assert decode_item_mark(raw40, 1u64) is .None
+    assert !encode_item_mark(mut raw40, 1u64, m_item)
+
+    // Invalid field combinations.
+    let bad: ItemMark = m_item
+    bad.target_hash = 0u64; bad.component_hash = 0u64; assert !item_mark_valid(bad)
+    bad = m_item; bad.target_hash = 0u64; bad.component_hash = comp_h; bad.flags = ITEM_MARK_FLAG_TARGET_TAG; assert !item_mark_valid(bad)
+    bad = m_item; bad.component_hash = 0u64; bad.flags = ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT; assert !item_mark_valid(bad)
+    bad = m_item; bad.sprite_hash = 0u64; assert !item_mark_valid(bad)
+    bad = m_item; bad.offset_x = -17i16; assert !item_mark_valid(bad)
+    bad = m_item; bad.offset_x = 33i16; assert !item_mark_valid(bad)
+    bad = m_item; bad.offset_y = -17i16; assert !item_mark_valid(bad)
+    bad = m_item; bad.offset_y = 33i16; assert !item_mark_valid(bad)
+    bad = m_item; bad.width = 0u16; assert !item_mark_valid(bad)
+    bad = m_item; bad.width = 33u16; assert !item_mark_valid(bad)
+    bad = m_item; bad.height = 0u16; assert !item_mark_valid(bad)
+    bad = m_item; bad.height = 33u16; assert !item_mark_valid(bad)
+    bad = m_item; bad.flags = 4u32; assert !item_mark_valid(bad)
+    bad = m_item; bad.flags = 0x8000_0000u32; assert !item_mark_valid(bad)
+    assert !hp_item_mark_roundtrip_zero_alloc(bad)
+
+    // SimHost: replace, slot ordering, invalid/over-cap preserves prior rules, clear, global 512 cap, SVC_BIT_UI gate.
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let empty: [ItemMark; 0] = []
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert Ui.set_item_marks([m_tag_comp])
+        // Invalid call does not wipe prior valid rule.
+        assert !Ui.set_item_marks([bad])
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(s) } {
+        assert Ui.set_item_marks([m_item, m_any_comp])
+    }
+    let all: Vec<ItemMark> = sim_item_marks(s)
+    assert all.len() == 3u64 && all[0u64] == m_item && all[1u64] == m_any_comp && all[2u64] == m_tag_comp
+    assert sim_item_marks_for_slot(s, 0u32).len() == 2u64
+    assert sim_item_marks_for_slot(s, 2u32).len() == 1u64
+
+    // Per-slot 129 rejected without wiping slot 0.
+    let over129: Vec<ItemMark> = Vec.filled<ItemMark>(129u64, m_item)
+    provide { SimHost(s) } {
+        assert !Ui.set_item_marks(over129.view_of())
+    }
+    assert sim_item_marks_for_slot(s, 0u32).len() == 2u64
+
+    // Global 512 cap across 4 slots (128 * 4 = 512); 5th slot rejected; replacing an existing 128-rule slot succeeds.
+    sim_clear_item_marks(s)
+    assert sim_item_marks(s).is_empty()
+    let full128: Vec<ItemMark> = Vec.filled<ItemMark>(128u64, m_item)
+    let sl: u16 = 0u16
+    while sl < 4u16 {
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = sl })
+        provide { SimHost(s) } { assert Ui.set_item_marks(full128.view_of()) }
+        sl += 1u16
+    }
+    assert sim_item_marks(s).len() == 512u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 4u16 })
+    provide { SimHost(s) } { assert !Ui.set_item_marks([m_tag_comp]) }
+    assert sim_item_marks(s).len() == 512u64
+    // Shrinking slot 3 to 127 lets slot 4 insert 1, and rejecting 2 keeps slot 4's 1.
+    let sub127: Vec<ItemMark> = Vec.filled<ItemMark>(127u64, m_item)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
+    provide { SimHost(s) } { assert Ui.set_item_marks(sub127.view_of()) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 4u16 })
+    provide { SimHost(s) } {
+        assert Ui.set_item_marks([m_tag_comp])
+        assert !Ui.set_item_marks([m_tag_comp, m_any_comp])
+    }
+    assert sim_item_marks_for_slot(s, 4u32).len() == 1u64
+    provide { SimHost(s) } { assert Ui.set_item_marks(empty) }
+    assert sim_item_marks_for_slot(s, 4u32).is_empty()
+
+    // Revoked SVC_BIT_UI denies.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } { assert !Ui.set_item_marks([m_item]) }
+}

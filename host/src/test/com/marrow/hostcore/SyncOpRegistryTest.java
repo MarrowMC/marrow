@@ -315,6 +315,7 @@ public final class SyncOpRegistryTest {
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD), "local_player_movement_set_held routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SPRITE_REQUIRE), "sprite_require routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_USE_BLOCK), "local_player_use_block routed to clientMedia");
+        check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SET_ITEM_MARKS), "set_item_marks routed to clientMedia");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_ENTITY_EYE_HEIGHT), "entity_eye_height routed to playerOps");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURES_AT), "structures_at routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WORLD_SPAWN), "world_spawn routed to worldGen");
@@ -456,6 +457,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD"), "local_player_movement_set_held must be mutating");
         check(mutatingOps.contains("SYNC_OP_SPRITE_REQUIRE"), "sprite_require must be mutating");
         check(mutatingOps.contains("SYNC_OP_LOCAL_PLAYER_USE_BLOCK"), "local_player_use_block must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_ITEM_MARKS"), "set_item_marks must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_USE_BLOCK"), "player_use_block must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SAVE"), "player_save must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_PLACE_FROM_SLOT"), "player_place_from_slot must be mutating");

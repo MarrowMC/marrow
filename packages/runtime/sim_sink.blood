@@ -1608,6 +1608,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD
         || op == SYNC_OP_SPRITE_REQUIRE
         || op == SYNC_OP_LOCAL_PLAYER_USE_BLOCK
+        || op == SYNC_OP_SET_ITEM_MARKS
         || op == SYNC_OP_LECTERN_SET
         // 700..799: WorldGenCodec (6 mutating)
         || op == SYNC_OP_WRITE_CHUNK_SECTION

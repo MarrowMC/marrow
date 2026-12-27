@@ -17923,7 +17923,31 @@ public final class HostCoreRuntimeTest {
         checkEq(5, ClientMediaCodec.USE_BLOCK_MAX_FACE, "i1347: USE_BLOCK_MAX_FACE == 5");
         checkEq(1, ClientMediaCodec.USE_BLOCK_MAX_HAND, "i1347: USE_BLOCK_MAX_HAND == 1");
         check(ClientMediaCodec.isClientSyncOp(614) && !ClientMediaCodec.isCommonSyncOp(614), "i1347: client-only 614");
-        check(!ClientMediaCodec.isClientSyncOp(615) && !ClientMediaCodec.isCommonSyncOp(615), "i1347: 615 unassigned");
+        checkEq(615, ClientMediaCodec.SYNC_OP_SET_ITEM_MARKS, "i1367: SYNC_OP_SET_ITEM_MARKS == 615");
+        check(ClientMediaCodec.isClientSyncOp(615) && !ClientMediaCodec.isCommonSyncOp(615), "i1367: client-only 615");
+        check(!ClientMediaCodec.isClientSyncOp(616) && !ClientMediaCodec.isCommonSyncOp(616), "i1367: 616 unassigned");
+        checkEq(8, ClientMediaCodec.ITEM_MARKS_REQ_HDR_BYTES, "i1367: ITEM_MARKS_REQ_HDR_BYTES == 8");
+        checkEq(40, ClientMediaCodec.ITEM_MARK_WIRE_BYTES, "i1367: ITEM_MARK_WIRE_BYTES == 40");
+        checkEq(128, ClientMediaCodec.ITEM_MARKS_MAX_PER_SLOT, "i1367: ITEM_MARKS_MAX_PER_SLOT == 128");
+        checkEq(512, ClientMediaCodec.ITEM_MARKS_MAX_TOTAL, "i1367: ITEM_MARKS_MAX_TOTAL == 512");
+        checkEq(5128, ClientMediaCodec.ITEM_MARKS_MAX_REQ_BYTES, "i1367: ITEM_MARKS_MAX_REQ_BYTES == 5128");
+        checkEq(0x3, ClientMediaCodec.ITEM_MARK_FLAGS_MASK, "i1367: ITEM_MARK_FLAGS_MASK == 0x3");
+        check(ClientMediaCodec.isValidItemMark(1L, 0L, 2L, -16, 32, 1, 32, 0), "i1367: valid item mark bounds");
+        check(ClientMediaCodec.isValidItemMark(0L, 3L, 2L, 0, 0, 4, 4, ClientMediaCodec.ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT), "i1367: valid wildcard component mark");
+        check(ClientMediaCodec.isValidItemMark(1L, 3L, 2L, 10, -1, 5, 5, ClientMediaCodec.ITEM_MARK_FLAGS_MASK), "i1367: valid tag+non-default mark");
+        check(!ClientMediaCodec.isValidItemMark(0L, 0L, 2L, 0, 0, 4, 4, 0), "i1367: reject zero target and component");
+        check(!ClientMediaCodec.isValidItemMark(0L, 3L, 2L, 0, 0, 4, 4, ClientMediaCodec.ITEM_MARK_FLAG_TARGET_TAG), "i1367: reject tag flag with zero target");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 4, 4, ClientMediaCodec.ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT), "i1367: reject non-default flag with zero component");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 0L, 0, 0, 4, 4, 0), "i1367: reject zero sprite");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, -17, 0, 4, 4, 0), "i1367: reject offsetX < -16");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 33, 0, 4, 4, 0), "i1367: reject offsetX > 32");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, -17, 4, 4, 0), "i1367: reject offsetY < -16");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 33, 4, 4, 0), "i1367: reject offsetY > 32");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 0, 4, 0), "i1367: reject width 0");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 33, 4, 0), "i1367: reject width 33");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 4, 0, 0), "i1367: reject height 0");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 4, 33, 0), "i1367: reject height 33");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 4, 4, 4), "i1367: reject unknown flag bit");
         checkEq(315, WearablesCodec.SYNC_OP_HELD_ITEM_TINT_SET, "i1077: SYNC_OP_HELD_ITEM_TINT_SET == 315");
         check(WearablesCodec.isClientSyncOp(315) && !WearablesCodec.isAttrSyncOp(315), "i1077: 315 is client-only wearables sync op");
         checkEq(316, WearablesCodec.SYNC_OP_ATTR_BASE_VALUE, "i1145: SYNC_OP_ATTR_BASE_VALUE == 316");
@@ -18178,7 +18202,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-817.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x75F15C6989243113L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1346: prior 817-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 193, "i1346: at least 193 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-818.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x497E6C4F0BA8B9DAL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1367: prior 818-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 194, "i1367: at least 194 compatible ABI v4 hashes");
         checkEq(529, CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION, "i1376: SYNC_OP_ENTITY_NAVIGATION == 529");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION), "i1376: 529 in range");
         checkEq(900, ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK, "i1373: SYNC_OP_PLAYER_SET_MOVEMENT_CHECK == 900");
