@@ -116,7 +116,9 @@ import net.minecraft.world.level.block.sounds.BlockSoundSet;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.scores.Team;
 
@@ -691,18 +693,42 @@ public final class Mc264EntityInspect {
     }
 
     /**
-     * Client-side branch of {@link #onPlayerInteractOn}. Uses {@link Mc264BlockOps#clientLookup()}
-     * (installed only on non-dedicated hosts by {@code Mc264BlockOpsClient}) so this class keeps
-     * zero {@code net.minecraft.client.*} references.
+     * {@code HEAD_OVERRIDE_REF} hook on
+     * {@code MultiPlayerGameMode.interact(Player, Entity, EntityHitResult, InteractionHand)},
+     * running before {@code ensureHasSentCarriedItem()} and {@code ServerboundInteractPacket}.
+     * Uses only common {@code net.minecraft.world.*} types and {@link Mc264BlockOps#clientLookup()}
+     * so this class keeps zero {@code net.minecraft.client.*} references.
      *
-     * <p>In Minecraft {@code 26.4.1}, {@code MultiPlayerGameMode.interact} sends
-     * {@code ServerboundInteractPacket} before calling {@code Player.interactOn}, and
-     * {@code Minecraft.startUseItem}'s {@code ENTITY} branch only stops on
-     * {@code InteractionResult.Success} (it does not check {@code InteractionResult.Fail}, so
-     * {@code FAIL} and {@code PASS} both fall through to {@code useItem} and {@code OFF_HAND}).
-     * Returning {@link InteractionResult#CONSUME} ({@code Success(SwingSource.NONE)}) skips
-     * {@code entity.interact} / {@code mobInteract}, skips the client arm swing, and stops
-     * fallthrough while leaving the server authoritative.
+     * <p>Spectators ({@code mode == GameType.SPECTATOR} or {@code player.isSpectator()}) and items
+     * on cooldown return {@code null} to preserve vanilla behavior (including spectator
+     * {@code MenuProvider} packets). When cancelled by a mod subscribing to
+     * {@code .ClientEntityInteract}, returns {@link InteractionResult#CONSUME}
+     * ({@code Success(SwingSource.NONE)}), so neither {@code ServerboundInteractPacket} nor
+     * {@code Player.interactOn} runs, the client does not swing, and
+     * {@code Minecraft.startUseItem}'s {@code ENTITY} branch returns without falling through to
+     * {@code useItem} or {@code OFF_HAND}.
+     */
+    public static InteractionResult onClientGameModeInteract(
+        Player player,
+        Entity target,
+        EntityHitResult hitResult,
+        InteractionHand hand,
+        GameType mode
+    ) {
+        if (player == null || target == null || player instanceof ServerPlayer
+            || mode == GameType.SPECTATOR || player.isSpectator()) {
+            return null;
+        }
+        Vec3 hitPos = (hitResult != null && hitResult.getLocation() != null)
+            ? hitResult.getLocation().subtract(target.getX(), target.getY(), target.getZ())
+            : null;
+        return onClientPlayerInteractOn(player, target, hand, hitPos);
+    }
+
+    /**
+     * Dispatches {@code .ClientEntityInteract} for {@link #onClientGameModeInteract} using
+     * {@link Mc264BlockOps#clientLookup()} (installed only on non-dedicated hosts by
+     * {@code Mc264BlockOpsClient}).
      */
     private static InteractionResult onClientPlayerInteractOn(
         Player player,
@@ -773,11 +799,10 @@ public final class Mc264EntityInspect {
      * On the server, suppresses same-tick offhand fallthrough with {@link InteractionResult#PASS}
      * before {@code Mob.interact} runs (even when {@link HostAbi#HOOK_ENTITY_INTERACT} is
      * inactive), and returns {@link InteractionResult#SUCCESS_SERVER} when handled by a mod.
-     * On the client (local player on the client thread, non-dedicated, only when a mod subscribes
-     * to {@code .ClientEntityInteract}), dispatches {@code .ClientEntityInteract} and returns
-     * {@link InteractionResult#CONSUME} when cancelled to skip local prediction without swinging
-     * or falling through to {@code useItem}/{@code OFF_HAND}, after
-     * {@code ServerboundInteractPacket} has already been sent. Returns {@code null} to run vanilla.
+     * Client-side {@code .ClientEntityInteract} runs strictly once at the head of
+     * {@code MultiPlayerGameMode.interact} via {@link #onClientGameModeInteract} (before
+     * {@code ServerboundInteractPacket} is sent), so non-{@link ServerPlayer} calls return
+     * {@code null} here without double-firing. Returns {@code null} to run vanilla.
      */
     public static InteractionResult onPlayerInteractOn(
         Player player,
@@ -785,11 +810,8 @@ public final class Mc264EntityInspect {
         InteractionHand hand,
         Vec3 hitPos
     ) {
-        if (player == null || target == null || player.isSpectator()) {
+        if (!(player instanceof ServerPlayer sp) || target == null || sp.isSpectator()) {
             return null;
-        }
-        if (!(player instanceof ServerPlayer sp)) {
-            return onClientPlayerInteractOn(player, target, hand, hitPos);
         }
         Mc264Adapter ad = Mc264Adapter.active();
         if (ad == null) {

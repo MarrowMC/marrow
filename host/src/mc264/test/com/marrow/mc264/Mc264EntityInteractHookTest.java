@@ -4941,7 +4941,9 @@ public final class Mc264EntityInteractHookTest {
                 cframe.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostAbi.HOOK_ENTITY_INTERACT);
                 cext.storeLongRelease(0L, 0L);
                 crt.syncHooksMask();
-                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                check(InteractionResult.CONSUME.consumesAction(), "i1886: CONSUME.consumesAction() is true");
+                var cowZeroHit = new net.minecraft.world.phys.EntityHitResult(cow, cow.position());
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(localPlayer, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: HOOK_ENTITY_INTERACT alone does not fire on client");
                 checkEq(0, cliCount[0], "i1340: no client dispatch without CEI");
                 checkEq(0, srvCount[0], "i1340: no server dispatch on client player");
@@ -4951,7 +4953,7 @@ public final class Mc264EntityInteractHookTest {
                 cframe.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, bothMask);
                 cext.storeLongRelease(0L, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH));
                 crt.syncHooksMask();
-                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(localPlayer, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: unrelated ext hook skips client interact");
                 checkEq(0, cliCount[0], "i1340: 0 dispatches on unrelated ext hook");
 
@@ -4959,12 +4961,18 @@ public final class Mc264EntityInteractHookTest {
                 cext.storeLongRelease(0L, ceiBit);
                 crt.syncHooksMask();
                 Vec3 hit = new Vec3(0.25, 0.75, -0.5);
+                var cowHit = new net.minecraft.world.phys.EntityHitResult(
+                    cow, new Vec3(cow.getX() + hit.x, cow.getY() + hit.y, cow.getZ() + hit.z));
+                // #1886: Player.interactOn no longer dispatches .ClientEntityInteract on the client (no double-fire).
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, hit),
+                    "i1886: onPlayerInteractOn skips client player");
+                checkEq(0, cliCount[0], "i1886: onPlayerInteractOn does not dispatch CEI");
                 tryReenter[0] = true;
                 reenterAction[0] = () -> checkEq(null,
-                    Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, hit),
+                    Mc264EntityInspect.onClientGameModeInteract(localPlayer, cow, cowHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: re-entrant client interact skipped");
-                InteractionResult refused = Mc264EntityInspect.onPlayerInteractOn(
-                    localPlayer, cow, InteractionHand.MAIN_HAND, hit);
+                InteractionResult refused = Mc264EntityInspect.onClientGameModeInteract(
+                    localPlayer, cow, cowHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL);
                 tryReenter[0] = false;
                 checkEq(InteractionResult.CONSUME, refused, "i1340: cancelled client interact returns CONSUME");
                 checkEq(1, cliCount[0], "i1340: dispatched once (re-entry skipped)");
@@ -4993,7 +5001,7 @@ public final class Mc264EntityInteractHookTest {
                 cancelCli[0] = false;
                 localPlayer.setShiftKeyDown(true);
                 ab.instabuild = true;
-                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, wolf, InteractionHand.OFF_HAND, null),
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(localPlayer, wolf, null, InteractionHand.OFF_HAND, GameType.SURVIVAL),
                     "i1340: allowed client interact returns null");
                 checkEq(2, cliCount[0], "i1340: second dispatch");
                 checkEq(1, lastMce[9] & 0xFF, "i1340: offhand");
@@ -5012,7 +5020,8 @@ public final class Mc264EntityInteractHookTest {
                 // 5. Empty hand and player target flags.
                 inv.setItem(0, ItemStack.EMPTY);
                 checkEq(InteractionResult.CONSUME,
-                    Mc264EntityInspect.onPlayerInteractOn(localPlayer, otherPlayer, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    Mc264EntityInspect.onClientGameModeInteract(localPlayer, otherPlayer,
+                        new net.minecraft.world.phys.EntityHitResult(otherPlayer, otherPlayer.position()), InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: empty-hand click can be cancelled");
                 checkEq(3, cliCount[0], "i1340: empty-hand dispatched");
                 checkEq(0L, HostCallCodec.getLe64(lastMce, 40), "i1340: empty-hand itemHash 0");
@@ -5023,28 +5032,30 @@ public final class Mc264EntityInteractHookTest {
                 inv.setItem(0, new ItemStack(Items.BUCKET));
 
                 // 6. Skip guards: non-local player, off client thread, null lookup, spectator, cooldown, null target.
-                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(otherPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(otherPlayer, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: non-local player skipped");
                 onClientThread[0] = false;
-                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(localPlayer, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: off client thread skipped");
                 onClientThread[0] = true;
                 Mc264BlockOps.ClientLookup saved = Mc264BlockOps.clientLookup();
                 Mc264BlockOps.setClientLookup(null);
-                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(localPlayer, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: null ClientLookup skipped");
                 Mc264BlockOps.setClientLookup(saved);
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(localPlayer, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SPECTATOR),
+                    "i1886: localPlayerMode SPECTATOR skipped");
                 setClientPlayerMode(localPlayer, GameType.SPECTATOR);
-                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(localPlayer, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: spectator skipped");
                 setClientPlayerMode(localPlayer, GameType.SURVIVAL);
                 cds.addCooldown(inv.getItem(0), 20);
-                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(localPlayer, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: item on cooldown skipped");
                 cds.removeCooldown(cds.getCooldownGroup(inv.getItem(0)));
-                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, null, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(localPlayer, null, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: null target skipped");
-                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(null, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                checkEq(null, Mc264EntityInspect.onClientGameModeInteract(null, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: null player skipped");
                 checkEq(3, cliCount[0], "i1340: all guard cases skipped without dispatching");
 
@@ -5062,7 +5073,7 @@ public final class Mc264EntityInteractHookTest {
                 checkEq(1, srvCount[0], "i1340: server hook fired once");
                 checkEq(3, cliCount[0], "i1340: client hook did not fire for server player");
                 checkEq(InteractionResult.CONSUME,
-                    Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    Mc264EntityInspect.onClientGameModeInteract(localPlayer, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                     "i1340: client player still triggers CEI -> CONSUME after server click");
                 checkEq(4, cliCount[0], "i1340: client hook fired cleanly after server click");
                 checkEq(1, srvCount[0], "i1340: server hook count unchanged");
@@ -5078,7 +5089,7 @@ public final class Mc264EntityInteractHookTest {
                     drt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
                     drt.extHooksMaskRegion().storeLongRelease(0L, ceiBit);
                     drt.syncHooksMask();
-                    checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    checkEq(null, Mc264EntityInspect.onClientGameModeInteract(localPlayer, cow, cowZeroHit, InteractionHand.MAIN_HAND, GameType.SURVIVAL),
                         "i1340: dedicated server skips client player");
                     checkEq(4, cliCount[0], "i1340: dedicated server did not dispatch");
                 } finally {

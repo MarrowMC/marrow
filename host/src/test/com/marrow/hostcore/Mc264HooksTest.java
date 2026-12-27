@@ -13490,8 +13490,9 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "continueDestroyBlock", "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z")
                                 .contains(Mc264Hooks.BLOCK_OPS_CLIENT + ".filterCreativeInstabuild"),
                             "patched 26.4.1 MultiPlayerGameMode.continueDestroyBlock filters instabuild");
-                        // #1340: 26.4.1 unifies entity interaction into MultiPlayerGameMode.interact and sends
-                        // ServerboundInteractPacket before calling Player.interactOn (where .ClientEntityInteract runs).
+                        // #1340 / #1886: 26.4.1 unifies entity interaction into MultiPlayerGameMode.interact;
+                        // .ClientEntityInteract runs at HEAD (after detached-camera override) before
+                        // ensureHasSentCarriedItem, ServerboundInteractPacket, and Player.interactOn.
                         java.util.List<String> interactOrder = new java.util.ArrayList<>();
                         boolean hasInteractAt = false;
                         for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
@@ -13510,11 +13511,22 @@ public final class Mc264HooksTest {
                             }
                         }
                         check(!hasInteractAt, "26.4.1 MultiPlayerGameMode has no separate interactAt method");
+                        int camIdx = interactOrder.indexOf(Mc264Hooks.DETACHED_CAM + ".overrideInteractEntity");
+                        int ceiIdx = interactOrder.indexOf(Mc264Hooks.ENTITY_INSPECT + ".onClientGameModeInteract");
+                        int ensureIdx = interactOrder.indexOf(Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE + ".ensureHasSentCarriedItem");
                         int pktIdx = interactOrder.indexOf("net/minecraft/network/protocol/game/ServerboundInteractPacket.<init>");
                         int sendIdx = interactOrder.indexOf("net/minecraft/client/multiplayer/ClientPacketListener.send");
                         int onIdx = interactOrder.indexOf("net/minecraft/world/entity/player/Player.interactOn");
-                        check(pktIdx >= 0 && sendIdx > pktIdx && onIdx > sendIdx,
-                            "26.4.1 MultiPlayerGameMode.interact sends ServerboundInteractPacket before Player.interactOn: " + interactOrder);
+                        check(camIdx >= 0 && ceiIdx > camIdx && ensureIdx > ceiIdx && pktIdx > ensureIdx && sendIdx > pktIdx && onIdx > sendIdx,
+                            "i1886: MultiPlayerGameMode.interact runs onClientGameModeInteract before ensureHasSentCarriedItem/packet/interactOn: " + interactOrder);
+                        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE, false).stream().anyMatch(hook ->
+                            hook.methodName().equals("interact")
+                                && hook.point() == ClassFileHooker.Point.HEAD_OVERRIDE_REF
+                                && hook.targetOwner().equals(Mc264Hooks.ENTITY_INSPECT)
+                                && hook.targetName().equals("onClientGameModeInteract")),
+                            "i1886: client hooks MultiPlayerGameMode.interact with HEAD_OVERRIDE_REF onClientGameModeInteract");
+                        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE, true).isEmpty(),
+                            "i1886: dedicated server does not hook MultiPlayerGameMode");
                         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, false).stream().anyMatch(hook ->
                             hook.methodName().equals("interactOn")
                                 && hook.point() == ClassFileHooker.Point.HEAD_OVERRIDE_REF

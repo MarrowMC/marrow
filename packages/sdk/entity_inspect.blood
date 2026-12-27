@@ -41,7 +41,7 @@ pub const LIVING_DEATH_FLAG_MASK: u32 = 0x03FFu32
 /// Fixed little-endian wire size of one `LivingDeathEvent` (`88` bytes).
 pub const LIVING_DEATH_EVENT_WIRE_BYTES: u64 = 88u64
 
-/// `EntityInteractEvent.kind`: `Player.interactOn` (cancel on `.EntityInteract` returns `InteractionResult.SUCCESS_SERVER`; cancel on `.ClientEntityInteract` returns `InteractionResult.CONSUME`).
+/// `EntityInteractEvent.kind`: entity right-click (`Player.interactOn` on `.EntityInteract`, cancel returns `InteractionResult.SUCCESS_SERVER`; head of `MultiPlayerGameMode.interact` before `ServerboundInteractPacket` on `.ClientEntityInteract`, cancel returns `InteractionResult.CONSUME`).
 pub const ENTITY_INTERACT_EV_INTERACT_ON: u8 = 1u8
 /// `EntityInteractEvent.kind`: `MarrowItem.interactLivingEntity` (cancel to return `InteractionResult.SUCCESS`).
 pub const ENTITY_INTERACT_EV_ITEM_LIVING: u8 = 2u8

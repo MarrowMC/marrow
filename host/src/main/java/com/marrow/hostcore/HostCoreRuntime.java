@@ -10971,9 +10971,10 @@ public final class HostCoreRuntime {
     /**
      * Dispatches the cancellable client-side {@code .ClientEntityInteract} extended hook
      * ({@link #EXT_HOOK_ID_CLIENT_ENTITY_INTERACT}, {@code MCE1}, 80 B) at the head of
-     * {@code Player.interactOn} for the local player, after {@code MultiPlayerGameMode.interact}
-     * has already sent {@code ServerboundInteractPacket}. Returns the raw native {@code OUT_*}
-     * bitmask (check {@link HostAbi#OUT_CANCEL_EVENT} to skip client-side prediction).
+     * {@code MultiPlayerGameMode.interact} for the local player, before
+     * {@code ensureHasSentCarriedItem()} and {@code ServerboundInteractPacket} are sent. Returns
+     * the raw native {@code OUT_*} bitmask (check {@link HostAbi#OUT_CANCEL_EVENT} to return
+     * {@code InteractionResult.CONSUME} and skip both the packet and {@code Player.interactOn}).
      * No-op on dedicated servers or when no active mod subscribes to {@code .ClientEntityInteract}.
      */
     public int dispatchClientEntityInteract(

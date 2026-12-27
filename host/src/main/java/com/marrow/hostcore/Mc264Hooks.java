@@ -4196,6 +4196,13 @@ public final class Mc264Hooks {
                 DETACHED_CAM, "overrideInteractEntity",
                 "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;)Lnet/minecraft/world/InteractionResult;",
                 Arg.aload(1), Arg.aload(2)),
+            // #1886: dispatch .ClientEntityInteract before ensureHasSentCarriedItem and ServerboundInteractPacket.
+            Hook.headOverrideRef("interact",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/EntityHitResult;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;",
+                ENTITY_INSPECT, "onClientGameModeInteract",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/EntityHitResult;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/level/GameType;)Lnet/minecraft/world/InteractionResult;",
+                Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.aload(4),
+                Arg.field(CLS_MULTI_PLAYER_GAME_MODE, "localPlayerMode", "Lnet/minecraft/world/level/GameType;")),
             Hook.headVeto("attack",
                 "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;)V",
                 DETACHED_CAM, "shouldVetoAttackEntity",

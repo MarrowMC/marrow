@@ -238,7 +238,7 @@ pub const EXT_HOOK_BLOCK_INTERACT_COMMITTED: u64 = wire.EXT_HOOK_BLOCK_INTERACT_
 pub const EXT_HOOK_ITEM_PICKUP_TAKEN: u64 = wire.EXT_HOOK_ITEM_PICKUP_TAKEN
 /// Extended hook bit `20`: client-side item pickup packet (`on_client_item_pickup(ev: marrow.ItemPickupTakenEvent)`).
 pub const EXT_HOOK_CLIENT_ITEM_PICKUP: u64 = wire.EXT_HOOK_CLIENT_ITEM_PICKUP
-/// Extended hook bit `21`: client-side entity interaction prediction (`on_client_entity_interact(ev: marrow.EntityInteractEvent)`).
+/// Extended hook bit `21`: client-side pre-packet entity interaction (`on_client_entity_interact(ev: marrow.EntityInteractEvent)`).
 pub const EXT_HOOK_CLIENT_ENTITY_INTERACT: u64 = wire.EXT_HOOK_CLIENT_ENTITY_INTERACT
 /// Extended hook bit `22`: server-side sleep attempt result (`on_player_sleep(ev: marrow.PlayerSleepEvent)`).
 pub const EXT_HOOK_PLAYER_SLEEP: u64 = wire.EXT_HOOK_PLAYER_SLEEP
