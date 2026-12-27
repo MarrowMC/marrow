@@ -1813,3 +1813,24 @@ test "issue_1833_sim_set_raid_waves_precedence_and_clear" {
     }
     assert sim_raid_waves(s, "minecraft:ravager") is .None
 }
+
+test "issue_1863_dragon_killed_before_codec_and_simhost" {
+    assert encode_dragon_killed_before_resp(.None) == 0u8
+    assert encode_dragon_killed_before_resp(.Some(false)) == 1u8
+    assert encode_dragon_killed_before_resp(.Some(true)) == 2u8
+    assert decode_dragon_killed_before_resp([0u8]) == .None
+    assert decode_dragon_killed_before_resp([1u8]) == .Some(false)
+    assert decode_dragon_killed_before_resp([2u8]) == .Some(true)
+    assert decode_dragon_killed_before_resp([3u8]) == .None
+    assert decode_dragon_killed_before_resp([]) == .None
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    provide { SimHost(s) } { assert WorldRead.dragon_killed_before() == .None }
+    sim_set_dragon_killed_before(s, .Some(false))
+    provide { SimHost(s) } { assert WorldRead.dragon_killed_before() == .Some(false) }
+    sim_set_dragon_killed_before(s, .Some(true))
+    provide { SimHost(s) } { assert WorldRead.dragon_killed_before() == .Some(true) }
+    sim_set_dragon_killed_before(s, .None)
+    provide { SimHost(s) } { assert WorldRead.dragon_killed_before() == .None }
+}

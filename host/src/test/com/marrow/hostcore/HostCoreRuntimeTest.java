@@ -18941,7 +18941,11 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-971.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xEE800262A95CC3B1L, 0L, 5141, "0.3.18"),
             HostAbi.MC_26_4_1, true).ok(), "i1856: prior 971-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 316, "i1856: at least 316 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-972.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xCEBD12B3F86B0585L, 0L, 5141, "0.3.18"),
+            HostAbi.MC_26_4_1, true).ok(), "i1863: prior 972-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 317, "i1863: at least 317 compatible ABI v4 hashes");
+        checkEq(943, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, "i1863: sync op");
         checkEq(562, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, "i1856: sync op");
         checkEq(941, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, "i1821: sync op");
         checkEq(940, ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT, "i1809: sync op");

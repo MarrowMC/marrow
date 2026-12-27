@@ -6940,6 +6940,13 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
         rtw_game_events(mut b_sl[0u64], slot, after_seq, mut out)
     }
+    fn dragon_killed_before() -> Option<bool> {
+        if h == 0u64 { return .None }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_dragon_killed_before(b_sl[0u64])
+    }
     fn player_has_advancement(player_id: u32, adv_id: str) -> Option<bool> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

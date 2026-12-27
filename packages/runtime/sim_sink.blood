@@ -1399,6 +1399,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_GAME_EVENTS
         || op == SYNC_OP_DIMENSION_FLAGS
         || op == SYNC_OP_PLAYER_HAS_ADVANCEMENT
+        || op == SYNC_OP_DRAGON_KILLED_BEFORE
         || op == SYNC_OP_POTION_LIST
         || op == SYNC_OP_POTION_ID
         || op == SYNC_OP_ENTITY_SAVE_NBT

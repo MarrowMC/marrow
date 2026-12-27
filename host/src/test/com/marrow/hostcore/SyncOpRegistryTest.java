@@ -451,6 +451,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN_FOR), "set_map_scan_for routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DIMENSION_FLAGS), "dimension_flags routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_HAS_ADVANCEMENT), "player_has_advancement routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE), "dragon_killed_before routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE),
             "map_create_image routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER),
@@ -699,6 +700,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_MAP_SCAN_FOR"), "set_map_scan_for must be mutating");
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_FLAGS"), "dimension_flags must be read-only");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_HAS_ADVANCEMENT"), "player_has_advancement must be read-only");
+        check(readOnlyOps.contains("SYNC_OP_DRAGON_KILLED_BEFORE"), "dragon_killed_before must be read-only");
         check(mutatingOps.contains("SYNC_OP_MAP_CREATE_IMAGE"), "map_create_image must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_OFF_MAP_MARKER"), "set_map_off_map_marker must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT"), "set_block_type_inside_effect must be mutating");

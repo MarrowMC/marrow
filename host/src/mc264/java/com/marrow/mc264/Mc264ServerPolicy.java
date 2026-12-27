@@ -727,6 +727,8 @@ public final class Mc264ServerPolicy {
                 Mc264EnchantRules.hcEnchantmentDeny(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_HAS_ADVANCEMENT ->
                 hcPlayerHasAdvancement(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE ->
+                hcDragonKilledBefore(ad, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE ->
                 hcPlayerSetWearScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION ->
@@ -2763,6 +2765,40 @@ public final class Mc264ServerPolicy {
         long advHash = com.marrow.hostcore.ComponentInternBridge.xxh64(holder.id().toString());
         Mc264Adapter.refreshActingPlayer(player);
         rt.dispatchAdvancement(player.getId(), advHash, flags);
+    }
+
+    /**
+     * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_DRAGON_KILLED_BEFORE}
+     * ({@code 0 B -> 1 B}: {@code 0 = None}, {@code 1 = false}, {@code 2 = true}). Pure in-memory
+     * read of {@code MinecraftServer.getLevel(Level.END).getDragonFight().hasPreviouslyKilledDragon()}
+     * with zero chunk loading.
+     */
+    private static int hcDragonKilledBefore(Mc264Adapter ad, int inLen, byte[] out, int outCap) {
+        if (inLen != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.DRAGON_KILLED_BEFORE_RESP_BYTES || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.DRAGON_KILLED_BEFORE_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return ServerPolicyCodec.DRAGON_KILLED_BEFORE_RESP_BYTES;
+        }
+        ServerLevel endLevel = srv.getLevel(net.minecraft.world.level.Level.END);
+        out[0] = encodeDragonKilledBefore(endLevel != null ? endLevel.getDragonFight() : null);
+        return ServerPolicyCodec.DRAGON_KILLED_BEFORE_RESP_BYTES;
+    }
+
+    /** Encodes {@code EnderDragonFight.hasPreviouslyKilledDragon()} as {@code 0=None, 1=false, 2=true}. */
+    static byte encodeDragonKilledBefore(net.minecraft.world.level.dimension.end.EnderDragonFight fight) {
+        if (fight == null) {
+            return 0;
+        }
+        return fight.hasPreviouslyKilledDragon() ? (byte) 2 : (byte) 1;
     }
 
     /**

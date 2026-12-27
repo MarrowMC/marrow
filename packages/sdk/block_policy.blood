@@ -324,6 +324,8 @@ pub struct SimBlockPolicyState {
     pub player_display_names: Vec<SimPlayerDisplayName>
     /// Simulated per-entity freeze state for `entity_frozen_ticks` / `entity_set_frozen_ticks`.
     pub entity_freezes: Vec<SimEntityFreeze>
+    /// Simulated `WorldRead.dragon_killed_before` result (default `.None`).
+    pub dragon_killed_before: Option<bool>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
@@ -677,6 +679,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         entity_effect_immunities: Vec.new<SimEntityEffectImmunity>(),
         player_display_names: Vec.new<SimPlayerDisplayName>(),
         entity_freezes: Vec.new<SimEntityFreeze>(),
+        dragon_killed_before: .None,
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
         map_scans_for: Vec.new<SimMapScanFor>(),
@@ -6563,5 +6566,29 @@ pub fn sim_player_display_name_locked(st: SimBlockPolicyState, player_id: u32) -
 pub fn sim_player_display_name(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> Option<str> {
     std.sync.Shared.with_mutex<SimState, Option<str>>(s, |mut st: SimState| -> Option<str> {
         sim_player_display_name_locked(st.block_policy, player_id)
+    })
+}
+
+/// Decodes a 1-byte `WorldRead.dragon_killed_before` response (`0` = `.None`, `1` = `.Some(false)`, `2` = `.Some(true)`).
+@budget(max_heap_allocs: 0)
+pub fn decode_dragon_killed_before_resp(raw: [u8]) -> Option<bool> {
+    if raw.len() != 1u64 { return .None }
+    if raw[0u64] == 1u8 { .Some(false) } else if raw[0u64] == 2u8 { .Some(true) } else { .None }
+}
+
+/// Encodes an `Option<bool>` for `WorldRead.dragon_killed_before` (`0` = `.None`, `1` = `.Some(false)`, `2` = `.Some(true)`).
+@budget(max_heap_allocs: 0)
+pub fn encode_dragon_killed_before_resp(v: Option<bool>) -> u8 {
+    match v {
+        .None => 0u8,
+        .Some(false) => 1u8,
+        .Some(true) => 2u8,
+    }
+}
+
+/// Sets the simulated `WorldRead.dragon_killed_before` value in `SimHost` (default `.None`).
+pub fn sim_set_dragon_killed_before(s: std.sync.Shared<std.sync.Mutex<SimState>>, value: Option<bool>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.dragon_killed_before = value
     })
 }

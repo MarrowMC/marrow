@@ -5508,6 +5508,12 @@ pub shareable service WorldRead {
     /// Server-only, read-only (`.WorldRead`); denied with `SVC_ERR_DENIED` on client hooks and
     /// remote sessions.
     fn player_has_advancement(player_id: u32, adv_id: str) -> Option<bool>
+    /// Returns whether the Ender Dragon has ever been killed in this world
+    /// (`EnderDragonFight.hasPreviouslyKilledDragon()` on `Level.END`, pure in-memory read with
+    /// no chunk loading), or `.None` when there is no server, the server is stopping, called
+    /// off-thread, the End level is not loaded, or the world has no dragon fight. Server-only
+    /// (`SVC_ERR_DENIED` on client hooks and `remote_session`, returning `.None` to callers).
+    fn dragon_killed_before() -> Option<bool>
     /// Registers, updates, or removes (`radius <= 0.0`) a per-slot server-side `GameEvent` listener
     /// at `(dim, pos)` with `radius` up to `GAME_EVENT_LISTEN_MAX_RADIUS` (`64.0` blocks). Pass
     /// `GAME_EVENT_LISTEN_CHECK_OCCLUSION` (`1 << 0`) to test vanilla wool/vibration occlusion

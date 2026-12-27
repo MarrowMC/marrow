@@ -1255,6 +1255,23 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    private static void testIssue1863DragonKilledBefore() {
+        byte[] out = new byte[1];
+        checkEq(943, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, "i1863: sync op");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, new byte[1], 1, out, 1),
+            "i1863: non-empty req rejected");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, new byte[0], 0, out, 0),
+            "i1863: small out");
+        out[0] = 9;
+        checkEq(1,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, null, 0, out, 1),
+            "i1863: null adapter 1B");
+        checkEq(0, out[0], "i1863: null adapter -> None (0)");
+        checkEq(0, Mc264ServerPolicy.encodeDragonKilledBefore(null), "i1863: null fight -> 0");
+    }
+
     private static void testIssue1789MinecartMaxSpeed() {
         Mc264ServerPolicy.reset();
         try {
@@ -4330,6 +4347,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1701PlayerSprintBlocked();
         testIssue1740PlaySoundToPlayer();
         testIssue1789MinecartMaxSpeed();
+        testIssue1863DragonKilledBefore();
         testIssue1821PlayerDisplayName();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();

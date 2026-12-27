@@ -12605,6 +12605,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_PLAYER_HAS_ADVANCEMENT {
         return rt_dispatch_wr_player_has_advancement_raw(bh, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_DRAGON_KILLED_BEFORE {
+        return rt_dispatch_wr_dragon_killed_before_raw(bh, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_WORLD_READ && (op == marrow.OP_WR_GAME_EVENT_LISTEN || op == marrow.OP_WR_GAME_EVENTS) {
         return rt_dispatch_wr_game_event_raw(bh, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
     }

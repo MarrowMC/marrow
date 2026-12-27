@@ -778,6 +778,11 @@ public final class ServerPolicyCodec {
     /** Maximum active {@code (player UUID, mod slot)} display-name overrides across all slots. */
     public static final int PLAYER_DISPLAY_NAME_MAX_RULES = 4096;
 
+    /** Server-only, read-only {@code WorldRead.dragon_killed_before}: {@code 0 B -> 1 B (0=None, 1=false, 2=true)}. */
+    public static final int SYNC_OP_DRAGON_KILLED_BEFORE = 943;
+    /** Exact response byte size for {@link #SYNC_OP_DRAGON_KILLED_BEFORE}. */
+    public static final int DRAGON_KILLED_BEFORE_RESP_BYTES = 1;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */
