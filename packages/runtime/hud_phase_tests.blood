@@ -1080,3 +1080,186 @@ test "rt_hud_phase_sprite_ex_blend_invert" {
         assert wire.get_u32_le(rec1, 48u64) == 0xFFFF_FFFFu32
     }
 }
+
+test "rt_ui_show_toast_validation_security_and_lifecycle" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        ensure_slots()
+        let bh: u64 = bridge_handle()
+        let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        defer {
+            let _db: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev_b)
+        }
+
+        let in_s: u64 = RtC.mrt_alloc_zero(4096u64)
+        let out_s: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(in_s)
+        defer RtC.mrt_free(out_s)
+
+        let sa: u32 = BUILTIN_MOD_COUNT
+        let sb: u32 = BUILTIN_MOD_COUNT + 1u32
+        let s_unreg: u32 = BUILTIN_MOD_COUNT + 2u32
+        let s_nocap: u32 = BUILTIN_MOD_COUNT + 3u32
+        let s_rem: u32 = BUILTIN_MOD_COUNT + 4u32
+        RtC.mrt_slot_caps_set(sa, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(sb, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s_unreg, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s_nocap, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s_rem, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE)
+        defer {
+            RtC.mrt_slot_caps_set(sa, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(sb, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(s_unreg, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(s_nocap, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(s_rem, 0u64, 0u32)
+        }
+
+        let nb: HostBridge = HostBridge.new()
+        nb.mods.push(cst_make_mod_meta(sa, "detail_armor_bar"))
+        nb.mods.push(cst_make_mod_meta(sb, "other_local"))
+        nb.mods.push(cst_make_mod_meta(s_nocap, "no_hud"))
+        nb.mods.push(cst_make_mod_meta(s_rem, "server_only_mod"))
+        let _s1: bool = nb.mod_cfg.server_mod_ids.insert("server_only_mod")
+        let _s2: bool = nb.mod_cfg.server_mod_ids.insert("detail_armor_bar")
+        let _l1: bool = nb.mod_cfg.local_mod_ids.insert("detail_armor_bar")
+        let _l2: bool = nb.mod_cfg.local_mod_ids.insert("other_local")
+        rt_slot_put<HostBridge>(bh, move nb)
+
+        let va: marrow.VtableCallCtx = lt_mock_vctx(sa, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI)
+        let op: u32 = marrow.OP_UI_SHOW_TOAST
+        let ob: [u8; 1] = [0u8; 1]
+
+        // 1. Offline BmodUiLayer -> mrt_svc_dispatch records/updates toast and marks slot active for cleanup.
+        provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.Ui = marrow.BmodUiLayer(va) } {
+                assert marrow.Ui.show_toast(10u64, "Armor low", "Boots", marrow.TOAST_FLAG_NONE)
+                assert marrow.Ui.show_toast(10u64, "{\"translate\":\"dab.warn\"}", "", marrow.TOAST_FLAG_JSON)
+            }
+        }
+        let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b1.sim.toasts.len() == 1u64
+        assert b1.sim.toasts[0u64].id == 10u64 && b1.sim.toasts[0u64].flags == marrow.TOAST_FLAG_JSON
+        let w_idx: u64 = (sa / 64u32).to_u64()
+        let w_bit: u64 = 1u64 << (sa % 64u32).to_u64()
+        assert (b1.client_media.active_slots[w_idx] & w_bit) != 0u64
+        rt_client_media_clear_slot(mut b1, sa)
+        assert (b1.client_media.active_slots[w_idx] & w_bit) == 0u64
+        assert (b1.client_media.pending_clear_slots[w_idx] & w_bit) != 0u64
+        rt_slot_put<HostBridge>(bh, move b1)
+
+        // 2. Raw wire framing, unknown flags, out_cap, empty/oversized/NUL/bad-UTF-8/bad-JSON.
+        let req: [u8; 32] = [0u8; 32]
+        wire.put_u64_le(mut req, 0u64, 11u64)
+        wire.put_u32_le(mut req, 8u64, marrow.TOAST_FLAG_NONE)
+        wire.put_u16_le(mut req, 12u64, 2u16)
+        wire.put_u16_le(mut req, 14u64, 0u16)
+        req[16u64] = 'H'
+        req[17u64] = 'i'
+        sys.SysC.msys_mem_write(in_s, req[0u64..18u64])
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 15u32, out_s, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 17u32, out_s, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 19u32, out_s, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 18u32, out_s, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+
+        // Unknown flag -> SVC_ERR_BAD_ARG.
+        wire.put_u32_le(mut req, 8u64, 2u32)
+        sys.SysC.msys_mem_write(in_s, req[0u64..18u64])
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 18u32, out_s, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Empty title -> false (rc == 1, out == 0).
+        wire.put_u32_le(mut req, 8u64, 0u32)
+        wire.put_u16_le(mut req, 12u64, 0u16)
+        sys.SysC.msys_mem_write(in_s, req[0u64..16u64])
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 16u32, out_s, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_s, mut ob)
+        assert ob[0u64] == 0u8
+
+        // Oversized plain title (257 B) -> false.
+        let big: [u8; 273] = ['a'; 273]
+        wire.put_u64_le(mut big, 0u64, 12u64)
+        wire.put_u32_le(mut big, 8u64, 0u32)
+        wire.put_u16_le(mut big, 12u64, 257u16)
+        wire.put_u16_le(mut big, 14u64, 0u16)
+        sys.SysC.msys_mem_write(in_s, big)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 273u32, out_s, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_s, mut ob)
+        assert ob[0u64] == 0u8
+
+        // NUL byte and invalid UTF-8 -> false.
+        wire.put_u16_le(mut req, 12u64, 2u16)
+        req[16u64] = 'a'
+        req[17u64] = 0u8
+        sys.SysC.msys_mem_write(in_s, req[0u64..18u64])
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 18u32, out_s, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_s, mut ob)
+        assert ob[0u64] == 0u8
+
+        req[16u64] = 0xC3u8
+        req[17u64] = 0x28u8
+        sys.SysC.msys_mem_write(in_s, req[0u64..18u64])
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 18u32, out_s, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_s, mut ob)
+        assert ob[0u64] == 0u8
+
+        // Malformed JSON -> false cleanly (not SVC_ERR_BAD_ARG).
+        wire.put_u32_le(mut req, 8u64, marrow.TOAST_FLAG_JSON)
+        req[16u64] = '{'
+        req[17u64] = 'x'
+        sys.SysC.msys_mem_write(in_s, req[0u64..18u64])
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 18u32, out_s, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_s, mut ob)
+        assert ob[0u64] == 0u8
+
+        // Restore valid plain request for security gate checks.
+        wire.put_u32_le(mut req, 8u64, marrow.TOAST_FLAG_NONE)
+        req[16u64] = 'H'
+        req[17u64] = 'i'
+        sys.SysC.msys_mem_write(in_s, req[0u64..18u64])
+
+        // 3. Slot & security gates: no cap, unregistered, remote-pushed, disabled, quarantined.
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s_nocap, op, in_s, 18u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s_unreg, op, in_s, 18u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s_rem, op, in_s, 18u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        let b_dis: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_dis.mod_cfg.remote_session = true
+        b_dis.mods[1u64].enabled = false
+        rt_slot_put<HostBridge>(bh, move b_dis)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s_rem, op, in_s, 18u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sb, op, in_s, 18u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        let b_q: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_q.mods[1u64].enabled = true
+        b_q.mods[1u64].quarantined = true
+        rt_slot_put<HostBridge>(bh, move b_q)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sb, op, in_s, 18u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        // 4. Non-live simulation mode suppresses and returns false.
+        let b_sim: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_sim.sim_cmd_mode = SIM_CMD_FORECAST
+        rt_slot_put<HostBridge>(bh, move b_sim)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 18u32, out_s, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_s, mut ob)
+        assert ob[0u64] == 0u8
+
+        // 5. rt_hud_clear_local clears offline sim toasts.
+        let b_lc: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b_lc.sim.toasts.len() == 1u64
+        b_lc.sim_cmd_mode = SIM_CMD_LIVE
+        rt_hud_clear_local(mut b_lc)
+        assert b_lc.sim.toasts.len() == 0u64
+        rt_slot_put<HostBridge>(bh, move b_lc)
+
+        // 6. Server-hook and dedicated-server denials.
+        let b_srv: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_srv.is_server_hook = true
+        rt_slot_put<HostBridge>(bh, move b_srv)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 18u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        let b_ded: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_ded.is_server_hook = false
+        b_ded.host_flags = wire.HOST_FLAG_SERVER
+        rt_slot_put<HostBridge>(bh, move b_ded)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 18u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+    }
+}

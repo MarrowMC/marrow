@@ -1099,3 +1099,100 @@ test "issue_1367_item_marks_codec_validation_and_sim_host" {
     })
     provide { SimHost(s) } { assert !Ui.set_item_marks([m_item]) }
 }
+
+test "issue_1366_ui_show_toast_validation_and_sim_host_parity" {
+    assert TOAST_FLAG_NONE == 0u32
+    assert TOAST_FLAG_JSON == 1u32
+    assert TOAST_FLAGS_MASK == 0x1u32
+    assert toast_flags_valid(TOAST_FLAG_NONE)
+    assert toast_flags_valid(TOAST_FLAG_JSON)
+    assert !toast_flags_valid(2u32)
+    assert !toast_flags_valid(0x8000_0000u32)
+    assert toast_title_max_bytes(TOAST_FLAG_NONE) == 256u64
+    assert toast_title_max_bytes(TOAST_FLAG_JSON) == 1024u64
+    assert toast_body_max_bytes(TOAST_FLAG_NONE) == 512u64
+    assert toast_body_max_bytes(TOAST_FLAG_JSON) == 2048u64
+
+    // Exact byte-limit checks (hp_t_padded_text_json is valid ASCII and valid JSON).
+    let s256: str = hp_t_padded_text_json(256u64)
+    let s257: str = hp_t_padded_text_json(257u64)
+    let s512: str = hp_t_padded_text_json(512u64)
+    let s513: str = hp_t_padded_text_json(513u64)
+    let s1024: str = hp_t_padded_text_json(1024u64)
+    let s1025: str = hp_t_padded_text_json(1025u64)
+    let s2048: str = hp_t_padded_text_json(2048u64)
+    let s2049: str = hp_t_padded_text_json(2049u64)
+    assert toast_args_valid(s256, s512, TOAST_FLAG_NONE)
+    assert toast_args_valid(s256, "", TOAST_FLAG_NONE)
+    assert !toast_args_valid("", "", TOAST_FLAG_NONE)
+    assert !toast_args_valid(s257, "", TOAST_FLAG_NONE)
+    assert !toast_args_valid("ok", s513, TOAST_FLAG_NONE)
+    assert toast_args_valid(s1024, s2048, TOAST_FLAG_JSON)
+    assert toast_args_valid(s1024, "", TOAST_FLAG_JSON)
+    assert !toast_args_valid(s1025, "", TOAST_FLAG_JSON)
+    assert !toast_args_valid("{\"text\":\"ok\"}", s2049, TOAST_FLAG_JSON)
+    assert !toast_args_valid("ok", "", 0x2u32)
+
+    // Raw NUL and invalid UTF-8 checks.
+    let nul_b: [u8; 3] = ['a', 0u8, 'b']
+    let bad_u: [u8; 2] = [0xC3u8, 0x28u8]
+    let ok_u: [u8; 3] = [0xE2u8, 0x9Cu8, 0x93u8]
+    assert !toast_text_bytes_valid(nul_b, false, 256u64)
+    assert !toast_text_bytes_valid(bad_u, false, 256u64)
+    assert toast_text_bytes_valid(ok_u, false, 256u64)
+
+    // Header decoder bounds and flag checks.
+    let hdr: [u8; 19] = [0u8; 19]
+    wire.put_u64_le(mut hdr, 0u64, 77u64)
+    wire.put_u32_le(mut hdr, 8u64, TOAST_FLAG_JSON)
+    wire.put_u16_le(mut hdr, 12u64, 2u16)
+    wire.put_u16_le(mut hdr, 14u64, 1u16)
+    assert decode_ui_show_toast_hdr(hdr) == .Some((77u64, TOAST_FLAG_JSON, 2u64, 1u64))
+    assert decode_ui_show_toast_hdr(hdr[0u64..15u64]) is .None
+    assert decode_ui_show_toast_hdr(hdr[0u64..18u64]) is .None
+    wire.put_u32_le(mut hdr, 8u64, 2u32)
+    assert decode_ui_show_toast_hdr(hdr) is .None
+
+    // SimHost parity: record, update by id in place, TOAST_MAX_QUEUED cap, update bypass, clear, cap denial.
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert Ui.show_toast(1u64, "Armor low", "Helmet", TOAST_FLAG_NONE)
+        assert Ui.show_toast(2u64, "{\"translate\":\"dab.warn\",\"fallback\":\"Low\"}", "", TOAST_FLAG_JSON)
+        assert Ui.show_toast(1u64, "Armor critical", "", TOAST_FLAG_NONE)
+        assert !Ui.show_toast(3u64, "{bad", "", TOAST_FLAG_JSON)
+        assert !Ui.show_toast(3u64, "{\"text\":\"x\"}", "{\"nbt\":\"Health\",\"entity\":\"@p\"}", TOAST_FLAG_JSON)
+        assert !Ui.show_toast(3u64, "x", "", 4u32)
+    }
+    let got: Vec<SimToast> = sim_toasts(s)
+    assert got.len() == 2u64
+    assert got[0u64].id == 1u64 && got[0u64].title == "Armor critical" && got[0u64].body == "" && got[0u64].flags == TOAST_FLAG_NONE
+    assert got[1u64].id == 2u64 && got[1u64].body == "" && got[1u64].flags == TOAST_FLAG_JSON
+
+    provide { SimHost(s) } {
+        let i: u64 = 3u64
+        while i <= TOAST_MAX_QUEUED {
+            assert Ui.show_toast(i, "t", "", TOAST_FLAG_NONE)
+            i += 1u64
+        }
+        assert !Ui.show_toast(99u64, "overflow", "", TOAST_FLAG_NONE)
+        assert Ui.show_toast(1u64, "Updated at cap", "Still ok", TOAST_FLAG_NONE)
+    }
+    assert sim_toasts(s).len() == TOAST_MAX_QUEUED
+    assert sim_toasts(s)[0u64].title == "Updated at cap"
+
+    sim_clear_client_hud(s)
+    assert sim_toasts(s).len() == 0u64
+    provide { SimHost(s) } {
+        assert Ui.show_toast(5u64, "After clear", "", TOAST_FLAG_NONE)
+    }
+    sim_clear_toasts(s)
+    assert sim_toasts(s).len() == 0u64
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        assert !Ui.show_toast(5u64, "Denied", "", TOAST_FLAG_NONE)
+    }
+}

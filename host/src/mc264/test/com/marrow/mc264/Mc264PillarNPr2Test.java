@@ -102,6 +102,7 @@ public final class Mc264PillarNPr2Test {
         testCrosshairOffsetBlit();
         testHealthHeightArmorTop();
         testReplaySpriteBlendInvert();
+        testShowToastGuardsLruAndRateLimit();
         System.out.println("[Mc264PillarNPr2Test] PASS (" + checks + " checks)");
     }
 
@@ -112,7 +113,8 @@ public final class Mc264PillarNPr2Test {
         check(ClientMediaCodec.isClientSyncOp(613), "613 client sync");
         check(ClientMediaCodec.isClientSyncOp(614), "614 client sync");
         check(ClientMediaCodec.isClientSyncOp(615), "615 client sync");
-        check(!ClientMediaCodec.isClientSyncOp(616), "616 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(616), "616 client sync");
+        check(!ClientMediaCodec.isClientSyncOp(617), "617 unassigned");
 
         check(ClientMediaCodec.isValidCaptureRequest(0, 0, 1, 1, 0), "min capture req");
         check(ClientMediaCodec.isValidCaptureRequest(0, 1, 1024, 1024, ClientMediaCodec.CAPTURE_FLAG_MASK), "max capture req");
@@ -898,5 +900,230 @@ public final class Mc264PillarNPr2Test {
         checkEq(-1, HudPhaseCodec.validateStream(bad, bad.length, 1), "0x20 rejected by validateStream");
         Mc264HudPhases.replaySprite(sink, ref, bad, 0, 0x20);
         checkEq(0, calls.size(), "0x20 rejected by replaySprite");
+    }
+    private static byte[] encodeShowToastSync(int ownerSlot, long id, int flags, byte[] title, byte[] body) {
+        byte[] buf = new byte[ClientMediaCodec.SHOW_TOAST_REQ_HDR_BYTES + title.length + body.length];
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(ownerSlot);
+        bb.putLong(id);
+        bb.putInt(flags);
+        bb.putShort((short) title.length);
+        bb.putShort((short) body.length);
+        bb.put(title);
+        bb.put(body);
+        return buf;
+    }
+
+    private static void testShowToastGuardsLruAndRateLimit() {
+        Mc264ClientVoices.resetToasts();
+        try {
+            // 1. Constants and sync-op framing/validation guards (no Minecraft instance needed).
+            checkEq(616, ClientMediaCodec.SYNC_OP_SHOW_TOAST, "SYNC_OP_SHOW_TOAST == 616");
+            checkEq(20, ClientMediaCodec.SHOW_TOAST_REQ_HDR_BYTES, "SHOW_TOAST_REQ_HDR_BYTES == 20");
+            checkEq(0, ClientMediaCodec.TOAST_FLAG_NONE, "TOAST_FLAG_NONE == 0");
+            checkEq(1, ClientMediaCodec.TOAST_FLAG_JSON, "TOAST_FLAG_JSON == 1");
+            checkEq(1, ClientMediaCodec.TOAST_FLAGS_MASK, "TOAST_FLAGS_MASK == 1");
+            checkEq(256, ClientMediaCodec.toastTitleMaxBytes(0), "plain title max 256");
+            checkEq(1024, ClientMediaCodec.toastTitleMaxBytes(1), "json title max 1024");
+            checkEq(512, ClientMediaCodec.toastBodyMaxBytes(0), "plain body max 512");
+            checkEq(2048, ClientMediaCodec.toastBodyMaxBytes(1), "json body max 2048");
+
+            byte[] out = new byte[1];
+            byte[] hi = "Hi".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] empty = new byte[0];
+            byte[] okReq = encodeShowToastSync(0, 7L, 0, hi, empty);
+            checkEq(-1, Mc264ClientVoices.handleSyncCall(null, 616, okReq, okReq.length, out, 1),
+                "null adapter rejected for 616");
+            checkEq(-1, Mc264ClientVoices.syncShowToast(null, null, null, 20, out, 1), "null in");
+            checkEq(-1, Mc264ClientVoices.syncShowToast(null, null, okReq, 19, out, 1), "short in");
+            checkEq(-1, Mc264ClientVoices.syncShowToast(null, null, okReq, okReq.length, out, 0), "zero outCap");
+            checkEq(-1, Mc264ClientVoices.syncShowToast(null, null, okReq, okReq.length - 1, out, 1), "len mismatch");
+            byte[] badSlot = encodeShowToastSync(1024, 7L, 0, hi, empty);
+            checkEq(-1, Mc264ClientVoices.syncShowToast(null, null, badSlot, badSlot.length, out, 1), "slot >= 1024");
+            byte[] negSlot = encodeShowToastSync(-1, 7L, 0, hi, empty);
+            checkEq(-1, Mc264ClientVoices.syncShowToast(null, null, negSlot, negSlot.length, out, 1), "slot < 0");
+            byte[] badFlags = encodeShowToastSync(0, 7L, 2, hi, empty);
+            checkEq(-1, Mc264ClientVoices.syncShowToast(null, null, badFlags, badFlags.length, out, 1), "unknown flag 0x2");
+            out[0] = 1;
+            checkEq(1, Mc264ClientVoices.syncShowToast(null, null, okReq, okReq.length, out, 1), "null mc returns 1");
+            checkEq((byte) 0, out[0], "null mc returns false");
+
+            // 2. Strict UTF-8, NUL, empty, and byte-limit checks.
+            check(Mc264ClientVoices.decodeStrictToastUtf8(empty, 0, 0, false, 256) == null, "empty title rejected");
+            checkEq("", Mc264ClientVoices.decodeStrictToastUtf8(empty, 0, 0, true, 512), "empty body allowed");
+            byte[] t256 = "a".repeat(256).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] t257 = "a".repeat(257).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            check(Mc264ClientVoices.decodeStrictToastUtf8(t256, 0, 256, false, 256) != null, "256 B title ok");
+            check(Mc264ClientVoices.decodeStrictToastUtf8(t257, 0, 257, false, 256) == null, "257 B title rejected");
+            byte[] nul = new byte[] { 'a', 0, 'b' };
+            check(Mc264ClientVoices.decodeStrictToastUtf8(nul, 0, 3, false, 256) == null, "NUL rejected");
+            byte[] badUtf8 = new byte[] { (byte) 0xC3, (byte) 0x28 };
+            check(Mc264ClientVoices.decodeStrictToastUtf8(badUtf8, 0, 2, false, 256) == null, "invalid UTF-8 rejected");
+            byte[] overlong = new byte[] { (byte) 0xC0, (byte) 0xAF };
+            check(Mc264ClientVoices.decodeStrictToastUtf8(overlong, 0, 2, false, 256) == null, "overlong UTF-8 rejected");
+            byte[] goodUtf8 = new byte[] { (byte) 0xE2, (byte) 0x9C, (byte) 0x93 };
+            check(Mc264ClientVoices.decodeStrictToastUtf8(goodUtf8, 0, 3, false, 256) != null, "valid 3-byte UTF-8 ok");
+
+            // 3. Per-(ownerSlot, id) scoping, distinct from all 12 vanilla SystemToastId constants.
+            java.util.Set<net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId> active =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            java.util.List<net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId> seen =
+                new java.util.ArrayList<>();
+            int[] updates = new int[1];
+            Mc264ClientVoices.ToastSink sink = new Mc264ClientVoices.ToastSink() {
+                @Override
+                public boolean isPresent(net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId token) {
+                    return active.contains(token);
+                }
+
+                @Override
+                public void addOrUpdate(
+                    net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId token,
+                    net.minecraft.network.chat.Component title,
+                    net.minecraft.network.chat.Component body
+                ) {
+                    if (!active.add(token)) {
+                        updates[0]++;
+                    }
+                    seen.add(token);
+                }
+
+                @Override
+                public void forceHide(net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId token) {
+                    active.remove(token);
+                }
+            };
+
+            long t0 = 10_000_000_000L;
+            check(Mc264ClientVoices.submitToast(1, 42L, null, null, t0, sink), "slot 1 id 42 added");
+            check(Mc264ClientVoices.submitToast(2, 42L, null, null, t0, sink), "slot 2 id 42 added");
+            var tok1 = Mc264ClientVoices.peekToastId(1, 42L);
+            var tok2 = Mc264ClientVoices.peekToastId(2, 42L);
+            check(tok1 != null && tok2 != null && tok1 != tok2, "same id in different slots gets distinct tokens");
+            var vanilla = List.of(
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.NARRATOR_TOGGLE,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.WORLD_BACKUP,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.PACK_LOAD_FAILURE,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.WORLD_ACCESS_FAILURE,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.PACK_COPY_FAILURE,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.FILE_DROP_FAILURE,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.PERIODIC_NOTIFICATION,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.LOW_DISK_SPACE,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.CHUNK_LOAD_FAILURE,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.CHUNK_SAVE_FAILURE,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.UNSECURE_SERVER_WARNING,
+                net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.FRIEND_SYSTEM_NOTIFICATION
+            );
+            for (var v : vanilla) {
+                check(tok1 != v && !tok1.equals(v), "mod token distinct from vanilla SystemToastId");
+            }
+
+            // 4. Rolling 8/sec rate limit; updates on already-present (ownerSlot, id) bypass it.
+            for (int i = 0; i < 6; i++) {
+                check(Mc264ClientVoices.submitToast(1, 100L + i, null, null, t0 + i, sink), "add #" + (3 + i));
+            }
+            checkEq(8, active.size(), "8 active after first burst");
+            check(!Mc264ClientVoices.submitToast(1, 999L, null, null, t0 + 100, sink), "9th new toast in 1s rejected");
+            check(Mc264ClientVoices.peekToastId(1, 999L) == null, "rate-limited toast does not enter LRU");
+            check(Mc264ClientVoices.submitToast(1, 42L, null, null, t0 + 100, sink), "update bypasses 8/s limit");
+            checkEq(1, updates[0], "update reused existing active token");
+            check(seen.get(seen.size() - 1) == tok1, "update passed same SystemToastId");
+
+            // 5. 16 active/queued cap across a second window; updates still bypass; 17th rejected.
+            long t1 = t0 + ClientMediaCodec.TOAST_RATE_WINDOW_NS + 10;
+            for (int i = 0; i < 8; i++) {
+                check(Mc264ClientVoices.submitToast(1, 200L + i, null, null, t1 + i, sink), "second burst #" + i);
+            }
+            checkEq(16, active.size(), "16 active at queue cap");
+            long t2 = t1 + ClientMediaCodec.TOAST_RATE_WINDOW_NS + 10;
+            check(!Mc264ClientVoices.submitToast(1, 300L, null, null, t2, sink), "17th active toast rejected");
+            check(Mc264ClientVoices.submitToast(2, 42L, null, null, t2, sink), "update bypasses 16 queued cap");
+            checkEq(2, updates[0], "second update counted");
+
+            // 6. Bounded 64-entry LRU evicts eldest inactive entry and never evicts a still-active toast.
+            active.clear();
+            active.add(tok1); // keep (1, 42) active while churning 70 inactive IDs
+            long ts = t2 + ClientMediaCodec.TOAST_RATE_WINDOW_NS;
+            for (int i = 0; i < 70; i++) {
+                ts += ClientMediaCodec.TOAST_RATE_WINDOW_NS;
+                check(Mc264ClientVoices.submitToast(3, 1000L + i, null, null, ts, sink), "churn #" + i);
+                var ct = Mc264ClientVoices.peekToastId(3, 1000L + i);
+                active.remove(ct);
+            }
+            checkEq(ClientMediaCodec.TOAST_MAX_IDS, Mc264ClientVoices.trackedToastIdCount(), "LRU capped at 64");
+            check(Mc264ClientVoices.peekToastId(1, 42L) == tok1, "active toast preserved during LRU eviction");
+            check(Mc264ClientVoices.peekToastId(2, 42L) == null, "eldest inactive toast evicted");
+            check(Mc264ClientVoices.peekToastId(3, 1069L) != null, "newest toast retained");
+
+            // 7. Per-slot clear via SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT and full reset().
+            byte[] clrReq = new byte[] { 3, 0, 0, 0 };
+            checkEq(1, Mc264ClientVoices.handleSyncCall(null, ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT,
+                clrReq, 4, out, 1), "clear slot 3 via sync op 603");
+            checkEq(1, Mc264ClientVoices.trackedToastIdCount(), "only slot 1 remains after clearing slot 3");
+            check(Mc264ClientVoices.peekToastId(1, 42L) == tok1, "slot 1 untouched by slot 3 clear");
+            Mc264ClientVoices.reset();
+            checkEq(0, Mc264ClientVoices.trackedToastIdCount(), "reset clears all tracked toast tokens");
+
+            // 8. Full 26.4.1 runtime CP: strict sanitized JSON component parsing and plain text.
+            boolean hasFullRuntime;
+            try {
+                ClassLoader cl = Mc264PillarNPr2Test.class.getClassLoader();
+                Class.forName("org.slf4j.Logger", false, cl);
+                Class.forName("io.netty.handler.codec.DecoderException", false, cl);
+                hasFullRuntime = true;
+            } catch (ClassNotFoundException ex) {
+                hasFullRuntime = false;
+            }
+            if (hasFullRuntime) {
+                ToastJsonBootstrapChecks.run();
+            }
+        } finally {
+            Mc264ClientVoices.resetToasts();
+        }
+    }
+
+    /** Isolated so CI's 18-JAR compile-only CP never initializes ComponentSerialization or Bootstrap. */
+    private static final class ToastJsonBootstrapChecks {
+        private ToastJsonBootstrapChecks() {}
+
+        static void run() {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            var regs = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(
+                net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+            var regOps = regs.createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE);
+
+            var plain = Mc264ClientVoices.parseToastComponent(regOps, "Armor low", false, null);
+            check(plain != null && "Armor low".equals(plain.getString()), "plain toast literal");
+            check(Mc264ClientVoices.parseToastComponent(regOps, "a\0b", false, null) == null, "plain NUL rejected");
+            check(Mc264ClientVoices.parseToastComponent(regOps, "", false, null) == null, "empty rejected");
+
+            var tr = Mc264ClientVoices.parseToastComponent(regOps,
+                "{\"translate\":\"dab.warn\",\"fallback\":\"Low %s\",\"with\":[\"Helmet\"]}", true, null);
+            check(tr != null && "Low Helmet".equals(tr.getString()), "JSON translatable+fallback+with");
+
+            var kb = Mc264ClientVoices.parseToastComponent(regOps, "{\"keybind\":\"key.inventory\"}", true, null);
+            check(kb != null && kb.getContents() instanceof net.minecraft.network.chat.contents.KeybindContents,
+                "JSON keybind");
+
+            var styled = Mc264ClientVoices.parseToastComponent(regOps,
+                "{\"text\":\"Warn\",\"color\":\"#FF5555\",\"bold\":true}", true, null);
+            check(styled != null && "Warn".equals(styled.getString()), "JSON styled text");
+
+            for (String bad : List.of(
+                "{bad",
+                "null",
+                "{\"text\":\"x\"} trailing",
+                "{\"text\":\"x\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op me\"}}",
+                "{\"text\":\"x\",\"click_event\":{\"action\":\"open_file\",\"path\":\"/etc/passwd\"}}",
+                "{\"nbt\":\"Health\",\"entity\":\"@p\"}",
+                "{\"selector\":\"@a\"}",
+                "{\"score\":{\"name\":\"@p\",\"objective\":\"o\"}}",
+                "[".repeat(64) + "]".repeat(64)
+            )) {
+                check(Mc264ClientVoices.parseToastComponent(regOps, bad, true, null) == null,
+                    "toast JSON rejects malformed/unsafe: " + bad.substring(0, Math.min(24, bad.length())));
+            }
+        }
     }
 }

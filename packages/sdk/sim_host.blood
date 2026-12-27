@@ -2216,6 +2216,8 @@ pub struct SimState {
     pub hud_pose_depth: u32
     /// Local-only client messages recorded via `Ui.add_client_message`.
     pub local_messages: Vec<LocalClientMessage>
+    /// Client-only system toasts recorded or updated by `id` via `Ui.show_toast`.
+    pub toasts: Vec<SimToast>
     /// Active simulated `DebugKeyEvent` returned by `Input.debug_key_event()`.
     pub current_debug_key_event: Option<DebugKeyEvent>
     /// Simulated `DebugOverlayState` returned by `Ui.debug_overlay_state()`.
@@ -2992,6 +2994,7 @@ pub fn SimState.new() -> SimState {
         player_head_draws: Vec.new<PlayerHeadDraw>()
         hud_pose_depth: 0u32
         local_messages: Vec.new<LocalClientMessage>()
+        toasts: Vec.new<SimToast>()
         current_debug_key_event: .None
         debug_overlay_state: .None
         debug_overlay_controls: Vec.new<(u32, u32)>()

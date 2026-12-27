@@ -59,7 +59,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(613), "613 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(614), "614 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(615), "615 isClientSyncOp");
-        check(!ClientMediaCodec.isClientSyncOp(616), "616 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(616), "616 isClientSyncOp");
+        check(!ClientMediaCodec.isClientSyncOp(617), "617 unassigned");
         check(!ClientMediaCodec.isCommonSyncOp(610), "610 not common");
 
         // Narrate payload validation & rate limit helper (pure, no MC classes).
@@ -249,7 +250,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(613), "613 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(614), "614 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(615), "615 isClientSyncOp");
-        check(!ClientMediaCodec.isClientSyncOp(616), "616 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(616), "616 isClientSyncOp");
+        check(!ClientMediaCodec.isClientSyncOp(617), "617 unassigned");
 
         // Pure player eligibility predicate.
         check(Mc264ClientVoices.canPlayerDropHeld(false, true, false, false), "eligible player can drop");
@@ -362,7 +364,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(614), "614 isClientSyncOp");
         check(!ClientMediaCodec.isCommonSyncOp(614), "614 not common");
         check(ClientMediaCodec.isClientSyncOp(615), "615 isClientSyncOp");
-        check(!ClientMediaCodec.isClientSyncOp(616), "616 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(616), "616 isClientSyncOp");
+        check(!ClientMediaCodec.isClientSyncOp(617), "617 unassigned");
 
         // All 20 safety flags are individually required.
         check(evalUseBlockGate(-1), "all 20 use_block gates green");

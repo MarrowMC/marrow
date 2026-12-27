@@ -1264,6 +1264,16 @@ priv fn mock_dispatch(
             wire.put_i32_le(mut out, 0u64, -1i32)
             mock_finish(lm, 4u64)
         },
+        0x0596u32 => {
+            let .Some((tid, _tflags, tlen, _blen)) = decode_ui_show_toast_hdr(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let slot: u32 = ctx.mod_slot
+            if slot == 206u32 { return abi_vtable.SVC_ERR_DENIED }
+            let _ = encode_bool_resp(mut out, tlen > 0u64 && tid != 0xDEADu64)
+            mock_finish(lm, 1u64)
+        },
         0x0590u32 => {
             if in_bytes.len() != UI_CROSSHAIR_OFFSET_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -10132,6 +10142,65 @@ test "issue_1357_bmod_firework_burst_wire_and_gates" {
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert !WorldWrite.firework_burst(0i32, pos, snbt, 64.0f32)
         }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1366_bmod_ui_show_toast_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.show_toast(0x1122_3344_5566_7788u64, "Armor low", "Helmet", TOAST_FLAG_NONE)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SHOW_TOAST)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 31u64
+            assert decode_ui_show_toast_hdr(req.view_of()) == .Some((0x1122_3344_5566_7788u64, TOAST_FLAG_NONE, 9u64, 6u64))
+            assert std.bytes.eq(req.view_of()[16u64..25u64], "Armor low")
+            assert std.bytes.eq(req.view_of()[25u64..31u64], "Helmet")
+
+            // Empty body and JSON title succeed; host false reply propagates.
+            assert Ui.show_toast(9u64, "{\"translate\":\"dab.warn\"}", "", TOAST_FLAG_JSON)
+            assert !Ui.show_toast(0xDEADu64, "Drop", "", TOAST_FLAG_NONE)
+
+            // Invalid text / malformed or unsafe JSON return false cleanly without vtable call or on_error.
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.show_toast(1u64, "", "body", TOAST_FLAG_NONE)
+            assert !Ui.show_toast(1u64, "{bad", "", TOAST_FLAG_JSON)
+            assert !Ui.show_toast(1u64, "{\"text\":\"ok\"}", "{\"selector\":\"@a\"}", TOAST_FLAG_JSON)
+            assert !Ui.show_toast(1u64, "{\"text\":\"x\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op\"}}", "", TOAST_FLAG_JSON)
+            assert mock_call_count(s) == before_bad
+            assert mock_errors(s).len() == 0u64
+
+            // Unknown flag reports SVC_ERR_BAD_ARG and returns false without crossing the vtable.
+            assert !Ui.show_toast(1u64, "Hi", "", 2u32)
+            assert mock_call_count(s) == before_bad
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx {
+            vtable_addr: ctx.vtable_addr,
+            host_ctx: ctx.host_ctx,
+            mod_slot: 206u32,
+            granted_caps: ctx.granted_caps,
+        }
+        provide { marrow.Ui = BmodUiLayer(c_deny) } {
+            assert !Ui.show_toast(1u64, "Hi", "", TOAST_FLAG_NONE)
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 2u64
+        assert errs[0u64].op == OP_UI_SHOW_TOAST && errs[0u64].code == abi_vtable.SVC_ERR_BAD_ARG
+        assert errs[1u64].op == OP_UI_SHOW_TOAST && errs[1u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.show_toast(1u64, "Hi", "", TOAST_FLAG_NONE) }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.show_toast(1u64, "Hi", "", TOAST_FLAG_NONE) }
         assert mock_call_count(s) == before_no
     }
 }

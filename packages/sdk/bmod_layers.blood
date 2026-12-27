@@ -4363,6 +4363,29 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         let req: Vec<u8> = w.into_vec()
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_ADD_CLIENT_MESSAGE, req.view_of())
     }
+    fn show_toast(id: u64, title: str, body: str, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+            return false
+        }
+        if !toast_flags_valid(flags) {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_UI, OP_UI_SHOW_TOAST, abi_vtable.SVC_ERR_BAD_ARG)
+            return false
+        }
+        if !toast_args_valid(title, body, flags) {
+            return false
+        }
+        let tb: [u8] = title
+        let bb: [u8] = body
+        let w: prim.ByteWriter = prim.ByteWriter.with_capacity(UI_SHOW_TOAST_REQ_HDR_BYTES + tb.len() + bb.len())
+        w.push_u64_le(id)
+        w.push_u32_le(flags)
+        w.push_u16_le(tb.len().to_u16())
+        w.push_u16_le(bb.len().to_u16())
+        w.push_bytes(tb)
+        w.push_bytes(bb)
+        let req: Vec<u8> = w.into_vec()
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SHOW_TOAST, req.view_of())
+    }
     fn hovered_tooltip() -> Option<HoveredTooltip> {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return .None

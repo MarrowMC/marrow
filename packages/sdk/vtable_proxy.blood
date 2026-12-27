@@ -9488,6 +9488,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn show_toast(id: u64, title: str, body: str, flags: u32) -> bool {
+        if !toast_args_valid(title, body, flags) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_show_toast_locked(mut st, id, title, body, flags)
+        })
+    }
     fn hovered_tooltip() -> Option<HoveredTooltip> {
         std.sync.Shared.with_mutex<SimState, Option<HoveredTooltip>>(s, |mut st: SimState| -> Option<HoveredTooltip> {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
@@ -14103,6 +14111,7 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.menu_selected_offer = .None
         st.crosshair_offset = (0.0f32, 0.0f32)
         st.hud_insets[HUD_INSET_HEALTH_HEIGHT.to_u64()] = 0i32
+        st.toasts.clear()
         let i: u64 = 0u64
         while i < st.client_texts.len() {
             if st.client_texts[i].source >= SIM_TEXT_SCOREBOARD { st.client_texts[i].runs.clear() }
@@ -15197,6 +15206,64 @@ pub fn sim_item_marks_for_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slo
 pub fn sim_clear_item_marks(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.client_media.item_marks.clear()
+    })
+}
+
+/// Applies `Ui.show_toast` against an already-locked `SimState` (shared by `SimHost` and offline
+/// runtime dispatch). Updates an existing entry with matching `id` in place; otherwise appends up
+/// to `TOAST_MAX_QUEUED` distinct entries.
+pub fn sim_show_toast_locked(mut st: SimState, id: u64, title: str, body: str, flags: u32) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || !toast_args_valid(title, body, flags) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.toasts.len() {
+        if st.toasts[i].id == id {
+            st.toasts[i] = SimToast {
+                id,
+                title: title.clone(),
+                body: body.clone(),
+                flags,
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if st.toasts.len() >= TOAST_MAX_QUEUED {
+        return false
+    }
+    st.toasts.push(SimToast {
+        id,
+        title: title.clone(),
+        body: body.clone(),
+        flags,
+    })
+    true
+}
+
+/// Returns a copy of the toasts recorded or updated via `Ui.show_toast` on `SimHost`.
+pub fn sim_toasts(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimToast> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimToast>>(s, |mut st: SimState| -> Vec<SimToast> {
+        let n: u64 = st.toasts.len()
+        let out: Vec<SimToast> = Vec.with_capacity<SimToast>(n)
+        let i: u64 = 0u64
+        while i < n {
+            out.push(SimToast {
+                id: st.toasts[i].id,
+                title: st.toasts[i].title.clone(),
+                body: st.toasts[i].body.clone(),
+                flags: st.toasts[i].flags,
+            })
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears all recorded `Ui.show_toast` entries on `SimHost`.
+pub fn sim_clear_toasts(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.toasts.clear()
     })
 }
 

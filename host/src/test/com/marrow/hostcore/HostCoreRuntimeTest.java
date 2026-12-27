@@ -18039,7 +18039,9 @@ public final class HostCoreRuntimeTest {
         check(ClientMediaCodec.isClientSyncOp(614) && !ClientMediaCodec.isCommonSyncOp(614), "i1347: client-only 614");
         checkEq(615, ClientMediaCodec.SYNC_OP_SET_ITEM_MARKS, "i1367: SYNC_OP_SET_ITEM_MARKS == 615");
         check(ClientMediaCodec.isClientSyncOp(615) && !ClientMediaCodec.isCommonSyncOp(615), "i1367: client-only 615");
-        check(!ClientMediaCodec.isClientSyncOp(616) && !ClientMediaCodec.isCommonSyncOp(616), "i1367: 616 unassigned");
+        checkEq(616, ClientMediaCodec.SYNC_OP_SHOW_TOAST, "i1366: SYNC_OP_SHOW_TOAST == 616");
+        check(ClientMediaCodec.isClientSyncOp(616) && !ClientMediaCodec.isCommonSyncOp(616), "i1366: client-only 616");
+        check(!ClientMediaCodec.isClientSyncOp(617) && !ClientMediaCodec.isCommonSyncOp(617), "i1366: 617 unassigned");
         checkEq(8, ClientMediaCodec.ITEM_MARKS_REQ_HDR_BYTES, "i1367: ITEM_MARKS_REQ_HDR_BYTES == 8");
         checkEq(40, ClientMediaCodec.ITEM_MARK_WIRE_BYTES, "i1367: ITEM_MARK_WIRE_BYTES == 40");
         checkEq(128, ClientMediaCodec.ITEM_MARKS_MAX_PER_SLOT, "i1367: ITEM_MARKS_MAX_PER_SLOT == 128");
@@ -18328,7 +18330,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-821.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x23334274D0AD7CFFL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1387: prior 821-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 197, "i1387: at least 197 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-822.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xAC1022912082B98EL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1366: prior 822-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 198, "i1366: at least 198 compatible ABI v4 hashes");
         checkEq(530, CombatEntityCodec.SYNC_OP_FIREWORK_BURST, "i1357: SYNC_OP_FIREWORK_BURST == 530");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "i1357: 530 in range");
         checkEq(14, HostCallCodec.MBS1_FIREWORK_BURST, "i1357: MBS1_FIREWORK_BURST == 14");

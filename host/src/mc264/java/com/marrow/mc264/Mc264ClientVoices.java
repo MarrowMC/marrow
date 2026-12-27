@@ -1,17 +1,29 @@
 package com.marrow.mc264;
 
+import com.google.gson.JsonElement;
 import com.marrow.hostcore.ClientMediaCodec;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
+import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.PlayerOpsCodec;
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.JsonOps;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.toasts.SystemToast;
+import net.minecraft.client.gui.components.toasts.ToastManager;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -23,6 +35,7 @@ import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.sounds.SoundManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
@@ -175,6 +188,7 @@ public final class Mc264ClientVoices {
             Mc264ItemDisplay.clearPotionColorsForSlot(slot);
             Mc264HostAssets.clearRequiredSpritesForSlot(slot);
             Mc264ItemMarks.clearSlot(slot);
+            clearToastsForSlot(slot);
             out[0] = 1;
             return 1;
         }
@@ -212,6 +226,8 @@ public final class Mc264ClientVoices {
                 syncLocalPlayerUseBlock(ad, ad.clientInstance(), in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_SET_ITEM_MARKS ->
                 Mc264ItemMarks.handleSyncSetItemMarks(in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_SHOW_TOAST ->
+                syncShowToast(ad, ad.clientInstance(), in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -1045,6 +1061,9 @@ public final class Mc264ClientVoices {
         beginUseBlockTick(mc.level != null);
         Mc264FrameReadback.onClientTick(mc);
         Mc264HeldCanvas.onClientTick(mc);
+        if (!PENDING_TOAST_HIDE.isEmpty() && mc.gui != null && mc.gui.toastManager() != null) {
+            drainPendingToastHides(mc.gui.toastManager());
+        }
         long curEpoch = Mc264CreativeVariants.overrideEpoch();
         if (curEpoch != lastCreativeOverrideEpoch) {
             lastCreativeOverrideEpoch = curEpoch;
@@ -1219,10 +1238,306 @@ public final class Mc264ClientVoices {
         return 1;
     }
 
+    // ---- Client-only SystemToast dispatch (SYNC_OP_SHOW_TOAST) ----
+
+    /** Per-mod-slot key scoping fresh {@link SystemToast.SystemToastId} tokens. */
+    record ToastKey(int ownerSlot, long id) {}
+
+    /** Minimal {@link ToastManager} adapter so LRU, cap, and rate-limit logic stays directly testable. */
+    interface ToastSink {
+        boolean isPresent(SystemToast.SystemToastId token);
+
+        void addOrUpdate(SystemToast.SystemToastId token, Component title, Component body);
+
+        void forceHide(SystemToast.SystemToastId token);
+    }
+
+    private static final Object TOAST_LOCK = new Object();
+    private static final LinkedHashMap<ToastKey, SystemToast.SystemToastId> TOAST_IDS =
+        new LinkedHashMap<>(32, 0.75f, true);
+    private static final long[] TOAST_ADD_NS = new long[ClientMediaCodec.TOAST_MAX_PER_SECOND];
+    private static int toastAddHead;
+    private static int toastAddCount;
+    private static final ConcurrentLinkedQueue<SystemToast.SystemToastId> PENDING_TOAST_HIDE =
+        new ConcurrentLinkedQueue<>();
+
+    private static ToastSink toastSinkFor(ToastManager tm) {
+        return new ToastSink() {
+            @Override
+            public boolean isPresent(SystemToast.SystemToastId token) {
+                return tm.getToast(SystemToast.class, token) != null;
+            }
+
+            @Override
+            public void addOrUpdate(SystemToast.SystemToastId token, Component title, Component body) {
+                SystemToast.addOrUpdate(tm, token, title, body);
+            }
+
+            @Override
+            public void forceHide(SystemToast.SystemToastId token) {
+                SystemToast.forceHide(tm, token);
+            }
+        };
+    }
+
+    /** Strictly decodes bounded UTF-8 without NUL bytes; returns {@code null} on any violation. */
+    static String decodeStrictToastUtf8(byte[] buf, int off, int len, boolean allowEmpty, int maxBytes) {
+        if (buf == null || off < 0 || len < 0 || len > maxBytes || off > buf.length - len) {
+            return null;
+        }
+        if (len == 0) {
+            return allowEmpty ? "" : null;
+        }
+        for (int i = 0; i < len; i++) {
+            if (buf[off + i] == 0) {
+                return null;
+            }
+        }
+        try {
+            CharsetDecoder dec = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+            return dec.decode(ByteBuffer.wrap(buf, off, len)).toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
+    }
+
+    /** Converts a validated toast title or non-empty body string into a {@link Component}. */
+    static Component parseToastComponent(
+        DynamicOps<JsonElement> ops, String text, boolean json, HostDiagRing diag
+    ) {
+        if (text == null || text.isEmpty() || text.indexOf('\0') >= 0) {
+            return null;
+        }
+        if (json) {
+            return Mc264PlayerOps.parseClientJsonComponent(ops, text, diag);
+        }
+        return Component.literal(text);
+    }
+
+    private static boolean tryAcquireToastAddLocked(long nowNs) {
+        int cap = TOAST_ADD_NS.length;
+        while (toastAddCount > 0 && nowNs - TOAST_ADD_NS[toastAddHead] >= ClientMediaCodec.TOAST_RATE_WINDOW_NS) {
+            toastAddHead = (toastAddHead + 1) % cap;
+            toastAddCount--;
+        }
+        if (toastAddCount >= cap) {
+            return false;
+        }
+        int tail = (toastAddHead + toastAddCount) % cap;
+        TOAST_ADD_NS[tail] = nowNs;
+        toastAddCount++;
+        return true;
+    }
+
+    /**
+     * Submits a toast for {@code (ownerSlot, id)} under the bounded {@link ClientMediaCodec#TOAST_MAX_IDS}
+     * LRU, {@link ClientMediaCodec#TOAST_MAX_QUEUED} active/queued cap, and
+     * {@link ClientMediaCodec#TOAST_MAX_PER_SECOND} rolling 1-second rate limit. Updates to an
+     * already-present token bypass both the queue cap and the rate limit.
+     */
+    static boolean submitToast(
+        int ownerSlot, long id, Component title, Component body, long nowNs, ToastSink sink
+    ) {
+        if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS || sink == null) {
+            return false;
+        }
+        ToastKey key = new ToastKey(ownerSlot, id);
+        final SystemToast.SystemToastId token;
+        synchronized (TOAST_LOCK) {
+            SystemToast.SystemToastId existing = TOAST_IDS.get(key);
+            if (existing != null && sink.isPresent(existing)) {
+                token = existing;
+            } else {
+                int active = 0;
+                for (SystemToast.SystemToastId v : TOAST_IDS.values()) {
+                    if (sink.isPresent(v)) {
+                        active++;
+                        if (active >= ClientMediaCodec.TOAST_MAX_QUEUED) {
+                            return false;
+                        }
+                    }
+                }
+                if (!tryAcquireToastAddLocked(nowNs)) {
+                    return false;
+                }
+                if (existing != null) {
+                    token = existing;
+                } else {
+                    if (TOAST_IDS.size() >= ClientMediaCodec.TOAST_MAX_IDS) {
+                        ToastKey evict = null;
+                        for (Map.Entry<ToastKey, SystemToast.SystemToastId> e : TOAST_IDS.entrySet()) {
+                            if (evict == null) {
+                                evict = e.getKey();
+                            }
+                            if (!sink.isPresent(e.getValue())) {
+                                evict = e.getKey();
+                                break;
+                            }
+                        }
+                        if (evict != null) {
+                            TOAST_IDS.remove(evict);
+                        }
+                    }
+                    // Fresh instance uses Object identity; never collides with vanilla SystemToastId constants.
+                    token = new SystemToast.SystemToastId();
+                    TOAST_IDS.put(key, token);
+                }
+            }
+        }
+        sink.addOrUpdate(token, title, body);
+        return true;
+    }
+
+    static int syncShowToast(Mc264Adapter ad, Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < ClientMediaCodec.SHOW_TOAST_REQ_HDR_BYTES || inLen > in.length
+            || out == null || outCap < 1) {
+            return -1;
+        }
+        int ownerSlot = PlayerOpsCodec.le32(in, 0);
+        long id = PlayerOpsCodec.le64(in, 4);
+        int flags = PlayerOpsCodec.le32(in, 12);
+        int tlen = (in[16] & 0xFF) | ((in[17] & 0xFF) << 8);
+        int blen = (in[18] & 0xFF) | ((in[19] & 0xFF) << 8);
+        if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || (flags & ~ClientMediaCodec.TOAST_FLAGS_MASK) != 0
+            || ClientMediaCodec.SHOW_TOAST_REQ_HDR_BYTES + tlen + blen != inLen) {
+            return -1;
+        }
+        out[0] = 0;
+        int maxTitle = ClientMediaCodec.toastTitleMaxBytes(flags);
+        int maxBody = ClientMediaCodec.toastBodyMaxBytes(flags);
+        int tOff = ClientMediaCodec.SHOW_TOAST_REQ_HDR_BYTES;
+        String title = decodeStrictToastUtf8(in, tOff, tlen, false, maxTitle);
+        String body = decodeStrictToastUtf8(in, tOff + tlen, blen, true, maxBody);
+        if (title == null || body == null) {
+            return 1;
+        }
+        if (mc == null || !mc.isSameThread() || mc.font == null || mc.gui == null) {
+            return 1;
+        }
+        ToastManager tm = mc.gui.toastManager();
+        if (tm == null) {
+            return 1;
+        }
+        boolean json = (flags & ClientMediaCodec.TOAST_FLAG_JSON) != 0;
+        DynamicOps<JsonElement> ops = JsonOps.INSTANCE;
+        if (json) {
+            if (mc.level != null) {
+                ops = mc.level.registryAccess().createSerializationContext(JsonOps.INSTANCE);
+            } else if (mc.getConnection() != null) {
+                ops = mc.getConnection().registryAccess().createSerializationContext(JsonOps.INSTANCE);
+            }
+        }
+        HostDiagRing diag = (ad != null && ad.hostRuntime() != null) ? ad.hostRuntime().diagnostics() : null;
+        Component titleComp = parseToastComponent(ops, title, json, diag);
+        if (titleComp == null) {
+            return 1;
+        }
+        Component bodyComp = null;
+        if (!body.isEmpty()) {
+            bodyComp = parseToastComponent(ops, body, json, diag);
+            if (bodyComp == null) {
+                return 1;
+            }
+        }
+        if (submitToast(ownerSlot, id, titleComp, bodyComp, System.nanoTime(), toastSinkFor(tm))) {
+            out[0] = 1;
+        }
+        return 1;
+    }
+
+    private static void drainPendingToastHides(ToastManager tm) {
+        SystemToast.SystemToastId token;
+        while ((token = PENDING_TOAST_HIDE.poll()) != null) {
+            SystemToast.forceHide(tm, token);
+        }
+    }
+
+    private static void hideOrQueueToasts(List<SystemToast.SystemToastId> tokens, boolean clearIfNoMc) {
+        if (tokens.isEmpty() && !clearIfNoMc) {
+            return;
+        }
+        Minecraft mc = null;
+        try {
+            mc = Minecraft.getInstance();
+        } catch (Throwable ignored) {
+            // Unit-test JVM without Minecraft.
+        }
+        if (mc == null) {
+            if (clearIfNoMc) {
+                PENDING_TOAST_HIDE.clear();
+            }
+            return;
+        }
+        if (mc.isSameThread() && mc.gui != null && mc.gui.toastManager() != null) {
+            ToastManager tm = mc.gui.toastManager();
+            drainPendingToastHides(tm);
+            for (SystemToast.SystemToastId token : tokens) {
+                SystemToast.forceHide(tm, token);
+            }
+        } else if (!tokens.isEmpty()) {
+            PENDING_TOAST_HIDE.addAll(tokens);
+        }
+    }
+
+    /** Thread-safely removes and hides all tracked {@code SystemToastId} tokens owned by {@code modSlot}. */
+    static void clearToastsForSlot(int modSlot) {
+        ArrayList<SystemToast.SystemToastId> removed = new ArrayList<>();
+        synchronized (TOAST_LOCK) {
+            if (TOAST_IDS.isEmpty()) {
+                return;
+            }
+            Iterator<Map.Entry<ToastKey, SystemToast.SystemToastId>> it = TOAST_IDS.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<ToastKey, SystemToast.SystemToastId> e = it.next();
+                if (e.getKey().ownerSlot() == modSlot) {
+                    removed.add(e.getValue());
+                    it.remove();
+                }
+            }
+        }
+        hideOrQueueToasts(removed, false);
+    }
+
+    /** Clears all tracked mod toast tokens and resets the new-toast rate-limit window. */
+    static void resetToasts() {
+        ArrayList<SystemToast.SystemToastId> removed;
+        synchronized (TOAST_LOCK) {
+            removed = new ArrayList<>(TOAST_IDS.values());
+            TOAST_IDS.clear();
+            Arrays.fill(TOAST_ADD_NS, 0L);
+            toastAddHead = 0;
+            toastAddCount = 0;
+        }
+        hideOrQueueToasts(removed, true);
+    }
+
+    /** Returns the number of tracked {@code (ownerSlot, id)} toast tokens (for tests). */
+    static int trackedToastIdCount() {
+        synchronized (TOAST_LOCK) {
+            return TOAST_IDS.size();
+        }
+    }
+
+    /** Returns the tracked {@code SystemToastId} for {@code (ownerSlot, id)} without refreshing LRU order (for tests). */
+    static SystemToast.SystemToastId peekToastId(int ownerSlot, long id) {
+        synchronized (TOAST_LOCK) {
+            for (Map.Entry<ToastKey, SystemToast.SystemToastId> e : TOAST_IDS.entrySet()) {
+                if (e.getKey().ownerSlot() == ownerSlot && e.getKey().id() == id) {
+                    return e.getValue();
+                }
+            }
+            return null;
+        }
+    }
+
     static void reset() {
         resetMovementHeld();
         resetUseBlock();
         resetNarrateRateLimit();
+        resetToasts();
         Mc264FrameReadback.reset();
         Mc264HeldCanvas.reset();
         Mc264ItemDisplay.resetPotionColors();

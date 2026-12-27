@@ -1989,3 +1989,132 @@ pub fn decode_title_state(src: [u8]) -> Option<TitleState> {
         fade_out: wire.get_u32_le(src, 12u64)
     })
 }
+
+// ============================================================================
+// Client-only system toasts (`Ui.show_toast`, `OP_UI_SHOW_TOAST`)
+// ============================================================================
+
+/// `Ui.show_toast` flag: treat `title` and `body` as plain UTF-8 literal text.
+pub const TOAST_FLAG_NONE: u32 = 0u32
+/// `Ui.show_toast` flag bit 0: parse `title` (and non-empty `body`) as strict sanitized JSON text components.
+pub const TOAST_FLAG_JSON: u32 = 1u32 << 0u32
+/// Bitmask of all defined `Ui.show_toast` flag bits (`0x1`).
+pub const TOAST_FLAGS_MASK: u32 = 0x1u32
+/// Maximum UTF-8 byte length of a plain-text `Ui.show_toast` `title`.
+pub const TOAST_TITLE_MAX_BYTES: u64 = 256u64
+/// Maximum UTF-8 byte length of a `TOAST_FLAG_JSON` `Ui.show_toast` `title`.
+pub const TOAST_TITLE_JSON_MAX_BYTES: u64 = 1024u64
+/// Maximum UTF-8 byte length of a plain-text `Ui.show_toast` `body`.
+pub const TOAST_BODY_MAX_BYTES: u64 = 512u64
+/// Maximum UTF-8 byte length of a `TOAST_FLAG_JSON` `Ui.show_toast` `body`.
+pub const TOAST_BODY_JSON_MAX_BYTES: u64 = 2048u64
+/// Maximum number of `(owner_slot, id)` toast tokens retained in the host's bounded LRU map.
+pub const TOAST_MAX_IDS: u64 = 64u64
+/// Maximum number of simultaneously visible or queued mod toasts (updates to an active `id` bypass this cap).
+pub const TOAST_MAX_QUEUED: u64 = 16u64
+/// Maximum number of new mod toast additions accepted per rolling 1-second window (updates to an active `id` bypass this limit).
+pub const TOAST_MAX_PER_SECOND: u32 = 8u32
+/// Fixed little-endian request header length for `OP_UI_SHOW_TOAST` (`id: u64, flags: u32, title_len: u16, body_len: u16`).
+pub const UI_SHOW_TOAST_REQ_HDR_BYTES: u64 = 16u64
+
+/// Recorded client toast emitted or updated via `Ui.show_toast` on `SimHost`.
+pub struct SimToast {
+    /// Mod-scoped toast identifier passed to `Ui.show_toast`.
+    pub id: u64
+    /// UTF-8 title text (plain literal, or strict JSON text component when `TOAST_FLAG_JSON` is set).
+    pub title: str
+    /// UTF-8 optional second-line body text (`""` omits the second line).
+    pub body: str
+    /// Validated `TOAST_FLAG_*` bitmask passed to `Ui.show_toast`.
+    pub flags: u32
+}
+
+/// Returns `true` when `flags` contains only bits in `TOAST_FLAGS_MASK`.
+@budget(max_heap_allocs: 0)
+pub fn toast_flags_valid(flags: u32) -> bool {
+    (flags & (~TOAST_FLAGS_MASK)) == 0u32
+}
+
+/// Returns the maximum UTF-8 byte length allowed for `Ui.show_toast` `title` under `flags`.
+@budget(max_heap_allocs: 0)
+pub fn toast_title_max_bytes(flags: u32) -> u64 {
+    if (flags & TOAST_FLAG_JSON) != 0u32 {
+        TOAST_TITLE_JSON_MAX_BYTES
+    } else {
+        TOAST_TITLE_MAX_BYTES
+    }
+}
+
+/// Returns the maximum UTF-8 byte length allowed for `Ui.show_toast` `body` under `flags`.
+@budget(max_heap_allocs: 0)
+pub fn toast_body_max_bytes(flags: u32) -> u64 {
+    if (flags & TOAST_FLAG_JSON) != 0u32 {
+        TOAST_BODY_JSON_MAX_BYTES
+    } else {
+        TOAST_BODY_MAX_BYTES
+    }
+}
+
+/// Returns `true` when `raw` satisfies the empty/length bounds, contains no NUL byte (`0x00`),
+/// and is valid UTF-8.
+@budget(max_heap_allocs: 0)
+pub fn toast_text_bytes_valid(raw: [u8], allow_empty: bool, max_bytes: u64) -> bool {
+    let n: u64 = raw.len()
+    if (!allow_empty && n == 0u64) || n > max_bytes {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if raw[i] == 0u8 {
+            return false
+        }
+        i += 1u64
+    }
+    std.bytes.is_valid_utf8(raw)
+}
+
+/// Returns `true` when `(title, body, flags)` passes all `Ui.show_toast` flag, length, NUL, UTF-8,
+/// and (when `TOAST_FLAG_JSON` is set) `client_msg_json_valid` checks.
+pub fn toast_args_valid(title: str, body: str, flags: u32) -> bool {
+    if !toast_flags_valid(flags) {
+        return false
+    }
+    let tb: [u8] = title
+    let bb: [u8] = body
+    if !toast_text_bytes_valid(tb, false, toast_title_max_bytes(flags)) {
+        return false
+    }
+    if !toast_text_bytes_valid(bb, true, toast_body_max_bytes(flags)) {
+        return false
+    }
+    if (flags & TOAST_FLAG_JSON) != 0u32 {
+        if !client_msg_json_valid(title) {
+            return false
+        }
+        if bb.len() > 0u64 && !client_msg_json_valid(body) {
+            return false
+        }
+    }
+    true
+}
+
+/// Decodes and bounds-checks the 16-byte `OP_UI_SHOW_TOAST` request header against `src.len()`,
+/// returning `(id, flags, title_len, body_len)` when `flags` is valid and `16 + title_len + body_len == src.len()`.
+@budget(max_heap_allocs: 0)
+pub fn decode_ui_show_toast_hdr(src: [u8]) -> Option<(u64, u32, u64, u64)> {
+    if src.len() < UI_SHOW_TOAST_REQ_HDR_BYTES {
+        return .None
+    }
+    let id: u64 = wire.get_u64_le(src, 0u64)
+    let flags: u32 = wire.get_u32_le(src, 8u64)
+    if !toast_flags_valid(flags) {
+        return .None
+    }
+    let tlen: u64 = wire.get_u16_le(src, 12u64).to_u64()
+    let blen: u64 = wire.get_u16_le(src, 14u64).to_u64()
+    let rem: u64 = src.len() - UI_SHOW_TOAST_REQ_HDR_BYTES
+    if tlen > rem || blen != rem - tlen {
+        return .None
+    }
+    .Some((id, flags, tlen, blen))
+}

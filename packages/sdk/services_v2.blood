@@ -1970,6 +1970,31 @@ pub shareable service Ui {
     /// `false`) when `kind` fails `client_msg_kind_valid` (out-of-range base kind,
     /// `MSG_FLAG_TRANSLATABLE`, or any unknown flag bit).
     fn add_client_message(text: str, kind: u8) -> bool
+    /// Shows or updates a vanilla Minecraft `SystemToast` (via `SystemToast.addOrUpdate`) scoped to
+    /// the calling mod slot and `id`. Calling again with the same `id` while that toast is still
+    /// visible or queued updates its text in place without colliding with other mods or any vanilla
+    /// `SystemToastId` constant.
+    ///
+    /// - `flags`: `TOAST_FLAG_NONE` (`0`) for plain UTF-8 literal text, or `TOAST_FLAG_JSON`
+    ///   (`1 << 0`) to parse `title` and non-empty `body` with the same strict, sanitized RFC 8259
+    ///   JSON text component parser used by `MSG_FLAG_JSON` (`text`, `translatable`, and `keybind`
+    ///   contents only; `nbt`, `selector`, `score`, `object`, and unsafe `click_event` actions are
+    ///   rejected). Any unknown bit outside `TOAST_FLAGS_MASK` (`0x1`) fails with `SVC_ERR_BAD_ARG`
+    ///   and returns `false`.
+    /// - `title`: required non-empty valid UTF-8 with no NUL bytes (`<= 256` B plain, `<= 1024` B JSON).
+    /// - `body`: optional valid UTF-8 with no NUL bytes (`""` omits the second line; `<= 512` B
+    ///   plain, `<= 2048` B JSON).
+    ///
+    /// The host retains up to `TOAST_MAX_IDS` (`64`) `(owner_slot, id)` tokens in a bounded LRU
+    /// (cleared per slot on disable, quarantine, or unload, and cleared on disconnect, world swap,
+    /// client close, and uninstall) and limits new toast additions to `TOAST_MAX_PER_SECOND` (`8`)
+    /// per second and `TOAST_MAX_QUEUED` (`16`) active or queued mod toasts; updates to an
+    /// already-visible or queued `(owner_slot, id)` bypass both limits. Returns `false` cleanly on
+    /// invalid/oversized/NUL text, malformed or unsafe JSON, rate-limit or queue-cap rejection,
+    /// off-client-thread calls, missing GUI/font, or non-live simulation. Client-only (`.Hud`):
+    /// denied with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, remote server-pushed
+    /// mods, and disabled, quarantined, or unregistered slots.
+    fn show_toast(id: u64, title: str, body: str, flags: u32) -> bool
     /// Returns the item stack whose vanilla tooltip is currently displayed under the cursor (or
     /// keyboard-focused slot) together with live modifier and tooltip flags (`TOOLTIP_CTX_*`), or
     /// `.None` when no item tooltip is active, while disconnected, or on a dedicated server.

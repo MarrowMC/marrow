@@ -38,6 +38,8 @@ pub const SYNC_OP_SPRITE_REQUIRE: u32 = 613u32
 pub const SYNC_OP_LOCAL_PLAYER_USE_BLOCK: u32 = 614u32
 /// Host sync opcode: replace or clear one mod slot's declarative `Ui.set_item_marks` rule list.
 pub const SYNC_OP_SET_ITEM_MARKS: u32 = 615u32
+/// Host sync opcode: show or update a per-mod-slot vanilla `SystemToast` (`Ui.show_toast`).
+pub const SYNC_OP_SHOW_TOAST: u32 = 616u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -872,6 +874,7 @@ pub fn rt_dispatch_ui_set_item_marks(
     if out_ptr == 0u64 {
         return abi_vtable.SVC_ERR_BAD_ARG
     }
+
     if sim_mode != SIM_CMD_LIVE {
         rt_sim_sink_note_suppressed(sink_h)
         return svc_reply_bool(out_ptr, out_cap, false)
@@ -882,6 +885,136 @@ pub fn rt_dispatch_ui_set_item_marks(
         false
     } else {
         rt_send_item_marks_sync(bh, sync_ctx, mod_slot, is_remote, count, mut req_sl[0u64..total])
+    }
+    svc_reply_bool(out_ptr, out_cap, ok)
+}
+
+/// Fixed request header byte length for `SYNC_OP_SHOW_TOAST` (`owner_slot: u32, id: u64, flags: u32, title_len: u16, body_len: u16`).
+priv const CM_SHOW_TOAST_SYNC_HDR_BYTES: u64 = 20u64
+
+/// Dispatches client-only `Ui.show_toast` (`OP_UI_SHOW_TOAST`) from
+/// `svc_dispatch_with_handles_aux_raw`. Denies `.Server` hooks, dedicated servers, remote
+/// server-pushed mods, and disabled/quarantined/unregistered slots with `SVC_ERR_DENIED`; rejects
+/// malformed framing or unknown `flags` with `SVC_ERR_BAD_ARG`; and returns `false` cleanly on
+/// empty/oversized/NUL/invalid-UTF-8 text, malformed or unsafe JSON, non-live simulation, or host
+/// rejection (off-thread, rate-limited, queue full, or codec error).
+pub fn rt_dispatch_ui_show_toast(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if mod_slot >= MAX_MOD_SLOTS {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let denied: bool = rt_host_bridge_is_server_side(b_sl0[0u64])
+        || svc_recipes_is_dedicated_server(b_sl0[0u64])
+        || (b_sl0[0u64].sim.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || !rt_client_session_slot_allowed(b_sl0[0u64], mod_slot)
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl0[0u64])
+    let frame_addr: u64 = b_sl0[0u64].frame_addr
+    let sim_mode: u8 = b_sl0[0u64].sim_cmd_mode
+    let sink_h: u64 = b_sl0[0u64].sim_sink_handle
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if denied {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let ilen: u64 = in_len.to_u64()
+    if ilen < marrow.UI_SHOW_TOAST_REQ_HDR_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let hdr: [u8; 16] = [0u8; 16]
+    sys.SysC.msys_mem_copy(in_ptr, mut hdr)
+    let id: u64 = wire.get_u64_le(hdr, 0u64)
+    let flags: u32 = wire.get_u32_le(hdr, 8u64)
+    if !marrow.toast_flags_valid(flags) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let tlen: u64 = wire.get_u16_le(hdr, 12u64).to_u64()
+    let blen: u64 = wire.get_u16_le(hdr, 14u64).to_u64()
+    let rem: u64 = ilen - marrow.UI_SHOW_TOAST_REQ_HDR_BYTES
+    if tlen > rem || blen != rem - tlen {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let max_t: u64 = marrow.toast_title_max_bytes(flags)
+    let max_b: u64 = marrow.toast_body_max_bytes(flags)
+    if tlen == 0u64 || tlen > max_t || blen > max_b {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let total_text: u64 = tlen + blen
+    let req: [u8; 3092] = [0u8; 3092]
+    let t_off: u64 = CM_SHOW_TOAST_SYNC_HDR_BYTES
+    let t_end: u64 = t_off + tlen
+    let b_end: u64 = t_end + blen
+    sys.SysC.msys_mem_copy(in_ptr + marrow.UI_SHOW_TOAST_REQ_HDR_BYTES, mut req[t_off..b_end])
+    if !marrow.toast_text_bytes_valid(req[t_off..t_end], false, max_t)
+        || !marrow.toast_text_bytes_valid(req[t_end..b_end], true, max_b)
+    {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    if (flags & marrow.TOAST_FLAG_JSON) != 0u32 {
+        let ts: str = bytes_to_str(req[t_off..t_end])
+        if !marrow.client_msg_json_valid(ts) {
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        if blen > 0u64 {
+            let bs: str = bytes_to_str(req[t_end..b_end])
+            if !marrow.client_msg_json_valid(bs) {
+                return svc_reply_bool(out_ptr, out_cap, false)
+            }
+        }
+    }
+    if sim_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(sink_h)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let ok: bool = if frame_addr == 0u64 && sync_ctx.fn_addr == 0u64 {
+        let ts: str = bytes_to_str(req[t_off..t_end])
+        let bs: str = if blen > 0u64 { bytes_to_str(req[t_end..b_end]) } else { "" }
+        let b_bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx1)
+        let accepted: bool = marrow.sim_show_toast_locked(mut b_sl1[0u64].sim, id, ts, bs, flags)
+        if accepted {
+            cm_mark_slot_active(mut b_sl1[0u64].client_media, mod_slot)
+        }
+        rt_box_put<HostBridge>(bh, move b_bx1)
+        accepted
+    } else if sync_ctx.fn_addr == 0u64 {
+        false
+    } else {
+        wire.put_u32_le(mut req, 0u64, mod_slot)
+        wire.put_u64_le(mut req, 4u64, id)
+        wire.put_u32_le(mut req, 12u64, flags)
+        wire.put_u16_le(mut req, 16u64, tlen.to_u16())
+        wire.put_u16_le(mut req, 18u64, blen.to_u16())
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut_ctx(
+            sync_ctx,
+            SYNC_OP_SHOW_TOAST,
+            req[0u64..(CM_SHOW_TOAST_SYNC_HDR_BYTES + total_text)],
+            mut resp,
+        )
+        let accepted: bool = rc == 1i32 && resp[0u64] == 1u8
+        if accepted {
+            let b_bx2: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl2: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx2)
+            cm_mark_slot_active(mut b_sl2[0u64].client_media, mod_slot)
+            rt_box_put<HostBridge>(bh, move b_bx2)
+        }
+        accepted
     }
     svc_reply_bool(out_ptr, out_cap, ok)
 }

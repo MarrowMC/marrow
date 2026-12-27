@@ -99,6 +99,32 @@ public final class ClientMediaCodec {
     /** Bitmask of all valid {@code ItemMark} flag bits ({@code 0x3}). */
     public static final int ITEM_MARK_FLAGS_MASK =
         ITEM_MARK_FLAG_TARGET_TAG | ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT;
+    /** Show or update a per-mod-slot vanilla {@code SystemToast} ({@code Ui.show_toast}). */
+    public static final int SYNC_OP_SHOW_TOAST = 616;
+    /** Fixed header byte length of {@link #SYNC_OP_SHOW_TOAST} ({@code owner_slot: u32, id: u64, flags: u32, title_len: u16, body_len: u16}). */
+    public static final int SHOW_TOAST_REQ_HDR_BYTES = 20;
+    /** {@link #SYNC_OP_SHOW_TOAST} flag: plain UTF-8 literal text. */
+    public static final int TOAST_FLAG_NONE = 0;
+    /** {@link #SYNC_OP_SHOW_TOAST} flag bit 0: strict sanitized JSON text components. */
+    public static final int TOAST_FLAG_JSON = 1 << 0;
+    /** Bitmask of all valid {@link #SYNC_OP_SHOW_TOAST} flag bits ({@code 0x1}). */
+    public static final int TOAST_FLAGS_MASK = 0x1;
+    /** Maximum UTF-8 bytes for a plain-text {@link #SYNC_OP_SHOW_TOAST} title. */
+    public static final int TOAST_TITLE_MAX_BYTES = 256;
+    /** Maximum UTF-8 bytes for a JSON {@link #SYNC_OP_SHOW_TOAST} title. */
+    public static final int TOAST_TITLE_JSON_MAX_BYTES = 1024;
+    /** Maximum UTF-8 bytes for a plain-text {@link #SYNC_OP_SHOW_TOAST} body. */
+    public static final int TOAST_BODY_MAX_BYTES = 512;
+    /** Maximum UTF-8 bytes for a JSON {@link #SYNC_OP_SHOW_TOAST} body. */
+    public static final int TOAST_BODY_JSON_MAX_BYTES = 2048;
+    /** Maximum retained {@code (ownerSlot, id)} {@code SystemToastId} entries in the bounded LRU. */
+    public static final int TOAST_MAX_IDS = 64;
+    /** Maximum simultaneously visible or queued mod toasts (updates to an active token bypass this cap). */
+    public static final int TOAST_MAX_QUEUED = 16;
+    /** Maximum new mod toast additions per rolling {@link #TOAST_RATE_WINDOW_NS} window. */
+    public static final int TOAST_MAX_PER_SECOND = 8;
+    /** Rolling rate-limit window for new mod toast additions (1 second). */
+    public static final long TOAST_RATE_WINDOW_NS = 1_000_000_000L;
     /** {@code InputWrite.movement_set_held} bit 0: move forward. */
     public static final int MOVE_HELD_FORWARD = 1 << 0;
     /** {@code InputWrite.movement_set_held} bit 1: move backward. */
@@ -314,7 +340,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_SET_ITEM_MARKS;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_SHOW_TOAST;
     }
 
     /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */
@@ -344,6 +370,16 @@ public final class ClientMediaCodec {
             && offsetY >= ITEM_MARK_OFFSET_MIN && offsetY <= ITEM_MARK_OFFSET_MAX
             && width >= ITEM_MARK_SIZE_MIN && width <= ITEM_MARK_SIZE_MAX
             && height >= ITEM_MARK_SIZE_MIN && height <= ITEM_MARK_SIZE_MAX;
+    }
+
+    /** Returns the maximum UTF-8 byte length for a {@link #SYNC_OP_SHOW_TOAST} title under {@code flags}. */
+    public static int toastTitleMaxBytes(int flags) {
+        return (flags & TOAST_FLAG_JSON) != 0 ? TOAST_TITLE_JSON_MAX_BYTES : TOAST_TITLE_MAX_BYTES;
+    }
+
+    /** Returns the maximum UTF-8 byte length for a {@link #SYNC_OP_SHOW_TOAST} body under {@code flags}. */
+    public static int toastBodyMaxBytes(int flags) {
+        return (flags & TOAST_FLAG_JSON) != 0 ? TOAST_BODY_JSON_MAX_BYTES : TOAST_BODY_MAX_BYTES;
     }
 
     /** Returns {@code true} when {@code op} is a common/server {@link ClientMediaCodec} sync op. */
