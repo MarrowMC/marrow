@@ -2122,6 +2122,10 @@ pub struct SimState {
     pub custom_tex_ids: Set<u32>
     /// Simulated host-published RGBA8 sprites read by `Gpu.texture_from_sprite`.
     pub host_sprites: Vec<SimHostSprite>
+    /// Optional allowlist of simulated `ResourceManager` texture paths for `Ui.sprite_require` (empty accepts any valid path).
+    pub available_sprites: Set<str>
+    /// Deduplicated texture paths accepted by `Ui.sprite_require` (capped at `SPRITE_REQUIRE_MAX`).
+    pub required_sprites: Vec<str>
     /// Retained non-zero per-mesh custom texture attachments set via `Gpu.mesh_set_texture`.
     pub mesh_textures: Vec<MeshTexBind>
     /// Whether `Gpu.terrain_host_pass` and `Gpu.terrain_region_submit` see an active host terrain pipeline (`false` initially).
@@ -2939,6 +2943,8 @@ pub fn SimState.new() -> SimState {
         current_combat_info: combat_event_info_empty()
         custom_tex_ids: Set.new<u32>()
         host_sprites: Vec.new<SimHostSprite>()
+        available_sprites: Set.new<str>()
+        required_sprites: Vec.new<str>()
         mesh_textures: Vec.new<MeshTexBind>()
         terrain_host_pass_active: false
         clipboard: ""

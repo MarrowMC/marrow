@@ -31,18 +31,44 @@ import net.minecraft.server.packs.resources.ResourceManager;
  * <p>Never reference this class from dedicated-server execution paths.
  */
 final class Mc264HostAssets {
+    private static final int MAX_MOD_SLOTS = 1024;
     private static final Object LOCK = new Object();
     private static Language lastLanguage;
     private static String lastLocaleCode;
     private static boolean localeDirty = true;
-    private static boolean spritesDirty = true;
-    private static boolean spritesPublished;
+    private static volatile boolean spritesDirty = true;
+    private static volatile boolean spritesPublished;
     private static int spriteEpoch;
+    private static int requiredGen;
+    private static final java.util.LinkedHashMap<String, RequiredOwners> REQUIRED_SPRITES =
+        new java.util.LinkedHashMap<>();
+    private static final java.util.HashSet<String> PUBLISHED_REQUIRED = new java.util.HashSet<>();
+
+    private static final class RequiredOwners {
+        final java.util.BitSet localSlots = new java.util.BitSet();
+        final java.util.BitSet remoteSlots = new java.util.BitSet();
+
+        boolean isEmpty() {
+            return localSlots.isEmpty() && remoteSlots.isEmpty();
+        }
+    }
+
+    /** Outcome of {@link #requireSprite(ResourceManager, String, int, boolean)}. */
+    record RequiredSpriteResult(
+        boolean alreadyPublished,
+        byte[] png,
+        int flags,
+        int frameDims,
+        long[] aliases
+    ) {}
+
+    private static final RequiredSpriteResult ALREADY_PUBLISHED =
+        new RequiredSpriteResult(true, null, 0, 0, new long[3]);
 
     private Mc264HostAssets() {
     }
 
-    /** Clears cached publish markers across adapter reset or shutdown. */
+    /** Clears cached publish markers and all {@code Ui.sprite_require} entries across reset/shutdown. */
     static void reset() {
         synchronized (LOCK) {
             lastLanguage = null;
@@ -50,6 +76,287 @@ final class Mc264HostAssets {
             localeDirty = true;
             spritesDirty = true;
             spritesPublished = false;
+            REQUIRED_SPRITES.clear();
+            PUBLISHED_REQUIRED.clear();
+            requiredGen++;
+        }
+        Mc264HudPhases.markSpriteIndexDirty();
+    }
+
+    /** Returns a deterministic snapshot of canonical {@code Ui.sprite_require} identifiers. */
+    static List<String> requiredSpriteIds() {
+        synchronized (LOCK) {
+            if (REQUIRED_SPRITES.isEmpty()) {
+                return List.of();
+            }
+            return List.copyOf(REQUIRED_SPRITES.keySet());
+        }
+    }
+
+    /** Removes {@code slot}'s ownership of required sprites; drops entries with no remaining owners. */
+    static void clearRequiredSpritesForSlot(int slot) {
+        if (slot < 0 || slot >= MAX_MOD_SLOTS) {
+            return;
+        }
+        boolean removed = false;
+        synchronized (LOCK) {
+            var it = REQUIRED_SPRITES.entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                RequiredOwners owners = e.getValue();
+                owners.localSlots.clear(slot);
+                owners.remoteSlots.clear(slot);
+                if (owners.isEmpty()) {
+                    PUBLISHED_REQUIRED.remove(e.getKey());
+                    it.remove();
+                    removed = true;
+                }
+            }
+            if (removed) {
+                requiredGen++;
+                spritesDirty = true;
+            }
+        }
+        if (removed) {
+            Mc264HudPhases.markSpriteIndexDirty();
+        }
+    }
+
+    /** Clears required-sprite entries owned solely by remote server-pushed mods (called on disconnect/restore). */
+    static void clearRemoteRequiredSprites() {
+        boolean removed = false;
+        synchronized (LOCK) {
+            var it = REQUIRED_SPRITES.entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                RequiredOwners owners = e.getValue();
+                owners.remoteSlots.clear();
+                if (owners.isEmpty()) {
+                    PUBLISHED_REQUIRED.remove(e.getKey());
+                    it.remove();
+                    removed = true;
+                }
+            }
+            if (removed) {
+                requiredGen++;
+                spritesDirty = true;
+            }
+        }
+        if (removed) {
+            Mc264HudPhases.markSpriteIndexDirty();
+        }
+    }
+
+    /**
+     * Validates, resolves strictly via {@link ResourceManager#getResource(Identifier)}, checks PNG
+     * {@code IHDR} ({@code 1..=4096}) and raw byte size ({@code <= 4 MiB}), and records
+     * {@code canonicalPath} in the bounded ({@value HostAssetsCodec#SPRITE_REQUIRE_MAX}) required set.
+     * Returns {@code null} when rejected, missing, unreadable, non-PNG, oversized, or at capacity.
+     */
+    static RequiredSpriteResult requireSprite(
+        ResourceManager rm,
+        String canonicalPath,
+        int ownerSlot,
+        boolean remote
+    ) {
+        if (rm == null || ownerSlot < 0 || ownerSlot >= MAX_MOD_SLOTS
+            || !HostAssetsCodec.isValidRequiredSpritePath(canonicalPath)) {
+            return null;
+        }
+        synchronized (LOCK) {
+            RequiredOwners existing = REQUIRED_SPRITES.get(canonicalPath);
+            if (existing == null && REQUIRED_SPRITES.size() >= HostAssetsCodec.SPRITE_REQUIRE_MAX) {
+                return null;
+            }
+            if (existing != null && spritesPublished && !spritesDirty
+                && PUBLISHED_REQUIRED.contains(canonicalPath)) {
+                if (remote) {
+                    existing.remoteSlots.set(ownerSlot);
+                } else {
+                    existing.localSlots.set(ownerSlot);
+                }
+                return ALREADY_PUBLISHED;
+            }
+        }
+        Identifier id = Identifier.tryParse(canonicalPath);
+        if (id == null || !canonicalPath.equals(id.toString())) {
+            return null;
+        }
+        Optional<Resource> opt;
+        try {
+            opt = rm.getResource(id);
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        if (opt == null || opt.isEmpty()) {
+            return null;
+        }
+        Resource res = opt.get();
+        byte[] bytes = readValidatedRequiredPng(res);
+        if (bytes == null) {
+            return null;
+        }
+        int flags = 0;
+        int frameDims = 0;
+        if (HostAssetsCodec.isAnimatedFluidPath(id.getPath())) {
+            flags |= HostAssetsCodec.MSPR_FLAG_FIRST_FRAME;
+        }
+        int animDims = readAnimatedFrameDims(res, bytes);
+        if (animDims != 0) {
+            flags |= HostAssetsCodec.MSPR_FLAG_FIRST_FRAME;
+            frameDims = animDims;
+        }
+        if (isPackOverride(res)) {
+            flags |= HostAssetsCodec.MSPR_FLAG_PACK_OVERRIDE;
+        }
+        List<String> aliasStrs = HostAssetsCodec.aliasesForResource(id.getNamespace(), id.getPath());
+        long[] aliases = new long[3];
+        int ai = 0;
+        for (int i = 0; i < aliasStrs.size() && ai < aliases.length; i++) {
+            long h = com.marrow.hostcore.Xxh64.hash(aliasStrs.get(i));
+            if (h != 0L) {
+                aliases[ai++] = h;
+            }
+        }
+        if (aliases[0] == 0L) {
+            return null;
+        }
+        boolean added = false;
+        synchronized (LOCK) {
+            RequiredOwners owners = REQUIRED_SPRITES.get(canonicalPath);
+            if (owners == null) {
+                if (REQUIRED_SPRITES.size() >= HostAssetsCodec.SPRITE_REQUIRE_MAX) {
+                    return null;
+                }
+                owners = new RequiredOwners();
+                REQUIRED_SPRITES.put(canonicalPath, owners);
+                requiredGen++;
+                spritesDirty = true;
+                added = true;
+            }
+            if (remote) {
+                owners.remoteSlots.set(ownerSlot);
+            } else {
+                owners.localSlots.set(ownerSlot);
+            }
+        }
+        if (added) {
+            Mc264HudPhases.markSpriteIndexDirty();
+        }
+        return new RequiredSpriteResult(false, bytes, flags, frameDims, aliases);
+    }
+
+    /** Handles {@link com.marrow.hostcore.ClientMediaCodec#SYNC_OP_SPRITE_REQUIRE} on the client main thread. */
+    static int handleSyncSpriteRequire(
+        Mc264Adapter ad,
+        Minecraft mc,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        final int hdr = com.marrow.hostcore.ClientMediaCodec.SPRITE_REQUIRE_REQ_HDR_BYTES;
+        final int respLen = com.marrow.hostcore.ClientMediaCodec.SPRITE_REQUIRE_RESP_BYTES;
+        if (ad == null || ad.hostRuntime() == null || ad.hostRuntime().isDedicatedServer()) {
+            return -1;
+        }
+        if (in == null || out == null || inLen <= hdr
+            || inLen > hdr + HostAssetsCodec.SPRITE_REQUIRE_MAX_PATH_BYTES
+            || in.length < inLen || outCap < respLen || out.length < respLen) {
+            return -1;
+        }
+        int ownerSlot = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+        int reqFlags = in[4] & 0xFF;
+        int pad = in[5] & 0xFF;
+        int pathLen = (in[6] & 0xFF) | ((in[7] & 0xFF) << 8);
+        if (ownerSlot < 0 || ownerSlot >= MAX_MOD_SLOTS
+            || (reqFlags & ~com.marrow.hostcore.ClientMediaCodec.SPRITE_REQUIRE_FLAG_REMOTE) != 0
+            || pad != 0 || pathLen != inLen - hdr
+            || !HostAssetsCodec.isValidRequiredSpritePathBytes(in, hdr, pathLen)) {
+            return -1;
+        }
+        java.util.Arrays.fill(out, 0, respLen, (byte) 0);
+        if (mc == null || !mc.isSameThread()) {
+            return respLen;
+        }
+        ResourceManager rm = mc.getResourceManager();
+        if (rm == null) {
+            return respLen;
+        }
+        String path = new String(in, hdr, pathLen, java.nio.charset.StandardCharsets.US_ASCII);
+        boolean remote = (reqFlags & com.marrow.hostcore.ClientMediaCodec.SPRITE_REQUIRE_FLAG_REMOTE) != 0;
+        RequiredSpriteResult res = requireSprite(rm, path, ownerSlot, remote);
+        if (res == null) {
+            return respLen;
+        }
+        if (res.alreadyPublished()) {
+            out[0] = 1;
+            return respLen;
+        }
+        long addr = ad.hostRuntime().stageSpriteRequirePng(res.png());
+        if (addr == 0L) {
+            out[0] = 1;
+            return respLen;
+        }
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(out, 0, respLen)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.put(0, (byte) 2);
+        bb.put(1, (byte) (res.flags() & HostAssetsCodec.MSPR_FLAG_MASK));
+        bb.putInt(4, res.frameDims());
+        bb.putLong(8, addr);
+        bb.putInt(16, res.png().length);
+        bb.putLong(24, res.aliases()[0]);
+        bb.putLong(32, res.aliases()[1]);
+        bb.putLong(40, res.aliases()[2]);
+        return respLen;
+    }
+
+    private static boolean isPackOverride(Resource res) {
+        return res.source() != null
+            && !(res.source() instanceof MarrowPackResources)
+            && !"vanilla".equals(res.sourcePackId());
+    }
+
+    /** Reads a required sprite PNG, rejecting non-PNGs, {@code IHDR} axes outside {@code 1..=4096}, and {@code > 4 MiB}. */
+    static byte[] readValidatedRequiredPng(Resource res) {
+        if (res == null) {
+            return null;
+        }
+        try (InputStream in = res.open()) {
+            if (in == null) {
+                return null;
+            }
+            byte[] hdr = new byte[24];
+            int got = 0;
+            while (got < hdr.length) {
+                int n = in.read(hdr, got, hdr.length - got);
+                if (n < 0) {
+                    return null;
+                }
+                got += n;
+            }
+            long dims = HostAssetsCodec.peekPngDimensions(hdr);
+            int w = (int) (dims >>> 32);
+            int h = (int) dims;
+            if (dims == 0L || w > HostAssetsCodec.SPRITE_REQUIRE_MAX_DIM
+                || h > HostAssetsCodec.SPRITE_REQUIRE_MAX_DIM) {
+                return null;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream(1024);
+            out.write(hdr, 0, hdr.length);
+            byte[] buf = new byte[8192];
+            int total = hdr.length;
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                if (n > HostAssetsCodec.MSPR_MAX_PNG_BYTES - total) {
+                    return null;
+                }
+                out.write(buf, 0, n);
+                total += n;
+            }
+            return out.toByteArray();
+        } catch (IOException | RuntimeException ex) {
+            return null;
         }
     }
 
@@ -58,7 +365,10 @@ final class Mc264HostAssets {
         synchronized (LOCK) {
             localeDirty = true;
             spritesDirty = true;
+            PUBLISHED_REQUIRED.clear();
+            requiredGen++;
         }
+        Mc264HudPhases.markSpriteIndexDirty();
         if (ad != null && ad.styledText() != null) {
             ad.styledText().onResourcesReloaded();
         }
@@ -67,6 +377,14 @@ final class Mc264HostAssets {
 
     /** Lightweight per-client-tick check for initial publish and language-instance changes. */
     static void onClientTick(Mc264Adapter ad, Minecraft mc) {
+        sync(ad, mc, false);
+    }
+
+    /** Lock-free fast path invoked before HUD draws so newly required sprites publish promptly. */
+    static void syncSpritesIfDirty(Mc264Adapter ad, Minecraft mc) {
+        if (!spritesDirty && spritesPublished) {
+            return;
+        }
         sync(ad, mc, false);
     }
 
@@ -87,9 +405,11 @@ final class Mc264HostAssets {
         boolean needLocale;
         boolean needSprites;
         int nextEpoch = 0;
+        int genBefore = 0;
         synchronized (LOCK) {
             needLocale = localeDirty || lang != lastLanguage || !selected.equals(lastLocaleCode);
             needSprites = spritesDirty || !spritesPublished;
+            genBefore = requiredGen;
             if (needSprites) {
                 spriteEpoch++;
                 if (spriteEpoch == 0) {
@@ -108,10 +428,15 @@ final class Mc264HostAssets {
             }
         }
         if (needSprites) {
-            if (publishClientSprites(rt, mc, nextEpoch)) {
+            java.util.HashSet<String> publishedReq = new java.util.HashSet<>();
+            if (publishClientSprites(rt, mc, nextEpoch, publishedReq)) {
                 synchronized (LOCK) {
-                    spritesDirty = false;
+                    PUBLISHED_REQUIRED.clear();
+                    PUBLISHED_REQUIRED.addAll(publishedReq);
                     spritesPublished = true;
+                    if (requiredGen == genBefore) {
+                        spritesDirty = false;
+                    }
                 }
             }
         }
@@ -189,11 +514,29 @@ final class Mc264HostAssets {
         return rt.publishHostLocaleRegion(mlc2);
     }
 
-    private static boolean publishClientSprites(HostCoreRuntime rt, Minecraft mc, int epoch) {
+    private static boolean publishClientSprites(
+        HostCoreRuntime rt,
+        Minecraft mc,
+        int epoch,
+        java.util.Set<String> publishedReqOut
+    ) {
         ResourceManager rm = mc.getResourceManager();
         if (rm == null) {
             return false;
         }
+        byte[] mspr = buildClientSpritesBundle(rt, rm, rt.fluidDefs(), epoch, publishedReqOut);
+        Mc264HudPhases.markSpriteIndexDirty();
+        return rt.publishHostSpritesRegion(mspr);
+    }
+
+    /** Builds an {@code MSPR} v1 bundle from {@code rm}, including all active {@code Ui.sprite_require} entries. */
+    static byte[] buildClientSpritesBundle(
+        HostCoreRuntime rt,
+        ResourceManager rm,
+        McntDefs.FluidDef[] fluidDefs,
+        int epoch,
+        java.util.Set<String> publishedReqOut
+    ) {
         HostAssetsCodec.SpriteBundleBuilder builder =
             new HostAssetsCodec.SpriteBundleBuilder(epoch, HostAssetsCodec.MSPR_MAX_BYTES);
         int[] skippedOversize = new int[1];
@@ -206,13 +549,15 @@ final class Mc264HostAssets {
             rm.listResources("textures/block", id -> HostAssetsCodec.isAnimatedFluidPath(id.getPath())));
         // Priority 2b: explicit MFLX still_tex/flow_tex sprites with custom names (first frame).
         appendResources(rt, builder, skippedOversize,
-            collectMflxFluidSprites(rt.fluidDefs(), rm), HostAssetsCodec.MSPR_FLAG_FIRST_FRAME);
+            collectMflxFluidSprites(fluidDefs, rm), HostAssetsCodec.MSPR_FLAG_FIRST_FRAME);
         // Priority 3: dedicated fluid textures across all namespaces.
         appendResources(rt, builder, skippedOversize,
             rm.listResources("textures/fluid", id -> id.getPath().endsWith(".png")));
         // Priority 3b: mob effect icons across all namespaces (aliased as <ns>:mob_effect/<name>).
         appendResources(rt, builder, skippedOversize,
             rm.listResources("textures/mob_effect", id -> id.getPath().endsWith(".png")));
+        // Priority 3c: textures explicitly requested via Ui.sprite_require (before large GUI sheets).
+        appendRequiredSprites(builder, skippedOversize, rm, requiredSpriteIds(), publishedReqOut);
         // Priority 4: remaining vanilla GUI sheets (excluding large title panorama backdrops).
         appendResources(rt, builder, skippedOversize,
             rm.listResources("textures/gui", id ->
@@ -222,14 +567,72 @@ final class Mc264HostAssets {
                     && !id.getPath().startsWith("textures/gui/title/background/")));
 
         int totalSkipped = builder.skippedOverBudget() + skippedOversize[0];
-        if (totalSkipped > 0) {
+        if (totalSkipped > 0 && rt != null) {
             rt.diagnostics().warn(
                 "HOST_SPRITES_BUDGET",
                 "Skipped " + totalSkipped + " oversized host sprite PNG(s) while building MSPR epoch=" + epoch
             );
         }
-        Mc264HudPhases.markSpriteIndexDirty();
-        return rt.publishHostSpritesRegion(builder.build());
+        return builder.build();
+    }
+
+    private static void appendRequiredSprites(
+        HostAssetsCodec.SpriteBundleBuilder builder,
+        int[] skippedOversize,
+        ResourceManager rm,
+        List<String> required,
+        java.util.Set<String> publishedReqOut
+    ) {
+        if (required == null || required.isEmpty() || rm == null) {
+            return;
+        }
+        ArrayList<String> ordered = new ArrayList<>(required);
+        ordered.sort(String::compareTo);
+        for (String raw : ordered) {
+            if (!HostAssetsCodec.isValidRequiredSpritePath(raw)) {
+                continue;
+            }
+            Identifier id = Identifier.tryParse(raw);
+            if (id == null) {
+                continue;
+            }
+            Optional<Resource> opt;
+            try {
+                opt = rm.getResource(id);
+            } catch (RuntimeException ex) {
+                continue;
+            }
+            if (opt == null || opt.isEmpty()) {
+                continue;
+            }
+            Resource res = opt.get();
+            byte[] bytes = readValidatedRequiredPng(res);
+            if (bytes == null) {
+                skippedOversize[0]++;
+                continue;
+            }
+            int flags = 0;
+            int frameW = 0;
+            int frameH = 0;
+            if (HostAssetsCodec.isAnimatedFluidPath(id.getPath())) {
+                flags |= HostAssetsCodec.MSPR_FLAG_FIRST_FRAME;
+            }
+            int animDims = readAnimatedFrameDims(res, bytes);
+            if (animDims != 0) {
+                flags |= HostAssetsCodec.MSPR_FLAG_FIRST_FRAME;
+                frameW = animDims & 0xFFFF;
+                frameH = (animDims >>> 16) & 0xFFFF;
+            }
+            if (isPackOverride(res)) {
+                flags |= HostAssetsCodec.MSPR_FLAG_PACK_OVERRIDE;
+            }
+            int beforeSkip = builder.skippedOverBudget();
+            boolean added = builder.add(id.getNamespace(), id.getPath(), bytes, flags, frameW, frameH);
+            if (publishedReqOut != null && (added || builder.skippedOverBudget() == beforeSkip)) {
+                // Already present from a higher-priority folder also counts as published.
+                publishedReqOut.add(raw);
+            }
+        }
     }
 
     /** Collects non-empty {@code MFLX} {@code still_tex}/{@code flow_tex} sprite IDs as {@code ns:textures/...png}. */
@@ -316,7 +719,7 @@ final class Mc264HostAssets {
             try (InputStream in = res.open()) {
                 bytes = readBounded(in, HostAssetsCodec.MSPR_MAX_PNG_BYTES);
             } catch (IOException | RuntimeException ex) {
-                rt.diagnostics().warn(
+                if (rt != null) rt.diagnostics().warn(
                     "HOST_SPRITE_READ",
                     "Skipped unreadable sprite " + id + " from " + res.sourcePackId() + ": " + ex
                 );
@@ -342,7 +745,7 @@ final class Mc264HostAssets {
                 frameW = animDims & 0xFFFF;
                 frameH = (animDims >>> 16) & 0xFFFF;
             }
-            if (!(res.source() instanceof MarrowPackResources) && !"vanilla".equals(res.sourcePackId())) {
+            if (isPackOverride(res)) {
                 flags |= HostAssetsCodec.MSPR_FLAG_PACK_OVERRIDE;
             }
             builder.add(id.getNamespace(), path, bytes, flags, frameW, frameH);

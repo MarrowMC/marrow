@@ -58,6 +58,13 @@ public final class HostAssetsCodec {
     /** Bitmask of all defined {@code MSPR} v1 entry flags. */
     public static final int MSPR_FLAG_MASK = MSPR_FLAG_FIRST_FRAME | MSPR_FLAG_PACK_OVERRIDE;
 
+    /** Maximum distinct texture paths retained concurrently via {@code Ui.sprite_require}. */
+    public static final int SPRITE_REQUIRE_MAX = 512;
+    /** Maximum ASCII byte length of a {@code Ui.sprite_require} {@code ns:textures/...png} identifier. */
+    public static final int SPRITE_REQUIRE_MAX_PATH_BYTES = 256;
+    /** Maximum PNG {@code IHDR} width or height (in pixels) accepted by {@code Ui.sprite_require}. */
+    public static final int SPRITE_REQUIRE_MAX_DIM = 4096;
+
     private static final String GUI_SPRITES_PREFIX = "textures/gui/sprites/";
     private static final String BLOCK_TEX_PREFIX = "textures/block/";
     private static final String FLUID_TEX_PREFIX = "textures/fluid/";
@@ -245,6 +252,90 @@ public final class HostAssetsCodec {
             }
         }
         return List.of(full, asset);
+    }
+
+    private static boolean isValidNamespaceByte(byte b) {
+        return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.';
+    }
+
+    /**
+     * Validates a {@code Ui.sprite_require} identifier byte slice ({@code <ns>:textures/<rel>.png},
+     * {@code 1..=256} lowercase ASCII bytes, valid Minecraft {@code Identifier} characters only,
+     * non-empty filename stem, no {@code ..}, {@code //}, {@code \}, NUL, control characters, or
+     * {@code .} path segments, and namespace not {@code .}). Mirrors
+     * {@code marrow.sprite_require_path_bytes_valid}.
+     */
+    public static boolean isValidRequiredSpritePathBytes(byte[] raw, int off, int len) {
+        if (raw == null || off < 0 || len < 16 || len > SPRITE_REQUIRE_MAX_PATH_BYTES || off > raw.length - len) {
+            return false;
+        }
+        int end = off + len;
+        int colon = -1;
+        for (int i = off; i < end; i++) {
+            byte b = raw[i];
+            if (b == ':') {
+                if (colon >= 0) {
+                    return false;
+                }
+                colon = i;
+            } else if (colon < 0) {
+                if (!isValidNamespaceByte(b)) {
+                    return false;
+                }
+            } else if (!isValidNamespaceByte(b) && b != '/') {
+                return false;
+            }
+            if (b == '.' && i + 1 < end && raw[i + 1] == '.') {
+                return false;
+            }
+        }
+        if (colon <= off) {
+            return false;
+        }
+        if (colon - off == 1 && raw[off] == '.') {
+            return false;
+        }
+        int pstart = colon + 1;
+        int plen = end - pstart;
+        if (plen < 14) {
+            return false;
+        }
+        if (raw[pstart] != 't' || raw[pstart + 1] != 'e' || raw[pstart + 2] != 'x'
+            || raw[pstart + 3] != 't' || raw[pstart + 4] != 'u' || raw[pstart + 5] != 'r'
+            || raw[pstart + 6] != 'e' || raw[pstart + 7] != 's' || raw[pstart + 8] != '/') {
+            return false;
+        }
+        if (raw[end - 4] != '.' || raw[end - 3] != 'p' || raw[end - 2] != 'n' || raw[end - 1] != 'g') {
+            return false;
+        }
+        if (raw[end - 5] == '/') {
+            return false;
+        }
+        int segStart = pstart;
+        for (int j = pstart; j <= end; j++) {
+            if (j == end || raw[j] == '/') {
+                int slen = j - segStart;
+                if (slen == 0 || (slen == 1 && raw[segStart] == '.')) {
+                    return false;
+                }
+                segStart = j + 1;
+            }
+        }
+        return true;
+    }
+
+    /** String overload of {@link #isValidRequiredSpritePathBytes(byte[], int, int)}. */
+    public static boolean isValidRequiredSpritePath(String path) {
+        if (path == null || path.length() < 16 || path.length() > SPRITE_REQUIRE_MAX_PATH_BYTES) {
+            return false;
+        }
+        for (int i = 0; i < path.length(); i++) {
+            if (path.charAt(i) > 0x7F) {
+                return false;
+            }
+        }
+        byte[] bytes = path.getBytes(StandardCharsets.US_ASCII);
+        return isValidRequiredSpritePathBytes(bytes, 0, bytes.length);
     }
 
     /** Returns {@code true} for fluid still/flow strip texture paths that should crop to frame 0. */

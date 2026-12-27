@@ -48,6 +48,21 @@ pub const RT_HOST_SPRITE_MAX_DECODE_DIM: u32 = 16384u32
 /// (`GPU_TEX_MAX_DIM * GPU_TEX_MAX_DIM`, 16 MiB RGBA8).
 pub const RT_HOST_SPRITE_MAX_DECODE_PIXELS: u64 = 4_194_304u64
 
+/// One PNG staged synchronously by `Ui.sprite_require` (`SYNC_OP_SPRITE_REQUIRE`) for immediate
+/// same-call lookup until the next `MSPR` bundle publish supersedes it.
+pub struct PendingHostSprite {
+    /// Up to 3 `xxh64(alias, 0)` keys from `HostAssetsCodec.aliasesForResource` (`0` = unused).
+    pub aliases: [u64; 3]
+    /// `RT_MSPR_FLAG_*` bitmask.
+    pub flags: u32
+    /// Packed `frame_w | (frame_h << 16)` when animated, or `0`.
+    pub frame_dims: u32
+    /// `true` when requested only by remote server-pushed mods (dropped on disconnect).
+    pub remote: bool
+    /// Validated raw PNG bytes (`24..=UI_LAZY_SPRITE_MAX_PNG_BYTES`).
+    pub png: Vec<u8>
+}
+
 /// Owned runtime copy of the host-published active localization table and UI sprite PNG bundle.
 pub struct HostAssetsState {
     /// Validated `MLC2` v2 bytes, or empty when unpublished.
@@ -62,6 +77,10 @@ pub struct HostAssetsState {
     pub sprites_epoch: u32
     /// `true` once at least one sprite from the current `sprites_raw` was queued into `UiContext`.
     pub sprites_used: bool
+    /// Sprites staged synchronously by `Ui.sprite_require` before the next `MSPR` publish.
+    pub pending_required: Vec<PendingHostSprite>
+    /// Total raw PNG byte size across `pending_required` (bounded by `RT_MSPR_MAX_BYTES`).
+    pub pending_required_bytes: u64
 }
 
 /// Returns an empty `HostAssetsState`.
@@ -73,6 +92,8 @@ pub fn rt_host_assets_state_new() -> HostAssetsState {
         sprites_raw: Vec.new<u8>()
         sprites_epoch: 0u32
         sprites_used: false
+        pending_required: Vec.new<PendingHostSprite>()
+        pending_required_bytes: 0u64
     }
 }
 
@@ -87,12 +108,127 @@ priv fn rt_host_assets_clear_sprites(mut st: HostAssetsState) -> bool {
     st.sprites_raw = Vec.new<u8>()
     st.sprites_epoch = 0u32
     st.sprites_used = false
+    st.pending_required = Vec.new<PendingHostSprite>()
+    st.pending_required_bytes = 0u64
     was_used
+}
+
+/// Drops staged `Ui.sprite_require` PNGs requested solely by remote server-pushed mods.
+pub fn rt_host_assets_clear_remote_pending(mut st: HostAssetsState) {
+    if st.pending_required.is_empty() {
+        return
+    }
+    let old: Vec<PendingHostSprite> = std.mem.replace<Vec<PendingHostSprite>>(
+        mut st.pending_required,
+        Vec.new<PendingHostSprite>(),
+    )
+    let keep: Vec<PendingHostSprite> = Vec.new<PendingHostSprite>()
+    let kept_bytes: u64 = 0u64
+    let i: u64 = 0u64
+    while i < old.len() {
+        if !old[i].remote {
+            let png: Vec<u8> = std.mem.replace<Vec<u8>>(mut old[i].png, Vec.new<u8>())
+            kept_bytes += png.len()
+            keep.push(PendingHostSprite {
+                aliases: old[i].aliases
+                flags: old[i].flags
+                frame_dims: old[i].frame_dims
+                remote: false
+                png: move png
+            })
+        }
+        i += 1u64
+    }
+    st.pending_required = move keep
+    st.pending_required_bytes = kept_bytes
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_host_pending_lookup(st: HostAssetsState, key_hash: u64) -> Option<u64> {
+    if key_hash == 0u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < st.pending_required.len() {
+        let al: [u64; 3] = st.pending_required[i].aliases
+        if al[0u64] == key_hash || al[1u64] == key_hash || al[2u64] == key_hash {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn rt_host_assets_put_pending(
+    mut st: HostAssetsState,
+    aliases: [u64; 3],
+    flags: u32,
+    frame_dims: u32,
+    remote: bool,
+    move png: Vec<u8>,
+) -> bool {
+    let plen: u64 = png.len()
+    if aliases[0u64] == 0u64 || plen < 24u64 || plen > UI_LAZY_SPRITE_MAX_PNG_BYTES {
+        return false
+    }
+    if (flags & (~RT_MSPR_FLAG_MASK)) != 0u32 {
+        return false
+    }
+    if frame_dims != 0u32 {
+        let fw: u32 = frame_dims & 0xFFFFu32
+        let fh: u32 = frame_dims >> 16u32
+        if (flags & RT_MSPR_FLAG_FIRST_FRAME) == 0u32 || fw == 0u32 || fh == 0u32 {
+            return false
+        }
+    }
+    let .Some((pw, ph)) = png_peek_ihdr_dims(png.view_of()) else {
+        return false
+    }
+    if pw == 0u32 || ph == 0u32 || pw > marrow.SPRITE_REQUIRE_MAX_DIM || ph > marrow.SPRITE_REQUIRE_MAX_DIM {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.pending_required.len() {
+        if st.pending_required[i].aliases[0u64] == aliases[0u64] {
+            let old_len: u64 = st.pending_required[i].png.len()
+            let base: u64 = if st.pending_required_bytes >= old_len { st.pending_required_bytes - old_len } else { 0u64 }
+            if plen > RT_MSPR_MAX_BYTES - base {
+                return false
+            }
+            let keep_remote: bool = st.pending_required[i].remote && remote
+            st.pending_required[i] = PendingHostSprite {
+                aliases
+                flags
+                frame_dims
+                remote: keep_remote
+                png: move png
+            }
+            st.pending_required_bytes = base + plen
+            return true
+        }
+        i += 1u64
+    }
+    if st.pending_required.len() >= marrow.SPRITE_REQUIRE_MAX.to_u64()
+        || st.pending_required_bytes > RT_MSPR_MAX_BYTES
+        || plen > RT_MSPR_MAX_BYTES - st.pending_required_bytes
+    {
+        return false
+    }
+    st.pending_required.push(PendingHostSprite {
+        aliases
+        flags
+        frame_dims
+        remote
+        png: move png
+    })
+    st.pending_required_bytes += plen
+    true
 }
 
 priv fn rt_host_assets_reset_shutdown(mut b: HostBridge) {
     rt_host_assets_clear_locale(mut b.host_assets)
     let _u: bool = rt_host_assets_clear_sprites(mut b.host_assets)
+    b.sim.required_sprites.clear()
 }
 
 /// Validates and installs a host-published `MLC2` v2 localization buffer.
@@ -443,6 +579,8 @@ priv fn rt_apply_host_sprites_region(val: str) -> bool needs { sys.SysC, RtC } {
         b_sl[0u64].host_assets.sprites_raw = move raw_buf
         b_sl[0u64].host_assets.sprites_epoch = epoch
         b_sl[0u64].host_assets.sprites_used = false
+        b_sl[0u64].host_assets.pending_required = Vec.new<PendingHostSprite>()
+        b_sl[0u64].host_assets.pending_required_bytes = 0u64
         rt_box_put<HostBridge>(bh, move b_bx)
     }
     rt_host_sprites_invalidate_ui(full_reset)
@@ -458,6 +596,8 @@ priv fn rt_host_sprite_is_first_frame(bh: u64, sprite_key: u64) -> bool needs { 
     let raw: [u8] = b_sl[0u64].host_assets.sprites_raw.view_of()
     let yes: bool = if rt_host_sprites_lookup(raw, sprite_key) is .Some((_off, _dlen, fl)) {
         (fl & RT_MSPR_FLAG_FIRST_FRAME) != 0u32
+    } else if rt_host_pending_lookup(b_sl[0u64].host_assets, sprite_key) is .Some(pi) {
+        (b_sl[0u64].host_assets.pending_required[pi].flags & RT_MSPR_FLAG_FIRST_FRAME) != 0u32
     } else {
         false
     }
@@ -489,6 +629,17 @@ priv fn rt_try_load_host_ui_sprite(
                 png_buf = std.bytes.Bytes.into_vec(move copy)
                 flags = fl
                 frame_dims = fd
+                matched = true
+            }
+        } else if rt_host_pending_lookup(b_sl[0u64].host_assets, sprite_key) is .Some(pi) {
+            let fl: u32 = b_sl[0u64].host_assets.pending_required[pi].flags
+            if !override_only || (fl & RT_MSPR_FLAG_PACK_OVERRIDE) != 0u32 {
+                let pslice: [u8] = b_sl[0u64].host_assets.pending_required[pi].png.view_of()
+                let copy: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pslice.len())
+                copy.push_bytes(pslice)
+                png_buf = std.bytes.Bytes.into_vec(move copy)
+                flags = fl
+                frame_dims = b_sl[0u64].host_assets.pending_required[pi].frame_dims
                 matched = true
             }
         }
@@ -578,8 +729,18 @@ pub fn rt_svc_dispatch_gpu_tex_from_sprite(
             && b_sl[0u64].sim.next_tex_id != 0u32
         {
             let raw: [u8] = b_sl[0u64].host_assets.sprites_raw.view_of()
-            if rt_host_sprites_lookup_ex(raw, sprite_key) is .Some((off, dlen, fl, fd)) {
-                let slice: [u8] = raw[off..(off + dlen)]
+            let found_opt: Option<([u8], u32, u32)> = if rt_host_sprites_lookup_ex(raw, sprite_key) is .Some((off, dlen, fl, fd)) {
+                .Some((raw[off..(off + dlen)], fl, fd))
+            } else if rt_host_pending_lookup(b_sl[0u64].host_assets, sprite_key) is .Some(pi) {
+                .Some((
+                    b_sl[0u64].host_assets.pending_required[pi].png.view_of(),
+                    b_sl[0u64].host_assets.pending_required[pi].flags,
+                    b_sl[0u64].host_assets.pending_required[pi].frame_dims,
+                ))
+            } else {
+                .None
+            }
+            if found_opt is .Some((slice, fl, fd)) {
                 if png_peek_ihdr_dims(slice) is .Some((pw, ph)) {
                     if pw <= RT_HOST_SPRITE_MAX_DECODE_DIM
                         && ph <= RT_HOST_SPRITE_MAX_DECODE_DIM
@@ -587,7 +748,7 @@ pub fn rt_svc_dispatch_gpu_tex_from_sprite(
                     {
                         if rt_host_sprite_frame_dims(pw, ph, fl, fd) is .Some((fw, fh)) {
                             if marrow.tex_upload_rgba8_byte_len(fw, fh).is_some() {
-                                let copy: std.bytes.Bytes = std.bytes.Bytes.with_capacity(dlen)
+                                let copy: std.bytes.Bytes = std.bytes.Bytes.with_capacity(slice.len())
                                 copy.push_bytes(slice)
                                 png_buf = std.bytes.Bytes.into_vec(move copy)
                                 sp_flags = fl

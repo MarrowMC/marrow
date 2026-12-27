@@ -1372,6 +1372,7 @@ pub shareable service Ui {
     fn r#region(id: str, r: Rect, exclude_hud: bool)
     /// Draws a sub-rectangle `src` of atlas sprite `sprite_key` into `dst` tinted by `tint`.
     /// Returns `false` if the sprite is absent; emits no quads when alpha is zero.
+    /// Call `Ui.sprite_require` first for `minecraft` textures outside the default GUI, fluid, and effect folders.
     fn sprite(sprite_key: u64, src: Rect, dst: Rect, tint: u32) -> bool
     /// Draws a pixel-snapped 9-slice sprite `sprite_id` into `r` at `scale` with `tint`.
     fn nine_slice(sprite_id: u32, r: Rect, scale: f32, tile_center: bool, tint: u32)
@@ -1761,6 +1762,33 @@ pub shareable service Ui {
     /// Fails with `SVC_ERR_BAD_ARG` when `transform` sets bits outside `SPRITE_TRANSFORM_MASK`.
     /// Works in both `HOOK_HUD_2D` (`ui48`) and `HOOK_HUD_PHASE` (`GuiGraphicsExtractor`).
     fn sprite_ex(sprite_key: u64, src: Rect, dst: Rect, tint: u32, transform: u8) -> bool
+    /// Registers a `ResourceManager` PNG texture (such as
+    /// `"minecraft:textures/entity/experience/experience_orb.png"`) for on-demand indexing so
+    /// `Ui.sprite`, `Ui.sprite_ex` (in both `HOOK_HUD_2D` and `HOOK_HUD_PHASE`), and
+    /// `Gpu.texture_from_sprite` can draw `minecraft` textures outside the default `textures/gui`,
+    /// fluid, and `textures/mob_effect` folders.
+    ///
+    /// `path` must be a lowercase ASCII `Identifier` of the form `<ns>:textures/<rel>.png`
+    /// (`1..=SPRITE_REQUIRE_MAX_PATH_BYTES` = `256` bytes, non-empty filename stem, no `..`, `//`,
+    /// `\`, NUL, control characters, or `.` segments; see `sprite_require_path_valid`). The host
+    /// resolves `path` strictly through `ResourceManager.getResource`, checks the PNG `IHDR`
+    /// (`1..=SPRITE_REQUIRE_MAX_DIM` = `4096` per axis, raw PNG `<= 4 MiB`), and indexes it under
+    /// the same `xxh64(alias, 0)` keys as `rebuildSpriteIndex`: always `<ns>:<path>` and
+    /// `assets/<ns>/<path>`, plus the existing short alias for `textures/gui/sprites/`,
+    /// `textures/block/`, `textures/fluid/`, and `textures/mob_effect/`. For textures outside those
+    /// four folders, pass `std.hash.xxh64("<ns>:textures/...png", 0u64)` (or the `assets/` form).
+    /// Note that `HOOK_HUD_2D` and `Gpu.texture_from_sprite` keep their `2048` per-axis frame limit.
+    ///
+    /// Safe to call in `.Init` or any client-main-thread hook; on success the texture is usable
+    /// immediately on the same call and is re-resolved automatically on every resource-pack reload
+    /// (up to `SPRITE_REQUIRE_MAX` = `512` distinct paths, deduplicated). Tracked per mod slot
+    /// (cleared on disable, quarantine, or unload); entries requested only by remote server-pushed
+    /// mods are cleared on disconnect and baseline pack restore, and all entries are cleared on
+    /// client close or uninstall. Returns `false` when `path` is invalid, missing, not a valid PNG,
+    /// oversized, the `512`-path cap is full, called off the client thread, or suppressed during
+    /// non-live simulation. Client-only (`.Hud`): denied with `SVC_ERR_DENIED` on `.Server` hooks
+    /// and dedicated servers.
+    fn sprite_require(path: str) -> bool
     /// Returns the active `HudPhaseContext` while executing inside `HOOK_HUD_PHASE`, or `.None`
     /// outside it. Denied on `.Server` hooks with `SVC_ERR_DENIED`.
     fn hud_phase_context() -> Option<HudPhaseContext>
@@ -3139,8 +3167,9 @@ pub shareable service Gpu {
     fn texture_upload_rgba8(_width: u32, _height: u32, _rgba: [u8], _flags: u32) -> u32
     /// Creates a custom RGBA8 2D GPU texture from a host-published sprite (`sprite_key` is the
     /// same `xxh64(id, 0)` key accepted by `Ui.sprite`, such as `minecraft:hud/heart/full`,
-    /// `minecraft:mob_effect/speed`, or `minecraft:textures/gui/sprites/hud/heart/full.png`),
-    /// honoring the active resource pack, and returns its 1-based handle.
+    /// `minecraft:mob_effect/speed`, `minecraft:textures/gui/sprites/hud/heart/full.png`, or any
+    /// texture registered via `Ui.sprite_require`), honoring the active resource pack, and returns
+    /// its 1-based handle.
     ///
     /// Animated sprites (fluid strips and sprites with `.png.mcmeta` `animation` metadata) upload
     /// static frame 0 (the top-left frame using the sprite's resolved frame size, or `w x w` for

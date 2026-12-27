@@ -1510,6 +1510,8 @@ public final class HostCoreRuntime {
     private final RetainedRegion registryIdsDynamicRegion = new RetainedRegion(CFG_REGISTRY_IDS_DYNAMIC_REGION, "REGISTRY_IDS_DYNAMIC");
     private final RetainedRegion hostLocaleRegion = new RetainedRegion(CFG_HOST_LOCALE_REGION, "HOST_LOCALE");
     private final RetainedRegion hostSpritesRegion = new RetainedRegion(CFG_HOST_SPRITES_REGION, "HOST_SPRITES");
+    private final Object spriteRequireLock = new Object();
+    private OffHeapRegion spriteRequireScratch;
     private final RetainedRegion keybindsRegion = new RetainedRegion(CFG_KEYBINDS_REGION, "KEYBINDS");
     private final RetainedRegion renderedSectionsRegion = new RetainedRegion(CFG_RENDERED_SECTIONS_REGION, "RENDERED_SECTIONS");
     private final ComponentInternBridge.DeltaSink componentDeltaSink =
@@ -7890,6 +7892,7 @@ public final class HostCoreRuntime {
         registryIdsDynamicRegion.clearOnShutdown();
         hostLocaleRegion.clearOnShutdown();
         hostSpritesRegion.clearOnShutdown();
+        clearSpriteRequireScratchOnShutdown();
         keybindsRegion.clearOnShutdown();
         screenEventRegion.clearOnShutdown();
         modUpdatesRegion.clearOnShutdown();
@@ -20843,6 +20846,49 @@ public final class HostCoreRuntime {
     /** Returns {@code true} while a host sprite ({@code MSPR}) region is retained. */
     public boolean hasHostSpritesRegion() {
         return hostSpritesRegion.current() != null;
+    }
+
+    /**
+     * Copies one validated {@code Ui.sprite_require} PNG into a single reusable off-heap scratch
+     * region so the synchronous {@code SYNC_OP_SPRITE_REQUIRE} caller on the client thread can copy
+     * it immediately without re-entering {@code setConfig} or rebuilding the full {@code MSPR}.
+     * Returns the off-heap address, or {@code 0L} on dedicated servers, after shutdown, or on error.
+     */
+    public long stageSpriteRequirePng(byte[] png) {
+        if (shutdownDone || dedicatedServer || png == null || png.length < 24
+            || png.length > HostAssetsCodec.MSPR_MAX_PNG_BYTES
+            || backend == null || !backend.isBound()) {
+            return 0L;
+        }
+        synchronized (spriteRequireLock) {
+            if (shutdownDone) {
+                return 0L;
+            }
+            OffHeapRegion cur = this.spriteRequireScratch;
+            if (cur == null || cur.byteSize() < png.length) {
+                int cap = Math.min(HostAssetsCodec.MSPR_MAX_PNG_BYTES, Math.max(4096, png.length));
+                long align = Math.max(64L, HostAbi.ALIGNMENT);
+                OffHeapRegion next = backend.allocAligned(cap, align);
+                if (next == null || next.address() == 0L || next.byteSize() < png.length) {
+                    retireOffHeapRegion(next, "SPRITE_REQ_RETIRE_FAIL");
+                    return 0L;
+                }
+                retireOffHeapRegion(cur, "SPRITE_REQ_RETIRE_FAIL");
+                this.spriteRequireScratch = next;
+                cur = next;
+            }
+            cur.putBytes(0L, png, 0, png.length);
+            backend.releaseFence();
+            return cur.address();
+        }
+    }
+
+    private void clearSpriteRequireScratchOnShutdown() {
+        synchronized (spriteRequireLock) {
+            OffHeapRegion cur = this.spriteRequireScratch;
+            this.spriteRequireScratch = null;
+            retireOffHeapRegion(cur, "SPRITE_REQ_RETIRE_FAIL");
+        }
     }
 
     OffHeapRegion registryIdsStaticRegionForTest() {

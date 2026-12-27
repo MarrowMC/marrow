@@ -10032,6 +10032,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.tooltipBridge.reset();
         }
         Mc264DebugScreen.onDisconnect();
+        Mc264HostAssets.clearRemoteRequiredSprites();
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
@@ -10649,6 +10650,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.tooltipBridge.reset();
         }
         Mc264DebugScreen.onDisconnect();
+        Mc264HostAssets.clearRemoteRequiredSprites();
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;

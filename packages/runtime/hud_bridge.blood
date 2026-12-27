@@ -288,6 +288,7 @@ pub fn rt_hud_clear_local(mut b: HostBridge) {
     b.sim.title_state = .None
     b.sim.menu_selected_offer = .None
     rt_hud_clear_crosshair_offsets(mut b)
+    rt_host_assets_clear_remote_pending(mut b.host_assets)
     let i: u64 = 0u64
     while i < b.sim.client_texts.len() {
         if b.sim.client_texts[i].source >= marrow.SIM_TEXT_SCOREBOARD { b.sim.client_texts[i].runs.clear() }

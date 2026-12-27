@@ -688,6 +688,101 @@ pub fn decode_ui_crosshair_offset_req(src: [u8]) -> Option<(f32, f32)> {
     .Some((cdx, cdy))
 }
 
+/// Maximum number of distinct texture paths retained concurrently via `Ui.sprite_require`.
+pub const SPRITE_REQUIRE_MAX: u32 = 512u32
+/// Maximum ASCII byte length of a `Ui.sprite_require` `ns:textures/...png` identifier.
+pub const SPRITE_REQUIRE_MAX_PATH_BYTES: u64 = 256u64
+/// Maximum PNG `IHDR` width or height (in pixels) accepted by `Ui.sprite_require`.
+pub const SPRITE_REQUIRE_MAX_DIM: u32 = 4096u32
+
+@budget(max_heap_allocs: 0)
+priv fn sr_is_ns_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+}
+
+/// Returns `true` when `raw` is a valid lowercase ASCII `Ui.sprite_require` identifier:
+/// `<ns>:textures/<rel>.png`, `1..=SPRITE_REQUIRE_MAX_PATH_BYTES` bytes, valid Minecraft
+/// `Identifier` characters only, non-empty filename stem, and no `..`, `//`, `\`, NUL,
+/// control characters, or `.` path segments (and namespace not `.`).
+@budget(max_heap_allocs: 0)
+pub fn sprite_require_path_bytes_valid(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    // Shortest valid string is "a:textures/b.png" (16 bytes).
+    if n < 16u64 || n > SPRITE_REQUIRE_MAX_PATH_BYTES {
+        return false
+    }
+    let colon: u64 = n
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw[i]
+        if b == ':' {
+            if colon != n {
+                return false
+            }
+            colon = i
+        } else if colon == n {
+            if !sr_is_ns_byte(b) {
+                return false
+            }
+        } else if !sr_is_ns_byte(b) && b != '/' {
+            return false
+        }
+        if b == '.' && i + 1u64 < n && raw[i + 1u64] == '.' {
+            return false
+        }
+        i += 1u64
+    }
+    if colon == 0u64 || colon == n {
+        return false
+    }
+    if colon == 1u64 && raw[0u64] == '.' {
+        return false
+    }
+    let pstart: u64 = colon + 1u64
+    let plen: u64 = n - pstart
+    // "textures/" (9) + at least 1 stem byte + ".png" (4) = 14.
+    if plen < 14u64 {
+        return false
+    }
+    let prefix: [u8] = "textures/"
+    let k: u64 = 0u64
+    while k < 9u64 {
+        if raw[pstart + k] != prefix[k] {
+            return false
+        }
+        k += 1u64
+    }
+    if raw[n - 4u64] != '.' || raw[n - 3u64] != 'p' || raw[n - 2u64] != 'n' || raw[n - 1u64] != 'g' {
+        return false
+    }
+    if raw[n - 5u64] == '/' {
+        return false
+    }
+    let seg_start: u64 = pstart
+    let j: u64 = pstart
+    while j <= n {
+        if j == n || raw[j] == '/' {
+            let slen: u64 = j - seg_start
+            if slen == 0u64 {
+                return false
+            }
+            if slen == 1u64 && raw[seg_start] == '.' {
+                return false
+            }
+            seg_start = j + 1u64
+        }
+        j += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `path` passes `sprite_require_path_bytes_valid`.
+@budget(max_heap_allocs: 0)
+pub fn sprite_require_path_valid(path: str) -> bool {
+    let raw: [u8] = path
+    sprite_require_path_bytes_valid(raw)
+}
+
 // ---------------------------------------------------------------------------
 // Client-side SoundEvent playback (`Ui.play_client_sound`)
 // ---------------------------------------------------------------------------

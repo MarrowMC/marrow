@@ -17867,7 +17867,9 @@ public final class HostCoreRuntimeTest {
         checkEq(8, ClientMediaCodec.MOVEMENT_SET_HELD_REQ_BYTES, "i1270: MOVEMENT_SET_HELD_REQ_BYTES == 8");
         checkEq(0x7F, ClientMediaCodec.MOVE_HELD_MASK, "i1270: MOVE_HELD_MASK == 0x7F");
         check(ClientMediaCodec.isClientSyncOp(612) && !ClientMediaCodec.isCommonSyncOp(612), "i1270: client-only 612");
-        check(!ClientMediaCodec.isClientSyncOp(613), "i1270: 613 unassigned");
+        checkEq(613, ClientMediaCodec.SYNC_OP_SPRITE_REQUIRE, "i1292: SYNC_OP_SPRITE_REQUIRE == 613");
+        check(ClientMediaCodec.isClientSyncOp(613) && !ClientMediaCodec.isCommonSyncOp(613), "i1292: client-only 613");
+        check(!ClientMediaCodec.isClientSyncOp(614) && !ClientMediaCodec.isCommonSyncOp(614), "i1292: 614 unassigned");
         checkEq(315, WearablesCodec.SYNC_OP_HELD_ITEM_TINT_SET, "i1077: SYNC_OP_HELD_ITEM_TINT_SET == 315");
         check(WearablesCodec.isClientSyncOp(315) && !WearablesCodec.isAttrSyncOp(315), "i1077: 315 is client-only wearables sync op");
         checkEq(316, WearablesCodec.SYNC_OP_ATTR_BASE_VALUE, "i1145: SYNC_OP_ATTR_BASE_VALUE == 316");
@@ -18082,7 +18084,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-805.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x34EDDD9F410BD980L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1305: prior 805-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 181, "i1305: at least 181 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-806.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6BB6A094930D1EDFL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1292: prior 806-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 182, "i1292: at least 182 compatible ABI v4 hashes");
         checkEq(196, HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE, "i1305: HC_FURNACE_AWARD_EXPERIENCE == 196");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE), "i1305: 196 in range");
         checkEq(20, HostCallCodec.FURNACE_AWARD_XP_REQ_WIRE_BYTES, "i1305: req == 20");

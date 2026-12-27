@@ -836,3 +836,185 @@ test "issue_1050_gpu_texture_from_sprite_mspr_anim_gates_quota_and_cleanup" {
         assert rrc == 4i32 && rid != 0u32
     }
 }
+
+test "issue_1292_ui_sprite_require_gates_pending_ui_and_gpu_visibility" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        ensure_slots()
+        let bh: u64 = bridge_handle()
+        let uh: u64 = ui_handle()
+        let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let prev_u: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        defer {
+            let _db: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev_b)
+            let _du: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            rt_slot_put<ui.UiContext>(uh, move prev_u)
+        }
+
+        let in_s: u64 = RtC.mrt_alloc_zero(1024u64)
+        let out_s: u64 = RtC.mrt_alloc_zero(256u64)
+        let png_s: u64 = RtC.mrt_alloc_zero(4096u64)
+        defer RtC.mrt_free(in_s)
+        defer RtC.mrt_free(out_s)
+        defer RtC.mrt_free(png_s)
+
+        let sa: u32 = BUILTIN_MOD_COUNT
+        let s_init: u32 = BUILTIN_MOD_COUNT + 1u32
+        let s_nocap: u32 = BUILTIN_MOD_COUNT + 2u32
+        RtC.mrt_slot_caps_set(sa, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s_init, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s_nocap, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        defer {
+            RtC.mrt_slot_caps_set(sa, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(s_init, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(s_nocap, 0u64, 0u32)
+        }
+
+        let nb: HostBridge = HostBridge.new()
+        nb.mods.push(cst_make_mod_meta(sa, "pickup_notify"))
+        rt_slot_put<HostBridge>(bh, move nb)
+        let nu: ui.UiContext = ui.UiContext.new()
+        let orb: str = "minecraft:textures/entity/experience/experience_orb.png"
+        let orb_asset: str = "assets/minecraft/textures/entity/experience/experience_orb.png"
+        let k_orb: u64 = std.hash.xxh64(orb, 0u64)
+        let k_orb_asset: u64 = std.hash.xxh64(orb_asset, 0u64)
+        ui.sprite_mark_missing(mut nu, k_orb)
+        rt_slot_put<ui.UiContext>(uh, move nu)
+
+        let op: u32 = marrow.OP_UI_SPRITE_REQUIRE
+        let orb_b: [u8] = orb
+        sys.SysC.msys_mem_write(in_s, orb_b)
+
+        // 1. Offline dispatch works for registered slot AND unregistered .Init slot; clears UI miss cache.
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s_init, op, in_s, orb_b.len().to_u32(), out_s, 1u32) == 1i32
+        let ob: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_copy(out_s, mut ob)
+        assert ob[0u64] == 1u8
+        let u_chk: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        assert !ui.sprite_is_missing(u_chk, k_orb)
+        rt_slot_put<ui.UiContext>(uh, move u_chk)
+
+        // Marks slot active for SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT cleanup.
+        let b_act: HostBridge = rt_slot_take<HostBridge>(bh)
+        let w: u64 = (s_init / 64u32).to_u64()
+        let bit: u64 = 1u64 << (s_init % 64u32).to_u64()
+        assert (b_act.client_media.active_slots[w] & bit) != 0u64
+        rt_client_media_clear_slot(mut b_act, s_init)
+        assert (b_act.client_media.pending_clear_slots[w] & bit) != 0u64
+        rt_slot_put<HostBridge>(bh, move b_act)
+
+        // 2. Raw wire validation & out_cap.
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 0u32, out_s, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 257u32, out_s, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, orb_b.len().to_u32(), out_s, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        let bad_b: [u8] = "minecraft:textures/../secret.png"
+        sys.SysC.msys_mem_write(in_s, bad_b)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, bad_b.len().to_u32(), out_s, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        sys.SysC.msys_mem_write(in_s, orb_b)
+
+        // 3. Capability, job worker, audio tick, disabled/quarantined, sim_cmd_mode, server-hook, dedicated-server gates.
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s_nocap, op, in_s, orb_b.len().to_u32(), out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_UI, op)
+        RtC.mrt_set_in_job_worker(1i32)
+        RtC.mrt_set_job_worker_ctx(1i32, sa, wire.BMOD_OP_JOB, 0u32)
+        let jrc: i32 = mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, orb_b.len().to_u32(), out_s, 1u32)
+        RtC.mrt_set_in_job_worker(0i32)
+        assert jrc == abi_vtable.SVC_ERR_DENIED
+
+        let b_sim: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_sim.sim_cmd_mode = SIM_CMD_FORECAST
+        rt_slot_put<HostBridge>(bh, move b_sim)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, orb_b.len().to_u32(), out_s, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_s, mut ob)
+        assert ob[0u64] == 0u8
+
+        let b_dis: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_dis.sim_cmd_mode = SIM_CMD_LIVE
+        b_dis.mods[0u64].enabled = false
+        rt_slot_put<HostBridge>(bh, move b_dis)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, orb_b.len().to_u32(), out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        let b_q: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_q.mods[0u64].enabled = true
+        b_q.mods[0u64].quarantined = true
+        rt_slot_put<HostBridge>(bh, move b_q)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, orb_b.len().to_u32(), out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        let b_srv: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_srv.mods[0u64].quarantined = false
+        b_srv.is_server_hook = true
+        rt_slot_put<HostBridge>(bh, move b_srv)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, orb_b.len().to_u32(), out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        let b_ded: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_ded.is_server_hook = false
+        b_ded.host_flags = wire.HOST_FLAG_SERVER
+        rt_slot_put<HostBridge>(bh, move b_ded)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, orb_b.len().to_u32(), out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        // 4. Staged SYNC_OP_SPRITE_REQUIRE reply is immediately visible to BOTH Ui.sprite and Gpu.texture_from_sprite.
+        let orb_px: Vec<u8> = Vec.filled<u8>(8u64 * 8u64 * 4u64, 0xCCu8)
+        let orb_png: Vec<u8> = image.encode_png_rgba8_compressed(8u32, 8u32, orb_px.view_of(), false)
+        sys.SysC.msys_mem_write(png_s, orb_png.view_of())
+        let resp: [u8; 48] = [0u8; 48]
+        resp[0u64] = 2u8
+        wire.put_u64_le(mut resp, 8u64, png_s)
+        wire.put_u32_le(mut resp, 16u64, orb_png.len().to_u32())
+        wire.put_u64_le(mut resp, 24u64, k_orb)
+        wire.put_u64_le(mut resp, 32u64, k_orb_asset)
+
+        let b_st: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_st.host_flags = 0u32
+        assert rt_apply_sprite_require_reply(mut b_st.host_assets, resp, true)
+        // Oversized IHDR (4097x8) is rejected by rt_apply_sprite_require_reply.
+        let huge_hdr: [u8; 24] = ha_t_fake_png_ihdr(4097u32, 8u32)
+        sys.SysC.msys_mem_write(png_s + 2048u64, huge_hdr)
+        let bad_resp: [u8; 48] = [0u8; 48]
+        bad_resp[0u64] = 2u8
+        wire.put_u64_le(mut bad_resp, 8u64, png_s + 2048u64)
+        wire.put_u32_le(mut bad_resp, 16u64, 24u32)
+        wire.put_u64_le(mut bad_resp, 24u64, 0x1234u64)
+        assert !rt_apply_sprite_require_reply(mut b_st.host_assets, bad_resp, false)
+        rt_slot_put<HostBridge>(bh, move b_st)
+
+        let (grc, gid): (i32, u32) = ha_t_call_tex_from_sprite(bh, sa, k_orb, 0u32, out_s)
+        assert grc == 4i32 && gid != 0u32
+        let (grc2, gid2): (i32, u32) = ha_t_call_tex_from_sprite(bh, sa, k_orb_asset, 0u32, out_s)
+        assert grc2 == 4i32 && gid2 != 0u32
+
+        let u_draw: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        ui.begin_frame(mut u_draw, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+        let sreq: [u8; 44] = [0u8; 44]
+        assert marrow.encode_ui_sprite_req(
+            mut sreq, k_orb,
+            marrow.rect(0.0f32, 0.0f32, 8.0f32, 8.0f32),
+            marrow.rect(10.0f32, 10.0f32, 8.0f32, 8.0f32),
+            0xFFFF_FFFFu32,
+        )
+        assert svc_dispatch_ui_bytes_aux(mut u_draw, bh, 0u64, marrow.OP_UI_SPRITE, sreq, out_s, 4u32) == 1i32
+        sys.SysC.msys_mem_copy(out_s, mut ob)
+        assert ob[0u64] == 1u8 && ui.sprite_is_loaded(u_draw, k_orb)
+        rt_slot_put<ui.UiContext>(uh, move u_draw)
+
+        // 5. Remote-only staged entry clears on rt_hud_clear_local; local-promoted entry survives until MSPR reload.
+        let b_rc: HostBridge = rt_slot_take<HostBridge>(bh)
+        rt_hud_clear_local(mut b_rc)
+        assert b_rc.host_assets.pending_required.is_empty() && b_rc.host_assets.pending_required_bytes == 0u64
+        assert rt_apply_sprite_require_reply(mut b_rc.host_assets, resp, true)
+        assert rt_apply_sprite_require_reply(mut b_rc.host_assets, resp, false)
+        rt_hud_clear_local(mut b_rc)
+        assert b_rc.host_assets.pending_required.len() == 1u64
+        rt_slot_put<HostBridge>(bh, move b_rc)
+
+        // Publishing a fresh MSPR supersedes and clears pending_required.
+        let mspr: Vec<u8> = ha_t_make_mspr_one(7u32, k_orb, orb_png.view_of(), 0u32, 0u32)
+        let mspr_s: u64 = RtC.mrt_alloc_zero(mspr.len())
+        defer RtC.mrt_free(mspr_s)
+        sys.SysC.msys_mem_write(mspr_s, mspr.view_of())
+        assert rt_apply_host_sprites_region("${mspr_s}:${mspr.len()}")
+        let b_after: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b_after.host_assets.pending_required.is_empty() && b_after.host_assets.pending_required_bytes == 0u64
+        assert b_after.host_assets.sprites_epoch == 7u32
+        rt_slot_put<HostBridge>(bh, move b_after)
+    }
+}

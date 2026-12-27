@@ -32,6 +32,8 @@ pub const SYNC_OP_NARRATE: u32 = 610u32
 pub const SYNC_OP_LOCAL_PLAYER_DROP_HELD: u32 = 611u32
 /// Host sync opcode: set or clear one mod slot's local-player `KeyboardInput` movement-hold mask.
 pub const SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD: u32 = 612u32
+/// Host sync opcode: register a `ResourceManager` PNG texture for `Ui.sprite`/`Ui.sprite_ex`/`Gpu.texture_from_sprite`.
+pub const SYNC_OP_SPRITE_REQUIRE: u32 = 613u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -498,6 +500,175 @@ pub fn svc_dispatch_ui_client_media(
     } else {
         abi_vtable.SVC_ERR_UNKNOWN_OP
     }
+}
+
+/// Fixed request header byte length for `SYNC_OP_SPRITE_REQUIRE` (`owner_slot: u32, flags: u8, pad: u8, path_len: u16`).
+priv const CM_SPRITE_REQUIRE_HDR_BYTES: u64 = 8u64
+/// Fixed reply byte length for `SYNC_OP_SPRITE_REQUIRE`.
+priv const CM_SPRITE_REQUIRE_RESP_BYTES: u64 = 48u64
+/// `SYNC_OP_SPRITE_REQUIRE` request flag bit 0: caller is a remote server-pushed mod (cleared on disconnect).
+priv const CM_SPRITE_REQUIRE_FLAG_REMOTE: u8 = 1u8
+
+@budget(max_heap_allocs: 0)
+priv fn rt_sprite_slot_in_server_only(b: HostBridge, mod_slot: u32) -> bool {
+    if svc_find_mod_meta_idx(b.mods, mod_slot) is .Some(mi) {
+        if b.mods[mi].id.len() > 0u64
+            && b.mod_cfg.server_mod_ids.contains(b.mods[mi].id)
+            && !b.mod_cfg.local_mod_ids.contains(b.mods[mi].id)
+        {
+            return true
+        }
+    }
+    let su: u64 = mod_slot.to_u64()
+    su < b.mod_ids.len()
+        && b.mod_ids[su].len() > 0u64
+        && b.mod_cfg.server_mod_ids.contains(b.mod_ids[su])
+        && !b.mod_cfg.local_mod_ids.contains(b.mod_ids[su])
+}
+
+/// Applies a 48-byte `SYNC_OP_SPRITE_REQUIRE` host reply (`status` `1` = already published,
+/// `2` = staged PNG at `(addr, len)`). Returns `true` when the texture was accepted.
+priv fn rt_apply_sprite_require_reply(
+    mut st: HostAssetsState,
+    resp: [u8],
+    is_remote: bool,
+) -> bool needs { sys.SysC } {
+    if resp.len() != CM_SPRITE_REQUIRE_RESP_BYTES {
+        return false
+    }
+    let status: u8 = resp[0u64]
+    if status == 1u8 {
+        return true
+    }
+    if status != 2u8 {
+        return false
+    }
+    let mspr_flags: u32 = resp[1u64].to_u32()
+    let frame_dims: u32 = wire.get_u32_le(resp, 4u64)
+    let addr: u64 = wire.get_u64_le(resp, 8u64)
+    let png_len: u64 = wire.get_u32_le(resp, 16u64).to_u64()
+    let a0: u64 = wire.get_u64_le(resp, 24u64)
+    let a1: u64 = wire.get_u64_le(resp, 32u64)
+    let a2: u64 = wire.get_u64_le(resp, 40u64)
+    if addr == 0u64 || a0 == 0u64 || png_len < 24u64 || png_len > UI_LAZY_SPRITE_MAX_PNG_BYTES {
+        return false
+    }
+    if (mspr_flags & (~RT_MSPR_FLAG_MASK)) != 0u32 {
+        return false
+    }
+    let png: Vec<u8> = Vec.filled<u8>(png_len, 0u8)
+    sys.SysC.msys_mem_copy(addr, mut png.view_of_mut())
+    rt_host_assets_put_pending(mut st, [a0, a1, a2], mspr_flags, frame_dims, is_remote, move png)
+}
+
+/// Dispatches client-only `Ui.sprite_require` (`OP_UI_SPRITE_REQUIRE`) from
+/// `svc_dispatch_with_handles_aux_raw`. Uses `CFG_HOST_SYNC_CALL` (`SYNC_OP_SPRITE_REQUIRE`) so it
+/// works synchronously inside mod `.Init` (before `publishHostQueryHandler`), and clears
+/// `UiContext`'s negative sprite cache on success without evicting already-packed sprites.
+pub fn rt_dispatch_ui_sprite_require(
+    uh: u64,
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if mod_slot >= MAX_MOD_SLOTS {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let slot_blocked: bool = if svc_find_mod_meta_idx(b_sl0[0u64].mods, mod_slot) is .Some(mi) {
+        !b_sl0[0u64].mods[mi].enabled || b_sl0[0u64].mods[mi].quarantined
+    } else {
+        false
+    }
+    let denied: bool = rt_host_bridge_is_server_side(b_sl0[0u64])
+        || (b_sl0[0u64].sim.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || slot_blocked
+    let is_remote: bool = rt_is_remote_pushed_mod_slot(b_sl0[0u64], mod_slot)
+        || rt_sprite_slot_in_server_only(b_sl0[0u64], mod_slot)
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl0[0u64])
+    let frame_addr: u64 = b_sl0[0u64].frame_addr
+    let sim_mode: u8 = b_sl0[0u64].sim_cmd_mode
+    let sink_h: u64 = b_sl0[0u64].sim_sink_handle
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if denied {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let ilen: u64 = in_len.to_u64()
+    if ilen == 0u64 || ilen > marrow.SPRITE_REQUIRE_MAX_PATH_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let path_buf: [u8; 256] = [0u8; 256]
+    sys.SysC.msys_mem_copy(in_ptr, mut path_buf[0u64..ilen])
+    if !marrow.sprite_require_path_bytes_valid(path_buf[0u64..ilen]) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if sim_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(sink_h)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let ok: bool = if frame_addr == 0u64 && sync_ctx.fn_addr == 0u64 {
+        let path_str: str = bytes_to_str(path_buf[0u64..ilen])
+        let b_bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx1)
+        let accepted: bool = marrow.sim_sprite_require_locked(mut b_sl1[0u64].sim, path_str)
+        if accepted {
+            cm_mark_slot_active(mut b_sl1[0u64].client_media, mod_slot)
+        }
+        rt_box_put<HostBridge>(bh, move b_bx1)
+        accepted
+    } else if sync_ctx.fn_addr == 0u64 {
+        false
+    } else {
+        let req: [u8; 264] = [0u8; 264]
+        wire.put_u32_le(mut req, 0u64, mod_slot)
+        req[4u64] = if is_remote { CM_SPRITE_REQUIRE_FLAG_REMOTE } else { 0u8 }
+        req[5u64] = 0u8
+        wire.put_u16_le(mut req, 6u64, ilen.to_u16())
+        let i: u64 = 0u64
+        while i < ilen {
+            req[CM_SPRITE_REQUIRE_HDR_BYTES + i] = path_buf[i]
+            i += 1u64
+        }
+        let resp: [u8; 48] = [0u8; 48]
+        let rc: i32 = rt_host_sync_call_mut_ctx(
+            sync_ctx,
+            SYNC_OP_SPRITE_REQUIRE,
+            req[0u64..(CM_SPRITE_REQUIRE_HDR_BYTES + ilen)],
+            mut resp,
+        )
+        if rc == CM_SPRITE_REQUIRE_RESP_BYTES.to_i32() {
+            let b_bx2: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl2: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx2)
+            let accepted: bool = rt_apply_sprite_require_reply(mut b_sl2[0u64].host_assets, resp, is_remote)
+            if accepted {
+                cm_mark_slot_active(mut b_sl2[0u64].client_media, mod_slot)
+            }
+            rt_box_put<HostBridge>(bh, move b_bx2)
+            accepted
+        } else {
+            false
+        }
+    }
+    if ok && uh != 0u64 {
+        let u_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+        let u_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut u_bx)
+        ui.clear_sprite_misses(mut u_sl[0u64])
+        rt_box_put<ui.UiContext>(uh, move u_bx)
+    }
+    svc_reply_bool(out_ptr, out_cap, ok)
 }
 
 priv const CM_CAPTURE_POLL_MAX_CHUNK: u64 = 524_288u64

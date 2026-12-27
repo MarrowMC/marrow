@@ -747,3 +747,108 @@ test "issue_1280_title_state_codec_and_sim_host" {
         assert Ui.title_state() is .None
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn hp_sprite_require_valid_zero_alloc(path: str) -> bool {
+    sprite_require_path_valid(path)
+}
+
+test "sprite_require_validation_and_sim_host" {
+    assert SPRITE_REQUIRE_MAX == 512u32
+    assert SPRITE_REQUIRE_MAX_PATH_BYTES == 256u64
+    assert SPRITE_REQUIRE_MAX_DIM == 4096u32
+
+    assert hp_sprite_require_valid_zero_alloc("minecraft:textures/entity/experience/experience_orb.png")
+    assert hp_sprite_require_valid_zero_alloc("minecraft:textures/painting/kebab.png")
+    assert hp_sprite_require_valid_zero_alloc("a:textures/b.png")
+    assert hp_sprite_require_valid_zero_alloc("my_mod-1.0:textures/sub_1/a-b.c.png")
+
+    let bad: [str; 22] = [
+        "",
+        "textures/entity/experience/experience_orb.png",
+        ":textures/a.png",
+        ".:textures/a.png",
+        "..:textures/a.png",
+        "Minecraft:textures/a.png",
+        "minecraft:textures/A.png",
+        "minecraft:a:textures/b.png",
+        "minecraft:models/item/a.png",
+        "minecraft:textures/a.json",
+        "minecraft:textures/a.PNG",
+        "minecraft:textures/.png",
+        "minecraft:textures/sub/.png",
+        "minecraft:textures/../a.png",
+        "minecraft:textures/a..b.png",
+        "minecraft:textures/./a.png",
+        "minecraft:textures//a.png",
+        "minecraft:textures/a\\b.png",
+        "minecraft:textures/a b.png",
+        "minecraft:textures/a.png\u{0000}",
+        "minecraft:textures/a\nb.png",
+        "minecraft:textures/\u{00E9}.png",
+    ]
+    for p in bad {
+        assert !hp_sprite_require_valid_zero_alloc(p)
+    }
+
+    // Exact 256-byte boundary accepted; 257-byte rejected.
+    let p256: [u8; 256] = ['a'; 256]
+    let p257: [u8; 257] = ['a'; 257]
+    let head: [u8] = "minecraft:textures/"
+    let hi: u64 = 0u64
+    while hi < head.len() { p256[hi] = head[hi]; p257[hi] = head[hi]; hi += 1u64 }
+    p256[252u64] = '.'; p256[253u64] = 'p'; p256[254u64] = 'n'; p256[255u64] = 'g'
+    p257[253u64] = '.'; p257[254u64] = 'p'; p257[255u64] = 'n'; p257[256u64] = 'g'
+    assert sprite_require_path_bytes_valid(p256)
+    assert !sprite_require_path_bytes_valid(p257)
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let orb: str = "minecraft:textures/entity/experience/experience_orb.png"
+    let kebab: str = "minecraft:textures/painting/kebab.png"
+    let missing: str = "minecraft:textures/entity/nope.png"
+    provide { SimHost(s) } {
+        // Unseeded SimHost accepts valid paths and deduplicates.
+        assert Ui.sprite_require(orb)
+        assert Ui.sprite_require(orb)
+        assert !Ui.sprite_require("minecraft:textures/../a.png")
+        assert sim_required_sprites(s).len() == 1u64
+    }
+    // Seeded allowlist filters missing paths while honoring sim_set_host_sprite.
+    sim_clear_host_sprites(s)
+    assert sim_required_sprites(s).is_empty()
+    assert !sim_add_available_sprite(s, "bad")
+    assert sim_add_available_sprite(s, orb)
+    let px: [u8; 4] = [255u8, 255u8, 0u8, 255u8]
+    assert sim_set_host_sprite(s, std.hash.xxh64(kebab, 0u64), 1u32, 1u32, px)
+    provide { SimHost(s) } {
+        assert Ui.sprite_require(orb)
+        assert Ui.sprite_require(kebab)
+        assert !Ui.sprite_require(missing)
+    }
+    assert sim_required_sprites(s).len() == 2u64
+    sim_clear_required_sprites(s)
+    assert sim_required_sprites(s).is_empty()
+
+    // Cap at SPRITE_REQUIRE_MAX (512), deduplicated existing entry still succeeds.
+    sim_clear_host_sprites(s)
+    provide { SimHost(s) } {
+        let i: u32 = 0u32
+        while i < SPRITE_REQUIRE_MAX {
+            assert Ui.sprite_require("minecraft:textures/entity/t_${i}.png")
+            i += 1u32
+        }
+        assert Ui.sprite_require("minecraft:textures/entity/t_0.png")
+        assert !Ui.sprite_require("minecraft:textures/entity/overflow.png")
+    }
+    assert sim_required_sprites(s).len() == SPRITE_REQUIRE_MAX.to_u64()
+
+    // Revoked SVC_BIT_UI denies.
+    sim_clear_host_sprites(s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        assert !Ui.sprite_require(orb)
+    }
+}

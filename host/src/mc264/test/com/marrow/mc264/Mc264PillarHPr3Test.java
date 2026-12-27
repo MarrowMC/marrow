@@ -105,6 +105,7 @@ public final class Mc264PillarHPr3Test {
         testFluidAndMflxParse();
         testBlockBasesEntityInsideBytecode();
         testBlockBasesLightBytecode();
+        testSpriteRequireCompileOnly();
 
         ClassLoader cl = Mc264PillarHPr3Test.class.getClassLoader();
         boolean hasRuntime = true;
@@ -122,6 +123,7 @@ public final class Mc264PillarHPr3Test {
             testBlockBasesLightBlocking();
             EntityInsideRuntime.run();
             testAnimatedGuiSpriteFrameDims();
+            testSpriteRequireAndReload();
             check(!net.minecraft.world.entity.LivingEntity.class.isAssignableFrom(MarrowPlainEntity.class),
                 "MarrowPlainEntity must not extend LivingEntity");
             System.out.println("[Mc264PillarHPr3Test] PASS (" + checks + " checks, including bootstrap)");
@@ -283,6 +285,241 @@ public final class Mc264PillarHPr3Test {
         boolean rejected = false;
         try { McntDefs.parseFluids(raw, 0); } catch (IllegalArgumentException expected) { rejected = true; }
         check(rejected, "MFLX rejects dropOff == 0");
+    }
+
+    private static void testSpriteRequireCompileOnly() throws Exception {
+        check(com.marrow.hostcore.ClientMediaCodec.SYNC_OP_SPRITE_REQUIRE == 613, "SYNC_OP_SPRITE_REQUIRE == 613");
+        check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(613), "613 is client sync op");
+        check(!com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(614), "614 unassigned");
+        check(Mc264ClientVoices.handleSyncCall(null, 613, new byte[24], 24, new byte[48], 48) == -1,
+            "null adapter rejected for 613");
+        check(Mc264HostAssets.handleSyncSpriteRequire(null, null, new byte[24], 24, new byte[48], 48) == -1,
+            "handleSyncSpriteRequire null adapter rejected");
+        check(Mc264HostAssets.requireSprite(null, "minecraft:textures/entity/experience/experience_orb.png", 0, false) == null,
+            "requireSprite null ResourceManager rejected");
+        // Verify Mc264HostAssets never touches java.io.File, java.nio.file, or java.net (ResourceManager only).
+        try (InputStream is = Mc264HostAssets.class.getResourceAsStream("Mc264HostAssets.class")) {
+            check(is != null, "Mc264HostAssets.class readable");
+            ClassModel cm = ClassFile.of().parse(is.readAllBytes());
+            for (var cpe : cm.constantPool()) {
+                if (cpe instanceof ClassEntry ce) {
+                    String name = ce.asInternalName();
+                    check(!name.equals("java/io/File")
+                            && !name.startsWith("java/nio/file/")
+                            && !name.startsWith("java/net/"),
+                        "Mc264HostAssets must not reference filesystem/network class: " + name);
+                }
+            }
+        }
+        // Verify real 26.4.1 experience_orb.png exists and is 64x64.
+        try (InputStream is = Mc264PillarHPr3Test.class.getClassLoader()
+                .getResourceAsStream("assets/minecraft/textures/entity/experience/experience_orb.png")) {
+            check(is != null, "26.4.1 experience_orb.png present");
+            byte[] orb = is.readAllBytes();
+            check(com.marrow.hostcore.HostAssetsCodec.peekPngDimensions(orb) == ((64L << 32) | 64L),
+                "26.4.1 experience_orb.png is 64x64");
+        }
+    }
+
+    private static byte[] fakePngHeader(int w, int h) {
+        return new byte[] {
+            (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+            0, 0, 0, 13, 'I', 'H', 'D', 'R',
+            (byte) (w >>> 24), (byte) (w >>> 16), (byte) (w >>> 8), (byte) w,
+            (byte) (h >>> 24), (byte) (h >>> 16), (byte) (h >>> 8), (byte) h
+        };
+    }
+
+    private static net.minecraft.server.packs.PackResources stubPack(String id) {
+        var loc = new net.minecraft.server.packs.PackLocationInfo(
+            id,
+            net.minecraft.network.chat.Component.literal(id),
+            net.minecraft.server.packs.repository.PackSource.BUILT_IN,
+            Optional.empty());
+        return new net.minecraft.server.packs.PackResources() {
+            @Override public net.minecraft.server.packs.PackLocationInfo location() { return loc; }
+            @Override public net.minecraft.server.packs.resources.IoSupplier<InputStream> getRootResource(String... p) { return null; }
+            @Override public net.minecraft.server.packs.resources.IoSupplier<InputStream> getResource(
+                net.minecraft.server.packs.PackType t, Identifier rid) { return null; }
+            @Override public void listResources(net.minecraft.server.packs.PackType t, String ns, String prefix,
+                net.minecraft.server.packs.PackResources.ResourceOutput out) {}
+            @Override public Set<String> getNamespaces(net.minecraft.server.packs.PackType t) { return Set.of("minecraft"); }
+            @Override public <T> T getMetadataSection(net.minecraft.server.packs.metadata.MetadataSectionType<T> s) { return null; }
+            @Override public void close() {}
+        };
+    }
+
+    private static net.minecraft.server.packs.resources.ResourceManager mapResourceManager(
+        Map<Identifier, net.minecraft.server.packs.resources.Resource> entries
+    ) {
+        return new net.minecraft.server.packs.resources.ResourceManager() {
+            @Override public Optional<net.minecraft.server.packs.resources.Resource> getResource(Identifier id) {
+                return Optional.ofNullable(entries.get(id));
+            }
+            @Override public Set<String> getNamespaces() { return Set.of("minecraft"); }
+            @Override public List<net.minecraft.server.packs.resources.Resource> getResourceStack(Identifier id) {
+                var r = entries.get(id);
+                return r != null ? List.of(r) : List.of();
+            }
+            @Override public Map<Identifier, net.minecraft.server.packs.resources.Resource> listResources(
+                String prefix, net.minecraft.server.packs.resources.ResourceManager.Selector sel) {
+                HashMap<Identifier, net.minecraft.server.packs.resources.Resource> out = new HashMap<>();
+                String p = prefix.endsWith("/") ? prefix : prefix + "/";
+                for (var e : entries.entrySet()) {
+                    if (e.getKey().getPath().startsWith(p) && sel.isIncluded(e.getKey())) {
+                        out.put(e.getKey(), e.getValue());
+                    }
+                }
+                return out;
+            }
+            @Override public Map<Identifier, List<net.minecraft.server.packs.resources.Resource>> listResourceStacks(
+                String prefix, net.minecraft.server.packs.resources.ResourceManager.Selector sel) {
+                return Map.of();
+            }
+            @Override public java.util.stream.Stream<net.minecraft.server.packs.PackResources> listPacks() {
+                return java.util.stream.Stream.empty();
+            }
+        };
+    }
+
+    private static int msprFindEntryFlags(byte[] mspr, long keyHash, int[] lenOut) {
+        ByteBuffer bb = ByteBuffer.wrap(mspr).order(ByteOrder.LITTLE_ENDIAN);
+        int count = bb.getInt(8);
+        for (int i = 0; i < count; i++) {
+            int eo = 24 + i * 24;
+            if (bb.getLong(eo) == keyHash) {
+                if (lenOut != null) lenOut[0] = bb.getInt(eo + 12);
+                return bb.getInt(eo + 16);
+            }
+        }
+        return -1;
+    }
+
+    private static void testSpriteRequireAndReload() throws Exception {
+        Mc264HostAssets.reset();
+        try {
+            byte[] orbPng;
+            try (InputStream is = Mc264PillarHPr3Test.class.getClassLoader()
+                    .getResourceAsStream("assets/minecraft/textures/entity/experience/experience_orb.png")) {
+                check(is != null, "orb png loaded");
+                orbPng = is.readAllBytes();
+            }
+            var vanillaPack = stubPack("vanilla");
+            var customPack = stubPack("custom_rp");
+            String orbStr = "minecraft:textures/entity/experience/experience_orb.png";
+            String orbAsset = "assets/minecraft/textures/entity/experience/experience_orb.png";
+            long kOrb = Xxh64.hash(orbStr);
+            long kOrbAsset = Xxh64.hash(orbAsset);
+            Identifier orbId = Identifier.parse(orbStr);
+
+            HashMap<Identifier, net.minecraft.server.packs.resources.Resource> files = new HashMap<>();
+            files.put(orbId, new net.minecraft.server.packs.resources.Resource(
+                vanillaPack, () -> new java.io.ByteArrayInputStream(orbPng)));
+            files.put(Identifier.parse("minecraft:textures/entity/not_png.png"),
+                new net.minecraft.server.packs.resources.Resource(
+                    vanillaPack, () -> new java.io.ByteArrayInputStream("not a png at all 1234567890".getBytes(StandardCharsets.US_ASCII))));
+            files.put(Identifier.parse("minecraft:textures/entity/too_big.png"),
+                new net.minecraft.server.packs.resources.Resource(
+                    vanillaPack, () -> new java.io.ByteArrayInputStream(fakePngHeader(4097, 16))));
+            files.put(Identifier.parse("minecraft:textures/entity/max_ok.png"),
+                new net.minecraft.server.packs.resources.Resource(
+                    vanillaPack, () -> new java.io.ByteArrayInputStream(fakePngHeader(4096, 4096))));
+            byte[] over4m = new byte[com.marrow.hostcore.HostAssetsCodec.MSPR_MAX_PNG_BYTES + 1];
+            System.arraycopy(fakePngHeader(16, 16), 0, over4m, 0, 24);
+            files.put(Identifier.parse("minecraft:textures/entity/over_bytes.png"),
+                new net.minecraft.server.packs.resources.Resource(
+                    vanillaPack, () -> new java.io.ByteArrayInputStream(over4m)));
+            files.put(Identifier.parse("minecraft:textures/entity/remote_only.png"),
+                new net.minecraft.server.packs.resources.Resource(
+                    vanillaPack, () -> new java.io.ByteArrayInputStream(fakePngHeader(16, 16))));
+            var rm = mapResourceManager(files);
+
+            // Before sprite_require, orb is absent from both HUD phase index and MSPR (which feeds HUD_2D & Gpu.texture_from_sprite).
+            check(!Mc264HudPhases.buildSpriteIndex(rm, null).containsKey(kOrb), "orb absent before require");
+            byte[] mspr0 = Mc264HostAssets.buildClientSpritesBundle(null, rm, null, 1, new HashSet<>());
+            check(msprFindEntryFlags(mspr0, kOrb, null) == -1, "orb absent from MSPR before require");
+
+            // Invalid, traversal, missing, non-PNG, >4096 dim, >4 MiB, and bad slot all fail closed.
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/../a.png", 1, false) == null, "traversal rejected");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/./a.png", 1, false) == null, "dot seg rejected");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures//a.png", 1, false) == null, "double slash rejected");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:models/a.png", 1, false) == null, "non-textures rejected");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/a.json", 1, false) == null, "non-png ext rejected");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/entity/missing.png", 1, false) == null, "missing rejected");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/entity/not_png.png", 1, false) == null, "non-png body rejected");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/entity/too_big.png", 1, false) == null, "4097px rejected");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/entity/over_bytes.png", 1, false) == null, ">4MiB rejected");
+            check(Mc264HostAssets.requireSprite(rm, orbStr, -1, false) == null, "neg slot rejected");
+            check(Mc264HostAssets.requireSprite(rm, orbStr, 1024, false) == null, "slot 1024 rejected");
+            check(Mc264HostAssets.requiredSpriteIds().isEmpty(), "rejected calls do not consume cap");
+
+            // Require real 26.4.1 experience_orb.png (64x64) and 4096x4096 boundary.
+            var res = Mc264HostAssets.requireSprite(rm, orbStr, 1, false);
+            check(res != null && !res.alreadyPublished() && res.png().length == orbPng.length, "orb required");
+            check(res.aliases()[0] == kOrb && res.aliases()[1] == kOrbAsset && res.aliases()[2] == 0L, "orb alias hashes");
+            check(res.flags() == 0, "vanilla orb has no override flag");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/entity/max_ok.png", 1, false) != null, "4096px accepted");
+
+            var idx1 = Mc264HudPhases.buildSpriteIndex(rm, null);
+            var ref1 = idx1.get(kOrb);
+            check(ref1 != null && ref1.textureId().equals(orbId) && ref1.width() == 64 && ref1.height() == 64,
+                "HUD phase index has 64x64 orb");
+            check(ref1.equals(idx1.get(kOrbAsset)), "HUD phase index has assets/ alias");
+
+            HashSet<String> pub1 = new HashSet<>();
+            byte[] mspr1 = Mc264HostAssets.buildClientSpritesBundle(null, rm, null, 2, pub1);
+            int[] len1 = new int[1];
+            check(msprFindEntryFlags(mspr1, kOrb, len1) == 0 && len1[0] == orbPng.length, "MSPR has orb (feeds Gpu.texture_from_sprite)");
+            check(msprFindEntryFlags(mspr1, kOrbAsset, len1) == 0 && len1[0] == orbPng.length, "MSPR has orb assets/ alias");
+            check(pub1.contains(orbStr), "publishedReq contains orb");
+
+            // Resource-pack reload overrides orb with a 128x128 PNG: both index and MSPR re-resolve with PACK_OVERRIDE.
+            byte[] orb128 = fakePngHeader(128, 128);
+            files.put(orbId, new net.minecraft.server.packs.resources.Resource(
+                customPack, () -> new java.io.ByteArrayInputStream(orb128)));
+            var idx2 = Mc264HudPhases.buildSpriteIndex(rm, null);
+            var ref2 = idx2.get(kOrb);
+            check(ref2 != null && ref2.width() == 128 && ref2.height() == 128, "reload updates orb size to 128x128");
+            byte[] mspr2 = Mc264HostAssets.buildClientSpritesBundle(null, rm, null, 3, new HashSet<>());
+            int[] len2 = new int[1];
+            check(msprFindEntryFlags(mspr2, kOrb, len2) == com.marrow.hostcore.HostAssetsCodec.MSPR_FLAG_PACK_OVERRIDE
+                && len2[0] == orb128.length, "reload updates MSPR orb with PACK_OVERRIDE");
+
+            // Remote server-pushed cleanup keeps shared local+remote entry, drops remote-only entry.
+            check(Mc264HostAssets.requireSprite(rm, orbStr, 9, true) != null, "remote also requires orb");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/entity/remote_only.png", 9, true) != null, "remote-only required");
+            Mc264HostAssets.clearRemoteRequiredSprites();
+            check(Mc264HostAssets.requiredSpriteIds().contains(orbStr), "local-shared orb kept on disconnect");
+            check(!Mc264HostAssets.requiredSpriteIds().contains("minecraft:textures/entity/remote_only.png"),
+                "remote-only dropped on disconnect");
+
+            // Per-slot cleanup via SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT removes slot 1's entries.
+            byte[] clrReq = new byte[] { 1, 0, 0, 0 };
+            byte[] clrOut = new byte[1];
+            check(Mc264ClientVoices.handleSyncCall(null, com.marrow.hostcore.ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT,
+                clrReq, 4, clrOut, 1) == 1 && clrOut[0] == 1, "clear slot 1 ok");
+            check(Mc264HostAssets.requiredSpriteIds().isEmpty(), "slot 1 entries cleared");
+
+            // Cap at SPRITE_REQUIRE_MAX (512), deduplicated existing entry still succeeds.
+            byte[] tiny = fakePngHeader(4, 4);
+            for (int i = 0; i <= com.marrow.hostcore.HostAssetsCodec.SPRITE_REQUIRE_MAX; i++) {
+                String p = "minecraft:textures/entity/cap_" + i + ".png";
+                files.put(Identifier.parse(p), new net.minecraft.server.packs.resources.Resource(
+                    vanillaPack, () -> new java.io.ByteArrayInputStream(tiny)));
+            }
+            for (int i = 0; i < com.marrow.hostcore.HostAssetsCodec.SPRITE_REQUIRE_MAX; i++) {
+                check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/entity/cap_" + i + ".png", 2, false) != null,
+                    "cap fill " + i);
+            }
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/entity/cap_0.png", 3, false) != null,
+                "dedup at cap succeeds");
+            check(Mc264HostAssets.requireSprite(rm, "minecraft:textures/entity/cap_512.png", 2, false) == null,
+                "513th distinct path rejected");
+            check(Mc264HostAssets.requiredSpriteIds().size() == com.marrow.hostcore.HostAssetsCodec.SPRITE_REQUIRE_MAX,
+                "cap stays 512");
+        } finally {
+            Mc264HostAssets.reset();
+        }
     }
 
     private static void testAnimatedGuiSpriteFrameDims() throws Exception {

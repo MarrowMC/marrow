@@ -22,6 +22,7 @@ public final class HostAssetsCodecTest {
         testLocaleTagNormalization();
         testMlc2EncodingAndValidation();
         testMsprAliasesAndBundle();
+        testRequiredSpritePathValidation();
         System.out.println("HostAssetsCodecTest: OK (" + checks + " checks)");
     }
 
@@ -238,5 +239,44 @@ public final class HostAssetsCodecTest {
             check(abb.getInt(eo + 16) == HostAssetsCodec.MSPR_FLAG_FIRST_FRAME, "anim flag set");
             check(abb.getInt(eo + 20) == (7 | (5 << 16)), "anim frameDims packed");
         }
+    }
+
+    private static void testRequiredSpritePathValidation() {
+        check(HostAssetsCodec.SPRITE_REQUIRE_MAX == 512, "SPRITE_REQUIRE_MAX == 512");
+        check(HostAssetsCodec.SPRITE_REQUIRE_MAX_PATH_BYTES == 256, "SPRITE_REQUIRE_MAX_PATH_BYTES == 256");
+        check(HostAssetsCodec.SPRITE_REQUIRE_MAX_DIM == 4096, "SPRITE_REQUIRE_MAX_DIM == 4096");
+        check(HostAssetsCodec.isValidRequiredSpritePath("minecraft:textures/entity/experience/experience_orb.png"), "orb valid");
+        check(HostAssetsCodec.isValidRequiredSpritePath("minecraft:textures/painting/kebab.png"), "painting valid");
+        check(HostAssetsCodec.isValidRequiredSpritePath("a:textures/b.png"), "min 16-byte valid");
+        check(HostAssetsCodec.isValidRequiredSpritePath("my_mod-1.0:textures/sub_1/a-b.c.png"), "punct valid");
+
+        String[] bad = {
+            null, "", "textures/entity/experience/experience_orb.png", ":textures/a.png",
+            ".:textures/a.png", "..:textures/a.png", "Minecraft:textures/a.png",
+            "minecraft:textures/A.png", "minecraft:a:textures/b.png",
+            "minecraft:models/item/a.png", "minecraft:textures/a.json",
+            "minecraft:textures/a.PNG", "minecraft:textures/.png",
+            "minecraft:textures/sub/.png", "minecraft:textures/../a.png",
+            "minecraft:textures/a..b.png", "minecraft:textures/./a.png",
+            "minecraft:textures//a.png", "minecraft:textures/a\\b.png",
+            "minecraft:textures/a b.png", "minecraft:textures/a.png\0",
+            "minecraft:textures/a\nb.png", "minecraft:textures/\u00E9.png",
+        };
+        for (String s : bad) {
+            check(!HostAssetsCodec.isValidRequiredSpritePath(s), "rejected: " + s);
+        }
+        String p256 = "minecraft:textures/" + "a".repeat(256 - 19 - 4) + ".png";
+        String p257 = "minecraft:textures/" + "a".repeat(257 - 19 - 4) + ".png";
+        check(p256.length() == 256 && HostAssetsCodec.isValidRequiredSpritePath(p256), "256-byte valid");
+        check(p257.length() == 257 && !HostAssetsCodec.isValidRequiredSpritePath(p257), "257-byte rejected");
+        check(!HostAssetsCodec.isValidRequiredSpritePathBytes(null, 0, 16), "null bytes rejected");
+        byte[] framed = ("XXXX" + "a:textures/b.png" + "YY").getBytes(StandardCharsets.US_ASCII);
+        check(HostAssetsCodec.isValidRequiredSpritePathBytes(framed, 4, 16), "offset slice valid");
+        check(!HostAssetsCodec.isValidRequiredSpritePathBytes(framed, 4, 100), "oob slice rejected");
+        check(HostAssetsCodec.aliasesForResource("minecraft", "textures/entity/experience/experience_orb.png")
+            .equals(List.of(
+                "minecraft:textures/entity/experience/experience_orb.png",
+                "assets/minecraft/textures/entity/experience/experience_orb.png")),
+            "orb aliases exact");
     }
 }

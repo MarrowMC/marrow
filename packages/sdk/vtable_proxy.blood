@@ -9303,6 +9303,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn sprite_require(path: str) -> bool {
+        if !sprite_require_path_valid(path) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_sprite_require_locked(mut st, path)
+        })
+    }
     fn set_crosshair_offset(dx: f32, dy: f32) -> bool {
         let .Some(cdx) = clamp_crosshair_offset_px(dx) else { return false }
         let .Some(cdy) = clamp_crosshair_offset_px(dy) else { return false }
@@ -14873,10 +14881,69 @@ pub fn sim_remove_host_sprite(s: std.sync.Shared<std.sync.Mutex<SimState>>, spri
     })
 }
 
-/// Clears all simulated host sprites from `SimHost` without destroying existing GPU textures.
+/// Clears all simulated host sprites, available sprite-require fixtures, and recorded
+/// `Ui.sprite_require` paths from `SimHost` without destroying existing GPU textures.
 pub fn sim_clear_host_sprites(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.host_sprites.clear()
+        st.available_sprites.clear()
+        st.required_sprites.clear()
+    })
+}
+
+/// Applies `Ui.sprite_require` against an already-locked `SimState` (shared by `SimHost` and
+/// offline runtime dispatch). When `st.available_sprites` is non-empty, only paths listed there
+/// (or already published via `sim_set_host_sprite` under `xxh64(path, 0)`) are accepted; when
+/// empty, any valid path is accepted so mod `.Init` tests need not seed vanilla JAR paths.
+pub fn sim_sprite_require_locked(mut st: SimState, path: str) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || !sprite_require_path_valid(path) {
+        return false
+    }
+    if !st.available_sprites.is_empty() && !st.available_sprites.contains(path) {
+        let key: u64 = std.hash.xxh64(path, 0u64)
+        if find_host_sprite_idx(st, key).is_none() {
+            return false
+        }
+    }
+    let i: u64 = 0u64
+    while i < st.required_sprites.len() {
+        if st.required_sprites[i] == path {
+            return true
+        }
+        i += 1u64
+    }
+    if st.required_sprites.len() >= SPRITE_REQUIRE_MAX.to_u64() {
+        return false
+    }
+    st.required_sprites.push(path.clone())
+    true
+}
+
+/// Adds a simulated `ResourceManager` texture path accepted by `Ui.sprite_require` on `SimHost`.
+/// Once at least one path is added, `Ui.sprite_require` rejects paths not in `available_sprites`
+/// (unless published via `sim_set_host_sprite`) until `sim_clear_host_sprites` is called.
+/// Returns `false` when `path` fails `sprite_require_path_valid`.
+pub fn sim_add_available_sprite(s: std.sync.Shared<std.sync.Mutex<SimState>>, path: str) -> bool {
+    if !sprite_require_path_valid(path) {
+        return false
+    }
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let _ = st.available_sprites.insert(path.clone())
+        true
+    })
+}
+
+/// Returns a copy of the deduplicated texture paths accepted by `Ui.sprite_require` on `SimHost`.
+pub fn sim_required_sprites(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<str> {
+    std.sync.Shared.with_mutex<SimState, Vec<str>>(s, |mut st: SimState| -> Vec<str> {
+        st.required_sprites.clone()
+    })
+}
+
+/// Clears only the recorded `Ui.sprite_require` paths on `SimHost`.
+pub fn sim_clear_required_sprites(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.required_sprites.clear()
     })
 }
 

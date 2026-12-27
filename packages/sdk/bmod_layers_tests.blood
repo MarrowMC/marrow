@@ -1196,6 +1196,17 @@ priv fn mock_dispatch(
             })
             mock_finish(lm, 17u64)
         },
+        0x0593u32 => {
+            if !sprite_require_path_bytes_valid(in_bytes) { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let deny_p: [u8] = "minecraft:textures/entity/deny.png"
+            let miss_p: [u8] = "minecraft:textures/entity/missing.png"
+            if std.bytes.eq(in_bytes, deny_p) {
+                return abi_vtable.SVC_ERR_DENIED
+            }
+            let _ = encode_bool_resp(mut out, !std.bytes.eq(in_bytes, miss_p))
+            mock_finish(lm, 1u64)
+        },
         0x0590u32 => {
             if in_bytes.len() != UI_CROSSHAIR_OFFSET_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -9311,6 +9322,48 @@ test "issue_1305_bmod_furnace_award_experience_wire_and_gates" {
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert !WorldWrite.furnace_award_experience(0i32, 0i32, 64i32, 0i32, 42u32)
         }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1292_bmod_ui_sprite_require_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let orb: str = "minecraft:textures/entity/experience/experience_orb.png"
+    let orb_b: [u8] = orb
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.sprite_require(orb)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SPRITE_REQUIRE)
+            let req: Vec<u8> = mock_last_req(s)
+            assert std.bytes.eq(req.view_of(), orb_b)
+            assert !Ui.sprite_require("minecraft:textures/entity/missing.png")
+
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.sprite_require("")
+            assert !Ui.sprite_require("minecraft:textures/../a.png")
+            assert !Ui.sprite_require("minecraft:textures/./a.png")
+            assert !Ui.sprite_require("minecraft:textures//a.png")
+            assert !Ui.sprite_require("minecraft:models/a.png")
+            assert !Ui.sprite_require("minecraft:textures/a.json")
+            assert mock_call_count(s) == before_bad
+
+            assert !Ui.sprite_require("minecraft:textures/entity/deny.png")
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_UI_SPRITE_REQUIRE && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.sprite_require(orb) }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.sprite_require(orb) }
         assert mock_call_count(s) == before_no
     }
 }

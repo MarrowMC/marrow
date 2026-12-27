@@ -544,6 +544,7 @@ public final class Mc264HudPhases {
         if (rt == null || !rt.isHudMirrorActive()) {
             return;
         }
+        Mc264HostAssets.syncSpritesIfDirty(ad, mc);
         publishBars(rt, mc, gui.hud,
             mc.getWindow().getGuiScaledWidth(),
             mc.getWindow().getGuiScaledHeight());
@@ -1705,6 +1706,7 @@ public final class Mc264HudPhases {
         )) {
             return;
         }
+        Mc264HostAssets.syncSpritesIfDirty(ad, mc);
         boolean pushedDelta = beginDeltaTrackerIfAbsent(graphics.deltaTracker());
         activeGraphics = graphics;
         activeReplayAdapter = ad;
@@ -2414,12 +2416,19 @@ public final class Mc264HudPhases {
         if (rm == null) {
             return;
         }
+        spriteIndex = buildSpriteIndex(rm, rt != null ? rt.getVirtualPack() : null);
+        spriteIndexDirty = false;
+    }
+
+    /** Builds the {@code xxh64 -> SpriteRef} index for {@code HOOK_HUD_PHASE}, including {@code Ui.sprite_require}. */
+    static Map<Long, SpriteRef> buildSpriteIndex(ResourceManager rm, VirtualPackV2 vpack) {
         HashMap<Long, SpriteRef> map = new HashMap<>(1024);
-        // Match Mc264HostAssets priority order (GUI sprites first, then mod textures, fluids, GUI sheets).
+        // Match Mc264HostAssets priority order (GUI sprites first, fluids, effects, required, GUI sheets).
         indexResourceMap(map, rm.listResources("textures/gui/sprites", id -> id.getPath().endsWith(".png")));
         indexResourceMap(map, rm.listResources("textures/block", id -> HostAssetsCodec.isAnimatedFluidPath(id.getPath())));
         indexResourceMap(map, rm.listResources("textures/fluid", id -> id.getPath().endsWith(".png")));
         indexResourceMap(map, rm.listResources("textures/mob_effect", id -> id.getPath().endsWith(".png")));
+        indexRequiredSprites(map, rm, Mc264HostAssets.requiredSpriteIds());
         indexResourceMap(map, rm.listResources("textures/gui", id ->
             id.getPath().endsWith(".png")
                 && !id.getPath().startsWith("textures/gui/sprites/")
@@ -2428,7 +2437,6 @@ public final class Mc264HudPhases {
         // and any root-level mod PNGs in VirtualPackV2 (e.g. ukus-armor-hud:warn.png).
         indexResourceMap(map, rm.listResources("textures", id ->
             !"minecraft".equals(id.getNamespace()) && id.getPath().endsWith(".png")));
-        VirtualPackV2 vpack = rt != null ? rt.getVirtualPack() : null;
         if (vpack != null) {
             for (String ns : vpack.getNamespaces(false)) {
                 for (String path : vpack.listPaths(false, ns, "")) {
@@ -2448,8 +2456,63 @@ public final class Mc264HudPhases {
                 }
             }
         }
-        spriteIndex = map;
-        spriteIndexDirty = false;
+        return map;
+    }
+
+    private static void indexRequiredSprites(HashMap<Long, SpriteRef> map, ResourceManager rm, List<String> required) {
+        if (required == null || required.isEmpty()) {
+            return;
+        }
+        for (String raw : required) {
+            if (!HostAssetsCodec.isValidRequiredSpritePath(raw)) {
+                continue;
+            }
+            Identifier id = Identifier.tryParse(raw);
+            if (id == null) {
+                continue;
+            }
+            java.util.Optional<Resource> opt;
+            try {
+                opt = rm.getResource(id);
+            } catch (RuntimeException ex) {
+                continue;
+            }
+            if (opt == null || opt.isEmpty()) {
+                continue;
+            }
+            long dims = readRequiredResourcePngDims(opt.get());
+            if (dims == 0L) {
+                continue;
+            }
+            putSpriteAliases(map, id, (int) (dims >>> 32), (int) dims);
+        }
+    }
+
+    private static long readRequiredResourcePngDims(Resource res) {
+        byte[] hdr = new byte[24];
+        try (InputStream in = res.open()) {
+            if (in == null) {
+                return 0L;
+            }
+            int total = 0;
+            while (total < hdr.length) {
+                int n = in.read(hdr, total, hdr.length - total);
+                if (n < 0) {
+                    return 0L;
+                }
+                total += n;
+            }
+            long dims = HostAssetsCodec.peekPngDimensions(hdr);
+            int w = (int) (dims >>> 32);
+            int h = (int) dims;
+            if (dims == 0L || w > HostAssetsCodec.SPRITE_REQUIRE_MAX_DIM
+                || h > HostAssetsCodec.SPRITE_REQUIRE_MAX_DIM) {
+                return 0L;
+            }
+            return dims;
+        } catch (IOException | RuntimeException ex) {
+            return 0L;
+        }
     }
 
     private static void indexResourceMap(HashMap<Long, SpriteRef> map, Map<Identifier, Resource> found) {

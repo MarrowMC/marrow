@@ -48,6 +48,14 @@ public final class ClientMediaCodec {
     public static final int SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD = 612;
     /** Fixed byte length of {@link #SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD} ({@code mod_slot: u32 LE, mask: u32 LE}). */
     public static final int MOVEMENT_SET_HELD_REQ_BYTES = 8;
+    /** Register a {@code ResourceManager} PNG texture for {@code Ui.sprite}/{@code Ui.sprite_ex}/{@code Gpu.texture_from_sprite}. */
+    public static final int SYNC_OP_SPRITE_REQUIRE = 613;
+    /** Fixed header byte length of {@link #SYNC_OP_SPRITE_REQUIRE} ({@code owner_slot: u32, flags: u8, pad: u8, path_len: u16}). */
+    public static final int SPRITE_REQUIRE_REQ_HDR_BYTES = 8;
+    /** Fixed reply byte length of {@link #SYNC_OP_SPRITE_REQUIRE}. */
+    public static final int SPRITE_REQUIRE_RESP_BYTES = 48;
+    /** {@link #SYNC_OP_SPRITE_REQUIRE} flag bit 0: caller is a remote server-pushed mod (cleared on disconnect). */
+    public static final int SPRITE_REQUIRE_FLAG_REMOTE = 1;
     /** {@code InputWrite.movement_set_held} bit 0: move forward. */
     public static final int MOVE_HELD_FORWARD = 1 << 0;
     /** {@code InputWrite.movement_set_held} bit 1: move backward. */
@@ -263,7 +271,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_SPRITE_REQUIRE;
     }
 
     /** Returns {@code true} when {@code op} is a common/server {@link ClientMediaCodec} sync op. */
