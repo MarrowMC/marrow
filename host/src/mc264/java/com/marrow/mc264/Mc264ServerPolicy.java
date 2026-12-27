@@ -1386,6 +1386,12 @@ public final class Mc264ServerPolicy {
             && (effectiveHungerRulesOff(sp.getUUID()) & ServerPolicyCodec.HUNGER_RULE_STARVE) != 0;
     }
 
+    /** {@code headVeto} on {@code ServerPlayer.tickRegeneration()V}: skips Peaceful healing and food/saturation refill when {@link ServerPolicyCodec#HUNGER_RULE_PEACEFUL} is set (#1862). */
+    public static boolean isHungerPeacefulOff(ServerPlayer sp) {
+        return hasAnyHungerRulesOff && sp != null
+            && (effectiveHungerRulesOff(sp.getUUID()) & ServerPolicyCodec.HUNGER_RULE_PEACEFUL) != 0;
+    }
+
     /** Encodes a 12-byte {@link HostCallCodec#MBS1_PLAYER_FOOD_MAX} S2C frame. */
     static byte[] encodeFoodMaxFrame(int foodMax) {
         byte[] b = new byte[HostCallCodec.MBS1_PLAYER_FOOD_MAX_BYTES];

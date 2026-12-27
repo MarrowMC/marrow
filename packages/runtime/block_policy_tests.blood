@@ -2472,7 +2472,7 @@ test "issue_1485_player_food_max_and_hunger_rules_dispatch_and_gates" {
             abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
             0u64, 2u32, marrow.OP_WW_PLAYER_SET_FOOD_MAX, p_in, 8u32, p_out, 1u32, 0u64, bh
         ) == abi_vtable.SVC_ERR_BAD_ARG
-        wire.put_u32_le(mut bad, 4u64, 0x08u32)
+        wire.put_u32_le(mut bad, 4u64, 0x10u32)
         sys.SysC.msys_mem_write(p_in, bad)
         assert svc_dispatch_with_handles(
             abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
@@ -2534,6 +2534,22 @@ test "issue_1485_player_food_max_and_hunger_rules_dispatch_and_gates" {
             0u64, 2u32, marrow.OP_WW_PLAYER_SET_HUNGER_RULES_OFF, p_in, 8u32, p_out, 1u32, 0u64, bh
         ) == 1i32
         assert tlt_spy_read(spy_mem) == (2u64, SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF)
+        // #1862: HUNGER_RULE_PEACEFUL (1 << 3) dispatches; bit 4 (16) is rejected fail-closed.
+        let req_p: [u8; 8] = [0u8; 8]
+        assert marrow.encode_player_hunger_rules_req(mut req_p, 7u32, marrow.HUNGER_RULE_PEACEFUL)
+        sys.SysC.msys_mem_write(p_in, req_p)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_PLAYER_SET_HUNGER_RULES_OFF, p_in, 8u32, p_out, 1u32, 0u64, bh
+        ) == 1i32
+        assert tlt_spy_read(spy_mem) == (3u64, SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF)
+        wire.put_u32_le(mut req_p, 4u64, 16u32)
+        sys.SysC.msys_mem_write(p_in, req_p)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_PLAYER_SET_HUNGER_RULES_OFF, p_in, 8u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+        assert tlt_spy_read(spy_mem).0 == 3u64
     }
 }
 

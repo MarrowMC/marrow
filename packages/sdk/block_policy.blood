@@ -3022,8 +3022,10 @@ pub const HUNGER_RULE_DRAIN: u32 = 1u32 << 0u32
 pub const HUNGER_RULE_HEAL: u32 = 1u32 << 1u32
 /// `WorldWrite.player_set_hunger_rules_off` bit 2: skip starvation damage in `FoodData.tick`.
 pub const HUNGER_RULE_STARVE: u32 = 1u32 << 2u32
-/// Bitmask of all valid `HUNGER_RULE_*` bits (`0x7`).
-pub const HUNGER_RULES_MASK: u32 = HUNGER_RULE_DRAIN | HUNGER_RULE_HEAL | HUNGER_RULE_STARVE
+/// `WorldWrite.player_set_hunger_rules_off` bit 3: skip Peaceful healing and food/saturation refill in `ServerPlayer.tickRegeneration`.
+pub const HUNGER_RULE_PEACEFUL: u32 = 1u32 << 3u32
+/// Bitmask of all valid `HUNGER_RULE_*` bits (`0xF`).
+pub const HUNGER_RULES_MASK: u32 = HUNGER_RULE_DRAIN | HUNGER_RULE_HEAL | HUNGER_RULE_STARVE | HUNGER_RULE_PEACEFUL
 
 /// Recorded per-slot `WorldWrite.player_set_food_max` override in `SimHost`.
 @derive(Copy, Eq)

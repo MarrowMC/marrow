@@ -656,9 +656,9 @@ priv fn i1485_codec_zero_alloc_probe() -> bool {
     if !encode_player_food_max_req(mut buf, 7u32, 10_000i32) { return false }
     if decode_player_food_max_req(buf) != .Some((7u32, 10_000i32)) { return false }
     if decode_player_food_max_req(short_b).is_some() || decode_player_food_max_req(long_b).is_some() { return false }
-    if encode_player_hunger_rules_req(mut buf, 1u32, 8u32) { return false }
+    if encode_player_hunger_rules_req(mut buf, 1u32, 16u32) { return false }
     if !encode_player_hunger_rules_req(mut buf, 7u32, HUNGER_RULES_MASK) { return false }
-    if decode_player_hunger_rules_req(buf) != .Some((7u32, 7u32)) { return false }
+    if decode_player_hunger_rules_req(buf) != .Some((7u32, 15u32)) { return false }
     wire.put_u32_le(mut buf, 4u64, 0x10u32)
     decode_player_hunger_rules_req(buf).is_none()
 }
@@ -667,7 +667,7 @@ test "issue_1485_player_food_max_and_hunger_rules_simhost" {
     assert PLAYER_FOOD_MAX_DEFAULT == 20i32
     assert PLAYER_FOOD_MAX_MIN == 1i32
     assert PLAYER_FOOD_MAX_LIMIT == 10_000i32
-    assert HUNGER_RULE_DRAIN == 1u32 && HUNGER_RULE_HEAL == 2u32 && HUNGER_RULE_STARVE == 4u32 && HUNGER_RULES_MASK == 7u32
+    assert HUNGER_RULE_DRAIN == 1u32 && HUNGER_RULE_HEAL == 2u32 && HUNGER_RULE_STARVE == 4u32 && HUNGER_RULE_PEACEFUL == 8u32 && HUNGER_RULES_MASK == 15u32
     assert i1485_codec_zero_alloc_probe()
 
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
@@ -685,7 +685,7 @@ test "issue_1485_player_food_max_and_hunger_rules_simhost" {
         assert !WorldWrite.player_set_food_max(pid, 10_001i32)
         assert WorldWrite.player_set_food_max(pid, 10i32)
         assert WorldWrite.player_set_hunger_rules_off(pid, HUNGER_RULE_DRAIN)
-        assert !WorldWrite.player_set_hunger_rules_off(pid, 8u32)
+        assert !WorldWrite.player_set_hunger_rules_off(pid, 16u32)
     }
     assert sim_player_food_max(s, pid) == 10i32
     assert sim_player_hunger_rules_off(s, pid) == HUNGER_RULE_DRAIN
@@ -694,7 +694,7 @@ test "issue_1485_player_food_max_and_hunger_rules_simhost" {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
     provide { SimHost(s) } {
         assert WorldWrite.player_set_food_max(pid, 60i32)
-        assert WorldWrite.player_set_hunger_rules_off(pid, HUNGER_RULE_HEAL | HUNGER_RULE_STARVE)
+        assert WorldWrite.player_set_hunger_rules_off(pid, HUNGER_RULE_HEAL | HUNGER_RULE_STARVE | HUNGER_RULE_PEACEFUL)
         assert WorldWrite.player_set_food(pid, 99i32, 80.0f32, 0.0f32, FOOD_MASK_FOOD | FOOD_MASK_SATURATION)
         let .Some(v) = WorldRead.player_vitals(pid) else { assert false; return }
         assert v.food == 60u32 && v.saturation == 60.0f32
@@ -710,7 +710,7 @@ test "issue_1485_player_food_max_and_hunger_rules_simhost" {
         assert sim_block_policy_clear_slot_locked(mut st.block_policy, 1u32) == 2u32
     })
     assert sim_player_food_max(s, pid) == 20i32
-    assert sim_player_hunger_rules_off(s, pid) == (HUNGER_RULE_HEAL | HUNGER_RULE_STARVE)
+    assert sim_player_hunger_rules_off(s, pid) == (HUNGER_RULE_HEAL | HUNGER_RULE_STARVE | HUNGER_RULE_PEACEFUL)
 }
 
 @budget(max_heap_allocs: 0)

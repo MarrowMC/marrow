@@ -20819,7 +20819,8 @@ public final class HostCoreRuntimeTest {
         checkEq(913, ServerPolicyCodec.SYNC_OP_PLAYER_SET_FOOD_MAX, "i1485: 913");
         checkEq(914, ServerPolicyCodec.SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF, "i1485: 914");
         checkEq(10_000, ServerPolicyCodec.PLAYER_FOOD_MAX_LIMIT, "i1485: max 10000");
-        checkEq(7, ServerPolicyCodec.HUNGER_RULES_MASK, "i1485: mask 0x7");
+        checkEq(8, ServerPolicyCodec.HUNGER_RULE_PEACEFUL, "i1862: HUNGER_RULE_PEACEFUL == 8");
+        checkEq(15, ServerPolicyCodec.HUNGER_RULES_MASK, "i1862: mask 0xF");
         checkEq(15, HostCallCodec.MBS1_PLAYER_FOOD_MAX, "i1485: MBS1 15");
         checkEq(439, ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET, "i1491: SYNC_OP_ENTITY_TEXTURE_SET");
         checkEq(440, ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET, "i1491: SYNC_OP_ENTITY_LAYERS_SET");

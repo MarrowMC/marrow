@@ -347,8 +347,11 @@ public final class ServerPolicyCodec {
     public static final int HUNGER_RULE_HEAL = 1 << 1;
     /** {@code WorldWrite.player_set_hunger_rules_off} bit 2: skip starvation damage in {@code FoodData.tick}. */
     public static final int HUNGER_RULE_STARVE = 1 << 2;
-    /** Bitmask of all valid {@code HUNGER_RULE_*} bits ({@code 0x7}). */
-    public static final int HUNGER_RULES_MASK = HUNGER_RULE_DRAIN | HUNGER_RULE_HEAL | HUNGER_RULE_STARVE;
+    /** {@code WorldWrite.player_set_hunger_rules_off} bit 3: skip Peaceful healing and food/saturation refill in {@code ServerPlayer.tickRegeneration}. */
+    public static final int HUNGER_RULE_PEACEFUL = 1 << 3;
+    /** Bitmask of all valid {@code HUNGER_RULE_*} bits ({@code 0xF}). */
+    public static final int HUNGER_RULES_MASK =
+        HUNGER_RULE_DRAIN | HUNGER_RULE_HEAL | HUNGER_RULE_STARVE | HUNGER_RULE_PEACEFUL;
 
     /** Returns {@code true} when {@code max} is in {@code [1, 10_000]}. */
     public static boolean isValidPlayerFoodMax(int max) {

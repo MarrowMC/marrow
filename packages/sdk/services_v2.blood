@@ -7867,9 +7867,11 @@ pub shareable service WorldWrite {
     /// clamp down to the new `max` and sync to the client. Also cleared on player leave, world load,
     /// and uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn player_set_food_max(player_id: u32, max: i32) -> bool
-    /// Disables the selected vanilla `FoodData.tick` hunger rules for `player_id` using
-    /// `HUNGER_RULE_DRAIN` (`1 << 0`), `HUNGER_RULE_HEAL` (`1 << 1`), and `HUNGER_RULE_STARVE`
-    /// (`1 << 2`). Rejects bits outside `HUNGER_RULES_MASK` (`0x7`); `0` removes the calling slot's
+    /// Disables the selected vanilla hunger and Peaceful regeneration rules for `player_id` using
+    /// `HUNGER_RULE_DRAIN` (`1 << 0`), `HUNGER_RULE_HEAL` (`1 << 1`), `HUNGER_RULE_STARVE`
+    /// (`1 << 2`), and `HUNGER_RULE_PEACEFUL` (`1 << 3`, skips `ServerPlayer.tickRegeneration`
+    /// healing and food/saturation refill on Peaceful without changing the world game rule). Rejects
+    /// bits outside `HUNGER_RULES_MASK` (`0xF`); `0` removes the calling slot's
     /// entry. Active masks are OR-combined across mod slots and cleared on slot
     /// disable/quarantine/unload, pack swap, player leave, world load, server stop, and uninstall.
     /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).

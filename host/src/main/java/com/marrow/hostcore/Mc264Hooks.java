@@ -2610,6 +2610,13 @@ public final class Mc264Hooks {
                 "(ZZ)V",
                 BLOCK_LIFECYCLE, "onAfterStopSleepInBed",
                 "(Lnet/minecraft/server/level/ServerPlayer;)V",
+                Arg.THIS),
+            // #1862: skip Peaceful healing and food/saturation refill when HUNGER_RULE_PEACEFUL is set.
+            Hook.headVeto(
+                "tickRegeneration",
+                "()V",
+                SERVER_POLICY, "isHungerPeacefulOff",
+                "(Lnet/minecraft/server/level/ServerPlayer;)Z",
                 Arg.THIS)
         )),
         Map.entry(CLS_BLOCK, List.of(

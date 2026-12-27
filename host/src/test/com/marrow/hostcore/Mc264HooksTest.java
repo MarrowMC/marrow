@@ -3928,6 +3928,9 @@ public final class Mc264HooksTest {
             cb.withMethodBody("stopSleepInBed",
                 MethodTypeDesc.ofDescriptor("(ZZ)V"),
                 pub, c -> c.return_());
+            cb.withMethodBody("tickRegeneration",
+                MethodTypeDesc.ofDescriptor("()V"),
+                ClassFile.ACC_PROTECTED, c -> c.return_());
             cb.withMethodBody("lambda$startSleepInBed$0",
                 MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/monster/Monster;)Z"),
                 ClassFile.ACC_PRIVATE | ClassFile.ACC_SYNTHETIC, c -> {
@@ -12820,6 +12823,9 @@ public final class Mc264HooksTest {
                         check(stopSleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onBeforeStopSleepInBed")
                                 && stopSleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onAfterStopSleepInBed"),
                             "i1852: patched 26.4.1 ServerPlayer.stopSleepInBed calls before/after: " + stopSleepInv);
+                        check(methodInvokes(patched, "tickRegeneration", "()V")
+                                .contains(Mc264Hooks.SERVER_POLICY + ".isHungerPeacefulOff"),
+                            "i1862: patched 26.4.1 ServerPlayer.tickRegeneration calls isHungerPeacefulOff");
                         check(methodInvokes(patched, "initMenu",
                                 "(Lnet/minecraft/world/inventory/AbstractContainerMenu;)V")
                                 .contains(Mc264Hooks.ADAPTER + ".onServerPlayerInitMenu"),

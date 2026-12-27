@@ -1037,8 +1037,12 @@ public final class Mc264PillarOPr1Test {
                 Mc264ServerPolicy.handleSyncCall(null, 913, encodeFoodPolicyHc(1, 7, 10_001), 12, out, 1), "i1485: max 10001");
             checkEq(HostCallCodec.HC_ERR_BAD_ARG,
                 Mc264ServerPolicy.handleSyncCall(null, 913, encodeFoodPolicyHc(1024, 7, 60), 12, out, 1), "i1485: bad slot");
+            checkEq(1,
+                Mc264ServerPolicy.handleSyncCall(null, 914, encodeFoodPolicyHc(1, 7, ServerPolicyCodec.HUNGER_RULE_PEACEFUL), 12, out, 1), "i1862: peaceful mask valid (null ad)");
+            checkEq(0, out[0], "i1862: peaceful null ad false");
             checkEq(HostCallCodec.HC_ERR_BAD_ARG,
-                Mc264ServerPolicy.handleSyncCall(null, 914, encodeFoodPolicyHc(1, 7, 8), 12, out, 1), "i1485: bad mask");
+                Mc264ServerPolicy.handleSyncCall(null, 914, encodeFoodPolicyHc(1, 7, 16), 12, out, 1), "i1862: bad mask 16");
+            check(!Mc264ServerPolicy.isHungerPeacefulOff(null), "i1862: null player false");
             checkEq(1, Mc264ServerPolicy.handleSyncCall(null, 913, encodeFoodPolicyHc(1, 7, 60), 12, out, 1), "i1485: null ad rc");
             checkEq(0, out[0], "i1485: null ad false");
             check(!Mc264ServerPolicy.hasAnyFoodMaxOrClient() && !Mc264ServerPolicy.hasAnyHungerRulesOff(), "i1485: idle");
@@ -1050,6 +1054,7 @@ public final class Mc264PillarOPr1Test {
             checkEq(10, Mc264ServerPolicy.setPlayerFoodMax(u, 2, 20), "i1485: s2=20 removes, back to 10");
             checkEq(1, Mc264ServerPolicy.setPlayerHungerRulesOff(u, 1, 1), "i1485: s1 DRAIN");
             checkEq(7, Mc264ServerPolicy.setPlayerHungerRulesOff(u, 2, 6), "i1485: s2 HEAL|STARVE OR=7");
+            checkEq(15, Mc264ServerPolicy.setPlayerHungerRulesOff(u, 2, 6 | ServerPolicyCodec.HUNGER_RULE_PEACEFUL), "i1862: s2 +PEACEFUL OR=15");
             checkEq(1, Mc264ServerPolicy.setPlayerHungerRulesOff(u, 2, 0), "i1485: s2=0 removes");
             Mc264ServerPolicy.clearSlot(1);
             checkEq(20, Mc264ServerPolicy.effectiveFoodMax(u), "i1485: clearSlot resets max");
