@@ -20,8 +20,12 @@ import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import net.minecraft.client.Camera;
+import java.util.Set;
+import java.util.TreeSet;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.OptionInstance;
 import net.minecraft.client.Options;
+import net.minecraft.client.ToggleKeyMapping;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.renderer.state.LightmapRenderState;
@@ -736,12 +740,337 @@ public final class Mc264PillarKFcTest {
         }
     }
 
+    private static int getIntField(Object target, String name) throws Exception {
+        Field f = target.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.getInt(target);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static OptionInstance<Boolean> allocBoolOption(Class<?> unsafeCls, Object unsafe, boolean initial)
+        throws Exception {
+        OptionInstance<Boolean> opt = (OptionInstance<Boolean>) unsafeCls
+            .getMethod("allocateInstance", Class.class).invoke(unsafe, OptionInstance.class);
+        setField(opt, "value", Boolean.valueOf(initial));
+        return opt;
+    }
+
+    private static void testIssue1269LiveToggleKeys() throws Exception {
+        Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+        Field theUnsafe = unsafeCls.getDeclaredField("theUnsafe");
+        theUnsafe.setAccessible(true);
+        Object unsafe = theUnsafe.get(null);
+        Options opts = (Options) unsafeCls.getMethod("allocateInstance", Class.class).invoke(unsafe, Options.class);
+        Mc264Adapter ad = (Mc264Adapter) unsafeCls.getMethod("allocateInstance", Class.class)
+            .invoke(unsafe, Mc264Adapter.class);
+
+        OptionInstance<Boolean> toggleCrouch = allocBoolOption(unsafeCls, unsafe, true);
+        OptionInstance<Boolean> toggleSprint = allocBoolOption(unsafeCls, unsafe, true);
+        OptionInstance<Boolean> toggleAttack = allocBoolOption(unsafeCls, unsafe, true);
+        OptionInstance<Boolean> toggleUse = allocBoolOption(unsafeCls, unsafe, true);
+        setField(opts, "toggleCrouch", toggleCrouch);
+        setField(opts, "toggleSprint", toggleSprint);
+        setField(opts, "toggleAttack", toggleAttack);
+        setField(opts, "toggleUse", toggleUse);
+
+        KeyMapping keyUp = new KeyMapping("key.marrow.t1269.up", InputConstants.KEY_W, null);
+        ToggleKeyMapping keyShift = new ToggleKeyMapping(
+            "key.marrow.t1269.shift", 225, null, toggleCrouch::get, true);
+        ToggleKeyMapping keySprint = new ToggleKeyMapping(
+            "key.marrow.t1269.sprint", 224, null, toggleSprint::get, true);
+        ToggleKeyMapping keyAttack = new ToggleKeyMapping(
+            "key.marrow.t1269.attack", InputConstants.Type.MOUSE, InputConstants.MOUSE_BUTTON_LEFT,
+            null, toggleAttack::get, true);
+        ToggleKeyMapping keyUse = new ToggleKeyMapping(
+            "key.marrow.t1269.use", InputConstants.Type.MOUSE, InputConstants.MOUSE_BUTTON_RIGHT,
+            null, toggleUse::get, false);
+        setField(opts, "keyUp", keyUp);
+        setField(opts, "keyShift", keyShift);
+        setField(opts, "keySprint", keySprint);
+        setField(opts, "keyAttack", keyAttack);
+        setField(opts, "keyUse", keyUse);
+
+        try {
+            // 1. isActionToggleMode checks all four 26.4.1 ToggleKeyMappings and rejects non-toggle keys.
+            check(!Mc264Adapter.isActionToggleMode(opts, 0, keyUp), "i1269: keyUp is not toggle");
+            check(Mc264Adapter.isActionToggleMode(opts, 5, keyShift), "i1269: sneak toggle active");
+            check(Mc264Adapter.isActionToggleMode(opts, 6, keySprint), "i1269: sprint toggle active");
+            check(Mc264Adapter.isActionToggleMode(opts, 7, keyAttack), "i1269: attack toggle active");
+            check(Mc264Adapter.isActionToggleMode(opts, 8, keyUse), "i1269: use toggle active");
+            check(!Mc264Adapter.isActionToggleMode(null, 6, keySprint), "i1269: null opts -> false");
+            check(!Mc264Adapter.isActionToggleMode(opts, 6, null), "i1269: null km -> false");
+
+            int[] toggleActions = { 5, 6, 7, 8 };
+            ToggleKeyMapping[] toggleKeys = { keyShift, keySprint, keyAttack, keyUse };
+            for (int idx = 0; idx < toggleActions.length; idx++) {
+                int act = toggleActions[idx];
+                int bit = 1 << act;
+                ToggleKeyMapping km = toggleKeys[idx];
+
+                // 2. Player already toggled ON -> mod holds -> steady tick -> mod releases -> stays ON.
+                KeyMapping.resetToggleKeys();
+                km.shouldRestoreStateOnScreenClosed();
+                km.setDown(true);
+                check(km.isDown(), "i1269 act " + act + ": player toggled on");
+                ad.applyModHoldMask(opts, bit, 0);
+                check(km.isDown() && getIntField(ad, "modToggleWasOnMask") == bit,
+                    "i1269 act " + act + ": 0->1 records player toggle");
+                ad.applyModHoldMask(opts, bit, 0);
+                check(km.isDown() && getIntField(ad, "modToggleWasOnMask") == bit,
+                    "i1269 act " + act + ": 1->1 keeps player toggle");
+                ad.applyModHoldMask(opts, 0, 0);
+                check(km.isDown(), "i1269 act " + act + ": release preserves player toggle");
+                check(getIntField(ad, "modToggleWasOnMask") == 0 && getIntField(ad, "appliedModHoldMask") == 0,
+                    "i1269 act " + act + ": release clears masks");
+
+                // 3. Player toggle OFF -> mod holds -> mod releases (even with rawMask bit set) -> OFF.
+                KeyMapping.resetToggleKeys();
+                check(!km.isDown(), "i1269 act " + act + ": starts off");
+                ad.applyModHoldMask(opts, bit, 0);
+                check(km.isDown() && getIntField(ad, "modToggleWasOnMask") == 0,
+                    "i1269 act " + act + ": 0->1 from off does not record player toggle");
+                ad.applyModHoldMask(opts, 0, 0);
+                check(!km.isDown(), "i1269 act " + act + ": release clears mod-only toggle");
+
+                ad.applyModHoldMask(opts, bit, 0);
+                ad.applyModHoldMask(opts, 0, bit);
+                check(!km.isDown(), "i1269 act " + act + ": release ignores physical bit in toggle mode");
+
+                // 4. Player toggle ON -> mod holds -> player presses key to toggle OFF -> steady tick -> release -> OFF.
+                km.setDown(true);
+                ad.applyModHoldMask(opts, bit, 0);
+                km.setDown(true); // physical press flips ToggleKeyMapping from true to false
+                check(!km.isDown(), "i1269 act " + act + ": physical press flips off");
+                ad.applyModHoldMask(opts, bit, bit);
+                check(km.isDown() && getIntField(ad, "modToggleWasOnMask") == 0,
+                    "i1269 act " + act + ": steady tick clears recorded toggle and keeps mod hold");
+                ad.applyModHoldMask(opts, 0, bit);
+                check(!km.isDown(), "i1269 act " + act + ": release respects player toggle-off");
+
+                // 5. Player toggle ON -> mod holds -> player toggles OFF -> mod releases same tick -> stays OFF.
+                km.setDown(true);
+                ad.applyModHoldMask(opts, bit, 0);
+                km.setDown(true);
+                ad.applyModHoldMask(opts, 0, 0);
+                check(!km.isDown() && getIntField(ad, "modToggleWasOnMask") == 0,
+                    "i1269 act " + act + ": same-tick toggle-off + release stays off");
+            }
+
+            // 6. Screen open AFTER releaseModHolds (MarrowScreen / applyOpenScreen):
+            //    player toggle ON is preserved across releaseAll -> restoreToggleStatesOnScreenClosed.
+            KeyMapping.resetToggleKeys();
+            keyShift.setDown(true);
+            keySprint.setDown(true);
+            keyAttack.setDown(true);
+            keyUse.setDown(true);
+            int allFour = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8);
+            ad.applyModHoldMask(opts, allFour, 0);
+            ad.releaseModHolds(opts, 0);
+            check(keyShift.isDown() && keySprint.isDown() && keyAttack.isDown() && keyUse.isDown(),
+                "i1269: releaseModHolds before Gui.setScreen preserves all 4 player toggles");
+            check(getIntField(ad, "modToggleWasOnMask") == 0 && getIntField(ad, "appliedModHoldMask") == 0,
+                "i1269: releaseModHolds clears masks");
+            KeyMapping.releaseAll();
+            check(!keyShift.isDown() && !keySprint.isDown() && !keyAttack.isDown() && !keyUse.isDown(),
+                "i1269: vanilla releaseAll resets all toggle keys while screen is open");
+            KeyMapping.restoreToggleStatesOnScreenClosed();
+            check(keyShift.isDown() && keySprint.isDown(),
+                "i1269: vanilla restores keyboard sprint/sneak toggles on screen close");
+            check(!keyAttack.isDown() && !keyUse.isDown(),
+                "i1269: vanilla leaves mouse attack and shouldRestore=false use off on screen close");
+
+            // 7. Screen open BEFORE releaseModHolds (vanilla Gui.setScreen such as inventory or chat):
+            //    player-owned sprint stays queued for restore; mod-only sneak does NOT latch on.
+            KeyMapping.resetToggleKeys();
+            keyShift.shouldRestoreStateOnScreenClosed();
+            keySprint.shouldRestoreStateOnScreenClosed();
+            keySprint.setDown(true); // player toggled sprint ON; sneak is OFF
+            ad.applyModHoldMask(opts, (1 << 5) | (1 << 6), 0);
+            KeyMapping.releaseAll(); // Gui.setScreen ran before applyModInput
+            ad.releaseModHolds(opts, 0);
+            KeyMapping.restoreToggleStatesOnScreenClosed();
+            check(keySprint.isDown(), "i1269: player sprint restored after vanilla screen close");
+            check(!keyShift.isDown(), "i1269: mod-only sneak not latched on after vanilla screen close");
+            // Re-acquiring the mod hold after screen close still remembers player sprint and not sneak.
+            ad.applyModHoldMask(opts, (1 << 5) | (1 << 6), 0);
+            ad.applyModHoldMask(opts, 0, 0);
+            check(keySprint.isDown() && !keyShift.isDown(),
+                "i1269: post-screen re-hold preserves sprint and clears mod-only sneak");
+
+            // 8. Rebound keyboard attack (shouldRestore=true) vs keyboard use (shouldRestore=false).
+            KeyMapping.resetToggleKeys();
+            keyAttack.setKey(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_R));
+            keyUse.setKey(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_F));
+            keyAttack.setDown(true);
+            keyUse.setDown(true);
+            ad.applyModHoldMask(opts, (1 << 7) | (1 << 8), 0);
+            KeyMapping.releaseAll();
+            ad.releaseModHolds(opts, 0);
+            KeyMapping.restoreToggleStatesOnScreenClosed();
+            check(keyAttack.isDown(), "i1269: keyboard-bound attack toggle restored");
+            check(!keyUse.isDown(), "i1269: keyboard-bound use toggle respects shouldRestore=false");
+
+            // 9. Hold mode (toggleSprint=false) and plain KeyMapping restore physical rawMask.
+            KeyMapping.resetToggleKeys();
+            setField(toggleSprint, "value", Boolean.FALSE);
+            check(!Mc264Adapter.isActionToggleMode(opts, 6, keySprint), "i1269: sprint hold mode -> false");
+            keySprint.setDown(true);
+            ad.applyModHoldMask(opts, (1 << 0) | (1 << 6), 0);
+            check(getIntField(ad, "modToggleWasOnMask") == 0, "i1269: hold mode does not set modToggleWasOnMask");
+            ad.applyModHoldMask(opts, 0, 1 << 0);
+            check(keyUp.isDown() && !keySprint.isDown(), "i1269: hold mode restores physical rawMask");
+            keyUp.setDown(false);
+            ad.applyModHoldMask(opts, 1 << 6, 0);
+            ad.applyModHoldMask(opts, 0, 1 << 6);
+            check(keySprint.isDown(), "i1269: hold mode keeps physically held sprint");
+            keySprint.setDown(false);
+
+            // 10. Switching Toggle -> Hold while held falls back to physical rawMask on release.
+            setField(toggleSprint, "value", Boolean.TRUE);
+            keySprint.setDown(true);
+            ad.applyModHoldMask(opts, 1 << 6, 0);
+            check(getIntField(ad, "modToggleWasOnMask") == (1 << 6), "i1269: recorded before mode flip");
+            setField(toggleSprint, "value", Boolean.FALSE);
+            ad.applyModHoldMask(opts, 0, 0);
+            check(!keySprint.isDown() && getIntField(ad, "modToggleWasOnMask") == 0,
+                "i1269: Toggle->Hold release follows physical rawMask=0");
+
+            // 11. Null-options release (disconnect/close without client) clears masks cleanly.
+            setField(toggleSprint, "value", Boolean.TRUE);
+            keySprint.setDown(true);
+            ad.applyModHoldMask(opts, 1 << 6, 0);
+            ad.releaseModHolds(null, 0);
+            check(getIntField(ad, "modToggleWasOnMask") == 0 && getIntField(ad, "appliedModHoldMask") == 0,
+                "i1269: releaseModHolds(null, 0) clears masks");
+        } finally {
+            KeyMapping.resetToggleKeys();
+            keyShift.shouldRestoreStateOnScreenClosed();
+            keySprint.shouldRestoreStateOnScreenClosed();
+            keyAttack.shouldRestoreStateOnScreenClosed();
+            keyUse.shouldRestoreStateOnScreenClosed();
+            keyUp.setDown(false);
+        }
+    }
+
+    private static void testIssue1269ToggleKeyPreservation() throws Exception {
+        ClassLoader cl = Mc264PillarKFcTest.class.getClassLoader();
+        try (InputStream in = cl.getResourceAsStream("com/marrow/mc264/Mc264Adapter.class")) {
+            check(in != null, "i1269: Mc264Adapter.class readable");
+            ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+            boolean hasField = cm.fields().stream()
+                .anyMatch(fm -> "modToggleWasOnMask".equals(fm.fieldName().stringValue()));
+            check(hasField, "i1269: Mc264Adapter declares modToggleWasOnMask");
+
+            Set<String> toggleCalls = new TreeSet<>();
+            boolean toggleModeReflect = false;
+            boolean releaseHoldCallsRestoreClear = false;
+            boolean releaseHoldReflect = false;
+            boolean releaseHoldsClearsMask = false;
+            boolean applyInputCallsMask = false;
+            boolean applyInputCallsRelease = false;
+            boolean uninstallReleases = false;
+            boolean disconnectReleases = false;
+            boolean closeReleases = false;
+            boolean levelChangedReleases = false;
+
+            for (MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                String desc = mm.methodType().stringValue();
+                for (CodeElement el : mm.code().get()) {
+                    if (el instanceof InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String n = inv.name().stringValue();
+                        boolean isReflect = owner.startsWith("java/lang/reflect/")
+                            || owner.startsWith("java/lang/invoke/MethodHandle");
+                        if ("isActionToggleMode".equals(mn)) {
+                            if ("net/minecraft/client/Options".equals(owner)) toggleCalls.add(n);
+                            if (isReflect) toggleModeReflect = true;
+                        } else if ("releaseModHold".equals(mn)) {
+                            if ("net/minecraft/client/ToggleKeyMapping".equals(owner)
+                                && "shouldRestoreStateOnScreenClosed".equals(n)) {
+                                releaseHoldCallsRestoreClear = true;
+                            }
+                            if (isReflect) releaseHoldReflect = true;
+                        } else if ("applyModInput".equals(mn)) {
+                            if ("applyModHoldMask".equals(n)) applyInputCallsMask = true;
+                            if ("releaseModHolds".equals(n)) applyInputCallsRelease = true;
+                        } else if ("uninstall".equals(mn) && "releaseModHolds".equals(n)) {
+                            uninstallReleases = true;
+                        } else if ("onClientDisconnect".equals(mn) && "releaseModHolds".equals(n)) {
+                            disconnectReleases = true;
+                        } else if ("onClientClose".equals(mn) && "releaseModHolds".equals(n)) {
+                            closeReleases = true;
+                        } else if ("onClientLevelChanged".equals(mn) && "releaseModHolds".equals(n)) {
+                            levelChangedReleases = true;
+                        }
+                    } else if (el instanceof FieldInstruction fi
+                        && "releaseModHolds".equals(mn)
+                        && "(Lnet/minecraft/client/Options;I)V".equals(desc)
+                        && fi.opcode() == Opcode.PUTFIELD
+                        && "modToggleWasOnMask".equals(fi.name().stringValue())) {
+                        releaseHoldsClearsMask = true;
+                    }
+                }
+            }
+            check(toggleCalls.equals(Set.of("toggleAttack", "toggleCrouch", "toggleSprint", "toggleUse")),
+                "i1269: isActionToggleMode checks all 4 Options toggle getters, got " + toggleCalls);
+            check(!toggleModeReflect && !releaseHoldReflect,
+                "i1269: toggle-key helpers use zero reflection");
+            check(releaseHoldCallsRestoreClear,
+                "i1269: releaseModHold clears ToggleKeyMapping.releasedByScreenWhenDown via shouldRestoreStateOnScreenClosed");
+            check(releaseHoldsClearsMask, "i1269: releaseModHolds clears modToggleWasOnMask");
+            check(applyInputCallsMask && applyInputCallsRelease,
+                "i1269: applyModInput delegates to applyModHoldMask and releaseModHolds");
+            check(uninstallReleases && disconnectReleases && closeReleases && levelChangedReleases,
+                "i1269: uninstall/disconnect/close/levelChanged all call releaseModHolds");
+        }
+
+        // Verify 26.4.1 Options.<init> has no untracked ToggleKeyMapping fields.
+        try (InputStream in = cl.getResourceAsStream("net/minecraft/client/Options.class")) {
+            check(in != null, "i1269: Options.class readable");
+            ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+            Set<String> toggleFields = new TreeSet<>();
+            for (MethodModel mm : cm.methods()) {
+                if (!"<init>".equals(mm.methodName().stringValue()) || mm.code().isEmpty()) continue;
+                boolean justConstructed = false;
+                for (CodeElement el : mm.code().get()) {
+                    if (el instanceof InvokeInstruction inv
+                        && "net/minecraft/client/ToggleKeyMapping".equals(inv.owner().asInternalName())
+                        && "<init>".equals(inv.name().stringValue())) {
+                        justConstructed = true;
+                    } else if (justConstructed && el instanceof FieldInstruction fi
+                        && fi.opcode() == Opcode.PUTFIELD
+                        && "net/minecraft/client/Options".equals(fi.owner().asInternalName())) {
+                        toggleFields.add(fi.name().stringValue());
+                        justConstructed = false;
+                    }
+                }
+            }
+            check(toggleFields.equals(Set.of("keyAttack", "keyShift", "keySprint", "keyUse")),
+                "i1269: Options.<init> ToggleKeyMapping fields match expected 4, got " + toggleFields);
+        }
+
+        boolean hasRuntimeDeps = cl.getResource("org/slf4j/LoggerFactory.class") != null
+            && cl.getResource("com/mojang/logging/LogUtils.class") != null
+            && cl.getResource("org/apache/logging/log4j/LogManager.class") != null
+            && cl.getResource("org/apache/commons/lang3/StringEscapeUtils.class") != null
+            && cl.getResource("com/mojang/authlib/GameProfile.class") != null
+            && cl.getResource("io/netty/handler/codec/DecoderException.class") != null;
+        if (hasRuntimeDeps) {
+            testIssue1269LiveToggleKeys();
+        } else {
+            System.out.println("[Mc264PillarKFcTest] SKIP i1269 live ToggleKeyMapping checks (compile-only CP)");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testCodecs();
         testControllerStateAndReset();
         testIssue981WindowFocusResolution();
         testIssue1040RawInputActionMask();
         testIssue1037CameraRoll();
+        testIssue1269ToggleKeyPreservation();
         System.out.println("[Mc264PillarKFcTest] PASS (" + checks + " checks)");
     }
 }

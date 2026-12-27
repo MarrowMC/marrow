@@ -65,8 +65,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.OptionInstance;
 import java.util.WeakHashMap;
 import net.minecraft.client.Options;
+import net.minecraft.client.ToggleKeyMapping;
 import java.nio.charset.StandardCharsets;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.components.Button;
@@ -847,6 +849,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private boolean hasSentActionState;
     private int desiredModHoldMask;
     private int appliedModHoldMask;
+    /** Subset of {@link #appliedModHoldMask} whose {@link ToggleKeyMapping} was already toggled on before the mod hold. */
+    private int modToggleWasOnMask;
     private int pendingModClickMask;
     private float pendingTurnDyaw;
     private float pendingTurnDpitch;
@@ -2231,33 +2235,117 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
+    /**
+     * Returns {@code true} when {@code action} maps to a {@link ToggleKeyMapping} whose matching
+     * {@link Options} toggle setting is currently enabled.
+     */
+    static boolean isActionToggleMode(Options opts, int action, KeyMapping km) {
+        if (opts == null || !(km instanceof ToggleKeyMapping)) {
+            return false;
+        }
+        OptionInstance<Boolean> opt = switch (action) {
+            case 5 -> opts.toggleCrouch();
+            case 6 -> opts.toggleSprint();
+            case 7 -> opts.toggleAttack();
+            case 8 -> opts.toggleUse();
+            default -> null;
+        };
+        return opt != null && Boolean.TRUE.equals(opt.get());
+    }
+
     private static void setKeyMappingDown(KeyMapping km, boolean desired) {
         if (km.isDown() != desired) {
             km.setDown(desired);
-            if (km.isDown() != desired) {
+            if (!desired && km.isDown()) {
                 // ToggleKeyMapping in toggle mode ignores setDown(false) and flips on setDown(true).
                 km.setDown(true);
             }
         }
     }
 
-    private void releaseModHolds(Minecraft mc, boolean restorePhysical) {
-        if (appliedModHoldMask != 0 && mc != null && mc.options != null) {
-            int rawMask = restorePhysical ? samplePhysicalActionMask(mc) : 0;
+    static void releaseModHold(Options opts, int action, KeyMapping km, boolean wasToggleOn, boolean physicalDown) {
+        if (km == null) {
+            return;
+        }
+        if (isActionToggleMode(opts, action, km)) {
+            if (wasToggleOn) {
+                // Leave the player's own toggle and any pending screen-close restore flag untouched.
+                return;
+            }
+            setKeyMappingDown(km, false);
+            // If Gui.setScreen already ran KeyMapping.releaseAll() while only the mod held this
+            // toggle key, clear releasedByScreenWhenDown so closing the screen does not latch it on.
+            ((ToggleKeyMapping) km).shouldRestoreStateOnScreenClosed();
+            return;
+        }
+        setKeyMappingDown(km, physicalDown);
+    }
+
+    void releaseModHolds(Options opts, int rawMask) {
+        if (appliedModHoldMask != 0 && opts != null) {
             for (int i = 0; i < HostAbi.ACTION_COUNT; i++) {
                 int bit = 1 << i;
                 if ((appliedModHoldMask & bit) != 0) {
-                    KeyMapping km = actionKeyMapping(mc.options, i);
-                    if (km != null) {
-                        setKeyMappingDown(km, (rawMask & bit) != 0);
-                    }
+                    KeyMapping km = actionKeyMapping(opts, i);
+                    releaseModHold(opts, i, km, (modToggleWasOnMask & bit) != 0, (rawMask & bit) != 0);
                 }
             }
         }
         appliedModHoldMask = 0;
+        modToggleWasOnMask = 0;
         pendingModClickMask = 0;
         pendingTurnDyaw = 0.0f;
         pendingTurnDpitch = 0.0f;
+    }
+
+    private void releaseModHolds(Minecraft mc, boolean restorePhysical) {
+        Options opts = mc != null ? mc.options : null;
+        int rawMask = (appliedModHoldMask != 0 && opts != null && restorePhysical)
+            ? samplePhysicalActionMask(mc) : 0;
+        releaseModHolds(opts, rawMask);
+    }
+
+    void applyModHoldMask(Options opts, int wantMask, int rawMask) {
+        int wantValid = wantMask & HostAbi.ACTION_VALID_MASK;
+        int prevMask = appliedModHoldMask;
+        if (wantValid == 0 && prevMask == 0) {
+            modToggleWasOnMask = 0;
+            return;
+        }
+        int nextApplied = 0;
+        for (int i = 0; i < HostAbi.ACTION_COUNT; i++) {
+            int bit = 1 << i;
+            boolean want = (wantValid & bit) != 0;
+            boolean was = (prevMask & bit) != 0;
+            if (!want && !was) {
+                continue;
+            }
+            KeyMapping km = opts != null ? actionKeyMapping(opts, i) : null;
+            if (km == null) {
+                modToggleWasOnMask &= ~bit;
+                continue;
+            }
+            if (want) {
+                if (!was) {
+                    if (isActionToggleMode(opts, i, km) && km.isDown()) {
+                        modToggleWasOnMask |= bit;
+                    } else {
+                        modToggleWasOnMask &= ~bit;
+                    }
+                } else if ((modToggleWasOnMask & bit) != 0
+                    && (!isActionToggleMode(opts, i, km) || !km.isDown())) {
+                    // The player toggled the key off (or vanilla reset it) while the mod held it.
+                    modToggleWasOnMask &= ~bit;
+                }
+                setKeyMappingDown(km, true);
+                nextApplied |= bit;
+            } else {
+                boolean wasToggleOn = (modToggleWasOnMask & bit) != 0;
+                modToggleWasOnMask &= ~bit;
+                releaseModHold(opts, i, km, wasToggleOn, (rawMask & bit) != 0);
+            }
+        }
+        appliedModHoldMask = nextApplied;
     }
 
     private void applyModInput(Minecraft mc) {
@@ -2269,24 +2357,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         int prevMask = appliedModHoldMask;
         if (wantMask != 0 || prevMask != 0) {
             int rawMask = (prevMask & ~wantMask) != 0 ? samplePhysicalActionMask(mc) : 0;
-            for (int i = 0; i < HostAbi.ACTION_COUNT; i++) {
-                int bit = 1 << i;
-                boolean want = (wantMask & bit) != 0;
-                boolean was = (prevMask & bit) != 0;
-                if (!want && !was) {
-                    continue;
-                }
-                KeyMapping km = actionKeyMapping(mc.options, i);
-                if (km == null) {
-                    continue;
-                }
-                if (want) {
-                    setKeyMappingDown(km, true);
-                } else {
-                    setKeyMappingDown(km, (rawMask & bit) != 0);
-                }
-            }
-            appliedModHoldMask = wantMask;
+            applyModHoldMask(mc.options, wantMask, rawMask);
         }
         int clicks = pendingModClickMask & HostAbi.ACTION_VALID_MASK;
         pendingModClickMask = 0;
@@ -10368,6 +10439,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         MarrowScreen.clearParent(mc);
         Mc264ScreenHooks.resetForScreenClosed();
         Mc264ClientSession.reset();
+        ad.releaseModHolds(mc, false);
+        ad.desiredModHoldMask = 0;
         ad.pendingScreenPresses.set(0);
         ad.consumedMousePresses = 0;
         if (ad.textInputOwned && mc != null) {
@@ -12850,6 +12923,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             ad.syncClientSessionState(mc, newLevel != null);
             if (newLevel == null) {
+                ad.releaseModHolds(mc, false);
                 ad.drawerCursorOwned = false;
             } else {
                 ad.syncCursorGrab(mc, 0);
