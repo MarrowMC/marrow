@@ -8257,6 +8257,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             registered++;
         }
         Mc264Boats.applySpawnPlacements(runtime.spawnPlacementDefs(), runtime.diagnostics());
+        Mc264EntityBases.applyVillagerThreats(runtime.villagerThreatDefs());
         Mc264VanillaBlockLight.apply(runtime.vanillaBlockLightDefs(), vanillaLightConfigDir(), runtime.diagnostics());
         invalidateBlockExtraPublish();
         Mc264BlockPolish.loadRegistryAliases(runtime.getVirtualPack(), runtime.diagnostics());

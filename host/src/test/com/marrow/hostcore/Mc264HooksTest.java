@@ -10060,7 +10060,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 183, "expected 183 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 184, "expected 184 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, true), "server targets Animal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, false, false, false), "base client targets Animal");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ANIMAL, true).size() == 2, "Animal has exactly 2 hooks");
@@ -10112,13 +10112,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 306,
-            "expected 304 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 307,
+            "expected 307 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 307,
-            "expected 305 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 308,
+            "expected 308 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 308, "expected 308 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 309, "expected 309 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -12593,6 +12593,15 @@ public final class Mc264HooksTest {
                         check(rtickInv.contains(Mc264Hooks.CLS_FARMLAND_BLOCK + ".turnToBaseBlock")
                             && !rtickInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onFarmlandTrample"),
                             "patched 26.4.1 FarmlandBlock.randomTick keeps turnToBaseBlock untouched");
+                    } else if (Mc264Hooks.CLS_VILLAGER_HOSTILES_SENSOR.equals(internal)) {
+                        check(methodInvokes(patched, "isHostile", "(Lnet/minecraft/world/entity/LivingEntity;)Z")
+                                .contains(Mc264Hooks.ENTITY_BASES + ".isVillagerThreat"),
+                            "i1647: VillagerHostilesSensor.isHostile calls isVillagerThreat");
+                        Set<String> ic = methodInvokes(patched, "isClose",
+                            "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/LivingEntity;)Z");
+                        check(ic.contains(Mc264Hooks.ENTITY_BASES + ".isVillagerThreatClose")
+                                && ic.contains(Mc264Hooks.ENTITY_BASES + ".isVillagerThreatFar"),
+                            "i1647: VillagerHostilesSensor.isClose calls isVillagerThreatClose/Far");
                     } else if (Mc264Hooks.CLS_RAID.equals(internal)) {
                         check(methodInvokes(patched, "spawnGroup",
                                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V")

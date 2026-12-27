@@ -458,12 +458,22 @@ public final class Mc264PillarQPr2Test {
         Mc264EntityBases.onRaidSpawnGroup(null, null, null, 1, false, 5, false);
         Mc264EntityBases.reset();
         check(Mc264EntityBases.raiders().isEmpty(), "i1586: reset clears raiders");
+        check(!Mc264EntityBases.hasAnyVillagerThreat(), "i1647: initially no villager threats");
+        check(!Mc264EntityBases.isVillagerThreat(null) && !Mc264EntityBases.isVillagerThreatClose(null, null) && !Mc264EntityBases.isVillagerThreatFar(null, null), "i1647: null-safe");
         testFlowerPotTrackerAndFluidFlip();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testFluidFlip();
             check(Mc264Potions.registerPotions(null, null) == 0, "null potions noop");
             check(Mc264Potions.registerPotions(new McntExtDir.PotionDef[0], null) == 0, "empty potions noop");
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            long pigH = com.marrow.hostcore.Xxh64.hash("minecraft:pig");
+            check(Mc264EntityBases.applyVillagerThreats(new McntExtDir.VillagerThreatDef[] { new McntExtDir.VillagerThreatDef(pigH, 12.0f) }) == 1, "i1647: apply pig threat");
+            check(Mc264EntityBases.hasAnyVillagerThreat() && Mc264EntityBases.villagerThreatDistance(net.minecraft.world.entity.EntityTypes.PIG) == 12.0f, "i1647: pig dist 12");
+            check(Mc264EntityBases.villagerThreatDistance(net.minecraft.world.entity.EntityTypes.COW) == 0.0f, "i1647: cow dist 0");
+            Mc264EntityBases.reset();
+            check(!Mc264EntityBases.hasAnyVillagerThreat(), "i1647: reset clears threats");
         }
         System.out.println("[Mc264PillarQPr2Test] OK (" + checks + " checks, runtimeCp=" + rt + ")");
     }

@@ -737,6 +737,17 @@ pub const RAIDER_WAVE_COUNT: u64 = 8u64
 /// Maximum spawned count allowed for any single wave slot in `MRAD` (`64`).
 pub const RAIDER_MAX_PER_WAVE: u8 = 64u8
 
+/// Little-endian 4-byte magic word (`"MVTH"`, `0x4854564D`) for the `MEXT` villager-threat entity sub-table.
+pub const VILLAGER_THREATS_MAGIC: u32 = 0x4854_564Du32
+/// Binary format version of the `MVTH` sub-table (`1`).
+pub const VILLAGER_THREATS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MVTH` record (`16` bytes: `entity_hash:u64, distance_f32:u32, reserved:u32`).
+pub const STRIDE_VILLAGER_THREAT: u32 = 16u32
+/// Maximum total `MVTH` records in one sub-table (`1024`).
+pub const VILLAGER_THREATS_MAX_COUNT: u64 = 1_024u64
+/// Maximum flee distance in blocks allowed for `set_entity_villager_threat` (`64.0`).
+pub const VILLAGER_THREAT_MAX_DISTANCE: f32 = 64.0f32
+
 /// Total number of fixed-stride definition tables in an `MCNT` v1 blob.
 pub const TABLE_COUNT: u64 = 16u64
 

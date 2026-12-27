@@ -2387,3 +2387,43 @@ test "mext_mrad_raiders_roundtrip_merge_and_validation" {
     assert vm.find_raider(merged.view_of(), id_hash("ii", "basher")).is_some()
     assert vm.find_raider(merged.view_of(), id_hash("ii", "provoker")).is_some()
 }
+
+test "mext_mvth_villager_threats_roundtrip_merge_and_validation" {
+    assert VILLAGER_THREATS_MAGIC == 0x4854_564Du32
+    assert VILLAGER_THREATS_VERSION == 1u32
+    assert STRIDE_VILLAGER_THREAT == 16u32
+    assert VILLAGER_THREATS_MAX_COUNT == 1_024u64
+    assert VILLAGER_THREAT_MAX_DISTANCE == 64.0f32
+
+    assert villager_threat_distance_valid(0.5f32) && villager_threat_distance_valid(64.0f32)
+    assert !villager_threat_distance_valid(0.0f32) && !villager_threat_distance_valid(-1.0f32)
+    assert !villager_threat_distance_valid(64.01f32)
+    assert !villager_threat_distance_valid(f32.from_bits(0x7FC0_0000u32))
+    assert !villager_threat_distance_valid(f32.from_bits(0x7F80_0000u32))
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.set_entity_villager_threat("ii", "missing", 12.0f32)
+    b1.add_entity("ii", "basher", mrad_test_entity(SPAWN_MONSTER, ENT_SAVEABLE | ENT_SUMMONABLE | ENT_HOSTILE))
+    b1.add_entity("ii", "prop", mrad_test_entity(SPAWN_MONSTER, ENT_NON_LIVING))
+    assert !b1.set_entity_villager_threat("ii", "prop", 12.0f32)
+    assert !b1.set_entity_villager_threat("ii", "basher", 0.0f32)
+    assert !b1.set_entity_villager_threat("ii", "basher", 65.0f32)
+    assert b1.set_entity_villager_threat("ii", "basher", 8.0f32)
+    assert b1.set_entity_villager_threat("ii", "basher", 12.0f32)
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.villager_threats_count() == 1u32
+    let .Some(td) = v1.find_villager_threat(raw1.view_of(), id_hash("ii", "basher")) else { assert false; return }
+    assert td.distance == 12.0f32 && td.reserved == 0u32
+    assert validate_data_only_mcnt(raw1.view_of(), ["ii"], true, true) is .Ok
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_entity("ii", "alchemist", mrad_test_entity(SPAWN_MONSTER, ENT_SAVEABLE | ENT_SUMMONABLE))
+    assert b2.set_entity_villager_threat("ii", "alchemist", 15.0f32)
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.villager_threats_count() == 2u32
+    assert vm.find_villager_threat(merged.view_of(), id_hash("ii", "basher")).is_some()
+    assert vm.find_villager_threat(merged.view_of(), id_hash("ii", "alchemist")).is_some()
+}

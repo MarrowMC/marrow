@@ -75,6 +75,7 @@ public final class McntExtensionsTest {
         testMbmdBlockModels();
         testMbtcToolChanges();
         testMradRaiders();
+        testMvthVillagerThreats();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3725,6 +3726,63 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static byte[] buildMvthMcnt(long[] hashes, float[] dists, int[] rsvs, int dirVer, int hdrVer, int hdrStride) {
+        int n = hashes.length;
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int off = align8(poolOff);
+        int len = 16 + n * McntExtDir.STRIDE_VILLAGER_THREAT;
+        int mextOff = align8(off + len);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, 0);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(off, McntExtDir.MVTH_MAGIC);
+        bb.putInt(off + 4, n);
+        bb.putInt(off + 8, hdrStride);
+        bb.putInt(off + 12, hdrVer);
+        for (int i = 0; i < n; i++) {
+            int at = off + 16 + i * McntExtDir.STRIDE_VILLAGER_THREAT;
+            bb.putLong(at, hashes[i]);
+            bb.putInt(at + 8, Float.floatToRawIntBits(dists[i]));
+            bb.putInt(at + 12, rsvs[i]);
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MVTH_MAGIC);
+        bb.putInt(mextOff + 20, off);
+        bb.putInt(mextOff + 24, len);
+        bb.putShort(mextOff + 28, (short) dirVer);
+        bb.putShort(mextOff + 30, (short) 0);
+        return raw;
+    }
+
+    private static void testMvthVillagerThreats() {
+        check(McntExtDir.MVTH_MAGIC == 0x4854_564D && McntExtDir.MVTH_VERSION == 1
+            && McntExtDir.STRIDE_VILLAGER_THREAT == 16 && McntExtDir.VILLAGER_THREATS_MAX_COUNT == 1_024
+            && McntExtDir.VILLAGER_THREAT_MAX_DISTANCE == 64.0f, "MVTH constants");
+        McntExtDir.Parsed p = McntExtDir.parse(buildMvthMcnt(new long[] { 10L, 20L }, new float[] { 12.0f, 64.0f }, new int[] { 0, 0 }, 1, 1, 16));
+        check(p.villagerThreats().length == 2 && p.villagerThreats()[0].distance() == 12.0f && p.villagerThreats()[1].distance() == 64.0f, "MVTH roundtrip");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 0L }, new float[] { 8.0f }, new int[] { 0 }, 1, 1, 16)), "MVTH zero hash");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 10L, 10L }, new float[] { 8.0f, 9.0f }, new int[] { 0, 0 }, 1, 1, 16)), "MVTH dup");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 20L, 10L }, new float[] { 8.0f, 9.0f }, new int[] { 0, 0 }, 1, 1, 16)), "MVTH unsorted");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 10L }, new float[] { 0.0f }, new int[] { 0 }, 1, 1, 16)), "MVTH 0 dist");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 10L }, new float[] { -1.0f }, new int[] { 0 }, 1, 1, 16)), "MVTH neg dist");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 10L }, new float[] { 64.5f }, new int[] { 0 }, 1, 1, 16)), "MVTH >64");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 10L }, new float[] { Float.NaN }, new int[] { 0 }, 1, 1, 16)), "MVTH NaN");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 10L }, new float[] { 8.0f }, new int[] { 1 }, 1, 1, 16)), "MVTH rsv!=0");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 10L }, new float[] { 8.0f }, new int[] { 0 }, 2, 1, 16)), "MVTH bad dirVer");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 10L }, new float[] { 8.0f }, new int[] { 0 }, 1, 2, 16)), "MVTH bad hdrVer");
+        checkThrows(() -> McntExtDir.parse(buildMvthMcnt(new long[] { 10L }, new float[] { 8.0f }, new int[] { 0 }, 1, 1, 24)), "MVTH bad stride");
     }
 
     private static void testMradRaiders() {

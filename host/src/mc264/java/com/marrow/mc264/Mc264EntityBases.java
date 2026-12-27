@@ -5,6 +5,10 @@ import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.McntExtDir;
 import com.marrow.hostcore.PlayerOpsCodec;
+import com.marrow.hostcore.Xxh64;
+import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Reference2FloatOpenHashMap;
+import net.minecraft.world.entity.LivingEntity;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -91,6 +95,9 @@ public final class Mc264EntityBases {
     private static final ConcurrentHashMap<EntityType<?>, McntDefs.EntityDef> RAIDER_DEFS = new ConcurrentHashMap<>();
     private static volatile boolean hasAny;
     private static volatile boolean hasAnyRaider;
+    private static final Reference2FloatOpenHashMap<EntityType<?>> EMPTY_VILLAGER_THREATS = emptyVillagerThreats();
+    private static volatile Reference2FloatOpenHashMap<EntityType<?>> villagerThreats = EMPTY_VILLAGER_THREATS;
+    private static volatile boolean hasAnyVillagerThreat;
 
     private Mc264EntityBases() {}
 
@@ -111,6 +118,8 @@ public final class Mc264EntityBases {
         RAIDERS.clear();
         RAIDER_DEFS.clear();
         hasAnyRaider = false;
+        hasAnyVillagerThreat = false;
+        villagerThreats = EMPTY_VILLAGER_THREATS;
         hasAny = false;
     }
 
@@ -242,6 +251,86 @@ public final class Mc264EntityBases {
             BY_DEF_ID.put(Integer.valueOf(defId), type);
             hasAny = true;
         }
+    }
+
+    private static Reference2FloatOpenHashMap<EntityType<?>> emptyVillagerThreats() {
+        Reference2FloatOpenHashMap<EntityType<?>> m = new Reference2FloatOpenHashMap<>(0);
+        m.defaultReturnValue(0.0f);
+        return m;
+    }
+
+    static boolean hasAnyVillagerThreat() {
+        return hasAnyVillagerThreat;
+    }
+
+    static float villagerThreatDistance(EntityType<?> type) {
+        return (!hasAnyVillagerThreat || type == null) ? 0.0f : villagerThreats.getFloat(type);
+    }
+
+    /** Rebuilds the immutable {@code MEXT}/{@code MVTH} {@link EntityType} -> flee-distance snapshot. */
+    static int applyVillagerThreats(McntExtDir.VillagerThreatDef[] defs) {
+        if (defs == null || defs.length == 0) {
+            hasAnyVillagerThreat = false;
+            villagerThreats = EMPTY_VILLAGER_THREATS;
+            return 0;
+        }
+        Long2FloatOpenHashMap byHash = new Long2FloatOpenHashMap(defs.length);
+        byHash.defaultReturnValue(0.0f);
+        for (McntExtDir.VillagerThreatDef d : defs) {
+            if (d != null && d.entityHash() != 0L && Float.isFinite(d.distance())
+                && d.distance() > 0.0f && d.distance() <= McntExtDir.VILLAGER_THREAT_MAX_DISTANCE) {
+                byHash.put(d.entityHash(), d.distance());
+            }
+        }
+        if (byHash.isEmpty()) {
+            hasAnyVillagerThreat = false;
+            villagerThreats = EMPTY_VILLAGER_THREATS;
+            return 0;
+        }
+        Reference2FloatOpenHashMap<EntityType<?>> next = new Reference2FloatOpenHashMap<>(byHash.size());
+        next.defaultReturnValue(0.0f);
+        for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+            Identifier id = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+            if (id == null) continue;
+            float dist = byHash.get(Xxh64.hash(id.toString()));
+            if (dist > 0.0f) {
+                next.put(type, dist);
+            }
+        }
+        if (next.isEmpty()) {
+            hasAnyVillagerThreat = false;
+            villagerThreats = EMPTY_VILLAGER_THREATS;
+            return 0;
+        }
+        villagerThreats = next;
+        hasAnyVillagerThreat = true;
+        return next.size();
+    }
+
+    /** {@code headVeto(vetoReturnTrue=true)} on {@code VillagerHostilesSensor.isHostile}. */
+    public static boolean isVillagerThreat(LivingEntity target) {
+        if (!hasAnyVillagerThreat || target == null) {
+            return false;
+        }
+        return villagerThreats.getFloat(target.getType()) > 0.0f;
+    }
+
+    /** {@code headVeto(vetoReturnTrue=true)} on {@code VillagerHostilesSensor.isClose}: returns {@code true} when a registered {@code MVTH} threat is within its distance. */
+    public static boolean isVillagerThreatClose(LivingEntity villager, LivingEntity target) {
+        if (!hasAnyVillagerThreat || villager == null || target == null) {
+            return false;
+        }
+        float d = villagerThreats.getFloat(target.getType());
+        return d > 0.0f && target.distanceToSqr(villager) <= (double) (d * d);
+    }
+
+    /** {@code headVeto(vetoReturnTrue=false)} on {@code VillagerHostilesSensor.isClose}: returns {@code true} when a registered {@code MVTH} threat is outside its distance (avoids vanilla map NPE). */
+    public static boolean isVillagerThreatFar(LivingEntity villager, LivingEntity target) {
+        if (!hasAnyVillagerThreat || villager == null || target == null) {
+            return false;
+        }
+        float d = villagerThreats.getFloat(target.getType());
+        return d > 0.0f && target.distanceToSqr(villager) > (double) (d * d);
     }
 
     /** Registers a custom hostile mod entity carrying an {@code MEXT}/{@code MRAD} record as a {@link MarrowRaiderEntity}. */

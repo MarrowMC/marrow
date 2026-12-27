@@ -253,6 +253,7 @@ public final class Mc264Hooks {
     public static final String CLS_DOOR_INTERACT_GOAL = "net/minecraft/world/entity/ai/goal/DoorInteractGoal";
     public static final String CLS_INTERACT_WITH_DOOR = "net/minecraft/world/entity/ai/behavior/InteractWithDoor";
     public static final String CLS_RAID = "net/minecraft/world/entity/raid/Raid";
+    public static final String CLS_VILLAGER_HOSTILES_SENSOR = "net/minecraft/world/entity/ai/sensing/VillagerHostilesSensor";
     public static final String CLS_TRAP_DOOR_BLOCK = "net/minecraft/world/level/block/TrapDoorBlock";
     public static final String CLS_FENCE_GATE_BLOCK = "net/minecraft/world/level/block/FenceGateBlock";
     public static final String CLS_BLOCK_STATE_BASE = "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase";
@@ -3275,6 +3276,30 @@ public final class Mc264Hooks {
                 BLOCK_LIFECYCLE, "onNoteBlockPlay",
                 "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V",
                 Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.aload(4))
+        )),
+        // #1647: MEXT/MVTH custom villager-threat flee distances (zero reflection, zero boxing).
+        Map.entry(CLS_VILLAGER_HOSTILES_SENSOR, List.of(
+            Hook.headVeto(
+                "isHostile",
+                "(Lnet/minecraft/world/entity/LivingEntity;)Z",
+                ENTITY_BASES, "isVillagerThreat",
+                "(Lnet/minecraft/world/entity/LivingEntity;)Z",
+                false, true,
+                Arg.aload(1)),
+            Hook.headVeto(
+                "isClose",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                ENTITY_BASES, "isVillagerThreatClose",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                false, true,
+                Arg.aload(1), Arg.aload(2)),
+            Hook.headVeto(
+                "isClose",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                ENTITY_BASES, "isVillagerThreatFar",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                false, false,
+                Arg.aload(1), Arg.aload(2))
         )),
         // #1586: MEXT/MRAD custom raid-wave participants (zero reflection, no RaiderType enum mutation).
         Map.entry(CLS_RAID, List.of(

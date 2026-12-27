@@ -244,6 +244,13 @@ public final class McntExtDir {
     public static final int RAIDERS_MAX_COUNT = 1_024;
     public static final int RAIDER_WAVE_COUNT = 8;
     public static final int RAIDER_MAX_PER_WAVE = 64;
+
+    /** Little-endian {@code "MVTH"} magic word ({@code 0x4854564D}) for declarative villager-threat entity distances. */
+    public static final int MVTH_MAGIC = 0x4854_564D;
+    public static final int MVTH_VERSION = 1;
+    public static final int STRIDE_VILLAGER_THREAT = 16;
+    public static final int VILLAGER_THREATS_MAX_COUNT = 1_024;
+    public static final float VILLAGER_THREAT_MAX_DISTANCE = 64.0f;
     public static final int TOOL_CHANGE_HOE = 2;
     public static final int TOOL_CHANGE_MAX = 2;
     public static final int STRIDE_BLOCK_TINT = 16;
@@ -729,7 +736,8 @@ public final class McntExtDir {
         BlockModelDef[] blockModels,
         StackClickDef[] stackClicks,
         ToolChangeDef[] toolChanges,
-        RaiderDef[] raiders
+        RaiderDef[] raiders,
+        VillagerThreatDef[] villagerThreats
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -739,7 +747,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -768,6 +776,9 @@ public final class McntExtDir {
             return raidWaves[idx] & 0xFF;
         }
     }
+
+    /** Decoded {@code MEXT}/{@code MVTH} v1 villager flee distance for one custom living entity. */
+    public record VillagerThreatDef(long entityHash, float distance) {}
 
     private record Range(long start, long end) {}
 
@@ -966,10 +977,12 @@ public final class McntExtDir {
             : new ToolChangeDef[0];
         DirEntry mrad = entries.get(Integer.valueOf(MRAD_MAGIC));
         RaiderDef[] raiders = mrad != null ? parseRaiders(mcnt, mrad) : new RaiderDef[0];
+        DirEntry mvth = entries.get(Integer.valueOf(MVTH_MAGIC));
+        VillagerThreatDef[] villagerThreats = mvth != null ? parseVillagerThreats(mcnt, mvth) : new VillagerThreatDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -978,7 +991,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -1035,6 +1048,34 @@ public final class McntExtDir {
             out[i] = new PoiTypeDef(h, readUtf8(mcnt, poolOff, poolLen, nOff, nLen),
                 readUtf8(mcnt, poolOff, poolLen, bOff, bLen), tickets, range);
             prev = h;
+        }
+        return out;
+    }
+
+    private static VillagerThreatDef[] parseVillagerThreats(byte[] mcnt, DirEntry e) {
+        if (e.version() != MVTH_VERSION) {
+            throw new IllegalArgumentException("unsupported MVTH version: " + e.version());
+        }
+        int cnt = validateFixedHeader(mcnt, e, MVTH_MAGIC, STRIDE_VILLAGER_THREAT, MVTH_VERSION, VILLAGER_THREATS_MAX_COUNT, "MVTH");
+        VillagerThreatDef[] out = new VillagerThreatDef[cnt];
+        long prev = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_VILLAGER_THREAT;
+            long eh = le64(mcnt, at);
+            float dist = Float.intBitsToFloat(Xxh64.le32(mcnt, at + 8));
+            int rsv = Xxh64.le32(mcnt, at + 12);
+            if (eh == 0L) {
+                throw new IllegalArgumentException("MVTH zero entity_hash at " + i);
+            }
+            if (i > 0 && Long.compareUnsigned(eh, prev) <= 0) {
+                throw new IllegalArgumentException("MVTH entity_hash unsorted or duplicate at " + i);
+            }
+            if (!Float.isFinite(dist) || dist <= 0.0f || dist > VILLAGER_THREAT_MAX_DISTANCE || rsv != 0) {
+                throw new IllegalArgumentException("MVTH invalid distance/reserved at " + i);
+            }
+            out[i] = new VillagerThreatDef(eh, dist);
+            prev = eh;
         }
         return out;
     }

@@ -201,6 +201,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == BLOCK_MODELS_MAGIC
         || tag == TOOL_CHANGES_MAGIC
         || tag == RAIDERS_MAGIC
+        || tag == VILLAGER_THREATS_MAGIC
 }
 
 /// Returns `true` when `ns` is a strict lowercase resource namespace (`1..=64` bytes,
@@ -2825,6 +2826,45 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += radc.to_u64()
+
+    // MVTH (entity-owned villager flee distance; must reference a living mob in own TBL_ENTITY).
+    let vthc: u32 = view.villager_threats_count()
+    if vthc.to_u64() > VILLAGER_THREATS_MAX_COUNT {
+        return .Err("MVTH record count ${vthc} exceeds limit of ${VILLAGER_THREATS_MAX_COUNT}")
+    }
+    let prev_vth_h: u64 = 0u64
+    i = 0u32
+    while i < vthc {
+        let .Some(d) = view.villager_threat_at(raw, i) else { return .Err("MVTH[${i}]: unreadable") }
+        if d.entity_hash == 0u64 || (i > 0u32 && d.entity_hash <= prev_vth_h) {
+            return .Err("MVTH[${i}]: zero, duplicate, or unsorted entity_hash")
+        }
+        if !villager_threat_distance_valid(d.distance) || d.reserved != 0u32 {
+            return .Err("MVTH[${i}]: distance must be finite in (0.0, 64.0] and reserved must be 0")
+        }
+        let found_ent: bool = false
+        let ok_living: bool = false
+        let ei: u64 = 0u64
+        while ei < ent_cnt {
+            let eat: u64 = ent_base + ei * ent_stride
+            if wire.get_u64_le(raw, eat) == d.entity_hash {
+                found_ent = true
+                let fl: u32 = wire.get_u32_le(raw, eat + 48u64)
+                ok_living = (fl & ENT_NON_LIVING) == 0u32
+                break
+            }
+            ei += 1u64
+        }
+        if !found_ent {
+            return .Err("MVTH[${i}]: entity_hash must reference an entity defined in this content.mcnt")
+        }
+        if !ok_living {
+            return .Err("MVTH[${i}]: entity must be a living mob (not ENT_NON_LIVING)")
+        }
+        prev_vth_h = d.entity_hash
+        i += 1u32
+    }
+    total_recs += vthc.to_u64()
     .Ok(())
 }
 
@@ -3461,6 +3501,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MBMD", "block_models", view.block_models.count, mut total)
     vd_push_ext_count(mut exts, "MBTC", "tool_changes", view.tool_changes.count, mut total)
     vd_push_ext_count(mut exts, "MRAD", "raiders", view.raiders.count, mut total)
+    vd_push_ext_count(mut exts, "MVTH", "villager_threats", view.villager_threats.count, mut total)
 
     nss.sort()
     .Ok(McntSummary {

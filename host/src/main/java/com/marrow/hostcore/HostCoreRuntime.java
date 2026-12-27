@@ -2373,6 +2373,7 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.SpawnPlacementDef[] spawnPlacementDefs = new McntExtDir.SpawnPlacementDef[0];
     private volatile Map<Long, McntExtDir.ZombieDef> zombiesByEntityHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.RaiderDef> raidersByEntityHash = Collections.emptyMap();
+    private volatile Map<Long, McntExtDir.VillagerThreatDef> villagerThreatsByEntityHash = Collections.emptyMap();
     private volatile McntExtDir.PotionDef[] potionDefs = new McntExtDir.PotionDef[0];
     private volatile Map<Long, McntExtDir.EntityExtDef> entityExtsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.BlockExt2Def> blockExt2ByHash = Collections.emptyMap();
@@ -6469,6 +6470,7 @@ public final class HostCoreRuntime {
         this.spawnPlacementDefs = new McntExtDir.SpawnPlacementDef[0];
         this.zombiesByEntityHash = Collections.emptyMap();
         this.raidersByEntityHash = Collections.emptyMap();
+        this.villagerThreatsByEntityHash = Collections.emptyMap();
         this.potionDefs = new McntExtDir.PotionDef[0];
         this.entityExtsByHash = Collections.emptyMap();
         this.blockExt2ByHash = Collections.emptyMap();
@@ -6778,6 +6780,7 @@ public final class HostCoreRuntime {
         this.spawnPlacementDefs = new McntExtDir.SpawnPlacementDef[0];
         this.zombiesByEntityHash = Collections.emptyMap();
         this.raidersByEntityHash = Collections.emptyMap();
+        this.villagerThreatsByEntityHash = Collections.emptyMap();
         this.potionDefs = new McntExtDir.PotionDef[0];
         this.entityExtsByHash = Collections.emptyMap();
         this.blockExt2ByHash = Collections.emptyMap();
@@ -17948,6 +17951,8 @@ public final class HostCoreRuntime {
     public McntExtDir.ZombieDef zombieDef(long entityHash) { return zombiesByEntityHash.get(Long.valueOf(entityHash)); }
     /** Returns the {@code MEXT}/{@code MRAD} raid-wave descriptor for {@code entityHash}, or {@code null}. */
     public McntExtDir.RaiderDef raiderDef(long entityHash) { return raidersByEntityHash.get(Long.valueOf(entityHash)); }
+    /** Returns a snapshot of loaded {@code MEXT}/{@code MVTH} villager-threat descriptors. */
+    public McntExtDir.VillagerThreatDef[] villagerThreatDefs() { return villagerThreatsByEntityHash.values().toArray(new McntExtDir.VillagerThreatDef[0]); }
     /** Returns the {@code MEXT}/{@code MBX2} block extras v2 descriptor for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockExt2Def blockExt2(long blockHash) { return blockExt2ByHash.get(Long.valueOf(blockHash)); }
     /** Returns a defensive copy of loaded {@code MEXT}/{@code MPOI} {@code PoiType} definitions. */
@@ -18398,6 +18403,13 @@ public final class HostCoreRuntime {
                 if (r != null && r.entityHash() != 0L) m.put(Long.valueOf(r.entityHash()), r);
             }
             this.raidersByEntityHash = Collections.unmodifiableMap(m);
+        }
+        if (ext.villagerThreats().length > 0) {
+            HashMap<Long, McntExtDir.VillagerThreatDef> m = new HashMap<>(this.villagerThreatsByEntityHash);
+            for (McntExtDir.VillagerThreatDef t : ext.villagerThreats()) {
+                if (t != null && t.entityHash() != 0L) m.put(Long.valueOf(t.entityHash()), t);
+            }
+            this.villagerThreatsByEntityHash = Collections.unmodifiableMap(m);
         }
         if (ext.blockExt2().length > 0) {
             HashMap<Long, McntExtDir.BlockExt2Def> m = new HashMap<>(this.blockExt2ByHash);
