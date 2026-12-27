@@ -12075,6 +12075,9 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "getCollisionShape", csDesc)
                                 .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaCollisionShape"),
                             "patched 26.4.1 BlockStateBase.getCollisionShape calls overrideVanillaCollisionShape");
+                        check(methodInvokes(patched, "getVisualShape", csDesc)
+                                .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaVisualShape"),
+                            "patched 26.4.1 BlockStateBase.getVisualShape calls overrideVanillaVisualShape");
                         check(Mc264Hooks.patchBlockStateLightAccess(patched, resolver) == null,
                             "BlockStateBase light-access patch is idempotent");
                         byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);

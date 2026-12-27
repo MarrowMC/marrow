@@ -27,8 +27,10 @@ pub const COLL_MATCH_ENTITY_TAG: u8 = 9u8
 pub const COLL_MATCH_ITEM_TAG: u8 = 10u8
 /// `CollisionRule.match_kind`: matches a vehicle or mount that has a controlling passenger (`entity.getControllingPassenger() != null`; `key_hi` and `key_lo` must be `0`).
 pub const COLL_MATCH_VEHICLE: u8 = 11u8
+/// `CollisionRule.match_kind`: matches the entity currently steering a vehicle or mount (`entity.getControlledVehicle() != null`; `key_hi` and `key_lo` must be `0`).
+pub const COLL_MATCH_CONTROLLING_RIDER: u8 = 12u8
 /// Highest valid `COLL_MATCH_*` discriminant.
-pub const COLL_MATCH_MAX: u8 = 11u8
+pub const COLL_MATCH_MAX: u8 = 12u8
 
 /// `WorldWrite.set_collision_policy` flag bit 0: treat unmatched entities (and null-entity contexts) as solid.
 pub const COLL_POLICY_DEFAULT_SOLID: u32 = 1u32 << 0u32
@@ -131,7 +133,7 @@ pub fn collision_rule_keyed(match_kind: u8, solid: bool, key_hi: u64, key_lo: u6
 
 /// Returns `true` when `r` has a valid `match_kind`, `solid` in `0..=1`, zeroed padding fields,
 /// `key_hi == 0` for `COLL_MATCH_ENTITY_TAG` and `COLL_MATCH_ITEM_TAG`, and `key_hi == 0 && key_lo == 0`
-/// for `COLL_MATCH_VEHICLE`.
+/// for `COLL_MATCH_VEHICLE` and `COLL_MATCH_CONTROLLING_RIDER`.
 @budget(max_heap_allocs: 0)
 pub fn collision_rule_valid(r: CollisionRule) -> bool {
     if r.match_kind > COLL_MATCH_MAX || r.solid > 1u8 || r.pad != 0u16 || r.reserved != 0u32 {
@@ -140,7 +142,9 @@ pub fn collision_rule_valid(r: CollisionRule) -> bool {
     if (r.match_kind == COLL_MATCH_ENTITY_TAG || r.match_kind == COLL_MATCH_ITEM_TAG) && r.key_hi != 0u64 {
         return false
     }
-    if r.match_kind == COLL_MATCH_VEHICLE && (r.key_hi != 0u64 || r.key_lo != 0u64) {
+    if (r.match_kind == COLL_MATCH_VEHICLE || r.match_kind == COLL_MATCH_CONTROLLING_RIDER)
+        && (r.key_hi != 0u64 || r.key_lo != 0u64)
+    {
         return false
     }
     true

@@ -3526,6 +3526,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;",
                 COLLISION_POLICY, "overrideVanillaCollisionShape",
                 "(Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;",
+                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.aload(3)),
+            // Mirror PASS verdicts on ClipContext.Block.VISUAL (e.g. Camera.getMaxZoom for riders).
+            Hook.headOverrideRef(
+                "getVisualShape",
+                "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;",
+                COLLISION_POLICY, "overrideVanillaVisualShape",
+                "(Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;",
                 Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.aload(3))
         )),
         Map.entry(CLS_VEGETATION_BLOCK, List.of(

@@ -297,7 +297,8 @@ public final class Mc264PillarOPr1Test {
         checkEq(9, HostCallCodec.COLL_MATCH_ENTITY_TAG, "COLL_MATCH_ENTITY_TAG");
         checkEq(10, HostCallCodec.COLL_MATCH_ITEM_TAG, "COLL_MATCH_ITEM_TAG");
         checkEq(11, HostCallCodec.COLL_MATCH_VEHICLE, "COLL_MATCH_VEHICLE");
-        checkEq(11, HostCallCodec.COLL_MATCH_MAX, "COLL_MATCH_MAX");
+        checkEq(12, HostCallCodec.COLL_MATCH_CONTROLLING_RIDER, "COLL_MATCH_CONTROLLING_RIDER");
+        checkEq(12, HostCallCodec.COLL_MATCH_MAX, "COLL_MATCH_MAX");
         checkEq(4096, HostCallCodec.COLL_POLICY_MAX_BLOCK_TYPES_PER_SLOT, "COLL_POLICY_MAX_BLOCK_TYPES_PER_SLOT");
         checkEq(171, HostCallCodec.HC_SET_BLOCK_TYPE_COLLISION_POLICY, "HC_SET_BLOCK_TYPE_COLLISION_POLICY");
         checkEq(9, HostCallCodec.MBS1_BLOCK_TYPE_POLICY_SET, "MBS1_BLOCK_TYPE_POLICY_SET");
@@ -330,8 +331,8 @@ public final class Mc264PillarOPr1Test {
         HostCallCodec.putLe64(raw, 32, 1L);
         check(Mc264CollisionPolicy.decodeRules(raw, 0, 2) == null, "reject item tag keyHi != 0");
         HostCallCodec.putLe64(raw, 32, 0L);
-        raw[0] = 12;
-        check(Mc264CollisionPolicy.decodeRules(raw, 0, 2) == null, "reject matchKind 12");
+        raw[0] = 13;
+        check(Mc264CollisionPolicy.decodeRules(raw, 0, 2) == null, "reject matchKind 13");
         byte[] vehRaw = new byte[HostCallCodec.COLL_RULE_BYTES];
         vehRaw[0] = (byte) HostCallCodec.COLL_MATCH_VEHICLE;
         Mc264CollisionPolicy.Rule[] vehDec = Mc264CollisionPolicy.decodeRules(vehRaw, 0, 1);
@@ -345,6 +346,20 @@ public final class Mc264PillarOPr1Test {
         check(!Mc264CollisionPolicy.setPolicyServer(1, 55, 0, new Mc264CollisionPolicy.Rule[] {
             new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_VEHICLE, false, 0L, 1L)
         }), "setPolicyServer rejects COLL_MATCH_VEHICLE keyLo != 0");
+        byte[] riderRaw = new byte[HostCallCodec.COLL_RULE_BYTES];
+        riderRaw[0] = (byte) HostCallCodec.COLL_MATCH_CONTROLLING_RIDER;
+        Mc264CollisionPolicy.Rule[] riderDec = Mc264CollisionPolicy.decodeRules(riderRaw, 0, 1);
+        check(riderDec != null && riderDec.length == 1
+            && riderDec[0].matchKind() == HostCallCodec.COLL_MATCH_CONTROLLING_RIDER
+            && !riderDec[0].solid(), "decode COLL_MATCH_CONTROLLING_RIDER");
+        HostCallCodec.putLe64(riderRaw, 8, 1L);
+        check(Mc264CollisionPolicy.decodeRules(riderRaw, 0, 1) == null, "reject COLL_MATCH_CONTROLLING_RIDER keyHi != 0");
+        HostCallCodec.putLe64(riderRaw, 8, 0L);
+        HostCallCodec.putLe64(riderRaw, 16, 1L);
+        check(Mc264CollisionPolicy.decodeRules(riderRaw, 0, 1) == null, "reject COLL_MATCH_CONTROLLING_RIDER keyLo != 0");
+        check(!Mc264CollisionPolicy.setPolicyServer(1, 56, 0, new Mc264CollisionPolicy.Rule[] {
+            new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_CONTROLLING_RIDER, false, 1L, 0L)
+        }), "setPolicyServer rejects COLL_MATCH_CONTROLLING_RIDER keyHi != 0");
         check(Mc264CollisionPolicy.isVanillaAirHash(Xxh64.hash("minecraft:air")), "isVanillaAirHash air");
         check(Mc264CollisionPolicy.isVanillaAirHash(Xxh64.hash("minecraft:cave_air")), "isVanillaAirHash cave_air");
         check(Mc264CollisionPolicy.isVanillaAirHash(Xxh64.hash("minecraft:void_air")), "isVanillaAirHash void_air");
@@ -1895,6 +1910,12 @@ public final class Mc264PillarOPr1Test {
             boolean grounded;
             boolean hasPassenger;
             net.minecraft.world.entity.LivingEntity controller;
+            net.minecraft.world.entity.Entity controlledVehicle;
+
+            @Override
+            public net.minecraft.world.entity.Entity getControlledVehicle() {
+                return controlledVehicle;
+            }
 
             StubLiving() {
                 super(null, null);
@@ -2814,6 +2835,30 @@ public final class Mc264PillarOPr1Test {
                 "i1372 unmounted rider stays solid");
             check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, itemCtx) == null,
                 "i1372 item stays solid");
+            // 5b. #1659: COLL_MATCH_CONTROLLING_RIDER matches ONLY entities with getControlledVehicle() != null,
+            //     and overrideVanillaVisualShape mirrors PASS for Camera.getMaxZoom (ClipContext.Block.VISUAL).
+            check(Mc264CollisionPolicy.setPolicyServer(1, 9, HostCallCodec.COLL_POLICY_DEFAULT_SOLID,
+                new Mc264CollisionPolicy.Rule[] {
+                    new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_CONTROLLING_RIDER, false, 0L, 0L),
+                }), "i1659 controlling-rider policy");
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, oakLeavesH, 9), "i1659 bind rider-only");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, riderCtx) == null,
+                "i1659 rider on foot stays solid");
+            check(Mc264CollisionPolicy.overrideVanillaVisualShape(leaves, cliLvl, pos, riderCtx) == null,
+                "i1659 rider on foot visual stays default");
+            rider.controlledVehicle = mount;
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, riderCtx) == Shapes.empty(),
+                "i1659 controlling rider passes (server)");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, cliLvl, pos, riderCtx) == Shapes.empty(),
+                "i1659 controlling rider passes (client)");
+            check(Mc264CollisionPolicy.overrideVanillaVisualShape(leaves, cliLvl, pos, riderCtx) == Shapes.empty(),
+                "i1659 controlling rider visual shape empty (Camera.getMaxZoom)");
+            check(Mc264CollisionPolicy.overrideVanillaVisualShape(leaves, cliLvl, pos, emptyCtx) == null,
+                "i1659 empty ctx visual shape untouched");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, mountCtx) == null,
+                "i1659 mount itself does not match COLL_MATCH_CONTROLLING_RIDER");
+            rider.controlledVehicle = null;
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, oakLeavesH, 3), "i1659 restore vehicle-only");
             // SOLID_INSET and non-full slab (SOLID keeps vanilla shape).
             check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, slabH, 3), "i1372 bind slab");
             check(Mc264CollisionPolicy.overrideVanillaCollisionShape(slab, srvLvl, pos, riderCtx) == null,

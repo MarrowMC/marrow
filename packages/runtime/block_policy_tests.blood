@@ -205,7 +205,8 @@ test "issue_910_block_type_collision_policy_dispatch_and_reload_order" {
 
 test "issue_1372_coll_match_vehicle_and_vanilla_block_type_dispatch" {
     assert marrow.COLL_MATCH_VEHICLE == 11u8
-    assert marrow.COLL_MATCH_MAX == 11u8
+    assert marrow.COLL_MATCH_CONTROLLING_RIDER == 12u8
+    assert marrow.COLL_MATCH_MAX == 12u8
 
     provide { sys.SysC, RtC, TltSyncSpySym } {
         let p_in: u64 = RtC.mrt_alloc_zero(64u64)
@@ -227,9 +228,9 @@ test "issue_1372_coll_match_vehicle_and_vanilla_block_type_dispatch" {
         wire.put_u32_le(mut pol, 8u64, 1u32)
         assert marrow.encode_collision_rule(mut pol, 12u64, marrow.collision_rule(marrow.COLL_MATCH_VEHICLE, false))
 
-        // Reject match_kind=12 and non-zero key_hi / key_lo for COLL_MATCH_VEHICLE.
+        // Reject match_kind=13 and non-zero key_hi / key_lo for COLL_MATCH_VEHICLE / COLL_MATCH_CONTROLLING_RIDER.
         let bad: [u8; 36] = pol
-        bad[12u64] = 12u8
+        bad[12u64] = 13u8
         sys.SysC.msys_mem_write(p_in, bad)
         assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_COLLISION_POLICY, p_in, 36u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
         bad[12u64] = marrow.COLL_MATCH_VEHICLE
@@ -240,6 +241,14 @@ test "issue_1372_coll_match_vehicle_and_vanilla_block_type_dispatch" {
         wire.put_u64_le(mut bad, 28u64, 1u64)
         sys.SysC.msys_mem_write(p_in, bad)
         assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_COLLISION_POLICY, p_in, 36u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        bad[12u64] = marrow.COLL_MATCH_CONTROLLING_RIDER
+        sys.SysC.msys_mem_write(p_in, bad)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_COLLISION_POLICY, p_in, 36u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_u64_le(mut bad, 28u64, 0u64)
+        sys.SysC.msys_mem_write(p_in, bad)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_COLLISION_POLICY, p_in, 36u32, p_out, 1u32) == 1i32
+        wire.put_u64_le(mut bad, 28u64, 1u64)
 
         // Offline sim accepts COLL_MATCH_VEHICLE and minecraft:oak_leaves, rejects air variants.
         let out_b: [u8; 1] = [0u8; 1]

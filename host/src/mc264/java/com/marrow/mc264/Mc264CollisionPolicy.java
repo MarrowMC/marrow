@@ -306,7 +306,8 @@ public final class Mc264CollisionPolicy {
                 && keyHi != 0L) {
                 return null;
             }
-            if (kind == HostCallCodec.COLL_MATCH_VEHICLE && (keyHi != 0L || keyLo != 0L)) {
+            if ((kind == HostCallCodec.COLL_MATCH_VEHICLE || kind == HostCallCodec.COLL_MATCH_CONTROLLING_RIDER)
+                && (keyHi != 0L || keyLo != 0L)) {
                 return null;
             }
             rules[i] = new Rule(kind, solid == 1, keyHi, keyLo);
@@ -325,7 +326,9 @@ public final class Mc264CollisionPolicy {
                 || r.matchKind() == HostCallCodec.COLL_MATCH_ITEM_TAG) && r.keyHi() != 0L) {
                 return false;
             }
-            if (r.matchKind() == HostCallCodec.COLL_MATCH_VEHICLE && (r.keyHi() != 0L || r.keyLo() != 0L)) {
+            if ((r.matchKind() == HostCallCodec.COLL_MATCH_VEHICLE
+                || r.matchKind() == HostCallCodec.COLL_MATCH_CONTROLLING_RIDER)
+                && (r.keyHi() != 0L || r.keyLo() != 0L)) {
                 return false;
             }
         }
@@ -870,6 +873,7 @@ public final class Mc264CollisionPolicy {
             case HostCallCodec.COLL_MATCH_ITEM_TAG ->
                 entity instanceof ItemEntity ie && matchesItemTag(ie, r.keyLo());
             case HostCallCodec.COLL_MATCH_VEHICLE -> entity.getControllingPassenger() != null;
+            case HostCallCodec.COLL_MATCH_CONTROLLING_RIDER -> entity.getControlledVehicle() != null;
             default -> false;
         };
     }
@@ -913,6 +917,29 @@ public final class Mc264CollisionPolicy {
         if (v == Verdict.PASS) return Shapes.empty();
         if (v == Verdict.SOLID_INSET) return insetShape();
         return null;
+    }
+
+    /**
+     * Head override on {@code BlockBehaviour$BlockStateBase.getVisualShape} for
+     * {@code ClipContext.Block.VISUAL} (such as {@code Camera.getMaxZoom}, which passes the rider
+     * entity and otherwise delegates directly to {@code BlockBehaviour.getCollisionShape}, bypassing
+     * {@code BlockStateBase.getCollisionShape}). Returns {@link Shapes#empty()} only when a
+     * non-null entity evaluates to {@link Verdict#PASS} on a vanilla block-type policy.
+     */
+    public static VoxelShape overrideVanillaVisualShape(
+        BlockBehaviour.BlockStateBase self, BlockGetter getter, BlockPos pos, CollisionContext ctx
+    ) {
+        if (!hasVanillaTypePolicies) return null;
+        if (!(ctx instanceof EntityCollisionContext ecc)) return null;
+        Entity entity = ecc.getEntity();
+        if (entity == null) return null;
+        Block block = self.getBlock();
+        if (block instanceof MarrowBlockBases.MarrowBlockRef) return null;
+        Level lvl = levelOf(getter);
+        if (lvl == null) return null;
+        Policy policy = lookupVanillaTypePolicy(lvl, block);
+        if (policy == null) return null;
+        return evaluatePolicy(policy, entity) == Verdict.PASS ? Shapes.empty() : null;
     }
 
     static boolean isPassableForEntity(BlockState state, BlockGetter getter, BlockPos pos, Entity entity) {
