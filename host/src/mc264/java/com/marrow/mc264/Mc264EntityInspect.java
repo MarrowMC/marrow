@@ -156,6 +156,8 @@ public final class Mc264EntityInspect {
     public static final int ENTITY_FLAG_INVISIBLE_TO_LOCAL = 1 << 23;
     /** {@code MEM1} {@code EntityInfo.flags} bit 24: client-only; vanilla does not display a name tag for this entity. */
     public static final int ENTITY_FLAG_NAME_TAG_HIDDEN = 1 << 24;
+    /** {@code MEM1} {@code EntityInfo.flags} bit 25: {@link Camel#isDashing()} (covers camels and camel husks, synced on server and client). */
+    public static final int ENTITY_FLAG_DASHING = 1 << 25;
 
     private static final double DEFAULT_NAME_TAG_DISTANCE = 64.0;
     private static final double DISCRETE_NAME_TAG_DIST_SQ = 32.0 * 32.0;
@@ -234,7 +236,7 @@ public final class Mc264EntityInspect {
         return false;
     }
 
-    /** Computes additive {@code MEM1} {@code ENTITY_FLAG_*} bits {@code 11..22} for {@code e}. */
+    /** Computes additive {@code MEM1} {@code ENTITY_FLAG_*} bits {@code 11..22} and {@code 25} for {@code e}. */
     static int extraEntityFlags(Entity e) {
         int f = 0;
         if (e instanceof LivingEntity le) {
@@ -272,6 +274,9 @@ public final class Mc264EntityInspect {
         }
         if (isRealPlayer(e)) {
             f |= ENTITY_FLAG_PLAYER;
+        }
+        if (e instanceof Camel camel && camel.isDashing()) {
+            f |= ENTITY_FLAG_DASHING;
         }
         return f;
     }

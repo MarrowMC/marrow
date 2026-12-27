@@ -87,6 +87,9 @@ public final class Mc264PillarJPr2Test {
             "ENTITY_FLAG_INVISIBLE_TO_LOCAL disjoint from bits 0..22");
         check((Mc264EntityInspect.ENTITY_FLAG_NAME_TAG_HIDDEN & ((1 << 24) - 1)) == 0,
             "ENTITY_FLAG_NAME_TAG_HIDDEN disjoint from bits 0..23");
+        checkEq(1 << 25, Mc264EntityInspect.ENTITY_FLAG_DASHING, "ENTITY_FLAG_DASHING bit 25");
+        check((Mc264EntityInspect.ENTITY_FLAG_DASHING & ((1 << 25) - 1)) == 0,
+            "ENTITY_FLAG_DASHING disjoint from bits 0..24");
         checkEq(1 << 14, HudPhaseCodec.BAR_FLAG_BELOW_NAME, "BAR_FLAG_BELOW_NAME bit 14");
         checkEq((1 << 15) - 1, HudPhaseCodec.BAR_FLAG_MASK, "BAR_FLAG_MASK 15 bits");
         checkEq(0, Mc264EntityInspect.clientVisibilityFlags(null, null, Mc264EntityInspect.LocalViewSnapshot.NONE),

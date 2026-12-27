@@ -758,6 +758,30 @@ public final class Mc264EntityInteractHookTest {
                 check((Mc264EntityInspect.extraEntityFlags(player) & Mc264EntityInspect.ENTITY_FLAG_JUMPING) == 0,
                     "ServerPlayer clears ENTITY_FLAG_JUMPING when jump input is released");
 
+                // #1771: ENTITY_FLAG_DASHING tracks synced Camel.isDashing() for Camel and CamelHusk.
+                check((zFlags & Mc264EntityInspect.ENTITY_FLAG_DASHING) == 0, "i1771: Zombie clears ENTITY_FLAG_DASHING");
+                check((pFlags & Mc264EntityInspect.ENTITY_FLAG_DASHING) == 0, "i1771: ServerPlayer clears ENTITY_FLAG_DASHING");
+                check((iFlags & Mc264EntityInspect.ENTITY_FLAG_DASHING) == 0, "i1771: ItemEntity clears ENTITY_FLAG_DASHING");
+                Camel dashCamel = new Camel(EntityTypes.CAMEL, serverMob.level());
+                check((Mc264EntityInspect.extraEntityFlags(dashCamel) & Mc264EntityInspect.ENTITY_FLAG_DASHING) == 0,
+                    "i1771: Camel starts not dashing");
+                dashCamel.setDashing(true);
+                check((Mc264EntityInspect.extraEntityFlags(dashCamel) & Mc264EntityInspect.ENTITY_FLAG_DASHING) != 0,
+                    "i1771: Camel sets ENTITY_FLAG_DASHING when isDashing()");
+                dashCamel.setDashing(false);
+                check((Mc264EntityInspect.extraEntityFlags(dashCamel) & Mc264EntityInspect.ENTITY_FLAG_DASHING) == 0,
+                    "i1771: Camel clears ENTITY_FLAG_DASHING when setDashing(false)");
+                net.minecraft.world.entity.animal.camel.CamelHusk dashHusk =
+                    new net.minecraft.world.entity.animal.camel.CamelHusk(EntityTypes.CAMEL_HUSK, serverMob.level());
+                check((Mc264EntityInspect.extraEntityFlags(dashHusk) & Mc264EntityInspect.ENTITY_FLAG_DASHING) == 0,
+                    "i1771: CamelHusk starts not dashing");
+                dashHusk.setDashing(true);
+                check((Mc264EntityInspect.extraEntityFlags(dashHusk) & Mc264EntityInspect.ENTITY_FLAG_DASHING) != 0,
+                    "i1771: CamelHusk sets ENTITY_FLAG_DASHING when isDashing()");
+                dashHusk.setDashing(false);
+                check((Mc264EntityInspect.extraEntityFlags(dashHusk) & Mc264EntityInspect.ENTITY_FLAG_DASHING) == 0,
+                    "i1771: CamelHusk clears ENTITY_FLAG_DASHING when setDashing(false)");
+
                 // #996: WorldWrite.entity_set_age applies AgeableMob.setAge cleanly on server entities.
                 Sheep sheep = new Sheep(EntityTypes.SHEEP, serverMob.level());
                 sheep.setId(46);

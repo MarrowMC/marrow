@@ -252,6 +252,37 @@ priv fn se1051_codec_zero_alloc(info: EntityInfo) -> bool {
     dec.flags == info.flags
 }
 
+test "issue_1771_entity_flag_dashing_and_sim_host" {
+    let prior_mask: u32 = (1u32 << 25u32) - 1u32
+    assert (ENTITY_FLAG_NAME_TAG_HIDDEN & prior_mask) == ENTITY_FLAG_NAME_TAG_HIDDEN
+    assert ENTITY_FLAG_DASHING == (1u32 << 25u32)
+    assert (ENTITY_FLAG_DASHING & prior_mask) == 0u32
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let camel: ai.EntityId = sim_add_entity(s, "minecraft:camel", 0i32, pos, 0.85f32, 2.375f32, 32.0f32)
+    let husk: ai.EntityId = sim_add_entity(s, "minecraft:camel_husk", 0i32, pos, 0.85f32, 2.375f32, 32.0f32)
+    let dash_flags: u32 = ENTITY_FLAG_LIVING | ENTITY_FLAG_MOB | ENTITY_FLAG_DASHING
+    sim_set_entity_flags(s, camel, dash_flags)
+    sim_set_entity_flags(s, husk, dash_flags | ENTITY_FLAG_INVISIBLE_TO_LOCAL)
+    provide { SimHost(s) } {
+        let .Some(ci) = WorldRead.entity_get(camel) else { assert false; return }
+        assert ci.flags == dash_flags
+        assert (ci.flags & ENTITY_FLAG_DASHING) != 0u32
+        // Clearing SVC_BIT_UI (server-side SimHost) strips client-only bits 23..24 but keeps ENTITY_FLAG_DASHING.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+        })
+        let .Some(hi) = WorldRead.entity_get(husk) else { assert false; return }
+        assert hi.flags == dash_flags
+    }
+    sim_set_entity_flags(s, camel, ENTITY_FLAG_LIVING | ENTITY_FLAG_MOB)
+    provide { SimHost(s) } {
+        let .Some(ci2) = WorldRead.entity_get(camel) else { assert false; return }
+        assert (ci2.flags & ENTITY_FLAG_DASHING) == 0u32
+    }
+}
 test "issue_1051_entity_visibility_flags_and_sim_host" {
     let prior_mask: u32 = (1u32 << 23u32) - 1u32
     assert (ENTITY_FLAG_JUMPING & prior_mask) == ENTITY_FLAG_JUMPING

@@ -7083,6 +7083,10 @@ pub const ENTITY_FLAG_INVISIBLE_TO_LOCAL: u32 = 1u32 << 23u32
 /// `64`, or `64` for non-living entities and `EnderDragon`). Always `0` in server hooks, on
 /// dedicated servers, and for entities outside the local player's dimension.
 pub const ENTITY_FLAG_NAME_TAG_HIDDEN: u32 = 1u32 << 24u32
+/// `EntityInfo.flags` bit: entity is a dashing camel or camel husk (`Camel.isDashing()`; in
+/// Minecraft `26.4.1`, `CamelHusk` extends `Camel` and `isDashing()` reads the synced `DASH`
+/// entity-data flag, so this bit is populated on both server and client).
+pub const ENTITY_FLAG_DASHING: u32 = 1u32 << 25u32
 
 /// Hand selector for `WorldRead.entity_item` and `entity_item_details`: living entity main hand,
 /// `ItemEntity` dropped stack, `ItemFrame` framed stack, or `Display.ItemDisplay` displayed stack (`0`).
