@@ -1388,6 +1388,22 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    /** Isolated so compile-only 18-JAR {@code MARROW_MC264_CP} never triggers {@code WeatherData.<clinit>}. */
+    private static final class WeatherTimersRuntimeChecks {
+        static void run() {
+            byte[] out = new byte[16];
+            var wd = new net.minecraft.world.level.saveddata.WeatherData(300, 2400, 900, true, true);
+            checkEq(16, Mc264ServerPolicy.encodeWeatherTimers(wd, out), "i1917 rt: WeatherData 16B");
+            checkEq(1, out[0], "i1917 rt: present");
+            checkEq(1, out[1], "i1917 rt: raining");
+            checkEq(1, out[2], "i1917 rt: thundering");
+            checkEq(0, out[3], "i1917 rt: pad 0");
+            checkEq(300, HostCallCodec.getLe32(out, 4), "i1917 rt: clear");
+            checkEq(2400, HostCallCodec.getLe32(out, 8), "i1917 rt: rain");
+            checkEq(900, HostCallCodec.getLe32(out, 12), "i1917 rt: thunder");
+        }
+    }
+
     private static void testIssue1863DragonKilledBefore() {
         byte[] out = new byte[1];
         checkEq(943, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, "i1863: sync op");
@@ -1403,6 +1419,51 @@ public final class Mc264PillarOPr1Test {
             "i1863: null adapter 1B");
         checkEq(0, out[0], "i1863: null adapter -> None (0)");
         checkEq(0, Mc264ServerPolicy.encodeDragonKilledBefore(null), "i1863: null fight -> 0");
+
+        // #1917: SYNC_OP_WEATHER_TIMERS (947, server-only, read-only): 4 B -> 1 B (0) or 16 B.
+        byte[] wtReq = new byte[4];
+        byte[] wtOut = new byte[16];
+        checkEq(947, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, "i1917: sync op");
+        checkEq(4, ServerPolicyCodec.WEATHER_TIMERS_REQ_BYTES, "i1917: req bytes");
+        checkEq(16, ServerPolicyCodec.WEATHER_TIMERS_RESP_BYTES, "i1917: resp bytes");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, null, 4, wtOut, 16),
+            "i1917: null in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, wtReq, 3, wtOut, 16),
+            "i1917: short in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, new byte[5], 5, wtOut, 16),
+            "i1917: long in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, wtReq, 4, wtOut, 15),
+            "i1917: small outCap");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, wtReq, 4, new byte[15], 16),
+            "i1917: small out array");
+        wtOut[0] = 9;
+        checkEq(1,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, wtReq, 4, wtOut, 16),
+            "i1917: null adapter 1B");
+        checkEq(0, wtOut[0], "i1917: null adapter -> None");
+        wtOut[0] = 9;
+        checkEq(1, Mc264ServerPolicy.encodeWeatherTimers(null, wtOut), "i1917: null WeatherData 1B");
+        checkEq(0, wtOut[0], "i1917: null WeatherData -> None");
+        wtOut[3] = 7;
+        checkEq(16, Mc264ServerPolicy.encodeWeatherTimersRaw(-5, 1200, -1, true, false, wtOut), "i1917: raw 16B");
+        checkEq(1, wtOut[0], "i1917: present");
+        checkEq(1, wtOut[1], "i1917: raining");
+        checkEq(0, wtOut[2], "i1917: not thundering");
+        checkEq(0, wtOut[3], "i1917: pad zero");
+        checkEq(0, HostCallCodec.getLe32(wtOut, 4), "i1917: clear clamped to 0");
+        checkEq(1200, HostCallCodec.getLe32(wtOut, 8), "i1917: rain 1200");
+        checkEq(0, HostCallCodec.getLe32(wtOut, 12), "i1917: thunder clamped to 0");
+        try {
+            Class.forName("org.apache.commons.lang3.StringEscapeUtils");
+            WeatherTimersRuntimeChecks.run();
+        } catch (ClassNotFoundException ignored) {
+            // Compile-only 18-JAR CP: skip WeatherData.<clinit>.
+        }
 
         // #1896: block_set_pick_item sync-op framing, null-adapter, and idle fast path.
         checkEq(945, ServerPolicyCodec.SYNC_OP_BLOCK_SET_PICK_ITEM, "i1896: sync op 945");

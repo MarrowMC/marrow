@@ -9690,6 +9690,15 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != 1u64 { return .None }
         decode_dragon_killed_before_resp(resp)
     }
+    fn weather_timers(dim: i32) -> Option<WeatherTimers> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_i32_le(mut req, 0u64, dim)
+        let resp: [u8; 16] = [0u8; 16]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_WEATHER_TIMERS, req, mut resp) else { return .None }
+        if n != WEATHER_TIMERS_RESP_BYTES { return .None }
+        decode_weather_timers_resp(resp)
+    }
     fn player_has_advancement(player_id: u32, adv_id: str) -> Option<bool> {
         let raw: [u8] = adv_id
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || player_id == 0u32 || !advancement_id_bytes_valid(raw) {

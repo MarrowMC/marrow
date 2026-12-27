@@ -5579,6 +5579,16 @@ pub shareable service WorldRead {
     /// off-thread, the End level is not loaded, or the world has no dragon fight. Server-only
     /// (`SVC_ERR_DENIED` on client hooks and `remote_session`, returning `.None` to callers).
     fn dragon_killed_before() -> Option<bool>
+    /// Returns the server's remaining weather timers and active rain/thunder flags for loaded
+    /// dimension `dim` (from `MinecraftServer.getWeatherData()`, with negative Java `int` timers
+    /// clamped to `0`). Note that in Minecraft 26.4.1 `WeatherData` is shared across all
+    /// weather-capable dimensions on the server. Returns `.None` when there is no server, the
+    /// server is stopping, called off-thread, `dim` is unknown or unloaded, or
+    /// `!level.canHaveWeather()` (matching `WorldWrite.set_world_weather`). Server-only
+    /// (`SVC_ERR_DENIED` on client hooks and `remote_session`, returning `.None` to callers).
+    /// In `SimHost`, reads `sim_set_weather_timers` (also updated by `WorldWrite.set_world_weather`)
+    /// and returns `.None` for Nether (`-1`) and End (`1`).
+    fn weather_timers(dim: i32) -> Option<WeatherTimers>
     /// Inside `.CommandExec`, lazily resolves the entity-selector argument `name` (`.Player`,
     /// `.Players`, `.Entity`, or `.Entities`; `1..=64` UTF-8 bytes, no NUL/control chars) using
     /// the active command's `CommandSourceStack` (preserving source position, dimension, rotation,

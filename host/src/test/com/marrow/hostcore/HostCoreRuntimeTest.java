@@ -18987,6 +18987,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 322, "i1892: at least 322 compatible ABI v4 hashes");
         checkEq(944, ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES, "i1892: sync op");
         checkEq(565, CombatEntityCodec.SYNC_OP_MOB_TARGET_RULE, "i1871: sync op");
+        checkEq(947, ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS, "i1917: sync op");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS), "i1917: 947 in range");
+        checkEq(4, ServerPolicyCodec.WEATHER_TIMERS_REQ_BYTES, "i1917: req bytes");
+        checkEq(16, ServerPolicyCodec.WEATHER_TIMERS_RESP_BYTES, "i1917: resp bytes");
         checkEq(943, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, "i1863: sync op");
         checkEq(562, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, "i1856: sync op");
         checkEq(941, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, "i1821: sync op");

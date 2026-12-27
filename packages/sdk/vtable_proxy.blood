@@ -7413,6 +7413,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.block_policy.dragon_killed_before
         })
     }
+    fn weather_timers(dim: i32) -> Option<WeatherTimers> {
+        std.sync.Shared.with_mutex<SimState, Option<WeatherTimers>>(s, |mut st: SimState| -> Option<WeatherTimers> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }
+            sim_weather_timers_locked(st.block_policy, dim)
+        })
+    }
     fn player_has_advancement(player_id: u32, adv_id: str) -> Option<bool> {
         if player_id == 0u32 || !advancement_id_bytes_valid(adv_id) {
             return .None

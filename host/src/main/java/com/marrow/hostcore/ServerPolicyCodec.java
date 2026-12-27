@@ -782,6 +782,12 @@ public final class ServerPolicyCodec {
     public static final int SYNC_OP_DRAGON_KILLED_BEFORE = 943;
     /** Exact response byte size for {@link #SYNC_OP_DRAGON_KILLED_BEFORE}. */
     public static final int DRAGON_KILLED_BEFORE_RESP_BYTES = 1;
+    /** Server-only, read-only {@code WorldRead.weather_timers}: {@code dim:i32 (4 B) -> 1 B absent (0) or 16 B present (present:u8, raining:u8, thundering:u8, pad:u8=0, clear:u32, rain:u32, thunder:u32 LE)}. */
+    public static final int SYNC_OP_WEATHER_TIMERS = 947;
+    /** Exact request byte size for {@link #SYNC_OP_WEATHER_TIMERS}. */
+    public static final int WEATHER_TIMERS_REQ_BYTES = 4;
+    /** Exact present response byte size for {@link #SYNC_OP_WEATHER_TIMERS}. */
+    public static final int WEATHER_TIMERS_RESP_BYTES = 16;
 
     /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
     public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;

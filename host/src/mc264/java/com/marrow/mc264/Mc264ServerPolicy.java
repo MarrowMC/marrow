@@ -748,6 +748,8 @@ public final class Mc264ServerPolicy {
                 hcSetBoatFriction(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER ->
                 hcSetWeather(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS ->
+                hcWeatherTimers(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->
@@ -830,6 +832,66 @@ public final class Mc264ServerPolicy {
         }
         out[0] = 1;
         return 1;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_WEATHER_TIMERS}
+     * ({@code dim:i32 -> 1 B absent (0) or 16 B present}). Reads
+     * {@link MinecraftServer#getWeatherData()} when {@code dim} is a loaded dimension with
+     * {@link ServerLevel#canHaveWeather()}, clamping negative Java {@code int} timers to {@code 0}.
+     */
+    static int hcWeatherTimers(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.WEATHER_TIMERS_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.WEATHER_TIMERS_RESP_BYTES
+            || out.length < ServerPolicyCodec.WEATHER_TIMERS_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null || !lvl.canHaveWeather()) {
+            return 1;
+        }
+        return encodeWeatherTimers(srv.getWeatherData(), out);
+    }
+
+    /** Encodes a {@link net.minecraft.world.level.saveddata.WeatherData} snapshot into {@code out}. */
+    static int encodeWeatherTimers(net.minecraft.world.level.saveddata.WeatherData wd, byte[] out) {
+        if (wd == null) {
+            out[0] = 0;
+            return 1;
+        }
+        return encodeWeatherTimersRaw(
+            wd.getClearWeatherTime(),
+            wd.getRainTime(),
+            wd.getThunderTime(),
+            wd.isRaining(),
+            wd.isThundering(),
+            out
+        );
+    }
+
+    /** Encodes raw weather timer fields into {@code out[0..16)}, clamping negative timers to {@code 0}. */
+    static int encodeWeatherTimersRaw(
+        int clearTicks, int rainTicks, int thunderTicks, boolean raining, boolean thundering, byte[] out
+    ) {
+        out[0] = 1;
+        out[1] = raining ? (byte) 1 : (byte) 0;
+        out[2] = thundering ? (byte) 1 : (byte) 0;
+        out[3] = 0;
+        HostCallCodec.putLe32(out, 4, Math.max(0, clearTicks));
+        HostCallCodec.putLe32(out, 8, Math.max(0, rainTicks));
+        HostCallCodec.putLe32(out, 12, Math.max(0, thunderTicks));
+        return ServerPolicyCodec.WEATHER_TIMERS_RESP_BYTES;
     }
 
     /**

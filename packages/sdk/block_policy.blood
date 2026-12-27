@@ -330,6 +330,8 @@ pub struct SimBlockPolicyState {
     pub entity_freezes: Vec<SimEntityFreeze>
     /// Simulated `WorldRead.dragon_killed_before` result (default `.None`).
     pub dragon_killed_before: Option<bool>
+    /// Simulated per-dimension `WorldRead.weather_timers` snapshots.
+    pub weather_timers: Vec<SimWeatherTimers>
     /// Simulated `WorldRead.command_arg_entities` bindings.
     pub command_arg_entities: Vec<SimCommandArgEntities>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
@@ -688,6 +690,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         player_display_names: Vec.new<SimPlayerDisplayName>(),
         entity_freezes: Vec.new<SimEntityFreeze>(),
         dragon_killed_before: .None,
+        weather_timers: Vec.new<SimWeatherTimers>(),
         command_arg_entities: Vec.new<SimCommandArgEntities>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
@@ -5678,7 +5681,129 @@ pub fn sim_set_weather_locked(mut st: SimState, dim: i32, kind: u8, duration_tic
         }
         ti += 1u64
     }
+    let eff_u: u32 = eff.to_u32()
+    let wt: WeatherTimers = if kind == WEATHER_CLEAR {
+        WeatherTimers { clear_ticks: eff_u, rain_ticks: 0u32, thunder_ticks: 0u32, raining: false, thundering: false }
+    } else if kind == WEATHER_RAIN {
+        WeatherTimers { clear_ticks: 0u32, rain_ticks: eff_u, thunder_ticks: eff_u, raining: true, thundering: false }
+    } else {
+        WeatherTimers { clear_ticks: 0u32, rain_ticks: eff_u, thunder_ticks: eff_u, raining: true, thundering: true }
+    }
+    sim_set_weather_timers_locked(mut st.block_policy, dim, .Some(wt))
     true
+}
+
+/// Fixed little-endian request size for `WorldRead.weather_timers` (`4` bytes: `dim: i32`).
+pub const WEATHER_TIMERS_REQ_BYTES: u64 = 4u64
+/// Fixed little-endian present response size for `WorldRead.weather_timers` (`16` bytes: `present:u8, raining:u8, thundering:u8, pad:u8=0, clear_ticks:u32, rain_ticks:u32, thunder_ticks:u32`).
+pub const WEATHER_TIMERS_RESP_BYTES: u64 = 16u64
+
+/// Server weather timer snapshot returned by `WorldRead.weather_timers`.
+@derive(Copy, Eq)
+pub struct WeatherTimers {
+    /// Remaining clear-weather ticks (`WeatherData.getClearWeatherTime()`, clamped to `>= 0`).
+    pub clear_ticks: u32
+    /// Remaining rain timer ticks (`WeatherData.getRainTime()`, clamped to `>= 0`).
+    pub rain_ticks: u32
+    /// Remaining thunder timer ticks (`WeatherData.getThunderTime()`, clamped to `>= 0`).
+    pub thunder_ticks: u32
+    /// Whether rain is currently active (`WeatherData.isRaining()`).
+    pub raining: bool
+    /// Whether thunder is currently active (`WeatherData.isThundering()`).
+    pub thundering: bool
+}
+
+/// Simulated per-dimension `WorldRead.weather_timers` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimWeatherTimers {
+    /// Dimension ID.
+    pub dim: i32
+    /// Stored weather timer snapshot.
+    pub timers: WeatherTimers
+}
+
+/// Encodes a present `WeatherTimers` snapshot into `out` (`16` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_weather_timers_resp(mut out: [u8], wt: WeatherTimers) -> bool {
+    if out.len() < WEATHER_TIMERS_RESP_BYTES { return false }
+    out[0u64] = 1u8
+    out[1u64] = if wt.raining { 1u8 } else { 0u8 }
+    out[2u64] = if wt.thundering { 1u8 } else { 0u8 }
+    out[3u64] = 0u8
+    wire.put_u32_le(mut out, 4u64, wt.clear_ticks)
+    wire.put_u32_le(mut out, 8u64, wt.rain_ticks)
+    wire.put_u32_le(mut out, 12u64, wt.thunder_ticks)
+    true
+}
+
+/// Strictly decodes a `16`-byte present `WorldRead.weather_timers` response; returns `.None` when absent or malformed.
+@budget(max_heap_allocs: 0)
+pub fn decode_weather_timers_resp(raw: [u8]) -> Option<WeatherTimers> {
+    if raw.len() != WEATHER_TIMERS_RESP_BYTES
+        || raw[0u64] != 1u8
+        || raw[1u64] > 1u8
+        || raw[2u64] > 1u8
+        || raw[3u64] != 0u8
+    {
+        return .None
+    }
+    .Some(WeatherTimers {
+        clear_ticks: wire.get_u32_le(raw, 4u64)
+        rain_ticks: wire.get_u32_le(raw, 8u64)
+        thunder_ticks: wire.get_u32_le(raw, 12u64)
+        raining: raw[1u64] == 1u8
+        thundering: raw[2u64] == 1u8
+    })
+}
+
+/// Sets or clears the simulated `WorldRead.weather_timers` snapshot for `dim` on a locked `SimBlockPolicyState`.
+/// Vanilla weatherless dimensions (`-1` Nether, `1` End) are ignored on insert and always read as `.None`.
+pub fn sim_set_weather_timers_locked(mut st: SimBlockPolicyState, dim: i32, value: Option<WeatherTimers>) {
+    if dim == -1i32 || dim == 1i32 { return }
+    let i: u64 = 0u64
+    while i < st.weather_timers.len() {
+        if st.weather_timers[i].dim == dim {
+            match value {
+                .Some(wt) => { st.weather_timers[i] = SimWeatherTimers { dim, timers: wt } },
+                .None => {
+                    let cur: SimWeatherTimers = st.weather_timers[i]
+                    let _rm = st.weather_timers.swap_remove(i) ?? cur
+                },
+            }
+            return
+        }
+        i += 1u64
+    }
+    if value is .Some(wt) {
+        st.weather_timers.push(SimWeatherTimers { dim, timers: wt })
+    }
+}
+
+/// Reads the simulated `WorldRead.weather_timers` snapshot for `dim` from a locked `SimBlockPolicyState`.
+/// Always returns `.None` for vanilla weatherless dimensions (`-1` Nether, `1` End).
+@budget(max_heap_allocs: 0)
+pub fn sim_weather_timers_locked(st: SimBlockPolicyState, dim: i32) -> Option<WeatherTimers> {
+    if dim == -1i32 || dim == 1i32 { return .None }
+    let i: u64 = 0u64
+    while i < st.weather_timers.len() {
+        if st.weather_timers[i].dim == dim {
+            return .Some(st.weather_timers[i].timers)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Sets or clears the simulated `WorldRead.weather_timers` snapshot for `dim` in `SimHost`.
+/// Vanilla weatherless dimensions (`-1` Nether, `1` End) are ignored and always return `.None`.
+pub fn sim_set_weather_timers(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    value: Option<WeatherTimers>,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_weather_timers_locked(mut st.block_policy, dim, value)
+    })
 }
 
 /// Recorded per-slot `WorldWrite.set_structure_entry_enabled(..., false)` rule in `SimHost`.

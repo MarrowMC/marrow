@@ -2074,3 +2074,69 @@ test "issue_1915_portal_travel_codec_and_sim_cancellable" {
     }
     assert sim_event_cancelled(s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn bp_weather_timers_zero_alloc(st: SimBlockPolicyState, dim: i32, raw: [u8]) -> (Option<WeatherTimers>, Option<WeatherTimers>) {
+    (sim_weather_timers_locked(st, dim), decode_weather_timers_resp(raw))
+}
+
+test "issue_1917_weather_timers_codec_and_simhost" {
+    let want: WeatherTimers = WeatherTimers {
+        clear_ticks: 300u32, rain_ticks: 2400u32, thunder_ticks: 900u32, raining: true, thundering: false,
+    }
+    let buf: [u8; 16] = [0u8; 16]
+    assert !encode_weather_timers_resp(mut buf[0u64..15u64], want)
+    assert encode_weather_timers_resp(mut buf, want)
+    assert decode_weather_timers_resp(buf) == .Some(want)
+    assert decode_weather_timers_resp(buf[0u64..15u64]) is .None
+    assert decode_weather_timers_resp([0u8]) is .None
+    buf[0u64] = 0u8
+    assert decode_weather_timers_resp(buf) is .None
+    buf[0u64] = 1u8
+    buf[1u64] = 2u8
+    assert decode_weather_timers_resp(buf) is .None
+    buf[1u64] = 1u8
+    buf[2u64] = 2u8
+    assert decode_weather_timers_resp(buf) is .None
+    buf[2u64] = 0u8
+    buf[3u64] = 1u8
+    assert decode_weather_timers_resp(buf) is .None
+    buf[3u64] = 0u8
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    provide { SimHost(s) } {
+        assert WorldRead.weather_timers(0i32) is .None
+        assert WorldRead.weather_timers(-1i32) is .None
+        assert WorldRead.weather_timers(1i32) is .None
+    }
+    sim_set_weather_timers(s, -1i32, .Some(want))
+    sim_set_weather_timers(s, 1i32, .Some(want))
+    sim_set_weather_timers(s, 0i32, .Some(want))
+    provide { SimHost(s) } {
+        assert WorldRead.weather_timers(0i32) == .Some(want)
+        assert WorldRead.weather_timers(-1i32) is .None
+        assert WorldRead.weather_timers(1i32) is .None
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert bp_weather_timers_zero_alloc(st.block_policy, 0i32, buf) == (.Some(want), .Some(want))
+    })
+
+    // WorldWrite.set_world_weather updates SimHost weather_timers.
+    provide { SimHost(s) } {
+        assert WorldWrite.set_world_weather(0i32, WEATHER_THUNDER, 1200u32)
+        assert WorldRead.weather_timers(0i32) == .Some(WeatherTimers {
+            clear_ticks: 0u32, rain_ticks: 1200u32, thunder_ticks: 1200u32, raining: true, thundering: true,
+        })
+        assert WorldWrite.set_world_weather(0i32, WEATHER_RAIN, 600u32)
+        assert WorldRead.weather_timers(0i32) == .Some(WeatherTimers {
+            clear_ticks: 0u32, rain_ticks: 600u32, thunder_ticks: 600u32, raining: true, thundering: false,
+        })
+        assert WorldWrite.set_world_weather(0i32, WEATHER_CLEAR, 0u32)
+        assert WorldRead.weather_timers(0i32) == .Some(WeatherTimers {
+            clear_ticks: 6000u32, rain_ticks: 0u32, thunder_ticks: 0u32, raining: false, thundering: false,
+        })
+    }
+    sim_set_weather_timers(s, 0i32, .None)
+    provide { SimHost(s) } { assert WorldRead.weather_timers(0i32) is .None }
+}

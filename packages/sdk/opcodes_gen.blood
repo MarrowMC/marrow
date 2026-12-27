@@ -1279,6 +1279,8 @@ pub const OP_WR_ENTITY_OWNER_UUID: u32 = 0x07EAu32
 pub const OP_WR_BLOCK_OUTLINE_BOXES: u32 = 0x07EBu32
 /// Generated SDK vtable opcode for `OP_WR_COMMAND_ARG_ENTITIES`.
 pub const OP_WR_COMMAND_ARG_ENTITIES: u32 = 0x07ECu32
+/// Generated SDK vtable opcode for `OP_WR_WEATHER_TIMERS`.
+pub const OP_WR_WEATHER_TIMERS: u32 = 0x07EDu32
 /// Generated SDK vtable opcode for `OP_WW_SET_BLOCK`.
 pub const OP_WW_SET_BLOCK: u32 = 0x0801u32
 /// Generated SDK vtable opcode for `OP_WW_FILL_BOX`.
@@ -1975,17 +1977,18 @@ pub const SDK_SERVICE_COUNT: u32 = 17u32
 pub const SDK_SCHEMA_PREFIX_TAG: u64 = 0x5344_4B31_0000_0000u64
 
 /// Total number of canonical SDK v3 opcodes across all services.
-pub const SDK_OP_COUNT: u32 = 982u32
+pub const SDK_OP_COUNT: u32 = 983u32
 
 /// Deterministic 64-bit FNV-1a fingerprint of the canonical SDK v3 service and opcode schema.
-pub const SDK_SCHEMA_HASH: u64 = 0x66C9BE346C0C6094u64
+pub const SDK_SCHEMA_HASH: u64 = 0xC240BD0F0EF48447u64
 
 /// Per-service opcode counts formatted as a compact JSON array for `release.json` and registry `SDK1` matching.
-pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,178,120,236,254,6,23,22,9,11,5,6,8]"
+pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,178,120,237,254,6,23,22,9,11,5,6,8]"
 
 /// Returns `true` when `hash` equals `SDK_SCHEMA_HASH` or a verified additive ABI v4 prefix snapshot.
 pub fn is_compatible_sdk_schema_hash(hash: u64) -> bool {
     match hash {
+        0xC240BD0F0EF48447u64 => true,
         0x66C9BE346C0C6094u64 => true,
         0xABB163D8E8FAF462u64 => true,
         0x9B1011BFF5BCD325u64 => true,
@@ -2346,7 +2349,7 @@ pub fn op_count_for_service(svc_id: u32) -> u32 {
         4u32 => 6u32,
         5u32 => 178u32,
         6u32 => 120u32,
-        7u32 => 236u32,
+        7u32 => 237u32,
         8u32 => 254u32,
         9u32 => 6u32,
         10u32 => 23u32,
