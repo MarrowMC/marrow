@@ -2158,6 +2158,8 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.VillagerProfDef[] villagerProfDefs = new McntExtDir.VillagerProfDef[0];
     private volatile McntExtDir.VanillaBlockLightDef[] vanillaBlockLightDefs = new McntExtDir.VanillaBlockLightDef[0];
     private volatile Map<Long, McntExtDir.BlockOpenSoundsDef> blockOpenSoundsByHash = Collections.emptyMap();
+    private volatile Map<Long, List<McntExtDir.BlockCloneItemDef>> blockCloneItemsByHash = Collections.emptyMap();
+    private volatile int blockCloneItemCount;
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
     private volatile McntDefs.FluidDef[] fluidDefs = new McntDefs.FluidDef[0];
     private volatile NativeBackend.HostSyncCallHandler hostSyncCallHandler;
@@ -6232,6 +6234,8 @@ public final class HostCoreRuntime {
         this.villagerProfDefs = new McntExtDir.VillagerProfDef[0];
         this.vanillaBlockLightDefs = new McntExtDir.VanillaBlockLightDef[0];
         this.blockOpenSoundsByHash = Collections.emptyMap();
+        this.blockCloneItemsByHash = Collections.emptyMap();
+        this.blockCloneItemCount = 0;
         this.fluidDefs = new McntDefs.FluidDef[0];
             this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
             this.keybindDefs = new McntDefs.KeybindDef[0];
@@ -6534,6 +6538,8 @@ public final class HostCoreRuntime {
         this.villagerProfDefs = new McntExtDir.VillagerProfDef[0];
         this.vanillaBlockLightDefs = new McntExtDir.VanillaBlockLightDef[0];
         this.blockOpenSoundsByHash = Collections.emptyMap();
+        this.blockCloneItemsByHash = Collections.emptyMap();
+        this.blockCloneItemCount = 0;
         this.fluidDefs = new McntDefs.FluidDef[0];
         this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
         this.keybindDefs = new McntDefs.KeybindDef[0];
@@ -16466,6 +16472,8 @@ public final class HostCoreRuntime {
     public McntExtDir.VanillaBlockLightDef[] vanillaBlockLightDefs() { return vanillaBlockLightDefs.clone(); }
     /** Returns the {@code MEXT}/{@code MBSO} open/close sound override for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockOpenSoundsDef blockOpenSounds(long blockHash) { return blockOpenSoundsByHash.get(Long.valueOf(blockHash)); }
+    /** Returns the sorted {@code MEXT}/{@code MBCI} per-state pick-block item entries for {@code blockHash}, or an empty list. */
+    public List<McntExtDir.BlockCloneItemDef> blockCloneItems(long blockHash) { return blockCloneItemsByHash.getOrDefault(Long.valueOf(blockHash), List.of()); }
     /** Returns {@code true} when at least one {@code MEXT}/{@code MBAP} {@code animateTick} particle binding is loaded. */
     public boolean hasBlockAnimParticles() { return !blockAnimParticlesByHash.isEmpty(); }
     /** Returns {@code true} when at least one loaded {@code MEXT}/{@code MBAP} binding is currently enabled. */
@@ -17011,6 +17019,49 @@ public final class HostCoreRuntime {
                 }
             }
             this.blockOpenSoundsByHash = Collections.unmodifiableMap(m);
+        }
+        McntExtDir.BlockCloneItemDef[] addMbci = ext.blockCloneItems();
+        if (addMbci.length > 0) {
+            java.util.LinkedHashMap<Long, ArrayList<McntExtDir.BlockCloneItemDef>> groups = new java.util.LinkedHashMap<>();
+            for (McntExtDir.BlockCloneItemDef d : addMbci) {
+                if (d == null || d.blockHash() == 0L
+                    || d.valueIndex() < 0 || d.valueIndex() >= McntExtDir.BLOCK_CLONE_ITEMS_MAX_PER_BLOCK
+                    || !McntExtDir.isValidBlockClonePropName(d.propName())
+                    || !McntExtDir.isValidBlockCloneItemId(d.itemId())) {
+                    continue;
+                }
+                ArrayList<McntExtDir.BlockCloneItemDef> g =
+                    groups.computeIfAbsent(Long.valueOf(d.blockHash()), k -> new ArrayList<>());
+                if (!g.isEmpty()) {
+                    McntExtDir.BlockCloneItemDef prev = g.get(g.size() - 1);
+                    if (!prev.propName().equals(d.propName()) || d.valueIndex() <= prev.valueIndex()
+                        || g.size() >= McntExtDir.BLOCK_CLONE_ITEMS_MAX_PER_BLOCK) {
+                        throw new IllegalArgumentException(
+                            "MBCI invalid group for block 0x" + Long.toHexString(d.blockHash()));
+                    }
+                }
+                g.add(d);
+            }
+            if (!groups.isEmpty()) {
+                HashMap<Long, List<McntExtDir.BlockCloneItemDef>> m = new HashMap<>(this.blockCloneItemsByHash);
+                int total = this.blockCloneItemCount;
+                for (Map.Entry<Long, ArrayList<McntExtDir.BlockCloneItemDef>> ge : groups.entrySet()) {
+                    if (m.containsKey(ge.getKey())) {
+                        continue;
+                    }
+                    ArrayList<McntExtDir.BlockCloneItemDef> g = ge.getValue();
+                    if (total + g.size() <= McntExtDir.BLOCK_CLONE_ITEMS_MAX_COUNT) {
+                        m.put(ge.getKey(), List.copyOf(g));
+                        total += g.size();
+                    } else {
+                        diagRing.warn("MBCI_LIMIT",
+                            "Ignoring block clone-item table for 0x" + Long.toHexString(ge.getKey().longValue())
+                                + ": exceeds cap of " + McntExtDir.BLOCK_CLONE_ITEMS_MAX_COUNT);
+                    }
+                }
+                this.blockCloneItemsByHash = Collections.unmodifiableMap(m);
+                this.blockCloneItemCount = total;
+            }
         }
     }
     /** Merges {@code MPRJ}, {@code MIT2}, and {@code MIAM} sub-tables from a parsed {@code MEXT} bundle. */

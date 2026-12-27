@@ -167,7 +167,7 @@ pub fn is_allowed_vanilla_creative_tab_path(path: [u8]) -> bool {
         || std.bytes.eq(path, "spawn_eggs")
 }
 
-/// Returns `true` when `tag` is one of the 19 recognized `MEXT` v1 sub-table FourCC magics.
+/// Returns `true` when `tag` is one of the 20 recognized `MEXT` v1 sub-table FourCC magics.
 @budget(max_heap_allocs: 0)
 pub fn is_known_mext_tag(tag: u32) -> bool {
     tag == GAME_EVENT_MAGIC
@@ -189,6 +189,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == VILLAGER_PROF_MAGIC
         || tag == VANILLA_BLOCK_LIGHT_MAGIC
         || tag == BLOCK_OPEN_SOUNDS_MAGIC
+        || tag == BLOCK_CLONE_ITEMS_MAGIC
 }
 
 /// Returns `true` when `ns` is a strict lowercase resource namespace (`1..=64` bytes,
@@ -2363,6 +2364,71 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += bsc.to_u64()
+
+    // MBCI (block-owned per-state pick-block clone items; sorted by (block_hash, value_index), one prop per block).
+    let bcic: u32 = view.block_clone_items_count()
+    if bcic.to_u64() > BLOCK_CLONE_ITEMS_MAX_COUNT {
+        return .Err("MBCI record count ${bcic} exceeds limit of ${BLOCK_CLONE_ITEMS_MAX_COUNT}")
+    }
+    let prev_bci_h: u64 = 0u64
+    let prev_bci_vi: u16 = 0u16
+    let prev_bci_po: u32 = 0u32
+    let prev_bci_pl: u32 = 0u32
+    let bci_run: u64 = 0u64
+    i = 0u32
+    while i < bcic {
+        let .Some(d) = view.block_clone_item_at(raw, i) else { return .Err("MBCI[${i}]: unreadable") }
+        if d.block_hash == 0u64 {
+            return .Err("MBCI[${i}]: zero block_hash")
+        }
+        if d.value_index.to_u64() >= BLOCK_CLONE_ITEMS_MAX_PER_BLOCK || d.flags != 0u16 || d.reserved != 0u32 {
+            return .Err("MBCI[${i}]: invalid value_index or non-zero reserved field")
+        }
+        if !vd_table_has_hash(raw, view, TBL_BLOCK, d.block_hash) {
+            return .Err("MBCI[${i}]: block_hash must reference a block defined in this content.mcnt")
+        }
+        let ps: [u8] = match vd_check_opt_span(raw, view, d.prop_off, d.prop_len, BLOCK_CLONE_ITEMS_MAX_PROP_BYTES, mut expanded, "MBCI[${i}].prop") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if !mbci_is_valid_prop_name(ps) {
+            return .Err("MBCI[${i}].prop: invalid property name")
+        }
+        let is_b: [u8] = match vd_check_req_ref_id(raw, view, d.item_off, d.item_len, mut expanded, "MBCI[${i}].item") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if std.bytes.eq(is_b, "minecraft:air") {
+            return .Err("MBCI[${i}].item: cannot reference minecraft:air")
+        }
+        if i > 0u32 {
+            if d.block_hash < prev_bci_h {
+                return .Err("MBCI[${i}]: unsorted block_hash")
+            }
+            if d.block_hash == prev_bci_h {
+                if d.value_index <= prev_bci_vi {
+                    return .Err("MBCI[${i}]: duplicate or unsorted value_index")
+                }
+                if !std.bytes.eq(ps, view.read_str(raw, prev_bci_po, prev_bci_pl)) {
+                    return .Err("MBCI[${i}]: conflicting property name for block_hash")
+                }
+                bci_run += 1u64
+                if bci_run > BLOCK_CLONE_ITEMS_MAX_PER_BLOCK {
+                    return .Err("MBCI[${i}]: exceeds per-block limit of ${BLOCK_CLONE_ITEMS_MAX_PER_BLOCK}")
+                }
+            } else {
+                bci_run = 1u64
+            }
+        } else {
+            bci_run = 1u64
+        }
+        prev_bci_h = d.block_hash
+        prev_bci_vi = d.value_index
+        prev_bci_po = d.prop_off
+        prev_bci_pl = d.prop_len
+        i += 1u32
+    }
+    total_recs += bcic.to_u64()
     .Ok(())
 }
 
@@ -2968,6 +3034,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_ids(mut exts, raw, view, view.villager_profs, "MVPR", "villager_profession", mut nss, mut defined, mut total)
     vd_push_ext_ids(mut exts, raw, view, view.vanilla_block_lights, "MVBL", "vanilla_block_light", mut nss, mut defined, mut total)
     vd_push_ext_count(mut exts, "MBSO", "block_open_sounds", view.block_open_sounds.count, mut total)
+    vd_push_ext_count(mut exts, "MBCI", "block_clone_items", view.block_clone_items.count, mut total)
 
     nss.sort()
     .Ok(McntSummary {

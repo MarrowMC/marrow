@@ -7826,6 +7826,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264Projectiles.reset();
         Mc264Boats.reset();
         Mc264BlockPolish.reset();
+        Mc264CraftBlockOps.clearStateCloneItems();
         Mc264EntityBases.reset();
         Mc264BlockEntityNbt.resetExtraSupportedEnchants();
         Mc264SpawnHooks.resetCache();
@@ -8238,6 +8239,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         long hash = Mc264RegistrySwap.effectiveHash(bd.idHash(), bd.id());
         Mc264CraftBlockOps.registerBlockMetadata(blk, hash, bd);
+        Mc264CraftBlockOps.registerBlockCloneItems(blk, hash, bd.id(), runtime);
         Mc264BlockPolish.registerBlock(blk, hash, runtime);
         com.marrow.hostcore.McntExtDir.BlockExt2Def regExt2 = runtime != null ? runtime.blockExt2(hash) : null;
         if (regExt2 != null && regExt2.stickyMode() != 0) {

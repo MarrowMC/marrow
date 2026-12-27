@@ -11477,6 +11477,10 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)I")
                                 .contains(Mc264Hooks.VIRTUAL_REDSTONE + ".filterGetSignal"),
                             "patched 26.4.1 BlockStateBase keeps getSignal hook");
+                        check(methodInvokes(patched, "getCloneItemStack",
+                                "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Z)Lnet/minecraft/world/item/ItemStack;")
+                                .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".overrideBaseCloneItemStack"),
+                            "patched 26.4.1 BlockStateBase.getCloneItemStack calls overrideBaseCloneItemStack");
                         check(Mc264Hooks.patchBlockStateLightAccess(patched, resolver) == null,
                             "BlockStateBase light-access patch is idempotent");
                         byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);

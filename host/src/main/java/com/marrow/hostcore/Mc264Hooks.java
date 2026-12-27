@@ -2939,7 +2939,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)F",
                 ENTITY_CONTROL, "filterDestroyProgress",
                 "(FLnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)F",
-                Arg.aload(1), Arg.aload(2), Arg.aload(3))
+                Arg.aload(1), Arg.aload(2), Arg.aload(3)),
+            Hook.headOverrideRef(
+                "getCloneItemStack",
+                "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Z)Lnet/minecraft/world/item/ItemStack;",
+                CRAFT_BLOCK_OPS, "overrideBaseCloneItemStack",
+                "(Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase;)Lnet/minecraft/world/item/ItemStack;",
+                Arg.THIS)
         )),
         Map.entry(CLS_VEGETATION_BLOCK, List.of(
             Hook.tailFilterReturn(

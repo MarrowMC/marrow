@@ -1538,6 +1538,28 @@ public final class HostCoreRuntimeTest {
             List.of(new HostCallCodec.MbxPlantEntry(0, 0, 7, 7, HostCallCodec.PLANT_CROP, HostCallCodec.MBX1_PLANT_MATURE)),
             List.of(new HostCallCodec.MbxItemMapEntry(2L, 0)));
         check(HostCallCodec.hasValidMbx1Header(mbx), "MBX1 valid header");
+        checkEq(0, HostCallCodec.getLe32(mbx, 32), "MBX1 default flags == 0");
+        checkEq(0, HostCallCodec.getLe32(mbx, 36), "MBX1 default clone_override_count == 0");
+        byte[] mbxClones = HostCallCodec.encodeMbx1(
+            List.of(new HostCallCodec.MbxBlockEntry(1L, 2L, 3L, HostCallCodec.MBX1_HOST_SELF, "Pot", 0)),
+            List.of(
+                new HostCallCodec.MbxStateEntry(0, 0, HostCallCodec.MBX1_STATE_KNOWN, 0),
+                new HostCallCodec.MbxStateEntry(0, 0, HostCallCodec.MBX1_STATE_KNOWN, 0),
+                new HostCallCodec.MbxStateEntry(0, 0, HostCallCodec.MBX1_STATE_KNOWN, 0)),
+            List.of(), List.of(), List.of(),
+            List.of(
+                new HostCallCodec.MbxCloneOverride(2, 0x99L),
+                new HostCallCodec.MbxCloneOverride(1, 0x55L),
+                new HostCallCodec.MbxCloneOverride(1, 0x66L),
+                new HostCallCodec.MbxCloneOverride(99, 0x77L)));
+        checkEq(HostCallCodec.MBX1_FLAG_CLONE_OVERRIDES, HostCallCodec.getLe32(mbxClones, 32), "MBX1 clone flag set");
+        checkEq(2, HostCallCodec.getLe32(mbxClones, 36), "MBX1 clone overrides sorted/deduped/bounded");
+        int coOff = 40 + 40 + 3 * 8;
+        checkEq(1, HostCallCodec.getLe32(mbxClones, coOff), "MBX1 clone[0].stateId == 1");
+        checkEq(0x66L, HostCallCodec.getLe64(mbxClones, coOff + 8), "MBX1 clone[0].hash == 0x66");
+        checkEq(2, HostCallCodec.getLe32(mbxClones, coOff + 16), "MBX1 clone[1].stateId == 2");
+        checkEq(0x99L, HostCallCodec.getLe64(mbxClones, coOff + 24), "MBX1 clone[1].hash == 0x99");
+        checkEq(coOff + 32 + 3, mbxClones.length, "MBX1 clone override exact length");
         byte[] bp = new byte[WorldMetaCodec.BREAK_PROGRESS_SET_BYTES];
         checkEq(28, WorldMetaCodec.encodeBreakProgressSet(bp, 0, true, 1, 64, -2, 0.5f), "break progress encoded");
         checkEq(WorldMetaCodec.OP_BREAK_PROGRESS_SET, HostCallCodec.getLe32(bp, 4), "break progress op");
@@ -18879,7 +18901,7 @@ public final class HostCoreRuntimeTest {
                     e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
                     e.skulls(), e.smithingTemplates(), e.blockTints(), tooMany, e.blockTintProcs(),
                     e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
-                    e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds()));
+                    e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems()));
             } catch (IllegalArgumentException expected) {
                 threwCap = true;
             }
@@ -18894,7 +18916,7 @@ public final class HostCoreRuntimeTest {
                 e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
                 e.skulls(), e.smithingTemplates(), e.blockTints(), single, e.blockTintProcs(),
                 e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
-                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds()));
+                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems()));
             checkEq(1, rt.blockAnimParticles(hTorch).size(), "i1260: merge replaces block group");
             checkEq(pFlame, rt.blockAnimParticle(hTorch).particleHash(), "i1260: replaced with flame");
 
@@ -18931,7 +18953,7 @@ public final class HostCoreRuntimeTest {
                 e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
                 e.skulls(), e.smithingTemplates(), e.blockTints(), legacyExtra, e.blockTintProcs(),
                 e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
-                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds()), uniq);
+                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems()), uniq);
             check("a_mod.particles".equals(rt.blockAnimParticle(hExtra).cfgKey()), "i1276: merged def uses a_mod.particles");
             check(!rt.isBlockAnimParticleEnabled(hExtra), "i1276: gated off by a_mod.particles=false");
             checkEq(0, rt.setConfig("a_mod.particles", "true"), "i1276: setConfig a_mod.particles=true");

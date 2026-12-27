@@ -1,0 +1,541 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MBCI` v1: per-block state-property pick-block (`getCloneItemStack`)
+// item overrides.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MBCI" (0x4943424D)
+//   4..8   count    u32  0..=8192 (BLOCK_CLONE_ITEMS_MAX_COUNT)
+//   8..12  stride   u32  32 (STRIDE_BLOCK_CLONE_ITEM)
+//   12..16 version  u32  1 (BLOCK_CLONE_ITEMS_VERSION)
+//
+// Record layout (32 B, LE, sorted strictly ascending by `(unsigned block_hash, value_index)`):
+//   0..8   block_hash   u64  xxh64("ns:path", 0), non-zero
+//   8..12  prop_off     u32  UTF-8 string-pool offset of state property name
+//   12..16 prop_len     u32  byte length of property name (1..=64, strict `[a-z0-9_]+`)
+//   16..20 item_off     u32  UTF-8 string-pool offset of item ID (`"ns:path"`)
+//   20..24 item_len     u32  byte length of item ID (3..=256, strict lowercase `ns:path`, not `minecraft:air`)
+//   24..26 value_index  u16  0-based property value index (0..=255; bool: 0=false, 1=true; int: val-min; enum: declared order)
+//   26..28 flags        u16  reserved, must be 0
+//   28..32 reserved     u32  reserved, must be 0
+//
+// Empty `""` entries in `set_block_clone_items` are omitted (sparse) and fall back to
+// `BlockExtras.clone_item_hash` or the block's default item. All records sharing the same
+// `block_hash` must name the exact same property, with at most 256 records per block.
+
+/// One sparse state-property pick-block (`getCloneItemStack`) item mapping in `MEXT`/`MBCI` v1 (`32` bytes).
+@derive(Copy, Eq)
+pub struct BlockCloneItemDef {
+    /// Target block `xxh64("ns:path", 0)` lookup key.
+    pub block_hash: u64
+    /// Byte offset of the UTF-8 block-state property name in the `MCNT` string pool.
+    pub prop_off: u32
+    /// Byte length of the UTF-8 block-state property name (`1..=64`, `[a-z0-9_]+`).
+    pub prop_len: u32
+    /// Byte offset of the UTF-8 item `"ns:path"` identifier in the `MCNT` string pool.
+    pub item_off: u32
+    /// Byte length of the UTF-8 item `"ns:path"` identifier (`3..=256`, never `"minecraft:air"`).
+    pub item_len: u32
+    /// Zero-based property value index (`0..=255`).
+    pub value_index: u16
+    /// Reserved flags (`0`).
+    pub flags: u16
+    /// Reserved trailing word (`0`).
+    pub reserved: u32
+}
+
+@derive(Copy)
+priv struct BlockCloneItemEntry {
+    pub seq: u64
+    pub def: BlockCloneItemDef
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbci_is_valid_prop_name(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n == 0u64 || n > BLOCK_CLONE_ITEMS_MAX_PROP_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = raw[i]
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbci_is_valid_item_id(raw: [u8]) -> bool {
+    raw.len() >= 3u64
+        && raw.len() <= BLOCK_CLONE_ITEMS_MAX_ID_BYTES
+        && is_strict_resource_id(raw)
+        && !std.bytes.eq(raw, "minecraft:air")
+}
+
+priv fn mbci_has_block_hash_before(b: ContentPackBuilder, block_hash: u64, limit: u64) -> bool {
+    let i: u64 = 0u64
+    while i < limit {
+        if b.block_clone_items[i].def.block_hash == block_hash {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn upsert_block_clone_items_hash(
+    mut b: ContentPackBuilder,
+    block_hash: u64,
+    prop: str,
+    items: [str],
+    keep_first: bool,
+) -> bool {
+    if block_hash == 0u64 || !mbci_is_valid_prop_name(prop) {
+        return false
+    }
+    if items.len() == 0u64 || items.len() > BLOCK_CLONE_ITEMS_MAX_PER_BLOCK {
+        return false
+    }
+    let non_empty: u64 = 0u64
+    let i: u64 = 0u64
+    while i < items.len() {
+        let it: str = items[i]
+        if it.len() > 0u64 {
+            if !mbci_is_valid_item_id(it) {
+                return false
+            }
+            non_empty += 1u64
+        }
+        i += 1u64
+    }
+    if non_empty == 0u64 {
+        return false
+    }
+    let existing: u64 = 0u64
+    i = 0u64
+    while i < b.block_clone_items.len() {
+        if b.block_clone_items[i].def.block_hash == block_hash {
+            existing += 1u64
+        }
+        i += 1u64
+    }
+    if existing > 0u64 && keep_first {
+        return true
+    }
+    let after: u64 = (b.block_clone_items.len() - existing) + non_empty
+    if after > BLOCK_CLONE_ITEMS_MAX_COUNT {
+        return false
+    }
+    if existing > 0u64 {
+        let kept: Vec<BlockCloneItemEntry> = Vec.with_capacity<BlockCloneItemEntry>(after)
+        i = 0u64
+        while i < b.block_clone_items.len() {
+            let e: BlockCloneItemEntry = b.block_clone_items[i]
+            if e.def.block_hash != block_hash {
+                kept.push(e)
+            }
+            i += 1u64
+        }
+        b.block_clone_items = move kept
+    }
+    let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, prop)
+    i = 0u64
+    while i < items.len() {
+        let it: str = items[i]
+        if it.len() > 0u64 {
+            let iid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, it)
+            let seq: u64 = b.block_clone_items.len()
+            b.block_clone_items.push(BlockCloneItemEntry {
+                seq: seq
+                def: BlockCloneItemDef {
+                    block_hash: block_hash
+                    prop_off: pid
+                    prop_len: 0u32
+                    item_off: iid
+                    item_len: 0u32
+                    value_index: i.to_u16()
+                    flags: 0u16
+                    reserved: 0u32
+                }
+            })
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Sets or replaces the per-state pick-block (`getCloneItemStack`) item table for an already-added
+/// block matching `ns:path`, indexed by one block-state property `prop`.
+///
+/// Index `i` maps to the property's `i`-th value:
+/// - `PROP_INT` / `IntegerProperty`: `value - min` (for example `0..=25` maps to `0..=25`).
+/// - `PROP_BOOL` / `BooleanProperty`: `0` = `false`, `1` = `true`.
+/// - `PROP_ENUM` / `EnumProperty`: declared / `getPossibleValues()` order (`0..=N-1`).
+///
+/// Pass `""` for any entry that should fall back to `BlockExtras.clone_item_hash` (or the block's
+/// default item); values at or past `items.len()` also fall back. At least one entry must be
+/// non-empty, and `"minecraft:air"` is rejected (use `""` to fall back). Per-position overrides
+/// (`set_block_imitate` and dynamic-shape pick items) still take priority over this table.
+///
+/// Stored sparsely in the optional `MEXT`/`MBCI` v1 sub-table (at most
+/// `BLOCK_CLONE_ITEMS_MAX_PER_BLOCK` = `256` entries per block and `BLOCK_CLONE_ITEMS_MAX_COUNT` =
+/// `8192` non-empty entries per pack). Returns `false` and leaves the builder unchanged when
+/// `ns:path` is invalid or has not been added, `prop` is not `1..=64` bytes of `[a-z0-9_]+`,
+/// `items` is empty, all-empty, or longer than `256`, any non-empty item ID is `"minecraft:air"` or
+/// not a strict lowercase `"ns:path"` identifier (up to `256` bytes), or the `8192`-entry cap would
+/// be exceeded.
+pub fn ContentPackBuilder.set_block_clone_items(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    prop: str,
+    items: [str],
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path) {
+        return false
+    }
+    if find_latest_block_seq(b, ns, path) is .None {
+        return false
+    }
+    upsert_block_clone_items_hash(mut b, id_hash(ns, path), prop, items, false)
+}
+
+priv fn append_mbci_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.block_clone_items.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > BLOCK_CLONE_ITEMS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: BlockCloneItemDef = b.block_clone_items[i].def
+        if d.block_hash == 0u64
+            || d.value_index.to_u64() >= BLOCK_CLONE_ITEMS_MAX_PER_BLOCK
+            || d.flags != 0u16
+            || d.reserved != 0u32
+        {
+            return .Err(.MalformedPacket)
+        }
+        let psp: StrSpan = resolve_span(spans, d.prop_off)
+        let isp: StrSpan = resolve_span(spans, d.item_off)
+        let po: u64 = psp.off.to_u64()
+        let pl: u64 = psp.len.to_u64()
+        let io: u64 = isp.off.to_u64()
+        let il: u64 = isp.len.to_u64()
+        if po > pool_view.len() || pl > pool_view.len() - po || io > pool_view.len() || il > pool_view.len() - io {
+            return .Err(.PoolOutOfBounds)
+        }
+        if !mbci_is_valid_prop_name(pool_view[po..po + pl]) || !mbci_is_valid_item_id(pool_view[io..io + il]) {
+            return .Err(.MalformedPacket)
+        }
+        b.block_clone_items[i].def.prop_off = psp.off
+        b.block_clone_items[i].def.prop_len = psp.len
+        b.block_clone_items[i].def.item_off = isp.off
+        b.block_clone_items[i].def.item_len = isp.len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.block_clone_items.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: BlockCloneItemEntry, c: BlockCloneItemEntry| -> Ordering {
+            if a.def.block_hash < c.def.block_hash { .Less }
+            else if a.def.block_hash > c.def.block_hash { .Greater }
+            else if a.def.value_index < c.def.value_index { .Less }
+            else if a.def.value_index > c.def.value_index { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    let uniq: Vec<BlockCloneItemDef> = Vec.with_capacity<BlockCloneItemDef>(n)
+    i = 0u64
+    while i < n {
+        let d: BlockCloneItemDef = b.block_clone_items[i].def
+        if uniq.len() > 0u64 {
+            let prev: BlockCloneItemDef = uniq[uniq.len() - 1u64]
+            if prev.block_hash == d.block_hash {
+                let pp: [u8] = pool_view[prev.prop_off.to_u64()..prev.prop_off.to_u64() + prev.prop_len.to_u64()]
+                let cp: [u8] = pool_view[d.prop_off.to_u64()..d.prop_off.to_u64() + d.prop_len.to_u64()]
+                if !std.bytes.eq(pp, cp) {
+                    return .Err(.MalformedPacket)
+                }
+                if prev.value_index == d.value_index {
+                    uniq[uniq.len() - 1u64] = d
+                    i += 1u64
+                    continue
+                }
+            }
+        }
+        uniq.push(d)
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(BLOCK_CLONE_ITEMS_MAGIC)
+    out.push_u32_le(uniq.len().to_u32())
+    out.push_u32_le(STRIDE_BLOCK_CLONE_ITEM)
+    out.push_u32_le(BLOCK_CLONE_ITEMS_VERSION)
+    i = 0u64
+    while i < uniq.len() {
+        let d: BlockCloneItemDef = uniq[i]
+        out.push_u64_le(d.block_hash)
+        out.push_u32_le(d.prop_off)
+        out.push_u32_le(d.prop_len)
+        out.push_u32_le(d.item_off)
+        out.push_u32_le(d.item_len)
+        out.push_u16_le(d.value_index)
+        out.push_u16_le(0u16)
+        out.push_u32_le(0u32)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: BLOCK_CLONE_ITEMS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: BLOCK_CLONE_ITEMS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mbci_at(raw: [u8], at: u64) -> BlockCloneItemDef {
+    BlockCloneItemDef {
+        block_hash: wire.get_u64_le(raw, at)
+        prop_off: wire.get_u32_le(raw, at + 8u64)
+        prop_len: wire.get_u32_le(raw, at + 12u64)
+        item_off: wire.get_u32_le(raw, at + 16u64)
+        item_len: wire.get_u32_le(raw, at + 20u64)
+        value_index: wire.get_u16_le(raw, at + 24u64)
+        flags: wire.get_u16_le(raw, at + 26u64)
+        reserved: wire.get_u32_le(raw, at + 28u64)
+    }
+}
+
+priv fn validate_mext_block_clone_items_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mbci {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let prev_vi: u16 = 0u16
+    let prev_po: u64 = 0u64
+    let prev_pl: u64 = 0u64
+    let run: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mbci.count {
+        let d: BlockCloneItemDef = read_mbci_at(raw, spans.mbci.off + i * spans.mbci.stride)
+        if d.block_hash == 0u64 {
+            return .Err(.TableOutOfBounds)
+        }
+        if d.value_index.to_u64() >= BLOCK_CLONE_ITEMS_MAX_PER_BLOCK
+            || d.flags != 0u16
+            || d.reserved != 0u32
+        {
+            return .Err(.MalformedPacket)
+        }
+        let dpo: u64 = d.prop_off.to_u64()
+        let dpl: u64 = d.prop_len.to_u64()
+        if dpl == 0u64 || dpl > BLOCK_CLONE_ITEMS_MAX_PROP_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, dpo, dpl) is .Err(e) {
+            return .Err(e)
+        }
+        let pb: [u8] = raw[po + dpo..po + dpo + dpl]
+        if !mbci_is_valid_prop_name(pb) {
+            return .Err(.MalformedPacket)
+        }
+        let dio: u64 = d.item_off.to_u64()
+        let dil: u64 = d.item_len.to_u64()
+        if dil < 3u64 || dil > BLOCK_CLONE_ITEMS_MAX_ID_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, dio, dil) is .Err(e) {
+            return .Err(e)
+        }
+        let ib: [u8] = raw[po + dio..po + dio + dil]
+        if !mbci_is_valid_item_id(ib) {
+            return .Err(.MalformedPacket)
+        }
+        if i > 0u64 {
+            if d.block_hash < prev_h {
+                return .Err(.TableOutOfBounds)
+            }
+            if d.block_hash == prev_h {
+                if d.value_index <= prev_vi {
+                    return .Err(.TableOutOfBounds)
+                }
+                if !std.bytes.eq(pb, raw[po + prev_po..po + prev_po + prev_pl]) {
+                    return .Err(.MalformedPacket)
+                }
+                run += 1u64
+                if run > BLOCK_CLONE_ITEMS_MAX_PER_BLOCK {
+                    return .Err(.TableOutOfBounds)
+                }
+            } else {
+                run = 1u64
+            }
+        } else {
+            run = 1u64
+        }
+        prev_h = d.block_hash
+        prev_vi = d.value_index
+        prev_po = dpo
+        prev_pl = dpl
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_block_clone_items_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.block_clone_items_count()
+    let prior_len: u64 = b.block_clone_items.len()
+    let cur_h: u64 = 0u64
+    let skip_cur: bool = false
+    let i: u32 = 0u32
+    while i < n {
+        if view.block_clone_item_at(raw, i) is .Some(d) {
+            if d.block_hash == 0u64
+                || d.value_index.to_u64() >= BLOCK_CLONE_ITEMS_MAX_PER_BLOCK
+                || d.flags != 0u16
+                || d.reserved != 0u32
+            {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            if i == 0u32 || d.block_hash != cur_h {
+                cur_h = d.block_hash
+                skip_cur = false
+                if prior_len > 0u64 && mbci_has_block_hash_before(b, d.block_hash, prior_len) {
+                    if strict {
+                        return .Err(.DuplicateId {
+                            slot_idx: slot_idx
+                            table_idx: TABLE_COUNT.to_u32() + 6u32
+                            id_hash: d.block_hash
+                        })
+                    }
+                    skip_cur = true
+                }
+            }
+            if !skip_cur {
+                let pb: [u8] = view.read_str(raw, d.prop_off, d.prop_len)
+                let ib: [u8] = view.read_str(raw, d.item_off, d.item_len)
+                if !mbci_is_valid_prop_name(pb) || !mbci_is_valid_item_id(ib) {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+                }
+                let prop_s: str = try { std.text.from_utf8_slice(pb)? } catch { std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }) }
+                let item_s: str = try { std.text.from_utf8_slice(ib)? } catch { std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }) }
+                if b.block_clone_items.len() >= BLOCK_CLONE_ITEMS_MAX_COUNT {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+                }
+                let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, prop_s)
+                let iid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, item_s)
+                let seq: u64 = b.block_clone_items.len()
+                b.block_clone_items.push(BlockCloneItemEntry {
+                    seq: seq
+                    def: BlockCloneItemDef {
+                        block_hash: d.block_hash
+                        prop_off: pid
+                        prop_len: 0u32
+                        item_off: iid
+                        item_len: 0u32
+                        value_index: d.value_index
+                        flags: 0u16
+                        reserved: 0u32
+                    }
+                })
+                while counted_texts < b.pool_strs.len() {
+                    text_bytes += b.pool_strs[counted_texts].len()
+                    counted_texts += 1u64
+                }
+                if text_bytes > view.str_pool_len.to_u64() {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+                }
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of sparse state-property pick-block item records in this view's `MEXT`/`MBCI` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_clone_items_count(v: ContentPackView) -> u32 {
+    v.block_clone_items.count.to_u32()
+}
+
+/// Returns the `BlockCloneItemDef` at sorted index `idx` from this view's `MEXT`/`MBCI` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_clone_item_at(
+    v: ContentPackView,
+    raw: [u8],
+    idx: u32,
+) -> Option<BlockCloneItemDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.block_clone_items.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mbci_at(raw, v.block_clone_items.off + i * v.block_clone_items.stride))
+}
+
+/// Looks up the `BlockCloneItemDef` for `(block_hash, value_index)` in `MEXT`/`MBCI` via binary search.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_clone_item_for(
+    v: ContentPackView,
+    raw: [u8],
+    block_hash: u64,
+    value_index: u16,
+) -> Option<BlockCloneItemDef> {
+    if v.block_clone_items.count == 0u64 || raw.len() < v.total_bytes || block_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.block_clone_items.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = v.block_clone_items.off + mid * v.block_clone_items.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h < block_hash {
+            lo = mid + 1u64
+        } else if h > block_hash {
+            hi = mid
+        } else {
+            let vi: u16 = wire.get_u16_le(raw, at + 24u64)
+            if vi < value_index {
+                lo = mid + 1u64
+            } else if vi > value_index {
+                hi = mid
+            } else {
+                return .Some(read_mbci_at(raw, at))
+            }
+        }
+    }
+    .None
+}

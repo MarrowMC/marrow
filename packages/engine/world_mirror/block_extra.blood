@@ -86,6 +86,10 @@ priv const MBX1_STATE_BYTES: u64 = 8u64
 priv const MBX1_FLUID_BYTES: u64 = 16u64
 priv const MBX1_PLANT_BYTES: u64 = 16u64
 priv const MBX1_ITEM_BYTES: u64 = 16u64
+priv const MBX1_CLONE_BYTES: u64 = 16u64
+
+/// `MBX1` header flag bit 0: `header[36..40]` carries a non-zero count of sorted 16-byte per-state `clone_item_hash` overrides placed between `item_map` and `class_pool`.
+pub const MBX1_FLAG_CLONE_OVERRIDES: u32 = 1u32
 
 /// Extended static metadata for one mirrored block state.
 @derive(Copy, Eq)
@@ -147,6 +151,8 @@ pub struct BlockExtraTable {
     priv fluids_off: u64
     priv plants_off: u64
     priv items_off: u64
+    priv clone_count: u32
+    priv clones_off: u64
     priv class_off: u64
 }
 
@@ -165,6 +171,8 @@ pub fn BlockExtraTable.new() -> BlockExtraTable {
         fluids_off: 0u64,
         plants_off: 0u64,
         items_off: 0u64,
+        clone_count: 0u32,
+        clones_off: 0u64,
         class_off: 0u64,
     }
 }
@@ -198,11 +206,15 @@ pub fn parse_block_extra_mbx1(move raw: Vec<u8>) -> Option<BlockExtraTable> {
     let ic: u64 = wire.get_u32_le(v, 24u64).to_u64()
     let cp: u64 = wire.get_u32_le(v, 28u64).to_u64()
     let flags: u32 = wire.get_u32_le(v, 32u64)
-    let reserved: u32 = wire.get_u32_le(v, 36u64)
-    if flags != 0u32 || reserved != 0u32 {
+    let cc: u64 = wire.get_u32_le(v, 36u64).to_u64()
+    if (flags & (~MBX1_FLAG_CLONE_OVERRIDES)) != 0u32 {
         return .None
     }
-    if sc > MBX1_MAX_STATES || bc > MBX1_MAX_BLOCKS || fc > MBX1_MAX_FLUIDS || pc > sc || ic > MBX1_MAX_STATES {
+    let has_clones: bool = (flags & MBX1_FLAG_CLONE_OVERRIDES) != 0u32
+    if has_clones != (cc > 0u64) {
+        return .None
+    }
+    if sc > MBX1_MAX_STATES || bc > MBX1_MAX_BLOCKS || fc > MBX1_MAX_FLUIDS || pc > sc || ic > MBX1_MAX_STATES || cc > sc {
         return .None
     }
     let cur: u64 = MBX1_HEADER_BYTES
@@ -225,6 +237,10 @@ pub fn parse_block_extra_mbx1(move raw: Vec<u8>) -> Option<BlockExtraTable> {
     if ic > (n - cur) / MBX1_ITEM_BYTES { return .None }
     let items_off: u64 = cur
     cur += ic * MBX1_ITEM_BYTES
+
+    if cc > (n - cur) / MBX1_CLONE_BYTES { return .None }
+    let clones_off: u64 = cur
+    cur += cc * MBX1_CLONE_BYTES
 
     if cp != n - cur { return .None }
     let class_off: u64 = cur
@@ -306,6 +322,19 @@ pub fn parse_block_extra_mbx1(move raw: Vec<u8>) -> Option<BlockExtraTable> {
         ii += 1u64
     }
 
+    let prev_cs: u32 = 0u32
+    let ci: u64 = 0u64
+    while ci < cc {
+        let co: u64 = clones_off + ci * MBX1_CLONE_BYTES
+        let csid: u32 = wire.get_u32_le(v, co)
+        let pad: u32 = wire.get_u32_le(v, co + 4u64)
+        if csid.to_u64() >= sc || (ci > 0u64 && csid <= prev_cs) || pad != 0u32 {
+            return .None
+        }
+        prev_cs = csid
+        ci += 1u64
+    }
+
     .Some(BlockExtraTable {
         raw: move raw,
         state_count: sc.to_u32(),
@@ -319,8 +348,32 @@ pub fn parse_block_extra_mbx1(move raw: Vec<u8>) -> Option<BlockExtraTable> {
         fluids_off,
         plants_off,
         items_off,
+        clone_count: cc.to_u32(),
+        clones_off,
         class_off,
     })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbx_clone_item_hash(extra: BlockExtraTable, v: [u8], sid: u32, fallback: u64) -> u64 {
+    if extra.clone_count == 0u32 {
+        return fallback
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = extra.clone_count.to_u64()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let co: u64 = extra.clones_off + mid * MBX1_CLONE_BYTES
+        let csid: u32 = wire.get_u32_le(v, co)
+        if csid < sid {
+            lo = mid + 1u64
+        } else if csid > sid {
+            hi = mid
+        } else {
+            return wire.get_u64_le(v, co + 8u64)
+        }
+    }
+    fallback
 }
 
 @budget(max_heap_allocs: 0)
@@ -358,7 +411,7 @@ pub fn get_block_meta(facts: BlockFactsTable, extra: BlockExtraTable, state: u32
     let bo: u64 = extra.blocks_off + bid * MBX1_BLOCK_BYTES
     let block_hash: u64 = wire.get_u64_le(v, bo)
     let block_item_hash: u64 = wire.get_u64_le(v, bo + 8u64)
-    let clone_item_hash: u64 = wire.get_u64_le(v, bo + 16u64)
+    let clone_item_hash: u64 = mbx_clone_item_hash(extra, v, sid, wire.get_u64_le(v, bo + 16u64))
     let host_raw: u32 = wire.get_u32_le(v, bo + 24u64)
     let host_state_id: u32 = if host_raw == MBX1_HOST_SELF { sid } else { host_raw }
     let meta_word: u32 = wire.get_u32_le(v, bo + 36u64)
@@ -423,7 +476,7 @@ pub fn get_block_plant_info(facts: BlockFactsTable, extra: BlockExtraTable, stat
                 replant_state_id: wire.get_u32_le(v, po + 4u64),
                 block_hash: wire.get_u64_le(v, bo),
                 block_item_hash: wire.get_u64_le(v, bo + 8u64),
-                clone_item_hash: wire.get_u64_le(v, bo + 16u64),
+                clone_item_hash: mbx_clone_item_hash(extra, v, sid, wire.get_u64_le(v, bo + 16u64)),
             })
         }
     }

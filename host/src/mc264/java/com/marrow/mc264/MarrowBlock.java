@@ -2177,6 +2177,16 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         }
     }
 
+    /** Returns the declared 0-based index of {@code prop} on {@code state} if it is a custom {@code MBSP} property, else {@code -1}. */
+    int customPropIndex(Property<?> prop, BlockState state) {
+        for (BoundProp bp : customProps) {
+            if (bp.property == prop) {
+                return bp.indexOf(state);
+            }
+        }
+        return -1;
+    }
+
     @Override
     protected ItemStack getCloneItemStack(LevelReader level, BlockPos pos, BlockState state, boolean includeData) {
         ItemStack imitated = Mc264BlockExtras.resolveImitateClone(level, pos, includeData);
@@ -2185,6 +2195,8 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
             ItemStack dynPick = Mc264DynamicShapes.resolveCloneItem(level, pos);
             if (dynPick != null && !dynPick.isEmpty()) return dynPick;
         }
+        ItemStack stateClone = Mc264CraftBlockOps.resolveStateCloneItem(this, state);
+        if (stateClone != null) return stateClone;
         long ch = this.extras.cloneItemHash();
         if (ch != 0L) {
             ItemStack cloned = Mc264CraftBlockOps.resolveCloneItem(ch);

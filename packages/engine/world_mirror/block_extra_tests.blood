@@ -103,3 +103,73 @@ test "mbx1_parse_zero_alloc_reads_and_corruption_rejection" {
     clear_block_extra(mut wm)
     assert block_extra_state_count(wm.block_extra) == 0u32
 }
+
+priv fn mbx_test_build_with_clones(flags: u32, cc: u32, s0: u32, p0: u32, h0: u64, s1: u32, h1: u64) -> Vec<u8> {
+    let cls: [u8] = "CropBlock"
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u32_le(MBX1_MAGIC)
+    b.push_u32_le(MBX1_VERSION)
+    b.push_u32_le(3u32) // state_count
+    b.push_u32_le(1u32) // block_count
+    b.push_u32_le(0u32) // fluid_count
+    b.push_u32_le(1u32) // plant_count
+    b.push_u32_le(0u32) // item_map_count
+    b.push_u32_le(cls.len().to_u32())
+    b.push_u32_le(flags)
+    b.push_u32_le(cc)
+
+    // Block 0: default clone_item_hash = 0x2222
+    b.push_u64_le(0x1111u64)
+    b.push_u64_le(0x2222u64)
+    b.push_u64_le(0x2222u64)
+    b.push_u32_le(MBX1_HOST_SELF)
+    b.push_u32_le(0u32)
+    b.push_u32_le(9u32)
+    b.push_u32_le(BLOCK_META_PLANT.to_u32())
+
+    // States 0, 1, 2
+    b.push_u32_le(0u32); b.push_byte(0u8); b.push_byte(MBX1_STATE_KNOWN); b.push_u16_le(0u16)
+    b.push_u32_le(0u32); b.push_byte(0u8); b.push_byte(MBX1_STATE_KNOWN); b.push_u16_le(0u16)
+    b.push_u32_le(0u32); b.push_byte(0u8); b.push_byte(MBX1_STATE_KNOWN); b.push_u16_le(0u16)
+
+    // Plant on state 1
+    b.push_u32_le(1u32); b.push_u32_le(0u32); b.push_u16_le(3u16); b.push_u16_le(3u16); b.push_byte(PLANT_CROP); b.push_byte(MBX1_PLANT_MATURE); b.push_u16_le(0u16)
+
+    // Clone overrides (2 x 16 B when cc == 2)
+    if cc >= 1u32 {
+        b.push_u32_le(s0); b.push_u32_le(p0); b.push_u64_le(h0)
+    }
+    if cc >= 2u32 {
+        b.push_u32_le(s1); b.push_u32_le(0u32); b.push_u64_le(h1)
+    }
+    b.push_bytes(cls)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbx_clone_zero_alloc_probe(facts: BlockFactsTable, extra: BlockExtraTable) -> bool {
+    let .Some(m0) = get_block_meta(facts, extra, 0u32) else { return false }
+    let .Some(m1) = get_block_meta(facts, extra, 1u32) else { return false }
+    let .Some(m2) = get_block_meta(facts, extra, 2u32) else { return false }
+    let .Some(p1) = get_block_plant_info(facts, extra, 1u32) else { return false }
+    m0.clone_item_hash == 0x2222u64
+        && m1.clone_item_hash == 0xABCDu64
+        && m2.clone_item_hash == 0u64
+        && p1.clone_item_hash == 0xABCDu64
+}
+
+test "mbx1_per_state_clone_item_overrides_and_validation" {
+    let wm: WorldMirror = WorldMirror.new()
+    let ok: Vec<u8> = mbx_test_build_with_clones(MBX1_FLAG_CLONE_OVERRIDES, 2u32, 1u32, 0u32, 0xABCDu64, 2u32, 0u64)
+    assert apply_block_extra_mbx1(mut wm, move ok)
+    assert mbx_clone_zero_alloc_probe(wm.block_facts, wm.block_extra)
+
+    // Flag/count mismatches, unknown flags, unsorted/duplicate, OOB state_id, and non-zero pad fail closed.
+    assert parse_block_extra_mbx1(mbx_test_build_with_clones(MBX1_FLAG_CLONE_OVERRIDES, 0u32, 0u32, 0u32, 0u64, 0u32, 0u64)).is_none()
+    assert parse_block_extra_mbx1(mbx_test_build_with_clones(0u32, 1u32, 1u32, 0u32, 0xABCDu64, 0u32, 0u64)).is_none()
+    assert parse_block_extra_mbx1(mbx_test_build_with_clones(2u32, 0u32, 0u32, 0u32, 0u64, 0u32, 0u64)).is_none()
+    assert parse_block_extra_mbx1(mbx_test_build_with_clones(MBX1_FLAG_CLONE_OVERRIDES, 2u32, 2u32, 0u32, 1u64, 1u32, 2u64)).is_none()
+    assert parse_block_extra_mbx1(mbx_test_build_with_clones(MBX1_FLAG_CLONE_OVERRIDES, 2u32, 1u32, 0u32, 1u64, 1u32, 2u64)).is_none()
+    assert parse_block_extra_mbx1(mbx_test_build_with_clones(MBX1_FLAG_CLONE_OVERRIDES, 1u32, 3u32, 0u32, 1u64, 0u32, 0u64)).is_none()
+    assert parse_block_extra_mbx1(mbx_test_build_with_clones(MBX1_FLAG_CLONE_OVERRIDES, 1u32, 1u32, 1u32, 1u64, 0u32, 0u64)).is_none()
+}

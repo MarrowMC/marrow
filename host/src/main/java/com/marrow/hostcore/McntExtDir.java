@@ -188,6 +188,15 @@ public final class McntExtDir {
     public static final int BLOCK_OPEN_SOUNDS_MAX_NS_BYTES = 64;
     public static final int BLOCK_OPEN_SOUNDS_MAX_PATH_BYTES = 191;
     public static final int BLOCK_OPEN_SOUNDS_MAX_ID_BYTES = 256;
+
+    /** Little-endian {@code "MBCI"} magic word ({@code 0x4943424D}) for per-state pick-block clone-item overrides. */
+    public static final int MBCI_MAGIC = 0x4943_424D;
+    public static final int MBCI_VERSION = 1;
+    public static final int STRIDE_BLOCK_CLONE_ITEM = 32;
+    public static final int BLOCK_CLONE_ITEMS_MAX_COUNT = 8192;
+    public static final int BLOCK_CLONE_ITEMS_MAX_PER_BLOCK = 256;
+    public static final int BLOCK_CLONE_ITEMS_MAX_PROP_BYTES = 64;
+    public static final int BLOCK_CLONE_ITEMS_MAX_ID_BYTES = 256;
     public static final int STRIDE_BLOCK_TINT = 16;
     public static final int BLOCK_TINT_MAX_COUNT = 8192;
     public static final int BLOCK_TINT_NONE = 0;
@@ -592,6 +601,14 @@ public final class McntExtDir {
         }
     }
 
+    /** Decoded 32-byte {@code MBCI} sparse per-state pick-block ({@code getCloneItemStack}) item mapping. */
+    public record BlockCloneItemDef(long blockHash, String propName, int valueIndex, String itemId) {
+        public BlockCloneItemDef {
+            propName = propName == null ? "" : propName;
+            itemId = itemId == null ? "" : itemId;
+        }
+    }
+
     /** Parsed {@code MEXT} payload bundle (empty when {@link #MCNT_FLAG_EXT_DIR} is clear). */
     public record Parsed(
         Map<Integer, DirEntry> entries,
@@ -613,7 +630,8 @@ public final class McntExtDir {
         PotionDef[] potions,
         EntityExtDef[] entityExts,
         VanillaBlockLightDef[] vanillaBlockLights,
-        BlockOpenSoundsDef[] blockOpenSounds
+        BlockOpenSoundsDef[] blockOpenSounds,
+        BlockCloneItemDef[] blockCloneItems
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -623,7 +641,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0]);
     }
 
     private record Range(long start, long end) {}
@@ -801,10 +819,14 @@ public final class McntExtDir {
         BlockOpenSoundsDef[] blockOpenSounds = mbso != null
             ? parseBlockOpenSounds(mcnt, mbso, (int) poolOff, (int) poolLen)
             : new BlockOpenSoundsDef[0];
+        DirEntry mbci = entries.get(Integer.valueOf(MBCI_MAGIC));
+        BlockCloneItemDef[] blockCloneItems = mbci != null
+            ? parseBlockCloneItems(mcnt, mbci, (int) poolOff, (int) poolLen)
+            : new BlockCloneItemDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds);
+            blockOpenSounds, blockCloneItems);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -813,7 +835,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -1614,6 +1636,85 @@ public final class McntExtDir {
             }
             out[i] = new BlockOpenSoundsDef(h, open, close);
             prevHash = h;
+        }
+        return out;
+    }
+
+    /** Returns {@code true} when {@code s} is a valid {@code MBCI} block-state property name ({@code 1..=64} bytes of {@code [a-z0-9_]+}). */
+    public static boolean isValidBlockClonePropName(String s) {
+        return s != null && s.length() <= BLOCK_CLONE_ITEMS_MAX_PROP_BYTES && McntDefs.isValidPropertyToken(s);
+    }
+
+    /** Returns {@code true} when {@code s} is a valid {@code MBCI} strict lowercase {@code ns:path} item ID (not {@code minecraft:air}). */
+    public static boolean isValidBlockCloneItemId(String s) {
+        return isValidBlockOpenSoundId(s) && !"minecraft:air".equals(s);
+    }
+
+    private static BlockCloneItemDef[] parseBlockCloneItems(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MBCI_VERSION) {
+            throw new IllegalArgumentException("unsupported MBCI version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MBCI_MAGIC, STRIDE_BLOCK_CLONE_ITEM, MBCI_VERSION, BLOCK_CLONE_ITEMS_MAX_COUNT, "MBCI");
+        BlockCloneItemDef[] out = new BlockCloneItemDef[cnt];
+        long prevHash = 0L;
+        int prevIdx = -1;
+        String prevProp = "";
+        int run = 0;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_BLOCK_CLONE_ITEM;
+            long h = le64(mcnt, at);
+            if (h == 0L) {
+                throw new IllegalArgumentException("MBCI zero block_hash at " + i);
+            }
+            int pOff = Xxh64.le32(mcnt, at + 8);
+            int pLen = Xxh64.le32(mcnt, at + 12);
+            int iOff = Xxh64.le32(mcnt, at + 16);
+            int iLen = Xxh64.le32(mcnt, at + 20);
+            int valIdx = (mcnt[at + 24] & 0xFF) | ((mcnt[at + 25] & 0xFF) << 8);
+            int flags = (mcnt[at + 26] & 0xFF) | ((mcnt[at + 27] & 0xFF) << 8);
+            int rsv = Xxh64.le32(mcnt, at + 28);
+            if (pLen < 1 || pLen > BLOCK_CLONE_ITEMS_MAX_PROP_BYTES
+                || iLen < 3 || iLen > BLOCK_CLONE_ITEMS_MAX_ID_BYTES
+                || valIdx >= BLOCK_CLONE_ITEMS_MAX_PER_BLOCK
+                || flags != 0 || rsv != 0) {
+                throw new IllegalArgumentException("MBCI invalid record at " + i);
+            }
+            String prop = readUtf8(mcnt, poolOff, poolLen, pOff, pLen);
+            if (!isValidBlockClonePropName(prop)) {
+                throw new IllegalArgumentException("MBCI invalid property name at " + i);
+            }
+            String item = readUtf8(mcnt, poolOff, poolLen, iOff, iLen);
+            if (!isValidBlockCloneItemId(item)) {
+                throw new IllegalArgumentException("MBCI invalid item identifier at " + i);
+            }
+            if (i > 0) {
+                int cmp = Long.compareUnsigned(h, prevHash);
+                if (cmp < 0) {
+                    throw new IllegalArgumentException("MBCI block_hash unsorted at " + i);
+                }
+                if (cmp == 0) {
+                    if (valIdx <= prevIdx) {
+                        throw new IllegalArgumentException("MBCI value_index unsorted or duplicate at " + i);
+                    }
+                    if (!prop.equals(prevProp)) {
+                        throw new IllegalArgumentException("MBCI conflicting property name for block at " + i);
+                    }
+                    run++;
+                    if (run > BLOCK_CLONE_ITEMS_MAX_PER_BLOCK) {
+                        throw new IllegalArgumentException("MBCI exceeds per-block cap at " + i);
+                    }
+                } else {
+                    run = 1;
+                }
+            } else {
+                run = 1;
+            }
+            out[i] = new BlockCloneItemDef(h, prop, valIdx, item);
+            prevHash = h;
+            prevIdx = valIdx;
+            prevProp = prop;
         }
         return out;
     }

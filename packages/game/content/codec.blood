@@ -236,6 +236,7 @@ pub struct ContentPackBuilder {
     priv villager_profs: Vec<VillagerProfEntry>
     priv vanilla_block_lights: Vec<VanillaBlockLightEntry>
     priv block_open_sounds: Vec<BlockOpenSoundsEntry>
+    priv block_clone_items: Vec<BlockCloneItemEntry>
 }
 
 /// Validated zero-allocation header and directory view over an `MCNT` v1 blob.
@@ -291,6 +292,7 @@ pub struct ContentPackView {
     priv villager_profs: TableSpan
     priv vanilla_block_lights: TableSpan
     priv block_open_sounds: TableSpan
+    priv block_clone_items: TableSpan
 }
 
 // ---------------------------------------------------------------------------
@@ -532,6 +534,7 @@ pub fn ContentPackBuilder.new() -> ContentPackBuilder {
         villager_profs: Vec.new<VillagerProfEntry>()
         vanilla_block_lights: Vec.new<VanillaBlockLightEntry>()
         block_open_sounds: Vec.new<BlockOpenSoundsEntry>()
+        block_clone_items: Vec.new<BlockCloneItemEntry>()
     }
 }
 
@@ -5235,6 +5238,7 @@ priv fn populate_view(raw: [u8], trailing: TrailingSpans) -> ContentPackView {
         entity_exts: trailing.mext.menx
         vanilla_block_lights: trailing.mext.mvbl
         block_open_sounds: trailing.mext.mbso
+        block_clone_items: trailing.mext.mbci
     }
 }
 

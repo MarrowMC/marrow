@@ -69,6 +69,7 @@ public final class McntExtensionsTest {
         testMvblVanillaBlockLight();
         testMvblV2StateFilterAndCfgKey();
         testMbsoBlockOpenSounds();
+        testMbciBlockCloneItems();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -2902,6 +2903,209 @@ public final class McntExtensionsTest {
                 rt.clearContentDefs();
                 check(rt.blockOpenSounds(hDoor) == null && rt.blockOpenSounds(hTd) == null,
                     "HCR clearContentDefs clears MBSO");
+            } finally {
+                rt.shutdown();
+                java.nio.file.Files.deleteIfExists(tmp);
+            }
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError(ioe);
+        }
+    }
+
+    private static byte[] buildMbciMcnt(
+        long[] hashes,
+        String[] props,
+        int[] indices,
+        String[] items,
+        int dirVer,
+        int hdrVer,
+        int hdrStride,
+        boolean swapFirstTwo
+    ) {
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int n = hashes.length;
+        int[][] pSpans = new int[n][];
+        int[][] iSpans = new int[n][];
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            pSpans[i] = props[i].isEmpty() ? new int[] { 0, 0 } : addStr(pool, props[i]);
+            iSpans[i] = items[i].isEmpty() ? new int[] { 0, 0 } : addStr(pool, items[i]);
+            order[i] = Integer.valueOf(i);
+        }
+        Arrays.sort(order, (a, b) -> {
+            int c = Long.compareUnsigned(hashes[a.intValue()], hashes[b.intValue()]);
+            return c != 0 ? c : Integer.compare(indices[a.intValue()], indices[b.intValue()]);
+        });
+        if (swapFirstTwo && n >= 2) {
+            Integer tmp = order[0];
+            order[0] = order[1];
+            order[1] = tmp;
+        }
+        byte[] poolBytes = pool.toByteArray();
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbciOff = align8(poolOff + poolBytes.length);
+        int mbciLen = 16 + n * McntExtDir.STRIDE_BLOCK_CLONE_ITEM;
+        int mextOff = align8(mbciOff + mbciLen);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolBytes.length);
+        System.arraycopy(poolBytes, 0, raw, poolOff, poolBytes.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+
+        bb.putInt(mbciOff, McntExtDir.MBCI_MAGIC);
+        bb.putInt(mbciOff + 4, n);
+        bb.putInt(mbciOff + 8, hdrStride);
+        bb.putInt(mbciOff + 12, hdrVer);
+        for (int i = 0; i < n; i++) {
+            int src = order[i].intValue();
+            int at = mbciOff + 16 + i * McntExtDir.STRIDE_BLOCK_CLONE_ITEM;
+            bb.putLong(at, hashes[src]);
+            bb.putInt(at + 8, pSpans[src][0]);
+            bb.putInt(at + 12, pSpans[src][1]);
+            bb.putInt(at + 16, iSpans[src][0]);
+            bb.putInt(at + 20, iSpans[src][1]);
+            bb.putShort(at + 24, (short) indices[src]);
+            bb.putShort(at + 26, (short) 0);
+            bb.putInt(at + 28, 0);
+        }
+
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 8, 0);
+        bb.putInt(mextOff + 12, 0);
+        bb.putInt(mextOff + 16, McntExtDir.MBCI_MAGIC);
+        bb.putInt(mextOff + 20, mbciOff);
+        bb.putInt(mextOff + 24, mbciLen);
+        bb.putShort(mextOff + 28, (short) dirVer);
+        bb.putShort(mextOff + 30, (short) 0);
+        return raw;
+    }
+
+    private static void testMbciBlockCloneItems() {
+        int st = McntExtDir.STRIDE_BLOCK_CLONE_ITEM;
+        check(McntExtDir.MBCI_MAGIC == 0x4943_424D && McntExtDir.MBCI_VERSION == 1 && st == 32
+            && McntExtDir.BLOCK_CLONE_ITEMS_MAX_COUNT == 8192
+            && McntExtDir.BLOCK_CLONE_ITEMS_MAX_PER_BLOCK == 256
+            && McntExtDir.BLOCK_CLONE_ITEMS_MAX_PROP_BYTES == 64
+            && McntExtDir.BLOCK_CLONE_ITEMS_MAX_ID_BYTES == 256, "MBCI constants");
+        check(McntExtDir.isValidBlockClonePropName("flower_0")
+            && !McntExtDir.isValidBlockClonePropName("")
+            && !McntExtDir.isValidBlockClonePropName("Flower")
+            && !McntExtDir.isValidBlockClonePropName("a-b")
+            && !McntExtDir.isValidBlockClonePropName("a".repeat(65)), "MBCI prop name validation");
+        check(McntExtDir.isValidBlockCloneItemId("minecraft:rose_bush")
+            && !McntExtDir.isValidBlockCloneItemId("minecraft:air")
+            && !McntExtDir.isValidBlockCloneItemId("minecraft:Bad")
+            && !McntExtDir.isValidBlockCloneItemId("a:../b"), "MBCI item ID validation");
+
+        long hPot = Xxh64.hash("beautify:hanging_pot");
+        long hLat = Xxh64.hash("beautify:lattice");
+        byte[] ok = buildMbciMcnt(
+            new long[] { hPot, hPot, hLat },
+            new String[] { "flower", "flower", "filled" },
+            new int[] { 1, 255, 1 },
+            new String[] { "minecraft:rose_bush", "minecraft:peony", "minecraft:vine" },
+            1, 1, st, false);
+        McntExtDir.Parsed parsed = McntExtDir.parse(ok);
+        check(parsed.blockCloneItems().length == 3, "MBCI valid parse count == 3");
+
+        // Fail-closed rejections.
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot }, new String[] { "flower" }, new int[] { 0 }, new String[] { "minecraft:poppy" },
+            2, 1, st, false)), "MBCI bad dirVer");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot }, new String[] { "flower" }, new int[] { 0 }, new String[] { "minecraft:poppy" },
+            1, 2, st, false)), "MBCI bad hdrVer");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot }, new String[] { "flower" }, new int[] { 0 }, new String[] { "minecraft:poppy" },
+            1, 1, 24, false)), "MBCI bad stride");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { 0L }, new String[] { "flower" }, new int[] { 0 }, new String[] { "minecraft:poppy" },
+            1, 1, st, false)), "MBCI zero hash");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot, hPot }, new String[] { "flower", "flower" }, new int[] { 1, 1 },
+            new String[] { "minecraft:poppy", "minecraft:fern" }, 1, 1, st, false)), "MBCI dup index");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot, hPot }, new String[] { "flower", "flower" }, new int[] { 1, 2 },
+            new String[] { "minecraft:poppy", "minecraft:fern" }, 1, 1, st, true)), "MBCI unsorted index");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot, hLat }, new String[] { "flower", "filled" }, new int[] { 0, 0 },
+            new String[] { "minecraft:poppy", "minecraft:vine" }, 1, 1, st, true)), "MBCI unsorted hash");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot, hPot }, new String[] { "flower", "stage" }, new int[] { 1, 2 },
+            new String[] { "minecraft:poppy", "minecraft:fern" }, 1, 1, st, false)), "MBCI conflicting prop");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot }, new String[] { "flower" }, new int[] { 256 },
+            new String[] { "minecraft:poppy" }, 1, 1, st, false)), "MBCI valueIndex 256");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot }, new String[] { "flower" }, new int[] { 0 },
+            new String[] { "minecraft:air" }, 1, 1, st, false)), "MBCI minecraft:air");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot }, new String[] { "Bad" }, new int[] { 0 },
+            new String[] { "minecraft:poppy" }, 1, 1, st, false)), "MBCI bad prop");
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(
+            new long[] { hPot }, new String[] { "flower" }, new int[] { 0 },
+            new String[] { "a:../b" }, 1, 1, st, false)), "MBCI traversal item");
+
+        int rec0 = parsed.entries().get(Integer.valueOf(McntExtDir.MBCI_MAGIC)).offset() + 16;
+        byte[] badFl = ok.clone();
+        ByteBuffer.wrap(badFl).order(ByteOrder.LITTLE_ENDIAN).putShort(rec0 + 26, (short) 1);
+        checkThrows(() -> McntExtDir.parse(badFl), "MBCI non-zero flags");
+        byte[] badRsv = ok.clone();
+        ByteBuffer.wrap(badRsv).order(ByteOrder.LITTLE_ENDIAN).putInt(rec0 + 28, 1);
+        checkThrows(() -> McntExtDir.parse(badRsv), "MBCI non-zero reserved");
+        byte[] badSpan = ok.clone();
+        ByteBuffer.wrap(badSpan).order(ByteOrder.LITTLE_ENDIAN).putInt(rec0 + 16, 0x7FFF_FFFF);
+        checkThrows(() -> McntExtDir.parse(badSpan), "MBCI OOB pool offset");
+
+        int over = McntExtDir.BLOCK_CLONE_ITEMS_MAX_COUNT + 1;
+        long[] overH = new long[over];
+        String[] overP = new String[over];
+        int[] overI = new int[over];
+        String[] overIt = new String[over];
+        for (int i = 0; i < over; i++) {
+            overH[i] = i + 1L;
+            overP[i] = "p";
+            overI[i] = 0;
+            overIt[i] = "a:b";
+        }
+        checkThrows(() -> McntExtDir.parse(buildMbciMcnt(overH, overP, overI, overIt, 1, 1, st, false)),
+            "MBCI rejects count > 8192");
+
+        // HostCoreRuntime merge (keep-first whole-group), replace, and clear.
+        try {
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-mbci-test-");
+            HostCoreRuntime rt = new HostCoreRuntime(NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                byte[] p1 = buildMbciMcnt(
+                    new long[] { hPot, hPot }, new String[] { "flower", "flower" }, new int[] { 1, 3 },
+                    new String[] { "minecraft:rose_bush", "minecraft:peony" }, 1, 1, st, false);
+                byte[] p2 = buildMbciMcnt(
+                    new long[] { hPot, hLat }, new String[] { "other", "filled" }, new int[] { 0, 1 },
+                    new String[] { "minecraft:cactus", "minecraft:vine" }, 1, 1, st, false);
+                rt.loadContentDefs(p1, 0, true);
+                rt.loadContentDefs(p2, 0, false);
+                List<McntExtDir.BlockCloneItemDef> gPot = rt.blockCloneItems(hPot);
+                check(gPot.size() == 2 && "flower".equals(gPot.get(0).propName())
+                    && gPot.get(0).valueIndex() == 1 && "minecraft:rose_bush".equals(gPot.get(0).itemId())
+                    && gPot.get(1).valueIndex() == 3, "HCR MBCI keep-first preserves whole slot-0 group");
+                check(rt.blockCloneItems(hLat).size() == 1
+                    && "minecraft:vine".equals(rt.blockCloneItems(hLat).get(0).itemId()), "HCR MBCI merges new block");
+                check(rt.blockCloneItems(Xxh64.hash("beautify:none")).isEmpty(), "HCR MBCI absent returns empty");
+                rt.loadContentDefs(p2, 0, true);
+                check(rt.blockCloneItems(hPot).size() == 1
+                    && "minecraft:cactus".equals(rt.blockCloneItems(hPot).get(0).itemId()), "HCR MBCI replace=true swaps");
+                rt.clearContentDefs();
+                check(rt.blockCloneItems(hPot).isEmpty() && rt.blockCloneItems(hLat).isEmpty(), "HCR clearContentDefs clears MBCI");
             } finally {
                 rt.shutdown();
                 java.nio.file.Files.deleteIfExists(tmp);

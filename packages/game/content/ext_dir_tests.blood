@@ -1759,3 +1759,165 @@ test "mext_mbso_block_open_sounds_roundtrip_merge_and_validation" {
     let .Ok { value: r_extra } = ContentPackBuilder.finish_checked(move b_extra) else { assert false; return }
     assert merge_content_packs_keep_first([r_cap, r_extra]) is .Err(.InvalidInput { error: .TableOutOfBounds, .. })
 }
+
+@budget(max_heap_allocs: 0)
+priv fn mbci_zero_alloc_probe(v: ContentPackView, raw: [u8], h_pot: u64) -> bool {
+    if !mbci_is_valid_prop_name("flower_0") { return false }
+    if mbci_is_valid_prop_name("") || mbci_is_valid_prop_name("Flower") || mbci_is_valid_prop_name("a-b") || mbci_is_valid_prop_name("a:b") {
+        return false
+    }
+    if !mbci_is_valid_item_id("minecraft:rose_bush") { return false }
+    if mbci_is_valid_item_id("minecraft:air") || mbci_is_valid_item_id("Minecraft:rose") || mbci_is_valid_item_id("a:../b") || mbci_is_valid_item_id("") {
+        return false
+    }
+    if v.block_clone_items_count() != 3u32 { return false }
+    if v.block_clone_item_for(raw, h_pot, 0u16).is_some() { return false }
+    let .Some(d1) = v.block_clone_item_for(raw, h_pot, 1u16) else { return false }
+    if !std.bytes.eq(v.read_str(raw, d1.prop_off, d1.prop_len), "flower") { return false }
+    if !std.bytes.eq(v.read_str(raw, d1.item_off, d1.item_len), "minecraft:rose_bush") { return false }
+    if v.block_clone_item_for(raw, h_pot, 2u16).is_some() { return false }
+    let .Some(d3) = v.block_clone_item_for(raw, h_pot, 3u16) else { return false }
+    std.bytes.eq(v.read_str(raw, d3.item_off, d3.item_len), "beautify:golden_peony")
+}
+
+test "mext_mbci_block_clone_items_roundtrip_merge_and_validation" {
+    assert BLOCK_CLONE_ITEMS_MAGIC == 0x4943_424Du32
+    assert BLOCK_CLONE_ITEMS_VERSION == 1u32
+    assert STRIDE_BLOCK_CLONE_ITEM == 32u32
+    assert BLOCK_CLONE_ITEMS_MAX_COUNT == 8192u64
+    assert BLOCK_CLONE_ITEMS_MAX_PER_BLOCK == 256u64
+    assert BLOCK_CLONE_ITEMS_MAX_PROP_BYTES == 64u64
+    assert BLOCK_CLONE_ITEMS_MAX_ID_BYTES == 256u64
+
+    // 1. Plain pack emits no MBCI.
+    let bp: ContentPackBuilder = ContentPackBuilder.new()
+    bp.add_block("beautify", "plain", bb_plain_def())
+    let .Ok { value: rp } = ContentPackBuilder.finish_checked(move bp) else { assert false; return }
+    let .Ok { value: vp } = ContentPackView.open(rp.view_of()) else { assert false; return }
+    assert vp.block_clone_items_count() == 0u32
+
+    // 2. Sparse round-trip, replace, and invalid-input rejection (leaving builder unchanged).
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.set_block_clone_items("beautify", "missing", "flower", ["minecraft:poppy"])
+    b1.add_block("beautify", "hanging_pot", bb_plain_def())
+    b1.add_block("beautify", "lattice", bb_plain_def())
+    assert b1.set_block_clone_items("beautify", "hanging_pot", "old_prop", ["minecraft:poppy", "minecraft:dandelion"])
+    // Invalid calls must return false and preserve prior table.
+    assert !b1.set_block_clone_items("beautify", "hanging_pot", "", ["minecraft:poppy"])
+    assert !b1.set_block_clone_items("beautify", "hanging_pot", "BadProp", ["minecraft:poppy"])
+    assert !b1.set_block_clone_items("beautify", "hanging_pot", "flower", [])
+    assert !b1.set_block_clone_items("beautify", "hanging_pot", "flower", ["", ""])
+    assert !b1.set_block_clone_items("beautify", "hanging_pot", "flower", ["", "minecraft:air"])
+    assert !b1.set_block_clone_items("beautify", "hanging_pot", "flower", ["minecraft:Bad"])
+    assert !b1.set_block_clone_items("beautify", "hanging_pot", "flower", ["minecraft:../x"])
+    assert !b1.set_block_clone_items("Bad", "hanging_pot", "flower", ["minecraft:poppy"])
+    // > 256 items rejected.
+    let too_many: Vec<str> = Vec.with_capacity<str>(257u64)
+    let ti: u64 = 0u64
+    while ti < 257u64 {
+        too_many.push(if ti == 0u64 { "minecraft:poppy" } else { "" })
+        ti += 1u64
+    }
+    assert !b1.set_block_clone_items("beautify", "hanging_pot", "flower", too_many.view_of())
+    // Replace hanging_pot cleanly with sparse table (indices 1 and 3 only).
+    assert b1.set_block_clone_items("beautify", "hanging_pot", "flower", ["", "minecraft:rose_bush", "", "beautify:golden_peony"])
+    assert b1.set_block_clone_items("beautify", "lattice", "filled", ["", "minecraft:vine"])
+
+    let .Ok { value: r1 } = ContentPackBuilder.finish_checked(move b1) else { assert false; return }
+    let .Ok { value: v1 } = ContentPackView.open(r1.view_of()) else { assert false; return }
+    let h_pot: u64 = id_hash("beautify", "hanging_pot")
+    let h_lat: u64 = id_hash("beautify", "lattice")
+    assert mbci_zero_alloc_probe(v1, r1.view_of(), h_pot)
+    assert v1.block_clone_item_for(r1.view_of(), h_lat, 1u16) is .Some(_)
+    assert v1.block_clone_item_at(r1.view_of(), 3u32).is_none()
+
+    // 3. Merge: strict merges disjoint and rejects duplicate block_hash; keep-first keeps whole slot-0 group.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_block("other", "rack", bb_plain_def())
+    assert b2.set_block_clone_items("other", "rack", "slot", ["minecraft:stick"])
+    let .Ok { value: r2 } = ContentPackBuilder.finish_checked(move b2) else { assert false; return }
+    let .Ok { value: rm } = merge_content_packs_strict([r1.clone(), r2]) else { assert false; return }
+    let .Ok { value: vm } = ContentPackView.open(rm.view_of()) else { assert false; return }
+    assert vm.block_clone_items_count() == 4u32
+    assert vm.block_clone_item_for(rm.view_of(), id_hash("other", "rack"), 0u16) is .Some(_)
+
+    let b_dup: ContentPackBuilder = ContentPackBuilder.new()
+    assert upsert_block_clone_items_hash(mut b_dup, h_pot, "other_prop", ["minecraft:cactus", "", "minecraft:fern"], false)
+    let .Ok { value: r_dup } = ContentPackBuilder.finish_checked(move b_dup) else { assert false; return }
+    assert merge_content_packs_strict([r1.clone(), r_dup.clone()]) is .Err(.DuplicateId { .. })
+    let .Ok { value: rkf } = merge_content_packs_keep_first([r1.clone(), r_dup]) else { assert false; return }
+    let .Ok { value: vkf } = ContentPackView.open(rkf.view_of()) else { assert false; return }
+    assert vkf.block_clone_items_count() == 3u32
+    assert vkf.block_clone_item_for(rkf.view_of(), h_pot, 0u16).is_none()
+    assert vkf.block_clone_item_for(rkf.view_of(), h_pot, 2u16).is_none()
+
+    // 4. Wire tamper checks (flags, reserved, value_index=256, duplicate/unsorted value_index, conflicting prop).
+    let bt: ContentPackBuilder = ContentPackBuilder.new()
+    bt.add_block("beautify", "pot", bb_plain_def())
+    bt.add_block("beautify", "other", bb_plain_def())
+    assert bt.set_block_clone_items("beautify", "pot", "flower", ["", "minecraft:poppy", "minecraft:fern"])
+    assert bt.set_block_clone_items("beautify", "other", "stage", ["minecraft:stick"])
+    let .Ok { value: rt } = ContentPackBuilder.finish_checked(move bt) else { assert false; return }
+    let .Ok { value: vt } = ContentPackView.open(rt.view_of()) else { assert false; return }
+    let base_off: u64 = vt.block_clone_items.off
+    // Find the 2-record run for beautify:pot and the 1-record entry for beautify:other.
+    let hp: u64 = id_hash("beautify", "pot")
+    let pot_i: u64 = if wire.get_u64_le(rt.view_of(), base_off) == hp { 0u64 } else { 1u64 }
+    let oth_i: u64 = if pot_i == 0u64 { 2u64 } else { 0u64 }
+    let r_p0: u64 = base_off + pot_i * 32u64
+    let r_p1: u64 = r_p0 + 32u64
+    let r_o0: u64 = base_off + oth_i * 32u64
+
+    let t_fl: Vec<u8> = rt.clone()
+    wire.put_u16_le(mut t_fl, r_p0 + 26u64, 1u16)
+    assert ContentPackView.open_fast(t_fl.view_of()) is .Err(.MalformedPacket)
+
+    let t_rsv: Vec<u8> = rt.clone()
+    wire.put_u32_le(mut t_rsv, r_p0 + 28u64, 1u32)
+    assert ContentPackView.open_fast(t_rsv.view_of()) is .Err(.MalformedPacket)
+
+    let t_vi: Vec<u8> = rt.clone()
+    wire.put_u16_le(mut t_vi, r_p1 + 24u64, 256u16)
+    assert ContentPackView.open_fast(t_vi.view_of()) is .Err(.MalformedPacket)
+
+    let t_dup: Vec<u8> = rt.clone()
+    wire.put_u16_le(mut t_dup, r_p1 + 24u64, 1u16)
+    assert ContentPackView.open_fast(t_dup.view_of()) is .Err(.TableOutOfBounds)
+
+    let t_prop: Vec<u8> = rt.clone()
+    wire.put_u32_le(mut t_prop, r_p1 + 8u64, wire.get_u32_le(rt.view_of(), r_o0 + 8u64))
+    wire.put_u32_le(mut t_prop, r_p1 + 12u64, wire.get_u32_le(rt.view_of(), r_o0 + 12u64))
+    assert ContentPackView.open_fast(t_prop.view_of()) is .Err(.MalformedPacket)
+
+    // 5. 8192 total cap and merge overflow.
+    let b_cap: ContentPackBuilder = ContentPackBuilder.new()
+    let sid_p: u32 = intern_string(mut b_cap.pool_strs, mut b_cap.pool_map, "p")
+    let sid_i: u32 = intern_string(mut b_cap.pool_strs, mut b_cap.pool_map, "a:b")
+    let ci: u64 = 0u64
+    while ci < BLOCK_CLONE_ITEMS_MAX_COUNT {
+        b_cap.block_clone_items.push(BlockCloneItemEntry {
+            seq: ci
+            def: BlockCloneItemDef {
+                block_hash: ci + 1u64
+                prop_off: sid_p
+                prop_len: 0u32
+                item_off: sid_i
+                item_len: 0u32
+                value_index: 0u16
+                flags: 0u16
+                reserved: 0u32
+            }
+        })
+        ci += 1u64
+    }
+    assert upsert_block_clone_items_hash(mut b_cap, 1u64, "p", ["a:c"], false)
+    assert !upsert_block_clone_items_hash(mut b_cap, 1u64, "p", ["a:c", "a:d"], false)
+    assert !upsert_block_clone_items_hash(mut b_cap, BLOCK_CLONE_ITEMS_MAX_COUNT + 1u64, "p", ["a:b"], false)
+    let .Ok { value: r_cap } = ContentPackBuilder.finish_checked(move b_cap) else { assert false; return }
+    let .Ok { value: v_cap } = ContentPackView.open(r_cap.view_of()) else { assert false; return }
+    assert v_cap.block_clone_items_count() == 8192u32
+    let b_extra: ContentPackBuilder = ContentPackBuilder.new()
+    assert upsert_block_clone_items_hash(mut b_extra, BLOCK_CLONE_ITEMS_MAX_COUNT + 1u64, "p", ["a:b"], false)
+    let .Ok { value: r_extra } = ContentPackBuilder.finish_checked(move b_extra) else { assert false; return }
+    assert merge_content_packs_keep_first([r_cap, r_extra]) is .Err(.InvalidInput { error: .TableOutOfBounds, .. })
+}

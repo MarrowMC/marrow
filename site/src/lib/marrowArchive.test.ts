@@ -1155,8 +1155,12 @@ describe("inspectMarrowArchive", () => {
     mdv.setUint16(364, 1, true);
     expect(scanMcntBinary(signMcnt(unkMext)).errs[0]).toContain("unknown MEXT");
 
-    // MVBL v1 (0x4C42564D) is an allowed MEXT tag.
+    // MVBL v1 (0x4C42564D), MBSO v1 (0x4F53424D), and MBCI v1 (0x4943424D) are allowed MEXT tags.
     mdv.setUint32(352, 0x4c42564d, true);
+    expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
+    mdv.setUint32(352, 0x4f53424d, true);
+    expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
+    mdv.setUint32(352, 0x4943424d, true);
     expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
 
     expect(scanMcntBinary(new Uint8Array(MAX_CONTENT_MCNT_BYTES + 1)).errs[0]).toContain("exceeds maximum size");

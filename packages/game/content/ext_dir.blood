@@ -129,6 +129,8 @@ priv struct MextSpans {
     pub mvbl: TableSpan
     pub has_mbso: bool
     pub mbso: TableSpan
+    pub has_mbci: bool
+    pub mbci: TableSpan
 }
 
 priv fn empty_mext_spans() -> MextSpans {
@@ -175,6 +177,8 @@ priv fn empty_mext_spans() -> MextSpans {
         mvbl: empty_span()
         has_mbso: false
         mbso: empty_span()
+        has_mbci: false
+        mbci: empty_span()
     }
 }
 
@@ -464,6 +468,10 @@ priv fn append_mext_tables(
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
     match append_mbso_subtable(mut b, spans, pool_view, mut out) {
+        .Err { error } => return .Err(error),
+        .Ok { value } => { if value is .Some(r) { recs.push(r) } },
+    }
+    match append_mbci_subtable(mut b, spans, pool_view, mut out) {
         .Err { error } => return .Err(error),
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
@@ -776,6 +784,12 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                     .Err { error } => return .Err(error),
                     .Ok { value } => { spans.has_mbso = true; spans.mbso = value },
                 }
+            } else if tag == BLOCK_CLONE_ITEMS_MAGIC {
+                if e_ver.to_u32() != BLOCK_CLONE_ITEMS_VERSION { return .Err(.BadVersion) }
+                match validate_fixed_subtable_header(raw, e_off, e_len, BLOCK_CLONE_ITEMS_MAGIC, STRIDE_BLOCK_CLONE_ITEM, BLOCK_CLONE_ITEMS_VERSION, BLOCK_CLONE_ITEMS_MAX_COUNT) {
+                    .Err { error } => return .Err(error),
+                    .Ok { value } => { spans.has_mbci = true; spans.mbci = value },
+                }
             } else if (e_flags & MEXT_ENTRY_FLAG_REQUIRED) != 0u16 {
                 return .Err(.BadVersion)
             }
@@ -859,7 +873,8 @@ priv fn validate_mext_body(raw: [u8], layout: DirLayout, spans: MextSpans) -> Re
     if validate_mext_villager_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_potion_entity_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_vanilla_light_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
-    validate_mext_block_open_sounds_body(raw, po, pl, spans)
+    if validate_mext_block_open_sounds_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
+    validate_mext_block_clone_items_body(raw, po, pl, spans)
 }
 
 /// Returns the number of custom `GameEvent` definitions in this view's `MEXT`/`MGEV` table.

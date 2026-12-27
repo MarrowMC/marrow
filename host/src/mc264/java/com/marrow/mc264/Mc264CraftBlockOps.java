@@ -66,6 +66,41 @@ public final class Mc264CraftBlockOps {
     private static final Set<Block> DISPENSER_TARGET_BLOCKS = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static final ConcurrentHashMap<Block, Long> BLOCK_HASHES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Block, String> BLOCK_DESC_KEYS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Block, StateCloneTable> STATE_CLONE_ITEMS = new ConcurrentHashMap<>();
+    private static volatile boolean hasStateCloneItems;
+    private static volatile boolean hasBaseStateCloneItems;
+
+    private static final class StateCloneTable {
+        final String blockId;
+        final net.minecraft.world.level.block.state.properties.Property<?> property;
+        final Identifier[] itemIds;
+        final boolean[] warnedMissing;
+        final HostDiagRing diag;
+
+        StateCloneTable(
+            String blockId,
+            net.minecraft.world.level.block.state.properties.Property<?> property,
+            Identifier[] itemIds,
+            HostDiagRing diag
+        ) {
+            this.blockId = blockId;
+            this.property = property;
+            this.itemIds = itemIds;
+            this.warnedMissing = new boolean[itemIds.length];
+            this.diag = diag;
+        }
+
+        void warnMissingOnce(int idx, Identifier id) {
+            if (diag == null || warnedMissing[idx]) return;
+            synchronized (warnedMissing) {
+                if (warnedMissing[idx]) return;
+                warnedMissing[idx] = true;
+            }
+            diag.warn("MBCI_ITEM",
+                "Block '" + blockId + "' clone-item entry " + property.getName() + "[" + idx
+                    + "] references missing item '" + id + "'; falling back to default");
+        }
+    }
 
     private Mc264CraftBlockOps() {}
 
@@ -992,6 +1027,181 @@ public final class Mc264CraftBlockOps {
             return 1;
         }
         return HostCallCodec.HC_ERR_BAD_ARG;
+    }
+
+    /** Clears all registered {@code MEXT}/{@code MBCI} per-state pick-block item tables. */
+    static void clearStateCloneItems() {
+        STATE_CLONE_ITEMS.clear();
+        hasStateCloneItems = false;
+        hasBaseStateCloneItems = false;
+    }
+
+    private static void refreshStateCloneFlags() {
+        boolean any = !STATE_CLONE_ITEMS.isEmpty();
+        boolean anyBase = false;
+        if (any) {
+            for (Block b : STATE_CLONE_ITEMS.keySet()) {
+                if (!(b instanceof MarrowBlock) && b instanceof MarrowBlockBases.MarrowBlockRef) {
+                    anyBase = true;
+                    break;
+                }
+            }
+        }
+        hasStateCloneItems = any;
+        hasBaseStateCloneItems = anyBase;
+    }
+
+    /** Registers or clears the {@code MEXT}/{@code MBCI} per-state pick-block item table for {@code blk}. */
+    static void registerBlockCloneItems(Block blk, long blockHash, String blockId, HostCoreRuntime runtime) {
+        if (blk == null) return;
+        List<com.marrow.hostcore.McntExtDir.BlockCloneItemDef> defs =
+            runtime != null ? runtime.blockCloneItems(blockHash) : List.of();
+        if (defs.isEmpty()) {
+            if (STATE_CLONE_ITEMS.remove(blk) != null) {
+                refreshStateCloneFlags();
+            }
+            return;
+        }
+        HostDiagRing diag = runtime.diagnostics();
+        String propName = defs.get(0).propName();
+        net.minecraft.world.level.block.state.properties.Property<?> prop =
+            blk.getStateDefinition().getProperty(propName);
+        if (prop == null) {
+            if (diag != null) {
+                diag.warn("MBCI_PROP",
+                    "Block '" + blockId + "' has no state property '" + propName + "' for MBCI clone items");
+            }
+            if (STATE_CLONE_ITEMS.remove(blk) != null) {
+                refreshStateCloneFlags();
+            }
+            return;
+        }
+        int valCount = prop.getPossibleValues().size();
+        int maxIdx = -1;
+        boolean warnedRange = false;
+        for (var d : defs) {
+            int vi = d.valueIndex();
+            if (vi < 0 || vi >= valCount) {
+                if (!warnedRange && diag != null) {
+                    warnedRange = true;
+                    diag.warn("MBCI_INDEX",
+                        "Block '" + blockId + "' MBCI index " + vi + " is out of range for property '"
+                            + propName + "' (size " + valCount + "); ignoring out-of-range entries");
+                }
+                continue;
+            }
+            if (vi > maxIdx) maxIdx = vi;
+        }
+        if (maxIdx < 0) {
+            if (STATE_CLONE_ITEMS.remove(blk) != null) {
+                refreshStateCloneFlags();
+            }
+            return;
+        }
+        Identifier[] ids = new Identifier[maxIdx + 1];
+        boolean anyValid = false;
+        for (var d : defs) {
+            int vi = d.valueIndex();
+            if (vi < 0 || vi >= valCount) continue;
+            Identifier parsed = Identifier.tryParse(d.itemId());
+            if (parsed == null) {
+                if (diag != null) {
+                    diag.warn("MBCI_ITEM",
+                        "Block '" + blockId + "' MBCI entry " + propName + "[" + vi
+                            + "] has invalid item ID '" + d.itemId() + "'");
+                }
+                continue;
+            }
+            ids[vi] = parsed;
+            anyValid = true;
+        }
+        if (!anyValid) {
+            if (STATE_CLONE_ITEMS.remove(blk) != null) {
+                refreshStateCloneFlags();
+            }
+            return;
+        }
+        STATE_CLONE_ITEMS.put(blk, new StateCloneTable(blockId, prop, ids, diag));
+        hasStateCloneItems = true;
+        if (!(blk instanceof MarrowBlock) && blk instanceof MarrowBlockBases.MarrowBlockRef) {
+            hasBaseStateCloneItems = true;
+        }
+    }
+
+    /** Returns {@code true} when at least one block has an active {@code MBCI} table. */
+    static boolean hasAnyStateCloneItems() {
+        return hasStateCloneItems;
+    }
+
+    /** Returns {@code true} when {@code blk} has an active {@code MBCI} table. */
+    static boolean hasStateCloneItems(Block blk) {
+        return hasStateCloneItems && blk != null && STATE_CLONE_ITEMS.containsKey(blk);
+    }
+
+    private static <T extends Comparable<T>> int internalPropIndex(
+        net.minecraft.world.level.block.state.properties.Property<T> prop,
+        BlockState state
+    ) {
+        return prop.getInternalIndex(state.getValue(prop));
+    }
+
+    /**
+     * Maps {@code state}'s value of {@code prop} to its {@code MBCI} 0-based index:
+     * {@code BooleanProperty} uses {@code 0 = false, 1 = true} (matching Marrow's {@code PROP_BOOL}),
+     * {@code IntegerProperty} uses {@code value - min}, and enum properties use declared /
+     * {@code getPossibleValues()} order (including {@link MarrowBlock}'s {@code lowerFirst} {@code half}).
+     */
+    static int cloneItemPropIndex(
+        Block blk,
+        net.minecraft.world.level.block.state.properties.Property<?> prop,
+        BlockState state
+    ) {
+        if (blk instanceof MarrowBlock mb) {
+            int ci = mb.customPropIndex(prop, state);
+            if (ci >= 0) return ci;
+        }
+        if (prop instanceof net.minecraft.world.level.block.state.properties.BooleanProperty bp) {
+            return state.getValue(bp).booleanValue() ? 1 : 0;
+        }
+        return internalPropIndex(prop, state);
+    }
+
+    /**
+     * Lazily resolves the {@code MEXT}/{@code MBCI} pick-block item stack for {@code (blk, state)}
+     * from {@code BuiltInRegistries.ITEM}, or returns {@code null} to fall back to
+     * {@code BlockExtras.clone_item_hash} / the block's default item.
+     */
+    static ItemStack resolveStateCloneItem(Block blk, BlockState state) {
+        if (!hasStateCloneItems || blk == null || state == null) return null;
+        StateCloneTable tbl = STATE_CLONE_ITEMS.get(blk);
+        if (tbl == null || !state.hasProperty(tbl.property)) return null;
+        int idx = cloneItemPropIndex(blk, tbl.property, state);
+        if (idx < 0 || idx >= tbl.itemIds.length) return null;
+        Identifier id = tbl.itemIds[idx];
+        if (id == null) return null;
+        var reg = net.minecraft.core.registries.BuiltInRegistries.ITEM;
+        if (!reg.containsKey(id)) {
+            tbl.warnMissingOnce(idx, id);
+            return null;
+        }
+        Item item = reg.getValue(id);
+        if (item == null || item == net.minecraft.world.item.Items.AIR) {
+            tbl.warnMissingOnce(idx, id);
+            return null;
+        }
+        return new ItemStack(item);
+    }
+
+    /**
+     * {@code HEAD_OVERRIDE_REF} on {@code BlockBehaviour.BlockStateBase.getCloneItemStack} covering
+     * all {@link MarrowBlockBases} subclasses without touching vanilla blocks or overriding
+     * {@link MarrowBlock}'s per-position imitate/dynamic-shape precedence.
+     */
+    public static ItemStack overrideBaseCloneItemStack(BlockBehaviour.BlockStateBase self) {
+        if (!hasBaseStateCloneItems || !(self instanceof BlockState state)) return null;
+        Block blk = state.getBlock();
+        if (blk instanceof MarrowBlock || !(blk instanceof MarrowBlockBases.MarrowBlockRef)) return null;
+        return resolveStateCloneItem(blk, state);
     }
 
     /** Resolves a pick-block clone item stack from {@code cloneItemHash}, or {@code null} to keep default. */

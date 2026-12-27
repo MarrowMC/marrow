@@ -1679,6 +1679,26 @@ public final class CrossLangWireTest {
             && "minecraft:block.cherry_wood_fence_gate.close".equals(soClose.closeSound()),
             "C4 MBSO v1 close-only decoded");
 
+        // Cross-language MEXT/MBCI v1 (per-state block clone items, 32 B) decode.
+        byte[] mbciV1 = Files.readAllBytes(ioDir.resolve("c4_mbci_v1.bin"));
+        McntExtDir.Parsed ci1 = McntExtDir.parse(mbciV1);
+        McntExtDir.DirEntry ce1 = ci1.entries().get(Integer.valueOf(McntExtDir.MBCI_MAGIC));
+        check(ce1 != null && ce1.version() == McntExtDir.MBCI_VERSION, "C4 MBCI v1 dir version == 1");
+        if (ce1 != null) {
+            checkEq(McntExtDir.STRIDE_BLOCK_CLONE_ITEM, le32(mbciV1, ce1.offset() + 8), "C4 MBCI v1 stride == 32");
+            checkEq(McntExtDir.MBCI_VERSION, le32(mbciV1, ce1.offset() + 12), "C4 MBCI v1 header version == 1");
+        }
+        checkEq(3L, ci1.blockCloneItems().length, "C4 MBCI v1 sparse count == 3");
+        long hCiPot = Xxh64.hash("beautify:hanging_pot");
+        long hCiLat = Xxh64.hash("beautify:lattice");
+        int seenCi = 0;
+        for (McntExtDir.BlockCloneItemDef d : ci1.blockCloneItems()) {
+            if (d.blockHash() == hCiPot && d.valueIndex() == 1 && "flower".equals(d.propName()) && "minecraft:rose_bush".equals(d.itemId())) seenCi |= 1;
+            if (d.blockHash() == hCiPot && d.valueIndex() == 3 && "flower".equals(d.propName()) && "beautify:golden_peony".equals(d.itemId())) seenCi |= 2;
+            if (d.blockHash() == hCiLat && d.valueIndex() == 1 && "filled".equals(d.propName()) && "minecraft:vine".equals(d.itemId())) seenCi |= 4;
+        }
+        checkEq(7L, seenCi, "C4 MBCI v1 all 3 sparse records decoded accurately");
+
         // Cross-language MBLB BLOCK_BASE_FALLING (19) and optional 24-bit RGB dust color parity.
         checkEq(McntDefs.BLOCK_BASE_FALLING, meta[35] & 0xFF, "C4 BLOCK_BASE_FALLING Blood == Java");
         checkEq(McntDefs.BLOCK_BASE_MAX, meta[36] & 0xFF, "C4 BLOCK_BASE_MAX Blood == Java");
@@ -3224,6 +3244,13 @@ public final class CrossLangWireTest {
         s.append("    let mcnt_vl2_raw: Vec<u8> = content.ContentPackBuilder.finish(move cb_vl2)\n");
         s.append("    let mcnt_vl2: Vec<u8> = match content.rewrite_mvbl_cfg_keys_for_mod(mcnt_vl2_raw.view_of(), \"glowing_torchflower\", [\"glowing_torchflower\", \"gt\"]) { .Ok { value } => move value, .Err { .. } => { assert false; Vec.new<u8>() } }\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c4_mvbl_v2.bin\", mcnt_vl2.view_of())?\n");
+        s.append("    let cb_ci: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    content.ContentPackBuilder.add_block(mut cb_ci, \"beautify\", \"hanging_pot\", bx_def)\n");
+        s.append("    content.ContentPackBuilder.add_block(mut cb_ci, \"beautify\", \"lattice\", bx_def)\n");
+        s.append("    assert content.ContentPackBuilder.set_block_clone_items(mut cb_ci, \"beautify\", \"hanging_pot\", \"flower\", [\"\", \"minecraft:rose_bush\", \"\", \"beautify:golden_peony\"])\n");
+        s.append("    assert content.ContentPackBuilder.set_block_clone_items(mut cb_ci, \"beautify\", \"lattice\", \"filled\", [\"\", \"minecraft:vine\"])\n");
+        s.append("    let mcnt_ci: Vec<u8> = content.ContentPackBuilder.finish(move cb_ci)\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c4_mbci_v1.bin\", mcnt_ci.view_of())?\n");
         s.append("    let cb_fb: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"dust\", bx_def, content.BlockBase.falling())\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"silt\", bx_def, content.BlockBase.falling_colored(0x00DBD3A0u32))\n");

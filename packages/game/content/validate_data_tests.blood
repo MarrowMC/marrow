@@ -171,7 +171,7 @@ priv fn vdt_zero_alloc_probe() -> u64 {
     if !is_strict_resource_id("alchemy:Bad") { acc += 1u64 }
     if is_safe_mcnt_text("itemGroup.alchemy.main", 256u64) { acc += 1u64 }
     if !is_safe_mcnt_text("bad\nline", 256u64) { acc += 1u64 }
-    if is_known_mext_tag(GAME_EVENT_MAGIC) && is_known_mext_tag(VANILLA_BLOCK_LIGHT_MAGIC) && is_known_mext_tag(BLOCK_OPEN_SOUNDS_MAGIC) && !is_known_mext_tag(0x4C495645u32) { acc += 1u64 }
+    if is_known_mext_tag(GAME_EVENT_MAGIC) && is_known_mext_tag(VANILLA_BLOCK_LIGHT_MAGIC) && is_known_mext_tag(BLOCK_OPEN_SOUNDS_MAGIC) && is_known_mext_tag(BLOCK_CLONE_ITEMS_MAGIC) && !is_known_mext_tag(0x4C495645u32) { acc += 1u64 }
     if is_allowed_vanilla_creative_tab_path("tools_and_utilities") && !is_allowed_vanilla_creative_tab_path("op_blocks") { acc += 1u64 }
     acc
 }
@@ -612,6 +612,39 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
     assert upsert_block_open_sounds_hash(mut bso_vanilla, id_hash("minecraft", "oak_door"), "minecraft:block.iron_door.open", "", false)
     let .Ok { value: so_vanilla } = ContentPackBuilder.finish_checked(move bso_vanilla) else { assert false; return }
     vdt_expect_err(so_vanilla.view_of(), owned, true, "MBSO[0]: block_hash")
+
+    // 11b. MBCI v1 per-state block clone items: owned block, canonical re-encode, summary, and ownership rejection.
+    let bci_ok: ContentPackBuilder = ContentPackBuilder.new()
+    bci_ok.add_block("alchemy", "hanging_pot", plain_blk)
+    bci_ok.add_block("alchemy", "lattice", plain_blk)
+    assert bci_ok.set_block_clone_items("alchemy", "hanging_pot", "flower", ["", "minecraft:rose_bush", "", "alchemy:sun_bloom"])
+    assert bci_ok.set_block_clone_items("alchemy", "lattice", "filled", ["", "minecraft:vine"])
+    let .Ok { value: ci_ok } = ContentPackBuilder.finish_checked(move bci_ok) else { assert false; return }
+    let .Ok { value: ci_canon } = validate_data_only_mcnt(ci_ok.view_of(), owned, true, true) else { assert false; return }
+    assert std.bytes.eq(ci_ok.view_of(), ci_canon.view_of())
+    let .Ok { value: ci_sum } = summarize_mcnt(ci_canon.view_of()) else { assert false; return }
+    let saw_mbci: bool = false
+    let csi: u64 = 0u64
+    while csi < ci_sum.extensions.len() {
+        if ci_sum.extensions[csi].fourcc == "MBCI" {
+            assert ci_sum.extensions[csi].name == "block_clone_items" && ci_sum.extensions[csi].count == 3u64
+            saw_mbci = true
+        }
+        csi += 1u64
+    }
+    assert saw_mbci
+
+    let bci_other: ContentPackBuilder = ContentPackBuilder.new()
+    bci_other.add_block("alchemy", "lamp", plain_blk)
+    assert upsert_block_clone_items_hash(mut bci_other, id_hash("victim", "pot"), "flower", ["minecraft:poppy"], false)
+    let .Ok { value: ci_other } = ContentPackBuilder.finish_checked(move bci_other) else { assert false; return }
+    vdt_expect_err(ci_other.view_of(), owned, true, "MBCI[0]: block_hash")
+
+    let bci_vanilla: ContentPackBuilder = ContentPackBuilder.new()
+    bci_vanilla.add_block("alchemy", "lamp", plain_blk)
+    assert upsert_block_clone_items_hash(mut bci_vanilla, id_hash("minecraft", "flower_pot"), "flower", ["minecraft:poppy"], false)
+    let .Ok { value: ci_vanilla } = ContentPackBuilder.finish_checked(move bci_vanilla) else { assert false; return }
+    vdt_expect_err(ci_vanilla.view_of(), owned, true, "MBCI[0]: block_hash")
 
     // 12. MBAP v3 multi-binding + custom spawn box passes canonical re-encode and rejects bad boxes / -0.0.
     let bap_v3: ContentPackBuilder = ContentPackBuilder.new()

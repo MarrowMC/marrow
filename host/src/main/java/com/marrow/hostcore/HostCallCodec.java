@@ -1625,6 +1625,12 @@ public final class HostCallCodec {
     /** {@code BlockItem} hash -> default block-state ID entry for {@link #encodeMbx1}. */
     public record MbxItemMapEntry(long itemHash, int defaultStateId) {}
 
+    /** Sparse per-state {@code clone_item_hash} override (16 B) for {@link #encodeMbx1}. */
+    public record MbxCloneOverride(int stateId, long cloneItemHash) {}
+
+    /** {@code MBX1} header flag bit 0: {@code header[36..40]} holds a non-zero {@link MbxCloneOverride} count. */
+    public static final int MBX1_FLAG_CLONE_OVERRIDES = 1;
+
     /** Returns {@code true} when {@code raw} starts with a valid {@code MBX1} v1 header. */
     public static boolean hasValidMbx1Header(byte[] raw) {
         if (raw == null || raw.length < MBX1_HEADER_BYTES || raw.length > MBX1_MAX_BYTES) {
@@ -1640,6 +1646,18 @@ public final class HostCallCodec {
         List<MbxFluidEntry> fluids,
         List<MbxPlantEntry> plants,
         List<MbxItemMapEntry> itemMap
+    ) {
+        return encodeMbx1(blocks, states, fluids, plants, itemMap, List.of());
+    }
+
+    /** Encodes a deterministic {@code MBX1} v1 snapshot with optional sparse per-state {@code clone_item_hash} overrides. */
+    public static byte[] encodeMbx1(
+        List<MbxBlockEntry> blocks,
+        List<MbxStateEntry> states,
+        List<MbxFluidEntry> fluids,
+        List<MbxPlantEntry> plants,
+        List<MbxItemMapEntry> itemMap,
+        List<MbxCloneOverride> cloneOverrides
     ) {
         int bc = blocks.size();
         int sc = states.size();
@@ -1683,14 +1701,33 @@ public final class HostCallCodec {
             blockClassLen[i] = span[1];
         }
         byte[] poolBytes = pool.toByteArray();
+        ArrayList<MbxCloneOverride> dedupClones = new ArrayList<>();
+        if (cloneOverrides != null && !cloneOverrides.isEmpty()) {
+            ArrayList<MbxCloneOverride> sortedClones = new ArrayList<>(cloneOverrides.size());
+            for (MbxCloneOverride e : cloneOverrides) {
+                if (e != null && e.stateId() >= 0 && e.stateId() < sc) {
+                    sortedClones.add(e);
+                }
+            }
+            sortedClones.sort(Comparator.comparingInt(MbxCloneOverride::stateId));
+            for (MbxCloneOverride e : sortedClones) {
+                if (dedupClones.isEmpty() || dedupClones.get(dedupClones.size() - 1).stateId() != e.stateId()) {
+                    dedupClones.add(e);
+                } else {
+                    dedupClones.set(dedupClones.size() - 1, e);
+                }
+            }
+        }
         int pc = sortedPlants.size();
         int ic = dedupItems.size();
+        int cc = dedupClones.size();
         long totalLong = (long) MBX1_HEADER_BYTES
             + (long) bc * 40L
             + (long) sc * 8L
             + (long) fc * 16L
             + (long) pc * 16L
             + (long) ic * 16L
+            + (long) cc * 16L
             + (long) poolBytes.length;
         if (totalLong > MBX1_MAX_BYTES) {
             throw new IllegalArgumentException("MBX1 payload too large: " + totalLong);
@@ -1705,8 +1742,8 @@ public final class HostCallCodec {
         putLe32(out, p, pc); p += 4;
         putLe32(out, p, ic); p += 4;
         putLe32(out, p, poolBytes.length); p += 4;
-        putLe32(out, p, 0); p += 4;
-        putLe32(out, p, 0); p += 4;
+        putLe32(out, p, cc > 0 ? MBX1_FLAG_CLONE_OVERRIDES : 0); p += 4;
+        putLe32(out, p, cc); p += 4;
 
         for (int i = 0; i < bc; i++) {
             MbxBlockEntry b = blocks.get(i);
@@ -1752,6 +1789,13 @@ public final class HostCallCodec {
             putLe64(out, p, im.itemHash());
             putLe32(out, p + 8, im.defaultStateId());
             putLe32(out, p + 12, 0);
+            p += 16;
+        }
+        for (int i = 0; i < cc; i++) {
+            MbxCloneOverride co = dedupClones.get(i);
+            putLe32(out, p, co.stateId());
+            putLe32(out, p + 4, 0);
+            putLe64(out, p + 8, co.cloneItemHash());
             p += 16;
         }
         System.arraycopy(poolBytes, 0, out, p, poolBytes.length);

@@ -1082,7 +1082,11 @@ public final class Mc264BlockOps {
             long cloneItemHash = blockItemHash;
             if (componentsBound) {
                 try {
-                    ItemStack clone = b.defaultBlockState().getCloneItemStack(probe, BlockPos.ZERO, false);
+                    BlockState defState = b.defaultBlockState();
+                    ItemStack clone = Mc264CraftBlockOps.resolveStateCloneItem(b, defState);
+                    if (clone == null || clone.isEmpty()) {
+                        clone = defState.getCloneItemStack(probe, BlockPos.ZERO, false);
+                    }
                     if (clone != null && !clone.isEmpty()) {
                         cloneItemHash = itemHashOrZero(clone.getItem());
                     }
@@ -1118,6 +1122,8 @@ public final class Mc264BlockOps {
         ArrayList<MbxFluidEntry> fluids = new ArrayList<>();
         ArrayList<MbxStateEntry> states = new ArrayList<>(stateCount);
         ArrayList<MbxPlantEntry> plants = new ArrayList<>(256);
+        ArrayList<HostCallCodec.MbxCloneOverride> cloneOverrides =
+            (componentsBound && Mc264CraftBlockOps.hasAnyStateCloneItems()) ? new ArrayList<>() : null;
 
         for (int sid = 0; sid < stateCount; sid++) {
             BlockState st = Block.BLOCK_STATE_REGISTRY.byId(sid);
@@ -1171,6 +1177,24 @@ public final class Mc264BlockOps {
             if (pe != null) {
                 plants.add(pe);
             }
+            if (cloneOverrides != null && Mc264CraftBlockOps.hasStateCloneItems(b)) {
+                MbxBlockEntry be = blocks.get(bid);
+                long sh = be.blockItemHash();
+                try {
+                    ItemStack sc = Mc264CraftBlockOps.resolveStateCloneItem(b, st);
+                    if (sc == null || sc.isEmpty()) {
+                        sc = st.getCloneItemStack(probe, BlockPos.ZERO, false);
+                    }
+                    if (sc != null && !sc.isEmpty()) {
+                        sh = itemHashOrZero(sc.getItem());
+                    }
+                } catch (Throwable ignored) {
+                    // Some base blocks query a live BlockEntity or chunk; keep block.asItem().
+                }
+                if (sh != be.cloneItemHash()) {
+                    cloneOverrides.add(new HostCallCodec.MbxCloneOverride(sid, sh));
+                }
+            }
         }
 
         ArrayList<MbxItemMapEntry> itemMap = new ArrayList<>();
@@ -1187,7 +1211,8 @@ public final class Mc264BlockOps {
                 }
             }
         }
-        return HostCallCodec.encodeMbx1(blocks, states, fluids, plants, itemMap);
+        return HostCallCodec.encodeMbx1(blocks, states, fluids, plants, itemMap,
+            cloneOverrides != null ? cloneOverrides : List.of());
     }
 
     private static int classifyPlantKind(Block b) {

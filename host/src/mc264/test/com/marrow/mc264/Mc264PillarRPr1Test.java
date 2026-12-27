@@ -617,7 +617,7 @@ public final class Mc264PillarRPr1Test {
                 },
                 empty.blockTintProcs(), empty.spawnPlacements(), empty.zombies(), empty.blockExt2(),
                 empty.poiTypes(), empty.villagerProfs(), empty.potions(), empty.entityExts(),
-                empty.vanillaBlockLights(), empty.blockOpenSounds()));
+                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems()));
 
             record Emitted(ParticleOptions opts, double x, double y, double z) {}
             BlockPos pos = new BlockPos(10, 64, -20);

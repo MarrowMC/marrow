@@ -82,6 +82,15 @@ let _ = pack.set_block_open_sounds(
 let _ = pack.set_block_open_sounds("ember", "stone_door", "minecraft:block.wooden_door.open", "")
 ```
 
+To make middle-click pick block (`getCloneItemStack`) and `WorldRead.block_meta(state_id).clone_item_hash` depend on one block-state property (for example a hanging pot returning the planted flower, with no mod code running on pick), call `set_block_clone_items` after adding the block (stored sparsely in the optional `MEXT`/`MBCI` v1 sub-table, up to `256` entries per block and `8192` non-empty entries per pack). Index `i` maps to `value - min` for integer properties, `0 = false` / `1 = true` for boolean properties, and declared order for enum properties. Pass `""` to fall back to `BlockExtras.clone_item_hash` or the block's default item (indices past the list also fall back; `"minecraft:air"` is rejected). Item IDs resolve lazily from `BuiltInRegistries.ITEM`, so vanilla and mod items work in any registration order; an unknown property (`MBCI_PROP`), out-of-range index (`MBCI_INDEX`), or missing item (`MBCI_ITEM`) warns once and falls back. Works on plain `MarrowBlock` (after per-position imitate and dynamic-shape overrides) and every `BlockBase`:
+
+```blood
+assert pack.set_block_clone_items(
+    "ember", "hanging_pot", "flower",
+    ["", "minecraft:rose_bush", "minecraft:peony"],
+)
+```
+
 To change the emitted light level (`0..=15`) of a vanilla block without adding a new block, call `set_vanilla_block_light` with a lowercase `minecraft:<path>` ID (stored in the optional `MEXT`/`MVBL` v1 sub-table, up to `1024` distinct blocks per pack). For per-state light levels or player-configurable levels, call `set_vanilla_block_light_ex(id, state_filter, level, cfg_key)` (`MEXT`/`MVBL` v2, `40` B/record, emitted only when a filter, config key, or multiple entries per block are used; up to `64` entries per block and `8192` total):
 
 - **State filter:** Pass `""` for every state, or `1..=32` comma-separated lowercase `key=value` pairs (`[a-z0-9_]+`, no brackets, whitespace, or duplicate keys, up to `256` bytes), such as `"age=1"` or `"facing=north,lit=true"`. Entries stay in registration order and a later matching entry wins; unmatched states keep their vanilla light, and unknown properties or values warn once and match zero states.

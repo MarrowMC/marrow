@@ -1742,6 +1742,215 @@ public final class Mc264PillarHPr3Test {
                 && skullDefault.defaultBlockState().instrument() == net.minecraft.world.level.block.state.properties.NoteBlockInstrument.CUSTOM_HEAD
                 && skullOverride.defaultBlockState().instrument() == net.minecraft.world.level.block.state.properties.NoteBlockInstrument.ZOMBIE,
                 "i1291: BASS short form, explicit HARP override, and BlockBase instruments (slab/pane/skull)");
+
+            // 9. #1354: MEXT/MBCI per-state pick-block clone items (int, non-zero min int, bool 0=false/1=true,
+            //    enum, lazy mod item, warn-once missing/prop/index, clone_item_hash fallback, BlockBase, MBX1).
+            {
+                Mc264CraftBlockOps.clearStateCloneItems();
+                String potId = "lb_test:hanging_pot";
+                String shiftId = "lb_test:shifted_pot";
+                String boolId = "lb_test:bool_pot";
+                String enumId = "lb_test:enum_pot";
+                String badPropId = "lb_test:bad_prop_pot";
+                String cropId = "lb_test:ci_crop";
+                String barrelId = "lb_test:ci_barrel";
+                String lateItemId = "lb_test:late_flower";
+                long hPot = Xxh64.hash(potId);
+                long hShift = Xxh64.hash(shiftId);
+                long hBool = Xxh64.hash(boolId);
+                long hEnum = Xxh64.hash(enumId);
+                long hBadProp = Xxh64.hash(badPropId);
+                long hCrop = Xxh64.hash(cropId);
+                long hBarrel = Xxh64.hash(barrelId);
+
+                var ep = com.marrow.hostcore.McntExtDir.Parsed.EMPTY;
+                var ciDefs = new com.marrow.hostcore.McntExtDir.BlockCloneItemDef[] {
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hPot, "flower", 1, "minecraft:rose_bush"),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hPot, "flower", 2, lateItemId),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hPot, "flower", 25, "minecraft:peony"),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hPot, "flower", 30, "minecraft:cactus"),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hShift, "level", 0, "minecraft:poppy"),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hShift, "level", 2, "minecraft:dandelion"),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hBool, "filled", 1, "minecraft:allium"),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hEnum, "plant", 1, "minecraft:fern"),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hEnum, "plant", 2, "minecraft:moss_block"),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hBadProp, "nope", 0, "minecraft:poppy"),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hCrop, "age", 3, "minecraft:wheat"),
+                    new com.marrow.hostcore.McntExtDir.BlockCloneItemDef(hBarrel, "open", 1, "minecraft:cod"),
+                };
+                rt.mergeExtBlockDefs(new com.marrow.hostcore.McntExtDir.Parsed(
+                    ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
+                    ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
+                    ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
+                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs));
+
+                var flowerPropDef = new McntDefs.StatePropDef(0, "lb_test:flower", "flower", Xxh64.hash("lb_test:flower"),
+                    McntDefs.PROP_INT, 5, 26, 0, 0, List.of());
+                var levelPropDef = new McntDefs.StatePropDef(1, "lb_test:level", "level", Xxh64.hash("lb_test:level"),
+                    McntDefs.PROP_INT, 2, 3, 1, 0, List.of());
+                var filledPropDef = new McntDefs.StatePropDef(2, "lb_test:filled", "filled", Xxh64.hash("lb_test:filled"),
+                    McntDefs.PROP_BOOL, 1, 2, 0, 0, List.of());
+                var plantPropDef = new McntDefs.StatePropDef(3, "lb_test:plant", "plant", Xxh64.hash("lb_test:plant"),
+                    McntDefs.PROP_ENUM, 2, 3, 0, 0, List.of("none", "fern", "moss"));
+
+                var potEx = new McntDefs.BlockExtras(
+                    0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, Xxh64.hash("minecraft:flower_pot"), "", "", 0);
+                MarrowBlock potBlk = (MarrowBlock) adapter.registerBlockDef(
+                    new McntDefs.BlockDef(660, potId, hPot, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_CUTOUT, 0, 0,
+                        McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(flowerPropDef), 0, potEx),
+                    Identifier.parse(potId), null, local);
+                MarrowBlock shiftBlk = (MarrowBlock) adapter.registerBlockDef(
+                    new McntDefs.BlockDef(661, shiftId, hShift, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_CUTOUT, 0, 0,
+                        McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(levelPropDef), 0, McntDefs.BlockExtras.NONE),
+                    Identifier.parse(shiftId), null, local);
+                MarrowBlock boolBlk = (MarrowBlock) adapter.registerBlockDef(
+                    new McntDefs.BlockDef(662, boolId, hBool, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_CUTOUT, 0, 0,
+                        McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(filledPropDef), 0, McntDefs.BlockExtras.NONE),
+                    Identifier.parse(boolId), null, local);
+                MarrowBlock enumBlk = (MarrowBlock) adapter.registerBlockDef(
+                    new McntDefs.BlockDef(663, enumId, hEnum, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_CUTOUT, 0, 0,
+                        McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(plantPropDef), 0, McntDefs.BlockExtras.NONE),
+                    Identifier.parse(enumId), null, local);
+                Block badPropBlk = adapter.registerBlockDef(
+                    lightBaseDef(664, badPropId, McntDefs.RENDER_SOLID, 0, McntDefs.BLK_TICKLESS, McntDefs.BlockBase.NONE, 0, 0),
+                    Identifier.parse(badPropId), null, local);
+                Block cropBlk = adapter.registerBlockDef(
+                    lightBaseDef(665, cropId, McntDefs.RENDER_CUTOUT, 0, McntDefs.BLK_TICKLESS,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CROP, 0, "minecraft:wheat_seeds", 3), 0, 0),
+                    Identifier.parse(cropId), null, local);
+                Block barrelBlk = adapter.registerBlockDef(
+                    lightBaseDef(666, barrelId, McntDefs.RENDER_SOLID, 0, McntDefs.BLK_TICKLESS,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BARREL, 0, "", 0), 0, 0),
+                    Identifier.parse(barrelId), null, local);
+
+                check(!Mc264CraftBlockOps.hasStateCloneItems(badPropBlk), "i1354: unknown prop skipped");
+                var fp = (net.minecraft.world.level.block.state.properties.IntegerProperty) potBlk.getStateDefinition().getProperty("flower");
+                var lp = (net.minecraft.world.level.block.state.properties.IntegerProperty) shiftBlk.getStateDefinition().getProperty("level");
+                var bp = (net.minecraft.world.level.block.state.properties.BooleanProperty) boolBlk.getStateDefinition().getProperty("filled");
+                var enp = (MarrowBlock.MarrowEnumProperty) enumBlk.getStateDefinition().getProperty("plant");
+
+                // Temporarily expose adapter as active so clone_item_hash fallback resolves via Mc264CraftBlockOps.
+                java.lang.reflect.Field activeField = Mc264Adapter.class.getDeclaredField("active");
+                activeField.setAccessible(true);
+                Object prevActive = activeField.get(null);
+                activeField.set(null, adapter);
+                try {
+                    var s0 = potBlk.defaultBlockState().setValue(fp, 0);
+                    var s1 = potBlk.defaultBlockState().setValue(fp, 1);
+                    var s2 = potBlk.defaultBlockState().setValue(fp, 2);
+                    var s3 = potBlk.defaultBlockState().setValue(fp, 3);
+                    var s25 = potBlk.defaultBlockState().setValue(fp, 25);
+                    check(potBlk.getCloneItemStack(null, BlockPos.ZERO, s0, false).is(net.minecraft.world.item.Items.FLOWER_POT),
+                        "i1354: flower=0 (empty) falls back to BlockExtras.clone_item_hash");
+                    check(potBlk.getCloneItemStack(null, BlockPos.ZERO, s1, false).is(net.minecraft.world.item.Items.ROSE_BUSH),
+                        "i1354: flower=1 -> rose_bush");
+                    check(potBlk.getCloneItemStack(null, BlockPos.ZERO, s3, false).is(net.minecraft.world.item.Items.FLOWER_POT),
+                        "i1354: flower=3 (unmapped) falls back to clone_item_hash");
+                    check(potBlk.getCloneItemStack(null, BlockPos.ZERO, s25, false).is(net.minecraft.world.item.Items.PEONY),
+                        "i1354: flower=25 -> peony");
+
+                    // Missing mod item warns once and falls back, then resolves lazily after registration.
+                    check(potBlk.getCloneItemStack(null, BlockPos.ZERO, s2, false).is(net.minecraft.world.item.Items.FLOWER_POT)
+                        && potBlk.getCloneItemStack(null, BlockPos.ZERO, s2, false).is(net.minecraft.world.item.Items.FLOWER_POT),
+                        "i1354: missing late_flower falls back to clone_item_hash");
+                    long mbciItemWarns = rt.diagnostics().snapshot().stream()
+                        .filter(d -> d.toString().contains("MBCI_ITEM") && d.toString().contains(lateItemId)).count();
+                    long mbciPropWarns = rt.diagnostics().snapshot().stream()
+                        .filter(d -> d.toString().contains("MBCI_PROP")).count();
+                    long mbciIdxWarns = rt.diagnostics().snapshot().stream()
+                        .filter(d -> d.toString().contains("MBCI_INDEX")).count();
+                    check(mbciItemWarns == 1 && mbciPropWarns == 1 && mbciIdxWarns == 1,
+                        "i1354: warn-once diagnostics (item=" + mbciItemWarns + " prop=" + mbciPropWarns + " idx=" + mbciIdxWarns + ")");
+
+                    // Non-zero min IntegerProperty (1..3 -> indices 0..2).
+                    check(shiftBlk.getCloneItemStack(null, BlockPos.ZERO, shiftBlk.defaultBlockState().setValue(lp, 1), false)
+                            .is(net.minecraft.world.item.Items.POPPY)
+                        && shiftBlk.getCloneItemStack(null, BlockPos.ZERO, shiftBlk.defaultBlockState().setValue(lp, 2), false).isEmpty()
+                        && shiftBlk.getCloneItemStack(null, BlockPos.ZERO, shiftBlk.defaultBlockState().setValue(lp, 3), false)
+                            .is(net.minecraft.world.item.Items.DANDELION),
+                        "i1354: non-zero min int property uses value - min");
+
+                    // BooleanProperty: 0 = false, 1 = true (NOT vanilla's inverted TRUE=0).
+                    check(boolBlk.getCloneItemStack(null, BlockPos.ZERO, boolBlk.defaultBlockState().setValue(bp, false), false).isEmpty()
+                        && boolBlk.getCloneItemStack(null, BlockPos.ZERO, boolBlk.defaultBlockState().setValue(bp, true), false)
+                            .is(net.minecraft.world.item.Items.ALLIUM),
+                        "i1354: bool property uses 0=false, 1=true");
+
+                    // EnumProperty (MarrowEnumProperty): declared order.
+                    check(enumBlk.getCloneItemStack(null, BlockPos.ZERO, enumBlk.defaultBlockState().setValue(enp, "none"), false).isEmpty()
+                        && enumBlk.getCloneItemStack(null, BlockPos.ZERO, enumBlk.defaultBlockState().setValue(enp, "fern"), false)
+                            .is(net.minecraft.world.item.Items.FERN)
+                        && enumBlk.getCloneItemStack(null, BlockPos.ZERO, enumBlk.defaultBlockState().setValue(enp, "moss"), false)
+                            .is(net.minecraft.world.item.Items.MOSS_BLOCK),
+                        "i1354: enum property uses declared order");
+
+                    // BlockBase: crop (direct override) + barrel (BlockStateBase hook helper) + vanilla/MarrowBlock skipped.
+                    var ageP = (net.minecraft.world.level.block.state.properties.IntegerProperty) cropBlk.getStateDefinition().getProperty("age");
+                    check(cropBlk.defaultBlockState().setValue(ageP, 0).getCloneItemStack(null, BlockPos.ZERO, false)
+                            .is(net.minecraft.world.item.Items.WHEAT_SEEDS)
+                        && cropBlk.defaultBlockState().setValue(ageP, 3).getCloneItemStack(null, BlockPos.ZERO, false)
+                            .is(net.minecraft.world.item.Items.WHEAT),
+                        "i1354: MarrowCropBlock MBCI overrides age=3 and keeps seed for age=0");
+                    var openP = net.minecraft.world.level.block.BarrelBlock.OPEN;
+                    check(Mc264CraftBlockOps.overrideBaseCloneItemStack(barrelBlk.defaultBlockState().setValue(openP, false)) == null
+                        && Mc264CraftBlockOps.overrideBaseCloneItemStack(barrelBlk.defaultBlockState().setValue(openP, true))
+                            .is(net.minecraft.world.item.Items.COD)
+                        && Mc264CraftBlockOps.overrideBaseCloneItemStack(s1) == null
+                        && Mc264CraftBlockOps.overrideBaseCloneItemStack(Blocks.BARREL.defaultBlockState().setValue(openP, true)) == null,
+                        "i1354: overrideBaseCloneItemStack covers BlockBase only (skips MarrowBlock and vanilla)");
+
+                    // Register late_flower AFTER the block and verify lazy resolution picks it up.
+                    var itemReg = net.minecraft.core.registries.BuiltInRegistries.ITEM;
+                    var frF = net.minecraft.core.MappedRegistry.class.getDeclaredField("frozen");
+                    frF.setAccessible(true);
+                    frF.setBoolean(itemReg, false);
+                    var ihF = net.minecraft.core.MappedRegistry.class.getDeclaredField("unregisteredIntrusiveHolders");
+                    ihF.setAccessible(true);
+                    ihF.set(itemReg, new java.util.IdentityHashMap<>());
+                    var lateItem = adapter.registerItem(700, lateItemId, new net.minecraft.world.item.Item.Properties());
+                    EntityInsideRuntime.bindVanillaComponents();
+                    check(potBlk.getCloneItemStack(null, BlockPos.ZERO, s2, false).is(lateItem),
+                        "i1354: late-registered mod item resolves lazily");
+
+                    // MBX1 snapshot encodes per-state clone_item_hash overrides (including default=poppy -> level=2 fallback 0).
+                    byte[] mbx = Mc264BlockOps.buildMbx1(null, true);
+                    check(mbx != null && com.marrow.hostcore.HostCallCodec.getLe32(mbx, 32)
+                            == com.marrow.hostcore.HostCallCodec.MBX1_FLAG_CLONE_OVERRIDES,
+                        "i1354: MBX1 sets MBX1_FLAG_CLONE_OVERRIDES");
+                    int sc = com.marrow.hostcore.HostCallCodec.getLe32(mbx, 8);
+                    int bc = com.marrow.hostcore.HostCallCodec.getLe32(mbx, 12);
+                    int fc = com.marrow.hostcore.HostCallCodec.getLe32(mbx, 16);
+                    int pc = com.marrow.hostcore.HostCallCodec.getLe32(mbx, 20);
+                    int ic = com.marrow.hostcore.HostCallCodec.getLe32(mbx, 24);
+                    int cc = com.marrow.hostcore.HostCallCodec.getLe32(mbx, 36);
+                    int coBase = 40 + bc * 40 + sc * 8 + fc * 16 + pc * 16 + ic * 16;
+                    java.util.Map<Integer, Long> ovMap = new java.util.HashMap<>();
+                    int prevSid = -1;
+                    for (int i = 0; i < cc; i++) {
+                        int osid = com.marrow.hostcore.HostCallCodec.getLe32(mbx, coBase + i * 16);
+                        check(osid > prevSid, "i1354: MBX1 clone overrides strictly ascending");
+                        prevSid = osid;
+                        ovMap.put(osid, com.marrow.hostcore.HostCallCodec.getLe64(mbx, coBase + i * 16 + 8));
+                    }
+                    check(!ovMap.containsKey(Block.getId(s0))
+                        && Long.valueOf(Xxh64.hash("minecraft:rose_bush")).equals(ovMap.get(Block.getId(s1)))
+                        && Long.valueOf(Xxh64.hash(lateItemId)).equals(ovMap.get(Block.getId(s2)))
+                        && Long.valueOf(Xxh64.hash("minecraft:peony")).equals(ovMap.get(Block.getId(s25)))
+                        && Long.valueOf(0L).equals(ovMap.get(Block.getId(shiftBlk.defaultBlockState().setValue(lp, 2))))
+                        && Long.valueOf(Xxh64.hash("minecraft:cod")).equals(ovMap.get(Block.getId(barrelBlk.defaultBlockState().setValue(openP, true)))),
+                        "i1354: MBX1 carries exact per-state clone_item_hash overrides for MarrowBlock and BlockBase");
+
+                    Mc264CraftBlockOps.clearStateCloneItems();
+                    byte[] mbxClean = Mc264BlockOps.buildMbx1(null, true);
+                    check(!Mc264CraftBlockOps.hasAnyStateCloneItems()
+                        && com.marrow.hostcore.HostCallCodec.getLe32(mbxClean, 32) == 0
+                        && com.marrow.hostcore.HostCallCodec.getLe32(mbxClean, 36) == 0,
+                        "i1354: clearStateCloneItems clears MBCI and restores default MBX1 header");
+                } finally {
+                    Mc264CraftBlockOps.clearStateCloneItems();
+                    activeField.set(null, prevActive);
+                }
+            }
         } finally {
             rt.shutdown();
         }
@@ -1946,11 +2155,15 @@ public final class Mc264PillarHPr3Test {
             @Override public void storeLongRelease(long addr, long value) { delegate.storeLongRelease(addr, value); }
         }
 
+        private static net.minecraft.core.HolderLookup.Provider cachedReloadable;
+
         static void bindVanillaComponents() {
-            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
-            var reloadableLookup = net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
-            for (var pending : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadableLookup)) {
-                pending.apply();
+            if (cachedReloadable == null) {
+                var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+                cachedReloadable = net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
+            }
+            for (var p : net.minecraft.core.registries.BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(cachedReloadable)) {
+                p.apply();
             }
         }
 

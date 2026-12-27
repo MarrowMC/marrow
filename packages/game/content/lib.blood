@@ -632,6 +632,21 @@ pub const BLOCK_OPEN_SOUNDS_MAX_COUNT: u64 = 8192u64
 /// Maximum UTF-8 byte length of a sound event `"ns:path"` identifier in an `MBSO` record (`256`).
 pub const BLOCK_OPEN_SOUNDS_MAX_ID_BYTES: u64 = 256u64
 
+/// Little-endian 4-byte magic word (`"MBCI"`, `0x4943424D`) for the `MEXT` per-state pick-block clone-items sub-table.
+pub const BLOCK_CLONE_ITEMS_MAGIC: u32 = 0x4943_424Du32
+/// Binary format version of the `MBCI` sub-table (`1`).
+pub const BLOCK_CLONE_ITEMS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MBCI` record (`32` bytes).
+pub const STRIDE_BLOCK_CLONE_ITEM: u32 = 32u32
+/// Maximum total `MBCI` records in one sub-table (`8192`).
+pub const BLOCK_CLONE_ITEMS_MAX_COUNT: u64 = 8192u64
+/// Maximum `MBCI` entries (and property value count) allowed for a single block (`256`, indices `0..=255`).
+pub const BLOCK_CLONE_ITEMS_MAX_PER_BLOCK: u64 = 256u64
+/// Maximum UTF-8 byte length of a block-state property name in an `MBCI` record (`64`).
+pub const BLOCK_CLONE_ITEMS_MAX_PROP_BYTES: u64 = 64u64
+/// Maximum UTF-8 byte length of an item `"ns:path"` identifier in an `MBCI` record (`256`).
+pub const BLOCK_CLONE_ITEMS_MAX_ID_BYTES: u64 = 256u64
+
 /// Total number of fixed-stride definition tables in an `MCNT` v1 blob.
 pub const TABLE_COUNT: u64 = 16u64
 
