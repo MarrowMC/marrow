@@ -282,6 +282,52 @@ public final class ServerPolicyCodec {
         return !anchored || anchorBits != 0L;
     }
 
+    /**
+     * {@code WorldWrite.player_set_food_max(player_id, max) -> bool}.
+     * Host-call request: {@code owner_slot:u32@0, player_id:u32@4, max:i32@8} (12 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_PLAYER_SET_FOOD_MAX = 913;
+
+    /**
+     * {@code WorldWrite.player_set_hunger_rules_off(player_id, mask) -> bool}.
+     * Host-call request: {@code owner_slot:u32@0, player_id:u32@4, mask:u32@8} (12 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF = 914;
+
+    /** SDK vtable request byte size for {@code OP_WW_PLAYER_SET_FOOD_MAX} ({@code player_id:u32, max:i32}). */
+    public static final int PLAYER_FOOD_MAX_SDK_REQ_BYTES = 8;
+    /** Host-call request byte size for {@link #SYNC_OP_PLAYER_SET_FOOD_MAX}. */
+    public static final int PLAYER_FOOD_MAX_HC_REQ_BYTES = 12;
+    /** SDK vtable request byte size for {@code OP_WW_PLAYER_SET_HUNGER_RULES_OFF} ({@code player_id:u32, mask:u32}). */
+    public static final int PLAYER_HUNGER_RULES_SDK_REQ_BYTES = 8;
+    /** Host-call request byte size for {@link #SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF}. */
+    public static final int PLAYER_HUNGER_RULES_HC_REQ_BYTES = 12;
+    /** Response byte size for {@link #SYNC_OP_PLAYER_SET_FOOD_MAX} and {@link #SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF}. */
+    public static final int PLAYER_FOOD_POLICY_RESP_BYTES = 1;
+
+    /** Vanilla default maximum player food level ({@code 20}); passing this removes the calling slot's override. */
+    public static final int PLAYER_FOOD_MAX_DEFAULT = 20;
+    /** Minimum valid {@code max} for {@link #SYNC_OP_PLAYER_SET_FOOD_MAX} ({@code 1}). */
+    public static final int PLAYER_FOOD_MAX_MIN = 1;
+    /** Maximum valid {@code max} for {@link #SYNC_OP_PLAYER_SET_FOOD_MAX} ({@code 10_000}). */
+    public static final int PLAYER_FOOD_MAX_LIMIT = 10_000;
+
+    /** {@code WorldWrite.player_set_hunger_rules_off} bit 0: skip exhaustion-driven saturation/food drain in {@code FoodData.tick}. */
+    public static final int HUNGER_RULE_DRAIN = 1 << 0;
+    /** {@code WorldWrite.player_set_hunger_rules_off} bit 1: skip natural regeneration and fast-heal in {@code FoodData.tick}. */
+    public static final int HUNGER_RULE_HEAL = 1 << 1;
+    /** {@code WorldWrite.player_set_hunger_rules_off} bit 2: skip starvation damage in {@code FoodData.tick}. */
+    public static final int HUNGER_RULE_STARVE = 1 << 2;
+    /** Bitmask of all valid {@code HUNGER_RULE_*} bits ({@code 0x7}). */
+    public static final int HUNGER_RULES_MASK = HUNGER_RULE_DRAIN | HUNGER_RULE_HEAL | HUNGER_RULE_STARVE;
+
+    /** Returns {@code true} when {@code max} is in {@code [1, 10_000]}. */
+    public static boolean isValidPlayerFoodMax(int max) {
+        return max >= PLAYER_FOOD_MAX_MIN && max <= PLAYER_FOOD_MAX_LIMIT;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

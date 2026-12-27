@@ -20026,7 +20026,15 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-875.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xEF23A5078B0B3DA7L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1486: prior 875-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 236, "i1486: at least 236 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-876.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0BE6C37C9E309728L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1485: prior 876-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 237, "i1485: at least 237 compatible ABI v4 hashes");
+        checkEq(913, ServerPolicyCodec.SYNC_OP_PLAYER_SET_FOOD_MAX, "i1485: 913");
+        checkEq(914, ServerPolicyCodec.SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF, "i1485: 914");
+        checkEq(10_000, ServerPolicyCodec.PLAYER_FOOD_MAX_LIMIT, "i1485: max 10000");
+        checkEq(7, ServerPolicyCodec.HUNGER_RULES_MASK, "i1485: mask 0x7");
+        checkEq(15, HostCallCodec.MBS1_PLAYER_FOOD_MAX, "i1485: MBS1 15");
         checkEq(439, ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET, "i1491: SYNC_OP_ENTITY_TEXTURE_SET");
         checkEq(440, ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET, "i1491: SYNC_OP_ENTITY_LAYERS_SET");
         check(ClientVfxCodec.isClientSyncOp(439) && !ClientVfxCodec.isCommonSyncOp(439), "i1491: client-only tex");

@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 294] = [
+    let ops: [u32; 296] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -516,6 +516,8 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_BLOCK_COLLIDER_POSE,
         SYNC_OP_BLOCK_COLLIDER_FREE,
         SYNC_OP_CHUNK_TICKET_TICKING,
+        SYNC_OP_PLAYER_SET_FOOD_MAX,
+        SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF,
         SYNC_OP_SET_RANDOM_TICK_RATE,
         SYNC_OP_RANDOM_TICK_WATCH,
     ]
@@ -621,6 +623,8 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_BLOCK_COLLIDER_POSE == 911u32
     assert SYNC_OP_BLOCK_COLLIDER_FREE == 912u32
     assert SYNC_OP_CHUNK_TICKET_TICKING == 904u32
+    assert SYNC_OP_PLAYER_SET_FOOD_MAX == 913u32
+    assert SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF == 914u32
     assert SYNC_OP_SET_RANDOM_TICK_RATE == 906u32
     assert SYNC_OP_RANDOM_TICK_WATCH == 907u32
 }

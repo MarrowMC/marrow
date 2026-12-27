@@ -394,6 +394,10 @@ public final class SyncOpRegistryTest {
             "set_map_scan routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING),
             "chunk_ticket_ticking routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_FOOD_MAX),
+            "player_set_food_max routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF),
+            "player_set_hunger_rules_off routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RECIPE_FILTER),
             "recipe_filter routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_GAME_RULE),
@@ -568,6 +572,8 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_MOVEMENT_CHECK"), "player_set_movement_check must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_SCAN"), "set_map_scan must be mutating");
         check(mutatingOps.contains("SYNC_OP_CHUNK_TICKET_TICKING"), "chunk_ticket_ticking must be mutating");
+        check(mutatingOps.contains("SYNC_OP_PLAYER_SET_FOOD_MAX"), "player_set_food_max must be mutating");
+        check(mutatingOps.contains("SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF"), "player_set_hunger_rules_off must be mutating");
         check(mutatingOps.contains("SYNC_OP_RECIPE_FILTER"), "recipe_filter must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_GAME_RULE"), "set_game_rule must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_GAME_RULE_DEFAULT"), "set_game_rule_default must be mutating");

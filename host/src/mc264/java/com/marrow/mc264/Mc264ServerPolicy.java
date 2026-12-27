@@ -56,6 +56,21 @@ public final class Mc264ServerPolicy {
     private static volatile Set<UUID> moveDisabledSnapshot = Set.of();
     private static volatile boolean hasAnyMovementCheckDisabled;
 
+    // --- #1485: per-(UUID, ownerSlot) food_max and hunger-rules-off overrides ---
+    private static final Object FOOD_LOCK = new Object();
+    private static final Map<UUID, Map<Integer, Integer>> FOOD_MAX_BY_PLAYER = new HashMap<>();
+    private static final Map<UUID, Map<Integer, Integer>> HUNGER_RULES_BY_PLAYER = new HashMap<>();
+    private static final java.util.WeakHashMap<net.minecraft.world.food.FoodData, Integer> FOOD_DATA_MAX =
+        new java.util.WeakHashMap<>();
+    private static volatile Map<UUID, Integer> foodMaxSnapshot = Map.of();
+    private static volatile Map<UUID, Integer> hungerRulesSnapshot = Map.of();
+    private static volatile boolean hasAnyFoodMax;
+    private static volatile boolean hasAnyHungerRulesOff;
+    private static volatile int clientFoodMax = ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+    private static volatile java.lang.ref.WeakReference<net.minecraft.world.food.FoodData> clientLocalFoodData;
+    /** Combined single-read fast-path flag for {@code FoodData.add}, {@code needsFood}, {@code Player.canEat}, and {@code Hud.extractFood}. */
+    private static volatile boolean hasAnyFoodMaxOrClient;
+
     private record MapScanKey(int ownerSlot, int dim) {}
     private record MapScanEntry(int y, long seq) {}
     private record MapScanSnapshot(int[] dims, int[] ys) {}
@@ -273,6 +288,10 @@ public final class Mc264ServerPolicy {
                 Mc264ServerMenu.hcPlayerMenuSlotGet(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING ->
                 Mc264ChunkTickets.hcChunkTicketTicking(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_SET_FOOD_MAX ->
+                hcPlayerSetFoodMax(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF ->
+                hcPlayerSetHungerRulesOff(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE ->
                 hcSetRandomTickRate(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->
@@ -656,8 +675,543 @@ public final class Mc264ServerPolicy {
         hasAnyItemMergeRule = true;
     }
 
+    // =========================================================================
+    // #1485: player_set_food_max & player_set_hunger_rules_off
+    // =========================================================================
+
+    /** Returns the effective server-side maximum food level for {@code sp} ({@code 20} when unset). */
+    public static int effectiveFoodMax(ServerPlayer sp) {
+        if (!hasAnyFoodMax || sp == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+        }
+        return effectiveFoodMax(sp.getUUID());
+    }
+
+    /** Returns the effective server-side maximum food level for {@code uuid} ({@code 20} when unset). */
+    static int effectiveFoodMax(UUID uuid) {
+        if (!hasAnyFoodMax || uuid == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+        }
+        Integer v = foodMaxSnapshot.get(uuid);
+        return v != null ? v.intValue() : ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+    }
+
+    /** Returns the OR-combined disabled {@code HUNGER_RULE_*} mask for {@code uuid} ({@code 0} when unset). */
+    static int effectiveHungerRulesOff(UUID uuid) {
+        if (!hasAnyHungerRulesOff || uuid == null) {
+            return 0;
+        }
+        Integer v = hungerRulesSnapshot.get(uuid);
+        return v != null ? v.intValue() : 0;
+    }
+
+    /** Returns the current client-side synced {@code food_max} ({@code 20} when unset). */
+    static int clientFoodMax() {
+        return clientFoodMax;
+    }
+
+    /** Returns {@code true} when any server-side or client-side {@code food_max} override is active. */
+    static boolean hasAnyFoodMaxOrClient() {
+        return hasAnyFoodMaxOrClient;
+    }
+
+    /** Returns {@code true} when any server-side {@code hunger_rules_off} override is active. */
+    static boolean hasAnyHungerRulesOff() {
+        return hasAnyHungerRulesOff;
+    }
+
+    /** Resolves the effective {@code food_max} for {@code fd} (single volatile read when idle). */
+    static int foodMaxFor(net.minecraft.world.food.FoodData fd) {
+        if (!hasAnyFoodMaxOrClient || fd == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+        }
+        if (hasAnyFoodMax) {
+            synchronized (FOOD_LOCK) {
+                Integer v = FOOD_DATA_MAX.get(fd);
+                if (v != null) {
+                    return v.intValue();
+                }
+            }
+        }
+        int cm = clientFoodMax;
+        if (cm != ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT) {
+            if (!hasAnyFoodMax) {
+                // Pure remote client: no server-side players share this JVM.
+                return cm;
+            }
+            java.lang.ref.WeakReference<net.minecraft.world.food.FoodData> ref = clientLocalFoodData;
+            if (ref != null && ref.get() == fd) {
+                return cm;
+            }
+        }
+        return ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+    }
+
+    private static int foodMaxForPlayer(
+        net.minecraft.world.entity.player.Player player,
+        net.minecraft.world.food.FoodData fd
+    ) {
+        if (player instanceof ServerPlayer sp) {
+            int max = effectiveFoodMax(sp.getUUID());
+            bindServerFoodData(fd, max);
+            return max;
+        }
+        if (player != null && player.level() != null && player.level().isClientSide() && player.isLocalPlayer()) {
+            if (fd != null) {
+                java.lang.ref.WeakReference<net.minecraft.world.food.FoodData> ref = clientLocalFoodData;
+                if (ref == null || ref.get() != fd) {
+                    clientLocalFoodData = new java.lang.ref.WeakReference<>(fd);
+                }
+            }
+            return clientFoodMax;
+        }
+        return foodMaxFor(fd);
+    }
+
+    private static void bindServerFoodData(net.minecraft.world.food.FoodData fd, int effMax) {
+        if (fd == null) {
+            return;
+        }
+        synchronized (FOOD_LOCK) {
+            if (effMax == ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT) {
+                FOOD_DATA_MAX.remove(fd);
+            } else {
+                Integer cur = FOOD_DATA_MAX.get(fd);
+                if (cur == null || cur.intValue() != effMax) {
+                    FOOD_DATA_MAX.put(fd, Integer.valueOf(effMax));
+                }
+            }
+        }
+    }
+
+    /** {@code redirectInvoke} on {@code Math.clamp(JII)I} inside {@code FoodData.add(int, float)}. */
+    public static int clampFoodAdd(long value, int min, int defMax, net.minecraft.world.food.FoodData self) {
+        if (!hasAnyFoodMaxOrClient) {
+            return Math.clamp(value, min, defMax);
+        }
+        return Math.clamp(value, min, foodMaxFor(self));
+    }
+
+    /** {@code tailFilterReturn} on {@code FoodData.needsFood()Z}. */
+    public static boolean filterNeedsFood(boolean vanilla, net.minecraft.world.food.FoodData self) {
+        if (!hasAnyFoodMaxOrClient || self == null) {
+            return vanilla;
+        }
+        return self.getFoodLevel() < foodMaxFor(self);
+    }
+
+    /** {@code redirectInvoke} on {@code FoodData.needsFood()Z} inside {@code Player.canEat(boolean)}. */
+    public static boolean playerNeedsFood(
+        net.minecraft.world.food.FoodData fd,
+        net.minecraft.world.entity.player.Player player
+    ) {
+        if (!hasAnyFoodMaxOrClient || fd == null) {
+            return fd != null && fd.needsFood();
+        }
+        return fd.getFoodLevel() < foodMaxForPlayer(player, fd);
+    }
+
+    /**
+     * {@code redirectInvoke} on {@code FoodData.getFoodLevel()I} inside {@code Hud.extractFood}.
+     * Scales {@code foodLevel / max} onto the 10 vanilla hunger icons ({@code 0..20}) so {@code 0}
+     * is empty, {@code >= max} is full ({@code 20}), and {@code 1..max-1} stays in {@code 1..19}.
+     */
+    public static int hudFoodLevel(
+        net.minecraft.world.food.FoodData fd,
+        net.minecraft.world.entity.player.Player player
+    ) {
+        int raw = fd.getFoodLevel();
+        if (!hasAnyFoodMaxOrClient) {
+            return raw;
+        }
+        return scaleFoodForHud(raw, foodMaxForPlayer(player, fd));
+    }
+
+    /** Scales {@code foodLevel} out of {@code foodMax} to vanilla's {@code 0..20} 10-icon range. */
+    static int scaleFoodForHud(int foodLevel, int foodMax) {
+        if (foodMax == ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT || foodMax <= 0) {
+            return foodLevel;
+        }
+        if (foodLevel <= 0) {
+            return 0;
+        }
+        if (foodLevel >= foodMax) {
+            return ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+        }
+        long scaled = ((long) foodLevel * 20L + (foodMax / 2L)) / foodMax;
+        if (scaled < 1L) return 1;
+        if (scaled > 19L) return 19;
+        return (int) scaled;
+    }
+
+    /** {@code HEAD} hook on {@code FoodData.tick(ServerPlayer)} to keep respawned {@code FoodData} instances bound. */
+    public static void onFoodDataTick(net.minecraft.world.food.FoodData self, ServerPlayer sp) {
+        if (!hasAnyFoodMax || self == null || sp == null) {
+            return;
+        }
+        int max = effectiveFoodMax(sp.getUUID());
+        if (max != ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT) {
+            bindServerFoodData(self, max);
+        }
+    }
+
+    /** Returns {@code true} when {@link ServerPolicyCodec#HUNGER_RULE_DRAIN} is disabled for {@code sp}. */
+    public static boolean isHungerDrainOff(ServerPlayer sp) {
+        return hasAnyHungerRulesOff && sp != null
+            && (effectiveHungerRulesOff(sp.getUUID()) & ServerPolicyCodec.HUNGER_RULE_DRAIN) != 0;
+    }
+
+    /** {@code redirectInvoke} on {@code Boolean.booleanValue()Z} (natural regen gamerule) inside {@code FoodData.tick}. */
+    public static boolean allowNaturalHungerHeal(Boolean ruleValue, ServerPlayer sp) {
+        if (ruleValue == null || !ruleValue.booleanValue()) {
+            return false;
+        }
+        if (!hasAnyHungerRulesOff || sp == null) {
+            return true;
+        }
+        return (effectiveHungerRulesOff(sp.getUUID()) & ServerPolicyCodec.HUNGER_RULE_HEAL) == 0;
+    }
+
+    /** Returns {@code true} when {@link ServerPolicyCodec#HUNGER_RULE_STARVE} is disabled for {@code sp}. */
+    public static boolean isHungerStarveOff(ServerPlayer sp) {
+        return hasAnyHungerRulesOff && sp != null
+            && (effectiveHungerRulesOff(sp.getUUID()) & ServerPolicyCodec.HUNGER_RULE_STARVE) != 0;
+    }
+
+    /** Encodes a 12-byte {@link HostCallCodec#MBS1_PLAYER_FOOD_MAX} S2C frame. */
+    static byte[] encodeFoodMaxFrame(int foodMax) {
+        byte[] b = new byte[HostCallCodec.MBS1_PLAYER_FOOD_MAX_BYTES];
+        HostCallCodec.putLe32(b, 0, HostCallCodec.MBS1_MAGIC);
+        b[4] = (byte) HostCallCodec.MBS1_VERSION;
+        b[5] = (byte) (HostCallCodec.MBS1_VERSION >>> 8);
+        b[6] = (byte) HostCallCodec.MBS1_PLAYER_FOOD_MAX;
+        b[7] = (byte) (HostCallCodec.MBS1_PLAYER_FOOD_MAX >>> 8);
+        HostCallCodec.putLe32(b, 8, foodMax);
+        return b;
+    }
+
+    /** Validates and applies an inbound {@link HostCallCodec#MBS1_PLAYER_FOOD_MAX} S2C frame on the client. */
+    public static boolean onClientFoodMaxFrame(byte[] data) {
+        if (data == null || data.length != HostCallCodec.MBS1_PLAYER_FOOD_MAX_BYTES) {
+            return false;
+        }
+        if (HostCallCodec.getLe32(data, 0) != HostCallCodec.MBS1_MAGIC
+            || HostCallCodec.getLe16(data, 4) != HostCallCodec.MBS1_VERSION
+            || HostCallCodec.getLe16(data, 6) != HostCallCodec.MBS1_PLAYER_FOOD_MAX) {
+            return false;
+        }
+        int max = HostCallCodec.getLe32(data, 8);
+        if (!ServerPolicyCodec.isValidPlayerFoodMax(max)) {
+            return false;
+        }
+        setClientFoodMax(max);
+        return true;
+    }
+
+    static void setClientFoodMax(int max) {
+        synchronized (FOOD_LOCK) {
+            clientFoodMax = max;
+            if (max == ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT) {
+                clientLocalFoodData = null;
+            }
+            hasAnyFoodMaxOrClient = hasAnyFoodMax || clientFoodMax != ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+        }
+    }
+
+    /** Resets client-side synced {@code food_max} back to {@code 20} (disconnect, world leave, rollback, uninstall). */
+    public static void resetRemoteClient() {
+        setClientFoodMax(ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT);
+    }
+
+    /** Sends {@code player}'s active {@code food_max} when syncing initial {@code MBS1} state (no-op at {@code 20}). */
+    static void syncFoodMaxToPlayer(ServerPlayer player) {
+        if (!hasAnyFoodMax || player == null) {
+            return;
+        }
+        int max = effectiveFoodMax(player.getUUID());
+        if (max != ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT) {
+            syncFoodMaxToClient(player, max);
+        }
+    }
+
+    private static void syncFoodMaxToClient(ServerPlayer sp, int effMax) {
+        if (sp == null) {
+            return;
+        }
+        MinecraftServer srv = sp.level() != null ? sp.level().getServer() : null;
+        if (srv != null && !srv.isDedicatedServer() && srv.isSingleplayerOwner(sp.nameAndId())) {
+            setClientFoodMax(effMax);
+            return;
+        }
+        if (sp.connection != null && Mc264Adapter.isConfirmedMarrowScreenClient(sp)) {
+            Mc264CollisionPolicy.sendOne(sp, encodeFoodMaxFrame(effMax));
+        }
+    }
+
+    /** Clamps {@code sp}'s food and saturation down to {@code newMax}, updates binding, and syncs to client. */
+    static void applyFoodMaxToPlayer(ServerPlayer sp, int newMax, boolean syncMax) {
+        if (sp == null || sp.isRemoved()) {
+            return;
+        }
+        net.minecraft.world.food.FoodData fd = sp.getFoodData();
+        boolean clamped = false;
+        if (fd != null) {
+            bindServerFoodData(fd, newMax);
+            if (fd.getFoodLevel() > newMax) {
+                fd.setFoodLevel(newMax);
+                clamped = true;
+            }
+            if (fd.getSaturationLevel() > (float) newMax) {
+                fd.setSaturation((float) newMax);
+                clamped = true;
+            }
+        }
+        if (syncMax) {
+            syncFoodMaxToClient(sp, newMax);
+        }
+        if (clamped && sp.connection != null) {
+            sp.connection.send(new net.minecraft.network.protocol.game.ClientboundSetHealthPacket(
+                sp.getHealth(), fd.getFoodLevel(), fd.getSaturationLevel()));
+        }
+    }
+
+    private static void applyFoodMaxChanges(MinecraftServer srv, Map<UUID, Integer> changed) {
+        if (srv == null || changed == null || changed.isEmpty() || srv.getPlayerList() == null) {
+            return;
+        }
+        for (Map.Entry<UUID, Integer> e : changed.entrySet()) {
+            ServerPlayer sp = srv.getPlayerList().getPlayer(e.getKey());
+            if (sp != null && !sp.isRemoved()) {
+                int curEff = effectiveFoodMax(e.getKey());
+                applyFoodMaxToPlayer(sp, curEff, true);
+            }
+        }
+    }
+
+    private static int hcPlayerSetFoodMax(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_FOOD_MAX_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int playerId = HostCallCodec.getLe32(in, 4);
+        int max = HostCallCodec.getLe32(in, 8);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidPlayerFoodMax(max)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleMovementCheckPlayer(sp)) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        int prevEff = effectiveFoodMax(sp.getUUID());
+        int newEff = setPlayerFoodMax(sp.getUUID(), ownerSlot, max);
+        applyFoodMaxToPlayer(sp, newEff, newEff != prevEff);
+        out[0] = 1;
+        return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+    }
+
+    private static int hcPlayerSetHungerRulesOff(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_HUNGER_RULES_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int playerId = HostCallCodec.getLe32(in, 4);
+        int mask = HostCallCodec.getLe32(in, 8);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || (mask & ~ServerPolicyCodec.HUNGER_RULES_MASK) != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleMovementCheckPlayer(sp)) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        setPlayerHungerRulesOff(sp.getUUID(), ownerSlot, mask);
+        out[0] = 1;
+        return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+    }
+
+    /**
+     * Updates {@code ownerSlot}'s {@code food_max} override for {@code uuid} ({@code 20} removes it)
+     * and returns the new effective max (highest active slot override, or {@code 20} when none).
+     */
+    static int setPlayerFoodMax(UUID uuid, int ownerSlot, int max) {
+        if (uuid == null || ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidPlayerFoodMax(max)) {
+            return ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+        }
+        synchronized (FOOD_LOCK) {
+            Map<Integer, Integer> bySlot = FOOD_MAX_BY_PLAYER.get(uuid);
+            Integer slotKey = Integer.valueOf(ownerSlot);
+            boolean dirty = false;
+            if (max == ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT) {
+                if (bySlot != null && bySlot.remove(slotKey) != null) {
+                    if (bySlot.isEmpty()) {
+                        FOOD_MAX_BY_PLAYER.remove(uuid);
+                    }
+                    dirty = true;
+                }
+            } else {
+                if (bySlot == null) {
+                    bySlot = new HashMap<>(2);
+                    FOOD_MAX_BY_PLAYER.put(uuid, bySlot);
+                }
+                Integer prev = bySlot.put(slotKey, Integer.valueOf(max));
+                dirty = prev == null || prev.intValue() != max;
+            }
+            if (dirty) {
+                publishFoodMaxSnapshotLocked();
+            }
+            Integer eff = foodMaxSnapshot.get(uuid);
+            return eff != null ? eff.intValue() : ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+        }
+    }
+
+    /**
+     * Updates {@code ownerSlot}'s disabled {@code HUNGER_RULE_*} mask for {@code uuid} ({@code 0}
+     * removes it) and returns the new OR-combined effective mask.
+     */
+    static int setPlayerHungerRulesOff(UUID uuid, int ownerSlot, int mask) {
+        if (uuid == null || ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || (mask & ~ServerPolicyCodec.HUNGER_RULES_MASK) != 0) {
+            return 0;
+        }
+        synchronized (FOOD_LOCK) {
+            Map<Integer, Integer> bySlot = HUNGER_RULES_BY_PLAYER.get(uuid);
+            Integer slotKey = Integer.valueOf(ownerSlot);
+            boolean dirty = false;
+            if (mask == 0) {
+                if (bySlot != null && bySlot.remove(slotKey) != null) {
+                    if (bySlot.isEmpty()) {
+                        HUNGER_RULES_BY_PLAYER.remove(uuid);
+                    }
+                    dirty = true;
+                }
+            } else {
+                if (bySlot == null) {
+                    bySlot = new HashMap<>(2);
+                    HUNGER_RULES_BY_PLAYER.put(uuid, bySlot);
+                }
+                Integer prev = bySlot.put(slotKey, Integer.valueOf(mask));
+                dirty = prev == null || prev.intValue() != mask;
+            }
+            if (dirty) {
+                publishHungerRulesSnapshotLocked();
+            }
+            Integer eff = hungerRulesSnapshot.get(uuid);
+            return eff != null ? eff.intValue() : 0;
+        }
+    }
+
+    private static int resolveHighestFoodMax(Map<Integer, Integer> bySlot) {
+        if (bySlot == null || bySlot.isEmpty()) {
+            return ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+        }
+        int best = Integer.MIN_VALUE;
+        for (Integer v : bySlot.values()) {
+            if (v.intValue() > best) {
+                best = v.intValue();
+            }
+        }
+        return best;
+    }
+
+    private static void publishFoodMaxSnapshotLocked() {
+        if (FOOD_MAX_BY_PLAYER.isEmpty()) {
+            foodMaxSnapshot = Map.of();
+            FOOD_DATA_MAX.clear();
+            hasAnyFoodMax = false;
+            hasAnyFoodMaxOrClient = clientFoodMax != ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+            return;
+        }
+        Map<UUID, Integer> next = new HashMap<>(FOOD_MAX_BY_PLAYER.size() * 2);
+        for (Map.Entry<UUID, Map<Integer, Integer>> e : FOOD_MAX_BY_PLAYER.entrySet()) {
+            next.put(e.getKey(), Integer.valueOf(resolveHighestFoodMax(e.getValue())));
+        }
+        foodMaxSnapshot = Map.copyOf(next);
+        hasAnyFoodMax = true;
+        hasAnyFoodMaxOrClient = true;
+    }
+
+    private static void publishHungerRulesSnapshotLocked() {
+        if (HUNGER_RULES_BY_PLAYER.isEmpty()) {
+            hungerRulesSnapshot = Map.of();
+            hasAnyHungerRulesOff = false;
+            return;
+        }
+        Map<UUID, Integer> next = new HashMap<>(HUNGER_RULES_BY_PLAYER.size() * 2);
+        for (Map.Entry<UUID, Map<Integer, Integer>> e : HUNGER_RULES_BY_PLAYER.entrySet()) {
+            int orMask = 0;
+            for (Integer v : e.getValue().values()) {
+                orMask |= v.intValue();
+            }
+            if (orMask != 0) {
+                next.put(e.getKey(), Integer.valueOf(orMask));
+            }
+        }
+        hungerRulesSnapshot = next.isEmpty() ? Map.of() : Map.copyOf(next);
+        hasAnyHungerRulesOff = !next.isEmpty();
+    }
+
+    /** Clamps online players back to vanilla {@code 20} and clears food/hunger overrides before server stop saves. */
+    static void onBeforeServerStop(Mc264Adapter ad, MinecraftServer srv) {
+        if (!hasAnyFoodMax && !hasAnyHungerRulesOff) {
+            return;
+        }
+        Map<UUID, Integer> hadFoodMax;
+        synchronized (FOOD_LOCK) {
+            hadFoodMax = foodMaxSnapshot;
+            FOOD_MAX_BY_PLAYER.clear();
+            HUNGER_RULES_BY_PLAYER.clear();
+            FOOD_DATA_MAX.clear();
+            foodMaxSnapshot = Map.of();
+            hungerRulesSnapshot = Map.of();
+            hasAnyFoodMax = false;
+            hasAnyHungerRulesOff = false;
+            hasAnyFoodMaxOrClient = clientFoodMax != ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+        }
+        if (ad != null && srv != null && srv.isSameThread() && !hadFoodMax.isEmpty() && srv.getPlayerList() != null) {
+            for (UUID uuid : hadFoodMax.keySet()) {
+                ServerPlayer sp = srv.getPlayerList().getPlayer(uuid);
+                if (sp != null && !sp.isRemoved()) {
+                    applyFoodMaxToPlayer(sp, ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT, true);
+                }
+            }
+        }
+    }
+
     /** Thread-safely clears all server runtime policies owned by {@code slot}. */
     public static void clearSlot(int slot) {
+        clearSlot(null, slot);
+    }
+
+    /**
+     * Thread-safely clears all server runtime policies owned by {@code slot}. When {@code ad} has
+     * a live server, clamps and re-syncs any online player whose effective {@code food_max} changed
+     * (immediately on the server thread, or via {@code srv.execute} when called off-thread).
+     */
+    public static void clearSlot(Mc264Adapter ad, int slot) {
         if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
             return;
         }
@@ -691,6 +1245,58 @@ public final class Mc264ServerPolicy {
                 publishMergeSnapshotLocked();
             }
         }
+        Map<UUID, Integer> foodChanged = null;
+        synchronized (FOOD_LOCK) {
+            Integer slotKey = Integer.valueOf(slot);
+            if (!FOOD_MAX_BY_PLAYER.isEmpty()) {
+                boolean dirty = false;
+                Iterator<Map.Entry<UUID, Map<Integer, Integer>>> it = FOOD_MAX_BY_PLAYER.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map.Entry<UUID, Map<Integer, Integer>> e = it.next();
+                    Map<Integer, Integer> bySlot = e.getValue();
+                    int before = resolveHighestFoodMax(bySlot);
+                    if (bySlot.remove(slotKey) != null) {
+                        dirty = true;
+                        int after = resolveHighestFoodMax(bySlot);
+                        if (bySlot.isEmpty()) {
+                            it.remove();
+                        }
+                        if (after != before) {
+                            if (foodChanged == null) foodChanged = new HashMap<>();
+                            foodChanged.put(e.getKey(), Integer.valueOf(after));
+                        }
+                    }
+                }
+                if (dirty) {
+                    publishFoodMaxSnapshotLocked();
+                }
+            }
+            if (!HUNGER_RULES_BY_PLAYER.isEmpty()) {
+                boolean dirty = false;
+                Iterator<Map.Entry<UUID, Map<Integer, Integer>>> it = HUNGER_RULES_BY_PLAYER.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map<Integer, Integer> bySlot = it.next().getValue();
+                    if (bySlot.remove(slotKey) != null) {
+                        dirty = true;
+                        if (bySlot.isEmpty()) it.remove();
+                    }
+                }
+                if (dirty) {
+                    publishHungerRulesSnapshotLocked();
+                }
+            }
+        }
+        if (foodChanged != null && ad != null && !ad.isServerStoppingOrStopped()) {
+            MinecraftServer srv = ad.server();
+            if (srv != null) {
+                final Map<UUID, Integer> fc = foodChanged;
+                if (srv.isSameThread()) {
+                    applyFoodMaxChanges(srv, fc);
+                } else {
+                    srv.execute(() -> applyFoodMaxChanges(srv, fc));
+                }
+            }
+        }
         synchronized (RT_LOCK) {
             boolean changed = false;
             if (RT_RATE_SLOT_COUNTS[slot] > 0) {
@@ -714,6 +1320,10 @@ public final class Mc264ServerPolicy {
         if (player == null) {
             return;
         }
+        net.minecraft.world.food.FoodData fd = player.getFoodData();
+        if (fd != null && hasAnyFoodMax) {
+            synchronized (FOOD_LOCK) { FOOD_DATA_MAX.remove(fd); }
+        }
         onPlayerLeave(player.getUUID());
     }
 
@@ -727,6 +1337,10 @@ public final class Mc264ServerPolicy {
             if (removed) {
                 publishMoveSnapshotLocked();
             }
+        }
+        synchronized (FOOD_LOCK) {
+            if (FOOD_MAX_BY_PLAYER.remove(uuid) != null) { publishFoodMaxSnapshotLocked(); }
+            if (HUNGER_RULES_BY_PLAYER.remove(uuid) != null) { publishHungerRulesSnapshotLocked(); }
         }
     }
 
@@ -750,6 +1364,18 @@ public final class Mc264ServerPolicy {
             ITEM_MERGE_RULES.clear();
             hasAnyItemMergeRule = false;
             itemMergeSnapshot = MergeSnapshot.EMPTY;
+        }
+        synchronized (FOOD_LOCK) {
+            FOOD_MAX_BY_PLAYER.clear();
+            HUNGER_RULES_BY_PLAYER.clear();
+            FOOD_DATA_MAX.clear();
+            foodMaxSnapshot = Map.of();
+            hungerRulesSnapshot = Map.of();
+            hasAnyFoodMax = false;
+            hasAnyHungerRulesOff = false;
+            clientFoodMax = ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
+            clientLocalFoodData = null;
+            hasAnyFoodMaxOrClient = false;
         }
         synchronized (RT_LOCK) {
             RT_RATES.clear();

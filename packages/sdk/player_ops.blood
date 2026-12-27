@@ -4,9 +4,9 @@ namespace marrow
 // Ender Chest, interaction-guard, and advancement types, codecs, and SimHost
 // helpers for `WorldRead` (ops 61..69) and `WorldWrite` (ops 33..43).
 
-/// `WorldWrite.player_set_food` mask bit 0: update `food` (`0..=20`).
+/// `WorldWrite.player_set_food` mask bit 0: update `food` (clamped to `0..=food_max`, default `20`).
 pub const FOOD_MASK_FOOD: u8 = 1u8 << 0u8
-/// `WorldWrite.player_set_food` mask bit 1: update `saturation` (`0.0..=20.0`, or `0.0..=food` when adding).
+/// `WorldWrite.player_set_food` mask bit 1: update `saturation` (clamped to `0.0..=food_max`, or `0.0..=food` when adding).
 pub const FOOD_MASK_SATURATION: u8 = 1u8 << 1u8
 /// `WorldWrite.player_set_food` mask bit 2: update `exhaustion` (`0.0..=40.0`).
 pub const FOOD_MASK_EXHAUSTION: u8 = 1u8 << 2u8
@@ -1087,23 +1087,25 @@ pub fn sim_player_set_food_locked(
         return false
     }
     if !is_add {
-        if do_food && (food < 0i32 || food > 20i32) { return false }
+        if do_food && (food < 0i32 || food > PLAYER_FOOD_MAX_LIMIT) { return false }
         if do_sat && saturation < 0.0f32 { return false }
         if do_exh && exhaustion < 0.0f32 { return false }
     }
     let .Some(v0) = spo_get_or_init_vitals(st, player_id) else {
         return false
     }
+    let food_max: i32 = sim_player_food_max_locked(st.block_policy, player_id)
+    let food_max_i64: i64 = food_max.to_i64()
     let v: PlayerVitals = v0
     if do_food {
         let nf: i64 = if is_add { v.food.to_i64() + food.to_i64() } else { food.to_i64() }
-        v.food = if nf < 0i64 { 0u32 } else if nf > 20i64 { 20u32 } else { nf.to_u32() }
+        v.food = if nf < 0i64 { 0u32 } else if nf > food_max_i64 { food_max.to_u32() } else { nf.to_u32() }
     }
     if do_sat {
         if is_add {
             v.saturation = spo_clamp_f32(v.saturation + saturation, 0.0f32, v.food.to_f32())
         } else {
-            v.saturation = spo_clamp_f32(saturation, 0.0f32, 20.0f32)
+            v.saturation = spo_clamp_f32(saturation, 0.0f32, food_max.to_f32())
         }
     }
     if do_food || do_sat {

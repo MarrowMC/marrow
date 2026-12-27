@@ -2580,7 +2580,37 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/nbt/CompoundTag;Ljava/lang/String;Lnet/minecraft/nbt/Tag;Lnet/minecraft/world/level/entity/ChunkEntities;)Lnet/minecraft/nbt/Tag;",
                 Arg.aload(1))
         )),
+        Map.entry(CLS_FOOD_DATA, List.of(
+            Hook.redirectInvoke(
+                "add", "(IF)V",
+                InvokeMatch.first("java/lang/Math", "clamp", "(JII)I"),
+                SERVER_POLICY, "clampFoodAdd",
+                "(JIILnet/minecraft/world/food/FoodData;)I",
+                Arg.THIS),
+            Hook.tailFilterReturn(
+                "needsFood", "()Z",
+                SERVER_POLICY, "filterNeedsFood",
+                "(ZLnet/minecraft/world/food/FoodData;)Z",
+                Arg.THIS),
+            Hook.head(
+                "tick", "(Lnet/minecraft/server/level/ServerPlayer;)V",
+                SERVER_POLICY, "onFoodDataTick",
+                "(Lnet/minecraft/world/food/FoodData;Lnet/minecraft/server/level/ServerPlayer;)V",
+                Arg.THIS, Arg.aload(1)),
+            Hook.redirectInvoke(
+                "tick", "(Lnet/minecraft/server/level/ServerPlayer;)V",
+                InvokeMatch.first("java/lang/Boolean", "booleanValue", "()Z"),
+                SERVER_POLICY, "allowNaturalHungerHeal",
+                "(Ljava/lang/Boolean;Lnet/minecraft/server/level/ServerPlayer;)Z",
+                Arg.aload(1))
+        )),
         Map.entry(CLS_PLAYER, List.of(
+            Hook.redirectInvoke(
+                "canEat", "(Z)Z",
+                InvokeMatch.first(CLS_FOOD_DATA, "needsFood", "()Z"),
+                SERVER_POLICY, "playerNeedsFood",
+                "(Lnet/minecraft/world/food/FoodData;Lnet/minecraft/world/entity/player/Player;)Z",
+                Arg.THIS),
             Hook.headVeto(
                 "wantsToStopRiding", "()Z",
                 ADAPTER, "shouldPreventSneakDismount",
@@ -4581,6 +4611,12 @@ public final class Mc264Hooks {
                 HUD_PHASES, "onFoodHead",
                 "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;II)Z",
                 Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.iload(3), Arg.iload(4)),
+            Hook.redirectInvoke("extractFood",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;II)V",
+                InvokeMatch.first(CLS_FOOD_DATA, "getFoodLevel", "()I"),
+                SERVER_POLICY, "hudFoodLevel",
+                "(Lnet/minecraft/world/food/FoodData;Lnet/minecraft/world/entity/player/Player;)I",
+                Arg.aload(2)),
             Hook.tail("extractFood",
                 "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;II)V",
                 HUD_PHASES, "onFoodTail",
@@ -5839,13 +5875,25 @@ public final class Mc264Hooks {
             return patchVillageSiege(classBytes, resolver);
         }
         if (CLS_FOOD_DATA.equals(internalName)) {
-            return ClassFileHooker.implementFieldAccessors(
-                classBytes,
+            byte[] cur = classBytes;
+            boolean changed = false;
+            byte[] acc = ClassFileHooker.implementFieldAccessors(
+                cur,
                 IFACE_FOOD_DATA_ACCESS,
                 List.of(new ClassFileHooker.FieldAccessor(
                     "exhaustionLevel", "F", "marrow$getExhaustion", "marrow$setExhaustion")),
                 resolver
             );
+            if (acc != null) {
+                cur = acc;
+                changed = true;
+            }
+            byte[] hr = patchFoodDataHungerRules(cur, resolver);
+            if (hr != null) {
+                cur = hr;
+                changed = true;
+            }
+            return changed ? cur : null;
         }
         if (CLS_ABSTRACT_HORSE.equals(internalName)) {
             return ClassFileHooker.implementFieldAccessors(
@@ -6666,6 +6714,109 @@ public final class Mc264Hooks {
                     c -> c.aload(0).getfield(cdSelf, "destroyItemSlot", cdSlot).areturn());
             }
         });
+    }
+
+    /**
+     * Guards the exhaustion-drain ({@code exhaustionLevel > 4.0f}) and starvation
+     * ({@code foodLevel <= 0}) branches in {@code FoodData.tick(ServerPlayer)} with
+     * {@code Mc264ServerPolicy.isHungerDrainOff} and {@code isHungerStarveOff}. Natural regen and
+     * fast-heal are gated by the {@code redirectInvoke} on {@code Boolean.booleanValue()} in
+     * {@code COMMON_HOOKS}. Fails closed if either anchor does not match exactly once.
+     */
+    static byte[] patchFoodDataHungerRules(byte[] classBytes, ClassHierarchyResolver resolver) {
+        final String tickDesc = "(Lnet/minecraft/server/level/ServerPlayer;)V";
+        java.lang.classfile.ClassModel model = java.lang.classfile.ClassFile.of().parse(classBytes);
+        requireMethod(model, "tick", tickDesc);
+        for (java.lang.classfile.MethodModel mm : model.methods()) {
+            if ("tick".equals(mm.methodName().stringValue())
+                && tickDesc.equals(mm.methodType().stringValue())
+                && mm.code().isPresent()) {
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && SERVER_POLICY.equals(inv.owner().asInternalName())
+                        && "isHungerDrainOff".equals(inv.name().stringValue())) {
+                        return null;
+                    }
+                }
+            }
+        }
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        java.lang.classfile.ClassFile cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        var cdPolicy = java.lang.constant.ClassDesc.ofInternalName(SERVER_POLICY);
+        var mtdPred = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/server/level/ServerPlayer;)Z");
+        final int[] drainSeen = { 0 };
+        final int[] starveSeen = { 0 };
+        java.lang.classfile.ClassTransform xform = java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> "tick".equals(mm.methodName().stringValue())
+                && tickDesc.equals(mm.methodType().stringValue()),
+            new java.lang.classfile.CodeTransform() {
+                private int drainState;
+                private int starveState;
+
+                @Override
+                public void accept(java.lang.classfile.CodeBuilder cb, java.lang.classfile.CodeElement ce) {
+                    cb.with(ce);
+                    if (!(ce instanceof java.lang.classfile.Instruction)) {
+                        return;
+                    }
+                    // DRAIN anchor: getfield exhaustionLevel:F; ldc 4.0f; fcmpl; ifle L
+                    if (drainState == 0
+                        && ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                        && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                        && "exhaustionLevel".equals(fi.name().stringValue())
+                        && "F".equals(fi.type().stringValue())) {
+                        drainState = 1;
+                    } else if (drainState == 1
+                        && ce instanceof java.lang.classfile.instruction.ConstantInstruction ci
+                        && ci.constantValue() instanceof Float fv
+                        && fv.floatValue() == 4.0f) {
+                        drainState = 2;
+                    } else if (drainState == 2
+                        && ce instanceof java.lang.classfile.instruction.OperatorInstruction oi
+                        && oi.opcode() == java.lang.classfile.Opcode.FCMPL) {
+                        drainState = 3;
+                    } else if (drainState == 3
+                        && ce instanceof java.lang.classfile.instruction.BranchInstruction br
+                        && br.opcode() == java.lang.classfile.Opcode.IFLE) {
+                        cb.aload(1);
+                        cb.invokestatic(cdPolicy, "isHungerDrainOff", mtdPred);
+                        cb.ifne(br.target());
+                        drainSeen[0]++;
+                        drainState = 0;
+                    } else {
+                        drainState = (ce instanceof java.lang.classfile.instruction.FieldInstruction fi2
+                            && fi2.opcode() == java.lang.classfile.Opcode.GETFIELD
+                            && "exhaustionLevel".equals(fi2.name().stringValue())
+                            && "F".equals(fi2.type().stringValue())) ? 1 : 0;
+                    }
+
+                    // STARVE anchor: getfield foodLevel:I; ifgt L
+                    if (starveState == 1
+                        && ce instanceof java.lang.classfile.instruction.BranchInstruction br
+                        && br.opcode() == java.lang.classfile.Opcode.IFGT) {
+                        cb.aload(1);
+                        cb.invokestatic(cdPolicy, "isHungerStarveOff", mtdPred);
+                        cb.ifne(br.target());
+                        starveSeen[0]++;
+                        starveState = 0;
+                    } else if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                        && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                        && "foodLevel".equals(fi.name().stringValue())
+                        && "I".equals(fi.type().stringValue())) {
+                        starveState = 1;
+                    } else {
+                        starveState = 0;
+                    }
+                }
+            });
+        byte[] out = cf.transformClass(model, xform);
+        if (drainSeen[0] != 1 || starveSeen[0] != 1) {
+            throw new IllegalStateException(
+                "FoodData.tick hunger-rule anchor mismatch: drain=" + drainSeen[0] + " starve=" + starveSeen[0]);
+        }
+        return out;
     }
 
     /**

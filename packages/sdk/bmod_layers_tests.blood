@@ -1964,6 +1964,16 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, dim != 999i32)
             mock_finish(lm, 1u64)
         },
+        0x08D7u32 => {
+            let .Some((pid, _m)) = decode_player_food_max_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, pid != 0u32)
+            mock_finish(lm, 1u64)
+        },
+        0x08D8u32 => {
+            let .Some((pid, _mk)) = decode_player_hunger_rules_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, pid != 0u32)
+            mock_finish(lm, 1u64)
+        },
         0x08B9u32 => {
             if ctx.mod_slot == 219u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((pid, _en)) = decode_player_movement_check_req(in_bytes) else {
@@ -12082,5 +12092,35 @@ test "issue_1441_bmod_block_scene_block_entity_wire_and_gates" {
             assert !Gpu.block_scene_block_entity(7u32, 0i32, 0i32, 0i32, tag)
         }
         assert mock_call_count(s) == b1
+    }
+}
+
+test "issue_1485_bmod_player_food_max_and_hunger_rules_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.player_set_food_max(7u32, 60i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_FOOD_MAX)
+            assert decode_player_food_max_req(mock_last_req(s).view_of()) == .Some((7u32, 60i32))
+            assert WorldWrite.player_set_hunger_rules_off(7u32, HUNGER_RULE_DRAIN | HUNGER_RULE_STARVE)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_HUNGER_RULES_OFF)
+            assert decode_player_hunger_rules_req(mock_last_req(s).view_of()) == .Some((7u32, 5u32))
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.player_set_food_max(0u32, 60i32)
+            assert !WorldWrite.player_set_food_max(7u32, 0i32)
+            assert !WorldWrite.player_set_food_max(7u32, 10_001i32)
+            assert !WorldWrite.player_set_hunger_rules_off(0u32, 1u32)
+            assert !WorldWrite.player_set_hunger_rules_off(7u32, 8u32)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.player_set_food_max(7u32, 60i32)
+            assert !WorldWrite.player_set_hunger_rules_off(7u32, 1u32)
+        }
+        assert mock_call_count(s) == before_no
     }
 }

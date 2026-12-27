@@ -11990,6 +11990,22 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_set_movement_check_locked(mut st, slot, player_id, enabled)
         })
     }
+    fn player_set_food_max(player_id: u32, max: i32) -> bool {
+        if player_id == 0u32 || !player_food_max_valid(max) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_player_set_food_max_locked(mut st, slot, player_id, max)
+        })
+    }
+    fn player_set_hunger_rules_off(player_id: u32, mask: u32) -> bool {
+        if player_id == 0u32 || (mask & (0xFFFF_FFFFu32 ^ HUNGER_RULES_MASK)) != 0u32 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_player_set_hunger_rules_off_locked(mut st, slot, player_id, mask)
+        })
+    }
     fn block_collider_upsert(id: u32, blocks: [SceneBlock], flags: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }

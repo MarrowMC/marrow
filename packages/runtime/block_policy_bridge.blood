@@ -48,6 +48,10 @@ pub const SYNC_OP_PLAYER_SET_MOVEMENT_CHECK: u32 = 900u32
 pub const SYNC_OP_SET_MAP_SCAN: u32 = 903u32
 /// Host sync opcode: acquire, extend, or release a per-slot non-persistent ticking chunk ticket.
 pub const SYNC_OP_CHUNK_TICKET_TICKING: u32 = 904u32
+/// Host sync opcode: set or clear a per-slot player maximum food level override.
+pub const SYNC_OP_PLAYER_SET_FOOD_MAX: u32 = 913u32
+/// Host sync opcode: set or clear a per-slot disabled vanilla hunger-rules bitmask.
+pub const SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF: u32 = 914u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
@@ -466,6 +470,8 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     marrow.sim_block_collider_clear_all_locked(mut b.sim.block_collider)
     b.sim.block_policy.item_merge_rules.clear()
     b.sim.block_policy.ticking_chunk_tickets.clear()
+    b.sim.block_policy.food_max_overrides.clear()
+    b.sim.block_policy.hunger_rules_off.clear()
     b.sim.block_policy.random_tick_rates.clear()
     b.sim.block_policy.random_tick_watches.clear()
 }
@@ -746,6 +752,93 @@ pub fn rtw_block_collider_free(
     rc == 1i32 && resp[0u64] != 0u8
 }
 
+/// Applies `WorldWrite.player_set_food_max` for `mod_slot` against `b`.
+pub fn rtw_player_set_food_max(
+    mut b: HostBridge,
+    mod_slot: u32,
+    player_id: u32,
+    max: i32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || player_id == 0u32 || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || !marrow.player_food_max_valid(max)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_player_set_food_max_locked(mut b.sim, mod_slot, player_id, max)
+        if ok && max != marrow.PLAYER_FOOD_MAX_DEFAULT { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 12] = [0u8; 12]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_player_food_max_req(mut raw[4u64..12u64], player_id, max) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_PLAYER_SET_FOOD_MAX, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok {
+        let eff: i32 = marrow.sim_record_player_food_max_locked(mut b.sim.block_policy, mod_slot, player_id, max)
+        if max != marrow.PLAYER_FOOD_MAX_DEFAULT { rt_block_policy_mark_slot(mut b, mod_slot) }
+        if rtp_resolve_live_player(mut b, player_id) is .Some((eid, _mc_id)) {
+            if world_mirror.get_player_vitals(b.world_mirror.players, eid) is .Some(v0) {
+                let v: world_mirror.MirroredPlayerVitals = v0
+                let eff_u: u32 = eff.to_u32()
+                let eff_f: f32 = eff.to_f32()
+                if v.food > eff_u || v.saturation > eff_f {
+                    if v.food > eff_u { v.food = eff_u }
+                    if v.saturation > eff_f { v.saturation = eff_f }
+                    let _ = world_mirror.set_player_vitals(mut b.world_mirror.players, eid, v)
+                }
+            }
+        }
+    }
+    ok
+}
+
+/// Applies `WorldWrite.player_set_hunger_rules_off` for `mod_slot` against `b`.
+pub fn rtw_player_set_hunger_rules_off(
+    mut b: HostBridge,
+    mod_slot: u32,
+    player_id: u32,
+    mask: u32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || player_id == 0u32 || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || (mask & (0xFFFF_FFFFu32 ^ marrow.HUNGER_RULES_MASK)) != 0u32
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_player_set_hunger_rules_off_locked(mut b.sim, mod_slot, player_id, mask)
+        if ok && mask != 0u32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 12] = [0u8; 12]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_player_hunger_rules_req(mut raw[4u64..12u64], player_id, mask) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && mask != 0u32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
 /// Returns `true` when `op` is a `WorldWrite` block-policy, blast-resistance, or slot-owned world opcode.
 @budget(max_heap_allocs: 0)
 pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
@@ -760,6 +853,8 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_ENCHANTMENT_ALLOW_ITEMS
         || op == marrow.OP_WW_ENCHANTMENT_ALLOW_PAIR
         || op == marrow.OP_WW_PLAYER_SET_MOVEMENT_CHECK
+        || op == marrow.OP_WW_PLAYER_SET_FOOD_MAX
+        || op == marrow.OP_WW_PLAYER_SET_HUNGER_RULES_OFF
         || op == marrow.OP_WW_SET_MAP_SCAN
         || op == marrow.OP_WW_BLOCK_COLLIDER_UPSERT
         || op == marrow.OP_WW_BLOCK_COLLIDER_POSE
@@ -1485,6 +1580,34 @@ pub fn rt_dispatch_ww_block_policy_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_player_set_movement_check(mut b_sl[0u64], mod_slot, player_id, enabled)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_PLAYER_SET_FOOD_MAX {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.PLAYER_FOOD_MAX_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 8] = [0u8; 8]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((player_id, max)) = marrow.decode_player_food_max_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_player_set_food_max(mut b_sl[0u64], mod_slot, player_id, max)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_PLAYER_SET_HUNGER_RULES_OFF {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.PLAYER_HUNGER_RULES_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 8] = [0u8; 8]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((player_id, mask)) = marrow.decode_player_hunger_rules_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_player_set_hunger_rules_off(mut b_sl[0u64], mod_slot, player_id, mask)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_BLOCK_COLLIDER_UPSERT {

@@ -7027,6 +7027,24 @@ pub shareable service WorldWrite {
     /// Sets (or adds when `FOOD_MASK_ADD` is set) the `FoodData` fields selected by `mask`
     /// (`FOOD_MASK_FOOD`, `FOOD_MASK_SATURATION`, `FOOD_MASK_EXHAUSTION`). Server-only.
     fn player_set_food(player_id: u32, food: i32, saturation: f32, exhaustion: f32, mask: u8) -> bool
+    /// Sets or removes this mod slot's maximum food level override for `player_id`
+    /// (`PLAYER_FOOD_MAX_MIN..=PLAYER_FOOD_MAX_LIMIT`, i.e. `1..=10_000`; `20` removes the calling
+    /// slot's override). When multiple slots override the same player, the highest `max` wins.
+    ///
+    /// Applies to `FoodData.add`, `FoodData.needsFood`, `Player.canEat`, and `WorldWrite.player_set_food`,
+    /// and syncs to confirmed Marrow clients (direct in singleplayer) so client `canEat` and the
+    /// 10-icon hunger bar scale to `food / max`. Whenever the effective `max` drops (including on
+    /// slot disable/quarantine/unload, pack swap, or server stop), the player's food and saturation
+    /// clamp down to the new `max` and sync to the client. Also cleared on player leave, world load,
+    /// and uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn player_set_food_max(player_id: u32, max: i32) -> bool
+    /// Disables the selected vanilla `FoodData.tick` hunger rules for `player_id` using
+    /// `HUNGER_RULE_DRAIN` (`1 << 0`), `HUNGER_RULE_HEAL` (`1 << 1`), and `HUNGER_RULE_STARVE`
+    /// (`1 << 2`). Rejects bits outside `HUNGER_RULES_MASK` (`0x7`); `0` removes the calling slot's
+    /// entry. Active masks are OR-combined across mod slots and cleared on slot
+    /// disable/quarantine/unload, pack swap, player leave, world load, server stop, and uninstall.
+    /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn player_set_hunger_rules_off(player_id: u32, mask: u32) -> bool
     /// Heals `player_id` by `amount` (`>= 0.0`, clamped to `max_health`) via `LivingEntity.heal`. Server-only.
     fn player_heal(player_id: u32, amount: f32) -> bool
     /// Sets `player_id`'s health to `health` (`>= 0.0`, clamped to `max_health`) via `LivingEntity.setHealth`. Server-only.

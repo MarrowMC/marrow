@@ -231,6 +231,7 @@ public final class Mc264CollisionPolicy {
         Mc264BlockEntityNbt.resetRemoteClient();
         Mc264LargeContainers.clearPendingOpens();
         Mc264WorldOps.resetRemoteItemDefaults();
+        Mc264ServerPolicy.resetRemoteClient();
     }
 
     static int handleHostCall(Mc264Adapter ad, int op, byte[] in, int inLen, byte[] out, int outCap) {
@@ -724,7 +725,7 @@ public final class Mc264CollisionPolicy {
         Mc264VirtualRedstone.clearSlot(ad, slot);
         Mc264ChunkTickets.clearSlot(ad, slot);
         Mc264EnchantRules.clearSlot(slot);
-        Mc264ServerPolicy.clearSlot(slot);
+        Mc264ServerPolicy.clearSlot(ad, slot);
         Mc264DetachedContainers.clearSlot(ad, slot);
         Mc264RecipeFilter.clearSlot(slot);
         Mc264StructureSpacing.clearSlot(slot);
@@ -1252,6 +1253,7 @@ public final class Mc264CollisionPolicy {
         Mc264DynamicShapes.syncAllToPlayer(player);
         Mc264EnchantRules.syncAllToPlayer(player);
         Mc264WorldOps.syncItemDefaultsToPlayer(player);
+        Mc264ServerPolicy.syncFoodMaxToPlayer(player);
         List<Mc264BlockLifecycle.FlagOverrideSnapshot> fos = Mc264BlockLifecycle.snapshotFlagOverrides();
         for (int i = 0; i < fos.size(); i++) {
             Mc264BlockLifecycle.FlagOverrideSnapshot f = fos.get(i);
@@ -1536,6 +1538,9 @@ public final class Mc264CollisionPolicy {
             }
             case HostCallCodec.MBS1_FIREWORK_BURST -> {
                 return Mc264IndustryOps.onClientFireworkBurstFrame(ad, data);
+            }
+            case HostCallCodec.MBS1_PLAYER_FOOD_MAX -> {
+                return Mc264ServerPolicy.onClientFoodMaxFrame(data);
             }
             default -> {
                 return false;

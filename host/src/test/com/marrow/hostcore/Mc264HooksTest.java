@@ -6185,6 +6185,11 @@ public final class Mc264HooksTest {
             "Hud.extractFood HEAD_VETO onFoodHead");
         check(hasHudHook(hudHooks, "extractFood", ClassFileHooker.Point.TAIL, "onFoodTail"),
             "Hud.extractFood TAIL onFoodTail");
+        check(hudHooks.stream().anyMatch(h -> "extractFood".equals(h.methodName())
+            && h.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+            && Mc264Hooks.SERVER_POLICY.equals(h.targetOwner())
+            && "hudFoodLevel".equals(h.targetName())),
+            "i1485: Hud.extractFood REDIRECT_INVOKE hudFoodLevel");
         check(hasHudHook(hudHooks, "extractAirBubbles", ClassFileHooker.Point.HEAD_VETO, "onAirHead"),
             "Hud.extractAirBubbles HEAD_VETO onAirHead");
         check(hasHudHook(hudHooks, "extractAirBubbles", ClassFileHooker.Point.TAIL, "onAirTail"),
@@ -10421,6 +10426,15 @@ public final class Mc264HooksTest {
             check(Mc264Hooks.isTargetClass(swapCls, false, false, false), "base client targets " + swapCls);
         }
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FOOD_DATA, true), "server targets FoodData");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FOOD_DATA, false, false, false), "i1485: client targets FoodData");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FOOD_DATA, true).stream().anyMatch(h -> "clampFoodAdd".equals(h.targetName())),
+            "i1485: FoodData.add hooks clampFoodAdd");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FOOD_DATA, true).stream().anyMatch(h -> "filterNeedsFood".equals(h.targetName())),
+            "i1485: FoodData.needsFood hooks filterNeedsFood");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FOOD_DATA, true).stream().anyMatch(h -> "allowNaturalHungerHeal".equals(h.targetName())),
+            "i1485: FoodData.tick hooks allowNaturalHungerHeal");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, true).stream().anyMatch(h -> "playerNeedsFood".equals(h.targetName())),
+            "i1485: Player.canEat hooks playerNeedsFood");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TADPOLE, true), "server targets Tadpole");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TADPOLE, false, false, false), "base client targets Tadpole");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ARMADILLO, true), "server targets Armadillo");

@@ -846,6 +846,89 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    private static byte[] encodeFoodPolicyHc(int slot, int playerId, int val) {
+        byte[] b = new byte[12];
+        HostCallCodec.putLe32(b, 0, slot);
+        HostCallCodec.putLe32(b, 4, playerId);
+        HostCallCodec.putLe32(b, 8, val);
+        return b;
+    }
+
+    private static void testIssue1485PlayerFoodMaxAndHungerRules() {
+        Mc264ServerPolicy.reset();
+        try {
+            byte[] out = new byte[1];
+            // Wire validation for 905 and 906.
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 913, encodeFoodPolicyHc(1, 7, 60), 11, out, 1), "i1485: 905 short");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, 913, encodeFoodPolicyHc(1, 7, 60), 12, out, 0), "i1485: 905 small out");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 913, encodeFoodPolicyHc(1, 7, 0), 12, out, 1), "i1485: max 0");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 913, encodeFoodPolicyHc(1, 7, 10_001), 12, out, 1), "i1485: max 10001");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 913, encodeFoodPolicyHc(1024, 7, 60), 12, out, 1), "i1485: bad slot");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 914, encodeFoodPolicyHc(1, 7, 8), 12, out, 1), "i1485: bad mask");
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, 913, encodeFoodPolicyHc(1, 7, 60), 12, out, 1), "i1485: null ad rc");
+            checkEq(0, out[0], "i1485: null ad false");
+            check(!Mc264ServerPolicy.hasAnyFoodMaxOrClient() && !Mc264ServerPolicy.hasAnyHungerRulesOff(), "i1485: idle");
+
+            // Per-(UUID, slot) resolution: highest max wins; 20 removes slot; hunger rules OR-combine; 0 removes slot.
+            java.util.UUID u = java.util.UUID.fromString("14851485-0000-4000-8000-000000000001");
+            checkEq(10, Mc264ServerPolicy.setPlayerFoodMax(u, 1, 10), "i1485: s1=10");
+            checkEq(60, Mc264ServerPolicy.setPlayerFoodMax(u, 2, 60), "i1485: s2=60 highest wins");
+            checkEq(10, Mc264ServerPolicy.setPlayerFoodMax(u, 2, 20), "i1485: s2=20 removes, back to 10");
+            checkEq(1, Mc264ServerPolicy.setPlayerHungerRulesOff(u, 1, 1), "i1485: s1 DRAIN");
+            checkEq(7, Mc264ServerPolicy.setPlayerHungerRulesOff(u, 2, 6), "i1485: s2 HEAL|STARVE OR=7");
+            checkEq(1, Mc264ServerPolicy.setPlayerHungerRulesOff(u, 2, 0), "i1485: s2=0 removes");
+            Mc264ServerPolicy.clearSlot(1);
+            checkEq(20, Mc264ServerPolicy.effectiveFoodMax(u), "i1485: clearSlot resets max");
+            checkEq(0, Mc264ServerPolicy.effectiveHungerRulesOff(u), "i1485: clearSlot resets rules");
+            check(!Mc264ServerPolicy.hasAnyFoodMaxOrClient() && !Mc264ServerPolicy.hasAnyHungerRulesOff(), "i1485: idle after clear");
+
+            // onPlayerLeave clears both.
+            Mc264ServerPolicy.setPlayerFoodMax(u, 3, 100);
+            Mc264ServerPolicy.setPlayerHungerRulesOff(u, 3, 4);
+            Mc264ServerPolicy.onPlayerLeave(u);
+            checkEq(20, Mc264ServerPolicy.effectiveFoodMax(u), "i1485: leave resets max");
+            checkEq(0, Mc264ServerPolicy.effectiveHungerRulesOff(u), "i1485: leave resets rules");
+
+            // HUD scaling: 0 -> 0, >= max -> 20, 1..max-1 -> 1..19.
+            checkEq(0, Mc264ServerPolicy.scaleFoodForHud(0, 60), "i1485: hud 0/60");
+            checkEq(1, Mc264ServerPolicy.scaleFoodForHud(1, 10_000), "i1485: hud 1/10000");
+            checkEq(10, Mc264ServerPolicy.scaleFoodForHud(30, 60), "i1485: hud 30/60");
+            checkEq(19, Mc264ServerPolicy.scaleFoodForHud(59, 60), "i1485: hud 59/60 never 20");
+            checkEq(20, Mc264ServerPolicy.scaleFoodForHud(60, 60), "i1485: hud 60/60");
+            checkEq(20, Mc264ServerPolicy.scaleFoodForHud(1, 1), "i1485: hud 1/1");
+            checkEq(0, Mc264ServerPolicy.scaleFoodForHud(0, 1), "i1485: hud 0/1");
+            checkEq(15, Mc264ServerPolicy.scaleFoodForHud(15, 20), "i1485: hud 15/20");
+
+            // MBS1_PLAYER_FOOD_MAX (15) encode/decode + resetRemoteClient.
+            checkEq(15, HostCallCodec.MBS1_PLAYER_FOOD_MAX, "i1485: MBS1_PLAYER_FOOD_MAX == 15");
+            byte[] frame = Mc264ServerPolicy.encodeFoodMaxFrame(60);
+            checkEq(12, frame.length, "i1485: frame len 12");
+            check(Mc264ServerPolicy.onClientFoodMaxFrame(frame), "i1485: apply frame 60");
+            checkEq(60, Mc264ServerPolicy.clientFoodMax(), "i1485: clientFoodMax 60");
+            check(Mc264ServerPolicy.hasAnyFoodMaxOrClient(), "i1485: client flag active");
+            net.minecraft.world.food.FoodData fd = new net.minecraft.world.food.FoodData();
+            fd.setFoodLevel(20);
+            check(Mc264ServerPolicy.filterNeedsFood(false, fd), "i1485: 20 < 60 needsFood");
+            checkEq(60, Mc264ServerPolicy.clampFoodAdd(99L, 0, 20, fd), "i1485: clampFoodAdd 60");
+            fd.setFoodLevel(60);
+            check(!Mc264ServerPolicy.filterNeedsFood(true, fd), "i1485: 60 >= 60 full");
+            check(!Mc264ServerPolicy.onClientFoodMaxFrame(Mc264ServerPolicy.encodeFoodMaxFrame(0)), "i1485: reject frame 0");
+            check(!Mc264ServerPolicy.onClientFoodMaxFrame(Mc264ServerPolicy.encodeFoodMaxFrame(10_001)), "i1485: reject frame 10001");
+            check(!Mc264ServerPolicy.onClientFoodMaxFrame(new byte[11]), "i1485: reject short frame");
+            Mc264CollisionPolicy.resetRemoteClient();
+            checkEq(20, Mc264ServerPolicy.clientFoodMax(), "i1485: resetRemoteClient -> 20");
+            check(!Mc264ServerPolicy.hasAnyFoodMaxOrClient(), "i1485: idle after client reset");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static final String[] REQUIRED_RUNTIME_RESOURCES = {
         "org/slf4j/LoggerFactory.class",
         "com/mojang/logging/LogUtils.class",
@@ -2950,6 +3033,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1401MapScanUnit();
         testIssue1374ItemMergeRule();
         testIssue1448RandomTickPolicy();
+        testIssue1485PlayerFoodMaxAndHungerRules();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

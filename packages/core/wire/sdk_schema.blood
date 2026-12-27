@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 876 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 878 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(876u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(878u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 44u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -642,7 +642,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 211u32, name: "OP_WR_ENTITY_PLACEMENT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 212u32, name: "OP_WR_PLAYER_MENU_SLOT_GET", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 213u32, name: "OP_WR_ARROW_COLOR", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 214u32 })
+    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 216u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 1u32, name: "OP_WW_SET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 2u32, name: "OP_WW_FILL_BOX", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 3u32, name: "OP_WW_SPAWN_ENTITY", wire_rev: 1u32 })
@@ -857,6 +857,8 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 212u32, name: "OP_WW_BLOCK_COLLIDER_UPSERT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 213u32, name: "OP_WW_BLOCK_COLLIDER_POSE", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 214u32, name: "OP_WW_BLOCK_COLLIDER_FREE", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 215u32, name: "OP_WW_PLAYER_SET_FOOD_MAX", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 216u32, name: "OP_WW_PLAYER_SET_HUNGER_RULES_OFF", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 9u32, name: "Save", side: .Common, cap_bit: 1u64 << 9u64, op_count: 6u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 1u32, name: "OP_SAVE_SAVE_BLOB", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 2u32, name: "OP_SAVE_LOAD_BLOB", wire_rev: 1u32 })
@@ -1145,6 +1147,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 876-opcode ABI v4 snapshot (17 services, prior main 69ddfbcaf).
+    let p876_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 157u32, 105u32, 213u32, 214u32, 6u32, 19u32, 21u32, 9u32, 9u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p876_counts) is .Some(h876) {
+        if !out.contains(h876) {
+            out.push(h876)
+        }
     }
     // 875-opcode ABI v4 snapshot (17 services, prior main 735f035d6).
     let p875_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 156u32, 105u32, 213u32, 214u32, 6u32, 19u32, 21u32, 9u32, 9u32, 5u32, 6u32, 8u32]
@@ -2896,7 +2905,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(876u32)
+    assert validate_sdk_schema(schema) == .Ok(878u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -3519,7 +3528,10 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_WW_BLOCK_COLLIDER_FREE: u32 = 0x08D6u32")
     assert emitted.contains("pub const OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE: u32 = 0x0B15u32")
     assert emitted.contains("pub const OP_WR_ARROW_COLOR: u32 = 0x07D5u32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 876u32")
+    assert emitted.contains("pub const OP_WW_PLAYER_SET_FOOD_MAX: u32 = 0x08D7u32")
+    assert emitted.contains("pub const OP_WW_PLAYER_SET_HUNGER_RULES_OFF: u32 = 0x08D8u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 878u32")
+    assert emitted.contains("0x0BE6C37C9E309728u64 => true,")
     assert emitted.contains("0xEF23A5078B0B3DA7u64 => true,")
     assert emitted.contains("0x255A8A4D7F8487FFu64 => true,")
     assert emitted.contains("0x255A8A4D7F8487FFu64 => true,")

@@ -10814,6 +10814,24 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         req[16u64] = mask
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_FOOD, req)
     }
+    fn player_set_food_max(player_id: u32, max: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 || !player_food_max_valid(max) {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_player_food_max_req(mut req, player_id, max) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_FOOD_MAX, req)
+    }
+    fn player_set_hunger_rules_off(player_id: u32, mask: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32
+            || (mask & (0xFFFF_FFFFu32 ^ HUNGER_RULES_MASK)) != 0u32
+        {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_player_hunger_rules_req(mut req, player_id, mask) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_HUNGER_RULES_OFF, req)
+    }
     fn player_heal(player_id: u32, amount: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         let req: [u8; 8] = [0u8; 8]

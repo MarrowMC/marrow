@@ -397,7 +397,7 @@ pub fn rtw_player_set_food(
         return false
     }
     if !is_add {
-        if do_food && (food < 0i32 || food > 20i32) { return false }
+        if do_food && (food < 0i32 || food > marrow.PLAYER_FOOD_MAX_LIMIT) { return false }
         if do_sat && saturation < 0.0f32 { return false }
         if do_exh && exhaustion < 0.0f32 { return false }
     }
@@ -416,16 +416,18 @@ pub fn rtw_player_set_food(
         }
         if (do_food || do_sat) {
             if world_mirror.get_player_vitals(b.world_mirror.players, eid) is .Some(v0) {
+                let food_max: i32 = marrow.sim_player_food_max_locked(b.sim.block_policy, player_id)
+                let food_max_i64: i64 = food_max.to_i64()
                 let v: world_mirror.MirroredPlayerVitals = v0
                 if do_food {
                     let nf: i64 = if is_add { v.food.to_i64() + food.to_i64() } else { food.to_i64() }
-                    v.food = if nf < 0i64 { 0u32 } else if nf > 20i64 { 20u32 } else { nf.to_u32() }
+                    v.food = if nf < 0i64 { 0u32 } else if nf > food_max_i64 { food_max.to_u32() } else { nf.to_u32() }
                 }
                 if do_sat {
                     v.saturation = if is_add {
                         rtp_clamp_f32(v.saturation + saturation, 0.0f32, v.food.to_f32())
                     } else {
-                        rtp_clamp_f32(saturation, 0.0f32, 20.0f32)
+                        rtp_clamp_f32(saturation, 0.0f32, food_max.to_f32())
                     }
                 }
                 let _ok: bool = world_mirror.set_player_vitals(mut b.world_mirror.players, eid, v)

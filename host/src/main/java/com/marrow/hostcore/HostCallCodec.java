@@ -30,7 +30,7 @@ public final class HostCallCodec {
     //   600..699 ClientMediaCodec   (600..620 client media/capture/canvas/potion tint/narrate/drop-held/movement-held/sprite-require/use-block/item-marks/show-toast/sound-watch/music-delay/music-state/keep-break-progress; 650..651 lectern get/set; rest reserved)
     //   700..799 WorldGenCodec      (700..706 staged chunk-gen, column sampling, structure refs, world spawn, staged reads/loot/spawner, 707 set biome, 708 set sign text, 709 structures at, 710 world spawn, 711 set structure spacing; 712..799 reserved)
     //   800..899 Command ops        (CommandResults 800..804 exec_cmd_req reserve/release/take/clear-slot/clear-all, CommandSuggestions 805..808 set/clear-slot/clear-all/clear-server; 809..899 reserved)
-    //   900..999 ServerPolicyCodec  (900 player set movement check, 901 set item merge rule, 902 recipe filter, 903 set map scan, 904 chunk ticket ticking, 905 player menu slot get, 906 set random tick rate, 907 random tick watch, 908 set game rule, 909 set game rule default; 910..999 reserved for server-side runtime policy ops)
+    //   900..999 ServerPolicyCodec  (900..912 assigned, 913 player set food max, 914 player set hunger rules off; 915..999 reserved)
     //   1000+    Unassigned (allocate a new 100-wide block here before adding constants)
     public static final int HC_BLOCK_OPS_BASE = 100;
     public static final int HC_BLOCK_OPS_END = 199;
@@ -1310,6 +1310,10 @@ public final class HostCallCodec {
     public static final int MBS1_OPEN_LARGE_MENU_BYTES = 12;
     /** S2C canonical binary firework burst ({@code WorldWrite.firework_burst}, no entity or damage; {@code 40 B} header + {@code 1..16} stars). */
     public static final int MBS1_FIREWORK_BURST = 14;
+    /** S2C frame syncing the receiving player's effective {@code WorldWrite.player_set_food_max} ({@code 12} B). */
+    public static final int MBS1_PLAYER_FOOD_MAX = 15;
+    /** Exact wire byte size of {@link #MBS1_PLAYER_FOOD_MAX} ({@code 8} B header + {@code food_max:i32}). */
+    public static final int MBS1_PLAYER_FOOD_MAX_BYTES = 12;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

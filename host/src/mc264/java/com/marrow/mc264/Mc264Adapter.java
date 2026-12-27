@@ -10195,6 +10195,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     public static void onHudDisconnected() {
         Mc264BlockOps.clearClientRenderStacks();
         Mc264LargeContainers.clearPendingOpens();
+        Mc264ServerPolicy.resetRemoteClient();
         Mc264Adapter ad = active;
         if (ad == null) {
             return;
@@ -11065,6 +11066,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264VanillaBlockLight.reset();
         Mc264BeaconEffects.reset();
         Mc264WorldOps.resetRemoteItemDefaults();
+        Mc264ServerPolicy.resetRemoteClient();
         ad.resetVcatPublishState();
         ad.stopActiveSoundVoices();
         ad.closeWorldItemText();
@@ -15394,6 +15396,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         Mc264DetachedContainers.onBeforeServerStop(ad, srv);
         Mc264ChunkTickets.onBeforeServerStop(ad, srv);
+        Mc264ServerPolicy.onBeforeServerStop(ad, srv);
         Mc264BlockCollider.resetServer();
         Mc264EntityCarrier.reset();
         ad.acts.stop(srv);

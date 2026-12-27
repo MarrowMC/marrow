@@ -1178,10 +1178,11 @@ public final class Mc264PlayerOps {
                 float exh = Float.intBitsToFloat(PlayerOpsCodec.le32(payload, offset + 16));
                 boolean isAdd = (mask & PlayerOpsCodec.FOOD_MASK_ADD) != 0;
                 FoodData fd = sp.getFoodData();
+                int foodMax = Mc264ServerPolicy.effectiveFoodMax(sp);
                 if ((mask & PlayerOpsCodec.FOOD_MASK_FOOD) != 0) {
                     long nf = isAdd ? ((long) fd.getFoodLevel() + food) : food;
-                    if (isAdd || (food >= 0 && food <= 20)) {
-                        fd.setFoodLevel((int) Math.max(0L, Math.min(20L, nf)));
+                    if (isAdd || food >= 0) {
+                        fd.setFoodLevel((int) Math.max(0L, Math.min((long) foodMax, nf)));
                     }
                 }
                 if ((mask & PlayerOpsCodec.FOOD_MASK_SATURATION) != 0 && Float.isFinite(sat)) {
@@ -1189,7 +1190,7 @@ public final class Mc264PlayerOps {
                         float cap = fd.getFoodLevel();
                         fd.setSaturation(Math.max(0.0f, Math.min(cap, fd.getSaturationLevel() + sat)));
                     } else if (sat >= 0.0f) {
-                        fd.setSaturation(Math.min(20.0f, sat));
+                        fd.setSaturation(Math.min((float) foodMax, sat));
                     }
                 }
                 if ((mask & PlayerOpsCodec.FOOD_MASK_EXHAUSTION) != 0 && Float.isFinite(exh)) {
