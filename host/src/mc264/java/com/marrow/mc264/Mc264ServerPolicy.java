@@ -490,6 +490,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerSetHungerRulesOff(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE ->
                 hcPlayerSetExhaustionScale(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE ->
+                hcPlayerSetWearScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE ->
                 hcSetRandomTickRate(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->
@@ -817,6 +819,7 @@ public final class Mc264ServerPolicy {
 
     /** Refreshes the immutable item-merge snapshot after a tag bind or reload (safe before bootstrap). */
     public static void onTagsUpdated() {
+        wearTagMembersCache = null;
         synchronized (MERGE_LOCK) {
             mergeTagEpoch++;
             if (!ITEM_MERGE_RULES.isEmpty()) {
@@ -1529,6 +1532,345 @@ public final class Mc264ServerPolicy {
     }
 
     // =========================================================================
+    // #1631: per-(UUID, ownerSlot, items) item durability wear-scale rules
+    // =========================================================================
+
+    private static final Object WEAR_LOCK = new Object();
+    private static final int MAX_WEAR_ITEM_HASH_CACHE = 16_384;
+    private static final Map<UUID, Map<Integer, Map<Long, Float>>> WEAR_RULES_BY_PLAYER = new HashMap<>();
+    private static int wearRuleCountGlobal;
+    private static volatile Map<UUID, WearSlotRules[]> wearSnapshot = Map.of();
+    private static volatile boolean hasAnyWearScale;
+    private static volatile Map<Long, long[]> wearTagMembersCache;
+    private static final java.util.concurrent.ConcurrentHashMap<net.minecraft.world.item.Item, Long> WEAR_ITEM_HASH_CACHE =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record WearSlotRules(long[] keys, float[] scales, boolean hasWildcard, float wildcardScale) {}
+
+    /** Clears all wear-scale rules and cached tag memberships. */
+    private static void clearAllWearScales() {
+        synchronized (WEAR_LOCK) {
+            WEAR_RULES_BY_PLAYER.clear();
+            wearRuleCountGlobal = 0;
+            wearSnapshot = Map.of();
+            hasAnyWearScale = false;
+        }
+        wearTagMembersCache = null;
+        WEAR_ITEM_HASH_CACHE.clear();
+    }
+
+    private static int hcPlayerSetWearScale(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_WEAR_SCALE_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int playerId = HostCallCodec.getLe32(in, 4);
+        long items = HostCallCodec.getLe64(in, 8);
+        float scale = Float.intBitsToFloat(HostCallCodec.getLe32(in, 16));
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidWearScale(scale)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleMovementCheckPlayer(sp)) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        out[0] = setPlayerWearScale(sp.getUUID(), ownerSlot, items, scale) ? (byte) 1 : (byte) 0;
+        return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+    }
+
+    /**
+     * Sets or removes ({@code scale == 1.0f}) {@code ownerSlot}'s wear-scale rule for {@code (uuid, items)}.
+     * Returns {@code false} when the per-{@code (slot, player)} ({@code 16}) or global ({@code 2048}) cap is full.
+     */
+    static boolean setPlayerWearScale(UUID uuid, int ownerSlot, long items, float scale) {
+        if (uuid == null || ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidWearScale(scale)) {
+            return false;
+        }
+        float norm = scale == 0.0f ? 0.0f : scale;
+        synchronized (WEAR_LOCK) {
+            Integer slotKey = Integer.valueOf(ownerSlot);
+            Long itemKey = Long.valueOf(items);
+            Map<Integer, Map<Long, Float>> bySlot = WEAR_RULES_BY_PLAYER.get(uuid);
+            Map<Long, Float> rules = bySlot != null ? bySlot.get(slotKey) : null;
+            if (norm == 1.0f) {
+                if (rules != null && rules.remove(itemKey) != null) {
+                    wearRuleCountGlobal--;
+                    if (rules.isEmpty()) {
+                        bySlot.remove(slotKey);
+                        if (bySlot.isEmpty()) {
+                            WEAR_RULES_BY_PLAYER.remove(uuid);
+                        }
+                    }
+                    publishWearSnapshotLocked();
+                }
+                return true;
+            }
+            boolean exists = rules != null && rules.containsKey(itemKey);
+            if (!exists) {
+                if ((rules != null && rules.size() >= ServerPolicyCodec.PLAYER_WEAR_SCALE_MAX_PER_SLOT_PLAYER)
+                    || wearRuleCountGlobal >= ServerPolicyCodec.PLAYER_WEAR_SCALE_MAX_GLOBAL) {
+                    return false;
+                }
+                if (bySlot == null) {
+                    bySlot = new HashMap<>(2);
+                    WEAR_RULES_BY_PLAYER.put(uuid, bySlot);
+                }
+                if (rules == null) {
+                    rules = new HashMap<>(4);
+                    bySlot.put(slotKey, rules);
+                }
+                rules.put(itemKey, Float.valueOf(norm));
+                wearRuleCountGlobal++;
+                publishWearSnapshotLocked();
+                return true;
+            }
+            Float prev = rules.put(itemKey, Float.valueOf(norm));
+            if (prev == null || Float.floatToRawIntBits(prev.floatValue()) != Float.floatToRawIntBits(norm)) {
+                publishWearSnapshotLocked();
+            }
+            return true;
+        }
+    }
+
+    static int wearRuleCount() {
+        synchronized (WEAR_LOCK) {
+            return wearRuleCountGlobal;
+        }
+    }
+
+    private static void publishWearSnapshotLocked() {
+        if (WEAR_RULES_BY_PLAYER.isEmpty()) {
+            wearSnapshot = Map.of();
+            hasAnyWearScale = false;
+            return;
+        }
+        Map<UUID, WearSlotRules[]> next = new HashMap<>(WEAR_RULES_BY_PLAYER.size() * 2);
+        for (Map.Entry<UUID, Map<Integer, Map<Long, Float>>> pe : WEAR_RULES_BY_PLAYER.entrySet()) {
+            Map<Integer, Map<Long, Float>> bySlot = pe.getValue();
+            WearSlotRules[] arr = new WearSlotRules[bySlot.size()];
+            int si = 0;
+            for (Map<Long, Float> rules : bySlot.values()) {
+                boolean hasWild = false;
+                float wild = 1.0f;
+                int nonZero = 0;
+                for (Map.Entry<Long, Float> re : rules.entrySet()) {
+                    if (re.getKey().longValue() == 0L) {
+                        hasWild = true;
+                        wild = re.getValue().floatValue();
+                    } else {
+                        nonZero++;
+                    }
+                }
+                long[] keys = new long[nonZero];
+                float[] scales = new float[nonZero];
+                int ki = 0;
+                for (Map.Entry<Long, Float> re : rules.entrySet()) {
+                    long k = re.getKey().longValue();
+                    if (k != 0L) {
+                        keys[ki] = k;
+                        scales[ki] = re.getValue().floatValue();
+                        ki++;
+                    }
+                }
+                arr[si++] = new WearSlotRules(keys, scales, hasWild, wild);
+            }
+            next.put(pe.getKey(), arr);
+        }
+        wearSnapshot = Map.copyOf(next);
+        hasAnyWearScale = true;
+    }
+
+    private static Map<Long, long[]> currentWearTagMembers() {
+        Map<Long, long[]> cached = wearTagMembersCache;
+        if (cached != null) {
+            return cached;
+        }
+        Map<Long, long[]> raw = Mc264BlockOps.collectRegistryTags(BuiltInRegistries.ITEM, null);
+        if (raw == null) {
+            return Map.of();
+        }
+        if (raw.isEmpty()) {
+            wearTagMembersCache = Map.of();
+            return Map.of();
+        }
+        Map<Long, long[]> sorted = new HashMap<>(raw.size() * 2);
+        for (Map.Entry<Long, long[]> e : raw.entrySet()) {
+            long[] m = e.getValue();
+            if (m != null && m.length > 0) {
+                long[] copy = m.clone();
+                Arrays.sort(copy);
+                sorted.put(e.getKey(), copy);
+            }
+        }
+        Map<Long, long[]> pub = sorted.isEmpty() ? Map.of() : Map.copyOf(sorted);
+        wearTagMembersCache = pub;
+        return pub;
+    }
+
+    private static long wearItemHash(net.minecraft.world.item.Item item) {
+        if (item == null) {
+            return 0L;
+        }
+        Long cached = WEAR_ITEM_HASH_CACHE.get(item);
+        if (cached != null) {
+            return cached.longValue();
+        }
+        Identifier key = BuiltInRegistries.ITEM.getKey(item);
+        if (key == null) {
+            return 0L;
+        }
+        long h = Xxh64.hash(key.toString());
+        if (h != 0L && WEAR_ITEM_HASH_CACHE.size() < MAX_WEAR_ITEM_HASH_CACHE) {
+            WEAR_ITEM_HASH_CACHE.putIfAbsent(item, Long.valueOf(h));
+        }
+        return h;
+    }
+
+    /**
+     * Computes the effective wear scale for {@code (uuid, itemHash)} using {@code sortedTagMembers}
+     * (when {@code null}, lazily reads {@link #currentWearTagMembers()} only if a non-wildcard,
+     * non-exact-item rule is present). Within each slot: specific item beats tag (minimum across
+     * multiple matching tags in the same slot) beats wildcard {@code 0}. Multiplied across slots
+     * and clamped to {@code 0.0..=10000.0}.
+     */
+    static float effectiveWearScaleFor(UUID uuid, long itemHash, Map<Long, long[]> sortedTagMembers) {
+        if (!hasAnyWearScale || uuid == null) {
+            return 1.0f;
+        }
+        WearSlotRules[] slots = wearSnapshot.get(uuid);
+        if (slots == null) {
+            return 1.0f;
+        }
+        Map<Long, long[]> tags = sortedTagMembers;
+        double prod = 1.0;
+        for (int si = 0; si < slots.length; si++) {
+            WearSlotRules sr = slots[si];
+            long[] keys = sr.keys();
+            float[] scales = sr.scales();
+            boolean matchedExact = false;
+            float slotScale = 1.0f;
+            if (itemHash != 0L && keys.length > 0) {
+                for (int ki = 0; ki < keys.length; ki++) {
+                    if (keys[ki] == itemHash) {
+                        slotScale = scales[ki];
+                        matchedExact = true;
+                        break;
+                    }
+                }
+                if (!matchedExact) {
+                    if (tags == null) {
+                        tags = currentWearTagMembers();
+                    }
+                    if (!tags.isEmpty()) {
+                        boolean matchedTag = false;
+                        float minTag = Float.POSITIVE_INFINITY;
+                        for (int ki = 0; ki < keys.length; ki++) {
+                            long[] members = tags.get(Long.valueOf(keys[ki]));
+                            if (members != null && Arrays.binarySearch(members, itemHash) >= 0) {
+                                matchedTag = true;
+                                if (scales[ki] < minTag) {
+                                    minTag = scales[ki];
+                                }
+                            }
+                        }
+                        if (matchedTag) {
+                            slotScale = minTag;
+                            matchedExact = true;
+                        }
+                    }
+                }
+            }
+            if (!matchedExact && sr.hasWildcard()) {
+                slotScale = sr.wildcardScale();
+            }
+            if (slotScale == 0.0f) {
+                return 0.0f;
+            }
+            if (slotScale != 1.0f) {
+                prod *= (double) slotScale;
+                if (prod > 1.0e300) {
+                    prod = 1.0e300;
+                }
+            }
+        }
+        if (prod < 0.0 || Double.isNaN(prod)) {
+            return 0.0f;
+        }
+        if (prod > ServerPolicyCodec.PLAYER_WEAR_SCALE_MAX_EFFECTIVE) {
+            return ServerPolicyCodec.PLAYER_WEAR_SCALE_MAX_EFFECTIVE;
+        }
+        return (float) prod;
+    }
+
+    /** Stochastically rounds {@code amount * scale} as {@code floor(d) + (rand01 < frac ? 1 : 0)}. */
+    static int roundScaledWear(int amount, float scale, double rand01) {
+        if (amount <= 0 || scale == 1.0f) {
+            return amount;
+        }
+        if (scale <= 0.0f || !Float.isFinite(scale)) {
+            return 0;
+        }
+        double d = (double) amount * (double) scale;
+        if (d <= 0.0) {
+            return 0;
+        }
+        if (d >= Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        double fl = Math.floor(d);
+        double frac = d - fl;
+        long res = (long) fl + (frac > 0.0 && rand01 < frac ? 1L : 0L);
+        return res >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) res;
+    }
+
+    /**
+     * Scales positive durability wear on {@code stack} for {@code player} in
+     * {@code ItemStack.processDurabilityChange}. Single {@code volatile boolean} read when idle.
+     */
+    public static int scaleItemWear(int amount, net.minecraft.world.item.ItemStack stack, ServerPlayer player) {
+        if (!hasAnyWearScale || amount <= 0 || player == null || stack == null || stack.isEmpty()) {
+            return amount;
+        }
+        UUID uuid = player.getUUID();
+        if (!wearSnapshot.containsKey(uuid)) {
+            return amount;
+        }
+        long itemHash = wearItemHash(stack.getItem());
+        float scale = effectiveWearScaleFor(uuid, itemHash, null);
+        if (scale == 1.0f) {
+            return amount;
+        }
+        if (scale <= 0.0f) {
+            return 0;
+        }
+        double d = (double) amount * (double) scale;
+        if (d >= Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        double fl = Math.floor(d);
+        double frac = d - fl;
+        if (frac <= 0.0) {
+            return (int) fl;
+        }
+        double r = player.getRandom().nextDouble();
+        long res = (long) fl + (r < frac ? 1L : 0L);
+        return res >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) res;
+    }
+
+    // =========================================================================
     // #1585: server-side per-(ownerSlot, key) boss bars (ServerBossEvent)
     // =========================================================================
 
@@ -2187,6 +2529,7 @@ public final class Mc264ServerPolicy {
     /** Clamps online players back to vanilla {@code 20} and clears food/hunger overrides before server stop saves. */
     static void onBeforeServerStop(Mc264Adapter ad, MinecraftServer srv) {
         clearAllGameEvents();
+        clearAllWearScales();
         clearBossBarsOnStop(srv);
         Map<UUID, Integer> hadFoodMax;
         synchronized (FOOD_LOCK) {
@@ -2274,6 +2617,23 @@ public final class Mc264ServerPolicy {
             }
         }
         GE_RINGS.remove(Integer.valueOf(slot));
+        synchronized (WEAR_LOCK) {
+            if (!WEAR_RULES_BY_PLAYER.isEmpty()) {
+                Integer wSlot = Integer.valueOf(slot);
+                boolean dirty = false;
+                Iterator<Map.Entry<UUID, Map<Integer, Map<Long, Float>>>> it = WEAR_RULES_BY_PLAYER.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map<Integer, Map<Long, Float>> bySlot = it.next().getValue();
+                    Map<Long, Float> removed = bySlot.remove(wSlot);
+                    if (removed != null) {
+                        wearRuleCountGlobal -= removed.size();
+                        dirty = true;
+                        if (bySlot.isEmpty()) it.remove();
+                    }
+                }
+                if (dirty) publishWearSnapshotLocked();
+            }
+        }
         java.util.List<net.minecraft.server.level.ServerBossEvent> removedBars = null;
         if (hasAnyBossBar) {
             synchronized (BOSS_BAR_LOCK) {
@@ -2418,6 +2778,15 @@ public final class Mc264ServerPolicy {
             if (HUNGER_RULES_BY_PLAYER.remove(uuid) != null) { publishHungerRulesSnapshotLocked(); }
             if (EXHAUSTION_SCALE_BY_PLAYER.remove(uuid) != null) { publishExhaustionScaleSnapshotLocked(); }
         }
+        synchronized (WEAR_LOCK) {
+            Map<Integer, Map<Long, Float>> removed = WEAR_RULES_BY_PLAYER.remove(uuid);
+            if (removed != null) {
+                for (Map<Long, Float> r : removed.values()) {
+                    wearRuleCountGlobal -= r.size();
+                }
+                publishWearSnapshotLocked();
+            }
+        }
     }
 
     /** Clears all server runtime policies (world load, server stop, uninstall). */
@@ -2455,6 +2824,7 @@ public final class Mc264ServerPolicy {
             hasAnyBossBar = false;
         }
         clearAllGameEvents();
+        clearAllWearScales();
         synchronized (FOOD_LOCK) {
             FOOD_MAX_BY_PLAYER.clear();
             HUNGER_RULES_BY_PLAYER.clear();

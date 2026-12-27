@@ -489,6 +489,23 @@ public final class ServerPolicyCodec {
     /** Maximum maps created per server tick via {@link #SYNC_OP_MAP_CREATE_IMAGE}. */
     public static final int MAP_CREATE_IMAGE_MAX_PER_TICK = 64;
 
+    /** {@code WorldWrite.player_set_wear_scale}: {@code slot:u32@0, player_id:u32@4, items:u64@8, scale:f32@16 -> ok:u8}. */
+    public static final int SYNC_OP_PLAYER_SET_WEAR_SCALE = 927;
+    /** Host-call request byte size for {@link #SYNC_OP_PLAYER_SET_WEAR_SCALE}. */
+    public static final int PLAYER_WEAR_SCALE_HC_REQ_BYTES = 20;
+    /** Maximum per-rule scale accepted by {@link #SYNC_OP_PLAYER_SET_WEAR_SCALE} ({@code 0.0..=100.0}; {@code 1.0} removes). */
+    public static final float PLAYER_WEAR_SCALE_MAX = 100.0f;
+    /** Maximum multiplied effective wear scale across all active mod slots. */
+    public static final float PLAYER_WEAR_SCALE_MAX_EFFECTIVE = 10_000.0f;
+    /** Maximum active wear-scale rules per {@code (ownerSlot, player)}. */
+    public static final int PLAYER_WEAR_SCALE_MAX_PER_SLOT_PLAYER = 16;
+    /** Maximum active wear-scale rules globally across all slots and players. */
+    public static final int PLAYER_WEAR_SCALE_MAX_GLOBAL = 2048;
+    /** Returns {@code true} when {@code scale} is finite and in {@code 0.0..=100.0}. */
+    public static boolean isValidWearScale(float scale) {
+        return Float.isFinite(scale) && scale >= 0.0f && scale <= PLAYER_WEAR_SCALE_MAX;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

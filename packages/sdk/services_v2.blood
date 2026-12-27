@@ -7354,6 +7354,15 @@ pub shareable service WorldWrite {
     /// disable/quarantine/unload, pack swap, player leave, world load, server stop, and uninstall.
     /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn player_set_exhaustion_scale(player_id: u32, scale: f32) -> bool
+    /// Scales positive item durability loss in `ItemStack.processDurabilityChange` for `player_id`.
+    /// `items` is `0` for all items, or `xxh64("ns:path", 0)` of an item ID or item tag (refreshed
+    /// on tag reload). `scale` is finite `0.0..=100.0` (`0.0` stops wear, `1.0` removes the rule).
+    /// Capped at `16` rules per `(slot, player)` and `2048` globally. Within each slot, a specific
+    /// item beats matching tags (minimum scale if several match), which beat `0`; scales multiply
+    /// across slots (clamped to `0.0..=10000.0`) and fractional wear rounds stochastically like
+    /// Unbreaking. Cleared on player leave, slot clear, pack swap, world load, server stop, and
+    /// uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn player_set_wear_scale(player_id: u32, items: u64, scale: f32) -> bool
     /// Heals `player_id` by `amount` (`>= 0.0`, clamped to `max_health`) via `LivingEntity.heal`. Server-only.
     fn player_heal(player_id: u32, amount: f32) -> bool
     /// Sets `player_id`'s health to `health` (`>= 0.0`, clamped to `max_health`) via `LivingEntity.setHealth`. Server-only.

@@ -11044,6 +11044,14 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_player_exhaustion_scale_req(mut req, player_id, scale) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_EXHAUSTION_SCALE, req)
     }
+    fn player_set_wear_scale(player_id: u32, items: u64, scale: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 || !player_wear_scale_valid(scale) {
+            return false
+        }
+        let req: [u8; 16] = [0u8; 16]
+        if !encode_player_wear_scale_req(mut req, player_id, items, scale) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_WEAR_SCALE, req)
+    }
     fn player_heal(player_id: u32, amount: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         let req: [u8; 8] = [0u8; 8]

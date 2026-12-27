@@ -20409,7 +20409,11 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-911.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xA44720AA6992656BL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1634: prior 911-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 265, "i1634: at least 265 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-912.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x1B66C04BB6684E84L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1631: prior 912-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 266, "i1631: at least 266 compatible ABI v4 hashes");
+        checkEq(927, ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE, "i1631: sync op");
         checkEq(926, ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE, "i1640: SYNC_OP_MAP_CREATE_IMAGE == 926");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE), "i1640: 926 in range");
         checkEq(128, ServerPolicyCodec.MAP_IMAGE_SIDE, "i1640: side == 128");

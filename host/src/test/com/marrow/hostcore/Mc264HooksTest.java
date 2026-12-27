@@ -10469,6 +10469,10 @@ public final class Mc264HooksTest {
             "i1485: Player.canEat hooks playerNeedsFood");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, true).stream().anyMatch(h -> "addScaledExhaustion".equals(h.targetName())),
             "i1630: Player.causeFoodExhaustion hooks addScaledExhaustion");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ITEM_STACK, true).stream().anyMatch(h ->
+                "filterDurabilityChange".equals(h.targetName())
+                && "(ILnet/minecraft/world/item/ItemStack;Lnet/minecraft/server/level/ServerPlayer;)I".equals(h.targetDesc())),
+            "i1631: ItemStack.processDurabilityChange passes ServerPlayer to filterDurabilityChange");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TADPOLE, true), "server targets Tadpole");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TADPOLE, false, false, false), "base client targets Tadpole");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ARMADILLO, true), "server targets Armadillo");

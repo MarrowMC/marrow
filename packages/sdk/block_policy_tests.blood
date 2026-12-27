@@ -1175,3 +1175,64 @@ test "issue_1640_map_create_image_codec_and_simhost" {
         assert WorldWrite.map_create_image(0i32, px.view_of()) == -1i32
     }
 }
+
+test "issue_1631_player_wear_scale_codec_and_simhost" {
+    let nan_f: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let buf: [u8; 16] = [0u8; 16]
+    assert !encode_player_wear_scale_req(mut buf, 0u32, 0u64, 0.5f32)
+    assert !encode_player_wear_scale_req(mut buf, 7u32, 0u64, nan_f)
+    assert !encode_player_wear_scale_req(mut buf, 7u32, 0u64, 100.5f32)
+    assert encode_player_wear_scale_req(mut buf, 7u32, 0xCAFEu64, -0.0f32)
+    let .Some((dp, di, ds)) = decode_player_wear_scale_req(buf) else { assert false; return }
+    assert dp == 7u32 && di == 0xCAFEu64 && ds.to_bits() == 0u32
+    assert decode_player_wear_scale_req(buf[0u64..15u64]).is_none()
+
+    assert sim_round_scaled_wear(10i32, 0.0f32, 0.0f64) == 0i32
+    assert sim_round_scaled_wear(10i32, 0.25f32, 0.49f64) == 3i32
+    assert sim_round_scaled_wear(10i32, 0.25f32, 0.5f64) == 2i32
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pid: u32 = 7u32
+    let _pe: ai.EntityId = sim_add_player(s, pid, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let gold_pick: u64 = 1001u64
+    let tag_gold: u64 = 2001u64
+    let tag_picks: u64 = 2002u64
+    let both_tags: [u64; 2] = [tag_gold, tag_picks]
+    let no_tags: [u64; 0] = []
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_wear_scale(pid, 0u64, 0.8f32)
+        assert WorldWrite.player_set_wear_scale(pid, tag_picks, 0.5f32)
+        assert WorldWrite.player_set_wear_scale(pid, tag_gold, 0.25f32)
+        assert WorldWrite.player_set_wear_scale(pid, gold_pick, 2.0f32)
+    }
+    assert sim_player_wear_scale(s, pid, gold_pick, both_tags) == 2.0f32
+    assert sim_player_wear_scale(s, pid, 9999u64, no_tags) == 0.8f32
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_wear_scale(pid, gold_pick, 1.0f32)
+    }
+    assert sim_player_wear_scale(s, pid, gold_pick, both_tags) == 0.25f32
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_wear_scale(pid, 0u64, 0.5f32)
+    }
+    assert sim_player_wear_scale(s, pid, gold_pick, both_tags) == 0.125f32
+
+    // Per-(slot, player) cap = 16.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
+    provide { SimHost(s) } {
+        let i: u64 = 1u64
+        while i <= 16u64 {
+            assert WorldWrite.player_set_wear_scale(pid, 5000u64 + i, 0.5f32)
+            i += 1u64
+        }
+        assert !WorldWrite.player_set_wear_scale(pid, 5099u64, 0.5f32)
+        assert WorldWrite.player_set_wear_scale(pid, 5001u64, 0.25f32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 3u32) == 16u32
+    })
+}

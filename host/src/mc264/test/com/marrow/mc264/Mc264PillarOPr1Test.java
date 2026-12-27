@@ -1100,6 +1100,111 @@ public final class Mc264PillarOPr1Test {
         return b;
     }
 
+    private static void testIssue1631PlayerWearScale() {
+        Mc264ServerPolicy.reset();
+        try {
+            check(ServerPolicyCodec.isValidWearScale(0.0f), "i1631: 0.0 valid");
+            check(ServerPolicyCodec.isValidWearScale(100.0f), "i1631: 100.0 valid");
+            check(!ServerPolicyCodec.isValidWearScale(-0.1f), "i1631: neg invalid");
+            check(!ServerPolicyCodec.isValidWearScale(100.1f), "i1631: >100 invalid");
+            check(!ServerPolicyCodec.isValidWearScale(Float.NaN), "i1631: NaN invalid");
+            check(!ServerPolicyCodec.isValidWearScale(Float.POSITIVE_INFINITY), "i1631: Inf invalid");
+
+            // Wire validation.
+            byte[] req = new byte[20];
+            byte[] out = new byte[1];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE, req, 19, out, 1),
+                "i1631: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE, req, 20, out, 0),
+                "i1631: small out");
+            HostCallCodec.putLe32(req, 0, 1);
+            HostCallCodec.putLe32(req, 4, 7);
+            HostCallCodec.putLe64(req, 8, 0L);
+            HostCallCodec.putLe32(req, 16, Float.floatToRawIntBits(Float.NaN));
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE, req, 20, out, 1),
+                "i1631: NaN req");
+            HostCallCodec.putLe32(req, 16, Float.floatToRawIntBits(0.5f));
+            out[0] = 9;
+            checkEq(1,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE, req, 20, out, 1),
+                "i1631: null adapter ok=0");
+            checkEq(0, out[0], "i1631: null adapter out=0");
+
+            // Precedence: specific item > min matching tag > wildcard 0, multiplied across slots.
+            java.util.UUID u1 = new java.util.UUID(1631L, 1L);
+            long goldPick = 1001L;
+            long goldAxe = 1002L;
+            long ironPick = 1003L;
+            long tagGold = 2001L;
+            long tagPicks = 2002L;
+            java.util.Map<Long, long[]> tags = java.util.Map.of(
+                Long.valueOf(tagGold), new long[] { goldPick, goldAxe },
+                Long.valueOf(tagPicks), new long[] { goldPick, ironPick }
+            );
+            check(Mc264ServerPolicy.setPlayerWearScale(u1, 1, 0L, 0.8f), "i1631: slot1 wildcard");
+            check(Mc264ServerPolicy.setPlayerWearScale(u1, 1, tagPicks, 0.5f), "i1631: slot1 tagPicks");
+            check(Mc264ServerPolicy.setPlayerWearScale(u1, 1, tagGold, 0.25f), "i1631: slot1 tagGold");
+            check(Mc264ServerPolicy.setPlayerWearScale(u1, 1, goldPick, 2.0f), "i1631: slot1 exact goldPick");
+            check(Mc264ServerPolicy.effectiveWearScaleFor(u1, goldPick, tags) == 2.0f, "i1631: exact beats tag");
+            check(Mc264ServerPolicy.effectiveWearScaleFor(u1, goldAxe, tags) == 0.25f, "i1631: tag beats wildcard");
+            check(Mc264ServerPolicy.effectiveWearScaleFor(u1, ironPick, tags) == 0.5f, "i1631: tagPicks");
+            check(Mc264ServerPolicy.effectiveWearScaleFor(u1, 9999L, tags) == 0.8f, "i1631: wildcard");
+
+            // Remove exact -> min of matching tags (0.25 vs 0.5) = 0.25.
+            check(Mc264ServerPolicy.setPlayerWearScale(u1, 1, goldPick, 1.0f), "i1631: remove exact");
+            check(Mc264ServerPolicy.effectiveWearScaleFor(u1, goldPick, tags) == 0.25f, "i1631: min matching tag");
+
+            // Multi-slot multiply & 0.0 stops wear.
+            check(Mc264ServerPolicy.setPlayerWearScale(u1, 2, 0L, 0.5f), "i1631: slot2 wildcard");
+            check(Mc264ServerPolicy.effectiveWearScaleFor(u1, goldPick, tags) == 0.125f, "i1631: 0.25*0.5");
+            check(Mc264ServerPolicy.setPlayerWearScale(u1, 3, goldPick, 0.0f), "i1631: slot3 0.0");
+            check(Mc264ServerPolicy.effectiveWearScaleFor(u1, goldPick, tags) == 0.0f, "i1631: 0.0 stops wear");
+
+            // Stochastic rounding.
+            checkEq(0, Mc264ServerPolicy.roundScaledWear(10, 0.0f, 0.0), "i1631: round 0");
+            checkEq(2, Mc264ServerPolicy.roundScaledWear(10, 0.25f, 0.5), "i1631: round 2.5 down at 0.5");
+            checkEq(3, Mc264ServerPolicy.roundScaledWear(10, 0.25f, 0.49), "i1631: round 2.5 up at 0.49");
+            checkEq(1, Mc264ServerPolicy.roundScaledWear(1, 0.5f, 0.1), "i1631: round 0.5 up");
+            checkEq(0, Mc264ServerPolicy.roundScaledWear(1, 0.5f, 0.9), "i1631: round 0.5 down");
+            checkEq(Integer.MAX_VALUE, Mc264ServerPolicy.roundScaledWear(Integer.MAX_VALUE, 100.0f, 0.0), "i1631: clamp max");
+
+            // Lifecycle: clearSlot & onPlayerLeave keep global count exact.
+            checkEq(5, Mc264ServerPolicy.wearRuleCount(), "i1631: count 5");
+            Mc264ServerPolicy.clearSlot(3);
+            checkEq(4, Mc264ServerPolicy.wearRuleCount(), "i1631: count 4 after clearSlot");
+            Mc264ServerPolicy.onPlayerLeave(u1);
+            checkEq(0, Mc264ServerPolicy.wearRuleCount(), "i1631: count 0 after leave");
+
+            // Per-(slot, player) cap = 16 (update at cap still allowed).
+            for (int i = 1; i <= 16; i++) {
+                check(Mc264ServerPolicy.setPlayerWearScale(u1, 0, 5000L + i, 0.5f), "i1631: cap fill " + i);
+            }
+            check(!Mc264ServerPolicy.setPlayerWearScale(u1, 0, 5099L, 0.5f), "i1631: 17th rejected");
+            check(Mc264ServerPolicy.setPlayerWearScale(u1, 0, 5001L, 0.25f), "i1631: update at cap ok");
+            check(Mc264ServerPolicy.setPlayerWearScale(u1, 0, 5099L, 1.0f), "i1631: remove missing at cap ok");
+
+            // Global cap = 2048 (128 players * 16 rules).
+            Mc264ServerPolicy.onBeforeServerStop(null, null);
+            checkEq(0, Mc264ServerPolicy.wearRuleCount(), "i1631: stop clears");
+            for (int p = 0; p < 128; p++) {
+                java.util.UUID up = new java.util.UUID(16310L, p);
+                for (int r = 0; r < 16; r++) {
+                    if (!Mc264ServerPolicy.setPlayerWearScale(up, 0, 100L + r, 0.5f)) {
+                        check(false, "i1631: global fill failed at " + p + "," + r);
+                    }
+                }
+            }
+            checkEq(2048, Mc264ServerPolicy.wearRuleCount(), "i1631: global 2048");
+            check(!Mc264ServerPolicy.setPlayerWearScale(new java.util.UUID(16310L, 999L), 0, 1L, 0.5f), "i1631: 2049th rejected");
+            Mc264ServerPolicy.onTagsUpdated();
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1630PlayerExhaustionScale() {
         Mc264ServerPolicy.reset();
         try {
@@ -3568,6 +3673,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1585BossBars();
         testIssue1588GameEvents();
         testIssue1630PlayerExhaustionScale();
+        testIssue1631PlayerWearScale();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

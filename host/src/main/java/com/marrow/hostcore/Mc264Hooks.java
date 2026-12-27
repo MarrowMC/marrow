@@ -1479,8 +1479,8 @@ public final class Mc264Hooks {
                 "processDurabilityChange",
                 "(ILnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;)I",
                 ENTITY_TRAITS, "filterDurabilityChange",
-                "(ILnet/minecraft/world/item/ItemStack;)I",
-                Arg.THIS),
+                "(ILnet/minecraft/world/item/ItemStack;Lnet/minecraft/server/level/ServerPlayer;)I",
+                Arg.THIS, Arg.aload(3)),
             Hook.afterInvoke(
                 "applyDamage",
                 "(ILnet/minecraft/server/level/ServerPlayer;Ljava/util/function/Consumer;)V",

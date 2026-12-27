@@ -302,6 +302,8 @@ pub struct SimBlockPolicyState {
     pub hunger_rules_off: Vec<SimPlayerHungerRules>
     /// Active per-slot `WorldWrite.player_set_exhaustion_scale` multipliers.
     pub exhaustion_scales: Vec<SimPlayerExhaustionScale>
+    /// Active per-slot `WorldWrite.player_set_wear_scale` rules.
+    pub wear_scales: Vec<SimPlayerWearScale>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
@@ -626,6 +628,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         food_max_overrides: Vec.new<SimPlayerFoodMax>(),
         hunger_rules_off: Vec.new<SimPlayerHungerRules>(),
         exhaustion_scales: Vec.new<SimPlayerExhaustionScale>(),
+        wear_scales: Vec.new<SimPlayerWearScale>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
         map_images: Vec.new<SimMapImage>(),
@@ -1086,6 +1089,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.exhaustion_scales.len() {
         if st.exhaustion_scales[i].owner_slot == slot {
             let _rm = st.exhaustion_scales.swap_remove(i) ?? SimPlayerExhaustionScale { owner_slot: 0u32, player_id: 0u32, scale: 1.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.wear_scales.len() {
+        if st.wear_scales[i].owner_slot == slot {
+            let _rm = st.wear_scales.swap_remove(i) ?? SimPlayerWearScale { owner_slot: 0u32, player_id: 0u32, items: 0u64, scale: 1.0f32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -3983,5 +3995,209 @@ pub fn sim_map_image_color(
             i += 1u64
         }
         .None
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.player_set_wear_scale` (`16` bytes: `player_id:u32, items:u64, scale:f32`).
+pub const PLAYER_WEAR_SCALE_REQ_BYTES: u64 = 16u64
+/// Maximum per-rule scale accepted by `WorldWrite.player_set_wear_scale` (`0.0..=100.0`; `1.0` removes).
+pub const PLAYER_WEAR_SCALE_MAX: f32 = 100.0f32
+/// Maximum multiplied effective wear scale across all active mod slots.
+pub const PLAYER_WEAR_SCALE_MAX_EFFECTIVE: f32 = 10_000.0f32
+/// Maximum active `WorldWrite.player_set_wear_scale` rules per `(owner_slot, player_id)`.
+pub const PLAYER_WEAR_SCALE_MAX_PER_SLOT_PLAYER: u64 = 16u64
+/// Maximum active `WorldWrite.player_set_wear_scale` rules globally across all slots and players.
+pub const PLAYER_WEAR_SCALE_MAX_GLOBAL: u64 = 2048u64
+
+/// Recorded per-slot `WorldWrite.player_set_wear_scale` rule in `SimHost`.
+@derive(Copy)
+pub struct SimPlayerWearScale {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Target player ID.
+    pub player_id: u32
+    /// `0` for all items, or `xxh64("ns:path", 0)` of an item ID or item tag.
+    pub items: u64
+    /// Wear multiplier (`0.0..=100.0`, excluding `1.0`).
+    pub scale: f32
+}
+
+/// Returns `true` when `scale` is finite and in `0.0..=100.0`.
+@budget(max_heap_allocs: 0)
+pub fn player_wear_scale_valid(scale: f32) -> bool {
+    std.f32.is_finite(scale) && scale >= 0.0f32 && scale <= PLAYER_WEAR_SCALE_MAX
+}
+
+/// Encodes a 16-byte little-endian `WorldWrite.player_set_wear_scale` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_wear_scale_req(mut out: [u8], player_id: u32, items: u64, scale: f32) -> bool {
+    if out.len() < PLAYER_WEAR_SCALE_REQ_BYTES || player_id == 0u32 || !player_wear_scale_valid(scale) {
+        return false
+    }
+    let norm: f32 = if scale == 0.0f32 { 0.0f32 } else { scale }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_u64_le(mut out, 4u64, items)
+    wire.put_u32_le(mut out, 12u64, norm.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 16-byte `WorldWrite.player_set_wear_scale` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_wear_scale_req(raw: [u8]) -> Option<(u32, u64, f32)> {
+    if raw.len() != PLAYER_WEAR_SCALE_REQ_BYTES { return .None }
+    let player_id: u32 = wire.get_u32_le(raw, 0u64)
+    let items: u64 = wire.get_u64_le(raw, 4u64)
+    let scale: f32 = std.f32.from_bits(wire.get_u32_le(raw, 12u64))
+    if player_id == 0u32 || !player_wear_scale_valid(scale) { return .None }
+    let norm: f32 = if scale == 0.0f32 { 0.0f32 } else { scale }
+    .Some((player_id, items, norm))
+}
+
+/// Stochastically rounds `amount * scale` as `floor(d) + (rand01 < frac ? 1 : 0)`, matching the live host.
+@budget(max_heap_allocs: 0)
+pub fn sim_round_scaled_wear(amount: i32, scale: f32, rand01: f64) -> i32 {
+    if amount <= 0i32 || scale == 1.0f32 { return amount }
+    if scale <= 0.0f32 || !std.f32.is_finite(scale) { return 0i32 }
+    let d: f64 = amount.to_f64() * scale.to_f64()
+    if d <= 0.0f64 { return 0i32 }
+    let max_i: f64 = std.i32.MAX.to_f64()
+    if d >= max_i { return std.i32.MAX }
+    let fl: f64 = std.f64.floor(d)
+    let frac: f64 = d - fl
+    let base: i64 = fl.to_i64()
+    let res: i64 = if frac > 0.0f64 && rand01 < frac { base + 1i64 } else { base }
+    if res >= std.i32.MAX.to_i64() { std.i32.MAX } else { res.to_i32() }
+}
+
+/// Applies `WorldWrite.player_set_wear_scale` on a locked `SimState` (`1.0` removes the rule).
+pub fn sim_player_set_wear_scale_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    player_id: u32,
+    items: u64,
+    scale: f32,
+) -> bool {
+    if player_id == 0u32 || owner_slot >= CHUNK_TICKET_MAX_SLOTS || !player_wear_scale_valid(scale) {
+        return false
+    }
+    if find_player_idx(st, player_id).is_none() { return false }
+    let norm: f32 = if scale == 0.0f32 { 0.0f32 } else { scale }
+    let sp_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.block_policy.wear_scales.len() {
+        let cur: SimPlayerWearScale = st.block_policy.wear_scales[i]
+        if cur.owner_slot == owner_slot && cur.player_id == player_id {
+            if cur.items == items {
+                if norm == 1.0f32 {
+                    let _rm = st.block_policy.wear_scales.swap_remove(i) ?? cur
+                } else {
+                    st.block_policy.wear_scales[i] = SimPlayerWearScale { owner_slot, player_id, items, scale: norm }
+                }
+                return true
+            }
+            sp_count += 1u64
+        }
+        i += 1u64
+    }
+    if norm == 1.0f32 { return true }
+    if sp_count >= PLAYER_WEAR_SCALE_MAX_PER_SLOT_PLAYER
+        || st.block_policy.wear_scales.len() >= PLAYER_WEAR_SCALE_MAX_GLOBAL
+    {
+        return false
+    }
+    st.block_policy.wear_scales.push(SimPlayerWearScale { owner_slot, player_id, items, scale: norm })
+    true
+}
+
+/// Computes the effective wear scale for `(player_id, item_hash)` given `item_tags` on a locked `SimBlockPolicyState`.
+/// Within each slot, a specific item beats matching tags (minimum scale across multiple matching tags), which beat `0`.
+/// Results multiply across active slots and clamp to `0.0..=10000.0`.
+@budget(max_heap_allocs: 0)
+pub fn sim_player_wear_scale_locked(
+    st: SimBlockPolicyState,
+    player_id: u32,
+    item_hash: u64,
+    item_tags: [u64],
+) -> f32 {
+    let prod: f64 = 1.0f64
+    let i: u64 = 0u64
+    while i < st.wear_scales.len() {
+        let e: SimPlayerWearScale = st.wear_scales[i]
+        if e.player_id == player_id {
+            // Skip slots already evaluated at an earlier index.
+            let seen: bool = false
+            let k: u64 = 0u64
+            while k < i {
+                let prev: SimPlayerWearScale = st.wear_scales[k]
+                if prev.player_id == player_id && prev.owner_slot == e.owner_slot {
+                    seen = true
+                    break
+                }
+                k += 1u64
+            }
+            if !seen {
+                let slot: u32 = e.owner_slot
+                let has_exact: bool = false
+                let exact_s: f32 = 1.0f32
+                let has_tag: bool = false
+                let min_tag: f32 = PLAYER_WEAR_SCALE_MAX
+                let has_wild: bool = false
+                let wild_s: f32 = 1.0f32
+                let j: u64 = i
+                while j < st.wear_scales.len() {
+                    let r: SimPlayerWearScale = st.wear_scales[j]
+                    if r.player_id == player_id && r.owner_slot == slot {
+                        if r.items == 0u64 {
+                            has_wild = true
+                            wild_s = r.scale
+                        } else if item_hash != 0u64 && r.items == item_hash {
+                            has_exact = true
+                            exact_s = r.scale
+                            break
+                        } else {
+                            let ti: u64 = 0u64
+                            while ti < item_tags.len() {
+                                if item_tags[ti] == r.items {
+                                    if !has_tag || r.scale < min_tag {
+                                        min_tag = r.scale
+                                        has_tag = true
+                                    }
+                                    break
+                                }
+                                ti += 1u64
+                            }
+                        }
+                    }
+                    j += 1u64
+                }
+                let slot_s: f32 = if has_exact { exact_s } else if has_tag { min_tag } else if has_wild { wild_s } else { 1.0f32 }
+                if slot_s == 0.0f32 { return 0.0f32 }
+                if slot_s != 1.0f32 {
+                    prod = prod * slot_s.to_f64()
+                    if prod > 1.0e300f64 { prod = 1.0e300f64 }
+                }
+            }
+        }
+        i += 1u64
+    }
+    let cap: f64 = PLAYER_WEAR_SCALE_MAX_EFFECTIVE.to_f64()
+    if prod < 0.0f64 || !std.f64.is_finite(prod) {
+        0.0f32
+    } else if prod > cap {
+        PLAYER_WEAR_SCALE_MAX_EFFECTIVE
+    } else {
+        prod.to_f32()
+    }
+}
+
+/// Returns the effective wear scale for `(player_id, item_hash)` given `item_tags` on `SimHost` (`1.0` when unset).
+pub fn sim_player_wear_scale(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+    item_hash: u64,
+    item_tags: [u64],
+) -> f32 {
+    std.sync.Shared.with_mutex<SimState, f32>(s, |mut st: SimState| -> f32 {
+        sim_player_wear_scale_locked(st.block_policy, player_id, item_hash, item_tags)
     })
 }

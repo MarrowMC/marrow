@@ -936,7 +936,16 @@ public final class Mc264EntityTraits {
         return Math.max(1, Math.round(orig / mult));
     }
 
-    /** {@code ItemStack.processDurabilityChange} tailFilterReturn clamping indestructible items at 1 HP remaining. */
+    /**
+     * {@code ItemStack.processDurabilityChange} tailFilterReturn applying per-player
+     * {@code player_set_wear_scale} rules before clamping indestructible items at 1 HP remaining.
+     */
+    public static int filterDurabilityChange(int amount, ItemStack stack, net.minecraft.server.level.ServerPlayer player) {
+        int scaled = Mc264ServerPolicy.scaleItemWear(amount, stack, player);
+        return filterDurabilityChange(scaled, stack);
+    }
+
+    /** Clamps {@code amount} so {@code indestructible_at_one} items stop at 1 HP remaining. */
     public static int filterDurabilityChange(int amount, ItemStack stack) {
         if (amount <= 0 || indestructibleItemCount == 0 || stack == null || stack.isEmpty()) {
             return amount;
