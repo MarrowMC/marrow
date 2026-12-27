@@ -1281,6 +1281,7 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
         int metaId = ad.internItemStackMeta(stack);
         ItemStack result = stack.finishUsingItem(level, entity);
         ItemStack handBefore = player.getItemInHand(hand);
+        Mc264Adapter.refreshActingPlayer(player);
         BlockPos pos = player.blockPosition();
         rt.dispatchItemUseLifecycle(
             player.getId(),
@@ -1319,6 +1320,9 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
         }
         Mc264Adapter ad = Mc264Adapter.active();
         int metaId = (ad != null && stack != null) ? ad.internItemStackMeta(stack) : ComponentInternBridge.META_ID_EMPTY;
+        if (lifecycleFlag != HostCoreRuntime.EV_FLAG_ITEM_USE_TICK) {
+            Mc264Adapter.refreshActingPlayer(player);
+        }
         InteractionHand hand = player.getUsedItemHand();
         BlockPos pos = player.blockPosition();
         return runtime.dispatchItemUseLifecycle(
@@ -1734,6 +1738,7 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
             sp.getId(), cid, slot.index, kind, act, flags, slot, true
         );
         int evFlag = onMe ? HostCoreRuntime.EV_FLAG_ITEM_STACK_ON_ME : HostCoreRuntime.EV_FLAG_ITEM_STACK_ON_OTHER;
+        Mc264Adapter.refreshActingPlayer(sp);
         boolean cancelled;
         activeStackClick.set(session);
         try {

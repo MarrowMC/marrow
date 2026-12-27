@@ -257,6 +257,7 @@ public final class Mc264BlockOps {
         Identifier blockId = BuiltInRegistries.BLOCK.getKey(state.getBlock());
         long blockHash = blockId != null ? Xxh64.hash(blockId.toString()) : 0L;
         int handOrdinal = hand.ordinal();
+        Mc264Adapter.refreshActingPlayer(player);
         HostCoreRuntime.EventHitSnapshot prevHit = stageHit(rt, pos, hit);
         boolean handled;
         try {
@@ -382,6 +383,7 @@ public final class Mc264BlockOps {
         int flags = player.isCreative() ? WorldEventGate.EV_FLAG_CREATIVE : 0;
         boolean sneaking = player.isCrouching() || player.isShiftKeyDown();
         ItemStack held = player.getMainHandItem();
+        Mc264Adapter.refreshActingPlayer(player);
 
         HostCoreRuntime.EventHitSnapshot prevHit = stageHit(rt, pos, hitLoc, inside);
         int rc;

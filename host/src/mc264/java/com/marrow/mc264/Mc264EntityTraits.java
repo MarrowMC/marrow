@@ -1202,6 +1202,14 @@ public final class Mc264EntityTraits {
             }
             flags = Mc264Adapter.combatFlagsFor(source, attacker);
         }
+        if (rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_LIVING_DAMAGED)) {
+            if (victim instanceof ServerPlayer vsp) {
+                Mc264Adapter.refreshActingPlayer(vsp);
+            }
+            if (attacker instanceof ServerPlayer asp && asp != victim) {
+                Mc264Adapter.refreshActingPlayer(asp);
+            }
+        }
         rt.dispatchLivingDamaged(
             Mc264Adapter.dimensionId(level),
             Mc264Adapter.liveEntityId(victim.getId()),

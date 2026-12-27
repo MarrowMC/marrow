@@ -1838,6 +1838,59 @@ public final class Mc264PillarOPr2Test {
         check(useOnCalls.contains("refreshActingPlayer") && !useOnCalls.contains("streamJoinedPlayer"),
             "i855: onBeforeUseItemOn routes through refreshActingPlayer");
 
+        // Issue #1400: server-side player-triggered hooks refresh the acting player before dispatch.
+        List<String> installCalls = invokedNames(adapter, "install");
+        List<String> uninstallCalls = invokedNames(adapter, "uninstall");
+        check(installCalls.contains("setNetC2sSenderRefresher"), "i1400: install registers NetC2sSenderRefresher");
+        check(uninstallCalls.contains("setNetC2sSenderRefresher"), "i1400: uninstall clears NetC2sSenderRefresher");
+        List<String> c2sRefCalls = invokedNames(adapter, "refreshPendingC2sSenders");
+        check(c2sRefCalls.contains("isSameThread") && c2sRefCalls.contains("shouldRefreshActingPlayer")
+                && c2sRefCalls.contains("refreshActingPlayer"),
+            "i1400: refreshPendingC2sSenders checks thread and guard before refreshActingPlayer");
+        for (String[] pair : new String[][] {
+            { "vetoesCommand", "dispatchCommandExec" },
+            { "onEntityInteract", "dispatchEntityInteract" },
+            { "onLivingHurt", "dispatchCombatDamageAmount" },
+            { "onBeforeDestroyBlock", "onBlockEvent" },
+            { "onPlayerDeath", "dispatchPlayerDeath" },
+            { "onPlayerRespawn", "dispatchPlayerRespawn" },
+            { "onPlayerLeave", "dispatchIfActive" },
+        }) {
+            List<String> calls = invokedNames(adapter, pair[0]);
+            int ri = calls.indexOf("refreshActingPlayer");
+            int di = calls.indexOf(pair[1]);
+            check(ri >= 0 && di > ri,
+                "i1400: Mc264Adapter." + pair[0] + " calls refreshActingPlayer before " + pair[1] + ": " + calls);
+        }
+        check(!invokedNames(adapter, "onPlayerDeath").contains("streamJoinedPlayer"),
+            "i1400: onPlayerDeath routes through refreshActingPlayer");
+        check(!invokedNames(adapter, "onPlayerRespawn").contains("streamJoinedPlayer"),
+            "i1400: onPlayerRespawn routes through refreshActingPlayer");
+
+        ClassLoader cl1400 = Mc264PillarOPr2Test.class.getClassLoader();
+        for (String[] spec : new String[][] {
+            { "com/marrow/mc264/Mc264EntityInspect.class", "dispatchDeathEvent", "dispatchServerEvent" },
+            { "com/marrow/mc264/Mc264EntityInspect.class", "dispatchEntityInteract", "dispatchServerEvent" },
+            { "com/marrow/mc264/Mc264BlockLifecycle.class", "handleAfterStartSleepInBed", "dispatchPlayerSleep" },
+            { "com/marrow/mc264/Mc264BlockOps.class", "tryDispatchItemUseFirst", "dispatchItemAction" },
+            { "com/marrow/mc264/Mc264BlockOps.class", "onBeforeBlockBreakAction", "onBlockEvent" },
+            { "com/marrow/mc264/Mc264ItemComponents.class", "onFinishUsingItem", "dispatchItemUseLifecycle" },
+            { "com/marrow/mc264/Mc264ItemComponents.class", "dispatchUseLifecycle", "dispatchItemUseLifecycle" },
+            { "com/marrow/mc264/Mc264XpOrbBridge.class", "onPlayerTouch", "dispatchPinned" },
+            { "com/marrow/mc264/Mc264EntityTraits.class", "onLivingActuallyHurt", "dispatchLivingDamaged" },
+        }) {
+            byte[] cb;
+            try (InputStream in = cl1400.getResourceAsStream(spec[0])) {
+                check(in != null, "i1400: " + spec[0] + " present");
+                cb = in.readAllBytes();
+            }
+            List<String> calls = invokedNames(ClassFile.of().parse(cb), spec[1]);
+            int ri = calls.indexOf("refreshActingPlayer");
+            int di = calls.indexOf(spec[2]);
+            check(ri >= 0 && di > ri,
+                "i1400: " + spec[0] + "." + spec[1] + " calls refreshActingPlayer before " + spec[2] + ": " + calls);
+        }
+
         List<String> streamCalls = invokedNames(adapter, "streamJoinedPlayer");
         int sSynth = streamCalls.indexOf("isSyntheticPlayer");
         int sPub = streamCalls.indexOf("publishEntityMirror");

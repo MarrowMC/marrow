@@ -249,6 +249,7 @@ public final class Mc264XpOrbBridge {
         }
         int flags = (sp.isAlive() ? ServerEventCodec.XP_ORB_FLAG_PLAYER_ALIVE : 0)
             | (sp.isSpectator() ? ServerEventCodec.XP_ORB_FLAG_PLAYER_SPECTATOR : 0);
+        Mc264Adapter.refreshActingPlayer(sp);
         int dim = Mc264Adapter.dimensionId(orb.level());
         int out = ad.xpOrbBridge().dispatchPinned(
             orb, null,

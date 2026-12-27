@@ -493,6 +493,12 @@ public final class Mc264EntityInspect {
         if (len != ServerEventCodec.LIVING_DEATH_EVENT_BYTES) {
             return 0;
         }
+        if (entity instanceof ServerPlayer sp) {
+            Mc264Adapter.refreshActingPlayer(sp);
+        }
+        if (attacker instanceof ServerPlayer asp && asp != entity) {
+            Mc264Adapter.refreshActingPlayer(asp);
+        }
         boolean isDeath = kind == ServerEventCodec.LIVING_DEATH_EV_DEATH;
         boolean hasDeathCtx = isDeath || kind == ServerEventCodec.LIVING_DEATH_EV_TOTEM_CHECK;
         long preHead = isDeath ? runtime.serverCmdHead() : 0L;
@@ -620,6 +626,10 @@ public final class Mc264EntityInspect {
         );
         if (len != ServerEventCodec.ENTITY_INTERACT_EVENT_BYTES) {
             return false;
+        }
+        Mc264Adapter.refreshActingPlayer(sp);
+        if (target instanceof ServerPlayer tsp && tsp != sp) {
+            Mc264Adapter.refreshActingPlayer(tsp);
         }
         int out = runtime.dispatchServerEvent(
             HostAbi.HOOK_ENTITY_INTERACT, ServerEventCodec.KIND_ENTITY_INTERACT, interactScratch, len, dim,

@@ -7100,6 +7100,115 @@ public final class HostCoreRuntimeTest {
         } finally {
             concRt.shutdown();
         }
+
+        // 4. Issue #1400: NetC2sSenderRefresher runs strictly before HOOK_NET_C2S, deduplicates
+        //    distinct senders once per drain, skips when empty/inactive/nested-dispatch/host-call,
+        //    reports overflow past MAX_C2S_REFRESH_SENDERS, and drains CMD_SET_PLAYER_SLOT before
+        //    the next drain/packet.
+        MockBackend rb = new MockBackend();
+        rb.hooksMask = HostAbi.HOOK_NET_C2S | HostAbi.HOOK_SERVER_TICK;
+        HostCoreRuntime rrt = new HostCoreRuntime(rb, tmp.resolve("i1400-srv"), HostAbi.MC_26_4_1, true, false, true);
+        try {
+            rrt.init(0L);
+            check(rrt.registerNetChannel(chan), "i1400: register channel");
+            List<String> order = new ArrayList<>();
+            List<List<Integer>> batches = new ArrayList<>();
+            List<Boolean> overflows = new ArrayList<>();
+            rrt.setNetC2sSenderRefresher((ids, cnt, ov) -> {
+                List<Integer> copy = new ArrayList<>(cnt);
+                for (int i = 0; i < cnt; i++) copy.add(Integer.valueOf(ids[i]));
+                batches.add(copy);
+                overflows.add(Boolean.valueOf(ov));
+                order.add("refresh:" + copy + ":" + ov);
+            });
+
+            // Empty ring: refresher not called.
+            check(!rrt.drainPendingNetC2s(), "i1400: empty drain returns false");
+            checkEq(0, batches.size(), "i1400: no refresh when empty");
+
+            // Inactive HOOK_NET_C2S: refresher not called.
+            rrt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, 0L);
+            rrt.syncHooksMask();
+            check(rrt.decodeAndEnqueueRemotePayload(false, 11L, chan, new byte[] { 1 }), "i1400: enqueue 11a");
+            check(!rrt.drainPendingNetC2s(), "i1400: inactive hook returns false");
+            checkEq(0, batches.size(), "i1400: no refresh when HOOK_NET_C2S inactive");
+
+            // Active HOOK_NET_C2S: [11, 22, 11, 33, 22] -> deduped [11, 22, 33] strictly before dispatch,
+            // and CMD_SET_PLAYER_SLOT queued inside HOOK_NET_C2S drains before drainPendingNetC2s returns.
+            rrt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostAbi.HOOK_NET_C2S | HostAbi.HOOK_SERVER_TICK);
+            rrt.syncHooksMask();
+            check(rrt.decodeAndEnqueueRemotePayload(false, 22L, chan, new byte[] { 2 }), "i1400: enqueue 22a");
+            check(rrt.decodeAndEnqueueRemotePayload(false, 11L, chan, new byte[] { 3 }), "i1400: enqueue 11b");
+            check(rrt.decodeAndEnqueueRemotePayload(false, 33L, chan, new byte[] { 4 }), "i1400: enqueue 33");
+            check(rrt.decodeAndEnqueueRemotePayload(false, 22L, chan, new byte[] { 5 }), "i1400: enqueue 22b");
+
+            long p11Eid = (1L << 32) | 11L;
+            rrt.playerInvSync().registerPlayer(p11Eid);
+            AtomicInteger appliedSlots = new AtomicInteger();
+            rrt.setServerCommandListener(new HostCoreRuntime.ServerCommandListener() {
+                @Override
+                public boolean onApplyInventoryCommand(PlayerInvSync.ValidatedCommand cmd) {
+                    if (cmd.opcode() == HostAbi.CMD_SET_PLAYER_SLOT) {
+                        appliedSlots.incrementAndGet();
+                        order.add("apply_slot:" + cmd.slot() + ":" + cmd.count());
+                    }
+                    return true;
+                }
+            });
+            byte[] setSlotPayload = PlayerInvSync.encodeSetPlayerSlotCmd(
+                0, 1, Xxh64.hash("minecraft:name_tag"), p11Eid, 0);
+            byte[] setSlotRec = HostCoreRuntime.encodeCommandRecord(
+                HostAbi.CMD_SET_PLAYER_SLOT, 0, setSlotPayload, 0, setSlotPayload.length);
+            AtomicBoolean emitSlotCmd = new AtomicBoolean(true);
+            rb.onDispatch = () -> {
+                long hk = rb.dispatchedHooks.get(rb.dispatchedHooks.size() - 1).longValue();
+                if (hk == HostAbi.HOOK_NET_C2S) {
+                    order.add("dispatch_c2s");
+                    long[] meta = new long[3];
+                    while (rrt.popAnyPacketArena(false, meta) != null) {
+                        // consume all pending
+                    }
+                    if (emitSlotCmd.getAndSet(false)) {
+                        check(rrt.rings().serverCmd.tryPush(setSlotRec, 0, setSlotRec.length),
+                            "i1400: push CMD_SET_PLAYER_SLOT");
+                    }
+                } else if (hk == HostAbi.HOOK_SERVER_TICK) {
+                    // Nested drainPendingNetC2s inside native dispatch must not invoke refresher.
+                    rrt.drainPendingNetC2s();
+                }
+            };
+            check(rrt.drainPendingNetC2s(), "i1400: drain runs");
+            checkEq(1, batches.size(), "i1400: refreshed once per drain");
+            check(Arrays.asList(11, 22, 33).equals(batches.get(0)),
+                "i1400: deduped senders in order, got " + batches.get(0));
+            check(!overflows.get(0).booleanValue(), "i1400: no overflow for 3 senders");
+            checkEq(1, appliedSlots.get(), "i1400: CMD_SET_PLAYER_SLOT drained immediately after HOOK_NET_C2S");
+            check(Arrays.asList("refresh:[11, 22, 33]:false", "dispatch_c2s", "apply_slot:0:1").equals(order),
+                "i1400: strict refresh -> dispatch -> apply_slot order, got " + order);
+
+            // Nested native dispatch skips refresher.
+            batches.clear();
+            check(rrt.decodeAndEnqueueRemotePayload(false, 44L, chan, new byte[] { 6 }), "i1400: enqueue 44");
+            rrt.dispatchIfActive(HostAbi.HOOK_SERVER_TICK);
+            checkEq(0, batches.size(), "i1400: refresher skipped inside nested native dispatch");
+            // Consume any leftover 44 if nested dispatch skipped.
+            long[] drainMeta = new long[3];
+            while (rrt.popAnyPacketArena(false, drainMeta) != null) {}
+
+            // Overflow when distinct senders exceed MAX_C2S_REFRESH_SENDERS.
+            batches.clear();
+            overflows.clear();
+            int over = HostCoreRuntime.MAX_C2S_REFRESH_SENDERS + 1;
+            for (int s = 1; s <= over; s++) {
+                check(rrt.decodeAndEnqueueRemotePayload(false, s, chan, empty), "i1400: enqueue sender " + s);
+            }
+            check(rrt.drainPendingNetC2s(), "i1400: overflow drain runs");
+            checkEq(1, batches.size(), "i1400: overflow refreshed once");
+            check(overflows.get(0).booleanValue(), "i1400: overflow flag set past MAX_C2S_REFRESH_SENDERS");
+            checkEq(HostCoreRuntime.MAX_C2S_REFRESH_SENDERS, batches.get(0).size(), "i1400: capped at MAX_C2S_REFRESH_SENDERS");
+        } finally {
+            rrt.shutdown();
+        }
     }
     private static byte[] buildBmodClotWithMmet(int mcCode, int bmodAbi, long sdkSchemaHash, String marrowVer)
         throws IOException {

@@ -752,6 +752,7 @@ public final class Mc264BlockLifecycle {
         int playerId = player.getId();
         long playerActorId = Mc264Adapter.liveEntityId(playerId);
         int dim = Mc264Adapter.dimensionId(sl);
+        Mc264Adapter.refreshActingPlayer(player);
         rt.dispatchPlayerSleep(playerId, playerActorId, dim, pos.getX(), pos.getY(), pos.getZ(), result);
         return outcome;
     }

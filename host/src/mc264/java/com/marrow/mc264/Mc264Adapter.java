@@ -1145,6 +1145,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
         });
         runtime.setBlockEventMirrorFlusher(this::flushMirrorBeforeBlockEvent);
+        runtime.setNetC2sSenderRefresher(this::refreshPendingC2sSenders);
         runtime.setHeldItemHashResolver(obj -> {
             if (obj instanceof ItemStack stack && !stack.isEmpty()) {
                 Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
@@ -1407,6 +1408,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         runtime.clearDefaultNetC2sSender(defaultNetC2sSender);
         runtime.setPackSourceWrapper(null);
         runtime.setBlockEventMirrorFlusher(null);
+        runtime.setNetC2sSenderRefresher(null);
         clearCurrentThreadBlockItemPlaceScopes();
         runtime.setHeldItemHashResolver(null);
         runtime.clearAllHandledItemUseOn();
@@ -2932,12 +2934,76 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             && !runtime.isInHostCall();
     }
 
-    /** Refreshes the acting server player's XP, vitals, inventory, and item details before item-action dispatch. */
+    /** Refreshes the acting server player's XP, vitals, selected slot, inventory, and item details before hook dispatch. */
     static void refreshActingPlayer(Player player) {
         Mc264Adapter ad = active;
         if (ad != null && player instanceof ServerPlayer sp
             && shouldRefreshActingPlayer(ad.runtime, Mc264FakePlayer.isSyntheticPlayer(sp))) {
             ad.streamJoinedPlayer(sp);
+        }
+    }
+
+    /**
+     * Refreshes each distinct online {@link ServerPlayer} with a pending C2S packet once before
+     * {@link HostAbi#HOOK_NET_C2S} drains (server thread only, outside nested dispatch/host calls).
+     */
+    void refreshPendingC2sSenders(int[] senderIds, int count, boolean overflow) {
+        MinecraftServer srv = this.server;
+        if (active != this || srv == null || !srv.isSameThread() || !shouldRefreshActingPlayer(runtime, false)) {
+            return;
+        }
+        var playerList = srv.getPlayerList();
+        if (playerList == null) {
+            return;
+        }
+        List<ServerPlayer> players = playerList.getPlayers();
+        if (players.isEmpty()) {
+            return;
+        }
+        if (overflow) {
+            for (int i = 0; i < players.size(); i++) {
+                ServerPlayer sp = players.get(i);
+                if (sp != null && !sp.isRemoved()) {
+                    refreshActingPlayer(sp);
+                }
+            }
+            return;
+        }
+        if (senderIds == null || count <= 0) {
+            return;
+        }
+        int localId = 0;
+        if (!runtime.isDedicatedServer()) {
+            OffHeapRegion frame = runtime.hostFrame();
+            if (frame != null && frame.address() != 0L) {
+                localId = (int) frame.getLong(HostAbi.HF_LOCAL_PLAYER_ENTITY);
+            }
+        }
+        boolean refreshedLocal = false;
+        int n = Math.min(count, senderIds.length);
+        for (int i = 0; i < n; i++) {
+            int sid = senderIds[i];
+            if (sid == 0 && localId != 0) {
+                sid = localId;
+            }
+            if (sid == 0) {
+                continue;
+            }
+            if (localId != 0 && sid == localId) {
+                if (refreshedLocal) {
+                    continue;
+                }
+                refreshedLocal = true;
+            }
+            for (int p = 0; p < players.size(); p++) {
+                ServerPlayer sp = players.get(p);
+                if (sp != null && sp.getId() == sid) {
+                    if (!sp.isRemoved()) {
+                        refreshActingPlayer(sp);
+                    }
+                    break;
+                }
+            }
         }
     }
 
@@ -15395,6 +15461,13 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
         }
         Entity entity = source != null ? source.getEntity() : null;
+        if (entity instanceof ServerPlayer sp
+            && (ad.runtime.activeHooksMask() & HostAbi.HOOK_COMMAND_EXEC) != 0L) {
+            MinecraftServer srv = source.getServer();
+            if (srv == null || srv.isSameThread()) {
+                refreshActingPlayer(sp);
+            }
+        }
         return ad.runtime.dispatchCommandExec(entity != null ? entity.getId() : 0L, permissionLevel(source), command);
     }
 
@@ -15520,6 +15593,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (key != null) {
                 heldHash = Xxh64.hash(key.toString());
             }
+        }
+        if ((ad.runtime.activeHooksMask() & HostAbi.HOOK_ITEM_ACTION) != 0L) {
+            refreshActingPlayer(player);
         }
         return ad.runtime.dispatchEntityInteract(
             liveEntityId(player.getId()),
@@ -15795,6 +15871,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 weaponHash = dtHash;
             }
             flags = combatFlagsFor(source, attacker);
+        }
+        if (victim instanceof ServerPlayer vsp) {
+            refreshActingPlayer(vsp);
+        }
+        if (attacker instanceof ServerPlayer asp && asp != victim) {
+            refreshActingPlayer(asp);
         }
         float outAmt = ad.runtime.dispatchCombatDamageAmount(
             attacker != null ? liveEntityId(attacker.getId()) : 0L,
@@ -16966,6 +17048,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         Identifier breakBlockId = isMarrowBlock ? null : BuiltInRegistries.BLOCK.getKey(state.getBlock());
         long breakBlockHash = breakBlockId != null ? Xxh64.hash(breakBlockId.toString()) : 0L;
+        if ((ad.runtime.activeHooksMask() & HostAbi.HOOK_BLOCK_BREAK) != 0L) {
+            refreshActingPlayer(player);
+        }
         int rc = ad.runtime.onBlockEvent(
             false,
             false,
@@ -17406,6 +17491,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         int handOrdinal = (ctx != null && ctx.getHand() != null) ? ctx.getHand().ordinal() : 0;
         int flags = (placer instanceof Player p && p.isCreative()) ? WorldEventGate.EV_FLAG_CREATIVE : 0;
         long actorId = placer != null ? placer.getId() : 0L;
+        if (placer instanceof ServerPlayer sp) {
+            refreshActingPlayer(sp);
+        }
         int rc = ad.runtime.onBlockEvent(
             false,
             false,
@@ -17543,8 +17631,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     flags |= HostCoreRuntime.PLAYER_DEATH_FLAG_PROJECTILE;
                 }
             }
-            if (ad.runtime.isEntityMirrorActive()) {
-                ad.streamJoinedPlayer(player);
+            refreshActingPlayer(player);
+            if (attacker instanceof ServerPlayer asp && asp != player) {
+                refreshActingPlayer(asp);
             }
             Mc264WorldOps.DeathContext prevDeath = Mc264WorldOps.pushDeathContext(player, source);
             try {
@@ -17654,9 +17743,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (keepInv) {
             flags |= HostCoreRuntime.PLAYER_RESPAWN_FLAG_KEEP_INVENTORY;
         }
-        if (ad.runtime.isEntityMirrorActive()) {
-            ad.streamJoinedPlayer(newPlayer);
-        }
+        refreshActingPlayer(newPlayer);
         ad.runtime.dispatchPlayerRespawn(
             newEid,
             oldEid,
@@ -17721,6 +17808,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.runtime.clearHandledItemUseOn(player.getId());
             long eid = liveEntityId(player.getId());
             Long eidKey = Long.valueOf(eid);
+            if ((ad.runtime.activeHooksMask() & HostAbi.HOOK_PLAYER_LEAVE) != 0L) {
+                refreshActingPlayer(player);
+            }
             ad.pushPlayerEvent(HostAbi.EV_PLAYER_LEAVE, player);
             ad.runtime.dispatchIfActive(HostAbi.HOOK_PLAYER_LEAVE);
             ad.runtime.drainServerCommandsForActor(eid);

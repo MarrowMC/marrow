@@ -1100,6 +1100,17 @@ public final class HostCoreRuntime {
         void flushBeforeBlockEvent(int eventKind, int dimId, long blockPos64);
     }
 
+    /** Optional server-thread callback refreshing pending C2S packet senders before {@link HostAbi#HOOK_NET_C2S}. */
+    @FunctionalInterface
+    public interface NetC2sSenderRefresher {
+        /**
+         * Refreshes mirror snapshots for the {@code count} distinct sender entity IDs in
+         * {@code senderIds[0..count)}, or for all online server players when {@code overflow} is
+         * {@code true}. {@code senderIds} is a reused scratch buffer and must not be retained.
+         */
+        void refreshBeforeNetC2s(int[] senderIds, int count, boolean overflow);
+    }
+
     /** Observer receiving validated inventory mutations and host-executed server commands. */
     public interface ServerCommandListener {
         /** Called when an inventory command on {@code serverCmd} passes player/meta_id validation. */
@@ -1321,9 +1332,14 @@ public final class HostCoreRuntime {
     private volatile long lastNotifiedS2cWriteOff = -1L;
     private long s2cForwardedWriteOff;
     static final int MAX_C2S_DRAIN_PASSES = 4;
+    static final int MAX_C2S_REFRESH_SENDERS = 256;
+    static final int MAX_C2S_SENDER_SCAN_RECORDS = 4096;
     private final AtomicBoolean c2sDrainScheduled = new AtomicBoolean();
     private final AtomicLong c2sDrainEpoch = new AtomicLong();
     private boolean drainingNetC2s;
+    private volatile NetC2sSenderRefresher netC2sSenderRefresher;
+    private final int[] c2sSenderScratch = new int[MAX_C2S_REFRESH_SENDERS];
+    private final long[] c2sPeekMetaScratch = new long[3];
     private volatile long warnedUnhandledServerOpcodes;
     private volatile long warnedUnhandledClientOpcodes;
     private final Object queryLock = new Object();
@@ -2688,6 +2704,15 @@ public final class HostCoreRuntime {
 
     BlockEventMirrorFlusher blockEventMirrorFlusher() {
         return this.blockEventMirrorFlusher;
+    }
+
+    /** Sets the optional callback refreshing pending C2S packet senders before {@link HostAbi#HOOK_NET_C2S}. */
+    public void setNetC2sSenderRefresher(NetC2sSenderRefresher refresher) {
+        this.netC2sSenderRefresher = refresher;
+    }
+
+    NetC2sSenderRefresher netC2sSenderRefresher() {
+        return this.netC2sSenderRefresher;
     }
 
     /** Sets the optional held-stack 32-bit {@code meta_id} resolver used on block events. */
@@ -23365,6 +23390,7 @@ public final class HostCoreRuntime {
         }
         drainingNetC2s = true;
         try {
+            refreshPendingNetC2sSenders();
             dispatchIfActive(HostAbi.HOOK_NET_C2S);
             if (!shutdownDone) {
                 drainServerCommands();
@@ -23372,6 +23398,63 @@ public final class HostCoreRuntime {
             return true;
         } finally {
             drainingNetC2s = false;
+        }
+    }
+
+    /**
+     * Collects distinct sender entity IDs currently queued in the C2S {@code PacketArena} half-ring
+     * into {@link #c2sSenderScratch} (zero allocation, bounded) and invokes
+     * {@link #netC2sSenderRefresher} outside {@link #packetArenaLock} before {@link HostAbi#HOOK_NET_C2S}.
+     */
+    private void refreshPendingNetC2sSenders() {
+        NetC2sSenderRefresher refresher = this.netC2sSenderRefresher;
+        if (refresher == null || shutdownDone || isInNativeDispatch() || isInHostCall()) {
+            return;
+        }
+        int count = 0;
+        boolean overflow = false;
+        synchronized (packetArenaLock) {
+            OffHeapRegion arena = this.packetArena;
+            if (arena == null || shutdownDone) {
+                return;
+            }
+            long cur = arena.loadLongAcquire(HostAbi.PACKET_C2S_OFF + HostAbi.RING_READ_OFF);
+            long w = arena.loadLongAcquire(HostAbi.PACKET_C2S_OFF + HostAbi.RING_WRITE_OFF);
+            if (cur == w) {
+                return;
+            }
+            int scanned = 0;
+            while (Long.compareUnsigned(cur, w) < 0) {
+                if (scanned >= MAX_C2S_SENDER_SCAN_RECORDS) {
+                    overflow = true;
+                    break;
+                }
+                if (!peekPacketArenaMetaAt(arena, HostAbi.PACKET_C2S_OFF, cur, w, c2sPeekMetaScratch)) {
+                    break;
+                }
+                int sender = (int) c2sPeekMetaScratch[0];
+                long plenU = c2sPeekMetaScratch[1];
+                long step = HostAbi.PACKET_HEADER_BYTES + ((plenU + 7L) & ~7L);
+                cur += step;
+                scanned++;
+                boolean seen = false;
+                for (int i = 0; i < count; i++) {
+                    if (c2sSenderScratch[i] == sender) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) {
+                    if (count >= MAX_C2S_REFRESH_SENDERS) {
+                        overflow = true;
+                        break;
+                    }
+                    c2sSenderScratch[count++] = sender;
+                }
+            }
+        }
+        if (count > 0 || overflow) {
+            refresher.refreshBeforeNetC2s(c2sSenderScratch, count, overflow);
         }
     }
 
