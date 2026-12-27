@@ -351,6 +351,32 @@ public final class Mc264WorldOpsTest {
         check(Double.longBitsToDouble(PlayerOpsCodec.le64(wb, 56)) == 0.0, "wb NaN sanitized");
         checkEq(8, PlayerOpsCodec.le32(wb, 72), "wb warnBlocks");
         checkEq(15, PlayerOpsCodec.le32(wb, 76), "wb warnTime");
+        // #1816: syncWorldBorder client/server guards & reply encoding.
+        byte[] wbIn = new byte[4];
+        byte[] wbOut = new byte[1 + PlayerOpsCodec.WORLD_BORDER_WIRE_BYTES];
+        checkEq(-1, Mc264WorldOps.syncWorldBorder(null, null, wbIn, 3, wbOut, wbOut.length), "i1816: wb short in");
+        checkEq(-1, Mc264WorldOps.syncWorldBorder(null, null, wbIn, 4, wbOut, 80), "i1816: wb short out");
+        checkEq(-1, Mc264WorldOps.syncWorldBorder(null, null, wbIn, 4, wbOut, wbOut.length), "i1816: wb null adapter off-thread");
+        check(Mc264WorldOps.matchClientWorldBorderLevel(null, 0) == null, "i1816: null clientLevel -> null");
+        checkEq(1, Mc264WorldOps.encodeWorldBorderReply(null, wbOut), "i1816: null wb -> 1B");
+        checkEq(0, wbOut[0], "i1816: null wb -> absent");
+        try {
+            Class.forName("io.netty.handler.codec.DecoderException");
+            net.minecraft.world.level.border.WorldBorder liveWb = new net.minecraft.world.level.border.WorldBorder();
+            liveWb.setCenter(12.5, -34.5);
+            liveWb.setSize(200.0);
+            liveWb.setWarningBlocks(7);
+            liveWb.setWarningTime(11);
+            checkEq(81, Mc264WorldOps.encodeWorldBorderReply(liveWb, wbOut), "i1816: live wb -> 81B");
+            checkEq(1, wbOut[0], "i1816: live wb -> present");
+            check(Double.longBitsToDouble(PlayerOpsCodec.le64(wbOut, 1)) == 12.5, "i1816: live wb cx");
+            check(Double.longBitsToDouble(PlayerOpsCodec.le64(wbOut, 9)) == -34.5, "i1816: live wb cz");
+            check(Double.longBitsToDouble(PlayerOpsCodec.le64(wbOut, 17)) == 200.0, "i1816: live wb size");
+            checkEq(7, PlayerOpsCodec.le32(wbOut, 73), "i1816: live wb warnBlocks");
+            checkEq(11, PlayerOpsCodec.le32(wbOut, 77), "i1816: live wb warnTime");
+        } catch (ClassNotFoundException ignored) {
+            // Compile-only 18-JAR classpath.
+        }
 
         // 8. BlockShapeBox validation & horizontal rotation.
         check(Mc264WorldOps.isValidShapeBox(0f, 0f, 0f, 1f, 1f, 1f), "unit box valid");
@@ -4135,6 +4161,7 @@ public final class Mc264WorldOpsTest {
             check(is != null, "cd: readable Mc264PlayerOps.class");
             java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
             int cdIdx = -1;
+            int wbIdx = -1;
             int sameThreadIdx = -1;
             for (java.lang.classfile.MethodModel mm : cm.methods()) {
                 if (!mm.methodName().stringValue().equals("handleSyncCall") || mm.code().isEmpty()) {
@@ -4149,6 +4176,10 @@ public final class Mc264WorldOpsTest {
                             && name.equals("syncPlayerItemCooldown")) {
                             cdIdx = idx;
                         }
+                        if (wbIdx < 0 && owner.equals("com/marrow/mc264/Mc264WorldOps")
+                            && name.equals("syncWorldBorder")) {
+                            wbIdx = idx;
+                        }
                         if (sameThreadIdx < 0 && name.equals("isSameThread")) {
                             sameThreadIdx = idx;
                         }
@@ -4158,6 +4189,8 @@ public final class Mc264WorldOpsTest {
             }
             check(cdIdx >= 0, "cd: handleSyncCall invokes Mc264WorldOps.syncPlayerItemCooldown");
             check(sameThreadIdx > cdIdx, "cd: syncPlayerItemCooldown runs before isSameThread guard");
+            check(wbIdx >= 0, "i1816: handleSyncCall invokes Mc264WorldOps.syncWorldBorder");
+            check(sameThreadIdx > wbIdx, "i1816: syncWorldBorder runs before isSameThread guard");
         } catch (java.io.IOException ioe) {
             throw new AssertionError("[Mc264WorldOpsTest] failed reading Mc264PlayerOps.class", ioe);
         }

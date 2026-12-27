@@ -5883,7 +5883,11 @@ pub shareable service WorldRead {
     /// death event is active, or `-2` on invalid `kind` / client hook. Server-only on live hosts.
     fn death_event_text(kind: u8, mut out: [u8]) -> i64
     /// Returns the live `WorldBorderInfo` (center, size, min/max bounds, damage, warning) for `dim`,
-    /// or `.None` when `dim` is unknown. Server-only on live hosts.
+    /// or `.None` when `dim` is unknown or unavailable. On server hooks, reads the `ServerLevel`
+    /// for `dim`. On client hooks (including remote servers and singleplayer, staying side-local on
+    /// the client thread), reads `ClientLevel.getWorldBorder()` when `dim` matches the active
+    /// client level's dimension ID, and returns `.None` for any other dimension or when no client
+    /// world is loaded.
     fn world_border(dim: i32) -> Option<WorldBorderInfo>
     /// Returns the remaining vanilla `ItemCooldowns` fraction in `0.0..=1.0` (`0.0` when ready) at
     /// the current tick (`partialTick = 0.0`) for `(player_id, item_hash)`, using the item's default

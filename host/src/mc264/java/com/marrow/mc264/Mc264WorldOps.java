@@ -70,6 +70,7 @@ import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
@@ -892,7 +893,7 @@ public final class Mc264WorldOps {
             case PlayerOpsCodec.SYNC_OP_DEATH_EVENT_TEXT ->
                 syncDeathEventText(srv, in, inLen, out, outCap);
             case PlayerOpsCodec.SYNC_OP_WORLD_BORDER ->
-                syncWorldBorder(adapter, in, inLen, out, outCap);
+                syncWorldBorder(srv, adapter, in, inLen, out, outCap);
             case PlayerOpsCodec.SYNC_OP_PLAYER_ITEM_COOLDOWN ->
                 syncPlayerItemCooldown(srv, adapter, in, inLen, out, outCap);
             case PlayerOpsCodec.SYNC_OP_COMPONENT_INTERN_SNBT ->
@@ -996,17 +997,49 @@ public final class Mc264WorldOps {
         return end;
     }
 
-    private static int syncWorldBorder(Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap) {
-        if (inLen != 4 || outCap < 1 + PlayerOpsCodec.WORLD_BORDER_WIRE_BYTES) {
+    /**
+     * Handles {@link PlayerOpsCodec#SYNC_OP_WORLD_BORDER} on both server and client threads.
+     * On the server thread, resolves {@code adapter.levelForDim(dim)}. On the client thread (even
+     * in singleplayer, so the read stays side-local and never races the server thread), reads
+     * {@code ClientLevel} via {@link Mc264BlockOps#clientLookup()} when {@code dim} matches its
+     * dimension ID, keeping zero {@code net.minecraft.client.*} references in this class.
+     */
+    static int syncWorldBorder(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        int needOut = 1 + PlayerOpsCodec.WORLD_BORDER_WIRE_BYTES;
+        if (in == null || out == null || inLen != 4 || in.length < 4 || outCap < needOut || out.length < needOut) {
             return -1;
         }
         int dim = PlayerOpsCodec.le32(in, 0);
-        ServerLevel lvl = adapter.levelForDim(dim);
-        if (lvl == null) {
-            out[0] = 0;
-            return 1;
+        boolean onServerThread = srv != null && srv.isSameThread();
+        Level lvl;
+        if (onServerThread) {
+            lvl = adapter != null ? adapter.levelForDim(dim) : null;
+        } else {
+            if (adapter == null) {
+                return -1;
+            }
+            HostCoreRuntime rt = adapter.hostRuntime();
+            Mc264BlockOps.ClientLookup cl = Mc264BlockOps.clientLookup();
+            if (rt == null || rt.isDedicatedServer() || cl == null || !cl.isClientThread()) {
+                return -1;
+            }
+            lvl = matchClientWorldBorderLevel(cl.clientLevel(), dim);
         }
-        WorldBorder wb = lvl.getWorldBorder();
+        return encodeWorldBorderReply(lvl != null ? lvl.getWorldBorder() : null, out);
+    }
+
+    /** Returns {@code clientLevel} iff non-null and its dimension ID equals {@code dim}. */
+    static Level matchClientWorldBorderLevel(Level clientLevel, int dim) {
+        if (clientLevel == null) {
+            return null;
+        }
+        return Mc264Adapter.dimensionId(clientLevel) == dim ? clientLevel : null;
+    }
+
+    /** Encodes a {@code SYNC_OP_WORLD_BORDER} reply ({@code 1 B} absent, {@code 81 B} present). */
+    static int encodeWorldBorderReply(WorldBorder wb, byte[] out) {
         if (wb == null) {
             out[0] = 0;
             return 1;

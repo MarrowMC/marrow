@@ -2494,6 +2494,9 @@ public final class Mc264PlayerOps {
         if (op == PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION) {
             return Mc264EntityInspect.syncMannequinDescription(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == PlayerOpsCodec.SYNC_OP_WORLD_BORDER) {
+            return Mc264WorldOps.syncWorldBorder(srv, adapter, in, inLen, out, outCap);
+        }
         if (op == PlayerOpsCodec.SYNC_OP_PLAYER_ITEM_COOLDOWN) {
             return Mc264WorldOps.syncPlayerItemCooldown(srv, adapter, in, inLen, out, outCap);
         }
@@ -2547,7 +2550,6 @@ public final class Mc264PlayerOps {
                  PlayerOpsCodec.SYNC_OP_ENTITY_SET_ANGER ->
                 adapter.entityInspect().handleSyncCall(srv, adapter, op, in, inLen, out, outCap);
             case PlayerOpsCodec.SYNC_OP_DEATH_EVENT_TEXT,
-                 PlayerOpsCodec.SYNC_OP_WORLD_BORDER,
                  PlayerOpsCodec.SYNC_OP_COMPONENT_INTERN_SNBT,
                  PlayerOpsCodec.SYNC_OP_ITEM_SET_RUNTIME_PROPS,
                  PlayerOpsCodec.SYNC_OP_ITEM_CRAFTED_SET_META,
