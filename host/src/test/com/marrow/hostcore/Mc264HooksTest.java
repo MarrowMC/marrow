@@ -12536,6 +12536,20 @@ public final class Mc264HooksTest {
                         check(!inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerFinalizeSpawn")
                                 && !inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onMobFinalizeSpawn"),
                             "patched 26.4.1 BaseSpawner.serverTick does not double-hook finalizeSpawn");
+                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickHead")
+                                && inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickBeginLoop")
+                                && inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickReturn")
+                                && inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickExit"),
+                            "i1918: patched 26.4.1 BaseSpawner.serverTick tracks cancelled spawn loops");
+                        check(methodInvokes(patched, "delay", "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")
+                                .contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerDelay"),
+                            "i1918: patched 26.4.1 BaseSpawner.delay notifies onBaseSpawnerDelay");
+                        var bsModel = ClassFile.of().parse(patched);
+                        check(bsModel.interfaces().stream().anyMatch(i -> Mc264Hooks.BASE_SPAWNER_ACCESS.equals(i.asInternalName())),
+                            "i1918: patched 26.4.1 BaseSpawner implements BaseSpawnerAccess");
+                        check(methodInvokes(patched, "marrow$delay", "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")
+                                .contains(Mc264Hooks.CLS_BASE_SPAWNER + ".delay"),
+                            "i1918: BaseSpawner.marrow$delay delegates to BaseSpawner.delay");
                     } else if (Mc264Hooks.CLS_TRIAL_SPAWNER.equals(internal)) {
                         Set<String> inv = methodInvokes(patched, "spawnMob",
                             "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)Ljava/util/Optional;");

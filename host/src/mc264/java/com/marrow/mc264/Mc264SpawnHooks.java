@@ -8,6 +8,7 @@ import com.marrow.hostcore.Xxh64;
 import java.lang.ref.WeakReference;
 import java.util.Iterator;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -66,6 +67,24 @@ public final class Mc264SpawnHooks {
     private static final ThreadLocal<Entity> ACTIVE_FINALIZING_MOB = new ThreadLocal<>();
     private static final ThreadLocal<BaseSpawner> ACTIVE_BLOCK_SPAWNER = new ThreadLocal<>();
     private static final ThreadLocal<BlockPos> ACTIVE_BLOCK_SPAWNER_POS = new ThreadLocal<>();
+    private static final AtomicInteger ACTIVE_SPAWNER_TICKS = new AtomicInteger();
+    private static final ThreadLocal<SpawnerTickState> SPAWNER_TICK_STATE = new ThreadLocal<>();
+
+    /** Per-invocation state for a {@code BaseSpawner.serverTick} spawn loop while {@code .EntitySpawn} is active (#1918). */
+    private static final class SpawnerTickState {
+        final BaseSpawner spawner;
+        final SpawnerTickState prev;
+        boolean inLoop;
+        boolean vetoed;
+        boolean spawned;
+        boolean delayed;
+
+        SpawnerTickState(BaseSpawner spawner, SpawnerTickState prev, boolean inLoop) {
+            this.spawner = spawner;
+            this.prev = prev;
+            this.inLoop = inLoop;
+        }
+    }
     private static final ThreadLocal<int[]> CHECKED_SPAWN_DEPTH = ThreadLocal.withInitial(() -> new int[1]);
     private static final ThreadLocal<EntitySpawnReason> SCOPED_SPAWN_REASON = new ThreadLocal<>();
     private static final ThreadLocal<ReasonRing> CREATED_REASONS = ThreadLocal.withInitial(ReasonRing::new);
@@ -773,6 +792,96 @@ public final class Mc264SpawnHooks {
     }
 
     /**
+     * {@code HEAD} on {@code BaseSpawner.serverTick}. Fast-paths on a single volatile load when no
+     * outer spawner loop is active; otherwise pushes a sentinel frame so a re-entrant early return
+     * on the same {@link BaseSpawner} instance cannot pop the outer frame.
+     */
+    public static void onBaseSpawnerServerTickHead(BaseSpawner spawner) {
+        if (ACTIVE_SPAWNER_TICKS.get() == 0 || spawner == null) {
+            return;
+        }
+        SpawnerTickState prev = SPAWNER_TICK_STATE.get();
+        if (prev == null) {
+            return;
+        }
+        SPAWNER_TICK_STATE.set(new SpawnerTickState(spawner, prev, false));
+        ACTIVE_SPAWNER_TICKS.incrementAndGet();
+    }
+
+    /**
+     * {@code beforeInvoke} on {@code BaseSpawner.getOrCreateNextSpawnData} inside
+     * {@code BaseSpawner.serverTick} (runs only once {@code spawnDelay <= 0}, after the initial
+     * {@code spawnDelay == -1} delay call and countdown early return).
+     */
+    public static void onBaseSpawnerServerTickBeginLoop(BaseSpawner spawner) {
+        if (spawner == null) {
+            return;
+        }
+        HostCoreRuntime rt = Mc264Adapter.activeRuntime();
+        if (rt == null || (rt.activeHooksMask() & HostAbi.HOOK_ENTITY_SPAWN) == 0L) {
+            return;
+        }
+        SpawnerTickState top = ACTIVE_SPAWNER_TICKS.get() > 0 ? SPAWNER_TICK_STATE.get() : null;
+        if (top != null && top.spawner == spawner && !top.inLoop) {
+            top.inLoop = true;
+            return;
+        }
+        SPAWNER_TICK_STATE.set(new SpawnerTickState(spawner, top, true));
+        ACTIVE_SPAWNER_TICKS.incrementAndGet();
+    }
+
+    /** {@code HEAD} on {@code BaseSpawner.delay(Level, BlockPos)} to avoid double-delaying. */
+    public static void onBaseSpawnerDelay(BaseSpawner spawner) {
+        if (ACTIVE_SPAWNER_TICKS.get() == 0 || spawner == null) {
+            return;
+        }
+        SpawnerTickState top = SPAWNER_TICK_STATE.get();
+        if (top != null && top.spawner == spawner && top.inLoop) {
+            top.delayed = true;
+        }
+    }
+
+    /**
+     * {@code TAIL} on {@code BaseSpawner.serverTick}. If at least one spawn attempt in this tick's
+     * loop was cancelled by {@code .EntitySpawn}, zero spawns succeeded, and vanilla did not
+     * already call {@code delay}, invokes {@code BaseSpawner.delay(level, pos)} so the spawner does
+     * not retry on every tick.
+     */
+    public static void onBaseSpawnerServerTickReturn(BaseSpawner spawner, ServerLevel level, BlockPos pos) {
+        if (ACTIVE_SPAWNER_TICKS.get() == 0 || spawner == null) {
+            return;
+        }
+        SpawnerTickState top = SPAWNER_TICK_STATE.get();
+        if (top != null && top.spawner == spawner && top.inLoop
+            && top.vetoed && !top.spawned && !top.delayed) {
+            top.delayed = true;
+            if (level != null && pos != null && spawner instanceof BaseSpawnerAccess acc) {
+                acc.marrow$delay(level, pos);
+            }
+        }
+    }
+
+    /** {@code FINALLY} on {@code BaseSpawner.serverTick} to pop any frame pushed for this call. */
+    public static void onBaseSpawnerServerTickExit(BaseSpawner spawner) {
+        if (ACTIVE_SPAWNER_TICKS.get() == 0 || spawner == null) {
+            return;
+        }
+        SpawnerTickState top = SPAWNER_TICK_STATE.get();
+        if (top != null && top.spawner == spawner) {
+            if (top.prev != null) {
+                SPAWNER_TICK_STATE.set(top.prev);
+            } else {
+                SPAWNER_TICK_STATE.remove();
+            }
+            ACTIVE_SPAWNER_TICKS.decrementAndGet();
+        }
+    }
+
+    static int activeSpawnerTickCount() {
+        return ACTIVE_SPAWNER_TICKS.get();
+    }
+
+    /**
      * Redirect target for {@code Mob.checkSpawnObstruction} in {@code BaseSpawner.serverTick}.
      * Covers both default-rule and {@code customSpawnRules} spawners for {@link Mob} entities
      * before {@code finalizeSpawn}; non-{@link Mob} entities are checked in
@@ -794,8 +903,17 @@ public final class Mc264SpawnHooks {
         if (rt == null || (rt.activeHooksMask() & HostAbi.HOOK_ENTITY_SPAWN) == 0L) {
             return true;
         }
-        return !isVetoed(rt, ServerEventCodec.SPAWN_KIND_CHECK, EntitySpawnReason.SPAWNER, mob.getType(),
-            0, sl, 0, mob.getX(), mob.getY(), mob.getZ(), resolveBaseSpawnerSource(spawner, spawnerPos));
+        if (isVetoed(rt, ServerEventCodec.SPAWN_KIND_CHECK, EntitySpawnReason.SPAWNER, mob.getType(),
+            0, sl, 0, mob.getX(), mob.getY(), mob.getZ(), resolveBaseSpawnerSource(spawner, spawnerPos))) {
+            if (ACTIVE_SPAWNER_TICKS.get() > 0 && spawner != null) {
+                SpawnerTickState top = SPAWNER_TICK_STATE.get();
+                if (top != null && top.spawner == spawner && top.inLoop) {
+                    top.vetoed = true;
+                }
+            }
+            return false;
+        }
+        return true;
     }
 
     /** Redirect target for {@code SpawnPlacements.checkSpawnRules} in {@code Zombie.hurtServer}. */
@@ -968,6 +1086,12 @@ public final class Mc264SpawnHooks {
         }
         if (!tryAddFreshEntityWithPassengersChecked(level, entity)) {
             return false;
+        }
+        if (ACTIVE_SPAWNER_TICKS.get() > 0 && spawner != null) {
+            SpawnerTickState top = SPAWNER_TICK_STATE.get();
+            if (top != null && top.spawner == spawner && top.inLoop) {
+                top.spawned = true;
+            }
         }
         dispatchSpawnerEntityAdded(level, entity, EntitySpawnReason.SPAWNER, sourcePos);
         return true;

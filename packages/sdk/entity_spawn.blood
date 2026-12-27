@@ -30,7 +30,10 @@ pub const SPAWN_KIND_MAX: u8 = 5u8
 pub const SPAWN_REASON_NATURAL: u8 = 0u8
 /// `EntitySpawnReason.CHUNK_GENERATION` (`1`).
 pub const SPAWN_REASON_CHUNK_GENERATION: u8 = 1u8
-/// `EntitySpawnReason.SPAWNER` (`2`).
+/// `EntitySpawnReason.SPAWNER` (`2`). When at least one `BaseSpawner.serverTick` attempt is
+/// cancelled via `.EntitySpawn`, zero spawns succeed in that tick, and vanilla did not already
+/// reset the timer, Marrow invokes `BaseSpawner.delay` so the spawner waits its normal cooldown
+/// instead of retrying every tick.
 pub const SPAWN_REASON_SPAWNER: u8 = 2u8
 /// `EntitySpawnReason.STRUCTURE` (`3`).
 pub const SPAWN_REASON_STRUCTURE: u8 = 3u8

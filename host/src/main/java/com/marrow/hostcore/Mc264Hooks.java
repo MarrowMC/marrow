@@ -122,6 +122,7 @@ public final class Mc264Hooks {
     public static final String XP_ORB_BRIDGE = "com/marrow/mc264/Mc264XpOrbBridge";
     public static final String IFACE_XP_ORB_ACCESS = "com/marrow/bridge/MarrowXpOrbAccess";
     public static final String ITEM_ENTITY_ACCESS = "com/marrow/mc264/ItemEntityAccess";
+    public static final String BASE_SPAWNER_ACCESS = "com/marrow/mc264/BaseSpawnerAccess";
     public static final String IFACE_PALETTED_CONTAINER_ACCESS = "com/marrow/bridge/MarrowPalettedContainerAccess";
     public static final String IFACE_BLOCK_STATE_LIGHT_ACCESS = "com/marrow/bridge/MarrowBlockStateLightAccess";
     public static final String ITEM_DISPLAY = "com/marrow/mc264/Mc264ItemDisplay";
@@ -1785,6 +1786,22 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/level/BaseSpawner;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V")
         )),
         Map.entry(CLS_BASE_SPAWNER, List.of(
+            Hook.head(
+                "serverTick",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
+                SPAWN_HOOKS, "onBaseSpawnerServerTickHead",
+                "(Lnet/minecraft/world/level/BaseSpawner;)V",
+                Arg.THIS),
+            Hook.beforeInvoke(
+                "serverTick",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
+                InvokeMatch.first(
+                    CLS_BASE_SPAWNER,
+                    "getOrCreateNextSpawnData",
+                    "(Lnet/minecraft/world/level/Level;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/SpawnData;"),
+                SPAWN_HOOKS, "onBaseSpawnerServerTickBeginLoop",
+                "(Lnet/minecraft/world/level/BaseSpawner;)V",
+                Arg.THIS),
             Hook.redirectInvoke(
                 "serverTick",
                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
@@ -1800,7 +1817,25 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
                 InvokeMatch.first(CLS_SERVER_LEVEL, "tryAddFreshEntityWithPassengers", DESC_TRY_ADD_FRESH_ENTITY_WITH_PASSENGERS),
                 SPAWN_HOOKS, "onBaseSpawnerTryAddEntity", DESC_ON_BASE_SPAWNER_TRY_ADD_ENTITY,
-                Arg.THIS, Arg.aload(2))
+                Arg.THIS, Arg.aload(2)),
+            Hook.tail(
+                "serverTick",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
+                SPAWN_HOOKS, "onBaseSpawnerServerTickReturn",
+                "(Lnet/minecraft/world/level/BaseSpawner;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
+                Arg.THIS, Arg.aload(1), Arg.aload(2)),
+            Hook.exit(
+                "serverTick",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
+                SPAWN_HOOKS, "onBaseSpawnerServerTickExit",
+                "(Lnet/minecraft/world/level/BaseSpawner;)V",
+                Arg.THIS),
+            Hook.head(
+                "delay",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V",
+                SPAWN_HOOKS, "onBaseSpawnerDelay",
+                "(Lnet/minecraft/world/level/BaseSpawner;)V",
+                Arg.THIS)
         )),
         Map.entry(CLS_SPAWN_UTIL, List.of(
             Hook.redirectInvoke(
@@ -7271,6 +7306,18 @@ public final class Mc264Hooks {
                     new ClassFileHooker.FieldAccessor("health", "I", "marrow$getHealth", "marrow$setHealth")
                 ),
                 List.of(new ClassFileHooker.MethodInvoker("setValue", "(I)V", "marrow$setValue")),
+                resolver
+            );
+            return next != null ? next : patched;
+        }
+        if (CLS_BASE_SPAWNER.equals(internalName)) {
+            byte[] base = patched != null ? patched : classBytes;
+            byte[] next = ClassFileHooker.implementFieldAccessors(
+                base,
+                BASE_SPAWNER_ACCESS,
+                List.of(),
+                List.of(new ClassFileHooker.MethodInvoker(
+                    "delay", "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V", "marrow$delay")),
                 resolver
             );
             return next != null ? next : patched;

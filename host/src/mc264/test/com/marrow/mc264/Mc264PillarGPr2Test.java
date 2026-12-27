@@ -233,6 +233,13 @@ public final class Mc264PillarGPr2Test {
         checkEq((byte) 5, addBuf[0], "i1520: ADDED kind byte");
         checkEq(0, ServerEventCodec.encodeEntitySpawnEvent(addBuf, 0, 6, 0, 0, 0, 0, 0, 0, 99L, 0.0, 0.0, 0.0), "i1520: reject kind 6");
         check(!Mc264SpawnHooks.onBaseSpawnerTryAddEntity(null, null, null, null), "i1282: base null -> false");
+        // #1918: null-safe and zero-leak idle fast path (18-JAR safe).
+        Mc264SpawnHooks.onBaseSpawnerServerTickHead(null);
+        Mc264SpawnHooks.onBaseSpawnerServerTickBeginLoop(null);
+        Mc264SpawnHooks.onBaseSpawnerDelay(null);
+        Mc264SpawnHooks.onBaseSpawnerServerTickReturn(null, null, null);
+        Mc264SpawnHooks.onBaseSpawnerServerTickExit(null);
+        checkEq(0, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: idle count 0");
         check(!Mc264SpawnHooks.onTrialSpawnerTryAddEntity(null, null, null), "i1282: trial null -> false");
 
         // Bytecode audit: exact hook descriptors, zero reflection, zero client-only references, no legacy finalize hooks.
@@ -1167,6 +1174,114 @@ public final class Mc264PillarGPr2Test {
                     }
                     checkEq(1, events.size(), "i1282: bob veto only CHECK");
                     checkEq(ServerEventCodec.SPAWN_KIND_CHECK, events.get(0).kind(), "i1282: bob veto kind");
+                    checkEq(0, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: veto outside loop does not leak");
+
+                    // 2e2. #1918: BaseSpawner calls delay() when >= 1 attempt is vetoed, 0 spawned, and vanilla didn't delay.
+                    StubSpawner sp1918 = new StubSpawner();
+                    // (a) Vetoed, 0 spawned, no vanilla delay -> delay called once.
+                    Mc264SpawnHooks.onBaseSpawnerServerTickHead(sp1918);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickBeginLoop(sp1918);
+                    checkEq(1, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: loop pushed");
+                    checkReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                    try {
+                        check(!Mc264SpawnHooks.onBaseSpawnerCheckObstruction(bob, level, sp1918, posA), "i1918: veto 1");
+                        check(!Mc264SpawnHooks.onBaseSpawnerCheckObstruction(bob, level, sp1918, posA), "i1918: veto 2");
+                    } finally {
+                        checkReturn[0] = 0;
+                    }
+                    Mc264SpawnHooks.onBaseSpawnerServerTickReturn(sp1918, level, posA);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickExit(sp1918);
+                    checkEq(1, sp1918.delayCalls, "i1918: all-vetoed calls delay once");
+                    checkEq(0, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: popped after (a)");
+
+                    // (b) Vetoed + vanilla already called delay -> no extra delay.
+                    sp1918.delayCalls = 0;
+                    Mc264SpawnHooks.onBaseSpawnerServerTickHead(sp1918);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickBeginLoop(sp1918);
+                    checkReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                    try {
+                        check(!Mc264SpawnHooks.onBaseSpawnerCheckObstruction(bob, level, sp1918, posA), "i1918: veto (b)");
+                    } finally {
+                        checkReturn[0] = 0;
+                    }
+                    Mc264SpawnHooks.onBaseSpawnerDelay(sp1918);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickReturn(sp1918, level, posA);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickExit(sp1918);
+                    checkEq(0, sp1918.delayCalls, "i1918: vanilla delay suppresses extra delay");
+                    checkEq(0, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: popped after (b)");
+
+                    // (c) Vetoed + 1 spawn succeeded -> no extra delay (vanilla sets flag = true).
+                    sp1918.delayCalls = 0;
+                    Mc264SpawnHooks.onBaseSpawnerServerTickHead(sp1918);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickBeginLoop(sp1918);
+                    checkReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                    try {
+                        check(!Mc264SpawnHooks.onBaseSpawnerCheckObstruction(bob, level, sp1918, posA), "i1918: veto (c)");
+                    } finally {
+                        checkReturn[0] = 0;
+                    }
+                    var okTag = new net.minecraft.nbt.CompoundTag();
+                    okTag.putString("id", "minecraft:armor_stand");
+                    var okEnt = loadSpawnEntity(level, okTag, EntitySpawnReason.SPAWNER, 10.5, 65.0, -20.5);
+                    check(Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, okEnt, sp1918, posA), "i1918: add (c)");
+                    Mc264SpawnHooks.onBaseSpawnerServerTickReturn(sp1918, level, posA);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickExit(sp1918);
+                    checkEq(0, sp1918.delayCalls, "i1918: partial spawn suppresses extra delay");
+                    checkEq(0, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: popped after (c)");
+
+                    // (d) 0 vetoed (no mod cancel), 0 spawned -> no delay.
+                    sp1918.delayCalls = 0;
+                    Mc264SpawnHooks.onBaseSpawnerServerTickHead(sp1918);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickBeginLoop(sp1918);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickReturn(sp1918, level, posA);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickExit(sp1918);
+                    checkEq(0, sp1918.delayCalls, "i1918: 0 vetoed does not delay");
+                    checkEq(0, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: popped after (d)");
+
+                    // (e) Exception exit (no Return, only Exit) -> no delay and no leak.
+                    sp1918.delayCalls = 0;
+                    Mc264SpawnHooks.onBaseSpawnerServerTickHead(sp1918);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickBeginLoop(sp1918);
+                    checkReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                    try {
+                        check(!Mc264SpawnHooks.onBaseSpawnerCheckObstruction(bob, level, sp1918, posA), "i1918: veto (e)");
+                    } finally {
+                        checkReturn[0] = 0;
+                    }
+                    Mc264SpawnHooks.onBaseSpawnerServerTickExit(sp1918);
+                    checkEq(0, sp1918.delayCalls, "i1918: throw exit skips delay");
+                    checkEq(0, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: popped after (e)");
+
+                    // (f) Same-instance re-entrant early return does not pop outer frame.
+                    sp1918.delayCalls = 0;
+                    Mc264SpawnHooks.onBaseSpawnerServerTickHead(sp1918);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickBeginLoop(sp1918);
+                    checkReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                    try {
+                        check(!Mc264SpawnHooks.onBaseSpawnerCheckObstruction(bob, level, sp1918, posA), "i1918: outer veto");
+                    } finally {
+                        checkReturn[0] = 0;
+                    }
+                    Mc264SpawnHooks.onBaseSpawnerServerTickHead(sp1918); // inner early return (no BeginLoop)
+                    Mc264SpawnHooks.onBaseSpawnerServerTickReturn(sp1918, level, posA);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickExit(sp1918);
+                    checkEq(0, sp1918.delayCalls, "i1918: inner early return does not delay outer");
+                    checkEq(1, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: outer still active");
+                    Mc264SpawnHooks.onBaseSpawnerServerTickReturn(sp1918, level, posA);
+                    Mc264SpawnHooks.onBaseSpawnerServerTickExit(sp1918);
+                    checkEq(1, sp1918.delayCalls, "i1918: outer delays once");
+                    checkEq(0, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: popped after (f)");
+
+                    // (g) Unsubscribed HOOK_ENTITY_SPAWN -> BeginLoop does not push.
+                    frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, 0L);
+                    Mc264Adapter.activeRuntime().syncHooksMask();
+                    try {
+                        Mc264SpawnHooks.onBaseSpawnerServerTickBeginLoop(sp1918);
+                        checkEq(0, Mc264SpawnHooks.activeSpawnerTickCount(), "i1918: unsub does not push");
+                    } finally {
+                        frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostAbi.HOOK_ENTITY_SPAWN);
+                        Mc264Adapter.activeRuntime().syncHooksMask();
+                    }
 
                     // 2f. Non-Mob ArmorStand (normal and Small:1b).
                     events.clear();
@@ -1652,8 +1767,9 @@ public final class Mc264PillarGPr2Test {
             @Override public void storeLongRelease(long addr, long value) { delegate.storeLongRelease(addr, value); }
         }
 
-        private static final class StubSpawner extends BaseSpawner {
+        private static final class StubSpawner extends BaseSpawner implements BaseSpawnerAccess {
             Runnable onTick;
+            int delayCalls;
 
             @Override
             public void serverTick(ServerLevel level, BlockPos pos) {
@@ -1664,6 +1780,12 @@ public final class Mc264PillarGPr2Test {
 
             @Override
             public void broadcastEvent(Level level, BlockPos pos, int id) {}
+
+            @Override
+            public void marrow$delay(Level level, BlockPos pos) {
+                delayCalls++;
+                Mc264SpawnHooks.onBaseSpawnerDelay(this);
+            }
         }
 
         private static final class RecProps extends Item.Properties {
