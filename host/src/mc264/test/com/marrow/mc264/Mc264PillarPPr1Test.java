@@ -121,6 +121,14 @@ public final class Mc264PillarPPr1Test {
 
         checkEq(5, ScreenMetaCodec.EVENT_RECIPE_BOOK_TOGGLE, "EVENT_RECIPE_BOOK_TOGGLE == 5");
         checkEq(1 << 4, ScreenMetaCodec.EV_RECIPE_BOOK_OPEN, "EV_RECIPE_BOOK_OPEN bit 4");
+        checkEq(1 << 5, ScreenMetaCodec.EV_CONTAINER, "i1683: EV_CONTAINER bit 5");
+        checkEq(1 << 6, ScreenMetaCodec.EV_HAS_LIST, "i1683: EV_HAS_LIST bit 6");
+        byte[] mb1683 = new byte[ScreenMetaCodec.MSL1_MAILBOX_BYTES];
+        int f1683 = ScreenMetaCodec.EV_IN_WORLD | ScreenMetaCodec.EV_CONTAINER | ScreenMetaCodec.EV_HAS_LIST;
+        check(ScreenMetaCodec.encodeLifecycleMailbox(
+            mb1683, ScreenMetaCodec.EVENT_INIT_POST, ScreenMetaCodec.KIND_OTHER, f1683, 640, 360, 1L, 0L, 0L),
+            "i1683: encode MSL1 with EV_CONTAINER | EV_HAS_LIST");
+        checkEq(f1683, ByteBuffer.wrap(mb1683).order(ByteOrder.LITTLE_ENDIAN).getInt(12), "i1683: MSL1 flags preserved");
         check(ScreenMetaCodec.isValidEventKind(ScreenMetaCodec.EVENT_RECIPE_BOOK_TOGGLE), "event 5 valid");
         check(!ScreenMetaCodec.isValidEventKind(6), "event 6 rejected");
         byte[] mb = new byte[ScreenMetaCodec.MSL1_MAILBOX_BYTES];

@@ -565,3 +565,21 @@ test "issue_1563_editor_insert_sim_parity" {
         assert !InputWrite.editor_insert("Z")
     }
 }
+
+test "issue_1683_screen_ev_container_and_has_list" {
+    assert SCREEN_EV_CONTAINER == (1u32 << 5u32)
+    assert SCREEN_EV_HAS_LIST == (1u32 << 6u32)
+    let ev: ScreenLifecycleEvent = ScreenLifecycleEvent {
+        kind: SCREEN_EVENT_INIT_POST,
+        screen_kind: SCREEN_KIND_OTHER,
+        flags: SCREEN_EV_IN_WORLD | SCREEN_EV_CONTAINER | SCREEN_EV_HAS_LIST | (1u32 << 30u32),
+        width: 640u16,
+        height: 360u16,
+        class_hash: 0x1234u64,
+        parent_class_hash: 0u64,
+        target_mod_hash: 0u64,
+    }
+    let buf: [u8; 40] = [0u8; 40]
+    assert encode_screen_event(mut buf, ev)
+    assert decode_screen_event(buf) == .Some(ev)
+}

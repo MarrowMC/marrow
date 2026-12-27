@@ -185,6 +185,44 @@ public final class Mc264PillarTPr3Test {
         checkEq(1 << 9, HostCoreRuntime.OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR, "i1562: OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR bit 9");
         Mc264ScreenHooks.invokeScreenRemoved(null);
         Mc264ScreenHooks.invokeScreenInit(null, 320, 240);
+        // --- #1683: SCREEN_EV_CONTAINER & SCREEN_EV_HAS_LIST ---
+        checkEq(0, Mc264ScreenHooks.screenTraitFlags(null, true), "i1683: null screen flags 0");
+        check(!Mc264ScreenHooks.hasScrollingList(null), "i1683: null screen no list");
+        check(Mc264ScreenHooks.isContainerScreenClass(net.minecraft.client.gui.screens.inventory.AnvilScreen.class), "i1683: AnvilScreen is container");
+        check(Mc264ScreenHooks.isContainerScreenClass(net.minecraft.client.gui.screens.inventory.ContainerScreen.class), "i1683: ContainerScreen is container");
+        check(Mc264ScreenHooks.isContainerScreenClass(net.minecraft.client.gui.screens.inventory.InventoryScreen.class), "i1683: InventoryScreen is container");
+        check(!Mc264ScreenHooks.isContainerScreenClass(net.minecraft.client.gui.screens.TitleScreen.class), "i1683: TitleScreen not container");
+        check(!Mc264ScreenHooks.isContainerScreenClass(net.minecraft.client.gui.screens.ChatScreen.class), "i1683: ChatScreen not container");
+        net.minecraft.client.gui.components.AbstractScrollArea scroll =
+            new net.minecraft.client.gui.components.AbstractScrollArea(
+                0, 0, 100, 100, net.minecraft.network.chat.Component.empty(),
+                net.minecraft.client.gui.components.AbstractScrollArea.defaultSettings(10)) {
+                @Override protected int contentHeight() { return 200; }
+                @Override protected void extractWidgetRenderState(net.minecraft.client.gui.GuiGraphicsExtractor g) {}
+                @Override protected void updateWidgetNarration(net.minecraft.client.gui.narration.NarrationElementOutput o) {}
+            };
+        check(Mc264ScreenHooks.isScrollingListWidget(scroll), "i1683: AbstractScrollArea detected");
+        check(Mc264ScreenHooks.containsScrollingList(java.util.List.of(scroll), 0, new int[] { 256 }), "i1683: direct child");
+        java.util.function.Function<java.util.List<net.minecraft.client.gui.components.events.GuiEventListener>,
+            net.minecraft.client.gui.components.events.ContainerEventHandler> wrap = kids ->
+            new net.minecraft.client.gui.components.events.ContainerEventHandler() {
+                @Override public java.util.List<? extends net.minecraft.client.gui.components.events.GuiEventListener> children() { return kids; }
+                @Override public boolean isDragging() { return false; }
+                @Override public void setDragging(boolean d) {}
+                @Override public net.minecraft.client.gui.components.events.GuiEventListener getFocused() { return null; }
+                @Override public void setFocused(net.minecraft.client.gui.components.events.GuiEventListener f) {}
+            };
+        net.minecraft.client.gui.components.events.GuiEventListener nested = scroll;
+        for (int d = 0; d < Mc264ScreenHooks.MAX_LIST_SCAN_DEPTH; d++) {
+            nested = wrap.apply(java.util.List.of(nested));
+        }
+        check(Mc264ScreenHooks.containsScrollingList(java.util.List.of(nested), 0, new int[] { 256 }), "i1683: nested at max depth");
+        net.minecraft.client.gui.components.events.GuiEventListener tooDeep = wrap.apply(java.util.List.of(nested));
+        check(!Mc264ScreenHooks.containsScrollingList(java.util.List.of(tooDeep), 0, new int[] { 256 }), "i1683: beyond max depth ignored");
+        java.util.List<net.minecraft.client.gui.components.events.GuiEventListener> cycle = new java.util.ArrayList<>();
+        net.minecraft.client.gui.components.events.ContainerEventHandler cycNode = wrap.apply(cycle);
+        cycle.add(cycNode);
+        check(!Mc264ScreenHooks.containsScrollingList(cycle, 0, new int[] { 256 }), "i1683: cycle terminates");
         BlockPos head = new BlockPos(0, 64, -4);
         // Bottom center of head is (0.5, 64.0, -3.5); foot (facing=NORTH -> opposite=SOUTH) is (0, 64, -3) -> (0.5, 64.0, -2.5).
         check(Mc264BlockLifecycle.isBedInRange(0.5, 64.0, -3.5, head, Direction.NORTH), "on head");

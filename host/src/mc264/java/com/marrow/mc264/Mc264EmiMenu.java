@@ -218,7 +218,8 @@ public final class Mc264EmiMenu {
         boolean wasOpen = component.isVisible();
         int flags = (inWorld ? ScreenMetaCodec.EV_IN_WORLD : 0)
             | (screen != null && screen.isPauseScreen() ? ScreenMetaCodec.EV_PAUSES : 0)
-            | (wasOpen ? ScreenMetaCodec.EV_RECIPE_BOOK_OPEN : 0);
+            | (wasOpen ? ScreenMetaCodec.EV_RECIPE_BOOK_OPEN : 0)
+            | Mc264ScreenHooks.screenTraitFlags(screen, true);
         int w = screen != null ? screen.width : 0;
         int h = screen != null ? screen.height : 0;
         long classHash = screen != null ? Xxh64.hash(screen.getClass().getName()) : 0L;

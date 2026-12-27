@@ -50,6 +50,10 @@ public final class ScreenMetaCodec {
     public static final int EV_PAUSES = 1 << 2;
     public static final int EV_EXACT_CLASS = 1 << 3;
     public static final int EV_RECIPE_BOOK_OPEN = 1 << 4;
+    /** {@code ScreenLifecycleEvent.flags}: screen is an {@code AbstractContainerScreen}. */
+    public static final int EV_CONTAINER = 1 << 5;
+    /** {@code ScreenLifecycleEvent.flags}: after {@code Screen.init}, screen contains an {@code AbstractSelectionList} or {@code AbstractScrollArea}. */
+    public static final int EV_HAS_LIST = 1 << 6;
 
     public static final int SCREEN_FLAG_ALLOW_OVER_MENU = 1 << 0;
     public static final int SCREEN_FLAG_PAUSE = 1 << 1;

@@ -30,12 +30,15 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.GuiPipeline;
+import net.minecraft.client.gui.components.AbstractScrollArea;
+import net.minecraft.client.gui.components.AbstractSelectionList;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.ScaledWidgetSprites;
 import net.minecraft.client.gui.components.SpriteIconButton;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.WidgetSprites;
+import net.minecraft.client.gui.components.events.ContainerEventHandler;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.components.tabs.GridLayoutTab;
 import net.minecraft.client.gui.components.toasts.SystemToast;
@@ -54,6 +57,7 @@ import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.advancements.AdvancementsScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
 import net.minecraft.client.gui.screens.inventory.AnvilScreen;
 import net.minecraft.client.gui.screens.inventory.BookEditScreen;
@@ -266,6 +270,7 @@ public final class Mc264ScreenHooks {
                 int[] pk = classify(prev);
                 int pFlags = (inWorld ? ScreenMetaCodec.EV_IN_WORLD : 0)
                     | (prev.isPauseScreen() ? ScreenMetaCodec.EV_PAUSES : 0)
+                    | screenTraitFlags(prev, true)
                     | pk[1];
                 rt.dispatchScreenLifecycle(
                     ScreenMetaCodec.EVENT_CLOSE, pk[0], pFlags, prev.width, prev.height,
@@ -279,6 +284,7 @@ public final class Mc264ScreenHooks {
             int flags = (parent != null ? ScreenMetaCodec.EV_HAS_PARENT : 0)
                 | (inWorld ? ScreenMetaCodec.EV_IN_WORLD : 0)
                 | (newScreen.isPauseScreen() ? ScreenMetaCodec.EV_PAUSES : 0)
+                | screenTraitFlags(newScreen, false)
                 | nk[1];
             LifecycleResult res = rt.dispatchScreenLifecycle(
                 ScreenMetaCodec.EVENT_OPEN_PRE, nk[0], flags, 0, 0,
@@ -316,6 +322,7 @@ public final class Mc264ScreenHooks {
         int flags = (parent != null ? ScreenMetaCodec.EV_HAS_PARENT : 0)
             | (inWorld ? ScreenMetaCodec.EV_IN_WORLD : 0)
             | (screen.isPauseScreen() ? ScreenMetaCodec.EV_PAUSES : 0)
+            | screenTraitFlags(screen, true)
             | k[1];
         rt.dispatchScreenLifecycle(
             ScreenMetaCodec.EVENT_INIT_POST, k[0], flags, width, height,
@@ -927,6 +934,68 @@ public final class Mc264ScreenHooks {
         if (s == null) return 0L;
         byte[] b = s.getClass().getName().getBytes(StandardCharsets.UTF_8);
         return Xxh64.hash(b, 0, b.length, 0L);
+    }
+
+    /** Maximum {@link ContainerEventHandler} nesting depth scanned for {@link ScreenMetaCodec#EV_HAS_LIST}. */
+    static final int MAX_LIST_SCAN_DEPTH = 4;
+    /** Maximum widget nodes visited when scanning for {@link ScreenMetaCodec#EV_HAS_LIST}. */
+    static final int MAX_LIST_SCAN_NODES = 256;
+
+    static boolean isContainerScreenClass(Class<?> cls) {
+        return cls != null && AbstractContainerScreen.class.isAssignableFrom(cls);
+    }
+
+    static boolean isScrollingListWidget(Object widget) {
+        return widget instanceof AbstractSelectionList<?> || widget instanceof AbstractScrollArea;
+    }
+
+    static boolean containsScrollingList(List<? extends GuiEventListener> children, int depth, int[] budget) {
+        if (children == null || children.isEmpty() || depth > MAX_LIST_SCAN_DEPTH || budget == null || budget[0] <= 0) {
+            return false;
+        }
+        for (int i = 0, n = children.size(); i < n; i++) {
+            if (--budget[0] < 0) {
+                return false;
+            }
+            GuiEventListener child = children.get(i);
+            if (child == null) {
+                continue;
+            }
+            if (isScrollingListWidget(child)) {
+                return true;
+            }
+            if (depth < MAX_LIST_SCAN_DEPTH && child instanceof ContainerEventHandler ceh) {
+                if (containsScrollingList(ceh.children(), depth + 1, budget)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static boolean hasScrollingList(Screen screen) {
+        if (screen == null) {
+            return false;
+        }
+        return containsScrollingList(screen.children(), 0, new int[] { MAX_LIST_SCAN_NODES });
+    }
+
+    /**
+     * Computes {@link ScreenMetaCodec#EV_CONTAINER} and (when {@code includeWidgets} is
+     * {@code true}, i.e. after {@code Screen.init}) {@link ScreenMetaCodec#EV_HAS_LIST}.
+     */
+    static int screenTraitFlags(Screen screen, boolean includeWidgets) {
+        if (screen == null) {
+            return 0;
+        }
+        int flags = 0;
+        if (screen instanceof AbstractContainerScreen<?>) {
+            flags |= ScreenMetaCodec.EV_CONTAINER;
+        }
+        if (includeWidgets && hasScrollingList(screen)) {
+            flags |= ScreenMetaCodec.EV_HAS_LIST;
+        }
+        return flags;
     }
 
     private static int[] classify(Screen s) {

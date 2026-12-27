@@ -59,6 +59,14 @@ pub const SCREEN_EV_PAUSES: u32 = 1u32 << 2u32
 pub const SCREEN_EV_EXACT_CLASS: u32 = 1u32 << 3u32
 /// `ScreenLifecycleEvent.flags`: on `SCREEN_EVENT_RECIPE_BOOK_TOGGLE`, the recipe book was visible before the toggle.
 pub const SCREEN_EV_RECIPE_BOOK_OPEN: u32 = 1u32 << 4u32
+/// `ScreenLifecycleEvent.flags`: the screen is an `AbstractContainerScreen` (set on `OPEN_PRE`,
+/// `INIT_POST`, `CLOSE`, and `RECIPE_BOOK_TOGGLE`).
+pub const SCREEN_EV_CONTAINER: u32 = 1u32 << 5u32
+/// `ScreenLifecycleEvent.flags`: after `Screen.init`, at least one widget in `screen.children()`
+/// (including nested `ContainerEventHandler`s up to depth `4`, capped at `256` visited nodes) is
+/// an `AbstractSelectionList` or `AbstractScrollArea`. Populated on `INIT_POST`, `CLOSE`, and
+/// `RECIPE_BOOK_TOGGLE` (not `OPEN_PRE`, which fires before `Screen.init`).
+pub const SCREEN_EV_HAS_LIST: u32 = 1u32 << 6u32
 
 /// `Ui.open_local_screen_ex` flag: allow opening over `TitleScreen`, `PauseScreen`, `OptionsScreen`,
 /// `ControlsScreen`, or `CreateWorldScreen`. Also allows a locally installed mod to suspend a
