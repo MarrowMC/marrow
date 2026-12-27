@@ -541,3 +541,59 @@ test "issue_1693_is_area_loaded" {
         assert is_area_loaded(0i32, -20i32, -20i32, 40i32, 40i32)
     }
 }
+
+test "issue_1694_sim_set_chunks_loaded" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+
+    // Inverted bounds are a no-op (no chunks loaded, no events emitted).
+    sim_set_chunks_loaded(s, 0i32, 2i32, 0i32, 1i32, 0i32, true)
+    sim_set_chunks_loaded(s, 0i32, 0i32, 3i32, 0i32, -1i32, true)
+    provide { SimHost(s) } {
+        let evs0: [ChunkEvent; 4] = [chunk_event_empty(); 4]
+        assert WorldRead.chunk_events(0u64, mut evs0) == 0u32
+    }
+
+    // Non-square rectangle (-1..=0 x 2..=4 -> 2x3 = 6 chunks) emits events in ascending (cx, cz) order.
+    sim_set_chunks_loaded(s, -1i32, -1i32, 2i32, 0i32, 4i32, true)
+    let after_seq: u64 = 0u64
+    provide { SimHost(s) } {
+        let evs: [ChunkEvent; 8] = [chunk_event_empty(); 8]
+        assert WorldRead.chunk_events(0u64, mut evs) == 6u32
+        let exp_cx: [i32; 6] = [-1i32, -1i32, -1i32, 0i32, 0i32, 0i32]
+        let exp_cz: [i32; 6] = [2i32, 3i32, 4i32, 2i32, 3i32, 4i32]
+        let i: u64 = 0u64
+        while i < 6u64 {
+            assert evs[i].dim == -1i32
+            assert evs[i].cx == exp_cx[i] && evs[i].cz == exp_cz[i]
+            assert evs[i].kind_mask == CHUNK_EVENT_LOAD
+            i += 1u64
+        }
+        after_seq = evs[5u64].seq
+        assert !WorldRead.is_loaded(-1i32, 1i32, 2i32)
+        assert !WorldRead.is_loaded(-1i32, 0i32, 5i32)
+    }
+
+    // Unloading with false clears the rectangle in ascending (cx, cz) order.
+    sim_set_chunks_loaded(s, -1i32, -1i32, 2i32, 0i32, 4i32, false)
+    provide { SimHost(s) } {
+        let evs: [ChunkEvent; 8] = [chunk_event_empty(); 8]
+        assert WorldRead.chunk_events(after_seq, mut evs) == 6u32
+        assert evs[0u64].cx == -1i32 && evs[0u64].cz == 2i32 && evs[0u64].kind_mask == CHUNK_EVENT_UNLOAD
+        assert evs[5u64].cx == 0i32 && evs[5u64].cz == 4i32 && evs[5u64].kind_mask == CHUNK_EVENT_UNLOAD
+        let coords: [ChunkCoord; 4] = [ChunkCoord { cx: 0i32, cz: 0i32, generation: 0u32, section_count: 0u16, flags: 0u16 }; 4]
+        assert WorldRead.loaded_chunks(-1i32, 0u32, mut coords) == 0u32
+    }
+
+    // 7x7 = 49 chunks (-3..=3 x -3..=3) around the origin, plus i32.MAX single-chunk overflow safety.
+    sim_set_chunks_loaded(s, 0i32, -3i32, -3i32, 3i32, 3i32, true)
+    sim_set_chunks_loaded(s, 1i32, std.i32.MAX, std.i32.MAX, std.i32.MAX, std.i32.MAX, true)
+    provide { SimHost(s) } {
+        let coords: [ChunkCoord; 64] = [ChunkCoord { cx: 0i32, cz: 0i32, generation: 0u32, section_count: 0u16, flags: 0u16 }; 64]
+        assert WorldRead.loaded_chunks(0i32, 0u32, mut coords) == 49u32
+        assert is_area_loaded(0i32, -48i32, -48i32, 63i32, 63i32)
+        assert !WorldRead.is_loaded(0i32, -4i32, 0i32)
+        assert !WorldRead.is_loaded(0i32, 4i32, 0i32)
+        assert WorldRead.is_loaded(1i32, std.i32.MAX, std.i32.MAX)
+    }
+}

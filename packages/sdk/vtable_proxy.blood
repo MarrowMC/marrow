@@ -15851,6 +15851,40 @@ pub fn sim_set_chunk_loaded(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i
     })
 }
 
+/// Marks every chunk in the inclusive rectangle from `(min_cx, min_cz)` to `(max_cx, max_cz)` in
+/// `dim` as loaded (`true`) or unloaded (`false`) in ascending `(cx, cz)` order, taking the
+/// `SimState` mutex once. Does nothing when `min_cx > max_cx` or `min_cz > max_cz`.
+pub fn sim_set_chunks_loaded(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    min_cx: i32,
+    min_cz: i32,
+    max_cx: i32,
+    max_cz: i32,
+    loaded: bool,
+) {
+    if min_cx > max_cx || min_cz > max_cz {
+        return
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let cx: i32 = min_cx
+        loop {
+            let cz: i32 = min_cz
+            loop {
+                sim_set_chunk_loaded_locked(mut st, dim, cx, cz, loaded)
+                if cz == max_cz {
+                    break
+                }
+                cz += 1i32
+            }
+            if cx == max_cx {
+                break
+            }
+            cx += 1i32
+        }
+    })
+}
+
 /// Appends a simulated `ChunkEvent` to `s` and returns its assigned 1-based `seq`.
 pub fn sim_push_chunk_event(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
