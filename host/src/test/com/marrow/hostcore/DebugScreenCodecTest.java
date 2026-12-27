@@ -44,7 +44,7 @@ public final class DebugScreenCodecTest {
 
     private static void testFlagsAndSoundParser() {
         check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(226), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(227) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(229) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -344,6 +344,19 @@ public final class DebugScreenCodecTest {
         checkEq(224, DebugScreenCodec.SYNC_OP_SET_HEART_BLINK, "SYNC_OP_SET_HEART_BLINK");
         checkEq(5, DebugScreenCodec.HEART_BLINK_SYNC_BYTES, "HEART_BLINK_SYNC_BYTES");
         checkEq(226, DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR, "SYNC_OP_CONTEXTUAL_BAR");
+        checkEq(227, DebugScreenCodec.SYNC_OP_CHAT_LINE_DECORATE, "SYNC_OP_CHAT_LINE_DECORATE");
+        checkEq(228, DebugScreenCodec.SYNC_OP_CHAT_LINE_HIDE, "SYNC_OP_CHAT_LINE_HIDE");
+        check("".equals(DebugScreenCodec.decodeChatLineDecorAffix(new byte[0], 0, 0)), "i1713: empty ok");
+        check(" (3)".equals(DebugScreenCodec.decodeChatLineDecorAffix(" (3)".getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, 4)), "i1713: ascii ok");
+        check(DebugScreenCodec.decodeChatLineDecorAffix(new byte[] { 'a', '\n' }, 0, 2) == null, "i1713: newline rejected");
+        check(DebugScreenCodec.decodeChatLineDecorAffix(new byte[] { 0 }, 0, 1) == null, "i1713: NUL rejected");
+        check(DebugScreenCodec.decodeChatLineDecorAffix(new byte[] { 0x7F }, 0, 1) == null, "i1713: DEL rejected");
+        check(DebugScreenCodec.decodeChatLineDecorAffix(new byte[] { (byte) 0xC2, (byte) 0x85 }, 0, 2) == null, "i1713: C1 rejected");
+        check(DebugScreenCodec.decodeChatLineDecorAffix(new byte[] { (byte) 0xC2, (byte) 0xA7 }, 0, 2) == null, "i1713: section sign rejected");
+        check(DebugScreenCodec.decodeChatLineDecorAffix(new byte[] { (byte) 0xFF }, 0, 1) == null, "i1713: bad utf8 rejected");
+        byte[] over129 = new byte[129]; java.util.Arrays.fill(over129, (byte) 'x');
+        check(DebugScreenCodec.decodeChatLineDecorAffix(over129, 0, 129) == null, "i1713: >128 rejected");
+        check(DebugScreenCodec.decodeChatLineDecorAffix(over129, 0, 128) != null, "i1713: 128 ok");
         checkEq(0, HudPhaseCodec.HUD_BAR_NONE, "HUD_BAR_NONE");
         checkEq(1, HudPhaseCodec.HUD_BAR_EXPERIENCE, "HUD_BAR_EXPERIENCE");
         checkEq(2, HudPhaseCodec.HUD_BAR_LOCATOR, "HUD_BAR_LOCATOR");

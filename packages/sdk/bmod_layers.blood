@@ -4652,6 +4652,36 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         wire.put_u32_le(mut req, 4u64, flags)
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_CHAT_LINE_STYLE, req)
     }
+    fn chat_line_decorate(seq: u64, before: str, after: str) -> bool {
+        let br: [u8] = before
+        let ar: [u8] = after
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI)
+            || seq == 0u64
+            || !chat_line_decor_bytes_valid(br)
+            || !chat_line_decor_bytes_valid(ar)
+        {
+            return false
+        }
+        let req: [u8; 268] = [0u8; 268]
+        wire.put_u64_le(mut req, 0u64, seq)
+        wire.put_u16_le(mut req, 8u64, br.len().to_u16())
+        wire.put_u16_le(mut req, 10u64, ar.len().to_u16())
+        let i: u64 = 0u64
+        while i < br.len() { req[12u64 + i] = br[i]; i += 1u64 }
+        let j: u64 = 0u64
+        while j < ar.len() { req[12u64 + br.len() + j] = ar[j]; j += 1u64 }
+        let total: u64 = 12u64 + br.len() + ar.len()
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_CHAT_LINE_DECORATE, req[0u64..total])
+    }
+    fn chat_line_hide(seq: u64, hidden: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) || seq == 0u64 {
+            return false
+        }
+        let req: [u8; 9] = [0u8; 9]
+        wire.put_u64_le(mut req, 0u64, seq)
+        req[8u64] = if hidden { 1u8 } else { 0u8 }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_CHAT_LINE_HIDE, req)
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {

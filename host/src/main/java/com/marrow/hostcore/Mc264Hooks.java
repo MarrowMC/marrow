@@ -5168,6 +5168,25 @@ public final class Mc264Hooks {
             // Drops hidden-message tracking and restores vanilla's filter on F3+D and disconnect.
             Hook.tail("clearMessages", "(Z)V",
                 ADAPTER, "onChatMessagesCleared", "()V"),
+            // Ui.chat_line_decorate / Ui.chat_line_hide (#1713): wrap or omit display lines only
+            // inside addMessageToDisplayQueue, leaving the original GuiMessage & allMessages intact.
+            Hook.redirectInvoke(
+                "addMessageToDisplayQueue",
+                "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/multiplayer/chat/GuiMessage",
+                    "splitLines",
+                    "(Lnet/minecraft/client/gui/Font;I)Ljava/util/List;"),
+                CHAT_POLICY, "splitDisplayLines",
+                "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;Lnet/minecraft/client/gui/Font;I)Ljava/util/List;"),
+            // Ui.chat_line_decorate / Ui.chat_line_hide (#1713): coalesce refreshTrimmedMessages()
+            // to at most once per frame before ChatComponent.extractRenderState reads trimmedMessages.
+            Hook.head(
+                "extractRenderState",
+                "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;IILnet/minecraft/client/gui/components/ChatComponent$DisplayMode;)V",
+                CHAT_POLICY, "flushDisplayIfDirty",
+                "(Lnet/minecraft/client/gui/components/ChatComponent;)V",
+                Arg.aload(0)),
             // Applies HUD_INSET_CHAT before vanilla scales the shared ChatGraphicsAccess pose so
             // rendered chat lines (background + focused), hover tooltips/tags, and click hit-testing
             // (captureClickableText) shift together while ChatScreen's input box stays in place.
@@ -6720,8 +6739,9 @@ public final class Mc264Hooks {
                         "marrow$getCommandHistory", null),
                     new ClassFileHooker.FieldAccessor(
                         "chatScrollbarPos", "I",
-                        "marrow$getChatScrollbarPos", null)),
-                List.of(),
+                        "marrow$getChatScrollbarPos", "marrow$setChatScrollbarPos")),
+                List.of(new ClassFileHooker.MethodInvoker(
+                    "refreshTrimmedMessages", "()V", "marrow$refreshTrimmedMessages")),
                 resolver);
             return acc != null ? acc : patched;
         }

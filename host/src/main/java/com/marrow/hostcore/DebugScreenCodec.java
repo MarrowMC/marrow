@@ -114,6 +114,22 @@ public final class DebugScreenCodec {
     public static final int SYNC_OP_SET_CHAT_LINE_STYLE = 225;
     /** Client-only read-only: query which contextual bar is shown above the hotbar (0 B -> 1 B {@code HUD_BAR_*}). */
     public static final int SYNC_OP_CONTEXTUAL_BAR = 226;
+    /** Client-only: set or clear one mod slot's {@code before}/{@code after} decoration on a chat line (16..272 B -> 1 B bool). */
+    public static final int SYNC_OP_CHAT_LINE_DECORATE = 227;
+    /** Client-only: hide or unhide a {@code ChatComponent} line for one mod slot (13 B -> 1 B bool). */
+    public static final int SYNC_OP_CHAT_LINE_HIDE = 228;
+    /** Maximum UTF-8 byte length of each {@code before} or {@code after} affix in {@code Ui.chat_line_decorate}. */
+    public static final int CHAT_LINE_DECOR_MAX_BYTES = 128;
+    /** Maximum active {@code Ui.chat_line_decorate} (and separately {@code Ui.chat_line_hide}) entries per mod slot. */
+    public static final int CHAT_LINE_EDIT_MAX_PER_SLOT = 1_024;
+    /** Maximum active {@code Ui.chat_line_decorate} (and separately {@code Ui.chat_line_hide}) entries across all slots. */
+    public static final int CHAT_LINE_EDIT_MAX_GLOBAL = 4_096;
+    /** Fixed request header byte length for {@link #SYNC_OP_CHAT_LINE_DECORATE} ({@code slot:u32, seq:u64, before_len:u16, after_len:u16}). */
+    public static final int CHAT_LINE_DECOR_SYNC_HDR_BYTES = 16;
+    /** Maximum request byte length for {@link #SYNC_OP_CHAT_LINE_DECORATE}. */
+    public static final int CHAT_LINE_DECOR_SYNC_MAX_BYTES = CHAT_LINE_DECOR_SYNC_HDR_BYTES + 2 * CHAT_LINE_DECOR_MAX_BYTES;
+    /** Fixed request byte length for {@link #SYNC_OP_CHAT_LINE_HIDE} ({@code slot:u32, seq:u64, hidden:u8}). */
+    public static final int CHAT_LINE_HIDE_SYNC_BYTES = 13;
     /** Fixed request byte length for {@link #SYNC_OP_SET_CHAT_LINE_STYLE} ({@code owner_slot:u32, fade_in_ms:u32, flags:u32}). */
     public static final int CHAT_LINE_STYLE_SYNC_BYTES = 12;
     /** Maximum fade-in duration in milliseconds accepted by {@code Ui.set_chat_line_style}. */
@@ -144,7 +160,38 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_CONTEXTUAL_BAR;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_CHAT_LINE_HIDE;
+    }
+
+    /**
+     * Strictly decodes one {@code Ui.chat_line_decorate} affix ({@code 0..=128} valid UTF-8 bytes,
+     * rejecting NUL, C0 controls including newlines, DEL, C1 controls {@code U+0080..=U+009F}, and
+     * legacy section sign {@code U+00A7}). Returns {@code null} when invalid.
+     */
+    public static String decodeChatLineDecorAffix(byte[] buf, int off, int len) {
+        if (buf == null || off < 0 || len < 0 || len > CHAT_LINE_DECOR_MAX_BYTES || off + len > buf.length) {
+            return null;
+        }
+        if (len == 0) {
+            return "";
+        }
+        final String s;
+        try {
+            s = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(buf, off, len))
+                .toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return null;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F) || c == 0x00A7) {
+                return null;
+            }
+        }
+        return s;
     }
 
     /** Returns {@code true} when {@code fadeInMs} is in {@code 0..=2000} and {@code flags} has only bits in {@link #CHAT_LINE_FLAGS_MASK}. */

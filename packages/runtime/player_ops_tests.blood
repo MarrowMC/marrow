@@ -215,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 356] = [
+    let ops: [u32; 358] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -510,6 +510,8 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_EDITOR_INSERT,
         SYNC_OP_SET_HEART_BLINK,
         SYNC_OP_CONTEXTUAL_BAR,
+        SYNC_OP_CHAT_LINE_DECORATE,
+        SYNC_OP_CHAT_LINE_HIDE,
         SYNC_OP_SET_CHAT_LINE_STYLE,
         SYNC_OP_CLIPBOARD_SET_SCREENSHOT,
         // 500..599: combat/entity ops (CombatEntityCodec)
@@ -658,6 +660,8 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_EDITOR_INSERT == 221u32
     assert SYNC_OP_SET_HEART_BLINK == 224u32
     assert SYNC_OP_CONTEXTUAL_BAR == 226u32
+    assert SYNC_OP_CHAT_LINE_DECORATE == 227u32
+    assert SYNC_OP_CHAT_LINE_HIDE == 228u32
     assert SYNC_OP_SET_CHAT_LINE_STYLE == 225u32
     assert SYNC_OP_CLIPBOARD_SET_SCREENSHOT == 218u32
     assert SYNC_OP_TRADE_PRICE_OFFERS == 532u32

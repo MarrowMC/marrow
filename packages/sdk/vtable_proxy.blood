@@ -10380,6 +10380,26 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_chat_line_style_locked(mut st, slot, fade_in_ms, flags)
         })
     }
+    fn chat_line_decorate(seq: u64, before: str, after: str) -> bool {
+        let br: [u8] = before
+        let ar: [u8] = after
+        if seq == 0u64 || !chat_line_decor_bytes_valid(br) || !chat_line_decor_bytes_valid(ar) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_chat_line_decorate_locked(mut st, slot, seq, before, after)
+        })
+    }
+    fn chat_line_hide(seq: u64, hidden: bool) -> bool {
+        if seq == 0u64 {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_chat_line_hide_locked(mut st, slot, seq, hidden)
+        })
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {
             return false

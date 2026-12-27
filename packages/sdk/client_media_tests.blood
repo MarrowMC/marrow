@@ -1250,3 +1250,50 @@ test "issue_1679_chat_line_added_codec_and_sim_host" {
     }
     assert !sim_event_cancelled(sim)
 }
+
+test "issue_1713_ui_chat_line_decorate_and_hide_sim_host" {
+    assert OP_UI_CHAT_LINE_DECORATE == 0x05ACu32
+    assert OP_UI_CHAT_LINE_HIDE == 0x05ADu32
+    assert CHAT_LINE_DECOR_MAX_BYTES == 128u64
+    assert CHAT_LINE_EDIT_MAX_PER_SLOT == 1024u64
+    assert CHAT_LINE_EDIT_MAX_GLOBAL == 4096u64
+    assert chat_line_decor_bytes_valid("")
+    assert chat_line_decor_bytes_valid("[12:00] ")
+    assert !chat_line_decor_bytes_valid("a\nb")
+    assert !chat_line_decor_bytes_valid([0u8])
+    assert !chat_line_decor_bytes_valid([0x7Fu8])
+    assert !chat_line_decor_bytes_valid([0xC2u8, 0x80u8])
+    assert !chat_line_decor_bytes_valid([0xC2u8, 0xA7u8]) // U+00A7 section sign
+    assert !chat_line_decor_bytes_valid([0xFFu8])
+    let long129: [u8; 129] = ['x'; 129]
+    assert !chat_line_decor_bytes_valid(long129)
+    assert chat_line_decor_bytes_valid(long129[0u64..128u64])
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    // Slot 2 first, then slot 0 -> combined in ascending slot order (0 then 2).
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(sim) } {
+        assert !Ui.chat_line_decorate(0u64, "a", "")
+        assert !Ui.chat_line_hide(0u64, true)
+        assert Ui.chat_line_decorate(10u64, "B2:", " (3)")
+        assert Ui.chat_line_hide(10u64, true)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(sim) } {
+        assert Ui.chat_line_decorate(10u64, "[12:00] ", "!")
+        assert Ui.chat_line_hide(10u64, true)
+        assert sim_chat_line_decoration(sim, 10u64) == ("[12:00] B2:", "! (3)")
+        assert sim_chat_line_is_hidden(sim, 10u64)
+        // Clearing slot 0 leaves slot 2 active.
+        assert Ui.chat_line_decorate(10u64, "", "")
+        assert Ui.chat_line_hide(10u64, false)
+        assert sim_chat_line_decoration(sim, 10u64) == ("B2:", " (3)")
+        assert sim_chat_line_is_hidden(sim, 10u64)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        sim_clear_chat_line_edits_slot_locked(mut st, 2u32)
+    })
+    assert sim_chat_line_decoration(sim, 10u64) == ("", "")
+    assert !sim_chat_line_is_hidden(sim, 10u64)
+}

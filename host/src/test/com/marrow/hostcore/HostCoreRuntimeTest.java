@@ -3793,6 +3793,10 @@ public final class HostCoreRuntimeTest {
                 "i1702: dedicated server denies CONTEXTUAL_BAR");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE, new byte[12], 12, new byte[1], 1),
                 "i1678: dedicated server denies SET_CHAT_LINE_STYLE");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_LINE_DECORATE, new byte[16], 16, new byte[1], 1),
+                "i1713: dedicated server denies CHAT_LINE_DECORATE");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_LINE_HIDE, new byte[13], 13, new byte[1], 1),
+                "i1713: dedicated server denies CHAT_LINE_HIDE");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
             rt.shutdown();
         }

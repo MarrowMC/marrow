@@ -1507,3 +1507,80 @@ test "issue_1702_ui_contextual_bar_dispatch_and_gates" {
     }
 }
 
+test "issue_1713_ui_chat_line_decorate_and_hide_dispatch_and_gates" {
+    assert SYNC_OP_CHAT_LINE_DECORATE == 227u32
+    assert SYNC_OP_CHAT_LINE_HIDE == 228u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_CHAT_LINE_DECORATE)
+    assert rt_host_sync_op_is_mutating(SYNC_OP_CHAT_LINE_HIDE)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_CHAT_LINE_DECORATE)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_CHAT_LINE_HIDE)
+    assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_UI, marrow.OP_UI_CHAT_LINE_DECORATE)
+    assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_UI, marrow.OP_UI_CHAT_LINE_HIDE)
+    assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_UI, marrow.OP_UI_CHAT_LINE_DECORATE)
+    assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_UI, marrow.OP_UI_CHAT_LINE_HIDE)
+
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let sa: u32 = BUILTIN_MOD_COUNT
+        let s_rem: u32 = BUILTIN_MOD_COUNT + 1u32
+        let s_unreg: u32 = BUILTIN_MOD_COUNT + 2u32
+        let b: HostBridge = HostBridge.new()
+        b.mods.push(cst_make_mod_meta(sa, "compactchat"))
+        b.mods.push(cst_make_mod_meta(s_rem, "server_pushed"))
+        let _l1: bool = b.mod_cfg.local_mod_ids.insert("compactchat")
+        let _s1: bool = b.mod_cfg.server_mod_ids.insert("server_pushed")
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let ui_svc: u32 = abi_vtable.SVC_UI
+        let ui_bit: u64 = abi_vtable.SVC_BIT_UI
+        let op_d: u32 = marrow.OP_UI_CHAT_LINE_DECORATE
+        let op_h: u32 = marrow.OP_UI_CHAT_LINE_HIDE
+        let ob: [u8; 1] = [0u8; 1]
+
+        // Decorate req: seq=7, before="", after=" (2)" (4 B) => 16 B.
+        let dreq: [u8; 16] = [0u8; 16]
+        wire.put_u64_le(mut dreq, 0u64, 7u64)
+        wire.put_u16_le(mut dreq, 8u64, 0u16)
+        wire.put_u16_le(mut dreq, 10u64, 4u16)
+        dreq[12u64] = ' '; dreq[13u64] = '('; dreq[14u64] = '2'; dreq[15u64] = ')'
+        sys.SysC.msys_mem_write(in_addr, dreq)
+
+        assert svc_dispatch_with_handles(ui_svc, abi_vtable.SVC_BIT_CORE, fl, 0u64, sa, op_d, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, s_unreg, op_d, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, s_rem, op_d, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op_d, in_addr, 15u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op_d, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 1u8
+
+        // Hide req: seq=6, hidden=1 => 9 B.
+        let hreq: [u8; 9] = [0u8; 9]
+        wire.put_u64_le(mut hreq, 0u64, 6u64)
+        hreq[8u64] = 1u8
+        sys.SysC.msys_mem_write(in_addr, hreq)
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, s_rem, op_h, in_addr, 9u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op_h, in_addr, 9u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 1u8
+
+        // Server hook denied; rt_debug_clear_slot clears both.
+        let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b1.sim.client_media.chat_line_decorations.len() == 1u64
+        assert b1.sim.client_media.chat_line_hides.len() == 1u64
+        b1.is_server_hook = true
+        rt_slot_put<HostBridge>(bh, move b1)
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op_h, in_addr, 9u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+        b2.is_server_hook = false
+        rt_debug_clear_slot(mut b2, sa)
+        assert b2.sim.client_media.chat_line_decorations.is_empty()
+        assert b2.sim.client_media.chat_line_hides.is_empty()
+        rt_slot_put<HostBridge>(bh, move b2)
+    }
+}

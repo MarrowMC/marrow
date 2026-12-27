@@ -2588,6 +2588,46 @@ pub shareable service Ui {
     /// with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, unregistered/disabled/quarantined
     /// slots, and remote server-pushed mods not also installed locally.
     fn set_chat_line_style(fade_in_ms: u32, flags: u32) -> bool
+    /// Wraps a displayed `ChatComponent` line (identified by `ClientMessage.seq` /
+    /// `ChatLineAddedEvent.seq`) with plain literal `before` and `after` text when building
+    /// `trimmedMessages` display lines. The original `GuiMessage` (hover texts, click events,
+    /// signature, and `allMessages` history) stays untouched.
+    ///
+    /// - `before` and `after` must each be valid UTF-8 of at most `CHAT_LINE_DECOR_MAX_BYTES`
+    ///   (`128`) bytes with no NUL, C0 control (`0x00..=0x1F`, including newlines), DEL (`0x7F`),
+    ///   C1 control (`U+0080..=U+009F`), or legacy section sign `U+00A7` (`§`). Rendered as plain
+    ///   `Component.literal` so formatting cannot bleed into the original message.
+    /// - Pass `""` for both `before` and `after` to clear the calling slot's decoration for `seq`.
+    /// - Multiple slots decorating the same `seq` combine in ascending slot order
+    ///   (`before_0 + before_1 + ... + original + after_0 + after_1 + ...`).
+    /// - Bounded to `CHAT_LINE_EDIT_MAX_PER_SLOT` (`1024`) per slot and `CHAT_LINE_EDIT_MAX_GLOBAL`
+    ///   (`4096`) globally. Returns `false` when `seq == 0`, the message is unknown/evicted on the
+    ///   live host, text is invalid, or a cap is reached.
+    /// - Display rebuilds coalesce to at most once per frame before `ChatComponent.extractRenderState`
+    ///   and do not re-trigger `Ui.set_chat_line_style` fade-in on existing lines.
+    ///
+    /// Pruned when the `GuiMessage` is evicted and cleared on `ChatComponent.clearMessages`
+    /// (respecting `CHAT_KEEP_MESSAGES`), slot clear, pack swap, client close, and uninstall.
+    /// Client-only (`.Hud`), suppressed outside live command mode, and strictly denied on `.Server`
+    /// hooks, dedicated servers, and remote server-pushed mods.
+    fn chat_line_decorate(seq: u64, before: str, after: str) -> bool
+    /// Hides or unhides a displayed `ChatComponent` line (identified by `ClientMessage.seq` /
+    /// `ChatLineAddedEvent.seq`) from `trimmedMessages` while keeping the original `GuiMessage` in
+    /// `allMessages` history.
+    ///
+    /// - Combined as a per-`(slot, seq)` logical OR; passing `false` removes only the calling slot's
+    ///   hide entry.
+    /// - Bounded to `CHAT_LINE_EDIT_MAX_PER_SLOT` (`1024`) per slot and `CHAT_LINE_EDIT_MAX_GLOBAL`
+    ///   (`4096`) globally. Returns `false` when `seq == 0`, the message is unknown/evicted on the
+    ///   live host (when `hidden == true`), or a cap is reached.
+    /// - Display rebuilds coalesce to at most once per frame before `ChatComponent.extractRenderState`
+    ///   and do not re-trigger `Ui.set_chat_line_style` fade-in on existing lines.
+    ///
+    /// Pruned on eviction and cleared on `ChatComponent.clearMessages` (respecting
+    /// `CHAT_KEEP_MESSAGES`), slot clear, pack swap, client close, and uninstall. Client-only
+    /// (`.Hud`), suppressed outside live command mode, and strictly denied on `.Server` hooks,
+    /// dedicated servers, and remote server-pushed mods.
+    fn chat_line_hide(seq: u64, hidden: bool) -> bool
     /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
     /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
     /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,

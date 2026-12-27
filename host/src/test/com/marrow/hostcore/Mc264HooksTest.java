@@ -13788,6 +13788,23 @@ public final class Mc264HooksTest {
                                 .anyMatch(mm -> "marrow$getChatScrollbarPos".equals(mm.methodName().stringValue())
                                     && "()I".equals(mm.methodType().stringValue())),
                             "i1679: patched 26.4.1 ChatComponent exposes marrow$getChatScrollbarPos()I");
+                        check(ClassFile.of().parse(patched).methods().stream()
+                                .anyMatch(mm -> "marrow$setChatScrollbarPos".equals(mm.methodName().stringValue())
+                                    && "(I)V".equals(mm.methodType().stringValue())),
+                            "i1713: patched 26.4.1 ChatComponent exposes marrow$setChatScrollbarPos(I)V");
+                        check(ClassFile.of().parse(patched).methods().stream()
+                                .anyMatch(mm -> "marrow$refreshTrimmedMessages".equals(mm.methodName().stringValue())
+                                    && "()V".equals(mm.methodType().stringValue())),
+                            "i1713: patched 26.4.1 ChatComponent exposes marrow$refreshTrimmedMessages()V");
+                        Set<String> adqInv = methodInvokes(patched, "addMessageToDisplayQueue",
+                            "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V");
+                        check(adqInv.contains(Mc264Hooks.CHAT_POLICY + ".splitDisplayLines")
+                                && !adqInv.contains("net/minecraft/client/multiplayer/chat/GuiMessage.splitLines"),
+                            "i1713: addMessageToDisplayQueue redirects splitLines: " + adqInv);
+                        check(methodInvokes(patched, "extractRenderState",
+                                "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;IILnet/minecraft/client/gui/components/ChatComponent$DisplayMode;)V")
+                                .contains(Mc264Hooks.CHAT_POLICY + ".flushDisplayIfDirty"),
+                            "i1713: extractRenderState calls flushDisplayIfDirty");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 ChatComponent");
                     } else if (Mc264Hooks.CLS_CHAT_COMPONENT_LINE_CONSUMER.equals(internal)) {

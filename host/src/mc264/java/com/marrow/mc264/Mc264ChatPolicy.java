@@ -4,13 +4,21 @@ import com.marrow.hostcore.DebugScreenCodec;
 import com.marrow.hostcore.PlayerOpsCodec;
 import java.util.Collection;
 import java.util.Deque;
+import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import net.minecraft.client.CommandHistory;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.components.ChatComponent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.client.multiplayer.chat.GuiMessage;
 import net.minecraft.client.multiplayer.chat.GuiMessageTag;
 
@@ -48,6 +56,25 @@ public final class Mc264ChatPolicy {
     private static volatile long fadeInNs;
     private static volatile int lineFlags;
     private static volatile boolean hideIndicator;
+
+    /** One slot's {@code Ui.chat_line_decorate} plain literal prefix/suffix. */
+    record Decoration(String before, String after) {}
+    /** Identity-keyed live {@code GuiMessage -> seq} map (bounded to {@link #historyLimit}). */
+    private static final IdentityHashMap<Object, Long> SEQ_BY_MSG = new IdentityHashMap<>();
+    /** Reverse live {@code seq -> GuiMessage} map for rejecting unknown/evicted sequence numbers. */
+    private static final HashMap<Long, Object> MSG_BY_SEQ = new HashMap<>();
+    /** Oldest-first FIFO of tracked {@code GuiMessage} instances for eviction pruning. */
+    private static final ArrayDeque<Object> MSG_ORDER = new ArrayDeque<>();
+    /** {@code seq -> (ascending slot -> Decoration)}. */
+    private static final HashMap<Long, TreeMap<Integer, Decoration>> DECOR_BY_SEQ = new HashMap<>();
+    private static final HashMap<Integer, Integer> DECOR_COUNT_BY_SLOT = new HashMap<>();
+    private static int decorTotal;
+    /** {@code seq -> set of hiding slots}. */
+    private static final HashMap<Long, HashSet<Integer>> HIDE_BY_SEQ = new HashMap<>();
+    private static final HashMap<Integer, Integer> HIDE_COUNT_BY_SLOT = new HashMap<>();
+    private static int hideTotal;
+    private static volatile boolean lineEditsActive;
+    private static volatile boolean displayDirty;
 
     private Mc264ChatPolicy() {}
 
@@ -322,11 +349,12 @@ public final class Mc264ChatPolicy {
 
     /** Clears tracked message arrival timestamps on {@code ChatComponent.clearMessages}. */
     static void onChatMessagesCleared() {
-        if (!lineStyleActive) {
-            return;
-        }
         synchronized (LOCK) {
             ARRIVAL_NS.clear();
+            SEQ_BY_MSG.clear();
+            MSG_BY_SEQ.clear();
+            MSG_ORDER.clear();
+            clearLineEditsLocked(false);
         }
     }
 
@@ -401,6 +429,367 @@ public final class Mc264ChatPolicy {
         }
     }
 
+    /** Returns {@code true} when any {@code Ui.chat_line_decorate} or {@code Ui.chat_line_hide} entry is active. */
+    public static boolean isLineEditsActive() {
+        return lineEditsActive;
+    }
+
+    /** Returns {@code true} when a coalesced {@code refreshTrimmedMessages()} rebuild is pending. */
+    static boolean isDisplayDirty() {
+        return displayDirty;
+    }
+
+    /**
+     * Records the identity mapping between a newly displayed {@code GuiMessage} and its monotonic
+     * {@code ClientMessage.seq}, pruning messages evicted past {@link #historyLimit}.
+     */
+    static void onChatMessageRecorded(long seq, Object message) {
+        if (seq == 0L || message == null) {
+            return;
+        }
+        Long seqKey = Long.valueOf(seq);
+        synchronized (LOCK) {
+            if (SEQ_BY_MSG.put(message, seqKey) == null) {
+                MSG_ORDER.addLast(message);
+            }
+            MSG_BY_SEQ.put(seqKey, message);
+            pruneTrackedMessagesLocked(Math.max(historyLimit, DebugScreenCodec.CHAT_HISTORY_LIMIT_DEFAULT));
+        }
+    }
+
+    private static void pruneTrackedMessagesLocked(int maxKeep) {
+        while (MSG_ORDER.size() > maxKeep) {
+            Object old = MSG_ORDER.removeFirst();
+            Long oldSeq = SEQ_BY_MSG.remove(old);
+            if (oldSeq != null) {
+                MSG_BY_SEQ.remove(oldSeq);
+                removeSeqEditsLocked(oldSeq);
+            }
+        }
+    }
+
+    private static void removeSeqEditsLocked(Long seqKey) {
+        TreeMap<Integer, Decoration> dm = DECOR_BY_SEQ.remove(seqKey);
+        if (dm != null) {
+            for (Integer slot : dm.keySet()) {
+                decSlotCount(DECOR_COUNT_BY_SLOT, slot);
+                decorTotal--;
+            }
+        }
+        HashSet<Integer> hs = HIDE_BY_SEQ.remove(seqKey);
+        if (hs != null) {
+            for (Integer slot : hs) {
+                decSlotCount(HIDE_COUNT_BY_SLOT, slot);
+                hideTotal--;
+            }
+        }
+        lineEditsActive = decorTotal > 0 || hideTotal > 0;
+    }
+
+    private static void decSlotCount(HashMap<Integer, Integer> map, Integer slot) {
+        Integer cur = map.get(slot);
+        if (cur == null || cur.intValue() <= 1) {
+            map.remove(slot);
+        } else {
+            map.put(slot, Integer.valueOf(cur.intValue() - 1));
+        }
+    }
+
+    /**
+     * Handles {@link DebugScreenCodec#SYNC_OP_CHAT_LINE_DECORATE}
+     * ({@code slot:u32, seq:u64, before_len:u16, after_len:u16, before, after} -> 1 B bool).
+     */
+    static int handleChatLineDecorate(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < DebugScreenCodec.CHAT_LINE_DECOR_SYNC_HDR_BYTES
+            || inLen > DebugScreenCodec.CHAT_LINE_DECOR_SYNC_MAX_BYTES || in.length < inLen
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        long seq = PlayerOpsCodec.le64(in, 4);
+        int blen = (in[12] & 0xFF) | ((in[13] & 0xFF) << 8);
+        int alen = (in[14] & 0xFF) | ((in[15] & 0xFF) << 8);
+        if (DebugScreenCodec.CHAT_LINE_DECOR_SYNC_HDR_BYTES + blen + alen != inLen) {
+            return -1;
+        }
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        String before = DebugScreenCodec.decodeChatLineDecorAffix(in, 16, blen);
+        String after = DebugScreenCodec.decodeChatLineDecorAffix(in, 16 + blen, alen);
+        if (before == null || after == null) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = (byte) (setChatLineDecoration(slot, seq, before, after) ? 1 : 0);
+        return 1;
+    }
+
+    /**
+     * Handles {@link DebugScreenCodec#SYNC_OP_CHAT_LINE_HIDE}
+     * ({@code slot:u32, seq:u64, hidden:u8} = 13 B -> 1 B bool).
+     */
+    static int handleChatLineHide(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != DebugScreenCodec.CHAT_LINE_HIDE_SYNC_BYTES || in.length < inLen
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int hbyte = in[12] & 0xFF;
+        if (hbyte > 1) {
+            return -1;
+        }
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        long seq = PlayerOpsCodec.le64(in, 4);
+        out[0] = (byte) (setChatLineHidden(slot, seq, hbyte == 1) ? 1 : 0);
+        return 1;
+    }
+
+    static boolean setChatLineDecoration(int slot, long seq, String before, String after) {
+        if (slot < 0 || slot >= DebugScreenCodec.CHAT_POLICY_MAX_MOD_SLOTS
+            || seq == 0L || before == null || after == null) {
+            return false;
+        }
+        boolean clear = before.isEmpty() && after.isEmpty();
+        Integer slotKey = Integer.valueOf(slot);
+        Long seqKey = Long.valueOf(seq);
+        synchronized (LOCK) {
+            TreeMap<Integer, Decoration> dm = DECOR_BY_SEQ.get(seqKey);
+            if (clear) {
+                if (dm != null && dm.remove(slotKey) != null) {
+                    if (dm.isEmpty()) {
+                        DECOR_BY_SEQ.remove(seqKey);
+                    }
+                    decSlotCount(DECOR_COUNT_BY_SLOT, slotKey);
+                    decorTotal--;
+                    lineEditsActive = decorTotal > 0 || hideTotal > 0;
+                    displayDirty = true;
+                }
+                return true;
+            }
+            if (!MSG_BY_SEQ.containsKey(seqKey)) {
+                return false;
+            }
+            Decoration next = new Decoration(before, after);
+            if (dm != null && dm.containsKey(slotKey)) {
+                Decoration prev = dm.put(slotKey, next);
+                if (!next.equals(prev)) {
+                    displayDirty = true;
+                }
+                return true;
+            }
+            int slotCnt = DECOR_COUNT_BY_SLOT.getOrDefault(slotKey, Integer.valueOf(0)).intValue();
+            if (slotCnt >= DebugScreenCodec.CHAT_LINE_EDIT_MAX_PER_SLOT
+                || decorTotal >= DebugScreenCodec.CHAT_LINE_EDIT_MAX_GLOBAL) {
+                return false;
+            }
+            if (dm == null) {
+                dm = new TreeMap<>();
+                DECOR_BY_SEQ.put(seqKey, dm);
+            }
+            dm.put(slotKey, next);
+            DECOR_COUNT_BY_SLOT.put(slotKey, Integer.valueOf(slotCnt + 1));
+            decorTotal++;
+            lineEditsActive = true;
+            displayDirty = true;
+            return true;
+        }
+    }
+
+    static boolean setChatLineHidden(int slot, long seq, boolean hidden) {
+        if (slot < 0 || slot >= DebugScreenCodec.CHAT_POLICY_MAX_MOD_SLOTS || seq == 0L) {
+            return false;
+        }
+        Integer slotKey = Integer.valueOf(slot);
+        Long seqKey = Long.valueOf(seq);
+        synchronized (LOCK) {
+            HashSet<Integer> hs = HIDE_BY_SEQ.get(seqKey);
+            if (!hidden) {
+                if (hs != null && hs.remove(slotKey)) {
+                    if (hs.isEmpty()) {
+                        HIDE_BY_SEQ.remove(seqKey);
+                        displayDirty = true;
+                    }
+                    decSlotCount(HIDE_COUNT_BY_SLOT, slotKey);
+                    hideTotal--;
+                    lineEditsActive = decorTotal > 0 || hideTotal > 0;
+                }
+                return true;
+            }
+            if (!MSG_BY_SEQ.containsKey(seqKey)) {
+                return false;
+            }
+            if (hs != null && hs.contains(slotKey)) {
+                return true;
+            }
+            int slotCnt = HIDE_COUNT_BY_SLOT.getOrDefault(slotKey, Integer.valueOf(0)).intValue();
+            if (slotCnt >= DebugScreenCodec.CHAT_LINE_EDIT_MAX_PER_SLOT
+                || hideTotal >= DebugScreenCodec.CHAT_LINE_EDIT_MAX_GLOBAL) {
+                return false;
+            }
+            boolean wasVisible = hs == null || hs.isEmpty();
+            if (hs == null) {
+                hs = new HashSet<>();
+                HIDE_BY_SEQ.put(seqKey, hs);
+            }
+            hs.add(slotKey);
+            HIDE_COUNT_BY_SLOT.put(slotKey, Integer.valueOf(slotCnt + 1));
+            hideTotal++;
+            lineEditsActive = true;
+            if (wasVisible) {
+                displayDirty = true;
+            }
+            return true;
+        }
+    }
+
+    /** Pure helper returning {@code true} when {@code message} is currently hidden by any slot. */
+    static boolean isMessageHidden(Object message) {
+        if (!lineEditsActive || message == null) {
+            return false;
+        }
+        synchronized (LOCK) {
+            Long seqKey = SEQ_BY_MSG.get(message);
+            if (seqKey == null) {
+                return false;
+            }
+            HashSet<Integer> hs = HIDE_BY_SEQ.get(seqKey);
+            return hs != null && !hs.isEmpty();
+        }
+    }
+
+    /** Pure helper returning combined {@code (before, after)} in ascending slot order, or {@code null}. */
+    static Decoration combinedDecoration(Object message) {
+        if (!lineEditsActive || message == null) {
+            return null;
+        }
+        synchronized (LOCK) {
+            Long seqKey = SEQ_BY_MSG.get(message);
+            if (seqKey == null) {
+                return null;
+            }
+            TreeMap<Integer, Decoration> dm = DECOR_BY_SEQ.get(seqKey);
+            if (dm == null || dm.isEmpty()) {
+                return null;
+            }
+            if (dm.size() == 1) {
+                return dm.firstEntry().getValue();
+            }
+            StringBuilder sbBefore = new StringBuilder();
+            StringBuilder sbAfter = new StringBuilder();
+            for (Decoration d : dm.values()) {
+                sbBefore.append(d.before);
+                sbAfter.append(d.after);
+            }
+            return new Decoration(sbBefore.toString(), sbAfter.toString());
+        }
+    }
+
+    /**
+     * Redirect target for {@code GuiMessage.splitLines(Font, int)} inside
+     * {@code ChatComponent.addMessageToDisplayQueue}. Single {@code volatile boolean} zero-alloc
+     * fast path when no line edits are active. Leaves the original {@code GuiMessage} (hover,
+     * clicks, signature, {@code allMessages}, and {@code #1678} fade-in identity) untouched.
+     */
+    public static List<FormattedCharSequence> splitDisplayLines(GuiMessage message, Font font, int maxWidth) {
+        if (!lineEditsActive || message == null) {
+            return message.splitLines(font, maxWidth);
+        }
+        if (isMessageHidden(message)) {
+            return List.of();
+        }
+        Decoration dec = combinedDecoration(message);
+        if (dec == null) {
+            return message.splitLines(font, maxWidth);
+        }
+        MutableComponent wrapped = Component.empty();
+        if (!dec.before.isEmpty()) {
+            wrapped.append(Component.literal(dec.before));
+        }
+        wrapped.append(message.content());
+        if (!dec.after.isEmpty()) {
+            wrapped.append(Component.literal(dec.after));
+        }
+        GuiMessage displayOnly = new GuiMessage(
+            message.addedTime(), wrapped, null, message.source(), message.tag());
+        return displayOnly.splitLines(font, maxWidth);
+    }
+
+    /**
+     * Head hook on {@code ChatComponent.extractRenderState}: coalesces pending display rebuilds to
+     * at most once per frame via zero-reflection {@link ChatComponentAccess#marrow$refreshTrimmedMessages()}.
+     * Temporarily zeroes {@code chatScrollbarPos} so focused scrolled-up chat does not drift on rebuild.
+     */
+    public static void flushDisplayIfDirty(ChatComponent chat) {
+        if (!displayDirty || chat == null) {
+            return;
+        }
+        displayDirty = false;
+        if (chat instanceof ChatComponentAccess acc) {
+            int prevScroll = acc.marrow$getChatScrollbarPos();
+            if (prevScroll > 0) {
+                acc.marrow$setChatScrollbarPos(0);
+            }
+            try {
+                acc.marrow$refreshTrimmedMessages();
+            } finally {
+                if (prevScroll > 0) {
+                    chat.scrollChat(prevScroll);
+                }
+            }
+        }
+    }
+
+    private static void clearLineEditsSlotLocked(Integer slotKey) {
+        boolean changed = false;
+        if (DECOR_COUNT_BY_SLOT.remove(slotKey) != null) {
+            Iterator<Map.Entry<Long, TreeMap<Integer, Decoration>>> it = DECOR_BY_SEQ.entrySet().iterator();
+            while (it.hasNext()) {
+                TreeMap<Integer, Decoration> dm = it.next().getValue();
+                if (dm.remove(slotKey) != null) {
+                    decorTotal--;
+                    changed = true;
+                    if (dm.isEmpty()) {
+                        it.remove();
+                    }
+                }
+            }
+        }
+        if (HIDE_COUNT_BY_SLOT.remove(slotKey) != null) {
+            Iterator<Map.Entry<Long, HashSet<Integer>>> it = HIDE_BY_SEQ.entrySet().iterator();
+            while (it.hasNext()) {
+                HashSet<Integer> hs = it.next().getValue();
+                if (hs.remove(slotKey)) {
+                    hideTotal--;
+                    if (hs.isEmpty()) {
+                        it.remove();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        lineEditsActive = decorTotal > 0 || hideTotal > 0;
+        if (changed) {
+            displayDirty = true;
+        }
+    }
+
+    private static void clearLineEditsLocked(boolean markDirtyIfHadEdits) {
+        boolean had = decorTotal > 0 || hideTotal > 0;
+        DECOR_BY_SEQ.clear();
+        DECOR_COUNT_BY_SLOT.clear();
+        decorTotal = 0;
+        HIDE_BY_SEQ.clear();
+        HIDE_COUNT_BY_SLOT.clear();
+        hideTotal = 0;
+        lineEditsActive = false;
+        displayDirty = markDirtyIfHadEdits && had;
+    }
+
     /** Thread-safely removes {@code slot}'s chat policy requests (disable, quarantine, reload, unload). */
     static void clearSlot(int slot) {
         Integer key = Integer.valueOf(slot);
@@ -414,6 +803,7 @@ public final class Mc264ChatPolicy {
             if (STYLE_BY_SLOT.remove(key) != null) {
                 recomputeStyleLocked();
             }
+            clearLineEditsSlotLocked(key);
         }
     }
 
@@ -431,6 +821,10 @@ public final class Mc264ChatPolicy {
             lineFlags = 0;
             hideIndicator = false;
             lineStyleActive = false;
+            SEQ_BY_MSG.clear();
+            MSG_BY_SEQ.clear();
+            MSG_ORDER.clear();
+            clearLineEditsLocked(true);
         }
     }
 

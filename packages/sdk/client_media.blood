@@ -653,6 +653,10 @@ pub struct SimClientMediaState {
     pub chat_line_fade_in_ms: u32
     /// Effective OR'd `Ui.set_chat_line_style` flag mask in `SimHost` (`0` when unset).
     pub chat_line_flags: u32
+    /// Active per-`(slot, seq)` `Ui.chat_line_decorate` entries in `SimHost`.
+    pub chat_line_decorations: Vec<SimChatLineDecoration>
+    /// Active per-`(slot, seq)` `Ui.chat_line_hide` entries in `SimHost`.
+    pub chat_line_hides: Vec<SimChatLineHide>
     /// Mod slots currently holding `Audio.music_hold(true)` in `SimHost`.
     pub music_hold_slots: Vec<u32>
     /// `true` when any mod slot holds `Audio.music_hold(true)` in `SimHost`.
@@ -703,6 +707,8 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         chat_line_styles: Vec.new<SimChatLineStyle>(),
         chat_line_fade_in_ms: 0u32,
         chat_line_flags: 0u32,
+        chat_line_decorations: Vec.new<SimChatLineDecoration>(),
+        chat_line_hides: Vec.new<SimChatLineHide>(),
         music_hold_slots: Vec.new<u32>(),
         music_held: false,
         music_hold_stop_count: 0u64,
@@ -2251,6 +2257,231 @@ pub fn sim_raise_chat_line_added(s: std.sync.Shared<std.sync.Mutex<SimState>>, e
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.current_event = next_ev
         st.event_cancelled = false
+    })
+}
+
+/// Maximum UTF-8 byte length of each `before` or `after` string in `Ui.chat_line_decorate` (`128`).
+pub const CHAT_LINE_DECOR_MAX_BYTES: u64 = 128u64
+/// Maximum active `Ui.chat_line_decorate` (and separately `Ui.chat_line_hide`) entries per mod slot (`1024`).
+pub const CHAT_LINE_EDIT_MAX_PER_SLOT: u64 = 1024u64
+/// Maximum active `Ui.chat_line_decorate` (and separately `Ui.chat_line_hide`) entries across all mod slots (`4096`).
+pub const CHAT_LINE_EDIT_MAX_GLOBAL: u64 = 4096u64
+/// Fixed header byte length of an `OP_UI_CHAT_LINE_DECORATE` request (`seq: u64, before_len: u16, after_len: u16`).
+pub const CHAT_LINE_DECOR_REQ_HDR_BYTES: u64 = 12u64
+/// Maximum total byte length of an `OP_UI_CHAT_LINE_DECORATE` request (`12 + 128 + 128 = 268`).
+pub const CHAT_LINE_DECOR_REQ_MAX_BYTES: u64 = 268u64
+/// Fixed header byte length of a `SYNC_OP_CHAT_LINE_DECORATE` request (`owner_slot: u32, seq: u64, before_len: u16, after_len: u16`).
+pub const CHAT_LINE_DECOR_SYNC_HDR_BYTES: u64 = 16u64
+/// Maximum total byte length of a `SYNC_OP_CHAT_LINE_DECORATE` request (`16 + 128 + 128 = 272`).
+pub const CHAT_LINE_DECOR_SYNC_MAX_BYTES: u64 = 272u64
+/// Fixed wire byte length of an `OP_UI_CHAT_LINE_HIDE` request (`seq: u64, hidden: u8`).
+pub const CHAT_LINE_HIDE_REQ_BYTES: u64 = 9u64
+/// Fixed wire byte length of a `SYNC_OP_CHAT_LINE_HIDE` request (`owner_slot: u32, seq: u64, hidden: u8`).
+pub const CHAT_LINE_HIDE_SYNC_BYTES: u64 = 13u64
+
+/// Simulated per-`(slot, seq)` `Ui.chat_line_decorate` entry stored on `SimHost`.
+@derive(Eq)
+pub struct SimChatLineDecoration {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Target `ClientMessage.seq` (non-zero).
+    pub seq: u64
+    /// Plain literal prefix (`<= 128` B UTF-8).
+    pub before: str
+    /// Plain literal suffix (`<= 128` B UTF-8).
+    pub after: str
+}
+
+/// Simulated per-`(slot, seq)` `Ui.chat_line_hide` entry stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimChatLineHide {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Target `ClientMessage.seq` (non-zero).
+    pub seq: u64
+}
+
+/// Returns `true` when `raw` is valid UTF-8 of at most `CHAT_LINE_DECOR_MAX_BYTES` (`128`) bytes
+/// containing no NUL, C0 control (`0x00..=0x1F`, including newlines), DEL (`0x7F`), C1 control
+/// (`U+0080..=U+009F`), or legacy section sign `U+00A7` (`0xC2 0xA7`). Empty slices return `true`.
+@budget(max_heap_allocs: 0)
+pub fn chat_line_decor_bytes_valid(raw: [u8]) -> bool {
+    if raw.len() > CHAT_LINE_DECOR_MAX_BYTES || !std.bytes.is_valid_utf8(raw) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b < 0x20u8 || b == 0x7Fu8 {
+            return false
+        }
+        if b == 0xC2u8 && i + 1u64 < raw.len() {
+            let b1: u8 = raw[i + 1u64]
+            if (b1 >= 0x80u8 && b1 <= 0x9Fu8) || b1 == 0xA7u8 {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Applies `Ui.chat_line_decorate(seq, before, after)` for `slot` on a locked `SimState`.
+/// Passing `""` for both `before` and `after` removes `(slot, seq)`.
+pub fn sim_chat_line_decorate_locked(mut st: SimState, slot: u32, seq: u64, before: str, after: str) -> bool {
+    let br: [u8] = before
+    let ar: [u8] = after
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || slot >= CHAT_POLICY_MAX_MOD_SLOTS
+        || seq == 0u64
+        || !chat_line_decor_bytes_valid(br)
+        || !chat_line_decor_bytes_valid(ar)
+    {
+        return false
+    }
+    let clear: bool = br.is_empty() && ar.is_empty()
+    let slot_cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.client_media.chat_line_decorations.len() {
+        let es: u32 = st.client_media.chat_line_decorations[i].slot
+        if es == slot {
+            if st.client_media.chat_line_decorations[i].seq == seq {
+                if clear {
+                    let _rm: SimChatLineDecoration = st.client_media.chat_line_decorations.swap_remove(i) ?? SimChatLineDecoration { slot: 0u32, seq: 0u64, before: "", after: "" }
+                } else {
+                    st.client_media.chat_line_decorations[i].before = before.clone()
+                    st.client_media.chat_line_decorations[i].after = after.clone()
+                }
+                return true
+            }
+            slot_cnt += 1u64
+        }
+        i += 1u64
+    }
+    if clear {
+        return true
+    }
+    if slot_cnt >= CHAT_LINE_EDIT_MAX_PER_SLOT
+        || st.client_media.chat_line_decorations.len() >= CHAT_LINE_EDIT_MAX_GLOBAL
+    {
+        return false
+    }
+    st.client_media.chat_line_decorations.push(SimChatLineDecoration {
+        slot,
+        seq,
+        before: before.clone(),
+        after: after.clone(),
+    })
+    true
+}
+
+/// Applies `Ui.chat_line_hide(seq, hidden)` for `slot` on a locked `SimState` (per-`(slot, seq)` OR).
+pub fn sim_chat_line_hide_locked(mut st: SimState, slot: u32, seq: u64, hidden: bool) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || slot >= CHAT_POLICY_MAX_MOD_SLOTS
+        || seq == 0u64
+    {
+        return false
+    }
+    let slot_cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.client_media.chat_line_hides.len() {
+        let e: SimChatLineHide = st.client_media.chat_line_hides[i]
+        if e.slot == slot {
+            if e.seq == seq {
+                if !hidden {
+                    let _rm: SimChatLineHide = st.client_media.chat_line_hides.swap_remove(i) ?? SimChatLineHide { slot: 0u32, seq: 0u64 }
+                }
+                return true
+            }
+            slot_cnt += 1u64
+        }
+        i += 1u64
+    }
+    if !hidden {
+        return true
+    }
+    if slot_cnt >= CHAT_LINE_EDIT_MAX_PER_SLOT
+        || st.client_media.chat_line_hides.len() >= CHAT_LINE_EDIT_MAX_GLOBAL
+    {
+        return false
+    }
+    st.client_media.chat_line_hides.push(SimChatLineHide { slot, seq })
+    true
+}
+
+/// Removes all simulated `Ui.chat_line_decorate` and `Ui.chat_line_hide` entries owned by `slot`.
+pub fn sim_clear_chat_line_edits_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_media.chat_line_decorations.len() {
+        if st.client_media.chat_line_decorations[i].slot == slot {
+            let _rm: SimChatLineDecoration = st.client_media.chat_line_decorations.swap_remove(i) ?? SimChatLineDecoration { slot: 0u32, seq: 0u64, before: "", after: "" }
+        } else {
+            i += 1u64
+        }
+    }
+    let j: u64 = 0u64
+    while j < st.client_media.chat_line_hides.len() {
+        if st.client_media.chat_line_hides[j].slot == slot {
+            let _rm: SimChatLineHide = st.client_media.chat_line_hides.swap_remove(j) ?? SimChatLineHide { slot: 0u32, seq: 0u64 }
+        } else {
+            j += 1u64
+        }
+    }
+}
+
+/// Clears all simulated `Ui.chat_line_decorate` and `Ui.chat_line_hide` entries on `SimHost` (e.g. on chat clear).
+pub fn sim_clear_chat_line_edits(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.chat_line_decorations.clear()
+        st.client_media.chat_line_hides.clear()
+    })
+}
+
+/// Returns `true` when any mod slot currently hides `seq` via `Ui.chat_line_hide` on `SimHost`.
+pub fn sim_chat_line_is_hidden(s: std.sync.Shared<std.sync.Mutex<SimState>>, seq: u64) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < st.client_media.chat_line_hides.len() {
+            if st.client_media.chat_line_hides[i].seq == seq {
+                return true
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+/// Returns the combined `(before, after)` decoration strings for `seq` on `SimHost`, concatenated
+/// in ascending mod-slot order (`("", "")` when undecorated).
+pub fn sim_chat_line_decoration(s: std.sync.Shared<std.sync.Mutex<SimState>>, seq: u64) -> (str, str) {
+    std.sync.Shared.with_mutex<SimState, (str, str)>(s, |mut st: SimState| -> (str, str) {
+        let idxs: Vec<u64> = Vec.new<u64>()
+        let i: u64 = 0u64
+        while i < st.client_media.chat_line_decorations.len() {
+            if st.client_media.chat_line_decorations[i].seq == seq {
+                let sl: u32 = st.client_media.chat_line_decorations[i].slot
+                let pos: u64 = idxs.len()
+                idxs.push(i)
+                while pos > 0u64 && sl < st.client_media.chat_line_decorations[idxs[pos - 1u64]].slot {
+                    let tmp: u64 = idxs[pos - 1u64]
+                    idxs[pos - 1u64] = idxs[pos]
+                    idxs[pos] = tmp
+                    pos -= 1u64
+                }
+            }
+            i += 1u64
+        }
+        let bb: std.text.Builder = std.text.Builder.new()
+        let ab: std.text.Builder = std.text.Builder.new()
+        let k: u64 = 0u64
+        while k < idxs.len() {
+            let di: u64 = idxs[k]
+            bb.push_str(st.client_media.chat_line_decorations[di].before)
+            ab.push_str(st.client_media.chat_line_decorations[di].after)
+            k += 1u64
+        }
+        (bb.finish(), ab.finish())
     })
 }
 

@@ -348,6 +348,10 @@ public final class Mc264DebugScreen {
                 Mc264ChatPolicy.handleSetChatKeep(mc, in, inLen, out, outCap);
             case DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE ->
                 Mc264ChatPolicy.handleSetChatLineStyle(mc, in, inLen, out, outCap);
+            case DebugScreenCodec.SYNC_OP_CHAT_LINE_DECORATE ->
+                Mc264ChatPolicy.handleChatLineDecorate(mc, in, inLen, out, outCap);
+            case DebugScreenCodec.SYNC_OP_CHAT_LINE_HIDE ->
+                Mc264ChatPolicy.handleChatLineHide(mc, in, inLen, out, outCap);
             case DebugScreenCodec.SYNC_OP_SET_HEART_BLINK ->
                 Mc264HudPhases.handleSetHeartBlink(in, inLen, out, outCap);
             case DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR ->

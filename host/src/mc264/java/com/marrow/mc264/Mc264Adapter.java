@@ -10281,6 +10281,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         long sh = (isPlayer && sender != null) ? sender.getMostSignificantBits() : 0L;
         long sl = (isPlayer && sender != null) ? sender.getLeastSignificantBits() : 0L;
         long seq = ad.recordClientMessage(kind, sh, sl, message.content(), message);
+        if (seq != 0L) {
+            Mc264ChatPolicy.onChatMessageRecorded(seq, message);
+        }
         if (seq != 0L && ad.runtime.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CHAT_LINE_ADDED)) {
             Minecraft mc = ad.client != null ? ad.client : Minecraft.getInstance();
             if (mc != null && mc.isSameThread()) {

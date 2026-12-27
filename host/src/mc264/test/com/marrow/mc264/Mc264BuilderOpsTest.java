@@ -470,7 +470,9 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_HEART_BLINK), "224 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE), "225 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR), "226 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(227), "227 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_LINE_DECORATE), "227 in debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_LINE_HIDE), "228 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(229), "229 outside debug sync range");
         // #1657: Ui.set_heart_blink per-slot suppression, bounds, and lifecycle.
         Mc264HudPhases.resetHeartBlink();
         try {
@@ -869,6 +871,68 @@ public final class Mc264BuilderOpsTest {
         checkEq(100, bigDq.size(), "trimRecent shrinks to 100");
         check("line-150".equals(bigDq.peekFirst()) && "line-249".equals(bigDq.peekLast()), "trimRecent keeps newest 100");
         Mc264ChatPolicy.reset();
+        // #1713: Ui.chat_line_decorate (227) & Ui.chat_line_hide (228): ordering, OR, eviction, clear, dirty flag.
+        Mc264ChatPolicy.reset();
+        try {
+            check(!Mc264ChatPolicy.isLineEditsActive(), "i1713: inactive by default");
+            Object m1 = new Object();
+            Object m2 = new Object();
+            // Unknown seq rejected when setting; no-op clear returns true.
+            check(!Mc264ChatPolicy.setChatLineDecoration(1, 1L, "[t] ", ""), "i1713: unknown seq decor rejected");
+            check(!Mc264ChatPolicy.setChatLineHidden(1, 1L, true), "i1713: unknown seq hide rejected");
+            check(Mc264ChatPolicy.setChatLineDecoration(1, 1L, "", ""), "i1713: clear unknown ok");
+            check(Mc264ChatPolicy.setChatLineHidden(1, 1L, false), "i1713: unhide unknown ok");
+            check(!Mc264ChatPolicy.isDisplayDirty(), "i1713: still clean");
+
+            Mc264ChatPolicy.onChatMessageRecorded(1L, m1);
+            Mc264ChatPolicy.onChatMessageRecorded(2L, m2);
+            // Slot 3 then slot 1 -> ascending slot order (1 then 3).
+            check(Mc264ChatPolicy.setChatLineDecoration(3, 1L, "B3:", " (3)"), "i1713: slot 3 decor");
+            check(Mc264ChatPolicy.setChatLineDecoration(1, 1L, "[12:00] ", "!"), "i1713: slot 1 decor");
+            check(Mc264ChatPolicy.isLineEditsActive() && Mc264ChatPolicy.isDisplayDirty(), "i1713: active & dirty");
+            Mc264ChatPolicy.Decoration cd = Mc264ChatPolicy.combinedDecoration(m1);
+            check(cd != null && "[12:00] B3:".equals(cd.before()) && "! (3)".equals(cd.after()), "i1713: ascending slot order");
+            check(Mc264ChatPolicy.combinedDecoration(m2) == null, "i1713: m2 undecorated");
+
+            // Wire handler for hide (13 B) + per-(slot, seq) OR.
+            byte[] hReq = new byte[DebugScreenCodec.CHAT_LINE_HIDE_SYNC_BYTES];
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(hReq, 0, 1);
+            com.marrow.hostcore.PlayerOpsCodec.putLe64(hReq, 4, 2L);
+            hReq[12] = 1;
+            checkEq(1, Mc264ChatPolicy.handleChatLineHide(null, hReq, 13, out, 1), "i1713: hide rc");
+            checkEq(1, out[0], "i1713: hide ok");
+            check(Mc264ChatPolicy.setChatLineHidden(3, 2L, true), "i1713: slot 3 hide");
+            check(Mc264ChatPolicy.isMessageHidden(m2), "i1713: m2 hidden");
+            Mc264ChatPolicy.clearSlot(1);
+            check(Mc264ChatPolicy.isMessageHidden(m2), "i1713: m2 still hidden by slot 3");
+            Mc264ChatPolicy.Decoration cd2 = Mc264ChatPolicy.combinedDecoration(m1);
+            check(cd2 != null && "B3:".equals(cd2.before()) && " (3)".equals(cd2.after()), "i1713: slot 1 removed");
+
+            // Wire handler for decorate (rejects section sign).
+            byte[] dReq = new byte[18];
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(dReq, 0, 3);
+            com.marrow.hostcore.PlayerOpsCodec.putLe64(dReq, 4, 1L);
+            dReq[12] = 2; dReq[13] = 0; dReq[14] = 0; dReq[15] = 0;
+            dReq[16] = (byte) 0xC2; dReq[17] = (byte) 0xA7;
+            checkEq(1, Mc264ChatPolicy.handleChatLineDecorate(null, dReq, 18, out, 1), "i1713: bad decor rc");
+            checkEq(0, out[0], "i1713: section sign rejected");
+
+            // Eviction past default historyLimit (100) prunes m1 and m2 edits.
+            for (long s = 3L; s <= 102L; s++) {
+                Mc264ChatPolicy.onChatMessageRecorded(s, new Object());
+            }
+            check(!Mc264ChatPolicy.isLineEditsActive(), "i1713: evicted edits pruned");
+            check(Mc264ChatPolicy.combinedDecoration(m1) == null && !Mc264ChatPolicy.isMessageHidden(m2), "i1713: pruned");
+
+            // onChatMessagesCleared clears edits and resets dirty.
+            Object m103 = new Object();
+            Mc264ChatPolicy.onChatMessageRecorded(103L, m103);
+            check(Mc264ChatPolicy.setChatLineHidden(3, 103L, true), "i1713: hide 103");
+            Mc264ChatPolicy.onChatMessagesCleared();
+            check(!Mc264ChatPolicy.isLineEditsActive() && !Mc264ChatPolicy.isDisplayDirty(), "i1713: cleared on clearMessages");
+        } finally {
+            Mc264ChatPolicy.reset();
+        }
         // #1678: Ui.set_chat_line_style (SYNC_OP_SET_CHAT_LINE_STYLE = 225) max fade_in_ms, OR flags, fade math, clear.
         Mc264ChatPolicy.reset();
         try {

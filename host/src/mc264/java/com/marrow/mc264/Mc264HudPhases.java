@@ -1120,7 +1120,6 @@ public final class Mc264HudPhases {
         return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_ATTACK_INDICATOR) != 0;
     }
 
-    /** Returns {@code true} only for {@link ExperienceBar} when {@link HudPhaseCodec#SUPPRESS_XP} is set. */
     /** Returns the last recorded {@code HUD_BAR_*} discriminant for the current frame. */
     static int lastContextualBar() {
         return lastContextualBar;
@@ -1208,6 +1207,7 @@ public final class Mc264HudPhases {
         return 1;
     }
 
+    /** Returns {@code true} only for {@link ExperienceBar} when {@link HudPhaseCodec#SUPPRESS_XP} is set. */
     static boolean shouldSuppressContextualBar(ContextualBar bar, int suppressMask) {
         return (suppressMask & HudPhaseCodec.SUPPRESS_XP) != 0 && bar instanceof ExperienceBar;
     }
