@@ -469,6 +469,48 @@ public final class Mc264PillarMPr4Test {
                     rt.dispatchAnvilEvalOutcome(1, 1L, 0, 0xAAAL, 0, 1, 0xBBBL, 0, 1, "");
                 check(oc4 != null && HostCoreRuntime.AnvilEvalResult.VETO.equals(oc4.result()) && oc4.adjust() == null,
                     "i1382: cancel beats adjust");
+
+                // --- #1751: anvil_adjust_wear validation, merge, precedence, and rollAnvilBreak ---
+                byte[] wReq = new byte[8];
+                check(com.marrow.hostcore.ServerPolicyCodec.isValidAnvilAdjustWear(-1.0f, -1), "i1751: keep valid");
+                check(com.marrow.hostcore.ServerPolicyCodec.isValidAnvilAdjustWear(0.0f, 0), "i1751: 0,0 valid");
+                check(com.marrow.hostcore.ServerPolicyCodec.isValidAnvilAdjustWear(1.0f, Integer.MAX_VALUE), "i1751: 1,MAX valid");
+                check(!com.marrow.hostcore.ServerPolicyCodec.isValidAnvilAdjustWear(-0.5f, -1), "i1751: -0.5 invalid");
+                check(!com.marrow.hostcore.ServerPolicyCodec.isValidAnvilAdjustWear(-2.0f, -1), "i1751: -2 invalid");
+                check(!com.marrow.hostcore.ServerPolicyCodec.isValidAnvilAdjustWear(1.01f, -1), "i1751: >1 invalid");
+                check(!com.marrow.hostcore.ServerPolicyCodec.isValidAnvilAdjustWear(Float.NaN, -1), "i1751: NaN invalid");
+                check(!com.marrow.hostcore.ServerPolicyCodec.isValidAnvilAdjustWear(Float.POSITIVE_INFINITY, -1), "i1751: Inf invalid");
+                check(!com.marrow.hostcore.ServerPolicyCodec.isValidAnvilAdjustWear(0.0f, -2), "i1751: prior -2 invalid");
+                check(Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ANVIL_ADJUST_WEAR, wReq, 7, out, 1) == com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG, "i1751: short req");
+                check(Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ANVIL_ADJUST_WEAR, wReq, 8, out, 0) == com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL, "i1751: small out");
+                check(Mc264PickupAnvil.syncAnvilAdjustWear(anvilAdjustReq(Float.floatToRawIntBits(0.0f), 0), 8, out, 1) == 1 && out[0] == 0, "i1751: rejected outside AnvilEval");
+                be.onDispatch = hb -> {
+                    check(Mc264PickupAnvil.syncAnvilAdjustWear(anvilAdjustReq(Float.floatToRawIntBits(-0.5f), 0), 8, out, 1) == 1 && out[0] == 0, "i1751: bad -0.5");
+                    check(Mc264PickupAnvil.syncAnvilAdjustWear(anvilAdjustReq(Float.floatToRawIntBits(0.0f), -2), 8, out, 1) == 1 && out[0] == 0, "i1751: bad prior -2");
+                    check(Mc264PickupAnvil.syncAnvilAdjustWear(anvilAdjustReq(Float.floatToRawIntBits(0.0f), -1), 8, out, 1) == 1 && out[0] == 1, "i1751: set chance 0");
+                    check(Mc264PickupAnvil.syncAnvilAdjustWear(anvilAdjustReq(Float.floatToRawIntBits(-1.0f), 3), 8, out, 1) == 1 && out[0] == 1, "i1751: merge prior 3");
+                    check(Mc264PickupAnvil.syncAnvilAdjustWear(anvilAdjustReq(Float.floatToRawIntBits(0.5f), -1), 8, out, 1) == 1 && out[0] == 1, "i1751: override chance 0.5");
+                    return 0;
+                };
+                HostCoreRuntime.AnvilEvalOutcome oc5 =
+                    rt.dispatchAnvilEvalOutcome(1, 1L, 0, 0xAAAL, 0, 1, 0xBBBL, 0, 1, "");
+                check(oc5 != null && oc5.result() == null && oc5.wear() != null
+                    && oc5.wear().breakChance() == 0.5f && oc5.wear().priorWork() == 3, "i1751: merged wear (0.5, 3)");
+                be.onDispatch = hb -> {
+                    check(Mc264PickupAnvil.syncAnvilSetResult(ovReq, 24, out, 1) == 1 && out[0] == 1, "i1751: set_result first");
+                    check(Mc264PickupAnvil.syncAnvilAdjustWear(anvilAdjustReq(Float.floatToRawIntBits(0.0f), 0), 8, out, 1) == 1 && out[0] == 0, "i1751: wear rejected after set_result");
+                    return 0;
+                };
+                HostCoreRuntime.AnvilEvalOutcome oc6 =
+                    rt.dispatchAnvilEvalOutcome(1, 1L, 0, 0xAAAL, 0, 1, 0xBBBL, 0, 1, "");
+                check(oc6 != null && oc6.result() != null && oc6.wear() == null, "i1751: set_result beats wear");
+                net.minecraft.util.RandomSource rng = net.minecraft.util.RandomSource.create(1751L);
+                Mc264PickupAnvil.setActiveTakeBreakChanceForTest(Float.valueOf(0.0f));
+                check(Mc264PickupAnvil.rollAnvilBreak(rng) == 1.0f, "i1751: 0.0 never damages");
+                Mc264PickupAnvil.setActiveTakeBreakChanceForTest(Float.valueOf(1.0f));
+                check(Mc264PickupAnvil.rollAnvilBreak(rng) == 0.0f, "i1751: 1.0 always damages");
+                Mc264PickupAnvil.onAnvilTakeEnd();
+                Mc264PickupAnvil.reset();
             } finally {
                 rt.shutdown();
             }

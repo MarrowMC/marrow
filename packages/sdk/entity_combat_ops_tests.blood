@@ -1209,3 +1209,54 @@ test "issue_1643_projectile_watch_validator_and_simhost" {
     }
     assert !sim_projectile_is_watched(s, arrow) && !sim_projectile_is_watched(s, snow)
 }
+
+test "issue_1751_anvil_adjust_wear_codec_and_simhost" {
+    let buf: [u8; 8] = [0u8; 8]
+    assert !encode_anvil_adjust_wear_req(mut buf, -0.5f32, -1i32)
+    assert !encode_anvil_adjust_wear_req(mut buf, -2.0f32, -1i32)
+    assert !encode_anvil_adjust_wear_req(mut buf, 1.01f32, -1i32)
+    assert !encode_anvil_adjust_wear_req(mut buf, std.f32.NAN, -1i32)
+    assert !encode_anvil_adjust_wear_req(mut buf, std.f32.INFINITY, -1i32)
+    assert !encode_anvil_adjust_wear_req(mut buf, 0.0f32, -2i32)
+    assert encode_anvil_adjust_wear_req(mut buf, -0.0f32, 3i32)
+    let .Some((dc, dp)) = decode_anvil_adjust_wear_req(buf) else { assert false; return }
+    assert dc.to_bits() == 0u32 && dp == 3i32
+    assert decode_anvil_adjust_wear_req(buf[0u64..7u64]).is_none()
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    assert sim_last_anvil_adjust_wear(s).is_none()
+    let sword: StackHandle = StackHandle {
+        key: resource.key_from_bits(std.hash.xxh64("minecraft:diamond_sword", 0u64)),
+        amount: 1i64,
+        aux_val: 0u64,
+    }
+    provide { SimHost(s) } {
+        assert !WorldWrite.anvil_adjust_wear(-0.1f32, 0i32)
+        assert !WorldWrite.anvil_adjust_wear(0.0f32, -2i32)
+        assert WorldWrite.anvil_adjust_wear(0.0f32, -1i32)
+        assert WorldWrite.anvil_adjust_wear(-1.0f32, 5i32)
+    }
+    let .Some(w1) = sim_last_anvil_adjust_wear(s) else { assert false; return }
+    assert w1.break_chance == 0.0f32 && w1.prior_work == 5i32
+
+    provide { SimHost(s) } {
+        assert WorldWrite.anvil_adjust_wear(0.25f32, -1i32)
+        assert WorldWrite.anvil_adjust_wear(-1.0f32, -1i32)
+    }
+    let .Some(w2) = sim_last_anvil_adjust_wear(s) else { assert false; return }
+    assert w2.break_chance == 0.25f32 && w2.prior_work == 5i32
+
+    provide { SimHost(s) } {
+        assert WorldWrite.anvil_set_result(sword, 5i32, 1i32)
+        assert !WorldWrite.anvil_adjust_wear(0.0f32, 0i32)
+    }
+    assert sim_last_anvil_adjust_wear(s).is_none()
+    sim_clear_anvil_result(s)
+    provide { SimHost(s) } {
+        assert WorldWrite.anvil_adjust_wear(1.0f32, 0i32)
+        Core.cancel_event()
+        assert !WorldWrite.anvil_adjust_wear(0.0f32, 0i32)
+    }
+    assert sim_last_anvil_adjust_wear(s).is_none()
+}

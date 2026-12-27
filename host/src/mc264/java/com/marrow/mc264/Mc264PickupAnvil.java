@@ -62,6 +62,14 @@ public final class Mc264PickupAnvil {
         java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
     /** Per-thread {@code WorldWrite.anvil_adjust} armed for the currently executing {@code AnvilMenu.createResult()}. */
     private static final ThreadLocal<HostCoreRuntime.AnvilAdjust> PENDING_ANVIL_ADJUST = new ThreadLocal<>();
+    /** Per-thread {@code WorldWrite.anvil_adjust_wear} armed for the currently executing {@code AnvilMenu.createResult()}. */
+    private static final ThreadLocal<HostCoreRuntime.AnvilAdjustWear> PENDING_ANVIL_WEAR = new ThreadLocal<>();
+    /** Per-menu staged {@code break_chance} ({@code 0.0..=1.0}) from the latest {@code AnvilMenu.createResult()}. */
+    private static final java.util.Map<net.minecraft.world.inventory.AnvilMenu, Float> ANVIL_BREAK_CHANCE =
+        new java.util.WeakHashMap<>();
+    private static volatile boolean hasAnyAnvilBreakChance;
+    /** Popped {@code break_chance} active during the currently executing {@code AnvilMenu.onTake}. */
+    private static final ThreadLocal<Float> ACTIVE_TAKE_BREAK_CHANCE = new ThreadLocal<>();
 
     /**
      * Tail filter on {@code AnvilMenu.mayPickup(Player, boolean)} allowing pickup when a custom
@@ -364,6 +372,7 @@ public final class Mc264PickupAnvil {
         Player player, Container inputSlots, ResultContainer resultSlots, DataSlot cost, String itemName
     ) {
         PENDING_ANVIL_ADJUST.remove();
+        PENDING_ANVIL_WEAR.remove();
         if (cost != null) {
             ZERO_COST_ANVILS.remove(cost);
         }
@@ -410,6 +419,9 @@ public final class Mc264PickupAnvil {
         }
         if (outcome.adjust() != null) {
             PENDING_ANVIL_ADJUST.set(outcome.adjust());
+        }
+        if (outcome.wear() != null) {
+            PENDING_ANVIL_WEAR.set(outcome.wear());
         }
         return -1;
     }
@@ -486,6 +498,158 @@ public final class Mc264PickupAnvil {
     /** Clears any armed {@code WorldWrite.anvil_adjust} on every exit of {@code AnvilMenu.createResult()}. */
     public static void clearActiveAnvilAdjust() {
         PENDING_ANVIL_ADJUST.remove();
+        PENDING_ANVIL_WEAR.remove();
+    }
+
+    /** Clears any staged {@code break_chance} override for {@code menu}. */
+    public static void clearAnvilBreakChance(net.minecraft.world.inventory.AnvilMenu menu) {
+        if (!hasAnyAnvilBreakChance || menu == null) {
+            return;
+        }
+        synchronized (ANVIL_BREAK_CHANCE) {
+            if (ANVIL_BREAK_CHANCE.remove(menu) != null) {
+                hasAnyAnvilBreakChance = !ANVIL_BREAK_CHANCE.isEmpty();
+            }
+        }
+    }
+
+    /** Clears any staged {@code break_chance} override when a {@link ServerPlayer} closes an {@code AnvilMenu}. */
+    public static void onServerPlayerBeforeCloseContainer(ServerPlayer sp) {
+        if (!hasAnyAnvilBreakChance || sp == null) {
+            return;
+        }
+        if (sp.containerMenu instanceof net.minecraft.world.inventory.AnvilMenu am) {
+            clearAnvilBreakChance(am);
+        }
+    }
+
+    static void setAnvilBreakChance(net.minecraft.world.inventory.AnvilMenu menu, float chance) {
+        if (menu == null || !Float.isFinite(chance) || chance < 0.0f || chance > 1.0f) {
+            return;
+        }
+        float norm = chance == 0.0f ? 0.0f : chance;
+        synchronized (ANVIL_BREAK_CHANCE) {
+            ANVIL_BREAK_CHANCE.put(menu, Float.valueOf(norm));
+            hasAnyAnvilBreakChance = true;
+        }
+    }
+
+    static Float getAnvilBreakChanceForTest(net.minecraft.world.inventory.AnvilMenu menu) {
+        if (!hasAnyAnvilBreakChance || menu == null) {
+            return null;
+        }
+        synchronized (ANVIL_BREAK_CHANCE) {
+            return ANVIL_BREAK_CHANCE.get(menu);
+        }
+    }
+
+    static void setPendingAnvilWearForTest(HostCoreRuntime.AnvilAdjustWear wear) {
+        if (wear == null) {
+            PENDING_ANVIL_WEAR.remove();
+        } else {
+            PENDING_ANVIL_WEAR.set(wear);
+        }
+    }
+
+    static void setActiveTakeBreakChanceForTest(Float chance) {
+        if (chance == null) {
+            ACTIVE_TAKE_BREAK_CHANCE.remove();
+        } else {
+            ACTIVE_TAKE_BREAK_CHANCE.set(chance);
+        }
+    }
+
+    /**
+     * Hook invoked immediately before {@code broadcastChanges()} at the end of
+     * {@code AnvilMenu.createResult()}. Writes any armed {@code prior_work} to
+     * {@code DataComponents.REPAIR_COST} on a non-empty result and stages any armed
+     * {@code break_chance} for {@code menu}.
+     */
+    public static void applyAnvilWearBeforeBroadcast(
+        net.minecraft.world.inventory.AnvilMenu menu, ResultContainer resultSlots
+    ) {
+        HostCoreRuntime.AnvilAdjustWear wear = PENDING_ANVIL_WEAR.get();
+        if (wear == null) {
+            return;
+        }
+        ItemStack out = resultSlots != null ? resultSlots.getItem(0) : ItemStack.EMPTY;
+        if (out == null || out.isEmpty()) {
+            clearAnvilBreakChance(menu);
+            return;
+        }
+        if (wear.priorWork() >= 0) {
+            out.set(net.minecraft.core.component.DataComponents.REPAIR_COST, Integer.valueOf(wear.priorWork()));
+        }
+        if (wear.breakChance() >= 0.0f && menu != null) {
+            setAnvilBreakChance(menu, wear.breakChance());
+        }
+    }
+
+    /**
+     * Hook at the head of {@code AnvilMenu.onTake(Player, ItemStack)}. Pops any staged
+     * {@code break_chance} for {@code menu} before {@code inputSlots.setItem} re-runs
+     * {@code createResult()} and clears the menu's entry.
+     */
+    public static void onAnvilTakeStart(net.minecraft.world.inventory.AnvilMenu menu) {
+        ACTIVE_TAKE_BREAK_CHANCE.remove();
+        if (!hasAnyAnvilBreakChance || menu == null) {
+            return;
+        }
+        Float ch;
+        synchronized (ANVIL_BREAK_CHANCE) {
+            ch = ANVIL_BREAK_CHANCE.remove(menu);
+            if (ch != null) {
+                hasAnyAnvilBreakChance = !ANVIL_BREAK_CHANCE.isEmpty();
+            }
+        }
+        if (ch != null) {
+            ACTIVE_TAKE_BREAK_CHANCE.set(ch);
+        }
+    }
+
+    /** Hook before every return of {@code AnvilMenu.onTake(Player, ItemStack)}. */
+    public static void onAnvilTakeEnd() {
+        ACTIVE_TAKE_BREAK_CHANCE.remove();
+    }
+
+    /**
+     * Redirects {@code RandomSource.nextFloat()} inside {@code AnvilMenu.lambda$onTake$0} (compared
+     * against {@code < 0.12f} after {@code Player.hasInfiniteMaterials()} and {@code BlockTags.ANVIL}).
+     * Returns {@code 1.0f} to skip damage, {@code 0.0f} to force damage, or {@code rng.nextFloat()}
+     * when no {@code anvil_adjust_wear} break chance is active.
+     */
+    public static float rollAnvilBreak(net.minecraft.util.RandomSource rng) {
+        Float ch = ACTIVE_TAKE_BREAK_CHANCE.get();
+        if (ch == null) {
+            return rng.nextFloat();
+        }
+        float c = ch.floatValue();
+        if (c <= 0.0f) {
+            return 1.0f;
+        }
+        if (c >= 1.0f) {
+            return 0.0f;
+        }
+        return rng.nextFloat() < c ? 0.0f : 1.0f;
+    }
+
+    /** Handles {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_ANVIL_ADJUST_WEAR} (8 B -> 1 B bool). */
+    static int syncAnvilAdjustWear(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != com.marrow.hostcore.ServerPolicyCodec.ANVIL_ADJUST_WEAR_REQ_BYTES
+            || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        float breakChance = Float.intBitsToFloat(HostCallCodec.getLe32(in, 0));
+        int priorWork = HostCallCodec.getLe32(in, 4);
+        if (!com.marrow.hostcore.ServerPolicyCodec.isValidAnvilAdjustWear(breakChance, priorWork)) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = HostCoreRuntime.setActiveAnvilAdjustWear(breakChance, priorWork) ? (byte) 1 : (byte) 0;
+        return 1;
     }
 
     static void setPendingAnvilAdjustForTest(HostCoreRuntime.AnvilAdjust adj) {
@@ -560,6 +724,15 @@ public final class Mc264PickupAnvil {
 
     /** Clears all staged server-side {@code .GrindstoneEval} overrides (world load, server stop, pack swap, uninstall). */
     public static void reset() {
+        PENDING_ANVIL_ADJUST.remove();
+        PENDING_ANVIL_WEAR.remove();
+        ACTIVE_TAKE_BREAK_CHANCE.remove();
+        if (hasAnyAnvilBreakChance) {
+            synchronized (ANVIL_BREAK_CHANCE) {
+                ANVIL_BREAK_CHANCE.clear();
+                hasAnyAnvilBreakChance = false;
+            }
+        }
         if (!hasGrindstoneOverrides) {
             return;
         }

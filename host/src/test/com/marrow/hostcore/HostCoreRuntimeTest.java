@@ -20612,6 +20612,7 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x4ABC036FC64ADD96L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1752: prior 946-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 292, "i1752: at least 292 compatible ABI v4 hashes");
+        checkEq(935, ServerPolicyCodec.SYNC_OP_ANVIL_ADJUST_WEAR, "i1751: sync op");
         checkEq(934, ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER, "i1740: sync op");
         checkEq(554, CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY, "i1733: SYNC_OP_LOCAL_PLAYER_ENTITY == 554");
         checkEq(58, HostQueryCodec.OP_EFFECT_INFO, "i1718: HostQueryCodec.OP_EFFECT_INFO == 58");

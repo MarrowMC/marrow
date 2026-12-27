@@ -12253,6 +12253,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_anvil_adjust_locked(mut st, limit, rename_cost)
         })
     }
+    fn anvil_adjust_wear(break_chance: f32, prior_work: i32) -> bool {
+        if !anvil_adjust_wear_args_valid(break_chance, prior_work) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_anvil_adjust_wear_locked(mut st, break_chance, prior_work)
+        })
+    }
     fn grindstone_set_result(result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle) -> bool {
         if !grindstone_result_args_valid(result, xp, rem_top, rem_bottom) {
             return false

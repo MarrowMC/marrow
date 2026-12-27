@@ -617,6 +617,7 @@ pub fn sim_clear_anvil_result(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.entity_combat.last_anvil_result = .None
         st.entity_combat.last_anvil_adjust = .None
+        st.entity_combat.last_anvil_adjust_wear = .None
         st.event_cancelled = false
     })
 }
@@ -993,6 +994,91 @@ pub fn sim_last_anvil_adjust(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Op
             return .None
         }
         st.entity_combat.last_anvil_adjust
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.anvil_adjust_wear` (`8` bytes: `break_chance:f32, prior_work:i32`).
+pub const ANVIL_ADJUST_WEAR_REQ_WIRE_BYTES: u64 = 8u64
+/// Sentinel `break_chance` keeping vanilla's `0.12` (or an earlier mod's value).
+pub const ANVIL_ADJUST_WEAR_KEEP_CHANCE: f32 = -1.0f32
+/// Sentinel `prior_work` keeping vanilla's `minecraft:repair_cost` (or an earlier mod's value).
+pub const ANVIL_ADJUST_WEAR_KEEP_PRIOR_WORK: i32 = -1i32
+/// Vanilla anvil damage chance per use (`0.12`).
+pub const ANVIL_VANILLA_BREAK_CHANCE: f32 = 0.12f32
+
+/// Recorded `WorldWrite.anvil_adjust_wear` adjustment in `SimHost`.
+@derive(Copy)
+pub struct SimAnvilAdjustWear {
+    /// `-1.0` to keep vanilla, or `0.0..=1.0` to replace the anvil's damage chance on take.
+    pub break_chance: f32
+    /// `-1` to keep vanilla, or `>= 0` to write `minecraft:repair_cost` on a non-empty result.
+    pub prior_work: i32
+}
+
+/// Returns `true` when `break_chance` is `-1.0` or finite `0.0..=1.0`, and `prior_work >= -1`.
+@budget(max_heap_allocs: 0)
+pub fn anvil_adjust_wear_args_valid(break_chance: f32, prior_work: i32) -> bool {
+    let c_ok: bool = std.f32.is_finite(break_chance)
+        && (break_chance == ANVIL_ADJUST_WEAR_KEEP_CHANCE || (break_chance >= 0.0f32 && break_chance <= 1.0f32))
+    c_ok && prior_work >= ANVIL_ADJUST_WEAR_KEEP_PRIOR_WORK
+}
+
+/// Encodes an 8-byte little-endian `WorldWrite.anvil_adjust_wear` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_anvil_adjust_wear_req(mut out: [u8], break_chance: f32, prior_work: i32) -> bool {
+    if out.len() < ANVIL_ADJUST_WEAR_REQ_WIRE_BYTES || !anvil_adjust_wear_args_valid(break_chance, prior_work) {
+        return false
+    }
+    let norm: f32 = if break_chance == 0.0f32 { 0.0f32 } else { break_chance }
+    wire.put_u32_le(mut out, 0u64, norm.to_bits())
+    wire.put_i32_le(mut out, 4u64, prior_work)
+    true
+}
+
+/// Decodes and validates an exact 8-byte `WorldWrite.anvil_adjust_wear` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_anvil_adjust_wear_req(raw: [u8]) -> Option<(f32, i32)> {
+    if raw.len() != ANVIL_ADJUST_WEAR_REQ_WIRE_BYTES { return .None }
+    let break_chance: f32 = std.f32.from_bits(wire.get_u32_le(raw, 0u64))
+    let prior_work: i32 = wire.get_i32_le(raw, 4u64)
+    if !anvil_adjust_wear_args_valid(break_chance, prior_work) { return .None }
+    let norm: f32 = if break_chance == 0.0f32 { 0.0f32 } else { break_chance }
+    .Some((norm, prior_work))
+}
+
+/// Applies `WorldWrite.anvil_adjust_wear` on a locked `SimState`, merging non-`-1` fields independently.
+@budget(max_heap_allocs: 0)
+pub fn sim_anvil_adjust_wear_locked(mut st: SimState, break_chance: f32, prior_work: i32) -> bool {
+    if !anvil_adjust_wear_args_valid(break_chance, prior_work) {
+        return false
+    }
+    if st.event_cancelled || st.entity_combat.last_anvil_result is .Some(_) {
+        return false
+    }
+    let prev: SimAnvilAdjustWear = match st.entity_combat.last_anvil_adjust_wear {
+        .Some(p) => p,
+        .None => SimAnvilAdjustWear {
+            break_chance: ANVIL_ADJUST_WEAR_KEEP_CHANCE,
+            prior_work: ANVIL_ADJUST_WEAR_KEEP_PRIOR_WORK,
+        },
+    }
+    let norm: f32 = if break_chance == 0.0f32 { 0.0f32 } else { break_chance }
+    st.entity_combat.last_anvil_adjust_wear = .Some(SimAnvilAdjustWear {
+        break_chance: if norm != ANVIL_ADJUST_WEAR_KEEP_CHANCE { norm } else { prev.break_chance },
+        prior_work: if prior_work != ANVIL_ADJUST_WEAR_KEEP_PRIOR_WORK { prior_work } else { prev.prior_work },
+    })
+    true
+}
+
+/// Returns the effective simulated `WorldWrite.anvil_adjust_wear` for the active `.AnvilEval`
+/// dispatch, or `.None` when none was recorded or when `anvil_set_result` /
+/// `Core.cancel_event()` overrode vanilla evaluation.
+pub fn sim_last_anvil_adjust_wear(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<SimAnvilAdjustWear> {
+    std.sync.Shared.with_mutex<SimState, Option<SimAnvilAdjustWear>>(s, |mut st: SimState| -> Option<SimAnvilAdjustWear> {
+        if st.event_cancelled || st.entity_combat.last_anvil_result is .Some(_) {
+            return .None
+        }
+        st.entity_combat.last_anvil_adjust_wear
     })
 }
 

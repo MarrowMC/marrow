@@ -634,6 +634,23 @@ public final class ServerPolicyCodec {
             && isValidPlaySoundToPlayerFlags(flags);
     }
 
+    /** {@code WorldWrite.anvil_adjust_wear}: {@code break_chance:f32@0, prior_work:i32@4 -> ok:u8} (valid only inside {@code .AnvilEval}). */
+    public static final int SYNC_OP_ANVIL_ADJUST_WEAR = 935;
+    /** Exact request byte size for {@link #SYNC_OP_ANVIL_ADJUST_WEAR}. */
+    public static final int ANVIL_ADJUST_WEAR_REQ_BYTES = 8;
+    /** Sentinel {@code break_chance} keeping vanilla's {@code 0.12f} (or an earlier mod's value). */
+    public static final float ANVIL_ADJUST_WEAR_KEEP_CHANCE = -1.0f;
+    /** Sentinel {@code prior_work} keeping vanilla's {@code minecraft:repair_cost} (or an earlier mod's value). */
+    public static final int ANVIL_ADJUST_WEAR_KEEP_PRIOR_WORK = -1;
+    /** Vanilla anvil break/damage chance per use ({@code 0.12f}). */
+    public static final float ANVIL_VANILLA_BREAK_CHANCE = 0.12f;
+    /** Returns {@code true} when {@code breakChance} is {@code -1.0f} or finite {@code 0.0..=1.0}, and {@code priorWork >= -1}. */
+    public static boolean isValidAnvilAdjustWear(float breakChance, int priorWork) {
+        boolean chanceOk = Float.isFinite(breakChance)
+            && (breakChance == ANVIL_ADJUST_WEAR_KEEP_CHANCE || (breakChance >= 0.0f && breakChance <= 1.0f));
+        return chanceOk && priorWork >= ANVIL_ADJUST_WEAR_KEEP_PRIOR_WORK;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

@@ -719,6 +719,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerSetSprintBlocked(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER ->
                 hcPlaySoundToPlayer(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_ANVIL_ADJUST_WEAR ->
+                Mc264PickupAnvil.syncAnvilAdjustWear(in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE ->
                 hcPlayerSetWearScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION ->

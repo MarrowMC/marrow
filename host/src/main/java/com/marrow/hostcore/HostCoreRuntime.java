@@ -964,10 +964,21 @@ public final class HostCoreRuntime {
             return limit;
         }
     }
-    /** Combined outcome of one server-side {@code .AnvilEval} dispatch ({@code result} always beats {@code adjust}). */
-    public record AnvilEvalOutcome(AnvilEvalResult result, AnvilAdjust adjust) {}
+    /**
+     * Vanilla anvil wear and prior-work adjustment recorded by {@code WorldWrite.anvil_adjust_wear}
+     * during {@link #dispatchAnvilEvalOutcome}.
+     */
+    public record AnvilAdjustWear(float breakChance, int priorWork) {}
+    /** Combined outcome of one server-side {@code .AnvilEval} dispatch ({@code result} always beats {@code adjust}/{@code wear}). */
+    public record AnvilEvalOutcome(AnvilEvalResult result, AnvilAdjust adjust, AnvilAdjustWear wear) {
+        /** Convenience constructor with no wear adjustment. */
+        public AnvilEvalOutcome(AnvilEvalResult result, AnvilAdjust adjust) {
+            this(result, adjust, null);
+        }
+    }
     private static final ThreadLocal<AnvilEvalResult[]> ACTIVE_ANVIL_RESULT = new ThreadLocal<>();
     private static final ThreadLocal<AnvilAdjust[]> ACTIVE_ANVIL_ADJUST = new ThreadLocal<>();
+    private static final ThreadLocal<AnvilAdjustWear[]> ACTIVE_ANVIL_WEAR = new ThreadLocal<>();
     /** Custom output, XP override, and input-slot remainders recorded during {@link #dispatchGrindstoneEval}. */
     public record GrindstoneEvalResult(
         long itemHash, int metaId, int count, int xp,
@@ -11920,6 +11931,8 @@ public final class HostCoreRuntime {
         AnvilEvalResult[] prevBox = ACTIVE_ANVIL_RESULT.get();
         AnvilAdjust[] adjBox = new AnvilAdjust[1];
         AnvilAdjust[] prevAdjBox = ACTIVE_ANVIL_ADJUST.get();
+        AnvilAdjustWear[] wearBox = new AnvilAdjustWear[1];
+        AnvilAdjustWear[] prevWearBox = ACTIVE_ANVIL_WEAR.get();
         int out;
         synchronized (eventContextLock) {
             OffHeapRegion frame = this.hostFrame;
@@ -11930,6 +11943,7 @@ public final class HostCoreRuntime {
             for (int i = 0; i < 23; i++) saved[i] = frame.getLong(base + (long) i * 8L);
             ACTIVE_ANVIL_RESULT.set(box);
             ACTIVE_ANVIL_ADJUST.set(adjBox);
+            ACTIVE_ANVIL_WEAR.set(wearBox);
             try {
                 for (int i = 0; i < 23; i++) frame.putLong(base + (long) i * 8L, 0L);
                 frame.putInt(base, ANVIL_EVAL_MAGIC);
@@ -11952,6 +11966,8 @@ public final class HostCoreRuntime {
                 else ACTIVE_ANVIL_RESULT.remove();
                 if (prevAdjBox != null) ACTIVE_ANVIL_ADJUST.set(prevAdjBox);
                 else ACTIVE_ANVIL_ADJUST.remove();
+                if (prevWearBox != null) ACTIVE_ANVIL_WEAR.set(prevWearBox);
+                else ACTIVE_ANVIL_WEAR.remove();
                 for (int i = 0; i < 23; i++) frame.putLong(base + (long) i * 8L, saved[i]);
             }
         }
@@ -11965,8 +11981,8 @@ public final class HostCoreRuntime {
         if (box[0] != null) {
             return new AnvilEvalOutcome(box[0], null);
         }
-        if (adjBox[0] != null) {
-            return new AnvilEvalOutcome(null, adjBox[0]);
+        if (adjBox[0] != null || wearBox[0] != null) {
+            return new AnvilEvalOutcome(null, adjBox[0], wearBox[0]);
         }
         return null;
     }
@@ -12180,6 +12196,36 @@ public final class HostCoreRuntime {
             ? renameCost
             : (prev != null ? prev.renameCost() : CombatEntityCodec.ANVIL_ADJUST_KEEP);
         adjBox[0] = new AnvilAdjust(effLimit, effRename);
+        return true;
+    }
+
+    /**
+     * Records a {@code WorldWrite.anvil_adjust_wear} override for the active {@code .AnvilEval}
+     * dispatch on the current thread. Returns {@code false} outside {@code .AnvilEval}, on
+     * out-of-range arguments, or when {@link #setActiveAnvilResult} has already been called.
+     * Non-{@code -1} fields merge independently onto any earlier wear adjustment in the same dispatch.
+     */
+    public static boolean setActiveAnvilAdjustWear(float breakChance, int priorWork) {
+        if (!ServerPolicyCodec.isValidAnvilAdjustWear(breakChance, priorWork)) {
+            return false;
+        }
+        AnvilAdjustWear[] wearBox = ACTIVE_ANVIL_WEAR.get();
+        if (wearBox == null) {
+            return false;
+        }
+        AnvilEvalResult[] resBox = ACTIVE_ANVIL_RESULT.get();
+        if (resBox != null && resBox[0] != null) {
+            return false;
+        }
+        AnvilAdjustWear prev = wearBox[0];
+        float normChance = breakChance == 0.0f ? 0.0f : breakChance;
+        float effChance = normChance != ServerPolicyCodec.ANVIL_ADJUST_WEAR_KEEP_CHANCE
+            ? normChance
+            : (prev != null ? prev.breakChance() : ServerPolicyCodec.ANVIL_ADJUST_WEAR_KEEP_CHANCE);
+        int effPrior = priorWork != ServerPolicyCodec.ANVIL_ADJUST_WEAR_KEEP_PRIOR_WORK
+            ? priorWork
+            : (prev != null ? prev.priorWork() : ServerPolicyCodec.ANVIL_ADJUST_WEAR_KEEP_PRIOR_WORK);
+        wearBox[0] = new AnvilAdjustWear(effChance, effPrior);
         return true;
     }
 

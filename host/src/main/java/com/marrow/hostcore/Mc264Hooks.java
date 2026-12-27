@@ -2480,6 +2480,12 @@ public final class Mc264Hooks {
                 ADAPTER, "onServerPlayerInitMenu",
                 "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/inventory/AbstractContainerMenu;)V",
                 Arg.THIS, Arg.aload(1)),
+            Hook.head(
+                "doCloseContainer",
+                "()V",
+                PICKUP_ANVIL, "onServerPlayerBeforeCloseContainer",
+                "(Lnet/minecraft/server/level/ServerPlayer;)V",
+                Arg.THIS),
             Hook.tail(
                 "doCloseContainer",
                 "()V",
@@ -7646,6 +7652,8 @@ public final class Mc264Hooks {
         );
         requireMethod(model, "createResult", "()V");
         requireMethod(model, "setItemName", "(Ljava/lang/String;)Z");
+        requireMethod(model, "onTake", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V");
+        requireMethod(model, "lambda$onTake$0", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V");
         for (java.lang.classfile.MethodModel mm : model.methods()) {
             if ("createResult".equals(mm.methodName().stringValue())
                 && "()V".equals(mm.methodType().stringValue())
@@ -7683,14 +7691,23 @@ public final class Mc264Hooks {
             "(Lnet/minecraft/world/inventory/DataSlot;)V");
         var mtdValidate = java.lang.constant.MethodTypeDesc.ofDescriptor(
             "(Ljava/lang/String;Lnet/minecraft/world/inventory/AnvilMenu;)Ljava/lang/String;");
+        var mtdAnvilMenu = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/world/inventory/AnvilMenu;)V");
+        var mtdApplyWear = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/world/inventory/AnvilMenu;Lnet/minecraft/world/inventory/ResultContainer;)V");
+        var mtdRollBreak = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/util/RandomSource;)F");
         int[] renameHits = { 0 };
         int[] limitHits = { 0 };
+        int[] broadcastHits = { 0 };
+        int[] breakRollHits = { 0 };
         var createResultXform = java.lang.classfile.ClassTransform.transformingMethodBodies(
             mm -> "createResult".equals(mm.methodName().stringValue())
                 && "()V".equals(mm.methodType().stringValue()),
             new java.lang.classfile.CodeTransform() {
                 @Override
                 public void atStart(java.lang.classfile.CodeBuilder cb) {
+                    cb.aload(0).invokestatic(cdPickupAnvil, "clearAnvilBreakChance", mtdAnvilMenu);
                     java.lang.classfile.Label proceed = cb.newLabel();
                     cb.aload(0)
                         .getfield(cdSelf, "inputSlots", cdContainer)
@@ -7774,6 +7791,19 @@ public final class Mc264Hooks {
                         prevWasDataSlotGet = false;
                         return;
                     }
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && "broadcastChanges".equals(inv.name().stringValue())
+                        && "()V".equals(inv.typeSymbol().descriptorString())) {
+                        cb.aload(0)
+                            .aload(0)
+                            .getfield(cdSelf, "resultSlots", cdResult)
+                            .invokestatic(cdPickupAnvil, "applyAnvilWearBeforeBroadcast", mtdApplyWear);
+                        broadcastHits[0]++;
+                        cb.with(ce);
+                        prevWasIconst1 = false;
+                        prevWasDataSlotGet = false;
+                        return;
+                    }
                     if (ce instanceof java.lang.classfile.instruction.ReturnInstruction) {
                         cb.invokestatic(cdPickupAnvil, "clearActiveAnvilAdjust", mtdVoid);
                         cb.with(ce);
@@ -7824,13 +7854,52 @@ public final class Mc264Hooks {
             }
         );
         byte[] step1 = cf.transformClass(model, createResultXform);
-        if (renameHits[0] != 1 || limitHits[0] != 1) {
+        if (renameHits[0] != 1 || limitHits[0] != 1 || broadcastHits[0] != 1) {
             throw new IllegalStateException(
                 "AnvilMenu.createResult adjust hook mismatch: renameHits=" + renameHits[0]
-                    + " limitHits=" + limitHits[0]);
+                    + " limitHits=" + limitHits[0] + " broadcastHits=" + broadcastHits[0]);
         }
+        var onTakeXform = java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> "onTake".equals(mm.methodName().stringValue())
+                && "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V".equals(mm.methodType().stringValue()),
+            new java.lang.classfile.CodeTransform() {
+                @Override
+                public void atStart(java.lang.classfile.CodeBuilder cb) {
+                    cb.aload(0).invokestatic(cdPickupAnvil, "onAnvilTakeStart", mtdAnvilMenu);
+                }
+                @Override
+                public void accept(java.lang.classfile.CodeBuilder cb, java.lang.classfile.CodeElement ce) {
+                    if (ce instanceof java.lang.classfile.instruction.ReturnInstruction) {
+                        cb.invokestatic(cdPickupAnvil, "onAnvilTakeEnd", mtdVoid);
+                    }
+                    cb.with(ce);
+                }
+            }
+        );
+        var onTakeLambdaXform = java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> "lambda$onTake$0".equals(mm.methodName().stringValue())
+                && "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V".equals(mm.methodType().stringValue()),
+            (cb, ce) -> {
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                    && "net/minecraft/util/RandomSource".equals(inv.owner().asInternalName())
+                    && "nextFloat".equals(inv.name().stringValue())
+                    && "()F".equals(inv.typeSymbol().descriptorString())) {
+                    cb.invokestatic(cdPickupAnvil, "rollAnvilBreak", mtdRollBreak);
+                    breakRollHits[0]++;
+                } else {
+                    cb.with(ce);
+                }
+            }
+        );
         byte[] step2 = cf.transformClass(cf.parse(step1), setItemNameXform);
-        return cf.transformClass(cf.parse(step2), mayPickupXform);
+        byte[] step3 = cf.transformClass(cf.parse(step2), mayPickupXform);
+        byte[] step4 = cf.transformClass(cf.parse(step3), onTakeXform);
+        byte[] step5 = cf.transformClass(cf.parse(step4), onTakeLambdaXform);
+        if (breakRollHits[0] != 1) {
+            throw new IllegalStateException(
+                "AnvilMenu.lambda$onTake$0 break-roll hook mismatch: breakRollHits=" + breakRollHits[0]);
+        }
+        return step5;
     }
 
     /**

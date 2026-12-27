@@ -12145,6 +12145,21 @@ public final class Mc264HooksTest {
                                 .contains(Mc264Hooks.ITEM_DISPLAY + ".shouldVetoAnvil"),
                             "patched 26.4.1 AnvilMenu.createResult calls Mc264ItemDisplay.shouldVetoAnvil");
                         check(methodInvokes(patched, "createResult", "()V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".clearAnvilBreakChance"),
+                            "i1751: patched AnvilMenu.createResult calls clearAnvilBreakChance");
+                        check(methodInvokes(patched, "createResult", "()V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".applyAnvilWearBeforeBroadcast"),
+                            "i1751: patched AnvilMenu.createResult calls applyAnvilWearBeforeBroadcast");
+                        check(methodInvokes(patched, "onTake", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeStart"),
+                            "i1751: patched AnvilMenu.onTake calls onAnvilTakeStart");
+                        check(methodInvokes(patched, "onTake", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeEnd"),
+                            "i1751: patched AnvilMenu.onTake calls onAnvilTakeEnd");
+                        check(methodInvokes(patched, "lambda$onTake$0", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".rollAnvilBreak"),
+                            "i1751: patched AnvilMenu.lambda$onTake$0 calls rollAnvilBreak");
+                        check(methodInvokes(patched, "createResult", "()V")
                                 .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilCreateResult"),
                             "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.onAnvilCreateResult");
                         check(methodInvokes(patched, "createResult", "()V")

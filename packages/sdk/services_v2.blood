@@ -8567,6 +8567,15 @@ pub shareable service WorldWrite {
     /// as a signed 16-bit `short`, so displayed costs above `32767` wrap on the wire while the
     /// server enforces the full `i32` cost.
     fn anvil_adjust(limit: i32, rename_cost: i32) -> bool
+    /// Adjusts the anvil damage chance and result `minecraft:repair_cost` during an active
+    /// `.AnvilEval` dispatch (matching `anvil_adjust`; returns `false` outside `.AnvilEval` or
+    /// after `anvil_set_result`). `break_chance` is `-1.0` to keep vanilla's `0.12` (or an
+    /// earlier mod's value) or finite `0.0..=1.0` to replace it when that result is taken
+    /// (Creative `hasInfiniteMaterials()` still never damages the anvil). `prior_work` is `-1`
+    /// to keep vanilla's value or `>= 0` to write `DataComponents.REPAIR_COST` on a non-empty
+    /// result. Non-`-1` fields merge independently (last writer wins). Server-only
+    /// (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn anvil_adjust_wear(break_chance: f32, prior_work: i32) -> bool
     /// Replaces the output stack, optional XP award, and input-slot remainders for the active
     /// server-side `.GrindstoneEval` (`on_grindstone_eval`) dispatch.
     ///

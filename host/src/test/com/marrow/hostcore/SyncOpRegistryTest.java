@@ -429,6 +429,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION), "set_boat_friction routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_SPRINT_BLOCKED), "player_set_sprint_blocked routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER), "play_sound_to_player routed");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ANVIL_ADJUST_WEAR), "anvil_adjust_wear routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
             "set_map_scan routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN_FOR), "set_map_scan_for routed to serverPolicy");
@@ -626,6 +627,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_BOAT_FRICTION"), "set_boat_friction must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_SPRINT_BLOCKED"), "player_set_sprint_blocked must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAY_SOUND_TO_PLAYER"), "play_sound_to_player must be mutating");
+        check(mutatingOps.contains("SYNC_OP_ANVIL_ADJUST_WEAR"), "anvil_adjust_wear must be mutating");
         check(readOnlyOps.contains("SYNC_OP_GAME_EVENTS"), "game_events must be read-only");
         check(mutatingOps.contains("SYNC_OP_PLAYER_PLACE_FROM_SLOT"), "player_place_from_slot must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_BIOME"), "set_biome must be mutating");
