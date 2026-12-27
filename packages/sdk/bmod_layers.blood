@@ -4520,6 +4520,14 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         if n < 33u64 || out[0u64] != 1u8 { return .None }
         decode_debug_overlay_state(out[1u64..33u64])
     }
+    fn debug_hide_lines(prefixes: str) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
+        let raw: [u8] = prefixes
+        if !debug_hide_lines_bytes_valid(raw) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_DEBUG_HIDE_LINES, raw)
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {

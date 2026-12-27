@@ -909,3 +909,108 @@ pub struct SimDebugEntry {
     /// Live `(label, value)` facts (capped at `DEBUG_ENTRY_MAX_FACTS`).
     pub facts: Vec<DebugEntryFact>
 }
+
+// ---------------------------------------------------------------------------
+// Per-slot vanilla F3 line-prefix hiding (`Ui.debug_hide_lines`)
+// ---------------------------------------------------------------------------
+
+/// Maximum non-empty prefixes one mod slot may register via `Ui.debug_hide_lines`.
+pub const DEBUG_HIDE_LINES_MAX_PER_SLOT: u32 = 32u32
+/// Maximum UTF-8 byte length of one prefix line in `Ui.debug_hide_lines`.
+pub const DEBUG_HIDE_LINE_MAX_BYTES: u64 = 128u64
+/// Maximum total UTF-8 byte length of the `prefixes` argument to `Ui.debug_hide_lines`.
+pub const DEBUG_HIDE_LINES_MAX_TOTAL_BYTES: u64 = 4096u64
+/// Maximum total active hidden-line prefixes across all mod slots concurrently.
+pub const DEBUG_HIDE_LINES_MAX_GLOBAL: u32 = 256u32
+/// Fixed `CFG_HOST_SYNC_CALL` header byte length for `SYNC_OP_DEBUG_HIDE_LINES` (`owner_slot:u32, len:u32`).
+pub const DEBUG_HIDE_LINES_SYNC_HDR_BYTES: u64 = 8u64
+
+/// Returns `true` when `raw` is a valid UTF-8 `Ui.debug_hide_lines` payload:
+/// total `<= DEBUG_HIDE_LINES_MAX_TOTAL_BYTES` (`4096`), valid UTF-8, split on `\n` with a single
+/// optional trailing `\r` stripped, empty lines ignored, at most `DEBUG_HIDE_LINES_MAX_PER_SLOT`
+/// (`32`) non-empty lines, each `<= DEBUG_HIDE_LINE_MAX_BYTES` (`128`) bytes, and no NUL, ASCII
+/// control (`0x00..=0x1F`, `0x7F`), or UTF-8 C1 control (`U+0080..=U+009F`) characters.
+@budget(max_heap_allocs: 0)
+pub fn debug_hide_lines_bytes_valid(raw: [u8]) -> bool {
+    if raw.len() == 0u64 {
+        return true
+    }
+    if raw.len() > DEBUG_HIDE_LINES_MAX_TOTAL_BYTES || !std.bytes.is_valid_utf8(raw) {
+        return false
+    }
+    let count: u32 = 0u32
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= raw.len() {
+        if i == raw.len() || raw[i] == 0x0Au8 {
+            let end: u64 = if i > start && raw[i - 1u64] == 0x0Du8 { i - 1u64 } else { i }
+            let llen: u64 = end - start
+            if llen > 0u64 {
+                if llen > DEBUG_HIDE_LINE_MAX_BYTES {
+                    return false
+                }
+                let j: u64 = start
+                while j < end {
+                    let b: u8 = raw[j]
+                    if b < 0x20u8 || b == 0x7Fu8 {
+                        return false
+                    }
+                    if b == 0xC2u8 && j + 1u64 < end && raw[j + 1u64] >= 0x80u8 && raw[j + 1u64] <= 0x9Fu8 {
+                        return false
+                    }
+                    j += 1u64
+                }
+                count += 1u32
+                if count > DEBUG_HIDE_LINES_MAX_PER_SLOT {
+                    return false
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `prefixes` passes `debug_hide_lines_bytes_valid`.
+@budget(max_heap_allocs: 0)
+pub fn debug_hide_lines_valid(prefixes: str) -> bool {
+    let raw: [u8] = prefixes
+    debug_hide_lines_bytes_valid(raw)
+}
+
+/// Parses a validated `Ui.debug_hide_lines` UTF-8 payload into deduplicated non-empty prefixes,
+/// returning `.None` if `raw` fails `debug_hide_lines_bytes_valid`.
+pub fn parse_debug_hide_lines(raw: [u8]) -> Option<Vec<str>> {
+    if !debug_hide_lines_bytes_valid(raw) {
+        return .None
+    }
+    let out: Vec<str> = Vec.new<str>()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= raw.len() {
+        if i == raw.len() || raw[i] == 0x0Au8 {
+            let end: u64 = if i > start && raw[i - 1u64] == 0x0Du8 { i - 1u64 } else { i }
+            if end > start {
+                let s: str = match try std.text.from_utf8_slice(raw[start..end]) {
+                    .Ok(v) => move v,
+                    .Err(_) => { return .None },
+                }
+                if !out.contains(s) {
+                    out.push(move s)
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    .Some(move out)
+}
+
+/// One simulated `Ui.debug_hide_lines` prefix owned by a mod slot in `SimClientMediaState`.
+pub struct SimDebugHidePrefix {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Plain-text prefix matched against Minecraft's own F3 lines.
+    pub prefix: str
+}

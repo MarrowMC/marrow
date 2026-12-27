@@ -1541,6 +1541,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_CLIENT_OPTION_INT_SET
         || op == SYNC_OP_CLIPBOARD_SET
         || op == SYNC_OP_CHAT_INPUT_SET
+        || op == SYNC_OP_DEBUG_HIDE_LINES
         // 300..399: WearablesCodec (11 mutating)
         || op == SYNC_OP_ATTACHMENTS_SET
         || op == SYNC_OP_EQUIP_OVERRIDE

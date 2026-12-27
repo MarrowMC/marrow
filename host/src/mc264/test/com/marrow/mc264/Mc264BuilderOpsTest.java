@@ -160,10 +160,91 @@ public final class Mc264BuilderOpsTest {
      * and bytecode verification that {@link Mc264ScreenText} uses zero reflection, checks
      * {@code isSameThread()}, and never submits chat or closes {@code ChatScreen}.
      */
+    private static void testDebugHideLinesContract() {
+        Mc264DebugScreen.clearAllHiddenLines();
+        try {
+            check(!Mc264DebugScreen.hasHiddenPrefixes(), "i1419: starts empty");
+            byte[] out = new byte[1];
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264DebugScreen.handleHideLines(new byte[8], 8, out, 0), "i1419: outCap 0");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264DebugScreen.handleHideLines(new byte[7], 7, out, 1), "i1419: short hdr");
+            byte[] badSlot = new byte[8];
+            HostCallCodec.putLe32(badSlot, 0, 1024);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264DebugScreen.handleHideLines(badSlot, 8, out, 1), "i1419: slot 1024");
+            byte[] p3 = "Debug charts:\r\nFluid: minecraft:empty\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] req3 = new byte[8 + p3.length];
+            HostCallCodec.putLe32(req3, 0, 3);
+            HostCallCodec.putLe32(req3, 4, p3.length);
+            System.arraycopy(p3, 0, req3, 8, p3.length);
+            checkEq(1, Mc264DebugScreen.handleHideLines(req3, req3.length, out, 1), "i1419: set slot 3 rc");
+            checkEq(1, out[0], "i1419: set slot 3 ok");
+            check(Mc264DebugScreen.hasHiddenPrefixes(), "i1419: active flag true");
+            checkEq(2, Mc264DebugScreen.activeHiddenPrefixCount(), "i1419: 2 active");
+            byte[] badCtrl = new byte[] { 3, 0, 0, 0, 3, 0, 0, 0, 'a', 0, 'b' };
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264DebugScreen.handleHideLines(badCtrl, badCtrl.length, out, 1), "i1419: NUL rejected");
+            checkEq(2, Mc264DebugScreen.activeHiddenPrefixCount(), "i1419: prior prefixes kept on bad arg");
+            Mc264DebugScreen.onDisconnect();
+            checkEq(2, Mc264DebugScreen.activeHiddenPrefixCount(), "i1419: kept across disconnect");
+            net.minecraft.client.gui.components.debug.DebugGroup vanGroup =
+                net.minecraft.client.gui.components.debug.DebugGroup.Builder.titled("Help").build();
+            net.minecraft.client.gui.components.debug.DebugGroupContents van =
+                new net.minecraft.client.gui.components.debug.DebugGroupContents(vanGroup);
+            van.lines().add("\u00A7eDebug charts: [F3+1] Profiler");
+            van.lines().add("To edit: press F3+F6");
+            van.addFact("Fluid", net.minecraft.network.chat.Component.literal("minecraft:empty"));
+            van.addFact("Fluid", net.minecraft.network.chat.Component.literal("minecraft:water"));
+            check(!Mc264DebugScreen.filterHiddenVanillaLines(van), "i1419: non-empty group kept");
+            checkEq(1, van.lines().size(), "i1419: formatted Debug charts line removed");
+            check("To edit: press F3+F6".equals(van.lines().get(0)), "i1419: other line kept");
+            checkEq(1, van.facts().size(), "i1419: empty fluid fact removed, water kept");
+            net.minecraft.client.gui.components.debug.DebugGroupContents onlyHidden =
+                new net.minecraft.client.gui.components.debug.DebugGroupContents(vanGroup);
+            onlyHidden.lines().add("Debug charts: hidden");
+            check(Mc264DebugScreen.shouldSuppressDebugColumnAdd(onlyHidden), "i1419: emptied group vetoed");
+            net.minecraft.client.gui.components.debug.DebugGroup modGroup =
+                net.minecraft.client.gui.components.debug.DebugGroup.Builder.titled("MyMod").build();
+            Mc264DebugScreen.registerModGroupForTest(modGroup);
+            try {
+                net.minecraft.client.gui.components.debug.DebugGroupContents mod =
+                    new net.minecraft.client.gui.components.debug.DebugGroupContents(modGroup);
+                mod.lines().add("Debug charts: mod line");
+                check(!Mc264DebugScreen.filterHiddenVanillaLines(mod), "i1419: mod group not vetoed");
+                checkEq(1, mod.lines().size(), "i1419: mod line untouched");
+            } finally {
+                Mc264DebugScreen.unregisterModGroupForTest(modGroup);
+            }
+            byte[] clr3 = new byte[4];
+            HostCallCodec.putLe32(clr3, 0, 3);
+            checkEq(1, Mc264ClientVoices.handleSyncCall(
+                null, com.marrow.hostcore.ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT, clr3, 4, out, 1),
+                "i1419: 603 clears slot");
+            check(!Mc264DebugScreen.hasHiddenPrefixes(), "i1419: empty after 603");
+            for (int s = 0; s < 8; s++) {
+                String[] arr = new String[32];
+                for (int i = 0; i < 32; i++) arr[i] = "s" + s + "_" + i;
+                check(Mc264DebugScreen.setHiddenLinesForSlot(s, arr), "i1419: slot " + s + " fills cap");
+            }
+            checkEq(256, Mc264DebugScreen.activeHiddenPrefixCount(), "i1419: 256 active");
+            check(!Mc264DebugScreen.setHiddenLinesForSlot(8, new String[] { "overflow" }), "i1419: 257 rejected");
+            checkEq(256, Mc264DebugScreen.activeHiddenPrefixCount(), "i1419: 256 preserved");
+            check(Mc264DebugScreen.setHiddenLinesForSlot(0, new String[] { "only" }), "i1419: shrink at cap ok");
+            checkEq(225, Mc264DebugScreen.activeHiddenPrefixCount(), "i1419: 225 after shrink");
+            Mc264DebugScreen.resetAll();
+            check(!Mc264DebugScreen.hasHiddenPrefixes(), "i1419: resetAll clears");
+        } finally {
+            Mc264DebugScreen.clearAllHiddenLines();
+        }
+    }
+
     private static void testChatInputContract() throws IOException {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_GET), "213 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_SET), "214 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(215), "215 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_DEBUG_HIDE_LINES), "215 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(216), "216 outside debug sync range");
+        testDebugHideLinesContract();
         checkEq(net.minecraft.SharedConstants.MAX_CHAT_LENGTH,
             com.marrow.hostcore.HudBridgeCodec.CHAT_INPUT_MAX_CHARS, "MAX_CHAT_LENGTH == 256");
 

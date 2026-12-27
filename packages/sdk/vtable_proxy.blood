@@ -9773,6 +9773,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.debug_overlay_state
         })
     }
+    fn debug_hide_lines(prefixes: str) -> bool {
+        let raw: [u8] = prefixes
+        if !debug_hide_lines_bytes_valid(raw) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            sim_debug_hide_lines_locked(mut st.client_media, 0u32, raw)
+        })
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {
             return false

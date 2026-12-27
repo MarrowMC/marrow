@@ -1,7 +1,11 @@
 package com.marrow.hostcore;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -43,13 +47,90 @@ public final class DebugScreenCodec {
     public static final int SYNC_OP_CLIPBOARD_SET = 212;
     public static final int SYNC_OP_CHAT_INPUT_GET = 213;
     public static final int SYNC_OP_CHAT_INPUT_SET = 214;
+    /** Client-only: replace or clear one mod slot's hidden vanilla F3 line prefixes (8 + len B -> 1 B bool). */
+    public static final int SYNC_OP_DEBUG_HIDE_LINES = 215;
+
+    /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
+    public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 32;
+    /** Maximum UTF-8 byte length of one prefix line in {@code Ui.debug_hide_lines}. */
+    public static final int DEBUG_HIDE_LINE_MAX_BYTES = 128;
+    /** Maximum total UTF-8 byte length of a {@code Ui.debug_hide_lines} payload. */
+    public static final int DEBUG_HIDE_LINES_MAX_TOTAL_BYTES = 4096;
+    /** Maximum total active hidden-line prefixes across all mod slots concurrently. */
+    public static final int DEBUG_HIDE_LINES_MAX_GLOBAL = 256;
+    /** Fixed request header byte length for {@link #SYNC_OP_DEBUG_HIDE_LINES} ({@code owner_slot:u32, len:u32}). */
+    public static final int DEBUG_HIDE_LINES_SYNC_HDR_BYTES = 8;
+    /** Maximum total request byte length for {@link #SYNC_OP_DEBUG_HIDE_LINES}. */
+    public static final int DEBUG_HIDE_LINES_MAX_SYNC_REQ_BYTES =
+        DEBUG_HIDE_LINES_SYNC_HDR_BYTES + DEBUG_HIDE_LINES_MAX_TOTAL_BYTES;
+
+    private static final String[] EMPTY_PREFIXES = new String[0];
 
     /** Maximum UTF-8 byte length for {@code Ui.get_clipboard} and {@code Ui.set_clipboard_large} (2 MiB). */
     public static final int CLIPBOARD_LARGE_MAX_BYTES = 2_097_152;
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_CHAT_INPUT_SET;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_DEBUG_HIDE_LINES;
+    }
+
+    /**
+     * Strictly parses a {@code Ui.debug_hide_lines} UTF-8 byte slice into deduplicated non-empty
+     * prefixes, returning {@code null} when over-cap, invalid UTF-8, or containing NUL/ISO control
+     * characters. An empty slice (or only blank lines) returns an empty array.
+     */
+    public static String[] parseHideLinePrefixes(byte[] buf, int off, int len) {
+        if (buf == null || off < 0 || len < 0 || len > DEBUG_HIDE_LINES_MAX_TOTAL_BYTES || off > buf.length - len) {
+            return null;
+        }
+        if (len == 0) {
+            return EMPTY_PREFIXES;
+        }
+        try {
+            StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(buf, off, len));
+        } catch (CharacterCodingException e) {
+            return null;
+        }
+        ArrayList<String> out = new ArrayList<>();
+        int nonEmpty = 0;
+        int limit = off + len;
+        int start = off;
+        for (int i = off; i <= limit; i++) {
+            if (i == limit || buf[i] == (byte) '\n') {
+                int end = (i > start && buf[i - 1] == (byte) '\r') ? i - 1 : i;
+                int lineLen = end - start;
+                if (lineLen > 0) {
+                    if (lineLen > DEBUG_HIDE_LINE_MAX_BYTES) {
+                        return null;
+                    }
+                    for (int j = start; j < end; j++) {
+                        int b = buf[j] & 0xFF;
+                        if (b < 0x20 || b == 0x7F) {
+                            return null;
+                        }
+                        if (b == 0xC2 && j + 1 < end) {
+                            int b2 = buf[j + 1] & 0xFF;
+                            if (b2 >= 0x80 && b2 <= 0x9F) {
+                                return null;
+                            }
+                        }
+                    }
+                    nonEmpty++;
+                    if (nonEmpty > DEBUG_HIDE_LINES_MAX_PER_SLOT) {
+                        return null;
+                    }
+                    String s = new String(buf, start, lineLen, StandardCharsets.UTF_8);
+                    if (!out.contains(s)) {
+                        out.add(s);
+                    }
+                }
+                start = i + 1;
+            }
+        }
+        return out.isEmpty() ? EMPTY_PREFIXES : out.toArray(EMPTY_PREFIXES);
     }
 
     // ---- DebugOverlayState (32 B) & control bits ----

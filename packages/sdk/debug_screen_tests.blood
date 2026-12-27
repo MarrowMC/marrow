@@ -198,3 +198,63 @@ test "debug_screen_codecs_keys_and_sim_host" {
         assert !Ui.client_option_int_set(CLIENT_OPT_HIDE_LIGHTNING_FLASHES, 0i32)
     }
 }
+
+
+test "issue_1419_debug_hide_lines_sim_and_validation" {
+    assert OP_UI_DEBUG_HIDE_LINES == 0x059Bu32
+    assert DEBUG_HIDE_LINES_MAX_PER_SLOT == 32u32
+    assert DEBUG_HIDE_LINE_MAX_BYTES == 128u64
+    assert DEBUG_HIDE_LINES_MAX_TOTAL_BYTES == 4096u64
+    assert DEBUG_HIDE_LINES_MAX_GLOBAL == 256u32
+
+    assert debug_hide_lines_valid("")
+    assert debug_hide_lines_valid("\n\r\n")
+    assert debug_hide_lines_valid("Debug charts:\r\nTo edit:\n")
+    assert !debug_hide_lines_valid("a\tb")
+    assert !debug_hide_lines_valid("a\rb")
+    let nul_b: [u8; 3] = ['a', 0u8, 'b']
+    assert !debug_hide_lines_bytes_valid(nul_b)
+    let del_b: [u8; 2] = ['a', 0x7Fu8]
+    assert !debug_hide_lines_bytes_valid(del_b)
+    let c1_b: [u8; 2] = [0xC2u8, 0x85u8]
+    assert !debug_hide_lines_bytes_valid(c1_b)
+    let bad_u8: [u8; 1] = [0xFFu8]
+    assert !debug_hide_lines_bytes_valid(bad_u8)
+    let l128: [u8; 128] = ['a'; 128]
+    assert debug_hide_lines_bytes_valid(l128)
+    let l129: [u8; 129] = ['a'; 129]
+    assert !debug_hide_lines_bytes_valid(l129)
+    let over4k: Vec<u8> = Vec.filled<u8>(4097u64, 0x0Au8)
+    assert !debug_hide_lines_bytes_valid(over4k.view_of())
+
+    let v32: Vec<u8> = Vec.new<u8>()
+    let i: u32 = 0u32
+    while i < 32u32 {
+        v32.push('p')
+        v32.push(0x0Au8)
+        i += 1u32
+    }
+    assert debug_hide_lines_bytes_valid(v32.view_of())
+    v32.push('p')
+    v32.push(0x0Au8)
+    assert !debug_hide_lines_bytes_valid(v32.view_of())
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    provide { SimHost(s) } {
+        assert Ui.debug_hide_lines("Debug charts:\r\n\nTo edit:\nDebug charts:")
+        assert sim_debug_line_is_hidden(s, "Debug charts: [F3+1]")
+        assert sim_debug_line_is_hidden(s, "To edit: press F3+F6")
+        assert !sim_debug_line_is_hidden(s, "XYZ: 0 / 64 / 0")
+        assert !Ui.debug_hide_lines("bad\tline")
+        assert sim_debug_line_is_hidden(s, "Debug charts: [F3+1]")
+        assert Ui.debug_hide_lines("")
+        assert !sim_debug_line_is_hidden(s, "Debug charts: [F3+1]")
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        assert !Ui.debug_hide_lines("Debug charts:")
+    }
+}

@@ -219,6 +219,7 @@ public final class Mc264ClientVoices {
             Mc264ItemDisplay.clearPotionColorsForSlot(slot);
             Mc264HostAssets.clearRequiredSpritesForSlot(slot);
             Mc264ItemMarks.clearSlot(slot);
+            Mc264DebugScreen.clearHiddenLinesForSlot(slot);
             clearToastsForSlot(slot);
             clearSoundWatchForSlot(slot);
             out[0] = 1;

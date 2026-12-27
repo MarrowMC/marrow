@@ -1253,6 +1253,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, ok)
             mock_finish(lm, 1u64)
         },
+        0x059Bu32 => {
+            if !debug_hide_lines_bytes_valid(in_bytes) { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x0593u32 => {
             if !sprite_require_path_bytes_valid(in_bytes) { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }

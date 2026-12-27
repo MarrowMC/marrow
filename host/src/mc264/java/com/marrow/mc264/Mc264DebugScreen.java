@@ -3,6 +3,7 @@ package com.marrow.mc264;
 import com.marrow.bridge.MarrowRegistryReset;
 import com.marrow.hostcore.DebugScreenCodec;
 import com.marrow.hostcore.HostAbi;
+import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HudPhaseCodec;
 import com.marrow.hostcore.InputDpiNormalizer;
@@ -19,14 +20,19 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import com.mojang.datafixers.util.Pair;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import net.minecraft.ChatFormatting;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.ClientBrandRetriever;
 import net.minecraft.client.CloudStatus;
@@ -107,9 +113,19 @@ public final class Mc264DebugScreen {
     private static final long ALLOC_SAMPLE_WINDOW_NS = 500_000_000L;
     private static final AtomicInteger RESET_SEQ = new AtomicInteger(0);
     private static final Object REG_LOCK = new Object();
+    private static final int MAX_MOD_SLOTS = 1024;
+    private static final String[] EMPTY_STRINGS = new String[0];
     private static final ConcurrentHashMap<Long, MarrowDebugScreenEntry> MOD_ENTRIES = new ConcurrentHashMap<>();
+    private static final Set<DebugGroup> MOD_GROUPS = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static final List<MarrowDebugScreenEntry> DEFAULT_IN_OVERLAY_ENTRIES = new ArrayList<>();
     private static volatile boolean bootstrapped;
+
+    // Per-slot vanilla F3 line-prefix hiding (Ui.debug_hide_lines).
+    // Single volatile boolean keeps the DebugColumn.add fast path zero-allocation when unused.
+    private static final Object HIDE_LOCK = new Object();
+    private static final HashMap<Integer, String[]> HIDDEN_BY_SLOT = new HashMap<>();
+    private static volatile String[] activeHiddenPrefixes = EMPTY_STRINGS;
+    private static volatile boolean hasHiddenPrefixes;
 
     // Non-blocking integrated-server chunk cache (render thread only, mirrors DebugScreenOverlay).
     private static ResourceKey<Level> cachedServerDim;
@@ -135,9 +151,10 @@ public final class Mc264DebugScreen {
         }
     }
 
-    /** Clears all mod entry facts and deactivates entries on adapter uninstall/shutdown. */
+    /** Clears all mod entry facts, hidden-line prefixes, and deactivates entries on adapter uninstall/shutdown. */
     static void resetAll() {
         onDisconnect();
+        clearAllHiddenLines();
         for (MarrowDebugScreenEntry e : MOD_ENTRIES.values()) {
             e.active = false;
         }
@@ -213,36 +230,37 @@ public final class Mc264DebugScreen {
             return false;
         }
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
-        if (ad == null) {
-            return false;
-        }
-        HostCoreRuntime rt = ad.hostRuntime();
-        if (rt == null || (rt.hudSuppressMask() & HudPhaseCodec.SUPPRESS_DEBUG_TEXT) == 0) {
-            return false;
-        }
-        Minecraft mc = ad.clientInstance();
-        if (mc == null || mc.debugEntries == null || !mc.debugEntries.isOverlayVisible()) {
-            return false;
-        }
-        if (contents.customRenderers().isEmpty()) {
-            return true;
-        }
-        // Keep custom renderers (e.g. F3+4 lightmap texture) while clearing companion text lines/facts.
-        if (!contents.lines().isEmpty()) {
-            try {
-                contents.lines().clear();
-            } catch (UnsupportedOperationException ignored) {
-                // Immutable list: allow the custom-renderer group through unchanged.
+        if (ad != null) {
+            HostCoreRuntime rt = ad.hostRuntime();
+            if (rt != null && (rt.hudSuppressMask() & HudPhaseCodec.SUPPRESS_DEBUG_TEXT) != 0) {
+                Minecraft mc = ad.clientInstance();
+                if (mc != null && mc.debugEntries != null && mc.debugEntries.isOverlayVisible()) {
+                    if (contents.customRenderers().isEmpty()) {
+                        return true;
+                    }
+                    // Keep custom renderers (e.g. F3+4 lightmap texture) while clearing companion text lines/facts.
+                    if (!contents.lines().isEmpty()) {
+                        try {
+                            contents.lines().clear();
+                        } catch (UnsupportedOperationException ignored) {
+                            // Immutable list: allow the custom-renderer group through unchanged.
+                        }
+                    }
+                    if (!contents.facts().isEmpty()) {
+                        try {
+                            contents.facts().clear();
+                        } catch (UnsupportedOperationException ignored) {
+                            // Immutable list: allow the custom-renderer group through unchanged.
+                        }
+                    }
+                    return false;
+                }
             }
         }
-        if (!contents.facts().isEmpty()) {
-            try {
-                contents.facts().clear();
-            } catch (UnsupportedOperationException ignored) {
-                // Immutable list: allow the custom-renderer group through unchanged.
-            }
+        if (!hasHiddenPrefixes) {
+            return false;
         }
-        return false;
+        return filterHiddenVanillaLines(contents);
     }
 
     /**
@@ -296,6 +314,8 @@ public final class Mc264DebugScreen {
                 Mc264Clipboard.handleSyncCall(ad, mc, op, in, inLen, out, outCap);
             case DebugScreenCodec.SYNC_OP_CHAT_INPUT_GET, DebugScreenCodec.SYNC_OP_CHAT_INPUT_SET ->
                 Mc264ScreenText.handleChatInputSyncCall(ad, mc, op, in, inLen, out, outCap);
+            case DebugScreenCodec.SYNC_OP_DEBUG_HIDE_LINES ->
+                handleHideLines(in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -509,11 +529,228 @@ public final class Mc264DebugScreen {
         return replyBool(out, outCap, true);
     }
 
+    /** Handles {@link DebugScreenCodec#SYNC_OP_DEBUG_HIDE_LINES} ({@code 8 + len B -> 1 B bool}). */
+    static int handleHideLines(byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null
+            || inLen < DebugScreenCodec.DEBUG_HIDE_LINES_SYNC_HDR_BYTES
+            || inLen > DebugScreenCodec.DEBUG_HIDE_LINES_MAX_SYNC_REQ_BYTES
+            || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int slot = le32(in, 0);
+        int len = le32(in, 4);
+        if (slot < 0
+            || slot >= MAX_MOD_SLOTS
+            || len < 0
+            || len > DebugScreenCodec.DEBUG_HIDE_LINES_MAX_TOTAL_BYTES
+            || DebugScreenCodec.DEBUG_HIDE_LINES_SYNC_HDR_BYTES + len != inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        String[] parsed = DebugScreenCodec.parseHideLinePrefixes(
+            in, DebugScreenCodec.DEBUG_HIDE_LINES_SYNC_HDR_BYTES, len
+        );
+        if (parsed == null) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        return replyBool(out, outCap, setHiddenLinesForSlot(slot, parsed));
+    }
+
+    /**
+     * Replaces or clears {@code slot}'s hidden vanilla F3 line prefixes. Returns {@code false}
+     * without wiping prior valid prefixes if the global cap ({@code 256}) would be exceeded.
+     */
+    static boolean setHiddenLinesForSlot(int slot, String[] prefixes) {
+        if (slot < 0 || slot >= MAX_MOD_SLOTS || prefixes == null) {
+            return false;
+        }
+        synchronized (HIDE_LOCK) {
+            Integer key = Integer.valueOf(slot);
+            if (prefixes.length == 0) {
+                if (HIDDEN_BY_SLOT.remove(key) != null) {
+                    rebuildHiddenSnapshotLocked();
+                }
+                return true;
+            }
+            int otherTotal = 0;
+            for (Map.Entry<Integer, String[]> e : HIDDEN_BY_SLOT.entrySet()) {
+                if (e.getKey().intValue() != slot) {
+                    otherTotal += e.getValue().length;
+                }
+            }
+            if (otherTotal + prefixes.length > DebugScreenCodec.DEBUG_HIDE_LINES_MAX_GLOBAL) {
+                return false;
+            }
+            HIDDEN_BY_SLOT.put(key, prefixes);
+            rebuildHiddenSnapshotLocked();
+            return true;
+        }
+    }
+
+    /** Thread-safely clears {@code slot}'s hidden vanilla F3 line prefixes (called on {@code 603} and {@code 205}). */
+    static void clearHiddenLinesForSlot(int slot) {
+        if (slot < 0 || slot >= MAX_MOD_SLOTS || !hasHiddenPrefixes) {
+            return;
+        }
+        synchronized (HIDE_LOCK) {
+            if (HIDDEN_BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                rebuildHiddenSnapshotLocked();
+            }
+        }
+    }
+
+    /** Thread-safely clears all hidden vanilla F3 line prefixes (client close, uninstall, pack swap). */
+    static void clearAllHiddenLines() {
+        synchronized (HIDE_LOCK) {
+            if (HIDDEN_BY_SLOT.isEmpty() && !hasHiddenPrefixes) {
+                return;
+            }
+            HIDDEN_BY_SLOT.clear();
+            activeHiddenPrefixes = EMPTY_STRINGS;
+            hasHiddenPrefixes = false;
+        }
+    }
+
+    static boolean hasHiddenPrefixes() {
+        return hasHiddenPrefixes;
+    }
+
+    static int activeHiddenPrefixCount() {
+        return activeHiddenPrefixes.length;
+    }
+
+    static void registerModGroupForTest(DebugGroup group) {
+        if (group != null) {
+            MOD_GROUPS.add(group);
+        }
+    }
+
+    static void unregisterModGroupForTest(DebugGroup group) {
+        if (group != null) {
+            MOD_GROUPS.remove(group);
+        }
+    }
+
+    private static void rebuildHiddenSnapshotLocked() {
+        if (HIDDEN_BY_SLOT.isEmpty()) {
+            activeHiddenPrefixes = EMPTY_STRINGS;
+            hasHiddenPrefixes = false;
+            return;
+        }
+        LinkedHashSet<String> flat = new LinkedHashSet<>();
+        for (String[] arr : HIDDEN_BY_SLOT.values()) {
+            for (String p : arr) {
+                flat.add(p);
+            }
+        }
+        String[] snap = flat.toArray(EMPTY_STRINGS);
+        activeHiddenPrefixes = snap;
+        hasHiddenPrefixes = snap.length > 0;
+    }
+
+    private static boolean isModDebugGroup(DebugGroup group) {
+        return group != null && MOD_GROUPS.contains(group);
+    }
+
+    private static String stripPlain(String s) {
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        if (s.indexOf('\u00A7') < 0) {
+            return s;
+        }
+        String stripped = ChatFormatting.stripFormatting(s);
+        return stripped != null ? stripped : "";
+    }
+
+    static boolean matchesHiddenLine(String rawLine, String[] prefixes) {
+        if (rawLine == null || prefixes == null || prefixes.length == 0) {
+            return false;
+        }
+        String plain = stripPlain(rawLine);
+        for (String p : prefixes) {
+            if (plain.startsWith(p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean matchesHiddenFact(String rawLabel, Component value, String[] prefixes) {
+        if (prefixes == null || prefixes.length == 0) {
+            return false;
+        }
+        String plainLabel = stripPlain(rawLabel);
+        String combined = null;
+        for (String p : prefixes) {
+            if (plainLabel.startsWith(p)) {
+                return true;
+            }
+            if (p.length() > plainLabel.length() && p.startsWith(plainLabel)) {
+                if (combined == null) {
+                    String plainVal = value != null ? stripPlain(value.getString()) : "";
+                    combined = plainLabel + ": " + plainVal;
+                }
+                if (combined.startsWith(p)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Removes matching lines and facts from a vanilla (non-Marrow, non-mod) {@link DebugGroupContents}.
+     * Returns {@code true} when filtering emptied the entire group (and it has no custom renderers),
+     * so {@code DebugColumn.add} skips drawing an empty box.
+     */
+    static boolean filterHiddenVanillaLines(DebugGroupContents contents) {
+        if (!hasHiddenPrefixes || contents == null || isModDebugGroup(contents.group())) {
+            return false;
+        }
+        String[] prefixes = activeHiddenPrefixes;
+        if (prefixes.length == 0) {
+            return false;
+        }
+        boolean removedAny = false;
+        List<String> lines = contents.lines();
+        if (!lines.isEmpty()) {
+            try {
+                for (int i = lines.size() - 1; i >= 0; i--) {
+                    if (matchesHiddenLine(lines.get(i), prefixes)) {
+                        lines.remove(i);
+                        removedAny = true;
+                    }
+                }
+            } catch (UnsupportedOperationException ignored) {
+                // Immutable list: leave untouched.
+            }
+        }
+        List<Pair<String, Component>> facts = contents.facts();
+        if (!facts.isEmpty()) {
+            try {
+                for (int i = facts.size() - 1; i >= 0; i--) {
+                    Pair<String, Component> fact = facts.get(i);
+                    if (fact != null && matchesHiddenFact(fact.getFirst(), fact.getSecond(), prefixes)) {
+                        facts.remove(i);
+                        removedAny = true;
+                    }
+                }
+            } catch (UnsupportedOperationException ignored) {
+                // Immutable list: leave untouched.
+            }
+        }
+        return removedAny && lines.isEmpty() && facts.isEmpty() && contents.customRenderers().isEmpty();
+    }
+
     private static int handleClearSlot(byte[] in, int inLen, byte[] out, int outCap) {
         if (in == null || inLen != 4) {
             return -1;
         }
         int slot = le32(in, 0);
+        clearHiddenLinesForSlot(slot);
         for (MarrowDebugScreenEntry entry : MOD_ENTRIES.values()) {
             if (entry.ownerSlot == slot) {
                 entry.active = false;
@@ -1139,7 +1376,13 @@ public final class Mc264DebugScreen {
             } else if ((flags & DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT) != 0) {
                 b.withPreferredColumn(DebugColumn.Side.RIGHT);
             }
-            this.group = b.build();
+            DebugGroup prev = this.group;
+            DebugGroup next = b.build();
+            MOD_GROUPS.add(next);
+            this.group = next;
+            if (prev != null && prev != next) {
+                MOD_GROUPS.remove(prev);
+            }
         }
 
         synchronized boolean setFact(String label, String value) {

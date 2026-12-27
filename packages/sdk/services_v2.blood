@@ -2175,6 +2175,18 @@ pub shareable service Ui {
     /// (`DEBUG_CTRL_*`) to the corresponding bits in `values`. Fails with `SVC_ERR_BAD_ARG`
     /// on unknown bits.
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool
+    /// Replaces (or clears with `""`) this mod slot's list of plain-text prefixes hidden from
+    /// Minecraft's own F3 debug-screen lines and facts (one prefix per `\n` line; trailing `\r`
+    /// stripped; empty lines ignored). Does not hide Marrow or mod-registered debug entries, and
+    /// never mutates `debug_entries_snapshot` or saved debug options. Accepts up to
+    /// `DEBUG_HIDE_LINES_MAX_PER_SLOT` (`32`) non-empty prefixes, each `<= 128` UTF-8 bytes,
+    /// total `<= 4096` bytes, with no NUL or control characters, and up to
+    /// `DEBUG_HIDE_LINES_MAX_GLOBAL` (`256`) active prefixes across all slots. Invalid or
+    /// over-cap calls return `false` (`SVC_ERR_BAD_ARG` on raw vtable) without wiping prior valid
+    /// prefixes. Safe in `.Init`, kept across worlds for local mods, and cleared on mod disable,
+    /// quarantine, unload, pack swap, client close, and uninstall. Client-only (`.Hud`); denied
+    /// (`SVC_ERR_DENIED`) on server hooks, dedicated servers, and remote server-pushed mods.
+    fn debug_hide_lines(prefixes: str) -> bool
     /// Registers a mod `DebugScreenEntry` in `BuiltInClientRegistries.DEBUG_SCREEN_ENTRY`
     /// (`entry_id` must be a valid non-`minecraft:` `"ns:path"`, up to `128` B; `group_title`
     /// up to `128` B, empty for titleless; `flags` from `DEBUG_ENTRY_FLAG_*`). Safe to call

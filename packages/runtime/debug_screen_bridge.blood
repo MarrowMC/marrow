@@ -45,6 +45,8 @@ pub const SYNC_OP_CLIENT_OPTION_INT_SET: u32 = 210u32
 pub const SYNC_OP_CHAT_INPUT_GET: u32 = 213u32
 /// `CFG_HOST_SYNC_CALL` opcode: replace open vanilla `ChatScreen` draft text and UTF-8 cursor.
 pub const SYNC_OP_CHAT_INPUT_SET: u32 = 214u32
+/// `CFG_HOST_SYNC_CALL` opcode: replace or clear one mod slot's hidden vanilla F3 line prefixes.
+pub const SYNC_OP_DEBUG_HIDE_LINES: u32 = 215u32
 
 priv const DBG_MAX_PENDING_OPS: u64 = 128u64
 priv const DBG_MAX_REQ_BYTES: u32 = 1024u32
@@ -772,4 +774,125 @@ pub fn rt_input_write_chat_input_set(
     let out1: [u8; 1] = [0u8; 1]
     let rc: i32 = rt_host_sync_call_mut_ctx(ctx, SYNC_OP_CHAT_INPUT_SET, req[0u64..(8u64 + n)], mut out1)
     rc == 1i32 && out1[0u64] == 1u8
+}
+
+
+priv fn rt_apply_debug_hide_lines(
+    bh: u64,
+    sync_ctx: HostSyncCtx,
+    frame_addr: u64,
+    mod_slot: u32,
+    mut req: [u8],
+    payload_len: u64,
+) -> bool needs { sys.SysC } {
+    let hdr: u64 = marrow.DEBUG_HIDE_LINES_SYNC_HDR_BYTES
+    let total: u64 = hdr + payload_len
+    if frame_addr == 0u64 && sync_ctx.fn_addr == 0u64 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let ok: bool = marrow.sim_debug_hide_lines_locked(mut b_sl[0u64].sim.client_media, mod_slot, req[hdr..total])
+        if ok && payload_len > 0u64 {
+            cm_mark_slot_active(mut b_sl[0u64].client_media, mod_slot)
+        }
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return ok
+    }
+    if sync_ctx.fn_addr == 0u64 {
+        return false
+    }
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    wire.put_u32_le(mut req, 4u64, payload_len.to_u32())
+    let b_fl: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_fl_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_fl)
+    rt_client_media_flush_pending(mut b_fl_sl[0u64])
+    rt_box_put<HostBridge>(bh, move b_fl)
+    let resp: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut_ctx(sync_ctx, SYNC_OP_DEBUG_HIDE_LINES, req[0u64..total], mut resp)
+    let ok: bool = rc == 1i32 && resp[0u64] == 1u8
+    if ok && payload_len > 0u64 {
+        let b_mk: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_mk_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_mk)
+        cm_mark_slot_active(mut b_mk_sl[0u64].client_media, mod_slot)
+        rt_box_put<HostBridge>(bh, move b_mk)
+    }
+    ok
+}
+
+/// Dispatches client-only `Ui.debug_hide_lines` (`OP_UI_DEBUG_HIDE_LINES`) via `CFG_HOST_SYNC_CALL`
+/// (`SYNC_OP_DEBUG_HIDE_LINES = 215`). Safe in `.Init`, denies server hooks, dedicated servers, and
+/// remote server-pushed mods via `rt_client_session_slot_allowed`, suppresses when
+/// `sim_cmd_mode != SIM_CMD_LIVE`, and leaves prior valid prefixes intact on invalid/over-cap input.
+pub fn rt_dispatch_ui_debug_hide_lines(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if mod_slot >= MAX_MOD_SLOTS {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let denied: bool = rt_host_bridge_is_server_side(b_sl0[0u64])
+        || svc_recipes_is_dedicated_server(b_sl0[0u64])
+        || (b_sl0[0u64].sim.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || !rt_client_session_slot_allowed(b_sl0[0u64], mod_slot)
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl0[0u64])
+    let frame_addr: u64 = b_sl0[0u64].frame_addr
+    let sim_mode: u8 = b_sl0[0u64].sim_cmd_mode
+    let sink_h: u64 = b_sl0[0u64].sim_sink_handle
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if denied {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let ilen: u64 = in_len.to_u64()
+    if ilen > marrow.DEBUG_HIDE_LINES_MAX_TOTAL_BYTES || (ilen > 0u64 && in_ptr == 0u64) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let hdr: u64 = marrow.DEBUG_HIDE_LINES_SYNC_HDR_BYTES
+    let total: u64 = hdr + ilen
+    if total <= 256u64 {
+        let req: [u8; 256] = [0u8; 256]
+        if ilen > 0u64 {
+            sys.SysC.msys_mem_copy(in_ptr, mut req[hdr..total])
+        }
+        if !marrow.debug_hide_lines_bytes_valid(req[hdr..total]) {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if sim_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(sink_h)
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        let ok: bool = rt_apply_debug_hide_lines(bh, sync_ctx, frame_addr, mod_slot, mut req[0u64..total], ilen)
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
+    let req_v: Vec<u8> = Vec.filled<u8>(total, 0u8)
+    let req_sl: [u8] = req_v.view_of_mut()
+    sys.SysC.msys_mem_copy(in_ptr, mut req_sl[hdr..total])
+    if !marrow.debug_hide_lines_bytes_valid(req_sl[hdr..total]) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if sim_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(sink_h)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let ok: bool = rt_apply_debug_hide_lines(bh, sync_ctx, frame_addr, mod_slot, mut req_sl[0u64..total], ilen)
+    svc_reply_bool(out_ptr, out_cap, ok)
 }

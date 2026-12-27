@@ -605,6 +605,8 @@ pub struct SimClientMediaState {
     pub use_block_used_this_tick: bool
     /// Active per-slot declarative item marks installed via `Ui.set_item_marks` (ascending `owner_slot`, then rule order).
     pub item_marks: Vec<SimItemMarkEntry>
+    /// Active per-slot vanilla F3 hidden-line prefixes installed via `Ui.debug_hide_lines`.
+    pub debug_hide_prefixes: Vec<SimDebugHidePrefix>
     /// Per-slot watched sound-ID hash sets installed via `Ui.sound_watch`.
     pub sound_watches: Vec<SimSoundWatchEntry>
     /// Active per-slot `Audio.set_music_delay` rules in `SimHost` (capped at `MUSIC_DELAY_MAX_RULES`).
@@ -632,6 +634,7 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         use_block_calls: Vec.new<SimClientUseBlock>(),
         use_block_used_this_tick: false,
         item_marks: Vec.new<SimItemMarkEntry>(),
+        debug_hide_prefixes: Vec.new<SimDebugHidePrefix>(),
         sound_watches: Vec.new<SimSoundWatchEntry>(),
         music_delay_rules: Vec.new<SimMusicDelayRule>(),
         music_delay_seq: 0u64,
@@ -1267,6 +1270,9 @@ pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32
         let empty_marks: [ItemMark; 0] = []
         let _m: bool = sim_set_item_marks_locked(mut cm, slot, empty_marks)
     }
+    if cm.debug_hide_prefixes.len() > 0u64 {
+        let _d: bool = sim_debug_hide_lines_locked(mut cm, slot, "")
+    }
     if cm.music_delay_rules.len() > 0u64 {
         let i: u64 = 0u64
         while i < cm.music_delay_rules.len() {
@@ -1612,5 +1618,58 @@ pub fn sim_raise_client_sound(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.current_event = next_ev
         st.event_cancelled = false
+    })
+}
+
+/// Replaces or clears `slot`'s simulated `Ui.debug_hide_lines` prefixes without wiping prior
+/// valid prefixes on invalid input or when the global cap (`DEBUG_HIDE_LINES_MAX_GLOBAL = 256`)
+/// would be exceeded.
+pub fn sim_debug_hide_lines_locked(mut cm: SimClientMediaState, slot: u32, raw: [u8]) -> bool {
+    let .Some(parsed) = parse_debug_hide_lines(raw) else {
+        return false
+    }
+    let other_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < cm.debug_hide_prefixes.len() {
+        if cm.debug_hide_prefixes[i].owner_slot != slot {
+            other_count += 1u64
+        }
+        i += 1u64
+    }
+    if other_count + parsed.len() > DEBUG_HIDE_LINES_MAX_GLOBAL.to_u64() {
+        return false
+    }
+    let old: Vec<SimDebugHidePrefix> = std.mem.replace<Vec<SimDebugHidePrefix>>(
+        mut cm.debug_hide_prefixes,
+        Vec.new<SimDebugHidePrefix>(),
+    )
+    let keep: Vec<SimDebugHidePrefix> = Vec.with_capacity<SimDebugHidePrefix>(other_count + parsed.len())
+    let k: u64 = 0u64
+    while k < old.len() {
+        if old[k].owner_slot != slot {
+            keep.push(SimDebugHidePrefix { owner_slot: old[k].owner_slot, prefix: old[k].prefix.clone() })
+        }
+        k += 1u64
+    }
+    let p: u64 = 0u64
+    while p < parsed.len() {
+        keep.push(SimDebugHidePrefix { owner_slot: slot, prefix: parsed[p].clone() })
+        p += 1u64
+    }
+    cm.debug_hide_prefixes = move keep
+    true
+}
+
+/// Returns `true` when `plain_line` starts with any active simulated `Ui.debug_hide_lines` prefix.
+pub fn sim_debug_line_is_hidden(s: std.sync.Shared<std.sync.Mutex<SimState>>, plain_line: str) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < st.client_media.debug_hide_prefixes.len() {
+            if plain_line.starts_with(st.client_media.debug_hide_prefixes[i].prefix) {
+                return true
+            }
+            i += 1u64
+        }
+        false
     })
 }

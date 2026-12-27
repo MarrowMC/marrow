@@ -38,12 +38,13 @@ public final class DebugScreenCodecTest {
         testEntriesSnapshot();
         testTargetAndRedaction();
         testChatInputCodec();
+        testHideLinePrefixes();
         System.out.println("[DebugScreenCodecTest] PASS (" + checks + " checks)");
     }
 
     private static void testFlagsAndSoundParser() {
-        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(214), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(215) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(215), "sync op range");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(216) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -312,5 +313,40 @@ public final class DebugScreenCodecTest {
         checkEq(12, HudBridgeCodec.encodeChatInput(out, out.length, true, "a".repeat(257), 0), "over 256 -> closed");
         checkEq(0, out[0], "over 256 present=0");
         checkEq(780, HudBridgeCodec.encodeChatInput(out, out.length, true, bmp256, 256), "max 780 B");
+    }
+
+    private static void testHideLinePrefixes() {
+        checkEq(215, DebugScreenCodec.SYNC_OP_DEBUG_HIDE_LINES, "SYNC_OP_DEBUG_HIDE_LINES");
+        checkEq(32, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_PER_SLOT, "max per slot");
+        checkEq(128, DebugScreenCodec.DEBUG_HIDE_LINE_MAX_BYTES, "max line bytes");
+        checkEq(4096, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_TOTAL_BYTES, "max total bytes");
+        checkEq(256, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_GLOBAL, "max global");
+        String[] empty = DebugScreenCodec.parseHideLinePrefixes(new byte[0], 0, 0);
+        check(empty != null && empty.length == 0, "empty clears");
+        byte[] blanks = "\n\r\n\n".getBytes(StandardCharsets.UTF_8);
+        String[] bp = DebugScreenCodec.parseHideLinePrefixes(blanks, 0, blanks.length);
+        check(bp != null && bp.length == 0, "blank lines ignored");
+        byte[] sample = "Debug charts:\r\n\nTo edit:\nDebug charts:\n".getBytes(StandardCharsets.UTF_8);
+        String[] sp = DebugScreenCodec.parseHideLinePrefixes(sample, 0, sample.length);
+        check(sp != null && sp.length == 2 && "Debug charts:".equals(sp[0]) && "To edit:".equals(sp[1]), "CRLF + dedup");
+        StringBuilder sb32 = new StringBuilder();
+        for (int i = 0; i < 32; i++) sb32.append("p").append(i).append('\n');
+        byte[] b32 = sb32.toString().getBytes(StandardCharsets.UTF_8);
+        String[] p32 = DebugScreenCodec.parseHideLinePrefixes(b32, 0, b32.length);
+        check(p32 != null && p32.length == 32, "32 prefixes accepted");
+        sb32.append("p32\n");
+        byte[] b33 = sb32.toString().getBytes(StandardCharsets.UTF_8);
+        check(DebugScreenCodec.parseHideLinePrefixes(b33, 0, b33.length) == null, "33 prefixes rejected");
+        byte[] l128 = "a".repeat(128).getBytes(StandardCharsets.UTF_8);
+        check(DebugScreenCodec.parseHideLinePrefixes(l128, 0, l128.length) != null, "128 B line ok");
+        byte[] l129 = "a".repeat(129).getBytes(StandardCharsets.UTF_8);
+        check(DebugScreenCodec.parseHideLinePrefixes(l129, 0, l129.length) == null, "129 B line rejected");
+        byte[] over4k = "\n".repeat(4097).getBytes(StandardCharsets.UTF_8);
+        check(DebugScreenCodec.parseHideLinePrefixes(over4k, 0, over4k.length) == null, "4097 B rejected");
+        check(DebugScreenCodec.parseHideLinePrefixes(new byte[] { (byte) 0xFF }, 0, 1) == null, "bad utf8");
+        for (String bad : new String[] { "a\0b", "a\tb", "a\rb", "a\u007Fb", "a\u0085b" }) {
+            byte[] bb = bad.getBytes(StandardCharsets.UTF_8);
+            check(DebugScreenCodec.parseHideLinePrefixes(bb, 0, bb.length) == null, "control rejected");
+        }
     }
 }

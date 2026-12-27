@@ -18609,7 +18609,7 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-844.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x435AE81FA15B82BFL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1426: prior 844-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 215, "i1426: at least 215 compatible ABI v4 hashes");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 216, "i1419: at least 216 compatible ABI v4 hashes");
         checkEq(434, ClientVfxCodec.SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN, "i1426: SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN == 434");
         check(ClientVfxCodec.isClientSyncOp(434) && !ClientVfxCodec.isCommonSyncOp(434), "i1426: client-only 434");
         checkEq(16, ClientVfxCodec.ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES, "i1426: sync bytes == 16");
