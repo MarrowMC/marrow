@@ -9455,7 +9455,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         if target >= HUD_INSET_COUNT {
             return false
         }
-        let clamped: i32 = clamp_hud_inset_px(offset_px)
+        let clamped: i32 = clamp_hud_inset_for_target(target, offset_px)
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
                 return false
@@ -14163,6 +14163,7 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.menu_selected_offer = .None
         st.crosshair_offset = (0.0f32, 0.0f32)
         st.hud_insets[HUD_INSET_HEALTH_HEIGHT.to_u64()] = 0i32
+        st.hud_insets[HUD_INSET_CHAT.to_u64()] = 0i32
         st.toasts.clear()
         let i: u64 = 0u64
         while i < st.client_texts.len() {

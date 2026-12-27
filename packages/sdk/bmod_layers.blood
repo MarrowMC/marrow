@@ -4335,7 +4335,7 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         let req: [u8; 8] = [0u8; 8]
         req[0u64] = target
-        wire.put_i32_le(mut req, 4u64, clamp_hud_inset_px(offset_px))
+        wire.put_i32_le(mut req, 4u64, clamp_hud_inset_for_target(target, offset_px))
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_HUD_INSET, req)
     }
     fn set_crosshair_offset(dx: f32, dy: f32) -> bool {

@@ -382,6 +382,7 @@ public final class Mc264HudPhases {
     static void reset() {
         hasTabPingText = false;
         pendingItemTintPremulArgb = -1;
+        pendingChatInsetPx = 0;
         TINTED_ITEMS.clear();
         lastHealthLeft = 0;
         lastHealthTop = 0;
@@ -1033,6 +1034,61 @@ public final class Mc264HudPhases {
             if (graphics != null) {
                 graphics.pose().popMatrix();
             }
+        }
+    }
+
+    private static int pendingChatInsetPx;
+    private static final java.util.function.Consumer<Matrix3x2f> APPLY_CHAT_INSET =
+        pose -> pose.translate(0.0f, (float) -pendingChatInsetPx);
+
+    /**
+     * {@code BEFORE_INVOKE} on {@code ChatComponent$ChatGraphicsAccess.updatePose} inside
+     * {@code ChatComponent.extractRenderState(ChatGraphicsAccess, int, int, DisplayMode)}.
+     *
+     * <p>Applies {@code translate(0, -offsetPx)} in logical GUI pixels before vanilla applies
+     * {@code chatScale} and the 4 px left indent. Because both {@code extractRenderState}
+     * (background and focused, including {@code updateLocalMousePos()} for message tags/icons and
+     * {@code ActiveTextCollector} hover tooltips/cursors) and {@code captureClickableText} (used by
+     * {@code ChatScreen.mouseClicked}) share this single call inside vanilla's pushed pose,
+     * rendered chat lines and click/hover hit-testing move together while {@code ChatScreen}'s
+     * input box and command suggestions stay in place. Zero-allocation no-op when {@code offsetPx == 0}.
+     */
+    public static void onChatBeforeUpdatePose(
+        net.minecraft.client.gui.components.ChatComponent.ChatGraphicsAccess access
+    ) {
+        if (access == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null) {
+            return;
+        }
+        int offsetPx = rt.hudInsetPx(HudPhaseCodec.INSET_CHAT);
+        if (offsetPx == 0) {
+            return;
+        }
+        applyChatInset(access, offsetPx);
+    }
+
+    /** Applies a clamped {@code HUD_INSET_CHAT} offset (positive = up, negative = down) to {@code access}. */
+    static void applyChatInset(
+        net.minecraft.client.gui.components.ChatComponent.ChatGraphicsAccess access,
+        int offsetPx
+    ) {
+        int clamped = HudPhaseCodec.clampSignedInset(offsetPx);
+        if (access == null || clamped == 0) {
+            return;
+        }
+        int prev = pendingChatInsetPx;
+        pendingChatInsetPx = clamped;
+        try {
+            access.updatePose(APPLY_CHAT_INSET);
+        } finally {
+            pendingChatInsetPx = prev;
         }
     }
 

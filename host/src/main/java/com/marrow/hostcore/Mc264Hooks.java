@@ -4317,7 +4317,20 @@ public final class Mc264Hooks {
                 Arg.aload(1)),
             // Drops hidden-message tracking and restores vanilla's filter on F3+D and disconnect.
             Hook.tail("clearMessages", "(Z)V",
-                ADAPTER, "onChatMessagesCleared", "()V")
+                ADAPTER, "onChatMessagesCleared", "()V"),
+            // Applies HUD_INSET_CHAT before vanilla scales the shared ChatGraphicsAccess pose so
+            // rendered chat lines (background + focused), hover tooltips/tags, and click hit-testing
+            // (captureClickableText) shift together while ChatScreen's input box stays in place.
+            Hook.beforeInvoke(
+                "extractRenderState",
+                "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;IILnet/minecraft/client/gui/components/ChatComponent$DisplayMode;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess",
+                    "updatePose",
+                    "(Ljava/util/function/Consumer;)V"),
+                HUD_PHASES, "onChatBeforeUpdatePose",
+                "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;)V",
+                Arg.aload(1))
         )),
         Map.entry(CLS_BOSS_HEALTH_OVERLAY, List.of(
             Hook.tail("update", "(Lnet/minecraft/network/protocol/game/ClientboundBossEventPacket;)V",

@@ -217,7 +217,8 @@ test "hud_phase_sim_host_and_cap_denial" {
         assert !Ui.set_hud_suppress(1u32 << 18u32)
         assert !Ui.set_hud_suppress(1u32 << 31u32)
         assert HUD_INSET_HEALTH_HEIGHT == 3u8
-        assert HUD_INSET_COUNT == 4u8
+        assert HUD_INSET_CHAT == 4u8
+        assert HUD_INSET_COUNT == 5u8
         assert Ui.set_hud_inset(HUD_INSET_BOSSBAR_TOP, 30i32)
         assert Ui.set_hud_inset(HUD_INSET_EFFECTS_TOP, 5000i32)
         assert Ui.set_hud_inset(HUD_INSET_SUBTITLES_BOTTOM, -10i32)
@@ -1270,5 +1271,38 @@ test "issue_1361_tab_hearts_context_codec_and_sim_host" {
     sim_clear_client_hud(s)
     provide { SimHost(s) } {
         assert Ui.tab_hearts_context() is .None
+    }
+}
+
+test "issue_1403_hud_inset_chat_sim_host_parity" {
+    assert HUD_INSET_CHAT == 4u8
+    assert HUD_INSET_COUNT == 5u8
+    assert clamp_hud_inset_for_target(HUD_INSET_CHAT, 12i32) == 12i32
+    assert clamp_hud_inset_for_target(HUD_INSET_CHAT, -7i32) == -7i32
+    assert clamp_hud_inset_for_target(HUD_INSET_CHAT, 5000i32) == HUD_INSET_MAX_PX
+    assert clamp_hud_inset_for_target(HUD_INSET_CHAT, -5000i32) == -HUD_INSET_MAX_PX
+    assert clamp_hud_inset_for_target(HUD_INSET_SUBTITLES_BOTTOM, -7i32) == 0i32
+    assert clamp_hud_inset_for_target(HUD_INSET_HEALTH_HEIGHT, -7i32) == 0i32
+
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert Ui.set_hud_inset(HUD_INSET_CHAT, -7i32)
+        assert sim_hud_inset(s, HUD_INSET_CHAT) == -7i32
+        assert Ui.set_hud_inset(HUD_INSET_CHAT, 24i32)
+        assert sim_hud_inset(s, HUD_INSET_CHAT) == 24i32
+        assert Ui.set_hud_inset(HUD_INSET_CHAT, -9999i32)
+        assert sim_hud_inset(s, HUD_INSET_CHAT) == -HUD_INSET_MAX_PX
+        assert Ui.set_hud_inset(HUD_INSET_CHAT, 9999i32)
+        assert sim_hud_inset(s, HUD_INSET_CHAT) == HUD_INSET_MAX_PX
+        assert !Ui.set_hud_inset(HUD_INSET_COUNT, 5i32)
+    }
+    sim_clear_client_hud(s)
+    assert sim_hud_inset(s, HUD_INSET_CHAT) == 0i32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        assert !Ui.set_hud_inset(HUD_INSET_CHAT, -7i32)
     }
 }

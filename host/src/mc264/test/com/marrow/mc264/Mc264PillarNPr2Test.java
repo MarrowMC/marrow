@@ -796,6 +796,59 @@ public final class Mc264PillarNPr2Test {
         checkEq(HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF,
             HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_HEALTH_HEIGHT),
             "INSET_HEALTH_HEIGHT maps to offset 160");
+        checkEq(HudPhaseCodec.MHC1_INSET_CHAT_OFF,
+            HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_CHAT),
+            "INSET_CHAT maps to offset 164");
+
+        // HUD_INSET_CHAT (#1403): zero-alloc no-op when 0, pre-scale GUI-px shift, and inverse mouse alignment.
+        org.joml.Matrix3x2f pose = new org.joml.Matrix3x2f();
+        int[] updateCalls = new int[1];
+        net.minecraft.client.gui.components.ChatComponent.ChatGraphicsAccess access =
+            new net.minecraft.client.gui.components.ChatComponent.ChatGraphicsAccess() {
+                @Override
+                public void updatePose(java.util.function.Consumer<org.joml.Matrix3x2f> updater) {
+                    updateCalls[0]++;
+                    updater.accept(pose);
+                }
+                @Override public void fill(int x0, int y0, int x1, int y1, int color) {}
+                @Override public boolean handleMessage(int y, float alpha, net.minecraft.util.FormattedCharSequence text) { return false; }
+                @Override public void handleTag(int x0, int y0, int x1, int y1, float alpha, net.minecraft.client.multiplayer.chat.GuiMessageTag tag) {}
+                @Override public void handleTagIcon(int x, int y, boolean hovered, net.minecraft.client.multiplayer.chat.GuiMessageTag tag, net.minecraft.client.multiplayer.chat.GuiMessageTag.Icon icon) {}
+            };
+        Mc264HudPhases.onChatBeforeUpdatePose(null);
+        Mc264HudPhases.onChatBeforeUpdatePose(access);
+        Mc264HudPhases.applyChatInset(access, 0);
+        checkEq(0, updateCalls[0], "chat inset 0 / no adapter is a no-op");
+
+        // Positive (+10) shifts UP by 10 logical GUI px even at chatScale = 0.5; inverse shifts mouseY by +10.
+        pose.identity();
+        Mc264HudPhases.applyChatInset(access, 10);
+        pose.scale(0.5f, 0.5f).translate(4.0f, 0.0f);
+        org.joml.Vector2f pt = pose.transformPosition(0.0f, 200.0f, new org.joml.Vector2f());
+        check(Math.abs(pt.x - 2.0f) < 1e-4f && Math.abs(pt.y - 90.0f) < 1e-4f,
+            "chat inset +10 moves (0,200) at 0.5x to (2,90), got " + pt);
+        org.joml.Vector2f inv = pose.invert(new org.joml.Matrix3x2f()).transformPosition(2.0f, 90.0f, new org.joml.Vector2f());
+        check(Math.abs(inv.x) < 1e-4f && Math.abs(inv.y - 200.0f) < 1e-4f,
+            "chat inset +10 inverse maps (2,90) back to (0,200), got " + inv);
+
+        // Negative (-7) shifts DOWN by 7 logical GUI px (Chat Animation slide-in).
+        pose.identity();
+        Mc264HudPhases.applyChatInset(access, -7);
+        pose.scale(1.0f, 1.0f).translate(4.0f, 0.0f);
+        pt = pose.transformPosition(0.0f, 200.0f, new org.joml.Vector2f());
+        check(Math.abs(pt.x - 4.0f) < 1e-4f && Math.abs(pt.y - 207.0f) < 1e-4f,
+            "chat inset -7 moves (0,200) to (4,207), got " + pt);
+        inv = pose.invert(new org.joml.Matrix3x2f()).transformPosition(4.0f, 207.0f, new org.joml.Vector2f());
+        check(Math.abs(inv.x) < 1e-4f && Math.abs(inv.y - 200.0f) < 1e-4f,
+            "chat inset -7 inverse maps (4,207) back to (0,200), got " + inv);
+
+        // Clamped to [-2048, +2048].
+        pose.identity();
+        Mc264HudPhases.applyChatInset(access, -9999);
+        check(Math.abs(pose.m21() - 2048.0f) < 1e-4f, "chat inset -9999 clamped to +2048 translate Y");
+        pose.identity();
+        Mc264HudPhases.applyChatInset(access, 9999);
+        check(Math.abs(pose.m21() + 2048.0f) < 1e-4f, "chat inset +9999 clamped to -2048 translate Y");
     }
 
     private static byte[] encodeMhpSprite(

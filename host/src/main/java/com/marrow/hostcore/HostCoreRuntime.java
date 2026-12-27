@@ -8967,7 +8967,7 @@ public final class HostCoreRuntime {
             && (reg.getInt(HudPhaseCodec.MHC1_SUPPRESS_OFF) & HudPhaseCodec.SUPPRESS_HEALTH) == 0) {
             return 0;
         }
-        return HudPhaseCodec.clampInset(reg.getInt(off));
+        return HudPhaseCodec.clampInsetForTarget(target, reg.getInt(off));
     }
 
     /**

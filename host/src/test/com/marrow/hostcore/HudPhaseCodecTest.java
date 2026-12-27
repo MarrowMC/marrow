@@ -135,13 +135,20 @@ public final class HudPhaseCodecTest {
         checkEq(152, HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF, "MHC1_CROSSHAIR_DX_OFF");
         checkEq(156, HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, "MHC1_CROSSHAIR_DY_OFF");
         checkEq(160, HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF, "MHC1_INSET_HEALTH_HEIGHT_OFF");
-        checkEq(36, HudPhaseCodec.MHC1_BYTES, "MHC1_BYTES");
+        checkEq(164, HudPhaseCodec.MHC1_INSET_CHAT_OFF, "MHC1_INSET_CHAT_OFF");
+        checkEq(40, HudPhaseCodec.MHC1_BYTES, "MHC1_BYTES");
         checkEq(3, HudPhaseCodec.INSET_HEALTH_HEIGHT, "INSET_HEALTH_HEIGHT");
-        checkEq(4, HudPhaseCodec.INSET_COUNT, "INSET_COUNT");
+        checkEq(4, HudPhaseCodec.INSET_CHAT, "INSET_CHAT");
+        checkEq(5, HudPhaseCodec.INSET_COUNT, "INSET_COUNT");
         checkEq(140, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_BOSSBAR_TOP), "off bossbar");
         checkEq(144, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_EFFECTS_TOP), "off effects");
         checkEq(148, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_SUBTITLES_BOTTOM), "off subtitles");
         checkEq(160, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_HEALTH_HEIGHT), "off health height");
+        checkEq(164, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_CHAT), "off chat");
+        checkEq(-7, HudPhaseCodec.clampInsetForTarget(HudPhaseCodec.INSET_CHAT, -7), "chat neg");
+        checkEq(-2048, HudPhaseCodec.clampInsetForTarget(HudPhaseCodec.INSET_CHAT, -9999), "chat neg clamp");
+        checkEq(2048, HudPhaseCodec.clampInsetForTarget(HudPhaseCodec.INSET_CHAT, 9999), "chat pos clamp");
+        checkEq(0, HudPhaseCodec.clampInsetForTarget(HudPhaseCodec.INSET_SUBTITLES_BOTTOM, -7), "subtitles neg clamp");
         checkEq(-1, HudPhaseCodec.mhc1InsetOffset(-1), "off neg");
         checkEq(-1, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_COUNT), "off oob");
         check(HudPhaseCodec.MHC1_OFF + HudPhaseCodec.MHC1_BYTES <= HudPhaseCodec.HUD_STATE_REGION_BYTES,

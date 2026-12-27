@@ -49,8 +49,10 @@ public final class HudPhaseCodec {
     public static final int MHC1_CROSSHAIR_DY_OFF = 156;
     /** Byte offset of {@code MHC1} combined {@code inset_health_height} ({@code i32} LE). */
     public static final int MHC1_INSET_HEALTH_HEIGHT_OFF = 160;
+    /** Byte offset of {@code MHC1} combined signed {@code inset_chat} ({@code i32} LE). */
+    public static final int MHC1_INSET_CHAT_OFF = 164;
     /** Active byte size of {@code MHC1}. */
-    public static final int MHC1_BYTES = 36;
+    public static final int MHC1_BYTES = 40;
 
     // ---- HUD phase region (MHP1) ----
 
@@ -165,7 +167,8 @@ public final class HudPhaseCodec {
     public static final int INSET_EFFECTS_TOP = 1;
     public static final int INSET_SUBTITLES_BOTTOM = 2;
     public static final int INSET_HEALTH_HEIGHT = 3;
-    public static final int INSET_COUNT = 4;
+    public static final int INSET_CHAT = 4;
+    public static final int INSET_COUNT = 5;
     public static final int INSET_MAX_PX = 2048;
     /** Maximum absolute crosshair sprite offset per axis in GUI pixels (matches {@link #INSET_MAX_PX}). */
     public static final float CROSSHAIR_OFFSET_MAX_PX = 2048.0f;
@@ -261,6 +264,7 @@ public final class HudPhaseCodec {
             case INSET_EFFECTS_TOP -> MHC1_INSET_EFFECTS_OFF;
             case INSET_SUBTITLES_BOTTOM -> MHC1_INSET_SUBTITLES_OFF;
             case INSET_HEALTH_HEIGHT -> MHC1_INSET_HEALTH_HEIGHT_OFF;
+            case INSET_CHAT -> MHC1_INSET_CHAT_OFF;
             default -> -1;
         };
     }
@@ -271,6 +275,19 @@ public final class HudPhaseCodec {
             return 0;
         }
         return Math.min(px, INSET_MAX_PX);
+    }
+
+    /** Clamps a signed HUD inset offset (such as {@link #INSET_CHAT}) into {@code -INSET_MAX_PX..=INSET_MAX_PX}. */
+    public static int clampSignedInset(int px) {
+        if (px <= -INSET_MAX_PX) {
+            return -INSET_MAX_PX;
+        }
+        return Math.min(px, INSET_MAX_PX);
+    }
+
+    /** Clamps {@code px} for {@code target} (signed for {@link #INSET_CHAT}, non-negative otherwise). */
+    public static int clampInsetForTarget(int target, int px) {
+        return target == INSET_CHAT ? clampSignedInset(px) : clampInset(px);
     }
 
     /**

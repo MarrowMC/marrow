@@ -12993,6 +12993,11 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "clearMessages", "(Z)V")
                                 .contains(Mc264Hooks.ADAPTER + ".onChatMessagesCleared"),
                             "patched 26.4.1 ChatComponent.clearMessages calls onChatMessagesCleared");
+                        String chatExtDesc = "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;IILnet/minecraft/client/gui/components/ChatComponent$DisplayMode;)V";
+                        check(invokesBefore(patched, "extractRenderState", chatExtDesc,
+                                Mc264Hooks.HUD_PHASES + ".onChatBeforeUpdatePose",
+                                "net/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess.updatePose"),
+                            "patched 26.4.1 ChatComponent.extractRenderState calls onChatBeforeUpdatePose before updatePose");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 ChatComponent");
                     } else if (Mc264Hooks.CLS_EQUIPMENT_LAYER_RENDERER.equals(internal)) {

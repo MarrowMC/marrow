@@ -719,14 +719,17 @@ pub const HUD_INSET_EFFECTS_TOP: u8 = 1u8
 pub const HUD_INSET_SUBTITLES_BOTTOM: u8 = 2u8
 /// `Ui.set_hud_inset` target: replacement health-bar height in logical GUI pixels (`0` = unset, `1..=HUD_INSET_MAX_PX` = active height, e.g. `10` for one row of hearts). Active only while `HUD_SUPPRESS_HEALTH` is set by the same mod slot; across multiple qualifying slots, the largest value wins. Places both vanilla `Hud.extractArmor` and `HudBarsInfo.armor_top` (plus `HUD_PHASE_PRE_ARMOR`/`POST_ARMOR` `y`) at `health_top - height`.
 pub const HUD_INSET_HEALTH_HEIGHT: u8 = 3u8
+/// `Ui.set_hud_inset` target: shift vanilla `ChatComponent` lines, hover tooltips/cursors, message tags, queue-expand prompts, and click hit-testing vertically in logical GUI pixels (positive = up, negative = down, clamped to `-HUD_INSET_MAX_PX..=HUD_INSET_MAX_PX`). Summed across active local mod slots and clamped; leaves `ChatScreen`'s input box and command suggestions in place.
+pub const HUD_INSET_CHAT: u8 = 4u8
 /// Total number of `HUD_INSET_*` targets.
-pub const HUD_INSET_COUNT: u8 = 4u8
+pub const HUD_INSET_COUNT: u8 = 5u8
 /// Maximum clamped vertical inset offset in logical GUI pixels.
 pub const HUD_INSET_MAX_PX: i32 = 2048i32
 /// Fixed wire byte length of an `OP_UI_SET_HUD_INSET` request (`target: u8`, `pad: [u8; 3]`, `offset_px: i32`).
 pub const UI_HUD_INSET_REQ_WIRE_BYTES: u64 = 8u64
 
-/// Clamps a requested HUD inset offset into `0..=HUD_INSET_MAX_PX`.
+/// Clamps a requested non-negative HUD inset offset into `0..=HUD_INSET_MAX_PX`.
+@budget(max_heap_allocs: 0)
 pub fn clamp_hud_inset_px(offset_px: i32) -> i32 {
     if offset_px <= 0i32 {
         0i32
@@ -734,6 +737,28 @@ pub fn clamp_hud_inset_px(offset_px: i32) -> i32 {
         HUD_INSET_MAX_PX
     } else {
         offset_px
+    }
+}
+
+/// Clamps a signed HUD inset offset (such as `HUD_INSET_CHAT`) into `-HUD_INSET_MAX_PX..=HUD_INSET_MAX_PX`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_hud_inset_signed_px(offset_px: i32) -> i32 {
+    if offset_px <= -HUD_INSET_MAX_PX {
+        -HUD_INSET_MAX_PX
+    } else if offset_px >= HUD_INSET_MAX_PX {
+        HUD_INSET_MAX_PX
+    } else {
+        offset_px
+    }
+}
+
+/// Clamps `offset_px` according to `target` (`-HUD_INSET_MAX_PX..=HUD_INSET_MAX_PX` for `HUD_INSET_CHAT`, `0..=HUD_INSET_MAX_PX` for all other targets).
+@budget(max_heap_allocs: 0)
+pub fn clamp_hud_inset_for_target(target: u8, offset_px: i32) -> i32 {
+    if target == HUD_INSET_CHAT {
+        clamp_hud_inset_signed_px(offset_px)
+    } else {
+        clamp_hud_inset_px(offset_px)
     }
 }
 

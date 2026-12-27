@@ -1929,10 +1929,15 @@ pub shareable service Ui {
     /// `HUD_SUPPRESS_SCREEN` is requested by a mod without `on_hud_2d`, while still in `on_init`,
     /// or by a remote server-pushed mod not installed locally.
     fn set_hud_suppress(mask: u32) -> bool
-    /// Sets this mod slot's vertical HUD inset offset in logical GUI pixels (clamped to
-    /// `0..=HUD_INSET_MAX_PX`) for `target` (`HUD_INSET_*`). Combined across active
-    /// non-quarantined mods via `max` per target and cleared automatically on quarantine,
-    /// disable, unload, shutdown, level drop, client close, or disconnect. For
+    /// Sets this mod slot's vertical HUD inset offset in logical GUI pixels for `target`
+    /// (`HUD_INSET_*`). Clamped to `0..=HUD_INSET_MAX_PX` and combined via `max` across active
+    /// non-quarantined mods for all targets except `HUD_INSET_CHAT`, which is signed (positive =
+    /// up, negative = down), clamped to `-HUD_INSET_MAX_PX..=HUD_INSET_MAX_PX`, summed across
+    /// active locally installed mod slots (denied with `SVC_ERR_DENIED` for remote server-pushed,
+    /// unregistered, disabled, or quarantined slots, and suppressed during non-live simulation),
+    /// and shifts both rendered `ChatComponent` lines and click/hover/tag hit-testing while keeping
+    /// `ChatScreen`'s input box and command suggestions in place. Cleared automatically on
+    /// quarantine, disable, unload, shutdown, level drop, client close, or disconnect. For
     /// `HUD_INSET_HEALTH_HEIGHT`, `0` (or negative) clears the override and `1..=HUD_INSET_MAX_PX`
     /// sets the replacement health-bar height (e.g. `10` for one row of hearts), active only while
     /// the same mod slot also holds `HUD_SUPPRESS_HEALTH`; both vanilla `Hud.extractArmor` and

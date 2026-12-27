@@ -4025,12 +4025,18 @@ public final class HostCoreRuntimeTest {
             st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF, Float.floatToRawIntBits(0.5f));
             st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, Float.floatToRawIntBits(-0.25f));
             st.putInt(HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF, 10);
+            st.putInt(HudPhaseCodec.MHC1_INSET_CHAT_OFF, -7);
             st.putInt(HudPhaseCodec.MHC1_OFF, HudPhaseCodec.MHC1_MAGIC);
             checkEq(HudPhaseCodec.SUPPRESS_BOSSBAR | perBarBits, rt.hudSuppressMask(), "hp: suppress masked");
             checkEq(36, rt.hudInsetPx(HudPhaseCodec.INSET_BOSSBAR_TOP), "hp: inset bossbar");
             checkEq(2048, rt.hudInsetPx(HudPhaseCodec.INSET_EFFECTS_TOP), "hp: inset clamped");
             checkEq(0, rt.hudInsetPx(HudPhaseCodec.INSET_SUBTITLES_BOTTOM), "hp: inset neg clamped");
             checkEq(10, rt.hudInsetPx(HudPhaseCodec.INSET_HEALTH_HEIGHT), "hp: inset health height");
+            checkEq(-7, rt.hudInsetPx(HudPhaseCodec.INSET_CHAT), "hp: inset chat neg");
+            st.putInt(HudPhaseCodec.MHC1_INSET_CHAT_OFF, -9999);
+            checkEq(-2048, rt.hudInsetPx(HudPhaseCodec.INSET_CHAT), "hp: inset chat neg clamped");
+            st.putInt(HudPhaseCodec.MHC1_INSET_CHAT_OFF, 9999);
+            checkEq(2048, rt.hudInsetPx(HudPhaseCodec.INSET_CHAT), "hp: inset chat pos clamped");
             check(rt.hudCrosshairOffsetX() == 0.5f && rt.hudCrosshairOffsetY() == -0.25f, "hp: crosshair fractional");
             st.putInt(HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF, 9999);
             checkEq(2048, rt.hudInsetPx(HudPhaseCodec.INSET_HEALTH_HEIGHT), "hp: health height clamped");
@@ -4055,6 +4061,8 @@ public final class HostCoreRuntimeTest {
             checkEq(0, st.getInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF), "hp: crosshair dy zeroed");
             checkEq(0, st.getInt(HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF), "hp: health height zeroed");
             checkEq(0, rt.hudInsetPx(HudPhaseCodec.INSET_HEALTH_HEIGHT), "hp: health height cleared on disconnect");
+            checkEq(0, st.getInt(HudPhaseCodec.MHC1_INSET_CHAT_OFF), "hp: chat inset zeroed");
+            checkEq(0, rt.hudInsetPx(HudPhaseCodec.INSET_CHAT), "hp: chat inset cleared on disconnect");
             checkEq(1, st.getInt(HudPhaseCodec.MHB1_RESET_SEQ_OFF), "hp: reset seq bumped");
 
             final int[] nested = new int[1];
