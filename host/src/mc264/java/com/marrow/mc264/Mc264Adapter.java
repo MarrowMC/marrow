@@ -1578,6 +1578,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         publishedContainers.onServerStop();
         Mc264ChunkTickets.reset();
         Mc264ServerPolicy.reset();
+        Mc264Projectiles.resetWatches();
         Mc264DetachedContainers.reset();
         Mc264PickupAnvil.reset();
         Mc264ExplosionAnimalOps.resetPanics();
@@ -12372,6 +12373,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.acts.stop(ad.server != null ? ad.server : srv);
         Mc264ChunkTickets.reset();
         Mc264ServerPolicy.reset();
+        Mc264Projectiles.resetWatches();
         Mc264DetachedContainers.reset();
         Mc264PickupAnvil.reset();
         Mc264ExplosionAnimalOps.resetPanics();
@@ -15685,6 +15687,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.publishedContainers.onServerStop();
             Mc264ChunkTickets.reset();
             Mc264ServerPolicy.reset();
+        Mc264Projectiles.resetWatches();
             Mc264DetachedContainers.reset();
             Mc264PickupAnvil.reset();
             Mc264ExplosionAnimalOps.resetPanics();

@@ -8,6 +8,9 @@ import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.McntExtDir;
 import com.marrow.hostcore.PlayerOpsCodec;
 import com.marrow.hostcore.Xxh64;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -43,6 +46,11 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -78,6 +86,7 @@ public final class Mc264Projectiles {
         FUSED_BY_HASH.clear();
         ITEM_ARMOR_PIERCE.clear();
         armorPierceItemCount = 0;
+        resetWatches();
     }
 
     static void registerItemArmorPierce(long itemHash, float pct) {
@@ -662,5 +671,264 @@ public final class Mc264Projectiles {
         if (orig || mob == null) return orig;
         return mob.getMainHandItem().getItem() instanceof MarrowRangedItems.MarrowBowItem
             || mob.getOffhandItem().getItem() instanceof MarrowRangedItems.MarrowBowItem;
+    }
+
+    // -----------------------------------------------------------------------
+    // WorldWrite.projectile_watch (SYNC_OP_PROJECTILE_WATCH) & Projectile.onHit (#1643)
+    // -----------------------------------------------------------------------
+
+    private record WatchSnapshot(
+        long seq,
+        long packEpoch,
+        int registrySize,
+        ReferenceOpenHashSet<EntityType<?>> types
+    ) {}
+
+    private static final WatchSnapshot EMPTY_WATCH_SNAPSHOT =
+        new WatchSnapshot(-1L, -1L, -1, new ReferenceOpenHashSet<>(0));
+    private static final Object WATCH_LOCK = new Object();
+    private static final Int2ObjectOpenHashMap<long[]> WATCH_BY_SLOT = new Int2ObjectOpenHashMap<>();
+    private static int totalWatchEntries;
+    private static volatile long watchSeq;
+    private static volatile boolean hasWatchedProjectiles;
+    private static volatile WatchSnapshot watchSnapshot = EMPTY_WATCH_SNAPSHOT;
+
+    /** Clears all per-slot watched projectile {@link EntityType} sets (pack swap, world load, server stop, uninstall). */
+    static void resetWatches() {
+        if (!hasWatchedProjectiles && watchSnapshot == EMPTY_WATCH_SNAPSHOT) {
+            return;
+        }
+        synchronized (WATCH_LOCK) {
+            WATCH_BY_SLOT.clear();
+            totalWatchEntries = 0;
+            hasWatchedProjectiles = false;
+            watchSeq++;
+            watchSnapshot = EMPTY_WATCH_SNAPSHOT;
+        }
+    }
+
+    /** Clears a single mod slot's watched projectile {@link EntityType} set (slot clear {@code 133}). */
+    static void clearWatchSlot(int slot) {
+        if (!hasWatchedProjectiles) {
+            return;
+        }
+        synchronized (WATCH_LOCK) {
+            long[] prev = WATCH_BY_SLOT.remove(slot);
+            if (prev == null) {
+                return;
+            }
+            totalWatchEntries = Math.max(0, totalWatchEntries - prev.length);
+            hasWatchedProjectiles = totalWatchEntries > 0;
+            watchSeq++;
+            if (!hasWatchedProjectiles) {
+                watchSnapshot = EMPTY_WATCH_SNAPSHOT;
+            }
+        }
+    }
+
+    /** Returns {@code true} when at least one slot has a non-empty projectile watch set (for tests). */
+    static boolean hasWatchedProjectiles() {
+        return hasWatchedProjectiles;
+    }
+
+    /** Returns the total number of {@code (slot, typeHash)} watch entries across all slots (for tests). */
+    static int totalWatchEntries() {
+        synchronized (WATCH_LOCK) {
+            return totalWatchEntries;
+        }
+    }
+
+    /**
+     * Replaces {@code slot}'s watched projectile {@link EntityType} hashes. Empty clears. Rejects
+     * {@code 0}, duplicates, {@code > 64} per slot, and {@code > 512} global entries without
+     * modifying the slot's prior valid set.
+     */
+    static boolean setProjectileWatch(int slot, long[] hashes) {
+        if (slot < 0 || hashes == null || hashes.length > CombatEntityCodec.PROJECTILE_WATCH_MAX_PER_SLOT) {
+            return false;
+        }
+        int n = hashes.length;
+        for (int i = 0; i < n; i++) {
+            long h = hashes[i];
+            if (h == 0L) {
+                return false;
+            }
+            for (int j = 0; j < i; j++) {
+                if (hashes[j] == h) {
+                    return false;
+                }
+            }
+        }
+        synchronized (WATCH_LOCK) {
+            long[] prev = WATCH_BY_SLOT.get(slot);
+            int prevLen = prev != null ? prev.length : 0;
+            int nextTotal = totalWatchEntries - prevLen + n;
+            if (nextTotal > CombatEntityCodec.PROJECTILE_WATCH_MAX_GLOBAL) {
+                return false;
+            }
+            if (n == 0) {
+                if (prev == null) {
+                    return true;
+                }
+                WATCH_BY_SLOT.remove(slot);
+            } else {
+                WATCH_BY_SLOT.put(slot, hashes.clone());
+            }
+            totalWatchEntries = nextTotal;
+            hasWatchedProjectiles = nextTotal > 0;
+            watchSeq++;
+            if (!hasWatchedProjectiles) {
+                watchSnapshot = EMPTY_WATCH_SNAPSHOT;
+            }
+            return true;
+        }
+    }
+
+    private static WatchSnapshot currentWatchSnapshot(long packEpoch) {
+        long seq = watchSeq;
+        int regSize = BuiltInRegistries.ENTITY_TYPE.size();
+        WatchSnapshot cur = watchSnapshot;
+        if (cur.seq == seq && cur.packEpoch == packEpoch && cur.registrySize == regSize) {
+            return cur;
+        }
+        synchronized (WATCH_LOCK) {
+            seq = watchSeq;
+            regSize = BuiltInRegistries.ENTITY_TYPE.size();
+            cur = watchSnapshot;
+            if (cur.seq == seq && cur.packEpoch == packEpoch && cur.registrySize == regSize) {
+                return cur;
+            }
+            if (WATCH_BY_SLOT.isEmpty()) {
+                WatchSnapshot empty = new WatchSnapshot(seq, packEpoch, regSize, new ReferenceOpenHashSet<>(0));
+                watchSnapshot = empty;
+                return empty;
+            }
+            LongOpenHashSet wanted = new LongOpenHashSet(totalWatchEntries);
+            for (long[] arr : WATCH_BY_SLOT.values()) {
+                if (arr != null) {
+                    for (long h : arr) {
+                        wanted.add(h);
+                    }
+                }
+            }
+            ReferenceOpenHashSet<EntityType<?>> resolved = new ReferenceOpenHashSet<>(wanted.size());
+            for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+                if (type != null && wanted.contains(Mc264SpawnHooks.entityTypeHash(type))) {
+                    resolved.add(type);
+                }
+            }
+            WatchSnapshot built = new WatchSnapshot(seq, packEpoch, regSize, resolved);
+            watchSnapshot = built;
+            return built;
+        }
+    }
+
+    /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_PROJECTILE_WATCH}
+     * ({@code 8 + 8*N B: slot:u32, count:u32, types:[u64;N] -> 1 B bool}).
+     */
+    static int syncProjectileWatch(
+        MinecraftServer srv, Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (in == null || out == null
+            || inLen < CombatEntityCodec.PROJECTILE_WATCH_HDR_BYTES
+            || inLen > CombatEntityCodec.PROJECTILE_WATCH_MAX_REQ_BYTES
+            || in.length < inLen || outCap < 1 || out.length < 1) {
+            return -2;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        int count = PlayerOpsCodec.le32(in, 4);
+        if (count < 0 || count > CombatEntityCodec.PROJECTILE_WATCH_MAX_PER_SLOT
+            || CombatEntityCodec.PROJECTILE_WATCH_HDR_BYTES + count * 8 != inLen) {
+            return -2;
+        }
+        if (slot < 0 || srv == null || ad == null || ad.isServerStoppingOrStopped() || !srv.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        long[] hashes = new long[count];
+        for (int i = 0; i < count; i++) {
+            hashes[i] = PlayerOpsCodec.le64(in, CombatEntityCodec.PROJECTILE_WATCH_HDR_BYTES + i * 8);
+        }
+        out[0] = setProjectileWatch(slot, hashes) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /**
+     * Head-veto hook on {@code Projectile.onHit(HitResult)}. Fires {@code .ProjectileEvent}
+     * ({@code PROJ_EV_HIT_BLOCK} or {@code PROJ_EV_HIT_ENTITY}) on the server thread for watched
+     * non-Marrow projectiles, returning {@code true} when a mod calls {@code Core.cancel_event()}.
+     * Marrow's own projectile subclasses already emit {@code .ProjectileEvent} directly and are
+     * skipped here so they never double-fire.
+     */
+    public static boolean onProjectileHit(Projectile proj, HitResult hit) {
+        if (!hasWatchedProjectiles) {
+            return false;
+        }
+        if (proj == null || hit == null || proj.isRemoved()
+            || proj instanceof MarrowArrowEntity
+            || proj instanceof MarrowFusedThrownEntity
+            || proj instanceof MarrowThrownItemEntity) {
+            return false;
+        }
+        if (!(proj.level() instanceof ServerLevel sl) || sl.isClientSide()) {
+            return false;
+        }
+        HitResult.Type ht = hit.getType();
+        if (ht != HitResult.Type.BLOCK && ht != HitResult.Type.ENTITY) {
+            return false;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PROJECTILE_EVENT)) {
+            return false;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            return false;
+        }
+        EntityType<?> type = proj.getType();
+        if (type == null || !currentWatchSnapshot(rt.packEpoch()).types().contains(type)) {
+            return false;
+        }
+        int flags = (proj.onGround() ? CombatEntityCodec.PROJ_EV_FLAG_IN_GROUND : 0)
+            | (proj.isInWater() ? CombatEntityCodec.PROJ_EV_FLAG_IN_WATER : 0)
+            | (proj.isOnFire() ? CombatEntityCodec.PROJ_EV_FLAG_ON_FIRE : 0);
+        ItemStack item = null;
+        ItemStack weapon = null;
+        if (proj instanceof AbstractArrow aa) {
+            if (aa.isCritArrow()) {
+                flags |= CombatEntityCodec.PROJ_EV_FLAG_CRIT;
+            }
+            item = aa.getPickupItemStackOrigin();
+            weapon = aa.getWeaponItem();
+        } else if (proj instanceof ThrowableItemProjectile tip) {
+            item = tip.getItem();
+        }
+        long typeHash = Mc264SpawnHooks.entityTypeHash(type);
+        if (ht == HitResult.Type.BLOCK && hit instanceof BlockHitResult bhr) {
+            BlockPos bp = bhr.getBlockPos();
+            if (bp == null) {
+                return false;
+            }
+            Direction dir = bhr.getDirection();
+            int face = dir != null ? dir.get3DDataValue() : 255;
+            int sid = Block.getId(sl.getBlockState(bp));
+            Vec3 loc = bhr.getLocation() != null ? bhr.getLocation() : proj.position();
+            return dispatchCommon(ad, sl, proj, 0, typeHash, CombatEntityCodec.PROJ_EV_HIT_BLOCK,
+                face, flags, proj.getOwner(), null, item, weapon, loc,
+                bp.getX(), bp.getY(), bp.getZ(), sid, 0.0f).cancelled();
+        }
+        if (ht == HitResult.Type.ENTITY && hit instanceof EntityHitResult ehr) {
+            Entity target = ehr.getEntity();
+            if (target == null) {
+                return false;
+            }
+            Vec3 loc = ehr.getLocation() != null ? ehr.getLocation() : proj.position();
+            return dispatchCommon(ad, sl, proj, 0, typeHash, CombatEntityCodec.PROJ_EV_HIT_ENTITY,
+                255, flags, proj.getOwner(), target, item, weapon, loc,
+                0, 0, 0, 0, 0.0f).cancelled();
+        }
+        return false;
     }
 }

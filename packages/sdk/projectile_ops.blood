@@ -507,3 +507,97 @@ pub fn sim_projectile_set_state_locked(mut st: SimState, entity_id: u64, mask: u
     }
     true
 }
+
+/// Maximum watched projectile `EntityType` hashes per mod slot for `WorldWrite.projectile_watch` (`64`).
+pub const PROJECTILE_WATCH_MAX_PER_SLOT: u64 = 64u64
+/// Maximum total watched `(slot, EntityType)` entries across all mod slots (`512`).
+pub const PROJECTILE_WATCH_MAX_GLOBAL: u64 = 512u64
+/// Fixed SDK vtable request header size in bytes for `OP_WW_PROJECTILE_WATCH` (`count: u32` LE).
+pub const PROJECTILE_WATCH_REQ_HDR_WIRE_BYTES: u64 = 4u64
+
+/// One per-slot watched projectile `EntityType` entry stored in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimProjectileWatch {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Watched `xxh64("ns:path", 0)` `EntityType` hash (non-zero).
+    pub type_hash: u64
+}
+
+/// Validates `WorldWrite.projectile_watch` arguments (`len <= 64`, no `0`, no duplicates).
+@budget(max_heap_allocs: 0)
+pub fn projectile_watch_args_ok(types: [u64]) -> bool {
+    if types.len() > PROJECTILE_WATCH_MAX_PER_SLOT {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < types.len() {
+        let h: u64 = types[i]
+        if h == 0u64 {
+            return false
+        }
+        let j: u64 = 0u64
+        while j < i {
+            if types[j] == h {
+                return false
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `type_hash` is currently watched by any slot in `SimHost`.
+pub fn sim_projectile_is_watched(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    type_hash: u64,
+) -> bool {
+    if type_hash == 0u64 { return false }
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < st.entity_combat.projectile_watches.len() {
+            if st.entity_combat.projectile_watches[i].type_hash == type_hash {
+                return true
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.projectile_watch` for `slot`.
+/// Rejects `0`, duplicates, `> 64` per slot, and `> 512` global entries without wiping the prior set.
+pub fn sim_projectile_watch_locked(mut st: SimState, slot: u32, types: [u64]) -> bool {
+    if !projectile_watch_args_ok(types) {
+        return false
+    }
+    let prev_len: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.entity_combat.projectile_watches.len() {
+        if st.entity_combat.projectile_watches[i].slot == slot {
+            prev_len += 1u64
+        }
+        i += 1u64
+    }
+    let next_total: u64 = st.entity_combat.projectile_watches.len() - prev_len + types.len()
+    if next_total > PROJECTILE_WATCH_MAX_GLOBAL {
+        return false
+    }
+    let kept: Vec<SimProjectileWatch> = Vec.with_capacity<SimProjectileWatch>(next_total)
+    let k: u64 = 0u64
+    while k < st.entity_combat.projectile_watches.len() {
+        let cur: SimProjectileWatch = st.entity_combat.projectile_watches[k]
+        if cur.slot != slot {
+            kept.push(cur)
+        }
+        k += 1u64
+    }
+    let m: u64 = 0u64
+    while m < types.len() {
+        kept.push(SimProjectileWatch { slot, type_hash: types[m] })
+        m += 1u64
+    }
+    st.entity_combat.projectile_watches = move kept
+    true
+}

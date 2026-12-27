@@ -2377,6 +2377,14 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, wire.get_u64_le(in_bytes, 0u64) != 0u64)
             mock_finish(lm, 1u64)
         },
+        0x08E4u32 => {
+            if in_bytes.len() < PROJECTILE_WATCH_REQ_HDR_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let cnt: u64 = wire.get_u32_le(in_bytes, 0u64).to_u64()
+            if cnt > PROJECTILE_WATCH_MAX_PER_SLOT || 4u64 + cnt * 8u64 != in_bytes.len() { return abi_vtable.SVC_ERR_BAD_ARG }
+            if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08BEu32 => {
             if in_bytes.len() != TRADE_SET_PRICE_DIFF_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
@@ -12765,6 +12773,43 @@ test "issue_1636_bmod_set_map_off_map_marker_wire_and_gates" {
         }
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert !WorldWrite.set_map_off_map_marker(true)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1643_bmod_projectile_watch_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_ww: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let arrow: u64 = std.hash.xxh64("minecraft:arrow", 0u64)
+    let snow: u64 = std.hash.xxh64("minecraft:snowball", 0u64)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_ww) } {
+            assert WorldWrite.projectile_watch([arrow, snow])
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_PROJECTILE_WATCH)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 20u64
+            assert wire.get_u32_le(req.view_of(), 0u64) == 2u32
+            assert wire.get_u64_le(req.view_of(), 4u64) == arrow
+            assert wire.get_u64_le(req.view_of(), 12u64) == snow
+            let empty: [u64; 0] = []
+            assert WorldWrite.projectile_watch(empty)
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.projectile_watch([arrow, 0u64])
+            assert !WorldWrite.projectile_watch([arrow, arrow])
+            let over: [u64; 65] = [1u64; 65]
+            assert !WorldWrite.projectile_watch(over)
+            assert mock_call_count(s) == before
+        }
+        let denied: VtableCallCtx = VtableCallCtx { vtable_addr: ctx_ww.vtable_addr, host_ctx: 0u64, mod_slot: 321u32, granted_caps: abi_vtable.SVC_BIT_WORLD_WRITE }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(denied) } {
+            assert !WorldWrite.projectile_watch([arrow])
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.projectile_watch([arrow])
         }
         assert mock_call_count(s) == before_no
     }

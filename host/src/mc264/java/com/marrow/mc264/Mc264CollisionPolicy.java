@@ -209,6 +209,7 @@ public final class Mc264CollisionPolicy {
         Mc264ChunkTickets.reset();
         Mc264EnchantRules.reset();
         Mc264ServerPolicy.reset();
+        Mc264Projectiles.resetWatches();
         Mc264PickupAnvil.reset();
         resetRemoteClient();
     }
@@ -727,6 +728,7 @@ public final class Mc264CollisionPolicy {
         Mc264ChunkTickets.clearSlot(ad, slot);
         Mc264EnchantRules.clearSlot(slot);
         Mc264ServerPolicy.clearSlot(ad, slot);
+        Mc264Projectiles.clearWatchSlot(slot);
         Mc264DetachedContainers.clearSlot(ad, slot);
         Mc264RecipeFilter.clearSlot(slot);
         Mc264StructureSpacing.clearSlot(slot);

@@ -8072,6 +8072,18 @@ pub shareable service WorldWrite {
     /// Synchronously updates a live Marrow projectile's state (`PROJ_STATE_*`: `no_physics`, `returning`,
     /// velocity, discard, bounce on active `HIT_BLOCK`, carry passenger, `no_gravity`, `crit`, `in_ground`).
     fn projectile_set_state(entity_id: u64, mask: u32, flags: u32, vel: Vec3d, carry_entity_id: u64) -> bool
+    /// Replaces the calling mod slot's watched vanilla projectile `EntityType` hashes (for example
+    /// `xxh64("minecraft:arrow", 0)`) so their server-side hits in `Projectile.onHit` emit
+    /// `.ProjectileEvent` with `PROJ_EV_HIT_BLOCK` or `PROJ_EV_HIT_ENTITY` (cancellable via
+    /// `Core.cancel_event()`; `def_id` is `0`, `damage` is `0.0`). Marrow's own custom projectiles
+    /// already emit `.ProjectileEvent` and are never double-fired.
+    ///
+    /// Pass an empty slice to clear this slot's watches. Bounded to `PROJECTILE_WATCH_MAX_PER_SLOT`
+    /// (`64`) per slot and `PROJECTILE_WATCH_MAX_GLOBAL` (`512`) total entries across all slots.
+    /// Rejects `0`, duplicates, and over-cap slices by returning `false` without modifying the
+    /// slot's prior valid set. Cleared on slot unload/disable/quarantine, pack swap, world load,
+    /// server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client / `remote_session`).
+    fn projectile_watch(types: [u64]) -> bool
     /// Sets an entity's post-hit invulnerability ticks (`0..=6000`). On `LivingEntity`, updates only
     /// `LivingEntity.damageCooldownTime` (leaving `Entity.invulnerableTime` untouched so total temporary
     /// invulnerability does not block shorter hurt-resistance windows or higher-damage hits); on non-living

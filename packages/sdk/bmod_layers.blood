@@ -12583,6 +12583,18 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         if n < 8u64 { 0u64 } else { wire.get_u64_le(resp, 0u64) }
     }
+    fn projectile_watch(types: [u64]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !projectile_watch_args_ok(types) { return false }
+        let req: [u8; 516] = [0u8; 516]
+        wire.put_u32_le(mut req, 0u64, types.len().to_u32())
+        let i: u64 = 0u64
+        while i < types.len() {
+            wire.put_u64_le(mut req, 4u64 + i * 8u64, types[i])
+            i += 1u64
+        }
+        let total: u64 = 4u64 + types.len() * 8u64
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PROJECTILE_WATCH, req[0u64..total])
+    }
     fn projectile_set_state(entity_id: u64, mask: u32, flags: u32, vel: Vec3d, carry_entity_id: u64) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !projectile_set_state_args_ok(entity_id, mask, flags, vel) {
             return false

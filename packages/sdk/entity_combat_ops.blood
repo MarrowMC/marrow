@@ -294,6 +294,8 @@ pub struct SimEntityCombatState {
     pub explosions: Vec<SimExplosion>
     /// Simulated projectiles spawned via `spawn_projectile_ex`.
     pub projectiles: Vec<SimProjectile>
+    /// Watched vanilla projectile `(slot, type_hash)` entries registered via `WorldWrite.projectile_watch`.
+    pub projectile_watches: Vec<SimProjectileWatch>
     /// Last simulated `set_armor_pierce_out` fraction.
     pub armor_pierce_out: f32
     /// Simulated `player_attack_strength` scale (`0.0..=1.0`, default `1.0`).
@@ -346,6 +348,7 @@ pub fn SimEntityCombatState.new() -> SimEntityCombatState {
         item_default_snbt: Vec.new<SimItemDefaultSnbt>()
         explosions: Vec.new<SimExplosion>()
         projectiles: Vec.new<SimProjectile>()
+        projectile_watches: Vec.new<SimProjectileWatch>()
         armor_pierce_out: 0.0f32
         attack_strength: 1.0f32
         last_invuln_ticks: 0i32

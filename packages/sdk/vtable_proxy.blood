@@ -11958,6 +11958,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_spawn_projectile_ex_locked(mut st, spec)
         })
     }
+    fn projectile_watch(types: [u64]) -> bool {
+        if !projectile_watch_args_ok(types) { return false }
+        let copy: Vec<u64> = Vec.with_capacity<u64>(types.len())
+        let i: u64 = 0u64
+        while i < types.len() { copy.push(types[i]); i += 1u64 }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_projectile_watch_locked(mut st, 0u32, copy.view_of())
+        })
+    }
     fn projectile_set_state(entity_id: u64, mask: u32, flags: u32, vel: Vec3d, _carry_entity_id: u64) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             sim_projectile_set_state_locked(mut st, entity_id, mask, flags, vel)

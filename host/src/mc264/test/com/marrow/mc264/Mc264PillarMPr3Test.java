@@ -272,6 +272,50 @@ public final class Mc264PillarMPr3Test {
         check(Mc264ThrownItem.find(123L, 0) == null && Mc264ThrownItem.find(0L, 1) == null,
             "i1629: Mc264ThrownItem.find empty -> null");
 
+        // #1643: projectile_watch bounds, validation (no wipe on reject), slot clear, and global cap.
+        check(CombatEntityCodec.SYNC_OP_PROJECTILE_WATCH == 550, "i1643: 550");
+        check(CombatEntityCodec.isCombatEntitySyncOp(550), "i1643: in range");
+        check(CombatEntityCodec.PROJECTILE_WATCH_MAX_PER_SLOT == 64 && CombatEntityCodec.PROJECTILE_WATCH_MAX_GLOBAL == 512, "i1643: caps");
+        Mc264Projectiles.resetWatches();
+        try {
+            check(!Mc264Projectiles.hasWatchedProjectiles() && !Mc264Projectiles.onProjectileHit(null, null), "i1643: empty fast path");
+            check(Mc264Projectiles.setProjectileWatch(0, new long[] { 10L, 20L }), "i1643: set slot 0");
+            check(Mc264Projectiles.hasWatchedProjectiles() && Mc264Projectiles.totalWatchEntries() == 2, "i1643: count 2");
+            // Reject 0, duplicate, and > 64 without wiping prior valid set.
+            check(!Mc264Projectiles.setProjectileWatch(0, new long[] { 10L, 0L }), "i1643: reject 0");
+            check(!Mc264Projectiles.setProjectileWatch(0, new long[] { 10L, 10L }), "i1643: reject dup");
+            long[] over65 = new long[65];
+            for (int k = 0; k < 65; k++) over65[k] = 1000L + k;
+            check(!Mc264Projectiles.setProjectileWatch(0, over65), "i1643: reject 65");
+            check(Mc264Projectiles.totalWatchEntries() == 2, "i1643: prior set preserved");
+            // Empty clears slot 0.
+            check(Mc264Projectiles.setProjectileWatch(0, new long[0]), "i1643: empty clears");
+            check(!Mc264Projectiles.hasWatchedProjectiles() && Mc264Projectiles.totalWatchEntries() == 0, "i1643: cleared");
+            // Global cap 512 = 8 * 64.
+            for (int s = 0; s < 8; s++) {
+                long[] full = new long[64];
+                for (int k = 0; k < 64; k++) full[k] = (s + 1) * 1000L + k;
+                check(Mc264Projectiles.setProjectileWatch(s, full), "i1643: fill slot " + s);
+            }
+            check(Mc264Projectiles.totalWatchEntries() == 512, "i1643: 512 global");
+            check(!Mc264Projectiles.setProjectileWatch(8, new long[] { 99999L }), "i1643: reject 513th");
+            // Replacing slot 0 with 64 stays at 512.
+            long[] rep0 = new long[64];
+            for (int k = 0; k < 64; k++) rep0[k] = 50_000L + k;
+            check(Mc264Projectiles.setProjectileWatch(0, rep0), "i1643: replace at cap");
+            Mc264Projectiles.clearWatchSlot(0);
+            check(Mc264Projectiles.totalWatchEntries() == 448, "i1643: clearWatchSlot");
+            // Wire guards.
+            byte[] wOut = new byte[1];
+            check(Mc264EntityCombat.handleSyncCall(null, null, 550, new byte[7], 7, wOut, 1) == -2, "i1643: short in");
+            byte[] wBad = new byte[8];
+            PlayerOpsCodec.putLe32(wBad, 4, 1);
+            check(Mc264EntityCombat.handleSyncCall(null, null, 550, wBad, 8, wOut, 1) == -2, "i1643: len mismatch");
+            check(Mc264EntityCombat.handleSyncCall(null, null, 550, new byte[8], 8, wOut, 1) == 1 && wOut[0] == 0, "i1643: null srv false");
+        } finally {
+            Mc264Projectiles.resetWatches();
+        }
+
         // Pure delta math checks (Vec3).
         check(Mc264Projectiles.ownerMovementDelta(null, false) == Vec3.ZERO, "ownerMovementDelta null -> ZERO");
         Vec3 gnd = Mc264Projectiles.ownerMovementDelta(new Vec3(0.5, -0.4, 1.25), true);
@@ -1088,6 +1132,60 @@ public final class Mc264PillarMPr3Test {
                 }
 
                 testSpawnProjectileExOwnerMovement(unsafe, alloc, stubSrv, stubAd, level);
+
+                // #1643: watched vanilla Arrow/Snowball hits emit .ProjectileEvent without double-firing Marrow projectiles.
+                Mc264Projectiles.resetWatches();
+                try {
+                    long arrowTypeHash = Xxh64.hash("minecraft:arrow");
+                    long snowballTypeHash = Xxh64.hash("minecraft:snowball");
+                    var vArrow = new net.minecraft.world.entity.projectile.arrow.Arrow(
+                        net.minecraft.world.entity.EntityTypes.ARROW, level);
+                    vArrow.setPos(4.5, 64.5, -7.0);
+                    vArrow.setCritArrow(true);
+                    vArrow.igniteForSeconds(5);
+                    var vSnow = new net.minecraft.world.entity.projectile.throwableitemprojectile.Snowball(
+                        net.minecraft.world.entity.EntityTypes.SNOWBALL, level);
+                    vSnow.setPos(4.5, 64.5, -7.0);
+                    var mThrown = new MarrowThrownItemEntity(
+                        snowballType(), 4.5, 64.5, -7.0, level,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, snowballTypeHash, base);
+
+                    events.clear();
+                    nextReturn[0] = 0; overrideDamage[0] = Float.NaN; hookAction[0] = null;
+                    // Unwatched -> no event.
+                    check(!Mc264Projectiles.onProjectileHit(vArrow, bhr) && events.isEmpty(), "i1643/bs: unwatched skipped");
+                    frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                    rt.extHooksMaskRegion().storeLongRelease(0L, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PROJECTILE_EVENT));
+                    rt.syncHooksMask();
+                    // Watch arrow + snowball.
+                    check(Mc264Projectiles.setProjectileWatch(1, new long[] { arrowTypeHash, snowballTypeHash }), "i1643/bs: watch set");
+                    // Burning crit arrow hits block -> PROJ_EV_HIT_BLOCK with ON_FIRE | CRIT, block pos, face, stateId.
+                    check(!Mc264Projectiles.onProjectileHit(vArrow, bhr) && events.size() == 1, "i1643/bs: arrow block hit");
+                    var evB = events.get(0);
+                    check(evB.kind() == CombatEntityCodec.PROJ_EV_HIT_BLOCK
+                        && evB.typeHash() == arrowTypeHash
+                        && (evB.flags() & CombatEntityCodec.PROJ_EV_FLAG_ON_FIRE) != 0
+                        && (evB.flags() & CombatEntityCodec.PROJ_EV_FLAG_CRIT) != 0
+                        && evB.defId() == 0, "i1643/bs: arrow block hit fields");
+                    // Snowball hits entity + cancelled -> returns true.
+                    events.clear();
+                    nextReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                    var ehr = new net.minecraft.world.phys.EntityHitResult(target, new Vec3(4.5, 64.5, -7.0));
+                    check(Mc264Projectiles.onProjectileHit(vSnow, ehr) && events.size() == 1, "i1643/bs: snowball entity hit cancelled");
+                    check(events.get(0).kind() == CombatEntityCodec.PROJ_EV_HIT_ENTITY
+                        && events.get(0).typeHash() == snowballTypeHash
+                        && events.get(0).targetId() == Mc264Adapter.liveEntityId(target.getId()), "i1643/bs: snowball entity fields");
+                    // MarrowThrownItemEntity is skipped even when its EntityType (snowball) is watched!
+                    events.clear();
+                    nextReturn[0] = 0;
+                    check(!Mc264Projectiles.onProjectileHit(mThrown, bhr) && events.isEmpty(), "i1643/bs: Marrow projectile not double-fired");
+                    // Slot clear stops events.
+                    Mc264Projectiles.clearWatchSlot(1);
+                    check(!Mc264Projectiles.onProjectileHit(vArrow, bhr) && events.isEmpty(), "i1643/bs: cleared slot skipped");
+                } finally {
+                    Mc264Projectiles.resetWatches();
+                }
             } catch (Exception ex) {
                 throw new AssertionError("projectile runtime check failed", ex);
             } finally {

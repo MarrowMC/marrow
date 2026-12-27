@@ -76,6 +76,17 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_ENTITY_OWNER = 531;
     /** Server-only, read-only: query {@code Entity.isAlliedTo(Entity)} (16 B -> 1 B bool). */
     public static final int SYNC_OP_ENTITY_ALLIED = 549;
+    /** Server-only, mutating: replace the calling slot's watched vanilla projectile {@code EntityType} hashes (8 + 8*N B -> 1 B bool, N <= 64). */
+    public static final int SYNC_OP_PROJECTILE_WATCH = 550;
+    /** Maximum watched projectile {@code EntityType} hashes per mod slot. */
+    public static final int PROJECTILE_WATCH_MAX_PER_SLOT = 64;
+    /** Maximum total watched projectile {@code (slot, EntityType)} entries across all mod slots. */
+    public static final int PROJECTILE_WATCH_MAX_GLOBAL = 512;
+    /** Fixed host-sync request header size for {@link #SYNC_OP_PROJECTILE_WATCH} ({@code slot:u32, count:u32}). */
+    public static final int PROJECTILE_WATCH_HDR_BYTES = 8;
+    /** Maximum host-sync request size for {@link #SYNC_OP_PROJECTILE_WATCH} ({@code 8 + 8 * 64 = 520} B). */
+    public static final int PROJECTILE_WATCH_MAX_REQ_BYTES =
+        PROJECTILE_WATCH_HDR_BYTES + PROJECTILE_WATCH_MAX_PER_SLOT * 8;
     /** Request byte size for {@link #SYNC_OP_ENTITY_ALLIED} ({@code a:u64, b:u64}). */
     public static final int ENTITY_ALLIED_REQ_BYTES = 16;
     /** Read a client-tracked {@code Arrow}'s synced potion color ({@code WorldRead.arrow_color}, client-only, read-only). */

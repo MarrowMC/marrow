@@ -1189,3 +1189,23 @@ test "issue_1597_grindstone_eval_codec_and_simhost" {
     assert sim_grindstone_result_is_veto(r3)
     sim_close(move s)
 }
+
+test "issue_1643_projectile_watch_validator_and_simhost" {
+    assert PROJECTILE_WATCH_MAX_PER_SLOT == 64u64
+    assert PROJECTILE_WATCH_MAX_GLOBAL == 512u64
+    let arrow: u64 = std.hash.xxh64("minecraft:arrow", 0u64)
+    let snow: u64 = std.hash.xxh64("minecraft:snowball", 0u64)
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert WorldWrite.projectile_watch([arrow, snow])
+        assert !WorldWrite.projectile_watch([arrow, 0u64])
+        assert !WorldWrite.projectile_watch([arrow, arrow])
+    }
+    assert sim_projectile_is_watched(s, arrow) && sim_projectile_is_watched(s, snow)
+    provide { SimHost(s) } {
+        let empty: [u64; 0] = []
+        assert WorldWrite.projectile_watch(empty)
+    }
+    assert !sim_projectile_is_watched(s, arrow) && !sim_projectile_is_watched(s, snow)
+}

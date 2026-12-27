@@ -20391,7 +20391,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-907.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x748138D613A96CADL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1633: prior 907-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 261, "i1633: at least 261 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-908.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x886CEF425C663BE1L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1643: prior 908-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 262, "i1643: at least 262 compatible ABI v4 hashes");
         checkEq(925, ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER, "i1636: SYNC_OP_SET_MAP_OFF_MAP_MARKER == 925");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER), "i1636: 925 in range");
         checkEq(1, ServerPolicyCodec.MAP_OFF_MAP_MARKER_SDK_REQ_BYTES, "i1636: sdk req == 1");

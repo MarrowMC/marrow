@@ -10060,7 +10060,10 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 185, "expected 185 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 186, "expected 186 dedicated-server target classes, got " + serverTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PROJECTILE, true), "server targets Projectile");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PROJECTILE, false, false, false), "base client targets Projectile");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PROJECTILE, true).size() == 1, "Projectile has exactly 1 hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, true), "server targets Animal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, false, false, false), "base client targets Animal");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ANIMAL, true).size() == 2, "Animal has exactly 2 hooks");
@@ -10112,13 +10115,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 308,
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 309,
             "expected 308 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 309,
-            "expected 309 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 310,
+            "expected 310 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 310, "expected 310 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 311, "expected 310 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -12575,6 +12578,10 @@ public final class Mc264HooksTest {
                             check(calls.contains(Mc264Hooks.CLS_BLOCK + ".dropResources") && !calls.contains(veto),
                                 "26.4.1 Block.dropResources" + shorter + " forwards to the hooked overload");
                         }
+                    } else if (Mc264Hooks.CLS_PROJECTILE.equals(internal)) {
+                        Set<String> pInv = methodInvokes(patched, "onHit", "(Lnet/minecraft/world/phys/HitResult;)V");
+                        check(pInv.contains(Mc264Hooks.PROJECTILES + ".onProjectileHit"),
+                            "patched 26.4.1 Projectile.onHit calls Mc264Projectiles.onProjectileHit");
                     } else if (Mc264Hooks.CLS_ANIMAL.equals(internal)) {
                         String breedDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/animal/Animal;)V";
                         Set<String> bInv = methodInvokes(patched, "spawnChildFromBreeding", breedDesc);

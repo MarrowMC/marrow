@@ -64,6 +64,8 @@ pub const SYNC_OP_VILLAGER_ROLL_OFFERS: u32 = 537u32
 pub const SYNC_OP_VILLAGER_SET_OFFERS: u32 = 538u32
 /// Host sync opcode: release a loaded villager's 4 POI claims and erase their memories (`WorldWrite.villager_release_pois`, mutating, server-only).
 pub const SYNC_OP_VILLAGER_RELEASE_POIS: u32 = 545u32
+/// Host sync opcode: replace the calling slot's watched vanilla projectile `EntityType` hashes (`WorldWrite.projectile_watch`, mutating, server-only).
+pub const SYNC_OP_PROJECTILE_WATCH: u32 = 550u32
 /// Host sync opcode: read a present `ServerPlayer`'s `Player.getScore()` (`WorldRead.player_score`, read-only, server-only).
 pub const SYNC_OP_PLAYER_SCORE: u32 = 547u32
 
@@ -232,6 +234,28 @@ pub fn rtw_villager_release_pois(mut b: HostBridge, entity: ai.EntityId) -> bool
     wire.put_u64_le(mut req, 0u64, entity.bits)
     let resp: [u8; 1] = [0u8; 1]
     rt_host_sync_call_mut(b, SYNC_OP_VILLAGER_RELEASE_POIS, req, mut resp) == 1i32 && resp[0u64] == 1u8
+}
+
+/// Runtime implementation of server-only, mutating `WorldWrite.projectile_watch` (`SYNC_OP_PROJECTILE_WATCH = 550`).
+pub fn rtw_projectile_watch(mut b: HostBridge, slot: u32, types: [u64]) -> bool needs { sys.SysC } {
+    if rt_entity_nav_denied(b) || b.sim_cmd_mode != SIM_CMD_LIVE || !marrow.projectile_watch_args_ok(types) {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        return marrow.sim_projectile_watch_locked(mut b.sim, slot, types)
+    }
+    let req: [u8; 520] = [0u8; 520]
+    wire.put_u32_le(mut req, 0u64, slot)
+    wire.put_u32_le(mut req, 4u64, types.len().to_u32())
+    let i: u64 = 0u64
+    while i < types.len() {
+        wire.put_u64_le(mut req, 8u64 + i * 8u64, types[i])
+        i += 1u64
+    }
+    let total: u64 = 8u64 + types.len() * 8u64
+    let resp: [u8; 1] = [0u8; 1]
+    rt_host_sync_call_mut(b, SYNC_OP_PROJECTILE_WATCH, req[0u64..total], mut resp) == 1i32 && resp[0u64] == 1u8
 }
 /// Synchronous host upcall opcode: read an entity's live owner ID (read-only, server and client).
 pub const SYNC_OP_ENTITY_OWNER: u32 = 531u32
@@ -1756,6 +1780,7 @@ priv fn rt_is_ww_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WW_VILLAGER_ROLL_OFFERS
         || op == marrow.OP_WW_VILLAGER_SET_OFFERS
         || op == marrow.OP_WW_VILLAGER_RELEASE_POIS
+        || op == marrow.OP_WW_PROJECTILE_WATCH
         || op == marrow.OP_WW_FIREWORK_BURST
         || op == marrow.OP_WW_LOOT_ENTITIES
         || op == marrow.OP_WW_ANVIL_ADJUST
@@ -2387,6 +2412,30 @@ priv fn rt_dispatch_ww_entity_combat(
             return abi_vtable.SVC_ERR_DENIED
         }
         let ok: bool = rtw_villager_set_offers(mut b_sl[0u64], eid, snbt)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if op == marrow.OP_WW_PROJECTILE_WATCH {
+        if in_bytes.len() < marrow.PROJECTILE_WATCH_REQ_HDR_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let cnt: u64 = wire.get_u32_le(in_bytes, 0u64).to_u64()
+        if cnt > marrow.PROJECTILE_WATCH_MAX_PER_SLOT || 4u64 + cnt * 8u64 != in_bytes.len() {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let tmp: [u64; 64] = [0u64; 64]
+        let i: u64 = 0u64
+        while i < cnt {
+            tmp[i] = wire.get_u64_le(in_bytes, 4u64 + i * 8u64)
+            i += 1u64
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if rt_entity_nav_denied(b_sl[0u64]) {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let ok: bool = rtw_projectile_watch(mut b_sl[0u64], mod_slot, tmp[0u64..cnt])
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }

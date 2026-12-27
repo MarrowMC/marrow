@@ -111,6 +111,9 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_PROJECTILE_SET_STATE) {
             return Mc264Projectiles.syncProjectileSetState(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_PROJECTILE_WATCH) {
+            return Mc264Projectiles.syncProjectileWatch(srv, adapter, in, inLen, out, outCap);
+        }
         if (op == CombatEntityCodec.SYNC_OP_PLAYER_ATTACK_STRENGTH) {
             return Mc264Projectiles.syncPlayerAttackStrength(srv, in, inLen, out, outCap);
         }

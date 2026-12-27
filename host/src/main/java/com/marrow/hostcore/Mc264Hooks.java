@@ -542,6 +542,7 @@ public final class Mc264Hooks {
     public static final String CLS_MATCH_TOOL = "net/minecraft/world/level/storage/loot/predicates/MatchTool";
     public static final String CLS_SERVER_EXPLOSION = "net/minecraft/world/level/ServerExplosion";
     public static final String CLS_ANIMAL = "net/minecraft/world/entity/animal/Animal";
+    public static final String CLS_PROJECTILE = "net/minecraft/world/entity/projectile/Projectile";
     public static final String CLS_POI_TYPES = "net/minecraft/world/entity/ai/village/poi/PoiTypes";
     public static final String CLS_GIVE_GIFT_TO_HERO = "net/minecraft/world/entity/ai/behavior/GiveGiftToHero";
     public static final String CLS_TOOLTIP_FLAG = "net/minecraft/world/item/TooltipFlag";
@@ -1266,6 +1267,15 @@ public final class Mc264Hooks {
                 InvokeMatch.first(CLS_SERVER_LEVEL, "addFreshEntity", "(Lnet/minecraft/world/entity/Entity;)Z"),
                 SPAWN_HOOKS, "onCheckedAddFreshEntity",
                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;)Z")
+        )),
+        // #1643: opt-in .ProjectileEvent (HIT_BLOCK / HIT_ENTITY) for watched vanilla projectiles.
+        Map.entry(CLS_PROJECTILE, List.of(
+            Hook.headVeto(
+                "onHit",
+                "(Lnet/minecraft/world/phys/HitResult;)V",
+                PROJECTILES, "onProjectileHit",
+                "(Lnet/minecraft/world/entity/projectile/Projectile;Lnet/minecraft/world/phys/HitResult;)Z",
+                Arg.THIS, Arg.aload(1))
         )),
         Map.entry(CLS_ABSTRACT_ARROW, List.of(
             Hook.head(
