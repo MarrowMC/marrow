@@ -40,7 +40,10 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.core.component.DataComponents;
+import com.marrow.hostcore.ComponentInternBridge;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.MapItem;
 import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.level.saveddata.maps.MapId;
@@ -733,6 +736,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerHasAdvancement(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE ->
                 hcDragonKilledBefore(ad, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BLOCK_SET_PICK_ITEM ->
+                hcBlockSetPickItem(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES ->
                 Mc264Brigadier.hcCommandArgEntities(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE ->
@@ -2773,6 +2778,172 @@ public final class Mc264ServerPolicy {
         rt.dispatchAdvancement(player.getId(), advHash, flags);
     }
 
+    // #1896: per-position WorldWrite.block_set_pick_item overrides (server-only, in-memory).
+    private record BlockPickKey(int dim, long posLong) {}
+    private record BlockPickEntry(int ownerSlot, ItemStack stack) {}
+
+    private static final Object BLOCK_PICK_LOCK = new Object();
+    private static final HashMap<BlockPickKey, BlockPickEntry> BLOCK_PICK_ITEMS = new HashMap<>();
+    private static final int[] BLOCK_PICK_SLOT_COUNTS = new int[ServerPolicyCodec.MAX_MOD_SLOTS];
+    private static volatile boolean hasAnyBlockPickItem;
+
+    /** Returns {@code true} when at least one per-position {@code block_set_pick_item} override is active. */
+    static boolean hasAnyBlockPickItem() {
+        return hasAnyBlockPickItem;
+    }
+
+    /** Returns a fresh copy of the server-side per-position pick-block override, or {@code null} when unset. */
+    static ItemStack resolveBlockPickItem(LevelReader level, BlockPos pos) {
+        if (!hasAnyBlockPickItem || !(level instanceof ServerLevel sl) || pos == null) {
+            return null;
+        }
+        return lookupBlockPickItem(Mc264Adapter.dimensionId(sl), pos.asLong());
+    }
+
+    static ItemStack lookupBlockPickItem(int dim, long posLong) {
+        if (!hasAnyBlockPickItem) {
+            return null;
+        }
+        synchronized (BLOCK_PICK_LOCK) {
+            BlockPickEntry e = BLOCK_PICK_ITEMS.get(new BlockPickKey(dim, posLong));
+            return e != null ? e.stack().copy() : null;
+        }
+    }
+
+    static boolean putBlockPickItem(int ownerSlot, int dim, long posLong, ItemStack stack) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS || stack == null || stack.isEmpty()) {
+            return false;
+        }
+        ItemStack copy = stack.copyWithCount(1);
+        BlockPickKey key = new BlockPickKey(dim, posLong);
+        synchronized (BLOCK_PICK_LOCK) {
+            BlockPickEntry prev = BLOCK_PICK_ITEMS.get(key);
+            if (prev == null) {
+                if (BLOCK_PICK_ITEMS.size() >= ServerPolicyCodec.BLOCK_PICK_ITEM_MAX_GLOBAL
+                    || BLOCK_PICK_SLOT_COUNTS[ownerSlot] >= ServerPolicyCodec.BLOCK_PICK_ITEM_MAX_PER_SLOT) {
+                    return false;
+                }
+                BLOCK_PICK_ITEMS.put(key, new BlockPickEntry(ownerSlot, copy));
+                BLOCK_PICK_SLOT_COUNTS[ownerSlot]++;
+                hasAnyBlockPickItem = true;
+                return true;
+            }
+            if (prev.ownerSlot() != ownerSlot) {
+                if (BLOCK_PICK_SLOT_COUNTS[ownerSlot] >= ServerPolicyCodec.BLOCK_PICK_ITEM_MAX_PER_SLOT) {
+                    return false;
+                }
+                BLOCK_PICK_SLOT_COUNTS[prev.ownerSlot()]--;
+                BLOCK_PICK_SLOT_COUNTS[ownerSlot]++;
+            }
+            BLOCK_PICK_ITEMS.put(key, new BlockPickEntry(ownerSlot, copy));
+            hasAnyBlockPickItem = true;
+            return true;
+        }
+    }
+
+    static void clearBlockPickItem(int dim, long posLong) {
+        if (!hasAnyBlockPickItem) {
+            return;
+        }
+        synchronized (BLOCK_PICK_LOCK) {
+            BlockPickEntry prev = BLOCK_PICK_ITEMS.remove(new BlockPickKey(dim, posLong));
+            if (prev != null) {
+                if (BLOCK_PICK_SLOT_COUNTS[prev.ownerSlot()] > 0) {
+                    BLOCK_PICK_SLOT_COUNTS[prev.ownerSlot()]--;
+                }
+                hasAnyBlockPickItem = !BLOCK_PICK_ITEMS.isEmpty();
+            }
+        }
+    }
+
+    private static void clearBlockPickItemsForSlot(int slot) {
+        if (!hasAnyBlockPickItem || slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return;
+        }
+        synchronized (BLOCK_PICK_LOCK) {
+            if (BLOCK_PICK_SLOT_COUNTS[slot] == 0) {
+                return;
+            }
+            BLOCK_PICK_ITEMS.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
+            BLOCK_PICK_SLOT_COUNTS[slot] = 0;
+            hasAnyBlockPickItem = !BLOCK_PICK_ITEMS.isEmpty();
+        }
+    }
+
+    private static void clearAllBlockPickItems() {
+        if (!hasAnyBlockPickItem) {
+            return;
+        }
+        synchronized (BLOCK_PICK_LOCK) {
+            BLOCK_PICK_ITEMS.clear();
+            java.util.Arrays.fill(BLOCK_PICK_SLOT_COUNTS, 0);
+            hasAnyBlockPickItem = false;
+        }
+    }
+
+    private static int hcBlockSetPickItem(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.BLOCK_SET_PICK_ITEM_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int dim = HostCallCodec.getLe32(in, 4);
+        int x = HostCallCodec.getLe32(in, 8);
+        int y = HostCallCodec.getLe32(in, 12);
+        int z = HostCallCodec.getLe32(in, 16);
+        long itemHash = HostCallCodec.getLe64(in, 20);
+        int metaId = HostCallCodec.getLe32(in, 28);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return 1;
+        }
+        long posLong = BlockPos.asLong(x, y, z);
+        if (itemHash == 0L) {
+            clearBlockPickItem(dim, posLong);
+            out[0] = 1;
+            return 1;
+        }
+        if (metaId == ComponentInternBridge.META_ID_INVALID) {
+            return 1;
+        }
+        ServerLevel sl = ad.levelForDim(dim);
+        if (sl == null || sl.isOutsideBuildHeight(y)) {
+            return 1;
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        if (!sl.isInValidBounds(pos)) {
+            return 1;
+        }
+        LevelChunk chunk = sl.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        if (chunk == null) {
+            return 1;
+        }
+        Block blk = chunk.getBlockState(pos).getBlock();
+        if (!(blk instanceof MarrowBlock) && !(blk instanceof MarrowBlockBases.MarrowBlockRef)) {
+            return 1;
+        }
+        Item item = ad.resolveItemByHash(itemHash);
+        if (item == null || item == Items.AIR) {
+            return 1;
+        }
+        ItemStack stack = metaId != ComponentInternBridge.META_ID_EMPTY
+            ? ad.buildItemStack(item, itemHash, 1, metaId, "BLOCK_PICK_ITEM_META")
+            : new ItemStack(item, 1);
+        if (stack == null || stack.isEmpty()) {
+            return 1;
+        }
+        out[0] = putBlockPickItem(ownerSlot, dim, posLong, stack) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
     /**
      * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_DRAGON_KILLED_BEFORE}
      * ({@code 0 B -> 1 B}: {@code 0 = None}, {@code 1 = false}, {@code 2 = true}). Pure in-memory
@@ -4230,6 +4401,7 @@ public final class Mc264ServerPolicy {
         clearServerBoatFriction();
         clearAllMinecartMaxSpeeds();
         clearAllMobTargetRules();
+        clearAllBlockPickItems();
         clearAllPlayerDisplayNames();
         Set<UUID> hadSprintBlocked;
         synchronized (SPRINT_LOCK) {
@@ -4288,6 +4460,7 @@ public final class Mc264ServerPolicy {
         }
         Mc264BlockCollider.clearServerSlot(slot);
         Mc264EntityBases.clearRaidWavesForSlot(slot);
+        clearBlockPickItemsForSlot(slot);
         synchronized (MG_LOCK) {
             if (MG_WATCH_SLOT_COUNTS[slot] > 0) {
                 MG_WATCHES.removeIf(k -> k.ownerSlot() == slot);
@@ -4642,6 +4815,7 @@ public final class Mc264ServerPolicy {
         clearRemoteBoatFriction();
         clearAllMinecartMaxSpeeds();
         clearAllMobTargetRules();
+        clearAllBlockPickItems();
         Set<UUID> hadDisplayNames = clearAllPlayerDisplayNames();
         if (!hadDisplayNames.isEmpty()) {
             broadcastDisplayNameUpdates(Mc264Adapter.activeAdapter(), hadDisplayNames);

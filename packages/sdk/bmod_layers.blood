@@ -12918,6 +12918,18 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_u64_le(mut req, 48u64, max_z.to_bits())
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_AABB, req)
     }
+    fn block_set_pick_item(dim: i32, x: i32, y: i32, z: i32, item_hash: u64, meta_id: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
+            || (item_hash != 0u64 && meta_id == META_ID_INVALID)
+        {
+            return false
+        }
+        let req: [u8; 28] = [0u8; 28]
+        if !encode_block_set_pick_item_req(mut req, dim, x, y, z, item_hash, meta_id) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_BLOCK_SET_PICK_ITEM, req)
+    }
     fn entity_set_pick_item(entity_id: u64, item_hash: u64, meta_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || entity_id == 0u64 {
             return false

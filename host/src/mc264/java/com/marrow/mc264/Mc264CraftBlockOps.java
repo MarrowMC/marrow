@@ -1202,11 +1202,25 @@ public final class Mc264CraftBlockOps {
      * all {@link MarrowBlockBases} subclasses without touching vanilla blocks or overriding
      * {@link MarrowBlock}'s per-position imitate/dynamic-shape precedence.
      */
-    public static ItemStack overrideBaseCloneItemStack(BlockBehaviour.BlockStateBase self) {
-        if (!hasBaseStateCloneItems || !(self instanceof BlockState state)) return null;
+    public static ItemStack overrideBaseCloneItemStack(
+        BlockBehaviour.BlockStateBase self,
+        net.minecraft.world.level.LevelReader level,
+        net.minecraft.core.BlockPos pos
+    ) {
+        boolean anyPick = Mc264ServerPolicy.hasAnyBlockPickItem();
+        if ((!anyPick && !hasBaseStateCloneItems) || !(self instanceof BlockState state)) return null;
         Block blk = state.getBlock();
         if (blk instanceof MarrowBlock || !(blk instanceof MarrowBlockBases.MarrowBlockRef)) return null;
-        return resolveStateCloneItem(blk, state);
+        if (anyPick) {
+            ItemStack posPick = Mc264ServerPolicy.resolveBlockPickItem(level, pos);
+            if (posPick != null) return posPick;
+        }
+        return hasBaseStateCloneItems ? resolveStateCloneItem(blk, state) : null;
+    }
+
+    /** 1-arg overload kept for existing unit tests (no per-position lookup). */
+    public static ItemStack overrideBaseCloneItemStack(BlockBehaviour.BlockStateBase self) {
+        return overrideBaseCloneItemStack(self, null, null);
     }
 
     /** Resolves a pick-block clone item stack from {@code cloneItemHash}, or {@code null} to keep default. */

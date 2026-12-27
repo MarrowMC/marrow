@@ -9013,6 +9013,14 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_entity_set_aabb(mut b_sl[0u64], entity_id, min_x, min_y, min_z, max_x, max_y, max_z)
     }
+    fn block_set_pick_item(dim: i32, x: i32, y: i32, z: i32, item_hash: u64, meta_id: u32) -> bool {
+        if h == 0u64 || (item_hash != 0u64 && meta_id == marrow.META_ID_INVALID) { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].sim.active_mod_slot.to_u32()
+        rtw_block_set_pick_item(mut b_sl[0u64], slot, dim, x, y, z, item_hash, meta_id)
+    }
     fn entity_set_pick_item(entity_id: u64, item_hash: u64, meta_id: u32) -> bool {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

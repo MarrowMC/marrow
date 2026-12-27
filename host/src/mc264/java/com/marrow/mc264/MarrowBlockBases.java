@@ -2845,6 +2845,8 @@ public final class MarrowBlockBases {
         }
         @Override protected ItemLike getBaseSeedId() { return resolveSeed(); }
         @Override protected ItemStack getCloneItemStack(LevelReader l, BlockPos p, BlockState s, boolean includeData) {
+            ItemStack posPick = Mc264ServerPolicy.resolveBlockPickItem(l, p);
+            if (posPick != null) return posPick;
             ItemStack stateClone = Mc264CraftBlockOps.resolveStateCloneItem(this, s);
             if (stateClone != null) return stateClone;
             Item seed = resolveSeed();
@@ -2948,6 +2950,8 @@ public final class MarrowBlockBases {
         @Override public int defId() { return defId; }
         @Override public int wireDefId() { return defId + 1; }
         @Override protected ItemStack getCloneItemStack(LevelReader l, BlockPos p, BlockState s, boolean includeData) {
+            ItemStack posPick = Mc264ServerPolicy.resolveBlockPickItem(l, p);
+            if (posPick != null) return posPick;
             ItemStack stateClone = Mc264CraftBlockOps.resolveStateCloneItem(this, s);
             if (stateClone != null) return stateClone;
             Item fruit = resolveFruit();

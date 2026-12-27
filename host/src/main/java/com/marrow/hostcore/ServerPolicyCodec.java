@@ -803,6 +803,20 @@ public final class ServerPolicyCodec {
         return true;
     }
 
+    /**
+     * Server-only, mutating {@code WorldWrite.block_set_pick_item(dim, x, y, z, item_hash, meta_id) -> bool}.
+     * Request: {@code owner_slot:u32, dim:i32, x:i32, y:i32, z:i32, item_hash:u64, meta_id:u32} (32 B) -> 1 B bool.
+     */
+    public static final int SYNC_OP_BLOCK_SET_PICK_ITEM = 945;
+    /** SDK vtable request byte size for {@code OP_WW_BLOCK_SET_PICK_ITEM}. */
+    public static final int BLOCK_SET_PICK_ITEM_SDK_REQ_BYTES = 28;
+    /** Host-call request byte size for {@link #SYNC_OP_BLOCK_SET_PICK_ITEM}. */
+    public static final int BLOCK_SET_PICK_ITEM_HC_REQ_BYTES = 32;
+    /** Maximum active per-position {@code block_set_pick_item} overrides per mod slot. */
+    public static final int BLOCK_PICK_ITEM_MAX_PER_SLOT = 4_096;
+    /** Maximum active per-position {@code block_set_pick_item} overrides across all mod slots. */
+    public static final int BLOCK_PICK_ITEM_MAX_GLOBAL = 16_384;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

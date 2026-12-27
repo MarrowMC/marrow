@@ -3889,8 +3889,8 @@ public final class Mc264Hooks {
                 "getCloneItemStack",
                 "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Z)Lnet/minecraft/world/item/ItemStack;",
                 CRAFT_BLOCK_OPS, "overrideBaseCloneItemStack",
-                "(Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase;)Lnet/minecraft/world/item/ItemStack;",
-                Arg.THIS),
+                "(Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase;Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/item/ItemStack;",
+                Arg.THIS, Arg.aload(1), Arg.aload(2)),
             // Per-entity selective collision policies bound to non-air vanilla block types.
             Hook.headOverrideRef(
                 "getCollisionShape",

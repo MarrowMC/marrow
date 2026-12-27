@@ -4970,7 +4970,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad == null || level == null || pos == null) {
             return;
         }
-        ad.publishedContainers.evictPosition(dimensionId(level), pos.getX(), pos.getY(), pos.getZ());
+        int dim = dimensionId(level);
+        Mc264ServerPolicy.clearBlockPickItem(dim, pos.asLong());
+        ad.publishedContainers.evictPosition(dim, pos.getX(), pos.getY(), pos.getZ());
     }
 
     ItemStack buildItemStack(Item item, long itemHash, int count, int metaId, String diagCode) {

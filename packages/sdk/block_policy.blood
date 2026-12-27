@@ -320,6 +320,8 @@ pub struct SimBlockPolicyState {
     pub minecart_max_speeds: Vec<SimMinecartMaxSpeed>
     /// Active per-slot `WorldWrite.mob_target_rule` entries.
     pub mob_target_rules: Vec<SimMobTargetRule>
+    /// Active per-position `WorldWrite.block_set_pick_item` overrides.
+    pub block_pick_items: Vec<SimBlockPickItem>
     /// Simulated per-entity status-effect immunities for `WorldRead.entity_can_take_effect`.
     pub entity_effect_immunities: Vec<SimEntityEffectImmunity>
     /// Active per-slot `WorldWrite.set_player_display_name` overrides.
@@ -681,6 +683,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         boat_frictions: Vec.new<SimBoatFriction>(),
         minecart_max_speeds: Vec.new<SimMinecartMaxSpeed>(),
         mob_target_rules: Vec.new<SimMobTargetRule>(),
+        block_pick_items: Vec.new<SimBlockPickItem>(),
         entity_effect_immunities: Vec.new<SimEntityEffectImmunity>(),
         player_display_names: Vec.new<SimPlayerDisplayName>(),
         entity_freezes: Vec.new<SimEntityFreeze>(),
@@ -1202,6 +1205,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.minecart_max_speeds.len() {
         if st.minecart_max_speeds[i].owner_slot == slot {
             let _rm = st.minecart_max_speeds.swap_remove(i) ?? SimMinecartMaxSpeed { owner_slot: 0u32, entity_bits: 0u64, speed: 0.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.block_pick_items.len() {
+        if st.block_pick_items[i].owner_slot == slot {
+            let _rm = st.block_pick_items.swap_remove(i) ?? SimBlockPickItem { owner_slot: 0u32, dim: 0i32, x: 0i32, y: 0i32, z: 0i32, item_hash: 0u64, meta_id: 0u32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -6963,4 +6975,149 @@ pub fn sim_command_arg_entities_locked(st: SimBlockPolicyState, name: str, mut o
         i += 1u64
     }
     -1i64
+}
+
+/// Fixed little-endian request size for `WorldWrite.block_set_pick_item` (`28` bytes: `dim:i32, x:i32, y:i32, z:i32, item_hash:u64, meta_id:u32`).
+pub const BLOCK_SET_PICK_ITEM_REQ_WIRE_BYTES: u64 = 28u64
+/// Maximum active `WorldWrite.block_set_pick_item` overrides per mod slot (`4096`).
+pub const BLOCK_PICK_ITEM_MAX_PER_SLOT: u64 = 4_096u64
+/// Maximum active `WorldWrite.block_set_pick_item` overrides across all mod slots (`16384`).
+pub const BLOCK_PICK_ITEM_MAX_GLOBAL: u64 = 16_384u64
+
+/// Recorded per-position `WorldWrite.block_set_pick_item` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimBlockPickItem {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Dimension ID.
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Item identifier hash (`xxh64("ns:path", 0)`).
+    pub item_hash: u64
+    /// Interned component `meta_id` (`0` for default components).
+    pub meta_id: u32
+}
+
+/// Encodes a 28-byte little-endian `WorldWrite.block_set_pick_item` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_set_pick_item_req(
+    mut out: [u8],
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    item_hash: u64,
+    meta_id: u32,
+) -> bool {
+    if out.len() < BLOCK_SET_PICK_ITEM_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    wire.put_i32_le(mut out, 4u64, x)
+    wire.put_i32_le(mut out, 8u64, y)
+    wire.put_i32_le(mut out, 12u64, z)
+    wire.put_u64_le(mut out, 16u64, item_hash)
+    wire.put_u32_le(mut out, 24u64, meta_id)
+    true
+}
+
+/// Decodes an exact 28-byte `WorldWrite.block_set_pick_item` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_set_pick_item_req(raw: [u8]) -> Option<(i32, i32, i32, i32, u64, u32)> {
+    if raw.len() != BLOCK_SET_PICK_ITEM_REQ_WIRE_BYTES {
+        return .None
+    }
+    .Some((
+        wire.get_i32_le(raw, 0u64),
+        wire.get_i32_le(raw, 4u64),
+        wire.get_i32_le(raw, 8u64),
+        wire.get_i32_le(raw, 12u64),
+        wire.get_u64_le(raw, 16u64),
+        wire.get_u32_le(raw, 24u64),
+    ))
+}
+
+/// Clears any simulated `WorldWrite.block_set_pick_item` override at `(dim, x, y, z)`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_pick_item_clear_pos_locked(mut st: SimBlockPolicyState, dim: i32, x: i32, y: i32, z: i32) {
+    let i: u64 = 0u64
+    while i < st.block_pick_items.len() {
+        let cur: SimBlockPickItem = st.block_pick_items[i]
+        if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z {
+            let _rm = st.block_pick_items.swap_remove(i) ?? cur
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Locked `SimHost` handler for `WorldWrite.block_set_pick_item`.
+pub fn sim_block_set_pick_item_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    item_hash: u64,
+    meta_id: u32,
+) -> bool {
+    if item_hash == 0u64 {
+        sim_block_pick_item_clear_pos_locked(mut st, dim, x, y, z)
+        return true
+    }
+    if meta_id == META_ID_INVALID {
+        return false
+    }
+    let slot_count: u64 = 0u64
+    let found: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < st.block_pick_items.len() {
+        let cur: SimBlockPickItem = st.block_pick_items[i]
+        if cur.owner_slot == owner_slot {
+            slot_count += 1u64
+        }
+        if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z {
+            found = .Some(i)
+        }
+        i += 1u64
+    }
+    if found is .Some(idx) {
+        if st.block_pick_items[idx].owner_slot != owner_slot && slot_count >= BLOCK_PICK_ITEM_MAX_PER_SLOT {
+            return false
+        }
+        st.block_pick_items[idx] = SimBlockPickItem { owner_slot, dim, x, y, z, item_hash, meta_id }
+        return true
+    }
+    if st.block_pick_items.len() >= BLOCK_PICK_ITEM_MAX_GLOBAL || slot_count >= BLOCK_PICK_ITEM_MAX_PER_SLOT {
+        return false
+    }
+    st.block_pick_items.push(SimBlockPickItem { owner_slot, dim, x, y, z, item_hash, meta_id })
+    true
+}
+
+/// Returns the simulated `(item_hash, meta_id)` pick-block override at `(dim, x, y, z)`, or `.None`.
+pub fn sim_block_pick_item(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<(u64, u32)> {
+    std.sync.Shared.with_mutex<SimState, Option<(u64, u32)>>(s, |mut st: SimState| -> Option<(u64, u32)> {
+        let i: u64 = 0u64
+        while i < st.block_policy.block_pick_items.len() {
+            let cur: SimBlockPickItem = st.block_policy.block_pick_items[i]
+            if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z {
+                return .Some((cur.item_hash, cur.meta_id))
+            }
+            i += 1u64
+        }
+        .None
+    })
 }

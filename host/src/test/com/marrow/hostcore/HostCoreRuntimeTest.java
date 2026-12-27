@@ -20789,6 +20789,11 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x176CB0EA5EC39D07L, 0L, 5141, "0.3.18"),
             HostAbi.MC_26_4_1, true).ok(), "i1878: prior 978-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 323, "i1878: at least 323 compatible ABI v4 hashes");
+        checkEq(945, ServerPolicyCodec.SYNC_OP_BLOCK_SET_PICK_ITEM, "i1896: sync op 945");
+        check(VersionPolicy.checkClotCompat("prev-980.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9B1011BFF5BCD325L, 0L, 5141, "0.3.18"),
+            HostAbi.MC_26_4_1, true).ok(), "i1896: prior 980-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 324, "i1896: at least 324 compatible ABI v4 hashes");
         checkEq(458, ClientVfxCodec.SYNC_OP_ENTITY_PREVIEW_INTERN, "i1878: SYNC_OP_ENTITY_PREVIEW_INTERN == 458");
         checkEq(459, ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW_EX, "i1878: SYNC_OP_WORLD_ENTITY_DRAW_EX == 459");
         check(ClientVfxCodec.isClientSyncOp(458) && !ClientVfxCodec.isCommonSyncOp(458), "i1878: client-only 458");

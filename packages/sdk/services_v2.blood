@@ -8679,6 +8679,20 @@ pub shareable service WorldWrite {
     /// Sets (or clears when `item_hash == 0`) the synced, persisted `ItemStack` returned by
     /// `MarrowPlainEntity.getPickResult()` on middle-click pick-block.
     fn entity_set_pick_item(entity_id: u64, item_hash: u64, meta_id: u32) -> bool
+    /// Sets (or clears when `item_hash == 0`, ignoring `meta_id`) the server-side middle-click
+    /// pick-block `ItemStack` (count `1`) for the placed Marrow block (`MarrowBlock` or
+    /// `MarrowBlockBases`) at `(dim, x, y, z)`, checked before `set_block_imitate`,
+    /// `set_block_shape`, `MBCI`, and `BlockExtras.clone_item_hash`.
+    ///
+    /// Materializes and stores a defensive copy of `(item_hash, meta_id)` (`0` for default
+    /// components; rejects `META_ID_INVALID`, unknown `meta_id`, air/unknown items, unloaded
+    /// chunks without loading, out-of-bounds positions, and non-Marrow blocks with `false` without
+    /// wiping a prior override). In-memory only (not saved with the chunk; re-apply on load),
+    /// bounded to `BLOCK_PICK_ITEM_MAX_PER_SLOT` (`4096`) and `BLOCK_PICK_ITEM_MAX_GLOBAL`
+    /// (`16384`). Cleared on block removal, slot disable/quarantine/unload, pack swap, world
+    /// close/server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`), server-thread only.
+    fn block_set_pick_item(dim: i32, x: i32, y: i32, z: i32, item_hash: u64, meta_id: u32) -> bool
     /// Loads uncompressed named-root binary NBT (`1..=BE_NBT_MAX_BYTES`, `NbtAccounter(2 MiB, 64)`)
     /// into the existing `BlockEntity` at `(dim, x, y, z)`, validating any `id` tag against the
     /// target `BlockEntityType` and stripping `id`/`x`/`y`/`z`. Uses `loadWithComponents` when

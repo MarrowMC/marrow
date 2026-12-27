@@ -12301,6 +12301,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_entity_set_aabb_locked(mut st, entity_id, min_x, min_y, min_z, max_x, max_y, max_z)
         })
     }
+    fn block_set_pick_item(dim: i32, x: i32, y: i32, z: i32, item_hash: u64, meta_id: u32) -> bool {
+        if item_hash != 0u64 && meta_id == META_ID_INVALID { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_block_set_pick_item_locked(mut st.block_policy, slot, dim, x, y, z, item_hash, meta_id)
+        })
+    }
     fn entity_set_pick_item(entity_id: u64, item_hash: u64, meta_id: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             sim_entity_set_pick_item_locked(mut st, entity_id, item_hash, meta_id)

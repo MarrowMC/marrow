@@ -1246,6 +1246,35 @@ public final class Mc264PillarOPr1Test {
                 checkEq(-1,
                     Mc264ServerPolicy.classifyPrecipPlace(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()),
                     "i1873: stone -> -1");
+                // #1896: per-pos ItemStack copy isolation, slot clear, pos clear, and reset.
+                long pk = BlockPos.asLong(10, 64, -20);
+                var goldH = net.minecraft.core.registries.BuiltInRegistries.ITEM.wrapAsHolder(net.minecraft.world.item.Items.GOLD_INGOT);
+                if (goldH instanceof net.minecraft.core.Holder.Reference<?> ref) {
+                    ref.bindComponents(net.minecraft.core.component.DataComponentMap.EMPTY);
+                }
+                net.minecraft.world.item.ItemStack trophy = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.GOLD_INGOT, 5);
+                trophy.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal("Dragon Trophy"));
+                check(Mc264ServerPolicy.putBlockPickItem(2, 0, pk, trophy), "i1896: put ok");
+                check(Mc264ServerPolicy.hasAnyBlockPickItem(), "i1896: active");
+                trophy.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal("Mutated"));
+                net.minecraft.world.item.ItemStack got = Mc264ServerPolicy.lookupBlockPickItem(0, pk);
+                check(got != null && got.getCount() == 1
+                    && "Dragon Trophy".equals(got.getHoverName().getString()), "i1896: defensive copy + count 1");
+                got.setCount(9);
+                checkEq(1, Mc264ServerPolicy.lookupBlockPickItem(0, pk).getCount(), "i1896: lookup returns fresh copy");
+                Mc264ServerPolicy.clearSlot(3);
+                check(Mc264ServerPolicy.lookupBlockPickItem(0, pk) != null, "i1896: other slot kept");
+                Mc264ServerPolicy.clearSlot(2);
+                check(!Mc264ServerPolicy.hasAnyBlockPickItem() && Mc264ServerPolicy.lookupBlockPickItem(0, pk) == null,
+                    "i1896: owner slot cleared");
+                check(Mc264ServerPolicy.putBlockPickItem(1, 0, pk, trophy), "i1896: re-put");
+                Mc264ServerPolicy.clearBlockPickItem(0, pk);
+                check(!Mc264ServerPolicy.hasAnyBlockPickItem(), "i1896: pos cleared");
+                check(Mc264ServerPolicy.putBlockPickItem(1, 0, pk, trophy), "i1896: re-put 2");
+                Mc264ServerPolicy.reset();
+                check(!Mc264ServerPolicy.hasAnyBlockPickItem(), "i1896: reset cleared");
             }
 
             // Highest active slot wins, clearSlot restores lower slot, onPlayerLeave & stop clear.
@@ -1354,6 +1383,27 @@ public final class Mc264PillarOPr1Test {
             "i1863: null adapter 1B");
         checkEq(0, out[0], "i1863: null adapter -> None (0)");
         checkEq(0, Mc264ServerPolicy.encodeDragonKilledBefore(null), "i1863: null fight -> 0");
+
+        // #1896: block_set_pick_item sync-op framing, null-adapter, and idle fast path.
+        checkEq(945, ServerPolicyCodec.SYNC_OP_BLOCK_SET_PICK_ITEM, "i1896: sync op 945");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_SET_PICK_ITEM, new byte[31], 31, out, 1),
+            "i1896: short req rejected");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_SET_PICK_ITEM, new byte[32], 32, out, 0),
+            "i1896: small out rejected");
+        byte[] badSlot = new byte[32];
+        HostCallCodec.putLe32(badSlot, 0, ServerPolicyCodec.MAX_MOD_SLOTS);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_SET_PICK_ITEM, badSlot, 32, out, 1),
+            "i1896: bad slot rejected");
+        out[0] = 9;
+        checkEq(1,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_SET_PICK_ITEM, new byte[32], 32, out, 1),
+            "i1896: null adapter rc=1");
+        checkEq(0, out[0], "i1896: null adapter false");
+        check(!Mc264ServerPolicy.hasAnyBlockPickItem(), "i1896: initially idle");
+        check(Mc264ServerPolicy.resolveBlockPickItem(null, null) == null, "i1896: null level null");
     }
 
     private static void testIssue1789MinecartMaxSpeed() {

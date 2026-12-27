@@ -110,6 +110,8 @@ pub const SYNC_OP_DEATH_EVENT_SET_TEXT: u32 = 940u32
 pub const SYNC_OP_SET_PLAYER_DISPLAY_NAME: u32 = 941u32
 /// Host sync opcode: set or clear one mod slot's `WorldWrite.set_raid_waves` override (mutating, server-only, init/config-reload safe).
 pub const SYNC_OP_SET_RAID_WAVES: u32 = 942u32
+/// Host sync opcode: set or clear a per-position Marrow block pick-block item override (mutating, server-only).
+pub const SYNC_OP_BLOCK_SET_PICK_ITEM: u32 = 945u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
@@ -593,6 +595,7 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     b.sim.block_policy.boat_frictions.clear()
     b.sim.block_policy.minecart_max_speeds.clear()
     b.sim.block_policy.mob_target_rules.clear()
+    b.sim.block_policy.block_pick_items.clear()
     b.sim.block_policy.player_display_names.clear()
     b.sim.block_policy.random_tick_rates.clear()
     b.sim.block_policy.random_tick_watches.clear()
@@ -2167,6 +2170,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_SET_BOAT_FRICTION
         || op == marrow.OP_WW_SET_MINECART_MAX_SPEED
         || op == marrow.OP_WW_MOB_TARGET_RULE
+        || op == marrow.OP_WW_BLOCK_SET_PICK_ITEM
         || op == marrow.OP_WW_SET_MAP_SCAN
         || op == marrow.OP_WW_SET_MAP_SCAN_FOR
         || op == marrow.OP_WW_MAP_CREATE_IMAGE
@@ -3256,6 +3260,20 @@ pub fn rt_dispatch_ww_block_policy_raw(
         let ok: bool = rtw_set_weather(mut b_sl[0u64], dim, kind, dur)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
+    if op == marrow.OP_WW_BLOCK_SET_PICK_ITEM {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len != 28u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 28] = [0u8; 28]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((dim, x, y, z, item_hash, meta_id)) = marrow.decode_block_set_pick_item_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_block_set_pick_item(mut b_sl[0u64], mod_slot, dim, x, y, z, item_hash, meta_id)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
     if op == marrow.OP_WW_MOB_TARGET_RULE {
         if b_sl[0u64].mod_cfg.remote_session
             || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
@@ -4120,4 +4138,47 @@ pub fn rt_mob_grief_watch_slot_matches_boxed(slot: u32, type_hash: u64) -> bool 
     let hit: bool = marrow.sim_mob_grief_slot_watches_locked(b_sl[0u64].sim.block_policy, slot, type_hash)
     rt_box_put<HostBridge>(bh, move b_bx)
     hit
+}
+
+/// Applies `WorldWrite.block_set_pick_item` for `mod_slot` against `b`.
+pub fn rtw_block_set_pick_item(
+    mut b: HostBridge,
+    mod_slot: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    item_hash: u64,
+    meta_id: u32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || (item_hash != 0u64 && meta_id == marrow.META_ID_INVALID)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_block_set_pick_item_locked(mut b.sim.block_policy, mod_slot, dim, x, y, z, item_hash, meta_id)
+        if ok && item_hash != 0u64 { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 32] = [0u8; 32]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    wire.put_i32_le(mut raw, 4u64, dim)
+    wire.put_i32_le(mut raw, 8u64, x)
+    wire.put_i32_le(mut raw, 12u64, y)
+    wire.put_i32_le(mut raw, 16u64, z)
+    wire.put_u64_le(mut raw, 20u64, item_hash)
+    wire.put_u32_le(mut raw, 28u64, meta_id)
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_BLOCK_SET_PICK_ITEM, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && item_hash != 0u64 { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
 }

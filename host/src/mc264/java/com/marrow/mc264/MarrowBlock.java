@@ -2568,6 +2568,8 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
 
     @Override
     protected ItemStack getCloneItemStack(LevelReader level, BlockPos pos, BlockState state, boolean includeData) {
+        ItemStack posPick = Mc264ServerPolicy.resolveBlockPickItem(level, pos);
+        if (posPick != null) return posPick;
         ItemStack imitated = Mc264BlockExtras.resolveImitateClone(level, pos, includeData);
         if (imitated != null && !imitated.isEmpty()) return imitated;
         if (Mc264DynamicShapes.hasAny()) {
