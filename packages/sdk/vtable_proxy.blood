@@ -2898,6 +2898,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && hid != HOOK_ID_SCREENSHOT_SAVED
                 && hid != HOOK_ID_CHAT_LINE_ADDED
                 && hid != HOOK_ID_ADVANCEMENT
+                && hid != HOOK_ID_PLAYER_WAKE
             {
                 st.event_cancelled = true
             }

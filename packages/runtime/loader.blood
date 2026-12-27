@@ -4914,6 +4914,7 @@ priv fn svc_dispatch_core(
             || cur_hid == marrow.HOOK_ID_SCREENSHOT_SAVED
             || cur_hid == marrow.HOOK_ID_CHAT_LINE_ADDED
             || cur_hid == marrow.HOOK_ID_ADVANCEMENT
+            || cur_hid == marrow.HOOK_ID_PLAYER_WAKE
             || cur_hid == RT_HOOK_ID_CHUNK_SURFACE
             || cur_hid == RT_HOOK_ID_CHUNK_CARVE
         {

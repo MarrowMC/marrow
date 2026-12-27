@@ -581,6 +581,101 @@ pub fn sim_raise_player_sleep(
     })
 }
 
+/// Fixed little-endian byte size of one `MPWK` `.PlayerWake` mailbox payload (`24` bytes).
+pub const PLAYER_WAKE_BYTES: u64 = wire.PLAYER_WAKE_BYTES
+/// `PlayerWakeEvent.reason`: the player got up, was hurt, or the bed was removed (`skipped == 0`).
+pub const WAKE_LEFT_BED: u8 = 0u8
+/// `PlayerWakeEvent.reason`: `ServerLevel.wakeUpAllPlayers` woke the player after enough players slept.
+pub const WAKE_NIGHT_SKIPPED: u8 = 1u8
+
+/// Typed server-side event passed to `pub fn on_player_wake(ev: marrow.PlayerWakeEvent)`.
+///
+/// Fired on the server thread when a sleeping, non-removed, non-synthetic `ServerPlayer` finishes
+/// `ServerPlayer.stopSleepInBed`. Opt-in and non-cancellable (`Core.cancel_event()` is a no-op).
+@derive(Copy, Eq)
+pub struct PlayerWakeEvent {
+    /// Player's numeric entity ID (matches `WorldRead.player_*` and `EventContext.player_id`).
+    pub player_id: u32
+    /// Dimension ID where the player woke up (`0` Overworld, `-1` Nether, `1` End).
+    pub dim: i32
+    /// Wake reason (`WAKE_LEFT_BED` = `0` or `WAKE_NIGHT_SKIPPED` = `1`).
+    pub reason: u8
+    /// Clock ticks skipped by `ServerClockManager.moveToTimeMarker` (`0` when `advance_time` is off or `reason == WAKE_LEFT_BED`).
+    pub skipped: u64
+}
+
+/// Encodes `ev` as a 24-byte little-endian `MPWK` `.PlayerWake` mailbox payload.
+/// Returns `false` without writing when `out.len() < PLAYER_WAKE_BYTES`, `ev.player_id == 0`,
+/// `ev.reason > WAKE_NIGHT_SKIPPED`, or `ev.reason == WAKE_LEFT_BED && ev.skipped != 0`.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_wake_event(mut out: [u8], ev: PlayerWakeEvent) -> bool {
+    if out.len() < PLAYER_WAKE_BYTES
+        || ev.player_id == 0u32
+        || ev.reason > WAKE_NIGHT_SKIPPED
+        || (ev.reason == WAKE_LEFT_BED && ev.skipped != 0u64)
+    {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.PLAYER_WAKE_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.PLAYER_WAKE_VERSION)
+    out[6u64] = ev.reason
+    out[7u64] = 0u8
+    wire.put_u32_le(mut out, 8u64, ev.player_id)
+    wire.put_i32_le(mut out, 12u64, ev.dim)
+    wire.put_u64_le(mut out, 16u64, ev.skipped)
+    true
+}
+
+/// Decodes and validates a 24-byte little-endian `MPWK` `.PlayerWake` mailbox payload.
+/// Returns `.None` on truncated input, wrong magic or version, non-zero reserved byte,
+/// `player_id == 0`, unknown `reason`, or `reason == WAKE_LEFT_BED` with non-zero `skipped`.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_wake_event(src: [u8]) -> Option<PlayerWakeEvent> {
+    if src.len() < PLAYER_WAKE_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.PLAYER_WAKE_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.PLAYER_WAKE_VERSION
+        || src[7u64] != 0u8
+    {
+        return .None
+    }
+    let reason: u8 = src[6u64]
+    let player_id: u32 = wire.get_u32_le(src, 8u64)
+    let dim: i32 = wire.get_i32_le(src, 12u64)
+    let skipped: u64 = wire.get_u64_le(src, 16u64)
+    if player_id == 0u32
+        || reason > WAKE_NIGHT_SKIPPED
+        || (reason == WAKE_LEFT_BED && skipped != 0u64)
+    {
+        return .None
+    }
+    .Some(PlayerWakeEvent { player_id, dim, reason, skipped })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_player_wake` runs.
+@budget(max_heap_allocs: 0)
+pub fn player_wake_event_context(ev: PlayerWakeEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_PLAYER_WAKE
+    ctx.flags = EV_FLAG_COMMITTED
+    ctx.dim = ev.dim
+    ctx.player_id = ev.player_id
+    ctx
+}
+
+/// Installs a simulated `.PlayerWake` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// While active, `Core.cancel_event()` is a no-op.
+pub fn sim_raise_player_wake(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: PlayerWakeEvent,
+) {
+    let next_ev: EventContext = player_wake_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}
 /// Fixed little-endian byte size of one `MFT1` `.FarmlandTrample` mailbox payload (`40` bytes).
 pub const FARMLAND_TRAMPLE_BYTES: u64 = wire.FARMLAND_TRAMPLE_BYTES
 

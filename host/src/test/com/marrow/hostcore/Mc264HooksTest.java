@@ -3922,6 +3922,9 @@ public final class Mc264HooksTest {
             cb.withMethodBody("startSleepInBed",
                 MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;"),
                 pub, c -> { c.aconst_null(); c.areturn(); });
+            cb.withMethodBody("stopSleepInBed",
+                MethodTypeDesc.ofDescriptor("(ZZ)V"),
+                pub, c -> c.return_());
             cb.withMethodBody("lambda$startSleepInBed$0",
                 MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/monster/Monster;)Z"),
                 ClassFile.ACC_PRIVATE | ClassFile.ACC_SYNTHETIC, c -> {
@@ -12082,6 +12085,15 @@ public final class Mc264HooksTest {
                         int hasIdx = eidOrder.indexOf("net/minecraft/server/level/ServerChunkCache.hasEntityWithId");
                         check(vetoIdx == 0 && (incIdx < 0 || vetoIdx < incIdx) && (hasIdx < 0 || vetoIdx < hasIdx),
                             "patched 26.4.1 ServerLevel.getNextEntityId checks isInPreviewDecoration before ENTITY_COUNTER/hasEntityWithId");
+                        Set<String> slTickInv = methodInvokes(patched, "tick",
+                            "(Ljava/util/function/BooleanSupplier;)V");
+                        check(slTickInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onSleepMoveToTimeMarker")
+                                && !slTickInv.contains("net/minecraft/world/clock/ServerClockManager.moveToTimeMarker"),
+                            "i1852: patched 26.4.1 ServerLevel.tick redirects moveToTimeMarker: " + slTickInv);
+                        Set<String> wakeAllInv = methodInvokes(patched, "wakeUpAllPlayers", "()V");
+                        check(wakeAllInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onBeginWakeUpAllPlayers")
+                                && wakeAllInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onEndWakeUpAllPlayers"),
+                            "i1852: patched 26.4.1 ServerLevel.wakeUpAllPlayers wraps begin/end: " + wakeAllInv);
                         Set<String> tcInv = methodInvokes(patched, "tickChunk",
                             "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V");
                         check(tcInv.contains(Mc264Hooks.SERVER_POLICY + ".onBlockRandomTick")
@@ -12792,6 +12804,10 @@ public final class Mc264HooksTest {
                                 && dieInv.contains(Mc264Hooks.WORLD_OPS + ".resolvePlayerDeathMessage")
                                 && !dieInv.contains("net/minecraft/world/damagesource/CombatTracker.getDeathMessage"),
                             "i1809: patched 26.4.1 ServerPlayer.die redirects SHOW_DEATH_MESSAGES and getDeathMessage: " + dieInv);
+                        Set<String> stopSleepInv = methodInvokes(patched, "stopSleepInBed", "(ZZ)V");
+                        check(stopSleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onBeforeStopSleepInBed")
+                                && stopSleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onAfterStopSleepInBed"),
+                            "i1852: patched 26.4.1 ServerPlayer.stopSleepInBed calls before/after: " + stopSleepInv);
                         check(methodInvokes(patched, "initMenu",
                                 "(Lnet/minecraft/world/inventory/AbstractContainerMenu;)V")
                                 .contains(Mc264Hooks.ADAPTER + ".onServerPlayerInitMenu"),

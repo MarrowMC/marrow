@@ -1465,6 +1465,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         attributes.reset();
         Mc264BlockExtras.reset();
         Mc264BlockLifecycle.clearPathDoors();
+        Mc264BlockLifecycle.clearPlayerWakeScope();
         Mc264EntityBases.reset();
         Mc264VanillaBlockLight.reset();
         Mc264BeaconEffects.reset();

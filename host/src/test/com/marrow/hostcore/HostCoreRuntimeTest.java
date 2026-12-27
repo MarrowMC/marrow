@@ -138,6 +138,7 @@ public final class HostCoreRuntimeTest {
             testIssue1488ScreenshotSavedDispatch(tmp);
             testIssue1679ChatLineAddedDispatch(tmp);
             testIssue1788AdvancementDispatch(tmp);
+            testIssue1852PlayerWakeDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
@@ -20963,6 +20964,76 @@ public final class HostCoreRuntimeTest {
         }
     }
 
+    private static void testIssue1852PlayerWakeDispatch(Path tmp) throws Exception {
+        checkEq(41, HostCoreRuntime.EXT_HOOK_ID_PLAYER_WAKE, "i1852: ext hook id 41");
+        checkEq(0x4B57_504D, HostCoreRuntime.PLAYER_WAKE_MAGIC, "i1852: MPWK magic");
+        checkEq(1, HostCoreRuntime.PLAYER_WAKE_VERSION, "i1852: MPWK version");
+        checkEq(24, HostCoreRuntime.PLAYER_WAKE_BYTES, "i1852: MPWK bytes");
+        check(HostCoreRuntime.PLAYER_WAKE_BYTES <= HostAbi.HF_COMBAT_LOOT_MAILBOX_BYTES, "i1852: fits mailbox");
+        checkEq(1L << 40, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_WAKE), "i1852: bit 40");
+        checkEq(0, HostCoreRuntime.WAKE_LEFT_BED, "i1852: WAKE_LEFT_BED");
+        checkEq(1, HostCoreRuntime.WAKE_NIGHT_SKIPPED, "i1852: WAKE_NIGHT_SKIPPED");
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(be, Files.createDirectories(tmp.resolve("i1852-ded")),
+            HostAbi.MC_26_4_1, true, false, true);
+        try {
+            check(rt.init(0L), "i1852: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+            checkEq(0, rt.dispatchPlayerWake(7, 0, HostCoreRuntime.WAKE_NIGHT_SKIPPED, 11_000L), "i1852: unsub skip");
+            checkEq(before, be.dispatchedHooks.size(), "i1852: unsub no call");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, 1L << 40);
+            rt.syncHooksMask();
+            checkEq(0, rt.dispatchPlayerWake(0, 0, HostCoreRuntime.WAKE_LEFT_BED, 0L), "i1852: pid 0 skip");
+            checkEq(0, rt.dispatchPlayerWake(7, 0, 2, 0L), "i1852: bad reason skip");
+
+            for (int i = 0; i < 4; i++) {
+                frame.putLong(base + (long) i * 8L, 0x6600_0000_0000_0000L | i);
+            }
+            final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | 41L;
+            final boolean[] saw = { false };
+            be.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
+            be.onDispatch = () -> {
+                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                if (last != word) return;
+                saw[0] = true;
+                checkEq(HostCoreRuntime.PLAYER_WAKE_MAGIC, frame.getInt(base), "i1852: magic");
+                checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1852: ver");
+                checkEq(HostCoreRuntime.WAKE_NIGHT_SKIPPED, frame.getByte(base + 6L) & 0xFF, "i1852: reason");
+                checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1852: rsv");
+                checkEq(7, frame.getInt(base + 8L), "i1852: player_id");
+                checkEq(-1, frame.getInt(base + 12L), "i1852: dim");
+                checkEq(11_450L, frame.getLong(base + 16L), "i1852: skipped");
+                checkEq(0x6600_0000_0000_0003L, frame.getLong(base + 24L), "i1852: past 24 B untouched");
+                checkEq(0, rt.dispatchPlayerWake(8, 0, HostCoreRuntime.WAKE_LEFT_BED, 0L), "i1852: re-entry skipped");
+            };
+            int out = rt.dispatchPlayerWake(7, -1, HostCoreRuntime.WAKE_NIGHT_SKIPPED, 11_450L);
+            be.nextDispatchRc = 0;
+            check(saw[0], "i1852: dispatched");
+            checkEq(0, out & (HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT), "i1852: cancel stripped");
+            for (int i = 0; i < 4; i++) {
+                checkEq(0x6600_0000_0000_0000L | i, frame.getLong(base + (long) i * 8L), "i1852: restored " + i);
+            }
+
+            // WAKE_LEFT_BED always clamps skipped to 0.
+            final long[] sawSkipped = { -1L };
+            be.onDispatch = () -> {
+                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                if (last == word) sawSkipped[0] = frame.getLong(base + 16L);
+            };
+            rt.dispatchPlayerWake(7, 0, HostCoreRuntime.WAKE_LEFT_BED, 999L);
+            checkEq(0L, sawSkipped[0], "i1852: WAKE_LEFT_BED clamps skipped to 0");
+            rt.dispatchPlayerWake(7, 0, HostCoreRuntime.WAKE_NIGHT_SKIPPED, -5L);
+            checkEq(0L, sawSkipped[0], "i1852: negative skipped clamped to 0");
+        } finally {
+            rt.shutdown();
+        }
+    }
     private static void testIssue1788AdvancementDispatch(Path tmp) throws Exception {
         checkEq(39, HostCoreRuntime.EXT_HOOK_ID_ADVANCEMENT, "i1788: ext hook id 39");
         checkEq(0x3144_414D, HostCoreRuntime.ADVANCEMENT_MAGIC, "i1788: MAD1 magic");

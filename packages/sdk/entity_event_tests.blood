@@ -1626,3 +1626,59 @@ test "issue_1543_hit_blocked_codec_and_player_use_state_sim" {
         assert Core.event_context().flags == HIT_BLOCKED_FULL
     }
 }
+
+test "issue_1852_player_wake_codec_and_sim_non_cancellable" {
+    assert HOOK_ID_PLAYER_WAKE == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_PLAYER_WAKE.to_u16()
+    assert HOOK_ID_PLAYER_WAKE == 1041u16
+    assert PLAYER_WAKE_BYTES == 24u64
+    assert WAKE_LEFT_BED == 0u8 && WAKE_NIGHT_SKIPPED == 1u8
+
+    let buf: [u8; 24] = [0u8; 24]
+    let ev_skip: PlayerWakeEvent = PlayerWakeEvent { player_id: 7u32, dim: 0i32, reason: WAKE_NIGHT_SKIPPED, skipped: 11_450u64 }
+    assert encode_player_wake_event(mut buf, ev_skip)
+    assert decode_player_wake_event(buf) == .Some(ev_skip)
+
+    let ev_skip0: PlayerWakeEvent = PlayerWakeEvent { player_id: 7u32, dim: 0i32, reason: WAKE_NIGHT_SKIPPED, skipped: 0u64 }
+    assert encode_player_wake_event(mut buf, ev_skip0)
+    assert decode_player_wake_event(buf) == .Some(ev_skip0)
+
+    let ev_left: PlayerWakeEvent = PlayerWakeEvent { player_id: 9u32, dim: -1i32, reason: WAKE_LEFT_BED, skipped: 0u64 }
+    assert encode_player_wake_event(mut buf, ev_left)
+    assert decode_player_wake_event(buf) == .Some(ev_left)
+
+    // Reject invalid inputs.
+    let short: [u8; 23] = [0u8; 23]
+    assert !encode_player_wake_event(mut short, ev_left)
+    assert decode_player_wake_event(short) is .None
+    assert !encode_player_wake_event(mut buf, PlayerWakeEvent { player_id: 0u32, ..ev_left })
+    assert !encode_player_wake_event(mut buf, PlayerWakeEvent { reason: 2u8, ..ev_left })
+    assert !encode_player_wake_event(mut buf, PlayerWakeEvent { skipped: 1u64, ..ev_left })
+
+    assert encode_player_wake_event(mut buf, ev_skip)
+    buf[7u64] = 1u8
+    assert decode_player_wake_event(buf) is .None
+    buf[7u64] = 0u8
+    buf[6u64] = WAKE_LEFT_BED
+    assert decode_player_wake_event(buf) is .None
+    buf[6u64] = 2u8
+    assert decode_player_wake_event(buf) is .None
+    buf[6u64] = WAKE_NIGHT_SKIPPED
+    wire.put_u16_le(mut buf, 4u64, 2u16)
+    assert decode_player_wake_event(buf) is .None
+    wire.put_u16_le(mut buf, 4u64, 1u16)
+    wire.put_u32_le(mut buf, 0u64, 0u32)
+    assert decode_player_wake_event(buf) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_raise_player_wake(s, ev_skip)
+    provide { SimHost(s) } {
+        let ctx: EventContext = Core.event_context()
+        assert ctx.hook_id == HOOK_ID_PLAYER_WAKE
+        assert ctx.player_id == 7u32
+        assert ctx.dim == 0i32
+        assert (ctx.flags & EV_FLAG_COMMITTED) != 0u32
+        Core.cancel_event()
+    }
+    assert !sim_event_cancelled(s)
+}

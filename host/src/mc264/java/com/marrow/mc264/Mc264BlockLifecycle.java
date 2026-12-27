@@ -23,7 +23,12 @@ import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleType;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.Holder;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.clock.ClockTimeMarker;
+import net.minecraft.world.clock.ServerClockManager;
+import net.minecraft.world.clock.WorldClock;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -472,6 +477,7 @@ public final class Mc264BlockLifecycle {
         pendingFallDist = 0.0;
         pendingFallTick = 0L;
         ACTIVE_DOOR_EXPLOSION.remove();
+        clearPlayerWakeScope();
         synchronized (DOOR_DEDUP_LOCK) {
             doorDedupCursor = 0;
             doorDedupCount = 0;
@@ -1115,6 +1121,151 @@ public final class Mc264BlockLifecycle {
         return outcome;
     }
 
+    private static final class PlayerWakeScope {
+        boolean inNightSkip;
+        long skipped;
+        ServerPlayer pendingPlayer;
+    }
+
+    private static final ThreadLocal<PlayerWakeScope> PLAYER_WAKE_SCOPE =
+        ThreadLocal.withInitial(PlayerWakeScope::new);
+    private static volatile boolean playerWakeScopeTouched;
+
+    private static boolean isPlayerWakeSubscribed() {
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return false;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        return rt != null && rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PLAYER_WAKE);
+    }
+
+    /** Clears the calling thread's scoped {@code .PlayerWake} night-skip state (called on reset and uninstall). */
+    public static void clearPlayerWakeScope() {
+        if (playerWakeScopeTouched) {
+            PLAYER_WAKE_SCOPE.remove();
+        }
+    }
+
+    static void recordPendingSleepSkipped(long delta) {
+        playerWakeScopeTouched = true;
+        PLAYER_WAKE_SCOPE.get().skipped = delta > 0L ? delta : 0L;
+    }
+
+    static boolean isInNightSkipWake() {
+        return playerWakeScopeTouched && PLAYER_WAKE_SCOPE.get().inNightSkip;
+    }
+
+    static long pendingSleepSkippedTicks() {
+        return playerWakeScopeTouched ? PLAYER_WAKE_SCOPE.get().skipped : 0L;
+    }
+
+    /**
+     * {@code redirectInvoke} on {@code ServerClockManager.moveToTimeMarker} inside
+     * {@code ServerLevel.tick} to capture the exact clock delta skipped by sleeping (#1852).
+     */
+    public static ServerClockManager.MoveResult onSleepMoveToTimeMarker(
+        ServerClockManager cm,
+        Holder<WorldClock> clock,
+        ResourceKey<ClockTimeMarker> marker
+    ) {
+        if (cm == null) {
+            return ServerClockManager.MoveResult.NOT_MOVED;
+        }
+        if (!isPlayerWakeSubscribed()) {
+            return cm.moveToTimeMarker(clock, marker);
+        }
+        ServerClockManager.ServerClockInstance beforeInst = clock != null ? cm.getInstance(clock) : null;
+        long before = beforeInst != null ? beforeInst.totalTicks() : 0L;
+        ServerClockManager.MoveResult res = cm.moveToTimeMarker(clock, marker);
+        long delta = 0L;
+        if (res == ServerClockManager.MoveResult.MOVED && clock != null) {
+            ServerClockManager.ServerClockInstance afterInst = cm.getInstance(clock);
+            if (afterInst != null) {
+                long d = afterInst.totalTicks() - before;
+                if (d > 0L) {
+                    delta = d;
+                }
+            }
+        }
+        recordPendingSleepSkipped(delta);
+        return res;
+    }
+
+    /** {@code HEAD} hook on {@code ServerLevel.wakeUpAllPlayers()} marking woken players as {@code WAKE_NIGHT_SKIPPED}. */
+    public static void onBeginWakeUpAllPlayers() {
+        if (!isPlayerWakeSubscribed() && !playerWakeScopeTouched) {
+            return;
+        }
+        playerWakeScopeTouched = true;
+        PLAYER_WAKE_SCOPE.get().inNightSkip = true;
+    }
+
+    /** {@code FINALLY} hook on {@code ServerLevel.wakeUpAllPlayers()} clearing the night-skip scope and delta. */
+    public static void onEndWakeUpAllPlayers() {
+        if (!playerWakeScopeTouched) {
+            return;
+        }
+        PlayerWakeScope sc = PLAYER_WAKE_SCOPE.get();
+        sc.inNightSkip = false;
+        sc.skipped = 0L;
+    }
+
+    /** {@code HEAD} hook on {@code ServerPlayer.stopSleepInBed(boolean, boolean)} recording whether the player was actually sleeping. */
+    public static void onBeforeStopSleepInBed(ServerPlayer player) {
+        if (player == null || !isPlayerWakeSubscribed() || !player.isSleeping()) {
+            return;
+        }
+        playerWakeScopeTouched = true;
+        PLAYER_WAKE_SCOPE.get().pendingPlayer = player;
+    }
+
+    /** {@code FINALLY} hook on {@code ServerPlayer.stopSleepInBed(boolean, boolean)} firing {@code .PlayerWake} once awake. */
+    public static void onAfterStopSleepInBed(ServerPlayer player) {
+        if (player == null || !playerWakeScopeTouched) {
+            return;
+        }
+        PlayerWakeScope sc = PLAYER_WAKE_SCOPE.get();
+        if (sc.pendingPlayer != player) {
+            return;
+        }
+        sc.pendingPlayer = null;
+        if (player.isSleeping()) {
+            return;
+        }
+        int reason = sc.inNightSkip ? HostCoreRuntime.WAKE_NIGHT_SKIPPED : HostCoreRuntime.WAKE_LEFT_BED;
+        long skipped = sc.inNightSkip ? sc.skipped : 0L;
+        handlePlayerWake(Mc264Adapter.activeAdapter(), player, reason, skipped);
+    }
+
+    static void handlePlayerWake(Mc264Adapter ad, ServerPlayer player, int reason, long skipped) {
+        if (ad == null || player == null) {
+            return;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PLAYER_WAKE)
+            || rt.isInHostCall() || rt.isInNativeDispatch()) {
+            return;
+        }
+        if (player.isRemoved() || Mc264FakePlayer.isSyntheticPlayer(player)) {
+            return;
+        }
+        ServerLevel sl = player.level();
+        if (sl == null) {
+            return;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            return;
+        }
+        int playerId = player.getId();
+        if (playerId == 0) {
+            return;
+        }
+        int dim = Mc264Adapter.dimensionId(sl);
+        Mc264Adapter.refreshActingPlayer(player);
+        rt.dispatchPlayerWake(playerId, dim, reason, skipped);
+    }
     /**
      * {@code redirectInvoke} on {@code Monster.isPreventingPlayerRest} inside
      * {@code ServerPlayer.lambda$startSleepInBed$0}. Evaluates vanilla (preserving subclass overrides

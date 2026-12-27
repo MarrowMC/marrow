@@ -2195,7 +2195,27 @@ public final class Mc264Hooks {
                     "randomTick",
                     "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V"),
                 SERVER_POLICY, "onBlockRandomTick",
-                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V")
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V"),
+            // #1852: capture exact clock delta across sleep skip and scope wakeUpAllPlayers for .PlayerWake.
+            Hook.redirectInvoke(
+                "tick",
+                "(Ljava/util/function/BooleanSupplier;)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/clock/ServerClockManager",
+                    "moveToTimeMarker",
+                    "(Lnet/minecraft/core/Holder;Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/clock/ServerClockManager$MoveResult;"),
+                BLOCK_LIFECYCLE, "onSleepMoveToTimeMarker",
+                "(Lnet/minecraft/world/clock/ServerClockManager;Lnet/minecraft/core/Holder;Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/clock/ServerClockManager$MoveResult;"),
+            Hook.head(
+                "wakeUpAllPlayers",
+                "()V",
+                BLOCK_LIFECYCLE, "onBeginWakeUpAllPlayers",
+                "()V"),
+            Hook.exit(
+                "wakeUpAllPlayers",
+                "()V",
+                BLOCK_LIFECYCLE, "onEndWakeUpAllPlayers",
+                "()V")
         )),
         Map.entry(CLS_NETHER_FUNGUS_BLOCK, List.of(
             Hook.redirectInvoke(
@@ -2571,7 +2591,20 @@ public final class Mc264Hooks {
                     "isPreventingPlayerRest",
                     "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/player/Player;)Z"),
                 BLOCK_LIFECYCLE, "onMonsterPreventsRest",
-                "(Lnet/minecraft/world/entity/monster/Monster;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/player/Player;)Z")
+                "(Lnet/minecraft/world/entity/monster/Monster;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/player/Player;)Z"),
+            // #1852: opt-in, non-cancellable .PlayerWake when a sleeping ServerPlayer finishes stopSleepInBed.
+            Hook.head(
+                "stopSleepInBed",
+                "(ZZ)V",
+                BLOCK_LIFECYCLE, "onBeforeStopSleepInBed",
+                "(Lnet/minecraft/server/level/ServerPlayer;)V",
+                Arg.THIS),
+            Hook.exit(
+                "stopSleepInBed",
+                "(ZZ)V",
+                BLOCK_LIFECYCLE, "onAfterStopSleepInBed",
+                "(Lnet/minecraft/server/level/ServerPlayer;)V",
+                Arg.THIS)
         )),
         Map.entry(CLS_BLOCK, List.of(
             // Vanilla blocks drop their loot and ore XP here, so OUT_SUPPRESS_VANILLA_DROPS holds for them

@@ -890,6 +890,18 @@ public final class HostCoreRuntime {
     public static final int EXT_HOOK_ID_ADVANCEMENT = 39;
     /** 1-based extended hook ID for server-side cancellable {@code .EntityTeleport} ({@code on_entity_teleport}). */
     public static final int EXT_HOOK_ID_ENTITY_TELEPORT = 40;
+    /** 1-based extended hook ID for server-side non-cancellable {@code .PlayerWake} ({@code on_player_wake}). */
+    public static final int EXT_HOOK_ID_PLAYER_WAKE = 41;
+    /** Little-endian {@code "MPWK"} magic for {@code .PlayerWake} mailbox payloads (24 B). */
+    public static final int PLAYER_WAKE_MAGIC = 0x4B57_504D;
+    /** Wire format version for {@code MPWK} mailbox payloads. */
+    public static final int PLAYER_WAKE_VERSION = 1;
+    /** Fixed byte size of one {@code MPWK} mailbox payload ({@code 24} bytes). */
+    public static final int PLAYER_WAKE_BYTES = 24;
+    /** {@code PlayerWakeEvent.reason}: player got up, was hurt, or the bed was removed. */
+    public static final int WAKE_LEFT_BED = 0;
+    /** {@code PlayerWakeEvent.reason}: {@code ServerLevel.wakeUpAllPlayers} woke the player after enough players slept. */
+    public static final int WAKE_NIGHT_SKIPPED = 1;
     /** Little-endian {@code "METP"} magic for {@code .EntityTeleport} mailbox payloads (72 B). */
     public static final int ENTITY_TELEPORT_MAGIC = 0x5054_454D;
     /** Wire format version for {@code METP} mailbox payloads. */
@@ -8463,7 +8475,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_HIT_BLOCKED
             || id == EXT_HOOK_ID_GRINDSTONE_EVAL
             || id == EXT_HOOK_ID_MOB_GRIEF
-            || id == EXT_HOOK_ID_ENTITY_TELEPORT;
+            || id == EXT_HOOK_ID_ENTITY_TELEPORT
+            || id == EXT_HOOK_ID_PLAYER_WAKE;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -11620,6 +11633,51 @@ public final class HostCoreRuntime {
                 for (int i = 0; i < words; i++) {
                     frame.putLong(base + (long) i * 8L, saved[i]);
                 }
+            }
+        }
+    }
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .PlayerWake} extended hook
+     * ({@link #EXT_HOOK_ID_PLAYER_WAKE}, {@code MPWK}, 24 B) once when a sleeping
+     * {@code ServerPlayer} finishes {@code stopSleepInBed}. Saves and restores the 24-byte
+     * mailbox slice via 3 {@code long} locals with zero allocation, skips re-entrant native
+     * dispatches, and strips cancel bits.
+     */
+    public int dispatchPlayerWake(int playerId, int dim, int reason, long skipped) {
+        if (shutdownDone || !initialized
+            || playerId == 0
+            || (reason != WAKE_LEFT_BED && reason != WAKE_NIGHT_SKIPPED)
+            || !hasActiveExtHook(EXT_HOOK_ID_PLAYER_WAKE)) {
+            return 0;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_PLAYER_WAKE", EXT_HOOK_ACTIVE_BIT)) {
+            return 0;
+        }
+        final long normSkipped = (reason == WAKE_NIGHT_SKIPPED && skipped > 0L) ? skipped : 0L;
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_PLAYER_WAKE)) {
+                return 0;
+            }
+            final long s0 = frame.getLong(base);
+            final long s1 = frame.getLong(base + 8L);
+            final long s2 = frame.getLong(base + 16L);
+            try {
+                frame.putInt(base, PLAYER_WAKE_MAGIC);
+                frame.putShort(base + 4L, (short) PLAYER_WAKE_VERSION);
+                frame.putByte(base + 6L, (byte) reason);
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putInt(base + 8L, playerId);
+                frame.putInt(base + 12L, dim);
+                frame.putLong(base + 16L, normSkipped);
+                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PLAYER_WAKE));
+                return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
             }
         }
     }

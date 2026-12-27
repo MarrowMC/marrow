@@ -555,6 +555,9 @@ pub const HOOK_ID_ADVANCEMENT: u16 = 1039u16
 /// Extended hook identifier of `.EntityTeleport` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_ENTITY_TELEPORT`) stored in `EventContext.hook_id`.
 /// Fires on the server thread before an entity teleports (Enderman, Shulker, Ender Pearl, chorus fruit, or mod teleport when not in native dispatch). Call `Core.cancel_event()` to cancel the teleport.
 pub const HOOK_ID_ENTITY_TELEPORT: u16 = 1040u16
+/// Extended hook identifier of `.PlayerWake` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_PLAYER_WAKE`) stored in `EventContext.hook_id`.
+/// Fires on the server thread when a sleeping, non-synthetic `ServerPlayer` finishes `stopSleepInBed`; `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_PLAYER_WAKE: u16 = 1041u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16

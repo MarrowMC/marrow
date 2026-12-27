@@ -406,6 +406,29 @@ public final class Mc264PillarTPr3Test {
         checkEq(5, HostCoreRuntime.SLEEP_RESULT_NOT_SAFE, "i1348: SLEEP_RESULT_NOT_SAFE");
         checkEq(6, HostCoreRuntime.SLEEP_RESULT_OTHER, "i1348: SLEEP_RESULT_OTHER");
 
+        // #1852: .PlayerWake contract and scoped night-skip lifecycle.
+        checkEq(41, HostCoreRuntime.EXT_HOOK_ID_PLAYER_WAKE, "i1852: EXT_HOOK_ID_PLAYER_WAKE");
+        checkEq(0x4B57_504D, HostCoreRuntime.PLAYER_WAKE_MAGIC, "i1852: MPWK magic");
+        checkEq(24, HostCoreRuntime.PLAYER_WAKE_BYTES, "i1852: MPWK bytes");
+        Mc264BlockLifecycle.clearPlayerWakeScope();
+        check(!Mc264BlockLifecycle.isInNightSkipWake(), "i1852: initially not in night skip");
+        checkEq(0L, Mc264BlockLifecycle.pendingSleepSkippedTicks(), "i1852: initially skipped 0");
+        Mc264BlockLifecycle.recordPendingSleepSkipped(10_500L);
+        Mc264BlockLifecycle.onBeginWakeUpAllPlayers();
+        check(Mc264BlockLifecycle.isInNightSkipWake(), "i1852: in night skip");
+        checkEq(10_500L, Mc264BlockLifecycle.pendingSleepSkippedTicks(), "i1852: skipped 10500");
+        Mc264BlockLifecycle.onEndWakeUpAllPlayers();
+        check(!Mc264BlockLifecycle.isInNightSkipWake(), "i1852: cleared after end");
+        checkEq(0L, Mc264BlockLifecycle.pendingSleepSkippedTicks(), "i1852: skipped cleared after end");
+        Mc264BlockLifecycle.recordPendingSleepSkipped(500L);
+        Mc264BlockLifecycle.onBeginWakeUpAllPlayers();
+        Mc264BlockLifecycle.reset();
+        check(!Mc264BlockLifecycle.isInNightSkipWake() && Mc264BlockLifecycle.pendingSleepSkippedTicks() == 0L,
+            "i1852: reset clears scope");
+        Mc264BlockLifecycle.onBeforeStopSleepInBed(null);
+        Mc264BlockLifecycle.onAfterStopSleepInBed(null);
+        Mc264BlockLifecycle.handlePlayerWake(null, null, HostCoreRuntime.WAKE_LEFT_BED, 0L);
+
         for (boolean dedi : new boolean[] { false, true }) {
             boolean found = false;
             for (com.marrow.hostcore.ClassFileHooker.Hook h : Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_PLAYER, dedi)) {
