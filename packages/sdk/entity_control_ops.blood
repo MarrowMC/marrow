@@ -588,7 +588,119 @@ pub fn sim_set_entity_nbt(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: 
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn eco_should_strip_save_key(key: str, flags: u32) -> bool {
+    if (flags & ENTITY_SAVE_STRIP_UUID) != 0u32 && key == "UUID" {
+        return true
+    }
+    if (flags & ENTITY_SAVE_STRIP_POS) != 0u32
+        && (key == "Pos" || key == "Motion" || key == "Rotation" || key == "fall_distance" || key == "PortalCooldown")
+    {
+        return true
+    }
+    if (flags & ENTITY_SAVE_STRIP_PASSENGERS) != 0u32 && key == "Passengers" {
+        return true
+    }
+    if (flags & ENTITY_SAVE_STRIP_INVENTORY) != 0u32
+        && (key == "Inventory" || key == "Items" || key == "equipment" || key == "HandItems" || key == "ArmorItems")
+    {
+        return true
+    }
+    if (flags & ENTITY_SAVE_STRIP_EFFECTS) != 0u32 && (key == "active_effects" || key == "ActiveEffects") {
+        return true
+    }
+    false
+}
+
+/// Strips top-level SNBT compound keys selected by `flags` (mirroring
+/// `Mc264EntityControl.stripEntitySaveTag`), preserving original quoting/formatting of kept
+/// entries and leaving nested same-named keys untouched. Returns `.None` when no key was stripped
+/// or `raw` is not a valid top-level SNBT compound.
+priv fn eco_strip_entity_save_snbt(raw: [u8], flags: u32) -> Option<Vec<u8>> {
+    let pos: u64 = wo_skip_ws(raw, 0u64)
+    if pos >= raw.len() || raw[pos] != '{' {
+        return .None
+    }
+    pos = wo_skip_ws(raw, pos + 1u64)
+    if pos < raw.len() && raw[pos] == '}' {
+        return .None
+    }
+    let init_cap: u64 = if raw.len() < 4096u64 { raw.len() } else { 4096u64 }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(init_cap)
+    buf.push_byte('{')
+    let kept: u64 = 0u64
+    let stripped_any: bool = false
+    while pos < raw.len() {
+        let entry_start: u64 = pos
+        let .Some((key, after_key)) = wo_parse_snbt_atom(raw, pos) else {
+            return .None
+        }
+        pos = wo_skip_ws(raw, after_key)
+        if pos >= raw.len() || raw[pos] != ':' {
+            return .None
+        }
+        pos = wo_skip_ws(raw, pos + 1u64)
+        let .Some(val_end) = wo_scan_snbt_value(raw, pos, 1u32, 33u32) else {
+            return .None
+        }
+        if eco_should_strip_save_key(key, flags) {
+            stripped_any = true
+        } else {
+            if kept > 0u64 {
+                buf.push_byte(',')
+            }
+            buf.push_bytes(raw[entry_start..val_end])
+            kept += 1u64
+        }
+        pos = wo_skip_ws(raw, val_end)
+        if pos >= raw.len() {
+            return .None
+        }
+        if raw[pos] == '}' {
+            if wo_skip_ws(raw, pos + 1u64) != raw.len() {
+                return .None
+            }
+            if !stripped_any {
+                return .None
+            }
+            buf.push_byte('}')
+            return .Some(std.bytes.Bytes.into_vec(move buf))
+        }
+        if raw[pos] != ',' {
+            return .None
+        }
+        pos = wo_skip_ws(raw, pos + 1u64)
+        if pos < raw.len() && raw[pos] == '}' {
+            if wo_skip_ws(raw, pos + 1u64) != raw.len() {
+                return .None
+            }
+            if !stripped_any {
+                return .None
+            }
+            buf.push_byte('}')
+            return .Some(std.bytes.Bytes.into_vec(move buf))
+        }
+    }
+    .None
+}
+
+priv fn eco_copy_save_nbt_out(src: [u8], mut out: [u8]) -> i64 {
+    if src.len() > ENTITY_SAVE_SNBT_MAX_BYTES {
+        return -1i64
+    }
+    let n: u64 = if src.len() < out.len() { src.len() } else { out.len() }
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = src[i]
+        i += 1u64
+    }
+    src.len().to_i64()
+}
+
 /// Locked `SimHost` implementation of `WorldRead.entity_save_nbt`.
+///
+/// Applies `ENTITY_SAVE_STRIP_*` to top-level SNBT compound keys (matching
+/// `Mc264EntityControl.stripEntitySaveTag`) before checking `ENTITY_SAVE_SNBT_MAX_BYTES`.
 pub fn sim_entity_save_nbt_locked(st: SimState, entity: ai.EntityId, flags: u32, mut out: [u8]) -> i64 {
     if !entity_save_nbt_args_ok(entity, flags) {
         return -1i64
@@ -599,16 +711,13 @@ pub fn sim_entity_save_nbt_locked(st: SimState, entity: ai.EntityId, flags: u32,
         return -1i64
     }
     let raw: [u8] = s
-    if raw.len() > ENTITY_SAVE_SNBT_MAX_BYTES {
-        return -1i64
+    if flags == 0u32 {
+        return eco_copy_save_nbt_out(raw, mut out)
     }
-    let n: u64 = if raw.len() < out.len() { raw.len() } else { out.len() }
-    let i: u64 = 0u64
-    while i < n {
-        out[i] = raw[i]
-        i += 1u64
+    match eco_strip_entity_save_snbt(raw, flags) {
+        .Some(stripped) => eco_copy_save_nbt_out(stripped.view_of(), mut out),
+        .None => eco_copy_save_nbt_out(raw, mut out),
     }
-    raw.len().to_i64()
 }
 
 priv fn eco_is_forbidden_merge_key(k: str) -> bool {

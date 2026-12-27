@@ -942,3 +942,91 @@ test "issue_1718_data_effect_info_sim_and_codec" {
         assert Data.effect_info(h_heal) is .None
     }
 }
+
+test "issue_1764_sim_entity_save_nbt_applies_strip_flags_before_size_cap" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let stand: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 77u64 }
+    let full: str = "{id:\"minecraft:armor_stand\",UUID:[I;1,2,3,4],Pos:[0d,64d,0d],Motion:[0d,0d,0d],Rotation:[0f,0f],fall_distance:1.5d,PortalCooldown:10,Passengers:[{id:\"minecraft:pig\",UUID:[I;9,9,9,9],equipment:{head:\"keep_nested\"}}],Inventory:[{id:\"minecraft:stick\"}],Items:[{id:\"minecraft:dirt\"}],equipment:{head:{id:\"minecraft:iron_helmet\"}},HandItems:[{},{}],ArmorItems:[{},{},{},{}],active_effects:[{id:\"minecraft:speed\"}],ActiveEffects:[{Id:1b}],Color:14b}"
+    sim_set_entity_nbt(s, stand, full)
+
+    provide { SimHost(s) } {
+        let buf: [u8; 1024] = [0u8; 1024]
+        let probe: [u8; 0] = []
+
+        // 1. flags == 0 returns stored SNBT verbatim.
+        let n0: i64 = WorldRead.entity_save_nbt(stand, 0u32, mut buf)
+        assert n0 == full.len().to_i64()
+        assert std.bytes.eq(buf[0u64..n0.to_u64()], full)
+
+        // 2. All 5 flags together strip all 14 top-level keys, keeping id and Color.
+        let n_all: i64 = WorldRead.entity_save_nbt(stand, ENTITY_SAVE_FLAGS_MASK, mut buf)
+        let want_all: str = "{id:\"minecraft:armor_stand\",Color:14b}"
+        assert n_all == want_all.len().to_i64()
+        assert std.bytes.eq(buf[0u64..n_all.to_u64()], want_all)
+        assert WorldRead.entity_save_nbt(stand, ENTITY_SAVE_FLAGS_MASK, mut probe) == n_all
+
+        // 3. Individual flags strip only their own top-level keys and keep nested same-named keys!
+        let n_ui: i64 = WorldRead.entity_save_nbt(stand, ENTITY_SAVE_STRIP_UUID | ENTITY_SAVE_STRIP_INVENTORY, mut buf)
+        assert n_ui > 0i64
+        let s_ui: str = std.text.from_utf8_lossy(buf[0u64..n_ui.to_u64()])
+        assert !s_ui.contains("UUID:[I;1,2,3,4]")
+        assert !s_ui.contains("Inventory:") && !s_ui.contains("Items:") && !s_ui.contains("HandItems:") && !s_ui.contains("ArmorItems:")
+        assert !s_ui.contains("iron_helmet")
+        // Nested UUID and equipment inside Passengers remain untouched!
+        assert s_ui.contains("UUID:[I;9,9,9,9]") && s_ui.contains("equipment:{head:\"keep_nested\"}")
+        // Unselected top-level keys remain.
+        assert s_ui.contains("Pos:[0d,64d,0d]") && s_ui.contains("active_effects:") && s_ui.contains("ActiveEffects:")
+
+        let n_pos: i64 = WorldRead.entity_save_nbt(stand, ENTITY_SAVE_STRIP_POS, mut buf)
+        let s_pos: str = std.text.from_utf8_lossy(buf[0u64..n_pos.to_u64()])
+        assert !s_pos.contains("Pos:") && !s_pos.contains("Motion:") && !s_pos.contains("Rotation:")
+            && !s_pos.contains("fall_distance:") && !s_pos.contains("PortalCooldown:")
+        assert s_pos.contains("UUID:[I;1,2,3,4]") && s_pos.contains("Passengers:")
+
+        let n_pax: i64 = WorldRead.entity_save_nbt(stand, ENTITY_SAVE_STRIP_PASSENGERS, mut buf)
+        let s_pax: str = std.text.from_utf8_lossy(buf[0u64..n_pax.to_u64()])
+        assert !s_pax.contains("Passengers:") && s_pax.contains("UUID:[I;1,2,3,4]")
+
+        let n_eff: i64 = WorldRead.entity_save_nbt(stand, ENTITY_SAVE_STRIP_EFFECTS, mut buf)
+        let s_eff: str = std.text.from_utf8_lossy(buf[0u64..n_eff.to_u64()])
+        assert !s_eff.contains("active_effects:") && !s_eff.contains("ActiveEffects:") && s_eff.contains("Color:14b")
+
+        // 4. Single-quoted, double-quoted, escaped quotes/braces inside strings, whitespace, and trailing comma.
+        let tricky: str = " { \"UUID\" : [I;1,2,3,4] , 'equipment' : {note:\"a\\\"b},[c]\",k:'x\\'y}'} , \"mod:keep\" : \"ok},\\\"\" , } "
+        sim_set_entity_nbt(s, stand, tricky)
+        let n_tr: i64 = WorldRead.entity_save_nbt(stand, ENTITY_SAVE_STRIP_UUID | ENTITY_SAVE_STRIP_INVENTORY, mut buf)
+        let want_tr: str = "{\"mod:keep\" : \"ok},\\\"\"}"
+        assert n_tr == want_tr.len().to_i64()
+        assert std.bytes.eq(buf[0u64..n_tr.to_u64()], want_tr)
+
+        // Stripping every key yields "{}".
+        sim_set_entity_nbt(s, stand, "{UUID:[I;1,2,3,4]}")
+        let n_empty: i64 = WorldRead.entity_save_nbt(stand, ENTITY_SAVE_STRIP_UUID, mut buf)
+        assert n_empty == 2i64 && std.bytes.eq(buf[0u64..2u64], "{}")
+
+        // 5. > 65,536 B input that fits after stripping succeeds; still > 65,536 B returns -1.
+        let big: std.bytes.Bytes = std.bytes.Bytes.with_capacity(70_100u64)
+        big.push_str("{id:\"minecraft:armor_stand\",equipment:{pad:\"")
+        let pi: u64 = 0u64
+        while pi < 70_000u64 {
+            big.push_byte('x')
+            pi += 1u64
+        }
+        big.push_str("\"},ShowArms:1b}")
+        let big_s: str = std.text.from_utf8_lossy(big.view_of())
+        assert big_s.len() > ENTITY_SAVE_SNBT_MAX_BYTES
+        sim_set_entity_nbt(s, stand, big_s)
+
+        assert WorldRead.entity_save_nbt(stand, 0u32, mut buf) == -1i64
+        assert WorldRead.entity_save_nbt(stand, ENTITY_SAVE_STRIP_UUID, mut buf) == -1i64
+        let n_fit: i64 = WorldRead.entity_save_nbt(stand, ENTITY_SAVE_STRIP_INVENTORY, mut buf)
+        let want_fit: str = "{id:\"minecraft:armor_stand\",ShowArms:1b}"
+        assert n_fit == want_fit.len().to_i64()
+        assert std.bytes.eq(buf[0u64..n_fit.to_u64()], want_fit)
+        // Truncated out buffer still returns full stripped length and copies out.len() bytes.
+        let tiny: [u8; 8] = [0u8; 8]
+        assert WorldRead.entity_save_nbt(stand, ENTITY_SAVE_STRIP_INVENTORY, mut tiny) == n_fit
+        assert std.bytes.eq(tiny, "{id:\"min")
+    }
+    sim_close(move s)
+}
