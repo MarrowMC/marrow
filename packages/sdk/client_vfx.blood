@@ -1002,6 +1002,10 @@ pub struct SimClientVfxState {
     pub hurt_tilts: Vec<SimHurtTilt>
     /// Composed `(scale, directional)` hurt-camera tilt override (`(1.0, true)` when unset).
     pub hurt_tilt: (f32, bool)
+    /// Active per-mod-slot first-person fire-overlay overrides.
+    pub fire_overlays: Vec<SimFireOverlay>
+    /// Composed `(offset_y, alpha)` fire-overlay override (`(0.0, 1.0)` when unset).
+    pub fire_overlay: (f32, f32)
     /// Whether simulated F3+B entity hitboxes are currently enabled (`sim_set_entity_hitboxes_shown`).
     pub entity_hitboxes_shown: bool
     /// Mod slots currently requesting `Gpu.entity_hitboxes(true)` replacement.
@@ -1059,6 +1063,8 @@ pub fn sim_client_vfx_state_new() -> SimClientVfxState {
         sky_override: (SKY_OVERRIDE_TIME_INHERIT, SKY_OVERRIDE_WEATHER_INHERIT, SKY_OVERRIDE_WEATHER_INHERIT),
         hurt_tilts: Vec.new<SimHurtTilt>(),
         hurt_tilt: (HURT_TILT_DEFAULT_SCALE, true),
+        fire_overlays: Vec.new<SimFireOverlay>(),
+        fire_overlay: (FIRE_OVERLAY_DEFAULT_OFFSET_Y, FIRE_OVERLAY_DEFAULT_ALPHA),
         entity_hitboxes_shown: false,
         entity_hitboxes_replace_slots: Vec.new<u32>(),
         entity_hitboxes_replaced: false,

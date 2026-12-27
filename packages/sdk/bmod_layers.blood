@@ -5641,6 +5641,12 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_HURT_TILT, req)
     }
+    fn set_fire_overlay(offset_y: f32, alpha: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_fire_overlay_req(mut req, offset_y, alpha) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_FIRE_OVERLAY, req)
+    }
     fn entity_hitboxes(replace: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
             return false

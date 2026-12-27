@@ -4141,6 +4141,24 @@ pub shareable service Gpu {
     /// server hooks, dedicated servers, and remote server-pushed mods for accessibility and
     /// motion-sickness safety).
     fn set_hurt_tilt(scale: f32, directional: bool) -> bool
+    /// Sets or clears the calling mod slot's first-person fire-overlay override
+    /// (`ScreenEffectRenderer.submitFire`).
+    ///
+    /// - `offset_y` (`-2.0..=2.0`, `FIRE_OVERLAY_MIN_OFFSET_Y..=FIRE_OVERLAY_MAX_OFFSET_Y`): shifts
+    ///   both flame quads vertically in first-person view space from vanilla's `-0.3` baseline
+    ///   (`y = -0.3 - offset_y`). **Positive** values move the flames **down** (for example `0.3`
+    ///   lowers them by `0.3` units); negative values move them up.
+    /// - `alpha` (`0.0..=1.0`): multiplies vanilla's `0xE5` (`229/255`) fire-overlay vertex alpha.
+    ///   `0.0` (or any value rounding to `0` alpha) skips submitting the fire overlay cleanly.
+    ///
+    /// Rejects non-finite or out-of-range values with `false` without changing the slot's prior
+    /// entry. Pass `(0.0, 1.0)` to clear only the calling mod slot's entry. Across multiple active
+    /// mod slots, the **largest** `offset_y` (most-downward / lowest flames) and **smallest**
+    /// `alpha` (most faded) win. Retained across same-session dimension swaps; cleared on mod
+    /// disable, reload, unload, quarantine, pack swap, disconnect, client close, and shutdown.
+    /// Client-only and `.Init`-safe (requires `.Render`; denied with `SVC_ERR_DENIED` on server
+    /// hooks, dedicated servers, and remote server-pushed mods).
+    fn set_fire_overlay(offset_y: f32, alpha: f32) -> bool
     /// Returns `true` when Minecraft's F3+B entity hitboxes (`DebugScreenEntries.ENTITY_HITBOXES`)
     /// are currently enabled in the active client level, and sets whether the calling mod slot
     /// suppresses vanilla's `EntityHitboxDebugRenderer` so the mod can draw its own hitboxes.

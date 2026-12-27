@@ -1027,6 +1027,63 @@ public final class Mc264CameraOpsTest {
         return req;
     }
 
+    private static byte[] fireOverlayReq(int slot, float offsetY, float alpha) {
+        byte[] b = new byte[com.marrow.hostcore.ClientVfxCodec.SET_FIRE_OVERLAY_SYNC_BYTES];
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(b, 0, slot);
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(b, 4, Float.floatToRawIntBits(offsetY));
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(b, 8, Float.floatToRawIntBits(alpha));
+        return b;
+    }
+
+    private static void testFireOverlayOverride() {
+        Mc264CameraOps.resetFireOverlay();
+        try {
+            check(!Mc264CameraOps.isFireOverlayActive(), "fire overlay initially inactive");
+            check(!Mc264CameraOps.onSubmitFire(null, null, null), "idle onSubmitFire fast path returns false");
+            check(Mc264CameraOps.fireOverlayArgb(1.0f) == 0xE5FF_FFFF, "alpha 1.0 matches vanilla 0xE5FFFFFF");
+            check(Mc264CameraOps.fireOverlayArgb(0.0f) == 0, "alpha 0.0 -> 0");
+            check((Mc264CameraOps.fireOverlayArgb(0.5f) >>> 24) == Math.round(0xE5 * 0.5f), "alpha 0.5 scales 0xE5");
+
+            byte[] out = new byte[1];
+            check(Mc264CameraOps.syncSetFireOverlay(null, new byte[11], 11, out, 1) == -1, "fo reject short");
+            check(Mc264CameraOps.syncSetFireOverlay(null, new byte[13], 13, out, 1) == -1, "fo reject long");
+            check(Mc264CameraOps.syncSetFireOverlay(null, fireOverlayReq(0, 0.2f, 0.5f), 12, out, 0) == -1, "fo reject 0 outCap");
+            check(Mc264CameraOps.syncSetFireOverlay(null, fireOverlayReq(-1, 0.2f, 0.5f), 12, out, 1) == 1 && out[0] == 0, "fo reject neg slot");
+            check(Mc264CameraOps.syncSetFireOverlay(null, fireOverlayReq(1024, 0.2f, 0.5f), 12, out, 1) == 1 && out[0] == 0, "fo reject slot 1024");
+            check(Mc264CameraOps.syncSetFireOverlay(null, fireOverlayReq(0, Float.NaN, 1.0f), 12, out, 1) == 1 && out[0] == 0, "fo reject NaN oy");
+            check(Mc264CameraOps.syncSetFireOverlay(null, fireOverlayReq(0, 0.0f, Float.POSITIVE_INFINITY), 12, out, 1) == 1 && out[0] == 0, "fo reject Inf alpha");
+            check(Mc264CameraOps.syncSetFireOverlay(null, fireOverlayReq(0, -2.01f, 1.0f), 12, out, 1) == 1 && out[0] == 0, "fo reject oy < -2");
+            check(Mc264CameraOps.syncSetFireOverlay(null, fireOverlayReq(0, 2.01f, 1.0f), 12, out, 1) == 1 && out[0] == 0, "fo reject oy > 2");
+            check(Mc264CameraOps.syncSetFireOverlay(null, fireOverlayReq(0, 0.0f, -0.01f), 12, out, 1) == 1 && out[0] == 0, "fo reject alpha < 0");
+            check(Mc264CameraOps.syncSetFireOverlay(null, fireOverlayReq(0, 0.0f, 1.01f), 12, out, 1) == 1 && out[0] == 0, "fo reject alpha > 1");
+
+            // Multi-slot combine: max offsetY (most downward), min alpha (most faded).
+            check(Mc264CameraOps.syncSetFireOverlay(null, fireOverlayReq(1, 0.3f, 0.8f), 12, out, 1) == 1 && out[0] == 1, "fo slot 1");
+            check(Mc264CameraOps.setFireOverlay(2, 0.1f, 0.4f), "fo slot 2");
+            check(Mc264CameraOps.isFireOverlayActive(), "fo active");
+            checkNear(Mc264CameraOps.activeFireOverlayOffsetY(), 0.3f, 0.0f, "fo max offsetY");
+            checkNear(Mc264CameraOps.activeFireOverlayAlpha(), 0.4f, 0.0f, "fo min alpha");
+
+            // Invalid call does not wipe prior entry.
+            check(!Mc264CameraOps.setFireOverlay(1, 5.0f, 0.5f), "fo invalid rejected");
+            checkNear(Mc264CameraOps.activeFireOverlayOffsetY(), 0.3f, 0.0f, "fo keeps slot 1");
+
+            // alpha == 0.0 skips drawing cleanly (returns true even with null collector).
+            check(Mc264CameraOps.setFireOverlay(3, 0.0f, 0.0f), "fo slot 3 hide");
+            check(Mc264CameraOps.onSubmitFire(null, null, null), "fo alpha 0 vetoes submitFire");
+
+            // Retained across onWorldSwap, cleared per-slot via clearSlot and fully via reset.
+            Mc264ClientParticles.clearSlot(3);
+            checkNear(Mc264CameraOps.activeFireOverlayAlpha(), 0.4f, 0.0f, "fo clearSlot(3)");
+            check(Mc264CameraOps.setFireOverlay(2, -0.0f, 1.0f), "fo (-0, 1) clears slot 2");
+            checkNear(Mc264CameraOps.activeFireOverlayAlpha(), 0.8f, 0.0f, "fo slot 1 remains");
+            Mc264ClientParticles.reset();
+            check(!Mc264CameraOps.isFireOverlayActive(), "fo reset clears all");
+        } finally {
+            Mc264CameraOps.resetFireOverlay();
+        }
+    }
+
     private static void testHurtTiltOverrideAndRotation() {
         Mc264CameraOps.resetHurtTilt();
         try {
@@ -1123,6 +1180,7 @@ public final class Mc264CameraOpsTest {
     public static void main(String[] args) {
         testCodecs();
         testHurtTiltOverrideAndRotation();
+        testFireOverlayOverride();
         testProjectionAndCullFov();
         testSmoothCameraSaveRestoreAndSink();
         testEntityPoseCodecTableAndModels();

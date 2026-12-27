@@ -17841,7 +17841,7 @@ public final class HostCoreRuntimeTest {
         checkEq(426, ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS, "i1070: SYNC_OP_ENTITY_AGE_TICKS == 426");
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "i1070: SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES == 427");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1070: ENTITY_HIDDEN_MAX_PER_SLOT == 256");
-        check(!ClientVfxCodec.isClientSyncOp(447) && !ClientVfxCodec.isCommonSyncOp(447), "i1070: 447 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(448) && !ClientVfxCodec.isCommonSyncOp(448), "i1070: 447 unassigned");
         checkEq(177, HostCallCodec.HC_BLOCK_LID_SET, "i1095: HC_BLOCK_LID_SET == 177");
         checkEq(17, HostCallCodec.BLOCK_LID_SET_REQ_WIRE_BYTES, "i1095: BLOCK_LID_SET_REQ_WIRE_BYTES == 17");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LID_SET), "i1095: HC_BLOCK_LID_SET in range");
@@ -18215,7 +18215,7 @@ public final class HostCoreRuntimeTest {
         checkEq(425, ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS, "i1078: SYNC_OP_CLIENT_SOUND_EVENTS == 425");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 is client sync op");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 not common sync op");
-        check(!ClientVfxCodec.isClientSyncOp(447), "i1078: 447 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(448), "i1078: 447 unassigned");
         byte[] sndRec = new byte[ClientVfxCodec.CLIENT_SND_EVENT_BYTES];
         java.util.Arrays.fill(sndRec, (byte) 0x7F);
         long shieldHash = Xxh64.hash("minecraft:item.shield.break");
@@ -18872,7 +18872,7 @@ public final class HostCoreRuntimeTest {
         checkEq(512, ClientVfxCodec.ANIMATED_BLOCK_WATCH_MAX_GLOBAL, "i1599: max global 512");
         checkEq(256, ClientVfxCodec.ANIMATED_BLOCK_MAX_PER_TICK, "i1599: max per tick 256");
         checkEq(16, ClientVfxCodec.ANIMATED_BLOCK_BYTES, "i1599: entry bytes 16");
-        check(!ClientVfxCodec.isClientSyncOp(447) && !ClientVfxCodec.isCommonSyncOp(447), "i1599: 447 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(448) && !ClientVfxCodec.isCommonSyncOp(448), "i1599: 447 unassigned");
         checkEq(4, ClientVfxCodec.FILTER_SCOPE_EXPLOSION, "i1493: FILTER_SCOPE_EXPLOSION == 4");
         checkEq(7, ClientVfxCodec.FILTER_SCOPE_MASK, "i1493: FILTER_SCOPE_MASK == 7");
         checkEq(64, ClientVfxCodec.CLIENT_EXPLOSION_RING_CAP, "i1493: ring cap 64");
@@ -20401,6 +20401,15 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6661D7CBA44F79EEL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1640: prior 910-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 264, "i1640: at least 264 compatible ABI v4 hashes");
+        checkEq(447, ClientVfxCodec.SYNC_OP_SET_FIRE_OVERLAY, "i1634: SYNC_OP_SET_FIRE_OVERLAY == 447");
+        check(ClientVfxCodec.isClientSyncOp(447) && !ClientVfxCodec.isCommonSyncOp(447), "i1634: client-only 447");
+        checkEq(12, ClientVfxCodec.SET_FIRE_OVERLAY_SYNC_BYTES, "i1634: sync bytes == 12");
+        check(ClientVfxCodec.isValidFireOverlay(-2.0f, 0.0f) && ClientVfxCodec.isValidFireOverlay(2.0f, 1.0f) && !ClientVfxCodec.isValidFireOverlay(Float.NaN, 1.0f), "i1634: bounds");
+        check(!ClientVfxCodec.isClientSyncOp(448) && !ClientVfxCodec.isCommonSyncOp(448), "i1634: 448 unassigned");
+        check(VersionPolicy.checkClotCompat("prev-911.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xA44720AA6992656BL, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1634: prior 911-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 265, "i1634: at least 265 compatible ABI v4 hashes");
         checkEq(926, ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE, "i1640: SYNC_OP_MAP_CREATE_IMAGE == 926");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE), "i1640: 926 in range");
         checkEq(128, ServerPolicyCodec.MAP_IMAGE_SIDE, "i1640: side == 128");

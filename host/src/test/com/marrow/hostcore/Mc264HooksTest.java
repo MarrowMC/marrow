@@ -10115,13 +10115,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 309,
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 310,
             "expected 308 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 310,
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 311,
             "expected 310 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 311, "expected 310 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 312, "expected 310 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -10311,6 +10311,10 @@ public final class Mc264HooksTest {
             "base client targets PictureInPictureRenderer");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PICTURE_IN_PICTURE_RENDERER, true),
             "dedicated server skips PictureInPictureRenderer");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREEN_EFFECT_RENDERER, false, false, false),
+            "base client targets ScreenEffectRenderer");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREEN_EFFECT_RENDERER, true),
+            "dedicated server skips ScreenEffectRenderer");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENTITY_HITBOX_DEBUG_RENDERER, false, false, false),
             "base client targets EntityHitboxDebugRenderer");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENTITY_HITBOX_DEBUG_RENDERER, true),
@@ -14719,6 +14723,14 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 BeaconScreen.init redirects List.get and lays out buttons: " + bsInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 BeaconScreen");
+                    } else if (Mc264Hooks.CLS_SCREEN_EFFECT_RENDERER.equals(internal)) {
+                        check(invokesBefore(patched, "submitFire",
+                                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;)V",
+                                Mc264Hooks.CAMERA_OPS + ".onSubmitFire",
+                                "net/minecraft/client/renderer/rendertype/RenderTypes.fireScreenEffect"),
+                            "patched 26.4.1 ScreenEffectRenderer.submitFire calls onSubmitFire at HEAD");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 ScreenEffectRenderer");
                     } else if (Mc264Hooks.CLS_ENTITY_HITBOX_DEBUG_RENDERER.equals(internal)) {
                         Set<String> hbInv = methodInvokes(patched, "emitGizmos",
                             "(DDDLnet/minecraft/util/debug/DebugValueAccess;Lnet/minecraft/client/renderer/culling/Frustum;F)V");

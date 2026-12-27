@@ -368,6 +368,7 @@ public final class Mc264CameraOps {
     public void reset(Minecraft mc, HostCoreRuntime runtime) {
         Mc264DetachedCamera.reset(mc);
         resetHurtTilt();
+        resetFireOverlay();
         this.smoothMode = LodBridgeCodec.SMOOTH_CAMERA_INHERIT;
         this.handHidden = false;
         this.blockOutlineHidden = false;
@@ -548,5 +549,201 @@ public final class Mc264CameraOps {
             hurtTiltDirectional = last.getValue().directional();
             hurtTiltActive = true;
         }
+    }
+
+    // ---- Per-mod-slot first-person fire overlay (Gpu.set_fire_overlay, SYNC_OP_SET_FIRE_OVERLAY = 446) ----
+
+    /** Vanilla {@code ScreenEffectRenderer.buildFireQuad} base alpha byte ({@code 0xE5} from {@code 0xE5FFFFFF = -436207617}). */
+    static final int VANILLA_FIRE_BASE_ALPHA = 0xE5;
+    private static final float VANILLA_FIRE_X = 0.24f;
+    private static final float VANILLA_FIRE_Y = -0.3f;
+    private static final float VANILLA_FIRE_YAW_RAD = 0.17453292f;
+
+    private record FireOverlayEntry(float offsetY, float alpha) {}
+
+    private static final Object FIRE_OVERLAY_LOCK = new Object();
+    private static final java.util.HashMap<Integer, FireOverlayEntry> FIRE_OVERLAY_BY_SLOT =
+        new java.util.HashMap<>();
+    private static volatile float fireOverlayOffsetY;
+    private static volatile float fireOverlayAlpha = 1.0f;
+    private static volatile boolean fireOverlayActive;
+
+    /** Returns {@code true} when at least one mod slot holds an active fire-overlay override. */
+    static boolean isFireOverlayActive() {
+        return fireOverlayActive;
+    }
+
+    /** Returns the composed downward vertical offset ({@code 0.0f} when inactive). */
+    static float activeFireOverlayOffsetY() {
+        return fireOverlayActive ? fireOverlayOffsetY : 0.0f;
+    }
+
+    /** Returns the composed alpha multiplier ({@code 1.0f} when inactive). */
+    static float activeFireOverlayAlpha() {
+        return fireOverlayActive ? fireOverlayAlpha : 1.0f;
+    }
+
+    /** Computes the packed {@code 0xAARRGGBB} vertex color for {@code alpha} in {@code 0..=1} (1.0 -> {@code 0xE5FFFFFF}). */
+    static int fireOverlayArgb(float alpha) {
+        if (!(alpha > 0.0f)) {
+            return 0;
+        }
+        int a = Math.clamp(Math.round(VANILLA_FIRE_BASE_ALPHA * alpha), 0, 255);
+        return a == 0 ? 0 : (a << 24) | 0x00FF_FFFF;
+    }
+
+    /**
+     * {@code HEAD_VETO} on {@code ScreenEffectRenderer.submitFire(PoseStack, SubmitNodeCollector, TextureAtlasSprite)}.
+     * Single {@code volatile boolean} fast path when idle. When active, skips drawing if the
+     * effective alpha rounds to {@code 0}; otherwise submits vanilla's two {@code fireScreenEffect}
+     * quads with {@code y = -0.3f - offsetY} and scaled {@code 0xE5} alpha captured as immutable
+     * primitives (safe for deferred {@code SubmitNodeCollector} flushing).
+     */
+    public static boolean onSubmitFire(
+        com.mojang.blaze3d.vertex.PoseStack poseStack,
+        net.minecraft.client.renderer.SubmitNodeCollector nodeCollector,
+        net.minecraft.client.renderer.texture.TextureAtlasSprite sprite
+    ) {
+        if (!fireOverlayActive) {
+            return false;
+        }
+        final float offsetY = fireOverlayOffsetY;
+        final int argb = fireOverlayArgb(fireOverlayAlpha);
+        if (argb == 0) {
+            return true;
+        }
+        if (poseStack == null || nodeCollector == null || sprite == null) {
+            return false;
+        }
+        final float u0 = sprite.getU0();
+        final float v0 = sprite.getV0();
+        final float u1 = sprite.getU1();
+        final float v1 = sprite.getV1();
+        nodeCollector.submitCustomGeometry(
+            poseStack,
+            net.minecraft.client.renderer.rendertype.RenderTypes.fireScreenEffect(sprite.atlasLocation()),
+            (pose, vc) -> emitFireQuads(pose.pose(), vc, u0, v0, u1, v1, offsetY, argb)
+        );
+        return true;
+    }
+
+    /** Emits vanilla's two angled first-person fire quads shifted down by {@code offsetY} with {@code argb}. */
+    static void emitFireQuads(
+        org.joml.Matrix4fc basePose,
+        com.mojang.blaze3d.vertex.VertexConsumer vc,
+        float u0,
+        float v0,
+        float u1,
+        float v1,
+        float offsetY,
+        int argb
+    ) {
+        org.joml.Matrix4f mat = new org.joml.Matrix4f();
+        float y = VANILLA_FIRE_Y - offsetY;
+        mat.set(basePose).translate(VANILLA_FIRE_X, y, 0.0f).rotateY(-VANILLA_FIRE_YAW_RAD);
+        emitSingleFireQuad(mat, vc, u0, v0, u1, v1, argb);
+        mat.set(basePose).translate(-VANILLA_FIRE_X, y, 0.0f).rotateY(VANILLA_FIRE_YAW_RAD);
+        emitSingleFireQuad(mat, vc, u0, v0, u1, v1, argb);
+    }
+
+    private static void emitSingleFireQuad(
+        org.joml.Matrix4f mat,
+        com.mojang.blaze3d.vertex.VertexConsumer vc,
+        float u0,
+        float v0,
+        float u1,
+        float v1,
+        int argb
+    ) {
+        vc.addVertex(mat, -0.5f, -0.5f, -0.5f).setUv(u1, v1).setColor(argb);
+        vc.addVertex(mat, 0.5f, -0.5f, -0.5f).setUv(u0, v1).setColor(argb);
+        vc.addVertex(mat, 0.5f, 0.5f, -0.5f).setUv(u0, v0).setColor(argb);
+        vc.addVertex(mat, -0.5f, 0.5f, -0.5f).setUv(u1, v0).setColor(argb);
+    }
+
+    /** Handles {@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_SET_FIRE_OVERLAY} (12-byte LE request, 1-byte bool reply). */
+    static int syncSetFireOverlay(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != com.marrow.hostcore.ClientVfxCodec.SET_FIRE_OVERLAY_SYNC_BYTES
+            || in.length < com.marrow.hostcore.ClientVfxCodec.SET_FIRE_OVERLAY_SYNC_BYTES
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int slot = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+        float offsetY = Float.intBitsToFloat(com.marrow.hostcore.PlayerOpsCodec.le32(in, 4));
+        float alpha = Float.intBitsToFloat(com.marrow.hostcore.PlayerOpsCodec.le32(in, 8));
+        out[0] = (byte) (setFireOverlay(slot, offsetY, alpha) ? 1 : 0);
+        return 1;
+    }
+
+    /**
+     * Sets or clears one mod slot's fire-overlay override. {@code (0.0f, 1.0f)} clears {@code slot}.
+     * Across active slots, the largest {@code offsetY} (lowest flames) and smallest {@code alpha}
+     * (most faded) win.
+     */
+    static boolean setFireOverlay(int slot, float offsetY, float alpha) {
+        if (slot < 0 || slot >= com.marrow.hostcore.ClientVfxCodec.HURT_TILT_MAX_MOD_SLOTS
+            || !com.marrow.hostcore.ClientVfxCodec.isValidFireOverlay(offsetY, alpha)) {
+            return false;
+        }
+        float oy = offsetY == 0.0f ? 0.0f : offsetY;
+        float al = alpha == 0.0f ? 0.0f : alpha;
+        Integer key = Integer.valueOf(slot);
+        synchronized (FIRE_OVERLAY_LOCK) {
+            if (oy == 0.0f && al == 1.0f) {
+                if (FIRE_OVERLAY_BY_SLOT.remove(key) != null) {
+                    recomputeFireOverlayLocked();
+                }
+            } else {
+                FIRE_OVERLAY_BY_SLOT.put(key, new FireOverlayEntry(oy, al));
+                recomputeFireOverlayLocked();
+            }
+        }
+        return true;
+    }
+
+    static void clearFireOverlaySlot(int slot) {
+        if (!fireOverlayActive || slot < 0
+            || slot >= com.marrow.hostcore.ClientVfxCodec.HURT_TILT_MAX_MOD_SLOTS) {
+            return;
+        }
+        synchronized (FIRE_OVERLAY_LOCK) {
+            if (FIRE_OVERLAY_BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                recomputeFireOverlayLocked();
+            }
+        }
+    }
+
+    static void resetFireOverlay() {
+        if (!fireOverlayActive) {
+            return;
+        }
+        synchronized (FIRE_OVERLAY_LOCK) {
+            FIRE_OVERLAY_BY_SLOT.clear();
+            fireOverlayOffsetY = 0.0f;
+            fireOverlayAlpha = 1.0f;
+            fireOverlayActive = false;
+        }
+    }
+
+    private static void recomputeFireOverlayLocked() {
+        if (FIRE_OVERLAY_BY_SLOT.isEmpty()) {
+            fireOverlayOffsetY = 0.0f;
+            fireOverlayAlpha = 1.0f;
+            fireOverlayActive = false;
+            return;
+        }
+        float bestOy = Float.NEGATIVE_INFINITY;
+        float bestAl = Float.POSITIVE_INFINITY;
+        for (FireOverlayEntry e : FIRE_OVERLAY_BY_SLOT.values()) {
+            if (e.offsetY() > bestOy) bestOy = e.offsetY();
+            if (e.alpha() < bestAl) bestAl = e.alpha();
+        }
+        fireOverlayOffsetY = bestOy;
+        fireOverlayAlpha = bestAl;
+        fireOverlayActive = true;
     }
 }

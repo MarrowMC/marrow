@@ -280,6 +280,8 @@ public final class Mc264Hooks {
         "net/minecraft/client/gui/components/debug/DebugScreenEntryList";
     public static final String CLS_ENTITY_HITBOX_DEBUG_RENDERER =
         "net/minecraft/client/renderer/debug/EntityHitboxDebugRenderer";
+    public static final String CLS_SCREEN_EFFECT_RENDERER =
+        "net/minecraft/client/renderer/ScreenEffectRenderer";
     public static final String CLS_DEBUG_SCREEN_OVERLAY =
         "net/minecraft/client/gui/components/DebugScreenOverlay";
     public static final String CLS_DEBUG_COLUMN =
@@ -5083,6 +5085,14 @@ public final class Mc264Hooks {
             Hook.head("rebuildCurrentList", "()V",
                 DEBUG_SCREEN, "onBeforeRebuildEntryList", "(Ljava/util/Map;)V",
                 Arg.field(CLS_DEBUG_SCREEN_ENTRY_LIST, "allStatuses", "Ljava/util/Map;"))
+        )),
+        Map.entry(CLS_SCREEN_EFFECT_RENDERER, List.of(
+            Hook.headVeto(
+                "submitFire",
+                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;)V",
+                CAMERA_OPS, "onSubmitFire",
+                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;)Z",
+                Arg.aload(0), Arg.aload(1), Arg.aload(2))
         )),
         Map.entry(CLS_ENTITY_HITBOX_DEBUG_RENDERER, List.of(
             Hook.headVeto(

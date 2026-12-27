@@ -140,6 +140,21 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_ANIMATED_BLOCKS = 445;
     /** Set or clear one mod slot's short client-side suffix appended behind an entity's visible name tag ({@code Gpu.entity_name_tag_set_suffix}). */
     public static final int SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX = 446;
+    /** Set or clear one mod slot's first-person fire-overlay override ({@code Gpu.set_fire_overlay}). */
+    public static final int SYNC_OP_SET_FIRE_OVERLAY = 447;
+    /** Fixed byte size of a {@link #SYNC_OP_SET_FIRE_OVERLAY} request ({@code slot: u32, offset_y: f32, alpha: f32}). */
+    public static final int SET_FIRE_OVERLAY_SYNC_BYTES = 12;
+    /** Minimum allowed {@code Gpu.set_fire_overlay} vertical offset (raises flames). */
+    public static final float FIRE_OVERLAY_MIN_OFFSET_Y = -2.0f;
+    /** Maximum allowed {@code Gpu.set_fire_overlay} vertical offset (lowers flames). */
+    public static final float FIRE_OVERLAY_MAX_OFFSET_Y = 2.0f;
+
+    /** Returns {@code true} when {@code offsetY} is finite in {@code [-2, 2]} and {@code alpha} is finite in {@code [0, 1]}. */
+    public static boolean isValidFireOverlay(float offsetY, float alpha) {
+        return Float.isFinite(offsetY) && Float.isFinite(alpha)
+            && offsetY >= FIRE_OVERLAY_MIN_OFFSET_Y && offsetY <= FIRE_OVERLAY_MAX_OFFSET_Y
+            && alpha >= 0.0f && alpha <= 1.0f;
+    }
     /** Header byte size of {@link #SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX} ({@code entity: u64, slot: u32, rgba: u32, text_len: u8, reserved: u8[3]}). */
     public static final int ENTITY_NAME_TAG_SET_SUFFIX_SYNC_HDR_BYTES = 20;
     /** Maximum UTF-8 byte length of a name-tag suffix. */
@@ -276,7 +291,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_FIRE_OVERLAY);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

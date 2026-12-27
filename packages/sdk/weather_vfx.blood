@@ -1096,3 +1096,152 @@ pub fn map_color_argb(id: u8, brightness: u8) -> u32 {
     }
     0xFF00_0000u32 | map_color_rgb(id, brightness)
 }
+
+/// Exact little-endian wire size of `OP_GPU_SET_FIRE_OVERLAY` (`offset_y: f32, alpha: f32`).
+pub const FIRE_OVERLAY_REQ_WIRE_BYTES: u64 = 8u64
+/// Minimum allowed `Gpu.set_fire_overlay` vertical offset (`-2.0`, raises the flames).
+pub const FIRE_OVERLAY_MIN_OFFSET_Y: f32 = -2.0f32
+/// Maximum allowed `Gpu.set_fire_overlay` vertical offset (`2.0`, lowers the flames).
+pub const FIRE_OVERLAY_MAX_OFFSET_Y: f32 = 2.0f32
+/// Default (neutral) `Gpu.set_fire_overlay` vertical offset (`0.0`).
+pub const FIRE_OVERLAY_DEFAULT_OFFSET_Y: f32 = 0.0f32
+/// Default (neutral) `Gpu.set_fire_overlay` alpha multiplier (`1.0`, vanilla `0xE5` opacity).
+pub const FIRE_OVERLAY_DEFAULT_ALPHA: f32 = 1.0f32
+
+/// Simulated per-mod-slot `Gpu.set_fire_overlay` override stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimFireOverlay {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Downward vertical offset in first-person view-space units (`-2.0..=2.0`, positive = down).
+    pub offset_y: f32
+    /// Alpha multiplier on vanilla's `0xE5` (`229/255`) fire-overlay opacity (`0.0..=1.0`).
+    pub alpha: f32
+}
+
+/// Returns `true` when `offset_y` is finite in `-2.0..=2.0` and `alpha` is finite in `0.0..=1.0`.
+@budget(max_heap_allocs: 0)
+pub fn fire_overlay_args_valid(offset_y: f32, alpha: f32) -> bool {
+    std.f32.is_finite(offset_y)
+        && std.f32.is_finite(alpha)
+        && offset_y >= FIRE_OVERLAY_MIN_OFFSET_Y
+        && offset_y <= FIRE_OVERLAY_MAX_OFFSET_Y
+        && alpha >= 0.0f32
+        && alpha <= 1.0f32
+}
+
+/// Returns `true` when `(offset_y, alpha)` is the neutral default `(0.0, 1.0)` that clears a slot.
+@budget(max_heap_allocs: 0)
+pub fn fire_overlay_is_clear(offset_y: f32, alpha: f32) -> bool {
+    offset_y == FIRE_OVERLAY_DEFAULT_OFFSET_Y && alpha == FIRE_OVERLAY_DEFAULT_ALPHA
+}
+
+/// Encodes an 8-byte little-endian `OP_GPU_SET_FIRE_OVERLAY` request into `dst`.
+/// Normalizes `-0.0` to `+0.0`. Returns `false` when `dst` is too short or arguments are invalid.
+@budget(max_heap_allocs: 0)
+pub fn encode_fire_overlay_req(mut dst: [u8], offset_y: f32, alpha: f32) -> bool {
+    if dst.len() < FIRE_OVERLAY_REQ_WIRE_BYTES || !fire_overlay_args_valid(offset_y, alpha) {
+        return false
+    }
+    let oy: f32 = if offset_y == 0.0f32 { 0.0f32 } else { offset_y }
+    let al: f32 = if alpha == 0.0f32 { 0.0f32 } else { alpha }
+    wire.put_u32_le(mut dst, 0u64, oy.to_bits())
+    wire.put_u32_le(mut dst, 4u64, al.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 8-byte `OP_GPU_SET_FIRE_OVERLAY` request, normalizing `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn decode_fire_overlay_req(src: [u8]) -> Option<(f32, f32)> {
+    if src.len() != FIRE_OVERLAY_REQ_WIRE_BYTES {
+        return .None
+    }
+    let oy_raw: f32 = std.f32.from_bits(wire.get_u32_le(src, 0u64))
+    let al_raw: f32 = std.f32.from_bits(wire.get_u32_le(src, 4u64))
+    if !fire_overlay_args_valid(oy_raw, al_raw) {
+        return .None
+    }
+    let oy: f32 = if oy_raw == 0.0f32 { 0.0f32 } else { oy_raw }
+    let al: f32 = if al_raw == 0.0f32 { 0.0f32 } else { al_raw }
+    .Some((oy, al))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_fire_overlay_locked(mut st: SimState) {
+    let n: u64 = st.client_vfx.fire_overlays.len()
+    if n == 0u64 {
+        st.client_vfx.fire_overlay = (FIRE_OVERLAY_DEFAULT_OFFSET_Y, FIRE_OVERLAY_DEFAULT_ALPHA)
+        return
+    }
+    let best_oy: f32 = st.client_vfx.fire_overlays[0u64].offset_y
+    let best_al: f32 = st.client_vfx.fire_overlays[0u64].alpha
+    let i: u64 = 1u64
+    while i < n {
+        let e: SimFireOverlay = st.client_vfx.fire_overlays[i]
+        if e.offset_y > best_oy { best_oy = e.offset_y }
+        if e.alpha < best_al { best_al = e.alpha }
+        i += 1u64
+    }
+    st.client_vfx.fire_overlay = (best_oy, best_al)
+}
+
+/// Applies `Gpu.set_fire_overlay(offset_y, alpha)` for `slot` on a locked `SimState`.
+/// `(0.0, 1.0)` clears `slot`. Across active slots, the largest `offset_y` (lowest flames) and
+/// smallest `alpha` (most faded) win.
+pub fn sim_set_fire_overlay_locked(mut st: SimState, slot: u32, offset_y: f32, alpha: f32) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS || !fire_overlay_args_valid(offset_y, alpha) {
+        return false
+    }
+    let oy: f32 = if offset_y == 0.0f32 { 0.0f32 } else { offset_y }
+    let al: f32 = if alpha == 0.0f32 { 0.0f32 } else { alpha }
+    let is_clear: bool = fire_overlay_is_clear(oy, al)
+    let i: u64 = 0u64
+    while i < st.client_vfx.fire_overlays.len() {
+        if st.client_vfx.fire_overlays[i].slot == slot {
+            if is_clear {
+                let _rm: SimFireOverlay = st.client_vfx.fire_overlays.swap_remove(i)
+                    ?? SimFireOverlay { slot: 0u32, offset_y: 0.0f32, alpha: 1.0f32 }
+            } else {
+                st.client_vfx.fire_overlays[i] = SimFireOverlay { slot: slot, offset_y: oy, alpha: al }
+            }
+            sim_recompute_fire_overlay_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    if !is_clear {
+        st.client_vfx.fire_overlays.push(SimFireOverlay { slot: slot, offset_y: oy, alpha: al })
+        sim_recompute_fire_overlay_locked(mut st)
+    }
+    true
+}
+
+/// Removes one mod slot's simulated fire-overlay override and recomputes the composed values.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_fire_overlay_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_vfx.fire_overlays.len() {
+        if st.client_vfx.fire_overlays[i].slot == slot {
+            let _rm: SimFireOverlay = st.client_vfx.fire_overlays.swap_remove(i)
+                ?? SimFireOverlay { slot: 0u32, offset_y: 0.0f32, alpha: 1.0f32 }
+            sim_recompute_fire_overlay_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns the composed simulated `(offset_y, alpha)` fire-overlay override (`(0.0, 1.0)` when unset).
+pub fn sim_fire_overlay(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (f32, f32) {
+    std.sync.Shared.with_mutex<SimState, (f32, f32)>(s, |mut st: SimState| -> (f32, f32) {
+        st.client_vfx.fire_overlay
+    })
+}
+
+/// Clears all simulated fire-overlay overrides in `SimHost`.
+pub fn sim_clear_fire_overlays(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_vfx.fire_overlays.clear()
+        st.client_vfx.fire_overlay = (FIRE_OVERLAY_DEFAULT_OFFSET_Y, FIRE_OVERLAY_DEFAULT_ALPHA)
+    })
+}

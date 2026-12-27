@@ -544,3 +544,57 @@ test "issue_1387_entity_hitboxes_codec_and_sim_host" {
     assert !sim_entity_hitboxes_replaced(s)
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_fire_overlay_codec_zero_alloc() -> bool {
+    let buf: [u8; 8] = [0u8; 8]
+    let short_b: [u8; 7] = [0u8; 7]
+    let nan: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = std.f32.from_bits(0x7F80_0000u32)
+    if encode_fire_overlay_req(mut short_b, 0.2f32, 0.5f32) { return false }
+    if encode_fire_overlay_req(mut buf, nan, 1.0f32) { return false }
+    if encode_fire_overlay_req(mut buf, 0.0f32, inf) { return false }
+    if encode_fire_overlay_req(mut buf, -2.01f32, 1.0f32) { return false }
+    if encode_fire_overlay_req(mut buf, 2.01f32, 1.0f32) { return false }
+    if encode_fire_overlay_req(mut buf, 0.0f32, -0.01f32) { return false }
+    if encode_fire_overlay_req(mut buf, 0.0f32, 1.01f32) { return false }
+    if !encode_fire_overlay_req(mut buf, -0.0f32, 0.5f32) { return false }
+    if wire.get_u32_le(buf, 0u64) != 0u32 { return false }
+    decode_fire_overlay_req(buf) == .Some((0.0f32, 0.5f32))
+        && decode_fire_overlay_req(short_b).is_none()
+        && fire_overlay_is_clear(0.0f32, 1.0f32)
+        && !fire_overlay_is_clear(0.1f32, 1.0f32)
+}
+
+test "issue_1634_set_fire_overlay_codec_and_sim_host" {
+    assert FIRE_OVERLAY_REQ_WIRE_BYTES == 8u64
+    assert check_fire_overlay_codec_zero_alloc()
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    assert sim_fire_overlay(s) == (0.0f32, 1.0f32)
+    provide { SimHost(s) } {
+        assert Gpu.set_fire_overlay(0.3f32, 0.8f32)
+        assert sim_fire_overlay(s) == (0.3f32, 0.8f32)
+        assert !Gpu.set_fire_overlay(3.0f32, 0.5f32)
+        assert sim_fire_overlay(s) == (0.3f32, 0.8f32)
+        // Multi-slot: max offset_y (lowest flames) and min alpha (most faded).
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert Gpu.set_fire_overlay(0.1f32, 0.4f32)
+        assert sim_fire_overlay(s) == (0.3f32, 0.4f32)
+        assert Gpu.set_fire_overlay(0.5f32, 1.0f32)
+        assert sim_fire_overlay(s) == (0.5f32, 0.8f32)
+        // (0.0, 1.0) clears slot 2.
+        assert Gpu.set_fire_overlay(0.0f32, 1.0f32)
+        assert sim_fire_overlay(s) == (0.3f32, 0.8f32)
+        // Server domain and missing .Render denied.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert !Gpu.set_fire_overlay(0.2f32, 0.5f32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.active_state_domain = STATE_DOMAIN_CLIENT
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+        })
+        assert !Gpu.set_fire_overlay(0.2f32, 0.5f32)
+    }
+    sim_clear_fire_overlays(s)
+    assert sim_fire_overlay(s) == (0.0f32, 1.0f32)
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

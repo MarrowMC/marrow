@@ -2384,6 +2384,7 @@ public final class Mc264PackSyncClient {
         Mc264HeldItemTint.resetFirstPersonOffsets();
         Mc264SlotTint.reset();
         Mc264CameraOps.resetHurtTilt();
+        Mc264CameraOps.resetFireOverlay();
         Mc264EntityGlow.resetEntityHitboxes();
         Mc264EntityGlow.resetNameTagHidden();
         Mc264EntityGlow.resetNameTagSuffixes();
