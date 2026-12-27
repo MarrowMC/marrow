@@ -35,6 +35,13 @@ public final class WorldRenderCodec {
     public static final int PLAYER_ARM_FLAG_MAIN_HAND = 1;
     public static final int PLAYER_ARM_FLAG_VALID_MASK = PLAYER_ARM_FLAG_MAIN_HAND;
 
+    /** {@link #MRHI_RES_UI_ENTITY} flags bit 0 ({@code hdr[4..8]}): keep live entity {@code yRot}/{@code xRot}. */
+    public static final int ENTITY_UI_KEEP_LOOK = 1 << 0;
+    /** {@link #MRHI_RES_UI_ENTITY} flags bit 1 ({@code hdr[4..8]}): render before vanilla {@code GuiRenderer.render()}. */
+    public static final int ENTITY_UI_HUD_LAYER = 1 << 1;
+    /** Bitmask of all valid {@link #MRHI_RES_UI_ENTITY} flag bits ({@code 0x03}). */
+    public static final int ENTITY_UI_FLAGS_MASK = ENTITY_UI_KEEP_LOOK | ENTITY_UI_HUD_LAYER;
+
     /** {@link #MRHI_RES_WORLD_TEXT} header flag ({@code hdr[12..16]} bit 0): trailing {@code count * 4} B of {@code 0xRRGGBBAA} outline colors. */
     public static final int TEXT_HDR_FLAG_OUTLINES = 1;
     public static final int TEXT_HDR_FLAG_VALID_MASK = TEXT_HDR_FLAG_OUTLINES;
@@ -111,8 +118,18 @@ public final class WorldRenderCodec {
         long entityBits, long typeHash,
         float rx, float ry, float rw, float rh,
         float cx, float cy, float cw, float ch,
-        float scale, float yawDeg, float pitchDeg
-    ) {}
+        float scale, float yawDeg, float pitchDeg,
+        int flags
+    ) {
+        public UiEntity(
+            long entityBits, long typeHash,
+            float rx, float ry, float rw, float rh,
+            float cx, float cy, float cw, float ch,
+            float scale, float yawDeg, float pitchDeg
+        ) {
+            this(entityBits, typeHash, rx, ry, rw, rh, cx, cy, cw, ch, scale, yawDeg, pitchDeg, 0);
+        }
+    }
 
     /** Decoded {@code Gpu.player_arm_draw} command in {@link #SPACE_CAMERA}. */
     public record PlayerArm(
@@ -289,6 +306,8 @@ public final class WorldRenderCodec {
         ByteBuffer bb = src.duplicate().order(ByteOrder.LITTLE_ENDIAN);
         int base = bb.position();
         if (bb.remaining() != UI_ENTITY_BYTES || bb.getInt(base) != MRHI_RES_UI_ENTITY) return null;
+        int flags = bb.getInt(base + 4);
+        if ((flags & ~ENTITY_UI_FLAGS_MASK) != 0) return null;
         long entityBits = bb.getLong(base + 8);
         long typeHash = bb.getLong(base + 16);
         if (entityBits == 0L && typeHash == 0L) return null;
@@ -311,7 +330,7 @@ public final class WorldRenderCodec {
             || !Float.isFinite(yaw) || !Float.isFinite(pitch)) {
             return null;
         }
-        return new UiEntity(entityBits, typeHash, rx, ry, rw, rh, cx, cy, cw, ch, scale, yaw, pitch);
+        return new UiEntity(entityBits, typeHash, rx, ry, rw, rh, cx, cy, cw, ch, scale, yaw, pitch, flags);
     }
 
     /** Decodes a single 48-byte {@link #MRHI_RES_PLAYER_ARM} packet, or returns {@code null} if invalid. */

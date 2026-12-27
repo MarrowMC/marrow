@@ -11662,6 +11662,10 @@ public final class Mc264HooksTest {
                         Set<String> hud3dInv = methodInvokes(patched, "render3dHud", hud3dDesc);
                         check(hud3dInv.contains(Mc264Hooks.ADAPTER + ".onAfterRenderItemInHand"),
                             "patched 26.4.1 GameRenderer.render3dHud invokes onAfterRenderItemInHand: " + hud3dInv);
+                        check(invokesBefore(patched, "render", "()V",
+                                Mc264Hooks.ADAPTER + ".onBeforeGuiRender",
+                                Mc264Hooks.CLS_GUI_RENDERER + ".render"),
+                            "i1818: patched 26.4.1 GameRenderer.render calls onBeforeGuiRender before GuiRenderer.render");
                         List<String> hud3dSeq = new ArrayList<>();
                         for (var mm : ClassFile.of().parse(patched).methods()) {
                             if ("render3dHud".equals(mm.methodName().stringValue())

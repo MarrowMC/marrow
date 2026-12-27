@@ -12022,6 +12022,25 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
+    /**
+     * {@code BEFORE_INVOKE} on {@code GuiRenderer.render()} inside {@code GameRenderer.render()}.
+     * Drains queued client commands and flushes {@code ENTITY_UI_HUD_LAYER} {@code Ui.entity_ex}
+     * previews below chat, F3, toasts, and open screens in the same frame (#1818).
+     */
+    public static void onBeforeGuiRender() {
+        Mc264Adapter ad = active;
+        if (ad == null) {
+            return;
+        }
+        if (ad.runtime.isRenderFrameActive()) {
+            ad.runtime.drainClientCommands();
+        }
+        Mc264WorldItemText wit = ad.worldItemText;
+        if (wit != null && wit.hasPendingHudLayerUiEntities()) {
+            wit.flushHudLayerUiEntities(ad.client, ad.runtime);
+        }
+    }
+
     public static void onFrameEnd() {
         Mc264Adapter ad = active;
         if (ad != null) {

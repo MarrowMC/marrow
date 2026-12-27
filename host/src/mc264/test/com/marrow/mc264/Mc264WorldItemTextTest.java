@@ -203,7 +203,21 @@ public final class Mc264WorldItemTextTest {
         eb.putFloat(40, 10f); eb.putFloat(44, 20f); eb.putFloat(48, 25f); eb.putFloat(52, 25f);
         eb.putFloat(56, 0f); eb.putFloat(60, 30f); eb.putFloat(64, 15f);
         UiEntity ue = WorldRenderCodec.decodeUiEntity(eb);
-        check(ue != null && ue.typeHash() == 0xCAFEBABEL && ue.scale() == 0f, "decodeUiEntity");
+        check(ue != null && ue.typeHash() == 0xCAFEBABEL && ue.scale() == 0f && ue.flags() == 0, "decodeUiEntity");
+        ByteBuffer ebEx = ByteBuffer.wrap(eb.array().clone()).order(ByteOrder.LITTLE_ENDIAN);
+        ebEx.putInt(4, WorldRenderCodec.ENTITY_UI_KEEP_LOOK | WorldRenderCodec.ENTITY_UI_HUD_LAYER);
+        UiEntity ueEx = WorldRenderCodec.decodeUiEntity(ebEx);
+        check(ueEx != null && ueEx.flags() == 3, "i1818: decodeUiEntity flags");
+        ebEx.putInt(4, 4);
+        check(WorldRenderCodec.decodeUiEntity(ebEx) == null, "i1818: reject unknown UiEntity flag");
+        ebEx.putInt(4, WorldRenderCodec.ENTITY_UI_HUD_LAYER);
+        try (Mc264WorldItemText witHud = new Mc264WorldItemText(null, null)) {
+            check(witHud.applyResourcePacket(ebEx), "i1818: enqueue hud layer");
+            check(witHud.hasPendingHudLayerUiEntities() && witHud.pendingHudLayerUiEntityCount() == 1, "i1818: routed to hud layer");
+            check(witHud.pendingUiEntityCount() == 0, "i1818: not in post-gui queue");
+            witHud.endFrame();
+            check(!witHud.hasPendingHudLayerUiEntities(), "i1818: cleared on endFrame");
+        }
 
         try (Mc264WorldItemText wit = new Mc264WorldItemText(null, null);
              RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
@@ -349,6 +363,13 @@ public final class Mc264WorldItemTextTest {
             checkNear(living.scale, 1.0f, 1e-6f, "living scale normalized");
             checkNear(living.boundingBoxHeight, 1.8f, 1e-6f, "living bbH normalized");
             checkNear(living.bodyRot, 180.0f, 1e-6f, "living faces viewer");
+            living.bodyRot = 42f;
+            living.yRot = 27.5f;
+            living.xRot = -14.0f;
+            Mc264WorldItemText.prepareGuiEntityState(living, true);
+            checkNear(living.bodyRot, 180.0f, 1e-6f, "i1818: keepLook keeps bodyRot 180");
+            checkNear(living.yRot, 27.5f, 1e-6f, "i1818: keepLook preserves yRot");
+            checkNear(living.xRot, -14.0f, 1e-6f, "i1818: keepLook preserves xRot");
         } catch (NoClassDefFoundError skip) {
             System.out.println("[Mc264WorldItemTextTest] SKIP LivingEntityRenderState check on compile-only CP: " + skip.getMessage());
         }

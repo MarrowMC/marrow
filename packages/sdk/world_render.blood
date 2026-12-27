@@ -149,6 +149,14 @@ pub const UI_ENTITY_MAX_SCALE: f32 = 1024.0f32
 pub const UI_ENTITY_MAX_ID_BYTES: u64 = 128u64
 /// Fixed little-endian header size of an `OP_UI_ENTITY` vtable request (before `id` bytes).
 pub const UI_ENTITY_REQ_FIXED_BYTES: u64 = 48u64
+/// Fixed little-endian header size of an `OP_UI_ENTITY_EX` vtable request (before `id` bytes; adds `flags: u32` at offset `48`).
+pub const UI_ENTITY_EX_REQ_FIXED_BYTES: u64 = 52u64
+/// `Ui.entity_ex` flag bit 0: for a live entity, preserve `LivingEntityRenderState.yRot` (head yaw relative to body) and `xRot` (head pitch) instead of zeroing them.
+pub const ENTITY_UI_KEEP_LOOK: u32 = 1u32 << 0u32
+/// `Ui.entity_ex` flag bit 1: draw on the HUD layer before vanilla `GuiRenderer.render()` (below chat, F3, toasts, and open screens). Accepted only during `.Hud2d` or `.HudPhase`.
+pub const ENTITY_UI_HUD_LAYER: u32 = 1u32 << 1u32
+/// Bitmask of all valid `Ui.entity_ex` flag bits (`0x03`).
+pub const ENTITY_UI_FLAGS_MASK: u32 = ENTITY_UI_KEEP_LOOK | ENTITY_UI_HUD_LAYER
 
 /// Maximum `Gpu.player_arm_draw` calls accepted across all mods per frame.
 pub const PLAYER_ARM_MAX_PER_FRAME: u32 = 16u32
@@ -254,6 +262,8 @@ pub struct SimUiEntityDraw {
     pub yaw_deg: f32
     /// Vertical tilt in degrees.
     pub pitch_deg: f32
+    /// `ENTITY_UI_*` flags passed to `Ui.entity_ex` (`0` for `Ui.entity`).
+    pub flags: u32
 }
 
 /// Recorded `Gpu.player_arm_draw` call stored in `SimState.player_arm_draws`.
@@ -676,6 +686,67 @@ pub fn decode_ui_entity_req(src: [u8]) -> Option<(ai.EntityId, u64, Rect, f32, f
         return .None
     }
     .Some((ent, th, r, sc, yaw, pitch))
+}
+
+/// Returns `true` when `flags` contains only bits inside `ENTITY_UI_FLAGS_MASK` (`0x03`).
+@budget(max_heap_allocs: 0)
+pub fn ui_entity_flags_valid(flags: u32) -> bool {
+    (flags & (~ENTITY_UI_FLAGS_MASK)) == 0u32
+}
+
+/// Encodes the 52-byte fixed `OP_UI_ENTITY_EX` request header into `out[0..52]`.
+@budget(max_heap_allocs: 0)
+pub fn encode_ui_entity_ex_req_fixed(
+    mut out: [u8],
+    entity: ai.EntityId,
+    type_hash: u64,
+    r: Rect,
+    scale: f32,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    id_len: u32,
+    flags: u32,
+) -> bool {
+    if out.len() < UI_ENTITY_EX_REQ_FIXED_BYTES {
+        return false
+    }
+    if !encode_ui_entity_req_fixed(mut out, entity, type_hash, r, scale, yaw_deg, pitch_deg, id_len) {
+        return false
+    }
+    wire.put_u32_le(mut out, 48u64, flags)
+    true
+}
+
+/// Decodes and validates an `OP_UI_ENTITY_EX` request (`52 B` fixed + `id_len` UTF-8 bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_ui_entity_ex_req(src: [u8]) -> Option<(ai.EntityId, u64, Rect, f32, f32, f32, u32)> {
+    if src.len() < UI_ENTITY_EX_REQ_FIXED_BYTES {
+        return .None
+    }
+    let id_len: u64 = wire.get_u32_le(src, 44u64).to_u64()
+    if id_len > UI_ENTITY_MAX_ID_BYTES || src.len() != UI_ENTITY_EX_REQ_FIXED_BYTES + id_len {
+        return .None
+    }
+    let id_ok: bool = if id_len == 0u64 { true } else { std.bytes.is_valid_utf8(src[UI_ENTITY_EX_REQ_FIXED_BYTES..src.len()]) }
+    if !id_ok {
+        return .None
+    }
+    let ent: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(src, 0u64) }
+    let th: u64 = wire.get_u64_le(src, 8u64)
+    let r: Rect = Rect {
+        x: wire.get_f32_le(src, 16u64),
+        y: wire.get_f32_le(src, 20u64),
+        w: wire.get_f32_le(src, 24u64),
+        h: wire.get_f32_le(src, 28u64),
+    }
+    let sc: f32 = wire.get_f32_le(src, 32u64)
+    let yaw: f32 = wire.get_f32_le(src, 36u64)
+    let pitch: f32 = wire.get_f32_le(src, 40u64)
+    let flags: u32 = wire.get_u32_le(src, 48u64)
+    if !ui_entity_args_valid(ent, th, r, sc, yaw, pitch) {
+        return .None
+    }
+    .Some((ent, th, r, sc, yaw, pitch, flags))
 }
 
 /// Returns `true` when `Gpu.player_arm_draw` transform arguments are finite, `quat` is non-zero,

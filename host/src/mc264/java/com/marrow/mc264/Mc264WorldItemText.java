@@ -112,6 +112,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
     private final ArrayList<PlayerArm> playerArms = new ArrayList<>();
     private final ArrayList<WorldText> worldTexts = new ArrayList<>();
     private final ArrayList<UiEntity> uiEntities = new ArrayList<>();
+    private final ArrayList<UiEntity> hudLayerUiEntities = new ArrayList<>();
 
     private record WorldEntityCmd(
         int slot, long typeHash, double x, double y, double z,
@@ -276,6 +277,16 @@ public final class Mc264WorldItemText implements AutoCloseable {
         return uiEntities.size();
     }
 
+    /** Returns {@code true} when at least one {@code ENTITY_UI_HUD_LAYER} preview is queued. */
+    public boolean hasPendingHudLayerUiEntities() {
+        return !hudLayerUiEntities.isEmpty();
+    }
+
+    /** Returns the queued {@code ENTITY_UI_HUD_LAYER} {@code Ui.entity_ex} count (for tests). */
+    public int pendingHudLayerUiEntityCount() {
+        return hudLayerUiEntities.size();
+    }
+
     /**
      * Decodes a {@code CMD_MRHI_RESOURCE} packet ({@code 26..28}) immediately on the render thread
      * so shared MRHI arena slices can be marked consumed right away.
@@ -294,8 +305,12 @@ public final class Mc264WorldItemText implements AutoCloseable {
         if (sub == WorldRenderCodec.MRHI_RES_UI_ENTITY) {
             UiEntity cmd = WorldRenderCodec.decodeUiEntity(bb);
             if (cmd == null) return false;
-            if (uiEntities.size() < WorldRenderCodec.MAX_UI_ENTITIES_PER_FRAME) {
-                uiEntities.add(cmd);
+            if (uiEntities.size() + hudLayerUiEntities.size() < WorldRenderCodec.MAX_UI_ENTITIES_PER_FRAME) {
+                if ((cmd.flags() & WorldRenderCodec.ENTITY_UI_HUD_LAYER) != 0) {
+                    hudLayerUiEntities.add(cmd);
+                } else {
+                    uiEntities.add(cmd);
+                }
             }
             return true;
         }
@@ -380,6 +395,15 @@ public final class Mc264WorldItemText implements AutoCloseable {
 
     /** Prepares an extracted {@link EntityRenderState} for clean GUI portrait rendering. */
     public static void prepareGuiEntityState(EntityRenderState state) {
+        prepareGuiEntityState(state, false);
+    }
+
+    /**
+     * Prepares an extracted {@link EntityRenderState} for clean GUI portrait rendering.
+     * When {@code keepLook} is {@code true}, preserves {@link LivingEntityRenderState#yRot} (head
+     * yaw relative to body) and {@link LivingEntityRenderState#xRot} (head pitch) for live entities.
+     */
+    public static void prepareGuiEntityState(EntityRenderState state, boolean keepLook) {
         if (state == null) return;
         state.shadowPieces.clear();
         state.shadowRadius = 0.0f;
@@ -401,8 +425,10 @@ public final class Mc264WorldItemText implements AutoCloseable {
             }
             living.scale = 1.0f;
             living.bodyRot = 180.0f;
-            living.yRot = 0.0f;
-            living.xRot = 0.0f;
+            if (!keepLook) {
+                living.yRot = 0.0f;
+                living.xRot = 0.0f;
+            }
         }
     }
 
@@ -1228,54 +1254,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
 
             RenderSystem.backupProjectionMatrix();
             try {
-                for (int i = 0, n = uiEntities.size(); i < n; i++) {
-                    UiEntity cmd = uiEntities.get(i);
-                    int x0 = Math.round(cmd.rx());
-                    int y0 = Math.round(cmd.ry());
-                    int x1 = Math.round(cmd.rx() + cmd.rw());
-                    int y1 = Math.round(cmd.ry() + cmd.rh());
-                    int bw = x1 - x0;
-                    int bh = y1 - y0;
-                    if (bw <= 0 || bh <= 0 || bw > MAX_PIP_GUI_DIM || bh > MAX_PIP_GUI_DIM) continue;
-                    int sx0 = Math.max(x0, (int) Math.floor(cmd.cx()));
-                    int sy0 = Math.max(y0, (int) Math.floor(cmd.cy()));
-                    int sx1 = Math.min(x1, (int) Math.ceil(cmd.cx() + cmd.cw()));
-                    int sy1 = Math.min(y1, (int) Math.ceil(cmd.cy() + cmd.ch()));
-                    if (sx1 <= sx0 || sy1 <= sy0) continue;
-
-                    try {
-                        Entity ent = resolvePreviewEntity(mc.level, cmd.entityBits(), cmd.typeHash());
-                        if (ent == null) continue;
-                        EntityRenderState state = erd.extractEntity(ent, pt);
-                        if (state == null) continue;
-                        prepareGuiEntityState(state);
-
-                        float effScale = computeEntityScale(
-                            cmd.scale(), bw, bh, state.boundingBoxWidth, state.boundingBoxHeight);
-                        // Positive pitchDeg looks slightly down from above (matching Minecraft camera pitch).
-                        Quaternionf camRot = new Quaternionf()
-                            .rotateX((float) Math.toRadians(-cmd.pitchDeg()))
-                            .rotateY((float) Math.toRadians(cmd.yawDeg()));
-                        Quaternionf rot = new Quaternionf().rotateZ((float) Math.PI).mul(camRot);
-                        Vector3f offset = new Vector3f(0.0f, state.boundingBoxHeight * 0.5f, 0.0f);
-
-                        entityGuiState.reset();
-                        GuiGraphicsExtractor extractor = new GuiGraphicsExtractor(mc, entityGuiState, 0, 0);
-                        extractor.enableScissor(sx0, sy0, sx1, sy1);
-                        extractor.entity(state, effScale, offset, rot, camRot, x0, y0, x1, y1);
-                        extractor.disableScissor();
-                        // Render each entity separately because GuiEntityRenderer owns one PiP texture.
-                        gr.render();
-                    } catch (RuntimeException ex) {
-                        if (entityGuiState != null) entityGuiState.reset();
-                        if (!warnedEntityFail && runtime != null) {
-                            warnedEntityFail = true;
-                            runtime.diagnostics().warn(
-                                "UI_ENTITY_RENDER_FAIL",
-                                "Failed rendering Ui.entity preview: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
-                        }
-                    }
-                }
+                renderUiEntityList(mc, runtime, uiEntities, gr, erd, pt);
                 if (hasUiScenes) {
                     Mc264BlockScene.flushUiScenes(this, mc, runtime, gr, entityGuiState);
                 }
@@ -1292,6 +1271,103 @@ public final class Mc264WorldItemText implements AutoCloseable {
         }
     }
 
+    /**
+     * Flushes queued {@link WorldRenderCodec#ENTITY_UI_HUD_LAYER} previews in the same frame right
+     * before vanilla {@code GuiRenderer.render()} in {@code GameRenderer.render()}, placing them
+     * above the 3D world and below chat, F3, toasts, and open screens without sharing vanilla's
+     * single-texture {@code GuiEntityRenderer}.
+     */
+    public void flushHudLayerUiEntities(Minecraft mc, HostCoreRuntime runtime) {
+        if (hudLayerUiEntities.isEmpty()) return;
+        try {
+            if (mc == null || mc.level == null || mc.gameRenderer == null || mc.gui == null) return;
+            if ((mc.gui.hud != null && mc.gui.hud.isHidden())
+                || mc.gui.screen() instanceof net.minecraft.client.gui.screens.LevelLoadingScreen) {
+                return;
+            }
+            FeatureRenderDispatcher frd = mc.gameRenderer.featureRenderDispatcher();
+            EntityRenderDispatcher erd = mc.getEntityRenderDispatcher();
+            if (frd == null || erd == null) return;
+            GuiRenderer gr = ensureEntityGuiRenderer(frd, erd);
+            float pt = mc.getDeltaTracker() != null ? mc.getDeltaTracker().getGameTimeDeltaPartialTick(false) : 0.0f;
+            RenderSystem.backupProjectionMatrix();
+            try {
+                renderUiEntityList(mc, runtime, hudLayerUiEntities, gr, erd, pt);
+                gr.endFrame();
+            } finally {
+                RenderSystem.restoreProjectionMatrix();
+            }
+        } finally {
+            hudLayerUiEntities.clear();
+        }
+    }
+
+    private void renderUiEntityList(
+        Minecraft mc, HostCoreRuntime runtime, ArrayList<UiEntity> list,
+        GuiRenderer gr, EntityRenderDispatcher erd, float pt
+    ) {
+        for (int i = 0, n = list.size(); i < n; i++) {
+            UiEntity cmd = list.get(i);
+            int x0 = Math.round(cmd.rx());
+            int y0 = Math.round(cmd.ry());
+            int x1 = Math.round(cmd.rx() + cmd.rw());
+            int y1 = Math.round(cmd.ry() + cmd.rh());
+            int bw = x1 - x0;
+            int bh = y1 - y0;
+            if (bw <= 0 || bh <= 0 || bw > MAX_PIP_GUI_DIM || bh > MAX_PIP_GUI_DIM) continue;
+            int sx0 = Math.max(x0, (int) Math.floor(cmd.cx()));
+            int sy0 = Math.max(y0, (int) Math.floor(cmd.cy()));
+            int sx1 = Math.min(x1, (int) Math.ceil(cmd.cx() + cmd.cw()));
+            int sy1 = Math.min(y1, (int) Math.ceil(cmd.cy() + cmd.ch()));
+            if (sx1 <= sx0 || sy1 <= sy0) continue;
+
+            try {
+                boolean isLive = false;
+                Entity ent = null;
+                if (cmd.entityBits() != 0L && liveEntityResolver != null) {
+                    Entity live = liveEntityResolver.apply(cmd.entityBits());
+                    if (live != null && !live.isRemoved() && live.level() == mc.level) {
+                        ent = live;
+                        isLive = true;
+                    }
+                }
+                if (ent == null) {
+                    ent = resolvePreviewEntity(mc.level, 0L, cmd.typeHash());
+                }
+                if (ent == null) continue;
+                EntityRenderState state = erd.extractEntity(ent, pt);
+                if (state == null) continue;
+                boolean keepLook = isLive && (cmd.flags() & WorldRenderCodec.ENTITY_UI_KEEP_LOOK) != 0;
+                prepareGuiEntityState(state, keepLook);
+
+                float effScale = computeEntityScale(
+                    cmd.scale(), bw, bh, state.boundingBoxWidth, state.boundingBoxHeight);
+                // Positive pitchDeg looks slightly down from above (matching Minecraft camera pitch).
+                Quaternionf camRot = new Quaternionf()
+                    .rotateX((float) Math.toRadians(-cmd.pitchDeg()))
+                    .rotateY((float) Math.toRadians(cmd.yawDeg()));
+                Quaternionf rot = new Quaternionf().rotateZ((float) Math.PI).mul(camRot);
+                Vector3f offset = new Vector3f(0.0f, state.boundingBoxHeight * 0.5f, 0.0f);
+
+                entityGuiState.reset();
+                GuiGraphicsExtractor extractor = new GuiGraphicsExtractor(mc, entityGuiState, 0, 0);
+                extractor.enableScissor(sx0, sy0, sx1, sy1);
+                extractor.entity(state, effScale, offset, rot, camRot, x0, y0, x1, y1);
+                extractor.disableScissor();
+                // Render each entity separately because GuiEntityRenderer owns one PiP texture.
+                gr.render();
+            } catch (RuntimeException ex) {
+                if (entityGuiState != null) entityGuiState.reset();
+                if (!warnedEntityFail && runtime != null) {
+                    warnedEntityFail = true;
+                    runtime.diagnostics().warn(
+                        "UI_ENTITY_RENDER_FAIL",
+                        "Failed rendering Ui.entity preview: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+                }
+            }
+        }
+    }
+
     /** Drops any unconsumed per-frame commands (for example hand sub-items while the hand is hidden). */
     public void endFrame() {
         worldItems.clear();
@@ -1301,6 +1377,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
         playerArms.clear();
         worldTexts.clear();
         uiEntities.clear();
+        hudLayerUiEntities.clear();
         clearPendingWorldEntities();
         itemStateCursor = 0;
         blockStateCursor = 0;

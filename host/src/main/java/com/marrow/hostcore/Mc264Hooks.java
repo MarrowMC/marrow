@@ -4415,6 +4415,11 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/DeltaTracker;Z)V",
                 Arg.aload(1), Arg.iload(2)),
             Hook.head("render", "()V", ADAPTER, "onFrameBegin", "()V"),
+            // Ui.entity_ex ENTITY_UI_HUD_LAYER (#1818): flush HUD-layer 3D entity previews right
+            // before vanilla GuiRenderer.render() so they stay below chat, F3, toasts, and screens.
+            Hook.beforeInvoke("render", "()V",
+                InvokeMatch.first(CLS_GUI_RENDERER, "render", "()V"),
+                ADAPTER, "onBeforeGuiRender", "()V"),
             // Ui.set_screen_backdrop (#1682): scale menu blur radius uniform and skip blur pass at 0.0.
             Hook.redirectInvoke("render", "()V",
                 InvokeMatch.first(

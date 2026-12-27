@@ -9860,6 +9860,33 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 scale: scale,
                 yaw_deg: yaw_deg,
                 pitch_deg: pitch_deg,
+                flags: 0u32,
+            })
+            true
+        })
+    }
+    fn entity_ex(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32, flags: u32) -> bool {
+        if !ui_entity_flags_valid(flags) || id.len() > UI_ENTITY_MAX_ID_BYTES || !ui_entity_args_valid(entity, type_hash, r, scale, yaw_deg, pitch_deg) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return false
+            }
+            if st.ui_entity_draws.len() >= UI_ENTITY_MAX_PER_FRAME.to_u64() {
+                return false
+            }
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
+            st.ui_entity_draws.push(SimUiEntityDraw {
+                id: id.clone(),
+                entity: entity,
+                type_hash: type_hash,
+                rect: r,
+                scale: scale,
+                yaw_deg: yaw_deg,
+                pitch_deg: pitch_deg,
+                flags: flags,
             })
             true
         })

@@ -1926,6 +1926,19 @@ pub shareable service Ui {
     /// GUI-pixels-per-block scale (up to `UI_ENTITY_MAX_SCALE`). Positive `pitch_deg` looks slightly
     /// down from above. Returns `false` on invalid arguments, exhausted per-frame cap, or denial.
     fn entity(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32) -> bool
+    /// Like `Ui.entity`, with `ENTITY_UI_*` flags controlling head look and draw layer.
+    ///
+    /// - `ENTITY_UI_KEEP_LOOK` (`1 << 0`): for a live entity, preserves
+    ///   `LivingEntityRenderState.yRot` (head yaw relative to body) and `xRot` (head pitch)
+    ///   instead of zeroing them, while still setting `bodyRot = 180` so `yaw_deg`/`pitch_deg`
+    ///   orient the body. Ignored for synthetic `type_hash` fallback previews.
+    /// - `ENTITY_UI_HUD_LAYER` (`1 << 1`): flushes the preview in the same frame before vanilla
+    ///   `GuiRenderer.render()` so it sits above the 3D world and below chat, F3, toasts, and
+    ///   open screens (and never collides with `InventoryScreen`'s own entity portrait). Accepted
+    ///   only during `.Hud2d` or `.HudPhase`; returns `false` from other hooks.
+    /// - Unknown bits outside `ENTITY_UI_FLAGS_MASK` (`0x03`) return `false`. Shares the
+    ///   `UI_ENTITY_MAX_PER_FRAME` (`16`) per-frame budget with `Ui.entity`.
+    fn entity_ex(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32, flags: u32) -> bool
     /// Renders a retained `BlockState` scene (created by `Gpu.block_scene_upsert` in the same mod slot)
     /// inside `rect` (up to `512x512` GUI pixels, scissored to the active `Ui` clip rect) after `ui48`
     /// panels via a Renderpearl `PictureInPictureRenderer`. Auto-centers on the scene AABB; `zoom = 1.0`

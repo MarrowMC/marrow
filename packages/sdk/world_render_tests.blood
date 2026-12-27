@@ -361,3 +361,35 @@ test "player_arm_draw codec, validation, BmodGpuLayer, and SimHost parity" {
         assert !Gpu.player_arm_draw(true, pos, q, [1.0f32, 1.0f32, 1.0f32])
     }
 }
+
+test "issue_1818_ui_entity_ex_codec_and_sim_host" {
+    assert OP_UI_ENTITY_EX == 0x05B2u32
+    assert UI_ENTITY_EX_REQ_FIXED_BYTES == 52u64
+    assert ENTITY_UI_KEEP_LOOK == 1u32
+    assert ENTITY_UI_HUD_LAYER == 2u32
+    assert ENTITY_UI_FLAGS_MASK == 3u32
+    assert ui_entity_flags_valid(0u32) && ui_entity_flags_valid(3u32)
+    assert !ui_entity_flags_valid(4u32)
+
+    let r: Rect = Rect { x: 8.0f32, y: 8.0f32, w: 40.0f32, h: 60.0f32 }
+    let ent: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 7u64 }
+    let buf: [u8; 56] = [0u8; 56]
+    assert encode_ui_entity_ex_req_fixed(mut buf, ent, 0u64, r, 24.0f32, 15.0f32, -5.0f32, 4u32, ENTITY_UI_KEEP_LOOK | ENTITY_UI_HUD_LAYER)
+    buf[52u64] = 'd'; buf[53u64] = 'o'; buf[54u64] = 'l'; buf[55u64] = 'l'
+    let .Some((de, dth, dr, dsc, dy, dp, dfl)) = decode_ui_entity_ex_req(buf) else { assert false; return }
+    assert de.bits == ent.bits && dth == 0u64 && dr.x == r.x && dr.y == r.y && dr.w == r.w && dr.h == r.h && dsc == 24.0f32 && dy == 15.0f32 && dp == -5.0f32 && dfl == 3u32
+    assert decode_ui_entity_ex_req(buf[0u64..51u64]) is .None
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        assert !Ui.entity_ex("bad", ent, 0u64, r, 24.0f32, 0.0f32, 0.0f32, 4u32)
+        assert Ui.entity("plain", ent, 0u64, r, 24.0f32, 0.0f32, 0.0f32)
+        assert Ui.entity_ex("doll", ent, 0u64, r, 24.0f32, 15.0f32, 0.0f32, ENTITY_UI_KEEP_LOOK | ENTITY_UI_HUD_LAYER)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        assert st.ui_entity_draws.len() == 2u64
+        assert st.ui_entity_draws[0u64].flags == 0u32
+        assert st.ui_entity_draws[1u64].flags == (ENTITY_UI_KEEP_LOOK | ENTITY_UI_HUD_LAYER)
+    })
+}

@@ -441,12 +441,97 @@ pub fn rt_svc_dispatch_ui_entity(
     if b_sl[0u64].lod.wr_budget.ui_entities >= marrow.UI_ENTITY_MAX_PER_FRAME {
         return svc_reply_bool(out_ptr, out_cap, false)
     }
-    let rec: [u8; 72] = [0u8; 72]
-    let _enc: bool = rt_mrhi_encode_ui_entity(mut rec, ent, type_hash, r, iclip, scale, yaw, pitch)
-    if !mrhi_push_client_cmd(b_sl[0u64], wire.CMD_MRHI_RESOURCE, rec) {
+    rt_emit_ui_entity_locked(mut b_sl[0u64], ent, type_hash, r, iclip, scale, yaw, pitch, 0u32, cur_layer, out_ptr, out_cap)
+}
+
+/// Dispatches `OP_UI_ENTITY_EX`, validating `ENTITY_UI_FLAGS_MASK` and requiring `.Hud2d` or
+/// `.HudPhase` when `ENTITY_UI_HUD_LAYER` is set.
+pub fn rt_svc_dispatch_ui_entity_ex(
+    bh: u64,
+    uh: u64,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    let .Some((ent, type_hash, r, scale, yaw, pitch, flags)) = marrow.decode_ui_entity_ex_req(in_bytes) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if !marrow.ui_entity_flags_valid(flags) {
         return svc_reply_bool(out_ptr, out_cap, false)
     }
-    b_sl[0u64].lod.wr_budget.ui_entities += 1u32
-    rt_mrhi_mark_ui_preview(mut b_sl[0u64], cur_layer)
+    let in_hud_phase: bool = b_sl[0u64].hud_phase.current_ctx.is_some()
+    let hud_layer: bool = (flags & marrow.ENTITY_UI_HUD_LAYER) != 0u32
+    if hud_layer {
+        let hud2d_id: u16 = std.u64.trailing_zeros(wire.HOOK_HUD_2D).to_u16()
+        if !in_hud_phase && b_sl[0u64].active_hook_id != hud2d_id {
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+    }
+    let x0: f32 = r.x
+    let y0: f32 = r.y
+    let x1: f32 = r.x + r.w
+    let y1: f32 = r.y + r.h
+    let cur_layer: u8 = 0u8
+    if !in_hud_phase {
+        if uh == 0u64 {
+            return abi_vtable.SVC_ERR_UNSUPPORTED
+        }
+        let u_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+        let u_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut u_bx)
+        let clip: marrow.Rect = ui.current_clip_rect(u_sl[0u64])
+        cur_layer = ui.current_layer(u_sl[0u64])
+        rt_box_put<ui.UiContext>(uh, move u_bx)
+        x0 = std.f32.max(x0, clip.x)
+        y0 = std.f32.max(y0, clip.y)
+        x1 = std.f32.min(x1, clip.x + clip.w)
+        y1 = std.f32.min(y1, clip.y + clip.h)
+    }
+    if !(x1 > x0 && y1 > y0) {
+        return svc_reply_bool(out_ptr, out_cap, true)
+    }
+    let iclip: marrow.Rect = marrow.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    wr_sync_frame(mut b_sl[0u64])
+    if b_sl[0u64].lod.wr_budget.ui_entities >= marrow.UI_ENTITY_MAX_PER_FRAME {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    rt_emit_ui_entity_locked(mut b_sl[0u64], ent, type_hash, r, iclip, scale, yaw, pitch, flags, cur_layer, out_ptr, out_cap)
+}
+
+priv fn rt_emit_ui_entity_locked(
+    mut b: HostBridge,
+    ent: ai.EntityId,
+    type_hash: u64,
+    r: marrow.Rect,
+    iclip: marrow.Rect,
+    scale: f32,
+    yaw: f32,
+    pitch: f32,
+    flags: u32,
+    cur_layer: u8,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    let rec: [u8; 72] = [0u8; 72]
+    let _enc: bool = rt_mrhi_encode_ui_entity(mut rec, ent, type_hash, r, iclip, scale, yaw, pitch)
+    wire.put_u32_le(mut rec, 4u64, flags)
+    if !mrhi_push_client_cmd(b, wire.CMD_MRHI_RESOURCE, rec) {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    b.lod.wr_budget.ui_entities += 1u32
+    if (flags & marrow.ENTITY_UI_HUD_LAYER) == 0u32 {
+        rt_mrhi_mark_ui_preview(mut b, cur_layer)
+    }
     svc_reply_bool(out_ptr, out_cap, true)
 }
