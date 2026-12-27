@@ -18584,6 +18584,10 @@ public final class HostCoreRuntimeTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "i1381: 531 in range");
         checkEq(8, CombatEntityCodec.ENTITY_OWNER_REQ_BYTES, "i1381: ENTITY_OWNER_REQ_BYTES == 8");
         checkEq(9, CombatEntityCodec.ENTITY_OWNER_RESP_BYTES, "i1381: ENTITY_OWNER_RESP_BYTES == 9");
+        checkEq(564, CombatEntityCodec.SYNC_OP_ENTITY_OWNER_UUID, "i1866: SYNC_OP_ENTITY_OWNER_UUID == 564");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER_UUID), "i1866: 564 in range");
+        checkEq(8, CombatEntityCodec.ENTITY_OWNER_UUID_REQ_BYTES, "i1866: ENTITY_OWNER_UUID_REQ_BYTES == 8");
+        checkEq(17, CombatEntityCodec.ENTITY_OWNER_UUID_RESP_BYTES, "i1866: ENTITY_OWNER_UUID_RESP_BYTES == 17");
         check(VersionPolicy.checkClotCompat("prev-846.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC1615B9F2A519B8AL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1442: prior 846-op SDK_SCHEMA_HASH stays compatible");

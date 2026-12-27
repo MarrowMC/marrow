@@ -7053,6 +7053,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_entity_owner_locked(st, entity)
         })
     }
+    fn entity_owner_uuid(entity: ai.EntityId) -> Option<(u64, u64)> {
+        std.sync.Shared.with_mutex<SimState, Option<(u64, u64)>>(s, |mut st: SimState| -> Option<(u64, u64)> {
+            sim_entity_owner_uuid_locked(st, entity)
+        })
+    }
     fn entity_placement(entity: ai.EntityId, partial_tick: f32) -> Option<EntityPlacement> {
         std.sync.Shared.with_mutex<SimState, Option<EntityPlacement>>(s, |mut st: SimState| -> Option<EntityPlacement> {
             sim_entity_placement_locked(st, entity, partial_tick)
@@ -11430,6 +11435,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 let _ = st.ei.eye_heights.remove(resolved.bits)
                 let _ = st.ei.max_healths.remove(resolved.bits)
                 let _ = st.ei.owners.remove(resolved.bits)
+                let _ = st.ei.owner_uuids.remove(resolved.bits)
                 let _ = st.ei.leash_holders.remove(resolved.bits)
                 let _ = st.ei.fuses.remove(resolved.bits)
                 let _ = st.ei.fire_ticks.remove(resolved.bits)

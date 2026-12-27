@@ -3212,3 +3212,87 @@ test "issue_1865_entity_fire_ticks_simhost_and_codec" {
         assert WorldRead.entity_fire_ticks(mob) == -1i32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ei_owner_uuid_zero_alloc(st: SimState, e: ai.EntityId, raw: [u8]) -> (Option<(u64, u64)>, Option<(u64, u64)>) {
+    (sim_entity_owner_uuid_locked(st, e), decode_entity_owner_uuid(raw))
+}
+
+test "issue_1866_sim_entity_owner_uuid_and_codec" {
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let gen0: ai.EntityId = ai.EntityId { bits: 7u64 }
+    let bare_pet: ai.EntityId = ai.EntityId { bits: (2u64 << 32u64) | 41u64 }
+    let u1: (u64, u64) = (0x0123_4567_89AB_CDEFu64, 0xFEDC_BA98_7654_3210u64)
+    let u2: (u64, u64) = (0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888u64)
+    let pet: ai.EntityId = ai.ENTITY_NULL
+    provide { SimHost(s) } {
+        pet = WorldWrite.spawn_entity(1u32, 0i32, pos, 0.5f32, 0.9f32, 8.0f32)
+        assert !ai.EntityId.is_null(pet)
+        assert WorldRead.entity_owner_uuid(pet) is .None
+        assert WorldRead.entity_owner_uuid(bare_pet) is .None
+        assert WorldRead.entity_owner_uuid(ai.ENTITY_NULL) is .None
+        assert WorldRead.entity_owner_uuid(gen0) is .None
+    }
+
+    // Null and gen-0 entities are ignored.
+    sim_set_entity_owner_uuid(s, ai.ENTITY_NULL, .Some(u1))
+    sim_set_entity_owner_uuid(s, gen0, .Some(u1))
+    sim_set_entity_owner_uuid(s, pet, .Some(u1))
+    provide { SimHost(s) } {
+        assert WorldRead.entity_owner_uuid(pet) == .Some(u1)
+        assert WorldRead.entity_owner_uuid(ai.ENTITY_NULL) is .None
+        assert WorldRead.entity_owner_uuid(gen0) is .None
+    }
+
+    // Fallback to st.ei.details when ED_FLAG_HAS_OWNER is set; explicit override wins and .None clears it.
+    let d: EntityDetails = entity_details_empty()
+    d.owner_uuid_hi = u2.0
+    d.owner_uuid_lo = u2.1
+    sim_set_entity_details(s, bare_pet, .Some(d))
+    provide { SimHost(s) } {
+        assert WorldRead.entity_owner_uuid(bare_pet) is .None
+    }
+    d.flags = ED_FLAG_HAS_OWNER
+    sim_set_entity_details(s, bare_pet, .Some(d))
+    provide { SimHost(s) } {
+        assert WorldRead.entity_owner_uuid(bare_pet) == .Some(u2)
+    }
+    sim_set_entity_owner_uuid(s, bare_pet, .Some(u1))
+    provide { SimHost(s) } {
+        assert WorldRead.entity_owner_uuid(bare_pet) == .Some(u1)
+    }
+    sim_set_entity_owner_uuid(s, bare_pet, .None)
+    provide { SimHost(s) } {
+        assert WorldRead.entity_owner_uuid(bare_pet) == .Some(u2)
+    }
+    sim_set_entity_details(s, bare_pet, .None)
+    provide { SimHost(s) } {
+        assert WorldRead.entity_owner_uuid(bare_pet) is .None
+    }
+
+    // Codec edge cases and zero-alloc check.
+    let buf: [u8; 17] = [0u8; 17]
+    buf[0u64] = 1u8
+    wire.put_u64_le(mut buf, 1u64, u1.0)
+    wire.put_u64_le(mut buf, 9u64, u1.1)
+    assert decode_entity_owner_uuid(buf[0u64..16u64]) is .None
+    assert decode_entity_owner_uuid(buf) == .Some(u1)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert ei_owner_uuid_zero_alloc(st, pet, buf) == (.Some(u1), .Some(u1))
+    })
+    buf[0u64] = 0u8
+    assert decode_entity_owner_uuid(buf) is .None
+    buf[0u64] = 2u8
+    assert decode_entity_owner_uuid(buf) is .None
+
+    // Despawning clears the stored owner UUID.
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_despawn(pet)
+        assert WorldRead.entity_owner_uuid(pet) is .None
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.ei.owner_uuids.lookup(pet.bits) is .None
+    })
+}

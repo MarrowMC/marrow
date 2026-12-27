@@ -9776,6 +9776,15 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < ENTITY_OWNER_RESP_WIRE_BYTES { return .None }
         decode_entity_owner(resp)
     }
+    fn entity_owner_uuid(entity: ai.EntityId) -> Option<(u64, u64)> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 17] = [0u8; 17]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_OWNER_UUID, req, mut resp) else { return .None }
+        if n < ENTITY_OWNER_UUID_RESP_WIRE_BYTES { return .None }
+        decode_entity_owner_uuid(resp)
+    }
     fn arrow_color(entity: ai.EntityId) -> Option<u32> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
         let req: [u8; 8] = [0u8; 8]

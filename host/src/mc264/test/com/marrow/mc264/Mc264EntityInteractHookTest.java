@@ -1144,6 +1144,117 @@ public final class Mc264EntityInteractHookTest {
                         checkEq(1, Mc264EntityInspect.syncEntityOwner(fakeSrv, cliAd2, ownIn, 8, ownOut, 9),
                             "i1381: off-thread absent");
                         checkEq(beforeOff2, cliCalls2[0], "i1381: off-thread skips client lookup");
+
+                        // #1866: SYNC_OP_ENTITY_OWNER_UUID (564) on server and client, including offline owner.
+                        java.util.UUID offlineUuid = new java.util.UUID(0x0123_4567_89AB_CDEFL, 0xFEDC_BA98_7654_3210L);
+                        Parrot offlinePet = new Parrot(EntityTypes.PARROT, serverMob.level());
+                        offlinePet.setId(309);
+                        offlinePet.setOwnerReference(net.minecraft.world.entity.EntityReference.of(offlineUuid));
+                        Parrot removedPet = new Parrot(EntityTypes.PARROT, serverMob.level());
+                        removedPet.setId(310);
+                        removedPet.setOwner(player);
+                        setField(removedPet, Entity.class, "removalReason", Entity.RemovalReason.DISCARDED);
+                        Parrot detachedPet = new Parrot(EntityTypes.PARROT, serverMob.level());
+                        detachedPet.setId(311);
+                        detachedPet.setOwner(player);
+                        setField(detachedPet, Entity.class, "level", null);
+                        serverLevel.entitiesById.put(309, offlinePet);
+                        serverLevel.entitiesById.put(310, removedPet);
+                        serverLevel.entitiesById.put(311, detachedPet);
+
+                        int opOwnUuid = com.marrow.hostcore.CombatEntityCodec.SYNC_OP_ENTITY_OWNER_UUID;
+                        byte[] ouOut = new byte[17];
+                        setField(fakeSrv, MinecraftServer.class, "serverThread", Thread.currentThread());
+
+                        PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(303));
+                        java.util.UUID prevPlayerUuid = player.getUUID();
+                        if (prevPlayerUuid == null) {
+                            ouOut[0] = 9;
+                            checkEq(1, Mc264EntityInspect.syncEntityOwnerUuid(fakeSrv, adapter, ownIn, 8, ouOut, 17),
+                                "i1866: null owner UUID absent len");
+                            checkEq((byte) 0, ouOut[0], "i1866: null owner UUID absent");
+                        }
+                        java.util.UUID loadedUuid = new java.util.UUID(0x1111_2222_3333_4444L, 0x5555_6666_7777_8888L);
+                        setField(player, Entity.class, "uuid", loadedUuid);
+                        try {
+                            checkEq(17, Mc264EntityCombat.handleSyncCall(fakeSrv, adapter, opOwnUuid, ownIn, 8, ouOut, 17),
+                                "i1866: loaded owner Parrot server hit");
+                            checkEq((byte) 1, ouOut[0], "i1866: loaded owner present");
+                            checkEq(loadedUuid.getMostSignificantBits(), PlayerOpsCodec.le64(ouOut, 1), "i1866: loaded owner msb");
+                            checkEq(loadedUuid.getLeastSignificantBits(), PlayerOpsCodec.le64(ouOut, 9), "i1866: loaded owner lsb");
+                        } finally {
+                            setField(player, Entity.class, "uuid", prevPlayerUuid);
+                        }
+
+                        PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(309));
+                        checkEq(17, Mc264EntityInspect.syncEntityOwnerUuid(fakeSrv, adapter, ownIn, 8, ouOut, 17),
+                            "i1866: offline owner Parrot server hit");
+                        checkEq((byte) 1, ouOut[0], "i1866: offline owner present");
+                        checkEq(offlineUuid.getMostSignificantBits(), PlayerOpsCodec.le64(ouOut, 1), "i1866: offline owner msb");
+                        checkEq(offlineUuid.getLeastSignificantBits(), PlayerOpsCodec.le64(ouOut, 9), "i1866: offline owner lsb");
+
+                        for (long missId : new long[] {
+                            0L, 303L, 1L << 32, (2L << 32) | 303L,
+                            Mc264Adapter.liveEntityId(101), Mc264Adapter.liveEntityId(301),
+                            Mc264Adapter.liveEntityId(304), Mc264Adapter.liveEntityId(310),
+                            Mc264Adapter.liveEntityId(311), Mc264Adapter.liveEntityId(999)
+                        }) {
+                            PlayerOpsCodec.putLe64(ownIn, 0, missId);
+                            ouOut[0] = 9;
+                            checkEq(1, Mc264EntityInspect.syncEntityOwnerUuid(fakeSrv, adapter, ownIn, 8, ouOut, 17),
+                                "i1866: server miss len id=" + missId);
+                            checkEq((byte) 0, ouOut[0], "i1866: server miss absent id=" + missId);
+                        }
+
+                        setField(adapter, Mc264Adapter.class, "serverStopping", true);
+                        try {
+                            PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(309));
+                            ouOut[0] = 9;
+                            checkEq(1, Mc264EntityInspect.syncEntityOwnerUuid(fakeSrv, adapter, ownIn, 8, ouOut, 17),
+                                "i1866: stopping server absent len");
+                            checkEq((byte) 0, ouOut[0], "i1866: stopping server absent");
+                        } finally {
+                            setField(adapter, Mc264Adapter.class, "serverStopping", false);
+                        }
+
+                        int[] ouCliCalls = { 0 };
+                        onCli2[0] = true;
+                        Mc264BiomeClimate.setClientLookup(new Mc264BiomeClimate.ClientLookup() {
+                            @Override public boolean isClientThread() { return onCli2[0]; }
+                            @Override public Level clientLevelForDim(int dim) { return null; }
+                            @Override public Entity clientEntityById(int mcId) {
+                                ouCliCalls[0]++;
+                                if (mcId == 309) return offlinePet;
+                                if (mcId == 304) return unownedPet;
+                                if (mcId == 310) return removedPet;
+                                return null;
+                            }
+                            @Override public int[] sampleBlendedBiomeColors(int dim, net.minecraft.core.BlockPos pos) { return null; }
+                            @Override public boolean isNearLocalPlayer(int dim, int x, int y, int z, double maxDistSq) { return false; }
+                        });
+                        setField(fakeSrv, MinecraftServer.class, "serverThread", new Thread("other-server-owner-uuid"));
+                        PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(309));
+                        checkEq(1, Mc264EntityInspect.syncEntityOwnerUuid(fakeSrv, adapter, ownIn, 8, ouOut, 17),
+                            "i1866: dedicated server off-thread absent");
+                        checkEq(0, ouCliCalls[0], "i1866: dedicated server skips client lookup");
+
+                        checkEq(17, Mc264EntityCombat.handleSyncCall(fakeSrv, cliAd2, opOwnUuid, ownIn, 8, ouOut, 17),
+                            "i1866: client thread offline owner hit");
+                        checkEq((byte) 1, ouOut[0], "i1866: client thread present");
+                        checkEq(offlineUuid.getMostSignificantBits(), PlayerOpsCodec.le64(ouOut, 1), "i1866: client thread msb");
+                        checkEq(offlineUuid.getLeastSignificantBits(), PlayerOpsCodec.le64(ouOut, 9), "i1866: client thread lsb");
+                        checkEq(1, ouCliCalls[0], "i1866: client lookup called once");
+
+                        PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(303));
+                        checkEq(1, Mc264EntityInspect.syncEntityOwnerUuid(fakeSrv, cliAd2, ownIn, 8, ouOut, 17),
+                            "i1866: client thread does not fall back to server entity");
+
+                        onCli2[0] = false;
+                        int beforeOuOff = ouCliCalls[0];
+                        PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(309));
+                        checkEq(1, Mc264EntityInspect.syncEntityOwnerUuid(fakeSrv, cliAd2, ownIn, 8, ouOut, 17),
+                            "i1866: off-thread absent");
+                        checkEq(beforeOuOff, ouCliCalls[0], "i1866: off-thread skips client lookup");
                     } finally {
                         cliRt2.shutdown();
                         clField.set(null, prevCl2);

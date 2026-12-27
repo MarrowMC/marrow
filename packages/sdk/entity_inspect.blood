@@ -1280,6 +1280,8 @@ pub struct SimEntityInspectState {
     pub parts: Map<u64, SimEntityParts>
     /// Simulated owning entity IDs (`WorldRead.entity_owner`) keyed by `EntityId.bits`.
     pub owners: Map<u64, ai.EntityId>
+    /// Simulated owner UUIDs `(hi, lo)` (`WorldRead.entity_owner_uuid`) keyed by `EntityId.bits`.
+    pub owner_uuids: Map<u64, (u64, u64)>
     /// Simulated leash-holder entity IDs (`WorldRead.entity_leash_holder`) keyed by `EntityId.bits`.
     pub leash_holders: Map<u64, ai.EntityId>
     /// Simulated remaining primed-TNT fuse ticks (`WorldRead.entity_fuse`) keyed by `EntityId.bits`.
@@ -1367,6 +1369,7 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         riding_positions: Map.new<u64, Vec3d>(),
         parts: Map.new<u64, SimEntityParts>(),
         owners: Map.new<u64, ai.EntityId>(),
+        owner_uuids: Map.new<u64, (u64, u64)>(),
         leash_holders: Map.new<u64, ai.EntityId>(),
         fuses: Map.new<u64, i32>(),
         local_player_entity: ai.ENTITY_NULL,
@@ -1465,6 +1468,41 @@ pub fn sim_entity_owner_locked(st: SimState, entity: ai.EntityId) -> Option<ai.E
     if st.ei.owners.lookup(resolved.bits) is .Some(owner) {
         if ai.EntityId.is_null(owner) { return .None }
         return .Some(owner)
+    }
+    .None
+}
+
+/// Wire byte length of an `OP_WR_ENTITY_OWNER_UUID` request (`entity: u64` LE).
+pub const ENTITY_OWNER_UUID_REQ_WIRE_BYTES: u64 = 8u64
+
+/// Wire byte length of a present `OP_WR_ENTITY_OWNER_UUID` response (`present: u8`, `hi: u64`, `lo: u64` LE).
+pub const ENTITY_OWNER_UUID_RESP_WIRE_BYTES: u64 = 17u64
+
+/// Decodes an `OP_WR_ENTITY_OWNER_UUID` response (`present: u8`, `hi: u64`, `lo: u64` LE).
+/// Returns `.None` when short or `present != 1`.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_owner_uuid(raw: [u8]) -> Option<(u64, u64)> {
+    if raw.len() < ENTITY_OWNER_UUID_RESP_WIRE_BYTES || raw[0u64] != 1u8 {
+        return .None
+    }
+    .Some((wire.get_u64_le(raw, 1u64), wire.get_u64_le(raw, 9u64)))
+}
+
+/// Reads the simulated owner UUID `(hi, lo)` of `entity` (`WorldRead.entity_owner_uuid`) from a locked `SimState`.
+/// Checks explicit `sim_set_entity_owner_uuid` entries first, then falls back to `EntityDetails`
+/// when `ED_FLAG_HAS_OWNER` is set. Returns `.None` for null, unknown, or unowned entities.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_owner_uuid_locked(st: SimState, entity: ai.EntityId) -> Option<(u64, u64)> {
+    if ai.EntityId.is_null(entity) { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    if st.ei.owner_uuids.lookup(resolved.bits) is .Some(u) {
+        return .Some(u)
+    }
+    if st.ei.details.lookup(resolved.bits) is .Some(d) {
+        if (d.flags & ED_FLAG_HAS_OWNER) != 0u32 {
+            return .Some((d.owner_uuid_hi, d.owner_uuid_lo))
+        }
     }
     .None
 }
@@ -2188,6 +2226,24 @@ pub fn sim_set_entity_owner(
         match clean {
             .Some(o) => { st.ei.owners.insert(resolved.bits, o) },
             .None => { let _ = st.ei.owners.remove(resolved.bits) },
+        }
+    })
+}
+
+/// Sets or clears the simulated owner UUID `(hi, lo)` returned by `WorldRead.entity_owner_uuid` for `entity` on `s`.
+/// Passing `.None` clears any explicit override (falling back to `EntityDetails` when `ED_FLAG_HAS_OWNER` is set).
+pub fn sim_set_entity_owner_uuid(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    owner_uuid: Option<(u64, u64)>,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        match owner_uuid {
+            .Some(u) => { st.ei.owner_uuids.insert(resolved.bits, u) },
+            .None => { let _ = st.ei.owner_uuids.remove(resolved.bits) },
         }
     })
 }

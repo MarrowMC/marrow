@@ -5787,6 +5787,16 @@ pub shareable service WorldRead {
     /// Returns `.None` for null, invalid, unknown, removed, or unowned entities, when the owner is
     /// unloaded or removed, on off-thread calls, or on a stopping/stopped server.
     fn entity_owner(entity: ai.EntityId) -> Option<ai.EntityId>
+    /// Returns the owner UUID `(hi, lo)` (most-significant and least-significant 64 bits, matching
+    /// `player_uuid`) of a live, non-removed `OwnableEntity` on the calling side, even when the
+    /// owner is offline, unloaded, or in another dimension.
+    /// Reads `OwnableEntity.getOwnerReference()` side-locally on both server and client hooks
+    /// without resolving the owner entity, loading chunks, or falling back to the server in
+    /// singleplayer. Returns `.None` for `ENTITY_NULL`, unknown, removed, or unowned entities,
+    /// off-thread calls, missing worlds, stopping/stopped servers, and entities that do not sync
+    /// their owner to the client in Minecraft 26.4.1 (such as `AbstractHorse` and its subclasses;
+    /// `TamableAnimal` pets do sync `DATA_OWNERUUID_ID`).
+    fn entity_owner_uuid(entity: ai.EntityId) -> Option<(u64, u64)>
     /// Returns `true` when loaded server entity `a` considers loaded server entity `b` an ally via
     /// vanilla `Entity.isAlliedTo(Entity)` (covering scoreboard teams, tamed pets and their owners,
     /// and illagers). Returns `false` if either entity is null, missing, removed, or in an unloaded

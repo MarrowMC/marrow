@@ -1961,6 +1961,61 @@ public final class Mc264EntityInspect {
     }
 
     /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_OWNER_UUID}
+     * ({@code WorldRead.entity_owner_uuid}) strictly on the calling side (8 B -> 1 B absent or
+     * 17 B {@code present:u8, hi:u64, lo:u64} LE). Reads
+     * {@link OwnableEntity#getOwnerReference()} and {@link EntityReference#getUUID()} without
+     * resolving the owner entity, loading chunks, using reflection, or loading client classes on a
+     * dedicated server.
+     */
+    static int syncEntityOwnerUuid(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_OWNER_UUID_REQ_BYTES
+            || in.length < CombatEntityCodec.ENTITY_OWNER_UUID_REQ_BYTES
+            || out == null || outCap < CombatEntityCodec.ENTITY_OWNER_UUID_RESP_BYTES
+            || out.length < CombatEntityCodec.ENTITY_OWNER_UUID_RESP_BYTES) {
+            return -1;
+        }
+        Entity e = resolveSideLocalEntity(srv, adapter, PlayerOpsCodec.le64(in, 0));
+        return encodeEntityOwnerUuid(e, out);
+    }
+
+    /**
+     * Encodes {@code e}'s {@link OwnableEntity} owner UUID into {@code out} (at least
+     * {@link CombatEntityCodec#ENTITY_OWNER_UUID_RESP_BYTES} bytes). Returns {@code 1} with
+     * {@code out[0] == 0} when {@code e} is null, removed, detached, not an {@link OwnableEntity},
+     * or has a null owner reference or UUID (including entities such as {@code AbstractHorse} that
+     * do not sync their owner to the client), or {@code 17} with {@code out[0] == 1} and
+     * little-endian {@code (msb, lsb)}.
+     */
+    static int encodeEntityOwnerUuid(Entity e, byte[] out) {
+        if (e == null || e.isRemoved() || e.level() == null || !(e instanceof OwnableEntity oe)) {
+            out[0] = 0;
+            return 1;
+        }
+        EntityReference<LivingEntity> ref = oe.getOwnerReference();
+        if (ref == null) {
+            out[0] = 0;
+            return 1;
+        }
+        UUID u = ref.getUUID();
+        if (u == null) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = 1;
+        PlayerOpsCodec.putLe64(out, 1, u.getMostSignificantBits());
+        PlayerOpsCodec.putLe64(out, 9, u.getLeastSignificantBits());
+        return CombatEntityCodec.ENTITY_OWNER_UUID_RESP_BYTES;
+    }
+
+    /**
      * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_PLACEMENT}
      * ({@code WorldRead.entity_placement}) on the calling side only: server thread reads the
      * server's {@link Entity}; client thread reads {@code Minecraft.getInstance().level}'s client

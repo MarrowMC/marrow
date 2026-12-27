@@ -290,6 +290,22 @@ pub fn rtw_entity_owner(b: HostBridge, entity: ai.EntityId) -> Option<ai.EntityI
     marrow.sim_entity_owner_locked(b.sim, entity)
 }
 
+/// Runtime implementation of `WorldRead.entity_owner_uuid` (server and client hooks, side-local).
+@budget(max_heap_allocs: 0)
+pub fn rtw_entity_owner_uuid(b: HostBridge, entity: ai.EntityId) -> Option<(u64, u64)> needs { sys.SysC } {
+    if ai.EntityId.is_null(entity) { return .None }
+    if rt_bridge_uses_live_world(b) {
+        if b.host_sync_call_fn == 0u64 { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 17] = [0u8; 17]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_ENTITY_OWNER_UUID, req, mut resp)
+        if rc != 17i32 { return .None }
+        return marrow.decode_entity_owner_uuid(resp)
+    }
+    marrow.sim_entity_owner_uuid_locked(b.sim, entity)
+}
+
 /// Runtime implementation of `WorldRead.entity_placement` (server and client hooks, side-local).
 @budget(max_heap_allocs: 0)
 pub fn rtw_entity_placement(b: HostBridge, entity: ai.EntityId, partial_tick: f32) -> Option<marrow.EntityPlacement> needs { sys.SysC } {
@@ -1152,6 +1168,25 @@ priv fn svc_wr_entity_inspect(
                 let buf: [u8; 9] = [0u8; 9]
                 buf[0u64] = 1u8
                 wire.put_u64_le(mut buf, 1u64, owner.bits)
+                svc_reply_bytes(out_ptr, out_cap, buf)
+            },
+        }
+    } else if op == marrow.OP_WR_ENTITY_OWNER_UUID {
+        if in_bytes.len() != marrow.ENTITY_OWNER_UUID_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 17u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let v: Option<(u64, u64)> = rtw_entity_owner_uuid(b_sl[0u64], eid)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        match v {
+            .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+            .Some((hi, lo)) => {
+                let buf: [u8; 17] = [0u8; 17]
+                buf[0u64] = 1u8
+                wire.put_u64_le(mut buf, 1u64, hi)
+                wire.put_u64_le(mut buf, 9u64, lo)
                 svc_reply_bytes(out_ptr, out_cap, buf)
             },
         }

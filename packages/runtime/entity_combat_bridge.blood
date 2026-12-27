@@ -276,6 +276,8 @@ pub fn rtw_projectile_watch(mut b: HostBridge, slot: u32, types: [u64]) -> bool 
 }
 /// Synchronous host upcall opcode: read an entity's live owner ID (read-only, server and client).
 pub const SYNC_OP_ENTITY_OWNER: u32 = 531u32
+/// Synchronous host upcall opcode: read an `OwnableEntity`'s owner UUID (read-only, side-local, server and client).
+pub const SYNC_OP_ENTITY_OWNER_UUID: u32 = 564u32
 /// Synchronous host upcall opcode: query `Entity.isAlliedTo(Entity)` (read-only, server-only).
 pub const SYNC_OP_ENTITY_ALLIED: u32 = 549u32
 /// Host sync opcode: server-only, read-only `WorldRead.entity_can_take_effect`.

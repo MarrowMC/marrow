@@ -435,6 +435,32 @@ public final class Mc264PillarOPr4Test {
         checkEq(1, Mc264EntityInspect.encodeEntityOwner(null, ownOut), "encodeEntityOwner null len");
         checkEq(0, ownOut[0], "encodeEntityOwner null absent");
 
+        // #1866: SYNC_OP_ENTITY_OWNER_UUID (564, common, read-only): 8 B -> 1 B (0) or 17 B (1, hi/lo u64 LE).
+        checkEq(564, CombatEntityCodec.SYNC_OP_ENTITY_OWNER_UUID, "SYNC_OP_ENTITY_OWNER_UUID");
+        checkEq(8, CombatEntityCodec.ENTITY_OWNER_UUID_REQ_BYTES, "ENTITY_OWNER_UUID_REQ_BYTES");
+        checkEq(17, CombatEntityCodec.ENTITY_OWNER_UUID_RESP_BYTES, "ENTITY_OWNER_UUID_RESP_BYTES");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER_UUID), "isCombatEntitySyncOp 564");
+        byte[] ouReq = new byte[8];
+        PlayerOpsCodec.putLe64(ouReq, 0, (1L << 32) | 42L);
+        byte[] ouOut = new byte[17];
+        checkEq(-1, Mc264EntityInspect.syncEntityOwnerUuid(null, null, null, 8, ouOut, 17), "entity_owner_uuid null in");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwnerUuid(null, null, ouReq, 7, ouOut, 17), "entity_owner_uuid short inLen");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwnerUuid(null, null, new byte[9], 9, ouOut, 17), "entity_owner_uuid long inLen");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwnerUuid(null, null, new byte[4], 8, ouOut, 17), "entity_owner_uuid short in array");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwnerUuid(null, null, ouReq, 8, null, 17), "entity_owner_uuid null out");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwnerUuid(null, null, ouReq, 8, ouOut, 16), "entity_owner_uuid short outCap");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwnerUuid(null, null, ouReq, 8, new byte[16], 17), "entity_owner_uuid short out array");
+        for (long badId : new long[] { 0L, 42L, 1L << 32, (2L << 32) | 42L, (0x8000_0000L << 32) | 42L, (1L << 32) | 42L }) {
+            PlayerOpsCodec.putLe64(ouReq, 0, badId);
+            ouOut[0] = 9;
+            checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_OWNER_UUID, ouReq, 8, ouOut, 17),
+                "entity_owner_uuid routed via Mc264EntityCombat for id=" + badId);
+            checkEq(0, ouOut[0], "entity_owner_uuid absent for null srv/adapter id=" + badId);
+        }
+        ouOut[0] = 9;
+        checkEq(1, Mc264EntityInspect.encodeEntityOwnerUuid(null, ouOut), "encodeEntityOwnerUuid null len");
+        checkEq(0, ouOut[0], "encodeEntityOwnerUuid null absent");
+
         // #1522: SYNC_OP_ARROW_COLOR (542, client-only, read-only): 8 B -> 1 B (0) or 5 B (1, rgba u32 LE).
         checkEq(542, CombatEntityCodec.SYNC_OP_ARROW_COLOR, "SYNC_OP_ARROW_COLOR");
         checkEq(8, CombatEntityCodec.ARROW_COLOR_REQ_BYTES, "ARROW_COLOR_REQ_BYTES");

@@ -5121,3 +5121,74 @@ test "issue_1865_entity_fire_ticks_runtime_dispatch_and_sides" {
         assert svc_dispatch_with_handles(wr, wr_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1866_entity_owner_uuid_runtime_dispatch" {
+    assert SYNC_OP_ENTITY_OWNER_UUID == 564u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_ENTITY_OWNER_UUID)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_ENTITY_OWNER_UUID)
+
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(32u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let pet: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 11u64 }
+        let other: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 12u64 }
+        let want: (u64, u64) = (0x0123_4567_89AB_CDEFu64, 0xFEDC_BA98_7654_3210u64)
+        let b: HostBridge = HostBridge.new()
+        b.sim.ei.owner_uuids.insert(pet.bits, want)
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, pet.bits)
+        sys.SysC.msys_mem_write(p_in, req)
+        let req9: [u8; 9] = [0u8; 9]
+        let rbuf: [u8; 17] = [0u8; 17]
+
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_OWNER_UUID, req[0u64..7u64], p_out, 17u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_OWNER_UUID, req9, p_out, 17u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_OWNER_UUID, req, p_out, 16u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_OWNER_UUID, req, 0u64, 17u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_OWNER_UUID, p_in, 8u32, p_out, 17u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        // Client and server hooks both allowed.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_OWNER_UUID, p_in, 8u32, p_out, 17u32, 0u64, bh) == 17i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        assert marrow.decode_entity_owner_uuid(rbuf) == .Some(want)
+
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_OWNER_UUID, p_in, 8u32, p_out, 17u32, 0u64, bh) == 17i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        assert marrow.decode_entity_owner_uuid(rbuf) == .Some(want)
+
+        // Direct RuntimeWorldRead + despawn cleanup.
+        let spawned: ai.EntityId = provide { RuntimeWorldWrite(bh) } {
+            marrow.WorldWrite.spawn_entity(1u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.5f32, 0.9f32, 8.0f32)
+        }
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.sim.ei.owner_uuids.insert(spawned.bits, want)
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        provide { RuntimeWorldRead(bh), RuntimeWorldWrite(bh) } {
+            assert marrow.WorldRead.entity_owner_uuid(spawned) == .Some(want)
+            assert marrow.WorldRead.entity_owner_uuid(ai.ENTITY_NULL) is .None
+            assert marrow.WorldWrite.entity_despawn(spawned)
+            assert marrow.WorldRead.entity_owner_uuid(spawned) is .None
+        }
+
+        // Unowned -> 1 byte (0).
+        wire.put_u64_le(mut req, 0u64, other.bits)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_OWNER_UUID, p_in, 8u32, p_out, 17u32, 0u64, bh) == 1i32
+        let one: [u8; 1] = [9u8]
+        sys.SysC.msys_mem_copy(p_out, mut one)
+        assert one[0u64] == 0u8
+    }
+}

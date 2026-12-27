@@ -8111,6 +8111,7 @@ priv fn svc_dispatch_world_read(
         || op == marrow.OP_WR_ENTITY_FROZEN_TICKS
         || op == marrow.OP_WR_ENTITY_FIRE_TICKS
         || op == marrow.OP_WR_ENTITY_OWNER
+        || op == marrow.OP_WR_ENTITY_OWNER_UUID
         || op == marrow.OP_WR_ENTITY_PLACEMENT
         || op == marrow.OP_WR_ARROW_COLOR
         || op == marrow.OP_WR_VILLAGER_INFO
