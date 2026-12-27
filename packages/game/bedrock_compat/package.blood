@@ -1,0 +1,8 @@
+Package {
+    name: "bedrock_compat"
+    caps: []
+    deps: [
+        Dep { name: "prim", caps: [] },
+        Dep { name: "wire", caps: [] }
+    ]
+}

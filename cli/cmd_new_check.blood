@@ -841,9 +841,10 @@ pub fn package_tier(name: str, is_mod: bool) -> Option<u32> {
         || name == "gpu"
         || name == "world_mirror"
         || name == "world_pool"
+        || name == "bedrock_compat"
     {
         .Some(3u32)
-    } else if name == "ui" {
+    } else if name == "ui" || name == "bedrock_pack" {
         .Some(4u32)
     } else if name == "agent"
         || name == "kit_studio"
@@ -3380,13 +3381,13 @@ test "cli_check_package_tier_all_and_no_override" {
     ]
     let t3: Vec<str> = [
         "marrow", "storage", "progress", "worldgen", "bot", "importer", "gpu",
-        "world_mirror", "world_pool",
+        "world_mirror", "world_pool", "bedrock_compat",
     ]
-    let t4: Vec<str> = ["ui"]
+    let t4: Vec<str> = ["ui", "bedrock_pack"]
     let t5: Vec<str> = ["agent", "kit_studio", "kit_vanilla", "cli"]
     let t6: Vec<str> = ["vitals", "optic", "probe", "siphon", "ember", "showcase", "grapple"]
     let t7: Vec<str> = ["runtime"]
-    assert t0.len() + t1.len() + t2.len() + t3.len() + t4.len() + t5.len() + t6.len() + t7.len() == 68u64
+    assert t0.len() + t1.len() + t2.len() + t3.len() + t4.len() + t5.len() + t6.len() + t7.len() == 70u64
 
     let i: u64 = 0u64
     while i < t0.len() { assert package_tier(t0[i], false) == .Some(0u32); i += 1u64 }

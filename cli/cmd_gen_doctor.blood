@@ -986,6 +986,8 @@ priv fn pad_right_14(s: str) -> str {
 pub struct DoctorOptions {
     /// Minecraft game directory to inspect for artifacts and `.marrow/control.json`.
     pub game_dir: str
+    /// Target host driver (`java-prism` | `bedrock-server` | `bedrock-gdk`).
+    pub driver: launcher.EditionDriverKind
     /// Emit machine-readable JSON output.
     pub as_json: bool
     /// True when `-h` or `--help` was requested.
@@ -995,6 +997,7 @@ pub struct DoctorOptions {
 /// Parses and validates `marrow doctor` CLI arguments (`args[0]` is `"doctor"`).
 pub fn parse_doctor_args(args: Vec<str>, default_gd: str) -> Result<DoctorOptions, str> {
     let game_dir: str = default_gd.clone()
+    let driver: launcher.EditionDriverKind = .JavaPrism
     let as_json: bool = false
     let i: u64 = 1u64
     while i < args.len() {
@@ -1002,6 +1005,7 @@ pub fn parse_doctor_args(args: Vec<str>, default_gd: str) -> Result<DoctorOption
         if a == "-h" || a == "--help" {
             return .Ok(DoctorOptions {
                 game_dir: "",
+                driver: .JavaPrism,
                 as_json: false,
                 show_help: true,
             })
@@ -1009,6 +1013,19 @@ pub fn parse_doctor_args(args: Vec<str>, default_gd: str) -> Result<DoctorOption
             if i + 1u64 >= args.len() { return .Err("missing value for --game-dir") }
             i += 1u64
             game_dir = args[i].clone()
+        } else if a == "--edition" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --edition") }
+            i += 1u64
+            let .Some(d) = launcher.parse_edition_driver(args[i], host_os()) else {
+                return .Err("unknown --edition '${args[i]}' (expected java, bedrock, bedrock-server, or bedrock-gdk)")
+            }
+            driver = d
+        } else if a.starts_with("--edition=") {
+            let val: str = a[10u64..a.len()].clone()
+            let .Some(d) = launcher.parse_edition_driver(val, host_os()) else {
+                return .Err("unknown --edition '${val}' (expected java, bedrock, bedrock-server, or bedrock-gdk)")
+            }
+            driver = d
         } else if a == "--json" {
             as_json = true
         } else {
@@ -1021,13 +1038,15 @@ pub fn parse_doctor_args(args: Vec<str>, default_gd: str) -> Result<DoctorOption
     }
     .Ok(DoctorOptions {
         game_dir: move game_dir,
+        driver: driver,
         as_json: as_json,
         show_help: false,
     })
 }
 
 priv fn doctor_print_usage() needs { std.sys.Stdio } {
-    out_line("usage: marrow doctor [--game-dir <dir>] [--json]")
+    out_line("usage: marrow doctor [--edition java|bedrock|bedrock-server|bedrock-gdk] [--game-dir <dir>] [--json]")
+    out_line("  --edition <kind>  target host driver: java-prism (default), bedrock-server, or bedrock-gdk")
     out_line("  --game-dir <dir>  game directory holding .marrow/control.json (default: .)")
     out_line("  --json            emit machine-readable JSON output")
     out_line("  -h, --help        show this help message")
@@ -1180,6 +1199,8 @@ priv fn cmd_doctor(args: Vec<str>) -> u8 needs {
         return 0u8
     }
     let game_dir: str = move opts.game_dir
+    let driver: launcher.EditionDriverKind = opts.driver
+    let is_bedrock: bool = driver.is_bedrock()
     let as_json: bool = opts.as_json
 
     let checks: Vec<DoctorCheck> = Vec.new<DoctorCheck>()
@@ -1204,51 +1225,134 @@ priv fn cmd_doctor(args: Vec<str>) -> u8 needs {
         })
     }
 
-    // 2. java --version (fallback to -version for older JDKs)
-    let java_exe: str = find_java_exe()
-    let jargs1: Vec<str> = ["--version"]
-    let jres: CmdResult = run_cmd_capture(java_exe, jargs1, "")
-    if jres.code != 0u8 {
-        let jargs2: Vec<str> = ["-version"]
-        jres = run_cmd_capture(java_exe, jargs2, "")
-    }
-    if jres.code == 0u8 {
-        let jline: str = doc_first_nonempty_line(jres.stdout)
-        if jline.len() == 0u64 { jline = doc_first_nonempty_line(jres.stderr) }
-        let (jstatus, major): (str, u32) = check_java_version_support(jline)
-        if jstatus == "ok" {
-            push_doctor_check(mut checks, DoctorCheck { name: "java", status: "ok", detail: "${jline} (${java_exe})", fix: "" })
-            let jo: str = std.sys.Env.var("_JAVA_OPTIONS") ?? ""
-            let to: str = std.sys.Env.var("JAVA_TOOL_OPTIONS") ?? ""
-            let jko: str = std.sys.Env.var("JDK_JAVA_OPTIONS") ?? ""
-            let pt: bool = java_opts_enable_pretouch_stacks(jo, to, jko)
-            let on_win: bool = is_win()
-            let jfixed: bool = if on_win {
-                let jrel: str = read_java_release_file(java_exe)
-                let jfull: str = "${jres.stdout}\n${jres.stderr}"
-                launcher.jdk_has_8394484_fix(jrel, jfull)
+    // 2. Edition-specific runtime checks (Java JDK 25 for java-prism; zero JDK required for Bedrock).
+    if !is_bedrock {
+        let java_exe: str = find_java_exe()
+        let jargs1: Vec<str> = ["--version"]
+        let jres: CmdResult = run_cmd_capture(java_exe, jargs1, "")
+        if jres.code != 0u8 {
+            let jargs2: Vec<str> = ["-version"]
+            jres = run_cmd_capture(java_exe, jargs2, "")
+        }
+        if jres.code == 0u8 {
+            let jline: str = doc_first_nonempty_line(jres.stdout)
+            if jline.len() == 0u64 { jline = doc_first_nonempty_line(jres.stderr) }
+            let (jstatus, major): (str, u32) = check_java_version_support(jline)
+            if jstatus == "ok" {
+                push_doctor_check(mut checks, DoctorCheck { name: "java", status: "ok", detail: "${jline} (${java_exe})", fix: "" })
+                let jo: str = std.sys.Env.var("_JAVA_OPTIONS") ?? ""
+                let to: str = std.sys.Env.var("JAVA_TOOL_OPTIONS") ?? ""
+                let jko: str = std.sys.Env.var("JDK_JAVA_OPTIONS") ?? ""
+                let pt: bool = java_opts_enable_pretouch_stacks(jo, to, jko)
+                let on_win: bool = is_win()
+                let jfixed: bool = if on_win {
+                    let jrel: str = read_java_release_file(java_exe)
+                    let jfull: str = "${jres.stdout}\n${jres.stderr}"
+                    launcher.jdk_has_8394484_fix(jrel, jfull)
+                } else {
+                    false
+                }
+                if check_win_java_stack_guard(on_win, major, jfixed, pt) is .Some((sg_status, sg_detail, sg_fix)) {
+                    push_doctor_check(mut checks, DoctorCheck { name: "java_stack_guard", status: sg_status, detail: sg_detail, fix: sg_fix })
+                }
             } else {
-                false
-            }
-            if check_win_java_stack_guard(on_win, major, jfixed, pt) is .Some((sg_status, sg_detail, sg_fix)) {
-                push_doctor_check(mut checks, DoctorCheck { name: "java_stack_guard", status: sg_status, detail: sg_detail, fix: sg_fix })
+                let reason: str = if major == 0u32 { "unrecognized version" } else { "major ${major}" }
+                push_doctor_check(mut checks, DoctorCheck {
+                    name: "java"
+                    status: "warn"
+                    detail: "${jline} (${reason}; ${java_exe})"
+                    fix: "use JDK 25 (MC 26.4.1)"
+                })
             }
         } else {
-            let reason: str = if major == 0u32 { "unrecognized version" } else { "major ${major}" }
             push_doctor_check(mut checks, DoctorCheck {
                 name: "java"
-                status: "warn"
-                detail: "${jline} (${reason}; ${java_exe})"
-                fix: "use JDK 25 (MC 26.4.1)"
+                status: "fail"
+                detail: "not runnable (${java_exe}, exit ${jres.code})"
+                fix: "install JDK 25 (MC 26.4.1) and set JAVA_HOME"
             })
         }
     } else {
         push_doctor_check(mut checks, DoctorCheck {
-            name: "java"
-            status: "fail"
-            detail: "not runnable (${java_exe}, exit ${jres.code})"
-            fix: "install JDK 25 (MC 26.4.1) and set JAVA_HOME"
+            name: "edition"
+            status: "ok"
+            detail: "${driver.as_str()} (standalone native C++20 host; JDK not required)"
+            fix: ""
         })
+        let p_env: launcher.PrismEnv = launcher.PrismEnv {
+            appdata: std.sys.Env.var("APPDATA") ?? "",
+            home: std.sys.Env.var("USERPROFILE") ?? (std.sys.Env.var("HOME") ?? ""),
+            xdg_data_home: std.sys.Env.var("XDG_DATA_HOME") ?? "",
+        }
+        let bed_root: str = launcher.bedrock_default_data_root(host_os(), p_env)
+        let abs_gd: str = resolve_abs_path(game_dir)
+        let safe_child: bool = bed_root.len() > 0u64 && launcher.bedrock_is_safe_child_path(bed_root, abs_gd, host_os())
+        if driver is .BedrockGdk {
+            let opt_path: str = pjoin(game_dir, "options.txt")
+            if fs_exists(opt_path) {
+                let opt_raw: str = fs_read_text(opt_path) ?? ""
+                if launcher.bedrock_options_allow_dx12(opt_raw) {
+                    push_doctor_check(mut checks, DoctorCheck { name: "bedrock_dx12", status: "ok", detail: "Direct3D 12 enabled (${opt_path})", fix: "" })
+                } else {
+                    push_doctor_check(mut checks, DoctorCheck {
+                        name: "bedrock_dx12"
+                        status: "fail"
+                        detail: "D3D11 fallback detected in ${opt_path}"
+                        fix: "enable Direct3D 12 (remove gfx_d3d12:0 / gfx_api:d3d11)"
+                    })
+                }
+            }
+            if safe_child {
+                push_doctor_check(mut checks, DoctorCheck { name: "bedrock_data", status: "ok", detail: "isolated child under ${bed_root}", fix: "" })
+            } else {
+                push_doctor_check(mut checks, DoctorCheck {
+                    name: "bedrock_data"
+                    status: "warn"
+                    detail: "game_dir '${abs_gd}' is outside default Bedrock root '${bed_root}'"
+                    fix: "use a non-reparse child directory under '${bed_root}' for isolated GDK instances"
+                })
+            }
+        } else {
+            let bds_exe: str = pjoin(game_dir, launcher.bedrock_server_exe_name(host_os()))
+            if fs_exists(bds_exe) {
+                push_doctor_check(mut checks, DoctorCheck { name: "bedrock_bds", status: "ok", detail: "${bds_exe}", fix: "" })
+            } else {
+                push_doctor_check(mut checks, DoctorCheck {
+                    name: "bedrock_bds"
+                    status: "warn"
+                    detail: "${bds_exe} not found"
+                    fix: "place official ${launcher.bedrock_server_exe_name(host_os())} in --game-dir"
+                })
+            }
+            let sp_path: str = pjoin(game_dir, "server.properties")
+            if fs_exists(sp_path) {
+                let sp_raw: str = fs_read_text(sp_path) ?? ""
+                if sp_raw.contains("texturepack-required=true") {
+                    push_doctor_check(mut checks, DoctorCheck { name: "bedrock_rp_required", status: "ok", detail: "texturepack-required=true (${sp_path})", fix: "" })
+                } else {
+                    push_doctor_check(mut checks, DoctorCheck {
+                        name: "bedrock_rp_required"
+                        status: "warn"
+                        detail: "texturepack-required is not true in ${sp_path}"
+                        fix: "set texturepack-required=true so clients download custom Marrow block/item textures"
+                    })
+                }
+            }
+        }
+        let sigs_cands: Vec<str> = [pjoin(game_dir, "bedrock_sigs.toml"), "host/bedrock/bedrock_sigs.toml"]
+        match find_first_existing(sigs_cands) {
+            .Some(found) => {
+                push_doctor_check(mut checks, DoctorCheck { name: "bedrock_sigs", status: "ok", detail: move found, fix: "" })
+            },
+            .None => {
+                push_doctor_check(mut checks, DoctorCheck {
+                    name: "bedrock_sigs"
+                    status: "warn"
+                    detail: "bedrock_sigs.toml not found"
+                    fix: "run inside a Marrow workspace or place bedrock_sigs.toml in --game-dir"
+                })
+            },
+        }
     }
 
     // 3. ffmpeg -version (optional, used for video/WebP capture)
@@ -1308,28 +1412,48 @@ priv fn cmd_doctor(args: Vec<str>) -> u8 needs {
         }
     }
 
-    let core_build_hint: str = if is_win() { "pwsh host/src/build-core.ps1" } else { "sh host/src/build-core.sh" }
+    if !is_bedrock {
+        let core_build_hint: str = if is_win() { "pwsh host/src/build-core.ps1" } else { "sh host/src/build-core.sh" }
 
-    // 5. marrow-agent-core.jar presence
-    match find_first_existing(doctor_artifact_cands(game_dir, PRISM_AGENT_CORE_JAR)) {
-        .Some(found) => {
-            let sz: u64 = fs_file_size(found)
-            push_doctor_check(mut checks, DoctorCheck { name: "agent_jar", status: "ok", detail: "${found} (${sz} B)", fix: "" })
-        },
-        .None => {
-            push_doctor_check(mut checks, DoctorCheck { name: "agent_jar", status: "warn", detail: "${PRISM_AGENT_CORE_JAR} not found", fix: core_build_hint.clone() })
-        },
-    }
+        // 5. marrow-agent-core.jar presence
+        match find_first_existing(doctor_artifact_cands(game_dir, PRISM_AGENT_CORE_JAR)) {
+            .Some(found) => {
+                let sz: u64 = fs_file_size(found)
+                push_doctor_check(mut checks, DoctorCheck { name: "agent_jar", status: "ok", detail: "${found} (${sz} B)", fix: "" })
+            },
+            .None => {
+                push_doctor_check(mut checks, DoctorCheck { name: "agent_jar", status: "warn", detail: "${PRISM_AGENT_CORE_JAR} not found", fix: core_build_hint.clone() })
+            },
+        }
 
-    // 6. marrow-bridge-core.jar presence
-    match find_first_existing(doctor_artifact_cands(game_dir, PRISM_BRIDGE_CORE_JAR)) {
-        .Some(found) => {
-            let sz: u64 = fs_file_size(found)
-            push_doctor_check(mut checks, DoctorCheck { name: "bridge_jar", status: "ok", detail: "${found} (${sz} B)", fix: "" })
-        },
-        .None => {
-            push_doctor_check(mut checks, DoctorCheck { name: "bridge_jar", status: "warn", detail: "${PRISM_BRIDGE_CORE_JAR} not found", fix: core_build_hint })
-        },
+        // 6. marrow-bridge-core.jar presence
+        match find_first_existing(doctor_artifact_cands(game_dir, PRISM_BRIDGE_CORE_JAR)) {
+            .Some(found) => {
+                let sz: u64 = fs_file_size(found)
+                push_doctor_check(mut checks, DoctorCheck { name: "bridge_jar", status: "ok", detail: "${found} (${sz} B)", fix: "" })
+            },
+            .None => {
+                push_doctor_check(mut checks, DoctorCheck { name: "bridge_jar", status: "warn", detail: "${PRISM_BRIDGE_CORE_JAR} not found", fix: core_build_hint })
+            },
+        }
+    } else {
+        let host_art: str = launcher.bedrock_host_artifact_name(driver, host_os())
+        let hcands: Vec<str> = doctor_artifact_cands(game_dir, host_art)
+        hcands.push(pjoin("host/bedrock/build", host_art))
+        match find_first_existing(hcands) {
+            .Some(found) => {
+                let sz: u64 = fs_file_size(found)
+                push_doctor_check(mut checks, DoctorCheck { name: "bedrock_host", status: "ok", detail: "${found} (${sz} B)", fix: "" })
+            },
+            .None => {
+                push_doctor_check(mut checks, DoctorCheck {
+                    name: "bedrock_host"
+                    status: "warn"
+                    detail: "${host_art} not found"
+                    fix: "cmake --build host/bedrock/build"
+                })
+            },
+        }
     }
 
     // 7. Marrow SDK install path

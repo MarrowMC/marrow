@@ -3,6 +3,8 @@ Workspace {
         "packages/core/wire",
         "packages/game/world_pool",
         "packages/game/datapack",
+        "packages/game/bedrock_compat",
+        "packages/game/bedrock_pack",
         "packages/game/component",
         "packages/engine/world_mirror",
         "packages/engine/gl_api",

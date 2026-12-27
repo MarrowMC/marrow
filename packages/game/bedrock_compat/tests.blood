@@ -1,0 +1,46 @@
+namespace bedrock_compat
+
+test "canonical <-> bedrock id translation handles divergent vanilla and custom mod ids" {
+    assert canonical_to_bedrock_id(.Block, "minecraft:snow") == "minecraft:snow_layer"
+    assert bedrock_to_canonical_id(.Block, "minecraft:snow_layer") == "minecraft:snow"
+    assert canonical_to_bedrock_id(.Block, "minecraft:nether_portal") == "minecraft:portal"
+    assert bedrock_to_canonical_id(.Block, "minecraft:portal") == "minecraft:nether_portal"
+    assert canonical_to_bedrock_id(.Entity, "minecraft:experience_orb") == "minecraft:xp_orb"
+    assert bedrock_to_canonical_id(.Entity, "minecraft:xp_orb") == "minecraft:experience_orb"
+    assert canonical_to_bedrock_id(.Biome, "minecraft:nether_wastes") == "minecraft:hell"
+    assert bedrock_to_canonical_id(.Biome, "minecraft:hell") == "minecraft:nether_wastes"
+    assert canonical_to_bedrock_id(.Sound, "minecraft:entity.experience_orb.pickup") == "random.orb"
+    assert bedrock_to_canonical_id(.Sound, "random.orb") == "minecraft:entity.experience_orb.pickup"
+    // Custom mod identifiers pass through unchanged.
+    assert canonical_to_bedrock_id(.Block, "torchmaster:megatorch") == "torchmaster:megatorch"
+    assert bedrock_to_canonical_id(.Item, "xptome:xp_tome") == "xptome:xp_tome"
+    assert canonical_to_bedrock_id(.Item, "grapple:grappling_hook") == "grapple:grappling_hook"
+}
+
+test "MBCT v1 binary table round-trips cleanly and rejects corrupt magic/version/truncation" {
+    let entries: Vec<IdMapping> = build_default_id_mappings()
+    assert entries.len() >= 50u64
+    let encoded: Vec<u8> = encode_mbct_v1(entries.view_of())
+    let decoded: MbctTable = decode_mbct_v1(encoded.view_of()) catch { _ => { assert false; return } }
+    assert decoded.entries.len() == entries.len()
+    let i: u64 = 0u64
+    while i < entries.len() {
+        assert decoded.entries[i].kind == entries[i].kind
+        assert decoded.entries[i].canonical == entries[i].canonical
+        assert decoded.entries[i].bedrock == entries[i].bedrock
+        i += 1u64
+    }
+
+    let bad_magic: Vec<u8> = encoded.clone()
+    bad_magic[0u64] = 0xFFu8
+    let got_bad_magic: bool = try { let _ = decode_mbct_v1(bad_magic.view_of())?; false } catch { CompatError.BadMagic => true, _ => false }
+    assert got_bad_magic
+
+    let bad_ver: Vec<u8> = encoded.clone()
+    bad_ver[4u64] = 2u8
+    let got_bad_ver: bool = try { let _ = decode_mbct_v1(bad_ver.view_of())?; false } catch { CompatError.BadVersion => true, _ => false }
+    assert got_bad_ver
+
+    let got_trunc: bool = try { let _ = decode_mbct_v1(encoded.view_of()[0u64..10u64])?; false } catch { CompatError.Truncated => true, _ => false }
+    assert got_trunc
+}

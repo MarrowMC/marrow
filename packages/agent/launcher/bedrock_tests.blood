@@ -1,0 +1,41 @@
+namespace launcher
+
+test "edition driver parsing and default Bedrock paths" {
+    assert parse_edition_driver("java", .Windows) == .Some(.JavaPrism)
+    assert parse_edition_driver("java-prism", .Linux) == .Some(.JavaPrism)
+    assert parse_edition_driver("bedrock-server", .Windows) == .Some(.BedrockServer)
+    assert parse_edition_driver("bedrock-gdk", .Windows) == .Some(.BedrockGdk)
+    assert parse_edition_driver("bedrock", .Windows) == .Some(.BedrockGdk)
+    assert parse_edition_driver("bedrock", .Linux) == .Some(.BedrockServer)
+    assert parse_edition_driver("unknown", .Windows) is .None
+
+    assert !EditionDriverKind.JavaPrism.is_bedrock()
+    assert EditionDriverKind.BedrockServer.is_bedrock()
+    assert EditionDriverKind.BedrockGdk.is_bedrock()
+    assert EditionDriverKind.BedrockServer.as_str() == "bedrock-server"
+    assert EditionDriverKind.BedrockGdk.as_str() == "bedrock-gdk"
+
+    let env_win: PrismEnv = PrismEnv { appdata: "D:\\TestProfiles\\roaming", home: "D:\\TestProfiles\\home", xdg_data_home: "" }
+    assert bedrock_default_data_root(.Windows, env_win) == "D:\\TestProfiles\\roaming\\Minecraft Bedrock"
+    let env_lnx: PrismEnv = PrismEnv { appdata: "", home: "/home/test", xdg_data_home: "" }
+    assert bedrock_default_data_root(.Linux, env_lnx) == "/home/test/.local/share/marrow/bedrock"
+
+    assert bedrock_server_exe_name(.Windows) == "bedrock_server.exe"
+    assert bedrock_server_exe_name(.Linux) == "bedrock_server"
+    assert bedrock_host_artifact_name(.BedrockServer, .Linux) == "libmarrow_bedrock_server.so"
+    assert bedrock_host_artifact_name(.BedrockGdk, .Windows) == "marrow_bedrock_client.dll"
+}
+
+test "bedrock child-path containment and DX12 options validation" {
+    let parent: str = "D:\\TestProfiles\\roaming\\Minecraft Bedrock"
+    assert bedrock_is_safe_child_path(parent, "D:\\TestProfiles\\roaming\\Minecraft Bedrock\\marrow-dev", .Windows)
+    assert bedrock_is_safe_child_path(parent, "d:/testprofiles/roaming/minecraft bedrock/instances/a", .Windows)
+    assert !bedrock_is_safe_child_path(parent, parent, .Windows)
+    assert !bedrock_is_safe_child_path(parent, "D:\\TestProfiles\\roaming\\Minecraft Bedrock2\\x", .Windows)
+    assert !bedrock_is_safe_child_path(parent, "D:\\TestProfiles\\roaming\\Minecraft Bedrock\\..\\other", .Windows)
+    assert !bedrock_is_safe_child_path(parent, "\\\\?\\D:\\TestProfiles\\roaming\\Minecraft Bedrock\\x", .Windows)
+
+    assert bedrock_options_allow_dx12("gfx_vsync:0\ngfx_d3d12:1\n")
+    assert !bedrock_options_allow_dx12("gfx_vsync:0\ngfx_d3d12:0\n")
+    assert !bedrock_options_allow_dx12("gfx_api:d3d11\n")
+}

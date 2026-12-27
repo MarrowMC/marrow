@@ -1,0 +1,1098 @@
+namespace bedrock_pack
+
+// Generic Java Block/Item Model & Blockstate -> Bedrock 1.21.0 `.geo.json` +
+// `minecraft:material_instances` + `minecraft:transformation` + `minecraft:hand_equipped` compiler.
+//
+// Translates standard Minecraft Java `assets/<ns>/blockstates/*.json`,
+// `assets/<ns>/models/block/*.json`, and `assets/<ns>/models/item/*.json`
+// into native Bedrock Resource Pack geometry and Behavior Pack material/bounding-box/
+// permutation components so custom non-cube blocks, multi-texture blocks, vanilla-texture
+// composite blocks, empty invisible blocks, and handheld items render accurately on Bedrock.
+
+priv struct JavaFaceUv {
+    pub present: bool
+    pub has_uv: bool
+    pub u0: f64
+    pub v0: f64
+    pub u1: f64
+    pub v1: f64
+    pub tex_ref: str
+    pub rotation: i64
+}
+
+priv fn java_face_uv_empty() -> JavaFaceUv {
+    JavaFaceUv {
+        present: false,
+        has_uv: false,
+        u0: 0.0f64,
+        v0: 0.0f64,
+        u1: 16.0f64,
+        v1: 16.0f64,
+        tex_ref: "",
+        rotation: 0i64,
+    }
+}
+
+priv struct JavaModelElement {
+    pub fx: f64
+    pub fy: f64
+    pub fz: f64
+    pub tx: f64
+    pub ty: f64
+    pub tz: f64
+    pub has_rot: bool
+    pub rot_ox: f64
+    pub rot_oy: f64
+    pub rot_oz: f64
+    pub rot_axis: u8
+    pub rot_angle: f64
+    pub f_north: JavaFaceUv
+    pub f_south: JavaFaceUv
+    pub f_east: JavaFaceUv
+    pub f_west: JavaFaceUv
+    pub f_up: JavaFaceUv
+    pub f_down: JavaFaceUv
+}
+
+priv struct JavaParsedModel {
+    pub parent: str
+    pub tex_keys: Vec<str>
+    pub tex_vals: Vec<str>
+    pub has_elements: bool
+    pub elements: Vec<JavaModelElement>
+}
+
+priv struct BedrockMaterialDef {
+    pub slot: str
+    pub tex_key: str
+    pub render_method: str
+}
+
+priv struct CompiledBlockVisual {
+    pub has_custom_geo: bool
+    pub is_empty_geo: bool
+    pub geo_id: str
+    pub geo_rel_path: str
+    pub geo_bytes: Vec<u8>
+    pub primary_tex_key: str
+    pub primary_render_method: str
+    pub materials: Vec<BedrockMaterialDef>
+    pub has_bounds: bool
+    pub min_x: f64
+    pub min_y: f64
+    pub min_z: f64
+    pub max_x: f64
+    pub max_y: f64
+    pub max_z: f64
+    pub perm_facing_vals: Vec<str>
+    pub perm_rot_x: Vec<i64>
+    pub perm_rot_y: Vec<i64>
+}
+
+priv struct CompiledItemVisual {
+    pub hand_equipped: bool
+    pub tex_path: str
+}
+
+priv struct BedrockTerrainTable {
+    pub keys: Vec<str>
+    pub paths: Vec<str>
+}
+
+priv fn terrain_table_new() -> BedrockTerrainTable {
+    BedrockTerrainTable {
+        keys: Vec.new<str>(),
+        paths: Vec.new<str>(),
+    }
+}
+
+priv fn terrain_table_add_unique(mut t: BedrockTerrainTable, key: str, path: str) {
+    let i: u64 = 0u64
+    while i < t.keys.len() {
+        if t.keys[i] == key {
+            return
+        }
+        i += 1u64
+    }
+    t.keys.push(key.clone())
+    t.paths.push(path.clone())
+}
+
+priv fn extract_json_f64(c: std.json.Cursor) -> Option<f64> {
+    let k: std.json.Kind = try { c.kind()? } catch { _ => return .None }
+    if !(k is .Number) { return .None }
+    try { .Some(c.as_f64()?) } catch { _ => .None }
+}
+
+priv fn extract_vec3_f64(c: std.json.Cursor) -> Option<(f64, f64, f64)> {
+    let k: std.json.Kind = try { c.kind()? } catch { _ => return .None }
+    if !(k is .Array) { return .None }
+    let arr: std.json.Cursor = c
+    let v0: f64 = match (try { arr.next_elem()? } catch { _ => return .None }) {
+        .Some(e0) => match extract_json_f64(e0) { .Some(x) => x, .None => return .None },
+        .None => return .None,
+    }
+    let v1: f64 = match (try { arr.next_elem()? } catch { _ => return .None }) {
+        .Some(e1) => match extract_json_f64(e1) { .Some(x) => x, .None => return .None },
+        .None => return .None,
+    }
+    let v2: f64 = match (try { arr.next_elem()? } catch { _ => return .None }) {
+        .Some(e2) => match extract_json_f64(e2) { .Some(x) => x, .None => return .None },
+        .None => return .None,
+    }
+    .Some((v0, v1, v2))
+}
+
+priv fn extract_vec4_f64(c: std.json.Cursor) -> Option<(f64, f64, f64, f64)> {
+    let k: std.json.Kind = try { c.kind()? } catch { _ => return .None }
+    if !(k is .Array) { return .None }
+    let arr: std.json.Cursor = c
+    let v0: f64 = match (try { arr.next_elem()? } catch { _ => return .None }) {
+        .Some(e0) => match extract_json_f64(e0) { .Some(x) => x, .None => return .None },
+        .None => return .None,
+    }
+    let v1: f64 = match (try { arr.next_elem()? } catch { _ => return .None }) {
+        .Some(e1) => match extract_json_f64(e1) { .Some(x) => x, .None => return .None },
+        .None => return .None,
+    }
+    let v2: f64 = match (try { arr.next_elem()? } catch { _ => return .None }) {
+        .Some(e2) => match extract_json_f64(e2) { .Some(x) => x, .None => return .None },
+        .None => return .None,
+    }
+    let v3: f64 = match (try { arr.next_elem()? } catch { _ => return .None }) {
+        .Some(e3) => match extract_json_f64(e3) { .Some(x) => x, .None => return .None },
+        .None => return .None,
+    }
+    .Some((v0, v1, v2, v3))
+}
+
+priv fn fmt_f64_clean(v: f64) -> str {
+    let neg: bool = v < 0.0f64
+    let mag: f64 = if neg { -v } else { v }
+    let scaled: u64 = (mag * 1000.0f64 + 0.5f64).to_u64()
+    if scaled == 0u64 {
+        return "0"
+    }
+    let whole: u64 = scaled / 1000u64
+    let frac: u64 = scaled % 1000u64
+    let sign: str = if neg { "-" } else { "" }
+    if frac == 0u64 {
+        return "${sign}${whole}"
+    }
+    let d1: u64 = frac / 100u64
+    let d2: u64 = (frac / 10u64) % 10u64
+    let d3: u64 = frac % 10u64
+    if d3 == 0u64 && d2 == 0u64 {
+        "${sign}${whole}.${d1}"
+    } else if d3 == 0u64 {
+        "${sign}${whole}.${d1}${d2}"
+    } else {
+        "${sign}${whole}.${d1}${d2}${d3}"
+    }
+}
+
+priv fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn norm_rot_deg_90(deg: i64) -> i64 {
+    let m: i64 = deg % 360i64
+    let p: i64 = if m < 0i64 { m + 360i64 } else { m }
+    if p == 270i64 { -90i64 } else { p }
+}
+
+priv fn find_asset_bytes(assets: [BedrockInputAsset], target_path: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < assets.len() {
+        if assets[i].rel_path == target_path {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn parse_java_face(c: std.json.Cursor) -> JavaFaceUv {
+    let out: JavaFaceUv = java_face_uv_empty()
+    let k: std.json.Kind = try { c.kind()? } catch { _ => return out }
+    if !(k is .Object) { return out }
+    out.present = true
+    let obj: std.json.Cursor = c
+    while true {
+        let nf: Option<std.json.Field> = try { obj.next_field()? } catch { _ => break }
+        let .Some(f) = nf else { break }
+        if f.key_eq("texture") {
+            out.tex_ref = extract_json_str(f.value) ?? ""
+        } else if f.key_eq("uv") {
+            if extract_vec4_f64(f.value) is .Some((u0, v0, u1, v1)) {
+                out.has_uv = true
+                out.u0 = u0
+                out.v0 = v0
+                out.u1 = u1
+                out.v1 = v1
+            }
+        } else if f.key_eq("rotation") {
+            out.rotation = extract_json_i64(f.value) ?? 0i64
+        }
+    }
+    out
+}
+
+priv fn parse_java_element(c: std.json.Cursor) -> Option<JavaModelElement> {
+    let k: std.json.Kind = try { c.kind()? } catch { _ => return .None }
+    if !(k is .Object) { return .None }
+    let has_from: bool = false
+    let has_to: bool = false
+    let fx: f64 = 0.0f64
+    let fy: f64 = 0.0f64
+    let fz: f64 = 0.0f64
+    let tx: f64 = 16.0f64
+    let ty: f64 = 16.0f64
+    let tz: f64 = 16.0f64
+    let has_rot: bool = false
+    let rot_ox: f64 = 8.0f64
+    let rot_oy: f64 = 8.0f64
+    let rot_oz: f64 = 8.0f64
+    let rot_axis: u8 = 1u8
+    let rot_angle: f64 = 0.0f64
+    let f_north: JavaFaceUv = java_face_uv_empty()
+    let f_south: JavaFaceUv = java_face_uv_empty()
+    let f_east: JavaFaceUv = java_face_uv_empty()
+    let f_west: JavaFaceUv = java_face_uv_empty()
+    let f_up: JavaFaceUv = java_face_uv_empty()
+    let f_down: JavaFaceUv = java_face_uv_empty()
+
+    let obj: std.json.Cursor = c
+    while true {
+        let nf: Option<std.json.Field> = try { obj.next_field()? } catch { _ => break }
+        let .Some(f) = nf else { break }
+        if f.key_eq("from") {
+            if extract_vec3_f64(f.value) is .Some((x, y, z)) {
+                fx = x; fy = y; fz = z; has_from = true
+            }
+        } else if f.key_eq("to") {
+            if extract_vec3_f64(f.value) is .Some((x, y, z)) {
+                tx = x; ty = y; tz = z; has_to = true
+            }
+        } else if f.key_eq("rotation") {
+            let rk: std.json.Kind = try { f.value.kind()? } catch { _ => continue }
+            if rk is .Object {
+                let robj: std.json.Cursor = f.value
+                while true {
+                    let rf: Option<std.json.Field> = try { robj.next_field()? } catch { _ => break }
+                    let .Some(re) = rf else { break }
+                    if re.key_eq("origin") {
+                        if extract_vec3_f64(re.value) is .Some((ox, oy, oz)) {
+                            rot_ox = ox; rot_oy = oy; rot_oz = oz
+                        }
+                    } else if re.key_eq("axis") {
+                        let ax: str = extract_json_str(re.value) ?? "y"
+                        if ax == "x" { rot_axis = 0u8 }
+                        else if ax == "z" { rot_axis = 2u8 }
+                        else { rot_axis = 1u8 }
+                    } else if re.key_eq("angle") {
+                        if extract_json_f64(re.value) is .Some(ang) {
+                            rot_angle = ang
+                            has_rot = true
+                        }
+                    }
+                }
+            }
+        } else if f.key_eq("faces") {
+            let fk: std.json.Kind = try { f.value.kind()? } catch { _ => continue }
+            if fk is .Object {
+                let fobj: std.json.Cursor = f.value
+                while true {
+                    let ff: Option<std.json.Field> = try { fobj.next_field()? } catch { _ => break }
+                    let .Some(fe) = ff else { break }
+                    if fe.key_eq("north") { f_north = parse_java_face(fe.value) }
+                    else if fe.key_eq("south") { f_south = parse_java_face(fe.value) }
+                    else if fe.key_eq("east") { f_east = parse_java_face(fe.value) }
+                    else if fe.key_eq("west") { f_west = parse_java_face(fe.value) }
+                    else if fe.key_eq("up") { f_up = parse_java_face(fe.value) }
+                    else if fe.key_eq("down") { f_down = parse_java_face(fe.value) }
+                }
+            }
+        }
+    }
+    if !has_from || !has_to {
+        return .None
+    }
+    .Some(JavaModelElement {
+        fx: fx, fy: fy, fz: fz,
+        tx: tx, ty: ty, tz: tz,
+        has_rot: has_rot,
+        rot_ox: rot_ox, rot_oy: rot_oy, rot_oz: rot_oz,
+        rot_axis: rot_axis, rot_angle: rot_angle,
+        f_north: move f_north,
+        f_south: move f_south,
+        f_east: move f_east,
+        f_west: move f_west,
+        f_up: move f_up,
+        f_down: move f_down,
+    })
+}
+
+priv fn parse_java_model_json(raw: [u8]) -> Option<JavaParsedModel> {
+    let root: std.json.Cursor = std.json.Cursor.new(raw)
+    let rk: std.json.Kind = try { root.kind()? } catch { _ => return .None }
+    if !(rk is .Object) { return .None }
+    let parent: str = ""
+    let tex_keys: Vec<str> = Vec.new<str>()
+    let tex_vals: Vec<str> = Vec.new<str>()
+    let has_elements: bool = false
+    let elements: Vec<JavaModelElement> = Vec.new<JavaModelElement>()
+
+    while true {
+        let nf: Option<std.json.Field> = try { root.next_field()? } catch { _ => break }
+        let .Some(f) = nf else { break }
+        if f.key_eq("parent") {
+            parent = extract_json_str(f.value) ?? ""
+        } else if f.key_eq("textures") {
+            let tk: std.json.Kind = try { f.value.kind()? } catch { _ => continue }
+            if tk is .Object {
+                let tobj: std.json.Cursor = f.value
+                while true {
+                    let tf: Option<std.json.Field> = try { tobj.next_field()? } catch { _ => break }
+                    let .Some(te) = tf else { break }
+                    if extract_json_str(te.value) is .Some(tv) {
+                        let kstr: str = try { te.key_str()? } catch { _ => "" }
+                        if kstr.len() > 0u64 {
+                            tex_keys.push(move kstr)
+                            tex_vals.push(move tv)
+                        }
+                    }
+                }
+            }
+        } else if f.key_eq("elements") {
+            let ek: std.json.Kind = try { f.value.kind()? } catch { _ => continue }
+            if ek is .Array {
+                has_elements = true
+                let arr: std.json.Cursor = f.value
+                while true {
+                    let el: Option<std.json.Cursor> = try { arr.next_elem()? } catch { _ => break }
+                    let .Some(ec) = el else { break }
+                    if parse_java_element(ec) is .Some(elem) {
+                        elements.push(move elem)
+                    }
+                }
+            }
+        }
+    }
+
+    .Some(JavaParsedModel {
+        parent: move parent,
+        tex_keys: move tex_keys,
+        tex_vals: move tex_vals,
+        has_elements: has_elements,
+        elements: move elements,
+    })
+}
+
+priv fn model_id_to_asset_path(model_id: str) -> str {
+    let (ns, path): (str, str) = match content.split_content_id(model_id) {
+        .Some((n, p)) => (move n, move p),
+        .None => ("minecraft", model_id.clone()),
+    }
+    "assets/${ns}/models/${path}.json"
+}
+
+priv fn tex_map_lookup(keys: [str], vals: [str], name: str) -> Option<str> {
+    // Scan in reverse so child overrides take precedence over parent bindings.
+    let i: u64 = keys.len()
+    while i > 0u64 {
+        i -= 1u64
+        if keys[i] == name {
+            return .Some(vals[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn resolve_tex_var(keys: [str], vals: [str], raw_ref: str) -> str {
+    let cur: str = raw_ref.clone()
+    let depth: u32 = 0u32
+    while depth < 8u32 && cur.starts_with("#") {
+        let key: str = cur[1u64..cur.len()].clone()
+        match tex_map_lookup(keys, vals, key) {
+            .Some(next) => cur = move next,
+            .None => return "",
+        }
+        depth += 1u32
+    }
+    if cur.starts_with("#") { "" } else { cur }
+}
+
+/// Maps a vanilla Java `minecraft:block/<stem>` texture reference to Bedrock's built-in
+/// `terrain_texture.json` shortname so composite blocks using vanilla textures (e.g.
+/// `minecraft:block/obsidian`, `minecraft:block/glass`) render natively without duplicating PNGs.
+priv fn map_vanilla_java_block_tex_to_bedrock(stem: str) -> str {
+    if stem == "oak_planks" || stem == "spruce_planks" || stem == "birch_planks"
+        || stem == "jungle_planks" || stem == "acacia_planks" || stem == "dark_oak_planks"
+    {
+        return "planks"
+    }
+    if stem == "bricks" { return "brick" }
+    if stem == "stone_bricks" { return "stonebrick" }
+    if stem == "torch" { return "torch_on" }
+    if stem == "redstone_torch" { return "redstone_torch_on" }
+    if stem == "oak_log" { return "log_side" }
+    if stem == "oak_log_top" { return "log_top" }
+    if stem == "grass_block_top" { return "grass_top" }
+    if stem == "grass_block_side" { return "grass_side" }
+    if stem == "crafting_table_top" { return "crafting_table_top" }
+    if stem == "crafting_table_front" { return "crafting_table_front" }
+    if stem == "furnace_front" { return "furnace_front_off" }
+    if stem == "furnace_side" { return "furnace_side" }
+    if stem == "furnace_top" { return "furnace_top" }
+    if stem == "smooth_stone" { return "stone_slab_top" }
+    if stem == "nether_bricks" { return "nether_brick" }
+    if stem == "quartz_block_side" { return "quartz_block_side" }
+    if stem == "quartz_block_top" { return "quartz_block_top" }
+    stem.clone()
+}
+
+priv fn infer_render_method_for_tex(resolved_ref: str, blk: content.BlockDef, has_custom_geo: bool) -> str {
+    if resolved_ref.contains("stained_glass") || resolved_ref.contains("ice") || resolved_ref.contains("water") {
+        return "blend"
+    }
+    if resolved_ref.contains("glass") || resolved_ref.contains("pane") || resolved_ref.contains("bars")
+        || resolved_ref.contains("leaves") || resolved_ref.contains("torch") || resolved_ref.contains("lantern")
+        || resolved_ref.contains("chain")
+    {
+        return "alpha_test"
+    }
+    if blk.render_layer == content.RENDER_TRANSLUCENT {
+        return "blend"
+    }
+    if blk.render_layer == content.RENDER_CUTOUT || has_custom_geo {
+        return "alpha_test"
+    }
+    "opaque"
+}
+
+priv fn bind_resolved_block_texture(
+    resolved_ref: str,
+    blk: content.BlockDef,
+    has_custom_geo: bool,
+    mut terrain: BedrockTerrainTable,
+) -> (str, str) {
+    if resolved_ref.len() == 0u64 {
+        return ("", "alpha_test")
+    }
+    let rm: str = infer_render_method_for_tex(resolved_ref, blk, has_custom_geo)
+    let (ns, tail): (str, str) = match content.split_content_id(resolved_ref) {
+        .Some((n, p)) => (move n, move p),
+        .None => ("minecraft", resolved_ref.clone()),
+    }
+    if ns == "minecraft" {
+        let stem: str = if tail.starts_with("block/") {
+            tail[6u64..tail.len()].clone()
+        } else if tail.starts_with("blocks/") {
+            tail[7u64..tail.len()].clone()
+        } else {
+            tail.clone()
+        }
+        return (map_vanilla_java_block_tex_to_bedrock(stem), move rm)
+    }
+    let sub: str = if tail.starts_with("block/") {
+        tail[6u64..tail.len()].clone()
+    } else if tail.starts_with("blocks/") {
+        tail[7u64..tail.len()].clone()
+    } else {
+        tail.clone()
+    }
+    let key: str = sanitize_filename_token("${ns}_block_${sub}")
+    let rp_path: str = "textures/blocks/${ns}/${sub}"
+    terrain_table_add_unique(mut terrain, key, rp_path)
+    (move key, move rm)
+}
+
+priv fn intern_material_slot(
+    mut mats: Vec<BedrockMaterialDef>,
+    tex_key: str,
+    render_method: str,
+) -> str {
+    let i: u64 = 0u64
+    while i < mats.len() {
+        if mats[i].tex_key == tex_key && mats[i].render_method == render_method {
+            return mats[i].slot.clone()
+        }
+        i += 1u64
+    }
+    let idx: u64 = mats.len()
+    let slot: str = "m${idx}"
+    mats.push(BedrockMaterialDef {
+        slot: slot.clone(),
+        tex_key: tex_key.clone(),
+        render_method: render_method.clone(),
+    })
+    slot
+}
+
+priv fn load_merged_java_block_model(
+    assets: [BedrockInputAsset],
+    model_id: str,
+    depth: u32,
+) -> Option<JavaParsedModel> {
+    if depth >= 8u32 || model_id.len() == 0u64 {
+        return .None
+    }
+    let apath: str = model_id_to_asset_path(model_id)
+    let .Some(aidx) = find_asset_bytes(assets, apath) else {
+        return .None
+    }
+    let .Some(child) = parse_java_model_json(assets[aidx].bytes.view_of()) else {
+        return .None
+    }
+    if child.parent.len() > 0u64 && !child.parent.starts_with("minecraft:") && !child.parent.starts_with("block/") {
+        if load_merged_java_block_model(assets, child.parent, depth + 1u32) is .Some(parent_m) {
+            let merged_keys: Vec<str> = move parent_m.tex_keys
+            let merged_vals: Vec<str> = move parent_m.tex_vals
+            let ti: u64 = 0u64
+            while ti < child.tex_keys.len() {
+                merged_keys.push(child.tex_keys[ti].clone())
+                merged_vals.push(child.tex_vals[ti].clone())
+                ti += 1u64
+            }
+            let merged_elems: Vec<JavaModelElement> = if child.has_elements {
+                move child.elements
+            } else {
+                move parent_m.elements
+            }
+            let has_el: bool = child.has_elements || parent_m.has_elements
+            return .Some(JavaParsedModel {
+                parent: move parent_m.parent,
+                tex_keys: move merged_keys,
+                tex_vals: move merged_vals,
+                has_elements: has_el,
+                elements: move merged_elems,
+            })
+        }
+    }
+    .Some(move child)
+}
+
+priv struct BlockstateModelRef {
+    pub model_id: str
+    pub rot_x: i64
+    pub rot_y: i64
+}
+
+priv fn parse_apply_model_obj(c: std.json.Cursor) -> Option<BlockstateModelRef> {
+    let ok2: std.json.Kind = try { c.kind()? } catch { _ => return .None }
+    if !(ok2 is .Object) { return .None }
+    let obj_c: std.json.Cursor = c
+    let mid: str = ""
+    let rx: i64 = 0i64
+    let ry: i64 = 0i64
+    while true {
+        let nf: Option<std.json.Field> = try { obj_c.next_field()? } catch { _ => break }
+        let .Some(f) = nf else { break }
+        if f.key_eq("model") {
+            mid = extract_json_str(f.value) ?? ""
+        } else if f.key_eq("x") {
+            rx = extract_json_i64(f.value) ?? 0i64
+        } else if f.key_eq("y") {
+            ry = extract_json_i64(f.value) ?? 0i64
+        }
+    }
+    if mid.len() == 0u64 { return .None }
+    .Some(BlockstateModelRef { model_id: move mid, rot_x: rx, rot_y: ry })
+}
+
+priv fn parse_apply_model_ref(c: std.json.Cursor) -> Option<BlockstateModelRef> {
+    let k: std.json.Kind = try { c.kind()? } catch { _ => return .None }
+    if k is .Array {
+        let arr: std.json.Cursor = c
+        match (try { arr.next_elem()? } catch { _ => return .None }) {
+            .Some(first) => parse_apply_model_obj(first),
+            .None => .None,
+        }
+    } else if k is .Object {
+        parse_apply_model_obj(c)
+    } else {
+        .None
+    }
+}
+
+priv fn extract_when_facing(c: std.json.Cursor) -> Option<str> {
+    let k: std.json.Kind = try { c.kind()? } catch { _ => return .None }
+    if !(k is .Object) { return .None }
+    let obj: std.json.Cursor = c
+    while true {
+        let nf: Option<std.json.Field> = try { obj.next_field()? } catch { _ => break }
+        let .Some(f) = nf else { break }
+        if f.key_eq("facing") {
+            return extract_json_str(f.value)
+        }
+    }
+    .None
+}
+
+priv struct BlockstateResolved {
+    pub model_ids: Vec<str>
+    pub perm_facing_vals: Vec<str>
+    pub perm_rot_x: Vec<i64>
+    pub perm_rot_y: Vec<i64>
+}
+
+priv fn resolve_blockstate_models(assets: [BedrockInputAsset], ns: str, path: str) -> BlockstateResolved {
+    let out: BlockstateResolved = BlockstateResolved {
+        model_ids: Vec.new<str>(),
+        perm_facing_vals: Vec.new<str>(),
+        perm_rot_x: Vec.new<i64>(),
+        perm_rot_y: Vec.new<i64>(),
+    }
+    let bs_path: str = "assets/${ns}/blockstates/${path}.json"
+    let .Some(aidx) = find_asset_bytes(assets, bs_path) else {
+        out.model_ids.push("${ns}:block/${path}")
+        return out
+    }
+    let root: std.json.Cursor = std.json.Cursor.new(assets[aidx].bytes.view_of())
+    let rk: std.json.Kind = try { root.kind()? } catch { _ => {
+        out.model_ids.push("${ns}:block/${path}")
+        return out
+    } }
+    if !(rk is .Object) {
+        out.model_ids.push("${ns}:block/${path}")
+        return out
+    }
+
+    let first_variant_model: str = ""
+    let empty_variant_model: str = ""
+    let default_cond_model: str = ""
+    let fallback_cond_model: str = ""
+
+    while true {
+        let nf: Option<std.json.Field> = try { root.next_field()? } catch { _ => break }
+        let .Some(f) = nf else { break }
+        if f.key_eq("variants") {
+            let vk: std.json.Kind = try { f.value.kind()? } catch { _ => continue }
+            if vk is .Object {
+                let vobj: std.json.Cursor = f.value
+                while true {
+                    let vf: Option<std.json.Field> = try { vobj.next_field()? } catch { _ => break }
+                    let .Some(ve) = vf else { break }
+                    let vkey: str = try { ve.key_str()? } catch { _ => "" }
+                    if parse_apply_model_ref(ve.value) is .Some(mref) {
+                        if first_variant_model.len() == 0u64 {
+                            first_variant_model = mref.model_id.clone()
+                        }
+                        if vkey.len() == 0u64 {
+                            empty_variant_model = mref.model_id.clone()
+                        }
+                        if vkey.starts_with("facing=") && !vkey.contains(",") {
+                            let fval: str = vkey[7u64..vkey.len()].clone()
+                            out.perm_facing_vals.push(move fval)
+                            out.perm_rot_x.push(norm_rot_deg_90(mref.rot_x))
+                            out.perm_rot_y.push(norm_rot_deg_90(mref.rot_y))
+                        }
+                    }
+                }
+            }
+        } else if f.key_eq("multipart") {
+            let mk: std.json.Kind = try { f.value.kind()? } catch { _ => continue }
+            if mk is .Array {
+                let arr: std.json.Cursor = f.value
+                while true {
+                    let el: Option<std.json.Cursor> = try { arr.next_elem()? } catch { _ => break }
+                    let .Some(entry) = el else { break }
+                    let ek: std.json.Kind = try { entry.kind()? } catch { _ => continue }
+                    if !(ek is .Object) { continue }
+                    let has_when: bool = false
+                    let when_facing: str = ""
+                    let apply_ref: Option<BlockstateModelRef> = .None
+                    let eobj: std.json.Cursor = entry
+                    while true {
+                        let ef: Option<std.json.Field> = try { eobj.next_field()? } catch { _ => break }
+                        let .Some(efield) = ef else { break }
+                        if efield.key_eq("when") {
+                            has_when = true
+                            when_facing = extract_when_facing(efield.value) ?? ""
+                        } else if efield.key_eq("apply") {
+                            apply_ref = parse_apply_model_ref(efield.value)
+                        }
+                    }
+                    if apply_ref is .Some(aref) {
+                        if !has_when {
+                            out.model_ids.push(aref.model_id.clone())
+                        } else {
+                            if fallback_cond_model.len() == 0u64 {
+                                fallback_cond_model = aref.model_id.clone()
+                            }
+                            if when_facing.len() > 0u64 {
+                                out.perm_facing_vals.push(when_facing.clone())
+                                out.perm_rot_x.push(norm_rot_deg_90(aref.rot_x))
+                                out.perm_rot_y.push(norm_rot_deg_90(aref.rot_y))
+                                if when_facing == "down" || (when_facing == "north" && default_cond_model.len() == 0u64) {
+                                    default_cond_model = aref.model_id.clone()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if empty_variant_model.len() > 0u64 {
+        out.model_ids.push(move empty_variant_model)
+    } else if first_variant_model.len() > 0u64 && out.model_ids.len() == 0u64 {
+        out.model_ids.push(move first_variant_model)
+    }
+    if default_cond_model.len() > 0u64 {
+        out.model_ids.push(move default_cond_model)
+    } else if fallback_cond_model.len() > 0u64 && out.model_ids.len() == 0u64 {
+        out.model_ids.push(move fallback_cond_model)
+    }
+    if out.model_ids.len() == 0u64 {
+        out.model_ids.push("${ns}:block/${path}")
+    }
+    out
+}
+
+priv fn push_face_uv_json(
+    mut geo: std.bytes.Bytes,
+    face_name: str,
+    face: JavaFaceUv,
+    el: JavaModelElement,
+    keys: [str],
+    vals: [str],
+    blk: content.BlockDef,
+    mut terrain: BedrockTerrainTable,
+    mut mats: Vec<BedrockMaterialDef>,
+    mut first_face: bool,
+) {
+    if !face.present {
+        return
+    }
+    let resolved: str = resolve_tex_var(keys, vals, face.tex_ref)
+    let (tex_key, rm): (str, str) = bind_resolved_block_texture(resolved, blk, true, mut terrain)
+    if tex_key.len() == 0u64 {
+        return
+    }
+    let slot: str = intern_material_slot(mut mats, tex_key, rm)
+
+    let u0: f64 = face.u0
+    let v0: f64 = face.v0
+    let u1: f64 = face.u1
+    let v1: f64 = face.v1
+    if !face.has_uv {
+        if face_name == "north" || face_name == "south" {
+            u0 = el.fx; v0 = 16.0f64 - el.ty; u1 = el.tx; v1 = 16.0f64 - el.fy
+        } else if face_name == "west" || face_name == "east" {
+            u0 = el.fz; v0 = 16.0f64 - el.ty; u1 = el.tz; v1 = 16.0f64 - el.fy
+        } else {
+            u0 = el.fx; v0 = el.fz; u1 = el.tx; v1 = el.tz
+        }
+    }
+    let du: f64 = u1 - u0
+    let dv: f64 = v1 - v0
+
+    if !first_face { geo.push_byte(',') }
+    first_face = false
+    push_json_escaped(mut geo, face_name)
+    geo.push_str(":{\"uv\":[")
+    geo.push_str(fmt_f64_clean(u0))
+    geo.push_byte(',')
+    geo.push_str(fmt_f64_clean(v0))
+    geo.push_str("],\"uv_size\":[")
+    geo.push_str(fmt_f64_clean(du))
+    geo.push_byte(',')
+    geo.push_str(fmt_f64_clean(dv))
+    geo.push_str("],\"material_instance\":")
+    push_json_escaped(mut geo, slot)
+    if face.rotation == 90i64 || face.rotation == 180i64 || face.rotation == 270i64 {
+        geo.push_str(",\"uv_rotation\":${face.rotation}")
+    }
+    geo.push_byte('}')
+}
+
+priv fn build_empty_block_geo_json() -> Vec<u8> {
+    str_to_vec("{\"format_version\":\"1.21.0\",\"minecraft:geometry\":[{\"description\":{\"identifier\":\"geometry.marrow.empty\",\"texture_width\":16,\"texture_height\":16,\"visible_bounds_width\":1,\"visible_bounds_height\":1,\"visible_bounds_offset\":[0,0.5,0]},\"bones\":[{\"name\":\"root\",\"pivot\":[0,8,0],\"cubes\":[{\"origin\":[0,8,0],\"size\":[0,0,0],\"uv\":[0,0]}]}]}]}")
+}
+
+/// Compiles a Java block's `blockstates/` + `models/block/` JSON assets into a Bedrock
+/// `1.21.0` `.geo.json`, material instance table, bounding box, and facing permutations.
+priv fn compile_block_visual_from_java_assets(
+    assets: [BedrockInputAsset],
+    ns: str,
+    path: str,
+    token: str,
+    blk: content.BlockDef,
+    base_kind: u8,
+    mut terrain: BedrockTerrainTable,
+) -> CompiledBlockVisual {
+    let default_rm: str = if blk.render_layer == content.RENDER_CUTOUT {
+        "alpha_test"
+    } else if blk.render_layer == content.RENDER_TRANSLUCENT {
+        "blend"
+    } else {
+        "opaque"
+    }
+
+    let bs: BlockstateResolved = resolve_blockstate_models(assets, ns, path)
+    let loaded_models: Vec<JavaParsedModel> = Vec.new<JavaParsedModel>()
+    let mi: u64 = 0u64
+    while mi < bs.model_ids.len() {
+        if load_merged_java_block_model(assets, bs.model_ids[mi], 0u32) is .Some(pm) {
+            loaded_models.push(move pm)
+        }
+        mi += 1u64
+    }
+
+    // Check whether any loaded model declared explicit `elements` (including `elements: []`).
+    let any_explicit_elements: bool = false
+    let total_elems: u64 = 0u64
+    let li: u64 = 0u64
+    while li < loaded_models.len() {
+        if loaded_models[li].has_elements {
+            any_explicit_elements = true
+            total_elems += loaded_models[li].elements.len()
+        }
+        li += 1u64
+    }
+
+    // Case 1: Explicit empty `elements: []` (e.g. `torchmaster:invisible_light`).
+    if any_explicit_elements && total_elems == 0u64 {
+        return CompiledBlockVisual {
+            has_custom_geo: true,
+            is_empty_geo: true,
+            geo_id: "geometry.marrow.empty",
+            geo_rel_path: "models/blocks/marrow_empty.geo.json",
+            geo_bytes: build_empty_block_geo_json(),
+            primary_tex_key: "glass",
+            primary_render_method: "alpha_test",
+            materials: Vec.new<BedrockMaterialDef>(),
+            has_bounds: false,
+            min_x: 0.0f64, min_y: 0.0f64, min_z: 0.0f64,
+            max_x: 0.0f64, max_y: 0.0f64, max_z: 0.0f64,
+            perm_facing_vals: Vec.new<str>(),
+            perm_rot_x: Vec.new<i64>(),
+            perm_rot_y: Vec.new<i64>(),
+        }
+    }
+
+    // Case 2: Explicit custom cuboid elements (e.g. megatorch, dreadlamp, feral_flare_lantern).
+    if any_explicit_elements && total_elems > 0u64 && base_kind == content.BLOCK_BASE_NONE {
+        let mats: Vec<BedrockMaterialDef> = Vec.new<BedrockMaterialDef>()
+        let geo: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+        let gid: str = "geometry.marrow.${token}"
+        geo.push_str("{\"format_version\":\"1.21.0\",\"minecraft:geometry\":[{\"description\":{\"identifier\":")
+        push_json_escaped(mut geo, gid)
+        geo.push_str(",\"texture_width\":16,\"texture_height\":16,\"visible_bounds_width\":2,\"visible_bounds_height\":2,\"visible_bounds_offset\":[0,0.5,0]},\"bones\":[{\"name\":\"root\",\"pivot\":[0,0,0],\"cubes\":[")
+
+        let min_x: f64 = 16.0f64
+        let min_y: f64 = 16.0f64
+        let min_z: f64 = 16.0f64
+        let max_x: f64 = 0.0f64
+        let max_y: f64 = 0.0f64
+        let max_z: f64 = 0.0f64
+        let cube_cnt: u64 = 0u64
+
+        let lm_i: u64 = 0u64
+        while lm_i < loaded_models.len() {
+            let pm: JavaParsedModel = loaded_models[lm_i]
+            let ei: u64 = 0u64
+            while ei < pm.elements.len() {
+                let el: JavaModelElement = pm.elements[ei]
+                if el.fx < min_x { min_x = el.fx }
+                if el.fy < min_y { min_y = el.fy }
+                if el.fz < min_z { min_z = el.fz }
+                if el.tx > max_x { max_x = el.tx }
+                if el.ty > max_y { max_y = el.ty }
+                if el.tz > max_z { max_z = el.tz }
+
+                if cube_cnt > 0u64 { geo.push_byte(',') }
+                cube_cnt += 1u64
+                // Bedrock block geometry uses -X = East, +X = West (negated vs Java's +X = East).
+                geo.push_str("{\"origin\":[")
+                geo.push_str(fmt_f64_clean(8.0f64 - el.tx))
+                geo.push_byte(',')
+                geo.push_str(fmt_f64_clean(el.fy))
+                geo.push_byte(',')
+                geo.push_str(fmt_f64_clean(el.fz - 8.0f64))
+                geo.push_str("],\"size\":[")
+                geo.push_str(fmt_f64_clean(el.tx - el.fx))
+                geo.push_byte(',')
+                geo.push_str(fmt_f64_clean(el.ty - el.fy))
+                geo.push_byte(',')
+                geo.push_str(fmt_f64_clean(el.tz - el.fz))
+                geo.push_byte(']')
+
+                if el.has_rot {
+                    let rx: f64 = if el.rot_axis == 0u8 { el.rot_angle } else { 0.0f64 }
+                    let ry: f64 = if el.rot_axis == 1u8 { -el.rot_angle } else { 0.0f64 }
+                    let rz: f64 = if el.rot_axis == 2u8 { -el.rot_angle } else { 0.0f64 }
+                    geo.push_str(",\"pivot\":[")
+                    geo.push_str(fmt_f64_clean(8.0f64 - el.rot_ox))
+                    geo.push_byte(',')
+                    geo.push_str(fmt_f64_clean(el.rot_oy))
+                    geo.push_byte(',')
+                    geo.push_str(fmt_f64_clean(el.rot_oz - 8.0f64))
+                    geo.push_str("],\"rotation\":[")
+                    geo.push_str(fmt_f64_clean(rx))
+                    geo.push_byte(',')
+                    geo.push_str(fmt_f64_clean(ry))
+                    geo.push_byte(',')
+                    geo.push_str(fmt_f64_clean(rz))
+                    geo.push_byte(']')
+                }
+
+                geo.push_str(",\"uv\":{")
+                let first_f: bool = true
+                push_face_uv_json(mut geo, "north", el.f_north, el, pm.tex_keys.view_of(), pm.tex_vals.view_of(), blk, mut terrain, mut mats, mut first_f)
+                push_face_uv_json(mut geo, "south", el.f_south, el, pm.tex_keys.view_of(), pm.tex_vals.view_of(), blk, mut terrain, mut mats, mut first_f)
+                push_face_uv_json(mut geo, "east",  el.f_east,  el, pm.tex_keys.view_of(), pm.tex_vals.view_of(), blk, mut terrain, mut mats, mut first_f)
+                push_face_uv_json(mut geo, "west",  el.f_west,  el, pm.tex_keys.view_of(), pm.tex_vals.view_of(), blk, mut terrain, mut mats, mut first_f)
+                push_face_uv_json(mut geo, "up",    el.f_up,    el, pm.tex_keys.view_of(), pm.tex_vals.view_of(), blk, mut terrain, mut mats, mut first_f)
+                push_face_uv_json(mut geo, "down",  el.f_down,  el, pm.tex_keys.view_of(), pm.tex_vals.view_of(), blk, mut terrain, mut mats, mut first_f)
+                geo.push_str("}}")
+                ei += 1u64
+            }
+            lm_i += 1u64
+        }
+        geo.push_str("]}]}]}")
+
+        let prim_tex: str = if mats.len() > 0u64 {
+            mats[0u64].tex_key.clone()
+        } else {
+            terrain_table_add_unique(mut terrain, token.clone(), "textures/blocks/${ns}/${path}")
+            token.clone()
+        }
+        let prim_rm: str = if mats.len() > 0u64 {
+            mats[0u64].render_method.clone()
+        } else {
+            default_rm.clone()
+        }
+        return CompiledBlockVisual {
+            has_custom_geo: true,
+            is_empty_geo: false,
+            geo_id: move gid,
+            geo_rel_path: "models/blocks/${token}.geo.json",
+            geo_bytes: geo.into_vec(),
+            primary_tex_key: move prim_tex,
+            primary_render_method: move prim_rm,
+            materials: move mats,
+            has_bounds: cube_cnt > 0u64 && max_x > min_x && max_y > min_y && max_z > min_z,
+            min_x: min_x, min_y: min_y, min_z: min_z,
+            max_x: max_x, max_y: max_y, max_z: max_z,
+            perm_facing_vals: move bs.perm_facing_vals,
+            perm_rot_x: move bs.perm_rot_x,
+            perm_rot_y: move bs.perm_rot_y,
+        }
+    }
+
+    // Case 3: Standard full block or MBLB block base. Honor Java model textures (`all`, `side`, `top`, `bottom`, `front`).
+    let mats: Vec<BedrockMaterialDef> = Vec.new<BedrockMaterialDef>()
+    let prim_tex: str = ""
+    let prim_rm: str = default_rm.clone()
+    if loaded_models.len() > 0u64 {
+        let pm0: JavaParsedModel = loaded_models[0u64]
+        let t_all: str = resolve_tex_var(pm0.tex_keys.view_of(), pm0.tex_vals.view_of(), "#all")
+        let t_side: str = resolve_tex_var(pm0.tex_keys.view_of(), pm0.tex_vals.view_of(), "#side")
+        let t_end: str = resolve_tex_var(pm0.tex_keys.view_of(), pm0.tex_vals.view_of(), "#end")
+        let t_top: str = resolve_tex_var(pm0.tex_keys.view_of(), pm0.tex_vals.view_of(), "#top")
+        let t_bot: str = resolve_tex_var(pm0.tex_keys.view_of(), pm0.tex_vals.view_of(), "#bottom")
+        let t_front: str = resolve_tex_var(pm0.tex_keys.view_of(), pm0.tex_vals.view_of(), "#front")
+        let primary_ref: str = if t_all.len() > 0u64 {
+            t_all
+        } else if t_side.len() > 0u64 {
+            t_side
+        } else if pm0.tex_vals.len() > 0u64 {
+            resolve_tex_var(pm0.tex_keys.view_of(), pm0.tex_vals.view_of(), pm0.tex_vals[0u64])
+        } else {
+            ""
+        }
+        if primary_ref.len() > 0u64 {
+            let (pk, prm): (str, str) = bind_resolved_block_texture(primary_ref, blk, false, mut terrain)
+            prim_tex = move pk
+            prim_rm = move prm
+        }
+        let up_ref: str = if t_top.len() > 0u64 { t_top } else { t_end.clone() }
+        if up_ref.len() > 0u64 {
+            let (uk, urm): (str, str) = bind_resolved_block_texture(up_ref, blk, false, mut terrain)
+            if uk.len() > 0u64 && uk != prim_tex {
+                mats.push(BedrockMaterialDef { slot: "up", tex_key: move uk, render_method: move urm })
+            }
+        }
+        let dn_ref: str = if t_bot.len() > 0u64 { t_bot } else { t_end }
+        if dn_ref.len() > 0u64 {
+            let (dk, drm): (str, str) = bind_resolved_block_texture(dn_ref, blk, false, mut terrain)
+            if dk.len() > 0u64 && dk != prim_tex {
+                mats.push(BedrockMaterialDef { slot: "down", tex_key: move dk, render_method: move drm })
+            }
+        }
+        if t_front.len() > 0u64 {
+            let (fk, frm): (str, str) = bind_resolved_block_texture(t_front, blk, false, mut terrain)
+            if fk.len() > 0u64 && fk != prim_tex {
+                mats.push(BedrockMaterialDef { slot: "north", tex_key: move fk, render_method: move frm })
+            }
+        }
+    }
+    if prim_tex.len() == 0u64 {
+        terrain_table_add_unique(mut terrain, token.clone(), "textures/blocks/${ns}/${path}")
+        prim_tex = token.clone()
+    }
+
+    CompiledBlockVisual {
+        has_custom_geo: false,
+        is_empty_geo: false,
+        geo_id: "",
+        geo_rel_path: "",
+        geo_bytes: Vec.new<u8>(),
+        primary_tex_key: move prim_tex,
+        primary_render_method: move prim_rm,
+        materials: move mats,
+        has_bounds: false,
+        min_x: 0.0f64, min_y: 0.0f64, min_z: 0.0f64,
+        max_x: 16.0f64, max_y: 16.0f64, max_z: 16.0f64,
+        perm_facing_vals: move bs.perm_facing_vals,
+        perm_rot_x: move bs.perm_rot_x,
+        perm_rot_y: move bs.perm_rot_y,
+    }
+}
+
+/// Inspects `assets/<ns>/models/item/<path>.json` to determine Bedrock `minecraft:hand_equipped`
+/// and exact `item_texture.json` texture path for a custom item.
+priv fn compile_item_visual_from_java_assets(
+    assets: [BedrockInputAsset],
+    ns: str,
+    path: str,
+    itm: content.ItemDef,
+) -> CompiledItemVisual {
+    let hand_eq: bool = itm.category == content.ITEM_TOOL
+        || itm.category == content.ITEM_WEAPON
+        || itm.category == content.ITEM_BOW
+        || itm.category == content.ITEM_SHIELD
+    let tex_path: str = "textures/items/${ns}/${path}"
+
+    let mpath: str = "assets/${ns}/models/item/${path}.json"
+    if find_asset_bytes(assets, mpath) is .Some(aidx) {
+        if parse_java_model_json(assets[aidx].bytes.view_of()) is .Some(pm) {
+            if pm.parent.contains("handheld") {
+                hand_eq = true
+            }
+            let l0: str = resolve_tex_var(pm.tex_keys.view_of(), pm.tex_vals.view_of(), "#layer0")
+            if l0.len() > 0u64 {
+                let (tns, ttail): (str, str) = match content.split_content_id(l0) {
+                    .Some((n, p)) => (move n, move p),
+                    .None => (ns.clone(), l0.clone()),
+                }
+                if ttail.starts_with("item/") {
+                    let sub: str = ttail[5u64..ttail.len()].clone()
+                    tex_path = if tns == "minecraft" { "textures/items/${sub}" } else { "textures/items/${tns}/${sub}" }
+                } else if ttail.starts_with("block/") {
+                    let sub: str = ttail[6u64..ttail.len()].clone()
+                    tex_path = if tns == "minecraft" { "textures/blocks/${sub}" } else { "textures/blocks/${tns}/${sub}" }
+                }
+            }
+        }
+    }
+
+    CompiledItemVisual {
+        hand_equipped: hand_eq,
+        tex_path: move tex_path,
+    }
+}

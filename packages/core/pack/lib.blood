@@ -1457,6 +1457,38 @@ pub fn asset_count(raw: [u8]) -> u32 {
     n
 }
 
+/// Returns the stored UTF-8 path bytes of `SECT_ASSET_VFS` entry `idx`, or `.None` if out of bounds.
+pub fn asset_path_at(raw: [u8], idx: u32) -> Option<[u8]> from { raw } {
+    let n = section_elem_count(raw, SECT_ASSET_VFS).to_u64()
+    let i = idx.to_u64()
+    if i >= n {
+        return .None
+    }
+    let sec = section_slice(raw, SECT_ASSET_VFS)
+    if n * ASSET_STRIDE_BYTES != sec.len() {
+        return .None
+    }
+    let path_off = std.bytes.load_u32_le(sec, 8u64 * n + i * 4u64).to_u64()
+    let path_len = std.bytes.load_u32_le(sec, 12u64 * n + i * 4u64).to_u64()
+    arena_slice_opt(raw, path_off, path_len)
+}
+
+/// Returns the stored payload bytes of `SECT_ASSET_VFS` entry `idx`, or `.None` if out of bounds.
+pub fn asset_data_at(raw: [u8], idx: u32) -> Option<[u8]> from { raw } {
+    let n = section_elem_count(raw, SECT_ASSET_VFS).to_u64()
+    let i = idx.to_u64()
+    if i >= n {
+        return .None
+    }
+    let sec = section_slice(raw, SECT_ASSET_VFS)
+    if n * ASSET_STRIDE_BYTES != sec.len() {
+        return .None
+    }
+    let data_off = std.bytes.load_u64_le(sec, 16u64 * n + i * 8u64)
+    let data_len = std.bytes.load_u32_le(sec, 24u64 * n + i * 4u64).to_u64()
+    arena_slice_opt(raw, data_off, data_len)
+}
+
 /// Looks up an asset by its `xxh64(ns_path, 0)` hash using `O(log N)` binary search.
 pub fn lookup_asset_hash(raw: [u8], path_xxh64: u64) -> Option<[u8]> from { raw } {
     let n = section_elem_count(raw, SECT_ASSET_VFS).to_u64()
@@ -1700,6 +1732,63 @@ pub fn pack_mcmeta_json(desc: str, ruleset: prim.McRuleset) -> str {
     w.end_obj()
     w.end_obj()
     w.finish()
+}
+
+/// Returns a new BLAKE3-256-verified `.clot` image derived from `base_clot` with
+/// `SECT_BIN_TABLES` (slot 5) replaced by `bin_tables` while preserving all other
+/// sections (`0..sect_count`) verbatim with 64-byte alignment.
+pub fn replace_bin_tables_section(base_clot: [u8], bin_tables: [u8]) -> Result<Vec<u8>, ClotError> {
+    match verify_digest(base_clot) {
+        .Err { error } => return .Err(error),
+        .Ok { .. } => (),
+    }
+    let sect_count = std.bytes.load_u32_le(base_clot, 28u64)
+    if sect_count < CANONICAL_SECTIONS || sect_count.to_u64() > MAX_SECTIONS {
+        return .Err(.SectionOutOfBounds)
+    }
+    let out = std.bytes.Bytes.zeroed(HEADER_AND_DIR_BYTES)
+    let dir: [DirSlot; 16] = [zero_dir_slot(); 16]
+    let s: u64 = 0u64
+    while s < sect_count.to_u64() {
+        if s == SECT_BIN_TABLES {
+            let elem_cnt = if bin_tables.len() == 0u64 { 0u32 } else { saturating_u32(bin_tables.len()) }
+            if !write_aligned_section(mut out, mut dir, s, elem_cnt, bin_tables) {
+                return .Err(.SectionOutOfBounds)
+            }
+        } else {
+            let sec = section_slice(base_clot, s)
+            let cnt = section_elem_count(base_clot, s)
+            if !write_aligned_section(mut out, mut dir, s, cnt, sec) {
+                return .Err(.SectionOutOfBounds)
+            }
+        }
+        s += 1u64
+    }
+    pad_to_64(mut out)
+    let total = out.len()
+    let i: u64 = 0u64
+    while i < 16u64 {
+        out.set(i, base_clot[i])
+        i += 1u64
+    }
+    out.put_u64_le(16u64, total)
+    out.put_u32_le(24u64, mod_count(base_clot))
+    out.put_u32_le(28u64, sect_count)
+    i = 0u64
+    while i < MAX_SECTIONS {
+        let base = HEADER_BYTES + i * DIR_ENTRY_BYTES
+        out.put_u32_le(base, dir[i].offset_granules)
+        out.put_u32_le(base + 4u64, dir[i].elem_count)
+        out.put_u64_le(base + 8u64, dir[i].byte_len)
+        i += 1u64
+    }
+    let digest: [u8; 32] = compute_digest(out.view_of(), total)
+    i = 0u64
+    while i < DIGEST_LEN {
+        out.set(DIGEST_OFF + i, digest[i])
+        i += 1u64
+    }
+    .Ok(std.bytes.Bytes.into_vec(move out))
 }
 
 priv fn make_sample_pack() -> Vec<u8> {

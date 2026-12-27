@@ -18,6 +18,8 @@ Package {
         Dep { name: "wire", caps: [] },
         Dep { name: "http", caps: [] },
         Dep { name: "datapack", caps: [] },
+        Dep { name: "bedrock_compat", caps: [] },
+        Dep { name: "bedrock_pack", caps: [] },
         Dep { name: "abi_vtable", caps: [] },
         Dep { name: "semver", caps: [] },
         Dep { name: "resource", caps: [] },

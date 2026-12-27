@@ -1757,6 +1757,8 @@ pub fn doc_package_summary(pkg: str) -> str {
     else if pkg == "storage" { "Multi-disk priority-bucketed StorageNetwork, MRSD1 binary codec, query parser, and delta ring." }
     else if pkg == "craft" { "TagStore, RecipeIndex, iterative flat-DAG AutocraftSolver, and fixed-point EmcSolver." }
     else if pkg == "content" { "Declarative binary definitions for blocks, items, tools, armor, fluids, chemicals, entities, loot, and configs." }
+    else if pkg == "bedrock_compat" { "Java to Bedrock block, item and sound names, and the MBCT table that carries them in a pack." }
+    else if pkg == "bedrock_pack" { "Writes the Bedrock behavior and resource pack for marrow fuse --mc bedrock:<version>." }
     else if pkg == "combat" { "Mining, weapon, armor, energy-shield, durability, enchantments, status effects, and modular tool math." }
     else if pkg == "collide" { "Live copy of block collision shapes per section and the vanilla-exact mob movement solver." }
     else if pkg == "ai" { "Generational SoA EntityWorld, SpatialGrid3D, swept AABB physics, bounded A* pathfinding, and GoalRunner." }
@@ -3699,7 +3701,7 @@ test "docs_all_workspace_packages_have_summaries" {
             .None => { assert false; return },
         }
         let members: Vec<str> = doc_parse_workspace_members(ws_src)
-        assert members.len() == 68u64
+        assert members.len() == 70u64
         let i: u64 = 0u64
         while i < members.len() {
             let m: str = members[i].clone()

@@ -475,7 +475,7 @@ priv fn import_emit_error(as_json: bool, msg: str) needs { std.sys.Stdio } {
 }
 
 priv fn import_usage_line() -> str {
-    "usage: marrow import-assets (<mod-dir> | --policy <import.bcfg>) <archive.zip> -o <out.clot> [--extra-jar <path>]... [--mc <version>] [--compile-sections | --no-compile-sections] [--inspect] [--json]"
+    "usage: marrow import-assets (<mod-dir> | --policy <import.bcfg>) <archive.zip> -o <out.clot> [--extra-jar <path>]... [--mc <version>] [--edition java|bedrock] [--bedrock-packs-dir <dir>] [--compile-sections | --no-compile-sections] [--inspect] [--json]"
 }
 
 priv fn import_print_usage() needs { std.sys.Stdio } {
@@ -485,6 +485,8 @@ priv fn import_print_usage() needs { std.sys.Stdio } {
     out_line("  -o <out.clot>          output .clot path (required unless --inspect is set)")
     out_line("  --extra-jar <path>     repeatable companion JAR/ZIP merged in order")
     out_line("  --mc <version>         optional target Minecraft version for the pinned upstream SHA (1..=32 safe printable ASCII chars)")
+    out_line("  --edition <ed>         target edition: java (default) or bedrock (adds the Bedrock packs)")
+    out_line("  --bedrock-packs-dir <d> materialize compiled Bedrock behavior_pack/ and resource_pack/ into <d>")
     out_line("  --compile-sections     compile MTAG/MRC2/MMDL/MLOC2 binary sections (default)")
     out_line("  --no-compile-sections  disable compiled MTAG/MRC2/MMDL/MLOC2 sections")
     out_line("  --inspect              inspect archive contents without writing .clot or license files")
@@ -539,6 +541,10 @@ pub struct ImportAssetsOptions {
     pub compile_sections: bool
     /// Repeatable companion archive paths from `--extra-jar` merged in CLI order.
     pub extra_jars: Vec<str>
+    /// True when `--edition bedrock` (or `--bedrock-packs-dir`) was requested.
+    pub bedrock_edition: bool
+    /// Optional directory to materialize Bedrock `behavior_pack/` and `resource_pack/`.
+    pub bedrock_packs_dir: str
 }
 
 /// Parses and validates `marrow import-assets` CLI arguments (`args[0]` is `"import-assets"`).
@@ -555,6 +561,8 @@ pub fn parse_import_assets_args(args: Vec<str>) -> Result<ImportAssetsOptions, s
     let extra_jars: Vec<str> = Vec.new<str>()
     let inspect_only: bool = false
     let as_json: bool = false
+    let bedrock_edition: bool = false
+    let bedrock_packs_dir: str = ""
 
     let i: u64 = 1u64
     while i < args.len() {
@@ -571,6 +579,8 @@ pub fn parse_import_assets_args(args: Vec<str>) -> Result<ImportAssetsOptions, s
                 policy_path: "",
                 compile_sections: false,
                 extra_jars: Vec.new<str>(),
+                bedrock_edition: false,
+                bedrock_packs_dir: "",
             })
         } else if a == "-o" {
             if i + 1u64 >= args.len() {
@@ -586,6 +596,26 @@ pub fn parse_import_assets_args(args: Vec<str>) -> Result<ImportAssetsOptions, s
             i += 1u64
             mc_version = args[i].clone()
             has_mc = true
+        } else if a == "--edition" {
+            if i + 1u64 >= args.len() {
+                return .Err("missing value for --edition")
+            }
+            i += 1u64
+            let ed: str = args[i].clone()
+            if ed == "bedrock" {
+                bedrock_edition = true
+            } else if ed == "java" {
+                bedrock_edition = false
+            } else {
+                return .Err("unknown --edition '${ed}' (expected 'java' or 'bedrock')")
+            }
+        } else if a == "--bedrock-packs-dir" {
+            if i + 1u64 >= args.len() {
+                return .Err("missing value for --bedrock-packs-dir")
+            }
+            i += 1u64
+            bedrock_packs_dir = args[i].clone()
+            bedrock_edition = true
         } else if a == "--policy" || a == "--bcfg" {
             if i + 1u64 >= args.len() {
                 return .Err("missing value for ${a}")
@@ -656,6 +686,9 @@ pub fn parse_import_assets_args(args: Vec<str>) -> Result<ImportAssetsOptions, s
     if has_mc && !is_safe_mc_version(mc_version) {
         return .Err("invalid value for --mc (expected 1..=32 safe printable ASCII characters)")
     }
+    if bedrock_packs_dir.len() > 0u64 && !is_safe_cli_file_path(bedrock_packs_dir) {
+        return .Err("unsafe --bedrock-packs-dir path '${bedrock_packs_dir}'")
+    }
 
     .Ok(ImportAssetsOptions {
         archive_path: move archive_path,
@@ -667,6 +700,8 @@ pub fn parse_import_assets_args(args: Vec<str>) -> Result<ImportAssetsOptions, s
         policy_path: move policy_path,
         compile_sections: compile_sections,
         extra_jars: move extra_jars,
+        bedrock_edition: bedrock_edition,
+        bedrock_packs_dir: move bedrock_packs_dir,
     })
 }
 
@@ -718,14 +753,64 @@ priv fn import_emit_inspect(
     }
 }
 
+priv fn import_attach_bedrock_tables(
+    policy: importer.ImportPolicy,
+    base_clot: [u8],
+) -> Result<(Vec<u8>, u64, u64), str> {
+    let .Some(mc_code) = manifest.bedrock_mc_code(BEDROCK_DEFAULT_MC_VERSION) else {
+        return .Err("bad default Bedrock version ${BEDROCK_DEFAULT_MC_VERSION}")
+    }
+    let bp_opts: bedrock_pack.BedrockPackOptions = bedrock_pack.BedrockPackOptions.defaults(policy.mod_id)
+    let compiled: bedrock_pack.BedrockCompiledPacks = match try bedrock_pack.compile_clot_to_bedrock_packs(base_clot, bp_opts) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(fuse_bedrock_pack_err(error)),
+    }
+    let bp_cnt: u64 = compiled.bp_files.len()
+    let rp_cnt: u64 = compiled.rp_files.len()
+    let mbpk_bytes: Vec<u8> = bedrock_pack.encode_mbpk_v1(compiled)
+    let mbct_entries: Vec<bedrock_compat.IdMapping> = bedrock_compat.build_default_id_mappings()
+    let mbct_bytes: Vec<u8> = bedrock_compat.encode_mbct_v1(mbct_entries.view_of())
+    let s10: [u8] = pack.section_slice(base_clot, pack.SECT_CONTENT_DEFS)
+    let mmet_bytes: Vec<u8> = encode_mmet_v1(mc_code, 0u64, s10)
+
+    let bin_tags: Vec<u32> = [bedrock_pack.FOURCC_MBPK, bedrock_compat.FOURCC_MBCT, FOURCC_MMET]
+    let bin_payloads: Vec<Vec<u8>> = [move mbpk_bytes, move mbct_bytes, move mmet_bytes]
+    let bin_dir: Vec<u8> = encode_bin_tables_dir(bin_tags.view_of(), bin_payloads, 0u32, -1i64)
+    match pack.replace_bin_tables_section(base_clot, bin_dir.view_of()) {
+        .Ok { value } => .Ok((move value, bp_cnt, rp_cnt)),
+        .Err { .. } => .Err("failed to attach Bedrock MBPK/MBCT/MMET tables to imported .clot"),
+    }
+}
+
 priv fn import_finish_write(
     policy: importer.ImportPolicy,
     pinned_sha: str,
     out_path: str,
+    bedrock_edition: bool,
+    bedrock_packs_dir: str,
     as_json: bool,
     move out: importer.ImportOutput,
 ) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    let raw_view: [u8] = out.clot_bytes.view_of()
+    let final_clot: Vec<u8> = move out.clot_bytes
+    let bed_bp_cnt: u64 = 0u64
+    let bed_rp_cnt: u64 = 0u64
+    if bedrock_edition {
+        match import_attach_bedrock_tables(policy, final_clot.view_of()) {
+            .Ok { value } => {
+                let (sealed, bpc, rpc): (Vec<u8>, u64, u64) = move value
+                final_clot = move sealed
+                bed_bp_cnt = bpc
+                bed_rp_cnt = rpc
+            },
+            .Err { error } => {
+                import_emit_error(as_json, error)
+                return 1u8
+            },
+        }
+        out.report.clot_bytes = final_clot.len()
+    }
+
+    let raw_view: [u8] = final_clot.view_of()
     let b3_hex: str = if raw_view.len() >= 64u64 {
         fmt_hex_bytes(raw_view[32u64..64u64])
     } else {
@@ -741,6 +826,15 @@ priv fn import_finish_write(
     if !fs_write_text(license_path, out.license_md) {
         import_emit_error(as_json, "failed to write ${license_path}")
         return 1u8
+    }
+    if bedrock_packs_dir.len() > 0u64 {
+        match fuse_materialize_bedrock_packs(raw_view, bedrock_packs_dir) {
+            .Ok { .. } => (),
+            .Err { error } => {
+                import_emit_error(as_json, error)
+                return 1u8
+            },
+        }
     }
 
     let rep: importer.ImportReport = move out.report
@@ -766,6 +860,9 @@ priv fn import_finish_write(
         out_line("  compat:        synthesized_items=${rep.synthesized_item_defs} remapped_recipes=${rep.remapped_recipes} legacy_recipes=${rep.remapped_legacy_recipes} remapped_loot_tables=${rep.remapped_loot_tables} non_pot_textures=${rep.non_pot_textures}")
         out_line("  atlas:         ${rep.atlas_w}x${rep.atlas_h}")
         out_line("  sections:      mtag=${metrics.mtag} mrcp2=${metrics.mrcp2} mmdl=${metrics.mmdl} mloc2=${metrics.mloc2} vfs_entries=${metrics.assets}")
+        if bedrock_edition {
+            out_line("  bedrock:       mbpk=yes bp_files=${bed_bp_cnt} rp_files=${bed_rp_cnt}")
+        }
         import_print_warnings(rep.warnings)
     }
     0u8
@@ -798,6 +895,8 @@ priv fn cmd_import_assets(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.F
     let policy_path: str = move opts.policy_path
     let compile_sections: bool = opts.compile_sections
     let extra_jars: Vec<str> = move opts.extra_jars
+    let bedrock_edition: bool = opts.bedrock_edition
+    let bedrock_packs_dir: str = move opts.bedrock_packs_dir
     let inspect_only: bool = opts.inspect_only
     let as_json: bool = opts.as_json
 
@@ -902,7 +1001,7 @@ priv fn cmd_import_assets(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.F
         import_emit_inspect(policy, pinned_sha, out.report, metrics, as_json)
         return 0u8
     }
-    import_finish_write(policy, pinned_sha, out_path, as_json, move out)
+    import_finish_write(policy, pinned_sha, out_path, bedrock_edition, bedrock_packs_dir, as_json, move out)
 }
 
 priv fn import_test_policy() -> importer.ImportPolicy {
@@ -1512,5 +1611,71 @@ test "cli_import_rejects_conflicting_output_and_input_paths" {
 
         // 6. --inspect does not write and still succeeds even when -o matches the input archive.
         assert cmd_import_assets(["import-assets", in_dir.clone(), jar_path.clone(), "-o", jar_path.clone(), "--inspect", "--json"]) == 0u8
+    }
+}
+
+test "cli_import_bedrock_edition_mbpk_and_packs_dir_round_trip" {
+    let policy_raw: str = "mod_id = laserio\nlicense = MIT\nallowed_asset_ns = laserio\nallowed_data_ns = laserio\n"
+    let rec_json: str = "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[{\"item\":\"minecraft:iron_ingot\"},{\"item\":\"minecraft:redstone\"}],\"result\":{\"id\":\"laserio:card_item\",\"count\":2}}"
+    let lang_json: str = "{\"item.laserio.card_item\":\"Item Card\"}"
+    let png_1x1: Vec<u8> = [
+        0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8,
+        0x00u8, 0x00u8, 0x00u8, 0x0Du8, 0x49u8, 0x48u8, 0x44u8, 0x52u8,
+        0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x08u8, 0x06u8, 0x00u8, 0x00u8, 0x00u8, 0x1Fu8, 0x15u8, 0xC4u8,
+        0x89u8, 0x00u8, 0x00u8, 0x00u8, 0x0Du8, 0x49u8, 0x44u8, 0x41u8,
+        0x54u8, 0x78u8, 0x9Cu8, 0x63u8, 0xF8u8, 0xCFu8, 0xC0u8, 0xF0u8,
+        0x1Fu8, 0x00u8, 0x05u8, 0x00u8, 0x01u8, 0xFFu8, 0x89u8, 0x99u8,
+        0x3Du8, 0x1Du8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x49u8, 0x45u8,
+        0x4Eu8, 0x44u8, 0xAEu8, 0x42u8, 0x60u8, 0x82u8,
+    ]
+
+    let zw: zip.ZipWriter = zip.ZipWriter.new()
+    let add_ok: bool = try {
+        zw.add_file("data/laserio/recipe/card_item.json", rec_json, false)?
+        zw.add_file("assets/laserio/lang/en_us.json", lang_json, false)?
+        zw.add_file("assets/laserio/textures/item/card_item.png", png_1x1.view_of(), false)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert add_ok
+    let jar_bytes: Vec<u8> = zip.ZipWriter.finish(move zw)
+
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemEnv } {
+        let base: str = pjoin_os(std.sys.temp_dir(), "marrow-import-bedrock-roundtrip")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        assert fs_mkdir_all(base)
+        let pol_path: str = pjoin_os(base, "import.bcfg")
+        let jar_path: str = pjoin_os(base, "laserio.jar")
+        let out_clot: str = pjoin_os(base, "laserio.bedrock.clot")
+        let packs_dir: str = pjoin_os(base, "packs")
+        assert fs_write_text(pol_path, policy_raw)
+        assert fs_write_bytes(jar_path, jar_bytes.view_of())
+
+        let rc: u8 = cmd_import_assets([
+            "import-assets", "--policy", pol_path, jar_path,
+            "--edition", "bedrock", "--bedrock-packs-dir", packs_dir.clone(),
+            "-o", out_clot.clone(), "--json",
+        ])
+        assert rc == 0u8
+
+        let raw: Vec<u8> = fs_read_bytes(out_clot) ?? Vec.new<u8>()
+        assert pack.verify_digest(raw.view_of()) is .Ok
+        let bin_sec: [u8] = pack.section_slice(raw.view_of(), pack.SECT_BIN_TABLES)
+        let .Some(mbpk_raw) = clot_find_bin_subtable_slice(bin_sec, bedrock_pack.FOURCC_MBPK) else {
+            assert false
+            return
+        }
+        assert clot_find_bin_subtable_slice(bin_sec, bedrock_compat.FOURCC_MBCT) is .Some(_)
+        assert clot_find_bin_subtable_slice(bin_sec, FOURCC_MMET) is .Some(_)
+        let decoded: bedrock_pack.BedrockCompiledPacks = bedrock_pack.decode_mbpk_v1(mbpk_raw) catch { _ => { assert false; return } }
+        assert decoded.bp_files.len() >= 2u64
+        assert decoded.rp_files.len() >= 6u64
+        assert fs_exists(pjoin_os(packs_dir, "behavior_pack/manifest.json"))
+        assert fs_exists(pjoin_os(packs_dir, "resource_pack/texts/en_US.lang"))
+        let lang_txt: str = fs_read_text(pjoin_os(packs_dir, "resource_pack/texts/en_US.lang")) ?? ""
+        assert lang_txt.contains("item.laserio:card_item.name=Item Card")
     }
 }

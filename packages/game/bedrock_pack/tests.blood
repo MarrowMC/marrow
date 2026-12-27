@@ -1,0 +1,407 @@
+namespace bedrock_pack
+
+priv fn make_test_block(hardness: f32, light: u8, state_bits: u16) -> content.BlockDef {
+    content.BlockDef {
+        id_hash: 0u64,
+        name_off: 0u32,
+        name_len: 0u32,
+        hardness: hardness,
+        blast_res: 6.0f32,
+        light_level: light,
+        min_tool_tier: 0u8,
+        tool_kind_mask: content.TOOL_PICKAXE,
+        render_layer: content.RENDER_SOLID,
+        flags: content.BLK_OPAQUE,
+        state_bits: state_bits,
+        model_id: 0u32,
+        loot_table_id: 0u32,
+        map_color: 0x00CC9944u32,
+    }
+}
+
+priv fn make_test_item(max_stack: u16, durability: u32, cat: u8, flags: u32) -> content.ItemDef {
+    content.ItemDef {
+        id_hash: 0u64,
+        name_off: 0u32,
+        name_len: 0u32,
+        max_stack: max_stack,
+        durability: durability,
+        rarity: content.RARITY_UNCOMMON,
+        category: cat,
+        attack_dmg: 0.0f32,
+        attack_speed: 0.0f32,
+        mining_speed: 1.0f32,
+        harvest_tier: 0u8,
+        enchantability: 0u16,
+        armor_slot: content.ARMOR_NONE,
+        armor_pts: 0.0f32,
+        toughness: 0.0f32,
+        knockback_res: 0.0f32,
+        energy_cap: 0u64,
+        nutrition: 0u16,
+        saturation: 0.0f32,
+        flags: flags,
+        block_id: 0u32,
+        model_id: 0u32,
+        tab_id: content.CREATIVE_TAB_UNASSIGNED,
+    }
+}
+
+test "deterministic BLAKE3 UUIDv5 is stable and RFC 4122 compliant" {
+    let u1: str = deterministic_uuid("bp_header", "grapple")
+    let u2: str = deterministic_uuid("bp_header", "grapple")
+    let u3: str = deterministic_uuid("rp_header", "grapple")
+    assert u1 == u2
+    assert u1 != u3
+    assert u1.len() == 36u64
+    let b: [u8] = u1
+    assert b[8u64] == '-' && b[13u64] == '-' && b[18u64] == '-' && b[23u64] == '-'
+    assert b[14u64] == '5'
+    assert b[19u64] == '8' || b[19u64] == '9' || b[19u64] == 'a' || b[19u64] == 'b'
+}
+
+test "compile grapple, xptome, and torchmaster MCNT into schema-valid Bedrock BP/RP and MBPK" {
+    let cb: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    // Grapple item
+    cb.add_item("grapple", "grappling_hook", make_test_item(1u16, 250u32, content.ITEM_TOOL, content.ITEM_GLINT))
+    // XP Tome item
+    cb.add_item("xptome", "xp_tome", make_test_item(1u16, 0u32, content.ITEM_PLAIN, content.ITEM_NO_ANVIL))
+    // Torchmaster 4 custom blocks + 1 item
+    cb.add_block("torchmaster", "megatorch", make_test_block(1.0f32, 15u8, 0u16))
+    cb.add_block("torchmaster", "dreadlamp", make_test_block(1.5f32, 15u8, 0u16))
+    cb.add_block("torchmaster", "feral_flare_lantern", make_test_block(1.5f32, 15u8, content.STATE_FACING | content.STATE_LIT))
+    cb.add_block("torchmaster", "invisible_light", make_test_block(0.0f32, 15u8, 0u16))
+    cb.add_item("torchmaster", "frozen_pearl", make_test_item(16u16, 0u32, content.ITEM_PLAIN, 0u32))
+
+    let mcnt: Vec<u8> = content.ContentPackBuilder.finish(move cb)
+    assert mcnt.len() > 0u64
+    let xp_recipe: str = "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\" E \",\"EBE\",\" E \"],\"key\":{\"E\":{\"item\":\"minecraft:ender_pearl\"},\"B\":{\"item\":\"minecraft:book\"}},\"result\":{\"id\":\"xptome:xp_tome\",\"count\":1}}"
+    let shapeless_recipe: str = "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[{\"item\":\"minecraft:ender_pearl\"},{\"item\":\"minecraft:ice\"}],\"result\":{\"id\":\"torchmaster:frozen_pearl\",\"count\":1}}"
+    let lang_json: str = "{\"block.torchmaster.megatorch\":\"Mega Torch\",\"item.xptome.xp_tome\":\"XP Tome\",\"item.grapple.grappling_hook\":\"Grappling Hook\"}"
+    let fake_png: Vec<u8> = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8]
+    let assets: Vec<BedrockInputAsset> = [
+        BedrockInputAsset { rel_path: "data/xptome/recipe/xp_tome.json", bytes: str_to_vec(xp_recipe) },
+        BedrockInputAsset { rel_path: "data/torchmaster/recipe/frozen_pearl.json", bytes: str_to_vec(shapeless_recipe) },
+        BedrockInputAsset { rel_path: "assets/torchmaster/lang/en_us.json", bytes: str_to_vec(lang_json) },
+        BedrockInputAsset { rel_path: "assets/torchmaster/textures/block/megatorch.png", bytes: fake_png.clone() },
+        BedrockInputAsset { rel_path: "assets/grapple/textures/item/grappling_hook.png", bytes: move fake_png },
+    ]
+
+    let compiled: BedrockCompiledPacks = compile_mcnt_to_bedrock_packs(
+        mcnt.view_of(),
+        assets.view_of(),
+        BedrockPackOptions.defaults("marrow_mvp_trio"),
+    ) catch { _ => { assert false; return } }
+
+    assert compiled.block_count == 4u32
+    assert compiled.item_count == 3u32
+    assert compiled.recipe_count == 2u32
+    assert compiled.texture_count == 2u32
+
+    let bi: u64 = 0u64
+    let unlock_recipes_verified: u32 = 0u32
+    while bi < compiled.bp_files.len() {
+        assert validate_bedrock_json_file(compiled.bp_files[bi])
+        if compiled.bp_files[bi].rel_path.starts_with("recipes/") {
+            let rtxt: str = std.text.from_utf8_lossy(compiled.bp_files[bi].bytes.view_of())
+            assert rtxt.contains("\"unlock\":{\"context\":\"AlwaysUnlocked\"}")
+            unlock_recipes_verified += 1u32
+        }
+        bi += 1u64
+    }
+    assert unlock_recipes_verified == 2u32
+    let ri: u64 = 0u64
+    while ri < compiled.rp_files.len() {
+        assert validate_bedrock_json_file(compiled.rp_files[ri])
+        ri += 1u64
+    }
+
+    // Verify en_US.lang contains translated tile/item keys.
+    let found_lang: bool = false
+    ri = 0u64
+    while ri < compiled.rp_files.len() {
+        if compiled.rp_files[ri].rel_path == "texts/en_US.lang" {
+            let txt: str = std.text.from_utf8_lossy(compiled.rp_files[ri].bytes.view_of())
+            assert txt.contains("tile.torchmaster:megatorch.name=Mega Torch")
+            assert txt.contains("item.xptome:xp_tome.name=XP Tome")
+            assert txt.contains("item.grapple:grappling_hook.name=Grappling Hook")
+            found_lang = true
+        }
+        ri += 1u64
+    }
+    assert found_lang
+
+    // Round-trip through MBPK v1 binary archive.
+    let mbpk: Vec<u8> = encode_mbpk_v1(compiled)
+    let dec: BedrockCompiledPacks = decode_mbpk_v1(mbpk.view_of()) catch { _ => { assert false; return } }
+    assert dec.bp_uuid == compiled.bp_uuid
+    assert dec.rp_uuid == compiled.rp_uuid
+    assert dec.bp_files.len() == compiled.bp_files.len()
+    assert dec.rp_files.len() == compiled.rp_files.len()
+}
+
+test "fail-closed rejection when state property exceeds 16 values or permutations exceed 65536" {
+    // Case A: Single property with 17 values (> BEDROCK_MAX_STATE_VALUES).
+    let cb_a: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    cb_a.add_state_prop("testmod", "too_wide", "", content.StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: content.PROP_INT, bit_width: 5u8, value_count: 17u16, min_val: 0i16, default_val: 0u16,
+    })
+    cb_a.add_block_with_state_props(
+        "testmod", "wide_block", make_test_block(1.0f32, 0u8, 0u16),
+        [content.id_hash("testmod", "too_wide")],
+    )
+    let mcnt_a: Vec<u8> = content.ContentPackBuilder.finish(move cb_a)
+    assert mcnt_a.len() > 0u64
+    let empty_assets: [BedrockInputAsset; 0] = []
+    let rej_a: bool = try {
+        let _ = compile_mcnt_to_bedrock_packs(mcnt_a.view_of(), empty_assets, BedrockPackOptions.defaults("a"))?
+        false
+    } catch {
+        BedrockPackError.StatePropertyTooManyValues { count, .. } => count == 17u64,
+        _ => false,
+    }
+    assert rej_a
+
+    // Case B: 5 properties of 16 values each -> 16^5 = 1,048,576 (> 65,536).
+    let cb_b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    let pnames: [str; 5] = ["p0", "p1", "p2", "p3", "p4"]
+    let phashes: Vec<u64> = Vec.new<u64>()
+    let pi: u64 = 0u64
+    while pi < 5u64 {
+        cb_b.add_state_prop("testmod", pnames[pi], "", content.StatePropSpec {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+            kind: content.PROP_INT, bit_width: 4u8, value_count: 16u16, min_val: 0i16, default_val: 0u16,
+        })
+        phashes.push(content.id_hash("testmod", pnames[pi]))
+        pi += 1u64
+    }
+    cb_b.add_block_with_state_props("testmod", "exploding_block", make_test_block(1.0f32, 0u8, 0u16), phashes.view_of())
+    let mcnt_b: Vec<u8> = content.ContentPackBuilder.finish(move cb_b)
+    assert mcnt_b.len() > 0u64
+    let rej_b: bool = try {
+        let _ = compile_mcnt_to_bedrock_packs(mcnt_b.view_of(), empty_assets, BedrockPackOptions.defaults("b"))?
+        false
+    } catch {
+        BedrockPackError.BlockPermutationBudgetExceeded { permutations, .. } => permutations > BEDROCK_MAX_BLOCK_PERMUTATIONS,
+        _ => false,
+    }
+    assert rej_b
+}
+
+test "compile all 15 MBLB block bases with RP geometries and extended Bedrock recipes" {
+    let cb: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    cb.add_block("decor", "marble", make_test_block(1.5f32, 0u8, 0u16))
+    cb.add_block_with_base("decor", "marble_stairs", make_test_block(1.5f32, 0u8, 0u16), .Stairs { of: "decor:marble" })
+    cb.add_block_with_base("decor", "marble_slab", make_test_block(1.5f32, 0u8, 0u16), .Slab)
+    cb.add_block_with_base("decor", "marble_wall", make_test_block(1.5f32, 0u8, 0u16), .Wall)
+    cb.add_block_with_base("decor", "marble_fence", make_test_block(1.5f32, 0u8, 0u16), .Fence)
+    cb.add_block_with_base("decor", "marble_gate", make_test_block(1.5f32, 0u8, 0u16), .FenceGate)
+    cb.add_block_with_base("decor", "marble_pane", make_test_block(0.5f32, 0u8, 0u16), .Pane)
+    cb.add_block_with_base("decor", "marble_door", make_test_block(3.0f32, 0u8, 0u16), .Door)
+    cb.add_block_with_base("decor", "marble_trapdoor", make_test_block(3.0f32, 0u8, 0u16), .Trapdoor)
+    cb.add_block_with_base("decor", "marble_button", make_test_block(0.5f32, 0u8, 0u16), .Button)
+    cb.add_block_with_base("decor", "marble_plate", make_test_block(0.5f32, 0u8, 0u16), .PressurePlate)
+    cb.add_block_with_base("decor", "marble_pillar", make_test_block(1.5f32, 0u8, 0u16), .Pillar)
+    cb.add_block_with_base("decor", "oak_sign", make_test_block(1.0f32, 0u8, 0u16), content.BlockBase.standing_sign("minecraft:oak"))
+    cb.add_block_with_base("decor", "oak_wall_sign", make_test_block(1.0f32, 0u8, 0u16), .WallSign { of: "decor:oak_sign" })
+    cb.add_block_with_base("decor", "oak_hang_sign", make_test_block(1.0f32, 0u8, 0u16), .CeilingHangingSign { wood_type: "minecraft:oak", default_text_color: content.SIGN_COLOR_DEFAULT })
+    cb.add_block_with_base("decor", "oak_wall_hang_sign", make_test_block(1.0f32, 0u8, 0u16), .WallHangingSign { of: "decor:oak_hang_sign" })
+
+    let mcnt: Vec<u8> = match cb.finish_checked() {
+        .Ok { value } => move value,
+        .Err { .. } => { assert false; return },
+    }
+
+    let r_transmute: str = "{\"type\":\"minecraft:crafting_transmute\",\"input\":{\"item\":\"minecraft:shulker_box\"},\"material\":{\"item\":\"minecraft:red_dye\"},\"result\":{\"id\":\"minecraft:red_shulker_box\",\"count\":1}}"
+    let r_stone: str = "{\"type\":\"minecraft:stonecutting\",\"ingredient\":{\"item\":\"decor:marble\"},\"result\":{\"id\":\"decor:marble_slab\",\"count\":2}}"
+    let r_blast: str = "{\"type\":\"minecraft:blasting\",\"ingredient\":{\"item\":\"minecraft:raw_iron\"},\"result\":{\"id\":\"minecraft:iron_ingot\"}}"
+    let r_smoke: str = "{\"type\":\"minecraft:smoking\",\"ingredient\":{\"item\":\"minecraft:porkchop\"},\"result\":{\"id\":\"minecraft:cooked_porkchop\"}}"
+    let r_camp: str = "{\"type\":\"minecraft:campfire_cooking\",\"ingredient\":{\"item\":\"minecraft:beef\"},\"result\":{\"id\":\"minecraft:cooked_beef\"}}"
+    let r_smith: str = "{\"type\":\"minecraft:smithing_transform\",\"template\":{\"item\":\"minecraft:netherite_upgrade_smithing_template\"},\"base\":{\"item\":\"minecraft:diamond_sword\"},\"addition\":{\"item\":\"minecraft:netherite_ingot\"},\"result\":{\"id\":\"minecraft:netherite_sword\"}}"
+
+    let fake_png: Vec<u8> = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8]
+    // Build a real .clot image containing MCNT + SECT_ASSET_VFS and compile directly via compile_clot_to_bedrock_packs!
+    let clot_b: pack.ClotBuilder = pack.ClotBuilder.new()
+    clot_b.add_mod("decor", "1.0.0", 2u8, 0u64, 0u64)
+    clot_b.add_asset("data/decor/recipe/dye_shulker.json", r_transmute)
+    clot_b.add_asset("data/decor/recipe/cut_slab.json", r_stone)
+    clot_b.add_asset("data/decor/recipe/blast_iron.json", r_blast)
+    clot_b.add_asset("data/decor/recipe/smoke_pork.json", r_smoke)
+    clot_b.add_asset("data/decor/recipe/camp_beef.json", r_camp)
+    clot_b.add_asset("data/decor/recipe/smith_sword.json", r_smith)
+    clot_b.add_asset("assets/decor/textures/block/marble.png", fake_png.view_of())
+    clot_b.add_asset("assets/decor/lang/en_us.json", "{\"block.decor.marble_stairs\":\"Marble Stairs\"}")
+    clot_b.set_section_bytes(pack.SECT_CONTENT_DEFS, 16u32, mcnt.view_of())
+    let clot_raw: Vec<u8> = clot_b.finish()
+    assert pack.verify_digest(clot_raw.view_of()) is .Ok
+
+    let compiled: BedrockCompiledPacks = compile_clot_to_bedrock_packs(
+        clot_raw.view_of(),
+        BedrockPackOptions.defaults("decor_mblb_pack"),
+    ) catch { _ => { assert false; return } }
+
+    assert compiled.block_count == 16u32
+    assert compiled.recipe_count == 6u32
+    assert compiled.texture_count == 1u32
+
+    let geo_files: u32 = 0u32
+    let ri: u64 = 0u64
+    while ri < compiled.rp_files.len() {
+        assert validate_bedrock_json_file(compiled.rp_files[ri])
+        if compiled.rp_files[ri].rel_path.starts_with("models/blocks/marrow_") {
+            geo_files += 1u32
+        }
+        ri += 1u64
+    }
+    // 14 distinct non-full-block MBLB bases emit geometry files (Pillar uses default cube).
+    assert geo_files == 14u32
+
+    let saw_stairs_trait: bool = false
+    let saw_smithing: bool = false
+    let saw_stonecutter: bool = false
+    let bi: u64 = 0u64
+    while bi < compiled.bp_files.len() {
+        assert validate_bedrock_json_file(compiled.bp_files[bi])
+        let txt: str = std.text.from_utf8_lossy(compiled.bp_files[bi].bytes.view_of())
+        if compiled.bp_files[bi].rel_path == "blocks/decor_marble_stairs.json" {
+            assert txt.contains("\"minecraft:placement_direction\"")
+            assert txt.contains("\"geometry.marrow.stairs\"")
+            saw_stairs_trait = true
+        } else if txt.contains("\"minecraft:recipe_smithing_transform\"") {
+            saw_smithing = true
+        } else if txt.contains("\"tags\":[\"stonecutter\"]") {
+            saw_stonecutter = true
+        }
+        bi += 1u64
+    }
+    assert saw_stairs_trait && saw_smithing && saw_stonecutter
+}
+
+test "bedrock_pack translates common c:* and forge:* recipe item tags to valid Bedrock items/tags" {
+    let java_mt: str = "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"TTT\",\"DLD\",\"GLG\"],\"key\":{\"T\":\"minecraft:torch\",\"D\":\"#c:gems/diamond\",\"G\":\"#c:glass_blocks\",\"L\":\"#minecraft:logs\"},\"result\":{\"id\":\"torchmaster:megatorch\",\"count\":1}}"
+    let .Some(bed_mt) = translate_java_recipe_to_bedrock("torchmaster:megatorch", java_mt, DEFAULT_BEDROCK_FORMAT_VERSION) else {
+        assert false
+        return
+    }
+    let s_mt: str = std.text.from_utf8_lossy(bed_mt.view_of())
+    assert s_mt.contains("\"D\":{\"item\":\"minecraft:diamond\"}")
+    assert s_mt.contains("\"G\":{\"item\":\"minecraft:glass\"}")
+    assert s_mt.contains("\"L\":{\"tag\":\"minecraft:logs\"}")
+    assert !s_mt.contains("c:gems/diamond") && !s_mt.contains("c:glass_blocks")
+
+    let java_dl: str = "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"OOO\",\"GBG\",\"OOO\"],\"key\":{\"O\":\"#c:obsidians\",\"G\":\"#c:glass_blocks\",\"B\":\"#c:dyes/black\"},\"result\":{\"id\":\"torchmaster:dreadlamp\",\"count\":1}}"
+    let .Some(bed_dl) = translate_java_recipe_to_bedrock("torchmaster:dreadlamp", java_dl, DEFAULT_BEDROCK_FORMAT_VERSION) else {
+        assert false
+        return
+    }
+    let s_dl: str = std.text.from_utf8_lossy(bed_dl.view_of())
+    assert s_dl.contains("\"O\":{\"item\":\"minecraft:obsidian\"}")
+    assert s_dl.contains("\"B\":{\"item\":\"minecraft:black_dye\"}")
+}
+
+test "bedrock_pack compiles Java custom block models, multipart stands, vanilla textures, empty geo, and handheld items" {
+    let cb: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    cb.add_block("torchmaster", "megatorch", make_test_block(1.0f32, 15u8, 0u16))
+    cb.add_block("torchmaster", "dreadlamp", make_test_block(1.5f32, 15u8, 0u16))
+    cb.add_block("torchmaster", "feral_flare_lantern", make_test_block(1.5f32, 15u8, content.STATE_FACING_6))
+    cb.add_block("torchmaster", "invisible_light", make_test_block(0.0f32, 15u8, 0u16))
+    cb.add_item("grapple", "grappling_hook", make_test_item(1u16, 250u32, content.ITEM_PLAIN, 0u32))
+    let mcnt: Vec<u8> = content.ContentPackBuilder.finish(move cb)
+
+    let mt_model: str = "{\"textures\":{\"torch\":\"torchmaster:block/megatorch\",\"torch_top\":\"torchmaster:block/megatorch_top\"},\"elements\":[{\"from\":[6,0,6],\"to\":[10,16,10],\"faces\":{\"up\":{\"uv\":[6,6,10,10],\"texture\":\"#torch_top\"},\"north\":{\"uv\":[6,0,10,16],\"texture\":\"#torch\"}}}]}"
+    let dl_model: str = "{\"textures\":{\"texture\":\"minecraft:block/obsidian\",\"glass\":\"minecraft:block/glass\"},\"elements\":[{\"from\":[0,1,0],\"to\":[16,3,16],\"faces\":{\"up\":{\"uv\":[0,0,16,16],\"texture\":\"#texture\"}}},{\"from\":[2,3,2],\"to\":[14,13,14],\"faces\":{\"north\":{\"uv\":[0,0,16,16],\"texture\":\"#glass\"}}}]}"
+    let ffl_bs: str = "{\"multipart\":[{\"apply\":{\"model\":\"torchmaster:block/feral_flare_lantern\"}},{\"apply\":{\"model\":\"torchmaster:block/feral_flare_lantern_stand\",\"x\":90},\"when\":{\"facing\":\"south\"}},{\"apply\":{\"model\":\"torchmaster:block/feral_flare_lantern_stand\"},\"when\":{\"facing\":\"down\"}}]}"
+    let ffl_body: str = "{\"textures\":{\"tex\":\"torchmaster:block/feral_flare_lantern\"},\"elements\":[{\"from\":[4,2,4],\"to\":[12,14,12],\"faces\":{\"north\":{\"uv\":[0,0,8,12],\"texture\":\"#tex\"}}}]}"
+    let ffl_stand: str = "{\"textures\":{\"tex\":\"torchmaster:block/feral_flare_lantern\"},\"elements\":[{\"from\":[6,0,6],\"to\":[10,1,10],\"faces\":{\"up\":{\"uv\":[10,10,14,14],\"texture\":\"#tex\"}}}]}"
+    let inv_model: str = "{\"textures\":{\"particle\":\"minecraft:item/light_15\"},\"elements\":[]}"
+    let hook_model: str = "{\"parent\":\"minecraft:item/handheld\",\"textures\":{\"layer0\":\"grapple:item/grappling_hook\"}}"
+    let fake_png: Vec<u8> = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8]
+
+    let assets: Vec<BedrockInputAsset> = [
+        BedrockInputAsset { rel_path: "assets/torchmaster/models/block/megatorch.json", bytes: str_to_vec(mt_model) },
+        BedrockInputAsset { rel_path: "assets/torchmaster/models/block/dreadlamp.json", bytes: str_to_vec(dl_model) },
+        BedrockInputAsset { rel_path: "assets/torchmaster/blockstates/feral_flare_lantern.json", bytes: str_to_vec(ffl_bs) },
+        BedrockInputAsset { rel_path: "assets/torchmaster/models/block/feral_flare_lantern.json", bytes: str_to_vec(ffl_body) },
+        BedrockInputAsset { rel_path: "assets/torchmaster/models/block/feral_flare_lantern_stand.json", bytes: str_to_vec(ffl_stand) },
+        BedrockInputAsset { rel_path: "assets/torchmaster/models/block/invisible_light.json", bytes: str_to_vec(inv_model) },
+        BedrockInputAsset { rel_path: "assets/grapple/models/item/grappling_hook.json", bytes: str_to_vec(hook_model) },
+        BedrockInputAsset { rel_path: "assets/torchmaster/textures/block/megatorch.png", bytes: fake_png.clone() },
+        BedrockInputAsset { rel_path: "assets/torchmaster/textures/block/megatorch_top.png", bytes: fake_png.clone() },
+        BedrockInputAsset { rel_path: "assets/torchmaster/textures/block/feral_flare_lantern.png", bytes: fake_png.clone() },
+        BedrockInputAsset { rel_path: "assets/grapple/textures/item/grappling_hook.png", bytes: move fake_png },
+    ]
+
+    let compiled: BedrockCompiledPacks = compile_mcnt_to_bedrock_packs(
+        mcnt.view_of(),
+        assets.view_of(),
+        BedrockPackOptions.defaults("model_test"),
+    ) catch { _ => { assert false; return } }
+
+    let saw_mt_geo: bool = false
+    let saw_dl_vanilla: bool = false
+    let saw_ffl_perm: bool = false
+    let saw_inv_empty: bool = false
+    let saw_hook_handheld: bool = false
+
+    let bi: u64 = 0u64
+    while bi < compiled.bp_files.len() {
+        assert validate_bedrock_json_file(compiled.bp_files[bi])
+        let txt: str = std.text.from_utf8_lossy(compiled.bp_files[bi].bytes.view_of())
+        if compiled.bp_files[bi].rel_path == "blocks/torchmaster_megatorch.json" {
+            assert txt.contains("\"geometry.marrow.torchmaster_megatorch\"")
+            assert txt.contains("\"torchmaster_block_megatorch\"")
+            assert txt.contains("\"torchmaster_block_megatorch_top\"")
+            assert txt.contains("\"origin\":[-2,0,-2],\"size\":[4,16,4]")
+            saw_mt_geo = true
+        } else if compiled.bp_files[bi].rel_path == "blocks/torchmaster_dreadlamp.json" {
+            assert txt.contains("\"geometry.marrow.torchmaster_dreadlamp\"")
+            assert txt.contains("\"texture\":\"obsidian\"")
+            assert txt.contains("\"texture\":\"glass\"")
+            saw_dl_vanilla = true
+        } else if compiled.bp_files[bi].rel_path == "blocks/torchmaster_feral_flare_lantern.json" {
+            assert txt.contains("\"geometry.marrow.torchmaster_feral_flare_lantern\"")
+            assert txt.contains("\"permutations\"")
+            assert txt.contains("marrow:facing6")
+            assert txt.contains("\"rotation\":[90,0,0]")
+            saw_ffl_perm = true
+        } else if compiled.bp_files[bi].rel_path == "blocks/torchmaster_invisible_light.json" {
+            assert txt.contains("\"geometry.marrow.empty\"")
+            assert txt.contains("\"minecraft:collision_box\":false")
+            assert txt.contains("\"minecraft:selection_box\":false")
+            saw_inv_empty = true
+        } else if compiled.bp_files[bi].rel_path == "items/grapple_grappling_hook.json" {
+            assert txt.contains("\"minecraft:hand_equipped\":true")
+            assert txt.contains("\"minecraft:display_name\"")
+            saw_hook_handheld = true
+        }
+        bi += 1u64
+    }
+    assert saw_mt_geo && saw_dl_vanilla && saw_ffl_perm && saw_inv_empty && saw_hook_handheld
+
+    let saw_mt_geo_file: bool = false
+    let saw_empty_geo_file: bool = false
+    let saw_terrain_ok: bool = false
+    let ri: u64 = 0u64
+    while ri < compiled.rp_files.len() {
+        assert validate_bedrock_json_file(compiled.rp_files[ri])
+        let txt: str = std.text.from_utf8_lossy(compiled.rp_files[ri].bytes.view_of())
+        if compiled.rp_files[ri].rel_path == "models/blocks/torchmaster_megatorch.geo.json" {
+            assert txt.contains("\"format_version\":\"1.21.0\"")
+            assert txt.contains("\"material_instance\":\"m0\"")
+            assert txt.contains("\"material_instance\":\"m1\"")
+            saw_mt_geo_file = true
+        } else if compiled.rp_files[ri].rel_path == "models/blocks/marrow_empty.geo.json" {
+            assert txt.contains("\"size\":[0,0,0]")
+            saw_empty_geo_file = true
+        } else if compiled.rp_files[ri].rel_path == "textures/terrain_texture.json" {
+            assert txt.contains("\"torchmaster_block_megatorch\"")
+            assert txt.contains("\"torchmaster_block_megatorch_top\"")
+            assert !txt.contains("textures/blocks/torchmaster/dreadlamp")
+            assert !txt.contains("textures/blocks/torchmaster/invisible_light")
+            saw_terrain_ok = true
+        }
+        ri += 1u64
+    }
+    assert saw_mt_geo_file && saw_empty_geo_file && saw_terrain_ok
+}

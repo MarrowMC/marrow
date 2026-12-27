@@ -1,0 +1,206 @@
+namespace launcher
+
+// Edition-split host driver helpers (`java-prism` | `bedrock-server` | `bedrock-gdk`)
+// and Bedrock Edition path/config validation (`caps: []`, zero filesystem I/O).
+
+/// Target host execution driver selected by `--edition` or launch configuration.
+@derive(Copy, Eq)
+pub enum EditionDriverKind {
+    /// Java Edition client/server launched through PrismLauncher / standalone JDK 25.
+    JavaPrism,
+    /// Standalone native Minecraft: Bedrock Dedicated Server (Windows or Linux).
+    BedrockServer,
+    /// Standalone Windows GDK Minecraft: Bedrock Edition client.
+    BedrockGdk,
+}
+
+/// Returns the canonical lowercase CLI token for `driver`.
+pub fn EditionDriverKind.as_str(driver: EditionDriverKind) -> str {
+    match driver {
+        .JavaPrism => "java-prism",
+        .BedrockServer => "bedrock-server",
+        .BedrockGdk => "bedrock-gdk",
+    }
+}
+
+/// Returns `true` when `driver` targets Minecraft: Bedrock Edition (`BedrockServer` or `BedrockGdk`).
+pub fn EditionDriverKind.is_bedrock(driver: EditionDriverKind) -> bool {
+    match driver {
+        .JavaPrism => false,
+        .BedrockServer | .BedrockGdk => true,
+    }
+}
+
+/// Parses a CLI `--edition` token into an `EditionDriverKind`.
+///
+/// Accepts `"java"` / `"java-prism"`, `"bedrock"` (defaults to `BedrockServer` on Linux/macOS
+/// or `BedrockGdk` on Windows unless explicit), `"bedrock-server"`, and `"bedrock-gdk"`.
+pub fn parse_edition_driver(raw: str, os: OsKind) -> Option<EditionDriverKind> {
+    if bytes_eq(raw, "java") || bytes_eq(raw, "java-prism") {
+        .Some(.JavaPrism)
+    } else if bytes_eq(raw, "bedrock-server") || bytes_eq(raw, "bds") {
+        .Some(.BedrockServer)
+    } else if bytes_eq(raw, "bedrock-gdk") || bytes_eq(raw, "gdk") {
+        .Some(.BedrockGdk)
+    } else if bytes_eq(raw, "bedrock") {
+        if os is .Windows { .Some(.BedrockGdk) } else { .Some(.BedrockServer) }
+    } else {
+        .None
+    }
+}
+
+/// Returns the default Bedrock Edition data root for `os`:
+/// - `Windows`: `<appdata>\Minecraft Bedrock` (or `<home>\AppData\Roaming\Minecraft Bedrock`)
+/// - `Linux`: `<xdg_data_home>/marrow/bedrock` (or `<home>/.local/share/marrow/bedrock`)
+/// - `Macos`: `<home>/Library/Application Support/marrow/bedrock`
+pub fn bedrock_default_data_root(os: OsKind, env: PrismEnv) -> str {
+    match os {
+        .Windows => {
+            if env.appdata.len() > 0u64 {
+                join_path_str(env.appdata, "Minecraft Bedrock", '\\')
+            } else if env.home.len() > 0u64 {
+                join_path_str(env.home, "AppData/Roaming/Minecraft Bedrock", '\\')
+            } else {
+                ""
+            }
+        },
+        .Macos => {
+            if env.home.len() > 0u64 {
+                join_path_str(env.home, "Library/Application Support/marrow/bedrock", '/')
+            } else {
+                ""
+            }
+        },
+        .Linux => {
+            if env.xdg_data_home.len() > 0u64 {
+                join_path_str(env.xdg_data_home, "marrow/bedrock", '/')
+            } else if env.home.len() > 0u64 {
+                join_path_str(env.home, ".local/share/marrow/bedrock", '/')
+            } else {
+                ""
+            }
+        },
+    }
+}
+
+/// Returns the native Bedrock Dedicated Server executable file name for `os`.
+pub fn bedrock_server_exe_name(os: OsKind) -> str {
+    match os {
+        .Windows => "bedrock_server.exe",
+        .Linux | .Macos => "bedrock_server",
+    }
+}
+
+/// Returns the expected standalone Marrow Bedrock host library / launcher name for `driver` and `os`.
+pub fn bedrock_host_artifact_name(driver: EditionDriverKind, os: OsKind) -> str {
+    match driver {
+        .JavaPrism => "marrow-agent-core.jar",
+        .BedrockServer => match os {
+            .Windows => "marrow_bedrock_server.dll",
+            .Linux => "libmarrow_bedrock_server.so",
+            .Macos => "libmarrow_bedrock_server.dylib",
+        },
+        .BedrockGdk => "marrow_bedrock_client.dll",
+    }
+}
+
+priv fn norm_path_slash_lower(raw: str, fold_case: bool) -> str {
+    let b: [u8] = raw
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0u64
+    let prev_slash: bool = false
+    while i < b.len() {
+        let c: u8 = b[i]
+        let mapped: u8 = if c == '\\' {
+            '/'
+        } else if fold_case && c >= 'A' && c <= 'Z' {
+            c + 32u8
+        } else {
+            c
+        }
+        if mapped == '/' {
+            if !prev_slash {
+                out.push_byte('/')
+            }
+            prev_slash = true
+        } else {
+            out.push_byte(mapped)
+            prev_slash = false
+        }
+        i += 1u64
+    }
+    let res: str = std.text.from_utf8_lossy(out.view_of())
+    let rb: [u8] = res
+    let end: u64 = rb.len()
+    while end > 1u64 && rb[end - 1u64] == '/' {
+        end -= 1u64
+    }
+    res[0u64..end].clone()
+}
+
+priv fn has_path_traversal_or_ctrl(raw: str) -> bool {
+    let b: [u8] = raw
+    if b.len() == 0u64 { return true }
+    // Reject Windows extended/device prefixes (`\\?\`, `\\.\`) and NUL/control bytes.
+    if b.len() >= 4u64 && (b[0u64] == '\\' || b[0u64] == '/') && (b[1u64] == '\\' || b[1u64] == '/')
+        && (b[2u64] == '?' || b[2u64] == '.') && (b[3u64] == '\\' || b[3u64] == '/')
+    {
+        return true
+    }
+    let seg_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= b.len() {
+        if i < b.len() && b[i] < 0x20u8 {
+            return true
+        }
+        if i == b.len() || b[i] == '/' || b[i] == '\\' {
+            let seg_len: u64 = i - seg_start
+            if seg_len == 2u64 && b[seg_start] == '.' && b[seg_start + 1u64] == '.' {
+                return true
+            }
+            seg_start = i + 1u64
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Validates that `child` is a safe descendant path strictly inside `parent` (no `..`
+/// traversal, no control characters, no Win32 `\\?\` / `\\.\` device-path bypasses).
+/// Used by `marrow doctor --edition bedrock` to enforce isolated `%APPDATA%\Minecraft Bedrock\`
+/// instance sandboxing before touching any directory.
+pub fn bedrock_is_safe_child_path(parent: str, child: str, os: OsKind) -> bool {
+    if has_path_traversal_or_ctrl(parent) || has_path_traversal_or_ctrl(child) {
+        return false
+    }
+    let fold: bool = os is .Windows
+    let p: str = norm_path_slash_lower(parent, fold)
+    let c: str = norm_path_slash_lower(child, fold)
+    if p.len() == 0u64 || c.len() <= p.len() {
+        return false
+    }
+    if !c.starts_with(p) {
+        return false
+    }
+    let cb: [u8] = c
+    cb[p.len()] == '/'
+}
+
+/// Validates a Bedrock GDK `options.txt` snippet for Direct3D 12 compatibility:
+/// returns `false` if `gfx_d3d12:0` or `gfx_api:d3d11` explicitly disables Direct3D 12.
+pub fn bedrock_options_allow_dx12(options_txt: str) -> bool {
+    let raw: [u8] = options_txt
+    let pos: u64 = 0u64
+    while pos < raw.len() {
+        let end: u64 = pos
+        while end < raw.len() && raw[end] != '\n' && raw[end] != '\r' {
+            end += 1u64
+        }
+        let line: str = std.text.from_utf8_lossy(raw[pos..end])
+        if bytes_eq(line, "gfx_d3d12:0") || bytes_eq(line, "gfx_api:d3d11") {
+            return false
+        }
+        pos = end + 1u64
+    }
+    true
+}

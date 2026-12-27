@@ -1,0 +1,366 @@
+namespace bedrock_compat
+
+// Vanilla ids that differ between Java and Bedrock (blocks, items, entities, biomes, sounds), and the
+// `MBCT` table that carries them to the Bedrock host. Ids of mods are the same on both.
+
+/// Package contract version for `bedrock_compat`.
+pub const BEDROCK_COMPAT_VERSION: u32 = 1u32
+
+/// Little-endian FourCC for the `MBCT` Bedrock ID translation table (`"MBCT"`).
+pub const FOURCC_MBCT: u32 = 0x5443_424Du32
+
+/// Binary format version of `MBCT`.
+pub const MBCT_VERSION: u32 = 1u32
+
+/// Fixed header size in bytes of `MBCT` v1 (`16` bytes).
+pub const MBCT_HEADER_BYTES: u64 = 16u64
+
+/// Fixed record stride in bytes of one `MBCT` v1 entry (`32` bytes).
+pub const MBCT_RECORD_BYTES: u64 = 32u64
+
+/// Identifier domain for canonical <-> Bedrock ID translation.
+@derive(Copy, Eq)
+pub enum IdKind {
+    /// Block identifier (`"minecraft:..."` or `"<mod>:..."`).
+    Block,
+    /// Item identifier.
+    Item,
+    /// Entity type identifier.
+    Entity,
+    /// Biome identifier.
+    Biome,
+    /// Sound event identifier.
+    Sound,
+}
+
+/// Converts `IdKind` to its stable 1-byte `MBCT` wire tag (`0..=4`).
+pub fn IdKind.to_u8(kind: IdKind) -> u8 {
+    match kind {
+        .Block => 0u8,
+        .Item => 1u8,
+        .Entity => 2u8,
+        .Biome => 3u8,
+        .Sound => 4u8,
+    }
+}
+
+/// Converts a 1-byte `MBCT` wire tag (`0..=4`) into `IdKind`, or `.None` if unknown.
+pub fn IdKind.from_u8(tag: u8) -> Option<IdKind> {
+    if tag == 0u8 { .Some(.Block) }
+    else if tag == 1u8 { .Some(.Item) }
+    else if tag == 2u8 { .Some(.Entity) }
+    else if tag == 3u8 { .Some(.Biome) }
+    else if tag == 4u8 { .Some(.Sound) }
+    else { .None }
+}
+
+/// One canonical <-> Bedrock identifier mapping record.
+pub struct IdMapping {
+    /// Identifier domain (`Block`, `Item`, `Entity`, `Biome`, `Sound`).
+    pub kind: IdKind
+    /// Canonical Marrow / Java Edition identifier.
+    pub canonical: str
+    /// Equivalent Bedrock Edition identifier.
+    pub bedrock: str
+}
+
+/// Decoded `MBCT` v1 binary compatibility table.
+pub struct MbctTable {
+    /// Ordered identifier mappings carried in the table.
+    pub entries: Vec<IdMapping>
+}
+
+/// Errors returned when decoding `MBCT`.
+@derive(Copy, Eq)
+pub enum CompatError {
+    /// Leading 4-byte magic word does not match `FOURCC_MBCT`.
+    BadMagic,
+    /// Binary format version is unsupported.
+    BadVersion,
+    /// Input buffer is truncated or declares out-of-bounds spans.
+    Truncated,
+    /// Record kind tag or UTF-8 string pool bytes are invalid.
+    Malformed,
+}
+
+// ---------------------------------------------------------------------------
+// Canonical <-> Bedrock Edition Vanilla ID Divergence Tables
+// ---------------------------------------------------------------------------
+
+priv fn builtin_block_pairs() -> Vec<(str, str)> {
+    [
+        ("minecraft:snow", "minecraft:snow_layer"),
+        ("minecraft:snow_block", "minecraft:snow"),
+        ("minecraft:nether_portal", "minecraft:portal"),
+        ("minecraft:end_stone_bricks", "minecraft:end_bricks"),
+        ("minecraft:note_block", "minecraft:noteblock"),
+        ("minecraft:melon", "minecraft:melon_block"),
+        ("minecraft:carved_pumpkin", "minecraft:carved_pumpkin"),
+        ("minecraft:jack_o_lantern", "minecraft:lit_pumpkin"),
+        ("minecraft:cobweb", "minecraft:web"),
+        ("minecraft:terracotta", "minecraft:hardened_clay"),
+        ("minecraft:red_nether_bricks", "minecraft:red_nether_brick"),
+        ("minecraft:nether_bricks", "minecraft:nether_brick"),
+        ("minecraft:magma_block", "minecraft:magma"),
+        ("minecraft:slime_block", "minecraft:slime"),
+        ("minecraft:stone_bricks", "minecraft:stonebrick"),
+        ("minecraft:bricks", "minecraft:brick_block"),
+        ("minecraft:lily_pad", "minecraft:waterlily"),
+        ("minecraft:repeater", "minecraft:unpowered_repeater"),
+        ("minecraft:comparator", "minecraft:unpowered_comparator"),
+        ("minecraft:redstone_lamp", "minecraft:redstone_lamp"),
+        ("minecraft:tall_grass", "minecraft:double_plant"),
+        ("minecraft:sugar_cane", "minecraft:reeds"),
+        ("minecraft:spawner", "minecraft:mob_spawner"),
+        ("minecraft:oak_sign", "minecraft:standing_sign"),
+        ("minecraft:oak_wall_sign", "minecraft:wall_sign"),
+        ("minecraft:tripwire", "minecraft:trip_wire"),
+        ("minecraft:wet_sponge", "minecraft:wet_sponge"),
+        ("minecraft:sticky_piston", "minecraft:sticky_piston"),
+        ("minecraft:piston_head", "minecraft:piston_arm_collision"),
+        ("minecraft:moving_piston", "minecraft:moving_block"),
+        ("minecraft:flowering_azalea_leaves", "minecraft:azalea_leaves_flowered"),
+        ("minecraft:waxed_copper_block", "minecraft:waxed_copper"),
+        ("minecraft:dripstone_block", "minecraft:dripstone_block"),
+        ("minecraft:rooted_dirt", "minecraft:dirt_with_roots"),
+    ]
+}
+
+priv fn builtin_item_pairs() -> Vec<(str, str)> {
+    [
+        ("minecraft:experience_bottle", "minecraft:experience_bottle"),
+        ("minecraft:firework_rocket", "minecraft:firework_rocket"),
+        ("minecraft:firework_star", "minecraft:firework_star"),
+        ("minecraft:totem_of_undying", "minecraft:totem_of_undying"),
+        ("minecraft:glistering_melon_slice", "minecraft:glistering_melon_slice"),
+        ("minecraft:nether_brick", "minecraft:netherbrick"),
+        ("minecraft:clay_ball", "minecraft:clay_ball"),
+        ("minecraft:slime_ball", "minecraft:slime_ball"),
+        ("minecraft:oak_boat", "minecraft:oak_boat"),
+        ("minecraft:lily_pad", "minecraft:waterlily"),
+        ("minecraft:melon_slice", "minecraft:melon_slice"),
+        ("minecraft:cooked_porkchop", "minecraft:cooked_porkchop"),
+        ("minecraft:mutton", "minecraft:mutton"),
+        ("minecraft:cooked_mutton", "minecraft:cooked_mutton"),
+        ("minecraft:scute", "minecraft:turtle_scute"),
+        ("minecraft:turtle_scute", "minecraft:turtle_scute"),
+        ("minecraft:zombified_piglin_spawn_egg", "minecraft:zombie_pigman_spawn_egg"),
+    ]
+}
+
+priv fn builtin_entity_pairs() -> Vec<(str, str)> {
+    [
+        ("minecraft:experience_orb", "minecraft:xp_orb"),
+        ("minecraft:experience_bottle", "minecraft:xp_bottle"),
+        ("minecraft:zombified_piglin", "minecraft:zombie_pigman"),
+        ("minecraft:snow_golem", "minecraft:snow_golem"),
+        ("minecraft:iron_golem", "minecraft:iron_golem"),
+        ("minecraft:fishing_bobber", "minecraft:fishing_hook"),
+        ("minecraft:tnt", "minecraft:tnt"),
+        ("minecraft:end_crystal", "minecraft:ender_crystal"),
+        ("minecraft:firework_rocket", "minecraft:fireworks_rocket"),
+        ("minecraft:evoker", "minecraft:evocation_illager"),
+        ("minecraft:evoker_fangs", "minecraft:evocation_fang"),
+        ("minecraft:vindicator", "minecraft:vindicator"),
+        ("minecraft:item", "minecraft:item"),
+        ("minecraft:falling_block", "minecraft:falling_block"),
+        ("minecraft:lightning_bolt", "minecraft:lightning_bolt"),
+        ("minecraft:chest_minecart", "minecraft:chest_minecart"),
+        ("minecraft:hopper_minecart", "minecraft:hopper_minecart"),
+        ("minecraft:tnt_minecart", "minecraft:tnt_minecart"),
+        ("minecraft:command_block_minecart", "minecraft:command_block_minecart"),
+    ]
+}
+
+priv fn builtin_biome_pairs() -> Vec<(str, str)> {
+    [
+        ("minecraft:nether_wastes", "minecraft:hell"),
+        ("minecraft:the_end", "minecraft:the_end"),
+        ("minecraft:snowy_plains", "minecraft:ice_plains"),
+        ("minecraft:ice_spikes", "minecraft:ice_plains_spikes"),
+        ("minecraft:windswept_hills", "minecraft:extreme_hills"),
+        ("minecraft:windswept_forest", "minecraft:extreme_hills_plus_trees"),
+        ("minecraft:windswept_gravelly_hills", "minecraft:extreme_hills_mutated"),
+        ("minecraft:wooded_badlands", "minecraft:mesa_plateau_stone"),
+        ("minecraft:eroded_badlands", "minecraft:mesa_bryce"),
+        ("minecraft:badlands", "minecraft:mesa"),
+        ("minecraft:old_growth_pine_taiga", "minecraft:mega_taiga"),
+        ("minecraft:old_growth_spruce_taiga", "minecraft:redwood_taiga_mutated"),
+        ("minecraft:old_growth_birch_forest", "minecraft:birch_forest_mutated"),
+        ("minecraft:sparse_jungle", "minecraft:jungle_edge"),
+        ("minecraft:dark_forest", "minecraft:roofed_forest"),
+        ("minecraft:swamp", "minecraft:swampland"),
+        ("minecraft:mushroom_fields", "minecraft:mushroom_island"),
+    ]
+}
+
+priv fn builtin_sound_pairs() -> Vec<(str, str)> {
+    [
+        ("minecraft:block.stone.break", "dig.stone"),
+        ("minecraft:block.stone.place", "dig.stone"),
+        ("minecraft:block.wood.break", "dig.wood"),
+        ("minecraft:block.grass.break", "dig.grass"),
+        ("minecraft:block.glass.break", "random.glass"),
+        ("minecraft:entity.experience_orb.pickup", "random.orb"),
+        ("minecraft:entity.player.levelup", "random.levelup"),
+        ("minecraft:entity.item.pickup", "random.pop"),
+        ("minecraft:ui.button.click", "random.click"),
+        ("minecraft:entity.arrow.shoot", "random.bow"),
+        ("minecraft:entity.arrow.hit_player", "random.bowhit"),
+        ("minecraft:entity.generic.explode", "random.explode"),
+        ("minecraft:block.chest.open", "random.chestopen"),
+        ("minecraft:block.chest.close", "random.chestclosed"),
+        ("minecraft:block.anvil.use", "random.anvil_use"),
+        ("minecraft:block.anvil.land", "random.anvil_land"),
+    ]
+}
+
+priv fn pairs_for_kind(kind: IdKind) -> Vec<(str, str)> {
+    match kind {
+        .Block => builtin_block_pairs(),
+        .Item => builtin_item_pairs(),
+        .Entity => builtin_entity_pairs(),
+        .Biome => builtin_biome_pairs(),
+        .Sound => builtin_sound_pairs(),
+    }
+}
+
+/// Translates a canonical Marrow / Java identifier into its Bedrock Edition equivalent.
+/// Custom mod namespaces and matching vanilla IDs pass through unchanged.
+pub fn canonical_to_bedrock_id(kind: IdKind, canonical: str) -> str {
+    let pairs: Vec<(str, str)> = pairs_for_kind(kind)
+    let i: u64 = 0u64
+    while i < pairs.len() {
+        if std.bytes.eq(pairs[i].0, canonical) {
+            return pairs[i].1.clone()
+        }
+        i += 1u64
+    }
+    canonical.clone()
+}
+
+/// Translates a Bedrock Edition identifier back into its canonical Marrow / Java identifier.
+/// Custom mod namespaces and matching vanilla IDs pass through unchanged.
+pub fn bedrock_to_canonical_id(kind: IdKind, bedrock: str) -> str {
+    let pairs: Vec<(str, str)> = pairs_for_kind(kind)
+    let i: u64 = 0u64
+    while i < pairs.len() {
+        if std.bytes.eq(pairs[i].1, bedrock) {
+            return pairs[i].0.clone()
+        }
+        i += 1u64
+    }
+    bedrock.clone()
+}
+
+/// Builds the complete built-in canonical <-> Bedrock `IdMapping` table covering all 5 domains.
+pub fn build_default_id_mappings() -> Vec<IdMapping> {
+    let out: Vec<IdMapping> = Vec.new<IdMapping>()
+    let kinds: [IdKind; 5] = [.Block, .Item, .Entity, .Biome, .Sound]
+    let ki: u64 = 0u64
+    while ki < 5u64 {
+        let k: IdKind = kinds[ki]
+        let pairs: Vec<(str, str)> = pairs_for_kind(k)
+        let pi: u64 = 0u64
+        while pi < pairs.len() {
+            out.push(IdMapping {
+                kind: k,
+                canonical: pairs[pi].0.clone(),
+                bedrock: pairs[pi].1.clone(),
+            })
+            pi += 1u64
+        }
+        ki += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// `MBCT` v1 Binary Table Codec
+// ---------------------------------------------------------------------------
+
+/// Encodes `entries` into a deterministic `MBCT` v1 binary table for `.clot` `SECT_BIN_TABLES`.
+///
+/// Layout:
+/// - `0..16`: header (`magic=FOURCC_MBCT`, `version=1`, `entry_count: u32`, `str_pool_bytes: u32`)
+/// - `16..16+N*32`: fixed 32-byte records (`canonical_hash: u64`, `bedrock_hash: u64`,
+///   `can_off: u32`, `can_len: u16`, `bed_len: u16`, `bed_off: u32`, `kind: u8`, `flags: u8`, `rsv: u16`)
+/// - `16+N*32..`: UTF-8 string pool.
+pub fn encode_mbct_v1(entries: [IdMapping]) -> Vec<u8> {
+    let pool: std.bytes.Bytes = std.bytes.Bytes.new()
+    let rec_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(entries.len() * MBCT_RECORD_BYTES)
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let can_b: [u8] = entries[i].canonical
+        let bed_b: [u8] = entries[i].bedrock
+        let can_off: u32 = pool.len().to_u32()
+        pool.push_bytes(can_b)
+        let bed_off: u32 = pool.len().to_u32()
+        pool.push_bytes(bed_b)
+
+        rec_buf.push_u64_le(prim.id_hash_full(entries[i].canonical))
+        rec_buf.push_u64_le(prim.id_hash_full(entries[i].bedrock))
+        rec_buf.push_u32_le(can_off)
+        rec_buf.push_u16_le(can_b.len().to_u16())
+        rec_buf.push_u16_le(bed_b.len().to_u16())
+        rec_buf.push_u32_le(bed_off)
+        rec_buf.push_byte(entries[i].kind.to_u8())
+        rec_buf.push_byte(0u8)
+        rec_buf.push_u16_le(0u16)
+        i += 1u64
+    }
+    let pool_vec: Vec<u8> = pool.into_vec()
+    let rec_vec: Vec<u8> = rec_buf.into_vec()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(MBCT_HEADER_BYTES + rec_vec.len() + pool_vec.len())
+    out.push_u32_le(FOURCC_MBCT)
+    out.push_u32_le(MBCT_VERSION)
+    out.push_u32_le(entries.len().to_u32())
+    out.push_u32_le(pool_vec.len().to_u32())
+    out.push_bytes(rec_vec.view_of())
+    out.push_bytes(pool_vec.view_of())
+    out.into_vec()
+}
+
+/// Decodes and validates an `MBCT` v1 binary table.
+pub fn decode_mbct_v1(raw: [u8]) -> MbctTable fails { CompatError } {
+    if raw.len() < MBCT_HEADER_BYTES {
+        fail .Truncated
+    }
+    let magic: u32 = wire.get_u32_le(raw, 0u64)
+    if magic != FOURCC_MBCT {
+        fail .BadMagic
+    }
+    let ver: u32 = wire.get_u32_le(raw, 4u64)
+    if ver != MBCT_VERSION {
+        fail .BadVersion
+    }
+    let count: u64 = wire.get_u32_le(raw, 8u64).to_u64()
+    let pool_len: u64 = wire.get_u32_le(raw, 12u64).to_u64()
+    let pool_off: u64 = MBCT_HEADER_BYTES + count * MBCT_RECORD_BYTES
+    if pool_off > raw.len() || pool_len > raw.len() - pool_off {
+        fail .Truncated
+    }
+    let out: Vec<IdMapping> = Vec.with_capacity<IdMapping>(count)
+    let i: u64 = 0u64
+    while i < count {
+        let at: u64 = MBCT_HEADER_BYTES + i * MBCT_RECORD_BYTES
+        let can_off: u64 = wire.get_u32_le(raw, at + 16u64).to_u64()
+        let can_len: u64 = wire.get_u16_le(raw, at + 20u64).to_u64()
+        let bed_len: u64 = wire.get_u16_le(raw, at + 22u64).to_u64()
+        let bed_off: u64 = wire.get_u32_le(raw, at + 24u64).to_u64()
+        let kind_tag: u8 = raw[at + 28u64]
+        let .Some(kind) = IdKind.from_u8(kind_tag) else {
+            fail .Malformed
+        }
+        if can_off > pool_len || can_len > pool_len - can_off || bed_off > pool_len || bed_len > pool_len - bed_off {
+            fail .Truncated
+        }
+        let can_slice: [u8] = raw[(pool_off + can_off)..(pool_off + can_off + can_len)]
+        let bed_slice: [u8] = raw[(pool_off + bed_off)..(pool_off + bed_off + bed_len)]
+        let can_str: str = try { std.text.from_utf8_slice(can_slice)? } catch { std.Malformed { .. } => fail .Malformed }
+        let bed_str: str = try { std.text.from_utf8_slice(bed_slice)? } catch { std.Malformed { .. } => fail .Malformed }
+        out.push(IdMapping { kind: kind, canonical: move can_str, bedrock: move bed_str })
+        i += 1u64
+    }
+    MbctTable { entries: move out }
+}

@@ -928,7 +928,7 @@ priv fn fuse_detect_unwired_hook_warnings(
     let out: Vec<str> = Vec.new<str>()
     let mc_label: str = wire.format_mc_code(mc_code)
     if wire.mc_code_is_bedrock(mc_code) {
-        // The Bedrock host lives in another project, so a list of its hooks here would go stale.
+        // `manifest` has no list of the hooks the Bedrock host calls.
         out.push("hooks are not checked for ${mc_label}: Marrow does not know which hooks that host calls")
         return out
     }
@@ -1427,6 +1427,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
     let policy_c_tags: bool = fuse_any_mod_policy_wants_c_tags(mod_dirs, solved.order.view_of(), extra)
     let want_c_tags: bool = include_c_tags || manifest_c_tags || policy_c_tags
     let stage: FuseAssetStage = fuse_stage_new(want_c_tags)
+    stage.collect_bedrock_assets = wire.mc_code_is_bedrock(mc_code)
     fuse_stage_seed_mcat(mut stage, mods.view_of(), mod_dirs.view_of(), solved.order.view_of())
 
     let ingested: FuseModIngestResult = match fuse_stage_ingest_mod_dirs(
@@ -2924,6 +2925,10 @@ priv struct FuseAssetStage {
     pub seen_block_pngs: Map<u64, bool>
     /// Non-fatal warnings emitted while packing per-namespace block texture atlases.
     pub atlas_warnings: Vec<str>
+    /// When `true` (Bedrock `--mc`), keeps the textures, models, names and recipes Bedrock needs.
+    pub collect_bedrock_assets: bool
+    /// Files for `bedrock_pack.compile_mcnt_to_bedrock_packs`.
+    pub bedrock_assets: Vec<bedrock_pack.BedrockInputAsset>
 }
 
 priv struct FuseStageFinal {
@@ -3018,6 +3023,8 @@ priv fn fuse_stage_new(seed_c_tags: bool) -> FuseAssetStage {
         block_png_ns_idx: Map.new<str, u64>()
         seen_block_pngs: Map.new<u64, bool>()
         atlas_warnings: Vec.new<str>()
+        collect_bedrock_assets: false
+        bedrock_assets: Vec.new<bedrock_pack.BedrockInputAsset>()
     }
 }
 
@@ -3575,6 +3582,12 @@ priv fn fuse_stage_emit_vfs_raw(mut st: FuseAssetStage, mut cb: pack.ClotBuilder
     if !ns_path.starts_with(FUSE_BUILTIN_PACK_PREFIX) && !ns_path.starts_with(FUSE_BUILTIN_DATAPACK_PREFIX) {
         fuse_stage_track_client_asset(mut st, ns_path)
         fuse_stage_track_block_png(mut st, ns_path, data)
+        if st.collect_bedrock_assets && fuse_is_bedrock_pack_asset(ns_path) {
+            st.bedrock_assets.push(bedrock_pack.BedrockInputAsset {
+                rel_path: ns_path.clone(),
+                bytes: fuse_clone_slice(data),
+            })
+        }
     }
     fuse_record_vfs_folder_bytes(mut st.folder_bytes, ns_path, data.len())
     cb.add_asset(ns_path, data)
@@ -6351,6 +6364,21 @@ priv fn fuse_stage_finalize_sections(
         let mmet: Vec<u8> = encode_mmet_v1(mc_code, both_mods_hash, mcnt_bytes.view_of())
         bin_tags.push(FOURCC_MMET)
         bin_payloads.push(move mmet)
+    }
+    if wire.mc_code_is_bedrock(mc_code) {
+        // Bedrock reads blocks and items from its own packs, so the pack carries them ready made.
+        let pack_name: str = if st.mcat.records.len() > 0u64 { st.mcat.records[0u64].id.clone() } else { "marrow_bedrock_pack" }
+        let bp_opts: bedrock_pack.BedrockPackOptions = bedrock_pack.BedrockPackOptions.defaults(pack_name)
+        match try bedrock_pack.compile_mcnt_to_bedrock_packs(mcnt_bytes.view_of(), st.bedrock_assets.view_of(), bp_opts) {
+            .Ok { value } => {
+                bin_tags.push(bedrock_pack.FOURCC_MBPK)
+                bin_payloads.push(bedrock_pack.encode_mbpk_v1(value))
+                let ids: Vec<bedrock_compat.IdMapping> = bedrock_compat.build_default_id_mappings()
+                bin_tags.push(bedrock_compat.FOURCC_MBCT)
+                bin_payloads.push(bedrock_compat.encode_mbct_v1(ids.view_of()))
+            },
+            .Err { error } => return .Err(fuse_bedrock_pack_err(error)),
+        }
     }
     if bin_tags.len() > 0u64 {
         let alias_cc: u32 = if bmod_alias_idx >= 0i64 { FOURCC_BMOD } else { 0u32 }
@@ -9904,6 +9932,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
     let policy_c_tags: bool = fuse_any_mod_policy_wants_c_tags(mod_dirs, solved.order.view_of(), extra)
     let want_c_tags: bool = include_c_tags || manifest_c_tags || policy_c_tags
     let stage: FuseAssetStage = fuse_stage_new(want_c_tags)
+    stage.collect_bedrock_assets = wire.mc_code_is_bedrock(mc_code)
     fuse_stage_seed_mcat(mut stage, mods.view_of(), mod_dirs.view_of(), solved.order.view_of())
 
     // Seed SECT_BIN_TABLES (5) first so freshly compiled MMAP + host .bmod (+ BMOD alias)
@@ -10694,7 +10723,96 @@ priv fn fuse_take_flag_val(args: Vec<str>, mut i: u64, flag: str) -> Result<str,
     .Ok(move v)
 }
 
-priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1|bedrock:<version>] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--allow-host-caps] [--allow-external-deps] [--allow-java-mods] [--include-c-tags] [--timings] [--json]"
+priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1|bedrock:<version>] [--bedrock-packs-dir <dir>] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--allow-host-caps] [--allow-external-deps] [--allow-java-mods] [--include-c-tags] [--timings] [--json]"
+
+priv fn fuse_is_bedrock_pack_asset(ns_path: str) -> bool {
+    if ns_path.starts_with("assets/") && ns_path.ends_with(".png")
+        && (ns_path.contains("/textures/block/") || ns_path.contains("/textures/item/"))
+    {
+        return true
+    }
+    if ns_path.starts_with("assets/") && ns_path.ends_with(".json")
+        && (ns_path.contains("/models/block/")
+            || ns_path.contains("/models/item/")
+            || ns_path.contains("/blockstates/")
+            || ns_path.ends_with("/lang/en_us.json"))
+    {
+        return true
+    }
+    ns_path.starts_with("data/") && ns_path.ends_with(".json")
+        && (ns_path.contains("/recipe/") || ns_path.contains("/recipes/"))
+}
+
+priv fn fuse_bedrock_pack_err(err: bedrock_pack.BedrockPackError) -> str {
+    match err {
+        .InvalidMcnt => "bedrock_pack: invalid MCNT content blob",
+        .InvalidPackName => "bedrock_pack: invalid pack name",
+        .StatePropertyTooManyValues { block_id, prop_name, count } =>
+            "bedrock_pack: block '${block_id}' state property '${prop_name}' has ${count} values (Bedrock max is ${bedrock_pack.BEDROCK_MAX_STATE_VALUES})",
+        .BlockPermutationBudgetExceeded { block_id, permutations } =>
+            "bedrock_pack: block '${block_id}' has ${permutations} state permutations (Bedrock max is ${bedrock_pack.BEDROCK_MAX_BLOCK_PERMUTATIONS})",
+        .InvalidMbpk => "bedrock_pack: invalid MBPK archive",
+        .InvalidClot => "bedrock_pack: invalid .clot image",
+    }
+}
+
+priv fn fuse_materialize_bedrock_packs(clot_bytes: [u8], out_dir: str) -> Result<(u64, u64), str> needs { std.sys.Fs } {
+    let bin_sec: [u8] = pack.section_slice(clot_bytes, pack.SECT_BIN_TABLES)
+    let .Some(mbpk_raw) = clot_find_bin_subtable_slice(bin_sec, bedrock_pack.FOURCC_MBPK) else {
+        return .Err("fused .clot contains no MBPK Bedrock pack subtable")
+    }
+    let decoded: bedrock_pack.BedrockCompiledPacks = match try bedrock_pack.decode_mbpk_v1(mbpk_raw) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(fuse_bedrock_pack_err(error)),
+    }
+    let bp_root: str = pjoin(out_dir, "behavior_pack")
+    let rp_root: str = pjoin(out_dir, "resource_pack")
+    let bi: u64 = 0u64
+    while bi < decoded.bp_files.len() {
+        let dst: str = pjoin(bp_root, decoded.bp_files[bi].rel_path)
+        let par: str = pparent(dst)
+        if par.len() > 0u64 {
+            let _ = try std.sys.Fs.make_dir_all(par)
+        }
+        if !fs_write_bytes(dst, decoded.bp_files[bi].bytes.view_of()) {
+            return .Err("failed to write Bedrock BP file ${dst}")
+        }
+        bi += 1u64
+    }
+    let ri: u64 = 0u64
+    while ri < decoded.rp_files.len() {
+        let dst: str = pjoin(rp_root, decoded.rp_files[ri].rel_path)
+        let par: str = pparent(dst)
+        if par.len() > 0u64 {
+            let _ = try std.sys.Fs.make_dir_all(par)
+        }
+        if !fs_write_bytes(dst, decoded.rp_files[ri].bytes.view_of()) {
+            return .Err("failed to write Bedrock RP file ${dst}")
+        }
+        ri += 1u64
+    }
+    .Ok((decoded.bp_files.len(), decoded.rp_files.len()))
+}
+
+priv fn clot_find_bin_subtable_slice(bin_sec: [u8], want_tag: u32) -> Option<[u8]> from { bin_sec } {
+    if bin_sec.len() < 16u64 { return .None }
+    let cnt: u64 = wire.get_u32_le(bin_sec, 0u64).to_u64()
+    if cnt == 0u64 || cnt > 1024u64 || 16u64 + cnt * 16u64 > bin_sec.len() { return .None }
+    let i: u64 = 0u64
+    while i < cnt {
+        let off: u64 = 16u64 + i * 16u64
+        if wire.get_u32_le(bin_sec, off) == want_tag {
+            let doff: u64 = wire.get_u32_le(bin_sec, off + 4u64).to_u64()
+            let dlen: u64 = wire.get_u32_le(bin_sec, off + 8u64).to_u64()
+            if doff <= bin_sec.len() && dlen <= bin_sec.len() - doff {
+                return .Some(bin_sec[doff..(doff + dlen)])
+            }
+            return .None
+        }
+        i += 1u64
+    }
+    .None
+}
 
 priv fn cmd_fuse(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     provide { std.tasks.Tasks.Deterministic } {
@@ -10713,6 +10831,7 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
     let lock_path: str = ""
     let dispatch_path: str = ""
     let mc_arg: Option<str> = .None
+    let bedrock_packs_dir: str = ""
     let sdk_dir: str = ""
     let db_dir: str = ""
     let clean_db: bool = false
@@ -10852,6 +10971,14 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
             allow_host = true
         } else if a == "--allow-external-deps" {
             extra.allow_external_deps = true
+        } else if a == "--bedrock-packs-dir" {
+            match fuse_take_flag_val(args, mut i, "--bedrock-packs-dir") {
+                .Ok { value } => bedrock_packs_dir = move value,
+                .Err { error } => {
+                    cli_err_out(as_json, error)
+                    return 2u8
+                },
+            }
         } else if a == "--allow-java-mods" {
             extra.allow_java_mods = true
         } else if a == "--include-c-tags" {
@@ -10950,6 +11077,10 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
         cli_err_out(as_json, "--allow-java-mods needs a Bedrock --mc, such as --mc bedrock:26.10")
         return 2u8
     }
+    if bedrock_packs_dir.len() > 0u64 && !for_bedrock {
+        cli_err_out(as_json, "--bedrock-packs-dir needs a Bedrock --mc, such as --mc bedrock:26.10")
+        return 2u8
+    }
 
     let mc_ver: str = ""
     let other_mc: Vec<str> = Vec.new<str>()
@@ -11022,6 +11153,15 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
     if !fs_write_bytes(out_clot, res.image.view_of()) {
         cli_err_out(as_json, "failed to write ${out_clot}")
         return 1u8
+    }
+    if bedrock_packs_dir.len() > 0u64 {
+        match fuse_materialize_bedrock_packs(res.image.view_of(), bedrock_packs_dir) {
+            .Ok { .. } => (),
+            .Err { error } => {
+                cli_err_out(as_json, error)
+                return 1u8
+            },
+        }
     }
     if !c_tags_only {
         if !fs_write_text(lock_path, res.lock_text) {
@@ -12306,10 +12446,22 @@ test "cli_fuse_packs_for_bedrock_only_when_asked" {
 
         // With it, the pack says so, keeps its recipe, and fuse says that hooks were not checked.
         assert cmd_fuse(["fuse", mods.clone(), "--mc", "bedrock:26.10", "-o", out.clone()]) == 0u8
-        let bedrock_pack: Vec<u8> = fs_read_bytes(out) ?? Vec.new<u8>()
-        assert inspect_mc_version(bedrock_pack.view_of()) == .Some("bedrock:26.10")
+        let bedrock_clot: Vec<u8> = fs_read_bytes(out) ?? Vec.new<u8>()
+        assert inspect_mc_version(bedrock_clot.view_of()) == .Some("bedrock:26.10")
         assert inspect_clot_metrics(java_pack.view_of()).mrcp2 == 1u64
-        assert inspect_clot_metrics(bedrock_pack.view_of()).mrcp2 == 1u64
+        assert inspect_clot_metrics(bedrock_clot.view_of()).mrcp2 == 1u64
+
+        // Only the Bedrock pack carries Bedrock's own packs, and --bedrock-packs-dir writes them out.
+        let java_tables: [u8] = pack.section_slice(java_pack.view_of(), pack.SECT_BIN_TABLES)
+        let bedrock_tables: [u8] = pack.section_slice(bedrock_clot.view_of(), pack.SECT_BIN_TABLES)
+        assert clot_find_bin_subtable_slice(java_tables, bedrock_pack.FOURCC_MBPK) is .None
+        assert clot_find_bin_subtable_slice(bedrock_tables, bedrock_pack.FOURCC_MBPK) is .Some(_)
+        assert clot_find_bin_subtable_slice(bedrock_tables, bedrock_compat.FOURCC_MBCT) is .Some(_)
+        let packs_dir: str = pjoin(base, "packs")
+        assert cmd_fuse(["fuse", mods.clone(), "--mc", "bedrock:26.10", "--bedrock-packs-dir", packs_dir.clone(), "-o", out.clone()]) == 0u8
+        assert fs_exists(pjoin(packs_dir, "behavior_pack/manifest.json"))
+        assert fs_exists(pjoin(packs_dir, "resource_pack/manifest.json"))
+        assert cmd_fuse(["fuse", mods.clone(), "--bedrock-packs-dir", packs_dir, "-o", out.clone()]) == 2u8
         let _ = install_capture_take(out_cap)
         let _ = install_capture_take(err_cap)
         let run: FuseRunResult = fuse_mods_from_dir_with_opts(mods, "", "bedrock:26.10", false, false, fuse_extra_opts_empty())

@@ -1,0 +1,751 @@
+namespace wire
+
+// Contract between a native host and `marrow.dll` that is not part of `AbiSchema`, so
+// `ABI_SCHEMA_HASH` does not change when it grows.
+//
+// `marrow abi-gen --out-c host/common-c/include/marrow_abi.h` (and `--check`) turns it into a C11 and
+// C++20 header: struct layouts with static assertions, extended hook ids, ring, region and control
+// keys, and the exported function types. The host calls listed here are the 37 item and menu queries
+// and 90 synchronous calls the Bedrock host knows. The Java host has more. A native host answers a
+// call it does not know with its "unsupported" code.
+
+/// Longest `marrow_version` text in an `MMET` record, in bytes.
+priv const BRIDGE_MMET_MAX_VER_BYTES: u64 = 64u64
+
+/// Execution domain of a host bridge synchronous upcall or ring/region channel.
+@derive(Copy, Eq)
+pub enum BridgeDomain {
+    /// Available on both client and server hosts.
+    Common
+    /// Client-only host upcall or ring.
+    Client
+    /// Server-only host upcall or ring.
+    Server
+}
+
+/// Declarative entry for one synchronous host upcall (`HostQueryCodec` or `HostSyncCall`).
+pub struct SyncUpcallSpec {
+    /// Numeric opcode ID passed as `op` across the C ABI upcall boundary.
+    pub opcode: u32
+    /// Canonical C constant name (prefixed `MARROW_HQ_*` or `MARROW_SYNC_*`).
+    pub name: str
+    /// Owning codec family label (for example `"HostQueryCodec"` or `"PlayerOpsCodec"`).
+    pub codec: str
+    /// Allowed execution side.
+    pub domain: BridgeDomain
+    /// Concise single-line documentation comment.
+    pub doc: str
+}
+
+/// Declarative entry for one `marrow_set_config` ring, retained region, or control key.
+pub struct BridgeKeySpec {
+    /// Canonical C macro name (for example `"MARROW_CFG_WORLD_META_RING"`).
+    pub macro_name: str
+    /// Exact UTF-8 config key string passed to `marrow_set_config`.
+    pub key: str
+    /// Channel kind (`0` = SPSC ring, `1` = retained/mailbox region, `2` = control/scalar key).
+    pub kind: u8
+    /// Allowed execution side.
+    pub domain: BridgeDomain
+    /// Concise single-line documentation comment.
+    pub doc: str
+}
+
+/// Declarative entry for one `EXT_HOOK_ID_*` extended hook discriminant.
+pub struct ExtHookSpec {
+    /// Numeric extended hook ID (`1..=9`).
+    pub id: u32
+    /// Canonical constant name (`"EXT_HOOK_ID_*"`).
+    pub name: str
+    /// Allowed execution side.
+    pub domain: BridgeDomain
+    /// Concise single-line documentation comment.
+    pub doc: str
+}
+
+/// Complete declarative native host bridge schema.
+pub struct HostBridgeSchema {
+    /// All 37 `HostQueryCodec` upcall opcodes (`marrow.ctl.host_query_fn`, 8-byte LE pointer).
+    pub host_queries: Vec<SyncUpcallSpec>
+    /// All 90 `HostSyncCall` upcall opcodes (`marrow.host_sync_call`, ASCII decimal pointer).
+    pub host_sync_calls: Vec<SyncUpcallSpec>
+    /// All 9 `EXT_HOOK_ID_*` extended hook discriminants.
+    pub ext_hooks: Vec<ExtHookSpec>
+    /// All sideband ring, retained region, and control config keys.
+    pub bridge_keys: Vec<BridgeKeySpec>
+}
+
+priv fn hbs_push_upcall(
+    mut v: Vec<SyncUpcallSpec>,
+    opcode: u32,
+    name: str,
+    codec: str,
+    domain: BridgeDomain,
+    doc: str,
+) {
+    v.push(SyncUpcallSpec { opcode, name: name.clone(), codec: codec.clone(), domain, doc: doc.clone() })
+}
+
+priv fn hbs_push_key(
+    mut v: Vec<BridgeKeySpec>,
+    macro_name: str,
+    key: str,
+    kind: u8,
+    domain: BridgeDomain,
+    doc: str,
+) {
+    v.push(BridgeKeySpec { macro_name: macro_name.clone(), key: key.clone(), kind, domain, doc: doc.clone() })
+}
+
+priv fn hbs_push_ext(mut v: Vec<ExtHookSpec>, id: u32, name: str, domain: BridgeDomain, doc: str) {
+    v.push(ExtHookSpec { id, name: name.clone(), domain, doc: doc.clone() })
+}
+
+/// Returns the canonical Marrow host bridge schema (37 HostQuery + 90 HostSyncCall = 127 upcalls,
+/// 9 extended hooks, 26 sideband rings, 29 retained regions, and control/scalar config keys).
+pub fn canonical_host_bridge_schema() -> HostBridgeSchema {
+    let hq: Vec<SyncUpcallSpec> = Vec.with_capacity<SyncUpcallSpec>(37u64)
+    hbs_push_upcall(mut hq, 1u32, "MARROW_HQ_COMPONENT_READ", "HostQueryCodec", .Common, "Read canonical MCP1 or single component payload (chunked, 20 B header).")
+    hbs_push_upcall(mut hq, 2u32, "MARROW_HQ_ITEM_CONTAINER_INFO", "HostQueryCodec", .Common, "Read 24 B ItemContainerInfo for meta_id.")
+    hbs_push_upcall(mut hq, 3u32, "MARROW_HQ_ITEM_CONTAINER_SLOTS", "HostQueryCodec", .Common, "Read paginated 32 B ContainerSlot entries for meta_id.")
+    hbs_push_upcall(mut hq, 4u32, "MARROW_HQ_ITEM_CONTAINER_LOOT_TABLE", "HostQueryCodec", .Common, "Read UTF-8 SeededContainerLoot lootTable ID (never seed).")
+    hbs_push_upcall(mut hq, 5u32, "MARROW_HQ_ITEM_FOOD", "HostQueryCodec", .Common, "Read 32 B ItemFoodInfo for (item_hash, meta_id).")
+    hbs_push_upcall(mut hq, 6u32, "MARROW_HQ_ITEM_CONSUME_EFFECTS", "HostQueryCodec", .Common, "Read 24 B ItemConsumeEffect entries for (item_hash, meta_id).")
+    hbs_push_upcall(mut hq, 7u32, "MARROW_HQ_ITEM_DETAILS_FOR", "HostQueryCodec", .Common, "Read 36 B ItemDetails summary for (item_hash, meta_id).")
+    hbs_push_upcall(mut hq, 8u32, "MARROW_HQ_ITEM_ENCHANTMENTS_FOR", "HostQueryCodec", .Common, "Read 12 B ItemEnchantment entries for (item_hash, meta_id).")
+    hbs_push_upcall(mut hq, 9u32, "MARROW_HQ_ITEM_TEXT_FOR", "HostQueryCodec", .Common, "Read UTF-8 ITEM_TEXT_* field for (item_hash, meta_id).")
+    hbs_push_upcall(mut hq, 10u32, "MARROW_HQ_MENU_ITEM_META", "HostQueryCodec", .Client, "Lazily intern and return meta_id for open client menu slot.")
+    hbs_push_upcall(mut hq, 11u32, "MARROW_HQ_COMPONENT_INTERN_CLIENT", "HostQueryCodec", .Client, "Validate, redact loot seeds, and intern client-side MCP1 patch.")
+    hbs_push_upcall(mut hq, 12u32, "MARROW_HQ_COMPONENT_MERGE", "HostQueryCodec", .Common, "Merge canonical overlay_mcp1 onto base_meta_id and intern.")
+    hbs_push_upcall(mut hq, 13u32, "MARROW_HQ_PLAYER_SLOT_CONTAINER_EXTRACT", "HostQueryCodec", .Server, "Atomically extract matching items from a count==1 container in player slot.")
+    hbs_push_upcall(mut hq, 14u32, "MARROW_HQ_TOOLTIP_CONTEXT", "HostQueryCodec", .Client, "Read active 56 B TooltipContext during HOOK_ITEM_TOOLTIP.")
+    hbs_push_upcall(mut hq, 15u32, "MARROW_HQ_TOOLTIP_SUPPRESS", "HostQueryCodec", .Client, "OR TT_SUPPRESS_* bits into active HOOK_ITEM_TOOLTIP session.")
+    hbs_push_upcall(mut hq, 16u32, "MARROW_HQ_TOOLTIP_ADD_LINE", "HostQueryCodec", .Client, "Append styled line to active HOOK_ITEM_TOOLTIP session.")
+    hbs_push_upcall(mut hq, 17u32, "MARROW_HQ_TOOLTIP_ADD_COMPONENT", "HostQueryCodec", .Client, "Add embedded tooltip component to active tooltip session.")
+    hbs_push_upcall(mut hq, 18u32, "MARROW_HQ_TOOLTIP_SET_NAME", "HostQueryCodec", .Client, "Set dynamic display name override for active tooltip session.")
+    hbs_push_upcall(mut hq, 19u32, "MARROW_HQ_TOOLTIP_PLACED_RECT", "HostQueryCodec", .Client, "Read 32 B same-frame TooltipPlacement for slot_tag.")
+    hbs_push_upcall(mut hq, 20u32, "MARROW_HQ_TOOLTIP_LOCK_SLOT", "HostQueryCodec", .Client, "Lock or unlock a container slot vanilla tooltip.")
+    hbs_push_upcall(mut hq, 21u32, "MARROW_HQ_ITEM_TOOLTIP_LINES", "HostQueryCodec", .Client, "Query encoded vanilla tooltip lines for (item_hash, meta_id).")
+    hbs_push_upcall(mut hq, 22u32, "MARROW_HQ_TOOLTIP_SHOW_ITEM", "HostQueryCodec", .Client, "Queue one-shot vanilla item tooltip at (x, y).")
+    hbs_push_upcall(mut hq, 23u32, "MARROW_HQ_ITEM_STACK_CLICK_CONTEXT", "HostQueryCodec", .Common, "Read active 48 B ItemStackClickContext during slot stacking.")
+    hbs_push_upcall(mut hq, 24u32, "MARROW_HQ_ITEM_STACK_CLICK_SET_RESULT", "HostQueryCodec", .Common, "Stage or clear ItemStackClickResult for active slot stacking.")
+    hbs_push_upcall(mut hq, 25u32, "MARROW_HQ_DATA_LIST_RESOURCES", "HostQueryCodec", .Common, "List stacked resource entries matching (domain, dir_prefix, suffix).")
+    hbs_push_upcall(mut hq, 26u32, "MARROW_HQ_DATA_READ_RESOURCE", "HostQueryCodec", .Common, "Read one stacked resource layer (domain, id, stack_index).")
+    hbs_push_upcall(mut hq, 27u32, "MARROW_HQ_ENTITY_TYPE_CATEGORIES", "HostQueryCodec", .Common, "Read packed MobCategory + flags bytes for registered entity types.")
+    hbs_push_upcall(mut hq, 28u32, "MARROW_HQ_MENU_SLOT_META_EX", "HostQueryCodec", .Client, "Read extended 16 B MenuSlotMetaEx entries for open container screen.")
+    hbs_push_upcall(mut hq, 29u32, "MARROW_HQ_MENU_SLOT_MAY_PLACE", "HostQueryCodec", .Client, "Check dst.mayPlace(src.getItem()) on open container screen.")
+    hbs_push_upcall(mut hq, 30u32, "MARROW_HQ_MENU_SCREEN_TEXT", "HostQueryCodec", .Client, "Read open container screen/menu/container class text.")
+    hbs_push_upcall(mut hq, 31u32, "MARROW_HQ_MENU_ITEM_CREATIVE_ORDER", "HostQueryCodec", .Client, "Read cached creative sort-order index per open menu slot.")
+    hbs_push_upcall(mut hq, 32u32, "MARROW_HQ_PLAYER_MENU_INFO", "HostQueryCodec", .Server, "Read 24 B ServerMenuInfo for a player open/inventory menu.")
+    hbs_push_upcall(mut hq, 33u32, "MARROW_HQ_PLAYER_MENU_TEXT", "HostQueryCodec", .Server, "Read player menu/container class text on server.")
+    hbs_push_upcall(mut hq, 34u32, "MARROW_HQ_PLAYER_MENU_SLOTS", "HostQueryCodec", .Server, "Read 32 B ServerMenuSlot entries for a player menu.")
+    hbs_push_upcall(mut hq, 35u32, "MARROW_HQ_PLAYER_MENU_PERMUTE", "HostQueryCodec", .Server, "Atomically permute slots within one container of a player menu.")
+    hbs_push_upcall(mut hq, 36u32, "MARROW_HQ_PLAYER_MENU_MOVE", "HostQueryCodec", .Server, "Collect/stack-fill/transfer slots in a player menu safely.")
+    hbs_push_upcall(mut hq, 37u32, "MARROW_HQ_MENU_CREATIVE_APPLY", "HostQueryCodec", .Client, "Apply snapshot-copied CreativeSlotOp entries in creative inventory.")
+
+    let sc: Vec<SyncUpcallSpec> = Vec.with_capacity<SyncUpcallSpec>(90u64)
+    // PlayerOpsCodec (1..=30, reserved 1..49)
+    hbs_push_upcall(mut sc, 1u32, "MARROW_SYNC_DAMAGE_PLAYER_ITEM", "PlayerOpsCodec", .Server, "Apply durability damage to a player inventory item stack.")
+    hbs_push_upcall(mut sc, 2u32, "MARROW_SYNC_ENDER_CHEST_SLOTS", "PlayerOpsCodec", .Server, "Read a player 27-slot Ender Chest contents.")
+    hbs_push_upcall(mut sc, 3u32, "MARROW_SYNC_XP_ORB_GET", "PlayerOpsCodec", .Server, "Read ExperienceOrb value, count, age, and health.")
+    hbs_push_upcall(mut sc, 4u32, "MARROW_SYNC_XP_ORB_SET", "PlayerOpsCodec", .Server, "Update ExperienceOrb value, count, and age.")
+    hbs_push_upcall(mut sc, 5u32, "MARROW_SYNC_ENTITY_DATA_GET", "PlayerOpsCodec", .Server, "Read mod-scoped entity persistent CUSTOM_DATA byte array.")
+    hbs_push_upcall(mut sc, 6u32, "MARROW_SYNC_ENTITY_DATA_SET", "PlayerOpsCodec", .Server, "Write or delete mod-scoped entity persistent CUSTOM_DATA byte array.")
+    hbs_push_upcall(mut sc, 7u32, "MARROW_SYNC_ENTITY_DETAILS", "PlayerOpsCodec", .Common, "Read extended EntityDetails snapshot.")
+    hbs_push_upcall(mut sc, 8u32, "MARROW_SYNC_ENTITY_EFFECTS", "PlayerOpsCodec", .Common, "Read active LivingEntity status effects.")
+    hbs_push_upcall(mut sc, 9u32, "MARROW_SYNC_ENTITY_DISPLAY_NAME", "PlayerOpsCodec", .Common, "Read plain UTF-8 entity display name.")
+    hbs_push_upcall(mut sc, 10u32, "MARROW_SYNC_USERNAME_FOR_UUID", "PlayerOpsCodec", .Server, "Resolve last-known player username for a UUID.")
+    hbs_push_upcall(mut sc, 11u32, "MARROW_SYNC_BLOCK_SOUNDS", "PlayerOpsCodec", .Common, "Query BlockSoundSet for a block state ID.")
+    hbs_push_upcall(mut sc, 12u32, "MARROW_SYNC_ENTITY_ITEM_TAKE", "PlayerOpsCodec", .Server, "Atomically split/take items from a live ItemEntity.")
+    hbs_push_upcall(mut sc, 13u32, "MARROW_SYNC_BEEHIVE_INFO", "PlayerOpsCodec", .Server, "Read loaded BeehiveBlockEntity state.")
+    hbs_push_upcall(mut sc, 14u32, "MARROW_SYNC_ENTITY_ANGER", "PlayerOpsCodec", .Server, "Read NeutralMob persistent anger state.")
+    hbs_push_upcall(mut sc, 15u32, "MARROW_SYNC_BEE_INFO", "PlayerOpsCodec", .Server, "Read Bee nectar, sting, hive, and flower state.")
+    hbs_push_upcall(mut sc, 16u32, "MARROW_SYNC_ENTITY_MOVE_TO", "PlayerOpsCodec", .Server, "Steer a live Mob via PathNavigation moveTo.")
+    hbs_push_upcall(mut sc, 17u32, "MARROW_SYNC_ENTITY_STOP_NAV", "PlayerOpsCodec", .Server, "Stop a live Mob PathNavigation.")
+    hbs_push_upcall(mut sc, 18u32, "MARROW_SYNC_ENTITY_LOOK_AT", "PlayerOpsCodec", .Server, "Aim a live Mob LookControl target.")
+    hbs_push_upcall(mut sc, 19u32, "MARROW_SYNC_ENTITY_SET_ANGER", "PlayerOpsCodec", .Server, "Set or clear NeutralMob persistent anger.")
+    hbs_push_upcall(mut sc, 20u32, "MARROW_SYNC_DEATH_EVENT_TEXT", "PlayerOpsCodec", .Server, "Read active death-event text (plain, JSON, or msgId).")
+    hbs_push_upcall(mut sc, 21u32, "MARROW_SYNC_WORLD_BORDER", "PlayerOpsCodec", .Common, "Read dimension WorldBorder 80 B snapshot.")
+    hbs_push_upcall(mut sc, 22u32, "MARROW_SYNC_PLAYER_ITEM_COOLDOWN", "PlayerOpsCodec", .Common, "Read player remaining item cooldown fraction.")
+    hbs_push_upcall(mut sc, 23u32, "MARROW_SYNC_COMPONENT_INTERN_SNBT", "PlayerOpsCodec", .Server, "Parse bounded SNBT into an interned MCP1 component patch.")
+    hbs_push_upcall(mut sc, 24u32, "MARROW_SYNC_ITEM_SET_RUNTIME_PROPS", "PlayerOpsCodec", .Common, "Set/reset runtime useDuration and isEnabled on a Marrow item.")
+    hbs_push_upcall(mut sc, 25u32, "MARROW_SYNC_ITEM_CRAFTED_SET_META", "PlayerOpsCodec", .Server, "Stage a meta_id patch onto the active onCraftedBy stack.")
+    hbs_push_upcall(mut sc, 26u32, "MARROW_SYNC_ITEM_SET_DEFAULT_COMPONENTS", "PlayerOpsCodec", .Common, "Reversibly override default MAX_STACK_SIZE/FOOD on an item.")
+    hbs_push_upcall(mut sc, 27u32, "MARROW_SYNC_BLOCK_SET_SHAPE_OVERRIDE", "PlayerOpsCodec", .Common, "Set or clear runtime VoxelShape override on a Marrow block.")
+    hbs_push_upcall(mut sc, 28u32, "MARROW_SYNC_OPEN_VANILLA_MENU", "PlayerOpsCodec", .Server, "Open an owner-only vanilla server menu (for example Ender Chest).")
+    hbs_push_upcall(mut sc, 29u32, "MARROW_SYNC_COMPONENT_SET_CONTAINER", "PlayerOpsCodec", .Server, "Write or clear container component while preserving sibling MCP1 entries.")
+    hbs_push_upcall(mut sc, 30u32, "MARROW_SYNC_PLAYER_TEAM", "PlayerOpsCodec", .Common, "Query scoreboard PlayerTeam for an online player UUID.")
+
+    // PublishedSlotTable (50..=54, reserved 50..99)
+    hbs_push_upcall(mut sc, 50u32, "MARROW_SYNC_PUBLISH_SLOT", "PublishedSlotTable", .Server, "Publish or CAS-update one mod-owned hopper/dropper container slot.")
+    hbs_push_upcall(mut sc, 51u32, "MARROW_SYNC_UNPUBLISH", "PublishedSlotTable", .Server, "Unpublish one slot or an entire block position.")
+    hbs_push_upcall(mut sc, 52u32, "MARROW_SYNC_DRAIN_DELTAS", "PublishedSlotTable", .Server, "Drain ordered pending vanilla container deltas for one owner.")
+    hbs_push_upcall(mut sc, 53u32, "MARROW_SYNC_UNLOAD_OWNER", "PublishedSlotTable", .Server, "Suspend/remove active slots for one unloaded mod owner.")
+    hbs_push_upcall(mut sc, 54u32, "MARROW_SYNC_UNLOAD_ALL", "PublishedSlotTable", .Server, "Suspend/remove all active slots while retaining undrained deltas.")
+
+    // HostCallCodec (101..=119, reserved 100..199)
+    hbs_push_upcall(mut sc, 101u32, "MARROW_SYNC_HC_BLOCK_PLACEMENT_STATE", "HostCallCodec", .Server, "Compute placement block state for (item, hit pos, face, player).")
+    hbs_push_upcall(mut sc, 102u32, "MARROW_SYNC_HC_PLACE_BLOCK_AS", "HostCallCodec", .Server, "Place a block with full player placement hooks and sound.")
+    hbs_push_upcall(mut sc, 103u32, "MARROW_SYNC_HC_BLOCK_TOOL_CHECK", "HostCallCodec", .Common, "Check correct-tool harvesting and mining speed for (state, item).")
+    hbs_push_upcall(mut sc, 104u32, "MARROW_SYNC_HC_PORT_INFO", "HostCallCodec", .Server, "Query block-entity PortBus capabilities at (dim, pos, face).")
+    hbs_push_upcall(mut sc, 105u32, "MARROW_SYNC_HC_CONTAINER_INFO", "HostCallCodec", .Server, "Query vanilla container slot count and type at (dim, pos).")
+    hbs_push_upcall(mut sc, 106u32, "MARROW_SYNC_HC_CONTAINER_SLOT_GET", "HostCallCodec", .Server, "Read one slot stack from a vanilla container at (dim, pos).")
+    hbs_push_upcall(mut sc, 107u32, "MARROW_SYNC_HC_CONTAINER_SLOT_NAME", "HostCallCodec", .Server, "Read custom display name of one slot in a vanilla container.")
+    hbs_push_upcall(mut sc, 108u32, "MARROW_SYNC_HC_BLOCK_ENTITY_INFO", "HostCallCodec", .Server, "Read block-entity type and metadata summary at (dim, pos).")
+    hbs_push_upcall(mut sc, 109u32, "MARROW_SYNC_HC_BEACON_LEVEL", "HostCallCodec", .Server, "Read active Beacon pyramid level at (dim, pos).")
+    hbs_push_upcall(mut sc, 110u32, "MARROW_SYNC_HC_REDSTONE_SIGNAL", "HostCallCodec", .Server, "Read direct/best redstone signal at (dim, pos, face).")
+    hbs_push_upcall(mut sc, 111u32, "MARROW_SYNC_HC_STORAGE_TRANSFER_EX", "HostCallCodec", .Server, "Execute extended component-aware vanilla container item transfer.")
+    hbs_push_upcall(mut sc, 112u32, "MARROW_SYNC_HC_REDSTONE_SET_SIDED", "HostCallCodec", .Server, "Set sided strong/weak redstone output on a Marrow block.")
+    hbs_push_upcall(mut sc, 113u32, "MARROW_SYNC_HC_MOD_ITEM_PORT_MARK", "HostCallCodec", .Server, "Mark a position as a mod item-port for neighbor notifications.")
+    hbs_push_upcall(mut sc, 114u32, "MARROW_SYNC_HC_MATCH_CRAFTING", "HostCallCodec", .Server, "Evaluate crafting recipe match for a 2x2 or 3x3 item grid.")
+    hbs_push_upcall(mut sc, 115u32, "MARROW_SYNC_HC_APPLY_BONEMEAL", "HostCallCodec", .Server, "Apply bonemeal growth to block at (dim, pos).")
+    hbs_push_upcall(mut sc, 116u32, "MARROW_SYNC_HC_SET_BLOCK_MINING", "HostCallCodec", .Common, "Override mining tier/permissions for a block or block position.")
+    hbs_push_upcall(mut sc, 117u32, "MARROW_SYNC_HC_SET_BLOCK_FLAGS", "HostCallCodec", .Server, "Set block state with explicit update/notification flags.")
+    hbs_push_upcall(mut sc, 118u32, "MARROW_SYNC_HC_LEVEL_EVENT", "HostCallCodec", .Server, "Broadcast level event (particles/sound) at (dim, pos, id, data).")
+    hbs_push_upcall(mut sc, 119u32, "MARROW_SYNC_HC_SET_BLOCK_IMITATE", "HostCallCodec", .Common, "Set or clear visual/physical block imitation target for a Marrow block.")
+
+    // DebugScreenCodec (200..=210, reserved 200..299)
+    hbs_push_upcall(mut sc, 200u32, "MARROW_SYNC_DEBUG_OVERLAY_STATE", "DebugScreenCodec", .Client, "Read 32 B DebugOverlayState snapshot.")
+    hbs_push_upcall(mut sc, 201u32, "MARROW_SYNC_DEBUG_OVERLAY_CONTROL", "DebugScreenCodec", .Client, "Toggle debug overlay visibility or chart panels.")
+    hbs_push_upcall(mut sc, 202u32, "MARROW_SYNC_DEBUG_REGISTER_ENTRY", "DebugScreenCodec", .Client, "Register a custom F3 debug screen section entry.")
+    hbs_push_upcall(mut sc, 203u32, "MARROW_SYNC_DEBUG_SET_FACT", "DebugScreenCodec", .Client, "Set a key/value fact row inside a registered debug section.")
+    hbs_push_upcall(mut sc, 204u32, "MARROW_SYNC_DEBUG_CLEAR_ENTRY", "DebugScreenCodec", .Client, "Remove one registered debug screen entry.")
+    hbs_push_upcall(mut sc, 205u32, "MARROW_SYNC_DEBUG_CLEAR_SLOT", "DebugScreenCodec", .Client, "Clear all debug screen entries owned by a mod slot.")
+    hbs_push_upcall(mut sc, 206u32, "MARROW_SYNC_DEBUG_ENTRIES_SNAPSHOT", "DebugScreenCodec", .Client, "Snapshot MDE1 debug screen sections with fair-play redaction.")
+    hbs_push_upcall(mut sc, 207u32, "MARROW_SYNC_DEBUG_TELEMETRY", "DebugScreenCodec", .Client, "Read lazy MDT1 frame/memory/JVM/engine telemetry.")
+    hbs_push_upcall(mut sc, 208u32, "MARROW_SYNC_DEBUG_TARGET", "DebugScreenCodec", .Client, "Read MDG1 targeted block, fluid, and entity pick.")
+    hbs_push_upcall(mut sc, 209u32, "MARROW_SYNC_CLIENT_OPTION_INT_GET", "DebugScreenCodec", .Client, "Read an allowlisted integer client option.")
+    hbs_push_upcall(mut sc, 210u32, "MARROW_SYNC_CLIENT_OPTION_INT_SET", "DebugScreenCodec", .Client, "Write an allowlisted integer client option.")
+
+    // WearablesCodec (300..=313, reserved 300..399)
+    hbs_push_upcall(mut sc, 300u32, "MARROW_SYNC_ATTACHMENTS_SET", "WearablesCodec", .Client, "Publish retained 3D bone-attached worn accessories for an entity.")
+    hbs_push_upcall(mut sc, 301u32, "MARROW_SYNC_EQUIP_OVERRIDE", "WearablesCodec", .Client, "Set cosmetic equipment hide/replace override for an entity slot.")
+    hbs_push_upcall(mut sc, 302u32, "MARROW_SYNC_ATTACHMENTS_CLEAR", "WearablesCodec", .Client, "Clear retained wearable attachments for one entity.")
+    hbs_push_upcall(mut sc, 303u32, "MARROW_SYNC_WEARABLES_CLEAR_SLOT", "WearablesCodec", .Client, "Clear all wearable attachments and overrides owned by a mod slot.")
+    hbs_push_upcall(mut sc, 304u32, "MARROW_SYNC_MENU_MOUNT_ENTITY", "WearablesCodec", .Client, "Query mount entity ID for the currently open mount inventory menu.")
+    hbs_push_upcall(mut sc, 305u32, "MARROW_SYNC_ATTR_MOD_SET", "WearablesCodec", .Server, "Add or update a transient/persistent entity AttributeModifier.")
+    hbs_push_upcall(mut sc, 306u32, "MARROW_SYNC_ATTR_MOD_REMOVE", "WearablesCodec", .Server, "Remove an entity AttributeModifier by ID.")
+    hbs_push_upcall(mut sc, 307u32, "MARROW_SYNC_ATTR_VALUE", "WearablesCodec", .Common, "Read base and effective value of an entity AttributeInstance.")
+    hbs_push_upcall(mut sc, 308u32, "MARROW_SYNC_ENTITY_TRAITS_SET", "WearablesCodec", .Server, "Publish retained wearable gameplay traits for an entity.")
+    hbs_push_upcall(mut sc, 309u32, "MARROW_SYNC_ENTITY_EQUIP_SET", "WearablesCodec", .Server, "Write a LivingEntity equipment slot stack.")
+    hbs_push_upcall(mut sc, 310u32, "MARROW_SYNC_ENTITY_EQUIP_MASK", "WearablesCodec", .Common, "Query non-empty LivingEntity equipment slot bitmask.")
+    hbs_push_upcall(mut sc, 311u32, "MARROW_SYNC_TRIGGER_CRITERION", "WearablesCodec", .Server, "Fire a custom advancement CriterionTrigger for a player.")
+    hbs_push_upcall(mut sc, 312u32, "MARROW_SYNC_ATTRS_CLEAR_SLOT", "WearablesCodec", .Server, "Clear all attributes and traits owned by an unloaded mod slot.")
+    hbs_push_upcall(mut sc, 313u32, "MARROW_SYNC_DISPENSE_SET_RESULT", "WearablesCodec", .Server, "Write back result stack/handled flag during active .Dispense hook.")
+
+    // ClientVfxCodec (400..=406, 410..=413, reserved 400..499)
+    hbs_push_upcall(mut sc, 400u32, "MARROW_SYNC_SPAWN_CLIENT_PARTICLE", "ClientVfxCodec", .Client, "Spawn one client-only particle with filter re-entry bypass.")
+    hbs_push_upcall(mut sc, 401u32, "MARROW_SYNC_SET_PARTICLE_FILTER", "ClientVfxCodec", .Client, "Set or clear a mod slot client particle suppress/intercept filter.")
+    hbs_push_upcall(mut sc, 402u32, "MARROW_SYNC_POLL_INTERCEPTED_PARTICLES", "ClientVfxCodec", .Client, "Drain intercepted client particles queued for one mod slot.")
+    hbs_push_upcall(mut sc, 403u32, "MARROW_SYNC_PARTICLE_FILTER_CLEAR_SLOT", "ClientVfxCodec", .Client, "Clear a mod slot particle filter and queued intercepts.")
+    hbs_push_upcall(mut sc, 404u32, "MARROW_SYNC_BLOCK_TINT_AT", "ClientVfxCodec", .Client, "Query world-blended block tint color at (state, pos, tint_idx).")
+    hbs_push_upcall(mut sc, 405u32, "MARROW_SYNC_CLIENT_DAMAGE_EVENTS", "ClientVfxCodec", .Client, "Read bounded client-side entity damage events after seq.")
+    hbs_push_upcall(mut sc, 406u32, "MARROW_SYNC_CLIENT_BLOCK_EVENTS", "ClientVfxCodec", .Client, "Read bounded client-side block attack/destroy/decay events after seq.")
+    hbs_push_upcall(mut sc, 410u32, "MARROW_SYNC_HEIGHTMAP_Y", "ClientVfxCodec", .Common, "Query a loaded chunk Heightmap.Types Y coordinate.")
+    hbs_push_upcall(mut sc, 411u32, "MARROW_SYNC_BIOME_CLIMATE_AT", "ClientVfxCodec", .Common, "Query biome precipitation, temperature, sea level, and tints.")
+    hbs_push_upcall(mut sc, 412u32, "MARROW_SYNC_ENTITY_VISUAL_META", "ClientVfxCodec", .Common, "Query entity variant key hash, cube size, and extra flags.")
+    hbs_push_upcall(mut sc, 413u32, "MARROW_SYNC_ITEM_ATTRIBUTE_MODIFIER", "ClientVfxCodec", .Common, "Query effective item attribute modifier value for attribute and slot.")
+
+    // Extended hook IDs (1..=9)
+    let ext: Vec<ExtHookSpec> = Vec.with_capacity<ExtHookSpec>(9u64)
+    hbs_push_ext(mut ext, EXT_HOOK_ID_PLAYER_DEATH, "EXT_HOOK_ID_PLAYER_DEATH", .Server, "Extended hook: player death event (vetoable / drop control).")
+    hbs_push_ext(mut ext, EXT_HOOK_ID_PLAYER_RESPAWN, "EXT_HOOK_ID_PLAYER_RESPAWN", .Server, "Extended hook: player respawn event.")
+    hbs_push_ext(mut ext, EXT_HOOK_ID_ENTITY_EVENT, "EXT_HOOK_ID_ENTITY_EVENT", .Server, "Extended hook: living entity hurt/death/event notification.")
+    hbs_push_ext(mut ext, EXT_HOOK_ID_ENTITY_TRACK, "EXT_HOOK_ID_ENTITY_TRACK", .Server, "Extended hook: entity tracking start/stop for a player.")
+    hbs_push_ext(mut ext, EXT_HOOK_ID_PORT_IO, "EXT_HOOK_ID_PORT_IO", .Server, "Extended hook: cross-mod PortBus transfer callback.")
+    hbs_push_ext(mut ext, EXT_HOOK_ID_CRAFT_EVAL, "EXT_HOOK_ID_CRAFT_EVAL", .Server, "Extended hook: custom crafting grid evaluation (CRF1).")
+    hbs_push_ext(mut ext, EXT_HOOK_ID_BLOCK_EVENT, "EXT_HOOK_ID_BLOCK_EVENT", .Server, "Extended hook: custom block event dispatch (BEV1).")
+    hbs_push_ext(mut ext, EXT_HOOK_ID_DISPENSE, "EXT_HOOK_ID_DISPENSE", .Server, "Extended hook: dispenser item dispense interception.")
+    hbs_push_ext(mut ext, EXT_HOOK_ID_CLIENT_BLOCK_BREAK, "EXT_HOOK_ID_CLIENT_BLOCK_BREAK", .Client, "Extended hook: client-side block break notification.")
+
+    // All 26 sideband rings (kind 0), 29 retained regions (kind 1), and core control keys (kind 2)
+    let keys: Vec<BridgeKeySpec> = Vec.with_capacity<BridgeKeySpec>(64u64)
+    // 26 Sideband SPSC Rings (kind = 0)
+    hbs_push_key(mut keys, "MARROW_CFG_AUDIO_CMD_RING", "marrow.audio_cmd_ring", 0u8, .Client, "Client audio command ring (MAU1).")
+    hbs_push_key(mut keys, "MARROW_CFG_AUDIO_MIRROR_RING", "marrow.audio_mirror_ring", 0u8, .Client, "Client audio/mic mirror ring (MAM1).")
+    hbs_push_key(mut keys, "MARROW_CFG_BLOCK_CHANGE_RING", "marrow.block_change_ring", 0u8, .Common, "Incremental block state change ring (MBC1).")
+    hbs_push_key(mut keys, "MARROW_CFG_BULK_NET_RX_RING", "marrow.bulk_net_rx_ring", 0u8, .Common, "Bulk reliable network receive ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_BULK_NET_TX_RING", "marrow.bulk_net_tx_ring", 0u8, .Common, "Bulk reliable network transmit ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_COMPONENT_DELTA_RING", "marrow.component_delta_ring", 0u8, .Common, "Interned MCP1 item component delta ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_ENTITY_MIRROR_RING", "marrow.entity_mirror_ring", 0u8, .Common, "Entity snapshot mirror ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_GPU_META_RING", "marrow.gpu_meta_ring", 0u8, .Client, "Client GPU metadata ring (MGM1).")
+    hbs_push_key(mut keys, "MARROW_CFG_HUD_MIRROR_RING", "marrow.hud_mirror_ring", 0u8, .Client, "Client HUD mirror ring (MHD1).")
+    hbs_push_key(mut keys, "MARROW_CFG_KEYBIND_ACTION_RING", "marrow.keybind_action_ring", 0u8, .Client, "Client keybind mutation action ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_KEYBIND_STATE_RING", "marrow.keybind_state_ring", 0u8, .Client, "Client keybind pressed-state ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_LOD_CMD_RING", "marrow.lod_cmd_ring", 0u8, .Client, "Client LOD command ring (MLD1).")
+    hbs_push_key(mut keys, "MARROW_CFG_LOSSY_NET_RX_RING", "marrow.lossy_net_rx_ring", 0u8, .Common, "Lossy UDP datagram receive ring (MUD1).")
+    hbs_push_key(mut keys, "MARROW_CFG_LOSSY_NET_TX_RING", "marrow.lossy_net_tx_ring", 0u8, .Common, "Lossy UDP datagram transmit ring (MUD1).")
+    hbs_push_key(mut keys, "MARROW_CFG_MENU_ACTION_RING", "marrow.menu_action_ring", 0u8, .Client, "Client container menu action ring (MMA1).")
+    hbs_push_key(mut keys, "MARROW_CFG_MENU_ITEM_DETAILS_RING", "marrow.menu_item_details_ring", 0u8, .Client, "Client open menu item details ring (MID1).")
+    hbs_push_key(mut keys, "MARROW_CFG_MENU_MIRROR_RING", "marrow.menu_mirror_ring", 0u8, .Client, "Client container menu slot mirror ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_PLAYER_ITEM_DETAILS_RING", "marrow.player_item_details_ring", 0u8, .Common, "Player inventory item details ring (MID1).")
+    hbs_push_key(mut keys, "MARROW_CFG_PORT_MIRROR_RING", "marrow.port_mirror_ring", 0u8, .Server, "PortBus mirror ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_REDSTONE_ACTION_RING", "marrow.redstone_action_ring", 0u8, .Server, "Redstone mutation action ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_REDSTONE_MIRROR_RING", "marrow.redstone_mirror_ring", 0u8, .Server, "Redstone state mirror ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_SCREEN_ACTION_RING", "marrow.screen_action_ring", 0u8, .Client, "Client screen lifecycle action ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_SCREEN_NOTIFY_RING", "marrow.screen_notify_ring", 0u8, .Client, "Client screen lifecycle notify ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_WORLD_META_RING", "marrow.world_meta_ring", 0u8, .Common, "World identity and metadata ring (MWM1).")
+    hbs_push_key(mut keys, "MARROW_CFG_WORLD_QUERY_REQ_RING", "marrow.world_query_req_ring", 0u8, .Common, "Async WorldQuery request ring.")
+    hbs_push_key(mut keys, "MARROW_CFG_WORLD_QUERY_RESP_RING", "marrow.world_query_resp_ring", 0u8, .Common, "Async WorldQuery response ring.")
+
+    // 29 Retained / Mailbox / Arena Regions (kind = 1)
+    hbs_push_key(mut keys, "MARROW_CFG_BIOME_TINTS_REGION", "marrow.biome_tints_region", 1u8, .Client, "Retained biome tint palette region.")
+    hbs_push_key(mut keys, "MARROW_CFG_BLOCK_APPEARANCE_REGION", "marrow.block_appearance_region", 1u8, .Client, "Retained block appearance table region.")
+    hbs_push_key(mut keys, "MARROW_CFG_BLOCK_EVENT_REGION", "marrow.block_event_region", 1u8, .Server, "256 B BEV1 block-event mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_BLOCK_EXTRA_REGION", "marrow.block_extra_region", 1u8, .Common, "Retained MBX1 extended block metadata region.")
+    hbs_push_key(mut keys, "MARROW_CFG_BLOCK_FACTS_REGION", "marrow.block_facts_region", 1u8, .Common, "Retained MBF1 dense block-facts table region.")
+    hbs_push_key(mut keys, "MARROW_CFG_CLIENT_COMMAND_REGION", "marrow.client_command_region", 1u8, .Client, "Client command mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_CLIENT_RECIPES_REGION", "marrow.client_recipes_region", 1u8, .Client, "Synced client recipe catalog region.")
+    hbs_push_key(mut keys, "MARROW_CFG_CRAFT_EVAL_REGION", "marrow.craft_eval_region", 1u8, .Server, "512 B CRF1 crafting evaluation mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_DEBUG_KEY_REGION", "marrow.debug_key_region", 1u8, .Client, "24 B MDK1 debug-key mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_EVENT_HIT_REGION", "marrow.event_hit_region", 1u8, .Common, "16 B EventHit mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_HOST_LOCALE_REGION", "marrow.host_locale_region", 1u8, .Client, "Host vanilla localization string table region.")
+    hbs_push_key(mut keys, "MARROW_CFG_HOST_SPRITES_REGION", "marrow.host_sprites_region", 1u8, .Client, "Host sprite atlas UV table region.")
+    hbs_push_key(mut keys, "MARROW_CFG_HUD_PHASE_REGION", "marrow.hud_phase_region", 1u8, .Client, "Client HUD phase strata mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_HUD_STATE_REGION", "marrow.hud_state_region", 1u8, .Client, "Client HUD scalar state region.")
+    hbs_push_key(mut keys, "MARROW_CFG_KEYBINDS_REGION", "marrow.keybinds_region", 1u8, .Client, "Client registered keybinds snapshot region.")
+    hbs_push_key(mut keys, "MARROW_CFG_LOOT_MAILBOX_REGION", "marrow.loot_mailbox_region", 1u8, .Server, "16 KiB MLM1 loot-modify mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_MOD_UPDATES_REGION", "marrow.mod_updates_region", 1u8, .Client, "Cached mod update metadata region.")
+    hbs_push_key(mut keys, "MARROW_CFG_PORT_IO_REGION", "marrow.port_io_region", 1u8, .Server, "PortBus synchronous I/O mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_REGISTRY_IDS_DYNAMIC_REGION", "marrow.registry_ids_dynamic_region", 1u8, .Common, "Dynamic runtime registry IDs region.")
+    hbs_push_key(mut keys, "MARROW_CFG_REGISTRY_IDS_STATIC_REGION", "marrow.registry_ids_static_region", 1u8, .Common, "Static built-in registry IDs region.")
+    hbs_push_key(mut keys, "MARROW_CFG_RENDERED_SECTIONS_REGION", "marrow.rendered_sections_region", 1u8, .Client, "Visible rendered chunk sections region.")
+    hbs_push_key(mut keys, "MARROW_CFG_SCREEN_EVENT_REGION", "marrow.screen_event_region", 1u8, .Client, "Screen lifecycle event mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_SCREEN_MOUSE_REGION", "marrow.screen_mouse_region", 1u8, .Client, "Screen mouse event mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_SERVER_EVENT_REGION", "marrow.server_event_region", 1u8, .Server, "Server extended event mailbox region.")
+    hbs_push_key(mut keys, "MARROW_CFG_TOOL_TABLE_REGION", "marrow.tool_table_region", 1u8, .Common, "Retained tool tier/harvest table region.")
+    hbs_push_key(mut keys, "MARROW_CFG_MRHI_ARENA_REGION", "mrhi.arena_region", 1u8, .Client, "MRHI 3-frame binary command/upload arena region.")
+    hbs_push_key(mut keys, "MARROW_CFG_VESSEL_MMDL2_REGION", "vessel.mmdl2_region", 1u8, .Client, "Vessel baked MMDL2 mesh region (Java only).")
+    hbs_push_key(mut keys, "MARROW_CFG_CHUNK_INGEST_RING_PTR", "marrow.chunk_ingest_ring", 1u8, .Common, "ChunkIngestRing pointer:capacity binding.")
+    hbs_push_key(mut keys, "MARROW_CFG_HOST_SVC_CAPS_MASK", "marrow.host_svc_caps_mask", 1u8, .Common, "Host SVC_BIT_* capability mask override.")
+
+    // Host Control & Scalar Keys (kind = 2)
+    hbs_push_key(mut keys, "MARROW_CTL_HOST_QUERY_FN", "marrow.ctl.host_query_fn", 2u8, .Common, "HostQuery upcall fn pointer (8 raw little-endian bytes).")
+    hbs_push_key(mut keys, "MARROW_CTL_COMPONENT_RESET", "marrow.ctl.component_reset", 2u8, .Common, "Clear native MCP1 component delta cache (8-byte LE epoch).")
+    hbs_push_key(mut keys, "MARROW_CTL_DATA_REVISION", "marrow.ctl.data_revision", 2u8, .Common, "Publish monotonic datapack revision (8-byte LE u64).")
+    hbs_push_key(mut keys, "MARROW_CFG_HOST_SYNC_CALL", "marrow.host_sync_call", 2u8, .Common, "HostSyncCall upcall fn pointer (ASCII decimal u64 string).")
+    hbs_push_key(mut keys, "MARROW_CFG_WORLD_SEED", "marrow.world_seed", 2u8, .Common, "Active world PRNG seed (ASCII decimal u64 string).")
+    hbs_push_key(mut keys, "MARROW_CFG_UI_MC_FONT_ASCII_HEX", "ui.mc_font_ascii_hex", 2u8, .Client, "Hex-encoded PNG bytes for vanilla ASCII bitmap font (e.g. default8.png).")
+
+    HostBridgeSchema {
+        host_queries: move hq
+        host_sync_calls: move sc
+        ext_hooks: move ext
+        bridge_keys: move keys
+    }
+}
+
+/// Validates `bridge` for duplicate opcodes, duplicate names, duplicate keys, and exact
+/// counts (37 HostQuery + 90 HostSyncCall = 127 total upcalls, 9 EXT_HOOK_ID_*).
+pub fn validate_host_bridge_schema(bridge: HostBridgeSchema) -> Result<u32, str> {
+    if bridge.host_queries.len() != 37u64 {
+        return .Err("expected 37 HostQueryCodec opcodes, got ${bridge.host_queries.len()}")
+    }
+    if bridge.host_sync_calls.len() != 90u64 {
+        return .Err("expected 90 HostSyncCall opcodes, got ${bridge.host_sync_calls.len()}")
+    }
+    if bridge.ext_hooks.len() != 9u64 {
+        return .Err("expected 9 EXT_HOOK_ID_* entries, got ${bridge.ext_hooks.len()}")
+    }
+    let i: u64 = 0u64
+    while i < bridge.host_queries.len() {
+        let j: u64 = 0u64
+        while j < i {
+            if bridge.host_queries[j].opcode == bridge.host_queries[i].opcode {
+                return .Err("duplicate HostQuery opcode ${bridge.host_queries[i].opcode}")
+            }
+            if bridge.host_queries[j].name == bridge.host_queries[i].name {
+                return .Err("duplicate HostQuery name ${bridge.host_queries[i].name}")
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < bridge.host_sync_calls.len() {
+        let j: u64 = 0u64
+        while j < i {
+            if bridge.host_sync_calls[j].opcode == bridge.host_sync_calls[i].opcode {
+                return .Err("duplicate HostSyncCall opcode ${bridge.host_sync_calls[i].opcode}")
+            }
+            if bridge.host_sync_calls[j].name == bridge.host_sync_calls[i].name {
+                return .Err("duplicate HostSyncCall name ${bridge.host_sync_calls[i].name}")
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < bridge.bridge_keys.len() {
+        let j: u64 = 0u64
+        while j < i {
+            if bridge.bridge_keys[j].macro_name == bridge.bridge_keys[i].macro_name {
+                return .Err("duplicate bridge key macro ${bridge.bridge_keys[i].macro_name}")
+            }
+            if bridge.bridge_keys[j].key == bridge.bridge_keys[i].key {
+                return .Err("duplicate bridge key string ${bridge.bridge_keys[i].key}")
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    .Ok((bridge.host_queries.len() + bridge.host_sync_calls.len()).to_u32())
+}
+
+// ---------------------------------------------------------------------------
+// C11 / C++20 ABI Header Emitter (`marrow abi-gen --out-c ...`)
+// ---------------------------------------------------------------------------
+
+priv fn c_push_u32_hex(mut out: std.bytes.Bytes, name: str, val: u32) {
+    out.push_str("#define MARROW_")
+    out.push_str(name)
+    out.push_str(" ((uint32_t)")
+    as_cg_push_hex_upper(mut out, val.to_u64(), 8u64)
+    out.push_str("u)\n")
+}
+
+priv fn c_push_u64_hex(mut out: std.bytes.Bytes, name: str, val: u64, digits: u64) {
+    out.push_str("#define MARROW_")
+    out.push_str(name)
+    out.push_str(" (")
+    as_cg_push_hex_upper(mut out, val, digits)
+    out.push_str("ULL)\n")
+}
+
+priv fn c_push_u32_dec(mut out: std.bytes.Bytes, name: str, val: u64) {
+    out.push_str("#define MARROW_")
+    out.push_str(name)
+    out.push_str(" ((uint32_t)")
+    out.push_u64(val)
+    out.push_str("u)\n")
+}
+
+priv fn c_push_u64_dec(mut out: std.bytes.Bytes, name: str, val: u64) {
+    out.push_str("#define MARROW_")
+    out.push_str(name)
+    out.push_str(" (")
+    out.push_u64(val)
+    out.push_str("ULL)\n")
+}
+
+priv fn c_push_raw_u32_dec(mut out: std.bytes.Bytes, name: str, val: u64) {
+    out.push_str("#define ")
+    out.push_str(name)
+    out.push_str(" ((uint32_t)")
+    out.push_u64(val)
+    out.push_str("u)\n")
+}
+
+/// Emits a zero-dependency C11/C++20 header (`host/common-c/include/marrow_abi.h`)
+/// covering `AbiSchema`, `HostBridgeSchema`, C ABI structs with `_Static_assert`s,
+/// the 127 host calls of `bridge`, its ring, region and control keys, and the 17 `marrow_*` + 3 `blood_*`
+/// function-pointer typedefs.
+pub fn emit_c_abi_header(schema: AbiSchema, bridge: HostBridgeSchema) -> str {
+    let hash: u64 = compute_abi_schema_hash(schema)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32768u64)
+
+    out.push_str("/* GENERATED by `marrow abi-gen --out-c host/common-c/include/marrow_abi.h`.\n")
+    out.push_str(" * Sources of truth: packages/core/wire/abi_schema.blood & host_bridge_schema.blood.\n")
+    out.push_str(" * Do not edit by hand. Compatible with C11 and C++20 (MSVC, Clang, GCC).\n")
+    out.push_str(" */\n\n")
+    out.push_str("#ifndef MARROW_ABI_H\n")
+    out.push_str("#define MARROW_ABI_H\n\n")
+    out.push_str("#include <stddef.h>\n")
+    out.push_str("#include <stdint.h>\n\n")
+    out.push_str("#ifdef __cplusplus\n")
+    out.push_str("#define MARROW_STATIC_ASSERT(cond, msg) static_assert((cond), msg)\n")
+    out.push_str("extern \"C\" {\n")
+    out.push_str("#else\n")
+    out.push_str("#define MARROW_STATIC_ASSERT(cond, msg) _Static_assert((cond), msg)\n")
+    out.push_str("#endif\n\n")
+
+    // Core version & schema identity
+    out.push_str("/* Core ABI identity */\n")
+    out.push_str("#define MARROW_VERSION_STR ")
+    as_cg_push_quoted(mut out, MARROW_VERSION)
+    out.push_byte('\n')
+    c_push_u32_dec(mut out, "ABI_VERSION", 1u64)
+    c_push_u32_dec(mut out, "ABI_SCHEMA_VERSION", schema.abi_version.to_u64())
+    c_push_u64_hex(mut out, "ABI_SCHEMA_HASH", hash, 16u64)
+    c_push_u32_dec(mut out, "NET_ABI_VERSION", NET_ABI_VERSION.to_u64())
+    c_push_u32_hex(mut out, "FRAME_MAGIC", FRAME_MAGIC)
+    c_push_u32_hex(mut out, "CHUNK_BUF_MAGIC", CHUNK_BUF_MAGIC)
+    c_push_u64_dec(mut out, "HOST_FRAME_BYTES", schema.frame_bytes.to_u64())
+    c_push_u64_dec(mut out, "EVENT_RING_BYTES", EVENT_RING_BYTES)
+    c_push_u64_dec(mut out, "CMD_RING_BYTES", CMD_RING_BYTES)
+    c_push_u64_dec(mut out, "PACKET_ARENA_BYTES", PACKET_ARENA_BYTES)
+    c_push_u64_dec(mut out, "PACKET_HALF_BYTES", PACKET_HALF_BYTES)
+    c_push_u64_dec(mut out, "PACKET_C2S_OFF", PACKET_C2S_OFF)
+    c_push_u64_dec(mut out, "PACKET_S2C_OFF", PACKET_S2C_OFF)
+    c_push_u64_dec(mut out, "PACKET_HEADER_BYTES", PACKET_HEADER_BYTES)
+    c_push_u64_dec(mut out, "PACKET_RING_DATA_BYTES", PACKET_RING_DATA_BYTES)
+    c_push_u64_dec(mut out, "PACKET_MAX_PAYLOAD_BYTES", PACKET_MAX_PAYLOAD_BYTES)
+    c_push_u32_hex(mut out, "PACKET_WRAP_LEN", PACKET_WRAP_LEN)
+    c_push_u64_dec(mut out, "RING_CACHE_LINE_BYTES", RING_CACHE_LINE_BYTES)
+    c_push_u64_dec(mut out, "RING_OFF_HEAD", RING_OFF_HEAD)
+    c_push_u64_dec(mut out, "RING_OFF_TAIL", RING_OFF_TAIL)
+    c_push_u64_dec(mut out, "RING_OFF_CAP", RING_OFF_CAP)
+    c_push_u64_dec(mut out, "RING_OFF_DROPPED", RING_OFF_DROPPED)
+    c_push_u64_dec(mut out, "RING_HEADER_BYTES", RING_HEADER_BYTES)
+    c_push_u64_dec(mut out, "RING_WRITE_OFF", RING_WRITE_OFF)
+    c_push_u64_dec(mut out, "RING_READ_OFF", RING_READ_OFF)
+    c_push_u64_dec(mut out, "RING_LIMIT_OFF", RING_LIMIT_OFF)
+    c_push_u64_dec(mut out, "RING_DATA_OFF", RING_DATA_OFF)
+    c_push_u64_dec(mut out, "EVENT_RECORD_BYTES", EVENT_RECORD_BYTES)
+    c_push_u64_dec(mut out, "EVENT_RING_CAP", EVENT_RING_CAP)
+    c_push_u64_dec(mut out, "CMD_HEADER_BYTES", CMD_HEADER_BYTES)
+    c_push_u64_dec(mut out, "CMD_RING_DATA_BYTES", CMD_RING_DATA_BYTES)
+    c_push_u64_dec(mut out, "CMD_MAX_PAYLOAD_BYTES", CMD_MAX_PAYLOAD_BYTES)
+
+    // Minecraft versions and the MMET pack metadata record
+    out.push_str("\n/* Packed Minecraft versions and the MMET pack metadata record */\n")
+    c_push_u32_hex(mut out, "MC_EDITION_MASK", MC_EDITION_MASK)
+    c_push_u32_hex(mut out, "MC_EDITION_BEDROCK", MC_EDITION_BEDROCK)
+    c_push_u32_dec(mut out, "MC_1_7_10", MC_1_7_10.to_u64())
+    c_push_u32_dec(mut out, "MC_1_21_1", MC_1_21_1.to_u64())
+    c_push_u32_dec(mut out, "MC_26_1_2", MC_26_1_2.to_u64())
+    c_push_u32_dec(mut out, "MC_26_4_1", MC_26_4_1.to_u64())
+    c_push_u32_dec(mut out, "MC_LATEST", MC_LATEST.to_u64())
+    c_push_u32_hex(mut out, "FOURCC_MMET", FOURCC_MMET)
+    c_push_u32_dec(mut out, "MMET_FORMAT_VERSION", MMET_FORMAT_VERSION.to_u64())
+    c_push_u64_dec(mut out, "MMET_HEADER_BYTES", MMET_HEADER_BYTES)
+    c_push_u64_dec(mut out, "MMET_MAX_VER_BYTES", BRIDGE_MMET_MAX_VER_BYTES)
+
+    // Host capabilities
+    out.push_str("\n/* HostCapabilityMask bits (HF_HOST_CAPS_MASK at 0x0F8) */\n")
+    let i: u64 = 0u64
+    while i < schema.host_caps.len() {
+        c_push_u64_hex(mut out, schema.host_caps[i].name, 1u64 << schema.host_caps[i].bit.to_u64(), 16u64)
+        i += 1u64
+    }
+    c_push_u64_hex(mut out, "HCAP_VALID_MASK", HCAP_VALID_MASK, 16u64)
+
+    // Host flags & Out flags
+    out.push_str("\n/* Host flags (HF_HOST_FLAGS) */\n")
+    i = 0u64
+    while i < schema.host_flags.len() {
+        c_push_u32_hex(mut out, schema.host_flags[i].name, 1u32 << schema.host_flags[i].bit.to_u32())
+        i += 1u64
+    }
+
+    out.push_str("\n/* Output flags (HF_OUT_FLAGS) */\n")
+    i = 0u64
+    while i < schema.out_flags.len() {
+        c_push_u32_hex(mut out, schema.out_flags[i].name, 1u32 << schema.out_flags[i].bit.to_u32())
+        i += 1u64
+    }
+    c_push_u32_hex(mut out, "OUT_SUPPRESS_VANILLA_DROPS", 1u32 << 12u32)
+    c_push_u32_hex(mut out, "OUT_TEXT_INPUT", 1u32 << 13u32)
+    c_push_u32_hex(mut out, "OUT_MENU_CONTINUE", 1u32 << 14u32)
+
+    // HostFrame field offsets + aliases
+    out.push_str("\n/* HostFrame field offsets */\n")
+    i = 0u64
+    while i < schema.fields.len() {
+        c_push_u64_hex(mut out, schema.fields[i].name, schema.fields[i].offset.to_u64(), 3u64)
+        i += 1u64
+    }
+    c_push_u64_hex(mut out, "HF_TERRAIN_REQ_PASS_MASK", HF_TERRAIN_REQ_PASS_MASK, 3u64)
+    c_push_u64_hex(mut out, "HF_RENDER_DISTANCE", HF_RENDER_DISTANCE, 3u64)
+    c_push_u64_hex(mut out, "HF_DEPTHTEX1_FBO", HF_DEPTHTEX1_FBO, 3u64)
+    c_push_u64_hex(mut out, "HF_OUT_RIGHT_EXCL_X", HF_OUT_RIGHT_EXCL_X, 3u64)
+    c_push_u64_hex(mut out, "HF_TERRAIN_DRAW_PASS_MASK", HF_TERRAIN_DRAW_PASS_MASK, 3u64)
+    i = 0u64
+    while i < schema.field_aliases.len() {
+        c_push_u64_hex(mut out, schema.field_aliases[i].name, schema.field_aliases[i].offset.to_u64(), 3u64)
+        i += 1u64
+    }
+
+    // Hooks + Extended Hooks
+    out.push_str("\n/* Canonical hook bits (HF_ACTIVE_HOOKS_MASK) */\n")
+    i = 0u64
+    while i < schema.hooks.len() {
+        c_push_u64_hex(mut out, schema.hooks[i].name, 1u64 << schema.hooks[i].bit.to_u64(), 16u64)
+        i += 1u64
+    }
+    out.push_str("\n/* Extended hook IDs (EXT_HOOK_ID_*) */\n")
+    i = 0u64
+    while i < bridge.ext_hooks.len() {
+        c_push_u32_dec(mut out, bridge.ext_hooks[i].name, bridge.ext_hooks[i].id.to_u64())
+        i += 1u64
+    }
+
+    // Events, Commands, Queries
+    out.push_str("\n/* EventRecord.kind discriminants */\n")
+    i = 0u64
+    while i < schema.events.len() {
+        c_push_u32_dec(mut out, schema.events[i].name, schema.events[i].opcode.to_u64())
+        i += 1u64
+    }
+    c_push_u32_dec(mut out, "EV_ACTION_STATE", EV_ACTION_STATE.to_u64())
+    c_push_u32_dec(mut out, "EV_BLOCK_ATTACK", EV_BLOCK_ATTACK.to_u64())
+
+    out.push_str("\n/* CmdHeader.opcode discriminants */\n")
+    i = 0u64
+    while i < schema.cmds.len() {
+        if schema.cmds[i].opcode == 0xFFFFu16 {
+            c_push_u32_dec(mut out, "CMD_SYNTH_MOUSE", CMD_SYNTH_MOUSE.to_u64())
+            c_push_u32_dec(mut out, "CMD_CHUNK_FORCE", CMD_CHUNK_FORCE.to_u64())
+            c_push_u32_dec(mut out, "CMD_MRHI_SUBMIT", CMD_MRHI_SUBMIT.to_u64())
+            c_push_u32_dec(mut out, "CMD_MRHI_RESOURCE", CMD_MRHI_RESOURCE.to_u64())
+            c_push_u32_dec(mut out, "CMD_INPUT_WRITE", CMD_INPUT_WRITE.to_u64())
+            c_push_u32_dec(mut out, "CMD_ACT", CMD_ACT.to_u64())
+            c_push_u32_dec(mut out, "CMD_SYNTH_KEY", CMD_SYNTH_KEY.to_u64())
+            c_push_u32_dec(mut out, "CMD_PLAYER_XP", CMD_PLAYER_XP.to_u64())
+            c_push_u32_dec(mut out, "CMD_SERVER_SOUND", CMD_SERVER_SOUND.to_u64())
+            c_push_u32_dec(mut out, "CMD_PLAYER_OP", CMD_PLAYER_OP.to_u64())
+            c_push_u32_dec(mut out, "CMD_DROP_BLOCK_LOOT", CMD_DROP_BLOCK_LOOT.to_u64())
+        }
+        c_push_u32_dec(mut out, schema.cmds[i].name, schema.cmds[i].opcode.to_u64())
+        i += 1u64
+    }
+
+    out.push_str("\n/* marrow_query kind discriminants */\n")
+    i = 0u64
+    while i < schema.queries.len() {
+        c_push_u32_dec(mut out, schema.queries[i].name, schema.queries[i].value)
+        i += 1u64
+    }
+    c_push_u32_dec(mut out, "QUERY_SHADER_STATE", QUERY_SHADER_STATE)
+    c_push_u32_dec(mut out, "QUERY_SHADER_STAGE_FBOS", QUERY_SHADER_STAGE_FBOS)
+    c_push_u32_dec(mut out, "QUERY_SHADER_PACK_META", QUERY_SHADER_PACK_META)
+
+    // Synchronous Host Upcalls (37 HostQuery + 90 HostSyncCall = 127)
+    out.push_str("\n/* HostQueryCodec synchronous upcall opcodes (37 opcodes via marrow.ctl.host_query_fn) */\n")
+    c_push_u32_dec(mut out, "HOST_QUERY_OPCODE_COUNT", bridge.host_queries.len())
+    i = 0u64
+    while i < bridge.host_queries.len() {
+        c_push_raw_u32_dec(mut out, bridge.host_queries[i].name, bridge.host_queries[i].opcode.to_u64())
+        i += 1u64
+    }
+
+    out.push_str("\n/* HostSyncCall synchronous upcall opcodes (90 opcodes via marrow.host_sync_call) */\n")
+    c_push_u32_dec(mut out, "HOST_SYNC_CALL_OPCODE_COUNT", bridge.host_sync_calls.len())
+    i = 0u64
+    while i < bridge.host_sync_calls.len() {
+        c_push_raw_u32_dec(mut out, bridge.host_sync_calls[i].name, bridge.host_sync_calls[i].opcode.to_u64())
+        i += 1u64
+    }
+
+    // Sideband rings, retained regions, and control config keys
+    out.push_str("\n/* Sideband SPSC ring, retained region, and control config keys */\n")
+    i = 0u64
+    while i < bridge.bridge_keys.len() {
+        out.push_str("#define ")
+        out.push_str(bridge.bridge_keys[i].macro_name)
+        out.push_byte(' ')
+        as_cg_push_quoted(mut out, bridge.bridge_keys[i].key)
+        out.push_byte('\n')
+        i += 1u64
+    }
+
+    // C11 wire structs + compile-time _Static_asserts
+    out.push_str("\n/* Canonical wire header structs with compile-time layout assertions */\n")
+    out.push_str("typedef struct MarrowDualRingHeader {\n")
+    out.push_str("    uint64_t head;\n")
+    out.push_str("    uint8_t  _pad0[56];\n")
+    out.push_str("    uint64_t tail;\n")
+    out.push_str("    uint8_t  _pad1[56];\n")
+    out.push_str("    uint64_t cap;\n")
+    out.push_str("    uint64_t dropped;\n")
+    out.push_str("    uint8_t  _pad2[48];\n")
+    out.push_str("} MarrowDualRingHeader;\n")
+    out.push_str("MARROW_STATIC_ASSERT(sizeof(MarrowDualRingHeader) == MARROW_RING_HEADER_BYTES, \"DualRingHeader must be 192 bytes\");\n")
+    out.push_str("MARROW_STATIC_ASSERT(offsetof(MarrowDualRingHeader, head) == MARROW_RING_OFF_HEAD, \"head offset mismatch\");\n")
+    out.push_str("MARROW_STATIC_ASSERT(offsetof(MarrowDualRingHeader, tail) == MARROW_RING_OFF_TAIL, \"tail offset mismatch\");\n")
+    out.push_str("MARROW_STATIC_ASSERT(offsetof(MarrowDualRingHeader, cap) == MARROW_RING_OFF_CAP, \"cap offset mismatch\");\n")
+    out.push_str("MARROW_STATIC_ASSERT(offsetof(MarrowDualRingHeader, dropped) == MARROW_RING_OFF_DROPPED, \"dropped offset mismatch\");\n\n")
+
+    out.push_str("typedef struct MarrowEventRecord {\n")
+    out.push_str("    uint16_t kind;\n")
+    out.push_str("    uint16_t mods;\n")
+    out.push_str("    int32_t  a;\n")
+    out.push_str("    int32_t  b;\n")
+    out.push_str("    uint32_t c;\n")
+    out.push_str("} MarrowEventRecord;\n")
+    out.push_str("MARROW_STATIC_ASSERT(sizeof(MarrowEventRecord) == MARROW_EVENT_RECORD_BYTES, \"EventRecord must be 16 bytes\");\n\n")
+
+    out.push_str("typedef struct MarrowCmdHeader {\n")
+    out.push_str("    uint16_t opcode;\n")
+    out.push_str("    uint16_t flags;\n")
+    out.push_str("    uint32_t len;\n")
+    out.push_str("} MarrowCmdHeader;\n")
+    out.push_str("MARROW_STATIC_ASSERT(sizeof(MarrowCmdHeader) == MARROW_CMD_HEADER_BYTES, \"CmdHeader must be 8 bytes\");\n\n")
+
+    out.push_str("typedef struct MarrowPacketHeader {\n")
+    out.push_str("    uint64_t channel_hash;\n")
+    out.push_str("    uint32_t sender_id;\n")
+    out.push_str("    uint32_t len;\n")
+    out.push_str("} MarrowPacketHeader;\n")
+    out.push_str("MARROW_STATIC_ASSERT(sizeof(MarrowPacketHeader) == MARROW_PACKET_HEADER_BYTES, \"PacketHeader must be 16 bytes\");\n\n")
+
+    out.push_str("typedef struct MarrowMmetHeader {\n")
+    out.push_str("    uint32_t magic;\n")
+    out.push_str("    uint32_t format_version;\n")
+    out.push_str("    uint32_t mc_code;\n")
+    out.push_str("    uint32_t bmod_abi;\n")
+    out.push_str("    uint32_t sdk_version;\n")
+    out.push_str("    uint32_t net_abi;\n")
+    out.push_str("    uint64_t sdk_schema_hash;\n")
+    out.push_str("    uint64_t required_pack_hash;\n")
+    out.push_str("    uint32_t world_data_version;\n")
+    out.push_str("    uint32_t marrow_ver_len;\n")
+    out.push_str("} MarrowMmetHeader;\n")
+    out.push_str("MARROW_STATIC_ASSERT(sizeof(MarrowMmetHeader) == MARROW_MMET_HEADER_BYTES, \"MmetHeader must be 48 bytes\");\n\n")
+
+    // C ABI Export & Upcall Function Pointer Typedefs (17 marrow_* + 3 blood_* + 2 upcalls)
+    out.push_str("/* Core marrow.dll C ABI exports (10 required + 7 optional marrow_move_* + 3 Blood runtime) */\n")
+    out.push_str("typedef int32_t  (*marrow_abi_version_fn)(void);\n")
+    out.push_str("typedef int32_t  (*marrow_init_fn)(uint64_t frame_addr, uint64_t gl_loader);\n")
+    out.push_str("typedef void     (*marrow_shutdown_fn)(void);\n")
+    out.push_str("typedef uint32_t (*marrow_dispatch_fn)(uint64_t frame_addr, uint64_t hook_bit);\n")
+    out.push_str("typedef void     (*marrow_on_resize_fn)(uint64_t frame_addr, int32_t width, int32_t height);\n")
+    out.push_str("typedef int32_t  (*marrow_poll_control_fn)(uint64_t frame_addr);\n")
+    out.push_str("typedef int32_t  (*marrow_reload_mod_fn)(uint64_t slot, uint64_t dll_ptr, uint64_t dll_len, uint64_t shadow_ptr, uint64_t shadow_len);\n")
+    out.push_str("typedef int64_t  (*marrow_mmap_clot_fn)(uint64_t slot, uint64_t path_ptr, uint64_t path_len);\n")
+    out.push_str("typedef int64_t  (*marrow_query_fn)(uint64_t kind, uint64_t arg, uint64_t out_ptr, uint64_t out_len);\n")
+    out.push_str("typedef int32_t  (*marrow_set_config_fn)(uint64_t flags, uint64_t key_ptr, uint64_t key_len, uint64_t val_ptr, uint64_t val_len);\n\n")
+
+    out.push_str("/* Optional collision movement exports (Blood 0.0.22 flattened (ptr, len) slice ABI + i64 coords) */\n")
+    out.push_str("typedef uint64_t (*marrow_move_new_fn)(void);\n")
+    out.push_str("typedef void     (*marrow_move_free_fn)(uint64_t world);\n")
+    out.push_str("typedef int32_t  (*marrow_move_shape_fn)(uint64_t world, const double *xs_ptr, uint64_t xs_len, const double *ys_ptr, uint64_t ys_len, const double *zs_ptr, uint64_t zs_len, const uint8_t *cells_ptr, uint64_t cells_len);\n")
+    out.push_str("typedef int32_t  (*marrow_move_section_fn)(uint64_t world, int64_t dim, int64_t x, int64_t y, int64_t z, const uint16_t *ids_ptr, uint64_t ids_len);\n")
+    out.push_str("typedef void     (*marrow_move_block_fn)(uint64_t world, int32_t dim, int32_t x, int32_t y, int32_t z, int32_t shape);\n")
+    out.push_str("typedef void     (*marrow_move_drop_fn)(uint64_t world, int32_t dim, int32_t x, int32_t z, int32_t min_y, int32_t max_y);\n")
+    out.push_str("typedef int32_t  (*marrow_move_fn)(uint64_t world, double *words_ptr, uint64_t words_len);\n\n")
+
+    out.push_str("/* Blood cdylib thread lifecycle & trap diagnostics */\n")
+    out.push_str("typedef int32_t  (*blood_thread_enter_fn)(void);\n")
+    out.push_str("typedef void     (*blood_thread_leave_fn)(void);\n")
+    out.push_str("typedef int32_t  (*blood_cdylib_last_trap_fn)(void);\n\n")
+
+    out.push_str("/* Host-implemented synchronous C ABI upcalls (must NEVER throw C++ exceptions across boundary) */\n")
+    out.push_str("typedef int64_t  (*marrow_host_query_upcall_fn)(int32_t op, uint64_t in_ptr, int32_t in_len, uint64_t out_ptr, int32_t out_cap);\n")
+    out.push_str("typedef int32_t  (*marrow_host_sync_call_upcall_fn)(uint32_t op, uint64_t in_ptr, uint32_t in_len, uint64_t out_ptr, uint32_t out_cap);\n\n")
+
+    out.push_str("#ifdef __cplusplus\n")
+    out.push_str("} /* extern \"C\" */\n")
+    out.push_str("#endif\n\n")
+    out.push_str("#endif /* MARROW_ABI_H */\n")
+
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+test "canonical_host_bridge_schema validates 127 sync upcalls and emits C11 header" {
+    let schema: AbiSchema = canonical_abi_schema()
+    let bridge: HostBridgeSchema = canonical_host_bridge_schema()
+    assert validate_host_bridge_schema(bridge) == .Ok(127u32)
+    let hdr: str = emit_c_abi_header(schema, bridge)
+    assert hdr.contains("#define MARROW_ABI_SCHEMA_HASH (0x85489C13272F9C82ULL)")
+    assert hdr.contains("#define MARROW_MC_EDITION_BEDROCK ((uint32_t)0x10000000u)")
+    assert hdr.contains("#define MARROW_HQ_COMPONENT_READ ((uint32_t)1u)")
+    assert hdr.contains("#define MARROW_HQ_MENU_CREATIVE_APPLY ((uint32_t)37u)")
+    assert hdr.contains("#define MARROW_SYNC_DAMAGE_PLAYER_ITEM ((uint32_t)1u)")
+    assert hdr.contains("#define MARROW_SYNC_ITEM_ATTRIBUTE_MODIFIER ((uint32_t)413u)")
+    assert hdr.contains("#define MARROW_EXT_HOOK_ID_CLIENT_BLOCK_BREAK ((uint32_t)9u)")
+    assert hdr.contains("#define MARROW_CTL_HOST_QUERY_FN \"marrow.ctl.host_query_fn\"")
+    assert hdr.contains("typedef int32_t  (*marrow_move_section_fn)(")
+    assert hdr.contains("MARROW_STATIC_ASSERT(sizeof(MarrowDualRingHeader) == MARROW_RING_HEADER_BYTES")
+    assert hdr.contains("MARROW_STATIC_ASSERT(sizeof(MarrowMmetHeader) == MARROW_MMET_HEADER_BYTES")
+}

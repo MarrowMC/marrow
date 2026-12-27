@@ -1,0 +1,894 @@
+namespace cli
+
+// Subcommand:
+//   marrow run --edition <bedrock-server|bedrock-gdk> [options]
+//
+// Starts Minecraft Bedrock (the dedicated server, or the Windows client) with the native host in
+// `host/bedrock`. Each `--mod <dir>` is fused into a Bedrock pack first.
+
+/// Default Microsoft Store AUMID for Minecraft: Bedrock Edition (Windows GDK).
+pub const BEDROCK_DEFAULT_AUMID: str = "Microsoft.MinecraftUWP_8wekyb3d8bbwe!Game"
+
+/// Default Bedrock version tag used when auto-fusing `--mod` directories.
+pub const BEDROCK_DEFAULT_MC_VERSION: str = "bedrock:26.71"
+
+/// Parsed CLI options for `marrow run`.
+pub struct RunBedrockOptions {
+    /// Target Bedrock driver (`.BedrockServer` or `.BedrockGdk`).
+    pub driver: launcher.EditionDriverKind
+    /// Official `bedrock_server.exe` / `bedrock_server` path (`bedrock-server`).
+    pub bds_exe: str
+    /// Optional `Minecraft.Windows.exe` path (`bedrock-gdk`).
+    pub client_exe: str
+    /// Windows Store AUMID for launching Bedrock GDK when `--client`/`--attach-*` are omitted.
+    pub aumid: str
+    /// Attach to an already running `Minecraft.Windows.exe`.
+    pub attach_running: bool
+    /// Attach to a specific `Minecraft.Windows.exe` PID (`0` = unset).
+    pub attach_pid: u32
+    /// Mod source directories to auto-fuse for Bedrock before launching.
+    pub mod_dirs: Vec<str>
+    /// Pre-fused `.clot` files to mount alongside any auto-fused `--mod` clots.
+    pub clot_paths: Vec<str>
+    /// Target Bedrock version tag passed to `marrow fuse --mc`.
+    pub mc_version: str
+    /// BDS server root directory or GDK isolated instance directory.
+    pub game_dir: str
+    /// BDS world save directory (`<game-dir>/worlds/Bedrock level` by default).
+    pub world_dir: str
+    /// Optional Bedrock vanilla resource pack directory for `Mojangles.ttf`/`.brarchive`.
+    pub vanilla_rp_dir: str
+    /// Path to `bedrock_sigs.toml`.
+    pub sigs_path: str
+    /// Path to `marrow.dll` / `libmarrow.so`.
+    pub runtime_lib: str
+    /// Path to native Bedrock host build output directory (`host/bedrock/build`).
+    pub host_dir: str
+    /// Optional loopback Agent HTTP control port (`0` = ephemeral).
+    pub agent_port: u32
+    /// Optional `host:port` server auto-connect target on GDK launch.
+    pub connect_addr: str
+    /// Launch Windows GDK client hidden for autonomous driving and screenshots.
+    pub hidden: bool
+    /// Wait for GDK process exit instead of returning once injected.
+    pub wait_for_exit: bool
+    /// Print resolved launch plan without spawning processes or fusing.
+    pub dry_run: bool
+    /// Emit machine-readable JSON output.
+    pub as_json: bool
+    /// True when `-h` or `--help` was requested.
+    pub show_help: bool
+}
+
+/// Resolved native process launch plan emitted by `marrow run`.
+pub struct RunBedrockPlan {
+    /// Target edition driver string (`"bedrock-server"` or `"bedrock-gdk"`).
+    pub edition: str
+    /// Executable program to invoke.
+    pub program: str
+    /// Argument list passed to `program`.
+    pub argv: Vec<str>
+    /// Working directory for child process (empty = inherit current directory).
+    pub cwd: str
+    /// Resolved BDS server directory or GDK instance directory.
+    pub game_dir: str
+    /// Resolved BDS world directory (empty for GDK).
+    pub world_dir: str
+    /// Resolved native Bedrock host library path.
+    pub host_lib: str
+    /// Resolved Marrow runtime library path.
+    pub runtime_lib: str
+    /// Resolved `bedrock_sigs.toml` path.
+    pub sigs_path: str
+    /// Ordered `.clot` files to mount (pre-fused + staged `--mod` targets).
+    pub clot_paths: Vec<str>
+}
+
+priv fn run_bedrock_print_usage() needs { std.sys.Stdio } {
+    out_line("usage: marrow run --edition <bedrock-server|bedrock-gdk> [options]")
+    out_line("  --edition <name>       target host: bedrock-server (bds) or bedrock-gdk (gdk)")
+    out_line("  --bds <path>           path to bedrock_server.exe / bedrock_server (bedrock-server)")
+    out_line("  --client <path>        path to Minecraft.Windows.exe (bedrock-gdk)")
+    out_line("  --aumid <id>           Store AUMID (default: Microsoft.MinecraftUWP_8wekyb3d8bbwe!Game)")
+    out_line("  --attach-running       attach to an already running Minecraft.Windows.exe")
+    out_line("  --attach-pid <pid>     attach to a specific Minecraft.Windows.exe PID")
+    out_line("  --mod <dir>            mod directory to auto-fuse for Bedrock (repeatable)")
+    out_line("  --clot <path>          pre-fused .clot pack to mount (repeatable)")
+    out_line("  --mc <ver>             Bedrock version tag for --mod fuse (default: bedrock:26.71)")
+    out_line("  --game-dir <dir>       BDS server dir or GDK isolated instance dir")
+    out_line("  --world-dir <dir>      BDS world save dir (default: <game-dir>/worlds/Bedrock level)")
+    out_line("  --vanilla-rp <dir>     Bedrock vanilla resource pack dir")
+    out_line("  --sigs <path>          bedrock_sigs.toml path (default: host/bedrock/bedrock_sigs.toml)")
+    out_line("  --runtime <path>       marrow runtime shared lib (default: packages/runtime/build/...)")
+    out_line("  --host-dir <dir>       Bedrock native host build dir (default: host/bedrock/build)")
+    out_line("  --agent-port <u16>     loopback Agent HTTP port (0 = ephemeral)")
+    out_line("  --connect <host:port>  auto-connect server address on GDK launch")
+    out_line("  --hidden               launch GDK window hidden for autonomous driving/screenshots")
+    out_line("  --wait                 wait for GDK process exit after injection")
+    out_line("  --dry-run              resolve launch plan without spawning")
+    out_line("  --json                 emit machine-readable JSON output")
+    out_line("  -h, --help             show this help message")
+}
+
+priv fn run_parse_driver(raw: str) -> Option<launcher.EditionDriverKind> {
+    if raw == "bedrock-server" || raw == "bds" || raw == "bedrock" {
+        .Some(launcher.EditionDriverKind.BedrockServer)
+    } else if raw == "bedrock-gdk" || raw == "gdk" || raw == "bedrock-client" {
+        .Some(launcher.EditionDriverKind.BedrockGdk)
+    } else {
+        .None
+    }
+}
+
+priv fn run_path_basename(p: str) -> str {
+    let end: u64 = p.len()
+    while end > 0u64 && (p.byte(end - 1u64) == '/' || p.byte(end - 1u64) == '\\') {
+        end -= 1u64
+    }
+    let start: u64 = end
+    while start > 0u64 && p.byte(start - 1u64) != '/' && p.byte(start - 1u64) != '\\' {
+        start -= 1u64
+    }
+    if start < end {
+        p[start..end].clone()
+    } else {
+        "mod"
+    }
+}
+
+priv fn run_path_parent(p: str) -> str {
+    let end: u64 = p.len()
+    while end > 0u64 && (p.byte(end - 1u64) == '/' || p.byte(end - 1u64) == '\\') {
+        end -= 1u64
+    }
+    while end > 0u64 && p.byte(end - 1u64) != '/' && p.byte(end - 1u64) != '\\' {
+        end -= 1u64
+    }
+    while end > 1u64 && (p.byte(end - 1u64) == '/' || p.byte(end - 1u64) == '\\') {
+        if end == 3u64 && p.byte(1u64) == ':' {
+            break
+        }
+        end -= 1u64
+    }
+    if end > 0u64 {
+        p[0u64..end].clone()
+    } else {
+        "."
+    }
+}
+
+/// Parses and validates `marrow run` CLI arguments (`args[0]` is `"run"`).
+pub fn parse_run_bedrock_args(args: Vec<str>) -> Result<RunBedrockOptions, str> {
+    let has_edition: bool = false
+    let driver: launcher.EditionDriverKind = launcher.EditionDriverKind.BedrockServer
+    let bds_exe: str = ""
+    let client_exe: str = ""
+    let aumid: str = BEDROCK_DEFAULT_AUMID
+    let attach_running: bool = false
+    let attach_pid: u32 = 0u32
+    let mod_dirs: Vec<str> = Vec.new<str>()
+    let clot_paths: Vec<str> = Vec.new<str>()
+    let mc_version: str = BEDROCK_DEFAULT_MC_VERSION
+    let game_dir: str = ""
+    let world_dir: str = ""
+    let vanilla_rp_dir: str = ""
+    let sigs_path: str = "host/bedrock/bedrock_sigs.toml"
+    let runtime_lib: str = ""
+    let host_dir: str = "host/bedrock/build"
+    let agent_port: u32 = 0u32
+    let connect_addr: str = ""
+    let hidden: bool = false
+    let wait_for_exit: bool = false
+    let dry_run: bool = false
+    let as_json: bool = false
+
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "-h" || a == "--help" {
+            return .Ok(RunBedrockOptions {
+                driver: launcher.EditionDriverKind.BedrockServer,
+                bds_exe: "",
+                client_exe: "",
+                aumid: BEDROCK_DEFAULT_AUMID,
+                attach_running: false,
+                attach_pid: 0u32,
+                mod_dirs: Vec.new<str>(),
+                clot_paths: Vec.new<str>(),
+                mc_version: BEDROCK_DEFAULT_MC_VERSION,
+                game_dir: "",
+                world_dir: "",
+                vanilla_rp_dir: "",
+                sigs_path: "",
+                runtime_lib: "",
+                host_dir: "",
+                agent_port: 0u32,
+                connect_addr: "",
+                hidden: false,
+                wait_for_exit: false,
+                dry_run: false,
+                as_json: false,
+                show_help: true,
+            })
+        } else if a == "--edition" {
+            if i + 1u64 >= args.len() {
+                return .Err("missing value for --edition (expected bedrock-server or bedrock-gdk)")
+            }
+            i += 1u64
+            match run_parse_driver(args[i]) {
+                .Some(d) => {
+                    driver = d
+                    has_edition = true
+                },
+                .None => return .Err("unknown --edition '${args[i]}' (expected bedrock-server or bedrock-gdk)"),
+            }
+        } else if a == "--bds" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --bds") }
+            i += 1u64
+            bds_exe = args[i].clone()
+        } else if a == "--client" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --client") }
+            i += 1u64
+            client_exe = args[i].clone()
+        } else if a == "--aumid" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --aumid") }
+            i += 1u64
+            aumid = args[i].clone()
+        } else if a == "--attach-running" {
+            attach_running = true
+        } else if a == "--attach-pid" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --attach-pid") }
+            i += 1u64
+            match parse_u64_dec_opt(args[i]) {
+                .Some(v) => {
+                    if v == 0u64 || v > 0xFFFF_FFFFu64 {
+                        return .Err("invalid --attach-pid '${args[i]}'")
+                    }
+                    attach_pid = v.to_u32()
+                },
+                .None => return .Err("invalid --attach-pid '${args[i]}'"),
+            }
+        } else if a == "--mod" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --mod") }
+            i += 1u64
+            mod_dirs.push(args[i].clone())
+        } else if a == "--clot" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --clot") }
+            i += 1u64
+            clot_paths.push(args[i].clone())
+        } else if a == "--mc" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --mc") }
+            i += 1u64
+            mc_version = args[i].clone()
+        } else if a == "--game-dir" || a == "--instance-dir" {
+            if i + 1u64 >= args.len() { return .Err("missing value for ${a}") }
+            i += 1u64
+            game_dir = args[i].clone()
+        } else if a == "--world-dir" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --world-dir") }
+            i += 1u64
+            world_dir = args[i].clone()
+        } else if a == "--vanilla-rp" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --vanilla-rp") }
+            i += 1u64
+            vanilla_rp_dir = args[i].clone()
+        } else if a == "--sigs" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --sigs") }
+            i += 1u64
+            sigs_path = args[i].clone()
+        } else if a == "--runtime" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --runtime") }
+            i += 1u64
+            runtime_lib = args[i].clone()
+        } else if a == "--host-dir" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --host-dir") }
+            i += 1u64
+            host_dir = args[i].clone()
+        } else if a == "--agent-port" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --agent-port") }
+            i += 1u64
+            match parse_u64_dec_opt(args[i]) {
+                .Some(v) => {
+                    if v > 65535u64 {
+                        return .Err("invalid --agent-port '${args[i]}' (expected 0..65535)")
+                    }
+                    agent_port = v.to_u32()
+                },
+                .None => return .Err("invalid --agent-port '${args[i]}'"),
+            }
+        } else if a == "--connect" {
+            if i + 1u64 >= args.len() { return .Err("missing value for --connect") }
+            i += 1u64
+            connect_addr = args[i].clone()
+        } else if a == "--hidden" {
+            hidden = true
+        } else if a == "--wait" {
+            wait_for_exit = true
+        } else if a == "--dry-run" {
+            dry_run = true
+        } else if a == "--json" {
+            as_json = true
+        } else {
+            return .Err("unknown argument '${a}' (run `marrow run --help`)")
+        }
+        i += 1u64
+    }
+
+    if !has_edition {
+        return .Err("missing required --edition <bedrock-server|bedrock-gdk> (run `marrow run --help`)")
+    }
+    if driver is .BedrockServer && bds_exe.len() == 0u64 {
+        return .Err("bedrock-server requires --bds <path/to/bedrock_server>")
+    }
+    if bds_exe.len() > 0u64 && !is_safe_launch_path(bds_exe) {
+        return .Err("unsafe --bds path '${bds_exe}'")
+    }
+    if client_exe.len() > 0u64 && !is_safe_launch_path(client_exe) {
+        return .Err("unsafe --client path '${client_exe}'")
+    }
+    if game_dir.len() > 0u64 && !is_safe_launch_path(game_dir) {
+        return .Err("unsafe --game-dir path '${game_dir}'")
+    }
+    if world_dir.len() > 0u64 && !is_safe_launch_path(world_dir) {
+        return .Err("unsafe --world-dir path '${world_dir}'")
+    }
+    if vanilla_rp_dir.len() > 0u64 && !is_safe_launch_path(vanilla_rp_dir) {
+        return .Err("unsafe --vanilla-rp path '${vanilla_rp_dir}'")
+    }
+    if !is_safe_launch_path(sigs_path) {
+        return .Err("unsafe --sigs path '${sigs_path}'")
+    }
+    if runtime_lib.len() > 0u64 && !is_safe_launch_path(runtime_lib) {
+        return .Err("unsafe --runtime path '${runtime_lib}'")
+    }
+    if !is_safe_launch_path(host_dir) {
+        return .Err("unsafe --host-dir path '${host_dir}'")
+    }
+    let mi: u64 = 0u64
+    while mi < mod_dirs.len() {
+        if !is_safe_launch_path(mod_dirs[mi]) {
+            return .Err("unsafe --mod path '${mod_dirs[mi]}'")
+        }
+        mi += 1u64
+    }
+    let ci: u64 = 0u64
+    while ci < clot_paths.len() {
+        if !is_safe_launch_path(clot_paths[ci]) {
+            return .Err("unsafe --clot path '${clot_paths[ci]}'")
+        }
+        ci += 1u64
+    }
+
+    .Ok(RunBedrockOptions {
+        driver: driver,
+        bds_exe: move bds_exe,
+        client_exe: move client_exe,
+        aumid: move aumid,
+        attach_running: attach_running,
+        attach_pid: attach_pid,
+        mod_dirs: move mod_dirs,
+        clot_paths: move clot_paths,
+        mc_version: move mc_version,
+        game_dir: move game_dir,
+        world_dir: move world_dir,
+        vanilla_rp_dir: move vanilla_rp_dir,
+        sigs_path: move sigs_path,
+        runtime_lib: move runtime_lib,
+        host_dir: move host_dir,
+        agent_port: agent_port,
+        connect_addr: move connect_addr,
+        hidden: hidden,
+        wait_for_exit: wait_for_exit,
+        dry_run: dry_run,
+        as_json: as_json,
+        show_help: false,
+    })
+}
+
+/// Builds the deterministic native process launch plan for `marrow run`.
+pub fn build_bedrock_run_plan(
+    opts: RunBedrockOptions,
+    os: launcher.OsKind,
+    p_env: launcher.PrismEnv,
+    resolved_clots: Vec<str>,
+) -> Result<RunBedrockPlan, str> {
+    let rt_name: str = match os {
+        .Windows => "marrow.dll",
+        .Macos => "libmarrow.dylib",
+        .Linux => "libmarrow.so",
+    }
+    let rt_lib: str = if opts.runtime_lib.len() > 0u64 {
+        opts.runtime_lib.clone()
+    } else {
+        lp_join_os("packages/runtime/build", rt_name, os)
+    }
+    let host_art: str = launcher.bedrock_host_artifact_name(opts.driver, os)
+    let host_lib: str = lp_join_os(opts.host_dir, host_art, os)
+
+    let clots: Vec<str> = Vec.new<str>()
+    let ci: u64 = 0u64
+    while ci < resolved_clots.len() {
+        clots.push(resolved_clots[ci].clone())
+        ci += 1u64
+    }
+
+    if opts.driver is .BedrockGdk {
+        if !(os is .Windows) {
+            return .Err("bedrock-gdk client is only supported on Windows")
+        }
+        let inst_dir: str = if opts.game_dir.len() > 0u64 {
+            opts.game_dir.clone()
+        } else {
+            let root: str = launcher.bedrock_default_data_root(os, p_env)
+            if root.len() > 0u64 {
+                lp_join_os(root, "marrow-instances/default", os)
+            } else {
+                lp_join_os(opts.host_dir, "gdk-instance", os)
+            }
+        }
+        let prog: str = lp_join_os(opts.host_dir, "marrow_gdk_launcher.exe", os)
+        let argv: Vec<str> = Vec.new<str>()
+        if opts.client_exe.len() > 0u64 {
+            argv.push("--client")
+            argv.push(opts.client_exe.clone())
+        } else if opts.attach_pid > 0u32 {
+            argv.push("--attach-pid")
+            argv.push("${opts.attach_pid}")
+        } else if opts.attach_running {
+            argv.push("--attach-running")
+        } else {
+            argv.push("--aumid")
+            argv.push(opts.aumid.clone())
+        }
+        argv.push("--host-dll")
+        argv.push(host_lib.clone())
+        argv.push("--runtime")
+        argv.push(rt_lib.clone())
+        argv.push("--instance-dir")
+        argv.push(inst_dir.clone())
+        argv.push("--sigs")
+        argv.push(opts.sigs_path.clone())
+        if opts.vanilla_rp_dir.len() > 0u64 {
+            argv.push("--vanilla-rp")
+            argv.push(opts.vanilla_rp_dir.clone())
+        }
+        if opts.agent_port > 0u32 {
+            argv.push("--agent-port")
+            argv.push("${opts.agent_port}")
+        }
+        if opts.connect_addr.len() > 0u64 {
+            argv.push("--connect")
+            argv.push(opts.connect_addr.clone())
+        }
+        if opts.hidden {
+            argv.push("--hidden")
+        }
+        let k: u64 = 0u64
+        while k < clots.len() {
+            argv.push("--clot")
+            argv.push(clots[k].clone())
+            k += 1u64
+        }
+        if opts.wait_for_exit {
+            argv.push("--wait")
+        }
+        if opts.dry_run {
+            argv.push("--dry-run")
+        }
+        return .Ok(RunBedrockPlan {
+            edition: "bedrock-gdk",
+            program: move prog,
+            argv: move argv,
+            cwd: "",
+            game_dir: move inst_dir,
+            world_dir: "",
+            host_lib: move host_lib,
+            runtime_lib: move rt_lib,
+            sigs_path: opts.sigs_path.clone(),
+            clot_paths: move clots,
+        })
+    }
+
+    // Bedrock Dedicated Server (Windows launcher or Linux LD_PRELOAD).
+    let gd: str = if opts.game_dir.len() > 0u64 {
+        opts.game_dir.clone()
+    } else {
+        run_path_parent(opts.bds_exe)
+    }
+    let wd: str = if opts.world_dir.len() > 0u64 {
+        opts.world_dir.clone()
+    } else {
+        lp_join_os(gd, "worlds/Bedrock level", os)
+    }
+
+    if os is .Windows {
+        let prog: str = lp_join_os(opts.host_dir, "marrow_bds_launcher.exe", os)
+        let argv: Vec<str> = Vec.new<str>()
+        argv.push("--bds")
+        argv.push(opts.bds_exe.clone())
+        argv.push("--host-dll")
+        argv.push(host_lib.clone())
+        argv.push("--runtime")
+        argv.push(rt_lib.clone())
+        argv.push("--game-dir")
+        argv.push(gd.clone())
+        argv.push("--world-dir")
+        argv.push(wd.clone())
+        argv.push("--sigs")
+        argv.push(opts.sigs_path.clone())
+        if opts.agent_port > 0u32 {
+            argv.push("--agent-port")
+            argv.push("${opts.agent_port}")
+        }
+        let k: u64 = 0u64
+        while k < clots.len() {
+            argv.push("--clot")
+            argv.push(clots[k].clone())
+            k += 1u64
+        }
+        if opts.dry_run {
+            argv.push("--dry-run")
+        }
+        .Ok(RunBedrockPlan {
+            edition: "bedrock-server",
+            program: move prog,
+            argv: move argv,
+            cwd: "",
+            game_dir: move gd,
+            world_dir: move wd,
+            host_lib: move host_lib,
+            runtime_lib: move rt_lib,
+            sigs_path: opts.sigs_path.clone(),
+            clot_paths: move clots,
+        })
+    } else {
+        let joined_clots: std.bytes.Bytes = std.bytes.Bytes.new()
+        let k: u64 = 0u64
+        while k < clots.len() {
+            if k > 0u64 { joined_clots.push_byte(';') }
+            joined_clots.push_str(clots[k])
+            k += 1u64
+        }
+        let argv: Vec<str> = Vec.new<str>()
+        argv.push("LD_LIBRARY_PATH=.")
+        argv.push("LD_PRELOAD=${host_lib}")
+        argv.push("MARROW_BDS_AUTOSTART=1")
+        argv.push("MARROW_RUNTIME_DLL=${rt_lib}")
+        argv.push("MARROW_GAME_DIR=${gd}")
+        argv.push("MARROW_WORLD_DIR=${wd}")
+        argv.push("MARROW_SIGS_TOML=${opts.sigs_path}")
+        if opts.agent_port > 0u32 {
+            argv.push("MARROW_AGENT_PORT=${opts.agent_port}")
+        }
+        if clots.len() > 0u64 {
+            argv.push("MARROW_CLOT_PATHS=${bytes_to_str_lossy(joined_clots)}")
+        }
+        argv.push(opts.bds_exe.clone())
+        .Ok(RunBedrockPlan {
+            edition: "bedrock-server",
+            program: "/usr/bin/env",
+            argv: move argv,
+            cwd: gd.clone(),
+            game_dir: move gd,
+            world_dir: move wd,
+            host_lib: move host_lib,
+            runtime_lib: move rt_lib,
+            sigs_path: opts.sigs_path.clone(),
+            clot_paths: move clots,
+        })
+    }
+}
+
+priv fn format_run_bedrock_plan_json(plan: RunBedrockPlan, dry_run: bool) -> str {
+    let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    jb.push_str("{\"ok\":true,\"dry_run\":")
+    jb.push_str(if dry_run { "true" } else { "false" })
+    jb.push_str(",\"edition\":")
+    json_push_str(mut jb, plan.edition)
+    jb.push_str(",\"program\":")
+    json_push_str(mut jb, plan.program)
+    jb.push_str(",\"argv\":[")
+    let i: u64 = 0u64
+    while i < plan.argv.len() {
+        if i > 0u64 { jb.push_byte(',') }
+        json_push_str(mut jb, plan.argv[i])
+        i += 1u64
+    }
+    jb.push_str("],\"game_dir\":")
+    json_push_str(mut jb, plan.game_dir)
+    jb.push_str(",\"world_dir\":")
+    json_push_str(mut jb, plan.world_dir)
+    jb.push_str(",\"host_lib\":")
+    json_push_str(mut jb, plan.host_lib)
+    jb.push_str(",\"runtime_lib\":")
+    json_push_str(mut jb, plan.runtime_lib)
+    jb.push_str(",\"sigs_path\":")
+    json_push_str(mut jb, plan.sigs_path)
+    jb.push_str(",\"clot_paths\":[")
+    let ci: u64 = 0u64
+    while ci < plan.clot_paths.len() {
+        if ci > 0u64 { jb.push_byte(',') }
+        json_push_str(mut jb, plan.clot_paths[ci])
+        ci += 1u64
+    }
+    jb.push_str("]}")
+    bytes_to_str_lossy(jb)
+}
+
+priv fn cmd_run(args: Vec<str>) -> u8 needs {
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Clock,
+    std.sys.Process,
+    std.tasks.Tasks,
+    sys.SysC,
+} {
+    let want_json: bool = has_flag(args, "--json")
+    let opts: RunBedrockOptions = match parse_run_bedrock_args(args) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            cli_err_out(want_json, error)
+            return 2u8
+        },
+    }
+    if opts.show_help {
+        run_bedrock_print_usage()
+        return 0u8
+    }
+
+    let os: launcher.OsKind = host_os()
+    let p_env: launcher.PrismEnv = launcher.PrismEnv {
+        appdata: std.sys.Env.var("APPDATA") ?? "",
+        home: std.sys.Env.var("USERPROFILE") ?? (std.sys.Env.var("HOME") ?? ""),
+        xdg_data_home: std.sys.Env.var("XDG_DATA_HOME") ?? "",
+    }
+
+    let resolved_clots: Vec<str> = Vec.new<str>()
+    let ci: u64 = 0u64
+    while ci < opts.clot_paths.len() {
+        resolved_clots.push(resolve_abs_path(opts.clot_paths[ci]))
+        ci += 1u64
+    }
+
+    let staged_dir: str = resolve_abs_path(pjoin_os(opts.host_dir, "staged_clots"))
+    let mi: u64 = 0u64
+    while mi < opts.mod_dirs.len() {
+        let mod_abs: str = resolve_abs_path(opts.mod_dirs[mi])
+        let mod_name: str = run_path_basename(mod_abs)
+        let out_clot: str = pjoin_os(staged_dir, "${mod_name}.bedrock.clot")
+        if !opts.dry_run {
+            let _ = fs_mkdir_all(staged_dir)
+            if !opts.as_json {
+                out_line("marrow run: fusing '${mod_name}' for ${opts.mc_version} -> ${out_clot}")
+            }
+            let fargs: Vec<str> = [
+                "fuse",
+                mod_abs,
+                "-o",
+                out_clot.clone(),
+                "--compile",
+                "--mc",
+                opts.mc_version.clone(),
+                "--allow-java-mods",
+                "--sdk",
+                ".",
+            ]
+            let frc: u8 = cmd_fuse_with_tasks(fargs)
+            if frc != 0u8 {
+                cli_err_out(opts.as_json, "failed to fuse --mod '${opts.mod_dirs[mi]}' for ${opts.mc_version}")
+                return frc
+            }
+        }
+        resolved_clots.push(move out_clot)
+        mi += 1u64
+    }
+
+    let norm_opts: RunBedrockOptions = RunBedrockOptions {
+        driver: opts.driver,
+        bds_exe: if opts.bds_exe.len() > 0u64 { resolve_abs_path(opts.bds_exe) } else { "" },
+        client_exe: if opts.client_exe.len() > 0u64 { resolve_abs_path(opts.client_exe) } else { "" },
+        aumid: opts.aumid.clone(),
+        attach_running: opts.attach_running,
+        attach_pid: opts.attach_pid,
+        mod_dirs: opts.mod_dirs.clone(),
+        clot_paths: opts.clot_paths.clone(),
+        mc_version: opts.mc_version.clone(),
+        game_dir: if opts.game_dir.len() > 0u64 { resolve_abs_path(opts.game_dir) } else { "" },
+        world_dir: if opts.world_dir.len() > 0u64 { resolve_abs_path(opts.world_dir) } else { "" },
+        vanilla_rp_dir: if opts.vanilla_rp_dir.len() > 0u64 { resolve_abs_path(opts.vanilla_rp_dir) } else { "" },
+        sigs_path: resolve_abs_path(opts.sigs_path),
+        runtime_lib: if opts.runtime_lib.len() > 0u64 {
+            resolve_abs_path(opts.runtime_lib)
+        } else {
+            resolve_abs_path(pjoin_os("packages/runtime/build", runtime_lib_name()))
+        },
+        host_dir: resolve_abs_path(opts.host_dir),
+        agent_port: opts.agent_port,
+        connect_addr: opts.connect_addr.clone(),
+        hidden: opts.hidden,
+        wait_for_exit: opts.wait_for_exit,
+        dry_run: opts.dry_run,
+        as_json: opts.as_json,
+        show_help: false,
+    }
+
+    let plan: RunBedrockPlan = match build_bedrock_run_plan(norm_opts, os, p_env, resolved_clots) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            cli_err_out(opts.as_json, error)
+            return 2u8
+        },
+    }
+
+    if opts.dry_run {
+        if opts.as_json {
+            out_line(format_run_bedrock_plan_json(plan, true))
+        } else {
+            out_line("edition:     ${plan.edition}")
+            out_line("program:     ${plan.program}")
+            out_line("game_dir:    ${plan.game_dir}")
+            if plan.world_dir.len() > 0u64 {
+                out_line("world_dir:   ${plan.world_dir}")
+            }
+            out_line("host_lib:    ${plan.host_lib}")
+            out_line("runtime_lib: ${plan.runtime_lib}")
+            out_line("sigs_path:   ${plan.sigs_path}")
+            out_line("clots:       ${plan.clot_paths.len()}")
+        }
+        return 0u8
+    }
+
+    if !fs_exists(plan.host_lib) {
+        cli_err_out(opts.as_json, "Bedrock host library not found at ${plan.host_lib} (run `marrow build-host --edition bedrock`)")
+        return 1u8
+    }
+    if !fs_exists(plan.runtime_lib) {
+        cli_err_out(opts.as_json, "Marrow runtime library not found at ${plan.runtime_lib}")
+        return 1u8
+    }
+    if !fs_exists(plan.program) {
+        cli_err_out(opts.as_json, "Bedrock launcher not found at ${plan.program} (run `marrow build-host --edition bedrock`)")
+        return 1u8
+    }
+    if opts.driver is .BedrockGdk && plan.game_dir.len() > 0u64 {
+        let _ = fs_mkdir_all(plan.game_dir)
+    }
+
+    if !opts.as_json {
+        out_line("marrow run [${plan.edition}]: drive state -> `marrow drive state --game-dir \"${plan.game_dir}\"`")
+        if opts.driver is .BedrockGdk {
+            out_line("marrow run [${plan.edition}]: capture PNG -> `marrow drive shot -o out.png --game-dir \"${plan.game_dir}\"`")
+        }
+    }
+    run_cmd_inherit(plan.program, plan.argv, plan.cwd)
+}
+
+test "cmd_run_bedrock_arg_parsing_and_dry_run_plan" {
+    assert parse_run_bedrock_args(["run", "-h"]) is .Ok
+    assert parse_run_bedrock_args(["run", "--help"]) is .Ok
+    assert parse_run_bedrock_args(["run"]) is .Err
+    assert parse_run_bedrock_args(["run", "--edition", "bogus"]) is .Err
+    assert parse_run_bedrock_args(["run", "--edition", "bedrock-server"]) is .Err
+    assert parse_run_bedrock_args(["run", "--edition", "bedrock-server", "--bds", "../evil.exe"]) is .Err
+    assert parse_run_bedrock_args(["run", "--edition", "bedrock-gdk", "--agent-port", "70000"]) is .Err
+    assert parse_run_bedrock_args(["run", "--edition", "bedrock-gdk", "--attach-pid", "0"]) is .Err
+
+    let win_env: launcher.PrismEnv = launcher.PrismEnv {
+        appdata: "C:\\MarrowTest\\AppData\\Roaming",
+        home: "C:\\MarrowTest",
+        xdg_data_home: "",
+    }
+
+    // 1. Windows BDS plan.
+    let bds_opts: RunBedrockOptions = match parse_run_bedrock_args([
+        "run",
+        "--edition", "bedrock-server",
+        "--bds", "C:\\bds\\bedrock_server.exe",
+        "--clot", "C:\\clots\\grapple.bedrock.clot",
+        "--agent-port", "19555",
+        "--dry-run",
+    ]) {
+        .Ok { value } => move value,
+        .Err { .. } => { assert false; return },
+    }
+    let bds_plan: RunBedrockPlan = match build_bedrock_run_plan(
+        bds_opts,
+        launcher.OsKind.Windows,
+        win_env,
+        ["C:\\clots\\grapple.bedrock.clot"],
+    ) {
+        .Ok { value } => move value,
+        .Err { .. } => { assert false; return },
+    }
+    assert bds_plan.edition == "bedrock-server"
+    assert bds_plan.program.ends_with("marrow_bds_launcher.exe")
+    assert bds_plan.game_dir == "C:\\bds"
+    assert bds_plan.world_dir == "C:\\bds\\worlds\\Bedrock level"
+    assert bds_plan.argv.contains("--bds") && bds_plan.argv.contains("--agent-port") && bds_plan.argv.contains("--dry-run")
+
+    // 2. Linux BDS LD_PRELOAD plan.
+    let lin_opts: RunBedrockOptions = match parse_run_bedrock_args([
+        "run",
+        "--edition", "bds",
+        "--bds", "/opt/bds/bedrock_server",
+        "--dry-run",
+    ]) {
+        .Ok { value } => move value,
+        .Err { .. } => { assert false; return },
+    }
+    let lin_plan: RunBedrockPlan = match build_bedrock_run_plan(
+        lin_opts,
+        launcher.OsKind.Linux,
+        launcher.PrismEnv { appdata: "", home: "/home/test", xdg_data_home: "" },
+        ["/opt/clots/grapple.bedrock.clot"],
+    ) {
+        .Ok { value } => move value,
+        .Err { .. } => { assert false; return },
+    }
+    assert lin_plan.program == "/usr/bin/env"
+    assert lin_plan.argv.contains("MARROW_BDS_AUTOSTART=1")
+    assert lin_plan.argv.contains("MARROW_CLOT_PATHS=/opt/clots/grapple.bedrock.clot")
+
+    // 3. Windows GDK hidden + connect plan (and Linux rejection).
+    let gdk_opts: RunBedrockOptions = match parse_run_bedrock_args([
+        "run",
+        "--edition", "bedrock-gdk",
+        "--hidden",
+        "--connect", "127.0.0.1:19142",
+        "--dry-run",
+        "--json",
+    ]) {
+        .Ok { value } => move value,
+        .Err { .. } => { assert false; return },
+    }
+    assert build_bedrock_run_plan(
+        RunBedrockOptions {
+            driver: gdk_opts.driver,
+            bds_exe: gdk_opts.bds_exe.clone(),
+            client_exe: gdk_opts.client_exe.clone(),
+            aumid: gdk_opts.aumid.clone(),
+            attach_running: gdk_opts.attach_running,
+            attach_pid: gdk_opts.attach_pid,
+            mod_dirs: Vec.new<str>(),
+            clot_paths: Vec.new<str>(),
+            mc_version: gdk_opts.mc_version.clone(),
+            game_dir: gdk_opts.game_dir.clone(),
+            world_dir: gdk_opts.world_dir.clone(),
+            vanilla_rp_dir: gdk_opts.vanilla_rp_dir.clone(),
+            sigs_path: gdk_opts.sigs_path.clone(),
+            runtime_lib: gdk_opts.runtime_lib.clone(),
+            host_dir: gdk_opts.host_dir.clone(),
+            agent_port: gdk_opts.agent_port,
+            connect_addr: gdk_opts.connect_addr.clone(),
+            hidden: gdk_opts.hidden,
+            wait_for_exit: gdk_opts.wait_for_exit,
+            dry_run: gdk_opts.dry_run,
+            as_json: gdk_opts.as_json,
+            show_help: false,
+        },
+        launcher.OsKind.Linux,
+        win_env,
+        Vec.new<str>(),
+    ) is .Err
+
+    let gdk_plan: RunBedrockPlan = match build_bedrock_run_plan(
+        gdk_opts,
+        launcher.OsKind.Windows,
+        win_env,
+        ["C:\\clots\\vitals.bedrock.clot"],
+    ) {
+        .Ok { value } => move value,
+        .Err { .. } => { assert false; return },
+    }
+    assert gdk_plan.edition == "bedrock-gdk"
+    assert gdk_plan.program.ends_with("marrow_gdk_launcher.exe")
+    assert gdk_plan.argv.contains("--aumid")
+    assert gdk_plan.argv.contains("--hidden")
+    assert gdk_plan.argv.contains("--connect")
+    assert gdk_plan.argv.contains("127.0.0.1:19142")
+    let js: str = format_run_bedrock_plan_json(gdk_plan, true)
+    assert is_valid_json_text(js)
+    assert js.contains("\"edition\":\"bedrock-gdk\"")
+    assert js.contains("\"dry_run\":true")
+}

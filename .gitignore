@@ -2,6 +2,7 @@
 .toolchain/
 .gradle/
 **/build/
+host/bedrock/build*/
 **/.gradle/
 dist/
 mod/libs/

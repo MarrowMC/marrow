@@ -12,26 +12,35 @@ pub struct AbiGenOutputs {
     pub blood_src: str
     /// Generated Java 25 `HostAbi` source (`wire.emit_java_host_abi`).
     pub java_src: str
+    /// Generated C11/C++20 `marrow_abi.h` header (`wire.emit_c_abi_header`).
+    pub c_src: str
     /// Generated manifest hook helper source (`wire.emit_manifest_hooks`).
     pub manifest_src: str
 }
 
-/// Validates the canonical `wire` ABI schema and generates Blood, Java 25, and manifest sources.
+/// Validates the canonical `wire` ABI schema and generates Blood, Java 25, C11/C++20, and manifest sources.
 pub fn generate_abi_outputs() -> Result<AbiGenOutputs, str> {
     let schema: wire.AbiSchema = wire.canonical_abi_schema()
     let hash: u64 = match wire.validate_abi_schema(schema) {
         .Ok { value } => value,
         .Err { error } => return .Err("canonical ABI schema validation failed: ${error}"),
     }
+    let bridge: wire.HostBridgeSchema = wire.canonical_host_bridge_schema()
+    match wire.validate_host_bridge_schema(bridge) {
+        .Ok { .. } => (),
+        .Err { error } => return .Err("canonical host bridge schema validation failed: ${error}"),
+    }
     let ver: u16 = schema.abi_version
     let blood_src: str = wire.emit_blood_abi(schema)
     let java_src: str = wire.emit_java_host_abi(schema)
+    let c_src: str = wire.emit_c_abi_header(schema, bridge)
     let manifest_src: str = wire.emit_manifest_hooks(schema)
     .Ok(AbiGenOutputs {
         abi_version: ver
         schema_hash: hash
         blood_src: move blood_src
         java_src: move java_src
+        c_src: move c_src
         manifest_src: move manifest_src
     })
 }
@@ -98,12 +107,13 @@ priv fn abi_apply_target(
 }
 
 priv fn print_abi_gen_usage() needs { std.sys.Stdio } {
-    out_line("usage: marrow abi-gen [--out-blood <path>] [--out-java <path>] [--out-manifest <path>] [--out-sdk-opcodes <path>] [--check] [--json]")
+    out_line("usage: marrow abi-gen [--out-blood <path>] [--out-java <path>] [--out-c <path>] [--out-manifest <path>] [--out-sdk-opcodes <path>] [--check] [--json]")
 }
 
 priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let out_blood: str = ""
     let out_java: str = ""
+    let out_c: str = ""
     let out_manifest: str = ""
     let out_sdk_opcodes: str = ""
     let check_only: bool = false
@@ -121,6 +131,9 @@ priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         } else if a == "--out-java" && i + 1u64 < args.len() {
             i += 1u64
             out_java = args[i].clone()
+        } else if a == "--out-c" && i + 1u64 < args.len() {
+            i += 1u64
+            out_c = args[i].clone()
         } else if a == "--out-manifest" && i + 1u64 < args.len() {
             i += 1u64
             out_manifest = args[i].clone()
@@ -141,6 +154,7 @@ priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 
     if (out_blood.len() > 0u64 && !is_safe_cli_file_path(out_blood))
         || (out_java.len() > 0u64 && !is_safe_cli_file_path(out_java))
+        || (out_c.len() > 0u64 && !is_safe_cli_file_path(out_c))
         || (out_manifest.len() > 0u64 && !is_safe_cli_file_path(out_manifest))
         || (out_sdk_opcodes.len() > 0u64 && !is_safe_cli_file_path(out_sdk_opcodes))
     {
@@ -163,12 +177,13 @@ priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         return 1u8
     }
     let sdk_opcodes_src: str = wire.emit_sdk_opcodes(sdk_schema)
-    let has_any_out: bool = out_blood.len() > 0u64 || out_java.len() > 0u64 || out_manifest.len() > 0u64 || out_sdk_opcodes.len() > 0u64
+    let has_any_out: bool = out_blood.len() > 0u64 || out_java.len() > 0u64 || out_c.len() > 0u64 || out_manifest.len() > 0u64 || out_sdk_opcodes.len() > 0u64
     let drifted: bool = false
     let failed: bool = false
 
     abi_apply_target("blood", out_blood, gen.blood_src, check_only, as_json, mut drifted, mut failed)
     abi_apply_target("java", out_java, gen.java_src, check_only, as_json, mut drifted, mut failed)
+    abi_apply_target("c", out_c, gen.c_src, check_only, as_json, mut drifted, mut failed)
     abi_apply_target("manifest", out_manifest, gen.manifest_src, check_only, as_json, mut drifted, mut failed)
     abi_apply_target("sdk-opcodes", out_sdk_opcodes, sdk_opcodes_src, check_only, as_json, mut drifted, mut failed)
 
@@ -189,12 +204,14 @@ priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         jb.push_u64(gen.blood_src.len())
         jb.push_str(",\"java_bytes\":")
         jb.push_u64(gen.java_src.len())
+        jb.push_str(",\"c_bytes\":")
+        jb.push_u64(gen.c_src.len())
         jb.push_str(",\"manifest_bytes\":")
         jb.push_u64(gen.manifest_src.len())
         jb.push_byte('}')
         out_line(bytes_to_str_lossy(jb))
     } else if !has_any_out {
-        out_line("abi-gen: schema v${gen.abi_version} valid, hash ${hash_hex} (blood ${gen.blood_src.len()} B, java ${gen.java_src.len()} B, manifest ${gen.manifest_src.len()} B)")
+        out_line("abi-gen: schema v${gen.abi_version} valid, hash ${hash_hex} (blood ${gen.blood_src.len()} B, java ${gen.java_src.len()} B, c ${gen.c_src.len()} B, manifest ${gen.manifest_src.len()} B)")
     } else if ok {
         let verb: str = if check_only { "verified" } else { "done" }
         out_line("abi-gen: ${verb} (schema v${gen.abi_version}, hash ${hash_hex})")
@@ -267,12 +284,13 @@ priv fn find_shell_for_host_script(win: bool) -> str needs { std.sys.Env, std.sy
 }
 
 priv fn print_build_host_usage() needs { std.sys.Stdio } {
-    out_line("usage: marrow build-host [--out-dir <path>] [--root <path>]")
+    out_line("usage: marrow build-host [--edition java|bedrock|all] [--out-dir <path>] [--root <path>]")
 }
 
 priv fn cmd_build_host(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let out_dir: str = ""
     let root: str = "."
+    let edition: str = "java"
 
     let i: u64 = 1u64
     while i < args.len() {
@@ -280,6 +298,9 @@ priv fn cmd_build_host(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, 
         if a == "-h" || a == "--help" {
             print_build_host_usage()
             return 0u8
+        } else if a == "--edition" && i + 1u64 < args.len() {
+            i += 1u64
+            edition = args[i].clone()
         } else if a == "--out-dir" && i + 1u64 < args.len() {
             i += 1u64
             out_dir = args[i].clone()
@@ -294,6 +315,10 @@ priv fn cmd_build_host(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, 
         i += 1u64
     }
 
+    if edition != "java" && edition != "bedrock" && edition != "bedrock-server" && edition != "bedrock-gdk" && edition != "all" {
+        err_line("error: unknown --edition '${edition}' (expected java, bedrock, bedrock-server, bedrock-gdk, or all)")
+        return 2u8
+    }
     if !is_safe_cli_dir_path(root) {
         err_line("error: unsafe --root directory '${root}'")
         return 2u8
@@ -305,18 +330,49 @@ priv fn cmd_build_host(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, 
 
     let win: bool = is_win()
     let ext: str = if win { "ps1" } else { "sh" }
-    let has_core: bool = fs_exists(pjoin(root, "host/src/build-core.${ext}"))
-    let plan: HostBuildPlan = select_host_build_scripts(win, has_core, false, false, true)
+    let want_java: bool = edition == "java" || edition == "all"
+    let want_bedrock: bool = edition == "bedrock" || edition == "bedrock-server" || edition == "bedrock-gdk" || edition == "all"
 
-    if plan.scripts.len() == 0u64 {
-        err_line("error: no host build script found under ${root}/host (expected host/src/build-core.${ext})")
+    let scripts: Vec<str> = Vec.new<str>()
+    let artifacts: Vec<str> = Vec.new<str>()
+    if want_java {
+        let has_core: bool = fs_exists(pjoin(root, "host/src/build-core.${ext}"))
+        let plan: HostBuildPlan = select_host_build_scripts(win, has_core, false, false, true)
+        let si0: u64 = 0u64
+        while si0 < plan.scripts.len() {
+            scripts.push(plan.scripts[si0].clone())
+            si0 += 1u64
+        }
+        let ji0: u64 = 0u64
+        while ji0 < plan.artifact_jars.len() {
+            artifacts.push(plan.artifact_jars[ji0].clone())
+            ji0 += 1u64
+        }
+    }
+    if want_bedrock {
+        let bd_script: str = "host/bedrock/build-bedrock.${ext}"
+        if fs_exists(pjoin(root, bd_script)) {
+            scripts.push(move bd_script)
+            if win {
+                artifacts.push("host/bedrock/build/marrow_bedrock_server.dll")
+                artifacts.push("host/bedrock/build/marrow_bedrock_client.dll")
+                artifacts.push("host/bedrock/build/marrow_bds_launcher.exe")
+                artifacts.push("host/bedrock/build/marrow_gdk_launcher.exe")
+            } else {
+                artifacts.push("host/bedrock/build/libmarrow_bedrock_server.so")
+            }
+        }
+    }
+
+    if scripts.len() == 0u64 {
+        err_line("error: no host build script found under ${root}/host for --edition ${edition}")
         return 1u8
     }
 
     let shell: str = find_shell_for_host_script(win)
     let si: u64 = 0u64
-    while si < plan.scripts.len() {
-        let rel_script: str = plan.scripts[si].clone()
+    while si < scripts.len() {
+        let rel_script: str = scripts[si].clone()
         let full_script: str = pjoin_os(root, rel_script)
         let sargs: Vec<str> = Vec.new<str>()
         if win {
@@ -344,8 +400,8 @@ priv fn cmd_build_host(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, 
         }
         let copied: u64 = 0u64
         let ji: u64 = 0u64
-        while ji < plan.artifact_jars.len() {
-            let src: str = pjoin(root, plan.artifact_jars[ji])
+        while ji < artifacts.len() {
+            let src: str = pjoin(root, artifacts[ji])
             if fs_exists(src) {
                 match fs_read_bytes(src) {
                     .Some(data) => {
@@ -358,7 +414,7 @@ priv fn cmd_build_host(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, 
                         copied += 1u64
                     },
                     .None => {
-                        err_line("error: failed to read built JAR ${src}")
+                        err_line("error: failed to read built host artifact ${src}")
                         return 1u8
                     },
                 }
@@ -366,7 +422,7 @@ priv fn cmd_build_host(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, 
             ji += 1u64
         }
         if copied == 0u64 {
-            err_line("error: no built host JARs were found to copy into ${out_dir}")
+            err_line("error: no built host artifacts were found to copy into ${out_dir}")
             return 1u8
         }
     }
