@@ -323,6 +323,10 @@ public final class Mc264DebugScreen {
                 Mc264ScreenOffset.handleSyncSet(mc, in, inLen, out, outCap);
             case DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT ->
                 Mc264ScreenshotClipboard.handleSyncCall(ad, mc, in, inLen, out, outCap);
+            case DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET ->
+                Mc264ScreenText.handleChatHistoryGet(mc, in, inLen, out, outCap);
+            case DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD ->
+                Mc264ScreenText.handleChatHistoryAdd(mc, in, inLen, out, outCap);
             default -> -1;
         };
     }

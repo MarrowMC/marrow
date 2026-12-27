@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 883 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 885 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(883u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(885u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 44u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -164,7 +164,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 4u32, local_idx: 4u32, name: "OP_ADMIN_BROADCAST", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 4u32, local_idx: 5u32, name: "OP_ADMIN_EXEC_CMD_REQ", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 4u32, local_idx: 6u32, name: "OP_ADMIN_EXEC_CMD_TAKE", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 5u32, name: "Ui", side: .Client, cap_bit: 1u64 << 5u64, op_count: 158u32 })
+    svcs.push(SdkServiceSpec { id: 5u32, name: "Ui", side: .Client, cap_bit: 1u64 << 5u64, op_count: 160u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 1u32, name: "OP_UI_VIEWPORT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 2u32, name: "OP_UI_TOKENS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 3u32, name: "OP_UI_MEASURE_TEXT", wire_rev: 1u32 })
@@ -323,6 +323,8 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 156u32, name: "OP_UI_OPEN_CHAT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 157u32, name: "OP_UI_SET_SCREEN_OFFSET", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 158u32, name: "OP_UI_CLIPBOARD_SET_SCREENSHOT", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 159u32, name: "OP_UI_CHAT_HISTORY", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 160u32, name: "OP_UI_CHAT_HISTORY_ADD", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 6u32, name: "Gpu", side: .Client, cap_bit: 1u64 << 6u64, op_count: 106u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 1u32, name: "OP_GPU_MESH_REGISTER", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 2u32, name: "OP_GPU_MESH_DRAW_INSTANCED", wire_rev: 1u32 })
@@ -1152,6 +1154,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 883-opcode ABI v4 snapshot (17 services, #1558 Ui.clipboard_set_screenshot).
+    let p883_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 158u32, 106u32, 214u32, 218u32, 6u32, 19u32, 21u32, 9u32, 9u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p883_counts) is .Some(h883) {
+        if !out.contains(h883) {
+            out.push(h883)
+        }
     }
     // 882-opcode ABI v4 snapshot (17 services, prior main 44ca7c3b8).
     let p882_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 157u32, 106u32, 214u32, 218u32, 6u32, 19u32, 21u32, 9u32, 9u32, 5u32, 6u32, 8u32]
@@ -2938,7 +2947,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(883u32)
+    assert validate_sdk_schema(schema) == .Ok(885u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -3533,6 +3542,8 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_UI_DEBUG_HIDE_LINES: u32 = 0x059Bu32")
     assert emitted.contains("pub const OP_UI_OPEN_CHAT: u32 = 0x059Cu32")
     assert emitted.contains("pub const OP_UI_SET_SCREEN_OFFSET: u32 = 0x059Du32")
+    assert emitted.contains("pub const OP_UI_CHAT_HISTORY: u32 = 0x059Fu32")
+    assert emitted.contains("pub const OP_UI_CHAT_HISTORY_ADD: u32 = 0x05A0u32")
     assert emitted.contains("pub const OP_WR_ENTITY_PLACEMENT: u32 = 0x07D3u32")
     assert emitted.contains("pub const OP_WW_ENTITY_SET_MELEE: u32 = 0x08C7u32")
     assert emitted.contains("pub const OP_WW_DETACHED_CONTAINER_OPEN: u32 = 0x08C8u32")
@@ -3568,7 +3579,8 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_WW_CHAT_MESSAGE_SET: u32 = 0x08D9u32")
     assert emitted.contains("pub const OP_WW_PLAYER_BREAK_BLOCK_LATER: u32 = 0x08DAu32")
     assert emitted.contains("pub const OP_UI_CLIPBOARD_SET_SCREENSHOT: u32 = 0x059Eu32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 883u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 885u32")
+    assert emitted.contains("0x6011C5D02892C0C6u64 => true,")
     assert emitted.contains("0xB485F4D439EA3728u64 => true,")
     assert emitted.contains("0x38F00237A332BF6Bu64 => true,")
     assert emitted.contains("0xB750E98C56117EB2u64 => true,")

@@ -2375,6 +2375,35 @@ pub shareable service Ui {
     /// with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, unregistered/disabled/
     /// quarantined slots, and remote server-pushed mods not also installed locally.
     fn set_screen_offset(dx: f32, dy: f32) -> bool
+    /// Copies the line `index` steps back in the local chat box's sent history
+    /// (`ChatComponent.getRecentChat()`, up to `CHAT_HISTORY_MAX_ENTRIES = 100` entries) into
+    /// `out`, where `0` is the newest line, `1` is the second newest, and so on.
+    ///
+    /// Probe-then-read, matching `client_message_key`: returns `-1` when `index` is out of range,
+    /// off the client thread, unavailable, or denied; otherwise returns the full retained UTF-8
+    /// byte length (clamped on a UTF-8 code-point boundary to `CHAT_HISTORY_MAX_BYTES = 768`),
+    /// copying up to `out.len()` bytes without splitting a UTF-8 code point and zeroing any
+    /// trailing gap up to `min(ret, out.len())`. Pass an empty `out` to probe the length.
+    ///
+    /// Client-only (`.Hud`, matching `client_message_next`) and read-only. Strictly denied with
+    /// `SVC_ERR_DENIED` (returning `-1`) on `.Server` hooks, dedicated servers, unregistered/
+    /// disabled/quarantined slots, and remote server-pushed mods not also installed locally, so
+    /// a server can never read past commands or passwords from the player's local history.
+    fn chat_history(index: u32, mut out: [u8]) -> i64
+    /// Adds `line` to the local chat box's sent history via vanilla
+    /// `ChatComponent.addRecentChat(line)` so the up arrow recalls it, without sending anything.
+    ///
+    /// Applies the exact same `chat_sendable` rules as `Ui.send_chat` (`1..=CHAT_MAX_BYTES` =
+    /// `256` valid UTF-8 bytes, not only spaces, not a bare `/`, no ASCII control bytes, DEL, or
+    /// section sign). Matching vanilla, consecutive identical lines are not duplicated (still
+    /// returning `true`), the oldest entry is evicted past `CHAT_HISTORY_MAX_ENTRIES` (`100`),
+    /// and lines starting with `/` are also recorded in vanilla's `CommandHistory`.
+    ///
+    /// Client-only (`.Hud`, matching `send_chat`), client-thread only, suppressed outside live
+    /// command mode, and strictly denied with `SVC_ERR_DENIED` on `.Server` hooks, dedicated
+    /// servers, unregistered/disabled/quarantined slots, and remote server-pushed mods not also
+    /// installed locally, so a server cannot plant commands into up-arrow history.
+    fn chat_history_add(line: str) -> bool
     /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
     /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
     /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,

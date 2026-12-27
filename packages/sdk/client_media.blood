@@ -625,6 +625,8 @@ pub struct SimClientMediaState {
     pub screen_offsets: Vec<SimScreenOffset>
     /// Clamped summed `(dx, dy)` `Ui.set_screen_offset` in scaled GUI pixels.
     pub screen_offset_sum: (f32, f32)
+    /// Simulated `ChatComponent.getRecentChat()` entries (oldest first, newest last, capped at 100).
+    pub chat_history: Vec<str>
 }
 
 /// Creates an empty `SimClientMediaState`.
@@ -653,6 +655,7 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         open_chat_blocked: false,
         screen_offsets: Vec.new<SimScreenOffset>(),
         screen_offset_sum: (0.0f32, 0.0f32),
+        chat_history: Vec.new<str>(),
     }
 }
 
@@ -1449,6 +1452,94 @@ pub fn sim_screen_offset(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (f32, 
 pub fn sim_clear_screen_offsets(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         sim_clear_screen_offsets_locked(mut st)
+    })
+}
+
+/// Fixed little-endian request byte length for `OP_UI_CHAT_HISTORY` (`index: u32`).
+pub const CHAT_HISTORY_REQ_BYTES: u64 = 4u64
+/// Fixed little-endian reply header byte length for `OP_UI_CHAT_HISTORY` (`total_len: i32`, `-1` when absent).
+pub const CHAT_HISTORY_REPLY_HDR_BYTES: u64 = 4u64
+/// Maximum retained UTF-8 byte length returned by `Ui.chat_history` (fits any 256-UTF-16-code-unit vanilla line).
+pub const CHAT_HISTORY_MAX_BYTES: u64 = 768u64
+/// Maximum number of lines retained by vanilla `ChatComponent.getRecentChat()` (`100`).
+pub const CHAT_HISTORY_MAX_ENTRIES: u64 = 100u64
+
+/// Decodes an `OP_UI_CHAT_HISTORY` reply (`total_len: i32` + UTF-8 payload) into `out`,
+/// matching `Ui.client_message_key` (never splits a UTF-8 code point, zeros any trailing gap up
+/// to `min(total, out.len())`, and returns `-1` when absent or malformed).
+@budget(max_heap_allocs: 0)
+pub fn decode_chat_history_reply(resp: [u8], mut out: [u8]) -> i64 {
+    if resp.len() < CHAT_HISTORY_REPLY_HDR_BYTES {
+        return -1i64
+    }
+    let total_i: i32 = wire.get_i32_le(resp, 0u64)
+    if total_i < 0i32 || total_i.to_u64() > CHAT_HISTORY_MAX_BYTES {
+        return -1i64
+    }
+    let total: u64 = total_i.to_u64()
+    let payload: [u8] = resp[CHAT_HISTORY_REPLY_HDR_BYTES..resp.len()]
+    if payload.len() > out.len() || payload.len() > total {
+        return -1i64
+    }
+    let cap: u64 = if out.len() < CHAT_HISTORY_MAX_BYTES { out.len() } else { CHAT_HISTORY_MAX_BYTES }
+    let want_copy: u64 = if total < cap { total } else { cap }
+    let copied: u64 = utf8_truncate_len(payload, want_copy)
+    let _n: u64 = copy_bytes_into(payload[0u64..copied], mut out)
+    let z: u64 = copied
+    while z < want_copy {
+        out[z] = 0u8
+        z += 1u64
+    }
+    total.to_i64()
+}
+
+/// Reads simulated chat-box history entry `index` (`0` = newest) on a locked `SimState`.
+/// Returns `(total_len, copied_len)`, or `(-1, 0)` when out of range or `SVC_BIT_UI` is missing.
+@budget(max_heap_allocs: 0)
+pub fn sim_chat_history_locked(st: SimState, index: u32, mut out: [u8]) -> (i64, u64) {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+        return (-1i64, 0u64)
+    }
+    let n: u64 = st.client_media.chat_history.len()
+    let idx: u64 = index.to_u64()
+    if idx >= n {
+        return (-1i64, 0u64)
+    }
+    let raw: [u8] = st.client_media.chat_history[n - 1u64 - idx]
+    let total: u64 = utf8_truncate_len(raw, CHAT_HISTORY_MAX_BYTES)
+    let want: u64 = if out.len() < total { out.len() } else { total }
+    let copied: u64 = utf8_truncate_len(raw, want)
+    let _c: u64 = copy_bytes_into(raw[0u64..copied], mut out)
+    (total.to_i64(), copied)
+}
+
+/// Appends `line` to simulated chat-box history on a locked `SimState`, matching vanilla
+/// `ChatComponent.addRecentChat` (100-entry cap, skips consecutive duplicates) and
+/// `Ui.send_chat`'s `chat_sendable` validation. Never queues or sends a chat message.
+pub fn sim_chat_history_add_locked(mut st: SimState, line: str) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || !chat_sendable(line) {
+        return false
+    }
+    let n: u64 = st.client_media.chat_history.len()
+    if n > 0u64 && st.client_media.chat_history[n - 1u64] == line {
+        return true
+    }
+    if n >= CHAT_HISTORY_MAX_ENTRIES {
+        let i: u64 = 1u64
+        while i < n {
+            st.client_media.chat_history[i - 1u64] = st.client_media.chat_history[i].clone()
+            i += 1u64
+        }
+        let _drop: str = st.client_media.chat_history.pop() ?? ""
+    }
+    st.client_media.chat_history.push(line.clone())
+    true
+}
+
+/// Clears all simulated chat-box history entries on `SimHost`.
+pub fn sim_clear_chat_history(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.chat_history.clear()
     })
 }
 

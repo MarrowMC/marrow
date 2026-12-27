@@ -43,8 +43,8 @@ public final class DebugScreenCodecTest {
     }
 
     private static void testFlagsAndSoundParser() {
-        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(218), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(219) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(220), "sync op range");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(221) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -327,6 +327,20 @@ public final class DebugScreenCodecTest {
         check(DebugScreenCodec.clampScreenOffsetSum(5000.0) == 4096.0f, "clamp sum +4096");
         check(DebugScreenCodec.clampScreenOffsetSum(-5000.0) == -4096.0f, "clamp sum -4096");
         checkEq(218, DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT, "SYNC_OP_CLIPBOARD_SET_SCREENSHOT");
+        checkEq(219, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, "SYNC_OP_CHAT_HISTORY_GET");
+        checkEq(220, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD, "SYNC_OP_CHAT_HISTORY_ADD");
+        check("/home".equals(DebugScreenCodec.decodeChatHistoryAddLine("/home".getBytes(StandardCharsets.UTF_8), 0, 5)), "history add valid");
+        check(DebugScreenCodec.decodeChatHistoryAddLine(new byte[0], 0, 0) == null, "history add empty");
+        check(DebugScreenCodec.decodeChatHistoryAddLine("   ".getBytes(StandardCharsets.UTF_8), 0, 3) == null, "history add spaces");
+        check(DebugScreenCodec.decodeChatHistoryAddLine("/".getBytes(StandardCharsets.UTF_8), 0, 1) == null, "history add bare slash");
+        check(DebugScreenCodec.decodeChatHistoryAddLine("a\nb".getBytes(StandardCharsets.UTF_8), 0, 3) == null, "history add newline");
+        check(DebugScreenCodec.decodeChatHistoryAddLine(new byte[] { (byte) 0xC2, (byte) 0xA7, 'a' }, 0, 3) == null, "history add section sign");
+        check(DebugScreenCodec.decodeChatHistoryAddLine(new byte[] { (byte) 0xFF }, 0, 1) == null, "history add invalid utf8");
+        check(DebugScreenCodec.decodeChatHistoryAddLine("a".repeat(257).getBytes(StandardCharsets.UTF_8), 0, 257) == null, "history add over 256");
+        byte[] chBuf = new byte[16];
+        checkEq(5, DebugScreenCodec.encodeChatHistoryReply(java.util.List.of("a\u00E9b"), 0L, chBuf, 6), "history reply utf8 boundary");
+        checkEq(4, PlayerOpsCodec.le32(chBuf, 0), "history reply total=4");
+        checkEq('a', chBuf[4], "history reply kept ascii");
         checkEq(32, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_PER_SLOT, "max per slot");
         checkEq(128, DebugScreenCodec.DEBUG_HIDE_LINE_MAX_BYTES, "max line bytes");
         checkEq(4096, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_TOTAL_BYTES, "max total bytes");

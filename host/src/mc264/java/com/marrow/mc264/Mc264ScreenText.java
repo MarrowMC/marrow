@@ -6,6 +6,7 @@ import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.HudBridgeCodec;
 import com.marrow.hostcore.HudBridgeCodec.ScreenTextAction;
+import com.marrow.hostcore.PlayerOpsCodec;
 import com.mojang.blaze3d.platform.InputConstants;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
@@ -14,6 +15,7 @@ import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.ChatComponent;
 import net.minecraft.client.gui.components.CommandSuggestions;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.MultiLineEditBox;
@@ -453,6 +455,57 @@ public final class Mc264ScreenText {
         mc.gui.setScreen(new ChatScreen(text, false));
         ad.syncScreenOpenFlag(mc);
         return true;
+    }
+
+    /**
+     * Handles client-only read-only {@code Ui.chat_history}
+     * ({@link DebugScreenCodec#SYNC_OP_CHAT_HISTORY_GET}, {@code index:u32} = 4 B ->
+     * {@code total_len:i32} + UTF-8 bytes). {@code 0} is the newest entry in
+     * {@code ChatComponent.getRecentChat()} (which stores oldest first, newest last).
+     */
+    static int handleChatHistoryGet(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != DebugScreenCodec.CHAT_HISTORY_REQ_BYTES || in.length < inLen
+            || out == null || outCap < DebugScreenCodec.CHAT_HISTORY_REPLY_HDR_BYTES
+            || out.length < DebugScreenCodec.CHAT_HISTORY_REPLY_HDR_BYTES) {
+            return -1;
+        }
+        if (mc == null || !mc.isSameThread() || mc.gui == null || mc.gui.hud == null) {
+            return DebugScreenCodec.encodeChatHistoryReply(null, 0L, out, outCap);
+        }
+        ChatComponent chat = mc.gui.hud.getChat();
+        if (chat == null) {
+            return DebugScreenCodec.encodeChatHistoryReply(null, 0L, out, outCap);
+        }
+        long index = Integer.toUnsignedLong(PlayerOpsCodec.le32(in, 0));
+        return DebugScreenCodec.encodeChatHistoryReply(chat.getRecentChat(), index, out, outCap);
+    }
+
+    /**
+     * Handles client-only {@code Ui.chat_history_add}
+     * ({@link DebugScreenCodec#SYNC_OP_CHAT_HISTORY_ADD}, {@code 0..256 B} raw UTF-8 -> {@code 1 B}
+     * bool). Validates with the same rules as {@code Ui.send_chat} and calls vanilla
+     * {@link ChatComponent#addRecentChat(String)} without sending anything.
+     */
+    static int handleChatHistoryAdd(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (inLen < 0 || (inLen > 0 && (in == null || in.length < inLen))
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        out[0] = 0;
+        String line = DebugScreenCodec.decodeChatHistoryAddLine(in, 0, inLen);
+        if (line == null || !isAllowedVanillaChatText(line)) {
+            return 1;
+        }
+        if (mc == null || !mc.isSameThread() || mc.gui == null || mc.gui.hud == null) {
+            return 1;
+        }
+        ChatComponent chat = mc.gui.hud.getChat();
+        if (chat == null) {
+            return 1;
+        }
+        chat.addRecentChat(line);
+        out[0] = 1;
+        return 1;
     }
 
     /**

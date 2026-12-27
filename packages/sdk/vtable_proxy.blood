@@ -10120,6 +10120,31 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_screen_offset_locked(mut st, slot, dx, dy)
         })
     }
+    fn chat_history(index: u32, mut out: [u8]) -> i64 {
+        let want: u64 = if out.len() < CHAT_HISTORY_MAX_BYTES { out.len() } else { CHAT_HISTORY_MAX_BYTES }
+        let (total, copied, data): (i64, u64, [u8; 768]) = std.sync.Shared.with_mutex<SimState, (i64, u64, [u8; 768])>(s, |mut st: SimState| -> (i64, u64, [u8; 768]) {
+            let tmp: [u8; 768] = [0u8; 768]
+            let (t, c): (i64, u64) = sim_chat_history_locked(st, index, mut tmp[0u64..want])
+            (t, c, tmp)
+        })
+        if total < 0i64 { return -1i64 }
+        let _n: u64 = copy_bytes_into(data[0u64..copied], mut out)
+        let want_copy: u64 = if total.to_u64() < want { total.to_u64() } else { want }
+        let z: u64 = copied
+        while z < want_copy {
+            out[z] = 0u8
+            z += 1u64
+        }
+        total
+    }
+    fn chat_history_add(line: str) -> bool {
+        if !chat_sendable(line) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_chat_history_add_locked(mut st, line)
+        })
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {
             return false

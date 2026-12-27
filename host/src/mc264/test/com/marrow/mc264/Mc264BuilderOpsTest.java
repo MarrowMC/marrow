@@ -427,7 +427,9 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_OPEN_CHAT), "216 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_SCREEN_OFFSET), "217 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT), "218 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(219), "219 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET), "219 in debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD), "220 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(221), "221 outside debug sync range");
         testDebugHideLinesContract();
         testScreenshotClipboardContract();
         checkEq(net.minecraft.SharedConstants.MAX_CHAT_LENGTH,
@@ -667,6 +669,39 @@ public final class Mc264BuilderOpsTest {
         check(Mc264ScreenOffset.setOffset(3, -0.0f, -0.0f, null), "(-0,-0) clears even with null screen");
         check(!Mc264ScreenOffset.isActive() && Float.floatToRawIntBits(Mc264ScreenOffset.totalDx()) == 0, "folded +0.0");
         Mc264ScreenOffset.reset();
+        // #1521: Ui.chat_history (219) & Ui.chat_history_add (220) contract & ArrayListDeque ordering.
+        checkEq(219, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, "SYNC_OP_CHAT_HISTORY_GET == 219");
+        checkEq(220, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD, "SYNC_OP_CHAT_HISTORY_ADD == 220");
+        byte[] chReq = new byte[4];
+        byte[] chOut = new byte[64];
+        checkEq(-1, Mc264ScreenText.handleChatHistoryGet(null, null, 4, chOut, 64), "chat_history null in");
+        checkEq(-1, Mc264ScreenText.handleChatHistoryGet(null, chReq, 3, chOut, 64), "chat_history short len");
+        checkEq(-1, Mc264ScreenText.handleChatHistoryGet(null, chReq, 4, null, 64), "chat_history null out");
+        checkEq(-1, Mc264ScreenText.handleChatHistoryGet(null, chReq, 4, chOut, 3), "chat_history short outCap");
+        checkEq(4, Mc264ScreenText.handleChatHistoryGet(null, chReq, 4, chOut, 64), "chat_history null mc -> 4B");
+        checkEq(-1, com.marrow.hostcore.PlayerOpsCodec.le32(chOut, 0), "chat_history null mc -> -1");
+        checkEq(-1, Mc264ScreenText.handleChatHistoryAdd(null, null, 2, out, 1), "chat_history_add null in");
+        checkEq(-1, Mc264ScreenText.handleChatHistoryAdd(null, hi, -1, out, 1), "chat_history_add neg len");
+        checkEq(-1, Mc264ScreenText.handleChatHistoryAdd(null, hi, 2, null, 1), "chat_history_add null out");
+        checkEq(-1, Mc264ScreenText.handleChatHistoryAdd(null, hi, 2, out, 0), "chat_history_add zero outCap");
+        out[0] = 9;
+        checkEq(1, Mc264ScreenText.handleChatHistoryAdd(null, hi, 2, out, 1), "chat_history_add null mc -> 1B");
+        checkEq(0, out[0], "chat_history_add null mc -> false");
+        net.minecraft.util.ArrayListDeque<String> dq = new net.minecraft.util.ArrayListDeque<>(100);
+        dq.addLast("/oldest");
+        dq.addLast("middle");
+        dq.addLast("/newest");
+        checkEq(11, DebugScreenCodec.encodeChatHistoryReply(dq, 0L, chOut, 64), "deque idx 0 len");
+        checkEq(7, com.marrow.hostcore.PlayerOpsCodec.le32(chOut, 0), "deque idx 0 total");
+        check("/newest".equals(new String(chOut, 4, 7, java.nio.charset.StandardCharsets.UTF_8)), "deque idx 0 newest");
+        checkEq(4, DebugScreenCodec.encodeChatHistoryReply(dq, 0L, chOut, 4), "deque idx 0 probe");
+        checkEq(7, com.marrow.hostcore.PlayerOpsCodec.le32(chOut, 0), "deque idx 0 probe total");
+        checkEq(11, DebugScreenCodec.encodeChatHistoryReply(dq, 2L, chOut, 64), "deque idx 2 len");
+        check("/oldest".equals(new String(chOut, 4, 7, java.nio.charset.StandardCharsets.UTF_8)), "deque idx 2 oldest");
+        checkEq(4, DebugScreenCodec.encodeChatHistoryReply(dq, 3L, chOut, 64), "deque idx 3 oob");
+        checkEq(-1, com.marrow.hostcore.PlayerOpsCodec.le32(chOut, 0), "deque idx 3 -> -1");
+        checkEq(4, DebugScreenCodec.encodeChatHistoryReply(dq, 0xFFFF_FFFFL, chOut, 64), "deque u32 max oob");
+        checkEq(-1, com.marrow.hostcore.PlayerOpsCodec.le32(chOut, 0), "deque u32 max -> -1");
 
         boolean openChecksThread = false;
         boolean openChecksEsc = false;

@@ -2613,7 +2613,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 125] = [
+        let read_ops: [u32; 126] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2733,6 +2733,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_PLAYER_MENU_SLOT_GET,
             SYNC_OP_CLIPBOARD_GET,
             SYNC_OP_CHAT_INPUT_GET,
+            SYNC_OP_CHAT_HISTORY_GET,
             SYNC_OP_SAMPLE_GEN_COLUMNS,
             SYNC_OP_CHUNK_STRUCTURE_REFS,
             SYNC_OP_READ_STAGED_BLOCKS,
@@ -2740,7 +2741,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_WORLD_SPAWN,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 206] = [
+        let mut_ops: [u32; 207] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2893,6 +2894,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_DEBUG_HIDE_LINES,
             SYNC_OP_OPEN_CHAT,
             SYNC_OP_SET_SCREEN_OFFSET,
+            SYNC_OP_CHAT_HISTORY_ADD,
             SYNC_OP_CLIPBOARD_SET_SCREENSHOT,
             SYNC_OP_EXPLODE,
             SYNC_OP_WRITE_CHUNK_SECTION,

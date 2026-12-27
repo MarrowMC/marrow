@@ -66,6 +66,20 @@ public final class DebugScreenCodec {
     public static final int CLIPBOARD_SET_SCREENSHOT_REQ_BYTES = 4;
     /** Exact response byte length for {@link #SYNC_OP_CLIPBOARD_SET_SCREENSHOT} ({@code ok: u8}). */
     public static final int CLIPBOARD_SET_SCREENSHOT_RESP_BYTES = 1;
+    /** Client-only read-only: read one line from {@code ChatComponent.getRecentChat()} (4 B -> 4 + len B). */
+    public static final int SYNC_OP_CHAT_HISTORY_GET = 219;
+    /** Client-only: append one line via {@code ChatComponent.addRecentChat} without sending (0..256 B -> 1 B bool). */
+    public static final int SYNC_OP_CHAT_HISTORY_ADD = 220;
+    /** Fixed request byte length for {@link #SYNC_OP_CHAT_HISTORY_GET} ({@code index:u32}). */
+    public static final int CHAT_HISTORY_REQ_BYTES = 4;
+    /** Fixed reply header byte length for {@link #SYNC_OP_CHAT_HISTORY_GET} ({@code total_len:i32}). */
+    public static final int CHAT_HISTORY_REPLY_HDR_BYTES = 4;
+    /** Maximum UTF-8 byte length returned by {@link #SYNC_OP_CHAT_HISTORY_GET}. */
+    public static final int CHAT_HISTORY_MAX_BYTES = 768;
+    /** Maximum entries retained by vanilla {@code ChatComponent.getRecentChat()}. */
+    public static final int CHAT_HISTORY_MAX_ENTRIES = 100;
+    /** Maximum UTF-8 byte length accepted by {@link #SYNC_OP_CHAT_HISTORY_ADD} (matches {@code CHAT_MAX_BYTES}). */
+    public static final int CHAT_HISTORY_ADD_MAX_BYTES = 256;
 
     /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
     public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 32;
@@ -88,7 +102,69 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_CLIPBOARD_SET_SCREENSHOT;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_CHAT_HISTORY_ADD;
+    }
+
+    /**
+     * Encodes one {@link #SYNC_OP_CHAT_HISTORY_GET} reply ({@code total_len:i32} LE + UTF-8 bytes)
+     * from an oldest-first {@code ChatComponent.getRecentChat()} list, where {@code index == 0} is
+     * the newest entry. Writes {@code -1} (4 B) when absent or out of range; never splits a UTF-8
+     * code point and clamps {@code total_len} to {@link #CHAT_HISTORY_MAX_BYTES}.
+     */
+    public static int encodeChatHistoryReply(java.util.List<String> recent, long index, byte[] out, int outCap) {
+        if (out == null || outCap < CHAT_HISTORY_REPLY_HDR_BYTES || out.length < CHAT_HISTORY_REPLY_HDR_BYTES) {
+            return -1;
+        }
+        int cap = Math.min(outCap, out.length);
+        if (recent == null || index < 0L || index >= recent.size()) {
+            PlayerOpsCodec.putLe32(out, 0, -1);
+            return CHAT_HISTORY_REPLY_HDR_BYTES;
+        }
+        String line = recent.get(recent.size() - 1 - (int) index);
+        if (line == null) {
+            PlayerOpsCodec.putLe32(out, 0, -1);
+            return CHAT_HISTORY_REPLY_HDR_BYTES;
+        }
+        byte[] raw = line.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int total = raw.length <= CHAT_HISTORY_MAX_BYTES
+            ? raw.length
+            : HudBridgeCodec.utf8TruncateLen(raw, CHAT_HISTORY_MAX_BYTES);
+        int fit = Math.min(total, cap - CHAT_HISTORY_REPLY_HDR_BYTES);
+        int copied = fit == raw.length ? fit : HudBridgeCodec.utf8TruncateLen(raw, fit);
+        PlayerOpsCodec.putLe32(out, 0, total);
+        if (copied > 0) {
+            System.arraycopy(raw, 0, out, CHAT_HISTORY_REPLY_HDR_BYTES, copied);
+        }
+        return CHAT_HISTORY_REPLY_HDR_BYTES + copied;
+    }
+
+    /**
+     * Strictly decodes and validates a {@link #SYNC_OP_CHAT_HISTORY_ADD} UTF-8 line using the exact
+     * same rules as {@code marrow.chat_sendable} ({@code 1..=256} valid UTF-8 bytes, not only
+     * spaces, not a bare {@code /}, no ASCII control byte, DEL, or section sign {@code U+00A7}).
+     */
+    public static String decodeChatHistoryAddLine(byte[] buf, int off, int len) {
+        if (buf == null || off < 0 || len <= 0 || len > CHAT_HISTORY_ADD_MAX_BYTES || off > buf.length - len) {
+            return null;
+        }
+        int words = 0;
+        int slashes = 0;
+        for (int i = 0; i < len; i++) {
+            int c = buf[off + i] & 0xFF;
+            if (c < 0x20 || c == 0x7F || (c == 0xC2 && i + 1 < len && (buf[off + i + 1] & 0xFF) == 0xA7)) {
+                return null;
+            }
+            if (c != ' ') {
+                if (words == 0 && c == '/') {
+                    slashes = 1;
+                }
+                words++;
+            }
+        }
+        if (words <= slashes) {
+            return null;
+        }
+        return HudBridgeCodec.decodeChatInputText(buf, off, len);
     }
 
     /** Clamps a finite {@code Ui.set_screen_offset} component to {@code [-4096, 4096]} and folds {@code -0.0f} to {@code +0.0f}. */

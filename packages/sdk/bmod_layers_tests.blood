@@ -1312,6 +1312,26 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !absent)
             mock_finish(lm, 1u64)
         },
+        0x059Fu32 => {
+            if in_bytes.len() != CHAT_HISTORY_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < CHAT_HISTORY_REPLY_HDR_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let idx: u32 = wire.get_u32_le(in_bytes, 0u64)
+            if absent || idx != 0u32 {
+                wire.put_i32_le(mut out, 0u64, -1i32)
+                return mock_finish(lm, 4u64)
+            }
+            let sample: [u8] = "/home"
+            wire.put_i32_le(mut out, 0u64, 5i32)
+            let fit: u64 = if out.len() - 4u64 < 5u64 { out.len() - 4u64 } else { 5u64 }
+            let _c: u64 = copy_bytes_into(sample[0u64..fit], mut out[4u64..(4u64 + fit)])
+            mock_finish(lm, 4u64 + fit)
+        },
+        0x05A0u32 => {
+            if in_bytes.len() == 0u64 || in_bytes.len() > CHAT_MAX_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, !absent)
+            mock_finish(lm, 1u64)
+        },
         0x0593u32 => {
             if !sprite_require_path_bytes_valid(in_bytes) { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -8191,6 +8211,58 @@ test "issue_1486_bmod_ui_set_screen_offset_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.set_screen_offset(1.0f32, 2.0f32) }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.set_screen_offset(1.0f32, 2.0f32) }
+        assert mock_call_count(s) == before_no
+    }
+}
+test "issue_1521_bmod_ui_chat_history_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_INPUT)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            let buf: [u8; 32] = [0u8; 32]
+            let empty: [u8; 0] = []
+            assert Ui.chat_history(0u32, mut empty) == 5i64
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_CHAT_HISTORY)
+            assert mock_last_req(s).len() == 4u64 && wire.get_u32_le(mock_last_req(s).view_of(), 0u64) == 0u32
+            assert Ui.chat_history(0u32, mut buf) == 5i64
+            assert std.bytes.eq(buf[0u64..5u64], "/home")
+            let sm: [u8; 3] = [0xEEu8; 3]
+            assert Ui.chat_history(0u32, mut sm) == 5i64
+            assert std.bytes.eq(sm, "/ho")
+            assert Ui.chat_history(9u32, mut buf) == -1i64
+
+            assert Ui.chat_history_add("/spawn")
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_CHAT_HISTORY_ADD)
+            assert std.bytes.eq(mock_last_req(s).view_of(), "/spawn")
+
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.chat_history_add("")
+            assert !Ui.chat_history_add("   ")
+            assert !Ui.chat_history_add("/")
+            assert !Ui.chat_history_add("a\nb")
+            assert mock_call_count(s) == before_bad
+
+            std.sync.Shared.with_mutex<MockInvokerState, ()>(s, |mut st: MockInvokerState| {
+                st.return_absent = true
+            })
+            assert Ui.chat_history(0u32, mut buf) == -1i64
+            assert !Ui.chat_history_add("/spawn")
+        }
+        let before_no: u64 = mock_call_count(s)
+        let buf: [u8; 8] = [0u8; 8]
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert Ui.chat_history(0u32, mut buf) == -1i64
+            assert !Ui.chat_history_add("/spawn")
+        }
+        provide { marrow.Ui = BmodUiLayer(unbound) } {
+            assert Ui.chat_history(0u32, mut buf) == -1i64
+            assert !Ui.chat_history_add("/spawn")
+        }
         assert mock_call_count(s) == before_no
     }
 }

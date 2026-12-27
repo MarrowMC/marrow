@@ -4552,6 +4552,25 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_SCREEN_OFFSET, req)
     }
+    fn chat_history(index: u32, mut out: [u8]) -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return -1i64 }
+        let want: u64 = if out.len() < CHAT_HISTORY_MAX_BYTES { out.len() } else { CHAT_HISTORY_MAX_BYTES }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, index)
+        let resp: [u8; 772] = [0u8; 772]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_CHAT_HISTORY, req, mut resp[0u64..(CHAT_HISTORY_REPLY_HDR_BYTES + want)]) else {
+            return -1i64
+        }
+        decode_chat_history_reply(resp[0u64..n], mut out)
+    }
+    fn chat_history_add(line: str) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
+        if !chat_sendable(line) {
+            return false
+        }
+        let raw: [u8] = line
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_CHAT_HISTORY_ADD, raw)
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {

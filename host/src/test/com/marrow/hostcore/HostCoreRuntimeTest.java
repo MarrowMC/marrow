@@ -3772,6 +3772,10 @@ public final class HostCoreRuntimeTest {
                 "i1483: dedicated server denies OPEN_CHAT");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_SCREEN_OFFSET, new byte[12], 12, new byte[1], 1),
                 "i1486: dedicated server denies SET_SCREEN_OFFSET");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, new byte[4], 4, new byte[16], 16),
+                "i1521: dedicated server denies CHAT_HISTORY_GET");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD, new byte[] { 'a' }, 1, new byte[1], 1),
+                "i1521: dedicated server denies CHAT_HISTORY_ADD");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
             rt.shutdown();
         }
@@ -20194,7 +20198,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-878.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC8299E47D551518BL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1497: prior 878-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 240, "i1537: at least 240 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-883.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6011C5D02892C0C6L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1521: prior 883-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 242, "i1521: at least 242 compatible ABI v4 hashes");
         checkEq(318, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, "i1497: SYNC_OP_HELD_ITEM_TEXTURE_SET == 318");
         check(WearablesCodec.isClientSyncOp(318) && !WearablesCodec.isAttrSyncOp(318), "i1497: 318 client-only wearables");
         checkEq(913, ServerPolicyCodec.SYNC_OP_PLAYER_SET_FOOD_MAX, "i1485: 913");

@@ -792,3 +792,78 @@ test "issue_1486_ui_set_screen_offset_codec_and_sim_host" {
         assert !Ui.set_screen_offset(0.0f32, 0.0f32)
     }
 }
+
+test "issue_1521_ui_chat_history_sim_host" {
+    assert OP_UI_CHAT_HISTORY == 0x059Fu32
+    assert OP_UI_CHAT_HISTORY_ADD == 0x05A0u32
+    assert CHAT_HISTORY_REQ_BYTES == 4u64
+    assert CHAT_HISTORY_REPLY_HDR_BYTES == 4u64
+    assert CHAT_HISTORY_MAX_BYTES == 768u64
+    assert CHAT_HISTORY_MAX_ENTRIES == 100u64
+
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        let buf: [u8; 64] = [0u8; 64]
+        let empty: [u8; 0] = []
+        assert Ui.chat_history(0u32, mut buf) == -1i64
+        // Same chat_sendable rules as Ui.send_chat.
+        assert !Ui.chat_history_add("")
+        assert !Ui.chat_history_add("   ")
+        assert !Ui.chat_history_add("/")
+        assert !Ui.chat_history_add("  /  ")
+        assert !Ui.chat_history_add("a\nb")
+        assert !Ui.chat_history_add("a\0b")
+        assert !Ui.chat_history_add("\u{00A7}a")
+
+        assert Ui.chat_history_add("/home")
+        assert Ui.chat_history_add("hello world")
+        // Duplicate consecutive line is not duplicated, still returns true.
+        assert Ui.chat_history_add("hello world")
+        assert Ui.chat_history(0u32, mut empty) == 11i64
+        assert Ui.chat_history(0u32, mut buf) == 11i64
+        assert std.bytes.eq(buf[0u64..11u64], "hello world")
+        let sm: [u8; 5] = [0xEEu8; 5]
+        assert Ui.chat_history(0u32, mut sm) == 11i64
+        assert std.bytes.eq(sm, "hello")
+        assert Ui.chat_history(1u32, mut buf) == 5i64
+        assert std.bytes.eq(buf[0u64..5u64], "/home")
+        assert Ui.chat_history(2u32, mut buf) == -1i64
+        // Non-consecutive duplicate IS added.
+        assert Ui.chat_history_add("/home")
+        assert Ui.chat_history(2u32, mut buf) == 5i64
+        // Multi-byte UTF-8 truncation never splits a code point and zeros the trailing gap.
+        assert Ui.chat_history_add("a\u{00E9}b")
+        let u2: [u8; 2] = [0xEEu8; 2]
+        assert Ui.chat_history(0u32, mut u2) == 4i64
+        assert u2[0u64] == 0x61u8 && u2[1u64] == 0u8
+    }
+    // Never queued into pending_chats.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.pending_chats.len() == 0u64
+    })
+    // 100-entry cap evicts oldest.
+    sim_clear_chat_history(s)
+    provide { SimHost(s) } {
+        let i: u32 = 0u32
+        while i < 105u32 {
+            let line: str = if (i % 2u32) == 0u32 { "even" } else { "odd" }
+            assert Ui.chat_history_add(line)
+            i += 1u32
+        }
+        let buf: [u8; 16] = [0u8; 16]
+        assert Ui.chat_history(0u32, mut buf) == 4i64
+        assert std.bytes.eq(buf[0u64..4u64], "even")
+        assert Ui.chat_history(99u32, mut buf) == 3i64
+        assert std.bytes.eq(buf[0u64..3u64], "odd")
+        assert Ui.chat_history(100u32, mut buf) == -1i64
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        let buf: [u8; 16] = [0u8; 16]
+        assert Ui.chat_history(0u32, mut buf) == -1i64
+        assert !Ui.chat_history_add("hi")
+    }
+}
