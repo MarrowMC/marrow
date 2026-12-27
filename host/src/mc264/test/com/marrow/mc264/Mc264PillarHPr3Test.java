@@ -175,7 +175,7 @@ public final class Mc264PillarHPr3Test {
         for (int pk : new int[] {
             McntDefs.BLOCK_BASE_CROP, McntDefs.BLOCK_BASE_BERRY_BUSH, McntDefs.BLOCK_BASE_VINE,
             McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_GROWING_PLANT_BODY,
-            McntDefs.BLOCK_BASE_DOUBLE_PLANT
+            McntDefs.BLOCK_BASE_DOUBLE_PLANT, McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_WALL_TORCH
         }) {
             check(!MarrowBlockBases.hasCollisionShape(pk, true)
                 && !MarrowBlockBases.hasCollisionShape(pk, false), "plant base " + pk + " forces noCollision");
@@ -1027,7 +1027,9 @@ public final class Mc264PillarHPr3Test {
                 if (targetIface.equals(in)) isTarget = true;
             }
             if (superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantHeadBlock")
-                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantBodyBlock")) {
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantBodyBlock")
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowTorchBlock")
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowWallTorchBlock")) {
                 check(findMethod(cm, "getLightDampening", LIGHT_DAMPENING_DESC) == null,
                     name + " inherits getLightDampening without overriding");
                 check(findMethod(cm, "propagatesSkylightDown", PROPAGATES_SKYLIGHT_DESC) == null,
@@ -1042,7 +1044,7 @@ public final class Mc264PillarHPr3Test {
             check(isTarget, name + " implements LightConfigTarget");
             checkLightOverrideDelegates(cm, superName, name, "resolveBaseLightDampening", "resolveBasePropagatesSkylight");
         }
-        int expectedLightSubclasses = McntDefs.BLOCK_BASE_MAX + 2;
+        int expectedLightSubclasses = McntDefs.BLOCK_BASE_MAX + 4;
         check(subclasses.size() == expectedLightSubclasses,
             "i1232: checked all " + expectedLightSubclasses + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
 
@@ -1243,6 +1245,12 @@ public final class Mc264PillarHPr3Test {
                 lightBaseDef(461, "lb_test:full_wbody", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
                     new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, 0, "lb_test:full_whead", waterParam),
                     McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
+                lightBaseDef(462, "lb_test:full_wtorch", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, "minecraft:flame", McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
+                lightBaseDef(463, "lb_test:full_wwtorch", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "lb_test:full_wtorch", McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
             };
             for (McntDefs.BlockDef wd : waterFull) {
                 Block wb = adapter.registerBlockDef(wd, Identifier.parse(wd.id()), null, local);
@@ -1257,6 +1265,12 @@ public final class Mc264PillarHPr3Test {
                 lightBaseDef(521, "lb_test:part_wbody", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
                     new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, 0, "lb_test:part_whead", waterParam),
                     0, damp3),
+                lightBaseDef(522, "lb_test:part_wtorch", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, "minecraft:flame", McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE),
+                    0, damp3),
+                lightBaseDef(523, "lb_test:part_wwtorch", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "lb_test:part_wtorch", McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE),
+                    0, damp3),
             };
             for (McntDefs.BlockDef wd : waterPart) {
                 Block wb = adapter.registerBlockDef(wd, Identifier.parse(wd.id()), null, local);
@@ -1269,7 +1283,7 @@ public final class Mc264PillarHPr3Test {
                     expectedClasses.add(dc);
                 }
             }
-            check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 2 && seenClasses.equals(expectedClasses),
+            check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 4 && seenClasses.equals(expectedClasses),
                 "i1232: exercised every MarrowBlockBases Block subclass (" + seenClasses.size() + ")");
 
             // 3. Unflagged translucent door, trapdoor, pane, slab, and stairs keep vanilla skylight (stained glass).
@@ -1454,8 +1468,10 @@ public final class Mc264PillarHPr3Test {
                 if (targetIface.equals(in)) isTarget = true;
             }
             if (superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantHeadBlock")
-                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantBodyBlock")) {
-                // Water-variant subclasses add LiquidBlockContainer and must inherit entityInside once.
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantBodyBlock")
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowTorchBlock")
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowWallTorchBlock")) {
+                // Water-variant subclasses add LiquidBlockContainer/SimpleWaterloggedBlock and must inherit entityInside once.
                 check(findMethod(cm, "entityInside", ENTITY_INSIDE_DESC) == null,
                     name + " inherits entityInside without overriding");
                 subclasses.add(name);
@@ -1468,7 +1484,7 @@ public final class Mc264PillarHPr3Test {
             check(isTarget, name + " implements EntityInsideTarget");
             checkEntityInsideDelegates(cm, superName, name);
         }
-        int expectedSubclasses = McntDefs.BLOCK_BASE_MAX + 2;
+        int expectedSubclasses = McntDefs.BLOCK_BASE_MAX + 4;
         check(subclasses.size() == expectedSubclasses,
             "checked all " + expectedSubclasses + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
 
@@ -1661,6 +1677,29 @@ public final class Mc264PillarHPr3Test {
             ) {
                 lastGameEvent = ev;
             }
+
+            List<net.minecraft.core.particles.ParticleOptions> particles;
+            double lastPx, lastPy, lastPz;
+            int scheduledFluidTicks;
+
+            @Override
+            public net.minecraft.world.level.material.FluidState getFluidState(BlockPos p) {
+                return getBlockState(p).getFluidState();
+            }
+
+            @Override
+            public void addParticle(
+                net.minecraft.core.particles.ParticleOptions opts,
+                double x, double y, double z, double vx, double vy, double vz
+            ) {
+                if (particles != null) particles.add(opts);
+                lastPx = x; lastPy = y; lastPz = z;
+            }
+
+            @Override
+            public void scheduleTick(BlockPos p, net.minecraft.world.level.material.Fluid f, int delay) {
+                scheduledFluidTicks++;
+            }
         }
 
         private static <T> T allocUnsafe(Object unsafe, Class<T> type) throws Exception {
@@ -1694,6 +1733,8 @@ public final class Mc264PillarHPr3Test {
                     kind, 0, prefix + McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_GROWING_PLANT_UP);
                 case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY -> new McntDefs.BlockBase(
                     kind, 0, prefix + McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_GROWING_PLANT_UP);
+                case McntDefs.BLOCK_BASE_TORCH -> new McntDefs.BlockBase(kind, 0, "minecraft:flame");
+                case McntDefs.BLOCK_BASE_WALL_TORCH -> new McntDefs.BlockBase(kind, 0, prefix + McntDefs.BLOCK_BASE_TORCH);
                 default -> new McntDefs.BlockBase(kind, 0, "");
             };
         }
@@ -1889,6 +1930,12 @@ public final class Mc264PillarHPr3Test {
                     makeDef(291, "ei_test:water_body_on", Xxh64.hash("ei_test:water_body_on"),
                         new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, 0, "ei_test:water_head_on", waterParam),
                         true, 0),
+                    makeDef(294, "ei_test:water_torch_on", Xxh64.hash("ei_test:water_torch_on"),
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, "minecraft:soul_fire_flame", McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE),
+                        true, 0),
+                    makeDef(295, "ei_test:water_wall_torch_on", Xxh64.hash("ei_test:water_wall_torch_on"),
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "ei_test:water_torch_on", McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE),
+                        true, 0),
                 };
                 for (McntDefs.BlockDef wd : waterDefs) {
                     Block wb = adapter.registerBlockDef(wd, Identifier.parse(wd.id()), null, local);
@@ -1907,7 +1954,7 @@ public final class Mc264PillarHPr3Test {
                         expectedClasses.add(dc);
                     }
                 }
-                check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 2 && seenClasses.equals(expectedClasses),
+                check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 4 && seenClasses.equals(expectedClasses),
                     "i1067: exercised every MarrowBlockBases Block subclass (" + seenClasses.size() + ")");
 
                 // #1230: verify BerryBush picking (custom fruit, count, sound, GameEvent, reset to age 1,
@@ -1965,6 +2012,87 @@ public final class Mc264PillarHPr3Test {
                         && sl.blocks.get(pos.above()).getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
                             == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER,
                     "i1230: double plant setPlacedBy places UPPER half above");
+
+                // #1259: verify Torch & WallTorch support (fence/wall), waterlogging (placement, fluid tick,
+                // pop on wall removal), and animateTick (dry smoke+flame, waterlogged no smoke, empty/non-simple).
+                sl.particles = new ArrayList<>();
+                sl.blocks.clear();
+                var rng = net.minecraft.util.RandomSource.create(1259L);
+                var wlProp = net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED;
+                var wTorch = (MarrowBlockBases.MarrowWaterloggedTorchBlock) local.get("ei_test:water_torch_on");
+                var wwTorch = (MarrowBlockBases.MarrowWaterloggedWallTorchBlock) local.get("ei_test:water_wall_torch_on");
+                var dTorch = (MarrowBlockBases.MarrowTorchBlock) local.get("ei_test:on_" + McntDefs.BLOCK_BASE_TORCH);
+                sl.blocks.put(pos.below(), Blocks.OAK_FENCE.defaultBlockState());
+                check(dTorch.defaultBlockState().canSurvive(sl, pos) && wTorch.defaultBlockState().canSurvive(sl, pos),
+                    "i1259: standing torch survives on fence center");
+                sl.blocks.remove(pos.below());
+                check(!dTorch.defaultBlockState().canSurvive(sl, pos), "i1259: standing torch rejects air below");
+
+                // Placement in source water sets waterlogged=true; in air sets waterlogged=false.
+                sl.blocks.put(pos.below(), Blocks.STONE.defaultBlockState());
+                sl.blocks.put(pos, Blocks.WATER.defaultBlockState());
+                var inWaterCtx = new net.minecraft.world.item.context.DirectionalPlaceContext(
+                    sl, pos, Direction.DOWN, net.minecraft.world.item.ItemStack.EMPTY, Direction.UP);
+                check(wTorch.getStateForPlacement(inWaterCtx).getValue(wlProp),
+                    "i1259: waterloggable torch placed in source water is waterlogged");
+                sl.blocks.put(pos.west(), Blocks.STONE.defaultBlockState());
+                var wallWaterCtx = new net.minecraft.world.item.context.DirectionalPlaceContext(
+                    sl, pos, Direction.WEST, net.minecraft.world.item.ItemStack.EMPTY, Direction.EAST);
+                BlockState wwPlaced = wwTorch.getStateForPlacement(wallWaterCtx);
+                check(wwPlaced != null && wwPlaced.getValue(wlProp)
+                        && wwPlaced.getValue(net.minecraft.world.level.block.WallTorchBlock.FACING) == Direction.EAST,
+                    "i1259: waterloggable wall torch faces EAST off west wall and is waterlogged");
+                sl.blocks.remove(pos);
+                var inAirCtx = new net.minecraft.world.item.context.DirectionalPlaceContext(
+                    sl, pos, Direction.DOWN, net.minecraft.world.item.ItemStack.EMPTY, Direction.UP);
+                check(!wTorch.getStateForPlacement(inAirCtx).getValue(wlProp),
+                    "i1259: waterloggable torch placed in air is dry");
+
+                // updateShape schedules water tick when waterlogged and pops to AIR when supporting wall goes.
+                sl.scheduledFluidTicks = 0;
+                BlockState kept = wwTorch.updateShape(
+                    wwPlaced, sl, sl, pos, Direction.NORTH, pos.north(), Blocks.AIR.defaultBlockState(), rng);
+                check(kept == wwPlaced && sl.scheduledFluidTicks == 1,
+                    "i1259: waterlogged wall torch schedules water tick on updateShape");
+                sl.blocks.remove(pos.west());
+                BlockState popped = wwTorch.updateShape(
+                    wwPlaced, sl, sl, pos, Direction.WEST, pos.west(), Blocks.AIR.defaultBlockState(), rng);
+                check(popped.isAir(), "i1259: wall torch pops to AIR when supporting wall is removed");
+
+                // animateTick: dry spawns SMOKE + flame; waterlogged suppresses SMOKE; wall offsets match vanilla.
+                sl.particles.clear();
+                wTorch.animateTick(wTorch.defaultBlockState(), sl, pos, rng);
+                check(sl.particles.size() == 2
+                        && sl.particles.get(0) == net.minecraft.core.particles.ParticleTypes.SMOKE
+                        && sl.particles.get(1) == net.minecraft.core.particles.ParticleTypes.SOUL_FIRE_FLAME,
+                    "i1259: dry torch emits SMOKE + configured flame");
+                sl.particles.clear();
+                wTorch.animateTick(wTorch.defaultBlockState().setValue(wlProp, true), sl, pos, rng);
+                check(sl.particles.size() == 1
+                        && sl.particles.get(0) == net.minecraft.core.particles.ParticleTypes.SOUL_FIRE_FLAME,
+                    "i1259: waterlogged torch suppresses SMOKE and still emits flame");
+                sl.particles.clear();
+                wwTorch.animateTick(wwPlaced, sl, pos, rng);
+                check(sl.particles.size() == 1
+                        && sl.particles.get(0) == net.minecraft.core.particles.ParticleTypes.SOUL_FIRE_FLAME
+                        && Math.abs(sl.lastPx - (pos.getX() + 0.5d - 0.27d)) < 1e-9
+                        && Math.abs(sl.lastPy - (pos.getY() + 0.92d)) < 1e-9
+                        && Math.abs(sl.lastPz - (pos.getZ() + 0.5d)) < 1e-9,
+                    "i1259: waterlogged wall torch emits inherited flame at vanilla wall offset without SMOKE");
+
+                // Empty particle and non-SimpleParticleType (minecraft:dust) emit nothing and never crash.
+                var emptyT = (MarrowBlockBases.MarrowTorchBlock) adapter.registerBlockDef(
+                    makeDef(296, "ei_test:empty_torch", Xxh64.hash("ei_test:empty_torch"),
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, ""), false, 0),
+                    Identifier.parse("ei_test:empty_torch"), null, local);
+                var dustT = (MarrowBlockBases.MarrowTorchBlock) adapter.registerBlockDef(
+                    makeDef(297, "ei_test:dust_torch", Xxh64.hash("ei_test:dust_torch"),
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, "minecraft:dust"), false, 0),
+                    Identifier.parse("ei_test:dust_torch"), null, local);
+                sl.particles.clear();
+                emptyT.animateTick(emptyT.defaultBlockState(), sl, pos, rng);
+                dustT.animateTick(dustT.defaultBlockState(), sl, pos, rng);
+                check(sl.particles.isEmpty(), "i1259: empty and non-SimpleParticleType torches emit no particles");
 
                 // Non-overworld dimension ID propagates cleanly.
                 check(flaggedFence != null, "i1067: flaggedFence registered");

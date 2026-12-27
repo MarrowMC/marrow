@@ -13,6 +13,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.particles.ParticleType;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.core.particles.SimpleParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
@@ -46,6 +49,7 @@ import net.minecraft.world.level.ItemLike;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.ScheduledTickAccess;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ButtonBlock;
@@ -65,7 +69,9 @@ import net.minecraft.world.level.block.PressurePlateBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.SimpleWaterloggedBlock;
 import net.minecraft.world.level.block.SweetBerryBushBlock;
+import net.minecraft.world.level.block.TorchBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.VineBlock;
 import net.minecraft.world.level.block.CeilingHangingSignBlock;
@@ -74,6 +80,7 @@ import net.minecraft.world.level.block.StandingSignBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.WallHangingSignBlock;
 import net.minecraft.world.level.block.WallSignBlock;
+import net.minecraft.world.level.block.WallTorchBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignTextSlot;
@@ -216,7 +223,8 @@ public final class MarrowBlockBases {
                 props.noCollision().noOcclusion().randomTicks().pushReaction(PushReaction.POPPED);
             case McntDefs.BLOCK_BASE_VINE ->
                 props.replaceable().noCollision().noOcclusion().randomTicks().pushReaction(PushReaction.POPPED);
-            case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_DOUBLE_PLANT ->
+            case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_DOUBLE_PLANT,
+                 McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_WALL_TORCH ->
                 props.noCollision().noOcclusion().pushReaction(PushReaction.POPPED);
             case McntDefs.BLOCK_BASE_LEAVES ->
                 props.randomTicks().noOcclusion()
@@ -241,7 +249,8 @@ public final class MarrowBlockBases {
                  McntDefs.BLOCK_BASE_CEILING_HANGING_SIGN,
                  McntDefs.BLOCK_BASE_CROP, McntDefs.BLOCK_BASE_BERRY_BUSH,
                  McntDefs.BLOCK_BASE_VINE, McntDefs.BLOCK_BASE_GROWING_PLANT,
-                 McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_DOUBLE_PLANT -> false;
+                 McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_DOUBLE_PLANT,
+                 McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_WALL_TORCH -> false;
             case McntDefs.BLOCK_BASE_WALL, McntDefs.BLOCK_BASE_FENCE,
                  McntDefs.BLOCK_BASE_FENCE_GATE, McntDefs.BLOCK_BASE_PANE,
                  McntDefs.BLOCK_BASE_WALL_HANGING_SIGN, McntDefs.BLOCK_BASE_SKULL -> true;
@@ -722,6 +731,51 @@ public final class MarrowBlockBases {
             }
             case McntDefs.BLOCK_BASE_LEAVES ->
                 new MarrowLeavesBlock(defId, props, runtime);
+            case McntDefs.BLOCK_BASE_TORCH -> {
+                if (!McntDefs.blockBaseParamValid(kind, bd.base().param(), 0)) {
+                    throw new IllegalArgumentException(
+                        "Torch block '" + bd.id() + "' has invalid param " + bd.base().param());
+                }
+                Identifier particleId = parseOptionalTorchParticleId(bd.id(), bd.base().of());
+                TorchParticleRef pref = new TorchParticleRef(particleId);
+                yield bd.base().isWaterloggableTorch()
+                    ? new MarrowWaterloggedTorchBlock(defId, bd.id(), pref, props, runtime)
+                    : new MarrowTorchBlock(defId, bd.id(), pref, props, runtime);
+            }
+            case McntDefs.BLOCK_BASE_WALL_TORCH -> {
+                if (!McntDefs.blockBaseParamValid(kind, bd.base().param(), 0)) {
+                    throw new IllegalArgumentException(
+                        "WallTorch block '" + bd.id() + "' has invalid param " + bd.base().param());
+                }
+                Block parent = stairBaseState != null ? stairBaseState.getBlock() : null;
+                if (!(parent instanceof TorchBlock) || parent instanceof WallTorchBlock) {
+                    throw new IllegalStateException(
+                        "WallTorch block '" + bd.id() + "' must reference a standing TorchBlock, got '" + bd.base().of() + "'");
+                }
+                boolean wl = bd.base().isWaterloggableTorch();
+                if (parent instanceof MarrowTorchBlock mt && (mt instanceof SimpleWaterloggedBlock) != wl) {
+                    throw new IllegalStateException(
+                        "WallTorch block '" + bd.id() + "' waterloggable=" + wl
+                            + " does not match standing torch '" + bd.base().of() + "'");
+                }
+                // Match vanilla Blocks.wallVariant(parent, true) unless explicitly overridden via MBLX.
+                if (bd.extras() == null || !bd.extras().hasFlag(McntDefs.MBLX_NO_LOOT_TABLE)) {
+                    props.overrideLootTable(parent.getLootTable());
+                }
+                if (bd.extras() == null || bd.extras().descKey().isEmpty()) {
+                    props.overrideDescription(parent.getDescriptionId());
+                }
+                TorchParticleRef pref = parent instanceof MarrowTorchBlock mt
+                    ? mt.particleRef
+                    : new TorchParticleRef(vanillaTorchParticleId(parent));
+                MarrowWallTorchBlock wt = wl
+                    ? new MarrowWaterloggedWallTorchBlock(defId, bd.id(), pref, props, runtime)
+                    : new MarrowWallTorchBlock(defId, bd.id(), pref, props, runtime);
+                if (parent instanceof MarrowTorchBlock mt) {
+                    mt.setPairedWallBlock(wt);
+                }
+                yield wt;
+            }
             default -> throw new IllegalArgumentException("Unsupported MBLB block base kind " + kind + " for '" + bd.id() + "'");
         };
         ((EntityInsideTarget) block).configureEntityInside(blockHash, entityInsideEvent);
@@ -3069,6 +3123,312 @@ public final class MarrowBlockBases {
         @Override protected boolean propagatesSkylightDown(BlockState s) {
             int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
             return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Torch block bases (#1259): standing and wall, optional particle & waterlogging
+    // -----------------------------------------------------------------------
+
+    private static Identifier parseOptionalTorchParticleId(String ownerId, String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        if (!McntDefs.isValidChannelId(raw)) {
+            throw new IllegalArgumentException(
+                "Torch block '" + ownerId + "' has invalid particle ID: '" + raw + "'");
+        }
+        Identifier id = Identifier.tryParse(raw);
+        if (id == null) {
+            throw new IllegalArgumentException(
+                "Torch block '" + ownerId + "' has invalid particle ID: '" + raw + "'");
+        }
+        return id;
+    }
+
+    private static Identifier vanillaTorchParticleId(Block parent) {
+        if (parent == Blocks.SOUL_TORCH) return Identifier.withDefaultNamespace("soul_fire_flame");
+        if (parent == Blocks.COPPER_TORCH) return Identifier.withDefaultNamespace("copper_fire_flame");
+        return Identifier.withDefaultNamespace("flame");
+    }
+
+    /** Lazy, fail-closed lookup for a torch's optional {@link SimpleParticleType} (supports mod particles registered after blocks). */
+    private static final class TorchParticleRef {
+        final Identifier id;
+        private volatile SimpleParticleType resolved;
+        private volatile boolean warned;
+
+        TorchParticleRef(Identifier id) {
+            this.id = id;
+        }
+
+        SimpleParticleType resolve(String ownerId, HostCoreRuntime runtime) {
+            if (id == null) return null;
+            SimpleParticleType cached = resolved;
+            if (cached != null) return cached;
+            if (BuiltInRegistries.PARTICLE_TYPE.containsKey(id)) {
+                ParticleType<?> pt = BuiltInRegistries.PARTICLE_TYPE.getValue(id);
+                if (pt instanceof SimpleParticleType spt) {
+                    resolved = spt;
+                    return spt;
+                }
+                if (!warned) {
+                    warned = true;
+                    if (runtime != null && runtime.diagnostics() != null) {
+                        runtime.diagnostics().warn("MBLB_TORCH_PARTICLE",
+                            "Torch block '" + ownerId + "' particle '" + id + "' is not a SimpleParticleType; emitting no particles");
+                    }
+                }
+                return null;
+            }
+            if (!warned) {
+                warned = true;
+                if (runtime != null && runtime.diagnostics() != null) {
+                    runtime.diagnostics().warn("MBLB_TORCH_PARTICLE",
+                        "Torch block '" + ownerId + "' references missing particle type '" + id + "'");
+                }
+            }
+            return null;
+        }
+    }
+
+    static class MarrowTorchBlock extends TorchBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final String ownerId;
+        final TorchParticleRef particleRef;
+        private final HostCoreRuntime runtime;
+        private volatile Block pairedWallBlock;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+
+        MarrowTorchBlock(
+            int defId, String ownerId, TorchParticleRef particleRef,
+            BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(ParticleTypes.FLAME, props);
+            this.defId = defId;
+            this.ownerId = ownerId;
+            this.particleRef = particleRef;
+            this.runtime = runtime;
+        }
+
+        Block pairedWallBlock() { return pairedWallBlock; }
+        void setPairedWallBlock(Block wall) { this.pairedWallBlock = wall; }
+        SimpleParticleType resolveFlameParticle() { return particleRef.resolve(ownerId, runtime); }
+        boolean isTorchWaterlogged(BlockState s) { return false; }
+
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override public void animateTick(BlockState s, Level l, BlockPos p, RandomSource r) {
+            SimpleParticleType flame = resolveFlameParticle();
+            if (flame == null) return;
+            double x = p.getX() + 0.5d;
+            double y = p.getY() + 0.7d;
+            double z = p.getZ() + 0.5d;
+            if (!isTorchWaterlogged(s)) {
+                l.addParticle(ParticleTypes.SMOKE, x, y, z, 0.0d, 0.0d, 0.0d);
+            }
+            l.addParticle(flame, x, y, z, 0.0d, 0.0d, 0.0d);
+        }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    // Separate subclass so non-waterloggable torches are not instanceof SimpleWaterloggedBlock /
+    // LiquidBlockContainer and still get washed away by flowing water like vanilla torches.
+    static final class MarrowWaterloggedTorchBlock extends MarrowTorchBlock implements SimpleWaterloggedBlock {
+        MarrowWaterloggedTorchBlock(
+            int defId, String ownerId, TorchParticleRef particleRef,
+            BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(defId, ownerId, particleRef, props, runtime);
+            registerDefaultState(this.defaultBlockState().setValue(BlockStateProperties.WATERLOGGED, Boolean.FALSE));
+        }
+        @Override boolean isTorchWaterlogged(BlockState s) {
+            return s.getValue(BlockStateProperties.WATERLOGGED).booleanValue();
+        }
+        @Override protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+            super.createBlockStateDefinition(builder);
+            builder.add(BlockStateProperties.WATERLOGGED);
+        }
+        @Override public BlockState getStateForPlacement(BlockPlaceContext ctx) {
+            BlockState base = super.getStateForPlacement(ctx);
+            if (base == null) return null;
+            return base.setValue(BlockStateProperties.WATERLOGGED,
+                Boolean.valueOf(ctx.getClickedFluidState().isSourceOfType(Fluids.WATER)));
+        }
+        @Override protected BlockState updateShape(
+            BlockState s, LevelReader l, ScheduledTickAccess ticks, BlockPos p,
+            Direction dir, BlockPos np, BlockState ns, RandomSource r
+        ) {
+            if (s.getValue(BlockStateProperties.WATERLOGGED).booleanValue()) {
+                ticks.scheduleTick(p, Fluids.WATER, Fluids.WATER.getTickDelay(l));
+            }
+            return super.updateShape(s, l, ticks, p, dir, np, ns, r);
+        }
+        @Override protected FluidState getFluidState(BlockState s) {
+            return s.getValue(BlockStateProperties.WATERLOGGED).booleanValue()
+                ? Fluids.WATER.getSource()
+                : super.getFluidState(s);
+        }
+    }
+
+    static class MarrowWallTorchBlock extends WallTorchBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final String ownerId;
+        final TorchParticleRef particleRef;
+        private final HostCoreRuntime runtime;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+
+        MarrowWallTorchBlock(
+            int defId, String ownerId, TorchParticleRef particleRef,
+            BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(ParticleTypes.FLAME, props);
+            this.defId = defId;
+            this.ownerId = ownerId;
+            this.particleRef = particleRef;
+            this.runtime = runtime;
+        }
+
+        SimpleParticleType resolveFlameParticle() { return particleRef.resolve(ownerId, runtime); }
+        boolean isTorchWaterlogged(BlockState s) { return false; }
+
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override public void animateTick(BlockState s, Level l, BlockPos p, RandomSource r) {
+            SimpleParticleType flame = resolveFlameParticle();
+            if (flame == null) return;
+            Direction opp = s.getValue(FACING).getOpposite();
+            double x = p.getX() + 0.5d + 0.27d * opp.getStepX();
+            double y = p.getY() + 0.7d + 0.22d;
+            double z = p.getZ() + 0.5d + 0.27d * opp.getStepZ();
+            if (!isTorchWaterlogged(s)) {
+                l.addParticle(ParticleTypes.SMOKE, x, y, z, 0.0d, 0.0d, 0.0d);
+            }
+            l.addParticle(flame, x, y, z, 0.0d, 0.0d, 0.0d);
+        }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static final class MarrowWaterloggedWallTorchBlock extends MarrowWallTorchBlock implements SimpleWaterloggedBlock {
+        MarrowWaterloggedWallTorchBlock(
+            int defId, String ownerId, TorchParticleRef particleRef,
+            BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(defId, ownerId, particleRef, props, runtime);
+            registerDefaultState(this.defaultBlockState().setValue(BlockStateProperties.WATERLOGGED, Boolean.FALSE));
+        }
+        @Override boolean isTorchWaterlogged(BlockState s) {
+            return s.getValue(BlockStateProperties.WATERLOGGED).booleanValue();
+        }
+        @Override protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+            super.createBlockStateDefinition(builder);
+            builder.add(BlockStateProperties.WATERLOGGED);
+        }
+        @Override public BlockState getStateForPlacement(BlockPlaceContext ctx) {
+            BlockState base = super.getStateForPlacement(ctx);
+            if (base == null) return null;
+            return base.setValue(BlockStateProperties.WATERLOGGED,
+                Boolean.valueOf(ctx.getClickedFluidState().isSourceOfType(Fluids.WATER)));
+        }
+        @Override protected BlockState updateShape(
+            BlockState s, LevelReader l, ScheduledTickAccess ticks, BlockPos p,
+            Direction dir, BlockPos np, BlockState ns, RandomSource r
+        ) {
+            if (s.getValue(BlockStateProperties.WATERLOGGED).booleanValue()) {
+                ticks.scheduleTick(p, Fluids.WATER, Fluids.WATER.getTickDelay(l));
+            }
+            return super.updateShape(s, l, ticks, p, dir, np, ns, r);
+        }
+        @Override protected FluidState getFluidState(BlockState s) {
+            return s.getValue(BlockStateProperties.WATERLOGGED).booleanValue()
+                ? Fluids.WATER.getSource()
+                : super.getFluidState(s);
         }
     }
 }

@@ -212,8 +212,12 @@ pub const BLOCK_BASE_GROWING_PLANT_BODY: u8 = 26u8
 pub const BLOCK_BASE_DOUBLE_PLANT: u8 = 27u8
 /// `MBLB` block-base kind: vanilla `LeavesBlock` (`distance` `1..=7`, `persistent`, `waterlogged`, and log-distance decay).
 pub const BLOCK_BASE_LEAVES: u8 = 28u8
+/// `MBLB` block-base kind: vanilla `TorchBlock` (optional `SimpleParticleType` ID in `of`, empty for no particles; `BLOCK_BASE_TORCH_WATERLOGGABLE` in `param`).
+pub const BLOCK_BASE_TORCH: u8 = 29u8
+/// `MBLB` block-base kind: vanilla `WallTorchBlock` (`of` holds the paired standing `BLOCK_BASE_TORCH` block ID; `BLOCK_BASE_TORCH_WATERLOGGABLE` in `param` must match).
+pub const BLOCK_BASE_WALL_TORCH: u8 = 30u8
 /// Highest valid `MBLB` block-base kind ID.
-pub const BLOCK_BASE_MAX: u8 = 28u8
+pub const BLOCK_BASE_MAX: u8 = 30u8
 /// Sentinel `default_text_color` keeping vanilla's default black sign text.
 pub const SIGN_COLOR_DEFAULT: u8 = 0xFFu8
 /// `MBLB` `param` byte (offset `+6`) bit indicating an explicit `DyeColor` ID (`0..=15`) in the low nibble.
@@ -234,6 +238,8 @@ pub const BLOCK_BASE_GROWING_PLANT_UP: u8 = 0x01u8
 pub const BLOCK_BASE_GROWING_PLANT_IN_WATER: u8 = 0x02u8
 /// Bitmask of all valid `MBLB` `param` bits for `BLOCK_BASE_GROWING_PLANT` and `BLOCK_BASE_GROWING_PLANT_BODY`.
 pub const BLOCK_BASE_GROWING_PLANT_PARAM_MASK: u8 = BLOCK_BASE_GROWING_PLANT_UP | BLOCK_BASE_GROWING_PLANT_IN_WATER
+/// `MBLB` `param` byte (offset `+6`) bit on `BLOCK_BASE_TORCH` and `BLOCK_BASE_WALL_TORCH` enabling `SimpleWaterloggedBlock` and the `waterlogged` state property.
+pub const BLOCK_BASE_TORCH_WATERLOGGABLE: u8 = 0x01u8
 
 /// `MBLB` block-base flag: omit this block from synthesized default `minecraft:*` tags for its kind.
 pub const BLOCK_BASE_FLAG_NO_DEFAULT_TAGS: u8 = 1u8 << 0u8
@@ -843,6 +849,27 @@ pub enum BlockBase {
     DoublePlant
     /// Vanilla `LeavesBlock` (`distance` `1..=7`, `persistent`, `waterlogged`) with log-distance decay and light dampening `1`.
     Leaves
+    /// Vanilla `TorchBlock` (center-supported floor torch that stands on fences, walls, and full faces).
+    ///
+    /// Pair with a `WallTorch` so the standing torch's item registers as `StandingAndWallBlockItem`.
+    /// When `particle` is `""`, neither flame nor smoke particles spawn. When `waterloggable` is `true`
+    /// and the torch is waterlogged, smoke is suppressed while `particle` still spawns.
+    Torch {
+        /// Optional `SimpleParticleType` identifier (`"ns:path"`, e.g. `"minecraft:flame"` or a mod particle), or `""` for no particles.
+        particle: str
+        /// When `true`, implements `SimpleWaterloggedBlock` with `waterlogged` (`false` by default) and is omitted from `#minecraft:washed_away_by_fluids`.
+        waterloggable: bool
+    }
+    /// Vanilla `WallTorchBlock` (`facing=north|south|east|west`) paired with a standing `Torch` block ID (`of`).
+    ///
+    /// Inherits `particle`, loot table (unless `MBLX_NO_LOOT_TABLE` is set), and description ID (unless
+    /// `BlockExtras.desc_key` is set) from `of`, and pairs the standing torch's item as `StandingAndWallBlockItem`.
+    WallTorch {
+        /// Paired standing torch block identifier (`"ns:path"`), in this pack (with matching `waterloggable`) or a vanilla standing `TorchBlock`.
+        of: str
+        /// Must match the paired standing torch's `waterloggable` flag (`SimpleWaterloggedBlock` when `true`).
+        waterloggable: bool
+    }
 }
 
 /// Constructs a `BlockBase.Stairs` referencing `of` (`"ns:path"`).
@@ -935,6 +962,36 @@ pub fn BlockBase.double_plant() -> BlockBase { .DoublePlant }
 /// Constructs a `BlockBase.Leaves` (`distance` `1..=7`, `persistent`, `waterlogged`, and decay).
 pub fn BlockBase.leaves() -> BlockBase { .Leaves }
 
+/// Constructs a standard non-waterloggable `BlockBase.Torch` emitting `"minecraft:flame"` (and smoke).
+pub fn BlockBase.torch() -> BlockBase {
+    .Torch { particle: "minecraft:flame", waterloggable: false }
+}
+
+/// Constructs a `BlockBase.Torch` with an explicit `SimpleParticleType` ID (`""` for none) and `waterloggable` flag.
+pub fn BlockBase.torch_with(particle: str, waterloggable: bool) -> BlockBase {
+    .Torch { particle: particle.clone(), waterloggable: waterloggable }
+}
+
+/// Constructs a waterloggable `BlockBase.Torch` with an explicit `SimpleParticleType` ID (`""` for none).
+pub fn BlockBase.waterloggable_torch(particle: str) -> BlockBase {
+    .Torch { particle: particle.clone(), waterloggable: true }
+}
+
+/// Constructs a non-waterloggable `BlockBase.WallTorch` paired with standing torch block ID `of` (`"ns:path"`).
+pub fn BlockBase.wall_torch(of: str) -> BlockBase {
+    .WallTorch { of: of.clone(), waterloggable: false }
+}
+
+/// Constructs a `BlockBase.WallTorch` paired with standing torch block ID `of` (`"ns:path"`) and explicit `waterloggable` flag.
+pub fn BlockBase.wall_torch_with(of: str, waterloggable: bool) -> BlockBase {
+    .WallTorch { of: of.clone(), waterloggable: waterloggable }
+}
+
+/// Constructs a waterloggable `BlockBase.WallTorch` paired with standing torch block ID `of` (`"ns:path"`).
+pub fn BlockBase.waterloggable_wall_torch(of: str) -> BlockBase {
+    .WallTorch { of: of.clone(), waterloggable: true }
+}
+
 /// Returns the canonical `MBLB` wire kind byte (`BLOCK_BASE_*`) for `base`.
 pub fn BlockBase.kind(base: BlockBase) -> u8 {
     match base {
@@ -967,6 +1024,8 @@ pub fn BlockBase.kind(base: BlockBase) -> u8 {
         .GrowingPlantBody { .. } => BLOCK_BASE_GROWING_PLANT_BODY,
         .DoublePlant => BLOCK_BASE_DOUBLE_PLANT,
         .Leaves => BLOCK_BASE_LEAVES,
+        .Torch { .. } => BLOCK_BASE_TORCH,
+        .WallTorch { .. } => BLOCK_BASE_WALL_TORCH,
     }
 }
 
@@ -984,6 +1043,8 @@ pub fn BlockBase.of_id(base: BlockBase) -> str {
         .BerryBush { fruit } => fruit.clone(),
         .GrowingPlant { body, .. } => body.clone(),
         .GrowingPlantBody { head, .. } => head.clone(),
+        .Torch { particle, .. } => particle.clone(),
+        .WallTorch { of, .. } => of.clone(),
         _ => "",
     }
 }
@@ -1018,6 +1079,12 @@ pub fn BlockBase.param(base: BlockBase) -> u8 {
             (if up { BLOCK_BASE_GROWING_PLANT_UP } else { 0u8 })
                 | (if in_water { BLOCK_BASE_GROWING_PLANT_IN_WATER } else { 0u8 })
         },
+        .Torch { waterloggable, .. } => {
+            if waterloggable { BLOCK_BASE_TORCH_WATERLOGGABLE } else { 0u8 }
+        },
+        .WallTorch { waterloggable, .. } => {
+            if waterloggable { BLOCK_BASE_TORCH_WATERLOGGABLE } else { 0u8 }
+        },
         _ => 0u8,
     }
 }
@@ -1051,6 +1118,7 @@ pub fn block_base_uses_of(kind: u8) -> bool {
         || kind == BLOCK_BASE_BERRY_BUSH
         || kind == BLOCK_BASE_GROWING_PLANT
         || kind == BLOCK_BASE_GROWING_PLANT_BODY
+        || kind == BLOCK_BASE_WALL_TORCH
 }
 
 /// Returns `true` when `MBLB` `kind` references another block ID in `of`.
@@ -1062,6 +1130,7 @@ pub fn block_base_refs_block(kind: u8) -> bool {
         || kind == BLOCK_BASE_FLOWER_POT
         || kind == BLOCK_BASE_GROWING_PLANT
         || kind == BLOCK_BASE_GROWING_PLANT_BODY
+        || kind == BLOCK_BASE_WALL_TORCH
 }
 
 /// Returns `true` when `MBLB` `kind` references an item ID in `of` (`Crop.seed` or `BerryBush.fruit`).
@@ -1072,6 +1141,11 @@ pub fn block_base_refs_item(kind: u8) -> bool {
 /// Returns `true` when `MBLB` `kind` is a mutually-linked `GrowingPlant` head or `GrowingPlantBody` stem.
 pub fn block_base_is_growing_plant(kind: u8) -> bool {
     kind == BLOCK_BASE_GROWING_PLANT || kind == BLOCK_BASE_GROWING_PLANT_BODY
+}
+
+/// Returns `true` when `MBLB` `kind` is `BLOCK_BASE_TORCH` or `BLOCK_BASE_WALL_TORCH`.
+pub fn block_base_is_torch(kind: u8) -> bool {
+    kind == BLOCK_BASE_TORCH || kind == BLOCK_BASE_WALL_TORCH
 }
 
 /// Returns `true` when `param` is valid for `MBLB` `kind` (and `rsv_hi == 0`).
@@ -1091,6 +1165,9 @@ pub fn block_base_param_valid(kind: u8, param: u8, rsv_hi: u8) -> bool {
     }
     if block_base_is_growing_plant(kind) {
         return (param & (0xFFu8 ^ BLOCK_BASE_GROWING_PLANT_PARAM_MASK)) == 0u8
+    }
+    if block_base_is_torch(kind) {
+        return param == 0u8 || param == BLOCK_BASE_TORCH_WATERLOGGABLE
     }
     param == 0u8
 }
@@ -1203,6 +1280,11 @@ pub fn BlockBaseEntry.growing_plant_up(entry: BlockBaseEntry) -> bool {
 /// Returns `true` when `entry` is an underwater `BLOCK_BASE_GROWING_PLANT` or `BLOCK_BASE_GROWING_PLANT_BODY`.
 pub fn BlockBaseEntry.growing_plant_in_water(entry: BlockBaseEntry) -> bool {
     block_base_is_growing_plant(entry.kind) && (entry.param & BLOCK_BASE_GROWING_PLANT_IN_WATER) != 0u8
+}
+
+/// Returns `true` when `entry` is a `BLOCK_BASE_TORCH` or `BLOCK_BASE_WALL_TORCH` with `BLOCK_BASE_TORCH_WATERLOGGABLE` set.
+pub fn BlockBaseEntry.is_waterloggable_torch(entry: BlockBaseEntry) -> bool {
+    block_base_is_torch(entry.kind) && (entry.param & BLOCK_BASE_TORCH_WATERLOGGABLE) != 0u8
 }
 
 priv fn is_mc_ns_byte(c: u8) -> bool {

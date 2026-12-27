@@ -64,6 +64,7 @@ public final class McntExtensionsTest {
         testMit2CraftDamage();
         testMblbFallingBlock();
         testMblbPlantBlocks();
+        testMblbTorchBlocks();
         testMvblVanillaBlockLight();
         testMbsoBlockOpenSounds();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
@@ -1459,7 +1460,7 @@ public final class McntExtensionsTest {
     private static void testMblbFallingBlock() {
         int k = McntDefs.BLOCK_BASE_FALLING;
         int set = McntDefs.BLOCK_BASE_FALLING_DUST_COLOR_SET;
-        check(k == 19 && McntDefs.BLOCK_BASE_MAX == 28, "BLOCK_BASE_FALLING == 19, BLOCK_BASE_MAX == 28");
+        check(k == 19 && McntDefs.BLOCK_BASE_MAX == 30, "BLOCK_BASE_FALLING == 19, BLOCK_BASE_MAX == 30");
 
         McntDefs.BlockDef[] def = McntDefs.decodeBlocksFromMcnt(
             buildSingleMblbMcnt("ex:dust", 0, k, 0, 0, 0, 0, 0), 0);
@@ -1531,8 +1532,8 @@ public final class McntExtensionsTest {
         int ck = McntDefs.BLOCK_BASE_CHEST;
         int sk = McntDefs.BLOCK_BASE_SHULKER_BOX;
         int dbl = McntDefs.BLOCK_BASE_CHEST_DOUBLE;
-        check(ck == 20 && sk == 21 && dbl == 0x01 && McntDefs.BLOCK_BASE_MAX == 28,
-            "BLOCK_BASE_CHEST == 20, BLOCK_BASE_SHULKER_BOX == 21, BLOCK_BASE_MAX == 28");
+        check(ck == 20 && sk == 21 && dbl == 0x01 && McntDefs.BLOCK_BASE_MAX == 30,
+            "BLOCK_BASE_CHEST == 20, BLOCK_BASE_SHULKER_BOX == 21, BLOCK_BASE_MAX == 30");
 
         McntDefs.BlockDef[] singleChest = McntDefs.decodeBlocksFromMcnt(
             buildSingleMblbMcnt("ex:iron_chest", 0, ck, 0, 0, 0, 0, 0), 0);
@@ -1807,6 +1808,94 @@ public final class McntExtensionsTest {
         check(leafA.get("models/block/leaves.json").contains("minecraft:block/leaves")
             && leafA.get("items/leaves.json").contains("fl:block/leaves"),
             "leaves fallback assets");
+    }
+
+    private static void testMblbTorchBlocks() {
+        int wl = McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE;
+        McntDefs.BlockDef[] defs = McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "aq:torch", "aq:wall_torch", "aq:sea_wall", "aq:sea_torch", "aq:unlit" },
+            new int[] {
+                McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_WALL_TORCH,
+                McntDefs.BLOCK_BASE_WALL_TORCH, McntDefs.BLOCK_BASE_TORCH,
+                McntDefs.BLOCK_BASE_TORCH
+            },
+            new int[5],
+            new int[] { 0, 0, wl, wl, 0 },
+            new String[] { "minecraft:flame", "aq:torch", "aq:sea_torch", "aq:aqua_flame", "" }
+        ), 0);
+        check(defs[0].base().kind() == McntDefs.BLOCK_BASE_TORCH && !defs[0].base().isWaterloggableTorch()
+            && "minecraft:flame".equals(defs[0].base().of()), "dry torch decoded");
+        check(defs[1].base().kind() == McntDefs.BLOCK_BASE_WALL_TORCH && !defs[1].base().isWaterloggableTorch()
+            && "aq:torch".equals(defs[1].base().of()), "dry wall torch decoded");
+        check(defs[2].base().isWaterloggableTorch() && !defs[2].base().isDoubleChest()
+            && !defs[2].base().growsUp() && "aq:sea_torch".equals(defs[2].base().of()),
+            "waterloggable wall torch decoded before standing torch");
+        check(defs[3].base().isWaterloggableTorch() && "aq:aqua_flame".equals(defs[3].base().of()),
+            "waterloggable torch with custom particle decoded");
+        check(defs[4].base().of().isEmpty() && !defs[4].base().isWaterloggableTorch(),
+            "torch with empty particle decoded");
+
+        // Fail-closed invalid encodings.
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("aq:b", 0, McntDefs.BLOCK_BASE_TORCH, 0, 0, 0, 1, 0), 0),
+            "torch empty particle with non-zero of_off rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("aq:b", 0, McntDefs.BLOCK_BASE_TORCH, 0, 2, 0, 0, 0), 0),
+            "torch param 2 rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("aq:b", 0, McntDefs.BLOCK_BASE_TORCH, 0, wl, 1, 0, 0), 0),
+            "torch rsvHi 1 rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("aq:b", McntDefs.STATE_WATERLOGGED, McntDefs.BLOCK_BASE_TORCH, 0, 0, 0, 0, 0), 0),
+            "torch custom stateBits rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "aq:b" }, new int[] { McntDefs.BLOCK_BASE_TORCH }, new int[1],
+            new int[1], new String[] { "Bad:Particle" }), 0), "torch invalid particle ID rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "aq:w" }, new int[] { McntDefs.BLOCK_BASE_WALL_TORCH }, new int[1],
+            new int[1], new String[] { "" }), 0), "wall torch empty of rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "aq:w" }, new int[] { McntDefs.BLOCK_BASE_WALL_TORCH }, new int[1],
+            new int[1], new String[] { "aq:w" }), 0), "wall torch self-ref rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "aq:w" }, new int[] { McntDefs.BLOCK_BASE_WALL_TORCH }, new int[1],
+            new int[1], new String[] { "aq:missing" }), 0), "wall torch missing target rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "aq:s", "aq:w" },
+            new int[] { McntDefs.BLOCK_BASE_NONE, McntDefs.BLOCK_BASE_WALL_TORCH },
+            new int[2], new int[2], new String[] { "", "aq:s" }), 0), "wall torch non-torch target rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "aq:t", "aq:w" },
+            new int[] { McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_WALL_TORCH },
+            new int[2], new int[] { wl, 0 }, new String[] { "minecraft:flame", "aq:t" }), 0),
+            "wall torch mismatched waterloggable rejected");
+
+        // Default tags: standing torches join wall_post_override; only dry torches join washed_away_by_fluids.
+        Map<String, String> tags = BlockBaseAssets.synthesizeDefaultTags(
+            List.of(defs), Set.of("aq:torch", "aq:sea_torch", "aq:unlit"));
+        check(BlockBaseAssets.isSynthesizedTagPath("tags/block/wall_post_override.json"),
+            "SYNTH_TAG_PATHS includes wall_post_override");
+        String wpo = tags.get("tags/block/wall_post_override.json");
+        String waf = tags.get("tags/block/washed_away_by_fluids.json");
+        check(wpo.contains("\"aq:torch\"") && wpo.contains("\"aq:sea_torch\"")
+            && !wpo.contains("\"aq:wall_torch\"") && !wpo.contains("\"aq:sea_wall\""),
+            "only standing torches join wall_post_override");
+        check(waf.contains("\"aq:torch\"") && waf.contains("\"aq:wall_torch\"")
+            && !waf.contains("\"aq:sea_torch\"") && !waf.contains("\"aq:sea_wall\""),
+            "only non-waterloggable torches join washed_away_by_fluids");
+
+        // Fallback client assets.
+        Map<String, String> tA = BlockBaseAssets.synthesizeClientAssets(defs[0], Set.of());
+        Map<String, String> wA = BlockBaseAssets.synthesizeClientAssets(defs[1], Set.of());
+        check(tA.get("models/block/torch.json").contains("minecraft:block/template_torch")
+            && tA.get("models/item/torch.json").contains("aq:block/torch")
+            && tA.containsKey("items/torch.json"), "standing torch fallback assets");
+        check(wA.get("blockstates/wall_torch.json").contains("\"facing=north\":{\"model\":\"aq:block/wall_torch\",\"y\":270}")
+            && wA.get("blockstates/wall_torch.json").contains("\"facing=east\":{\"model\":\"aq:block/wall_torch\"}")
+            && wA.get("models/block/wall_torch.json").contains("minecraft:block/template_torch_wall")
+            && wA.get("models/block/wall_torch.json").contains("aq:block/torch")
+            && !wA.containsKey("items/wall_torch.json"),
+            "wall torch fallback assets reuse standing texture and omit item def");
     }
 
     private static byte[] buildMvblMcnt(

@@ -2211,6 +2211,146 @@ public final class Mc264RegistrySwapTest {
                 check(!rejFlip.ok() && rejFlip.needsRestart(), "changing growing plant flags requires restart");
             }
 
+            // 9d5. MBLB torch and wall torch block bases (#1259): dry + waterloggable, wall-before-standing,
+            //      lazy mod-registered SimpleParticleType, StandingAndWallBlockItem, invalid-input rejection,
+            //      and reload compat guards.
+            {
+                int wl = McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE;
+                McntDefs.BlockDef dryWallDef = new McntDefs.BlockDef(
+                    0, "ext:ember_wall_torch", Xxh64.hash("ext:ember_wall_torch"), 0f, 0f, 14, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "ext:ember_torch"),
+                    List.of(), McntDefs.BLOCK_SOUND_WOOD);
+                McntDefs.BlockDef dryTorchDef = new McntDefs.BlockDef(
+                    1, "ext:ember_torch", Xxh64.hash("ext:ember_torch"), 0f, 0f, 14, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, "minecraft:flame"),
+                    List.of(), McntDefs.BLOCK_SOUND_WOOD);
+                McntDefs.BlockDef wetWallDef = new McntDefs.BlockDef(
+                    2, "ext:aqua_wall_torch", Xxh64.hash("ext:aqua_wall_torch"), 0f, 0f, 14, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "ext:aqua_torch", wl),
+                    List.of(), McntDefs.BLOCK_SOUND_WOOD);
+                McntDefs.BlockDef wetTorchDef = new McntDefs.BlockDef(
+                    3, "ext:aqua_torch", Xxh64.hash("ext:aqua_torch"), 0f, 0f, 14, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, "ext:aqua_flame", wl),
+                    List.of(), McntDefs.BLOCK_SOUND_WOOD);
+                McntDefs.BlockDef silentTorchDef = new McntDefs.BlockDef(
+                    4, "ext:unlit_torch", Xxh64.hash("ext:unlit_torch"), 0f, 0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, ""),
+                    List.of(), McntDefs.BLOCK_SOUND_WOOD);
+
+                checkEq(1, Mc264RegistrySwap.expectedStateCount(dryTorchDef), "dry torch has 1 state");
+                checkEq(4, Mc264RegistrySwap.expectedStateCount(dryWallDef), "dry wall torch has 4 states");
+                checkEq(2, Mc264RegistrySwap.expectedStateCount(wetTorchDef), "waterloggable torch has 2 states");
+                checkEq(8, Mc264RegistrySwap.expectedStateCount(wetWallDef), "waterloggable wall torch has 8 states");
+
+                ItemDef88[] torchItems = Mc264RegistrySwap.parseMcnt(
+                    new McntBuilder()
+                        .blockItem("ext:ember_torch", 1, McntDefs.CREATIVE_TAB_HIDDEN)
+                        .blockItem("ext:aqua_torch", 3, McntDefs.CREATIVE_TAB_HIDDEN)
+                        .build()).items();
+                Mc264RegistrySwap.AppendResult appT = Mc264ClientRegistrySwap.appendContent(
+                    adapter,
+                    new Mc264RegistrySwap.SlotContent(
+                        new McntDefs.BlockDef[] { dryWallDef, dryTorchDef, wetWallDef, wetTorchDef, silentTorchDef },
+                        torchItems, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(appT.ok() && appT.addedBlocks() == 5 && appT.addedBlockStates() == 16 && appT.addedItems() == 2,
+                    "torch blocks + items append succeeded (16 states): " + appT.reason());
+
+                var dryT = (MarrowBlockBases.MarrowTorchBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:ember_torch"));
+                var dryW = (MarrowBlockBases.MarrowWallTorchBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:ember_wall_torch"));
+                var wetT = (MarrowBlockBases.MarrowTorchBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:aqua_torch"));
+                var wetW = (MarrowBlockBases.MarrowWallTorchBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:aqua_wall_torch"));
+                var unlit = (MarrowBlockBases.MarrowTorchBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:unlit_torch"));
+
+                check(!(dryT instanceof net.minecraft.world.level.block.SimpleWaterloggedBlock)
+                        && !(dryW instanceof net.minecraft.world.level.block.SimpleWaterloggedBlock)
+                        && wetT instanceof net.minecraft.world.level.block.SimpleWaterloggedBlock
+                        && wetW instanceof net.minecraft.world.level.block.SimpleWaterloggedBlock,
+                    "only waterloggable torches implement SimpleWaterloggedBlock");
+                var wlProp = net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED;
+                check(!wetT.defaultBlockState().getValue(wlProp)
+                        && !wetW.defaultBlockState().getValue(wlProp)
+                        && wetW.defaultBlockState().getValue(net.minecraft.world.level.block.WallTorchBlock.FACING)
+                            == net.minecraft.core.Direction.NORTH
+                        && wetT.defaultBlockState().getFluidState().isEmpty()
+                        && wetT.defaultBlockState().setValue(wlProp, true).getFluidState()
+                            .isSourceOfType(net.minecraft.world.level.material.Fluids.WATER)
+                        && wetW.defaultBlockState().setValue(wlProp, true).getFluidState()
+                            .isSourceOfType(net.minecraft.world.level.material.Fluids.WATER),
+                    "waterloggable torches default dry (wall facing NORTH) and expose source water when waterlogged");
+                check(dryT.pairedWallBlock() == dryW && wetT.pairedWallBlock() == wetW
+                        && wetW.getLootTable().equals(wetT.getLootTable())
+                        && wetW.getDescriptionId().equals(wetT.getDescriptionId())
+                        && BuiltInRegistries.ITEM.getValue(Identifier.parse("ext:aqua_torch"))
+                            instanceof net.minecraft.world.item.StandingAndWallBlockItem
+                        && Item.BY_BLOCK.get(wetW) == BuiltInRegistries.ITEM.getValue(Identifier.parse("ext:aqua_torch")),
+                    "wall-before-standing torches pair into StandingAndWallBlockItem and inherit loot/description");
+                check(unlit.resolveFlameParticle() == null, "empty particle resolves to null");
+
+                // Lazy mod-registered SimpleParticleType in a later slot resolves for both standing and wall torch.
+                check(wetT.resolveFlameParticle() == null, "unregistered mod particle returns null without crashing");
+                Mc264RegistrySwap.SlotContent prtSlot = Mc264RegistrySwap.parseMcnt(
+                    new McntBuilder().particle("ext:aqua_flame", 0xFF33CCFF, 0.2f, 0.0f, 20, 0).build());
+                check(Mc264ClientRegistrySwap.appendContent(adapter, prtSlot, List.of(), null, reloadableLookup).ok(),
+                    "late mod particle append succeeded");
+                var aquaPrt = BuiltInRegistries.PARTICLE_TYPE.getValue(Identifier.parse("ext:aqua_flame"));
+                check(aquaPrt instanceof net.minecraft.core.particles.SimpleParticleType
+                        && wetT.resolveFlameParticle() == aquaPrt
+                        && wetW.resolveFlameParticle() == aquaPrt,
+                    "standing and wall torch lazily resolve mod-registered SimpleParticleType");
+
+                // Invalid-input rejections before registry mutation.
+                McntDefs.BlockDef[] badTorches = new McntDefs.BlockDef[] {
+                    new McntDefs.BlockDef(0, "ext:bad_tp", Xxh64.hash("ext:bad_tp"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, "Bad:Flame"), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_tparam", Xxh64.hash("ext:bad_tparam"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, "", 2), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_wt_self", Xxh64.hash("ext:bad_wt_self"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "ext:bad_wt_self"), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_wt_miss", Xxh64.hash("ext:bad_wt_miss"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "ext:no_torch"), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_wt_stone", Xxh64.hash("ext:bad_wt_stone"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "minecraft:stone"), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_wt_wall", Xxh64.hash("ext:bad_wt_wall"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "minecraft:wall_torch"), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_wt_mis", Xxh64.hash("ext:bad_wt_mis"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "ext:aqua_torch", 0), List.of(), 0),
+                };
+                for (McntDefs.BlockDef bad : badTorches) {
+                    Mc264RegistrySwap.AppendResult rej = Mc264ClientRegistrySwap.appendContent(
+                        adapter, new Mc264RegistrySwap.SlotContent(
+                            new McntDefs.BlockDef[] { bad }, null, null, null, null, null, false),
+                        List.of(), null, reloadableLookup);
+                    check(!rej.ok() && !BuiltInRegistries.BLOCK.containsKey(Identifier.parse(bad.id())),
+                        "appendContent rejects invalid torch " + bad.id());
+                }
+
+                // Reload compat guards.
+                McntDefs.BlockDef flipWl = new McntDefs.BlockDef(
+                    0, "ext:ember_torch", Xxh64.hash("ext:ember_torch"), 0f, 0f, 14, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, "minecraft:flame", wl), List.of(), 0);
+                Mc264RegistrySwap.AppendResult rejWl = Mc264ClientRegistrySwap.appendContent(
+                    adapter, new Mc264RegistrySwap.SlotContent(
+                        new McntDefs.BlockDef[] { flipWl }, null, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(!rejWl.ok() && rejWl.needsRestart(), "changing torch waterloggable flag requires restart");
+                McntDefs.BlockDef flipPrt = new McntDefs.BlockDef(
+                    0, "ext:ember_torch", Xxh64.hash("ext:ember_torch"), 0f, 0f, 14, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TORCH, 0, "minecraft:soul_fire_flame", 0), List.of(), 0);
+                Mc264RegistrySwap.AppendResult rejPrt = Mc264ClientRegistrySwap.appendContent(
+                    adapter, new Mc264RegistrySwap.SlotContent(
+                        new McntDefs.BlockDef[] { flipPrt }, null, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(!rejPrt.ok() && rejPrt.needsRestart(), "changing torch particle requires restart");
+            }
+
             // 9e. MITM item metadata parsed by parseMcnt and applied in appendContent.
             byte[] mitmPack = new McntBuilder()
                 .toolItem("ext:wrench", 100, 2, 5.0f, McntDefs.CREATIVE_TAB_HIDDEN)

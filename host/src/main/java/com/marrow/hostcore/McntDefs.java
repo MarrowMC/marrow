@@ -205,7 +205,9 @@ public final class McntDefs {
     public static final int BLOCK_BASE_GROWING_PLANT_BODY = 26;
     public static final int BLOCK_BASE_DOUBLE_PLANT = 27;
     public static final int BLOCK_BASE_LEAVES = 28;
-    public static final int BLOCK_BASE_MAX = 28;
+    public static final int BLOCK_BASE_TORCH = 29;
+    public static final int BLOCK_BASE_WALL_TORCH = 30;
+    public static final int BLOCK_BASE_MAX = 30;
     /** {@code MBLB} {@code param} byte bit indicating an explicit {@code DyeColor} ID ({@code 0..15}) in bits {@code 0..3}. */
     public static final int BLOCK_BASE_SIGN_COLOR_SET = 0x80;
     /** {@code MBLB} {@code param} byte bit on {@link #BLOCK_BASE_FALLING} indicating an explicit 24-bit {@code 0x00RRGGBB} dust color at offset {@code +8}. */
@@ -225,6 +227,8 @@ public final class McntDefs {
     /** Bitmask of all valid {@code MBLB} {@code param} bits for growing-plant head and body bases. */
     public static final int BLOCK_BASE_GROWING_PLANT_PARAM_MASK =
         BLOCK_BASE_GROWING_PLANT_UP | BLOCK_BASE_GROWING_PLANT_IN_WATER;
+    /** {@code MBLB} {@code param} byte bit on {@link #BLOCK_BASE_TORCH} and {@link #BLOCK_BASE_WALL_TORCH} enabling {@code SimpleWaterloggedBlock}. */
+    public static final int BLOCK_BASE_TORCH_WATERLOGGABLE = 0x01;
 
     /** {@code MCNT} header flag indicating an optional trailing {@code MBLX} block-extras table. */
     public static final int MCNT_FLAG_BLOCK_EXTRAS = 1 << 13;
@@ -334,7 +338,8 @@ public final class McntDefs {
             || kind == BLOCK_BASE_CROP
             || kind == BLOCK_BASE_BERRY_BUSH
             || kind == BLOCK_BASE_GROWING_PLANT
-            || kind == BLOCK_BASE_GROWING_PLANT_BODY;
+            || kind == BLOCK_BASE_GROWING_PLANT_BODY
+            || kind == BLOCK_BASE_WALL_TORCH;
     }
 
     /** Returns {@code true} when {@code MBLB} {@code kind} references another block ID in {@code of}. */
@@ -345,7 +350,8 @@ public final class McntDefs {
             || kind == BLOCK_BASE_WALL_SKULL
             || kind == BLOCK_BASE_FLOWER_POT
             || kind == BLOCK_BASE_GROWING_PLANT
-            || kind == BLOCK_BASE_GROWING_PLANT_BODY;
+            || kind == BLOCK_BASE_GROWING_PLANT_BODY
+            || kind == BLOCK_BASE_WALL_TORCH;
     }
 
     /** Returns {@code true} when {@code MBLB} {@code kind} references an item ID in {@code of} (crop seed or berry bush fruit). */
@@ -356,6 +362,11 @@ public final class McntDefs {
     /** Returns {@code true} when {@code MBLB} {@code kind} is a mutually-linked growing-plant head or body (resolved lazily). */
     public static boolean isGrowingPlantKind(int kind) {
         return kind == BLOCK_BASE_GROWING_PLANT || kind == BLOCK_BASE_GROWING_PLANT_BODY;
+    }
+
+    /** Returns {@code true} when {@code MBLB} {@code kind} is {@link #BLOCK_BASE_TORCH} or {@link #BLOCK_BASE_WALL_TORCH}. */
+    public static boolean isTorchKind(int kind) {
+        return kind == BLOCK_BASE_TORCH || kind == BLOCK_BASE_WALL_TORCH;
     }
 
     /** Returns {@code true} when {@code MBLB} {@code (param, rsvHi)} is valid for {@code kind}. */
@@ -375,6 +386,9 @@ public final class McntDefs {
         }
         if (isGrowingPlantKind(kind)) {
             return (param & ~BLOCK_BASE_GROWING_PLANT_PARAM_MASK) == 0;
+        }
+        if (isTorchKind(kind)) {
+            return param == 0 || param == BLOCK_BASE_TORCH_WATERLOGGABLE;
         }
         return param == 0;
     }
@@ -658,6 +672,11 @@ public final class McntDefs {
         /** Returns {@code true} when this is an underwater growing-plant head or body. */
         public boolean isInWater() {
             return isGrowingPlantKind(kind) && (param & BLOCK_BASE_GROWING_PLANT_IN_WATER) != 0;
+        }
+
+        /** Returns {@code true} when this is a waterloggable standing or wall torch. */
+        public boolean isWaterloggableTorch() {
+            return isTorchKind(kind) && (param & BLOCK_BASE_TORCH_WATERLOGGABLE) != 0;
         }
 
         /** Returns {@code true} when this block uses the default standalone {@code MarrowBlock}. */
@@ -1692,6 +1711,26 @@ public final class McntDefs {
                     }
                     hasStairs = true;
                 }
+            } else if (kind == BLOCK_BASE_TORCH) {
+                if (ofLen == 0L) {
+                    if (ofOff != 0L) {
+                        throw new IllegalArgumentException(
+                            "MBLB torch block '" + bd.id() + "' must have zero of_off when particle is empty");
+                    }
+                } else {
+                    if (ofOff > poolLen || ofLen > poolLen - ofOff) {
+                        throw new IllegalArgumentException(
+                            "MBLB torch block '" + bd.id() + "' has out-of-bounds particle ID");
+                    }
+                    try {
+                        of = decoder.reset().decode(java.nio.ByteBuffer.wrap(mcnt, po + (int) ofOff, (int) ofLen)).toString();
+                    } catch (java.nio.charset.CharacterCodingException e) {
+                        throw new IllegalArgumentException("MBLB torch block '" + bd.id() + "' has invalid UTF-8 particle ID", e);
+                    }
+                    if (!isValidChannelId(of)) {
+                        throw new IllegalArgumentException("MBLB torch block '" + bd.id() + "' has invalid particle ID: " + of);
+                    }
+                }
             } else if (kind == BLOCK_BASE_FALLING) {
                 if (ofLen != 0L) {
                     throw new IllegalArgumentException("MBLB falling block '" + bd.id() + "' must have zero of_len");
@@ -1754,6 +1793,11 @@ public final class McntDefs {
                             && (tk != BLOCK_BASE_GROWING_PLANT || target.base().param() != bd.base().param())) {
                             throw new IllegalArgumentException(
                                 "MBLB growing plant body '" + bd.id() + "' must reference a matching growing plant head, got '" + of + "'");
+                        }
+                        if (bk == BLOCK_BASE_WALL_TORCH
+                            && (tk != BLOCK_BASE_TORCH || target.base().param() != bd.base().param())) {
+                            throw new IllegalArgumentException(
+                                "MBLB wall torch '" + bd.id() + "' must reference a matching standing torch, got '" + of + "'");
                         }
                     }
                 }

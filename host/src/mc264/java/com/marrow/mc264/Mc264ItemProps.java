@@ -431,6 +431,9 @@ public final class Mc264ItemProps {
             } else if (paired instanceof MarrowBlockBases.MarrowCeilingHangingSignBlock cs && cs.pairedWallBlock() != null) {
                 bi = new net.minecraft.world.item.HangingSignItem(
                     cs, cs.pairedWallBlock(), props);
+            } else if (paired instanceof MarrowBlockBases.MarrowTorchBlock tb && tb.pairedWallBlock() != null) {
+                bi = new net.minecraft.world.item.StandingAndWallBlockItem(
+                    tb, tb.pairedWallBlock(), net.minecraft.core.Direction.DOWN, props);
             } else if (paired instanceof MarrowBlockBases.MarrowSkullBlock sk) {
                 props.equippableUnswappable(net.minecraft.world.entity.EquipmentSlot.HEAD);
                 if (sk.noteBlockSound() != null) {

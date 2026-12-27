@@ -2665,6 +2665,19 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
                                 return .Err(.InvalidBlockBase)
                             }
                         }
+                    } else if st.kind == BLOCK_BASE_TORCH {
+                        if st.data_u32 != 0u32 {
+                            return .Err(.InvalidBlockBase)
+                        }
+                        if of_sp.len > 0u32 {
+                            let of_s: [u8] = pool_view[of_sp.off.to_u64()..of_sp.off.to_u64() + of_sp.len.to_u64()]
+                            if !is_valid_block_id(of_s) {
+                                return .Err(.InvalidBlockBase)
+                            }
+                        } else {
+                            rec_off = 0u32
+                            rec_len = 0u32
+                        }
                     } else if st.kind == BLOCK_BASE_FALLING {
                         if st.of_sid != EMPTY_STR_ID {
                             return .Err(.InvalidBlockBase)
@@ -2739,6 +2752,9 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
                                 return .Err(.InvalidBlockBase)
                             }
                             if me.kind == BLOCK_BASE_GROWING_PLANT_BODY && (tk != BLOCK_BASE_GROWING_PLANT || param_by_idx[k] != me.param) {
+                                return .Err(.InvalidBlockBase)
+                            }
+                            if me.kind == BLOCK_BASE_WALL_TORCH && (tk != BLOCK_BASE_TORCH || param_by_idx[k] != me.param) {
                                 return .Err(.InvalidBlockBase)
                             }
                             found = true
@@ -4666,6 +4682,21 @@ priv fn validate_mblb_body(
             if block_base_refs_block(kind) && std.bytes.eq(of_s, raw[po + no..po + no + nl]) {
                 return .Err(.InvalidBlockBase)
             }
+        } else if kind == BLOCK_BASE_TORCH {
+            if of_len == 0u64 {
+                if of_off != 0u64 {
+                    return .Err(.InvalidBlockBase)
+                }
+            } else {
+                match check_pool_span(raw, po, pl, of_off, of_len) {
+                    .Err { error } => return .Err(error),
+                    .Ok { value } => { let _ = value },
+                }
+                let of_s: [u8] = raw[po + of_off..po + of_off + of_len]
+                if !is_valid_block_id(of_s) {
+                    return .Err(.InvalidBlockBase)
+                }
+            }
         } else if kind == BLOCK_BASE_FALLING {
             if of_len != 0u64 {
                 return .Err(.InvalidBlockBase)
@@ -4734,6 +4765,9 @@ priv fn validate_mblb_body(
                                 return .Err(.InvalidBlockBase)
                             }
                             if mk == BLOCK_BASE_GROWING_PLANT_BODY && (tk != BLOCK_BASE_GROWING_PLANT || tp != mp) {
+                                return .Err(.InvalidBlockBase)
+                            }
+                            if mk == BLOCK_BASE_WALL_TORCH && (tk != BLOCK_BASE_TORCH || tp != mp) {
                                 return .Err(.InvalidBlockBase)
                             }
                             found = true

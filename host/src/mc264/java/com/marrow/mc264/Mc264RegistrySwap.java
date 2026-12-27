@@ -829,6 +829,12 @@ public final class Mc264RegistrySwap {
                 }
                 return maxAge + 1L;
             }
+            if (bd.base().kind() == McntDefs.BLOCK_BASE_TORCH) {
+                return bd.base().isWaterloggableTorch() ? 2L : 1L;
+            }
+            if (bd.base().kind() == McntDefs.BLOCK_BASE_WALL_TORCH) {
+                return bd.base().isWaterloggableTorch() ? 8L : 4L;
+            }
             Block exemplar = switch (bd.base().kind()) {
                 case McntDefs.BLOCK_BASE_STAIRS -> Blocks.STONE_STAIRS;
                 case McntDefs.BLOCK_BASE_SLAB -> Blocks.STONE_SLAB;
@@ -1295,6 +1301,50 @@ public final class Mc264RegistrySwap {
                             false, "Growing plant block '" + bd.id() + "' partner '" + of + "' has incompatible block class",
                             retainedIds, currentEpoch);
                     }
+                } else if (bk == McntDefs.BLOCK_BASE_TORCH) {
+                    String of = bd.base().of();
+                    if (!of.isEmpty() && (!McntDefs.isValidChannelId(of) || Identifier.tryParse(of) == null)) {
+                        return AppendResult.rejected(
+                            false, "Torch block '" + bd.id() + "' has invalid particle ID '" + of + "'",
+                            retainedIds, currentEpoch);
+                    }
+                } else if (bk == McntDefs.BLOCK_BASE_WALL_TORCH) {
+                    String of = bd.base().of();
+                    if (!McntDefs.isValidChannelId(of) || of.equals(bd.id())) {
+                        return AppendResult.rejected(
+                            false, "WallTorch block '" + bd.id() + "' has invalid standing torch '" + of + "'",
+                            retainedIds, currentEpoch);
+                    }
+                    McntDefs.BlockDef pendingTarget = newBlocksById.get(of);
+                    if (pendingTarget != null) {
+                        if (pendingTarget.base().kind() != McntDefs.BLOCK_BASE_TORCH
+                            || pendingTarget.base().param() != bd.base().param()) {
+                            return AppendResult.rejected(
+                                false, "WallTorch block '" + bd.id() + "' target '" + of + "' has mismatched kind or waterloggable flag",
+                                retainedIds, currentEpoch);
+                        }
+                        continue;
+                    }
+                    Identifier ofId = Identifier.tryParse(of);
+                    if (ofId == null || !BuiltInRegistries.BLOCK.containsKey(ofId)) {
+                        return AppendResult.rejected(
+                            false, "WallTorch block '" + bd.id() + "' references missing standing torch '" + of + "'",
+                            retainedIds, currentEpoch);
+                    }
+                    Block existingTarget = BuiltInRegistries.BLOCK.getValue(ofId);
+                    if (!(existingTarget instanceof net.minecraft.world.level.block.TorchBlock)
+                        || existingTarget instanceof net.minecraft.world.level.block.WallTorchBlock) {
+                        return AppendResult.rejected(
+                            false, "WallTorch block '" + bd.id() + "' target '" + of + "' is not a standing TorchBlock",
+                            retainedIds, currentEpoch);
+                    }
+                    if (existingTarget instanceof MarrowBlockBases.MarrowTorchBlock
+                        && (existingTarget instanceof net.minecraft.world.level.block.SimpleWaterloggedBlock)
+                            != bd.base().isWaterloggableTorch()) {
+                        return AppendResult.rejected(
+                            false, "WallTorch block '" + bd.id() + "' waterloggable flag does not match '" + of + "'",
+                            retainedIds, currentEpoch);
+                    }
                 }
             }
 
@@ -1696,6 +1746,10 @@ public final class Mc264RegistrySwap {
                     if (paired != null && !prevByBlock.containsKey(paired)) {
                         prevByBlock.put(paired, Item.BY_BLOCK.get(paired));
                     }
+                    if (paired instanceof MarrowBlockBases.MarrowTorchBlock tb
+                        && tb.pairedWallBlock() != null && !prevByBlock.containsKey(tb.pairedWallBlock())) {
+                        prevByBlock.put(tb.pairedWallBlock(), Item.BY_BLOCK.get(tb.pairedWallBlock()));
+                    }
                     ItemDef88 rebased = rebaseItemDef(raw, pi.assignedDefId(), resolvedBlockDefId, raw.tabId);
                     McntDefs.ItemMeta meta = slot.itemMeta().get(Integer.valueOf(pi.localIdx()));
                     List<McntDefs.ItemTooltipLine> tips = slot.itemTooltips().getOrDefault(Integer.valueOf(pi.localIdx()), List.of());
@@ -2011,6 +2065,11 @@ public final class Mc264RegistrySwap {
                 && (prev.base().param() != incoming.base().param()
                     || !prev.base().of().equals(incoming.base().of()))) {
                 return "Block '" + incoming.id() + "' changed growing plant partner or flags";
+            }
+            if (McntDefs.isTorchKind(prev.base().kind())
+                && (prev.base().param() != incoming.base().param()
+                    || !prev.base().of().equals(incoming.base().of()))) {
+                return "Block '" + incoming.id() + "' changed torch target/particle or waterloggable flag";
             }
             if (prev.stateBits() != incoming.stateBits()) {
                 return "Block '" + incoming.id() + "' changed state_bits from 0x"

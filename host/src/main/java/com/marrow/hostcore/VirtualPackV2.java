@@ -15083,6 +15083,17 @@ public final class VirtualPackV2 {
                     out.put("persistent", PROP_BOOL);
                     out.put("waterlogged", PROP_BOOL);
                     break;
+                case McntDefs.BLOCK_BASE_TORCH:
+                    if (bd.base().isWaterloggableTorch()) {
+                        out.put("waterlogged", PROP_BOOL);
+                    }
+                    break;
+                case McntDefs.BLOCK_BASE_WALL_TORCH:
+                    out.put("facing", PROP_FACING_4);
+                    if (bd.base().isWaterloggableTorch()) {
+                        out.put("waterlogged", PROP_BOOL);
+                    }
+                    break;
                 default:
                     break;
             }

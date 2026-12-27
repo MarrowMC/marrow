@@ -274,7 +274,7 @@ test "MBLB survives multi-pack merge_content_packs_strict and keep_first alongsi
 
 test "MBLB BLOCK_BASE_FALLING round-trip, optional dust color, validation, and merge" {
     assert BLOCK_BASE_FALLING == 19u8
-    assert BLOCK_BASE_MAX == 28u8
+    assert BLOCK_BASE_MAX == 30u8
     assert BLOCK_BASE_FALLING_DUST_COLOR_SET == 0x01u8
     assert BLOCK_BASE_DUST_COLOR_MAX == 0x00FF_FFFFu32
     assert !block_base_uses_of(BLOCK_BASE_FALLING)
@@ -485,7 +485,7 @@ test "MBLB BLOCK_BASE_FALLING round-trip, optional dust color, validation, and m
 test "MBLB BLOCK_BASE_CHEST and BLOCK_BASE_SHULKER_BOX round-trip, validation, and merge" {
     assert BLOCK_BASE_CHEST == 20u8
     assert BLOCK_BASE_SHULKER_BOX == 21u8
-    assert BLOCK_BASE_MAX == 28u8
+    assert BLOCK_BASE_MAX == 30u8
     assert BLOCK_BASE_CHEST_DOUBLE == 0x01u8
     assert !block_base_uses_of(BLOCK_BASE_CHEST) && !block_base_refs_block(BLOCK_BASE_CHEST)
     assert !block_base_uses_of(BLOCK_BASE_SHULKER_BOX) && !block_base_refs_block(BLOCK_BASE_SHULKER_BOX)
@@ -571,7 +571,7 @@ test "MBLB plant block bases round-trip, validation, canonical re-encode, and me
     assert BLOCK_BASE_GROWING_PLANT_BODY == 26u8
     assert BLOCK_BASE_DOUBLE_PLANT == 27u8
     assert BLOCK_BASE_LEAVES == 28u8
-    assert BLOCK_BASE_MAX == 28u8
+    assert BLOCK_BASE_MAX == 30u8
     assert BLOCK_BASE_CROP_MIN_AGE == 1u8 && BLOCK_BASE_CROP_MAX_AGE == 7u8
     assert BLOCK_BASE_GROWING_PLANT_UP == 0x01u8 && BLOCK_BASE_GROWING_PLANT_IN_WATER == 0x02u8
     assert BLOCK_BASE_GROWING_PLANT_PARAM_MASK == 0x03u8
@@ -741,4 +741,136 @@ test "MBLB plant block bases round-trip, validation, canonical re-encode, and me
     let msl: [u8] = merged.view_of()
     assert find_block_base_by_hash(msl, id_hash("flora", "golden_kelp")) is .Some(e) && e.growing_plant_up() && e.growing_plant_in_water()
     assert find_block_base_by_hash(msl, id_hash("other", "herb")) is .Some(e) && e.crop_max_age() == .Some(1u8)
+}
+
+test "MBLB torch and wall torch block bases round-trip, validation, canonical re-encode, and merge" {
+    assert BLOCK_BASE_TORCH == 29u8
+    assert BLOCK_BASE_WALL_TORCH == 30u8
+    assert BLOCK_BASE_MAX == 30u8
+    assert BLOCK_BASE_TORCH_WATERLOGGABLE == 0x01u8
+
+    assert !block_base_uses_of(BLOCK_BASE_TORCH) && !block_base_refs_block(BLOCK_BASE_TORCH)
+    assert !block_base_refs_item(BLOCK_BASE_TORCH) && block_base_is_torch(BLOCK_BASE_TORCH)
+    assert block_base_uses_of(BLOCK_BASE_WALL_TORCH) && block_base_refs_block(BLOCK_BASE_WALL_TORCH)
+    assert !block_base_is_growing_plant(BLOCK_BASE_WALL_TORCH) && block_base_is_torch(BLOCK_BASE_WALL_TORCH)
+
+    for k in [BLOCK_BASE_TORCH, BLOCK_BASE_WALL_TORCH] {
+        assert block_base_param_valid(k, 0u8, 0u8)
+        assert block_base_param_valid(k, BLOCK_BASE_TORCH_WATERLOGGABLE, 0u8)
+        assert !block_base_param_valid(k, 2u8, 0u8)
+        assert !block_base_param_valid(k, 0u8, 1u8)
+        assert !block_base_param_valid(k, BLOCK_BASE_TORCH_WATERLOGGABLE, 1u8)
+    }
+
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    // Default flame torch + wall torch.
+    b.add_block_with_base("aqua", "ember_torch", bb_plain_def(), BlockBase.torch())
+    b.add_block_with_base("aqua", "ember_wall_torch", bb_plain_def(), BlockBase.wall_torch("aqua:ember_torch"))
+    // Wall torch declared before standing torch, waterloggable with custom mod particle.
+    b.add_block_with_base("aqua", "aquatic_wall_torch", bb_plain_def(), BlockBase.waterloggable_wall_torch("aqua:aquatic_torch"))
+    b.add_block_with_base("aqua", "aquatic_torch", bb_plain_def(), BlockBase.waterloggable_torch("aqua:aqua_flame"))
+    // Particle-less (empty string) torch + wall torch, plus explicit _with helpers.
+    b.add_block_with_base("aqua", "unlit_torch", bb_plain_def(), BlockBase.torch_with("", false))
+    b.add_block_with_base("aqua", "unlit_wall_torch", bb_plain_def(), BlockBase.wall_torch_with("aqua:unlit_torch", false))
+    // Wall torch referencing a vanilla standing torch.
+    b.add_block_with_base("aqua", "soul_sconce", bb_plain_def(), .WallTorch { of: "minecraft:soul_torch", waterloggable: false })
+
+    let .Ok(raw) = b.finish_checked() else { assert false; return }
+    let sl: [u8] = raw.view_of()
+    let .Ok(view) = ContentPackView.open(sl) else { assert false; return }
+
+    let .Some(et) = find_block_base_by_hash(sl, id_hash("aqua", "ember_torch")) else { assert false; return }
+    assert et.kind == BLOCK_BASE_TORCH && !et.is_waterloggable_torch() && !et.is_double_chest()
+    assert pool_text(view, sl, et.of_off, et.of_len) == "minecraft:flame"
+    let .Some(ew) = find_block_base_by_hash(sl, id_hash("aqua", "ember_wall_torch")) else { assert false; return }
+    assert ew.kind == BLOCK_BASE_WALL_TORCH && !ew.is_waterloggable_torch()
+    assert pool_text(view, sl, ew.of_off, ew.of_len) == "aqua:ember_torch"
+    let .Some(at) = find_block_base_by_hash(sl, id_hash("aqua", "aquatic_torch")) else { assert false; return }
+    assert at.kind == BLOCK_BASE_TORCH && at.is_waterloggable_torch() && !at.is_double_chest() && !at.growing_plant_up()
+    assert pool_text(view, sl, at.of_off, at.of_len) == "aqua:aqua_flame"
+    let .Some(aw) = find_block_base_by_hash(sl, id_hash("aqua", "aquatic_wall_torch")) else { assert false; return }
+    assert aw.kind == BLOCK_BASE_WALL_TORCH && aw.is_waterloggable_torch()
+    assert pool_text(view, sl, aw.of_off, aw.of_len) == "aqua:aquatic_torch"
+    let .Some(ut) = find_block_base_by_hash(sl, id_hash("aqua", "unlit_torch")) else { assert false; return }
+    assert ut.kind == BLOCK_BASE_TORCH && !ut.is_waterloggable_torch() && ut.of_off == 0u32 && ut.of_len == 0u32
+
+    // Canonical content.mcnt validation and re-encoding preserves empty and non-empty particles and flags.
+    let .Ok { value: canon } = validate_data_only_mcnt(sl, ["aqua"], true, true) else { assert false; return }
+    assert std.bytes.eq(sl, canon.view_of())
+
+    // Invalid particle IDs and traversal in content.mcnt fail closed.
+    for bad_p in ["Bad:Flame", "nosep", "#minecraft:flame", "aqua:"] {
+        let bp: ContentPackBuilder = ContentPackBuilder.new()
+        bp.add_block_with_base("aqua", "bad", bb_plain_def(), BlockBase.torch_with(bad_p, false))
+        assert bp.finish_checked() is .Err(.InvalidBlockBase)
+    }
+    let b_trav: ContentPackBuilder = ContentPackBuilder.new()
+    b_trav.add_block_with_base("aqua", "trav", bb_plain_def(), BlockBase.torch_with("aqua:../evil", false))
+    let .Ok(trav_raw) = b_trav.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(trav_raw.view_of(), ["aqua"], true, true) is .Err { .. }
+
+    // WallTorch rejects empty, self, missing, non-torch, wall-torch target, and mismatched waterloggable.
+    let wt_empty: ContentPackBuilder = ContentPackBuilder.new()
+    wt_empty.add_block_with_base("aqua", "w", bb_plain_def(), BlockBase.wall_torch(""))
+    assert wt_empty.finish_checked() is .Err(.InvalidBlockBase)
+
+    let wt_self: ContentPackBuilder = ContentPackBuilder.new()
+    wt_self.add_block_with_base("aqua", "w", bb_plain_def(), BlockBase.wall_torch("aqua:w"))
+    assert wt_self.finish_checked() is .Err(.InvalidBlockBase)
+
+    let wt_miss: ContentPackBuilder = ContentPackBuilder.new()
+    wt_miss.add_block_with_base("aqua", "w", bb_plain_def(), BlockBase.wall_torch("aqua:nope"))
+    assert wt_miss.finish_checked() is .Err(.InvalidBlockBase)
+
+    let wt_wrong: ContentPackBuilder = ContentPackBuilder.new()
+    wt_wrong.add_block("aqua", "stone", bb_plain_def())
+    wt_wrong.add_block_with_base("aqua", "w", bb_plain_def(), BlockBase.wall_torch("aqua:stone"))
+    assert wt_wrong.finish_checked() is .Err(.InvalidBlockBase)
+
+    let wt_mis: ContentPackBuilder = ContentPackBuilder.new()
+    wt_mis.add_block_with_base("aqua", "t", bb_plain_def(), BlockBase.waterloggable_torch("minecraft:flame"))
+    wt_mis.add_block_with_base("aqua", "w", bb_plain_def(), BlockBase.wall_torch("aqua:t"))
+    assert wt_mis.finish_checked() is .Err(.InvalidBlockBase)
+
+    let d_sb: BlockDef = bb_plain_def()
+    d_sb.state_bits = STATE_WATERLOGGED
+    let b_sb: ContentPackBuilder = ContentPackBuilder.new()
+    b_sb.add_block_with_base("aqua", "bad", d_sb, BlockBase.torch())
+    assert b_sb.finish_checked() is .Err(.InvalidBlockBase)
+
+    // Wire-level tamper: non-zero of_off with empty particle, bad param, and wall/standing mismatch.
+    let mblb_off: u64 = wire.get_u32_le(sl, CONTENT_HEADER_BYTES + TBL_FLUID * 16u64 + 12u64).to_u64()
+    let mcnt_n: u64 = wire.get_u32_le(sl, mblb_off + 4u64).to_u64()
+    let saw_empty: bool = false
+    let saw_wall: bool = false
+    let ri: u64 = 0u64
+    while ri < mcnt_n {
+        let rec: u64 = mblb_off + BLOCK_BASE_HEADER_BYTES + ri * STRIDE_BLOCK_BASE.to_u64()
+        if !saw_empty && sl[rec + 4u64] == BLOCK_BASE_TORCH && wire.get_u32_le(sl, rec + 12u64) == 0u32 {
+            let bad: Vec<u8> = raw.clone()
+            bad[rec + 8u64] = 1u8
+            assert ContentPackView.open_fast(bad.view_of()) is .Err(.InvalidBlockBase)
+            let bad2: Vec<u8> = raw.clone()
+            bad2[rec + 6u64] = 2u8
+            assert ContentPackView.open_fast(bad2.view_of()) is .Err(.InvalidBlockBase)
+            saw_empty = true
+        }
+        if !saw_wall && sl[rec + 4u64] == BLOCK_BASE_WALL_TORCH && sl[rec + 6u64] == BLOCK_BASE_TORCH_WATERLOGGABLE {
+            let bad: Vec<u8> = raw.clone()
+            bad[rec + 6u64] = 0u8
+            assert ContentPackView.open_fast(bad.view_of()) is .Err(.InvalidBlockBase)
+            saw_wall = true
+        }
+        ri += 1u64
+    }
+    assert saw_empty && saw_wall
+
+    // Merge preserves torch particle and waterloggable flag.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_block_with_base("other", "glow_torch", bb_plain_def(), BlockBase.waterloggable_torch(""))
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    let .Ok(merged) = merge_content_packs_strict([raw, raw2]) else { assert false; return }
+    let msl: [u8] = merged.view_of()
+    assert find_block_base_by_hash(msl, id_hash("aqua", "aquatic_wall_torch")) is .Some(e) && e.is_waterloggable_torch()
+    assert find_block_base_by_hash(msl, id_hash("other", "glow_torch")) is .Some(e) && e.is_waterloggable_torch() && e.of_len == 0u32
 }

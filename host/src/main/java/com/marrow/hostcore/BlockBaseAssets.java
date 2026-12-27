@@ -67,7 +67,8 @@ public final class BlockBaseAssets {
         "tags/block/sword_efficient.json",
         "tags/block/washed_away_by_fluids.json",
         "tags/block/leaves.json",
-        "tags/item/leaves.json"
+        "tags/item/leaves.json",
+        "tags/block/wall_post_override.json"
     );
 
     private static final String[] CARDINALS = { "north", "east", "south", "west" };
@@ -203,6 +204,17 @@ public final class BlockBaseAssets {
                     addTag(buckets, "tags/block/washed_away_by_fluids.json", id);
                 }
                 case McntDefs.BLOCK_BASE_LEAVES -> addBlockAndItem(buckets, "leaves", id, hasItem);
+                case McntDefs.BLOCK_BASE_TORCH -> {
+                    addTag(buckets, "tags/block/wall_post_override.json", id);
+                    if (!bd.base().isWaterloggableTorch()) {
+                        addTag(buckets, "tags/block/washed_away_by_fluids.json", id);
+                    }
+                }
+                case McntDefs.BLOCK_BASE_WALL_TORCH -> {
+                    if (!bd.base().isWaterloggableTorch()) {
+                        addTag(buckets, "tags/block/washed_away_by_fluids.json", id);
+                    }
+                }
                 default -> {
                     // Pane, Pillar, and Falling have no standard vanilla block/item tag in 26.4.1.
                 }
@@ -541,6 +553,23 @@ public final class BlockBaseAssets {
                 if (!hasExplicitItemModel) {
                     out.put("items/" + p + ".json", itemDef(m));
                 }
+            }
+            case McntDefs.BLOCK_BASE_TORCH -> {
+                out.put("blockstates/" + p + ".json", "{\"variants\":{\"\":{\"model\":\"" + m + "\"}}}");
+                out.put("models/block/" + p + ".json", modelOne("minecraft:block/template_torch", "torch", tex));
+                if (!hasExplicitItemModel) {
+                    String itemTex = rels.contains("textures/item/" + p + ".png") ? (ns + ":item/" + p) : tex;
+                    out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", itemTex));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                }
+            }
+            case McntDefs.BLOCK_BASE_WALL_TORCH -> {
+                out.put("blockstates/" + p + ".json",
+                    "{\"variants\":{\"facing=east\":{\"model\":\"" + m + "\"},"
+                        + "\"facing=north\":{\"model\":\"" + m + "\",\"y\":270},"
+                        + "\"facing=south\":{\"model\":\"" + m + "\",\"y\":90},"
+                        + "\"facing=west\":{\"model\":\"" + m + "\",\"y\":180}}}");
+                out.put("models/block/" + p + ".json", modelOne("minecraft:block/template_torch_wall", "torch", tex));
             }
             default -> {
                 return Collections.emptyMap();

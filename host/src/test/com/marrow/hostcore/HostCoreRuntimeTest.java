@@ -5522,7 +5522,19 @@ public final class HostCoreRuntimeTest {
                 && McntDefs.BLK_NO_REDSTONE_CONDUCT == (1 << 15)
                 && McntDefs.BLK_ALWAYS_WATERLOGGED == (1 << 16)
                 && McntDefs.BLK_DISPENSER_TARGET == (1 << 17), "PR 3 BLK_* bits 13..17");
-            check(McntDefs.BLOCK_BASE_MAX == 28
+            check(McntDefs.BLOCK_BASE_MAX == 30
+                && McntDefs.BLOCK_BASE_TORCH == 29
+                && McntDefs.BLOCK_BASE_WALL_TORCH == 30
+                && !McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_TORCH)
+                && !McntDefs.blockBaseRefsBlock(McntDefs.BLOCK_BASE_TORCH)
+                && McntDefs.isTorchKind(McntDefs.BLOCK_BASE_TORCH)
+                && McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_WALL_TORCH)
+                && McntDefs.blockBaseRefsBlock(McntDefs.BLOCK_BASE_WALL_TORCH)
+                && McntDefs.isTorchKind(McntDefs.BLOCK_BASE_WALL_TORCH)
+                && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_TORCH, 0, 0)
+                && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_TORCH, McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE, 0)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_TORCH, 2, 0)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_WALL_TORCH, 0, 1)
                 && McntDefs.BLOCK_BASE_CHEST == 20
                 && McntDefs.BLOCK_BASE_SHULKER_BOX == 21
                 && McntDefs.BLOCK_BASE_CROP == 22

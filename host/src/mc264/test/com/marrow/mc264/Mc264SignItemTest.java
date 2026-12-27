@@ -365,6 +365,67 @@ public final class Mc264SignItemTest {
                 verifyPlacedByColor("wall", ws, false, bootSign, lvl);
                 verifyPlacedByColor("ceiling_hanging", cs, true, bootHanging, lvl);
                 verifyPlacedByColor("wall_hanging", whs, true, bootHanging, lvl);
+
+                // 5. Standing/wall torch pairing parity (#1259): boot + hot-join, dry + waterloggable,
+                //    overrideLootTable / overrideDescription, and MBLX overrides.
+                var tDry = (MarrowBlockBases.MarrowTorchBlock) MarrowBlockBases.create(
+                    signBlockDef(20, "sg:ember_torch", McntDefs.BLOCK_BASE_TORCH, "minecraft:soul_fire_flame", 0),
+                    blockProps("sg:ember_torch"), null, rt);
+                var wtDry = (MarrowBlockBases.MarrowWallTorchBlock) MarrowBlockBases.create(
+                    signBlockDef(21, "sg:ember_wall_torch", McntDefs.BLOCK_BASE_WALL_TORCH, "sg:ember_torch", 0),
+                    blockProps("sg:ember_wall_torch"), tDry.defaultBlockState(), rt);
+                var tSolo = (MarrowBlockBases.MarrowTorchBlock) MarrowBlockBases.create(
+                    signBlockDef(22, "sg:solo_torch", McntDefs.BLOCK_BASE_TORCH, "", 0),
+                    blockProps("sg:solo_torch"), null, rt);
+                checkEq(wtDry, tDry.pairedWallBlock(), "standing torch links pairedWallBlock");
+                checkEq(tDry.getLootTable(), wtDry.getLootTable(), "wall torch inherits standing loot table");
+                checkEq(tDry.getDescriptionId(), wtDry.getDescriptionId(), "wall torch inherits standing description ID");
+                checkEq(net.minecraft.core.particles.ParticleTypes.SOUL_FIRE_FLAME, wtDry.resolveFlameParticle(),
+                    "wall torch inherits standing flame particle");
+
+                McntDefs.BlockExtras wtOverrideEx = new McntDefs.BlockExtras(
+                    McntDefs.MBLX_NO_LOOT_TABLE, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "", "block.sg.custom_sconce");
+                McntDefs.BlockDef wtOvDef = new McntDefs.BlockDef(
+                    23, "sg:custom_wall_torch", Xxh64.hash("sg:custom_wall_torch"),
+                    0.0f, 0.0f, 14, 0, McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_WALL_TORCH, 0, "minecraft:soul_torch"),
+                    List.of(), 0, wtOverrideEx);
+                BlockBehaviour.Properties wtOvProps = Mc264Adapter.buildBlockProperties(wtOvDef)
+                    .setId(ResourceKey.create(Registries.BLOCK, Identifier.parse("sg:custom_wall_torch")));
+                var wtOv = (MarrowBlockBases.MarrowWallTorchBlock) MarrowBlockBases.create(
+                    wtOvDef, wtOvProps, Blocks.SOUL_TORCH.defaultBlockState(), rt);
+                check(wtOv.getLootTable().isEmpty(), "wall torch honors MBLX_NO_LOOT_TABLE");
+                checkEq("block.sg.custom_sconce", wtOv.getDescriptionId(), "wall torch honors BlockExtras.desc_key");
+                checkEq(net.minecraft.core.particles.ParticleTypes.SOUL_FIRE_FLAME, wtOv.resolveFlameParticle(),
+                    "wall torch paired with vanilla SOUL_TORCH inherits SOUL_FIRE_FLAME");
+
+                byId.put("sg:ember_torch", tDry);
+                byId.put("sg:ember_wall_torch", wtDry);
+                byId.put("sg:solo_torch", tSolo);
+                Item bootTorch = Mc264ItemProps.registerModItem(
+                    itemDef(20, "sg:ember_torch", 20, 0, ""), Identifier.parse("sg:ember_torch"), byId, Map.of(), rt);
+                Item bootSoloTorch = Mc264ItemProps.registerModItem(
+                    itemDef(22, "sg:solo_torch", 22, 0, ""), Identifier.parse("sg:solo_torch"), byId, Map.of(), rt);
+                check(bootTorch instanceof StandingAndWallBlockItem && !(bootTorch instanceof HangingSignItem),
+                    "registerModItem paired torch is StandingAndWallBlockItem");
+                check(bootSoloTorch instanceof MarrowBlockItem,
+                    "registerModItem unpaired torch is MarrowBlockItem");
+                checkEq(bootTorch, Item.BY_BLOCK.get(tDry), "boot BY_BLOCK standing torch");
+                checkEq(bootTorch, Item.BY_BLOCK.get(wtDry), "boot BY_BLOCK wall torch");
+
+                int wl = McntDefs.BLOCK_BASE_TORCH_WATERLOGGABLE;
+                var tWet = (MarrowBlockBases.MarrowTorchBlock) MarrowBlockBases.create(
+                    signBlockDef(24, "sg:aqua_torch", McntDefs.BLOCK_BASE_TORCH, "minecraft:bubble", wl),
+                    blockProps("sg:aqua_torch"), null, rt);
+                var wtWet = (MarrowBlockBases.MarrowWallTorchBlock) MarrowBlockBases.create(
+                    signBlockDef(25, "sg:aqua_wall_torch", McntDefs.BLOCK_BASE_WALL_TORCH, "sg:aqua_torch", wl),
+                    blockProps("sg:aqua_wall_torch"), tWet.defaultBlockState(), rt);
+                Item joinTorch = adapter.registerItemDef(
+                    itemDef(24, "sg:aqua_torch", 24, 0, ""), Identifier.parse("sg:aqua_torch"), tWet, null);
+                check(joinTorch instanceof StandingAndWallBlockItem,
+                    "registerItemDef waterloggable paired torch is StandingAndWallBlockItem");
+                checkEq(joinTorch, Item.BY_BLOCK.get(tWet), "join BY_BLOCK waterloggable standing torch");
+                checkEq(joinTorch, Item.BY_BLOCK.get(wtWet), "join BY_BLOCK waterloggable wall torch");
             } finally {
                 rt.shutdown();
             }

@@ -1613,6 +1613,11 @@ priv fn vd_check_direct_extensions(
                         }
                     }
                 }
+            } else if kind == BLOCK_BASE_TORCH {
+                match vd_check_opt_ref_id(raw, view, of_off, of_len, false, mut expanded, "MBLB[${i}].of") {
+                    .Ok { .. } => (),
+                    .Err { error } => return .Err(move error),
+                }
             }
             i += 1u64
         }
