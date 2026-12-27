@@ -2493,6 +2493,29 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             sys.SysC.msys_mem_write(out_addr, r)
             return 1i32
         }
+        if op_u == SYNC_OP_PLAYER_PLACE_FROM_SLOT && out_cap >= 24i32 {
+            let r: [u8; 24] = [0u8; 24]
+            if in_addr != 0u64 && in_len == 48i32 {
+                let req: [u8; 48] = [0u8; 48]
+                sys.SysC.msys_mem_copy(in_addr, mut req)
+                if marrow.decode_player_place_from_slot_req(req) is .Some(d) {
+                    if d.player_id != 0xBADu32
+                        && d.dim == -1i32 && d.x == -12i32 && d.y == 64i32 && d.z == 105i32
+                        && d.hit.x == -11.5f64 && d.hit.y == 65.0f64 && d.hit.z == 105.25f64
+                    {
+                        r[0u64] = 1u8
+                        if d.slot == 5u16 {
+                            wire.put_u32_le(mut r, 4u64, 19u32)
+                            wire.put_u64_le(mut r, 8u64, 0x55AA_1234u64)
+                            wire.put_i32_le(mut r, 16u64, 3i32)
+                            wire.put_i32_le(mut r, 20u64, 64i32)
+                        }
+                    }
+                }
+            }
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 24i32
+        }
         let one: [u8; 1] = [1u8]
         sys.SysC.msys_mem_write(out_addr, one)
         1i32
@@ -2655,7 +2678,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_STRUCTURES_AT,
             SYNC_OP_WORLD_SPAWN,
         ]
-        let mut_ops: [u32; 149] = [
+        let mut_ops: [u32; 150] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2675,6 +2698,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_PLAYER_SET_GAME_MODE,
             SYNC_OP_PLAYER_USE_BLOCK,
             SYNC_OP_PLAYER_SAVE,
+            SYNC_OP_PLAYER_PLACE_FROM_SLOT,
             SYNC_OP_CONTAINER_PUBLISH_SLOT,
             SYNC_OP_CONTAINER_UNPUBLISH,
             SYNC_OP_CONTAINER_DRAIN_DELTAS,
@@ -2816,7 +2840,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             assert rt_host_sync_op_is_mutating(mut_ops[i])
             assert !rt_host_sync_op_is_read_only(mut_ops[i])
         }
-        let unknown_ops: [u32; 3] = [0u32, 49u32, 999u32]
+        let unknown_ops: [u32; 3] = [0u32, 99u32, 999u32]
         for i in 0u64..unknown_ops.len() {
             assert !rt_host_sync_op_is_read_only(unknown_ops[i])
             assert !rt_host_sync_op_is_mutating(unknown_ops[i])

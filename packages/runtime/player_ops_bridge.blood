@@ -41,6 +41,14 @@ pub const SYNC_OP_PLAYER_RESPAWN: u32 = 36u32
 /// Request (`4 B`): `mc_id: u32 @ 0`.
 /// Response (`1 B`): `ok: u8 @ 0` (`1` queued or already queued, `0` refused).
 pub const SYNC_OP_PLAYER_SAVE: u32 = 48u32
+/// Synchronous host upcall opcode: place a `BlockItem` from a `ServerPlayer` slot (`0..=35` or `40`)
+/// on the server thread via `BlockItem.place(BlockPlaceContext)` without touching the held item.
+/// Request (`48 B`): `mc_id: u32 @ 0, slot: u16 @ 4, face: u8 @ 6, pad: u8 @ 7, dim: i32 @ 8,
+/// x: i32 @ 12, y: i32 @ 16, z: i32 @ 20, hit_x: f64 @ 24, hit_y: f64 @ 32, hit_z: f64 @ 40`.
+/// Response (`24 B`): `ok: u8 @ 0, pad: [u8; 3] @ 1, meta_id: u32 @ 4, item_hash: u64 @ 8,
+/// count: i32 @ 16, max_stack: i32 @ 20` (updated stack in `slot` when `ok == 1`).
+pub const SYNC_OP_PLAYER_PLACE_FROM_SLOT: u32 = 49u32
+
 
 priv const SYNC_DAMAGE_REQ_BYTES: u64 = 12u64
 priv const SYNC_DAMAGE_RESP_BYTES: u64 = 36u64
@@ -54,6 +62,8 @@ priv const SYNC_PLAYER_RESPAWN_REQ_BYTES: u64 = 4u64
 priv const SYNC_PLAYER_RESPAWN_RESP_BYTES: u64 = 25u64
 priv const SYNC_PLAYER_SAVE_REQ_BYTES: u64 = 4u64
 priv const SYNC_PLAYER_SAVE_RESP_BYTES: u64 = 1u64
+priv const SYNC_PLACE_FROM_SLOT_REQ_BYTES: u64 = 48u64
+priv const SYNC_PLACE_FROM_SLOT_RESP_BYTES: u64 = 24u64
 
 priv fn rtp_resolve_live_player(mut b: HostBridge, player_id: u32) -> Option<(u64, u32)> needs { sys.SysC } {
     let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
@@ -570,6 +580,72 @@ pub fn rtw_player_use_block(
     }
     marrow.sim_player_use_block_locked(mut b.sim, player_id, dim, x, y, z, face)
 }
+/// Runtime implementation of `WorldWrite.player_place_from_slot`.
+pub fn rtw_player_place_from_slot(
+    mut b: HostBridge,
+    player_id: u32,
+    slot: u16,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    hit: marrow.Vec3d,
+) -> bool needs { sys.SysC } {
+    if player_id == 0u32
+        || !marrow.player_place_slot_valid(slot)
+        || face > prim.FACE_EAST
+        || !marrow.player_place_hit_valid(x, y, z, hit)
+    {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !b.is_server_hook || b.mod_cfg.remote_session || !rt_host_sync_mut_allowed(b) {
+            return false
+        }
+        let .Some((eid, mc_id)) = rtp_resolve_live_player(mut b, player_id) else {
+            return false
+        }
+        let req: [u8; 48] = [0u8; 48]
+        if !marrow.encode_player_place_from_slot_req(mc_id, slot, dim, x, y, z, face, hit, mut req) {
+            return false
+        }
+        let resp: [u8; 24] = [0u8; 24]
+        let rc: i32 = rt_host_sync_call_mut(
+            b,
+            SYNC_OP_PLAYER_PLACE_FROM_SLOT,
+            req[0u64..SYNC_PLACE_FROM_SLOT_REQ_BYTES],
+            mut resp,
+        )
+        if rc != SYNC_PLACE_FROM_SLOT_RESP_BYTES.to_i32() || resp[0u64] != 1u8 {
+            return false
+        }
+        let ms: world_mirror.MirrorStack = world_mirror.mirror_stack_normalize(world_mirror.MirrorStack {
+            item_hash: wire.get_u64_le(resp, 8u64),
+            count: wire.get_i32_le(resp, 16u64),
+            max_stack: wire.get_i32_le(resp, 20u64),
+            meta_id: wire.get_u32_le(resp, 4u64),
+        })
+        if world_mirror.get_player(b.world_mirror.players, eid) is .Some(p) {
+            let _ok: bool = world_mirror.set_player_slot(mut b.world_mirror.players, eid, slot.to_u8(), ms, p.inv_gen)
+        }
+        if eid == b.local_player_entity_id && slot.to_u64() < b.inv.slots.len() {
+            b.inv.slots[slot.to_u64()] = rt_inv_slot_from_mirror(ms)
+        }
+        let _em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
+        let _mid: u32 = rt_sync_player_item_details_from_bridge(mut b)
+        return true
+    }
+    if b.mod_cfg.remote_session {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    marrow.sim_player_place_from_slot_locked(mut b.sim, player_id, slot, dim, x, y, z, face, hit)
+}
+
 
 /// Runtime implementation of `WorldWrite.player_save`.
 /// Rejects `player_id == 0` (`LOCAL_PLAYER_ID`), client hooks, remote sessions, and non-live
@@ -1108,6 +1184,25 @@ priv fn svc_ww_player_ops(
             return abi_vtable.SVC_ERR_DENIED
         }
         let ok: bool = rtw_player_use_block(mut b_sl[0u64], pid, dim, x, y, z, face)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_WW_PLAYER_PLACE_FROM_SLOT {
+        if in_bytes.len() != marrow.PLAYER_PLACE_FROM_SLOT_REQ_WIRE_BYTES || in_bytes[7u64] != 0u8 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if rt_bridge_uses_live_world(b_sl[0u64])
+            && (!b_sl[0u64].is_server_hook || b_sl[0u64].mod_cfg.remote_session)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let ok: bool = match marrow.decode_player_place_from_slot_req(in_bytes) {
+            .Some(r) => rtw_player_place_from_slot(mut b_sl[0u64], r.player_id, r.slot, r.dim, r.x, r.y, r.z, r.face, r.hit),
+            .None => false,
+        }
         rt_box_put<HostBridge>(bh, move b_bx)
         svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_WW_PLAYER_SAVE {

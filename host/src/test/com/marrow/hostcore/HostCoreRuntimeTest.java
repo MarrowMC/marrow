@@ -17441,7 +17441,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-802.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x7AEF8A02594FF659L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1246: prior 802-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 179, "i1246: at least 179 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-807.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x089652853A71F6A3L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1261: prior 807-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 180, "i1261: at least 180 compatible ABI v4 hashes");
         checkEq(194, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, "i1246: HC_ENCHANTMENT_ALLOW_ITEMS == 194");
         checkEq(195, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, "i1246: HC_ENCHANTMENT_ALLOW_PAIR == 195");
         checkEq(24, HostCallCodec.ENCHANT_ALLOW_ITEMS_HC_REQ_BYTES, "i1246: items hc req == 24");

@@ -800,6 +800,59 @@ public final class PlayerOpsTest {
         checkEq(-1, PlayerOpsCodec.encodeMannequinDescription(buf, Integer.MAX_VALUE, 10, false, false, null, null), "overflow");
     }
 
+    private static void testPlayerPlaceFromSlotSyncCodec() {
+        checkEq(49, PlayerOpsCodec.SYNC_OP_PLAYER_PLACE_FROM_SLOT, "SYNC_OP_PLAYER_PLACE_FROM_SLOT == 49");
+        checkEq(48, PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_REQ_BYTES, "place from slot req == 48");
+        checkEq(24, PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_RESP_BYTES, "place from slot resp == 24");
+        checkEq(4, PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_MAX_DEPTH, "place from slot max depth == 4");
+        checkEq(36, PlayerOpsCodec.PLAYER_PLACE_MAIN_SLOTS, "place main slots == 36");
+        checkEq(40, PlayerOpsCodec.PLAYER_PLACE_SLOT_OFFHAND, "place offhand slot == 40");
+        check(PlayerOpsCodec.PLAYER_PLACE_MAX_REACH == 64.0d, "place max reach == 64.0");
+        check(PlayerOpsCodec.PLAYER_PLACE_HIT_MAX_OFFSET == 1.0000001d, "place hit max offset == 1.0000001");
+        check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_PLACE_FROM_SLOT), "49 in player sync op range");
+
+        for (int s = 0; s < 36; s++) {
+            check(PlayerOpsCodec.isValidPlayerPlaceSlot(s), "valid place slot " + s);
+        }
+        check(PlayerOpsCodec.isValidPlayerPlaceSlot(40), "valid offhand slot 40");
+        for (int bad : new int[] { Integer.MIN_VALUE, -1, 36, 37, 38, 39, 41, 42,
+                PlayerOpsCodec.SLOT_OFF_HAND, PlayerOpsCodec.SLOT_MAIN_HAND, 0xFFFF, Integer.MAX_VALUE }) {
+            check(!PlayerOpsCodec.isValidPlayerPlaceSlot(bad), "invalid place slot " + bad);
+        }
+
+        check(PlayerOpsCodec.isValidBlockHit(-12, 64, 105, -11.5d, 65.0d, 105.25d), "valid hit on top face");
+        check(PlayerOpsCodec.isValidBlockHit(0, 0, 0, 1.5d, -0.5d, 0.5d), "valid hit at 1.0 from center");
+        check(!PlayerOpsCodec.isValidBlockHit(0, 0, 0, 1.5000001d, 0.5d, 0.5d), "reject hit at exact +1.0000001");
+        check(!PlayerOpsCodec.isValidBlockHit(0, 0, 0, -0.5000002d, 0.5d, 0.5d), "reject hit past -1.0000001");
+        check(!PlayerOpsCodec.isValidBlockHit(-12, 64, 105, 0.5d, 1.0d, 0.5d), "reject block-local hit");
+        for (double bad : new double[] { Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY }) {
+            check(!PlayerOpsCodec.isValidBlockHit(0, 0, 0, bad, 0.5d, 0.5d), "reject bad hx");
+            check(!PlayerOpsCodec.isValidBlockHit(0, 0, 0, 0.5d, bad, 0.5d), "reject bad hy");
+            check(!PlayerOpsCodec.isValidBlockHit(0, 0, 0, 0.5d, 0.5d, bad), "reject bad hz");
+        }
+
+        byte[] buf = new byte[32];
+        java.util.Arrays.fill(buf, (byte) 0x5A);
+        checkEq(24, PlayerOpsCodec.encodePlayerPlaceFromSlotResponse(buf, 4, true, 0x0102_0304_0506_0708L, 12, 64, 99), "encode ok");
+        checkEq(1, buf[4] & 0xFF, "ok == 1");
+        checkEq(0, buf[5] & 0xFF, "pad1 == 0");
+        checkEq(0, buf[6] & 0xFF, "pad2 == 0");
+        checkEq(0, buf[7] & 0xFF, "pad3 == 0");
+        checkEq(99, PlayerOpsCodec.le32(buf, 8), "meta_id");
+        check(PlayerOpsCodec.le64(buf, 12) == 0x0102_0304_0506_0708L, "item_hash");
+        checkEq(12, PlayerOpsCodec.le32(buf, 20), "count");
+        checkEq(64, PlayerOpsCodec.le32(buf, 24), "max_stack");
+
+        checkEq(24, PlayerOpsCodec.encodePlayerPlaceFromSlotResponse(buf, 0, false, 0xDEADL, 5, 64, 7), "encode fail clears");
+        for (int i = 0; i < 24; i++) {
+            checkEq(0, buf[i] & 0xFF, "fail byte " + i + " == 0");
+        }
+        checkEq(-1, PlayerOpsCodec.encodePlayerPlaceFromSlotResponse(null, 0, true, 0L, 0, 0, 0), "null dst");
+        checkEq(-1, PlayerOpsCodec.encodePlayerPlaceFromSlotResponse(buf, -1, true, 0L, 0, 0, 0), "neg off");
+        checkEq(-1, PlayerOpsCodec.encodePlayerPlaceFromSlotResponse(buf, 9, true, 0L, 0, 0, 0), "short dst");
+        checkEq(-1, PlayerOpsCodec.encodePlayerPlaceFromSlotResponse(buf, Integer.MAX_VALUE, true, 0L, 0, 0, 0), "off overflow");
+    }
+
     public static void main(String[] args) throws Throwable {
         testFieldAccessorInjection();
         testCodecs();
@@ -807,6 +860,7 @@ public final class PlayerOpsTest {
         testPlayerSetGameModeSyncCodec();
         testPlayerUseBlockSyncCodec();
         testPlayerSaveSyncCodec();
+        testPlayerPlaceFromSlotSyncCodec();
         testPlayerRespawnSyncCodec();
         testVillagerSyncCodecs();
         testEntityDropTimerSyncCodec();

@@ -580,3 +580,191 @@ test "issue_1258_sim_player_save" {
 
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn po_place_from_slot_codec_zero_alloc(
+    player_id: u32,
+    slot: u16,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    hit: Vec3d,
+) -> bool {
+    let buf: [u8; 48] = [0u8; 48]
+    if !encode_player_place_from_slot_req(player_id, slot, dim, x, y, z, face, hit, mut buf) {
+        return false
+    }
+    let .Some(got) = decode_player_place_from_slot_req(buf) else {
+        return false
+    }
+    got.player_id == player_id
+        && got.slot == slot
+        && got.face == face
+        && got.dim == dim
+        && got.x == x
+        && got.y == y
+        && got.z == z
+        && got.hit.x == hit.x
+        && got.hit.y == hit.y
+        && got.hit.z == hit.z
+}
+
+test "issue_1261_player_place_from_slot_codec_and_sim" {
+    assert PLAYER_PLACE_FROM_SLOT_REQ_WIRE_BYTES == 48u64
+    assert PLAYER_PLACE_FROM_SLOT_MAX_DEPTH == 4u32
+    assert PLAYER_PLACE_FROM_SLOT_MAX_REACH == 64.0f64
+    assert PLAYER_PLACE_HIT_MAX_OFFSET == 1.0000001f64
+
+    let h0: Vec3d = Vec3d { x: -11.5f64, y: 65.0f64, z: 105.25f64 }
+    assert po_place_from_slot_codec_zero_alloc(7u32, 0u16, -1i32, -12i32, 64i32, 105i32, prim.FACE_UP, h0)
+    assert po_place_from_slot_codec_zero_alloc(7u32, 35u16, 0i32, 0i32, 0i32, 0i32, prim.FACE_DOWN, Vec3d { x: 1.5f64, y: -0.5f64, z: 0.5f64 })
+    assert po_place_from_slot_codec_zero_alloc(7u32, 40u16, 1i32, 29999999i32, 319i32, -30000000i32, prim.FACE_EAST, Vec3d { x: 30000000.0f64, y: 319.5f64, z: -29999999.5f64 })
+    assert !player_place_hit_valid(0i32, 0i32, 0i32, Vec3d { x: 1.5000001f64, y: 0.5f64, z: 0.5f64 })
+    assert !player_place_hit_valid(0i32, 0i32, 0i32, Vec3d { x: -0.5000002f64, y: 0.5f64, z: 0.5f64 })
+    assert !player_place_hit_valid(0i32, 0i32, 0i32, Vec3d { x: std.f64.from_bits(0x7FF8_0000_0000_0000u64), y: 0.5f64, z: 0.5f64 })
+    assert !player_place_hit_valid(0i32, 0i32, 0i32, Vec3d { x: 0.5f64, y: std.f64.from_bits(0x7FF0_0000_0000_0000u64), z: 0.5f64 })
+
+    let short_buf: [u8; 47] = [0u8; 47]
+    assert !encode_player_place_from_slot_req(7u32, 0u16, -1i32, -12i32, 64i32, 105i32, prim.FACE_UP, h0, mut short_buf)
+    let raw: [u8; 48] = [0u8; 48]
+    assert encode_player_place_from_slot_req(7u32, 40u16, -1i32, -12i32, 64i32, 105i32, prim.FACE_UP, h0, mut raw)
+    assert decode_player_place_from_slot_req(raw[0u64..47u64]) is .None
+    let long_buf: [u8; 49] = [0u8; 49]
+    assert decode_player_place_from_slot_req(long_buf) is .None
+    raw[7u64] = 1u8
+    assert decode_player_place_from_slot_req(raw) is .None
+    raw[7u64] = 0u8
+    wire.put_u32_le(mut raw, 0u64, 0u32)
+    assert decode_player_place_from_slot_req(raw) is .None
+    wire.put_u32_le(mut raw, 0u64, 7u32)
+    wire.put_u16_le(mut raw, 4u64, 36u16)
+    assert decode_player_place_from_slot_req(raw) is .None
+    wire.put_u16_le(mut raw, 4u64, 40u16)
+    raw[6u64] = 6u8
+    assert decode_player_place_from_slot_req(raw) is .None
+
+    let s = sim_new()
+    let pid: u32 = 7u32
+    let pid_dead: u32 = 8u32
+    let pid_high: u32 = 9u32
+    let _ = sim_add_player(s, LOCAL_PLAYER_ID, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    let _ = sim_add_player(s, pid, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    let _ = sim_add_player(s, pid_dead, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    let _ = sim_add_player(s, pid_high, 0i32, Vec3d { x: 0.5f64, y: 318.0f64, z: 0.5f64 })
+    let vd: PlayerVitals = player_vitals_empty()
+    vd.health = 0.0f32
+    vd.max_health = 20.0f32
+    vd.flags = PLAYER_FLAG_DEAD
+    sim_set_player_vitals(s, pid_dead, .Some(vd))
+
+    let stone_h: u64 = 0x1111u64
+    let shulker_h: u64 = 0x2222u64
+    let trowel_h: u64 = 0x3333u64
+    sim_set_item_to_block(s, stone_h, 10u32)
+    sim_set_item_to_block(s, shulker_h, 20u32)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, -1i32, 0i32, false)
+
+    provide { SimHost(s) } {
+        let _ = WorldWrite.set_block(0i32, 2i32, 64i32, 2i32, 1u32)
+        let _ = WorldWrite.set_block(0i32, 0i32, 64i32, 2i32, 1u32)
+        let _ = WorldWrite.set_block(0i32, 6i32, 65i32, 0i32, 1u32)
+        let _ = WorldWrite.set_block(0i32, 2i32, 319i32, 2i32, 1u32)
+
+        // Held slot 0 has trowel (non-BlockItem); slot 5 has 2 named stones (meta 77); slot 40 has 1 shulker (meta 88).
+        assert WorldWrite.set_player_slot(pid, 0u16, StackHandle { key: resource.key_from_bits(trowel_h), amount: 1i64, aux_val: 5u64 })
+        assert WorldWrite.set_player_slot(pid, 5u16, StackHandle { key: resource.key_from_bits(stone_h), amount: 2i64, aux_val: 77u64 })
+        assert WorldWrite.set_player_slot(pid, 36u16, StackHandle { key: resource.key_from_bits(stone_h), amount: 4i64, aux_val: 0u64 })
+        assert WorldWrite.set_player_slot(pid, 40u16, StackHandle { key: resource.key_from_bits(shulker_h), amount: 1i64, aux_val: 88u64 })
+        assert WorldWrite.set_player_slot(LOCAL_PLAYER_ID, 5u16, StackHandle { key: resource.key_from_bits(stone_h), amount: 2i64, aux_val: 0u64 })
+        assert WorldWrite.set_player_slot(pid_dead, 5u16, StackHandle { key: resource.key_from_bits(stone_h), amount: 2i64, aux_val: 0u64 })
+        assert WorldWrite.set_player_slot(pid_high, 5u16, StackHandle { key: resource.key_from_bits(stone_h), amount: 2i64, aux_val: 0u64 })
+
+        let hit_top: Vec3d = Vec3d { x: 2.5f64, y: 65.0f64, z: 2.5f64 }
+        // Survival placement from slot 5 places at (2, 65, 2), consumes 1, keeps meta 77, leaves held slot 0 untouched.
+        assert WorldWrite.player_place_from_slot(pid, 5u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_UP, hit_top)
+        assert WorldRead.get_block(0i32, 2i32, 65i32, 2i32) == 10u32
+        let s5: StackHandle = WorldRead.player_slot_get(pid, 5u16)
+        assert s5.amount == 1i64 && s5.aux_val == 77u64
+        let s0: StackHandle = WorldRead.player_slot_get(pid, 0u16)
+        assert s0.key.bits == trowel_h && s0.amount == 1i64 && s0.aux_val == 5u64
+
+        // Occupied target fails without consuming.
+        assert !WorldWrite.player_place_from_slot(pid, 5u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_UP, hit_top)
+        assert WorldRead.player_slot_get(pid, 5u16).amount == 1i64
+
+        // Offhand slot 40 places on EAST face and clears to empty.
+        assert WorldWrite.player_place_from_slot(pid, 40u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_EAST, Vec3d { x: 3.0f64, y: 64.5f64, z: 2.5f64 })
+        assert WorldRead.get_block(0i32, 3i32, 64i32, 2i32) == 20u32
+        assert stack_handle_is_empty(WorldRead.player_slot_get(pid, 40u16))
+
+        // Rejections: player_id 0, non-BlockItem, empty slot, armor slot, dead, wrong dim, unloaded relative chunk, build height, reach.
+        assert !WorldWrite.player_place_from_slot(0u32, 5u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+        assert !WorldWrite.player_place_from_slot(pid, 0u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+        assert !WorldWrite.player_place_from_slot(pid, 40u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+        assert !WorldWrite.player_place_from_slot(pid, 36u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+        assert !WorldWrite.player_place_from_slot(pid_dead, 5u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+        assert !WorldWrite.player_place_from_slot(pid, 5u16, -1i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+        // Clicking (0, 64, 2) WEST points into unloaded chunk (-1, 0).
+        assert !WorldWrite.player_place_from_slot(pid, 5u16, 0i32, 0i32, 64i32, 2i32, prim.FACE_WEST, Vec3d { x: 0.0f64, y: 64.5f64, z: 2.5f64 })
+        // Clicking (2, 319, 2) UP points to y=320 (outside build height).
+        assert !WorldWrite.player_place_from_slot(pid_high, 5u16, 0i32, 2i32, 319i32, 2i32, prim.FACE_UP, Vec3d { x: 2.5f64, y: 320.0f64, z: 2.5f64 })
+        // Survival reach rejects x=6 (dist 5.5 from 0.5).
+        assert !WorldWrite.player_place_from_slot(pid, 5u16, 0i32, 6i32, 65i32, 0i32, prim.FACE_UP, Vec3d { x: 6.5f64, y: 66.0f64, z: 0.5f64 })
+
+        // Adventure and spectator are rejected.
+        assert WorldWrite.player_set_game_mode(pid, GAME_MODE_ADVENTURE)
+        assert !WorldWrite.player_place_from_slot(pid, 5u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+        assert WorldWrite.player_set_game_mode(pid, GAME_MODE_SPECTATOR)
+        assert !WorldWrite.player_place_from_slot(pid, 5u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+
+        // Creative reaches x=6 and does NOT consume the item.
+        assert WorldWrite.player_set_game_mode(pid, GAME_MODE_CREATIVE)
+        assert WorldWrite.player_place_from_slot(pid, 5u16, 0i32, 6i32, 65i32, 0i32, prim.FACE_UP, Vec3d { x: 6.5f64, y: 66.0f64, z: 0.5f64 })
+        assert WorldRead.get_block(0i32, 6i32, 66i32, 0i32) == 10u32
+        assert WorldRead.player_slot_get(pid, 5u16).amount == 1i64
+        assert WorldWrite.player_set_game_mode(pid, GAME_MODE_SURVIVAL)
+    }
+
+    // Per-position override, world border on placed pos, and shared depth cap.
+    sim_set_player_place_from_slot_result(s, 0i32, 2i32, 64i32, 2i32, .Some(false))
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_place_from_slot(pid, 5u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+        assert WorldRead.player_slot_get(pid, 5u16).amount == 1i64
+    }
+    sim_set_player_place_from_slot_result(s, 0i32, 2i32, 64i32, 2i32, .None)
+
+    let wb: WorldBorderInfo = world_border_default()
+    wb.min_x = 0.0f64
+    wb.max_x = 3.0f64
+    wb.min_z = 0.0f64
+    wb.max_z = 3.0f64
+    sim_set_world_border(s, 0i32, wb)
+    provide { SimHost(s) } {
+        // Clicked (2, 64, 2) is inside border, placed (2, 64, 3) is outside.
+        assert !WorldWrite.player_place_from_slot(pid, 5u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+    }
+    sim_set_world_border(s, 0i32, world_border_default())
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.player_ops.use_block_depth = PLAYER_PLACE_FROM_SLOT_MAX_DEPTH
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_place_from_slot(pid, 5u16, 0i32, 2i32, 64i32, 2i32, prim.FACE_SOUTH, Vec3d { x: 2.5f64, y: 64.5f64, z: 3.0f64 })
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.player_ops.use_block_depth = 0u32
+    })
+
+    let log: Vec<SimPlayerPlaceFromSlot> = sim_player_placed_from_slot(s)
+    assert log.len() == 5u64
+    assert log[0u64].placed && log[0u64].slot == 5u16 && log[0u64].meta_id == 77u32 && log[0u64].place_y == 65i32
+    assert !log[1u64].placed
+    assert log[2u64].placed && log[2u64].slot == 40u16 && log[2u64].meta_id == 88u32 && log[2u64].place_x == 3i32
+    assert log[3u64].placed && log[3u64].place_x == 6i32 && log[3u64].place_y == 66i32
+    assert !log[4u64].placed
+
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

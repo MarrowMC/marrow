@@ -328,6 +328,7 @@ public final class SyncOpRegistryTest {
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_IS_WAXED), "copper_golem_is_waxed routed to playerOps");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "mannequin_description routed to playerOps");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_SAVE), "player_save routed to playerOps");
+        check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_PLACE_FROM_SLOT), "player_place_from_slot routed to playerOps");
         check(!PublishedSlotTable.isContainerSyncOp(PlayerOpsCodec.SYNC_OP_ENTITY_DETAILS), "entity_details not shadowed");
         check(!PublishedSlotTable.isContainerSyncOp(PlayerOpsCodec.SYNC_OP_BLOCK_SOUNDS), "block_sounds not shadowed");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CONTAINER_NAME), "container_name routed to hostCall");
@@ -444,6 +445,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SPRITE_REQUIRE"), "sprite_require must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_USE_BLOCK"), "player_use_block must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SAVE"), "player_save must be mutating");
+        check(mutatingOps.contains("SYNC_OP_PLAYER_PLACE_FROM_SLOT"), "player_place_from_slot must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_BIOME"), "set_biome must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_SIGN_TEXT"), "set_sign_text must be mutating");
         check(mutatingOps.contains("HC_CHUNK_TICKET"), "chunk_ticket must be mutating");

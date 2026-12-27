@@ -1785,7 +1785,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
             state != null ? state : this,
             0,
             placer != null && placer.isShiftKeyDown(),
-            stack,
+            (!clientSide && runtime.isInHostCall() && stack != null && !stack.isEmpty()) ? stack.copy() : stack,
             flags
         );
         if (!clientSide && HostCoreRuntime.isEventCancelled(rc)) {

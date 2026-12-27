@@ -17277,7 +17277,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             state,
             handOrdinal,
             placer != null && placer.isShiftKeyDown(),
-            stack != null ? stack : ItemStack.EMPTY,
+            stack == null ? ItemStack.EMPTY : (!stack.isEmpty() && ad.runtime.isInHostCall() ? stack.copy() : stack),
             flags,
             blockHash,
             stateId > 0 ? stateId : 0

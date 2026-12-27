@@ -293,6 +293,8 @@ public final class Mc264PillarKPwTest {
                             seen.add(tc.type().asInternalName());
                         } else if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
                             seen.add(inv.name().stringValue());
+                        } else if (el instanceof java.lang.classfile.instruction.NewObjectInstruction no) {
+                            seen.add(no.className().asInternalName());
                         } else if (el instanceof java.lang.classfile.instruction.FieldInstruction fi) {
                             seen.add(fi.name().stringValue());
                         }
@@ -1518,6 +1520,233 @@ public final class Mc264PillarKPwTest {
         }
     }
 
+    private static void testPlayerPlaceFromSlot() {
+        check(PlayerOpsCodec.SYNC_OP_PLAYER_PLACE_FROM_SLOT == 49, "SYNC_OP_PLAYER_PLACE_FROM_SLOT == 49");
+        check(PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_REQ_BYTES == 48, "PLAYER_PLACE_FROM_SLOT_REQ_BYTES == 48");
+        check(PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_RESP_BYTES == 24, "PLAYER_PLACE_FROM_SLOT_RESP_BYTES == 24");
+        check(PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_MAX_DEPTH == 4, "PLAYER_PLACE_FROM_SLOT_MAX_DEPTH == 4");
+        check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_PLACE_FROM_SLOT), "49 in player sync op range");
+
+        byte[] req = new byte[PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_REQ_BYTES];
+        PlayerOpsCodec.putLe32(req, 0, 42);
+        PlayerOpsCodec.putLe16(req, 4, 5);
+        req[6] = 1;
+        req[7] = 0;
+        PlayerOpsCodec.putLe32(req, 8, -1);
+        PlayerOpsCodec.putLe32(req, 12, -12);
+        PlayerOpsCodec.putLe32(req, 16, 64);
+        PlayerOpsCodec.putLe32(req, 20, 105);
+        PlayerOpsCodec.putLe64(req, 24, Double.doubleToRawLongBits(-11.5d));
+        PlayerOpsCodec.putLe64(req, 32, Double.doubleToRawLongBits(65.0d));
+        PlayerOpsCodec.putLe64(req, 40, Double.doubleToRawLongBits(105.25d));
+        byte[] out = new byte[PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_RESP_BYTES];
+        Mc264PlayerOps ops = new Mc264PlayerOps(null);
+
+        check(Mc264PlayerOps.syncPlayerPlaceFromSlot(null, null, ops, null, 48, out, 24) == -1, "place null in rejected");
+        check(Mc264PlayerOps.syncPlayerPlaceFromSlot(null, null, ops, req, 47, out, 24) == -1, "place short inLen rejected");
+        check(Mc264PlayerOps.syncPlayerPlaceFromSlot(null, null, ops, new byte[49], 49, out, 24) == -1, "place long inLen rejected");
+        check(Mc264PlayerOps.syncPlayerPlaceFromSlot(null, null, ops, new byte[47], 48, out, 24) == -1, "place short backing in rejected");
+        check(Mc264PlayerOps.syncPlayerPlaceFromSlot(null, null, ops, req, 48, null, 24) == -1, "place null out rejected");
+        check(Mc264PlayerOps.syncPlayerPlaceFromSlot(null, null, ops, req, 48, out, 23) == -1, "place short outCap rejected");
+        check(Mc264PlayerOps.syncPlayerPlaceFromSlot(null, null, ops, req, 48, new byte[23], 24) == -1, "place short backing out rejected");
+
+        java.util.Arrays.fill(out, (byte) 0x7F);
+        check(Mc264PlayerOps.syncPlayerPlaceFromSlot(null, null, ops, req, 48, out, 24) == 24, "place null server returns 24");
+        for (int i = 0; i < 24; i++) {
+            check(out[i] == 0, "place null server zeroes byte " + i);
+        }
+        check(ops.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_PLAYER_PLACE_FROM_SLOT, req, 48, out, 24) == -1,
+            "handleSyncCall rejects null server for place_from_slot");
+        check(!Mc264PlayerOps.applyPlayerPlaceFromSlot(null, null, null, null, 0, null, null, null),
+            "applyPlayerPlaceFromSlot rejects nulls");
+        check(!Mc264PlayerOps.isWithinPlaceReach(null, null), "isWithinPlaceReach rejects nulls");
+        check(Mc264PlayerOps.resolvePlaceableBlockItem(null) == null, "resolvePlaceableBlockItem rejects null");
+
+        // Bytecode contract against Mc264PlayerOps, deferred-stack-copy hooks, and real 26.4.1 classes.
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "handleSyncCall",
+            "isSameThread", "syncPlayerPlaceFromSlot"),
+            "handleSyncCall routes SYNC_OP_PLAYER_PLACE_FROM_SLOT on server thread");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "syncPlayerPlaceFromSlot",
+            "isSameThread", "isServerStoppingOrStopped", "isInChunkGen",
+            "isValidPlayerPlaceSlot", "isValidBlockHit", "directionForFace", "levelForDim",
+            "applyPlayerPlaceFromSlot", "forceRepublishServerPlayerInventory",
+            "encodePlayerPlaceFromSlotResponse"),
+            "syncPlayerPlaceFromSlot enforces thread, stop, chunkgen, validation, and mirror republish");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "applyPlayerPlaceFromSlot",
+            "isValidPlayerPlaceSlot", "isValidBlockHit", "isRemoved", "isAlive", "connection",
+            "hasDisconnected", "isSyntheticPlayer", "isSpectator", "SPECTATOR", "level",
+            "getChunkSource", "getChunkNow", "isLoadedAndInteractable", "isWithinPlaceReach",
+            "resolvePlaceableBlockItem", "isItemEnabled", "isOnCooldown", "mayBuild",
+            "canPlaceOnBlockInAdventureMode", "net/minecraft/world/item/context/BlockPlaceContext",
+            "net/minecraft/world/item/ScaffoldingBlockItem",
+            "net/minecraft/world/level/block/AbstractBedBlock",
+            "net/minecraft/world/item/DoubleHighBlockItem",
+            "runGuardedPlayerUseBlock"),
+            "applyPlayerPlaceFromSlot enforces all player, chunk, reach, item, adventure, companion, and depth guards");
+        check(!methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "applyPlayerPlaceFromSlot", "setItemInHand"),
+            "applyPlayerPlaceFromSlot never calls setItemInHand");
+        check(!methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "applyPlayerPlaceFromSlot", "getItemInHand"),
+            "applyPlayerPlaceFromSlot never calls getItemInHand");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "lambda$applyPlayerPlaceFromSlot$0",
+            "hasInfiniteMaterials", "place", "awardStat", "transformAfterSuccessfulInteraction",
+            "commitPlacedSlotStack", "ITEM_USED_ON_BLOCK", "setChanged", "broadcastChanges"),
+            "applyPlayerPlaceFromSlot body places, awards stat, commits slot, triggers criteria, and broadcasts");
+        check(!methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "lambda$applyPlayerPlaceFromSlot$0", "setItemInHand"),
+            "applyPlayerPlaceFromSlot body never calls setItemInHand");
+        check(!methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "lambda$applyPlayerPlaceFromSlot$0", "getItemInHand"),
+            "applyPlayerPlaceFromSlot body never calls getItemInHand");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "isLoadedAndInteractable",
+            "isInWorldBounds", "getWorldBorder", "isWithinBounds", "getChunkNow", "mayInteract"),
+            "isLoadedAndInteractable checks bounds, border, getChunkNow, and mayInteract");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "isWithinPlaceReach",
+            "isWithinBlockInteractionRange", "distanceToSqr", "getEyePosition"),
+            "isWithinPlaceReach enforces vanilla range plus hard 64.0 cap");
+        check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "onBlockItemSetPlacedBy",
+            "isInHostCall", "copy"),
+            "onBlockItemSetPlacedBy copies stack for deferred HOOK_BLOCK_PLACE");
+        check(methodReferences("com/marrow/mc264/MarrowBlock.class", "setPlacedBy",
+            "isInHostCall", "copy"),
+            "MarrowBlock.setPlacedBy copies stack for deferred HOOK_BLOCK_PLACE");
+        check(hasMethod("net/minecraft/world/item/BlockItem.class", "place",
+            "(Lnet/minecraft/world/item/context/BlockPlaceContext;)Lnet/minecraft/world/InteractionResult;"),
+            "26.4.1 BlockItem.place(BlockPlaceContext) present");
+        check(hasMethod("net/minecraft/world/item/context/BlockPlaceContext.class", "<init>",
+            "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/phys/BlockHitResult;)V"),
+            "26.4.1 public BlockPlaceContext(Player, InteractionHand, ItemStack, BlockHitResult) present");
+        check(hasMethod("net/minecraft/world/item/ItemStack.class", "canPlaceOnBlockInAdventureMode",
+            "(Lnet/minecraft/world/level/block/state/pattern/BlockInWorld;)Z"),
+            "26.4.1 ItemStack.canPlaceOnBlockInAdventureMode present");
+        check(hasMethod("net/minecraft/world/item/ItemStack.class", "transformAfterSuccessfulInteraction",
+            "(Lnet/minecraft/world/InteractionResult$Success;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/world/InteractionResult$Success;"),
+            "26.4.1 ItemStack.transformAfterSuccessfulInteraction present");
+        check(hasMethod("net/minecraft/server/level/ServerChunkCache.class", "getChunkNow",
+            "(II)Lnet/minecraft/world/level/chunk/LevelChunk;"),
+            "26.4.1 ServerChunkCache.getChunkNow present");
+        check(!methodReferences("net/minecraft/world/item/BlockItem.class", "place", "setItemInHand"),
+            "26.4.1 BlockItem.place never calls setItemInHand");
+        check(methodReferences("net/minecraft/world/item/BlockItem.class", "place",
+            "PLACED_BLOCK", "updateCustomBlockEntityTag", "updateBlockEntityComponents", "consume"),
+            "26.4.1 BlockItem.place preserves components, triggers PLACED_BLOCK, and consumes context stack");
+    }
+
+    /** Isolated full-runtime-CP checks for {@code player_place_from_slot} against bootstrapped 26.4.1 items. */
+    private static final class PlaceFromSlotBootstrapChecks {
+        static void run() {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            net.minecraft.core.HolderLookup.Provider worldLookup =
+                net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            net.minecraft.core.HolderLookup.Provider reloadable =
+                net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
+            for (net.minecraft.core.component.DataComponentInitializers.PendingComponents<?> p
+                : net.minecraft.core.registries.BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadable)) {
+                p.apply();
+            }
+
+            check(net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE == PlayerOpsCodec.PLAYER_PLACE_MAIN_SLOTS,
+                "Inventory.INVENTORY_SIZE == 36");
+            check(net.minecraft.world.entity.player.Inventory.SLOT_OFFHAND == PlayerOpsCodec.PLAYER_PLACE_SLOT_OFFHAND,
+                "Inventory.SLOT_OFFHAND == 40");
+            for (int s = 0; s < 36; s++) {
+                check(Mc264PlayerOps.handForPlaceSlot(s) == net.minecraft.world.InteractionHand.MAIN_HAND,
+                    "slot " + s + " -> MAIN_HAND");
+            }
+            check(Mc264PlayerOps.handForPlaceSlot(40) == net.minecraft.world.InteractionHand.OFF_HAND,
+                "slot 40 -> OFF_HAND");
+
+            // Accepted BlockItems (including signs, banners, beds, doors, scaffolding, operator blocks, heads, shulkers, crops).
+            net.minecraft.world.item.Item[] allowed = {
+                net.minecraft.world.item.Items.STONE,
+                net.minecraft.world.item.Items.SHULKER_BOX,
+                net.minecraft.world.item.Items.OAK_SIGN,
+                net.minecraft.world.item.Items.OAK_HANGING_SIGN,
+                net.minecraft.core.registries.BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.withDefaultNamespace("white_banner")),
+                net.minecraft.core.registries.BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.withDefaultNamespace("red_bed")),
+                net.minecraft.world.item.Items.STRAW_BED,
+                net.minecraft.world.item.Items.OAK_DOOR,
+                net.minecraft.world.item.Items.SCAFFOLDING,
+                net.minecraft.world.item.Items.COMMAND_BLOCK,
+                net.minecraft.world.item.Items.PLAYER_HEAD,
+                net.minecraft.world.item.Items.TORCH,
+                net.minecraft.world.item.Items.CARROT,
+            };
+            for (net.minecraft.world.item.Item it : allowed) {
+                net.minecraft.world.item.ItemStack st = new net.minecraft.world.item.ItemStack(it);
+                check(Mc264PlayerOps.resolvePlaceableBlockItem(st) == it, "accepts BlockItem " + it);
+            }
+
+            // Rejected: empty, non-BlockItem, SolidBucketItem, and PlaceOnFluidBlockItem.
+            check(Mc264PlayerOps.resolvePlaceableBlockItem(net.minecraft.world.item.ItemStack.EMPTY) == null,
+                "rejects EMPTY");
+            net.minecraft.world.item.Item[] rejected = {
+                net.minecraft.world.item.Items.FLINT_AND_STEEL,
+                net.minecraft.world.item.Items.BUCKET,
+                net.minecraft.world.item.Items.WATER_BUCKET,
+                net.minecraft.world.item.Items.LAVA_BUCKET,
+                net.minecraft.world.item.Items.POWDER_SNOW_BUCKET,
+                net.minecraft.world.item.Items.LILY_PAD,
+                net.minecraft.world.item.Items.FROGSPAWN,
+                net.minecraft.world.item.Items.ZOMBIE_SPAWN_EGG,
+                net.minecraft.world.item.Items.DIAMOND_PICKAXE,
+                net.minecraft.world.item.Items.STICK,
+            };
+            for (net.minecraft.world.item.Item it : rejected) {
+                net.minecraft.world.item.ItemStack st = new net.minecraft.world.item.ItemStack(it);
+                check(Mc264PlayerOps.resolvePlaceableBlockItem(st) == null, "rejects non-placeable " + it);
+            }
+
+            // commitPlacedSlotStack: survival decrement keeps DataComponents, empty clears to EMPTY,
+            // creative restores count, USE_REMAINDER writes into target slot, and held slot 0 is untouched.
+            net.minecraft.world.entity.player.Inventory inv =
+                new net.minecraft.world.entity.player.Inventory(null, new net.minecraft.world.entity.EntityEquipment());
+            net.minecraft.world.item.ItemStack held =
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_PICKAXE);
+            inv.setItem(0, held);
+            inv.setSelectedSlot(0);
+
+            net.minecraft.world.item.ItemStack named =
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE, 3);
+            named.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, Component.literal("KeepMe"));
+            inv.setItem(5, named);
+            named.shrink(1);
+            Mc264PlayerOps.commitPlacedSlotStack(inv, 5, named, named, false, 3);
+            check(inv.getItem(5).getCount() == 2, "survival count 3 -> 2");
+            check("KeepMe".equals(inv.getItem(5).get(net.minecraft.core.component.DataComponents.CUSTOM_NAME).getString()),
+                "survival keeps CUSTOM_NAME on remaining stack");
+            check(inv.getItem(0) == held && inv.getItem(0).getCount() == 1, "held slot 0 untouched");
+
+            net.minecraft.world.item.ItemStack off =
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHULKER_BOX, 1);
+            inv.setItem(40, off);
+            off.shrink(1);
+            Mc264PlayerOps.commitPlacedSlotStack(inv, 40, off, off, false, 1);
+            check(inv.getItem(40) == net.minecraft.world.item.ItemStack.EMPTY, "offhand cleared to ItemStack.EMPTY");
+
+            net.minecraft.world.item.ItemStack creative =
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.OAK_SIGN, 1);
+            inv.setItem(9, creative);
+            creative.shrink(1);
+            Mc264PlayerOps.commitPlacedSlotStack(inv, 9, creative, null, true, 1);
+            check(inv.getItem(9) == creative && inv.getItem(9).getCount() == 1, "creative restores count");
+
+            net.minecraft.world.item.ItemStack remSrc =
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE, 1);
+            net.minecraft.world.item.ItemStack rem =
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BOWL, 1);
+            inv.setItem(12, remSrc);
+            remSrc.shrink(1);
+            Mc264PlayerOps.commitPlacedSlotStack(inv, 12, remSrc, rem, false, 1);
+            check(inv.getItem(12) == rem, "remainder written into source slot 12");
+            check(inv.getItem(0) == held, "held slot 0 still untouched after remainder");
+
+            net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(2, 64, 2);
+            net.minecraft.world.phys.Vec3 hit = new net.minecraft.world.phys.Vec3(2.5d, 65.0d, 2.5d);
+            check(!Mc264PlayerOps.applyPlayerPlaceFromSlot(
+                null, null, null, null, 5, pos, net.minecraft.core.Direction.UP, hit),
+                "applyPlayerPlaceFromSlot rejects null player/level with real pos/dir/hit");
+        }
+    }
+
     public static void main(String[] args) {
         testPlayerTeamCodecAndFormatting();
         testCameraMatricesAndEffects();
@@ -1526,12 +1755,14 @@ public final class Mc264PillarKPwTest {
         testPlayerSetGameMode();
         testPlayerUseBlock();
         testPlayerSave();
+        testPlayerPlaceFromSlot();
         testPlayerRespawn();
         testClientJsonMessages();
         boolean ranBoot = false;
         if (hasClientJsonBootstrapDeps()) {
             ClientJsonBootstrapChecks.run();
             PlayerSaveBootstrapChecks.run();
+            PlaceFromSlotBootstrapChecks.run();
             ranBoot = true;
         }
         System.out.println("[Mc264PillarKPwTest] PASS (" + checks + " checks, clientJsonBootstrap=" + ranBoot + ")");

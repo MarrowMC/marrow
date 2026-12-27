@@ -10447,6 +10447,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_use_block_locked(mut st, player_id, dim, x, y, z, face)
         })
     }
+    fn player_place_from_slot(player_id: u32, slot: u16, dim: i32, x: i32, y: i32, z: i32, face: u8, hit: Vec3d) -> bool {
+        if player_id == 0u32
+            || !player_place_slot_valid(slot)
+            || face > prim.FACE_EAST
+            || !player_place_hit_valid(x, y, z, hit)
+        {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_player_place_from_slot_locked(mut st, player_id, slot, dim, x, y, z, face, hit)
+        })
+    }
     fn player_save(player_id: u32) -> bool {
         if player_id == 0u32 {
             return false

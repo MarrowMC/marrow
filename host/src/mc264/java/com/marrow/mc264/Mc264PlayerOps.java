@@ -47,6 +47,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import net.minecraft.advancements.AdvancementHolder;
 import net.minecraft.advancements.AdvancementProgress;
+import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Registry;
@@ -68,6 +69,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.server.permissions.Permissions;
@@ -90,21 +92,30 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.item.SolidBucketItem;
+import net.minecraft.world.item.ScaffoldingBlockItem;
+import net.minecraft.world.item.PlaceOnFluidBlockItem;
+import net.minecraft.world.item.DoubleHighBlockItem;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.component.TooltipDisplay;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Portal;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.pattern.BlockInWorld;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.gamerules.GameRule;
 import net.minecraft.world.level.gamerules.GameRuleTypeVisitor;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -2047,6 +2058,8 @@ public final class Mc264PlayerOps {
                 syncPlayerUseBlock(srv, adapter, this, in, inLen, out, outCap);
             case PlayerOpsCodec.SYNC_OP_PLAYER_SAVE ->
                 syncPlayerSave(srv, adapter, this, in, inLen, out, outCap);
+            case PlayerOpsCodec.SYNC_OP_PLAYER_PLACE_FROM_SLOT ->
+                syncPlayerPlaceFromSlot(srv, adapter, this, in, inLen, out, outCap);
             case PlayerOpsCodec.SYNC_OP_PLAYER_RESPAWN ->
                 syncPlayerRespawn(srv, adapter, in, inLen, out, outCap);
             case PlayerOpsCodec.SYNC_OP_VILLAGER_RESTOCK ->
@@ -2566,6 +2579,312 @@ public final class Mc264PlayerOps {
         out[0] = (byte) (ok ? 1 : 0);
         return PlayerOpsCodec.PLAYER_USE_BLOCK_RESP_BYTES;
     }
+    /**
+     * Returns the placeable {@link BlockItem} for {@code stack}, or {@code null} when empty, not a
+     * {@link BlockItem}, a {@link SolidBucketItem} (powder snow bucket, whose {@code useOn} replaces
+     * the held hand with an empty bucket), or a {@link PlaceOnFluidBlockItem} (lily pad/frogspawn,
+     * whose {@code useOn} returns {@code PASS}).
+     */
+    static BlockItem resolvePlaceableBlockItem(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return null;
+        }
+        Item item = stack.getItem();
+        if (!(item instanceof BlockItem bi)
+            || item instanceof SolidBucketItem
+            || item instanceof PlaceOnFluidBlockItem) {
+            return null;
+        }
+        return bi;
+    }
+
+    /** Maps a validated {@code player_place_from_slot} slot to its {@link InteractionHand}. */
+    static InteractionHand handForPlaceSlot(int slot) {
+        return slot == Inventory.SLOT_OFFHAND ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+    }
+
+    /**
+     * Returns {@code true} when {@code pos} is within vanilla
+     * {@code isWithinBlockInteractionRange(pos, 1.0)} and strictly under the hard
+     * {@link PlayerOpsCodec#PLAYER_PLACE_MAX_REACH} ({@code 64.0} blocks) cap.
+     */
+    static boolean isWithinPlaceReach(ServerPlayer sp, BlockPos pos) {
+        if (sp == null || pos == null) {
+            return false;
+        }
+        double cap = PlayerOpsCodec.PLAYER_PLACE_MAX_REACH;
+        return sp.isWithinBlockInteractionRange(pos, ServerPlayer.BLOCK_INTERACTION_DISTANCE_VERIFICATION_BUFFER)
+            && new AABB(pos).distanceToSqr(sp.getEyePosition()) < cap * cap;
+    }
+
+    /**
+     * Commits the post-placement stack state into {@code inv} at {@code slot} without ever touching
+     * the player's currently held hand slot (unless {@code slot} is that slot).
+     */
+    static void commitPlacedSlotStack(
+        Inventory inv,
+        int slot,
+        ItemStack current,
+        ItemStack transformed,
+        boolean infinite,
+        int prevCount
+    ) {
+        if (infinite) {
+            current.setCount(prevCount);
+            return;
+        }
+        if (transformed != null && transformed != current) {
+            inv.setItem(slot, transformed.isEmpty() ? ItemStack.EMPTY : transformed);
+        } else if (current.isEmpty()) {
+            inv.setItem(slot, ItemStack.EMPTY);
+        }
+    }
+
+    private static boolean isLoadedAndInteractable(
+        ServerLevel sl,
+        ServerChunkCache cs,
+        ServerPlayer sp,
+        BlockPos target
+    ) {
+        return target != null
+            && sl.isInWorldBounds(target)
+            && sl.getWorldBorder().isWithinBounds(target)
+            && cs.getChunkNow(target.getX() >> 4, target.getZ() >> 4) != null
+            && sl.mayInteract(sp, target);
+    }
+
+    private static boolean areHorizontalNeighborChunksLoaded(ServerChunkCache cs, BlockPos pos) {
+        int x = pos.getX();
+        int z = pos.getZ();
+        int cx = x >> 4;
+        int cz = z >> 4;
+        int lx = x & 15;
+        int lz = z & 15;
+        if (lx == 0 && cs.getChunkNow(cx - 1, cz) == null) {
+            return false;
+        }
+        if (lx == 15 && cs.getChunkNow(cx + 1, cz) == null) {
+            return false;
+        }
+        if (lz == 0 && cs.getChunkNow(cx, cz - 1) == null) {
+            return false;
+        }
+        return lz != 15 || cs.getChunkNow(cx, cz + 1) != null;
+    }
+
+    /**
+     * Places the {@link BlockItem} in {@code sp}'s inventory {@code slot} ({@code 0..35} or
+     * {@code 40}) against {@code pos} on {@code dir} at world-space {@code hitLoc} using
+     * {@link BlockItem#place(BlockPlaceContext)} with the real {@link ServerPlayer} and the slot's
+     * {@link ItemStack} directly (never overwriting the player's held item).
+     *
+     * <p>Calls {@code BlockItem.place} instead of {@code BlockItem.useOn} so failed placements
+     * cannot fall through to {@code BLOCK_TRANSFORMER} or {@code CONSUMABLE} eating on the held
+     * hand. Shares the bounded {@link PlayerOpsCodec#PLAYER_USE_BLOCK_MAX_DEPTH} guard with
+     * {@link #applyPlayerUseBlock} so direct nesting and deferred {@code onBlockEvent} chains
+     * cannot recurse past depth 4.
+     */
+    static boolean applyPlayerPlaceFromSlot(
+        HostCoreRuntime rt,
+        Mc264PlayerOps ops,
+        ServerPlayer sp,
+        ServerLevel sl,
+        int slot,
+        BlockPos pos,
+        Direction dir,
+        Vec3 hitLoc
+    ) {
+        if (sp == null || sl == null || pos == null || dir == null || hitLoc == null
+            || !PlayerOpsCodec.isValidPlayerPlaceSlot(slot)
+            || !PlayerOpsCodec.isValidBlockHit(pos.getX(), pos.getY(), pos.getZ(), hitLoc.x, hitLoc.y, hitLoc.z)
+            || sp.isRemoved() || !sp.isAlive() || sp.gameMode == null
+            || sp.connection == null || sp.hasDisconnected()
+            || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return false;
+        }
+        GameType gt = sp.gameMode.getGameModeForPlayer();
+        if (sp.isSpectator() || gt == null || gt == GameType.SPECTATOR) {
+            return false;
+        }
+        if (sp.level() != sl) {
+            return false;
+        }
+        ServerChunkCache cs = sl.getChunkSource();
+        if (cs == null || !isLoadedAndInteractable(sl, cs, sp, pos)) {
+            return false;
+        }
+        BlockPos rel = pos.relative(dir);
+        if (cs.getChunkNow(rel.getX() >> 4, rel.getZ() >> 4) == null) {
+            return false;
+        }
+        if (!isWithinPlaceReach(sp, pos)) {
+            return false;
+        }
+        BlockState clickedState = sl.getBlockState(pos);
+        if (!clickedState.getBlock().isEnabled(sl.enabledFeatures())) {
+            return false;
+        }
+        Inventory inv = sp.getInventory();
+        if (inv == null) {
+            return false;
+        }
+        ItemStack slotStack = inv.getItem(slot);
+        BlockItem blockItem = resolvePlaceableBlockItem(slotStack);
+        if (blockItem == null || !slotStack.isItemEnabled(sl.enabledFeatures())) {
+            return false;
+        }
+        if (sp.getCooldowns() != null && sp.getCooldowns().isOnCooldown(slotStack)) {
+            return false;
+        }
+        if (!sp.mayBuild()
+            && !slotStack.canPlaceOnBlockInAdventureMode(new BlockInWorld(sl, pos, false))) {
+            return false;
+        }
+        InteractionHand hand = handForPlaceSlot(slot);
+        BlockHitResult hit = new BlockHitResult(hitLoc, dir, pos, false);
+        BlockPlaceContext placeCtx = new BlockPlaceContext(sp, hand, slotStack, hit);
+        BlockPos placePos = placeCtx.getClickedPos();
+        if (!isLoadedAndInteractable(sl, cs, sp, placePos) || !placeCtx.canPlace()) {
+            return false;
+        }
+        if (blockItem instanceof ScaffoldingBlockItem) {
+            BlockState atPlace = sl.getBlockState(placePos);
+            if (atPlace.is(blockItem.getBlock())) {
+                Direction stepDir;
+                if (placeCtx.isSecondaryUseActive()) {
+                    stepDir = placeCtx.isInside()
+                        ? placeCtx.getClickedFace().getOpposite()
+                        : placeCtx.getClickedFace();
+                } else {
+                    stepDir = placeCtx.getClickedFace() == Direction.UP
+                        ? placeCtx.getHorizontalDirection()
+                        : Direction.UP;
+                }
+                if (stepDir.getAxis().isHorizontal()) {
+                    BlockPos far = placePos.relative(stepDir, 7);
+                    if (cs.getChunkNow(far.getX() >> 4, far.getZ() >> 4) == null) {
+                        return false;
+                    }
+                }
+            } else if (!areHorizontalNeighborChunksLoaded(cs, placePos)) {
+                return false;
+            }
+            BlockPlaceContext updated = blockItem.updatePlacementContext(placeCtx);
+            if (updated == null) {
+                return false;
+            }
+            BlockPos updatedPos = updated.getClickedPos();
+            if (!isLoadedAndInteractable(sl, cs, sp, updatedPos)
+                || !areHorizontalNeighborChunksLoaded(cs, updatedPos)) {
+                return false;
+            }
+        } else if (blockItem.getBlock() instanceof AbstractBedBlock) {
+            BlockPos headPos = placePos.relative(placeCtx.getHorizontalDirection());
+            if (!isLoadedAndInteractable(sl, cs, sp, headPos)) {
+                return false;
+            }
+        } else if (blockItem instanceof DoubleHighBlockItem
+            || blockItem instanceof Mc264ItemProps.DoubleHighMarrowBlockItem) {
+            BlockPos abovePos = placePos.above();
+            if (!sl.isInWorldBounds(abovePos) || !sl.mayInteract(sp, abovePos)) {
+                return false;
+            }
+        }
+        return runGuardedPlayerUseBlock(rt, ops, () -> {
+            ItemStack current = inv.getItem(slot);
+            if (current != slotStack || current.isEmpty()) {
+                return false;
+            }
+            boolean infinite = sp.hasInfiniteMaterials();
+            int prevCount = current.getCount();
+            ItemStack beforeCopy = current.copy();
+            InteractionResult res = blockItem.place(placeCtx);
+            if (infinite) {
+                current.setCount(prevCount);
+            }
+            if (res == null || !res.consumesAction()) {
+                return false;
+            }
+            ItemStack transformed = null;
+            if (res instanceof InteractionResult.Success success && success.wasItemInteraction()) {
+                sp.awardStat(Stats.ITEM_USED.get(blockItem));
+                InteractionResult.Success after =
+                    current.transformAfterSuccessfulInteraction(success, sp, beforeCopy);
+                transformed = after.heldItemTransformedTo();
+            }
+            commitPlacedSlotStack(inv, slot, current, transformed, infinite, prevCount);
+            CriteriaTriggers.ITEM_USED_ON_BLOCK.trigger(sp, pos, beforeCopy);
+            inv.setChanged();
+            if (sp.inventoryMenu != null) {
+                sp.inventoryMenu.broadcastChanges();
+            }
+            if (sp.containerMenu != null && sp.containerMenu != sp.inventoryMenu) {
+                sp.containerMenu.broadcastChanges();
+            }
+            return true;
+        });
+    }
+
+    /** Synchronous server-thread handler for {@link PlayerOpsCodec#SYNC_OP_PLAYER_PLACE_FROM_SLOT}. */
+    static int syncPlayerPlaceFromSlot(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        Mc264PlayerOps ops,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_REQ_BYTES || in.length < inLen
+            || out == null || outCap < PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_RESP_BYTES
+            || out.length < PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_RESP_BYTES) {
+            return -1;
+        }
+        PlayerOpsCodec.encodePlayerPlaceFromSlotResponse(out, 0, false, 0L, 0, 0, 0);
+        if (srv == null || !srv.isSameThread() || adapter == null
+            || adapter.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(adapter)
+            || srv.getPlayerList() == null) {
+            return PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_RESP_BYTES;
+        }
+        int mcId = PlayerOpsCodec.le32(in, 0);
+        int slot = PlayerOpsCodec.le16(in, 4);
+        int rawFace = in[6] & 0xFF;
+        int pad = in[7] & 0xFF;
+        int dim = PlayerOpsCodec.le32(in, 8);
+        int x = PlayerOpsCodec.le32(in, 12);
+        int y = PlayerOpsCodec.le32(in, 16);
+        int z = PlayerOpsCodec.le32(in, 20);
+        double hx = Double.longBitsToDouble(PlayerOpsCodec.le64(in, 24));
+        double hy = Double.longBitsToDouble(PlayerOpsCodec.le64(in, 32));
+        double hz = Double.longBitsToDouble(PlayerOpsCodec.le64(in, 40));
+        Direction dir = directionForFace(rawFace);
+        if (mcId == 0 || pad != 0 || dir == null
+            || !PlayerOpsCodec.isValidPlayerPlaceSlot(slot)
+            || !PlayerOpsCodec.isValidBlockHit(x, y, z, hx, hy, hz)) {
+            return PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_RESP_BYTES;
+        }
+        ServerLevel sl = adapter.levelForDim(dim);
+        if (sl == null) {
+            return PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_RESP_BYTES;
+        }
+        ServerPlayer sp = findPlayerByMcId(srv, mcId);
+        if (!applyPlayerPlaceFromSlot(adapter.runtime(), ops, sp, sl, slot, new BlockPos(x, y, z), dir, new Vec3(hx, hy, hz))) {
+            return PlayerOpsCodec.PLAYER_PLACE_FROM_SLOT_RESP_BYTES;
+        }
+        adapter.forceRepublishServerPlayerInventory(sp, Mc264Adapter.liveEntityId(sp.getId()));
+        ItemStack after = sp.getInventory().getItem(slot);
+        if (after == null || after.isEmpty()) {
+            return PlayerOpsCodec.encodePlayerPlaceFromSlotResponse(out, 0, true, 0L, 0, 0, 0);
+        }
+        return PlayerOpsCodec.encodePlayerPlaceFromSlotResponse(
+            out, 0, true,
+            adapter.itemHash(after.getItem()),
+            after.getCount(),
+            after.getMaxStackSize(),
+            adapter.internItemStackMeta(after)
+        );
+    }
+
 
     /**
      * Strictly read-only, server-thread handler for {@link PlayerOpsCodec#SYNC_OP_PLAYER_RESPAWN}.

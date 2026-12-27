@@ -481,6 +481,38 @@ public final class PlayerOpsCodec {
     public static final int PLAYER_SAVE_MAX_PENDING = 1024;
     /** Maximum number of per-player cooldown timestamps retained (LRU-evicted). */
     public static final int PLAYER_SAVE_MAX_TRACKED = 4096;
+    /**
+     * Server-only: synchronously place a {@code BlockItem} from a {@code ServerPlayer}'s inventory
+     * slot ({@code 0..35} or {@code 40} offhand) via {@code BlockItem.place(BlockPlaceContext)}
+     * without overwriting the player's held item.
+     * Request is 48 B ({@code mc_id:u32 @ 0, slot:u16 @ 4, face:u8 @ 6, pad:u8 @ 7, dim:i32 @ 8,
+     * x:i32 @ 12, y:i32 @ 16, z:i32 @ 20, hit_x:f64 @ 24, hit_y:f64 @ 32, hit_z:f64 @ 40});
+     * response is 24 B ({@code ok:u8 @ 0, pad:u8[3] @ 1, meta_id:u32 @ 4, item_hash:u64 @ 8,
+     * count:i32 @ 16, max_stack:i32 @ 20}).
+     */
+    public static final int SYNC_OP_PLAYER_PLACE_FROM_SLOT = 49;
+
+    /** Exact request byte size of {@link #SYNC_OP_PLAYER_PLACE_FROM_SLOT}. */
+    public static final int PLAYER_PLACE_FROM_SLOT_REQ_BYTES = 48;
+    /** Exact response byte size of {@link #SYNC_OP_PLAYER_PLACE_FROM_SLOT}. */
+    public static final int PLAYER_PLACE_FROM_SLOT_RESP_BYTES = 24;
+    /**
+     * Maximum nested (and deferred block-event-chained) {@link #SYNC_OP_PLAYER_PLACE_FROM_SLOT}
+     * depth per thread, shared with {@link #PLAYER_USE_BLOCK_MAX_DEPTH}.
+     */
+    public static final int PLAYER_PLACE_FROM_SLOT_MAX_DEPTH = PLAYER_USE_BLOCK_MAX_DEPTH;
+    /** Hard upper bound in blocks on {@link #SYNC_OP_PLAYER_PLACE_FROM_SLOT} eye-to-block-AABB reach. */
+    public static final double PLAYER_PLACE_MAX_REACH = 64.0d;
+    /**
+     * Exclusive per-axis world-space offset from {@code (x + 0.5, y + 0.5, z + 0.5)} allowed for
+     * {@link #SYNC_OP_PLAYER_PLACE_FROM_SLOT}, matching {@code ServerGamePacketListenerImpl.handleUseItemOn}.
+     */
+    public static final double PLAYER_PLACE_HIT_MAX_OFFSET = 1.0000001d;
+    /** Number of main/hotbar player inventory slots ({@code 0..35}). */
+    public static final int PLAYER_PLACE_MAIN_SLOTS = 36;
+    /** Player offhand inventory slot index ({@code 40}). */
+    public static final int PLAYER_PLACE_SLOT_OFFHAND = 40;
+
 
 
     /** Fixed header byte size of a {@link #SYNC_OP_SPAWN_ENTITY_NBT} request ({@code dim:i32, snbtLen:u32, x/y/z:f64, typeHash:u64}). */
@@ -688,6 +720,54 @@ public final class PlayerOpsCodec {
     public static boolean isValidBlockFace(int face) {
         return face >= 0 && face <= 5;
     }
+    /**
+     * Returns {@code true} when {@code slot} is a valid {@link #SYNC_OP_PLAYER_PLACE_FROM_SLOT}
+     * inventory index ({@code 0..35} hotbar/main or {@code 40} offhand; never armor {@code 36..39}).
+     */
+    public static boolean isValidPlayerPlaceSlot(int slot) {
+        return (slot >= 0 && slot < PLAYER_PLACE_MAIN_SLOTS) || slot == PLAYER_PLACE_SLOT_OFFHAND;
+    }
+
+    /**
+     * Returns {@code true} when world-space {@code (hx, hy, hz)} is finite and strictly within
+     * {@link #PLAYER_PLACE_HIT_MAX_OFFSET} of {@code (x + 0.5, y + 0.5, z + 0.5)} on every axis.
+     */
+    public static boolean isValidBlockHit(int x, int y, int z, double hx, double hy, double hz) {
+        if (!Double.isFinite(hx) || !Double.isFinite(hy) || !Double.isFinite(hz)) {
+            return false;
+        }
+        return Math.abs(hx - (x + 0.5d)) < PLAYER_PLACE_HIT_MAX_OFFSET
+            && Math.abs(hy - (y + 0.5d)) < PLAYER_PLACE_HIT_MAX_OFFSET
+            && Math.abs(hz - (z + 0.5d)) < PLAYER_PLACE_HIT_MAX_OFFSET;
+    }
+
+    /**
+     * Encodes a 24 B {@link #SYNC_OP_PLAYER_PLACE_FROM_SLOT} response into {@code dst[off..off+24)}.
+     * Returns {@link #PLAYER_PLACE_FROM_SLOT_RESP_BYTES}, or {@code -1} on invalid bounds.
+     */
+    public static int encodePlayerPlaceFromSlotResponse(
+        byte[] dst,
+        int off,
+        boolean ok,
+        long itemHash,
+        int count,
+        int maxStack,
+        int metaId
+    ) {
+        if (dst == null || off < 0 || dst.length - off < PLAYER_PLACE_FROM_SLOT_RESP_BYTES) {
+            return -1;
+        }
+        dst[off] = (byte) (ok ? 1 : 0);
+        dst[off + 1] = 0;
+        dst[off + 2] = 0;
+        dst[off + 3] = 0;
+        putLe32(dst, off + 4, ok ? metaId : 0);
+        putLe64(dst, off + 8, ok ? itemHash : 0L);
+        putLe32(dst, off + 16, ok ? count : 0);
+        putLe32(dst, off + 20, ok ? maxStack : 0);
+        return PLAYER_PLACE_FROM_SLOT_RESP_BYTES;
+    }
+
 
     /** Returns {@code true} when {@code op} falls in {@link PlayerOpsCodec}'s reserved {@code 1..49} sync range. */
     public static boolean isPlayerSyncOp(int op) {

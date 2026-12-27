@@ -868,7 +868,7 @@ public final class MarrowBlockBases {
             state != null ? state : self,
             0,
             placer != null && placer.isShiftKeyDown(),
-            stack,
+            (!clientSide && runtime.isInHostCall() && stack != null && !stack.isEmpty()) ? stack.copy() : stack,
             flags
         );
         return !clientSide
