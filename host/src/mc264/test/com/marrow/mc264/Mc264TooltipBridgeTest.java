@@ -239,11 +239,137 @@ public final class Mc264TooltipBridgeTest {
             checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, req, out), "reject source 255");
             checkEq(0, Mc264ClientText.encodeRuns(List.of()).totalBytes(), "empty lines -> 0");
             runHiddenMessageChecks();
+            runDeltaTrackerChecks(ct);
             runHideSidebarCharsChecks();
             runScoreboardChecks(ct);
             runClientOptionChecks(ct);
             runPlayerSkinChecks(ct);
             return checks;
+        }
+
+        private static void runDeltaTrackerChecks(Mc264ClientText ct) {
+            int op = HostQueryCodec.OP_DELTA_TRACKER;
+            byte[] empty = new byte[0];
+            byte[] out = new byte[HostQueryCodec.DELTA_TRACKER_REPLY_BYTES];
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, null, out), "delta: reject null in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, empty, null), "delta: reject null out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, new byte[1], out), "delta: reject non-empty in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, empty, new byte[15]), "delta: reject short out");
+
+            Mc264HudPhases.clearDeltaTracker();
+            check(!Mc264HudPhases.readDeltaTracker(out), "delta: unavailable outside frame");
+            check(!Mc264HudPhases.readDeltaTracker(null), "delta: reject null buffer");
+            check(!Mc264HudPhases.readDeltaTracker(new byte[15]), "delta: reject 15B buffer");
+
+            // Real 26.4.1 DeltaTracker.Timer: normal frame + stability across repeated reads.
+            net.minecraft.client.DeltaTracker.Timer timer =
+                new net.minecraft.client.DeltaTracker.Timer(20.0f, 0L, ms -> ms);
+            timer.advanceGameTime(25L);
+            timer.advanceRealTime(20L);
+            Mc264HudPhases.beginDeltaTrackerFrame(timer);
+            try {
+                check(Mc264HudPhases.readDeltaTracker(out), "delta: normal frame present");
+                checkEq(0.4f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 0)), "delta: normal realtime");
+                checkEq(0.5f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 4)), "delta: normal game_time");
+                checkEq(0.5f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 8)), "delta: normal partial");
+                checkEq(0.5f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 12)), "delta: normal partial ignore_freeze");
+
+                // Mutating the timer mid-frame and nesting must not change the active snapshot.
+                timer.advanceGameTime(40L);
+                timer.advanceRealTime(40L);
+                check(!Mc264HudPhases.beginDeltaTrackerIfAbsent(timer), "delta: ifAbsent skips inside frame");
+                Mc264HudPhases.beginDeltaTrackerFrame(net.minecraft.client.DeltaTracker.ONE);
+                Mc264HudPhases.endDeltaTrackerFrame();
+                byte[] out2 = new byte[HostQueryCodec.DELTA_TRACKER_REPLY_BYTES];
+                check(Mc264HudPhases.readDeltaTracker(out2), "delta: still active after inner exit");
+                check(java.util.Arrays.equals(out, out2), "delta: identical across repeated reads in same frame");
+            } finally {
+                Mc264HudPhases.endDeltaTrackerFrame();
+            }
+            check(!Mc264HudPhases.readDeltaTracker(out), "delta: cleared after frame exit");
+
+            // Paused frame: partial tick stays pinned at pausedDeltaTickResidual (0.8f from 40ms/50ms).
+            timer.updatePauseState(true);
+            timer.advanceGameTime(50L);
+            timer.advanceRealTime(65L);
+            Mc264HudPhases.beginDeltaTrackerFrame(timer);
+            try {
+                check(Mc264HudPhases.readDeltaTracker(out), "delta: paused frame present");
+                checkEq(0.5f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 0)), "delta: paused realtime");
+                checkEq(0.8f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 8)), "delta: paused partial pinned");
+                checkEq(0.8f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 12)), "delta: paused partial ignore_freeze");
+            } finally {
+                Mc264HudPhases.endDeltaTrackerFrame();
+            }
+            timer.updatePauseState(false);
+
+            // Tick-freeze frame: partial(false) == 1.0f, partial(true) == residual.
+            timer.updateFrozenState(true);
+            Mc264HudPhases.beginDeltaTrackerFrame(timer);
+            try {
+                check(Mc264HudPhases.readDeltaTracker(out), "delta: frozen frame present");
+                checkEq(1.0f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 8)), "delta: frozen partial(false) == 1");
+                checkEq(0.8f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 12)), "delta: frozen partial(true) == residual");
+            } finally {
+                Mc264HudPhases.endDeltaTrackerFrame();
+            }
+            timer.updateFrozenState(false);
+
+            // Low-FPS / long frame (> 7.0 realtime ticks clamps to 0.5f in vanilla DeltaTracker.Timer).
+            timer.advanceGameTime(550L); // +500ms = 10.0 ticks
+            timer.advanceRealTime(565L); // +500ms = 10.0 ticks -> vanilla returns 0.5f
+            Mc264HudPhases.beginDeltaTrackerFrame(timer);
+            try {
+                check(Mc264HudPhases.readDeltaTracker(out), "delta: long frame present");
+                checkEq(0.5f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 0)), "delta: long frame realtime clamped by vanilla");
+                checkEq(10.0f, Float.intBitsToFloat(Mc264ServerMenu.le32(out, 4)), "delta: long frame game_time 10 ticks");
+            } finally {
+                Mc264HudPhases.endDeltaTrackerFrame();
+            }
+
+            // -0.0f folds to +0.0f on all four fields.
+            Mc264HudPhases.beginDeltaTrackerFrame(new net.minecraft.client.DeltaTracker() {
+                @Override public float getGameTimeDeltaTicks() { return -0.0f; }
+                @Override public float getGameTimeDeltaPartialTick(boolean ignoreFreeze) { return -0.0f; }
+                @Override public float getRealtimeDeltaTicks() { return -0.0f; }
+            });
+            try {
+                check(Mc264HudPhases.readDeltaTracker(out), "delta: -0.0 frame present");
+                for (int off = 0; off < 16; off += 4) {
+                    checkEq(0, Mc264ServerMenu.le32(out, off), "delta: -0.0 folded to +0.0 at " + off);
+                }
+            } finally {
+                Mc264HudPhases.endDeltaTrackerFrame();
+            }
+
+            // Null and non-finite floats on any field are rejected (unavailable).
+            Mc264HudPhases.beginDeltaTrackerFrame(null);
+            check(!Mc264HudPhases.readDeltaTracker(out), "delta: null tracker unavailable");
+            Mc264HudPhases.endDeltaTrackerFrame();
+            for (float bad : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+                for (int slot = 0; slot < 4; slot++) {
+                    final int s = slot;
+                    Mc264HudPhases.beginDeltaTrackerFrame(new net.minecraft.client.DeltaTracker() {
+                        @Override public float getRealtimeDeltaTicks() { return s == 0 ? bad : 0.25f; }
+                        @Override public float getGameTimeDeltaTicks() { return s == 1 ? bad : 0.25f; }
+                        @Override public float getGameTimeDeltaPartialTick(boolean ignoreFreeze) {
+                            return (!ignoreFreeze && s == 2) || (ignoreFreeze && s == 3) ? bad : 0.25f;
+                        }
+                    });
+                    check(!Mc264HudPhases.readDeltaTracker(out), "delta: non-finite rejected slot=" + slot + " val=" + bad);
+                    Mc264HudPhases.endDeltaTrackerFrame();
+                }
+            }
+
+            // Standalone ifAbsent + mid-frame reset/clear does not underflow depth.
+            check(Mc264HudPhases.beginDeltaTrackerIfAbsent(net.minecraft.client.DeltaTracker.ONE), "delta: ifAbsent enters");
+            Mc264HudPhases.reset();
+            check(!Mc264HudPhases.readDeltaTracker(out), "delta: reset clears snapshot");
+            Mc264HudPhases.endDeltaTrackerFrame();
+            check(Mc264HudPhases.beginDeltaTrackerIfAbsent(net.minecraft.client.DeltaTracker.ZERO), "delta: enters cleanly after reset");
+            check(Mc264HudPhases.readDeltaTracker(out), "delta: ZERO present");
+            Mc264HudPhases.endDeltaTrackerFrame();
+            check(!Mc264HudPhases.readDeltaTracker(out), "delta: cleared after standalone exit");
         }
 
         private static void runHideSidebarCharsChecks() {

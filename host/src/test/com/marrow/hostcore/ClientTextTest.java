@@ -239,6 +239,43 @@ public final class ClientTextTest {
         }
         check(hooksClearsSidebarSlot, "Mc264ScreenHooks.drainActions clears sidebar filter per slot");
 
+        // Ui.delta_tracker bytecode audit: read-only DeltaTracker getters only (no advance, no wall clock, no reflection/OpenGL).
+        Set<String> deltaMethods = Set.of(
+            "onGuiExtractDeltaHead", "onGuiExtractDeltaExit", "beginDeltaTrackerFrame",
+            "beginDeltaTrackerIfAbsent", "endDeltaTrackerFrame", "clearDeltaTracker",
+            "readDeltaTracker", "captureDeltaTrackerLocked", "clearDeltaFieldsLocked");
+        Set<String> deltaCalls = new HashSet<>();
+        for (MethodModel method : ClassFile.of().parse(Files.readAllBytes(dir.resolve("Mc264HudPhases.class"))).methods()) {
+            if (deltaMethods.contains(method.methodName().stringValue()) && method.code().isPresent()) {
+                for (CodeElement element : method.code().get()) {
+                    if (element instanceof InvokeInstruction call) {
+                        deltaCalls.add(call.owner().asInternalName() + "." + call.name().stringValue());
+                    }
+                }
+            }
+        }
+        for (String reqCall : List.of(
+            "net/minecraft/client/DeltaTracker.getRealtimeDeltaTicks",
+            "net/minecraft/client/DeltaTracker.getGameTimeDeltaTicks",
+            "net/minecraft/client/DeltaTracker.getGameTimeDeltaPartialTick"
+        )) {
+            check(deltaCalls.contains(reqCall), "Mc264HudPhases delta snapshot calls " + reqCall);
+        }
+        for (String call : deltaCalls) {
+            check(!call.startsWith("net/minecraft/client/DeltaTracker$Timer.")
+                && !call.equals("java/lang/System.nanoTime")
+                && !call.equals("java/lang/System.currentTimeMillis")
+                && !call.startsWith("net/minecraft/util/Util.")
+                && !call.startsWith("java/time/")
+                && !call.startsWith("java/lang/reflect/")
+                && !call.startsWith("java/lang/invoke/MethodHandle")
+                && !call.startsWith("java/lang/Class.")
+                && !call.startsWith("org/lwjgl/opengl/"),
+                "Mc264HudPhases delta snapshot is pure read-only: " + call);
+        }
+        check(ctCalls.contains("com/marrow/mc264/Mc264HudPhases.readDeltaTracker"),
+            "Mc264ClientText routes OP_DELTA_TRACKER to Mc264HudPhases.readDeltaTracker");
+
         // Mc264TooltipBridge.resolve must guard against active native dispatch so upcalls never poison nameCache.
         Path tbClass = dir.resolve("Mc264TooltipBridge.class");
         boolean resolveGuardsDispatch = false;
@@ -497,6 +534,9 @@ public final class ClientTextTest {
         check(HostQueryCodec.OP_CLIENT_OPTION == 47, "OP_CLIENT_OPTION == 47");
         check(HostQueryCodec.OP_PLAYER_SKIN == 48, "OP_PLAYER_SKIN == 48");
         check(HostQueryCodec.OP_HIDE_SIDEBAR_CHARS == 49, "OP_HIDE_SIDEBAR_CHARS == 49");
+        check(HostQueryCodec.OP_DELTA_TRACKER == 50, "OP_DELTA_TRACKER == 50");
+        check(HostQueryCodec.DELTA_TRACKER_REQ_BYTES == 0, "DELTA_TRACKER_REQ_BYTES == 0");
+        check(HostQueryCodec.DELTA_TRACKER_REPLY_BYTES == 16, "DELTA_TRACKER_REPLY_BYTES == 16");
         check(HostQueryCodec.HIDE_SIDEBAR_CHARS_REQ_BYTES == 12, "HIDE_SIDEBAR_CHARS_REQ_BYTES == 12");
         check(HostQueryCodec.PLAYER_SKIN_REQ_BYTES == 16, "PLAYER_SKIN_REQ_BYTES == 16");
         check(HostQueryCodec.PLAYER_SKIN_REPLY_BYTES == 16_385, "PLAYER_SKIN_REPLY_BYTES == 16385");

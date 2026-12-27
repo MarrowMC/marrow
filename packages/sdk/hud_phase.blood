@@ -1498,3 +1498,76 @@ pub struct HudPhaseDraw {
     /// Primary `0xRRGGBBAA` color or tint (`0` for item/clip).
     pub rgba: u32
 }
+
+/// Wire byte length of one little-endian `DeltaTrackerInfo` payload (4 x `f32`).
+pub const DELTA_TRACKER_INFO_WIRE_BYTES: u64 = 16u64
+
+/// Read-only snapshot of vanilla `DeltaTracker` values captured once per client GUI/HUD frame
+/// and returned by `Ui.delta_tracker`.
+@derive(Copy, Eq)
+pub struct DeltaTrackerInfo {
+    /// Vanilla `DeltaTracker.getRealtimeDeltaTicks()` (in 26.4.1 `Timer`, values `> 7.0` return `0.5`).
+    pub realtime_delta_ticks: f32
+    /// Vanilla `DeltaTracker.getGameTimeDeltaTicks()` (elapsed game-time ticks for the frame).
+    pub game_time_delta_ticks: f32
+    /// Vanilla `DeltaTracker.getGameTimeDeltaPartialTick(false)` (`1.0` while tick-frozen; pinned while paused).
+    pub game_time_partial_tick: f32
+    /// Vanilla `DeltaTracker.getGameTimeDeltaPartialTick(true)` (ignores tick freeze; pinned while paused).
+    pub game_time_partial_tick_ignore_freeze: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dt_norm_f32(v: f32) -> f32 {
+    if v == 0.0f32 { 0.0f32 } else { v }
+}
+
+/// Normalizes a `DeltaTrackerInfo`, folding `-0.0` to `+0.0` on all four fields.
+/// Returns `.None` if any field is `NaN` or infinite.
+@budget(max_heap_allocs: 0)
+pub fn normalize_delta_tracker_info(info: DeltaTrackerInfo) -> Option<DeltaTrackerInfo> {
+    if !std.f32.is_finite(info.realtime_delta_ticks)
+        || !std.f32.is_finite(info.game_time_delta_ticks)
+        || !std.f32.is_finite(info.game_time_partial_tick)
+        || !std.f32.is_finite(info.game_time_partial_tick_ignore_freeze)
+    {
+        return .None
+    }
+    .Some(DeltaTrackerInfo {
+        realtime_delta_ticks: dt_norm_f32(info.realtime_delta_ticks)
+        game_time_delta_ticks: dt_norm_f32(info.game_time_delta_ticks)
+        game_time_partial_tick: dt_norm_f32(info.game_time_partial_tick)
+        game_time_partial_tick_ignore_freeze: dt_norm_f32(info.game_time_partial_tick_ignore_freeze)
+    })
+}
+
+/// Encodes a normalized 16-byte little-endian `DeltaTrackerInfo` into `out`.
+/// Returns `false` if `out` is shorter than `DELTA_TRACKER_INFO_WIRE_BYTES` or any field is non-finite.
+@budget(max_heap_allocs: 0)
+pub fn encode_delta_tracker_info(mut out: [u8], info: DeltaTrackerInfo) -> bool {
+    if out.len() < DELTA_TRACKER_INFO_WIRE_BYTES {
+        return false
+    }
+    let .Some(n) = normalize_delta_tracker_info(info) else {
+        return false
+    }
+    wire.put_f32_le(mut out, 0u64, n.realtime_delta_ticks)
+    wire.put_f32_le(mut out, 4u64, n.game_time_delta_ticks)
+    wire.put_f32_le(mut out, 8u64, n.game_time_partial_tick)
+    wire.put_f32_le(mut out, 12u64, n.game_time_partial_tick_ignore_freeze)
+    true
+}
+
+/// Decodes a 16-byte little-endian `DeltaTrackerInfo`, folding `-0.0` to `+0.0`.
+/// Returns `.None` if `src` is shorter than `DELTA_TRACKER_INFO_WIRE_BYTES` or any field is non-finite.
+@budget(max_heap_allocs: 0)
+pub fn decode_delta_tracker_info(src: [u8]) -> Option<DeltaTrackerInfo> {
+    if src.len() < DELTA_TRACKER_INFO_WIRE_BYTES {
+        return .None
+    }
+    normalize_delta_tracker_info(DeltaTrackerInfo {
+        realtime_delta_ticks: wire.get_f32_le(src, 0u64)
+        game_time_delta_ticks: wire.get_f32_le(src, 4u64)
+        game_time_partial_tick: wire.get_f32_le(src, 8u64)
+        game_time_partial_tick_ignore_freeze: wire.get_f32_le(src, 12u64)
+    })
+}

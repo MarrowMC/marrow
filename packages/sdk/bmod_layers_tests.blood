@@ -1130,6 +1130,16 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, seq == 7u64)
             mock_finish(lm, 1u64)
         },
+        0x058Eu32 => {
+            if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 17u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            out[0u64] = 1u8
+            wire.put_f32_le(mut out, 1u64, 0.5f32)
+            wire.put_u32_le(mut out, 5u64, 0x8000_0000u32)
+            wire.put_f32_le(mut out, 9u64, 1.0f32)
+            wire.put_f32_le(mut out, 13u64, 0.75f32)
+            mock_finish(lm, 17u64)
+        },
         0x058Du32 => {
             if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -8397,6 +8407,38 @@ test "issue_1221_bmod_client_pick_info_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } { assert WorldRead.client_pick_info() is .None }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } { assert WorldRead.client_pick_info() is .None }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1224_bmod_ui_delta_tracker_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            let .Some(dt) = Ui.delta_tracker() else { assert false; return }
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_DELTA_TRACKER)
+            assert mock_last_req(s).len() == 0u64
+            assert dt.realtime_delta_ticks == 0.5f32
+            assert dt.game_time_delta_ticks.to_bits() == 0u32
+            assert dt.game_time_partial_tick == 1.0f32
+            assert dt.game_time_partial_tick_ignore_freeze == 0.75f32
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert Ui.delta_tracker() is .None
+        }
+        provide { marrow.Ui = BmodUiLayer(unbound) } {
+            assert Ui.delta_tracker() is .None
+        }
         assert mock_call_count(s) == before_no
     }
 }

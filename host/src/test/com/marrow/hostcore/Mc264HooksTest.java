@@ -9772,6 +9772,18 @@ public final class Mc264HooksTest {
                 && h.targetOwner().equals(Mc264Hooks.ITEM_TOOLTIPS)
                 && h.targetName().equals("onGuiExtractHead")),
             "client hooks Gui.extractRenderState HEAD with onGuiExtractHead");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_GUI, false, false, false).stream().anyMatch(h ->
+            h.methodName().equals("extractRenderState")
+                && h.point() == ClassFileHooker.Point.HEAD
+                && h.targetOwner().equals(Mc264Hooks.HUD_PHASES)
+                && h.targetName().equals("onGuiExtractDeltaHead")),
+            "client hooks Gui.extractRenderState HEAD with onGuiExtractDeltaHead");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_GUI, false, false, false).stream().anyMatch(h ->
+            h.methodName().equals("extractRenderState")
+                && h.point() == ClassFileHooker.Point.FINALLY
+                && h.targetOwner().equals(Mc264Hooks.HUD_PHASES)
+                && h.targetName().equals("onGuiExtractDeltaExit")),
+            "client hooks Gui.extractRenderState FINALLY with onGuiExtractDeltaExit");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SERVER_CONFIG_NET, true),
             "dedicated server targets ServerConfigurationPacketListenerImpl");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SERVER_CONFIG_NET, false),
@@ -12946,6 +12958,18 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "extractDeferredElements", "()V")
                                 .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onBeforeExtractDeferredElements"),
                             "patched 26.4.1 GuiGraphicsExtractor.extractDeferredElements hooked");
+                    } else if (Mc264Hooks.CLS_GUI.equals(internal)) {
+                        String dGuiExt = "(Lnet/minecraft/client/DeltaTracker;ZZ)V";
+                        check(invokesBefore(patched, "extractRenderState", dGuiExt,
+                                Mc264Hooks.HUD_PHASES + ".onGuiExtractDeltaHead",
+                                Mc264Hooks.ADAPTER + ".onGuiExtract"),
+                            "patched 26.4.1 Gui.extractRenderState captures DeltaTracker before onGuiExtract");
+                        check(invokesBefore(patched, "extractRenderState", dGuiExt,
+                                Mc264Hooks.ADAPTER + ".onGuiExtract",
+                                Mc264Hooks.HUD_PHASES + ".onGuiExtractDeltaExit"),
+                            "patched 26.4.1 Gui.extractRenderState clears DeltaTracker after onGuiExtract");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 Gui");
                     } else if (Mc264Hooks.CLS_HUD.equals(internal)) {
                         verifyPatchedRealHud(raw, patched);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,

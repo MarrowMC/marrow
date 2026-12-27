@@ -1689,6 +1689,14 @@ pub shareable service Ui {
     /// (including `HUD_BAR_FLAG_BELOW_NAME`), or `.None` before a client HUD frame is published or
     /// after disconnect. Denied on `.Server` hooks.
     fn hud_bars() -> Option<HudBarsInfo>
+    /// Returns the active client GUI/HUD frame's vanilla `DeltaTracker` snapshot (`realtime_delta_ticks`,
+    /// `game_time_delta_ticks`, `game_time_partial_tick`, and `game_time_partial_tick_ignore_freeze`),
+    /// captured once at the start of `Gui.extractRenderState` so repeated reads in `HOOK_HUD_PHASE`
+    /// and `HOOK_HUD_2D` within the same frame are identical. Never advances the tracker or
+    /// synthesizes wall-clock time. Folds `-0.0` to `+0.0` and returns `.None` outside a live client
+    /// GUI/HUD frame, when any value is non-finite, or after disconnect/close/uninstall. Denied on
+    /// `.Server` hooks and dedicated servers with `SVC_ERR_DENIED`.
+    fn delta_tracker() -> Option<DeltaTrackerInfo>
     /// Sets this mod slot's vanilla HUD suppression bitmask (`HUD_SUPPRESS_*`), OR-combined
     /// across all active non-quarantined mods and cleared automatically on quarantine, disable,
     /// unload, shutdown, or disconnect. Per-bar bits (`HUD_SUPPRESS_HEALTH`, `HUD_SUPPRESS_ARMOR`,

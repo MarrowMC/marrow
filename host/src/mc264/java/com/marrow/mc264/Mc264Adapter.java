@@ -12898,6 +12898,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     ad.styledText.clearHidden(ad.client);
                     ad.styledText.clearSidebarHidden();
                 }
+                Mc264HudPhases.clearDeltaTracker();
                 if (ad.playerTab != null) {
                     ad.playerTab.clear();
                 }

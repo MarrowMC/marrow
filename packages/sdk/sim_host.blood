@@ -2174,6 +2174,8 @@ pub struct SimState {
     pub hud_phase_ctx: Option<HudPhaseContext>
     /// Simulated vanilla HUD bar snapshot returned by `Ui.hud_bars()`.
     pub hud_bars: Option<HudBarsInfo>
+    /// Simulated client GUI/HUD frame `DeltaTrackerInfo` returned by `Ui.delta_tracker()`.
+    pub delta_tracker: Option<DeltaTrackerInfo>
     /// Last `HUD_SUPPRESS_*` bitmask set via `Ui.set_hud_suppress`.
     pub hud_suppress_mask: u32
     /// Chat message sequence numbers hidden with `Ui.hide_client_message`, in call order.
@@ -2949,6 +2951,7 @@ pub fn SimState.new() -> SimState {
         current_screen_mouse_event: .None
         hud_phase_ctx: .None
         hud_bars: .None
+        delta_tracker: .None
         hud_suppress_mask: 0u32
         hidden_messages: Vec.new<u64>()
         hidden_sidebar_chars: Vec.new<(u32, u32)>()

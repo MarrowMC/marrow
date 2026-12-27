@@ -347,6 +347,135 @@ public final class Mc264HudPhases {
         subtitlesInsetPushed = false;
         warnedStreamDrop = false;
         warnedStreamCorrupt = false;
+        clearDeltaTracker();
+    }
+
+    // ---- Per-frame DeltaTracker snapshot (Ui.delta_tracker, HostQueryCodec.OP_DELTA_TRACKER) ----
+
+    private static final Object DELTA_LOCK = new Object();
+    private static int deltaFrameDepth;
+    private static boolean deltaActive;
+    private static int deltaRealtimeBits;
+    private static int deltaGameTimeBits;
+    private static int deltaPartialBits;
+    private static int deltaPartialIgnoreFreezeBits;
+
+    /**
+     * {@code HEAD} hook on {@code Gui.extractRenderState(DeltaTracker, boolean, boolean)}.
+     * Snapshots the frame's four {@link net.minecraft.client.DeltaTracker} values once without
+     * advancing the tracker or reading any wall clock.
+     */
+    public static void onGuiExtractDeltaHead(net.minecraft.client.DeltaTracker tracker) {
+        if (Mc264Adapter.activeAdapter() == null) {
+            return;
+        }
+        beginDeltaTrackerFrame(tracker);
+    }
+
+    /**
+     * {@code FINALLY} hook on {@code Gui.extractRenderState(DeltaTracker, boolean, boolean)}.
+     * Runs strictly after {@code Mc264Adapter.onGuiExtract} ({@code HOOK_HUD_2D}) and on uncaught
+     * exceptions so {@code Ui.delta_tracker()} returns {@code .None} outside a live GUI/HUD frame.
+     */
+    public static void onGuiExtractDeltaExit() {
+        endDeltaTrackerFrame();
+    }
+
+    static void beginDeltaTrackerFrame(net.minecraft.client.DeltaTracker tracker) {
+        synchronized (DELTA_LOCK) {
+            if (deltaFrameDepth == 0) {
+                captureDeltaTrackerLocked(tracker);
+            }
+            deltaFrameDepth++;
+        }
+    }
+
+    /** Enters a scoped snapshot only when no enclosing {@code Gui.extractRenderState} frame is active. */
+    static boolean beginDeltaTrackerIfAbsent(net.minecraft.client.DeltaTracker tracker) {
+        synchronized (DELTA_LOCK) {
+            if (deltaFrameDepth > 0) {
+                return false;
+            }
+            captureDeltaTrackerLocked(tracker);
+            deltaFrameDepth = 1;
+            return true;
+        }
+    }
+
+    static void endDeltaTrackerFrame() {
+        synchronized (DELTA_LOCK) {
+            if (deltaFrameDepth > 0) {
+                deltaFrameDepth--;
+            }
+            if (deltaFrameDepth == 0) {
+                clearDeltaFieldsLocked();
+            }
+        }
+    }
+
+    /** Clears the active {@link net.minecraft.client.DeltaTracker} snapshot on disconnect, level drop, close, or uninstall. */
+    static void clearDeltaTracker() {
+        synchronized (DELTA_LOCK) {
+            deltaFrameDepth = 0;
+            clearDeltaFieldsLocked();
+        }
+    }
+
+    /**
+     * Encodes the active frame's 16-byte little-endian {@code DeltaTrackerInfo} into {@code out}.
+     * Returns {@code false} outside a live GUI/HUD frame, when any value was non-finite, or when
+     * {@code out} is too small.
+     */
+    static boolean readDeltaTracker(byte[] out) {
+        if (out == null || out.length < com.marrow.hostcore.HostQueryCodec.DELTA_TRACKER_REPLY_BYTES) {
+            return false;
+        }
+        int rt;
+        int gt;
+        int pt;
+        int ptNoFreeze;
+        synchronized (DELTA_LOCK) {
+            if (!deltaActive) {
+                return false;
+            }
+            rt = deltaRealtimeBits;
+            gt = deltaGameTimeBits;
+            pt = deltaPartialBits;
+            ptNoFreeze = deltaPartialIgnoreFreezeBits;
+        }
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, rt);
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 4, gt);
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 8, pt);
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 12, ptNoFreeze);
+        return true;
+    }
+
+    private static void captureDeltaTrackerLocked(net.minecraft.client.DeltaTracker tracker) {
+        if (tracker == null) {
+            clearDeltaFieldsLocked();
+            return;
+        }
+        float rt = tracker.getRealtimeDeltaTicks();
+        float gt = tracker.getGameTimeDeltaTicks();
+        float pt = tracker.getGameTimeDeltaPartialTick(false);
+        float ptNoFreeze = tracker.getGameTimeDeltaPartialTick(true);
+        if (!Float.isFinite(rt) || !Float.isFinite(gt) || !Float.isFinite(pt) || !Float.isFinite(ptNoFreeze)) {
+            clearDeltaFieldsLocked();
+            return;
+        }
+        deltaRealtimeBits = Float.floatToRawIntBits(rt == 0.0f ? 0.0f : rt);
+        deltaGameTimeBits = Float.floatToRawIntBits(gt == 0.0f ? 0.0f : gt);
+        deltaPartialBits = Float.floatToRawIntBits(pt == 0.0f ? 0.0f : pt);
+        deltaPartialIgnoreFreezeBits = Float.floatToRawIntBits(ptNoFreeze == 0.0f ? 0.0f : ptNoFreeze);
+        deltaActive = true;
+    }
+
+    private static void clearDeltaFieldsLocked() {
+        deltaActive = false;
+        deltaRealtimeBits = 0;
+        deltaGameTimeBits = 0;
+        deltaPartialBits = 0;
+        deltaPartialIgnoreFreezeBits = 0;
     }
 
     /** Clears cached sprite references across adapter shutdown/uninstall. */
@@ -1466,6 +1595,7 @@ public final class Mc264HudPhases {
         )) {
             return;
         }
+        boolean pushedDelta = beginDeltaTrackerIfAbsent(graphics.deltaTracker());
         activeGraphics = graphics;
         activeReplayAdapter = ad;
         activeReplayMc = mc;
@@ -1476,6 +1606,9 @@ public final class Mc264HudPhases {
             activeGraphics = null;
             activeReplayAdapter = null;
             activeReplayMc = null;
+            if (pushedDelta) {
+                endDeltaTrackerFrame();
+            }
         }
     }
 

@@ -9121,6 +9121,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.hud_bars
         })
     }
+    fn delta_tracker() -> Option<DeltaTrackerInfo> {
+        std.sync.Shared.with_mutex<SimState, Option<DeltaTrackerInfo>>(s, |mut st: SimState| -> Option<DeltaTrackerInfo> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return .None
+            }
+            match st.delta_tracker {
+                .Some(info) => normalize_delta_tracker_info(info),
+                .None => .None,
+            }
+        })
+    }
     fn set_hud_suppress(mask: u32) -> bool {
         if (mask & (~HUD_SUPPRESS_VALID_MASK)) != 0u32 {
             return false
@@ -13624,6 +13635,7 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.hud.msg_len = 0u64
         st.hidden_messages.clear()
         st.hidden_sidebar_chars.clear()
+        st.delta_tracker = .None
         let i: u64 = 0u64
         while i < st.client_texts.len() {
             if st.client_texts[i].source >= SIM_TEXT_SCOREBOARD { st.client_texts[i].runs.clear() }
@@ -14764,6 +14776,25 @@ pub fn sim_set_hud_bars(
 ) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.hud_bars = bars
+    })
+}
+
+/// Sets the simulated `DeltaTrackerInfo` returned by `Ui.delta_tracker()` on `SimHost`,
+/// folding `-0.0` to `+0.0` and storing `.None` if any field is non-finite.
+pub fn sim_set_delta_tracker(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    info: DeltaTrackerInfo,
+) {
+    let norm: Option<DeltaTrackerInfo> = normalize_delta_tracker_info(info)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.delta_tracker = norm
+    })
+}
+
+/// Clears the simulated `DeltaTrackerInfo` so `Ui.delta_tracker()` returns `.None` on `SimHost`.
+pub fn sim_clear_delta_tracker(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.delta_tracker = .None
     })
 }
 

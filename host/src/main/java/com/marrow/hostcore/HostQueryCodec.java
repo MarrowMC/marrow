@@ -141,6 +141,13 @@ public final class HostQueryCodec {
     public static final int OP_PLAYER_SKIN = 48;
     /** Client: omit one Unicode scalar-value range from the vanilla sidebar next frame (12-byte req, 1-byte bool resp). */
     public static final int OP_HIDE_SIDEBAR_CHARS = 49;
+    /** Client: read the active GUI/HUD frame {@code DeltaTracker} snapshot (0-byte req, 16-byte 4x f32 LE resp). */
+    public static final int OP_DELTA_TRACKER = 50;
+
+    /** Request byte size for {@link #OP_DELTA_TRACKER} (empty). */
+    public static final int DELTA_TRACKER_REQ_BYTES = 0;
+    /** Reply byte size for {@link #OP_DELTA_TRACKER}: 4 little-endian {@code f32} values. */
+    public static final int DELTA_TRACKER_REPLY_BYTES = 16;
 
     /** Request byte size for {@link #OP_HIDE_SIDEBAR_CHARS}: {@code owner_slot: u32, first: u32, last: u32}. */
     public static final int HIDE_SIDEBAR_CHARS_REQ_BYTES = 12;

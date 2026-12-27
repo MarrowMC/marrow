@@ -42,8 +42,9 @@ import net.minecraft.world.scores.Scoreboard;
  * {@link HostQueryCodec#OP_HIDE_CLIENT_MESSAGE} (op 45) for selective chat-box hiding, and
  * {@link HostQueryCodec#OP_SCOREBOARD} (op 46) for the scores of one display slot, and
  * {@link HostQueryCodec#OP_CLIENT_OPTION} (op 47) for allowlisted vanilla options (see {@link Mc264ClientOptions}),
- * {@link HostQueryCodec#OP_PLAYER_SKIN} (op 48) for player skin pixels (see {@link Mc264PlayerSkins}), and
- * {@link HostQueryCodec#OP_HIDE_SIDEBAR_CHARS} (op 49) for per-frame, per-slot sidebar character filtering.
+ * {@link HostQueryCodec#OP_PLAYER_SKIN} (op 48) for player skin pixels (see {@link Mc264PlayerSkins}),
+ * {@link HostQueryCodec#OP_HIDE_SIDEBAR_CHARS} (op 49) for per-frame, per-slot sidebar character filtering, and
+ * {@link HostQueryCodec#OP_DELTA_TRACKER} (op 50) for the active GUI/HUD frame {@code DeltaTracker} snapshot.
  */
 final class Mc264ClientText implements HostQueryCodec.Handler {
     /** Source IDs matching {@code packages/sdk/client_text.blood}. */
@@ -484,6 +485,21 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             int last = Mc264ServerMenu.le32(in, 8);
             out[0] = (byte) (hideSidebarChars(ownerSlot, first, last) ? 1 : 0);
             return 1L;
+        }
+        if (op == HostQueryCodec.OP_DELTA_TRACKER) {
+            if (in == null || out == null
+                || in.length != HostQueryCodec.DELTA_TRACKER_REQ_BYTES
+                || out.length < HostQueryCodec.DELTA_TRACKER_REPLY_BYTES
+                || (adapter != null && adapter.hostRuntime().isDedicatedServer())) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || !mc.isSameThread()) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            return Mc264HudPhases.readDeltaTracker(out)
+                ? HostQueryCodec.DELTA_TRACKER_REPLY_BYTES
+                : HostQueryCodec.ERR_NOT_FOUND;
         }
         if (op != HostQueryCodec.OP_CLIENT_TEXT
             || in == null || out == null

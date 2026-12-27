@@ -1,7 +1,7 @@
 namespace runtime
 
 // Runtime bridge for client text and options (`Ui.client_text`, `Ui.hide_client_message`,
-// `Ui.scoreboard`, `Ui.client_option`, `Ui.player_skin`, and `Ui.hide_sidebar_chars`, `HostQueryCodec` ops 44..49).
+// `Ui.scoreboard`, `Ui.client_option`, `Ui.player_skin`, `Ui.hide_sidebar_chars`, and `Ui.delta_tracker`, `HostQueryCodec` ops 44..50).
 
 /// `HostQueryCodec.OP_CLIENT_TEXT = 44`.
 pub const HQ_CLIENT_TEXT: u32 = 44u32
@@ -15,6 +15,8 @@ pub const HQ_CLIENT_OPTION: u32 = 47u32
 pub const HQ_PLAYER_SKIN: u32 = 48u32
 /// `HostQueryCodec.OP_HIDE_SIDEBAR_CHARS = 49`.
 pub const HQ_HIDE_SIDEBAR_CHARS: u32 = 49u32
+/// `HostQueryCodec.OP_DELTA_TRACKER = 50`.
+pub const HQ_DELTA_TRACKER: u32 = 50u32
 
 /// Dispatches `OP_UI_CLIENT_TEXT` and `OP_UI_SCOREBOARD` directly from `svc_dispatch_with_handles_aux_raw`.
 priv fn rt_dispatch_ui_client_text(
@@ -333,4 +335,40 @@ priv fn rt_dispatch_ui_player_skin(bh: u64, in_ptr: u64, in_len: u32, out_ptr: u
     bm[0u64] = model
     let n: u64 = if model == marrow.PLAYER_SKIN_NONE { 1u64 } else { total.to_u64() }
     svc_reply_bytes(out_ptr, out_cap, buf.view_of()[0u64..n])
+}
+
+/// Dispatches `OP_UI_DELTA_TRACKER` directly from `svc_dispatch_with_handles_aux_raw`.
+priv fn rt_dispatch_ui_delta_tracker(bh: u64, in_len: u32, out_ptr: u64, out_cap: u32) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let (denied, live): (bool, bool) = rt_mex_client_state(bh)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    if in_len != 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let total: u32 = 1u32 + marrow.DELTA_TRACKER_INFO_WIRE_BYTES.to_u32()
+    if out_cap < total { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let resp: [u8; 17] = [0u8; 17]
+    if live {
+        let raw: [u8; 16] = [0u8; 16]
+        let rc: i64 = sys.SysC.msys_host_query_call(HQ_DELTA_TRACKER, "", mut raw)
+        if rc == marrow.DELTA_TRACKER_INFO_WIRE_BYTES.to_i64() {
+            if marrow.decode_delta_tracker_info(raw) is .Some(info) {
+                if marrow.encode_delta_tracker_info(mut resp[1u64..17u64], info) {
+                    resp[0u64] = 1u8
+                    return svc_reply_bytes(out_ptr, out_cap, resp)
+                }
+            }
+        }
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..1u64])
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let cur: Option<marrow.DeltaTrackerInfo> = b_sl[0u64].sim.delta_tracker
+    rt_box_put<HostBridge>(bh, move b_bx)
+    if cur is .Some(info) {
+        if marrow.encode_delta_tracker_info(mut resp[1u64..17u64], info) {
+            resp[0u64] = 1u8
+            return svc_reply_bytes(out_ptr, out_cap, resp)
+        }
+    }
+    svc_reply_bytes(out_ptr, out_cap, resp[0u64..1u64])
 }

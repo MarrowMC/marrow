@@ -284,6 +284,7 @@ pub fn rt_hud_clear_local(mut b: HostBridge) {
     b.hud.msg_len = 0u64
     b.sim.hidden_messages.clear()
     b.sim.hidden_sidebar_chars.clear()
+    b.sim.delta_tracker = .None
     let i: u64 = 0u64
     while i < b.sim.client_texts.len() {
         if b.sim.client_texts[i].source >= marrow.SIM_TEXT_SCOREBOARD { b.sim.client_texts[i].runs.clear() }

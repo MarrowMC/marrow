@@ -3740,9 +3740,14 @@ public final class Mc264Hooks {
         Map.entry(CLS_GUI, List.of(
             Hook.head("extractRenderState", "(Lnet/minecraft/client/DeltaTracker;ZZ)V",
                 ITEM_TOOLTIPS, "onGuiExtractHead", "()V"),
+            Hook.head("extractRenderState", "(Lnet/minecraft/client/DeltaTracker;ZZ)V",
+                HUD_PHASES, "onGuiExtractDeltaHead", "(Lnet/minecraft/client/DeltaTracker;)V",
+                Arg.aload(1)),
             Hook.tail("extractRenderState", "(Lnet/minecraft/client/DeltaTracker;ZZ)V",
                 ADAPTER, "onGuiExtract", "(Lnet/minecraft/client/gui/Gui;ZZ)V",
-                Arg.THIS, Arg.iload(2), Arg.iload(3))
+                Arg.THIS, Arg.iload(2), Arg.iload(3)),
+            Hook.exit("extractRenderState", "(Lnet/minecraft/client/DeltaTracker;ZZ)V",
+                HUD_PHASES, "onGuiExtractDeltaExit", "()V")
         )),
         Map.entry(CLS_ITEM_STACK, List.of(
             // Synchronous HOOK_ITEM_TOOLTIP (lines, suppression, embedded components, image suppression).

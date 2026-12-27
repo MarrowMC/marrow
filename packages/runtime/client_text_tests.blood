@@ -606,3 +606,80 @@ priv fn ct_t_hide_chars(
     sys.SysC.msys_mem_write(in_addr, req)
     svc_dispatch_with_handles(abi_vtable.SVC_UI, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_UI_HIDE_SIDEBAR_CHARS, in_addr, in_len, out_addr, out_cap, 0u64, bh)
 }
+
+test "delta_tracker_dispatch_replies_normalizes_and_gates" {
+    provide { sys.SysC, RtC } {
+        let ui: u64 = abi_vtable.SVC_BIT_UI
+        let in_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(HostBridge.new()))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+
+        // Absent initially -> 1-byte [0].
+        let out: [u8; 17] = [0xFFu8; 17]
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, out_addr, 17u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+
+        // Present with -0.0 folded to +0.0 -> 17-byte [1, ...].
+        let bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx1)
+        sl1[0u64].sim.delta_tracker = .Some(marrow.DeltaTrackerInfo {
+            realtime_delta_ticks: 0.5f32,
+            game_time_delta_ticks: std.f32.from_bits(0x8000_0000u32),
+            game_time_partial_tick: 1.0f32,
+            game_time_partial_tick_ignore_freeze: 0.25f32,
+        })
+        rt_box_put<HostBridge>(bh, move bx1)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, out_addr, 17u32, 0u64, bh) == 17i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8
+        assert wire.get_u32_le(out, 5u64) == 0u32
+        let .Some(dec) = marrow.decode_delta_tracker_info(out[1u64..17u64]) else { assert false; return }
+        assert dec.realtime_delta_ticks == 0.5f32 && dec.game_time_partial_tick == 1.0f32 && dec.game_time_partial_tick_ignore_freeze == 0.25f32
+
+        // Non-finite simulated value becomes absent [0]; rt_hud_clear_local clears it.
+        let bx2: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl2: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx2)
+        sl2[0u64].sim.delta_tracker = .Some(marrow.DeltaTrackerInfo {
+            realtime_delta_ticks: std.f32.NAN,
+            game_time_delta_ticks: 0.5f32,
+            game_time_partial_tick: 0.5f32,
+            game_time_partial_tick_ignore_freeze: 0.5f32,
+        })
+        rt_box_put<HostBridge>(bh, move bx2)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, out_addr, 17u32, 0u64, bh) == 1i32
+        let bx3: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl3: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx3)
+        sl3[0u64].sim.delta_tracker = .Some(dec)
+        rt_hud_clear_local(mut sl3[0u64])
+        assert sl3[0u64].sim.delta_tracker is .None
+        rt_box_put<HostBridge>(bh, move bx3)
+
+        // Validation: in_len != 0, out_cap < 17 (checked before out_ptr == 0), null out_ptr, null bh, missing .Hud.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, in_addr, 1u32, out_addr, 17u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, out_addr, 16u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, 0u64, 17u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, out_addr, 17u32, 0u64, 0u64) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, out_addr, 17u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        // Denied on .Server hooks and dedicated servers.
+        let bxs: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sls: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bxs)
+        sls[0u64].is_server_hook = true
+        rt_box_put<HostBridge>(bh, move bxs)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, out_addr, 17u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        let bxd: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sld: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bxd)
+        sld[0u64].is_server_hook = false
+        sld[0u64].host_flags = sld[0u64].host_flags | wire.HOST_FLAG_SERVER
+        rt_box_put<HostBridge>(bh, move bxd)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, out_addr, 17u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}
