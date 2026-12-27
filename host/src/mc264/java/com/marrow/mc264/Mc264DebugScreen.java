@@ -316,6 +316,8 @@ public final class Mc264DebugScreen {
                 Mc264ScreenText.handleChatInputSyncCall(ad, mc, op, in, inLen, out, outCap);
             case DebugScreenCodec.SYNC_OP_DEBUG_HIDE_LINES ->
                 handleHideLines(in, inLen, out, outCap);
+            case DebugScreenCodec.SYNC_OP_OPEN_CHAT ->
+                Mc264ScreenText.handleOpenChat(ad, mc, in, inLen, out, outCap);
             default -> -1;
         };
     }

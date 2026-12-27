@@ -19,7 +19,9 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.MultiLineEditBox;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.chat.ChatAbilities;
 import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
 import net.minecraft.client.gui.screens.inventory.AnvilScreen;
 import net.minecraft.client.gui.screens.inventory.BookEditScreen;
@@ -337,6 +339,159 @@ public final class Mc264ScreenText {
         int utf16Cursor = HudBridgeCodec.utf8ToUtf16Cursor(
             in, HudBridgeCodec.CHAT_INPUT_SET_HDR_BYTES, textLen, cursorU32);
         out[0] = applyChatInput(box, suggestions, text, utf16Cursor) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /** Pure check for whether {@code text} is permitted by the player's {@link ChatAbilities}. */
+    static boolean isChatTextAllowedByAbilities(String text, boolean canSendMessages, boolean canSendCommands) {
+        if (text == null) {
+            return false;
+        }
+        if (text.isEmpty()) {
+            return canSendMessages || canSendCommands;
+        }
+        if (text.startsWith("/")) {
+            return canSendCommands;
+        }
+        return canSendMessages;
+    }
+
+    /** Pure eligibility predicate for {@code Ui.open_chat} ({@link DebugScreenCodec#SYNC_OP_OPEN_CHAT}). */
+    static boolean canOpenChatState(
+        boolean sameThread,
+        boolean headless,
+        boolean dedicatedServer,
+        boolean hasLevel,
+        boolean hasPlayer,
+        boolean hasConnection,
+        boolean hasGui,
+        boolean hasOverlay,
+        boolean playerDeadOrDying,
+        boolean playerRemoved,
+        boolean isDeathScreen,
+        boolean isChatScreen,
+        boolean hasOtherScreen,
+        boolean otherShouldCloseOnEsc,
+        boolean otherAllowedToLeave,
+        boolean chatAllowed
+    ) {
+        return sameThread
+            && !headless
+            && !dedicatedServer
+            && hasLevel
+            && hasPlayer
+            && hasConnection
+            && hasGui
+            && !hasOverlay
+            && !playerDeadOrDying
+            && !playerRemoved
+            && !isDeathScreen
+            && chatAllowed
+            && (isChatScreen || !hasOtherScreen || (otherShouldCloseOnEsc && otherAllowedToLeave));
+    }
+
+    private static boolean isOpenChatAllowedNow(Mc264Adapter ad, Minecraft mc, String text) {
+        if (ad == null || mc == null || text == null) {
+            return false;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || rt.isShutdown() || !mc.isSameThread()) {
+            return false;
+        }
+        boolean headless = rt.isHeadless() || Boolean.getBoolean("marrow.headless");
+        boolean hasLevel = mc.level != null;
+        boolean hasPlayer = mc.player != null;
+        boolean hasConnection = hasPlayer && mc.player.connection != null;
+        boolean hasGui = mc.gui != null;
+        boolean hasOverlay = hasGui && mc.gui.overlay() != null;
+        boolean dead = hasPlayer && mc.player.isDeadOrDying();
+        boolean removed = hasPlayer && mc.player.isRemoved();
+        Screen screen = hasGui ? mc.gui.screen() : null;
+        boolean isDeath = screen instanceof DeathScreen;
+        boolean isChat = screen instanceof ChatScreen;
+        boolean hasOther = screen != null && !isChat;
+        boolean otherEsc = hasOther && screen.shouldCloseOnEsc();
+        boolean otherAllowed = !hasOther
+            || Mc264HudPhases.canSuppressOverlay(screen.getClass(), ad.isBuiltinMarrowScreenOpen());
+        ChatAbilities abilities = hasPlayer ? mc.player.chatAbilities() : null;
+        boolean chatAllowed = abilities != null
+            && isChatTextAllowedByAbilities(text, abilities.canSendMessages(), abilities.canSendCommands());
+        return canOpenChatState(
+            true,
+            headless,
+            rt.isDedicatedServer(),
+            hasLevel,
+            hasPlayer,
+            hasConnection,
+            hasGui,
+            hasOverlay,
+            dead,
+            removed,
+            isDeath,
+            isChat,
+            hasOther,
+            otherEsc,
+            otherAllowed,
+            chatAllowed
+        );
+    }
+
+    private static boolean openChatNow(Mc264Adapter ad, Minecraft mc, String text) {
+        if (!isOpenChatAllowedNow(ad, mc, text)) {
+            return false;
+        }
+        Screen screen = mc.gui.screen();
+        if (screen instanceof ChatScreen) {
+            if (!(screen instanceof ChatScreenAccess acc)) {
+                return false;
+            }
+            EditBox box = acc.marrow$getInput();
+            CommandSuggestions suggestions = acc.marrow$getCommandSuggestions();
+            return box != null && suggestions != null && applyChatInput(box, suggestions, text, text.length());
+        }
+        // ChatScreen.init() calls EditBox.setValue(initial), placing the caret at the end without sending.
+        mc.gui.setScreen(new ChatScreen(text, false));
+        ad.syncScreenOpenFlag(mc);
+        return true;
+    }
+
+    /**
+     * Handles client-only {@code Ui.open_chat} ({@link DebugScreenCodec#SYNC_OP_OPEN_CHAT},
+     * {@code 0..768 B} raw UTF-8 -> {@code 1 B} bool). Never submits the message. When a
+     * {@link ChatScreen} (including {@code InBedChatScreen}) is already open, replaces its draft
+     * in place with the caret at the end; otherwise opens {@code new ChatScreen(text, false)},
+     * deferring via {@link Minecraft#schedule(Runnable)} while inside native dispatch so
+     * {@code Gui.setScreen} / {@code HOOK_SCREEN_LIFECYCLE} never re-enters.
+     */
+    static int handleOpenChat(Mc264Adapter ad, Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (inLen < 0 || (inLen > 0 && (in == null || in.length < inLen))
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        out[0] = 0;
+        String text = inLen == 0 ? "" : HudBridgeCodec.decodeChatInputText(in, 0, inLen);
+        if (text == null || !isAllowedVanillaChatText(text)) {
+            return 1;
+        }
+        if (!isOpenChatAllowedNow(ad, mc, text)) {
+            return 1;
+        }
+        if (mc.gui.screen() instanceof ChatScreen) {
+            out[0] = openChatNow(ad, mc, text) ? (byte) 1 : (byte) 0;
+            return 1;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt.isInNativeDispatch() || rt.isInHostCall()) {
+            mc.schedule(() -> {
+                Mc264Adapter cur = Mc264Adapter.activeAdapter();
+                if (cur != null) {
+                    openChatNow(cur, cur.clientInstance(), text);
+                }
+            });
+            out[0] = 1;
+            return 1;
+        }
+        out[0] = openChatNow(ad, mc, text) ? (byte) 1 : (byte) 0;
         return 1;
     }
 

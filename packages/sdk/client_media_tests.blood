@@ -643,3 +643,34 @@ test "issue_1402_music_delay_and_state_codec_and_sim_host" {
     sim_clear_music_delays(s)
     assert sim_music_delay_rule_count(s) == 0u64
 }
+
+test "issue_1483_ui_open_chat_sim_host" {
+    assert OP_UI_OPEN_CHAT == 0x059Cu32
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert !Ui.open_chat("bad\nline")
+        assert !Ui.open_chat("bad\0nul")
+        assert Ui.open_chat("/msg Bob ")
+        let .Some(ci) = Input.chat_input() else { assert false; return }
+        assert ci.text == "/msg Bob " && ci.cursor == 9u32
+        assert Ui.gui_screen_open()
+        // Calling again updates in place with cursor at end.
+        assert Ui.open_chat("hi")
+        let .Some(ci2) = Input.chat_input() else { assert false; return }
+        assert ci2.text == "hi" && ci2.cursor == 2u32
+    }
+    sim_set_open_chat_blocked(s, true)
+    provide { SimHost(s) } { assert !Ui.open_chat("blocked") }
+    sim_set_open_chat_blocked(s, false)
+
+    // Dead local player rejected.
+    let _eid: ai.EntityId = sim_add_player(s, LOCAL_PLAYER_ID, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.players[0u64].hp = 0.0f32 })
+    provide { SimHost(s) } { assert !Ui.open_chat("dead") }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].hp = 20.0f32
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } { assert !Ui.open_chat("nocap") }
+}

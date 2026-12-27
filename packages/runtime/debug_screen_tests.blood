@@ -573,3 +573,96 @@ test "issue_1419_debug_hide_lines_dispatch_and_gates" {
         }
     }
 }
+
+test "issue_1483_ui_open_chat_dispatch_and_gates" {
+    assert rt_host_sync_op_is_mutating(SYNC_OP_OPEN_CHAT)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_OPEN_CHAT)
+    assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_UI, marrow.OP_UI_OPEN_CHAT)
+    assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_UI, marrow.OP_UI_OPEN_CHAT)
+
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(1024u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+        defer RtC.mrt_free(frame_addr)
+
+        let sa: u32 = BUILTIN_MOD_COUNT
+        let s_rem: u32 = BUILTIN_MOD_COUNT + 1u32
+        let s_unreg: u32 = BUILTIN_MOD_COUNT + 2u32
+        let b: HostBridge = HostBridge.new()
+        b.mods.push(cst_make_mod_meta(sa, "cmdkeys"))
+        b.mods.push(cst_make_mod_meta(s_rem, "server_pushed"))
+        let _l1: bool = b.mod_cfg.local_mod_ids.insert("cmdkeys")
+        let _s1: bool = b.mod_cfg.server_mod_ids.insert("server_pushed")
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let ui_svc: u32 = abi_vtable.SVC_UI
+        let ui_bit: u64 = abi_vtable.SVC_BIT_UI
+        let op: u32 = marrow.OP_UI_OPEN_CHAT
+        let ob: [u8; 1] = [0u8; 1]
+        let ok_str: [u8] = "/msg Alice "
+        sys.SysC.msys_mem_write(in_addr, ok_str)
+
+        assert svc_dispatch_with_handles(ui_svc, abi_vtable.SVC_BIT_CORE, fl, 0u64, sa, op, in_addr, 11u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, s_unreg, op, in_addr, 11u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, s_rem, op, in_addr, 11u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op, in_addr, 11u32, out_addr, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op, in_addr, 11u32, 0u64, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op, 0u64, 1u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Over-length and newline return false (1 B, 0).
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op, in_addr, 769u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 0u8
+        let bad_nl: [u8] = "a\nb"
+        sys.SysC.msys_mem_write(in_addr, bad_nl)
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op, in_addr, 3u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 0u8
+
+        // Suppressed outside SIM_CMD_LIVE.
+        sys.SysC.msys_mem_write(in_addr, ok_str)
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.sim_cmd_mode = SIM_CMD_FORECAST
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op, in_addr, 11u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 0u8
+
+        // Live offline opens simulated chat with cursor at end.
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.sim_cmd_mode = SIM_CMD_LIVE
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op, in_addr, 11u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 1u8
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert bx.sim.hud.chat_input.is_some()
+            assert bx.sim.gui_screen_open
+            bx.frame_addr = frame_addr
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        // Live frame without host_sync_call_fn -> false; server/dedicated -> denied.
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op, in_addr, 11u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 0u8
+        raw_write_u32(frame_addr + wire.HF_HOST_FLAGS, wire.HOST_FLAG_SERVER)
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op, in_addr, 11u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        raw_write_u32(frame_addr + wire.HF_HOST_FLAGS, 0u32)
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sa, op, in_addr, 11u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

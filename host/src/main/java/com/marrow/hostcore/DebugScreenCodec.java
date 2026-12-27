@@ -49,6 +49,8 @@ public final class DebugScreenCodec {
     public static final int SYNC_OP_CHAT_INPUT_SET = 214;
     /** Client-only: replace or clear one mod slot's hidden vanilla F3 line prefixes (8 + len B -> 1 B bool). */
     public static final int SYNC_OP_DEBUG_HIDE_LINES = 215;
+    /** Client-only: open vanilla {@code ChatScreen} (or update an open one) with pre-filled UTF-8 draft (0..768 B -> 1 B bool). */
+    public static final int SYNC_OP_OPEN_CHAT = 216;
 
     /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
     public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 32;
@@ -71,7 +73,7 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_DEBUG_HIDE_LINES;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_OPEN_CHAT;
     }
 
     /**

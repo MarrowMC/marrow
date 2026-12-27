@@ -615,6 +615,8 @@ pub struct SimClientMediaState {
     pub music_delay_seq: u64
     /// Simulated `MusicState` returned by `Audio.music_state` in `SimHost`.
     pub music_state: Option<MusicState>
+    /// When `true`, `SimHost` rejects `Ui.open_chat` (simulating outside-world, unclosable screen, or disallowed chat).
+    pub open_chat_blocked: bool
 }
 
 /// Creates an empty `SimClientMediaState`.
@@ -639,6 +641,7 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         music_delay_rules: Vec.new<SimMusicDelayRule>(),
         music_delay_seq: 0u64,
         music_state: .None,
+        open_chat_blocked: false,
     }
 }
 
@@ -1227,6 +1230,50 @@ pub fn sim_music_delay_for(s: std.sync.Shared<std.sync.Mutex<SimState>>, music_h
 pub fn sim_music_delay_rule_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
     std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
         st.client_media.music_delay_rules.len()
+    })
+}
+
+/// Applies `Ui.open_chat` into `SimState`, validating `raw` with `chat_input_valid`, checking
+/// `SVC_BIT_UI`, `open_chat_blocked`, and (when `LOCAL_PLAYER_ID` or `local_player_vitals` is
+/// present) alive state, then opening/updating `st.hud.chat_input` with the caret at the end.
+pub fn sim_open_chat_locked(mut st: SimState, raw: [u8]) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || st.client_media.open_chat_blocked {
+        return false
+    }
+    if !chat_input_valid(raw) {
+        return false
+    }
+    if find_player_idx(st, LOCAL_PLAYER_ID) is .Some(pi) {
+        if st.players[pi].hp <= 0.0f32 {
+            return false
+        }
+        if sim_player_vitals_locked(st, LOCAL_PLAYER_ID) is .Some(v) {
+            if v.health <= 0.0f32 || (v.flags & PLAYER_FLAG_DEAD) != 0u32 {
+                return false
+            }
+        }
+    } else if st.local_player_vitals is .Some(v) {
+        if v.health <= 0.0f32 || (v.flags & PLAYER_FLAG_DEAD) != 0u32 {
+            return false
+        }
+    }
+    let text: str = try { std.text.from_utf8_slice(raw)? } catch { std.Malformed { .. } => return false }
+    let cursor: u32 = raw.len().to_u32()
+    st.hud.sign_editor = .None
+    st.hud.book_editor_open = false
+    st.menu_info = .None
+    st.menu_screen_info = .None
+    st.gui_screen_id = 0u32
+    st.gui_screen_open = true
+    st.hud.chat_input = .Some(ChatInput { text: move text, cursor: cursor })
+    true
+}
+
+/// Sets whether `SimHost` blocks `Ui.open_chat` (simulating outside-world, unclosable screen,
+/// disallowed chat, or headless mode).
+pub fn sim_set_open_chat_blocked(s: std.sync.Shared<std.sync.Mutex<SimState>>, blocked: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.open_chat_blocked = blocked
     })
 }
 

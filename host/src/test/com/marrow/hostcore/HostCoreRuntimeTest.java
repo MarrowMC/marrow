@@ -3764,6 +3764,8 @@ public final class HostCoreRuntimeTest {
                 "i1098: dedicated server denies CHAT_INPUT_GET");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_INPUT_SET, new byte[8], 8, new byte[1], 1),
                 "i1098: dedicated server denies CHAT_INPUT_SET");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_OPEN_CHAT, new byte[0], 0, new byte[1], 1),
+                "i1483: dedicated server denies OPEN_CHAT");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
             rt.shutdown();
         }
@@ -18773,7 +18775,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-859.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xF254AF8C6BA5AECEL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1493: prior 859-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 226, "i1493: at least 226 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-860.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD74F964DF7FEDE9BL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1483: prior 860-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 227, "i1483: at least 227 compatible ABI v4 hashes");
         check(VersionPolicy.checkClotCompat("prev-847.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFD71EBFA0BFAAA51L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1436: prior 847-op SDK_SCHEMA_HASH stays compatible");

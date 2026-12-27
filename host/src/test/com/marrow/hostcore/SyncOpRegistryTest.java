@@ -493,10 +493,12 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_CLIENT_OPTION_INT_SET"), "client_option_int_set must be mutating");
         check(mutatingOps.contains("SYNC_OP_CHAT_INPUT_SET"), "chat_input_set must be mutating");
         check(mutatingOps.contains("SYNC_OP_DEBUG_HIDE_LINES"), "debug_hide_lines must be mutating");
+        check(mutatingOps.contains("SYNC_OP_OPEN_CHAT"), "open_chat must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CHAT_INPUT_GET"), "chat_input_get must stay read-only");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_GET), "chat_input_get routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_SET), "chat_input_set routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_DEBUG_HIDE_LINES), "debug_hide_lines routed to debugSync");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_OPEN_CHAT), "open_chat routed to debugSync");
         check(mutatingOps.contains("SYNC_OP_EXPLODE"), "explode must be mutating");
         check(mutatingOps.contains("SYNC_OP_SPAWN_ENTITY_NBT"), "spawn_entity_nbt must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_GAME_MODE"), "player_set_game_mode must be mutating");

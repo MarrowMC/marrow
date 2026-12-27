@@ -1270,6 +1270,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x059Cu32 => {
+            if !chat_input_valid(in_bytes) { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, !absent)
+            mock_finish(lm, 1u64)
+        },
         0x0593u32 => {
             if !sprite_require_path_bytes_valid(in_bytes) { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -8007,6 +8013,40 @@ test "issue_1402_bmod_audio_music_delay_and_state_wire_and_gates" {
             assert !Audio.set_music_delay(0u64, 10i32, 20i32)
             assert Audio.music_state().is_none()
         }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1483_bmod_ui_open_chat_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_INPUT)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.open_chat("/msg Alice ")
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_OPEN_CHAT)
+            assert mock_last_req(s).len() == 11u64
+            assert Ui.open_chat("")
+            assert mock_last_req(s).len() == 0u64
+
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.open_chat("hello\nworld")
+            assert !Ui.open_chat("hello\rworld")
+            assert !Ui.open_chat("a\0b")
+            assert mock_call_count(s) == before_bad
+
+            std.sync.Shared.with_mutex<MockInvokerState, ()>(s, |mut st: MockInvokerState| {
+                st.return_absent = true
+            })
+            assert !Ui.open_chat("hi")
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.open_chat("hi") }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.open_chat("hi") }
         assert mock_call_count(s) == before_no
     }
 }

@@ -243,7 +243,8 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_GET), "213 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_SET), "214 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_DEBUG_HIDE_LINES), "215 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(216), "216 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_OPEN_CHAT), "216 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(217), "217 outside debug sync range");
         testDebugHideLinesContract();
         checkEq(net.minecraft.SharedConstants.MAX_CHAT_LENGTH,
             com.marrow.hostcore.HudBridgeCodec.CHAT_INPUT_MAX_CHARS, "MAX_CHAT_LENGTH == 256");
@@ -351,6 +352,71 @@ public final class Mc264BuilderOpsTest {
         check(applySetsValue, "applyChatInput calls EditBox.setValue");
         check(applyMovesCursor, "applyChatInput calls EditBox.moveCursorTo");
         check(applyUpdatesSuggestions, "applyChatInput calls CommandSuggestions.updateCommandInfo");
+
+        // #1483: Ui.open_chat (SYNC_OP_OPEN_CHAT = 216) contract & pure gates.
+        checkEq(216, DebugScreenCodec.SYNC_OP_OPEN_CHAT, "SYNC_OP_OPEN_CHAT == 216");
+        check(Mc264ScreenText.isChatTextAllowedByAbilities("", true, false), "empty with msg");
+        check(Mc264ScreenText.isChatTextAllowedByAbilities("", false, true), "empty with cmd");
+        check(!Mc264ScreenText.isChatTextAllowedByAbilities("", false, false), "empty denied");
+        check(Mc264ScreenText.isChatTextAllowedByAbilities("/msg a ", false, true), "cmd allowed");
+        check(!Mc264ScreenText.isChatTextAllowedByAbilities("/msg a ", true, false), "cmd denied");
+        check(Mc264ScreenText.isChatTextAllowedByAbilities("hi", true, false), "msg allowed");
+        check(!Mc264ScreenText.isChatTextAllowedByAbilities("hi", false, true), "msg denied");
+        check(!Mc264ScreenText.isChatTextAllowedByAbilities(null, true, true), "null denied");
+
+        check(Mc264ScreenText.canOpenChatState(true, false, false, true, true, true, true, false, false, false, false, false, false, false, false, true), "open_chat no screen");
+        check(Mc264ScreenText.canOpenChatState(true, false, false, true, true, true, true, false, false, false, false, true, false, false, false, true), "open_chat already chat");
+        check(Mc264ScreenText.canOpenChatState(true, false, false, true, true, true, true, false, false, false, false, false, true, true, true, true), "open_chat closable screen");
+        check(!Mc264ScreenText.canOpenChatState(false, false, false, true, true, true, true, false, false, false, false, false, false, false, false, true), "open_chat off-thread");
+        check(!Mc264ScreenText.canOpenChatState(true, true, false, true, true, true, true, false, false, false, false, false, false, false, false, true), "open_chat headless");
+        check(!Mc264ScreenText.canOpenChatState(true, false, true, true, true, true, true, false, false, false, false, false, false, false, false, true), "open_chat dedicated");
+        check(!Mc264ScreenText.canOpenChatState(true, false, false, false, true, true, true, false, false, false, false, false, false, false, false, true), "open_chat no level");
+        check(!Mc264ScreenText.canOpenChatState(true, false, false, true, false, true, true, false, false, false, false, false, false, false, false, true), "open_chat no player");
+        check(!Mc264ScreenText.canOpenChatState(true, false, false, true, true, false, true, false, false, false, false, false, false, false, false, true), "open_chat no conn");
+        check(!Mc264ScreenText.canOpenChatState(true, false, false, true, true, true, true, true, false, false, false, false, false, false, false, true), "open_chat overlay");
+        check(!Mc264ScreenText.canOpenChatState(true, false, false, true, true, true, true, false, true, false, false, false, false, false, false, true), "open_chat dead");
+        check(!Mc264ScreenText.canOpenChatState(true, false, false, true, true, true, true, false, false, true, false, false, false, false, false, true), "open_chat removed");
+        check(!Mc264ScreenText.canOpenChatState(true, false, false, true, true, true, true, false, false, false, true, false, false, false, false, true), "open_chat death screen");
+        check(!Mc264ScreenText.canOpenChatState(true, false, false, true, true, true, true, false, false, false, false, false, true, false, true, true), "open_chat !shouldCloseOnEsc");
+        check(!Mc264ScreenText.canOpenChatState(true, false, false, true, true, true, true, false, false, false, false, false, true, true, false, true), "open_chat protected screen");
+        check(!Mc264ScreenText.canOpenChatState(true, false, false, true, true, true, true, false, false, false, false, false, false, false, false, false), "open_chat disallowed");
+
+        byte[] hi = "hi".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        checkEq(-1, Mc264ScreenText.handleOpenChat(null, null, null, 2, out, 1), "open_chat null in");
+        checkEq(-1, Mc264ScreenText.handleOpenChat(null, null, hi, -1, out, 1), "open_chat neg len");
+        checkEq(-1, Mc264ScreenText.handleOpenChat(null, null, hi, 3, out, 1), "open_chat short backing");
+        checkEq(-1, Mc264ScreenText.handleOpenChat(null, null, hi, 2, null, 1), "open_chat null out");
+        checkEq(-1, Mc264ScreenText.handleOpenChat(null, null, hi, 2, out, 0), "open_chat zero outCap");
+        out[0] = 9;
+        checkEq(1, Mc264ScreenText.handleOpenChat(null, null, null, 0, out, 1), "open_chat empty null mc");
+        checkEq(0, out[0], "open_chat empty null mc -> false");
+        checkEq(1, Mc264ScreenText.handleOpenChat(null, null, "a\nb".getBytes(java.nio.charset.StandardCharsets.UTF_8), 3, out, 1), "open_chat newline -> 1B");
+        checkEq(0, out[0], "open_chat newline -> false");
+
+        boolean openChecksThread = false;
+        boolean openChecksEsc = false;
+        boolean openChecksAbilities = false;
+        boolean openSchedules = false;
+        for (MethodModel mm : cm.methods()) {
+            String mn = mm.methodName().stringValue();
+            if (mm.code().isEmpty()) continue;
+            if (mn.equals("handleOpenChat") || mn.equals("openChatNow") || mn.equals("isOpenChatAllowedNow")) {
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String name = inv.name().stringValue();
+                        check(!name.equals("handleChatInput") && !name.equals("sendChat")
+                                && !name.equals("sendCommand") && !name.equals("sendUnvalidatedCommand"),
+                            "open_chat never submits: " + mn + "." + name);
+                        if (name.equals("isSameThread")) openChecksThread = true;
+                        if (name.equals("shouldCloseOnEsc")) openChecksEsc = true;
+                        if (name.equals("chatAbilities")) openChecksAbilities = true;
+                        if (name.equals("schedule")) openSchedules = true;
+                    }
+                }
+            }
+        }
+        check(openChecksThread && openChecksEsc && openChecksAbilities && openSchedules,
+            "open_chat checks thread/esc/abilities and schedules during dispatch");
     }
 
     /** Isolated so compile-only 18-JAR {@code MARROW_MC264_CP} never triggers {@code EditBox.<clinit>}. */

@@ -9883,6 +9883,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_debug_hide_lines_locked(mut st.client_media, 0u32, raw)
         })
     }
+    fn open_chat(text: str) -> bool {
+        let raw: [u8] = text
+        if !chat_input_valid(raw) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_open_chat_locked(mut st, raw)
+        })
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {
             return false

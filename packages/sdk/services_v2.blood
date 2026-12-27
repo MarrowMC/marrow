@@ -2284,6 +2284,26 @@ pub shareable service Ui {
     /// Opens a vanilla child screen (`VANILLA_SCREEN_*`) with the active `MarrowScreen` suspended
     /// as its parent so closing it returns cleanly to the mod screen.
     fn open_vanilla_screen(kind: u8) -> bool
+    /// Opens Minecraft's chat box (`ChatScreen`) with `text` pre-filled and the cursor at the end,
+    /// without sending or submitting the message. If a `ChatScreen` (including `InBedChatScreen`)
+    /// is already open, replaces its draft in place with the cursor at the end and returns `true`.
+    /// When called during a native hook dispatch and chat is not yet open, `Gui.setScreen` is
+    /// deferred via `Minecraft.schedule` (re-checking all guards) so screen lifecycle hooks do not
+    /// re-enter.
+    ///
+    /// Uses the same `chat_input_valid` rules as `InputWrite.chat_input_set`: valid UTF-8, at most
+    /// `CHAT_INPUT_MAX_CHARS` (`256`) UTF-16 code units (`CHAT_INPUT_MAX_BYTES = 768`), and no NUL,
+    /// line breaks, control characters, `DEL`, or section sign (`U+00A7`). Returns `false` when
+    /// `text` is invalid, outside a world (`level == null`, `player == null`, or no connection),
+    /// off the client thread, in headless mode, while an overlay is open, while the player is dead,
+    /// dying, or removed, on `DeathScreen`, when another open screen returns `false` from
+    /// `shouldCloseOnEsc()` or is a protected/consent or built-in `MarrowScreen`, when
+    /// `LocalPlayer.chatAbilities()` disallows the draft (commands require `canSendCommands()`,
+    /// non-empty plain text requires `canSendMessages()`, empty text requires either), or outside
+    /// live command mode. Client-only (`.Hud`); denied with `SVC_ERR_DENIED` on `.Server` hooks,
+    /// dedicated servers, unregistered/disabled/quarantined slots, and remote server-pushed mods
+    /// not also installed locally.
+    fn open_chat(text: str) -> bool
     /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
     /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
     /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,
