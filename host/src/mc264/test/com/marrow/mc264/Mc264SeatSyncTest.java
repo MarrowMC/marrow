@@ -1,14 +1,39 @@
 package com.marrow.mc264;
 
+import com.google.common.collect.ImmutableList;
+import com.marrow.hostcore.DualSpscRing;
+import com.marrow.hostcore.HostAbi;
+import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.McntDefs;
+import com.marrow.hostcore.NativeBackend;
+import com.marrow.hostcore.OffHeapRegion;
+import java.io.InputStream;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.instruction.FieldInstruction;
+import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 import net.minecraft.SharedConstants;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.world.entity.vehicle.boat.Boat;
+import net.minecraft.world.item.Items;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -68,13 +93,232 @@ public final class Mc264SeatSyncTest {
         }
     }
 
+    private static final int MEM1_MAGIC = 0x314D_454D;
+    private static final int MEM1_FLAG_BEGIN_TICK_CLEAR = 1 << 0;
+    private static final int MEM1_FLAG_HAS_PASSENGERS = 1 << 2;
+
     public static void main(String[] args) throws Exception {
+        verifyClientPassengerMirrorContract();
         if (!hasBootstrapRuntimeDeps()) {
-            System.out.println("[Mc264SeatSyncTest] SKIPPED: compile-only MARROW_MC264_CP");
+            System.out.println("[Mc264SeatSyncTest] PASS (" + checks
+                + " compile-only checks; bootstrap checks skipped on compile-only MARROW_MC264_CP)");
             return;
         }
         BootstrapRunner.run();
         System.out.println("[Mc264SeatSyncTest] PASS (" + checks + " checks)");
+    }
+
+    private static ClassModel readClassModel(String resource) throws Exception {
+        try (InputStream in = Mc264SeatSyncTest.class.getClassLoader().getResourceAsStream(resource)) {
+            check(in != null, "class resource present: " + resource);
+            return ClassFile.of().parse(in.readAllBytes());
+        }
+    }
+
+    private static List<String> invokedNames(MethodModel mm) {
+        List<String> out = new ArrayList<>();
+        if (mm.code().isEmpty()) {
+            return out;
+        }
+        for (CodeElement ce : mm.code().get()) {
+            if (ce instanceof InvokeInstruction inv) {
+                out.add(inv.name().stringValue());
+            }
+        }
+        return out;
+    }
+
+    private static void deleteTree(Path root) {
+        if (root == null || !Files.exists(root)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(root)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (Exception ignored) {
+                    // Best-effort temp cleanup.
+                }
+            });
+        } catch (Exception ignored) {
+            // Best-effort temp cleanup.
+        }
+    }
+
+    private static void verifyClientPassengerMirrorContract() throws Exception {
+        // 1. Bytecode contract: remote client mirror publishes passenger links using its own buffer,
+        //    guards against singleplayer, keeps publishPassengerLinks server-safe, and clears on teardown.
+        ClassModel ad = readClassModel("com/marrow/mc264/Mc264Adapter.class");
+        boolean sawClientStream = false;
+        boolean sawServerStream = false;
+        boolean sawPublishLinks = false;
+        boolean uninstallClears = false;
+        boolean leaveRemoteClears = false;
+        boolean levelChangedClears = false;
+        boolean clientTickClears = false;
+        boolean disconnectLeavesRemote = false;
+        for (MethodModel mm : ad.methods()) {
+            String name = mm.methodName().stringValue();
+            if ("streamClientEntityMirror".equals(name)) {
+                sawClientStream = true;
+                List<String> calls = invokedNames(mm);
+                int guardIdx = calls.indexOf("isRemoteClientSession");
+                int emIdx = calls.indexOf("publishEntityMirror");
+                int paxIdx = calls.indexOf("publishPassengerLinks");
+                check(guardIdx >= 0 && emIdx > guardIdx && paxIdx > emIdx,
+                    "streamClientEntityMirror guards remote session then calls publishEntityMirror before publishPassengerLinks: " + calls);
+                boolean touchesServerBuf = false;
+                for (CodeElement ce : mm.code().orElseThrow()) {
+                    if (ce instanceof FieldInstruction fi && "mirrorPassengerLinks".equals(fi.name().stringValue())) {
+                        touchesServerBuf = true;
+                    }
+                }
+                check(!touchesServerBuf, "streamClientEntityMirror never touches server mirrorPassengerLinks");
+            } else if ("streamEntityMirror".equals(name)) {
+                sawServerStream = true;
+                check(invokedNames(mm).contains("publishPassengerLinks"),
+                    "streamEntityMirror calls publishPassengerLinks");
+                boolean touchesClientBuf = false;
+                for (CodeElement ce : mm.code().orElseThrow()) {
+                    if (ce instanceof FieldInstruction fi && "clientMirrorPassengerLinks".equals(fi.name().stringValue())) {
+                        touchesClientBuf = true;
+                    }
+                }
+                check(!touchesClientBuf, "streamEntityMirror never touches clientMirrorPassengerLinks");
+            } else if ("publishPassengerLinks".equals(name)) {
+                sawPublishLinks = true;
+                boolean touchesClientClass = false;
+                for (CodeElement ce : mm.code().orElseThrow()) {
+                    if (ce instanceof InvokeInstruction inv
+                        && inv.owner().asInternalName().startsWith("net/minecraft/client/")) {
+                        touchesClientClass = true;
+                    } else if (ce instanceof FieldInstruction fi
+                        && fi.owner().asInternalName().startsWith("net/minecraft/client/")) {
+                        touchesClientClass = true;
+                    }
+                }
+                check(!touchesClientClass, "publishPassengerLinks references no net/minecraft/client/ class");
+            } else if ("uninstall".equals(name)) {
+                uninstallClears = invokedNames(mm).contains("clearClientPassengerLinks");
+            } else if ("leaveRemoteServer".equals(name)) {
+                leaveRemoteClears = invokedNames(mm).contains("clearClientPassengerLinks");
+            } else if ("onClientLevelChanged".equals(name)) {
+                levelChangedClears = invokedNames(mm).contains("clearClientPassengerLinks");
+            } else if ("onClientTick".equals(name)) {
+                clientTickClears = invokedNames(mm).contains("clearClientPassengerLinks");
+            } else if ("onClientDisconnect".equals(name)) {
+                disconnectLeavesRemote = invokedNames(mm).contains("leaveRemoteServer");
+            }
+        }
+        check(sawClientStream && sawServerStream && sawPublishLinks, "expected mirror methods present");
+        check(uninstallClears, "uninstall clears client passenger links");
+        check(leaveRemoteClears, "leaveRemoteServer clears client passenger links");
+        check(levelChangedClears, "onClientLevelChanged clears client passenger links");
+        check(clientTickClears, "onClientTick clears client passenger links when inactive/leaving remote");
+        check(disconnectLeavesRemote, "onClientDisconnect calls leaveRemoteServer");
+
+        // 2. Client-side MarrowSeatedEntity.seatOccupantId reads synced PASSENGER_SEATS via seatIndexOf.
+        for (String res : List.of("com/marrow/mc264/MarrowEntity.class", "com/marrow/mc264/MarrowPlainEntity.class")) {
+            ClassModel cm = readClassModel(res);
+            boolean ok = false;
+            for (MethodModel mm : cm.methods()) {
+                if ("seatOccupantId".equals(mm.methodName().stringValue())) {
+                    List<String> calls = invokedNames(mm);
+                    ok = calls.contains("isClientSide") && calls.contains("seatIndexOf");
+                }
+            }
+            check(ok, res + " seatOccupantId consults seatIndexOf on client side");
+        }
+
+        // 3. appendPassengerLink grows and caps at 131_072 * 2 longs without overflowing.
+        long[] small = new long[4];
+        small = Mc264Adapter.appendPassengerLink(small, 0, 10L, 20L);
+        small = Mc264Adapter.appendPassengerLink(small, 1, 10L, 21L);
+        checkEq(4, small.length, "appendPassengerLink reuses buffer within capacity");
+        small = Mc264Adapter.appendPassengerLink(small, 2, 10L, 22L);
+        checkEq(8, small.length, "appendPassengerLink doubles when growing");
+        checkEq(10L, small[4], "appendPassengerLink stores vehicle id");
+        checkEq(22L, small[5], "appendPassengerLink stores passenger id");
+        long[] nearCap = new long[131_072 * 2 - 4];
+        long[] capped = Mc264Adapter.appendPassengerLink(nearCap, 131_072 - 1, 99L, 100L);
+        checkEq(131_072 * 2, capped.length, "appendPassengerLink caps buffer at MAX_ENTITIES * 2 longs");
+        checkEq(99L, capped[131_072 * 2 - 2], "appendPassengerLink stores final vehicle id at cap");
+        checkEq(100L, capped[131_072 * 2 - 1], "appendPassengerLink stores final passenger id at cap");
+
+        // 4. Dedicated server never publishes a client BEGIN_TICK_CLEAR and still resets scratch state.
+        Path tmp = Files.createTempDirectory("marrow-i1286-ded-");
+        HostCoreRuntime rt = new HostCoreRuntime(
+            new StubBackend(NativeBackend.create()), tmp, HostAbi.MC_26_4_1, true, false, true);
+        try {
+            check(rt.init(0L), "i1286 ded: runtime init");
+            Mc264Adapter adapter = new Mc264Adapter(rt);
+            byte[] buf = new byte[1024];
+            check(!adapter.publishPassengerLinks(List.of(), true, buf, 1),
+                "i1286 ded: empty entity list publishes nothing");
+            Field pubField = Mc264Adapter.class.getDeclaredField("clientPassengerLinksPublished");
+            pubField.setAccessible(true);
+            pubField.setBoolean(adapter, true);
+            Field bufField = Mc264Adapter.class.getDeclaredField("clientMirrorPassengerLinks");
+            bufField.setAccessible(true);
+            bufField.set(adapter, new long[256]);
+            check(adapter.clearClientPassengerLinks(true), "i1286 ded: reports prior published flag");
+            check(!pubField.getBoolean(adapter), "i1286 ded: clears published flag");
+            checkEq(64, ((long[]) bufField.get(adapter)).length, "i1286 ded: shrinks oversized scratch buffer");
+            checkEq(-1, DualSpscRing.attach(rt.entityMirrorRing()).tryPop(buf),
+                "i1286 ded: never queues BEGIN_TICK_CLEAR on dedicated server");
+            adapter.uninstall();
+        } finally {
+            rt.shutdown();
+            deleteTree(tmp);
+        }
+    }
+
+    private static final class StubBackend implements NativeBackend {
+        private final NativeBackend delegate;
+        final List<String> configEvents = new ArrayList<>();
+
+        StubBackend(NativeBackend delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override public String backendName() { return delegate.backendName(); }
+        @Override public long hostCapBit() { return delegate.hostCapBit(); }
+        @Override public boolean bind(String absDllPath) { return true; }
+        @Override public boolean isBound() { return true; }
+        @Override public OffHeapRegion allocAligned(long bytes, long align) {
+            return delegate.allocAligned(bytes, align);
+        }
+        @Override public int abiVersion() { return HostAbi.ABI_VERSION; }
+        @Override public int init(long frameAddr, long glLoaderAddr) { return 0; }
+        @Override public void shutdown() {}
+        @Override public long bindHostSyncCall(HostSyncCallHandler handler) {
+            return handler != null ? 0x51C0_0000L : 0L;
+        }
+        @Override public int dispatch(long frameAddr, long hookBit) { return 0; }
+        @Override public int pollControl(long frameAddr) { return 0; }
+        @Override public void onResize(long frameAddr, int width, int height) {}
+        @Override public long mmapClot(long slot, String clotPath) { return 0L; }
+        @Override public int reloadMod(long slot, String dllPath, String shadowDir) { return 0; }
+        @Override public int setConfig(long flags, String key, String val) {
+            if ("world_dir".equals(key)) {
+                configEvents.add(key + "=" + val);
+            }
+            return 0;
+        }
+        @Override public long query(long kind, long arg, long outAddr, long outCap) {
+            if (kind == HostCoreRuntime.QUERY_ABI_SCHEMA_HASH && outAddr != 0L && outCap >= 8L) {
+                delegate.storeLongRelease(outAddr, HostAbi.ABI_SCHEMA_HASH);
+                return 8L;
+            }
+            return -1L;
+        }
+        @Override public int threadEnter() { return 0; }
+        @Override public void threadLeave() {}
+        @Override public int lastTrap() { return 0; }
+        @Override public void releaseFence() { delegate.releaseFence(); }
+        @Override public void acquireFence() { delegate.acquireFence(); }
+        @Override public long loadLongAcquire(long addr) { return delegate.loadLongAcquire(addr); }
+        @Override public void storeLongRelease(long addr, long value) { delegate.storeLongRelease(addr, value); }
     }
 
     private static final class BootstrapRunner {
@@ -334,6 +578,184 @@ public final class Mc264SeatSyncTest {
             savedField.setAccessible(true);
             checkEq(SEATS.size(), ((java.util.Map<?, ?>) savedField.get(capped)).size(),
                 "savedSeatsByUuid capped at seats.size()");
+
+            // Issue #1286: client-side passenger-link publishing, seat order, singleplayer isolation, and teardown.
+            verifyClientPassengerMirrorRuntime(cl, sv16, cv16);
+        }
+
+        private static <T> T allocRaw(Class<T> cls) throws Exception {
+            return cls.cast(Class.forName("sun.misc.Unsafe")
+                .getMethod("allocateInstance", Class.class).invoke(unsafe, cls));
+        }
+
+        private static void verifyClientPassengerMirrorRuntime(
+            ClientLevel cl,
+            MarrowEntity sv16,
+            MarrowEntity cv16
+        ) throws Exception {
+            // 1. Client MarrowEntity.seatOccupantId matches synced server seat order for all 16 seats.
+            for (int s = 0; s < 16; s++) {
+                checkEq(sv16.seatOccupantId(s), cv16.seatOccupantId(s),
+                    "i1286: client seatOccupantId matches server for seat " + s);
+            }
+
+            Path tmp = Files.createTempDirectory("marrow-i1286-cli-");
+            StubBackend be = new StubBackend(NativeBackend.create());
+            HostCoreRuntime rt = new HostCoreRuntime(be, tmp, HostAbi.MC_26_4_1, true, false, false);
+            try {
+                check(rt.init(0L), "i1286 cli: runtime init");
+                Mc264Adapter adapter = new Mc264Adapter(rt);
+                byte[] batchBuf = new byte[64 * 1024];
+                byte[] popped = new byte[4096];
+
+                // 2. Vanilla Boat preserves exact Entity.getPassengers() order (driver first) and skips removed riders.
+                Boat boat = new Boat(EntityTypes.OAK_BOAT, cl, () -> Items.OAK_BOAT);
+                boat.setId(700);
+                MarrowEntity driver = makeMob(cl, 701, new UUID(0L, 701L), List.of());
+                MarrowEntity removed = makeMob(cl, 702, new UUID(0L, 702L), List.of());
+                MarrowEntity backSeat = makeMob(cl, 703, new UUID(0L, 703L), List.of());
+                removed.setRemoved(Entity.RemovalReason.DISCARDED);
+                setField(boat, Entity.class, "passengers", ImmutableList.of(driver, removed, backSeat));
+
+                Field srvBufF = Mc264Adapter.class.getDeclaredField("mirrorPassengerLinks");
+                srvBufF.setAccessible(true);
+                Field cliBufF = Mc264Adapter.class.getDeclaredField("clientMirrorPassengerLinks");
+                cliBufF.setAccessible(true);
+                Field pubF = Mc264Adapter.class.getDeclaredField("clientPassengerLinksPublished");
+                pubF.setAccessible(true);
+
+                check(adapter.publishPassengerLinks(List.of(boat), true, batchBuf, 7),
+                    "i1286 cli: boat passengers published");
+                checkEq(0L, ((long[]) srvBufF.get(adapter))[0],
+                    "i1286 cli: client publish leaves server mirrorPassengerLinks untouched");
+
+                DualSpscRing ring = DualSpscRing.attach(rt.entityMirrorRing());
+                int got = ring.tryPop(popped);
+                checkEq(16 + 4 + 2 * 16, got, "i1286 cli: boat MEM1 passenger frame size");
+                ByteBuffer bb = ByteBuffer.wrap(popped, 0, got).order(ByteOrder.LITTLE_ENDIAN);
+                checkEq(MEM1_MAGIC, bb.getInt(0), "i1286 cli: MEM1 magic");
+                checkEq(MEM1_FLAG_HAS_PASSENGERS, bb.getShort(4) & 0xFFFF, "i1286 cli: HAS_PASSENGERS flag");
+                checkEq(0, bb.getShort(6) & 0xFFFF, "i1286 cli: player_count 0");
+                checkEq(0, bb.getInt(8), "i1286 cli: entity_count 0");
+                checkEq(7, bb.getInt(12), "i1286 cli: tick 7");
+                checkEq(2, bb.getInt(16), "i1286 cli: 2 live passengers (removed skipped)");
+                long boatLive = Mc264Adapter.liveEntityId(700);
+                checkEq(boatLive, bb.getLong(20), "i1286 cli: seat 0 vehicle live id");
+                checkEq(Mc264Adapter.liveEntityId(701), bb.getLong(28), "i1286 cli: seat 0 is driver");
+                checkEq(boatLive, bb.getLong(36), "i1286 cli: seat 1 vehicle live id");
+                checkEq(Mc264Adapter.liveEntityId(703), bb.getLong(44), "i1286 cli: seat 1 is back-seat rider");
+                checkEq(-1, ring.tryPop(popped), "i1286 cli: no extra frames");
+
+                // 3. Server publish uses its own buffer and does not overwrite clientMirrorPassengerLinks.
+                Boat srvBoat = new Boat(EntityTypes.OAK_BOAT, cl, () -> Items.OAK_BOAT);
+                srvBoat.setId(750);
+                MarrowEntity srvRider = makeMob(cl, 751, new UUID(0L, 751L), List.of());
+                setField(srvBoat, Entity.class, "passengers", ImmutableList.of(srvRider));
+                check(adapter.publishPassengerLinks(List.of(srvBoat), false, batchBuf, 8),
+                    "i1286 cli: server publish succeeds");
+                checkEq(boatLive, ((long[]) cliBufF.get(adapter))[0],
+                    "i1286 cli: server publish leaves clientMirrorPassengerLinks untouched");
+                check(ring.tryPop(popped) > 0, "i1286 cli: drain server frame");
+
+                // 4. Client MarrowEntity emits riders in synced seat order 0..15, matching the server.
+                check(adapter.publishPassengerLinks(List.of(cv16), true, batchBuf, 9),
+                    "i1286 cli: cv16 passengers published");
+                got = ring.tryPop(popped);
+                checkEq(16 + 4 + 16 * 16, got, "i1286 cli: cv16 MEM1 frame size");
+                bb = ByteBuffer.wrap(popped, 0, got).order(ByteOrder.LITTLE_ENDIAN);
+                checkEq(16, bb.getInt(16), "i1286 cli: cv16 link count");
+                for (int s = 0; s < 16; s++) {
+                    int off = 20 + s * 16;
+                    checkEq(Mc264Adapter.liveEntityId(400), bb.getLong(off), "i1286 cli: cv16 vid seat " + s);
+                    checkEq(Mc264Adapter.liveEntityId(sv16.seatOccupantId(s)), bb.getLong(off + 8),
+                        "i1286 cli: cv16 synced rider at seat " + s);
+                }
+
+                // 5. Empty or removed vehicle emits no passenger-link frame.
+                setField(boat, Entity.class, "passengers", ImmutableList.of());
+                check(!adapter.publishPassengerLinks(List.of(boat), true, batchBuf, 10),
+                    "i1286 cli: empty boat emits no passenger links");
+                setField(boat, Entity.class, "passengers", ImmutableList.of(driver));
+                boat.setRemoved(Entity.RemovalReason.DISCARDED);
+                check(!adapter.publishPassengerLinks(List.of(boat), true, batchBuf, 11),
+                    "i1286 cli: removed boat emits no passenger links");
+                checkEq(-1, ring.tryPop(popped), "i1286 cli: ring empty after empty/removed boat");
+
+                // 6. Remote level-change clear emits MEM1_FLAG_BEGIN_TICK_CLEAR, shrinks/zeros buffer, and is idempotent.
+                Minecraft fakeMc = allocRaw(Minecraft.class);
+                fakeMc.level = cl;
+                fakeMc.player = allocRaw(LocalPlayer.class);
+                setField(fakeMc, Minecraft.class, "isLocalServer", false);
+                setField(fakeMc, Minecraft.class, "singleplayerServer", null);
+                setField(adapter, Mc264Adapter.class, "client", fakeMc);
+                cliBufF.set(adapter, new long[128]);
+                pubF.setBoolean(adapter, true);
+                check(adapter.clearClientPassengerLinks(true), "i1286 cli: remote clear reports wasPublished");
+                check(!pubF.getBoolean(adapter), "i1286 cli: remote clear resets flag");
+                long[] afterClear = (long[]) cliBufF.get(adapter);
+                checkEq(64, afterClear.length, "i1286 cli: remote clear shrinks buffer to 64");
+                checkEq(0L, afterClear[0], "i1286 cli: remote clear zeros buffer");
+                got = ring.tryPop(popped);
+                checkEq(16, got, "i1286 cli: remote clear pushes 16B MEM1 header");
+                bb = ByteBuffer.wrap(popped, 0, got).order(ByteOrder.LITTLE_ENDIAN);
+                checkEq(MEM1_MAGIC, bb.getInt(0), "i1286 cli: clear MEM1 magic");
+                checkEq(MEM1_FLAG_BEGIN_TICK_CLEAR, bb.getShort(4) & 0xFFFF, "i1286 cli: clear BEGIN_TICK_CLEAR flag");
+                checkEq(0, bb.getShort(6) & 0xFFFF, "i1286 cli: clear pc 0");
+                checkEq(0, bb.getInt(8), "i1286 cli: clear ec 0");
+                check(!adapter.clearClientPassengerLinks(true), "i1286 cli: second clear is no-op");
+                checkEq(-1, ring.tryPop(popped), "i1286 cli: second clear pushes nothing");
+
+                // 7. Singleplayer guard: never streams or publishes BEGIN_TICK_CLEAR when local/integrated server active.
+                setField(fakeMc, Minecraft.class, "isLocalServer", true);
+                adapter.streamClientEntityMirror(fakeMc);
+                checkEq(-1, ring.tryPop(popped), "i1286 cli: streamClientEntityMirror skips when isLocalServer");
+                pubF.setBoolean(adapter, true);
+                check(adapter.clearClientPassengerLinks(true), "i1286 cli: local-server clear resets flag");
+                checkEq(-1, ring.tryPop(popped), "i1286 cli: local-server clear does not clobber server mirror");
+
+                setField(fakeMc, Minecraft.class, "isLocalServer", false);
+                IntegratedServer fakeSrv = allocRaw(IntegratedServer.class);
+                setField(adapter, Mc264Adapter.class, "server", fakeSrv);
+                adapter.streamClientEntityMirror(fakeMc);
+                checkEq(-1, ring.tryPop(popped), "i1286 cli: streamClientEntityMirror skips when server != null");
+                pubF.setBoolean(adapter, true);
+                check(adapter.clearClientPassengerLinks(true), "i1286 cli: server!=null clear resets flag");
+                checkEq(-1, ring.tryPop(popped), "i1286 cli: server!=null clear does not clobber server mirror");
+                setField(adapter, Mc264Adapter.class, "server", null);
+
+                // 8. leaveRemoteServer (disconnect path) clears flag, zeros buffer, wipes ring, and clears world_dir.
+                Path remoteDir = tmp.resolve("remote-world");
+                Files.createDirectories(remoteDir);
+                rt.onWorldLoad(remoteDir);
+                setField(adapter, Mc264Adapter.class, "activeRemoteServerDir", remoteDir);
+                ((long[]) cliBufF.get(adapter))[0] = boatLive;
+                pubF.setBoolean(adapter, true);
+                check(adapter.publishPassengerLinks(List.of(srvBoat), true, batchBuf, 12),
+                    "i1286 cli: queue pending passenger frame before disconnect");
+                Method leaveRemote = Mc264Adapter.class.getDeclaredMethod("leaveRemoteServer");
+                leaveRemote.setAccessible(true);
+                leaveRemote.invoke(adapter);
+                check(!pubF.getBoolean(adapter), "i1286 cli: leaveRemoteServer clears flag");
+                checkEq(0L, ((long[]) cliBufF.get(adapter))[0], "i1286 cli: leaveRemoteServer zeros buffer");
+                checkEq(-1, ring.tryPop(popped), "i1286 cli: leaveRemoteServer drains entity mirror ring");
+                check(be.configEvents.contains("world_dir="), "i1286 cli: leaveRemoteServer clears native world_dir");
+
+                // 9. uninstall() clears flag, zeros buffer, and queues BEGIN_TICK_CLEAR on a remote client.
+                setField(adapter, Mc264Adapter.class, "client", null);
+                ((long[]) cliBufF.get(adapter))[0] = boatLive;
+                pubF.setBoolean(adapter, true);
+                adapter.uninstall();
+                check(!pubF.getBoolean(adapter), "i1286 cli: uninstall clears flag");
+                checkEq(0L, ((long[]) cliBufF.get(adapter))[0], "i1286 cli: uninstall zeros buffer");
+                got = ring.tryPop(popped);
+                checkEq(16, got, "i1286 cli: uninstall queues 16B clear frame");
+                bb = ByteBuffer.wrap(popped, 0, got).order(ByteOrder.LITTLE_ENDIAN);
+                checkEq(MEM1_FLAG_BEGIN_TICK_CLEAR, bb.getShort(4) & 0xFFFF,
+                    "i1286 cli: uninstall clear frame has BEGIN_TICK_CLEAR");
+            } finally {
+                rt.shutdown();
+                deleteTree(tmp);
+            }
         }
     }
 }

@@ -364,6 +364,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private static final int MEM1_PLAYER_EFFECTS_HEADER_BYTES = 4;
     private static final int MEM1_PLAYER_MINING_HEADER_BYTES = 4;
     private static final int MEM1_PASSENGER_LINK_BYTES = 16;
+    private static final int PASSENGER_LINKS_INITIAL_LONGS = 64;
+    private static final int MEM1_MAX_PASSENGER_LINKS = 131_072;
     private static final int MEM1_HEADER_BYTES = 16;
     private static final int MEM1_PLAYER_BYTES = 64;
     private static final int MEM1_ENTITY_BYTES = 136;
@@ -515,7 +517,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         );
     }
     private final ArrayList<Entity> mirrorEntities = new ArrayList<>(256);
-    private long[] mirrorPassengerLinks = new long[64];
+    private long[] mirrorPassengerLinks = new long[PASSENGER_LINKS_INITIAL_LONGS];
     private final byte[] mirrorBatchBuf = new byte[64 * 1024];
     private final byte[] singleEntityMirrorBuf = new byte[MEM1_HEADER_BYTES + MEM1_ENTITY_BYTES];
     /** Does {@code WorldWrite.act}; server thread only. */
@@ -554,6 +556,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private final long[] serverMetaEpochScratch = new long[1];
     private final ArrayList<Player> clientMirrorPlayers = new ArrayList<>(16);
     private final ArrayList<Entity> clientMirrorEntities = new ArrayList<>(256);
+    private long[] clientMirrorPassengerLinks = new long[PASSENGER_LINKS_INITIAL_LONGS];
+    private boolean clientPassengerLinksPublished;
     private final byte[] clientMirrorBatchBuf = new byte[64 * 1024];
     private final byte[] clientInvBuf = new byte[PlayerInvSync.PLAYER_INV_SNAPSHOT_BYTES];
     private final OwnedMetaSlots clientPlayerInvMeta = new OwnedMetaSlots(PlayerInvSync.PLAYER_TOTAL_SLOTS);
@@ -1454,6 +1458,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         menuItemDetails.resetLocal();
         serverEntityExtras.resetLocal();
         clientEntityExtras.resetLocal();
+        clearClientPassengerLinks(true);
+        clientMirrorPlayers.clear();
+        clientMirrorEntities.clear();
+        mirrorEntities.clear();
         releaseAllServerPlayerInvMeta();
         releaseClientPlayerInvMeta();
         releaseClientMenuSlotMeta();
@@ -2679,19 +2687,31 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return (byte) bits;
     }
 
-    private void appendPassengerLink(int linkIdx, long vehicleId, long passengerId) {
+    static long[] appendPassengerLink(long[] links, int linkIdx, long vehicleId, long passengerId) {
         int need = (linkIdx + 1) * 2;
-        if (need > mirrorPassengerLinks.length) {
-            mirrorPassengerLinks = java.util.Arrays.copyOf(mirrorPassengerLinks, Math.max(need, mirrorPassengerLinks.length * 2));
+        if (need > links.length) {
+            int maxLongs = MEM1_MAX_PASSENGER_LINKS * 2;
+            links = java.util.Arrays.copyOf(links, Math.min(maxLongs, Math.max(need, links.length * 2)));
         }
-        mirrorPassengerLinks[linkIdx * 2] = vehicleId;
-        mirrorPassengerLinks[linkIdx * 2 + 1] = passengerId;
+        links[linkIdx * 2] = vehicleId;
+        links[linkIdx * 2 + 1] = passengerId;
+        return links;
     }
 
-    private void publishPassengerLinks(byte[] buf, int tick) {
+    /**
+     * Publishes {@code MEM1_FLAG_HAS_PASSENGERS} links for {@code entities} in seat order using the
+     * caller's thread-owned scratch buffer ({@code clientMirrorPassengerLinks} or
+     * {@code mirrorPassengerLinks}). Returns {@code true} if at least one batch was queued.
+     */
+    boolean publishPassengerLinks(List<Entity> entities, boolean client, byte[] buf, int tick) {
+        long[] links = client ? clientMirrorPassengerLinks : mirrorPassengerLinks;
         int linkCount = 0;
-        for (int i = 0; i < mirrorEntities.size(); i++) {
-            Entity e = mirrorEntities.get(i);
+        int entityCount = entities.size();
+        for (int i = 0; i < entityCount && linkCount < MEM1_MAX_PASSENGER_LINKS; i++) {
+            Entity e = entities.get(i);
+            if (e == null || e.isRemoved()) {
+                continue;
+            }
             List<Entity> passengers = e.getPassengers();
             if (passengers.isEmpty()) {
                 continue;
@@ -2699,29 +2719,34 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             long vid = liveEntityId(e.getId());
             if (e instanceof MarrowSeatedEntity me && !me.seats().isEmpty()) {
                 int seatCount = me.seats().size();
-                for (int s = 0; s < seatCount; s++) {
+                for (int s = 0; s < seatCount && linkCount < MEM1_MAX_PASSENGER_LINKS; s++) {
                     int occ = me.seatOccupantId(s);
                     if (occ != -1) {
                         for (int p = 0; p < passengers.size(); p++) {
                             Entity pe = passengers.get(p);
                             if (pe != null && !pe.isRemoved() && pe.getId() == occ) {
-                                appendPassengerLink(linkCount++, vid, liveEntityId(occ));
+                                links = appendPassengerLink(links, linkCount++, vid, liveEntityId(occ));
                                 break;
                             }
                         }
                     }
                 }
             } else {
-                for (int p = 0; p < passengers.size(); p++) {
+                for (int p = 0; p < passengers.size() && linkCount < MEM1_MAX_PASSENGER_LINKS; p++) {
                     Entity pe = passengers.get(p);
                     if (pe != null && !pe.isRemoved()) {
-                        appendPassengerLink(linkCount++, vid, liveEntityId(pe.getId()));
+                        links = appendPassengerLink(links, linkCount++, vid, liveEntityId(pe.getId()));
                     }
                 }
             }
         }
+        if (client) {
+            clientMirrorPassengerLinks = links;
+        } else {
+            mirrorPassengerLinks = links;
+        }
         if (linkCount == 0) {
-            return;
+            return false;
         }
         int maxPerBatch = (MEM1_TARGET_BATCH_BYTES - MEM1_HEADER_BYTES - 4) / MEM1_PASSENGER_LINK_BYTES;
         int cur = 0;
@@ -2737,8 +2762,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             int pos = MEM1_HEADER_BYTES + 4;
             for (int i = 0; i < n; i++) {
                 int idx = (cur + i) * 2;
-                putLe64(buf, pos, mirrorPassengerLinks[idx]);
-                putLe64(buf, pos + 8, mirrorPassengerLinks[idx + 1]);
+                putLe64(buf, pos, links[idx]);
+                putLe64(buf, pos + 8, links[idx + 1]);
                 pos += MEM1_PASSENGER_LINK_BYTES;
             }
             if (!runtime.publishEntityMirrorBatch(buf, 0, totalLen)) {
@@ -2746,6 +2771,49 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             cur += n;
         }
+        return cur > 0;
+    }
+
+    /**
+     * Resets the client passenger-link scratch buffer and, when {@code publishClear} is set and the
+     * client owns the entity mirror (never in singleplayer or on a dedicated server), queues an
+     * empty {@code MEM1_FLAG_BEGIN_TICK_CLEAR} frame so stale links drop immediately.
+     */
+    boolean clearClientPassengerLinks(boolean publishClear) {
+        boolean wasPublished = this.clientPassengerLinksPublished;
+        this.clientPassengerLinksPublished = false;
+        if (this.clientMirrorPassengerLinks.length > PASSENGER_LINKS_INITIAL_LONGS) {
+            this.clientMirrorPassengerLinks = new long[PASSENGER_LINKS_INITIAL_LONGS];
+        } else {
+            java.util.Arrays.fill(this.clientMirrorPassengerLinks, 0L);
+        }
+        if (publishClear && wasPublished && canPublishRemoteClientMirrorClear()
+            && runtime.isInitialized() && !runtime.isShutdown()) {
+            byte[] clearBuf = new byte[MEM1_HEADER_BYTES];
+            putLe32(clearBuf, 0, MEM1_MAGIC);
+            putLe16(clearBuf, 4, MEM1_FLAG_BEGIN_TICK_CLEAR);
+            putLe16(clearBuf, 6, 0);
+            putLe32(clearBuf, 8, 0);
+            putLe32(clearBuf, 12, ++clientMirrorTick);
+            runtime.publishEntityMirrorBatch(clearBuf, 0, MEM1_HEADER_BYTES);
+        }
+        return wasPublished;
+    }
+
+    private boolean canPublishRemoteClientMirrorClear() {
+        if (runtime.isDedicatedServer() || this.server != null) {
+            return false;
+        }
+        Minecraft mc = this.client;
+        return mc == null || (!mc.isLocalServer() && !mc.hasSingleplayerServer());
+    }
+
+    private boolean isRemoteClientSession(Minecraft mc) {
+        return !runtime.isDedicatedServer()
+            && this.server == null
+            && mc != null
+            && !mc.isLocalServer()
+            && !mc.hasSingleplayerServer();
     }
 
     long entityTypeHash(EntityType<?> type) {
@@ -2785,7 +2853,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Player viewPlayer = resolveServerViewPlayer(allPlayers, view);
             publishEntityMirror(players, mirrorEntities, mirrorBatchBuf, tick, null, null, 0, viewPlayer, view);
             publishServerPlayerDetails(players, tick);
-            publishPassengerLinks(mirrorBatchBuf, tick);
+            publishPassengerLinks(mirrorEntities, false, mirrorBatchBuf, tick);
             if (runtime.isWorldReadActive()) {
                 serverEntityExtras.sync(mirrorEntities, this, runtime, tick);
             } else {
@@ -2859,8 +2927,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         playerOps.publishPlayerExt(players, mirrorBatchBuf, tick, 0, this.server);
     }
 
-    private void streamClientEntityMirror(Minecraft mc) {
-        if (mc == null || mc.level == null || mc.player == null) {
+    void streamClientEntityMirror(Minecraft mc) {
+        if (mc == null || mc.level == null || mc.player == null || !isRemoteClientSession(mc)) {
             return;
         }
         clientMirrorPlayers.clear();
@@ -2889,8 +2957,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         CrosshairSnapshot crosshair = this.localCrosshair;
         int tick = ++clientMirrorTick;
         try {
-            publishEntityMirror(clientMirrorPlayers, clientMirrorEntities, clientMirrorBatchBuf, tick, local,
-                fallbackMode, 0, local, this.localView);
+            boolean snapshotCleared = publishEntityMirror(clientMirrorPlayers, clientMirrorEntities,
+                clientMirrorBatchBuf, tick, local, fallbackMode, 0, local, this.localView);
             publishPlayerVitals(clientMirrorPlayers, clientMirrorBatchBuf, tick, local, fallbackMode, localJump, crosshair, 0);
             publishPlayerEffects(clientMirrorPlayers, clientMirrorBatchBuf, tick);
             if (clientMiningScratch == null) {
@@ -2898,6 +2966,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             publishPlayerMining(clientMirrorPlayers, clientMirrorBatchBuf, clientMiningScratch, tick);
             playerOps.publishPlayerExt(clientMirrorPlayers, clientMirrorBatchBuf, tick, 0, null);
+            if (publishPassengerLinks(clientMirrorEntities, true, clientMirrorBatchBuf, tick)) {
+                clientPassengerLinksPublished = true;
+            } else if (snapshotCleared) {
+                clientPassengerLinksPublished = false;
+            }
             if (runtime.isWorldReadActive()) {
                 clientEntityExtras.sync(clientMirrorEntities, this, runtime, tick);
             } else {
@@ -2961,7 +3034,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return null;
     }
 
-    private void publishEntityMirror(
+    private boolean publishEntityMirror(
         List<? extends Player> players,
         ArrayList<Entity> entities,
         byte[] buf,
@@ -3062,6 +3135,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             cursor += ec;
             first = false;
         } while (pCursor < pCount || cursor < totalEntities);
+        return !first;
     }
 
     private void encodeEntityMirrorRecord(
@@ -3580,6 +3654,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             this.transientAliasFullWarned = false;
         }
         this.clientEntityExtras.resetLocal();
+        this.clearClientPassengerLinks(false);
         this.releaseClientPlayerInvMeta();
         this.releaseClientMenuSlotMeta();
         this.lastClientWorldInfoSet = false;
@@ -3595,6 +3670,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         this.remoteSaveTickCounter = 0;
         this.clientMirrorPlayers.clear();
         this.clientMirrorEntities.clear();
+        this.clearClientPassengerLinks(false);
         this.lastTagsClientLevel = null;
         this.lastToolsClientLevel = null;
         this.clientPlayerOverflow.reset();
@@ -7702,6 +7778,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         menuItemDetails.resetLocal();
         serverEntityExtras.resetLocal();
         clientEntityExtras.resetLocal();
+        clearClientPassengerLinks(false);
         releaseAllServerPlayerInvMeta();
         releaseClientPlayerInvMeta();
         releaseClientMenuSlotMeta();
@@ -8961,6 +9038,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             } else {
                 ad.clientItemDetails.onInactive(ad.runtime);
                 ad.clientEntityExtras.onInactive(ad.runtime);
+                ad.clearClientPassengerLinks(true);
             }
             if (mc.level != null && ad.runtime.isWorldReadActive()) {
                 Player local = asPlayer(mc.player);
@@ -8970,6 +9048,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.clientSenses.clear();
             }
         } else {
+            if (ad.clientPassengerLinksPublished) {
+                ad.clearClientPassengerLinks(true);
+            }
             ad.releaseClientPlayerInvMeta();
         }
         if (ad.clientMenuMetaOwner != null && openClientMenu(mc) != ad.clientMenuMetaOwner) {
@@ -13024,6 +13105,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.clientPlayerOverflow.reset();
             ad.clientItemDetails.resetLocal();
             ad.clientEntityExtras.resetLocal();
+            boolean hadClientPassengers = ad.clearClientPassengerLinks(false);
             ad.releaseClientPlayerInvMeta();
             ad.releaseClientMenuSlotMeta();
             ad.menuItemDetails.onClosedOrInactive(ad.runtime);
@@ -13035,6 +13117,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (ad.isClientChunkOwner()
                 && (prev != null
                     || hadClientMeta
+                    || hadClientPassengers
                     || ad.chunkIngestQueue.emittedColumnCount() > 0
                     || ad.chunkIngestQueue.pendingUnloadCount() > 0)) {
                 if (ad.styledText != null) {
@@ -13075,6 +13158,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             ad.resetClientWorldMetaLocal();
             if (ad.isClientChunkOwner()) {
+                ad.clearClientPassengerLinks(true);
                 ad.clientEntityExtras.requestResync();
                 ad.runtime.clearBlockChangeMirror();
                 ad.runtime.clearWorldMetaMirror();
@@ -13083,6 +13167,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.chunkIngestQueue.unloadAllTracked();
                 ad.drainChunkUnloadsOnly();
             } else {
+                ad.clearClientPassengerLinks(false);
                 ad.resetClientBlockAcksAndPublish(newLevel);
             }
         }

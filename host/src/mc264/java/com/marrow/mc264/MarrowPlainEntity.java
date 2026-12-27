@@ -396,7 +396,20 @@ public final class MarrowPlainEntity extends Entity implements MarrowSeatedEntit
 
     @Override
     public int seatOccupantId(int seat) {
-        return (seat < 0 || seat >= seats.size()) ? EMPTY_SEAT : seatOccupants[seat];
+        if (seat < 0 || seat >= seats.size()) {
+            return EMPTY_SEAT;
+        }
+        if (level().isClientSide()) {
+            List<Entity> passengers = getPassengers();
+            for (int i = 0; i < passengers.size(); i++) {
+                Entity p = passengers.get(i);
+                if (p != null && !p.isRemoved() && seatIndexOf(p) == seat) {
+                    return p.getId();
+                }
+            }
+            return EMPTY_SEAT;
+        }
+        return seatOccupants[seat];
     }
 
     @Override
