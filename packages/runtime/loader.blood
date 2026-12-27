@@ -12235,6 +12235,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_TITLE_STATE {
         return rt_dispatch_ui_title_state(bh, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_CLIENT_MESSAGE_KEY {
+        return rt_dispatch_ui_client_message_key(bh, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_SPRITE_REQUIRE {
         return rt_dispatch_ui_sprite_require(uh, bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }

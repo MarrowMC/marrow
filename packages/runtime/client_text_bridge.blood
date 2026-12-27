@@ -19,6 +19,8 @@ pub const HQ_HIDE_SIDEBAR_CHARS: u32 = 49u32
 pub const HQ_DELTA_TRACKER: u32 = 50u32
 /// `HostQueryCodec.OP_TITLE_STATE = 54`.
 pub const HQ_TITLE_STATE: u32 = 54u32
+/// `HostQueryCodec.OP_CLIENT_MESSAGE_KEY = 55`.
+pub const HQ_CLIENT_MESSAGE_KEY: u32 = 55u32
 
 /// Dispatches `OP_UI_CLIENT_TEXT` and `OP_UI_SCOREBOARD` directly from `svc_dispatch_with_handles_aux_raw`.
 priv fn rt_dispatch_ui_client_text(
@@ -409,4 +411,59 @@ priv fn rt_dispatch_ui_title_state(bh: u64, in_len: u32, out_ptr: u64, out_cap: 
         }
     }
     svc_reply_bytes(out_ptr, out_cap, resp[0u64..1u64])
+}
+
+/// Dispatches `OP_UI_CLIENT_MESSAGE_KEY` directly from `svc_dispatch_with_handles_aux_raw`.
+priv fn rt_dispatch_ui_client_message_key(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let (denied, live): (bool, bool) = rt_mex_client_state(bh)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    if in_len.to_u64() != marrow.CLIENT_MESSAGE_KEY_REQ_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let hdr: u64 = marrow.CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES
+    if out_cap.to_u64() < hdr { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 8] = [0u8; 8]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let seq: u64 = wire.get_u64_le(req, 0u64)
+    let resp: [u8; 260] = [0u8; 260]
+    if seq == 0u64 {
+        wire.put_i32_le(mut resp, 0u64, -1i32)
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..hdr])
+    }
+    let fit: u64 = out_cap.to_u64() - hdr
+    let want: u64 = if fit < marrow.CLIENT_MESSAGE_KEY_MAX_BYTES { fit } else { marrow.CLIENT_MESSAGE_KEY_MAX_BYTES }
+    if live {
+        let rc: i64 = sys.SysC.msys_host_query_call(HQ_CLIENT_MESSAGE_KEY, req, mut resp[0u64..(hdr + want)])
+        if rc >= hdr.to_i64() && rc <= (hdr + want).to_i64() {
+            let total_i: i32 = wire.get_i32_le(resp, 0u64)
+            let rlen: u64 = rc.to_u64()
+            let plen: u64 = rlen - hdr
+            if total_i >= 0i32 && total_i.to_u64() <= marrow.CLIENT_MESSAGE_KEY_MAX_BYTES
+                && plen <= total_i.to_u64()
+                && (plen == 0u64 || std.bytes.is_valid_utf8(resp[hdr..rlen]))
+            {
+                return svc_reply_bytes(out_ptr, out_cap, resp[0u64..rlen])
+            }
+        }
+        wire.put_i32_le(mut resp, 0u64, -1i32)
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..hdr])
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let (total, copied): (i64, u64) = marrow.sim_client_message_key_locked(b_sl[0u64].sim, seq, mut resp[hdr..(hdr + want)])
+    rt_box_put<HostBridge>(bh, move b_bx)
+    if total < 0i64 {
+        wire.put_i32_le(mut resp, 0u64, -1i32)
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..hdr])
+    }
+    wire.put_i32_le(mut resp, 0u64, total.to_i32())
+    svc_reply_bytes(out_ptr, out_cap, resp[0u64..(hdr + copied)])
 }

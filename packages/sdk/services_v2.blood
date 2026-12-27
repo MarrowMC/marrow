@@ -1528,6 +1528,28 @@ pub shareable service Ui {
     /// truncated message. The queue holds up to `CLIENT_MESSAGE_RING_CAP` messages and is cleared on
     /// disconnect; a gap in `seq` means older or dropped messages were missed.
     fn client_message_next(after_seq: u64, mut text: [u8]) -> Option<ClientMessage>
+    /// Copies the root translation key (`TranslatableContents.getKey()`, for example
+    /// `"commands.teleport.success.entity.single"` or `"death.attack.player"`) of the retained
+    /// displayed client message `seq` (from `client_message_next`, across chat, system, action bar,
+    /// title, and subtitle messages) into `out`.
+    ///
+    /// Keys are retained for the same `CLIENT_MESSAGE_RING_CAP` (`256`) window as
+    /// `client_message_next`, clamped on a UTF-8 code-point boundary to
+    /// `CLIENT_MESSAGE_KEY_MAX_BYTES` (`256`), and cleared on disconnect, close, and shutdown.
+    ///
+    /// Returns:
+    /// - `-1` when `seq == 0`, unknown, evicted, off-thread, unavailable, or denied.
+    /// - `0` when `seq` is retained and its root component is not translatable (for example
+    ///   literal text, even if a sibling is translatable) or its key is empty.
+    /// - The full retained UTF-8 byte length (`1..=CLIENT_MESSAGE_KEY_MAX_BYTES`) otherwise.
+    ///   Writes up to `out.len()` bytes without splitting a UTF-8 code point and zeros any trailing
+    ///   gap up to `min(ret, out.len())`. A return value greater than `out.len()` indicates
+    ///   truncation; pass an empty `out` to probe the length, or a `256`-byte buffer to fit any
+    ///   retained key.
+    ///
+    /// Client-only and read-only. Denied on `.Server` hooks and dedicated servers with
+    /// `SVC_ERR_DENIED` (returning `-1` to the caller).
+    fn client_message_key(seq: u64, mut out: [u8]) -> i64
     /// Hides the displayed chat or system message `seq` (from `client_message_next`) from vanilla's
     /// chat box on this client by narrowing `ChatComponent`'s visible-message filter, and returns
     /// `true` if it was in the chat box and is now hidden. Other mods still read it through

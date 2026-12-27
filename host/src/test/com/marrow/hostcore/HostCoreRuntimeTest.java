@@ -17655,6 +17655,10 @@ public final class HostCoreRuntimeTest {
         checkEq(54, HostQueryCodec.OP_TITLE_STATE, "i1280: HostQueryCodec.OP_TITLE_STATE == 54");
         checkEq(0, HostQueryCodec.TITLE_STATE_REQ_BYTES, "i1280: req == 0");
         checkEq(16, HostQueryCodec.TITLE_STATE_REPLY_BYTES, "i1280: reply == 16");
+        checkEq(55, HostQueryCodec.OP_CLIENT_MESSAGE_KEY, "i1395: HostQueryCodec.OP_CLIENT_MESSAGE_KEY == 55");
+        checkEq(8, HostQueryCodec.CLIENT_MESSAGE_KEY_REQ_BYTES, "i1395: req == 8");
+        checkEq(4, HostQueryCodec.CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES, "i1395: hdr == 4");
+        checkEq(256, HostQueryCodec.CLIENT_MESSAGE_KEY_MAX_BYTES, "i1395: max == 256");
         checkEq(11, ScreenMetaCodec.ACT_CLIENT_SESSION, "i1185: ScreenMetaCodec.ACT_CLIENT_SESSION == 11");
         checkEq(45, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_WEATHER_STATE, "i1171: SYNC_OP_COPPER_GOLEM_WEATHER_STATE == 45");
         checkEq(46, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_IS_WAXED, "i1171: SYNC_OP_COPPER_GOLEM_IS_WAXED == 46");
@@ -18315,7 +18319,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-818.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x497E6C4F0BA8B9DAL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1367: prior 818-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 194, "i1367: at least 194 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-819.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x895FF8E01328F567L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1395: prior 819-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 195, "i1395: at least 195 compatible ABI v4 hashes");
         checkEq(529, CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION, "i1376: SYNC_OP_ENTITY_NAVIGATION == 529");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION), "i1376: 529 in range");
         checkEq(900, ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK, "i1373: SYNC_OP_PLAYER_SET_MOVEMENT_CHECK == 900");

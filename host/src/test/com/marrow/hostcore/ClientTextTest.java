@@ -308,6 +308,10 @@ public final class ClientTextTest {
         }
         check(ctCalls.contains("com/marrow/mc264/Mc264HudPhases.readTitleState"),
             "Mc264ClientText routes OP_TITLE_STATE to Mc264HudPhases.readTitleState");
+        check(ctCalls.contains("net/minecraft/network/chat/Component.getContents"),
+            "Mc264ClientText inspects Component.getContents directly");
+        check(ctCalls.contains("net/minecraft/network/chat/contents/TranslatableContents.getKey"),
+            "Mc264ClientText reads TranslatableContents.getKey directly");
 
         // Mc264TooltipBridge.resolve must guard against active native dispatch so upcalls never poison nameCache.
         Path tbClass = dir.resolve("Mc264TooltipBridge.class");
@@ -573,6 +577,10 @@ public final class ClientTextTest {
         check(HostQueryCodec.OP_TITLE_STATE == 54, "OP_TITLE_STATE == 54");
         check(HostQueryCodec.TITLE_STATE_REQ_BYTES == 0, "TITLE_STATE_REQ_BYTES == 0");
         check(HostQueryCodec.TITLE_STATE_REPLY_BYTES == 16, "TITLE_STATE_REPLY_BYTES == 16");
+        check(HostQueryCodec.OP_CLIENT_MESSAGE_KEY == 55, "OP_CLIENT_MESSAGE_KEY == 55");
+        check(HostQueryCodec.CLIENT_MESSAGE_KEY_REQ_BYTES == 8, "CLIENT_MESSAGE_KEY_REQ_BYTES == 8");
+        check(HostQueryCodec.CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES == 4, "CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES == 4");
+        check(HostQueryCodec.CLIENT_MESSAGE_KEY_MAX_BYTES == 256, "CLIENT_MESSAGE_KEY_MAX_BYTES == 256");
         check(HostQueryCodec.HIDE_SIDEBAR_CHARS_REQ_BYTES == 12, "HIDE_SIDEBAR_CHARS_REQ_BYTES == 12");
         check(HostQueryCodec.PLAYER_SKIN_REQ_BYTES == 16, "PLAYER_SKIN_REQ_BYTES == 16");
         check(HostQueryCodec.PLAYER_SKIN_REPLY_BYTES == 16_385, "PLAYER_SKIN_REPLY_BYTES == 16385");

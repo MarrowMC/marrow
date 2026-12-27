@@ -4247,6 +4247,19 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         wire.put_u32_le(mut req, 0u64, mask)
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_HUD_SUPPRESS, req)
     }
+    fn client_message_key(seq: u64, mut out: [u8]) -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) || seq == 0u64 {
+            return -1i64
+        }
+        let want: u64 = if out.len() < CLIENT_MESSAGE_KEY_MAX_BYTES { out.len() } else { CLIENT_MESSAGE_KEY_MAX_BYTES }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, seq)
+        let resp: [u8; 260] = [0u8; 260]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_CLIENT_MESSAGE_KEY, req, mut resp[0u64..(CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES + want)]) else {
+            return -1i64
+        }
+        bmod_decode_client_message_key(resp[0u64..n], mut out)
+    }
     fn hide_client_message(seq: u64) -> bool {
         let req: [u8; 8] = [0u8; 8]
         wire.put_u64_le(mut req, 0u64, seq)

@@ -9312,6 +9312,27 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn client_message_key(seq: u64, mut out: [u8]) -> i64 {
+        if seq == 0u64 { return -1i64 }
+        let want: u64 = if out.len() < CLIENT_MESSAGE_KEY_MAX_BYTES { out.len() } else { CLIENT_MESSAGE_KEY_MAX_BYTES }
+        let (total, copied, data): (i64, u64, [u8; 256]) = std.sync.Shared.with_mutex<SimState, (i64, u64, [u8; 256])>(s, |mut st: SimState| -> (i64, u64, [u8; 256]) {
+            let tmp: [u8; 256] = [0u8; 256]
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return (-1i64, 0u64, tmp)
+            }
+            let (t, c): (i64, u64) = sim_client_message_key_locked(st, seq, mut tmp[0u64..want])
+            (t, c, tmp)
+        })
+        if total < 0i64 { return -1i64 }
+        let _n: u64 = copy_bytes_into(data[0u64..copied], mut out)
+        let want_copy: u64 = if total.to_u64() < want { total.to_u64() } else { want }
+        let z: u64 = copied
+        while z < want_copy {
+            out[z] = 0u8
+            z += 1u64
+        }
+        total
+    }
     fn hide_client_message(seq: u64) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64 && sim_hide_client_message_locked(mut st, seq)
@@ -13817,6 +13838,38 @@ pub fn sim_push_client_message(
     let copy: str = text.clone()
     std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
         sim_push_client_message_locked(mut st, kind, sender_hi, sender_lo, copy)
+    })
+}
+
+/// Appends a simulated displayed client message with a root translation `key` (empty for literal
+/// text; clamped on a UTF-8 boundary to `CLIENT_MESSAGE_KEY_MAX_BYTES`) and returns its assigned
+/// 1-based `seq` (or `0` when `kind` is not a valid `MSG_KIND_*`).
+pub fn sim_push_client_message_with_key(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    kind: u8,
+    sender_hi: u64,
+    sender_lo: u64,
+    text: str,
+    key: str,
+) -> u64 {
+    let copy_t: str = text.clone()
+    let copy_k: str = key.clone()
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        sim_push_client_message_with_key_locked(mut st, kind, sender_hi, sender_lo, copy_t, copy_k)
+    })
+}
+
+/// Sets the simulated root translation `key` for an already-retained client message `seq`
+/// (empty for literal text; clamped on a UTF-8 boundary to `CLIENT_MESSAGE_KEY_MAX_BYTES`).
+/// Returns `false` when `seq == 0` or is no longer retained.
+pub fn sim_set_client_message_key(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    seq: u64,
+    key: str,
+) -> bool {
+    let copy_k: str = key.clone()
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_set_client_message_key_locked(mut st, seq, copy_k)
     })
 }
 

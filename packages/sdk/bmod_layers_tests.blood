@@ -1237,6 +1237,32 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !std.bytes.eq(in_bytes, miss_p))
             mock_finish(lm, 1u64)
         },
+        0x0595u32 => {
+            if in_bytes.len() != CLIENT_MESSAGE_KEY_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let seq: u64 = wire.get_u64_le(in_bytes, 0u64)
+            if seq == 14u64 { return abi_vtable.SVC_ERR_DENIED }
+            if seq == 10u64 {
+                let k: [u8] = "commands.seed.success"
+                wire.put_i32_le(mut out, 0u64, k.len().to_i32())
+                let n: u64 = utf8_truncate_len(k, out.len() - 4u64)
+                let _ = copy_bytes_into(k[0u64..n], mut out[4u64..(4u64 + n)])
+                return mock_finish(lm, 4u64 + n)
+            }
+            if seq == 11u64 {
+                let k: [u8] = "k.é☃"
+                wire.put_i32_le(mut out, 0u64, k.len().to_i32())
+                let n: u64 = utf8_truncate_len(k, out.len() - 4u64)
+                let _ = copy_bytes_into(k[0u64..n], mut out[4u64..(4u64 + n)])
+                return mock_finish(lm, 4u64 + n)
+            }
+            if seq == 12u64 {
+                wire.put_i32_le(mut out, 0u64, 0i32)
+                return mock_finish(lm, 4u64)
+            }
+            wire.put_i32_le(mut out, 0u64, -1i32)
+            mock_finish(lm, 4u64)
+        },
         0x0590u32 => {
             if in_bytes.len() != UI_CROSSHAIR_OFFSET_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -9308,6 +9334,47 @@ test "issue_1280_bmod_ui_title_state_wire_and_gates" {
     }
 }
 
+test "issue_1395_bmod_ui_client_message_key_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_ui: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let buf: [u8; 64] = [0xEEu8; 64]
+    let empty: [u8; 0] = []
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx_ui) } {
+            let b0: u64 = mock_call_count(s)
+            assert Ui.client_message_key(0u64, mut buf) == -1i64
+            assert mock_call_count(s) == b0
+
+            assert Ui.client_message_key(10u64, mut buf) == 21i64
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_CLIENT_MESSAGE_KEY)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 8u64 && wire.get_u64_le(req.view_of(), 0u64) == 10u64
+            assert std.bytes.eq(buf[0u64..21u64], "commands.seed.success")
+
+            assert Ui.client_message_key(10u64, mut empty) == 21i64
+
+            let sm: [u8; 3] = [0xEEu8; 3]
+            assert Ui.client_message_key(11u64, mut sm) == 7i64
+            assert sm[0u64] == 0x6Bu8 && sm[1u64] == 0x2Eu8 && sm[2u64] == 0u8
+
+            assert Ui.client_message_key(12u64, mut buf) == 0i64
+            assert Ui.client_message_key(13u64, mut buf) == -1i64
+            assert Ui.client_message_key(14u64, mut buf) == -1i64
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_UI_CLIENT_MESSAGE_KEY && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert Ui.client_message_key(10u64, mut buf) == -1i64 }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert Ui.client_message_key(10u64, mut buf) == -1i64 }
+        assert mock_call_count(s) == before_no
+    }
+}
 test "issue_1250_bmod_ui_set_crosshair_offset_wire_and_gates" {
     let s = mock_invoker_new()
     defer std.sync.Shared.release_mutex(move s)

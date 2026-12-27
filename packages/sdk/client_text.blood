@@ -39,6 +39,12 @@ pub const CLIENT_TEXT_MAX_BYTES: u64 = 65532u64
 pub const TEXT_RUN_HDR_BYTES: u64 = 12u64
 /// Maximum `Ui.hide_sidebar_chars` ranges queued in one frame across all mods.
 pub const SIDEBAR_HIDDEN_RANGES_MAX: u64 = 64u64
+/// `Ui.client_message_key` request byte size: `seq: u64` little-endian.
+pub const CLIENT_MESSAGE_KEY_REQ_BYTES: u64 = 8u64
+/// `Ui.client_message_key` reply header byte size: `total_or_neg1: i32` little-endian.
+pub const CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES: u64 = 4u64
+/// Maximum retained UTF-8 byte length of a root translation key returned by `Ui.client_message_key`.
+pub const CLIENT_MESSAGE_KEY_MAX_BYTES: u64 = 256u64
 
 /// Returns `true` when `first..=last` is an ordered range of Unicode scalar values
 /// (`<= 0x10_FFFF`, not overlapping UTF-16 surrogates `0xD800..=0xDFFF`).
@@ -323,4 +329,30 @@ priv fn sim_client_text_host_read(s: std.sync.Shared<std.sync.Mutex<SimState>>, 
     })
     let _c: u64 = copy_bytes_into(data.view_of(), mut out)
     total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bmod_decode_client_message_key(resp: [u8], mut out: [u8]) -> i64 {
+    if resp.len() < CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES {
+        return -1i64
+    }
+    let total_i: i32 = wire.get_i32_le(resp, 0u64)
+    if total_i < 0i32 || total_i.to_u64() > CLIENT_MESSAGE_KEY_MAX_BYTES {
+        return -1i64
+    }
+    let total: u64 = total_i.to_u64()
+    let payload: [u8] = resp[CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES..resp.len()]
+    if payload.len() > out.len() || payload.len() > total {
+        return -1i64
+    }
+    let cap: u64 = if out.len() < CLIENT_MESSAGE_KEY_MAX_BYTES { out.len() } else { CLIENT_MESSAGE_KEY_MAX_BYTES }
+    let want_copy: u64 = if total < cap { total } else { cap }
+    let copied: u64 = utf8_truncate_len(payload, want_copy)
+    let _n: u64 = copy_bytes_into(payload[0u64..copied], mut out)
+    let z: u64 = copied
+    while z < want_copy {
+        out[z] = 0u8
+        z += 1u64
+    }
+    total.to_i64()
 }

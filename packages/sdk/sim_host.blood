@@ -2443,6 +2443,8 @@ pub struct SimClientMessage {
     pub meta: ClientMessage
     /// Plain UTF-8 message bytes (at most `CLIENT_MESSAGE_MAX_BYTES`).
     pub text: Vec<u8>
+    /// Root UTF-8 translation key bytes (at most `CLIENT_MESSAGE_KEY_MAX_BYTES`; empty for literal text).
+    pub key: Vec<u8>
 }
 
 /// One simulated boss bar slot stored in `SimHudState`.
@@ -3520,12 +3522,27 @@ pub fn sim_push_client_message_locked(
     sender_lo: u64,
     text: str,
 ) -> u64 {
+    sim_push_client_message_with_key_locked(mut st, kind, sender_hi, sender_lo, text, "")
+}
+
+/// Appends one simulated displayed client message with an optional root translation `key`
+/// (empty for literal text; clamped on a UTF-8 boundary to `CLIENT_MESSAGE_KEY_MAX_BYTES`)
+/// to `st.hud`, returning its assigned `seq` (or `0` when `kind` is invalid).
+pub fn sim_push_client_message_with_key_locked(
+    mut st: SimState,
+    kind: u8,
+    sender_hi: u64,
+    sender_lo: u64,
+    text: str,
+    key: str,
+) -> u64 {
     if !msg_kind_valid(kind) {
         return 0u64
     }
     let seq: u64 = st.hud.next_msg_seq
     st.hud.next_msg_seq = seq + 1u64
     let bytes: Vec<u8> = sim_copy_utf8_clamped(text, CLIENT_MESSAGE_MAX_BYTES)
+    let key_bytes: Vec<u8> = sim_copy_utf8_clamped(key, CLIENT_MESSAGE_KEY_MAX_BYTES.to_u32())
     let sh: u64 = if kind == MSG_KIND_CHAT { sender_hi } else { 0u64 }
     let sl: u64 = if kind == MSG_KIND_CHAT { sender_lo } else { 0u64 }
     let entry: SimClientMessage = SimClientMessage {
@@ -3537,6 +3554,7 @@ pub fn sim_push_client_message_locked(
             text_len: bytes.len().to_u32()
         }
         text: move bytes
+        key: move key_bytes
     }
     let cap: u64 = CLIENT_MESSAGE_RING_CAP.to_u64()
     if st.hud.messages.len() < cap && st.hud.msg_len == st.hud.messages.len() && st.hud.msg_head == 0u64 {
@@ -3565,6 +3583,54 @@ pub fn sim_push_client_message_locked(
         st.hud.msg_head = (slot + 1u64) % cap
     }
     seq
+}
+
+/// Sets the simulated root translation `key` on an already-retained client message `seq`.
+/// Returns `false` when `seq == 0` or is no longer retained.
+pub fn sim_set_client_message_key_locked(mut st: SimState, seq: u64, key: str) -> bool {
+    if seq == 0u64 || st.hud.msg_len == 0u64 {
+        return false
+    }
+    let cap: u64 = st.hud.messages.len()
+    let i: u64 = 0u64
+    while i < st.hud.msg_len {
+        let idx: u64 = (st.hud.msg_head + i) % cap
+        if st.hud.messages[idx].meta.seq == seq {
+            st.hud.messages[idx].key = sim_copy_utf8_clamped(key, CLIENT_MESSAGE_KEY_MAX_BYTES.to_u32())
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Reads the simulated root translation key for `seq` into `out` without splitting a UTF-8 code point.
+/// Returns `(total, copied)` where `total` is `-1` when `seq == 0` or not retained, `0` for literal text,
+/// or the full retained UTF-8 byte length otherwise.
+@budget(max_heap_allocs: 0)
+pub fn sim_client_message_key_locked(st: SimState, seq: u64, mut out: [u8]) -> (i64, u64) {
+    if seq == 0u64 || st.hud.msg_len == 0u64 {
+        return (-1i64, 0u64)
+    }
+    let cap: u64 = st.hud.messages.len()
+    let i: u64 = 0u64
+    while i < st.hud.msg_len {
+        let idx: u64 = (st.hud.msg_head + i) % cap
+        if st.hud.messages[idx].meta.seq == seq {
+            let src: [u8] = st.hud.messages[idx].key.view_of()
+            let total: u64 = src.len()
+            let limit: u64 = if out.len() < CLIENT_MESSAGE_KEY_MAX_BYTES { out.len() } else { CLIENT_MESSAGE_KEY_MAX_BYTES }
+            let copied: u64 = utf8_truncate_len(src, limit)
+            let j: u64 = 0u64
+            while j < copied {
+                out[j] = src[j]
+                j += 1u64
+            }
+            return (total.to_i64(), copied)
+        }
+        i += 1u64
+    }
+    (-1i64, 0u64)
 }
 
 /// Returns the backing slot index in `st.hud.messages` of the first entry with `seq > after_seq`.

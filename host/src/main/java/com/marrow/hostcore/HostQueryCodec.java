@@ -151,6 +151,15 @@ public final class HostQueryCodec {
     public static final int OP_TOOLTIP_HIDE_COMPONENT = 53;
     /** Client: read the active vanilla {@code Hud} title timing (0-byte req, 16-byte 4x u32 LE resp or {@link #ERR_NOT_FOUND}). */
     public static final int OP_TITLE_STATE = 54;
+    /** Client: read the root {@code TranslatableContents} key of a retained displayed message (8-byte u64 seq req, 4-byte u32 total header + UTF-8 bytes or {@link #ERR_NOT_FOUND}). */
+    public static final int OP_CLIENT_MESSAGE_KEY = 55;
+
+    /** Request byte size for {@link #OP_CLIENT_MESSAGE_KEY}: one little-endian {@code u64} message {@code seq}. */
+    public static final int CLIENT_MESSAGE_KEY_REQ_BYTES = 8;
+    /** Reply header byte size for {@link #OP_CLIENT_MESSAGE_KEY}: one little-endian {@code u32} full retained UTF-8 byte length. */
+    public static final int CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES = 4;
+    /** Maximum retained UTF-8 byte length of a root translation key for {@link #OP_CLIENT_MESSAGE_KEY}. */
+    public static final int CLIENT_MESSAGE_KEY_MAX_BYTES = 256;
 
     /** Request byte size for {@link #OP_TITLE_STATE} (empty). */
     public static final int TITLE_STATE_REQ_BYTES = 0;

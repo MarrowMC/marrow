@@ -241,6 +241,7 @@ public final class Mc264TooltipBridgeTest {
             runHiddenMessageChecks();
             runDeltaTrackerChecks(ct);
             runTitleStateChecks(ct);
+            runClientMessageKeyPureChecks();
             runHideSidebarCharsChecks();
             runScoreboardChecks(ct);
             runClientOptionChecks(ct);
@@ -486,6 +487,69 @@ public final class Mc264TooltipBridgeTest {
                 check(hasCase54, "title: Mc264ItemComponents.handle switches on OP_TITLE_STATE (54)");
             } catch (java.io.IOException ioe) {
                 throw new AssertionError("title: failed reading Mc264ItemComponents.class", ioe);
+            }
+        }
+
+        private static void runClientMessageKeyPureChecks() {
+            int op = HostQueryCodec.OP_CLIENT_MESSAGE_KEY;
+            checkEq(55, op, "msgkey: OP_CLIENT_MESSAGE_KEY == 55");
+            checkEq(8, HostQueryCodec.CLIENT_MESSAGE_KEY_REQ_BYTES, "msgkey: req == 8");
+            checkEq(4, HostQueryCodec.CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES, "msgkey: hdr == 4");
+            checkEq(256, HostQueryCodec.CLIENT_MESSAGE_KEY_MAX_BYTES, "msgkey: max == 256");
+
+            Mc264ClientText ct = new Mc264ClientText(null, null);
+            byte[] req = new byte[HostQueryCodec.CLIENT_MESSAGE_KEY_REQ_BYTES];
+            byte[] out = new byte[64];
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, null, out), "msgkey: reject null in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, req, null), "msgkey: reject null out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, new byte[7], out), "msgkey: reject 7B in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, new byte[9], out), "msgkey: reject 9B in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, req, new byte[3]), "msgkey: reject 3B out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, req, out), "msgkey: seq 0 -> ERR_NOT_FOUND");
+
+            checkEq(0, Mc264ClientText.extractRootTranslationKey(null).length, "msgkey: null component -> empty");
+            checkEq(0, Mc264ClientText.extractRootTranslationKey(Component.literal("hello")).length, "msgkey: literal -> empty");
+            checkEq(0, Mc264ClientText.extractRootTranslationKey(Component.empty()).length, "msgkey: empty -> empty");
+
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.readMessageKey(0L, out), "msgkey: read seq 0");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.readMessageKey(1L, out), "msgkey: read missing");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.readMessageKey(1L, null), "msgkey: read null out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.readMessageKey(1L, new byte[3]), "msgkey: read 3B out");
+
+            // Literal message returns 4-byte header with total == 0; evicted past MESSAGE_CAP (256) -> ERR_NOT_FOUND.
+            for (long seq = 1L; seq <= Mc264ClientText.MESSAGE_CAP + 1L; seq++) {
+                ct.retainMessage(seq, Component.literal("m" + seq), null);
+            }
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.readMessageKey(1L, out), "msgkey: seq 1 evicted");
+            checkEq(4L, ct.readMessageKey(2L, out), "msgkey: seq 2 literal -> 4B");
+            checkEq(0, Mc264ServerMenu.le32(out, 0), "msgkey: seq 2 total == 0");
+            checkEq(4L, ct.readMessageKey(257L, out), "msgkey: seq 257 literal -> 4B");
+            checkEq(0, Mc264ServerMenu.le32(out, 0), "msgkey: seq 257 total == 0");
+            ct.clearMessages();
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.readMessageKey(257L, out), "msgkey: cleared -> ERR_NOT_FOUND");
+
+            // Bytecode audit: Mc264ItemComponents.handle switches on OP_CLIENT_MESSAGE_KEY (55).
+            try (java.io.InputStream is = Mc264TooltipBridgeTest.class.getResourceAsStream("Mc264ItemComponents.class")) {
+                check(is != null, "msgkey: readable Mc264ItemComponents.class");
+                var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+                boolean hasCase55 = false;
+                for (var mm : cm.methods()) {
+                    if (!"handle".equals(mm.methodName().stringValue()) || mm.code().isEmpty()) continue;
+                    for (var ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.TableSwitchInstruction ts) {
+                            for (var c : ts.cases()) {
+                                if (c.caseValue() == op) hasCase55 = true;
+                            }
+                        } else if (ce instanceof java.lang.classfile.instruction.LookupSwitchInstruction ls) {
+                            for (var c : ls.cases()) {
+                                if (c.caseValue() == op) hasCase55 = true;
+                            }
+                        }
+                    }
+                }
+                check(hasCase55, "msgkey: Mc264ItemComponents.handle switches on OP_CLIENT_MESSAGE_KEY (55)");
+            } catch (java.io.IOException ioe) {
+                throw new AssertionError("msgkey: failed reading Mc264ItemComponents.class", ioe);
             }
         }
 
@@ -1132,6 +1196,10 @@ public final class Mc264TooltipBridgeTest {
             checkEq(HostQueryCodec.ERR_NOT_FOUND,
                 uninstalledCt.handle(HostQueryCodec.OP_TITLE_STATE, new byte[0], out),
                 "title: uninstalled adapter -> ERR_NOT_FOUND");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND,
+                uninstalledCt.handle(HostQueryCodec.OP_CLIENT_MESSAGE_KEY,
+                    ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(1L).array(), new byte[16]),
+                "msgkey: uninstalled adapter -> ERR_NOT_FOUND");
 
             // Unpatched Hud fails closed.
             Object unpatchedHud = alloc.invoke(unsafe, net.minecraft.client.gui.Hud.class);
@@ -1147,6 +1215,67 @@ public final class Mc264TooltipBridgeTest {
             }
         }
 
+
+        private static void runClientMessageKeyBootstrapChecks() {
+            Mc264ClientText ct = new Mc264ClientText(null, null);
+            String tpKey = "commands.teleport.success.entity.single";
+            ct.retainMessage(10L, Component.translatable(tpKey, "Alex", "Steve"), null);
+            ct.retainMessage(11L, Component.translatableWithFallback("advancements.story.root.title", "Minecraft"), null);
+            ct.retainMessage(12L, Component.literal("prefix ").append(Component.translatable("commands.help")), null);
+            ct.retainMessage(13L, Component.translatable("death.attack.player", "Alex", "Steve").append(Component.literal("!")), null);
+            // Multi-byte UTF-8 key: "k." (2B) + "\u00E9" (2B) + "\u2603" (3B) + "\uD83D\uDE00" (4B) = 11B.
+            String utfKey = "k.\u00E9\u2603\uD83D\uDE00";
+            ct.retainMessage(14L, Component.translatable(utfKey), null);
+            // > 256 B key with a 3-byte char straddling byte 256 (255 'a' + "\u2603" -> clamped to 255).
+            String longKey = "a".repeat(255) + "\u2603tail";
+            ct.retainMessage(15L, Component.translatable(longKey), null);
+            long hiSeq = (3L << 32) | 7L;
+            ct.retainMessage(hiSeq, Component.translatable("chat.type.text", "Alex", "hi"), null);
+            ct.retainMessage(16L, Component.translatable(""), null);
+
+            byte[] out = new byte[4 + HostQueryCodec.CLIENT_MESSAGE_KEY_MAX_BYTES];
+            long n10 = ct.readMessageKey(10L, out);
+            checkEq(4L + tpKey.length(), n10, "msgkey rt: tp len");
+            checkEq(tpKey.length(), Mc264ServerMenu.le32(out, 0), "msgkey rt: tp total");
+            checkEq(tpKey, new String(out, 4, (int) n10 - 4, StandardCharsets.UTF_8), "msgkey rt: tp key");
+
+            long n11 = ct.readMessageKey(11L, out);
+            checkEq("advancements.story.root.title", new String(out, 4, (int) n11 - 4, StandardCharsets.UTF_8), "msgkey rt: fallback key");
+
+            checkEq(4L, ct.readMessageKey(12L, out), "msgkey rt: literal root -> 4B");
+            checkEq(0, Mc264ServerMenu.le32(out, 0), "msgkey rt: literal root total 0");
+            long n13 = ct.readMessageKey(13L, out);
+            checkEq("death.attack.player", new String(out, 4, (int) n13 - 4, StandardCharsets.UTF_8), "msgkey rt: translatable root");
+
+            byte[] probe = new byte[4];
+            checkEq(4L, ct.readMessageKey(14L, probe), "msgkey rt: probe 4B");
+            checkEq(11, Mc264ServerMenu.le32(probe, 0), "msgkey rt: probe total 11");
+            int[][] caps = { { 3, 2 }, { 4, 4 }, { 5, 4 }, { 6, 4 }, { 7, 7 }, { 10, 7 }, { 11, 11 } };
+            for (int[] c : caps) {
+                byte[] small = new byte[4 + c[0]];
+                long nr = ct.readMessageKey(14L, small);
+                checkEq(4L + c[1], nr, "msgkey rt: utf8 cap " + c[0] + " -> " + c[1]);
+                checkEq(11, Mc264ServerMenu.le32(small, 0), "msgkey rt: utf8 total stays 11");
+            }
+
+            long n15 = ct.readMessageKey(15L, out);
+            checkEq(4L + 255L, n15, "msgkey rt: long key clamped 255");
+            checkEq(255, Mc264ServerMenu.le32(out, 0), "msgkey rt: long key total 255");
+            checkEq("a".repeat(255), new String(out, 4, 255, StandardCharsets.UTF_8), "msgkey rt: long key bytes");
+
+            long nHi = ct.readMessageKey(hiSeq, out);
+            checkEq("chat.type.text", new String(out, 4, (int) nHi - 4, StandardCharsets.UTF_8), "msgkey rt: 64-bit seq");
+
+            checkEq(4L, ct.readMessageKey(16L, out), "msgkey rt: empty translatable key -> 4B");
+            checkEq(0, Mc264ServerMenu.le32(out, 0), "msgkey rt: empty translatable key total 0");
+
+            if (net.minecraft.client.Minecraft.getInstance() == null) {
+                byte[] req = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(10L).array();
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_MESSAGE_KEY, req, out),
+                    "msgkey rt: null Minecraft -> ERR_NOT_FOUND");
+            }
+        }
+
         static int runAll() throws Exception {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
@@ -1159,6 +1288,7 @@ public final class Mc264TooltipBridgeTest {
 
             runScoreboardBoardChecks();
             runTitleStateBootstrapChecks();
+            runClientMessageKeyBootstrapChecks();
             // Issue #1186: verify authlib & SkinManager descriptors referenced by Mc264Hooks.patchLocalSkinAccess.
             ClassLoader cl = Mc264TooltipBridgeTest.class.getClassLoader();
             Class<?> prCls = Class.forName("com.mojang.authlib.services.ProfileResult", false, cl);

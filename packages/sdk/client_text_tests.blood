@@ -269,3 +269,96 @@ test "hide_sidebar_chars_validates_bounds_and_clears" {
         assert !Ui.hide_sidebar_chars(0xE001u32, 0xE001u32)
     }
 }
+
+test "issue_1395_ui_client_message_key_sim_host_parity" {
+    assert OP_UI_CLIENT_MESSAGE_KEY == 0x0595u32
+    assert CLIENT_MESSAGE_KEY_REQ_BYTES == 8u64
+    assert CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES == 4u64
+    assert CLIENT_MESSAGE_KEY_MAX_BYTES == 256u64
+
+    let s = sim_new()
+    defer sim_close(move s)
+
+    let s_sys: u64 = sim_push_client_message_with_key(s, MSG_KIND_SYSTEM, 0u64, 0u64, "Teleported Alex to Steve", "commands.teleport.success.entity.single")
+    let s_lit: u64 = sim_push_client_message(s, MSG_KIND_SYSTEM, 0u64, 0u64, "Teleported Alex to Steve")
+    let s_chat: u64 = sim_push_client_message_with_key(s, MSG_KIND_CHAT, 1u64, 2u64, "<Alex> hi", "chat.type.text")
+    let s_bar: u64 = sim_push_client_message_with_key(s, MSG_KIND_ACTIONBAR, 0u64, 0u64, "No sleep", "block.minecraft.bed.no_sleep")
+    let s_title: u64 = sim_push_client_message_with_key(s, MSG_KIND_TITLE, 0u64, 0u64, "Victory", "event.minecraft.raid.victory")
+    let s_sub: u64 = sim_push_client_message_with_key(s, MSG_KIND_SUBTITLE, 0u64, 0u64, "Sub", "mod.sub.key")
+    // Multi-byte UTF-8: "k." (2B) + U+00E9 (2B) + U+2603 (3B) = 7B.
+    let s_utf: u64 = sim_push_client_message_with_key(s, MSG_KIND_SYSTEM, 0u64, 0u64, "u", "k.é☃")
+    assert sim_push_client_message_with_key(s, MSG_KIND_COUNT, 0u64, 0u64, "bad", "k") == 0u64
+
+    let buf: [u8; 256] = [0xAAu8; 256]
+    let empty: [u8; 0] = []
+    provide { SimHost(s) } {
+        assert Ui.client_message_key(0u64, mut buf) == -1i64
+        assert Ui.client_message_key(9999u64, mut buf) == -1i64
+
+        assert Ui.client_message_key(s_sys, mut empty) == 39i64
+        assert Ui.client_message_key(s_sys, mut buf) == 39i64
+        assert std.bytes.eq(buf[0u64..39u64], "commands.teleport.success.entity.single")
+
+        assert Ui.client_message_key(s_lit, mut buf) == 0i64
+
+        assert Ui.client_message_key(s_chat, mut buf) == 14i64
+        assert std.bytes.eq(buf[0u64..14u64], "chat.type.text")
+        assert Ui.client_message_key(s_bar, mut buf) == 28i64
+        assert Ui.client_message_key(s_title, mut buf) == 28i64
+        assert Ui.client_message_key(s_sub, mut buf) == 11i64
+
+        // UTF-8 boundary-safe truncation zeros trailing gap up to min(total, out.len()) and returns full length.
+        let small: [u8; 3] = [0xEEu8; 3]
+        assert Ui.client_message_key(s_utf, mut small) == 7i64
+        assert small[0u64] == 0x6Bu8 && small[1u64] == 0x2Eu8 && small[2u64] == 0u8
+        let small6: [u8; 6] = [0xEEu8; 6]
+        assert Ui.client_message_key(s_utf, mut small6) == 7i64
+        assert std.bytes.eq(small6[0u64..4u64], "k.é")
+        assert small6[4u64] == 0u8 && small6[5u64] == 0u8
+        assert Ui.client_message_key(s_utf, mut buf) == 7i64
+        assert std.bytes.eq(buf[0u64..7u64], "k.é☃")
+    }
+
+    assert !sim_set_client_message_key(s, 0u64, "x")
+    assert !sim_set_client_message_key(s, 9999u64, "x")
+    assert sim_set_client_message_key(s, s_lit, "death.fell.accident.generic")
+    provide { SimHost(s) } {
+        assert Ui.client_message_key(s_lit, mut buf) == 27i64
+        assert std.bytes.eq(buf[0u64..27u64], "death.fell.accident.generic")
+    }
+
+    // > 256 B key is clamped on a UTF-8 boundary to <= 256 B (255 'a' + 3B U+2603 -> 255).
+    let s_long: u64 = sim_push_client_message_with_key(s, MSG_KIND_SYSTEM, 0u64, 0u64, "l", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa☃tail")
+    provide { SimHost(s) } {
+        assert Ui.client_message_key(s_long, mut buf) == 255i64
+    }
+
+    // Missing .Hud returns -1.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        assert Ui.client_message_key(s_sys, mut buf) == -1i64
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_UI
+    })
+
+    // Ring eviction past CLIENT_MESSAGE_RING_CAP drops s_sys's key.
+    let k: u32 = 0u32
+    while k < CLIENT_MESSAGE_RING_CAP {
+        let _ = sim_push_client_message(s, MSG_KIND_SYSTEM, 0u64, 0u64, "fill")
+        k += 1u32
+    }
+    let s_fresh: u64 = sim_push_client_message_with_key(s, MSG_KIND_SYSTEM, 0u64, 0u64, "f", "commands.seed.success")
+    provide { SimHost(s) } {
+        assert Ui.client_message_key(s_sys, mut buf) == -1i64
+        assert Ui.client_message_key(s_fresh, mut buf) == 21i64
+    }
+
+    // sim_clear_client_hud clears retained keys.
+    sim_clear_client_hud(s)
+    provide { SimHost(s) } {
+        assert Ui.client_message_key(s_fresh, mut buf) == -1i64
+    }
+}

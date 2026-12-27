@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -22,6 +23,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.FontDescription;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.TextColor;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.StringDecomposer;
 import net.minecraft.world.entity.Display;
@@ -45,7 +47,8 @@ import net.minecraft.world.scores.Scoreboard;
  * {@link HostQueryCodec#OP_PLAYER_SKIN} (op 48) for player skin pixels (see {@link Mc264PlayerSkins}),
  * {@link HostQueryCodec#OP_HIDE_SIDEBAR_CHARS} (op 49) for per-frame, per-slot sidebar character filtering,
  * {@link HostQueryCodec#OP_DELTA_TRACKER} (op 50) for the active GUI/HUD frame {@code DeltaTracker} snapshot, and
- * {@link HostQueryCodec#OP_TITLE_STATE} (op 54) for the active vanilla {@code Hud} title timing.
+ * {@link HostQueryCodec#OP_TITLE_STATE} (op 54) for the active vanilla {@code Hud} title timing, and
+ * {@link HostQueryCodec#OP_CLIENT_MESSAGE_KEY} (op 55) for a retained message's root translation key.
  */
 final class Mc264ClientText implements HostQueryCodec.Handler {
     /** Source IDs matching {@code packages/sdk/client_text.blood}. */
@@ -86,7 +89,7 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
      */
     record EncodedRuns(int totalBytes, byte[] bytes) {}
 
-    private record Message(long seq, Component text, GuiMessage chat, long order) {}
+    private record Message(long seq, Component text, byte[] keyUtf8, GuiMessage chat, long order) {}
 
     private final Mc264Adapter adapter;
     private final Mc264PlayerTab playerTab;
@@ -127,7 +130,28 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
                 hidden.removeIf(h -> !isInChatBox(h));
             }
         }
-        messages.addLast(new Message(seq, text, chat, order));
+        messages.addLast(new Message(seq, text, extractRootTranslationKey(text), chat, order));
+    }
+
+    /**
+     * Extracts the root {@link TranslatableContents#getKey()} as UTF-8 bytes clamped on a UTF-8
+     * code-point boundary to {@link HostQueryCodec#CLIENT_MESSAGE_KEY_MAX_BYTES}, or
+     * {@link #EMPTY_BYTES} when {@code text} is null or its root is not translatable.
+     */
+    static byte[] extractRootTranslationKey(Component text) {
+        if (text == null || !(text.getContents() instanceof TranslatableContents tc)) {
+            return EMPTY_BYTES;
+        }
+        String key = tc.getKey();
+        if (key == null || key.isEmpty()) {
+            return EMPTY_BYTES;
+        }
+        byte[] raw = key.getBytes(StandardCharsets.UTF_8);
+        if (raw.length <= HostQueryCodec.CLIENT_MESSAGE_KEY_MAX_BYTES) {
+            return raw;
+        }
+        int cut = utf8FloorBoundary(raw, HostQueryCodec.CLIENT_MESSAGE_KEY_MAX_BYTES);
+        return cut == 0 ? EMPTY_BYTES : Arrays.copyOf(raw, cut);
     }
 
     /** Retains the unflattened title and entry components matching the published sidebar snapshot. */
@@ -283,6 +307,30 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
     synchronized Component message(long seq) {
         Message m = retainedMessage(seq);
         return m != null ? m.text : null;
+    }
+
+    /**
+     * Writes {@code total: u32 LE} plus up to {@code out.length - 4} UTF-8-boundary-safe bytes of
+     * the retained root translation key for {@code seq}, or returns {@link HostQueryCodec#ERR_NOT_FOUND}
+     * when {@code seq == 0}, missing, or evicted.
+     */
+    synchronized long readMessageKey(long seq, byte[] out) {
+        int hdr = HostQueryCodec.CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES;
+        if (seq == 0L || out == null || out.length < hdr) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        Message m = retainedMessage(seq);
+        if (m == null) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        byte[] key = m.keyUtf8;
+        int maxCopy = Math.min(out.length - hdr, HostQueryCodec.CLIENT_MESSAGE_KEY_MAX_BYTES);
+        int n = utf8FloorBoundary(key, maxCopy);
+        PlayerOpsCodec.putLe32(out, 0, key.length);
+        if (n > 0) {
+            System.arraycopy(key, 0, out, hdr, n);
+        }
+        return (long) hdr + n;
     }
 
     private Message retainedMessage(long seq) {
@@ -517,6 +565,25 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             return Mc264HudPhases.readTitleState(mc.gui.hud, out)
                 ? HostQueryCodec.TITLE_STATE_REPLY_BYTES
                 : HostQueryCodec.ERR_NOT_FOUND;
+        }
+        if (op == HostQueryCodec.OP_CLIENT_MESSAGE_KEY) {
+            if (in == null || out == null
+                || in.length != HostQueryCodec.CLIENT_MESSAGE_KEY_REQ_BYTES
+                || out.length < HostQueryCodec.CLIENT_MESSAGE_KEY_REPLY_HDR_BYTES
+                || (adapter != null && (adapter.hostRuntime().isDedicatedServer()
+                    || Mc264Adapter.activeAdapter() != adapter))) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            long seq = Integer.toUnsignedLong(Mc264ServerMenu.le32(in, 0))
+                | ((long) Mc264ServerMenu.le32(in, 4) << 32);
+            if (seq == 0L) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || !mc.isSameThread()) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            return readMessageKey(seq, out);
         }
         if (op != HostQueryCodec.OP_CLIENT_TEXT
             || in == null || out == null
