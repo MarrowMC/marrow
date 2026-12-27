@@ -17828,7 +17828,7 @@ public final class HostCoreRuntimeTest {
         checkEq(426, ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS, "i1070: SYNC_OP_ENTITY_AGE_TICKS == 426");
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "i1070: SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES == 427");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1070: ENTITY_HIDDEN_MAX_PER_SLOT == 256");
-        check(!ClientVfxCodec.isClientSyncOp(439) && !ClientVfxCodec.isCommonSyncOp(439), "i1070: 439 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(441) && !ClientVfxCodec.isCommonSyncOp(441), "i1070: 441 unassigned");
         checkEq(177, HostCallCodec.HC_BLOCK_LID_SET, "i1095: HC_BLOCK_LID_SET == 177");
         checkEq(17, HostCallCodec.BLOCK_LID_SET_REQ_WIRE_BYTES, "i1095: BLOCK_LID_SET_REQ_WIRE_BYTES == 17");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LID_SET), "i1095: HC_BLOCK_LID_SET in range");
@@ -18190,7 +18190,7 @@ public final class HostCoreRuntimeTest {
         checkEq(425, ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS, "i1078: SYNC_OP_CLIENT_SOUND_EVENTS == 425");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 is client sync op");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 not common sync op");
-        check(!ClientVfxCodec.isClientSyncOp(439), "i1078: 439 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(441), "i1078: 441 unassigned");
         byte[] sndRec = new byte[ClientVfxCodec.CLIENT_SND_EVENT_BYTES];
         java.util.Arrays.fill(sndRec, (byte) 0x7F);
         long shieldHash = Xxh64.hash("minecraft:item.shield.break");
@@ -18785,7 +18785,7 @@ public final class HostCoreRuntimeTest {
         checkEq(20, ClientVfxCodec.BLOCK_SCENE_HOME_SYNC_BYTES, "i1436: BLOCK_SCENE_HOME_SYNC_BYTES == 20");
         checkEq(438, ClientVfxCodec.SYNC_OP_CLIENT_EXPLOSIONS, "i1493: SYNC_OP_CLIENT_EXPLOSIONS == 438");
         check(ClientVfxCodec.isClientSyncOp(438) && !ClientVfxCodec.isCommonSyncOp(438), "i1493: client-only 438");
-        check(!ClientVfxCodec.isClientSyncOp(439) && !ClientVfxCodec.isCommonSyncOp(439), "i1493: 439 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(441) && !ClientVfxCodec.isCommonSyncOp(441), "i1493: 441 unassigned");
         checkEq(4, ClientVfxCodec.FILTER_SCOPE_EXPLOSION, "i1493: FILTER_SCOPE_EXPLOSION == 4");
         checkEq(7, ClientVfxCodec.FILTER_SCOPE_MASK, "i1493: FILTER_SCOPE_MASK == 7");
         checkEq(64, ClientVfxCodec.CLIENT_EXPLOSION_RING_CAP, "i1493: ring cap 64");
@@ -19968,7 +19968,14 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-862.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x40A75CEFB8538F4DL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1448: prior 862-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 229, "i1448: at least 229 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-864.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xECEE3B0A4F5E264DL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1491: prior 864-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 230, "i1491: at least 230 compatible ABI v4 hashes");
+        checkEq(439, ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET, "i1491: SYNC_OP_ENTITY_TEXTURE_SET");
+        checkEq(440, ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET, "i1491: SYNC_OP_ENTITY_LAYERS_SET");
+        check(ClientVfxCodec.isClientSyncOp(439) && !ClientVfxCodec.isCommonSyncOp(439), "i1491: client-only tex");
+        check(ClientVfxCodec.isClientSyncOp(440) && !ClientVfxCodec.isCommonSyncOp(440), "i1491: client-only layers");
 
         final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_BLOCK_RANDOM_TICK;
         final long brtBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_BLOCK_RANDOM_TICK);

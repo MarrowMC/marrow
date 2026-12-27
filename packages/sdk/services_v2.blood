@@ -4101,6 +4101,43 @@ pub shareable service Gpu {
     /// `SVC_ERR_DENIED` on `.Server` hooks and dedicated servers; suppressed outside
     /// `SIM_CMD_LIVE`).
     fn entity_name_tag_set_hidden(entity: ai.EntityId, hidden: bool) -> bool
+    /// Draws a living `entity` with another base texture on this client for the calling mod slot.
+    /// Passing an empty `texture` (`""`) clears the calling slot's override.
+    ///
+    /// `texture` must be a strict lowercase ASCII `ns:path` ID (`<= ENTITY_TEXTURE_MAX_BYTES = 256`
+    /// bytes, no `..`, no empty or `.` segments, no control or NUL bytes). It resolves to
+    /// `ns:textures/<path>.png` (keeping an existing `textures/` prefix or `.png` suffix without
+    /// doubling) and applies to any entity rendered through `LivingEntityRenderer.getRenderType`
+    /// (mobs, non-marker armor stands, and third-person player bodies on this client only; marker
+    /// armor stands, first-person arms, and non-living `EntityRenderer` subclasses such as
+    /// `ArrowRenderer` are unaffected).
+    ///
+    /// Owned per `(slot, entity)` with last-writer-wins precedence across slots (clearing or
+    /// unloading the winning slot restores the previous slot's texture). Bounded to
+    /// `ENTITY_TEXTURE_MAX_PER_SLOT` (`512`) per slot and `ENTITY_TEXTURE_MAX_GLOBAL` (`2048`)
+    /// total; in-place updates and clears succeed at cap. Auto-cleared on entity removal, world
+    /// change, disconnect, pack swap, slot disable/reload/quarantine/trap/unload, client close, and
+    /// shutdown. Client-only (requires `.Render`; denied with `SVC_ERR_DENIED` on `.Server` hooks
+    /// and dedicated servers; suppressed outside `SIM_CMD_LIVE`).
+    fn entity_texture_set(entity: ai.EntityId, texture: str) -> bool
+    /// Draws up to `ENTITY_LAYERS_MAX` (`4`) extra texture layers over a living `entity` on its
+    /// own `LivingEntityRenderer` model in slice order (before vanilla render layers such as armor;
+    /// non-living `EntityRenderer` subclasses such as `ArrowRenderer` are not yet covered).
+    /// Passing an empty slice clears the calling slot's layers.
+    ///
+    /// Each `EntityLayer` takes a strict `ns:path` texture (resolved like `entity_texture_set`),
+    /// a multiplicative `tint_rgba` in `0xRRGGBBAA` order (`0xFFFF_FFFF` untinted; alpha `0` is
+    /// skipped; alpha `< 0xFF` uses `entityTranslucent`, otherwise `entityCutout`), and `glow: bool`
+    /// (emissive `RenderTypes.eyes` at fullbright `0x00F0_00F0` with no hurt overlay). Layers are
+    /// skipped when the entity is fully invisible to the local player, and drawn translucent when
+    /// invisible-but-visible-to-player (spectator/team).
+    ///
+    /// Owned per `(slot, entity)` with last-writer-wins precedence across slots (keeping overdraw
+    /// bounded to 4 layers per entity; clearing or unloading restores the previous slot's layers).
+    /// Bounded to `ENTITY_LAYERS_MAX_PER_SLOT` (`512`) per slot and `ENTITY_LAYERS_MAX_GLOBAL`
+    /// (`2048`) total, with the same lifecycle cleanup and client-only `.Render` gating as
+    /// `entity_texture_set`.
+    fn entity_layers_set(entity: ai.EntityId, layers: [EntityLayer]) -> bool
     /// Sets or clears client-side per-position `0xRRGGBBAA` block-tint overrides on a single model
     /// quad `tint_index` (`0..=BLOCK_TINT_LAYER_MAX`, replacing that layer's default `MBTN`/`MBTP`
     /// color while leaving other layers untouched), or across all quads when

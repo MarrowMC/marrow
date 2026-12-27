@@ -10699,6 +10699,8 @@ public final class Mc264HooksTest {
                     "dedicated server hook must not target Mc264CameraOps: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.ENTITY_GLOW.equals(h.targetOwner()),
                     "dedicated server hook must not target Mc264EntityGlow: " + internal + "." + h.methodName());
+                check(!Mc264Hooks.ENTITY_TEXTURES.equals(h.targetOwner()),
+                    "dedicated server hook must not target Mc264EntityTextures: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.ITEM_TOOLTIPS.equals(h.targetOwner()),
                     "dedicated server hook must not target Mc264ItemTooltips: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.DEBUG_SCREEN.equals(h.targetOwner()),
@@ -14152,6 +14154,16 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 LivingEntityRenderer.submit calls onAfterSetupAnim: " + subInv);
                         check(subInv.contains("net/minecraft/client/model/EntityModel.setupAnim"),
                             "patched 26.4.1 LivingEntityRenderer.submit preserves EntityModel.setupAnim");
+                        check(subInv.contains(Mc264Hooks.ENTITY_TEXTURES + ".onAfterSubmitBody"),
+                            "patched 26.4.1 LivingEntityRenderer.submit calls onAfterSubmitBody: " + subInv);
+                        Set<String> rtInv = methodInvokes(
+                            patched,
+                            "getRenderType",
+                            "(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;ZZZ)Lnet/minecraft/client/renderer/rendertype/RenderType;");
+                        check(rtInv.contains(Mc264Hooks.ENTITY_TEXTURES + ".resolveBaseTexture"),
+                            "patched 26.4.1 LivingEntityRenderer.getRenderType calls resolveBaseTexture: " + rtInv);
+                        check(!rtInv.contains(Mc264Hooks.CLS_LIVING_ENTITY_RENDERER + ".getTextureLocation"),
+                            "patched 26.4.1 LivingEntityRenderer.getRenderType redirects getTextureLocation: " + rtInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 LivingEntityRenderer");
                     } else if (Mc264Hooks.CLS_MODEL_FEATURE_RENDERER.equals(internal)) {

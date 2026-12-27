@@ -5228,6 +5228,26 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_entity_name_tag_hidden_locked(mut st.expl_animal, slot, resolved, hidden)
         })
     }
+    fn entity_texture_set(entity: ai.EntityId, texture: str) -> bool {
+        if ai.EntityId.is_null(entity) { return false }
+        let tb: [u8] = texture
+        if tb.len() > 0u64 && !is_valid_entity_texture_id_bytes(tb) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+            sim_set_entity_texture_bytes_locked(mut st.expl_animal, slot, resolved, tb)
+        })
+    }
+    fn entity_layers_set(entity: ai.EntityId, layers: [EntityLayer]) -> bool {
+        if ai.EntityId.is_null(entity) || layers.len() > ENTITY_LAYERS_MAX { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+            sim_set_entity_layers_locked(mut st.expl_animal, slot, resolved, layers)
+        })
+    }
     fn world_entity_draw(instances: [WorldEntityInstance]) -> u32 {
         if instances.len() == 0u64 { return 0u32 }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {

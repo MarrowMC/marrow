@@ -826,3 +826,134 @@ test "issue_1426_entity_name_tag_set_hidden_sim_host_parity" {
     provide { SimHost(sim) } { assert !Gpu.entity_name_tag_set_hidden(over_g, true) }
     assert sim_entity_name_tag_is_hidden(sim, ai.EntityId { bits: (1u64 << 32u64) | 1u64 })
 }
+
+test "issue_1491_entity_texture_and_layers_sim_host_parity" {
+    assert ENTITY_TEXTURE_MAX_BYTES == 256u64
+    assert ENTITY_LAYERS_MAX == 4u64
+    assert ENTITY_TEXTURE_MAX_PER_SLOT == 512u64
+    assert ENTITY_TEXTURE_MAX_GLOBAL == 2048u64
+    assert ENTITY_LAYERS_MAX_PER_SLOT == 512u64
+    assert ENTITY_LAYERS_MAX_GLOBAL == 2048u64
+    assert OP_GPU_ENTITY_TEXTURE_SET == 0x0667u32
+    assert OP_GPU_ENTITY_LAYERS_SET == 0x0668u32
+
+    // Strict ns:path validation.
+    assert is_valid_entity_texture_id("mymod:entity/skeleton/mossy")
+    assert is_valid_entity_texture_id("mymod:textures/entity/skeleton/mossy.png")
+    assert is_valid_entity_texture_id("a_1-b.c:x/y_2-z.png")
+    assert !is_valid_entity_texture_id("")
+    assert !is_valid_entity_texture_id("entity/skeleton/mossy")
+    assert !is_valid_entity_texture_id(":entity/skeleton")
+    assert !is_valid_entity_texture_id("mymod:")
+    assert !is_valid_entity_texture_id("mymod:a:b")
+    assert !is_valid_entity_texture_id("MyMod:entity/a")
+    assert !is_valid_entity_texture_id("mymod:entity/A")
+    assert !is_valid_entity_texture_id("mymod:entity/../secret")
+    assert !is_valid_entity_texture_id("mymod:entity/a..b")
+    assert !is_valid_entity_texture_id("mymod:entity/./a")
+    assert !is_valid_entity_texture_id("mymod:/entity/a")
+    assert !is_valid_entity_texture_id("mymod:entity/a/")
+    assert !is_valid_entity_texture_id("mymod:entity//a")
+    assert !is_valid_entity_texture_id("mymod:.png")
+    assert !is_valid_entity_texture_id("mymod:textures/.png")
+    assert !is_valid_entity_texture_id(".:a")
+    assert !is_valid_entity_texture_id("..:a")
+    let nul_id: [u8; 5] = ['a', ':', 'b', 0u8, 'c']
+    assert !is_valid_entity_texture_id_bytes(nul_id)
+    let long_ok: [u8; 256] = ['a'; 256]
+    long_ok[1u64] = ':'
+    assert is_valid_entity_texture_id_bytes(long_ok)
+    let long_bad: [u8; 257] = ['a'; 257]
+    long_bad[1u64] = ':'
+    assert !is_valid_entity_texture_id_bytes(long_bad)
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 10u64 }
+
+    provide { SimHost(sim) } {
+        assert !Gpu.entity_texture_set(ai.ENTITY_NULL, "mymod:entity/a")
+        assert !Gpu.entity_texture_set(e1, "bad_no_ns")
+        assert !Gpu.entity_texture_set(e1, "mymod:../x")
+        assert Gpu.entity_texture_set(e1, "mymod:entity/skeleton/mossy")
+    }
+    assert sim_entity_texture_is(sim, e1, "mymod:entity/skeleton/mossy")
+
+    // Last-writer-wins across slots; clearing slot 2 restores slot 0.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(sim) } {
+        assert Gpu.entity_texture_set(e1, "other:entity/skeleton/frost")
+    }
+    assert sim_entity_texture_is(sim, e1, "other:entity/skeleton/frost")
+    provide { SimHost(sim) } {
+        assert Gpu.entity_texture_set(e1, "")
+    }
+    assert sim_entity_texture_is(sim, e1, "mymod:entity/skeleton/mossy")
+
+    // Layers: up to 4, reject 5 or empty texture, last-writer-wins, clear restores.
+    let l2: [EntityLayer; 2] = [
+        EntityLayer { texture: "mymod:entity/pig/mud", tint_rgba: 0xAABB_CCFFu32, glow: false },
+        EntityLayer { texture: "mymod:entity/pig/eyes", tint_rgba: 0xFF00_00FFu32, glow: true },
+    ]
+    let l5: [EntityLayer; 5] = [
+        EntityLayer { texture: "m:a", tint_rgba: 0xFFFF_FFFFu32, glow: false },
+        EntityLayer { texture: "m:b", tint_rgba: 0xFFFF_FFFFu32, glow: false },
+        EntityLayer { texture: "m:c", tint_rgba: 0xFFFF_FFFFu32, glow: false },
+        EntityLayer { texture: "m:d", tint_rgba: 0xFFFF_FFFFu32, glow: false },
+        EntityLayer { texture: "m:e", tint_rgba: 0xFFFF_FFFFu32, glow: false },
+    ]
+    let l_bad: [EntityLayer; 1] = [
+        EntityLayer { texture: "", tint_rgba: 0xFFFF_FFFFu32, glow: false },
+    ]
+    let l_empty: [EntityLayer; 0] = []
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(sim) } {
+        assert !Gpu.entity_layers_set(ai.ENTITY_NULL, l2)
+        assert !Gpu.entity_layers_set(e1, l5)
+        assert !Gpu.entity_layers_set(e1, l_bad)
+        assert Gpu.entity_layers_set(e1, l2)
+    }
+    let got: Vec<SimEntityLayer> = sim_entity_layers(sim, e1)
+    assert got.len() == 2u64
+    assert got[0u64].tint_rgba == 0xAABB_CCFFu32 && !got[0u64].glow
+    assert got[1u64].tint_rgba == 0xFF00_00FFu32 && got[1u64].glow
+
+    // Missing .Render cap rejected.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+    })
+    provide { SimHost(sim) } {
+        assert !Gpu.entity_texture_set(e1, "")
+        assert !Gpu.entity_layers_set(e1, l_empty)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_GPU
+        sim_clear_entity_textures_slot_locked(mut st.expl_animal, 0u32)
+    })
+    assert sim_entity_texture_is(sim, e1, "")
+    assert sim_entity_layers(sim, e1).len() == 0u64
+
+    // Per-slot cap (512) and global cap (2048 = 4 * 512) with in-place update & clear allowed.
+    let sl: u16 = 0u16
+    while sl < 4u16 {
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = sl })
+        provide { SimHost(sim) } {
+            let k: u64 = 1u64
+            while k <= 512u64 {
+                let id: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | (sl.to_u64() * 1000u64 + k) }
+                assert Gpu.entity_texture_set(id, "m:t")
+                k += 1u64
+            }
+            let extra: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | (sl.to_u64() * 1000u64 + 999u64) }
+            assert !Gpu.entity_texture_set(extra, "m:t")
+            let first: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | (sl.to_u64() * 1000u64 + 1u64) }
+            assert Gpu.entity_texture_set(first, "m:u")
+        }
+        sl += 1u16
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 5u16 })
+    provide { SimHost(sim) } {
+        assert !Gpu.entity_texture_set(ai.EntityId { bits: (1u64 << 32u64) | 99999u64 }, "m:t")
+        assert Gpu.entity_texture_set(ai.EntityId { bits: (1u64 << 32u64) | 99999u64 }, "")
+    }
+}

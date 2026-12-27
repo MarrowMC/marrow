@@ -47,6 +47,24 @@ pub const ENTITY_NAME_TAG_SET_HIDDEN_REQ_BYTES: u64 = 16u64
 pub const ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT: u64 = 256u64
 /// Maximum total `(slot, entity)` hidden name-tag entries across all mod slots in `Gpu.entity_name_tag_set_hidden`.
 pub const ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL: u64 = 1024u64
+/// Maximum ASCII byte length of a strict `ns:path` entity texture ID.
+pub const ENTITY_TEXTURE_MAX_BYTES: u64 = 256u64
+/// Maximum extra layers per `(slot, entity)` in `Gpu.entity_layers_set`.
+pub const ENTITY_LAYERS_MAX: u64 = 4u64
+/// Maximum base texture overrides per mod slot in `Gpu.entity_texture_set`.
+pub const ENTITY_TEXTURE_MAX_PER_SLOT: u64 = 512u64
+/// Maximum total `(slot, entity)` base texture overrides across all mod slots.
+pub const ENTITY_TEXTURE_MAX_GLOBAL: u64 = 2048u64
+/// Maximum extra-layer entries per mod slot in `Gpu.entity_layers_set`.
+pub const ENTITY_LAYERS_MAX_PER_SLOT: u64 = 512u64
+/// Maximum total `(slot, entity)` extra-layer entries across all mod slots.
+pub const ENTITY_LAYERS_MAX_GLOBAL: u64 = 2048u64
+/// Fixed vtable request header byte length for `OP_GPU_ENTITY_TEXTURE_SET` (`entity: u64, tex_len: u16, reserved: u16`).
+pub const ENTITY_TEXTURE_SET_HDR_BYTES: u64 = 12u64
+/// Fixed vtable request header byte length for `OP_GPU_ENTITY_LAYERS_SET` (`entity: u64, count: u8, reserved: u8[3]`).
+pub const ENTITY_LAYERS_SET_HDR_BYTES: u64 = 12u64
+/// Per-layer header byte length in `OP_GPU_ENTITY_LAYERS_SET` (`tint_rgba: u32, glow: u8, reserved: u8, tex_len: u16`).
+pub const ENTITY_LAYER_ENTRY_HDR_BYTES: u64 = 8u64
 
 /// Typed server-side event passed to `pub fn on_explosion_detonate(ev: marrow.ExplosionDetonateEvent)`.
 @derive(Copy)
@@ -201,6 +219,12 @@ pub struct SimExplosionAnimalState {
     pub use_item_states: Vec<SimEntityUseItemEntry>
     /// Per-slot client hidden entity name-tag overrides (`Gpu.entity_name_tag_set_hidden`).
     pub name_tag_hidden_slots: Vec<SimGlowSlot>
+    /// Monotonic sequence counter for last-writer-wins entity texture/layer overrides.
+    pub entity_tex_seq: u64
+    /// Per-`(slot, entity)` client base texture overrides (`Gpu.entity_texture_set`).
+    pub entity_textures: Vec<SimEntityTextureEntry>
+    /// Per-`(slot, entity)` client extra model-layer overrides (`Gpu.entity_layers_set`).
+    pub entity_layers: Vec<SimEntityLayersEntry>
 }
 
 /// Returns an empty `SimExplosionAnimalState`.
@@ -221,6 +245,9 @@ pub fn sim_explosion_animal_state_new() -> SimExplosionAnimalState {
         force_visible_slots: Vec.new<SimGlowSlot>(),
         use_item_states: Vec.new<SimEntityUseItemEntry>(),
         name_tag_hidden_slots: Vec.new<SimGlowSlot>(),
+        entity_tex_seq: 0u64,
+        entity_textures: Vec.new<SimEntityTextureEntry>(),
+        entity_layers: Vec.new<SimEntityLayersEntry>(),
     }
 }
 
@@ -1179,5 +1206,454 @@ pub fn sim_entity_name_tag_is_hidden(s: std.sync.Shared<std.sync.Mutex<SimState>
         let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
         if ai.EntityId.is_null(resolved) { return false }
         sim_entity_name_tag_is_hidden_locked(st.expl_animal, resolved)
+    })
+}
+
+/// One extra texture layer drawn over a living entity's own model by `Gpu.entity_layers_set`.
+pub struct EntityLayer {
+    /// Strict `ns:path` texture ID (`<= 256` ASCII bytes, resolved to `ns:textures/<path>.png`).
+    pub texture: str
+    /// Multiplicative tint in `0xRRGGBBAA` order (`0xFFFF_FFFF` for untinted opaque; alpha `0` skips drawing).
+    pub tint_rgba: u32
+    /// When `true`, renders emissively with `RenderTypes.eyes` at fullbright light (`0x00F0_00F0`).
+    pub glow: bool
+}
+
+/// Owned `SimHost` entry for one `(slot, entity)` `Gpu.entity_texture_set` override.
+pub struct SimEntityTextureEntry {
+    /// Owning mod slot.
+    pub slot: u32
+    /// Resolved entity ID bits.
+    pub entity_bits: u64
+    /// Monotonic write sequence for last-writer-wins ordering across slots.
+    pub seq: u64
+    /// Validated `ns:path` ASCII bytes.
+    pub texture: Vec<u8>
+}
+
+/// Owned `SimHost` copy of one `EntityLayer`.
+pub struct SimEntityLayer {
+    /// Validated `ns:path` ASCII bytes.
+    pub texture: Vec<u8>
+    /// Multiplicative tint in `0xRRGGBBAA` order.
+    pub tint_rgba: u32
+    /// Whether the layer renders emissively at fullbright light.
+    pub glow: bool
+}
+
+/// Owned `SimHost` entry for one `(slot, entity)` `Gpu.entity_layers_set` override.
+pub struct SimEntityLayersEntry {
+    /// Owning mod slot.
+    pub slot: u32
+    /// Resolved entity ID bits.
+    pub entity_bits: u64
+    /// Monotonic write sequence for last-writer-wins ordering across slots.
+    pub seq: u64
+    /// Ordered layers (`1..=ENTITY_LAYERS_MAX`).
+    pub layers: Vec<SimEntityLayer>
+}
+
+@budget(max_heap_allocs: 0)
+priv fn et_is_ns_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+}
+
+@budget(max_heap_allocs: 0)
+priv fn et_is_path_byte(b: u8) -> bool {
+    et_is_ns_byte(b) || b == '/'
+}
+
+/// Returns `true` when `raw` is a strict `ns:path` entity texture ID (`3..=256` lowercase ASCII
+/// bytes, no `..`, no empty or `.` segments, no control or NUL bytes, and not a bare `.png` name).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_entity_texture_id_bytes(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n < 3u64 || n > ENTITY_TEXTURE_MAX_BYTES { return false }
+    let colon: u64 = std.u64.MAX
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw[i]
+        if b == ':' {
+            if colon != std.u64.MAX || i == 0u64 || i + 1u64 == n { return false }
+            colon = i
+        } else if colon == std.u64.MAX {
+            if !et_is_ns_byte(b) { return false }
+        } else {
+            if !et_is_path_byte(b) { return false }
+        }
+        if b == '.' && i > 0u64 && raw[i - 1u64] == '.' { return false }
+        i += 1u64
+    }
+    if colon == std.u64.MAX { return false }
+    if colon == 1u64 && raw[0u64] == '.' { return false }
+    let p_start: u64 = colon + 1u64
+    if raw[p_start] == '/' || raw[n - 1u64] == '/' { return false }
+    let seg_start: u64 = p_start
+    let j: u64 = p_start
+    while j <= n {
+        if j == n || raw[j] == '/' {
+            let seg_len: u64 = j - seg_start
+            if seg_len == 0u64 { return false }
+            if seg_len == 1u64 && raw[seg_start] == '.' { return false }
+            if j == n && seg_len == 4u64
+                && raw[seg_start] == '.'
+                && raw[seg_start + 1u64] == 'p'
+                && raw[seg_start + 2u64] == 'n'
+                && raw[seg_start + 3u64] == 'g' {
+                return false
+            }
+            seg_start = j + 1u64
+        }
+        j += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `texture` is a strict `ns:path` entity texture ID (`<= 256` bytes).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_entity_texture_id(texture: str) -> bool {
+    is_valid_entity_texture_id_bytes(texture)
+}
+
+/// Encodes an `OP_GPU_ENTITY_TEXTURE_SET` vtable request into `dst`, returning the byte length
+/// written (`12 + tex_len`), or `0` if `entity` is null, `texture` is invalid, or `dst` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_texture_set_req(mut dst: [u8], entity: ai.EntityId, texture: str) -> u64 {
+    if ai.EntityId.is_null(entity) { return 0u64 }
+    let tb: [u8] = texture
+    if tb.len() > 0u64 && !is_valid_entity_texture_id_bytes(tb) { return 0u64 }
+    let total: u64 = ENTITY_TEXTURE_SET_HDR_BYTES + tb.len()
+    if dst.len() < total { return 0u64 }
+    wire.put_u64_le(mut dst, 0u64, entity.bits)
+    wire.put_u16_le(mut dst, 8u64, tb.len().to_u16())
+    wire.put_u16_le(mut dst, 10u64, 0u16)
+    let i: u64 = 0u64
+    while i < tb.len() {
+        dst[ENTITY_TEXTURE_SET_HDR_BYTES + i] = tb[i]
+        i += 1u64
+    }
+    total
+}
+
+/// Encodes an `OP_GPU_ENTITY_LAYERS_SET` vtable request into `dst`, returning the byte length
+/// written, or `0` if `entity` is null, `layers.len() > ENTITY_LAYERS_MAX`, any layer texture is
+/// invalid, or `dst` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_layers_set_req(mut dst: [u8], entity: ai.EntityId, layers: [EntityLayer]) -> u64 {
+    if ai.EntityId.is_null(entity) || layers.len() > ENTITY_LAYERS_MAX { return 0u64 }
+    if dst.len() < ENTITY_LAYERS_SET_HDR_BYTES { return 0u64 }
+    wire.put_u64_le(mut dst, 0u64, entity.bits)
+    dst[8u64] = layers.len().to_u8()
+    dst[9u64] = 0u8
+    dst[10u64] = 0u8
+    dst[11u64] = 0u8
+    let pos: u64 = ENTITY_LAYERS_SET_HDR_BYTES
+    let i: u64 = 0u64
+    while i < layers.len() {
+        let tb: [u8] = layers[i].texture
+        if !is_valid_entity_texture_id_bytes(tb) { return 0u64 }
+        let need: u64 = ENTITY_LAYER_ENTRY_HDR_BYTES + tb.len()
+        if pos + need > dst.len() { return 0u64 }
+        wire.put_u32_le(mut dst, pos, layers[i].tint_rgba)
+        dst[pos + 4u64] = if layers[i].glow { 1u8 } else { 0u8 }
+        dst[pos + 5u64] = 0u8
+        wire.put_u16_le(mut dst, pos + 6u64, tb.len().to_u16())
+        pos += ENTITY_LAYER_ENTRY_HDR_BYTES
+        let j: u64 = 0u64
+        while j < tb.len() {
+            dst[pos + j] = tb[j]
+            j += 1u64
+        }
+        pos += tb.len()
+        i += 1u64
+    }
+    pos
+}
+
+/// Validates the encoded layer-entry tail of `OP_GPU_ENTITY_LAYERS_SET` (`count` entries filling `payload` exactly).
+@budget(max_heap_allocs: 0)
+pub fn validate_entity_layers_payload(count: u8, payload: [u8]) -> bool {
+    if count.to_u64() > ENTITY_LAYERS_MAX { return false }
+    let pos: u64 = 0u64
+    let i: u64 = 0u64
+    while i < count.to_u64() {
+        if pos + ENTITY_LAYER_ENTRY_HDR_BYTES > payload.len() { return false }
+        if payload[pos + 4u64] > 1u8 || payload[pos + 5u64] != 0u8 { return false }
+        let tlen: u64 = wire.get_u16_le(payload, pos + 6u64).to_u64()
+        pos += ENTITY_LAYER_ENTRY_HDR_BYTES
+        if tlen == 0u64 || tlen > ENTITY_TEXTURE_MAX_BYTES || pos + tlen > payload.len() { return false }
+        if !is_valid_entity_texture_id_bytes(payload[pos..(pos + tlen)]) { return false }
+        pos += tlen
+        i += 1u64
+    }
+    pos == payload.len()
+}
+
+priv fn et_copy_bytes(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i])
+        i += 1u64
+    }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn et_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Locked `SimExplosionAnimalState` implementation of `Gpu.entity_texture_set` (empty `tex` clears).
+pub fn sim_set_entity_texture_bytes_locked(
+    mut ea: SimExplosionAnimalState,
+    slot: u32,
+    entity: ai.EntityId,
+    tex: [u8],
+) -> bool {
+    if ai.EntityId.is_null(entity) { return false }
+    if tex.len() > 0u64 && !is_valid_entity_texture_id_bytes(tex) { return false }
+    let found: Option<u64> = .None
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < ea.entity_textures.len() {
+        if ea.entity_textures[i].slot == slot {
+            slot_count += 1u64
+            if ea.entity_textures[i].entity_bits == entity.bits {
+                found = .Some(i)
+            }
+        }
+        i += 1u64
+    }
+    if tex.len() == 0u64 {
+        if found is .Some(fi) {
+            let _rm = ea.entity_textures.swap_remove(fi) ?? SimEntityTextureEntry { slot: 0u32, entity_bits: 0u64, seq: 0u64, texture: Vec.new<u8>() }
+        }
+        return true
+    }
+    if found is .Some(fi) {
+        ea.entity_tex_seq += 1u64
+        ea.entity_textures[fi].seq = ea.entity_tex_seq
+        ea.entity_textures[fi].texture = et_copy_bytes(tex)
+        return true
+    }
+    if slot_count >= ENTITY_TEXTURE_MAX_PER_SLOT || ea.entity_textures.len() >= ENTITY_TEXTURE_MAX_GLOBAL {
+        return false
+    }
+    ea.entity_tex_seq += 1u64
+    let seq: u64 = ea.entity_tex_seq
+    ea.entity_textures.push(SimEntityTextureEntry {
+        slot: slot,
+        entity_bits: entity.bits,
+        seq: seq,
+        texture: et_copy_bytes(tex),
+    })
+    true
+}
+
+priv fn sim_store_entity_layers_locked(
+    mut ea: SimExplosionAnimalState,
+    slot: u32,
+    entity: ai.EntityId,
+    move owned: Vec<SimEntityLayer>,
+) -> bool {
+    let found: Option<u64> = .None
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < ea.entity_layers.len() {
+        if ea.entity_layers[i].slot == slot {
+            slot_count += 1u64
+            if ea.entity_layers[i].entity_bits == entity.bits {
+                found = .Some(i)
+            }
+        }
+        i += 1u64
+    }
+    if owned.len() == 0u64 {
+        if found is .Some(fi) {
+            let _rm = ea.entity_layers.swap_remove(fi) ?? SimEntityLayersEntry { slot: 0u32, entity_bits: 0u64, seq: 0u64, layers: Vec.new<SimEntityLayer>() }
+        }
+        return true
+    }
+    if found is .Some(fi) {
+        ea.entity_tex_seq += 1u64
+        ea.entity_layers[fi].seq = ea.entity_tex_seq
+        ea.entity_layers[fi].layers = move owned
+        return true
+    }
+    if slot_count >= ENTITY_LAYERS_MAX_PER_SLOT || ea.entity_layers.len() >= ENTITY_LAYERS_MAX_GLOBAL {
+        return false
+    }
+    ea.entity_tex_seq += 1u64
+    let seq: u64 = ea.entity_tex_seq
+    ea.entity_layers.push(SimEntityLayersEntry {
+        slot: slot,
+        entity_bits: entity.bits,
+        seq: seq,
+        layers: move owned,
+    })
+    true
+}
+
+/// Locked `SimExplosionAnimalState` implementation of `Gpu.entity_layers_set`.
+pub fn sim_set_entity_layers_locked(
+    mut ea: SimExplosionAnimalState,
+    slot: u32,
+    entity: ai.EntityId,
+    layers: [EntityLayer],
+) -> bool {
+    if ai.EntityId.is_null(entity) || layers.len() > ENTITY_LAYERS_MAX { return false }
+    let i: u64 = 0u64
+    while i < layers.len() {
+        if !is_valid_entity_texture_id(layers[i].texture) { return false }
+        i += 1u64
+    }
+    let owned: Vec<SimEntityLayer> = Vec.with_capacity<SimEntityLayer>(layers.len())
+    let j: u64 = 0u64
+    while j < layers.len() {
+        owned.push(SimEntityLayer {
+            texture: et_copy_bytes(layers[j].texture),
+            tint_rgba: layers[j].tint_rgba,
+            glow: layers[j].glow,
+        })
+        j += 1u64
+    }
+    sim_store_entity_layers_locked(mut ea, slot, entity, move owned)
+}
+
+/// Locked `SimExplosionAnimalState` implementation of `Gpu.entity_layers_set` from a validated wire payload.
+pub fn sim_set_entity_layers_encoded_locked(
+    mut ea: SimExplosionAnimalState,
+    slot: u32,
+    entity: ai.EntityId,
+    count: u8,
+    payload: [u8],
+) -> bool {
+    if ai.EntityId.is_null(entity) || !validate_entity_layers_payload(count, payload) { return false }
+    let owned: Vec<SimEntityLayer> = Vec.with_capacity<SimEntityLayer>(count.to_u64())
+    let pos: u64 = 0u64
+    let i: u64 = 0u64
+    while i < count.to_u64() {
+        let tint: u32 = wire.get_u32_le(payload, pos)
+        let glow: bool = payload[pos + 4u64] == 1u8
+        let tlen: u64 = wire.get_u16_le(payload, pos + 6u64).to_u64()
+        pos += ENTITY_LAYER_ENTRY_HDR_BYTES
+        owned.push(SimEntityLayer {
+            texture: et_copy_bytes(payload[pos..(pos + tlen)]),
+            tint_rgba: tint,
+            glow: glow,
+        })
+        pos += tlen
+        i += 1u64
+    }
+    sim_store_entity_layers_locked(mut ea, slot, entity, move owned)
+}
+
+/// Zero-allocation slot clear for simulated client entity base texture and extra layer overrides.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_entity_textures_slot_locked(mut ea: SimExplosionAnimalState, slot: u32) {
+    let i: u64 = 0u64
+    while i < ea.entity_textures.len() {
+        if ea.entity_textures[i].slot == slot {
+            let _rm = ea.entity_textures.swap_remove(i) ?? SimEntityTextureEntry { slot: 0u32, entity_bits: 0u64, seq: 0u64, texture: Vec.new<u8>() }
+        } else {
+            i += 1u64
+        }
+    }
+    let j: u64 = 0u64
+    while j < ea.entity_layers.len() {
+        if ea.entity_layers[j].slot == slot {
+            let _rm = ea.entity_layers.swap_remove(j) ?? SimEntityLayersEntry { slot: 0u32, entity_bits: 0u64, seq: 0u64, layers: Vec.new<SimEntityLayer>() }
+        } else {
+            j += 1u64
+        }
+    }
+}
+
+/// Returns `true` when `slot` owns at least one simulated entity base texture or layer override.
+@budget(max_heap_allocs: 0)
+pub fn sim_slot_has_entity_textures_locked(ea: SimExplosionAnimalState, slot: u32) -> bool {
+    let i: u64 = 0u64
+    while i < ea.entity_textures.len() {
+        if ea.entity_textures[i].slot == slot { return true }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < ea.entity_layers.len() {
+        if ea.entity_layers[j].slot == slot { return true }
+        j += 1u64
+    }
+    false
+}
+
+/// Returns `true` when `entity`'s winning simulated base texture equals `expected` (`""` matches none).
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_texture_is_locked(ea: SimExplosionAnimalState, entity: ai.EntityId, expected: str) -> bool {
+    let exp: [u8] = expected
+    if ai.EntityId.is_null(entity) { return exp.len() == 0u64 }
+    let best: Option<u64> = .None
+    let best_seq: u64 = 0u64
+    let i: u64 = 0u64
+    while i < ea.entity_textures.len() {
+        if ea.entity_textures[i].entity_bits == entity.bits && ea.entity_textures[i].seq >= best_seq {
+            best_seq = ea.entity_textures[i].seq
+            best = .Some(i)
+        }
+        i += 1u64
+    }
+    if best is .Some(bi) {
+        return et_bytes_eq(ea.entity_textures[bi].texture.view_of(), exp)
+    }
+    exp.len() == 0u64
+}
+
+/// Returns `true` when `entity`'s winning simulated base texture on `SimHost` equals `expected` (`""` matches none).
+pub fn sim_entity_texture_is(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId, expected: str) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        sim_entity_texture_is_locked(st.expl_animal, resolved, expected)
+    })
+}
+
+/// Returns the winning simulated extra layers for `entity` in `ea` (empty when none).
+pub fn sim_entity_layers_locked(ea: SimExplosionAnimalState, entity: ai.EntityId) -> Vec<SimEntityLayer> {
+    if ai.EntityId.is_null(entity) { return Vec.new<SimEntityLayer>() }
+    let best: Option<u64> = .None
+    let best_seq: u64 = 0u64
+    let i: u64 = 0u64
+    while i < ea.entity_layers.len() {
+        if ea.entity_layers[i].entity_bits == entity.bits && ea.entity_layers[i].seq >= best_seq {
+            best_seq = ea.entity_layers[i].seq
+            best = .Some(i)
+        }
+        i += 1u64
+    }
+    let out: Vec<SimEntityLayer> = Vec.new<SimEntityLayer>()
+    if best is .Some(bi) {
+        let j: u64 = 0u64
+        while j < ea.entity_layers[bi].layers.len() {
+            out.push(SimEntityLayer {
+                texture: et_copy_bytes(ea.entity_layers[bi].layers[j].texture.view_of()),
+                tint_rgba: ea.entity_layers[bi].layers[j].tint_rgba,
+                glow: ea.entity_layers[bi].layers[j].glow,
+            })
+            j += 1u64
+        }
+    }
+    out
+}
+
+/// Returns the winning simulated extra layers for `entity` on `SimHost` (empty when none).
+pub fn sim_entity_layers(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId) -> Vec<SimEntityLayer> {
+    if ai.EntityId.is_null(entity) { return Vec.new<SimEntityLayer>() }
+    std.sync.Shared.with_mutex<SimState, Vec<SimEntityLayer>>(s, |mut st: SimState| -> Vec<SimEntityLayer> {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        sim_entity_layers_locked(st.expl_animal, resolved)
     })
 }

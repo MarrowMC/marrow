@@ -12454,6 +12454,12 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_ENTITY_NAME_TAG_SET_HIDDEN {
         return rt_dispatch_gpu_entity_name_tag_set_hidden_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_ENTITY_TEXTURE_SET {
+        return rt_dispatch_gpu_entity_texture_set_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    }
+    if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_ENTITY_LAYERS_SET {
+        return rt_dispatch_gpu_entity_layers_set_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_ANIMAL_CAN_BREED_WITH {
         return rt_dispatch_wr_animal_breed_raw(bh, in_ptr, in_len, out_ptr, out_cap)
     }

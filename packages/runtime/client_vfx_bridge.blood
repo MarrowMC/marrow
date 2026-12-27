@@ -80,6 +80,8 @@ pub struct ClientVfxBridgeState {
     pub active_entity_hidden: [u64; 16]
     /// 1024-bit mask of mod slots with active client-side hidden placed blocks.
     pub active_blocks_hidden: [u64; 16]
+    /// 1024-bit mask of mod slots with active client-side entity base texture or extra layer overrides.
+    pub active_entity_textures: [u64; 16]
     /// 1024-bit mask of mod slots with active client-side force-invisible entity overrides.
     pub active_entity_invisible: [u64; 16]
     /// 1024-bit mask of mod slots with active client-side force-visible entity overrides.
@@ -107,6 +109,7 @@ pub fn client_vfx_bridge_state_new() -> ClientVfxBridgeState {
         active_entity_glow: [0u64; 16],
         active_entity_hidden: [0u64; 16],
         active_blocks_hidden: [0u64; 16],
+        active_entity_textures: [0u64; 16],
         active_entity_invisible: [0u64; 16],
         active_entity_visible: [0u64; 16],
         active_hurt_tilt: [0u64; 16],
@@ -130,7 +133,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_tooltip_offset_slot_locked(mut b.sim, slot)
     let w: u64 = (slot / 64u32).to_u64()
     let bit: u64 = 1u64 << (slot % 64u32).to_u64()
-    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w] | b.client_vfx.active_name_tag_hidden[w] | b.client_vfx.active_blocks_hidden[w]) & bit) != 0u64 {
+    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w] | b.client_vfx.active_name_tag_hidden[w] | b.client_vfx.active_blocks_hidden[w] | b.client_vfx.active_entity_textures[w]) & bit) != 0u64 {
         b.client_vfx.active_filters[w] = b.client_vfx.active_filters[w] & (~bit)
         b.client_vfx.active_weather[w] = b.client_vfx.active_weather[w] & (~bit)
         b.client_vfx.active_scenes[w] = b.client_vfx.active_scenes[w] & (~bit)
@@ -144,6 +147,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
         b.client_vfx.active_tooltip_offset[w] = b.client_vfx.active_tooltip_offset[w] & (~bit)
         b.client_vfx.active_name_tag_hidden[w] = b.client_vfx.active_name_tag_hidden[w] & (~bit)
         b.client_vfx.active_blocks_hidden[w] = b.client_vfx.active_blocks_hidden[w] & (~bit)
+        b.client_vfx.active_entity_textures[w] = b.client_vfx.active_entity_textures[w] & (~bit)
         b.client_vfx.pending_clear_filters[w] = b.client_vfx.pending_clear_filters[w] | bit
     }
     let _cleared_scenes: u32 = marrow.sim_block_scene_clear_slot_locked(mut b.sim.block_scene, slot)
@@ -153,6 +157,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_entity_hidden_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_entity_invisible_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_entity_name_tag_hidden_slot_locked(mut b.sim.expl_animal, slot)
+    marrow.sim_clear_entity_textures_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_blocks_hidden_slot_locked(mut b.sim.client_vfx, slot)
 }
 
@@ -1433,6 +1438,10 @@ test "client_vfx_bridge slot cleanup bitmask and sync op predicates" {
     rt_client_vfx_clear_slot(mut b, 8u32)
     assert b.client_vfx.active_name_tag_hidden[0u64] == 0u64
     assert (b.client_vfx.pending_clear_filters[0u64] & (1u64 << 8u64)) != 0u64
+    b.client_vfx.active_entity_textures[0u64] = 1u64 << 9u64
+    rt_client_vfx_clear_slot(mut b, 9u32)
+    assert b.client_vfx.active_entity_textures[0u64] == 0u64
+    assert (b.client_vfx.pending_clear_filters[0u64] & (1u64 << 9u64)) != 0u64
 }
 
 /// Raw-pointer dispatcher for client-only `OP_GPU_SET_BLOCKS_HIDDEN` (`SYNC_OP_SET_BLOCKS_HIDDEN = 437`).

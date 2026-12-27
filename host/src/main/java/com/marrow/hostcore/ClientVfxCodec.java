@@ -124,6 +124,28 @@ public final class ClientVfxCodec {
     public static final int BLOCKS_HIDDEN_MAX_MOD_SLOTS = 1024;
     /** Read bounded server-sent client explosion events after {@code after_seq} ({@code Gpu.client_explosions}, read-only). */
     public static final int SYNC_OP_CLIENT_EXPLOSIONS = 438;
+    /** Set or clear one mod slot's client-side base texture override on a living entity ({@code Gpu.entity_texture_set}). */
+    public static final int SYNC_OP_ENTITY_TEXTURE_SET = 439;
+    /** Set or clear one mod slot's client-side extra model layers on a living entity ({@code Gpu.entity_layers_set}). */
+    public static final int SYNC_OP_ENTITY_LAYERS_SET = 440;
+    /** Header byte size of {@link #SYNC_OP_ENTITY_TEXTURE_SET} ({@code entity: u64, slot: u32, tex_len: u16, reserved: u16}). */
+    public static final int ENTITY_TEXTURE_SET_SYNC_HDR_BYTES = 16;
+    /** Header byte size of {@link #SYNC_OP_ENTITY_LAYERS_SET} ({@code entity: u64, slot: u32, count: u8, reserved: u8[3]}). */
+    public static final int ENTITY_LAYERS_SET_SYNC_HDR_BYTES = 16;
+    /** Per-layer header byte size in {@link #SYNC_OP_ENTITY_LAYERS_SET} ({@code tint_rgba: u32, glow: u8, reserved: u8, tex_len: u16}). */
+    public static final int ENTITY_LAYER_ENTRY_HDR_BYTES = 8;
+    /** Maximum ASCII byte length of a strict {@code ns:path} entity texture ID. */
+    public static final int ENTITY_TEXTURE_MAX_BYTES = 256;
+    /** Maximum extra layers per {@code (slot, entity)} in {@link #SYNC_OP_ENTITY_LAYERS_SET}. */
+    public static final int ENTITY_LAYERS_MAX = 4;
+    /** Maximum base texture overrides per mod slot. */
+    public static final int ENTITY_TEXTURE_MAX_PER_SLOT = 512;
+    /** Maximum total {@code (slot, entity)} base texture overrides across all mod slots. */
+    public static final int ENTITY_TEXTURE_MAX_GLOBAL = 2048;
+    /** Maximum extra-layer entries per mod slot. */
+    public static final int ENTITY_LAYERS_MAX_PER_SLOT = 512;
+    /** Maximum total {@code (slot, entity)} extra-layer entries across all mod slots. */
+    public static final int ENTITY_LAYERS_MAX_GLOBAL = 2048;
 
     // ---- Gpu.client_explosions ----
     /** Capacity of the bounded client explosion ring. */
@@ -189,7 +211,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_CLIENT_EXPLOSIONS);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ENTITY_LAYERS_SET);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

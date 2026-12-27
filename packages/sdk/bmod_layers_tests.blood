@@ -520,6 +520,30 @@ priv fn mock_dispatch(
             mock_finish(lm, 1u64)
         },
 
+        0x0667u32 => {
+            if in_bytes.len() < ENTITY_TEXTURE_SET_HDR_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let tlen: u64 = wire.get_u16_le(in_bytes, 8u64).to_u64()
+            if wire.get_u16_le(in_bytes, 10u64) != 0u16 || in_bytes.len() != ENTITY_TEXTURE_SET_HDR_BYTES + tlen {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if tlen > 0u64 && !is_valid_entity_texture_id_bytes(in_bytes[12u64..in_bytes.len()]) {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+        0x0668u32 => {
+            if in_bytes.len() < ENTITY_LAYERS_SET_HDR_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if in_bytes[9u64] != 0u8 || in_bytes[10u64] != 0u8 || in_bytes[11u64] != 0u8 {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if !validate_entity_layers_payload(in_bytes[8u64], in_bytes[12u64..in_bytes.len()]) {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+
         // 7: WorldRead
         0x0701u32 => { let _ = encode_u32_resp(mut out, 17u32); mock_finish(lm, 4u64) },
         0x0702u32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
@@ -8364,6 +8388,55 @@ test "issue_1426_bmod_entity_name_tag_set_hidden_wire_and_gates" {
         provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } { assert !Gpu.entity_name_tag_set_hidden(e1, true) }
         provide { marrow.Gpu = BmodGpuLayer(unbound) } { assert !Gpu.entity_name_tag_set_hidden(e1, true) }
         assert mock_call_count(s) == before_no
+    }
+}
+test "issue_1491_bmod_entity_texture_and_layers_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_gpu: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 77u64 }
+    let l1: [EntityLayer; 2] = [
+        EntityLayer { texture: "m:a", tint_rgba: 0x1122_3344u32, glow: false },
+        EntityLayer { texture: "m:b/c", tint_rgba: 0xFFFF_FFFFu32, glow: true },
+    ]
+    let l_empty: [EntityLayer; 0] = []
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx_gpu) } {
+            assert Gpu.entity_texture_set(e1, "mymod:entity/s")
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_ENTITY_TEXTURE_SET)
+            let r1: Vec<u8> = mock_last_req(s)
+            assert r1.len() == 26u64
+            let v1: [u8] = r1.view_of()
+            assert wire.get_u64_le(v1, 0u64) == e1.bits
+            assert wire.get_u16_le(v1, 8u64) == 14u16 && wire.get_u16_le(v1, 10u64) == 0u16
+
+            assert Gpu.entity_texture_set(e1, "")
+            assert mock_last_req(s).len() == 12u64
+
+            assert Gpu.entity_layers_set(e1, l1)
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_ENTITY_LAYERS_SET)
+            let r2: Vec<u8> = mock_last_req(s)
+            assert r2.len() == 12u64 + (8u64 + 3u64) + (8u64 + 5u64)
+            let v2: [u8] = r2.view_of()
+            assert v2[8u64] == 2u8 && wire.get_u32_le(v2, 12u64) == 0x1122_3344u32 && v2[16u64] == 0u8
+            assert v2[27u64] == 1u8 && wire.get_u16_le(v2, 29u64) == 5u16
+
+            assert Gpu.entity_layers_set(e1, l_empty)
+            assert mock_last_req(s).len() == 12u64
+
+            let b0: u64 = mock_call_count(s)
+            assert !Gpu.entity_texture_set(ai.ENTITY_NULL, "m:a")
+            assert !Gpu.entity_texture_set(e1, "m:../a")
+            assert !Gpu.entity_layers_set(ai.ENTITY_NULL, l1)
+            assert mock_call_count(s) == b0
+        }
+        let b1: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } {
+            assert !Gpu.entity_texture_set(e1, "m:a")
+            assert !Gpu.entity_layers_set(e1, l1)
+        }
+        assert mock_call_count(s) == b1
     }
 }
 test "issue_1145_bmod_entity_attr_base_value_wire_and_gates" {

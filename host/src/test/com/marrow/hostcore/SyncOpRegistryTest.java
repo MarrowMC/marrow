@@ -628,6 +628,12 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN"), "entity_name_tag_set_hidden must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN), "entity_name_tag_set_hidden routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN), "entity_name_tag_set_hidden not common");
+        check(mutatingOps.contains("SYNC_OP_ENTITY_TEXTURE_SET"), "entity_texture_set must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET), "entity_texture_set routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET), "entity_texture_set not common");
+        check(mutatingOps.contains("SYNC_OP_ENTITY_LAYERS_SET"), "entity_layers_set must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET), "entity_layers_set routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET), "entity_layers_set not common");
         check(mutatingOps.contains("SYNC_OP_SET_HURT_TILT"), "set_hurt_tilt must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_HURT_TILT), "set_hurt_tilt routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_HURT_TILT), "set_hurt_tilt not common");

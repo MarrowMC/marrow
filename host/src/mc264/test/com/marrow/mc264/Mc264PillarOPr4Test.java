@@ -112,7 +112,7 @@ public final class Mc264PillarOPr4Test {
         checkEq(429, ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES, "SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES");
         check(ClientVfxCodec.isClientSyncOp(429), "isClientSyncOp 429");
         check(!ClientVfxCodec.isCommonSyncOp(429), "!isCommonSyncOp 429");
-        check(!ClientVfxCodec.isClientSyncOp(439), "!isClientSyncOp 439");
+        check(!ClientVfxCodec.isClientSyncOp(441), "!isClientSyncOp 441");
         check(!ClientVfxCodec.isCommonSyncOp(430), "!isCommonSyncOp 430");
         checkEq(433, ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW, "SYNC_OP_ENTITY_USE_ITEM_SHOW");
         check(ClientVfxCodec.isClientSyncOp(433), "isClientSyncOp 433");
@@ -125,6 +125,14 @@ public final class Mc264PillarOPr4Test {
         checkEq(16, ClientVfxCodec.ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES, "ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES");
         checkEq(256, ClientVfxCodec.ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT, "ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT");
         checkEq(1024, ClientVfxCodec.ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL, "ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL");
+        checkEq(439, ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET, "SYNC_OP_ENTITY_TEXTURE_SET");
+        checkEq(440, ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET, "SYNC_OP_ENTITY_LAYERS_SET");
+        check(ClientVfxCodec.isClientSyncOp(439) && ClientVfxCodec.isClientSyncOp(440), "isClientSyncOp tex/layers");
+        check(!ClientVfxCodec.isCommonSyncOp(439) && !ClientVfxCodec.isCommonSyncOp(440), "!isCommonSyncOp tex/layers");
+        checkEq(4, ClientVfxCodec.ENTITY_LAYERS_MAX, "ENTITY_LAYERS_MAX");
+        checkEq(256, ClientVfxCodec.ENTITY_TEXTURE_MAX_BYTES, "ENTITY_TEXTURE_MAX_BYTES");
+        checkEq(512, ClientVfxCodec.ENTITY_TEXTURE_MAX_PER_SLOT, "ENTITY_TEXTURE_MAX_PER_SLOT");
+        checkEq(2048, ClientVfxCodec.ENTITY_TEXTURE_MAX_GLOBAL, "ENTITY_TEXTURE_MAX_GLOBAL");
         checkEq(256, ClientVfxCodec.ENTITY_GLOW_MAX_PER_SLOT, "ENTITY_GLOW_MAX_PER_SLOT");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "ENTITY_HIDDEN_MAX_PER_SLOT");
         checkEq(256, ClientVfxCodec.ENTITY_INVISIBLE_MAX_PER_SLOT, "ENTITY_INVISIBLE_MAX_PER_SLOT");
@@ -1065,9 +1073,96 @@ public final class Mc264PillarOPr4Test {
             checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntS1A, 16, r, 1), "nt before worldSwap");
             Mc264ClientParticles.onWorldSwap();
             check(!Mc264EntityGlow.hasAnyNameTagHidden(), "nt cleared onWorldSwap");
+            // #1491: Mc264EntityTextures validation, resolution, last-writer-wins, caps, lifecycle, and bytecode.
+            check(!Mc264EntityTextures.hasAny(), "et initially inactive");
+            checkEq(0x7812_3456, Mc264EntityTextures.rgbaToArgb(0x1234_5678), "et rgbaToArgb (18-JAR)");
+            byte[] okId = "mymod:entity/skeleton/mossy".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            check(Mc264EntityTextures.isValidTextureIdBytes(okId, 0, okId.length), "et valid id bytes");
+            for (String bad : new String[]{"", "no_ns", ":a", "m:", "m:a:b", "M:a", "m:A", "m:../a", "m:a..b", "m:./a", "m:/a", "m:a/", "m:a//b", ".:a", "m:a\0b", "m:a\nb"}) {
+                byte[] bb = bad.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                check(!Mc264EntityTextures.isValidTextureIdBytes(bb, 0, bb.length), "et rejects bytes " + bad);
+            }
+            if (Mc264PillarOPr4Test.class.getClassLoader().getResource("io/netty/handler/codec/DecoderException.class") != null) {
+            check("mymod:textures/entity/skeleton/mossy.png".equals(
+                String.valueOf(Mc264EntityTextures.resolveTextureLocation("mymod:entity/skeleton/mossy"))),
+                "et resolves short ns:path");
+            check("mymod:textures/entity/skeleton/mossy.png".equals(
+                String.valueOf(Mc264EntityTextures.resolveTextureLocation("mymod:textures/entity/skeleton/mossy.png"))),
+                "et keeps explicit textures/*.png");
+            check("mymod:textures/entity/skeleton/mossy.png".equals(
+                String.valueOf(Mc264EntityTextures.resolveTextureLocation("mymod:entity/skeleton/mossy.png"))),
+                "et prepends textures/ for *.png");
+            for (String bad : new String[]{"", "no_ns", ":a", "m:", "m:a:b", "M:a", "m:A", "m:../a", "m:a..b", "m:./a", "m:/a", "m:a/", "m:a//b", "m:.png", "m:textures/.png", ".:a", "m:a\0b", "m:a\nb"}) {
+                check(Mc264EntityTextures.resolveTextureLocation(bad) == null, "et rejects " + bad);
+            }
+            checkEq(0x7812_3456, Mc264EntityTextures.rgbaToArgb(0x1234_5678), "et rgbaToArgb");
+
+            byte[] et1 = buildEntityTexReq((1L << 32) | 55L, 1, "mymod:entity/skeleton/mossy");
+            byte[] et2 = buildEntityTexReq((1L << 32) | 55L, 2, "other:entity/skeleton/frost");
+            byte[] et2Clr = buildEntityTexReq((1L << 32) | 55L, 2, "");
+            checkEq(1, Mc264EntityTextures.syncEntityTextureSetUnchecked(null, et1, et1.length, r, 1), "et s1 set");
+            checkEq(1, r[0], "et s1 ok");
+            check(Mc264EntityTextures.hasAnyTexture() && !Mc264EntityTextures.hasAnyLayers(), "et tex flag only");
+            check("mymod:textures/entity/skeleton/mossy.png".equals(Mc264EntityTextures.lookupTexture(55).toString()), "et s1 wins");
+            checkEq(1, Mc264EntityTextures.syncEntityTextureSetUnchecked(null, et2, et2.length, r, 1), "et s2 set");
+            check("other:textures/entity/skeleton/frost.png".equals(Mc264EntityTextures.lookupTexture(55).toString()), "et s2 last writer wins");
+            checkEq(1, Mc264EntityTextures.syncEntityTextureSetUnchecked(null, et2Clr, et2Clr.length, r, 1), "et s2 clr");
+            check("mymod:textures/entity/skeleton/mossy.png".equals(Mc264EntityTextures.lookupTexture(55).toString()), "et s1 restored");
+
+            // Bad wire & null entity & null mc.
+            byte[] etBad = buildEntityTexReq((1L << 32) | 55L, 1, "mymod:../x");
+            checkEq(-1, Mc264EntityTextures.syncEntityTextureSetUnchecked(null, etBad, etBad.length, r, 1), "et rejects ..");
+            checkEq(-1, Mc264EntityTextures.syncEntityTextureSetUnchecked(null, et1, et1.length - 1, r, 1), "et truncated");
+            byte[] etNull = buildEntityTexReq(0L, 1, "m:a");
+            checkEq(1, Mc264EntityTextures.syncEntityTextureSetUnchecked(null, etNull, etNull.length, r, 1), "et null eid");
+            checkEq(0, r[0], "et null eid -> false");
+            checkEq(1, Mc264EntityTextures.syncEntityTextureSet(null, null, et1, et1.length, r, 1), "et null mc");
+            checkEq(0, r[0], "et null mc -> false");
+
+            // Layers wire + last-writer-wins + onEntityRemoved.
+            byte[] el1 = buildEntityLayersReq((1L << 32) | 55L, 1,
+                new String[]{"m:mud", "m:eyes"}, new int[]{0x1122_33FF, 0xFF00_0080}, new boolean[]{false, true});
+            checkEq(1, Mc264EntityTextures.syncEntityLayersSetUnchecked(null, el1, el1.length, r, 1), "el s1 set");
+            checkEq(1, r[0], "el s1 ok");
+            check(Mc264EntityTextures.hasAnyLayers(), "el flag active");
+            Mc264EntityTextures.LayerSpec[] gotL = Mc264EntityTextures.lookupLayers(55);
+            checkEq(2, gotL.length, "el len 2");
+            checkEq(0xFF11_2233, gotL[0].tintArgb(), "el[0] argb");
+            check(!gotL[0].glow() && gotL[1].glow(), "el glow flags");
+            checkEq(0x80FF_0000, gotL[1].tintArgb(), "el[1] argb");
+            byte[] el5 = new byte[16];
+            el5[12] = 5;
+            checkEq(-1, Mc264EntityTextures.syncEntityLayersSetUnchecked(null, el5, 16, r, 1), "el count 5 rejected");
+            byte[] elBadGlow = el1.clone();
+            elBadGlow[20] = 2;
+            checkEq(-1, Mc264EntityTextures.syncEntityLayersSetUnchecked(null, elBadGlow, elBadGlow.length, r, 1), "el glow=2 rejected");
+
+            Mc264HeldItemTint.onEntityRemoved(55);
+            check(!Mc264EntityTextures.hasAny(), "et/el pruned onEntityRemoved");
+
+            // Caps: 512 per slot, 2048 global (4 * 512), in-place update & clear allowed.
+            var sampleTex = Mc264EntityTextures.resolveTextureLocation("m:t");
+            var sampleTex2 = Mc264EntityTextures.resolveTextureLocation("m:u");
+            for (int sl = 0; sl < 4; sl++) {
+                for (int k = 1; k <= 512; k++) {
+                    check(Mc264EntityTextures.setTexture(sl, sl * 1000 + k, sampleTex), "et fill");
+                }
+                check(!Mc264EntityTextures.setTexture(sl, sl * 1000 + 999, sampleTex), "et over slot cap");
+                check(Mc264EntityTextures.setTexture(sl, sl * 1000 + 1, sampleTex2), "et in-place at cap");
+            }
+            checkEq(2048, Mc264EntityTextures.totalTextureEntries(), "et global 2048");
+            check(!Mc264EntityTextures.setTexture(9, 99999, sampleTex), "et over global cap");
+            check(Mc264EntityTextures.setTexture(9, 99999, null), "et clear at global cap");
+            Mc264EntityTextures.clearSlot(0);
+            checkEq(1536, Mc264EntityTextures.totalTextureEntries(), "et clearSlot 0 -> 1536");
+            Mc264ClientParticles.onWorldSwap();
+            check(!Mc264EntityTextures.hasAny() && Mc264EntityTextures.totalTextureEntries() == 0, "et cleared onWorldSwap");
+            }
+            verifyEntityTexturesBytecode();
             verifyEntityGlowBytecode();
         } finally {
             Mc264EntityGlow.reset();
+            Mc264EntityTextures.reset();
         }
 
         // 4. Null-safe POI and anvil fast paths.
@@ -1828,6 +1923,54 @@ public final class Mc264PillarOPr4Test {
         return bb.array();
     }
 
+    private static byte[] buildEntityTexReq(long entityBits, int slot, String tex) {
+        byte[] tb = tex.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return ByteBuffer.allocate(ClientVfxCodec.ENTITY_TEXTURE_SET_SYNC_HDR_BYTES + tb.length)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putLong(entityBits).putInt(slot).putShort((short) tb.length).putShort((short) 0).put(tb)
+            .array();
+    }
+
+    private static byte[] buildEntityLayersReq(long entityBits, int slot, String[] tex, int[] rgba, boolean[] glow) {
+        int total = ClientVfxCodec.ENTITY_LAYERS_SET_SYNC_HDR_BYTES;
+        byte[][] tbs = new byte[tex.length][];
+        for (int i = 0; i < tex.length; i++) {
+            tbs[i] = tex[i].getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            total += ClientVfxCodec.ENTITY_LAYER_ENTRY_HDR_BYTES + tbs[i].length;
+        }
+        ByteBuffer bb = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
+            .putLong(entityBits).putInt(slot).put((byte) tex.length).put((byte) 0).put((byte) 0).put((byte) 0);
+        for (int i = 0; i < tex.length; i++) {
+            bb.putInt(rgba[i]).put((byte) (glow[i] ? 1 : 0)).put((byte) 0).putShort((short) tbs[i].length).put(tbs[i]);
+        }
+        return bb.array();
+    }
+
+    private static void verifyEntityTexturesBytecode() {
+        try (InputStream in = Mc264PillarOPr4Test.class.getResourceAsStream("/com/marrow/mc264/Mc264EntityTextures.class")) {
+            check(in != null, "Mc264EntityTextures.class present");
+            ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+            boolean volTex = cm.fields().stream().anyMatch(f ->
+                "hasAnyTexture".equals(f.fieldName().stringValue()) && "Z".equals(f.fieldType().stringValue())
+                    && (f.flags().flagsMask() & ClassFile.ACC_VOLATILE) != 0);
+            boolean volLay = cm.fields().stream().anyMatch(f ->
+                "hasAnyLayers".equals(f.fieldName().stringValue()) && "Z".equals(f.fieldType().stringValue())
+                    && (f.flags().flagsMask() & ClassFile.ACC_VOLATILE) != 0);
+            boolean badRef = false;
+            for (var pe : cm.constantPool()) {
+                if (pe instanceof ClassEntry ce) {
+                    String n = ce.asInternalName();
+                    if (n.startsWith("java/lang/reflect/") || n.startsWith("org/lwjgl/opengl/")) {
+                        badRef = true;
+                    }
+                }
+            }
+            check(volTex && volLay, "Mc264EntityTextures has volatile boolean fast-path flags");
+            check(!badRef, "Mc264EntityTextures has zero reflection and zero OpenGL");
+        } catch (Exception ex) {
+            throw new AssertionError("verifyEntityTexturesBytecode failed", ex);
+        }
+    }
     private static void verifyEntityGlowBytecode() {
         try (InputStream in = Mc264PillarOPr4Test.class.getResourceAsStream("/com/marrow/mc264/Mc264EntityGlow.class")) {
             check(in != null, "Mc264EntityGlow.class present");

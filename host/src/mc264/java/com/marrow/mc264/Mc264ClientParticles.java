@@ -242,6 +242,7 @@ public final class Mc264ClientParticles {
         Mc264PosedBlockScene.onWorldSwap();
         Mc264EntityGlow.reset();
         Mc264HiddenBlocks.onWorldSwap();
+        Mc264EntityTextures.reset();
         Mc264CameraOps.resetHurtTilt();
     }
 
@@ -263,6 +264,7 @@ public final class Mc264ClientParticles {
         HASH_BY_TYPE.clear();
         Mc264EntityGlow.reset();
         Mc264HiddenBlocks.reset();
+        Mc264EntityTextures.reset();
         typeByHash = null;
         cachedRegistrySize = -1;
         cachedPackEpoch = -1L;
@@ -292,6 +294,7 @@ public final class Mc264ClientParticles {
         Mc264WorldItemText.clearWorldEntitiesBySlot(slot);
         Mc264EntityGlow.clearSlot(slot);
         Mc264HiddenBlocks.clearSlot(slot);
+        Mc264EntityTextures.clearSlot(slot);
         Mc264CameraOps.clearHurtTiltSlot(slot);
         Mc264TooltipBridge.OffsetState.clearSlot(slot);
     }
@@ -929,6 +932,8 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW -> Mc264EntityGlow.syncEntityUseItemShow(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN -> Mc264EntityGlow.syncEntityNameTagSetHidden(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_BLOCKS_HIDDEN -> Mc264HiddenBlocks.syncSetBlocksHidden(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET -> Mc264EntityTextures.syncEntityTextureSet(ad, mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET -> Mc264EntityTextures.syncEntityLayersSet(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_SKY_OVERRIDE -> Mc264WeatherControl.syncSetSkyOverride(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_HURT_TILT -> Mc264CameraOps.syncSetHurtTilt(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES -> Mc264EntityGlow.syncEntityHitboxes(mc, in, inLen, out, outCap);

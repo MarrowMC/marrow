@@ -37,6 +37,7 @@ public final class Mc264Hooks {
     public static final String ENTITY_RENDER_STATE_ACCESS = "com/marrow/hostcore/EntityRenderStateAccess";
     public static final String ENTITY_POSE = "com/marrow/mc264/Mc264EntityPose";
     public static final String ENTITY_GLOW = "com/marrow/mc264/Mc264EntityGlow";
+    public static final String ENTITY_TEXTURES = "com/marrow/mc264/Mc264EntityTextures";
     public static final String BANNER_CLOTH = "com/marrow/mc264/Mc264BannerCloth";
     public static final String BLOCK_ENTITY_POSE = "com/marrow/mc264/Mc264BlockEntityPose";
     public static final String WEARABLES = "com/marrow/mc264/Mc264Wearables";
@@ -4065,6 +4066,28 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/model/Model;Ljava/lang/Object;)V",
                 Arg.field(CLS_LIVING_ENTITY_RENDERER, "model", "Lnet/minecraft/client/model/EntityModel;"),
                 Arg.aload(1)),
+            Hook.redirectInvoke(
+                "getRenderType",
+                "(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;ZZZ)Lnet/minecraft/client/renderer/rendertype/RenderType;",
+                InvokeMatch.first(
+                    CLS_LIVING_ENTITY_RENDERER,
+                    "getTextureLocation",
+                    "(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;)Lnet/minecraft/resources/Identifier;"),
+                ENTITY_TEXTURES, "resolveBaseTexture",
+                "(Lnet/minecraft/client/renderer/entity/LivingEntityRenderer;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;)Lnet/minecraft/resources/Identifier;"),
+            Hook.afterInvoke(
+                "submit",
+                "(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/renderer/SubmitNodeCollector",
+                    "submitModel",
+                    "(Lnet/minecraft/client/model/Model;Ljava/lang/Object;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/rendertype/RenderType;IIILnet/minecraft/client/renderer/texture/UvMapping;I)V"),
+                ENTITY_TEXTURES, "onAfterSubmitBody",
+                "(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/model/EntityModel;)V",
+                Arg.aload(1),
+                Arg.aload(2),
+                Arg.aload(3),
+                Arg.field(CLS_LIVING_ENTITY_RENDERER, "model", "Lnet/minecraft/client/model/EntityModel;")),
             Hook.tail(
                 "<init>",
                 "(Lnet/minecraft/client/renderer/entity/EntityRendererProvider$Context;Lnet/minecraft/client/model/EntityModel;F)V",

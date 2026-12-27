@@ -705,6 +705,46 @@ public final class Mc264PillarHPr2Test {
         } finally {
             Mc264HeldItemTint.clearQuadCache();
         }
+        // #1491: bootstrapped Mc264EntityTextures.resolveBaseTexture + onAfterSubmitBody.
+        try {
+            var tBase = Mc264EntityTextures.resolveTextureLocation("mymod:entity/skeleton/mossy");
+            var tMud = Mc264EntityTextures.resolveTextureLocation("mymod:entity/skeleton/mud");
+            var tMist = Mc264EntityTextures.resolveTextureLocation("mymod:entity/skeleton/mist");
+            var tEyes = Mc264EntityTextures.resolveTextureLocation("mymod:entity/skeleton/eyes");
+            check(Mc264EntityTextures.setTexture(1, 303, tBase), "et rt: setTexture");
+            TaggedArmedState st = new TaggedArmedState(303);
+            st.lightCoords = 0x0050_0060;
+            st.outlineColor = 0x1234;
+            check(Mc264EntityTextures.resolveBaseTexture(null, st) == tBase, "et rt: resolveBaseTexture hits override");
+            check(Mc264EntityTextures.setLayers(1, 303, new Mc264EntityTextures.LayerSpec[]{
+                new Mc264EntityTextures.LayerSpec(tMud, 0xFFAA_BBCC, false),
+                new Mc264EntityTextures.LayerSpec(tMist, 0x8011_2233, false),
+                new Mc264EntityTextures.LayerSpec(tEyes, 0xFFFF_0000, true),
+                new Mc264EntityTextures.LayerSpec(tMud, 0x00FF_FFFF, false),
+            }), "et rt: setLayers");
+            var dummyModel = new net.minecraft.client.model.EntityModel<net.minecraft.client.renderer.entity.state.LivingEntityRenderState>(
+                new net.minecraft.client.model.geom.ModelPart(java.util.List.of(), java.util.Map.of())) {};
+            RecordingCollector rec = new RecordingCollector();
+            Mc264EntityTextures.onAfterSubmitBody(st, new com.mojang.blaze3d.vertex.PoseStack(), rec, dummyModel);
+            check(rec.modelOrders.equals(java.util.List.of(1, 2, 3)), "et rt: orders 1,2,3 (alpha=0 skipped)");
+            check(rec.modelRenderTypes.get(0) == net.minecraft.client.renderer.rendertype.RenderTypes.entityCutout(tMud), "et rt: opaque -> entityCutout");
+            check(rec.modelRenderTypes.get(1) == net.minecraft.client.renderer.rendertype.RenderTypes.entityTranslucent(tMist), "et rt: alpha<255 -> entityTranslucent");
+            check(rec.modelRenderTypes.get(2) == net.minecraft.client.renderer.rendertype.RenderTypes.eyes(tEyes), "et rt: glow -> eyes");
+            check(rec.modelLights.get(0) == 0x0050_0060 && rec.modelLights.get(2) == 0x00F0_00F0, "et rt: glow fullbright");
+            check(rec.modelOverlays.get(2) == net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, "et rt: glow NO_OVERLAY");
+            // Fully invisible to player -> skipped; translucent to player -> entityTranslucent.
+            st.isInvisible = true;
+            st.isInvisibleToPlayer = true;
+            RecordingCollector recInv = new RecordingCollector();
+            Mc264EntityTextures.onAfterSubmitBody(st, new com.mojang.blaze3d.vertex.PoseStack(), recInv, dummyModel);
+            check(recInv.modelOrders.isEmpty(), "et rt: invisible to player skipped");
+            st.isInvisibleToPlayer = false;
+            RecordingCollector recSpec = new RecordingCollector();
+            Mc264EntityTextures.onAfterSubmitBody(st, new com.mojang.blaze3d.vertex.PoseStack(), recSpec, dummyModel);
+            check(recSpec.modelRenderTypes.get(0) == net.minecraft.client.renderer.rendertype.RenderTypes.entityTranslucent(tMud), "et rt: spectator translucent");
+        } finally {
+            Mc264EntityTextures.reset();
+        }
     }
 
     private static net.minecraft.client.resources.model.geometry.BakedQuad dummyQuad(
@@ -732,6 +772,9 @@ public final class Mc264PillarHPr2Test {
         final java.util.List<Integer> modelColors;
         final java.util.List<Integer> modelOutlines;
         final java.util.List<Integer> modelOrders;
+        final java.util.List<Integer> modelLights;
+        final java.util.List<Integer> modelOverlays;
+        final java.util.List<net.minecraft.client.renderer.rendertype.RenderType> modelRenderTypes;
         final java.util.List<Integer> vcColors;
         net.minecraft.client.renderer.rendertype.RenderType lastModelRenderType;
         int[] lastItemTints;
@@ -745,6 +788,9 @@ public final class Mc264PillarHPr2Test {
             this.modelColors = new java.util.ArrayList<>();
             this.modelOutlines = new java.util.ArrayList<>();
             this.modelOrders = new java.util.ArrayList<>();
+            this.modelLights = new java.util.ArrayList<>();
+            this.modelOverlays = new java.util.ArrayList<>();
+            this.modelRenderTypes = new java.util.ArrayList<>();
             this.vcColors = new java.util.ArrayList<>();
         }
 
@@ -754,6 +800,9 @@ public final class Mc264PillarHPr2Test {
             this.modelColors = root.modelColors;
             this.modelOutlines = root.modelOutlines;
             this.modelOrders = root.modelOrders;
+            this.modelLights = root.modelLights;
+            this.modelOverlays = root.modelOverlays;
+            this.modelRenderTypes = root.modelRenderTypes;
             this.vcColors = root.vcColors;
         }
 
@@ -768,6 +817,9 @@ public final class Mc264PillarHPr2Test {
             root.modelColors.add(color);
             root.modelOutlines.add(outline);
             root.modelOrders.add(order);
+            root.modelLights.add(l);
+            root.modelOverlays.add(ov);
+            root.modelRenderTypes.add(rt);
             root.lastModelRenderType = rt;
         }
         @Override public <S> void submitCrumblingOverlay(net.minecraft.client.model.Model<? super S> m, S s, com.mojang.blaze3d.vertex.PoseStack p, net.minecraft.client.renderer.rendertype.RenderType rt, int l, int ov, int c, net.minecraft.client.renderer.feature.ModelFeatureRenderer.CrumblingOverlay co) {}
