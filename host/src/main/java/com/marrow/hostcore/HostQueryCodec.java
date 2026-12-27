@@ -145,6 +145,13 @@ public final class HostQueryCodec {
     public static final int OP_DELTA_TRACKER = 50;
     /** Client: read the selected trade offer index on the open {@code MerchantScreen} (0-byte req, 4-byte u32 LE resp or {@link #ERR_NOT_FOUND}). */
     public static final int OP_MENU_SELECTED_OFFER = 51;
+    /** Common: query whether an {@code EntityType} (by {@code xxh64("ns:path", 0)}) is living (8-byte u64 LE req, 1-byte bool resp). */
+    public static final int OP_ENTITY_TYPE_IS_LIVING = 52;
+
+    /** Request byte size for {@link #OP_ENTITY_TYPE_IS_LIVING}: one little-endian {@code u64} entity type hash. */
+    public static final int ENTITY_TYPE_IS_LIVING_REQ_BYTES = 8;
+    /** Reply byte size for {@link #OP_ENTITY_TYPE_IS_LIVING}: {@code 1} when living, {@code 0} otherwise. */
+    public static final int ENTITY_TYPE_IS_LIVING_REPLY_BYTES = 1;
 
     /** Request byte size for {@link #OP_MENU_SELECTED_OFFER} (empty). */
     public static final int MENU_SELECTED_OFFER_REQ_BYTES = 0;

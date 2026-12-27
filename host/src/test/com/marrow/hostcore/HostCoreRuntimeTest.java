@@ -17362,7 +17362,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-792.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x400F7700150C623DL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1239: prior 792-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 171, "i1239: at least 171 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-794.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x1E200CBC7DDD7F47L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1256: prior 794-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 172, "i1256: at least 172 compatible ABI v4 hashes");
         checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
         checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");
@@ -17380,6 +17383,9 @@ public final class HostCoreRuntimeTest {
         checkEq(51, HostQueryCodec.OP_MENU_SELECTED_OFFER, "i1241: HostQueryCodec.OP_MENU_SELECTED_OFFER == 51");
         checkEq(0, HostQueryCodec.MENU_SELECTED_OFFER_REQ_BYTES, "i1241: req == 0");
         checkEq(4, HostQueryCodec.MENU_SELECTED_OFFER_REPLY_BYTES, "i1241: reply == 4");
+        checkEq(52, HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING, "i1256: HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING == 52");
+        checkEq(8, HostQueryCodec.ENTITY_TYPE_IS_LIVING_REQ_BYTES, "i1256: req == 8");
+        checkEq(1, HostQueryCodec.ENTITY_TYPE_IS_LIVING_REPLY_BYTES, "i1256: reply == 1");
         checkEq(11, ScreenMetaCodec.ACT_CLIENT_SESSION, "i1185: ScreenMetaCodec.ACT_CLIENT_SESSION == 11");
         checkEq(45, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_WEATHER_STATE, "i1171: SYNC_OP_COPPER_GOLEM_WEATHER_STATE == 45");
         checkEq(46, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_IS_WAXED, "i1171: SYNC_OP_COPPER_GOLEM_IS_WAXED == 46");

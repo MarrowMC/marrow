@@ -75,11 +75,99 @@ public final class Mc264PillarGPr2Test {
     public static void main(String[] args) {
         testSpawnEventCodec();
         testMenbDecode();
+        testEntityTypeIsLivingPure();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarGPr2Test] PASS (" + checks + " checks, including bootstrap)");
         } else {
             System.out.println("[Mc264PillarGPr2Test] PASS (" + checks + " pure checks; bootstrap skipped on compile-only CP)");
+        }
+    }
+
+    private static void testEntityTypeIsLivingPure() {
+        checkEq(52, com.marrow.hostcore.HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING, "etil: OP == 52");
+        checkEq(8, com.marrow.hostcore.HostQueryCodec.ENTITY_TYPE_IS_LIVING_REQ_BYTES, "etil: req == 8");
+        checkEq(1, com.marrow.hostcore.HostQueryCodec.ENTITY_TYPE_IS_LIVING_REPLY_BYTES, "etil: reply == 1");
+        long err = com.marrow.hostcore.HostQueryCodec.ERR_NOT_FOUND;
+        byte[] req = new byte[8];
+        byte[] out = new byte[] { (byte) 0x7F };
+        checkEq(err, Mc264SpawnHooks.handleEntityTypeIsLivingQuery(null, out), "etil: null in");
+        checkEq(err, Mc264SpawnHooks.handleEntityTypeIsLivingQuery(req, null), "etil: null out");
+        checkEq(err, Mc264SpawnHooks.handleEntityTypeIsLivingQuery(new byte[7], out), "etil: short in");
+        checkEq(err, Mc264SpawnHooks.handleEntityTypeIsLivingQuery(new byte[9], out), "etil: long in");
+        checkEq(err, Mc264SpawnHooks.handleEntityTypeIsLivingQuery(req, new byte[0]), "etil: empty out");
+        checkEq(1L, Mc264SpawnHooks.handleEntityTypeIsLivingQuery(req, out), "etil: zero hash rc == 1");
+        checkEq((byte) 0, out[0], "etil: zero hash -> 0");
+        checkEq(null, Mc264SpawnHooks.resolveEntityTypeByHash(0L), "etil: resolve 0 -> null");
+        check(!Mc264SpawnHooks.isEntityTypeLiving(null), "etil: null type -> false");
+
+        // Bytecode audit: Mc264SpawnHooks uses zero reflection and Mc264ItemComponents routes case 52 directly (common, not client-only).
+        try (java.io.InputStream is = Mc264PillarGPr2Test.class.getResourceAsStream("Mc264SpawnHooks.class")) {
+            check(is != null, "etil: readable Mc264SpawnHooks.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean callsDefaultAttrs = false;
+            boolean callsMarrowAttrs = false;
+            boolean callsReflect = false;
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                if (!mn.equals("handleEntityTypeIsLivingQuery")
+                    && !mn.equals("resolveEntityTypeByHash")
+                    && !mn.equals("buildTypeHashIndex")
+                    && !mn.equals("isEntityTypeLiving")) {
+                    continue;
+                }
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (owner.equals("net/minecraft/world/entity/ai/attributes/DefaultAttributes")
+                            && name.equals("hasSupplier")) {
+                            callsDefaultAttrs = true;
+                        }
+                        if (owner.equals("com/marrow/mc264/Mc264Adapter")
+                            && name.equals("hasMarrowEntityAttributes")) {
+                            callsMarrowAttrs = true;
+                        }
+                        if (owner.startsWith("java/lang/reflect/") || owner.equals("java/lang/Class")) {
+                            callsReflect = true;
+                        }
+                    }
+                }
+            }
+            check(callsDefaultAttrs, "etil: calls DefaultAttributes.hasSupplier");
+            check(callsMarrowAttrs, "etil: calls Mc264Adapter.hasMarrowEntityAttributes");
+            check(!callsReflect, "etil: zero reflection");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("etil: failed reading Mc264SpawnHooks.class", ioe);
+        }
+
+        try (java.io.InputStream is = Mc264PillarGPr2Test.class.getResourceAsStream("Mc264ItemComponents.class")) {
+            check(is != null, "etil: readable Mc264ItemComponents.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean hasCase52 = false;
+            boolean callsHandler = false;
+            for (var mm : cm.methods()) {
+                if (!mm.methodName().stringValue().equals("handle") || mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.TableSwitchInstruction ts) {
+                        for (var c : ts.cases()) {
+                            if (c.caseValue() == com.marrow.hostcore.HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING) hasCase52 = true;
+                        }
+                    } else if (ce instanceof java.lang.classfile.instruction.LookupSwitchInstruction ls) {
+                        for (var c : ls.cases()) {
+                            if (c.caseValue() == com.marrow.hostcore.HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING) hasCase52 = true;
+                        }
+                    } else if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264SpawnHooks")
+                        && inv.name().stringValue().equals("handleEntityTypeIsLivingQuery")) {
+                        callsHandler = true;
+                    }
+                }
+            }
+            check(hasCase52 && callsHandler, "etil: Mc264ItemComponents.handle routes case 52 to Mc264SpawnHooks");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("etil: failed reading Mc264ItemComponents.class", ioe);
         }
     }
 
@@ -276,6 +364,171 @@ public final class Mc264PillarGPr2Test {
                 "jigsaw rejects null RegistryAccess");
 
             testSpawnerSourceScope();
+            testEntityTypeIsLivingBootstrapped();
+        }
+
+        private static boolean queryLiving(long typeHash) {
+            byte[] req = new byte[8];
+            ByteBuffer.wrap(req).order(ByteOrder.LITTLE_ENDIAN).putLong(0, typeHash);
+            byte[] out = new byte[] { (byte) 0x55 };
+            long rc = Mc264SpawnHooks.handleEntityTypeIsLivingQuery(req, out);
+            checkEq(1L, rc, "etil: query rc == 1 for " + Long.toHexString(typeHash));
+            check(out[0] == 0 || out[0] == 1, "etil: reply byte is 0 or 1");
+            return out[0] == 1;
+        }
+
+        @SuppressWarnings("unchecked")
+        private static void testEntityTypeIsLivingBootstrapped() {
+            Mc264SpawnHooks.resetCache();
+            String[] livingIds = {
+                "minecraft:villager",
+                "minecraft:iron_golem",
+                "minecraft:snow_golem",
+                "minecraft:armor_stand",
+                "minecraft:player",
+                "minecraft:zombie",
+                "minecraft:mannequin",
+                "minecraft:ender_dragon",
+                "minecraft:allay",
+                "minecraft:copper_golem"
+            };
+            for (String id : livingIds) {
+                check(queryLiving(Xxh64.hash(id)), "etil: living " + id);
+            }
+            String[] nonLivingIds = {
+                "minecraft:oak_boat",
+                "minecraft:minecart",
+                "minecraft:item_frame",
+                "minecraft:arrow",
+                "minecraft:item",
+                "minecraft:marker",
+                "minecraft:lightning_bolt",
+                "minecraft:does_not_exist",
+                "demo:unknown_entity"
+            };
+            for (String id : nonLivingIds) {
+                check(!queryLiving(Xxh64.hash(id)), "etil: non-living " + id);
+            }
+            check(!queryLiving(0L), "etil: 0 -> false");
+
+            // Every registered vanilla EntityType resolves by xxh64 and matches DefaultAttributes.hasSupplier.
+            int verified = 0;
+            for (var it = BuiltInRegistries.ENTITY_TYPE.listElements().iterator(); it.hasNext(); ) {
+                var ref = it.next();
+                String id = ref.key().identifier().toString();
+                long h = Xxh64.hash(id);
+                checkEq(ref.value(), Mc264SpawnHooks.resolveEntityTypeByHash(h), "etil: resolve " + id);
+                boolean expect = net.minecraft.world.entity.ai.attributes.DefaultAttributes.hasSupplier(ref.value());
+                checkEq(expect, queryLiving(h), "etil: matches DefaultAttributes for " + id);
+                verified++;
+            }
+            checkEq(BuiltInRegistries.ENTITY_TYPE.size(), verified, "etil: verified all registered EntityTypes");
+
+            // Concurrent warmup/lookup after resetCache() (mirrors Worker-Main-* chunk-gen HOOK_ENTITY_SPAWN).
+            Mc264SpawnHooks.resetCache();
+            var failed = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            Runnable worker = () -> {
+                try {
+                    long hv = Xxh64.hash("minecraft:villager");
+                    long hb = Xxh64.hash("minecraft:oak_boat");
+                    byte[] req = new byte[8];
+                    byte[] out = new byte[1];
+                    for (int i = 0; i < 64; i++) {
+                        ByteBuffer.wrap(req).order(ByteOrder.LITTLE_ENDIAN).putLong(0, (i & 1) == 0 ? hv : hb);
+                        long rc = Mc264SpawnHooks.handleEntityTypeIsLivingQuery(req, out);
+                        if (rc != 1L || out[0] != ((i & 1) == 0 ? 1 : 0)) {
+                            throw new AssertionError("etil: concurrent mismatch at " + i + " rc=" + rc + " out=" + out[0]);
+                        }
+                    }
+                } catch (Throwable t) {
+                    failed.compareAndSet(null, t);
+                }
+            };
+            Thread t1 = new Thread(worker, "etil-worker-1");
+            Thread t2 = new Thread(worker, "etil-worker-2");
+            t1.start();
+            t2.start();
+            try {
+                t1.join(10_000L);
+                t2.join(10_000L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("etil: interrupted", ie);
+            }
+            check(!t1.isAlive() && !t2.isAlive(), "etil: worker threads finished");
+            check(failed.get() == null, "etil: concurrent lookups ok: " + failed.get());
+
+            // Custom Marrow living entity registries (MarrowSlimeEntity, MarrowArmorStandEntity,
+            // MarrowZombieEntity, and MarrowEntity) return true; non-living custom types stay false.
+            try {
+                Class<?> uc = Class.forName("sun.misc.Unsafe");
+                java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+                java.lang.reflect.Method alloc = uc.getMethod("allocateInstance", Class.class);
+
+                // Allocate without calling EntityType.<init> because BuiltInRegistries.ENTITY_TYPE
+                // is frozen after Bootstrap.bootStrap() and rejects new intrusive holders.
+                net.minecraft.world.entity.EntityType<?> customPlain =
+                    (net.minecraft.world.entity.EntityType<?>) alloc.invoke(unsafe, net.minecraft.world.entity.EntityType.class);
+                check(!Mc264SpawnHooks.isEntityTypeLiving(customPlain), "etil: unregistered custom plain -> false");
+
+                long markerHash = Xxh64.hash("minecraft:marker");
+                check(!queryLiving(markerHash), "etil: marker baseline false");
+
+                // 1. Mc264EntityBases (KIND_SLIME and KIND_ARMOR_STAND).
+                java.lang.reflect.Field attrKindsF = Mc264EntityBases.class.getDeclaredField("ATTR_KINDS");
+                java.lang.reflect.Field hasAnyF = Mc264EntityBases.class.getDeclaredField("hasAny");
+                attrKindsF.setAccessible(true);
+                hasAnyF.setAccessible(true);
+                var attrKinds = (java.util.Map<net.minecraft.world.entity.EntityType<?>, Integer>) attrKindsF.get(null);
+                try {
+                    attrKinds.put(EntityTypes.MARKER, Integer.valueOf(EntityBase.KIND_SLIME));
+                    hasAnyF.setBoolean(null, true);
+                    check(queryLiving(markerHash), "etil: custom KIND_SLIME -> true");
+                    attrKinds.put(EntityTypes.MARKER, Integer.valueOf(EntityBase.KIND_ARMOR_STAND));
+                    check(queryLiving(markerHash), "etil: custom KIND_ARMOR_STAND -> true");
+                    check(!Mc264SpawnHooks.isEntityTypeLiving(customPlain), "etil: plain stays false with bases");
+                } finally {
+                    Mc264EntityBases.reset();
+                }
+                check(!queryLiving(markerHash), "etil: marker restored after EntityBases reset");
+
+                // 2. Mc264Boats (KIND_ZOMBIE).
+                McntDefs.EntityDef dummyDef = (McntDefs.EntityDef) alloc.invoke(unsafe, McntDefs.EntityDef.class);
+                java.lang.reflect.Field zDefsF = Mc264Boats.class.getDeclaredField("ZOMBIE_DEFS");
+                zDefsF.setAccessible(true);
+                var zDefs = (java.util.Map<net.minecraft.world.entity.EntityType<?>, McntDefs.EntityDef>) zDefsF.get(null);
+                try {
+                    zDefs.put(EntityTypes.MARKER, dummyDef);
+                    check(queryLiving(markerHash), "etil: custom KIND_ZOMBIE -> true");
+                    check(!queryLiving(Xxh64.hash("minecraft:oak_boat")), "etil: boat stays false");
+                } finally {
+                    Mc264Boats.reset();
+                }
+                check(!queryLiving(markerHash), "etil: marker restored after Boats reset");
+
+                // 3. Mc264Adapter.registeredEntityDefsByType (MarrowEntity).
+                java.lang.reflect.Field activeF = Mc264Adapter.class.getDeclaredField("active");
+                java.lang.reflect.Field regDefsF = Mc264Adapter.class.getDeclaredField("registeredEntityDefsByType");
+                activeF.setAccessible(true);
+                regDefsF.setAccessible(true);
+                Object prevActive = activeF.get(null);
+                try {
+                    Mc264Adapter stubAd = (Mc264Adapter) alloc.invoke(unsafe, Mc264Adapter.class);
+                    var map = new java.util.concurrent.ConcurrentHashMap<net.minecraft.world.entity.EntityType<?>, McntDefs.EntityDef>();
+                    map.put(EntityTypes.MARKER, dummyDef);
+                    regDefsF.set(stubAd, map);
+                    activeF.set(null, stubAd);
+                    check(queryLiving(markerHash), "etil: custom MarrowEntity -> true");
+                    check(!Mc264SpawnHooks.isEntityTypeLiving(customPlain), "etil: plain stays false with adapter");
+                } finally {
+                    activeF.set(null, prevActive);
+                }
+                check(!queryLiving(markerHash), "etil: marker restored after adapter reset");
+            } catch (ReflectiveOperationException roe) {
+                throw new AssertionError("etil: custom Marrow entity check failed", roe);
+            }
         }
 
         private static void testSpawnerSourceScope() {

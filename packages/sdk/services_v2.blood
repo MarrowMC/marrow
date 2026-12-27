@@ -7146,6 +7146,18 @@ pub shareable service Data {
     fn tag_entries(kind: u8, tag_hash: u64, mut out: [u64]) -> i64
     /// Writes one packed `MobCategory` + flags byte per `BuiltInRegistries.ENTITY_TYPE` entry, aligned 1:1 with `Data.registry_ids("minecraft:entity_type")`. Empty `out` probes total count; `-1` when unavailable.
     fn entity_type_categories(mut out: [u8]) -> i64
+    /// Returns `true` when `type_hash` (`xxh64("ns:path", 0)`, matching `channel_hash` and
+    /// `EntitySpawnEvent.entity_type_hash`) names a registered living entity type.
+    ///
+    /// Backed by `DefaultAttributes.hasSupplier` on the live host (including `MOB_CAT_MISC` living
+    /// types such as villagers, iron golems, snow golems, armor stands, and players, plus custom
+    /// Marrow living entities), and returns `false` for non-living types (such as boats, minecarts,
+    /// item frames, arrows, and plain entities), unknown hashes, `0`, or denied/unavailable calls.
+    /// Pure registry lookup with zero chunk loads; safe on client and server, including inside
+    /// `HOOK_ENTITY_SPAWN`. On `SimHost`, defaults to `true` for `minecraft:player` and `false`
+    /// otherwise; override with `sim_set_entity_type_living` and reset with
+    /// `sim_clear_entity_type_living`. Common.
+    fn entity_type_is_living(type_hash: u64) -> bool
     /// Returns the 24-bit `0x00RRGGBB` tint color for `fluid_hash` from mounted `MCNT` `TBL_FLUID` or vanilla water (`0x3F76E4`) / lava (`0xFFFFFF`).
     fn fluid_tint(fluid_hash: u64) -> Option<u32>
     /// Returns `FluidInfo` (source block state, bucket, fill/empty/vaporize sounds, density, viscosity,

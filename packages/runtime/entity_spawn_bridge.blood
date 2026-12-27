@@ -5,6 +5,7 @@ namespace runtime
 //   - `WorldWrite.spawn_projectile` (`CMD_PLAYER_OP` sub-op `20`)
 //   - `WorldWrite.jigsaw_pool_add` (`CMD_PLAYER_OP` sub-op `21`)
 //   - `Data.entity_type_categories` (`HostQueryCodec.OP_ENTITY_TYPE_CATEGORIES = 27`)
+//   - `Data.entity_type_is_living` (`HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING = 52`)
 //   - `Data.fluid_tint` (mounted `MCNT` `TBL_FLUID` + vanilla water/lava)
 
 /// `MSE1` mailbox payload kind for `EntitySpawnEvent` (`48` bytes, or `60` with spawner block source). Matches `ServerEventCodec.KIND_ENTITY_SPAWN`.
@@ -12,6 +13,8 @@ pub const MSE1_KIND_ENTITY_SPAWN: u32 = 4u32
 
 /// Synchronous host-query opcode for `Data.entity_type_categories`. Matches `HostQueryCodec.OP_ENTITY_TYPE_CATEGORIES`.
 pub const HQ_ENTITY_TYPE_CATEGORIES: u32 = 27u32
+/// Synchronous host-query opcode for `Data.entity_type_is_living`. Matches `HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING`.
+pub const HQ_ENTITY_TYPE_IS_LIVING: u32 = 52u32
 
 /// Returns the active `EntitySpawnEvent` during `HOOK_ENTITY_SPAWN`, or `.None` otherwise.
 pub fn rtw_entity_spawn_event(b: HostBridge) -> Option<marrow.EntitySpawnEvent> {
@@ -153,6 +156,30 @@ pub fn rtw_jigsaw_pool_add(
         max_per_structure: max_per_structure
     })
     true
+}
+
+/// Resolves `Data.entity_type_is_living` via `HQ_ENTITY_TYPE_IS_LIVING` (live) or `SimState` (offline).
+/// Releases the `HostBridge` box before invoking the host-query upcall.
+@budget(max_heap_allocs: 0)
+priv fn rtd_entity_type_is_living(bh: u64, type_hash: u64) -> bool needs { sys.SysC } {
+    if type_hash == 0u64 {
+        return false
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let use_live: bool = rt_bridge_uses_live_world(b_sl[0u64])
+        || (!b_sl[0u64].is_headless_sim && sys.SysC.msys_host_query_get_fn() != 0u64)
+    if !use_live {
+        let ans: bool = marrow.sim_entity_type_is_living_locked(b_sl[0u64].sim, type_hash)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return ans
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let req: [u8; 8] = [0u8; 8]
+    wire.put_u64_le(mut req, 0u64, type_hash)
+    let resp: [u8; 1] = [0u8; 1]
+    let rc: i64 = sys.SysC.msys_host_query_call(HQ_ENTITY_TYPE_IS_LIVING, req, mut resp)
+    rc == 1i64 && resp[0u64] == 1u8
 }
 
 /// Resolves `Data.entity_type_categories` via `HQ_ENTITY_TYPE_CATEGORIES` (live) or `SimState` (offline).
@@ -429,6 +456,13 @@ priv fn svc_data_entity_spawn(
         wire.put_i64_le(mut rm, 0u64, total)
         wire.put_u32_le(mut rm, 8u64, copied.to_u32())
         svc_reply_bytes(out_ptr, out_cap, resp.view_of()[0u64..(12u64 + copied)])
+    } else if op == marrow.OP_DATA_ENTITY_TYPE_IS_LIVING {
+        if in_bytes.len() != marrow.ENTITY_TYPE_IS_LIVING_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let th: u64 = wire.get_u64_le(in_bytes, 0u64)
+        let living: bool = rtd_entity_type_is_living(bh, th)
+        svc_reply_bool(out_ptr, out_cap, living)
     } else if op == marrow.OP_DATA_FLUID_TINT {
         if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 5u32 { return abi_vtable.SVC_ERR_TOO_SMALL }

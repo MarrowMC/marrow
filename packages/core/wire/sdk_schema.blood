@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 794 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 795 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(794u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(795u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 42u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -789,7 +789,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 4u32, name: "OP_SAVE_CFG_GET", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 5u32, name: "OP_SAVE_CFG_SET", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 6u32, name: "OP_SAVE_CFG_FLUSH", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 10u32, name: "Data", side: .Common, cap_bit: 1u64 << 10u64, op_count: 18u32 })
+    svcs.push(SdkServiceSpec { id: 10u32, name: "Data", side: .Common, cap_bit: 1u64 << 10u64, op_count: 19u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 1u32, name: "OP_DATA_TAG_HAS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 2u32, name: "OP_DATA_RECIPE_COUNT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 3u32, name: "OP_DATA_FIND_DEF_ID", wire_rev: 1u32 })
@@ -808,6 +808,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 16u32, name: "OP_DATA_FLUID_INFO", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 17u32, name: "OP_DATA_FLUID_TEXTURE", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 18u32, name: "OP_DATA_FLUID_FLAGS", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 19u32, name: "OP_DATA_ENTITY_TYPE_IS_LIVING", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 11u32, name: "InputWrite", side: .Client, cap_bit: 1u64 << 11u64, op_count: 17u32 })
     ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 1u32, name: "OP_INPUT_WRITE_ACTION_SET_HELD", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 2u32, name: "OP_INPUT_WRITE_ACTION_CLICK", wire_rev: 1u32 })
@@ -1063,6 +1064,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 794-opcode ABI v4 snapshot (17 services, #1266 WorldWrite.player_inventory_transfer and player_give).
+    let p794_counts: [u32; 17] = [42u32, 28u32, 4u32, 22u32, 6u32, 143u32, 92u32, 204u32, 177u32, 6u32, 18u32, 17u32, 9u32, 7u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p794_counts) is .Some(h794) {
+        if !out.contains(h794) {
+            out.push(h794)
+        }
     }
     // 792-opcode ABI v4 snapshot (17 services, #1254 Ui.menu_selected_offer).
     let p792_counts: [u32; 17] = [42u32, 28u32, 4u32, 22u32, 6u32, 143u32, 92u32, 204u32, 175u32, 6u32, 18u32, 17u32, 9u32, 7u32, 5u32, 6u32, 8u32]
@@ -2359,7 +2367,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(794u32)
+    assert validate_sdk_schema(schema) == .Ok(795u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -2900,7 +2908,9 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_UI_HIDE_SIDEBAR_CHARS: u32 = 0x058Du32")
     assert emitted.contains("pub const OP_UI_DELTA_TRACKER: u32 = 0x058Eu32")
     assert emitted.contains("pub const OP_UI_MENU_SELECTED_OFFER: u32 = 0x058Fu32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 794u32")
+    assert emitted.contains("pub const OP_DATA_ENTITY_TYPE_IS_LIVING: u32 = 0x0A13u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 795u32")
+    assert emitted.contains("0x1E200CBC7DDD7F47u64 => true,")
     assert emitted.contains("0x400F7700150C623Du64 => true,")
     assert emitted.contains("0x65B78897CF717487u64 => true,")
     assert emitted.contains("0xDB7D9784D657825Au64 => true,")

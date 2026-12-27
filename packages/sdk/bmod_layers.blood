@@ -12418,6 +12418,14 @@ pub layer BmodDataLayer(ctx: VtableCallCtx): Data needs { VtableInvoker } {
     fn entity_type_categories(mut out: [u8]) -> i64 {
         bmod_call_read_i64_bytes(ctx, abi_vtable.SVC_DATA, OP_DATA_ENTITY_TYPE_CATEGORIES, 0u64, mut out, -1i64)
     }
+    fn entity_type_is_living(type_hash: u64) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_DATA) || type_hash == 0u64 { return false }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, type_hash)
+        let out: [u8; 1] = [0u8; 1]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_DATA, OP_DATA_ENTITY_TYPE_IS_LIVING, req, mut out) else { return false }
+        n == 1u64 && out[0u64] == 1u8
+    }
     fn fluid_tint(fluid_hash: u64) -> Option<u32> {
         if !bmod_can_call(ctx, abi_vtable.SVC_DATA) { return .None }
         let req: [u8; 8] = [0u8; 8]

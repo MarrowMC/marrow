@@ -506,3 +506,104 @@ test "issue_1054 entity_spawn_source MSE1 48B/60B decode, gates, domain isolatio
         }
     }
 }
+
+test "issue_1256 OP_DATA_ENTITY_TYPE_IS_LIVING dispatch, sides, spawn hook, and gates" {
+    assert HQ_ENTITY_TYPE_IS_LIVING == 52u32
+    provide { sys.SysC, RtC } {
+        let data_cap: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_DATA)
+        let in_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(HostBridge.new()))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+
+        let h_player: u64 = marrow.channel_hash("minecraft:player")
+        let h_villager: u64 = marrow.channel_hash("minecraft:villager")
+        let h_boat: u64 = marrow.channel_hash("minecraft:oak_boat")
+        let req: [u8; 8] = [0u8; 8]
+        let out: [u8; 1] = [0xFFu8; 1]
+
+        // Offline defaults: player -> 1, 0 -> 0, villager -> 0, boat -> 0.
+        wire.put_u64_le(mut req, 0u64, h_player)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8
+
+        wire.put_u64_le(mut req, 0u64, 0u64)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+
+        // Configure villager = true, boat = false, and verify client hook, server hook + active HOOK_ENTITY_SPAWN, and dedicated server.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim.spawn.entity_type_living.insert(h_villager, true)
+            sl[0u64].sim.spawn.entity_type_living.insert(h_boat, false)
+            sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        wire.put_u64_le(mut req, 0u64, h_villager)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8
+
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = true
+            sl[0u64].host_flags = sl[0u64].host_flags | wire.HOST_FLAG_SERVER
+            sl[0u64].current_entity_spawn_event = .Some(marrow.EntitySpawnEvent {
+                kind: marrow.SPAWN_KIND_CHECK,
+                reason: marrow.SPAWN_REASON_NATURAL,
+                category: marrow.MOB_CAT_MISC,
+                flags: marrow.SPAWN_FLAG_CHUNK_GEN,
+                dim: 0i32,
+                player_id: 0u32,
+                pad: 0u32,
+                entity_type_hash: h_villager,
+                x: 0.0f64,
+                y: 64.0f64,
+                z: 0.0f64,
+            })
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8
+
+        wire.put_u64_le(mut req, 0u64, h_boat)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+
+        // Validation and capability gates.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 7u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 9u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 8u32, 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 8u32, 0u64, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 8u32, out_addr, 1u32, 0u64, 0u64) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        // Live bridge with unbound host-query stub fails closed to 0 (no silent fallback to sim).
+        if sys.SysC.msys_host_query_get_fn() == 0u64 {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_headless_sim = false
+            sl[0u64].world_borrowed = true
+            rt_box_put<HostBridge>(bh, move bx)
+            wire.put_u64_le(mut req, 0u64, h_villager)
+            sys.SysC.msys_mem_write(in_addr, req)
+            assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, data_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_DATA_ENTITY_TYPE_IS_LIVING, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+            sys.SysC.msys_mem_copy(out_addr, mut out)
+            assert out[0u64] == 0u8
+        }
+    }
+}

@@ -9397,6 +9397,7 @@ priv fn svc_dispatch_data(
     } else if op == marrow.OP_DATA_TAG_ENTRIES {
         svc_data_tag_entries(bh, in_bytes, out_ptr, out_cap)
     } else if op == marrow.OP_DATA_ENTITY_TYPE_CATEGORIES
+        || op == marrow.OP_DATA_ENTITY_TYPE_IS_LIVING
         || op == marrow.OP_DATA_FLUID_TINT
         || op == marrow.OP_DATA_FLUID_TEXTURE
         || op == marrow.OP_DATA_FLUID_FLAGS

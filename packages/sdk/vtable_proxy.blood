@@ -11707,6 +11707,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         })
         sim_finish_bytes_i64(move staged, mut out)
     }
+    fn entity_type_is_living(type_hash: u64) -> bool {
+        if type_hash == 0u64 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool { sim_entity_type_is_living_locked(st, type_hash) })
+    }
     fn fluid_tint(fluid_hash: u64) -> Option<u32> {
         std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> { sim_fluid_tint_locked(st, fluid_hash) })
     }

@@ -24,6 +24,7 @@ import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.DifficultyInstance;
 import net.minecraft.world.entity.SpawnGroupData;
 import net.minecraft.world.entity.SpawnPlacements;
+import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
 import net.minecraft.world.entity.monster.PatrollingMonster;
 import net.minecraft.world.level.BaseSpawner;
 import net.minecraft.world.level.BlockGetter;
@@ -37,7 +38,8 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * Zero-tax, zero-reflection Minecraft {@code 26.4.1} hook targets for
- * {@link HostAbi#HOOK_ENTITY_SPAWN} and {@link HostQueryCodec#OP_ENTITY_TYPE_CATEGORIES}.
+ * {@link HostAbi#HOOK_ENTITY_SPAWN}, {@link HostQueryCodec#OP_ENTITY_TYPE_CATEGORIES}, and
+ * {@link HostQueryCodec#OP_ENTITY_TYPE_IS_LIVING}.
  *
  * <p>Every spawn hook checks vanilla rules first and gates on a single
  * {@code (activeHooksMask & HOOK_ENTITY_SPAWN) != 0L} test before reading or hashing anything.
@@ -58,12 +60,14 @@ public final class Mc264SpawnHooks {
     private static final ThreadLocal<BaseSpawner> ACTIVE_BLOCK_SPAWNER = new ThreadLocal<>();
     private static final ThreadLocal<BlockPos> ACTIVE_BLOCK_SPAWNER_POS = new ThreadLocal<>();
     private static volatile long[] cachedTypeHashes = new long[0];
+    private static volatile TypeHashIndex cachedTypesByHash;
 
     private Mc264SpawnHooks() {}
 
-    /** Clears the raw-ID-indexed {@link EntityType} hash cache on registry rebuild/swap. */
+    /** Clears the {@link EntityType} hash caches on registry rebuild/swap. */
     static void resetCache() {
         cachedTypeHashes = new long[0];
+        cachedTypesByHash = null;
     }
 
     /** O(1) zero-allocation lookup of {@code xxh64("ns:path", 0)} for {@code type} after warmup. */
@@ -158,6 +162,156 @@ public final class Mc264SpawnHooks {
         out[2] = (byte) ((total >>> 16) & 0xFF);
         out[3] = (byte) ((total >>> 24) & 0xFF);
         return 4L + copied;
+    }
+
+    private static final class TypeHashIndex {
+        final int registrySize;
+        final long[] keys;
+        final EntityType<?>[] values;
+        final int mask;
+
+        TypeHashIndex(int registrySize, long[] keys, EntityType<?>[] values) {
+            this.registrySize = registrySize;
+            this.keys = keys;
+            this.values = values;
+            this.mask = keys.length - 1;
+        }
+
+        EntityType<?> get(long typeHash) {
+            int slot = (int) (typeHash ^ (typeHash >>> 32)) & mask;
+            while (true) {
+                long k = keys[slot];
+                if (k == 0L) {
+                    return null;
+                }
+                if (k == typeHash) {
+                    return values[slot];
+                }
+                slot = (slot + 1) & mask;
+            }
+        }
+    }
+
+    private static TypeHashIndex buildTypeHashIndex(int expectedSize) {
+        int cap = 16;
+        int minCap = Math.max(16, expectedSize * 2);
+        while (cap < minCap) {
+            cap <<= 1;
+        }
+        long[] keys = new long[cap];
+        EntityType<?>[] values = new EntityType<?>[cap];
+        int mask = cap - 1;
+        int count = 0;
+        boolean complete = true;
+        Iterator<Holder.Reference<EntityType<?>>> it = BuiltInRegistries.ENTITY_TYPE.listElements().iterator();
+        while (it.hasNext()) {
+            Holder.Reference<EntityType<?>> ref = it.next();
+            if (ref == null) {
+                continue;
+            }
+            Optional<ResourceKey<EntityType<?>>> keyOpt = ref.unwrapKey();
+            if (keyOpt.isEmpty() || !ref.isBound()) {
+                complete = false;
+                continue;
+            }
+            long h = Xxh64.hash(keyOpt.get().identifier().toString());
+            if (h == 0L) {
+                continue;
+            }
+            if ((count + 1) * 2 > cap) {
+                int newCap = cap << 1;
+                long[] nk = new long[newCap];
+                EntityType<?>[] nv = new EntityType<?>[newCap];
+                int nm = newCap - 1;
+                for (int i = 0; i < cap; i++) {
+                    long ek = keys[i];
+                    if (ek == 0L) continue;
+                    int s = (int) (ek ^ (ek >>> 32)) & nm;
+                    while (nk[s] != 0L) s = (s + 1) & nm;
+                    nk[s] = ek;
+                    nv[s] = values[i];
+                }
+                keys = nk;
+                values = nv;
+                cap = newCap;
+                mask = nm;
+            }
+            int slot = (int) (h ^ (h >>> 32)) & mask;
+            while (keys[slot] != 0L && keys[slot] != h) {
+                slot = (slot + 1) & mask;
+            }
+            if (keys[slot] == 0L) {
+                keys[slot] = h;
+                values[slot] = ref.value();
+                count++;
+            }
+        }
+        TypeHashIndex built = new TypeHashIndex(complete && count == expectedSize ? expectedSize : -1, keys, values);
+        if (built.registrySize >= 0) {
+            cachedTypesByHash = built;
+        }
+        return built;
+    }
+
+    /**
+     * Resolves {@code xxh64("ns:path", 0)} to its registered {@link EntityType}, or {@code null}
+     * when {@code typeHash == 0} or absent from {@link BuiltInRegistries#ENTITY_TYPE}. Zero-allocation
+     * and lock-free after warmup; safe to call from client, server, and chunk-generation threads.
+     */
+    static EntityType<?> resolveEntityTypeByHash(long typeHash) {
+        if (typeHash == 0L) {
+            return null;
+        }
+        int size = BuiltInRegistries.ENTITY_TYPE.size();
+        if (size <= 0 || size > HostQueryCodec.MAX_ENTITY_TYPE_CATEGORIES) {
+            return null;
+        }
+        TypeHashIndex idx = cachedTypesByHash;
+        if (idx == null || idx.registrySize != size) {
+            idx = buildTypeHashIndex(size);
+        }
+        return idx.get(typeHash);
+    }
+
+    /**
+     * Returns {@code true} when {@code type} has a living-entity attribute supplier, covering
+     * vanilla {@link DefaultAttributes#hasSupplier(EntityType)} (including {@code MOB_CAT_MISC}
+     * living types such as villagers, golems, armor stands, and players) and custom Marrow living
+     * entity types ({@link Mc264Adapter#hasMarrowEntityAttributes(EntityType)}).
+     */
+    static boolean isEntityTypeLiving(EntityType<?> type) {
+        if (type == null) {
+            return false;
+        }
+        return Mc264Adapter.hasMarrowEntityAttributes(type) || DefaultAttributes.hasSupplier(type);
+    }
+
+    /**
+     * Handles {@link HostQueryCodec#OP_ENTITY_TYPE_IS_LIVING}: reads {@code type_hash: u64 LE}
+     * (8 bytes) and writes a single byte ({@code 1} when living, {@code 0} when non-living,
+     * unknown, or {@code 0}). Pure registry lookup: safe on client, dedicated server, and
+     * {@code HOOK_ENTITY_SPAWN} (including chunk-generation worker threads) with zero chunk loads.
+     */
+    static long handleEntityTypeIsLivingQuery(byte[] in, byte[] out) {
+        if (in == null || in.length != HostQueryCodec.ENTITY_TYPE_IS_LIVING_REQ_BYTES
+            || out == null || out.length < HostQueryCodec.ENTITY_TYPE_IS_LIVING_REPLY_BYTES) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        long typeHash = (in[0] & 0xFFL)
+            | ((in[1] & 0xFFL) << 8)
+            | ((in[2] & 0xFFL) << 16)
+            | ((in[3] & 0xFFL) << 24)
+            | ((in[4] & 0xFFL) << 32)
+            | ((in[5] & 0xFFL) << 40)
+            | ((in[6] & 0xFFL) << 48)
+            | ((in[7] & 0xFFL) << 56);
+        if (typeHash == 0L) {
+            out[0] = 0;
+            return HostQueryCodec.ENTITY_TYPE_IS_LIVING_REPLY_BYTES;
+        }
+        EntityType<?> type = resolveEntityTypeByHash(typeHash);
+        out[0] = isEntityTypeLiving(type) ? (byte) 1 : (byte) 0;
+        return HostQueryCodec.ENTITY_TYPE_IS_LIVING_REPLY_BYTES;
     }
 
     /** Redirect target for {@code Mob.checkSpawnRules} in {@code NaturalSpawner.isValidPositionForMob} and {@code SpawnUtil.trySpawnMob}. */

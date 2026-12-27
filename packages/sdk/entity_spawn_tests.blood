@@ -659,3 +659,118 @@ test "issue_1054 entity_spawn_source codec, SimHost parity, and BmodWorldReadLay
         }
     }
 }
+
+priv layer Es1256MockInvoker(mode: u8): VtableInvoker {
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out_buf: [u8]) -> i32 {
+        if svc_id != abi_vtable.SVC_DATA || op != OP_DATA_ENTITY_TYPE_IS_LIVING {
+            return abi_vtable.SVC_ERR_UNKNOWN_OP
+        }
+        if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_buf.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let th: u64 = wire.get_u64_le(in_bytes, 0u64)
+        // type_hash == 0 must be short-circuited by BmodDataLayer without calling the invoker.
+        if th == 0u64 {
+            out_buf[0u64] = 1u8
+            return 1i32
+        }
+        if mode == 1u8 { out_buf[0u64] = 0u8; return 1i32 }
+        if mode == 2u8 { return 0i32 }
+        if mode == 3u8 { out_buf[0u64] = 2u8; return 1i32 }
+        if mode == 4u8 { return abi_vtable.SVC_ERR_DENIED }
+        out_buf[0u64] = if th == channel_hash("minecraft:villager") { 1u8 } else { 0u8 }
+        1i32
+    }
+    fn on_error(_ctx: VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {}
+}
+
+@budget(max_heap_allocs: 0)
+priv fn es1256_call_zero_alloc(type_hash: u64) -> bool needs { Data } {
+    Data.entity_type_is_living(type_hash)
+}
+
+test "issue_1256 Data.entity_type_is_living SimHost and BmodDataLayer" {
+    assert OP_DATA_ENTITY_TYPE_IS_LIVING == 0x0A13u32
+    assert ENTITY_TYPE_IS_LIVING_REQ_WIRE_BYTES == 8u64
+    assert ENTITY_TYPE_IS_LIVING_RESP_WIRE_BYTES == 1u64
+    // Existing entity_type_categories byte layout stays unchanged for ABI v4 compatibility.
+    assert (ENT_CAT_ORDINAL_MASK | ENT_CAT_FLAG_FRIENDLY | ENT_CAT_FLAG_PERSISTENT
+        | ENT_CAT_FLAG_CAN_SUMMON | ENT_CAT_FLAG_FIRE_IMMUNE) == 0xFFu8
+
+    let h_player: u64 = channel_hash("minecraft:player")
+    let h_villager: u64 = channel_hash("minecraft:villager")
+    let h_boat: u64 = channel_hash("minecraft:oak_boat")
+    let h_mod_mob: u64 = channel_hash("demo:moss_golem")
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    // Defaults: minecraft:player is true; 0 and unset types are false.
+    provide { SimHost(s) } {
+        assert !es1256_call_zero_alloc(0u64)
+        assert es1256_call_zero_alloc(h_player)
+        assert !es1256_call_zero_alloc(h_villager)
+        assert !es1256_call_zero_alloc(h_boat)
+        assert !es1256_call_zero_alloc(h_mod_mob)
+    }
+
+    // Overrides (including overriding player to false); 0 is ignored.
+    sim_set_entity_type_living(s, 0u64, true)
+    sim_set_entity_type_living(s, h_villager, true)
+    sim_set_entity_type_living(s, h_mod_mob, true)
+    sim_set_entity_type_living(s, h_boat, false)
+    sim_set_entity_type_living(s, h_player, false)
+    provide { SimHost(s) } {
+        assert !es1256_call_zero_alloc(0u64)
+        assert es1256_call_zero_alloc(h_villager)
+        assert es1256_call_zero_alloc(h_mod_mob)
+        assert !es1256_call_zero_alloc(h_boat)
+        assert !es1256_call_zero_alloc(h_player)
+    }
+
+    // Flipping an override back to false and clearing restores defaults.
+    sim_set_entity_type_living(s, h_villager, false)
+    provide { SimHost(s) } {
+        assert !es1256_call_zero_alloc(h_villager)
+        assert es1256_call_zero_alloc(h_mod_mob)
+    }
+    sim_clear_entity_type_living(s)
+    provide { SimHost(s) } {
+        assert es1256_call_zero_alloc(h_player)
+        assert !es1256_call_zero_alloc(h_villager)
+        assert !es1256_call_zero_alloc(h_mod_mob)
+    }
+
+    // BmodDataLayer: happy path, zero-hash short-circuit, cap/vtable gates, and malformed replies.
+    let ctx_ok: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 1u64, host_ctx: 1u64, mod_slot: 0u32,
+        granted_caps: abi_vtable.svc_cap_bit(abi_vtable.SVC_DATA),
+    }
+    let ctx_no: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 1u64, host_ctx: 1u64, mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_BIT_CORE,
+    }
+    let ctx_unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { Es1256MockInvoker(0u8) } {
+        provide { marrow.Data = BmodDataLayer(ctx_ok) } {
+            assert !es1256_call_zero_alloc(0u64)
+            assert es1256_call_zero_alloc(h_villager)
+            assert !es1256_call_zero_alloc(h_boat)
+        }
+        provide { marrow.Data = BmodDataLayer(ctx_no) } {
+            assert !es1256_call_zero_alloc(h_villager)
+        }
+        provide { marrow.Data = BmodDataLayer(ctx_unbound) } {
+            assert !es1256_call_zero_alloc(h_villager)
+        }
+    }
+    for mode in [1u8, 2u8, 3u8, 4u8] {
+        provide { Es1256MockInvoker(mode) } {
+            provide { marrow.Data = BmodDataLayer(ctx_ok) } {
+                assert !es1256_call_zero_alloc(h_villager)
+            }
+        }
+    }
+}
