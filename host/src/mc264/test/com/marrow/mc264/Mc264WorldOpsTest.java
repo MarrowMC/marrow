@@ -341,6 +341,59 @@ public final class Mc264WorldOpsTest {
             check(setCallsWritable, "handleOptionSet checks DebugScreenCodec.isWritableClientOption");
             check(!setCallsHide, "handleOptionSet never invokes hideLightningFlash");
             check(!resolveCallsHide, "resolveIntOption never invokes hideLightningFlash");
+
+            // #1775: Mc264DebugScreen must never invoke ServerLevel.getMoonBrightness or
+            // ServerLevel.environmentAttributes from the render thread; readClientMoonBrightness
+            // must read ClientLevel.environmentAttributes() and guard null MoonPhase.
+            boolean callsServerMoon = false;
+            boolean callsServerEnvAttrs = false;
+            boolean callsClientEnvAttrs = false;
+            boolean hasLocalDiffCatch = false;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) {
+                    continue;
+                }
+                String mn = mm.methodName().stringValue();
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (owner.equals("net/minecraft/server/level/ServerLevel") && name.equals("getMoonBrightness")) {
+                            callsServerMoon = true;
+                        }
+                        if (owner.equals("net/minecraft/server/level/ServerLevel") && name.equals("environmentAttributes")) {
+                            callsServerEnvAttrs = true;
+                        }
+                        if (mn.equals("readClientMoonBrightness")
+                            && owner.equals("net/minecraft/client/multiplayer/ClientLevel")
+                            && name.equals("environmentAttributes")) {
+                            callsClientEnvAttrs = true;
+                        }
+                    } else if (mn.equals("populateLocalDifficulty")
+                        && ce instanceof java.lang.classfile.instruction.ExceptionCatch) {
+                        hasLocalDiffCatch = true;
+                    }
+                }
+            }
+            check(!callsServerMoon, "i1775: Mc264DebugScreen never calls ServerLevel.getMoonBrightness");
+            check(!callsServerEnvAttrs, "i1775: Mc264DebugScreen never calls ServerLevel.environmentAttributes");
+            check(callsClientEnvAttrs, "i1775: readClientMoonBrightness calls ClientLevel.environmentAttributes");
+            check(hasLocalDiffCatch, "i1775: populateLocalDifficulty isolates transient RuntimeException");
+            check(Float.isNaN(Mc264DebugScreen.moonBrightnessForPhase(null)), "i1775: null MoonPhase -> NaN");
+            check(Float.isNaN(Mc264DebugScreen.readClientMoonBrightness(null, null)), "i1775: null ClientLevel -> NaN");
+            com.marrow.hostcore.DebugScreenCodec.Telemetry tel = new com.marrow.hostcore.DebugScreenCodec.Telemetry();
+            Mc264DebugScreen.populateLocalDifficulty(tel, null, null, null, null);
+            checkEq(0, tel.flags & com.marrow.hostcore.DebugScreenCodec.MDT1_HAS_LOCAL_DIFFICULTY,
+                "i1775: null inputs leave MDT1_HAS_LOCAL_DIFFICULTY clear");
+            try {
+                Class.forName("io.netty.handler.codec.DecoderException");
+                check(Mc264DebugScreen.moonBrightnessForPhase(net.minecraft.world.level.MoonPhase.FULL_MOON) == 1.0f,
+                    "i1775: FULL_MOON brightness == 1.0");
+                check(Mc264DebugScreen.moonBrightnessForPhase(net.minecraft.world.level.MoonPhase.NEW_MOON) == 0.0f,
+                    "i1775: NEW_MOON brightness == 0.0");
+            } catch (ClassNotFoundException ignored) {
+                // Compile-only 18-JAR classpath omits netty-codec needed by DimensionType.<clinit>.
+            }
         } catch (java.io.IOException ioe) {
             throw new AssertionError("[Mc264WorldOpsTest] failed reading Mc264DebugScreen.class", ioe);
         }

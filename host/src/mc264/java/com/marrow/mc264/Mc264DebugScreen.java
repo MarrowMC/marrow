@@ -78,6 +78,10 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.TagKey;
 import net.minecraft.util.Util;
 import net.minecraft.world.DifficultyInstance;
+import net.minecraft.world.attribute.EnvironmentAttributeSystem;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.level.MoonPhase;
+import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.TickRateManager;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.MobCategory;
@@ -1331,15 +1335,69 @@ public final class Mc264DebugScreen {
                     LevelLightEngine sle = sl.getChunkSource().getLightEngine();
                     t.serverSkyLight = sle.getLayerListener(LightLayer.SKY).getLightValue(bp);
                     t.serverBlockLight = sle.getLayerListener(LightLayer.BLOCK).getLightValue(bp);
-                    float moon = sl.getMoonBrightness(bp);
-                    DifficultyInstance di = new DifficultyInstance(
-                        sl.getDifficulty(), sl.getOverworldClockTime(), sc.getInhabitedTime(), moon);
-                    t.localDifficulty = di.getEffectiveDifficulty();
-                    t.clampedDifficulty = di.getSpecialMultiplier();
-                    t.flags |= DebugScreenCodec.MDT1_HAS_LOCAL_DIFFICULTY;
+                    populateLocalDifficulty(t, level, sl, sc, bp);
                 }
             }
         }
+    }
+
+    /**
+     * Populates {@code MDT1} local difficulty on the render thread using {@code clientLevel}'s own
+     * {@link EnvironmentAttributeSystem} for {@link EnvironmentAttributes#MOON_PHASE} (never
+     * {@code ServerLevel.getMoonBrightness}, which races with the integrated server thread's
+     * {@code ValueSampler.invalidateTickCache()} and can return a {@code null} {@link MoonPhase}).
+     * Isolated so a transient cross-thread server-level failure omits only
+     * {@link DebugScreenCodec#MDT1_HAS_LOCAL_DIFFICULTY} instead of failing the whole
+     * {@code debug_telemetry} call.
+     */
+    static void populateLocalDifficulty(
+        DebugScreenCodec.Telemetry t,
+        ClientLevel clientLevel,
+        ServerLevel sl,
+        LevelChunk sc,
+        BlockPos bp
+    ) {
+        if (t == null || clientLevel == null || sl == null || sc == null || bp == null) {
+            return;
+        }
+        try {
+            float moon = readClientMoonBrightness(clientLevel, bp);
+            if (!Float.isFinite(moon)) {
+                return;
+            }
+            DifficultyInstance di = new DifficultyInstance(
+                sl.getDifficulty(), sl.getOverworldClockTime(), sc.getInhabitedTime(), moon);
+            t.localDifficulty = di.getEffectiveDifficulty();
+            t.clampedDifficulty = di.getSpecialMultiplier();
+            t.flags |= DebugScreenCodec.MDT1_HAS_LOCAL_DIFFICULTY;
+        } catch (RuntimeException ignored) {
+            // Leave MDT1_HAS_LOCAL_DIFFICULTY clear for this frame so the rest of telemetry succeeds.
+        }
+    }
+
+    /**
+     * Reads moon brightness from the render-thread-owned {@link ClientLevel}, matching
+     * {@code ServerLevel.getMoonBrightness(BlockPos)}. Returns {@link Float#NaN} if unavailable.
+     */
+    static float readClientMoonBrightness(ClientLevel clientLevel, BlockPos bp) {
+        if (clientLevel == null || bp == null) {
+            return Float.NaN;
+        }
+        EnvironmentAttributeSystem attrs = clientLevel.environmentAttributes();
+        if (attrs == null) {
+            return Float.NaN;
+        }
+        return moonBrightnessForPhase(attrs.getValue(EnvironmentAttributes.MOON_PHASE, bp));
+    }
+
+    /** Maps a {@link MoonPhase} to {@link DimensionType#MOON_BRIGHTNESS_PER_PHASE}, or {@link Float#NaN} on {@code null}. */
+    static float moonBrightnessForPhase(MoonPhase phase) {
+        if (phase == null) {
+            return Float.NaN;
+        }
+        int idx = phase.index();
+        float[] table = DimensionType.MOON_BRIGHTNESS_PER_PHASE;
+        return idx >= 0 && idx < table.length ? table[idx] : Float.NaN;
     }
 
     private static ServerLevel resolveServerLevel(Minecraft mc, ClientLevel clientLevel) {
