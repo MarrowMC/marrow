@@ -90,7 +90,7 @@ Everything ships in one native binary. Pass `-h` or `--help` to view flags, or `
 
 | Command | What it does |
 |---|---|
-| marrow new \<mod-id> | Scaffolds a starter Blood mod (`--dir`, `--ui`, `--gpu`, `--world` or `--sim`, `--json`). |
+| marrow new \<mod-id> | Scaffolds a starter Blood mod; `<mod-id>` must match `[a-z][a-z0-9-]{1,62}` with no underscores (`--dir`, `--ui`, `--gpu`, `--world` or `--sim`, `--json`). |
 | marrow check \[root\] | Verifies the strict `Tier 0..7` DAG, mod manifests, hook capabilities, and own-namespace `assets/` and `data/` references (blockstates, `items/`, models, `#name` texture variables, `sounds.json`, recipes, loot tables, tags, and `lang/en_us.json`, plus `asset_refs.unreferenced` in `--json`). Supports `--assets-dir` (repeatable), `--blood` (with `--db`, `--clean`), `--strict-wiring`, `--sandbox`, `--allow-input-write`, `--allow-files`, and `--json`. |
 | marrow test \[dir\] | Runs `blood test` using a cached, locked per-mod Blood store under `<MARROW_HOME>/cache/blood-db/` (temp fallback when locked; override with `--db`, `--slot`, `BLOOD_DB`, or `BLOOD_SLOT`; reset with `--clean`) and auto-stages the SDK (`--sdk` / `MARROW_SDK`). Does not copy `assets/` or `data/` into the staged workspace; use `marrow check` to validate those files. |
 | marrow prop | Runs all 9 deterministic property-based test suites (`900/900` checks across `pack`, `manifest`, `image`, `video`, `launcher`, `zip`, `wire`, `text`, `storage`; `--seed`, `--cases`, `--json`). |

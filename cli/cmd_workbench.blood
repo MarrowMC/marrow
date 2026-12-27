@@ -572,8 +572,24 @@ pub fn wb_is_safe_dev_clot_rel_path(path: str) -> bool {
 /// `data`), hit a DOS device name (`COM0..9`, `LPT0..9`, etc.), or shadow a
 /// Marrow SDK or reserved workspace package.
 pub fn wb_is_safe_mod_id(id: str) -> bool {
-    if !is_valid_mod_id(id) {
+    // Local workbench folders keep underscore compatibility with `wb_derive_mod_id_base`
+    // and `agent.is_valid_agent_mod_id`; `is_valid_mod_id` enforces the stricter
+    // `marrow pack` rule (`[a-z][a-z0-9-]{1,62}`).
+    let n: u64 = id.len()
+    if n == 0u64 || n > 64u64 {
         return false
+    }
+    let first: u8 = id.byte(0u64)
+    if first < 'a' || first > 'z' {
+        return false
+    }
+    let i: u64 = 1u64
+    while i < n {
+        let c: u8 = id.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            return false
+        }
+        i += 1u64
     }
     if id == "marrow" || id == "revs" || id == "assets" || id == "data" {
         return false

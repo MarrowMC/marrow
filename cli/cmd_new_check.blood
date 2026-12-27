@@ -287,27 +287,10 @@ pub fn gen_new_empty_lib(mod_ns: str) -> str {
 
 priv const NEW_USAGE: str = "usage: marrow new <mod-id> [--dir <path>] [--empty] [--ui] [--gpu] [--world|--sim] [--json]"
 
-/// Returns `true` when `id` is a valid mod identifier (1..=64 ASCII bytes, starting with `[a-z]`,
-/// followed by `[a-z0-9_-]`).
+/// Returns `true` when `id` is a valid packable mod identifier (`[a-z][a-z0-9-]{1,62}`,
+/// excluding Windows reserved device names), matching `is_safe_registry_id` and `marrow pack`.
 pub fn is_valid_mod_id(id: str) -> bool {
-    let n: u64 = id.len()
-    if n == 0u64 || n > 64u64 {
-        return false
-    }
-    let first: u8 = id.byte(0u64)
-    if first < 'a' || first > 'z' {
-        return false
-    }
-    let i: u64 = 1u64
-    while i < n {
-        let c: u8 = id.byte(i)
-        let ok: bool = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
-        if !ok {
-            return false
-        }
-        i += 1u64
-    }
-    true
+    is_safe_registry_id(id)
 }
 
 priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
@@ -359,7 +342,7 @@ priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         return 2u8
     }
     if !is_valid_mod_id(mod_id) {
-        cli_err_out(as_json, "invalid mod id '${mod_id}': expected lowercase ASCII letters, digits, '-' or '_' starting with a letter")
+        cli_err_out(as_json, "invalid mod id '${mod_id}': ${format_invalid_mod_id_reason(mod_id)}")
         return 2u8
     }
     let mod_ns: str = sanitize_ident(mod_id)
@@ -3056,7 +3039,7 @@ priv fn build_mod_library_with_db_clean(
     allow_host_caps: bool,
     clean_db: bool,
 ) -> Result<Vec<str>, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
-    match compile_mods_to_bmod_with_opts(mod_dir, "", sdk_dir, allow_host_caps, release, "", db_dir, false, sandbox_options_default(), false, clean_db) {
+    match compile_mods_to_bmod_with_opts(mod_dir, "", sdk_dir, allow_host_caps, release, "", db_dir, false, sandbox_options_default(), false, clean_db, true) {
         .Ok { value } => {
             let parent: str = pparent(out_path)
             if (parent.len() > 0u64 && !fs_mkdir_all(parent)) || !fs_write_bytes(out_path, value.bmod_bytes.view_of()) {
@@ -3651,28 +3634,37 @@ test "cli_check_warns_on_unwired_host_hooks_non_fatal" {
 }
 
 test "cli_issue_65_new_id_validation_check_json_and_build_db" {
-    assert is_valid_mod_id("a")
+    assert !is_valid_mod_id("a")
+    assert is_valid_mod_id("ab")
     assert is_valid_mod_id("demo")
-    assert is_valid_mod_id("my_mod-2")
-    let id64: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert is_valid_mod_id("my-mod-2")
+    assert !is_valid_mod_id("my_mod-2")
+    assert !is_valid_mod_id("a_b")
+    let id63: std.bytes.Bytes = std.bytes.Bytes.new()
     let k: u64 = 0u64
-    while k < 64u64 {
-        id64.push_byte('a')
+    while k < 63u64 {
+        id63.push_byte('a')
         k += 1u64
     }
-    assert is_valid_mod_id(bytes_to_str_lossy(id64))
-    let id65: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert is_valid_mod_id(bytes_to_str_lossy(id63))
+    let id64: std.bytes.Bytes = std.bytes.Bytes.new()
     let k2: u64 = 0u64
-    while k2 < 65u64 {
-        id65.push_byte('a')
+    while k2 < 64u64 {
+        id64.push_byte('a')
         k2 += 1u64
     }
-    assert !is_valid_mod_id(bytes_to_str_lossy(id65))
+    assert !is_valid_mod_id(bytes_to_str_lossy(id64))
     assert !is_valid_mod_id("")
     assert !is_valid_mod_id("Bad")
     assert !is_valid_mod_id("1abc")
     assert !is_valid_mod_id("-abc")
     assert !is_valid_mod_id("_abc")
+    assert !is_valid_mod_id("con")
+    assert !is_valid_mod_id("nul")
+    assert !is_valid_mod_id("com1")
+    assert !is_valid_mod_id("lpt9")
+    assert is_valid_mod_id("console")
+    assert is_valid_mod_id("com0")
     assert !is_valid_mod_id("Bad Name!")
     assert !is_valid_mod_id("../escape")
 

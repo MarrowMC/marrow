@@ -331,7 +331,8 @@ test "marrow test finds a mod from the same folder that this mod uses" {
                 pjoin(dir, "package.blood"),
                 "Package {\n    name: \"${names[i]}\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: [${dep}Dep { name: \"marrow\", caps: [] }]\n}\n",
             )
-            assert fs_write_text(pjoin(dir, "marrow.blood"), "Mod { id: \"${names[i]}\" version: \"0.1.0\" sdk: \"^${wire.MARROW_VERSION}\" side: .Client mc: [\"26.4.1\"] caps: [] hooks: [] }\n")
+            let mid: str = names[i].replace("_", "-")
+            assert fs_write_text(pjoin(dir, "marrow.blood"), "Mod { id: \"${mid}\" version: \"0.1.0\" sdk: \"^${wire.MARROW_VERSION}\" side: .Client mc: [\"26.4.1\"] caps: [] hooks: [] }\n")
             assert fs_write_text(pjoin(dir, "lib.blood"), "namespace ${names[i]}\n\npub fn answer() -> u64 {\n    42u64\n}\n")
             i += 1u64
         }
@@ -713,5 +714,185 @@ test "marrow test rejects a nonexistent path" {
         defer { fs_remove_tree_quiet(scratch) }
 
         assert cmd_test(["test", pjoin(scratch, "does-not-exist"), "--db", pjoin(scratch, "db-missing")]) != 0u8
+    }
+}
+
+test "cli_mod_id_validation_check_test_build_fuse_and_new" {
+    // Line finder skips comments, strings, and nested `id:` fields.
+    assert mpf_find_manifest_id_line("Mod { id: \"a_b\", version: \"0.1.0\" }\n") == 1u64
+    assert mpf_find_manifest_id_line("Mod {\n    // id: \"comment\"\n    name: \"id: \\\"str\\\"\"\n    deps: [Dep { id: \"other\" }]\n    id: \"a_b\"\n    version: \"0.1.0\"\n}\n") == 5u64
+    assert mpf_find_manifest_id_line("Mod {\r\n    version: \"0.1.0\"\r\n    id: \"a_b\"\r\n}\r\n") == 3u64
+    let bom_b: std.bytes.Bytes = std.bytes.Bytes.new()
+    bom_b.push_byte(0xEFu8)
+    bom_b.push_byte(0xBBu8)
+    bom_b.push_byte(0xBFu8)
+    bom_b.push_str("Mod {\n    id: \"a_b\"\n}\n")
+    assert mpf_find_manifest_id_line(bytes_to_str_lossy(bom_b)) == 2u64
+
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-id-1336") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        // 1. `id: "a_b"` on line 4 fails `marrow check` (plain, --strict-wiring, --json),
+        //    `marrow test`, `marrow build`, and `marrow fuse --compile` at `marrow.blood:4:`.
+        let d_bad: str = pjoin(scratch, "a_b")
+        assert fs_mkdir_all(d_bad)
+        assert fs_write_text(
+            pjoin(d_bad, "package.blood"),
+            "Package {\n    name: \"a_b\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: []\n}\n",
+        )
+        assert fs_write_text(
+            pjoin(d_bad, "marrow.blood"),
+            "Mod {\n    // id: \"ignored\"\n    name: \"A B\"\n    id: \"a_b\"\n    version: \"0.1.0\"\n    sdk: \"^${wire.MARROW_VERSION}\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n",
+        )
+        assert fs_write_text(pjoin(d_bad, "lib.blood"), "namespace a_b\n")
+
+        assert cmd_check(["check", d_bad.clone(), "--strict-wiring"]) == 1u8
+        assert install_capture_take(out_cap) == ""
+        let chk_err: str = install_capture_take(err_cap)
+        assert chk_err.contains("marrow.blood:4:")
+        assert chk_err.contains("mod id 'a_b' must match [a-z][a-z0-9-]{1,62}")
+        assert chk_err.contains("a-b")
+
+        assert cmd_check(["check", d_bad.clone(), "--strict-wiring", "--json"]) == 1u8
+        let chk_j: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert is_valid_json_text(chk_j.trim())
+        assert chk_j.contains("\"ok\":false")
+        assert chk_j.contains("marrow.blood:4:")
+        assert chk_j.contains("mod id 'a_b' must match [a-z][a-z0-9-]{1,62}")
+
+        assert cmd_test(["test", d_bad.clone(), "--db", pjoin(scratch, "db-bad")]) == 1u8
+        let _ = install_capture_take(out_cap)
+        let tst_err: str = install_capture_take(err_cap)
+        assert tst_err.contains("marrow.blood:4:")
+        assert tst_err.contains("mod id 'a_b' must match [a-z][a-z0-9-]{1,62}")
+
+        let b_out: str = pjoin(scratch, "a_b.bmod")
+        assert cmd_build(["build", d_bad.clone(), "-o", b_out.clone(), "--json"]) == 1u8
+        assert !fs_exists(b_out)
+        let b_j: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert is_valid_json_text(b_j.trim()) && b_j.contains("\"ok\":false")
+        assert b_j.contains("marrow.blood:4:")
+        assert b_j.contains("mod id 'a_b' must match [a-z][a-z0-9-]{1,62}")
+
+        let fc_out: str = pjoin(scratch, "compiled.clot")
+        assert cmd_fuse(["fuse", "--compile", d_bad.clone(), "-o", fc_out.clone(), "--json"]) == 1u8
+        assert !fs_exists(fc_out)
+        let fc_j: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert is_valid_json_text(fc_j.trim()) && fc_j.contains("\"ok\":false")
+        assert fc_j.contains("marrow.blood:4:")
+        assert fc_j.contains("mod id 'a_b' must match [a-z][a-z0-9-]{1,62}")
+
+        // Plain `marrow fuse` (without `--compile`) still succeeds for legacy local fixtures, with a warning.
+        let fp_out: str = pjoin(scratch, "plain.clot")
+        assert cmd_fuse(["fuse", d_bad.clone(), "-o", fp_out.clone(), "--json"]) == 0u8
+        assert fs_exists(fp_out)
+        let fp_j: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert is_valid_json_text(fp_j.trim())
+        assert fp_j.contains("marrow.blood:4:")
+        assert fp_j.contains("marrow pack will refuse")
+
+        // 2. Length 1, length 64, Windows reserved device name, and non-SDK Pack with `_` fail;
+        //    length 2, length 63, hyphenated id with underscore namespace, and `marrow/*` Kit pass.
+        let id63_b: std.bytes.Bytes = std.bytes.Bytes.new()
+        let id64_b: std.bytes.Bytes = std.bytes.Bytes.new()
+        let k: u64 = 0u64
+        while k < 63u64 {
+            id63_b.push_byte('a')
+            id64_b.push_byte('a')
+            k += 1u64
+        }
+        id64_b.push_byte('a')
+        let id63: str = bytes_to_str_lossy(id63_b)
+        let id64: str = bytes_to_str_lossy(id64_b)
+
+        let bad_cases: [str; 3] = ["a", id64, "con"]
+        let bi: u64 = 0u64
+        while bi < bad_cases.len() {
+            let dc: str = pjoin(scratch, "bad-${bi}")
+            write_empty_test_mod(dc, "okpkg", false)
+            assert fs_write_text(
+                pjoin(dc, "marrow.blood"),
+                "Mod {\n    id: \"${bad_cases[bi]}\"\n    version: \"0.1.0\"\n    sdk: \"^${wire.MARROW_VERSION}\"\n    side: .Both\n    mc: [\"26.4.1\"]\n}\n",
+            )
+            assert cmd_check(["check", dc, "--json"]) == 1u8
+            let cj: str = install_capture_take(out_cap)
+            assert install_capture_take(err_cap) == ""
+            assert cj.contains("marrow.blood:2:") && cj.contains("[a-z][a-z0-9-]{1,62}")
+            if bad_cases[bi] == "con" {
+                assert cj.contains("Windows reserved device name")
+            }
+            bi += 1u64
+        }
+
+        let d_pack_bad: str = pjoin(scratch, "bad-pack")
+        write_empty_test_mod(d_pack_bad, "my_pack", false)
+        assert fs_write_text(pjoin(d_pack_bad, "marrow.blood"), "Pack {\n    id: \"my_pack\"\n    version: \"0.1.0\"\n}\n")
+        assert check_mod_dir_manifest_hooks(d_pack_bad) is .Err { .. }
+
+        let d_kit_ok: str = pjoin(scratch, "sdk-kit")
+        write_empty_test_mod(d_kit_ok, "kit_demo", false)
+        assert fs_write_text(pjoin(d_kit_ok, "marrow.blood"), "Kit {\n    id: \"marrow/kits/demo\"\n    version: \"0.1.0\"\n}\n")
+        assert check_mod_dir_manifest_hooks(d_kit_ok) is .Ok { .. }
+
+        let good_cases: [str; 3] = ["ab", id63, "a-b"]
+        let gi: u64 = 0u64
+        while gi < good_cases.len() {
+            let dg: str = pjoin(scratch, "good-${gi}")
+            write_empty_test_mod(dg, "a_b", false)
+            assert fs_write_text(
+                pjoin(dg, "marrow.blood"),
+                "Mod {\n    id: \"${good_cases[gi]}\"\n    version: \"0.1.0\"\n    sdk: \"^${wire.MARROW_VERSION}\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    namespaces: [\"a_b\"]\n}\n",
+            )
+            assert cmd_check(["check", dg, "--strict-wiring", "--json"]) == 0u8
+            let _ = install_capture_take(out_cap)
+            assert install_capture_take(err_cap) == ""
+            gi += 1u64
+        }
+
+        // 3. `marrow new` rejects unpackable IDs and produces a packable hyphenated mod with underscore package name.
+        let ghost: str = pjoin(scratch, "ghost")
+        assert cmd_new(["new", "a_b", "--dir", ghost.clone()]) == 2u8
+        assert !fs_exists(ghost)
+        let ne: str = install_capture_take(err_cap)
+        assert ne.contains("invalid mod id 'a_b'") && ne.contains("[a-z][a-z0-9-]{1,62}") && ne.contains("a-b")
+        assert cmd_new(["new", "a", "--dir", ghost.clone()]) == 2u8
+        let _ = install_capture_take(err_cap)
+        assert cmd_new(["new", "con", "--dir", ghost.clone()]) == 2u8
+        let _ = install_capture_take(err_cap)
+        assert !fs_exists(ghost)
+
+        let d_new: str = pjoin(scratch, "fishermens-trap")
+        assert cmd_new(["new", "fishermens-trap", "--dir", d_new.clone()]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert (fs_read_text(pjoin(d_new, "marrow.blood")) ?? "").contains("id: \"fishermens-trap\"")
+        assert (fs_read_text(pjoin(d_new, "package.blood")) ?? "").contains("name: \"fishermens_trap\"")
+        assert cmd_check(["check", d_new.clone(), "--strict-wiring"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        let packed: Result<Vec<PackedLayer>, str> = pack_mod_layers(d_new, pjoin(scratch, "dist"))
+        assert packed is .Ok { .. }
     }
 }

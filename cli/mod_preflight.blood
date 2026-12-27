@@ -801,8 +801,156 @@ pub fn verify_mod_config_screen(mod_dir: str, m: manifest.ModManifest) -> Result
     .Err("${manifest_path}: mod '${m.id}' sets 'has_config_screen: true' without .Hud in caps and .ScreenLifecycle in hooks; define a pure 'pub fn config_schema() -> content.CfgSchema' in ${mod_dir} or add .Hud to caps and .ScreenLifecycle to hooks")
 }
 
-/// Parses `mod_dir/marrow.blood` when present and runs `verify_mod_hook_capabilities`
-/// for `PkgKind.Mod` packages. Non-mod packages and directories without `marrow.blood` pass.
+// Finds the 1-based line number of the top-level `id:` field inside a parsed
+// `marrow.blood` manifest (brace depth 1, bracket depth 0), skipping comments,
+// string literals, and nested records such as `Dep { id: ... }` or `Keybind { id: ... }`.
+priv fn mpf_find_manifest_id_line(src: str) -> u64 {
+    let n: u64 = src.len()
+    let i: u64 = if n >= 3u64 && src.byte(0u64) == 0xEFu8 && src.byte(1u64) == 0xBBu8 && src.byte(2u64) == 0xBFu8 {
+        3u64
+    } else {
+        0u64
+    }
+    let line: u64 = 1u64
+    let braces: u64 = 0u64
+    let brackets: u64 = 0u64
+    while i < n {
+        let c: u8 = src.byte(i)
+        if c == '\n' {
+            line += 1u64
+            i += 1u64
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' {
+            i += 1u64
+            continue
+        }
+        if c == '/' && i + 1u64 < n && src.byte(i + 1u64) == '/' {
+            i += 2u64
+            while i < n && src.byte(i) != '\n' {
+                i += 1u64
+            }
+            continue
+        }
+        if c == '"' {
+            i += 1u64
+            while i < n {
+                let sc: u8 = src.byte(i)
+                if sc == '\\' && i + 1u64 < n {
+                    if src.byte(i + 1u64) == '\n' {
+                        line += 1u64
+                    }
+                    i += 2u64
+                } else if sc == '"' {
+                    i += 1u64
+                    break
+                } else {
+                    if sc == '\n' {
+                        line += 1u64
+                    }
+                    i += 1u64
+                }
+            }
+            continue
+        }
+        if c == '{' {
+            braces += 1u64
+            i += 1u64
+            continue
+        }
+        if c == '}' {
+            if braces > 0u64 {
+                braces -= 1u64
+            }
+            i += 1u64
+            continue
+        }
+        if c == '[' {
+            brackets += 1u64
+            i += 1u64
+            continue
+        }
+        if c == ']' {
+            if brackets > 0u64 {
+                brackets -= 1u64
+            }
+            i += 1u64
+            continue
+        }
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+            let start: u64 = i
+            let key_line: u64 = line
+            i += 1u64
+            while i < n {
+                let ic: u8 = src.byte(i)
+                let cont: bool = (ic >= 'a' && ic <= 'z') || (ic >= 'A' && ic <= 'Z') || (ic >= '0' && ic <= '9') || ic == '_'
+                if !cont {
+                    break
+                }
+                i += 1u64
+            }
+            if braces == 1u64 && brackets == 0u64 && i - start == 2u64 && src.byte(start) == 'i' && src.byte(start + 1u64) == 'd' {
+                let j: u64 = i
+                while j < n {
+                    let wc: u8 = src.byte(j)
+                    if wc == ' ' || wc == '\t' || wc == '\r' || wc == '\n' {
+                        j += 1u64
+                    } else if wc == '/' && j + 1u64 < n && src.byte(j + 1u64) == '/' {
+                        j += 2u64
+                        while j < n && src.byte(j) != '\n' {
+                            j += 1u64
+                        }
+                    } else {
+                        break
+                    }
+                }
+                if j < n && src.byte(j) == ':' {
+                    return key_line
+                }
+            }
+            continue
+        }
+        i += 1u64
+    }
+    1u64
+}
+
+priv fn mpf_requires_packable_id(m: manifest.ModManifest) -> bool {
+    m.kind == manifest.PkgKind.Mod || !reg_is_sdk_dep_id(m.id)
+}
+
+/// Verifies that a parsed `marrow.blood` manifest's `id` satisfies the `marrow pack`
+/// and registry rule (`[a-z][a-z0-9-]{1,62}`, excluding Windows reserved device names),
+/// reporting the offending `id` line in `manifest_path`. Non-mod `marrow/*` SDK packages
+/// (such as `marrow/kits/vanilla`) are exempt.
+pub fn verify_manifest_packable_id(manifest_path: str, src: str, m: manifest.ModManifest) -> Result<(), str> {
+    if !mpf_requires_packable_id(m) || is_safe_registry_id(m.id) {
+        return .Ok(())
+    }
+    let line: u64 = mpf_find_manifest_id_line(src)
+    .Err("${manifest_path}:${line}: ${format_invalid_mod_id_error(m.id)}")
+}
+
+priv fn verify_loaded_mods_packable_ids(
+    mods: Vec<manifest.ModManifest>,
+    mod_dirs: Vec<str>,
+) -> Result<(), str> needs { std.sys.Fs } {
+    let i: u64 = 0u64
+    while i < mods.len() && i < mod_dirs.len() {
+        if mpf_requires_packable_id(mods[i]) && !is_safe_registry_id(mods[i].id) {
+            let mp: str = mpf_display_path(mod_dirs[i], "marrow.blood")
+            let src: str = fs_read_text(mp) ?? ""
+            return verify_manifest_packable_id(mp, src, mods[i])
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
+/// Parses `mod_dir/marrow.blood` when present, checks SDK compatibility and packable
+/// `id` syntax (`[a-z][a-z0-9-]{1,62}`, excluding `marrow/*` non-mod SDK packages), and
+/// runs `verify_mod_hook_capabilities` for `PkgKind.Mod` packages. Directories without
+/// `marrow.blood` pass.
 pub fn check_mod_dir_manifest_hooks(mod_dir: str) -> Result<(), str> needs { std.sys.Fs } {
     let mp: str = mpf_display_path(mod_dir, "marrow.blood")
     if !fs_exists(mp) {
@@ -819,6 +967,10 @@ pub fn check_mod_dir_manifest_hooks(mod_dir: str) -> Result<(), str> needs { std
     match parsed {
         .Ok { value } => {
             match manifest.check_sdk_compat([manifest.clone_manifest(value)], wire.MARROW_VERSION) {
+                .Ok { .. } => (),
+                .Err { error } => return .Err(move error),
+            }
+            match verify_manifest_packable_id(mp, src, value) {
                 .Ok { .. } => (),
                 .Err { error } => return .Err(move error),
             }

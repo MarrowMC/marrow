@@ -148,10 +148,20 @@ test "cli_import_args_license_singularize_and_renames" {
         },
         .Err(_) => assert false,
     }
-    match parse_import_mod_args(["import", "mods/foo", "--id=bar_2"]) {
-        .Ok(o) => assert o.id_override == "bar_2",
+    match parse_import_mod_args(["import", "mods/foo", "--id=bar-2"]) {
+        .Ok(o) => assert o.id_override == "bar-2",
         .Err(_) => assert false,
     }
+    assert parse_import_mod_args(["import", "mods/foo", "--id=bar_2"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a", "--id", "x"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a", "--id", "con"]) is .Err(_)
+    let id64_b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let id64_i: u64 = 0u64
+    while id64_i < 64u64 {
+        id64_b.push_byte('a')
+        id64_i += 1u64
+    }
+    assert parse_import_mod_args(["import", "a", "--id", bytes_to_str_lossy(id64_b)]) is .Err(_)
     assert parse_import_mod_args(["import"]) is .Err(_)
     assert parse_import_mod_args(["import", "a", "b"]) is .Err(_)
     assert parse_import_mod_args(["import", "a", "--id"]) is .Err(_)
@@ -783,9 +793,11 @@ test "cli_import_license_gate_no_overwrite_and_edge_cases" {
         assert fs_write_text(pjoin(d_forge, "META-INF/mods.toml"), "license = 'ISC'\n[[mods]]\nmodId = 'OldMod.1'\nversion = '0.5.0'\ndisplayName = 'Old Mod'\n")
         assert cmd_import(["import", d_forge, "-o", o_forge.clone(), "--json"]) == 0u8
         let fj: str = install_capture_take(out_cap)
-        assert fj.contains("\"id\":\"oldmod_1\"")
+        assert fj.contains("\"id\":\"oldmod-1\"")
         assert fj.contains("\"side\":\"Both\"")
         assert fj.contains("\"source_format\":\"mods.toml\"")
+        assert (fs_read_text(pjoin(o_forge, "package.blood")) ?? "").contains("name: \"oldmod_1\"")
+        assert !(fs_read_text(pjoin(o_forge, "marrow.blood")) ?? "").contains("namespaces:")
         assert fs_exists(pjoin(o_forge, "COPYING"))
     }
 }
@@ -884,5 +896,107 @@ test "cli_import_rejects_zip_traversal_symlinks_and_bombs" {
             }
         }
         assert !fs_exists(o_sym)
+    }
+}
+
+test "cli_import_normalizes_underscore_id_and_preserves_namespace" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-imp-id") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        // 1. Underscore upstream ID with assets -> hyphenated `id`, underscore `package.blood` name,
+        //    original namespace preserved in `namespaces`, passes `marrow check` and `marrow pack`.
+        let s_ft: str = pjoin(scratch, "src-ft")
+        let o_ft: str = pjoin(scratch, "out-ft")
+        assert fs_write_text(pjoin(s_ft, "LICENSE"), "MIT License\n")
+        assert fs_write_text(pjoin(s_ft, "fabric.mod.json"), "{\"schemaVersion\":1,\"id\":\"fishermens_trap\",\"version\":\"1.0.0\",\"name\":\"Fishermen's Trap\",\"license\":\"MIT\"}")
+        assert fs_write_text(pjoin(s_ft, "assets/fishermens_trap/lang/en_us.json"), "{}\n")
+        assert cmd_import(["import", s_ft.clone(), "-o", o_ft.clone(), "--json"]) == 0u8
+        let j_ft: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert is_valid_json_text(j_ft.trim())
+        assert j_ft.contains("\"id\":\"fishermens-trap\"")
+        assert j_ft.contains("\"upstream_id\":\"fishermens_trap\"")
+        assert j_ft.contains("normalized mod id 'fishermens_trap' to 'fishermens-trap'")
+        let ft_man: str = fs_read_text(pjoin(o_ft, "marrow.blood")) ?? ""
+        let ft_pkg: str = fs_read_text(pjoin(o_ft, "package.blood")) ?? ""
+        assert ft_man.contains("id: \"fishermens-trap\"")
+        assert ft_man.contains("namespaces: [\"fishermens_trap\"]")
+        assert ft_pkg.contains("name: \"fishermens_trap\"")
+        assert cmd_check(["check", o_ft.clone(), "--strict-wiring"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert pack_mod_layers(o_ft, pjoin(scratch, "dist-ft")) is .Ok { .. }
+
+        // 2. Underscore upstream ID with NO assets/ or data/ still preserves original namespace.
+        let s_eai: str = pjoin(scratch, "src-eai")
+        let o_eai: str = pjoin(scratch, "out-eai")
+        assert fs_write_text(pjoin(s_eai, "LICENSE"), "MIT License\n")
+        assert fs_write_text(pjoin(s_eai, "fabric.mod.json"), "{\"schemaVersion\":1,\"id\":\"enhanced_attack_indicator\",\"version\":\"1.0.0\",\"name\":\"Enhanced Attack Indicator\",\"license\":\"MIT\",\"environment\":\"client\"}")
+        assert cmd_import(["import", s_eai, "-o", o_eai.clone(), "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        let eai_man: str = fs_read_text(pjoin(o_eai, "marrow.blood")) ?? ""
+        let eai_pkg: str = fs_read_text(pjoin(o_eai, "package.blood")) ?? ""
+        assert eai_man.contains("id: \"enhanced-attack-indicator\"")
+        assert eai_man.contains("namespaces: [\"enhanced_attack_indicator\"]")
+        assert eai_pkg.contains("name: \"enhanced_attack_indicator\"")
+        assert cmd_check(["check", o_eai.clone(), "--strict-wiring"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert pack_mod_layers(o_eai, pjoin(scratch, "dist-eai")) is .Ok { .. }
+
+        // 3. Leading digit, leading underscore, and >63-char IDs normalize to packable IDs.
+        assert im_normalize_mod_id("2fast_mod") == "m-2fast-mod"
+        assert im_normalize_mod_id("_foo_bar") == "foo-bar"
+        assert im_normalize_mod_id("___") == ""
+        let long_b: std.bytes.Bytes = std.bytes.Bytes.new()
+        let li: u64 = 0u64
+        while li < 70u64 {
+            long_b.push_byte(if li == 3u64 { '_' } else { 'a' })
+            li += 1u64
+        }
+        let long_norm: str = im_normalize_mod_id(bytes_to_str_lossy(long_b))
+        assert long_norm.len() == 63u64
+        assert is_safe_registry_id(long_norm)
+
+        // 4. Unnormalizable upstream IDs (1 char, Windows reserved) fail closed and ask for --id;
+        //    explicit invalid `--id` is rejected with exit 2.
+        let unnorm: [str; 2] = ["a", "con"]
+        let ui: u64 = 0u64
+        while ui < unnorm.len() {
+            let su: str = pjoin(scratch, "src-u-${ui}")
+            let ou: str = pjoin(scratch, "out-u-${ui}")
+            assert fs_write_text(pjoin(su, "LICENSE"), "MIT License\n")
+            assert fs_write_text(pjoin(su, "fabric.mod.json"), "{\"schemaVersion\":1,\"id\":\"${unnorm[ui]}\",\"version\":\"1.0.0\",\"license\":\"MIT\"}")
+            assert cmd_import(["import", su, "-o", ou.clone()]) == 1u8
+            assert !fs_exists(ou)
+            assert install_capture_take(err_cap).contains("pass --id <id>")
+            ui += 1u64
+        }
+
+        let o_bad_id: str = pjoin(scratch, "out-bad-id")
+        assert cmd_import(["import", s_ft, "--id", "fishermens_trap", "-o", o_bad_id.clone()]) == 2u8
+        assert !fs_exists(o_bad_id)
+        let bad_err: str = install_capture_take(err_cap)
+        assert bad_err.contains("invalid mod id 'fishermens_trap'")
+        assert bad_err.contains("[a-z][a-z0-9-]{1,62}")
     }
 }

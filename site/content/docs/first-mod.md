@@ -10,7 +10,7 @@ description: Scaffold an SDK v3 HUD mod with marrow new, test it in memory with 
 
 ## 1. Scaffold with marrow new {#layout}
 
-A Marrow mod needs four files. Run `marrow new coords --ui` anywhere on disk (add `--gpu` for `marrow.Gpu` or `--world` for `marrow.WorldRead` / `marrow.WorldWrite`):
+A Marrow mod needs four files. Run `marrow new coords --ui` anywhere on disk (add `--gpu` for `marrow.Gpu` or `--world` for `marrow.WorldRead` / `marrow.WorldWrite`). Mod IDs must match `[a-z][a-z0-9-]{1,62}` (no underscores, and not a Windows reserved device name); `package.blood` and the Blood `namespace` convert `-` to `_` automatically, and `marrow new`, `marrow check`, `marrow test`, `marrow build`, `marrow fuse --compile`, and `marrow pack` all enforce this rule:
 
 :::files
 - `coords/`

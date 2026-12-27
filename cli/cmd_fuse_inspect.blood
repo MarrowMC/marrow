@@ -579,6 +579,9 @@ priv struct FuseExtraOptions {
     /// When true (`--allow-external-deps`), allows missing external (non-`marrow/*`, non-self)
     /// required `deps` during pack solve while preserving them verbatim in `MCAT` and `marrow.lock`.
     pub allow_external_deps: bool = false
+    /// When true (set by `marrow fuse --compile`), rejects non-packable manifest IDs
+    /// before staging or compiling, matching `marrow check` and `marrow pack`.
+    pub require_packable_ids: bool = false
 }
 
 priv fn fuse_extra_opts_empty() -> FuseExtraOptions {
@@ -934,6 +937,29 @@ priv fn fuse_detect_unpackable_asset_warnings(
         let idx: u64 = order[i].to_u64()
         if idx < mods.len() && idx < mod_dirs.len() {
             collect_mod_pack_asset_warnings(mods[idx].id, mod_dirs[idx], excluded_keys, mut out)
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn fuse_detect_unpackable_mod_id_warnings(
+    mods: Vec<manifest.ModManifest>,
+    mod_dirs: Vec<str>,
+    order: [u32],
+) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < order.len() {
+        let idx: u64 = order[i].to_u64()
+        if idx < mods.len() && idx < mod_dirs.len() {
+            if mpf_requires_packable_id(mods[idx]) && !is_safe_registry_id(mods[idx].id) {
+                let mp: str = mpf_display_path(mod_dirs[idx], "marrow.blood")
+                let src: str = fs_read_text(mp) ?? ""
+                if verify_manifest_packable_id(mp, src, mods[idx]) is .Err { error } {
+                    out.push("${error} (marrow pack will refuse this mod)")
+                }
+            }
         }
         i += 1u64
     }
@@ -1445,6 +1471,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
     let mcnt_count: u64 = inspect_clot_metrics(image.view_of()).mcnt
     let warnings: Vec<str> = move data_mcnt.warnings
     fuse_append_warnings(mut warnings, fuse_detect_missing_mcnt_warnings(mods, mod_dirs, solved.order.view_of(), mcnt_count, false, data_mcnt.warned_missing_mods))
+    fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))
     fuse_append_warnings(mut warnings, ingested.pack_warnings)
     fuse_append_warnings(mut warnings, fin.item_warnings)
@@ -9732,6 +9759,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
     let mcnt_count: u64 = inspect_clot_metrics(image.view_of()).mcnt
     let warnings: Vec<str> = move data_mcnt.warnings
     fuse_append_warnings(mut warnings, fuse_detect_missing_mcnt_warnings(mods, mod_dirs, solved.order.view_of(), mcnt_count, true, data_mcnt.warned_missing_mods))
+    fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))
     fuse_append_warnings(mut warnings, ingested.pack_warnings)
     fuse_append_warnings(mut warnings, fin.item_warnings)
@@ -9852,7 +9880,7 @@ priv fn compile_mods_to_bmod_with_db(
     export_dir: str,
     db_dir: str,
 ) -> Result<FusedBuildOutput, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
-    compile_mods_to_bmod_with_opts(mods_dir, mc_ver, sdk_dir, allow_host_caps, release, export_dir, db_dir, false, sandbox_options_default(), false, false)
+    compile_mods_to_bmod_with_opts(mods_dir, mc_ver, sdk_dir, allow_host_caps, release, export_dir, db_dir, false, sandbox_options_default(), false, false, false)
 }
 
 priv fn compile_mods_to_bmod_with_opts(
@@ -9867,6 +9895,7 @@ priv fn compile_mods_to_bmod_with_opts(
     sb_opts: SandboxOptions,
     allow_external_deps: bool,
     clean_db: bool,
+    require_packable_ids: bool,
 ) -> Result<FusedBuildOutput, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     if sandbox && allow_host_caps {
         return .Err("--sandbox cannot be combined with --allow-host-caps")
@@ -9880,6 +9909,12 @@ priv fn compile_mods_to_bmod_with_opts(
     }
     if mods.len() == 0u64 {
         return .Err("no marrow.blood found in ${mods_dir} or its immediate subdirectories")
+    }
+    if require_packable_ids && !sandbox {
+        match verify_loaded_mods_packable_ids(mods, mod_dirs) {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(move error),
+        }
     }
     let sdk_root: str = match resolve_sdk_root(sdk_dir, mods_dir) {
         .Ok { value } => move value,
@@ -9895,6 +9930,12 @@ priv fn compile_mods_to_bmod_with_opts(
     }
     if sandbox {
         match fuse_run_sandbox_gate(mod_dirs, sdk_root, sb_opts) {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(move error),
+        }
+    }
+    if require_packable_ids {
+        match verify_loaded_mods_packable_ids(mods, mod_dirs) {
             .Ok { .. } => (),
             .Err { error } => return .Err(move error),
         }
@@ -10070,6 +10111,7 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
         SandboxOptions { allow_input_write: extra.allow_input_write, allow_files: extra.allow_files },
         extra.allow_external_deps,
         clean_db,
+        extra.require_packable_ids,
     ) {
         .Ok { value } => move value,
         .Err { error } => return empty_fuse_run_err(error),
@@ -10660,6 +10702,7 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
     let run: FuseRunResult = if c_tags_only {
         build_c_tags_only_clot()
     } else if compile_mode {
+        extra.require_packable_ids = true
         let excluded_keys: Vec<str> = fuse_build_excluded_output_keys(out_clot, lock_path, dispatch_path)
         fuse_compile_mods_dir_with_outputs_and_db_tasks(mods_dir, mc_ver, sdk_dir, allow_host, include_c_tags, release_mode, extra, excluded_keys, db_dir, clean_db)
     } else {

@@ -643,6 +643,39 @@ pub fn is_safe_registry_id(id: str) -> bool {
     !is_windows_reserved_device_name(id)
 }
 
+priv fn format_invalid_mod_id_reason(id: str) -> str {
+    let raw: [u8] = id
+    let shape_ok: bool = if raw.len() >= 2u64 && raw.len() <= 63u64 && raw[0u64] >= 'a' && raw[0u64] <= 'z' {
+        let ok: bool = true
+        let i: u64 = 1u64
+        while i < raw.len() {
+            let c: u8 = raw[i]
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+                ok = false
+                break
+            }
+            i += 1u64
+        }
+        ok
+    } else {
+        false
+    }
+    if shape_ok && is_windows_reserved_device_name(id) {
+        return "must match [a-z][a-z0-9-]{1,62} and cannot be a Windows reserved device name"
+    }
+    if id.contains("_") {
+        let dash: str = id.replace("_", "-")
+        if is_safe_registry_id(dash) {
+            return "must match [a-z][a-z0-9-]{1,62} (try '${dash}'; keep '${id}' in namespaces if needed)"
+        }
+    }
+    "must match [a-z][a-z0-9-]{1,62}"
+}
+
+priv fn format_invalid_mod_id_error(id: str) -> str {
+    "mod id '${id}' ${format_invalid_mod_id_reason(id)}"
+}
+
 /// Splits `<id>` or `<id>@<version>` and validates both parts.
 pub fn parse_pkg_spec(spec: str) -> Result<(str, str), str> {
     let at_opt: Option<u64> = try {
@@ -3425,7 +3458,7 @@ priv fn pack_mod_layers_with_exports(
         _ => return .Err("invalid marrow.blood in '${mod_dir}'"),
     }
     if !is_safe_registry_id(man.id) {
-        return .Err("mod id '${man.id}' must match [a-z][a-z0-9-]{1,62}")
+        return .Err(format_invalid_mod_id_error(man.id))
     }
     let asset_scan: PackAssetScan = scan_mod_pack_assets(mod_dir, Vec.new<str>())
     if !asset_scan.file_issues.is_empty() || !asset_scan.limit_issues.is_empty() {

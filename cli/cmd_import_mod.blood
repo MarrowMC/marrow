@@ -218,7 +218,8 @@ pub fn parse_import_mod_args(args: Vec<str>) -> Result<ImportModOptions, str> {
         return .Err("unsafe output path '${im_sanitize_diag(out_dir)}'")
     }
     if has_id && !is_valid_mod_id(id_override) {
-        return .Err("invalid mod id '${im_sanitize_diag(id_override)}': expected 1..64 lowercase ASCII letters, digits, '-' or '_' starting with a letter")
+        let shown: str = im_sanitize_diag(id_override)
+        return .Err("invalid mod id '${shown}': ${format_invalid_mod_id_reason(shown)}")
     }
 
     .Ok(ImportModOptions {
@@ -475,25 +476,30 @@ priv fn im_normalize_mod_id(raw: str) -> str {
         let c: u8 = raw.byte(i)
         if c >= 'A' && c <= 'Z' {
             b.push_byte(c + 32u8)
-        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
             b.push_byte(c)
-        } else if c == '.' || c == ' ' {
-            b.push_byte('_')
+        } else if c == '_' || c == '.' || c == ' ' {
+            b.push_byte('-')
         }
         i += 1u64
     }
-    let s: str = bytes_to_str_lossy(b)
-    if s.len() == 0u64 {
+    let raw_s: str = bytes_to_str_lossy(b)
+    let start: u64 = 0u64
+    while start < raw_s.len() && raw_s.byte(start) == '-' {
+        start += 1u64
+    }
+    if start >= raw_s.len() {
         return ""
     }
+    let s: str = raw_s[start..raw_s.len()].clone()
     let first: u8 = s.byte(0u64)
     let prefixed: str = if first < 'a' || first > 'z' {
-        "m_${s}"
+        "m-${s}"
     } else {
         move s
     }
-    if prefixed.len() > 64u64 {
-        prefixed[0u64..64u64].clone()
+    if prefixed.len() > 63u64 {
+        prefixed[0u64..63u64].clone()
     } else {
         prefixed
     }
@@ -3542,7 +3548,8 @@ pub fn run_import_mod(opts: ImportModOptions) -> Result<ImportModReport, str> ne
         }
         let norm: str = im_normalize_mod_id(meta.id)
         if !is_valid_mod_id(norm) {
-            return .Err("cannot normalize upstream mod id '${im_sanitize_diag(meta.id)}'; pass --id <id>")
+            let reason: str = format_invalid_mod_id_reason(norm)
+            return .Err("cannot normalize upstream mod id '${im_sanitize_diag(meta.id)}' (${reason}); pass --id <id>")
         }
         if norm != meta.id {
             warnings.push("normalized mod id '${im_sanitize_diag(meta.id)}' to '${norm}'")
@@ -3897,7 +3904,16 @@ pub fn run_import_mod(opts: ImportModOptions) -> Result<ImportModReport, str> ne
         pi += 1u64
     }
 
-    // 10. Resolve icon / logoFile (and record unused root PNGs as skipped).
+    // 10. Preserve a distinct valid upstream namespace (for example when `_` was
+    //     normalized to `-` in `mod_id`), then resolve icon / logoFile.
+    if upstream_id.len() > 0u64
+        && !im_has_placeholder(upstream_id)
+        && upstream_id != mod_id
+        && car_is_valid_ns(upstream_id)
+        && !im_is_shared_or_loader_ns(upstream_id)
+    {
+        im_push_unique_str(mut kept_own_ns, upstream_id)
+    }
     kept_own_ns.sort()
     let primary_ns: str = if kept_own_ns.len() > 0u64 {
         if im_vec_contains_str(kept_own_ns, mod_id) { mod_id.clone() } else { kept_own_ns[0u64].clone() }
