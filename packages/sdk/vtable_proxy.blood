@@ -12159,6 +12159,28 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_item_merge_rule_locked(mut st.block_policy, slot, item_tag_hash, radius, radius_y)
         })
     }
+    fn boss_bar_set(key: u64, name: str, progress: f32, color: u8, overlay: u8, flags: u32) -> bool {
+        let raw: [u8] = name
+        if !boss_bar_set_bytes_valid(raw, progress, color, overlay, flags) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_boss_bar_set_locked(mut st.block_policy, st.active_mod_slot.to_u32(), key, name, progress, color, overlay, flags)
+        })
+    }
+    fn boss_bar_set_player(key: u64, player_id: u32, visible: bool) -> bool {
+        if player_id == 0u32 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_boss_bar_set_player_locked(mut st, slot, key, player_id, visible)
+        })
+    }
+    fn boss_bar_remove(key: u64) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_boss_bar_remove_locked(mut st.block_policy, st.active_mod_slot.to_u32(), key)
+        })
+    }
     fn set_random_tick_rate(block_hash: u64, rate: f32) -> bool {
         if !random_tick_rate_args_valid(block_hash, rate) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

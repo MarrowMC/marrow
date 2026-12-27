@@ -2661,6 +2661,36 @@ pub const BOSS_BAR_COLOR_PURPLE: u8 = 5u8
 pub const BOSS_BAR_COLOR_WHITE: u8 = 6u8
 /// Total number of valid `BOSS_BAR_COLOR_*` constants (`0..BOSS_BAR_COLOR_COUNT`).
 pub const BOSS_BAR_COLOR_COUNT: u8 = 7u8
+/// Boss bar overlay matching Minecraft `BossEvent.BossBarOverlay.PROGRESS` (`0`).
+pub const BOSS_BAR_OVERLAY_PROGRESS: u8 = 0u8
+/// Boss bar overlay matching Minecraft `BossEvent.BossBarOverlay.NOTCHED_6` (`1`).
+pub const BOSS_BAR_OVERLAY_NOTCHED_6: u8 = 1u8
+/// Boss bar overlay matching Minecraft `BossEvent.BossBarOverlay.NOTCHED_10` (`2`).
+pub const BOSS_BAR_OVERLAY_NOTCHED_10: u8 = 2u8
+/// Boss bar overlay matching Minecraft `BossEvent.BossBarOverlay.NOTCHED_12` (`3`).
+pub const BOSS_BAR_OVERLAY_NOTCHED_12: u8 = 3u8
+/// Boss bar overlay matching Minecraft `BossEvent.BossBarOverlay.NOTCHED_20` (`4`).
+pub const BOSS_BAR_OVERLAY_NOTCHED_20: u8 = 4u8
+/// Total number of valid `BOSS_BAR_OVERLAY_*` constants (`0..BOSS_BAR_OVERLAY_COUNT`).
+pub const BOSS_BAR_OVERLAY_COUNT: u8 = 5u8
+/// `WorldWrite.boss_bar_set` flag bit 0: darken the sky/screen while visible.
+pub const BOSS_BAR_FLAG_DARKEN_SKY: u32 = 1u32 << 0u32
+/// `WorldWrite.boss_bar_set` flag bit 1: play boss music while visible.
+pub const BOSS_BAR_FLAG_PLAY_MUSIC: u32 = 1u32 << 1u32
+/// `WorldWrite.boss_bar_set` flag bit 2: create world fog while visible.
+pub const BOSS_BAR_FLAG_CREATE_FOG: u32 = 1u32 << 2u32
+/// `WorldWrite.boss_bar_set` flag bit 3: parse `name` as a strict JSON text component.
+pub const BOSS_BAR_FLAG_JSON: u32 = 1u32 << 3u32
+/// Bitmask of all valid `BOSS_BAR_FLAG_*` bits (`0xF`).
+pub const BOSS_BAR_FLAGS_MASK: u32 = BOSS_BAR_FLAG_DARKEN_SKY | BOSS_BAR_FLAG_PLAY_MUSIC | BOSS_BAR_FLAG_CREATE_FOG | BOSS_BAR_FLAG_JSON
+/// Maximum plain UTF-8 byte length of `name` in `WorldWrite.boss_bar_set` (`256`).
+pub const BOSS_BAR_NAME_MAX_BYTES: u64 = 256u64
+/// Maximum JSON component UTF-8 byte length of `name` in `WorldWrite.boss_bar_set` (`2048`).
+pub const BOSS_BAR_NAME_JSON_MAX_BYTES: u64 = 2048u64
+/// Maximum active server boss bars owned by one mod slot (`64`).
+pub const BOSS_BAR_MAX_PER_SLOT: u64 = 64u64
+/// Maximum active server boss bars across all mod slots (`256`).
+pub const BOSS_BAR_MAX_GLOBAL: u64 = 256u64
 
 /// Maximum number of displayed client messages retained in the bounded `Ui.client_message_next` ring.
 pub const CLIENT_MESSAGE_RING_CAP: u32 = 256u32
@@ -8186,6 +8216,19 @@ pub shareable service WorldWrite {
     /// server stop, and uninstall, and refreshed on tag reload. Server-only (`SVC_ERR_DENIED` on
     /// client hooks and `remote_session`).
     fn set_item_merge_rule(item_tag_hash: u64, radius: f32, radius_y: f32) -> bool
+    /// Creates or updates a server-side `ServerBossEvent` owned by the calling mod slot under `key`.
+    /// Uses `BOSS_BAR_COLOR_*` (`0..=6`), `BOSS_BAR_OVERLAY_*` (`0..=4`), `progress` in `0.0..=1.0`,
+    /// and `BOSS_BAR_FLAG_*` (`DARKEN_SKY`, `PLAY_MUSIC`, `CREATE_FOG`, `JSON`). Rejects invalid
+    /// UTF-8, NUL bytes, and names over `256` B plain / `2048` B JSON. Capped at `64`/slot, `256`
+    /// global; cleared (removing all players) on slot disable/quarantine/reload/unload, pack swap,
+    /// world load, server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client/`remote_session`).
+    fn boss_bar_set(key: u64, name: str, progress: f32, color: u8, overlay: u8, flags: u32) -> bool
+    /// Adds or removes `player_id` as a viewer of this mod slot's boss bar `key`.
+    /// Returns `false` for an unknown `(slot, key)`, or for a missing/removed/disconnected/synthetic
+    /// player when `visible` is `true`. Leaving players are removed automatically. Server-only.
+    fn boss_bar_set_player(key: u64, player_id: u32, visible: bool) -> bool
+    /// Removes this mod slot's boss bar `key` (calling `removeAllPlayers()`), returning `true` if it existed. Server-only.
+    fn boss_bar_remove(key: u64) -> bool
     /// Sets, replaces, or removes (`rate == 1.0`) this mod slot's random-tick multiplier for
     /// `block_hash` (`xxh64("ns:path", 0)`, non-zero, vanilla or mod block) in `ServerLevel.tickChunk`.
     ///

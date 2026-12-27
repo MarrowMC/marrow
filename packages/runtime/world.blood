@@ -9297,6 +9297,30 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         }
         rtw_set_item_merge_rule(mut b_sl[0u64], slot, item_tag_hash, radius, radius_y)
     }
+    fn boss_bar_set(key: u64, name: str, progress: f32, color: u8, overlay: u8, flags: u32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_boss_bar_set(mut b_sl[0u64], slot, key, name, progress, color, overlay, flags)
+    }
+    fn boss_bar_set_player(key: u64, player_id: u32, visible: bool) -> bool {
+        if h == 0u64 || player_id == 0u32 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_boss_bar_set_player(mut b_sl[0u64], slot, key, player_id, visible)
+    }
+    fn boss_bar_remove(key: u64) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_boss_bar_remove(mut b_sl[0u64], slot, key)
+    }
     fn set_random_tick_rate(block_hash: u64, rate: f32) -> bool {
         if h == 0u64 || !marrow.random_tick_rate_args_valid(block_hash, rate) { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

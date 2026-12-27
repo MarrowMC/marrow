@@ -929,6 +929,57 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    private static byte[] encodeBossBarSetHc(int slot, long key, float prog, int color, int overlay, int flags, byte[] name) {
+        byte[] b = new byte[24 + name.length];
+        HostCallCodec.putLe32(b, 0, slot);
+        HostCallCodec.putLe64(b, 4, key);
+        HostCallCodec.putLe32(b, 12, Float.floatToRawIntBits(prog));
+        b[16] = (byte) color;
+        b[17] = (byte) overlay;
+        b[18] = (byte) name.length;
+        b[19] = (byte) (name.length >>> 8);
+        HostCallCodec.putLe32(b, 20, flags);
+        System.arraycopy(name, 0, b, 24, name.length);
+        return b;
+    }
+
+    private static void testIssue1585BossBars() {
+        Mc264ServerPolicy.reset();
+        try {
+            final int opSet = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET;
+            final int opPl = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET_PLAYER;
+            final int opRm = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_BOSS_BAR_REMOVE;
+            byte[] out = new byte[1];
+            byte[] nm = "Invoker".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] ok = encodeBossBarSetHc(1, 42L, 0.5f, 2, 1, 7, nm);
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, Mc264ServerPolicy.handleSyncCall(null, opSet, ok, ok.length, out, 0), "i1585: small out");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, ok, 23, out, 1), "i1585: short hdr");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, encodeBossBarSetHc(1, 1L, Float.NaN, 0, 0, 0, nm), ok.length, out, 1), "i1585: NaN");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, encodeBossBarSetHc(1, 1L, 1.01f, 0, 0, 0, nm), ok.length, out, 1), "i1585: >1");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, encodeBossBarSetHc(1, 1L, -0.01f, 0, 0, 0, nm), ok.length, out, 1), "i1585: <0");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, encodeBossBarSetHc(1, 1L, 0.5f, 7, 0, 0, nm), ok.length, out, 1), "i1585: bad color");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, encodeBossBarSetHc(1, 1L, 0.5f, 0, 5, 0, nm), ok.length, out, 1), "i1585: bad overlay");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, encodeBossBarSetHc(1, 1L, 0.5f, 0, 0, 16, nm), ok.length, out, 1), "i1585: bad flag");
+            byte[] nul = new byte[] { 'a', 0, 'b' };
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, encodeBossBarSetHc(1, 1L, 0.5f, 0, 0, 0, nul), 27, out, 1), "i1585: NUL");
+            byte[] badUtf8 = new byte[] { (byte) 0xFF, (byte) 0xFE };
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, encodeBossBarSetHc(1, 1L, 0.5f, 0, 0, 0, badUtf8), 26, out, 1), "i1585: bad utf8");
+            byte[] bigPlain = new byte[257];
+            java.util.Arrays.fill(bigPlain, (byte) 'x');
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, encodeBossBarSetHc(1, 1L, 0.5f, 0, 0, 0, bigPlain), 24 + 257, out, 1), "i1585: plain >256");
+            // 257 B is accepted on the wire when BOSS_BAR_FLAG_JSON (8) is set (returns false only because ad == null).
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opSet, encodeBossBarSetHc(1, 1L, 0.5f, 0, 0, 8, bigPlain), 24 + 257, out, 1), "i1585: json 257 ok");
+            checkEq(0, out[0], "i1585: null ad false");
+            byte[] pl = new byte[17];
+            pl[16] = 2;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opPl, pl, 17, out, 1), "i1585: vis=2");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opRm, new byte[11], 11, out, 1), "i1585: rm short");
+            check(!Mc264ServerPolicy.hasAnyBossBar(), "i1585: idle");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static final String[] REQUIRED_RUNTIME_RESOURCES = {
         "org/slf4j/LoggerFactory.class",
         "com/mojang/logging/LogUtils.class",
@@ -1404,6 +1455,50 @@ public final class Mc264PillarOPr1Test {
             } finally {
                 srvF.set(adapter, prevSrv);
                 stopF.setBoolean(adapter, prevStop);
+                Mc264ServerPolicy.reset();
+            }
+        }
+
+        private static void testIssue1585BossBarsBootstrap() {
+            Mc264ServerPolicy.reset();
+            try {
+                var c1 = net.minecraft.network.chat.Component.literal("Invoker");
+                var c2 = net.minecraft.network.chat.Component.literal("Invoker II");
+                check(Mc264ServerPolicy.setBossBar(1, 10L, c1, 0.75f, 5, 2, 0x7), "i1585/bs: create");
+                var ev = Mc264ServerPolicy.getBossBar(1, 10L);
+                check(ev != null && ev.getProgress() == 0.75f
+                    && ev.getColor() == net.minecraft.world.BossEvent.BossBarColor.PURPLE
+                    && ev.getOverlay() == net.minecraft.world.BossEvent.BossBarOverlay.NOTCHED_10
+                    && ev.shouldDarkenScreen() && ev.shouldPlayBossMusic() && ev.shouldCreateWorldFog(),
+                    "i1585/bs: initial fields");
+                // Update in place preserves the same ServerBossEvent UUID/instance.
+                check(Mc264ServerPolicy.setBossBar(1, 10L, c2, 0.25f, 2, 0, 0), "i1585/bs: update");
+                check(Mc264ServerPolicy.getBossBar(1, 10L) == ev && ev.getProgress() == 0.25f
+                    && ev.getColor() == net.minecraft.world.BossEvent.BossBarColor.RED
+                    && !ev.shouldDarkenScreen() && !ev.shouldPlayBossMusic() && !ev.shouldCreateWorldFog(),
+                    "i1585/bs: updated fields");
+                // Same key in slot 2 is isolated from slot 1.
+                check(Mc264ServerPolicy.setBossBar(2, 10L, c1, 1.0f, 0, 0, 0), "i1585/bs: s2 same key");
+                check(Mc264ServerPolicy.removeBossBar(1, 10L), "i1585/bs: rm s1");
+                check(!Mc264ServerPolicy.removeBossBar(1, 10L), "i1585/bs: rm s1 again false");
+                check(Mc264ServerPolicy.getBossBar(2, 10L) != null, "i1585/bs: s2 untouched");
+                Mc264ServerPolicy.reset();
+                // Caps: 64/slot, 256 global (4 slots * 64 = 256).
+                for (int s = 0; s < 4; s++) {
+                    for (int i = 0; i < 64; i++) {
+                        check(Mc264ServerPolicy.setBossBar(s, i, c1, 1.0f, 0, 0, 0), "i1585/bs: fill " + s + ":" + i);
+                    }
+                    check(!Mc264ServerPolicy.setBossBar(s, 999L, c1, 1.0f, 0, 0, 0), "i1585/bs: 65th rejected");
+                    check(Mc264ServerPolicy.setBossBar(s, 0L, c2, 0.5f, 1, 1, 0), "i1585/bs: update at cap ok");
+                }
+                checkEq(256, Mc264ServerPolicy.bossBarCount(), "i1585/bs: global 256");
+                check(!Mc264ServerPolicy.setBossBar(5, 0L, c1, 1.0f, 0, 0, 0), "i1585/bs: 257th rejected");
+                Mc264CollisionPolicy.clearSlot(null, 2);
+                checkEq(192, Mc264ServerPolicy.bossBarCount(), "i1585/bs: clearSlot(2) -> 192");
+                checkEq(0, Mc264ServerPolicy.bossBarCountForSlot(2), "i1585/bs: s2 count 0");
+                Mc264ServerPolicy.onBeforeServerStop(null, null);
+                check(!Mc264ServerPolicy.hasAnyBossBar() && Mc264ServerPolicy.bossBarCount() == 0, "i1585/bs: stop clears all");
+            } finally {
                 Mc264ServerPolicy.reset();
             }
         }
@@ -2938,6 +3033,7 @@ public final class Mc264PillarOPr1Test {
                 testIssue1373MovementCheckBootstrap(unsafe, adapter, rt);
                 testIssue1401MapScanBootstrap(unsafe, cl, resolver);
                 testIssue1374ItemMergeRuleBootstrap(unsafe, adapter, serverLevel, clientLevel);
+                testIssue1585BossBarsBootstrap();
                 testIssue1448RandomTickPolicyBootstrap(unsafe, adapter, serverLevel);
             } finally {
                 Mc264BlockOps.setClientLookup(null);
@@ -3034,6 +3130,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1374ItemMergeRule();
         testIssue1448RandomTickPolicy();
         testIssue1485PlayerFoodMaxAndHungerRules();
+        testIssue1585BossBars();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

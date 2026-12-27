@@ -12840,6 +12840,25 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_ITEM_MERGE_RULE, req)
     }
+    fn boss_bar_set(key: u64, name: str, progress: f32, color: u8, overlay: u8, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 2068] = [0u8; 2068]
+        let n: u64 = encode_boss_bar_set_req(mut req, key, name, progress, color, overlay, flags)
+        if n == 0u64 { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_BOSS_BAR_SET, req[0u64..n])
+    }
+    fn boss_bar_set_player(key: u64, player_id: u32, visible: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 { return false }
+        let req: [u8; 13] = [0u8; 13]
+        if !encode_boss_bar_set_player_req(mut req, key, player_id, visible) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_BOSS_BAR_SET_PLAYER, req)
+    }
+    fn boss_bar_remove(key: u64) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, key)
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_BOSS_BAR_REMOVE, req)
+    }
     fn set_random_tick_rate(block_hash: u64, rate: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !random_tick_rate_args_valid(block_hash, rate) {
             return false

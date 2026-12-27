@@ -2306,6 +2306,21 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, pid != 0u32 && pid != 999u32 && in_bytes[20u64] <= prim.FACE_EAST && in_bytes[21u64] <= HAND_OFF)
             mock_finish(lm, 1u64)
         },
+        0x08DCu32 => {
+            if decode_boss_bar_set_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+        0x08DDu32 => {
+            let .Some((_k, pid, _v)) = decode_boss_bar_set_player_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, pid != 0u32)
+            mock_finish(lm, 1u64)
+        },
+        0x08DEu32 => {
+            if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08DBu32 => {
             let .Some((pid, _r)) = decode_player_set_respawn_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, pid != 0u32)
@@ -12330,6 +12345,35 @@ test "issue_1564_bmod_player_set_respawn_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
             assert !WorldWrite.player_set_respawn(7u32, .None)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1585_bmod_boss_bar_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.boss_bar_set(5u64, "Boss", 0.5f32, BOSS_BAR_COLOR_GREEN, BOSS_BAR_OVERLAY_NOTCHED_12, BOSS_BAR_FLAG_DARKEN_SKY)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_BOSS_BAR_SET)
+            assert mock_last_req(s).len() == 24u64
+            assert WorldWrite.boss_bar_set_player(5u64, 7u32, true)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_BOSS_BAR_SET_PLAYER)
+            assert mock_last_req(s).len() == 13u64
+            assert WorldWrite.boss_bar_remove(5u64)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_BOSS_BAR_REMOVE)
+            assert mock_last_req(s).len() == 8u64
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.boss_bar_set(5u64, "Boss", 2.0f32, 0u8, 0u8, 0u32)
+            assert !WorldWrite.boss_bar_set_player(5u64, 0u32, true)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.boss_bar_remove(5u64)
         }
         assert mock_call_count(s) == before_no
     }

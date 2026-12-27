@@ -52,6 +52,12 @@ pub const SYNC_OP_CHUNK_TICKET_TICKING: u32 = 904u32
 pub const SYNC_OP_PLAYER_SET_FOOD_MAX: u32 = 913u32
 /// Host sync opcode: set or clear a per-slot disabled vanilla hunger-rules bitmask.
 pub const SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF: u32 = 914u32
+/// Host sync opcode: create or update a per-slot server boss bar.
+pub const SYNC_OP_BOSS_BAR_SET: u32 = 918u32
+/// Host sync opcode: add or remove a player on a per-slot server boss bar.
+pub const SYNC_OP_BOSS_BAR_SET_PLAYER: u32 = 919u32
+/// Host sync opcode: remove a per-slot server boss bar.
+pub const SYNC_OP_BOSS_BAR_REMOVE: u32 = 920u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
@@ -469,6 +475,7 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     b.sim.block_policy.map_scans.clear()
     marrow.sim_block_collider_clear_all_locked(mut b.sim.block_collider)
     b.sim.block_policy.item_merge_rules.clear()
+    b.sim.block_policy.boss_bars.clear()
     b.sim.block_policy.ticking_chunk_tickets.clear()
     b.sim.block_policy.food_max_overrides.clear()
     b.sim.block_policy.hunger_rules_off.clear()
@@ -839,6 +846,100 @@ pub fn rtw_player_set_hunger_rules_off(
     ok
 }
 
+/// Applies `WorldWrite.boss_bar_set` for `mod_slot` against `b`.
+pub fn rtw_boss_bar_set(
+    mut b: HostBridge,
+    mod_slot: u32,
+    key: u64,
+    name: str,
+    progress: f32,
+    color: u8,
+    overlay: u8,
+    flags: u32,
+) -> bool needs { sys.SysC } {
+    let raw_name: [u8] = name
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || !marrow.boss_bar_set_bytes_valid(raw_name, progress, color, overlay, flags)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_boss_bar_set_locked(mut b.sim.block_policy, mod_slot, key, name, progress, color, overlay, flags)
+        if ok { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 2072] = [0u8; 2072]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    let n: u64 = marrow.encode_boss_bar_set_req(mut raw[4u64..2072u64], key, name, progress, color, overlay, flags)
+    if n == 0u64 { return false }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_BOSS_BAR_SET, raw[0u64..(4u64 + n)], mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
+/// Applies `WorldWrite.boss_bar_set_player` for `mod_slot` against `b`.
+pub fn rtw_boss_bar_set_player(
+    mut b: HostBridge,
+    mod_slot: u32,
+    key: u64,
+    player_id: u32,
+    visible: bool,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || player_id == 0u32 || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_boss_bar_set_player_locked(mut b.sim, mod_slot, key, player_id, visible)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 17] = [0u8; 17]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_boss_bar_set_player_req(mut raw[4u64..17u64], key, player_id, visible) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_BOSS_BAR_SET_PLAYER, raw, mut out)
+    rc == 1i32 && out[0u64] == 1u8
+}
+
+/// Applies `WorldWrite.boss_bar_remove` for `mod_slot` against `b`.
+pub fn rtw_boss_bar_remove(mut b: HostBridge, mod_slot: u32, key: u64) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_boss_bar_remove_locked(mut b.sim.block_policy, mod_slot, key)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 12] = [0u8; 12]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    wire.put_u64_le(mut raw, 4u64, key)
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_BOSS_BAR_REMOVE, raw, mut out)
+    rc == 1i32 && out[0u64] == 1u8
+}
+
 /// Returns `true` when `op` is a `WorldWrite` block-policy, blast-resistance, or slot-owned world opcode.
 @budget(max_heap_allocs: 0)
 pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
@@ -860,6 +961,9 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_BLOCK_COLLIDER_POSE
         || op == marrow.OP_WW_BLOCK_COLLIDER_FREE
         || op == marrow.OP_WW_SET_ITEM_MERGE_RULE
+        || op == marrow.OP_WW_BOSS_BAR_SET
+        || op == marrow.OP_WW_BOSS_BAR_SET_PLAYER
+        || op == marrow.OP_WW_BOSS_BAR_REMOVE
         || op == marrow.OP_WW_SET_RANDOM_TICK_RATE
         || op == marrow.OP_WW_RANDOM_TICK_WATCH
         || op == marrow.OP_WW_RECIPE_FILTER
@@ -1831,6 +1935,36 @@ pub fn rt_dispatch_ww_block_policy_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_set_item_merge_rule(mut b_sl[0u64], mod_slot, tag_hash, radius, radius_y)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_BOSS_BAR_SET {
+        if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) { return abi_vtable.SVC_ERR_DENIED }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_ptr == 0u64 || il < marrow.BOSS_BAR_SET_HDR_BYTES || il > marrow.BOSS_BAR_SET_MAX_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 2068] = [0u8; 2068]
+        sys.SysC.msys_mem_copy(in_ptr, mut req[0u64..il])
+        let .Some(hdr) = marrow.decode_boss_bar_set_req(req[0u64..il]) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let nm: str = std.text.from_utf8_slice(req[marrow.BOSS_BAR_SET_HDR_BYTES..il]) ?? ""
+        let ok: bool = rtw_boss_bar_set(mut b_sl[0u64], mod_slot, hdr.key, nm, hdr.progress, hdr.color, hdr.overlay, hdr.flags)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_BOSS_BAR_SET_PLAYER {
+        if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) { return abi_vtable.SVC_ERR_DENIED }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_ptr == 0u64 || il != marrow.BOSS_BAR_SET_PLAYER_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 13] = [0u8; 13]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((key, pid, vis)) = marrow.decode_boss_bar_set_player_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_boss_bar_set_player(mut b_sl[0u64], mod_slot, key, pid, vis)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_BOSS_BAR_REMOVE {
+        if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) { return abi_vtable.SVC_ERR_DENIED }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_ptr == 0u64 || il != marrow.BOSS_BAR_REMOVE_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 8] = [0u8; 8]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let ok: bool = rtw_boss_bar_remove(mut b_sl[0u64], mod_slot, wire.get_u64_le(req, 0u64))
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_SET_GAME_RULE || op == marrow.OP_WW_SET_GAME_RULE_DEFAULT {

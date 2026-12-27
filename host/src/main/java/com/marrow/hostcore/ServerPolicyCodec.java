@@ -370,6 +370,47 @@ public final class ServerPolicyCodec {
     /** Response byte size for {@link #SYNC_OP_PLAYER_SET_RESPAWN}. */
     public static final int PLAYER_SET_RESPAWN_RESP_BYTES = 1;
 
+    /** {@code WorldWrite.boss_bar_set}: {@code slot:u32@0, key:u64@4, progress:f32@12, color:u8@16, overlay:u8@17, name_len:u16@18, flags:u32@20, name[name_len]@24 -> ok:u8}. */
+    public static final int SYNC_OP_BOSS_BAR_SET = 918;
+    /** {@code WorldWrite.boss_bar_set_player}: {@code slot:u32@0, key:u64@4, player_id:u32@12, visible:u8@16 -> ok:u8}. */
+    public static final int SYNC_OP_BOSS_BAR_SET_PLAYER = 919;
+    /** {@code WorldWrite.boss_bar_remove}: {@code slot:u32@0, key:u64@4 -> ok:u8}. */
+    public static final int SYNC_OP_BOSS_BAR_REMOVE = 920;
+    /** SDK header byte size for {@code OP_WW_BOSS_BAR_SET}. */
+    public static final int BOSS_BAR_SET_SDK_HDR_BYTES = 20;
+    /** Host-call header byte size for {@link #SYNC_OP_BOSS_BAR_SET}. */
+    public static final int BOSS_BAR_SET_HC_HDR_BYTES = 24;
+    /** Maximum plain UTF-8 name byte length for {@link #SYNC_OP_BOSS_BAR_SET}. */
+    public static final int BOSS_BAR_NAME_MAX_BYTES = 256;
+    /** Maximum JSON component UTF-8 name byte length for {@link #SYNC_OP_BOSS_BAR_SET}. */
+    public static final int BOSS_BAR_NAME_JSON_MAX_BYTES = 2048;
+    /** Maximum host-call request byte size for {@link #SYNC_OP_BOSS_BAR_SET}. */
+    public static final int BOSS_BAR_SET_HC_MAX_BYTES = BOSS_BAR_SET_HC_HDR_BYTES + BOSS_BAR_NAME_JSON_MAX_BYTES;
+    /** Host-call request byte size for {@link #SYNC_OP_BOSS_BAR_SET_PLAYER}. */
+    public static final int BOSS_BAR_SET_PLAYER_HC_REQ_BYTES = 17;
+    /** Host-call request byte size for {@link #SYNC_OP_BOSS_BAR_REMOVE}. */
+    public static final int BOSS_BAR_REMOVE_HC_REQ_BYTES = 12;
+    /** Response byte size for boss bar sync ops. */
+    public static final int BOSS_BAR_RESP_BYTES = 1;
+    /** Number of valid {@code BOSS_BAR_COLOR_*} codes ({@code 0..6}). */
+    public static final int BOSS_BAR_COLOR_COUNT = 7;
+    /** Number of valid {@code BOSS_BAR_OVERLAY_*} codes ({@code 0..4}). */
+    public static final int BOSS_BAR_OVERLAY_COUNT = 5;
+    /** Boss bar flag bit 0: darken the sky/screen. */
+    public static final int BOSS_BAR_FLAG_DARKEN_SKY = 1 << 0;
+    /** Boss bar flag bit 1: play boss music. */
+    public static final int BOSS_BAR_FLAG_PLAY_MUSIC = 1 << 1;
+    /** Boss bar flag bit 2: create world fog. */
+    public static final int BOSS_BAR_FLAG_CREATE_FOG = 1 << 2;
+    /** Boss bar flag bit 3: parse {@code name} as a strict JSON text component. */
+    public static final int BOSS_BAR_FLAG_JSON = 1 << 3;
+    /** Bitmask of all valid {@code BOSS_BAR_FLAG_*} bits ({@code 0xF}). */
+    public static final int BOSS_BAR_FLAGS_MASK = BOSS_BAR_FLAG_DARKEN_SKY | BOSS_BAR_FLAG_PLAY_MUSIC | BOSS_BAR_FLAG_CREATE_FOG | BOSS_BAR_FLAG_JSON;
+    /** Maximum active server boss bars per mod slot. */
+    public static final int BOSS_BAR_MAX_PER_SLOT = 64;
+    /** Maximum active server boss bars across all mod slots. */
+    public static final int BOSS_BAR_MAX_GLOBAL = 256;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

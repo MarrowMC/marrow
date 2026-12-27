@@ -295,6 +295,12 @@ public final class Mc264ServerPolicy {
                     ad != null ? ad.server() : null, ad, ad != null ? ad.playerOps() : null, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING ->
                 Mc264ChunkTickets.hcChunkTicketTicking(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET ->
+                hcBossBarSet(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET_PLAYER ->
+                hcBossBarSetPlayer(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BOSS_BAR_REMOVE ->
+                hcBossBarRemove(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_FOOD_MAX ->
                 hcPlayerSetFoodMax(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF ->
@@ -1181,8 +1187,311 @@ public final class Mc264ServerPolicy {
         hasAnyHungerRulesOff = !next.isEmpty();
     }
 
+    // =========================================================================
+    // #1585: server-side per-(ownerSlot, key) boss bars (ServerBossEvent)
+    // =========================================================================
+
+    record BossBarKey(int ownerSlot, long key) {}
+
+    private static final Object BOSS_BAR_LOCK = new Object();
+    private static final Map<BossBarKey, net.minecraft.server.level.ServerBossEvent> BOSS_BARS = new HashMap<>();
+    private static final Map<Integer, Integer> BOSS_BAR_SLOT_COUNTS = new HashMap<>();
+    private static volatile boolean hasAnyBossBar;
+
+    static boolean hasAnyBossBar() {
+        return hasAnyBossBar;
+    }
+
+    static int bossBarCount() {
+        synchronized (BOSS_BAR_LOCK) {
+            return BOSS_BARS.size();
+        }
+    }
+
+    static int bossBarCountForSlot(int slot) {
+        synchronized (BOSS_BAR_LOCK) {
+            return BOSS_BAR_SLOT_COUNTS.getOrDefault(Integer.valueOf(slot), 0);
+        }
+    }
+
+    static net.minecraft.server.level.ServerBossEvent getBossBar(int slot, long key) {
+        synchronized (BOSS_BAR_LOCK) {
+            return BOSS_BARS.get(new BossBarKey(slot, key));
+        }
+    }
+
+    static net.minecraft.world.BossEvent.BossBarColor bossBarColor(int code) {
+        return switch (code) {
+            case 0 -> net.minecraft.world.BossEvent.BossBarColor.PINK;
+            case 1 -> net.minecraft.world.BossEvent.BossBarColor.BLUE;
+            case 2 -> net.minecraft.world.BossEvent.BossBarColor.RED;
+            case 3 -> net.minecraft.world.BossEvent.BossBarColor.GREEN;
+            case 4 -> net.minecraft.world.BossEvent.BossBarColor.YELLOW;
+            case 5 -> net.minecraft.world.BossEvent.BossBarColor.PURPLE;
+            case 6 -> net.minecraft.world.BossEvent.BossBarColor.WHITE;
+            default -> null;
+        };
+    }
+
+    static net.minecraft.world.BossEvent.BossBarOverlay bossBarOverlay(int code) {
+        return switch (code) {
+            case 0 -> net.minecraft.world.BossEvent.BossBarOverlay.PROGRESS;
+            case 1 -> net.minecraft.world.BossEvent.BossBarOverlay.NOTCHED_6;
+            case 2 -> net.minecraft.world.BossEvent.BossBarOverlay.NOTCHED_10;
+            case 3 -> net.minecraft.world.BossEvent.BossBarOverlay.NOTCHED_12;
+            case 4 -> net.minecraft.world.BossEvent.BossBarOverlay.NOTCHED_20;
+            default -> null;
+        };
+    }
+
+    private static int hcBossBarSet(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < ServerPolicyCodec.BOSS_BAR_RESP_BYTES || out.length < ServerPolicyCodec.BOSS_BAR_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null || inLen < ServerPolicyCodec.BOSS_BAR_SET_HC_HDR_BYTES
+            || inLen > ServerPolicyCodec.BOSS_BAR_SET_HC_MAX_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long key = HostCallCodec.getLe64(in, 4);
+        float progress = Float.intBitsToFloat(HostCallCodec.getLe32(in, 12));
+        int colorCode = in[16] & 0xFF;
+        int overlayCode = in[17] & 0xFF;
+        int nameLen = HostCallCodec.getLe16(in, 18);
+        int flags = HostCallCodec.getLe32(in, 20);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || (flags & ~ServerPolicyCodec.BOSS_BAR_FLAGS_MASK) != 0
+            || colorCode >= ServerPolicyCodec.BOSS_BAR_COLOR_COUNT
+            || overlayCode >= ServerPolicyCodec.BOSS_BAR_OVERLAY_COUNT
+            || !Float.isFinite(progress) || progress < 0.0f || progress > 1.0f
+            || inLen != ServerPolicyCodec.BOSS_BAR_SET_HC_HDR_BYTES + nameLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        boolean isJson = (flags & ServerPolicyCodec.BOSS_BAR_FLAG_JSON) != 0;
+        int maxName = isJson ? ServerPolicyCodec.BOSS_BAR_NAME_JSON_MAX_BYTES : ServerPolicyCodec.BOSS_BAR_NAME_MAX_BYTES;
+        if (nameLen > maxName) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int off = ServerPolicyCodec.BOSS_BAR_SET_HC_HDR_BYTES;
+        for (int i = 0; i < nameLen; i++) {
+            if (in[off + i] == 0) {
+                return HostCallCodec.HC_ERR_BAD_ARG;
+            }
+        }
+        String text = nameLen == 0 ? "" : com.marrow.hostcore.HudBridgeCodec.decodeStrictUtf8(in, off, nameLen);
+        if (text == null || text.indexOf('\0') >= 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+        }
+        final net.minecraft.network.chat.Component comp;
+        if (isJson) {
+            if (nameLen == 0) {
+                return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+            }
+            HostCoreRuntime rt = ad.runtime();
+            HostDiagRing diag = rt != null ? rt.diagnostics() : null;
+            com.mojang.serialization.DynamicOps<com.google.gson.JsonElement> ops = srv.registryAccess() != null
+                ? srv.registryAccess().createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE)
+                : com.mojang.serialization.JsonOps.INSTANCE;
+            comp = Mc264PlayerOps.parseEntityNameJsonComponent(ops, text, diag);
+            if (comp == null) {
+                return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+            }
+        } else {
+            comp = nameLen == 0
+                ? net.minecraft.network.chat.Component.empty()
+                : net.minecraft.network.chat.Component.literal(text);
+        }
+        out[0] = setBossBar(ownerSlot, key, comp, progress, colorCode, overlayCode, flags) ? (byte) 1 : (byte) 0;
+        return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+    }
+
+    static boolean setBossBar(
+        int ownerSlot,
+        long key,
+        net.minecraft.network.chat.Component name,
+        float progress,
+        int colorCode,
+        int overlayCode,
+        int flags
+    ) {
+        net.minecraft.world.BossEvent.BossBarColor color = bossBarColor(colorCode);
+        net.minecraft.world.BossEvent.BossBarOverlay overlay = bossBarOverlay(overlayCode);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || name == null || color == null || overlay == null
+            || (flags & ~ServerPolicyCodec.BOSS_BAR_FLAGS_MASK) != 0
+            || !Float.isFinite(progress) || progress < 0.0f || progress > 1.0f) {
+            return false;
+        }
+        float normP = progress == 0.0f ? 0.0f : progress;
+        boolean darken = (flags & ServerPolicyCodec.BOSS_BAR_FLAG_DARKEN_SKY) != 0;
+        boolean music = (flags & ServerPolicyCodec.BOSS_BAR_FLAG_PLAY_MUSIC) != 0;
+        boolean fog = (flags & ServerPolicyCodec.BOSS_BAR_FLAG_CREATE_FOG) != 0;
+        BossBarKey bk = new BossBarKey(ownerSlot, key);
+        net.minecraft.server.level.ServerBossEvent bar;
+        boolean created = false;
+        synchronized (BOSS_BAR_LOCK) {
+            bar = BOSS_BARS.get(bk);
+            if (bar == null) {
+                Integer slotKey = Integer.valueOf(ownerSlot);
+                int slotCnt = BOSS_BAR_SLOT_COUNTS.getOrDefault(slotKey, 0);
+                if (slotCnt >= ServerPolicyCodec.BOSS_BAR_MAX_PER_SLOT
+                    || BOSS_BARS.size() >= ServerPolicyCodec.BOSS_BAR_MAX_GLOBAL) {
+                    return false;
+                }
+                bar = new net.minecraft.server.level.ServerBossEvent(UUID.randomUUID(), name, color, overlay);
+                BOSS_BARS.put(bk, bar);
+                BOSS_BAR_SLOT_COUNTS.put(slotKey, Integer.valueOf(slotCnt + 1));
+                hasAnyBossBar = true;
+                created = true;
+            }
+        }
+        if (!created) {
+            bar.setName(name);
+            bar.setColor(color);
+            bar.setOverlay(overlay);
+        }
+        bar.setProgress(normP);
+        bar.setDarkenScreen(darken);
+        bar.setPlayBossMusic(music);
+        bar.setCreateWorldFog(fog);
+        return true;
+    }
+
+    private static int hcBossBarSetPlayer(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < ServerPolicyCodec.BOSS_BAR_RESP_BYTES || out.length < ServerPolicyCodec.BOSS_BAR_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null || inLen != ServerPolicyCodec.BOSS_BAR_SET_PLAYER_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long key = HostCallCodec.getLe64(in, 4);
+        int playerId = HostCallCodec.getLe32(in, 12);
+        int visByte = in[16] & 0xFF;
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS || visByte > 1) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0) {
+            return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+        }
+        net.minecraft.server.level.ServerBossEvent bar = getBossBar(ownerSlot, key);
+        if (bar == null) {
+            return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (visByte == 1) {
+            if (!isEligibleMovementCheckPlayer(sp)) {
+                return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+            }
+            bar.addPlayer(sp);
+            out[0] = 1;
+            return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+        }
+        if (sp != null) {
+            safeRemoveBossBarPlayer(bar, sp);
+        } else {
+            ServerPlayer match = null;
+            for (ServerPlayer p : bar.getPlayers()) {
+                if (p.getId() == playerId) {
+                    match = p;
+                    break;
+                }
+            }
+            if (match != null) {
+                safeRemoveBossBarPlayer(bar, match);
+            }
+        }
+        out[0] = 1;
+        return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+    }
+
+    private static int hcBossBarRemove(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < ServerPolicyCodec.BOSS_BAR_RESP_BYTES || out.length < ServerPolicyCodec.BOSS_BAR_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null || inLen != ServerPolicyCodec.BOSS_BAR_REMOVE_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long key = HostCallCodec.getLe64(in, 4);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+        }
+        out[0] = removeBossBar(ownerSlot, key) ? (byte) 1 : (byte) 0;
+        return ServerPolicyCodec.BOSS_BAR_RESP_BYTES;
+    }
+
+    static boolean removeBossBar(int ownerSlot, long key) {
+        net.minecraft.server.level.ServerBossEvent removed;
+        synchronized (BOSS_BAR_LOCK) {
+            removed = BOSS_BARS.remove(new BossBarKey(ownerSlot, key));
+            if (removed == null) {
+                return false;
+            }
+            Integer slotKey = Integer.valueOf(ownerSlot);
+            int next = BOSS_BAR_SLOT_COUNTS.getOrDefault(slotKey, 1) - 1;
+            if (next <= 0) BOSS_BAR_SLOT_COUNTS.remove(slotKey);
+            else BOSS_BAR_SLOT_COUNTS.put(slotKey, Integer.valueOf(next));
+            hasAnyBossBar = !BOSS_BARS.isEmpty();
+        }
+        safeRemoveAllBossBarPlayers(removed);
+        return true;
+    }
+
+    private static void safeRemoveBossBarPlayer(net.minecraft.server.level.ServerBossEvent bar, ServerPlayer sp) {
+        if (bar != null && sp != null && sp.connection != null) {
+            bar.removePlayer(sp);
+        }
+    }
+
+    private static void safeRemoveAllBossBarPlayers(net.minecraft.server.level.ServerBossEvent bar) {
+        if (bar != null && !bar.getPlayers().isEmpty()) {
+            bar.removeAllPlayers();
+        }
+    }
+
+    private static void clearBossBarsOnStop(MinecraftServer srv) {
+        if (!hasAnyBossBar) {
+            return;
+        }
+        java.util.List<net.minecraft.server.level.ServerBossEvent> drained;
+        synchronized (BOSS_BAR_LOCK) {
+            drained = BOSS_BARS.isEmpty() ? java.util.List.of() : new java.util.ArrayList<>(BOSS_BARS.values());
+            BOSS_BARS.clear();
+            BOSS_BAR_SLOT_COUNTS.clear();
+            hasAnyBossBar = false;
+        }
+        if (srv != null && srv.isSameThread()) {
+            for (net.minecraft.server.level.ServerBossEvent bar : drained) {
+                safeRemoveAllBossBarPlayers(bar);
+            }
+        }
+    }
+
     /** Clamps online players back to vanilla {@code 20} and clears food/hunger overrides before server stop saves. */
     static void onBeforeServerStop(Mc264Adapter ad, MinecraftServer srv) {
+        clearBossBarsOnStop(srv);
         if (!hasAnyFoodMax && !hasAnyHungerRulesOff) {
             return;
         }
@@ -1250,6 +1559,31 @@ public final class Mc264ServerPolicy {
         synchronized (MERGE_LOCK) {
             if (ITEM_MERGE_RULES.keySet().removeIf(k -> k.ownerSlot() == slot)) {
                 publishMergeSnapshotLocked();
+            }
+        }
+        java.util.List<net.minecraft.server.level.ServerBossEvent> removedBars = null;
+        if (hasAnyBossBar) {
+            synchronized (BOSS_BAR_LOCK) {
+                if (BOSS_BAR_SLOT_COUNTS.remove(Integer.valueOf(slot)) != null) {
+                    Iterator<Map.Entry<BossBarKey, net.minecraft.server.level.ServerBossEvent>> bit = BOSS_BARS.entrySet().iterator();
+                    while (bit.hasNext()) {
+                        var be = bit.next();
+                        if (be.getKey().ownerSlot() == slot) {
+                            if (removedBars == null) removedBars = new java.util.ArrayList<>();
+                            removedBars.add(be.getValue());
+                            bit.remove();
+                        }
+                    }
+                    hasAnyBossBar = !BOSS_BARS.isEmpty();
+                }
+            }
+        }
+        if (removedBars != null && ad != null && !ad.isServerStoppingOrStopped()) {
+            MinecraftServer srv = ad.server();
+            if (srv != null) {
+                final var rb = removedBars;
+                Runnable drop = () -> { for (var bar : rb) safeRemoveAllBossBarPlayers(bar); };
+                if (srv.isSameThread()) drop.run(); else srv.execute(drop);
             }
         }
         Map<UUID, Integer> foodChanged = null;
@@ -1331,6 +1665,13 @@ public final class Mc264ServerPolicy {
         if (fd != null && hasAnyFoodMax) {
             synchronized (FOOD_LOCK) { FOOD_DATA_MAX.remove(fd); }
         }
+        if (hasAnyBossBar) {
+            java.util.List<net.minecraft.server.level.ServerBossEvent> snap;
+            synchronized (BOSS_BAR_LOCK) {
+                snap = BOSS_BARS.isEmpty() ? java.util.List.of() : new java.util.ArrayList<>(BOSS_BARS.values());
+            }
+            for (var bar : snap) safeRemoveBossBarPlayer(bar, player);
+        }
         onPlayerLeave(player.getUUID());
     }
 
@@ -1371,6 +1712,11 @@ public final class Mc264ServerPolicy {
             ITEM_MERGE_RULES.clear();
             hasAnyItemMergeRule = false;
             itemMergeSnapshot = MergeSnapshot.EMPTY;
+        }
+        synchronized (BOSS_BAR_LOCK) {
+            BOSS_BARS.clear();
+            BOSS_BAR_SLOT_COUNTS.clear();
+            hasAnyBossBar = false;
         }
         synchronized (FOOD_LOCK) {
             FOOD_MAX_BY_PLAYER.clear();

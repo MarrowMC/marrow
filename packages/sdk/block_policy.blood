@@ -302,6 +302,8 @@ pub struct SimBlockPolicyState {
     pub map_scan_seq: u64
     /// Active per-slot `WorldWrite.set_item_merge_rule` entries.
     pub item_merge_rules: Vec<SimItemMergeRule>
+    /// Active per-slot `WorldWrite.boss_bar_set` server boss bars.
+    pub boss_bars: Vec<SimServerBossBar>
     /// Active per-slot `WorldWrite.set_random_tick_rate` entries (`rate < 1.0`).
     pub random_tick_rates: Vec<SimRandomTickRate>
     /// Active per-slot `WorldWrite.random_tick_watch` entries.
@@ -606,6 +608,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
         item_merge_rules: Vec.new<SimItemMergeRule>(),
+        boss_bars: Vec.new<SimServerBossBar>(),
         random_tick_rates: Vec.new<SimRandomTickRate>(),
         random_tick_watches: Vec.new<SimRandomTickWatch>(),
         structure_spacing_rules: Vec.new<SimStructureSpacingRule>(),
@@ -1064,6 +1067,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.item_merge_rules.len() {
         if st.item_merge_rules[i].owner_slot == slot {
             let _rm = st.item_merge_rules.swap_remove(i) ?? SimItemMergeRule { owner_slot: 0u32, item_tag_hash: 0u64, radius: 0.0f32, radius_y: 0.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.boss_bars.len() {
+        if st.boss_bars[i].owner_slot == slot {
+            try { let _rm = st.boss_bars.swap_remove(i)? } catch { std.NotFound { .. } => {} }
             removed += 1u32
         } else {
             i += 1u64
@@ -2995,5 +3007,306 @@ pub fn sim_player_food_max(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_
 pub fn sim_player_hunger_rules_off(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> u32 {
     std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
         sim_player_hunger_rules_off_locked(st.block_policy, player_id)
+    })
+}
+
+/// Fixed SDK request header size for `WorldWrite.boss_bar_set` (`20` bytes: `key:u64, progress:f32, color:u8, overlay:u8, name_len:u16, flags:u32`).
+pub const BOSS_BAR_SET_HDR_BYTES: u64 = 20u64
+/// Maximum SDK request size for `WorldWrite.boss_bar_set` (`20 + 2048 = 2068` bytes).
+pub const BOSS_BAR_SET_MAX_REQ_BYTES: u64 = BOSS_BAR_SET_HDR_BYTES + BOSS_BAR_NAME_JSON_MAX_BYTES
+/// Fixed SDK request size for `WorldWrite.boss_bar_set_player` (`13` bytes: `key:u64, player_id:u32, visible:u8`).
+pub const BOSS_BAR_SET_PLAYER_REQ_BYTES: u64 = 13u64
+/// Fixed SDK request size for `WorldWrite.boss_bar_remove` (`8` bytes: `key:u64`).
+pub const BOSS_BAR_REMOVE_REQ_BYTES: u64 = 8u64
+
+/// Recorded per-slot server boss bar in `SimHost`.
+pub struct SimServerBossBar {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Mod-local boss bar key.
+    pub key: u64
+    /// Plain or JSON display name.
+    pub name: str
+    /// Progress in `0.0..=1.0`.
+    pub progress: f32
+    /// `BOSS_BAR_COLOR_*` (`0..=6`).
+    pub color: u8
+    /// `BOSS_BAR_OVERLAY_*` (`0..=4`).
+    pub overlay: u8
+    /// Subset of `BOSS_BAR_FLAGS_MASK`.
+    pub flags: u32
+    /// Player IDs currently subscribed to this bar.
+    pub players: Vec<u32>
+}
+
+/// Decoded header of a `WorldWrite.boss_bar_set` request (name bytes live at `src[20..20+name_len]`).
+@derive(Copy, Eq)
+pub struct BossBarSetHeader {
+    /// Mod-local boss bar key.
+    pub key: u64
+    /// Progress in `0.0..=1.0`.
+    pub progress: f32
+    /// `BOSS_BAR_COLOR_*` (`0..=6`).
+    pub color: u8
+    /// `BOSS_BAR_OVERLAY_*` (`0..=4`).
+    pub overlay: u8
+    /// Subset of `BOSS_BAR_FLAGS_MASK`.
+    pub flags: u32
+    /// UTF-8 byte length of `name`.
+    pub name_len: u64
+}
+
+/// Returns `true` when `overlay` is a valid `BOSS_BAR_OVERLAY_*` code (`0..=4`).
+@budget(max_heap_allocs: 0)
+pub fn boss_bar_overlay_valid(overlay: u8) -> bool {
+    overlay < BOSS_BAR_OVERLAY_COUNT
+}
+
+/// Returns `true` when `(name_bytes, progress, color, overlay, flags)` satisfies `WorldWrite.boss_bar_set` bounds.
+@budget(max_heap_allocs: 0)
+pub fn boss_bar_set_bytes_valid(name_bytes: [u8], progress: f32, color: u8, overlay: u8, flags: u32) -> bool {
+    if (flags & (~BOSS_BAR_FLAGS_MASK)) != 0u32
+        || !boss_bar_color_valid(color)
+        || !boss_bar_overlay_valid(overlay)
+        || !std.f32.is_finite(progress)
+        || progress < 0.0f32
+        || progress > 1.0f32
+    {
+        return false
+    }
+    let max_len: u64 = if (flags & BOSS_BAR_FLAG_JSON) != 0u32 {
+        BOSS_BAR_NAME_JSON_MAX_BYTES
+    } else {
+        BOSS_BAR_NAME_MAX_BYTES
+    }
+    if name_bytes.len() > max_len || !std.bytes.is_valid_utf8(name_bytes) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < name_bytes.len() {
+        if name_bytes[i] == 0u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes a `WorldWrite.boss_bar_set` request into `out`, returning `20 + name.len()` or `0` on invalid input.
+@budget(max_heap_allocs: 0)
+pub fn encode_boss_bar_set_req(
+    mut out: [u8],
+    key: u64,
+    name: str,
+    progress: f32,
+    color: u8,
+    overlay: u8,
+    flags: u32,
+) -> u64 {
+    let raw: [u8] = name
+    if !boss_bar_set_bytes_valid(raw, progress, color, overlay, flags) {
+        return 0u64
+    }
+    let total: u64 = BOSS_BAR_SET_HDR_BYTES + raw.len()
+    if out.len() < total {
+        return 0u64
+    }
+    wire.put_u64_le(mut out, 0u64, key)
+    wire.put_u32_le(mut out, 8u64, progress.to_bits())
+    out[12u64] = color
+    out[13u64] = overlay
+    wire.put_u16_le(mut out, 14u64, raw.len().to_u16())
+    wire.put_u32_le(mut out, 16u64, flags)
+    let i: u64 = 0u64
+    while i < raw.len() {
+        out[BOSS_BAR_SET_HDR_BYTES + i] = raw[i]
+        i += 1u64
+    }
+    total
+}
+
+/// Decodes and validates a `WorldWrite.boss_bar_set` request (including UTF-8 and NUL checks on the name slice).
+@budget(max_heap_allocs: 0)
+pub fn decode_boss_bar_set_req(src: [u8]) -> Option<BossBarSetHeader> {
+    if src.len() < BOSS_BAR_SET_HDR_BYTES || src.len() > BOSS_BAR_SET_MAX_REQ_BYTES {
+        return .None
+    }
+    let key: u64 = wire.get_u64_le(src, 0u64)
+    let progress: f32 = f32.from_bits(wire.get_u32_le(src, 8u64))
+    let color: u8 = src[12u64]
+    let overlay: u8 = src[13u64]
+    let nlen: u64 = wire.get_u16_le(src, 14u64).to_u64()
+    let flags: u32 = wire.get_u32_le(src, 16u64)
+    if src.len() != BOSS_BAR_SET_HDR_BYTES + nlen {
+        return .None
+    }
+    if !boss_bar_set_bytes_valid(src[BOSS_BAR_SET_HDR_BYTES..src.len()], progress, color, overlay, flags) {
+        return .None
+    }
+    .Some(BossBarSetHeader { key, progress, color, overlay, flags, name_len: nlen })
+}
+
+/// Encodes a 13-byte `WorldWrite.boss_bar_set_player` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_boss_bar_set_player_req(mut out: [u8], key: u64, player_id: u32, visible: bool) -> bool {
+    if out.len() < BOSS_BAR_SET_PLAYER_REQ_BYTES {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, key)
+    wire.put_u32_le(mut out, 8u64, player_id)
+    out[12u64] = if visible { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes and validates an exact 13-byte `WorldWrite.boss_bar_set_player` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_boss_bar_set_player_req(src: [u8]) -> Option<(u64, u32, bool)> {
+    if src.len() != BOSS_BAR_SET_PLAYER_REQ_BYTES || src[12u64] > 1u8 {
+        return .None
+    }
+    .Some((wire.get_u64_le(src, 0u64), wire.get_u32_le(src, 8u64), src[12u64] == 1u8))
+}
+
+/// Applies `WorldWrite.boss_bar_set` for `owner_slot` against `SimBlockPolicyState`.
+pub fn sim_boss_bar_set_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    key: u64,
+    name: str,
+    progress: f32,
+    color: u8,
+    overlay: u8,
+    flags: u32,
+) -> bool {
+    let raw: [u8] = name
+    if !boss_bar_set_bytes_valid(raw, progress, color, overlay, flags) {
+        return false
+    }
+    if (flags & BOSS_BAR_FLAG_JSON) != 0u32 && (raw.len() == 0u64 || !entity_name_json_valid(name)) {
+        return false
+    }
+    let norm_p: f32 = if progress == 0.0f32 { 0.0f32 } else { progress }
+    let slot_cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.boss_bars.len() {
+        if st.boss_bars[i].owner_slot == owner_slot {
+            if st.boss_bars[i].key == key {
+                st.boss_bars[i].name = name.clone()
+                st.boss_bars[i].progress = norm_p
+                st.boss_bars[i].color = color
+                st.boss_bars[i].overlay = overlay
+                st.boss_bars[i].flags = flags
+                return true
+            }
+            slot_cnt += 1u64
+        }
+        i += 1u64
+    }
+    if slot_cnt >= BOSS_BAR_MAX_PER_SLOT || st.boss_bars.len() >= BOSS_BAR_MAX_GLOBAL {
+        return false
+    }
+    st.boss_bars.push(SimServerBossBar {
+        owner_slot, key, name: name.clone(), progress: norm_p, color, overlay, flags, players: Vec.new<u32>(),
+    })
+    true
+}
+
+/// Applies `WorldWrite.boss_bar_set_player` for `owner_slot` against `SimState`.
+pub fn sim_boss_bar_set_player_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    key: u64,
+    player_id: u32,
+    visible: bool,
+) -> bool {
+    if player_id == 0u32 {
+        return false
+    }
+    let found: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < st.block_policy.boss_bars.len() {
+        if st.block_policy.boss_bars[i].owner_slot == owner_slot && st.block_policy.boss_bars[i].key == key {
+            found = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    let .Some(bi) = found else { return false }
+    if visible {
+        let .Some(pidx) = find_player_idx(st, player_id) else { return false }
+        let eid: ai.EntityId = st.players[pidx].entity_id
+        if eid != ai.ENTITY_NULL && ai.EntityWorld.index_of(st.entities, eid).is_none() {
+            return false
+        }
+        if !st.block_policy.boss_bars[bi].players.contains(player_id) {
+            st.block_policy.boss_bars[bi].players.push(player_id)
+        }
+        return true
+    }
+    let j: u64 = 0u64
+    while j < st.block_policy.boss_bars[bi].players.len() {
+        if st.block_policy.boss_bars[bi].players[j] == player_id {
+            let _rm = st.block_policy.boss_bars[bi].players.swap_remove(j) ?? 0u32
+            break
+        }
+        j += 1u64
+    }
+    true
+}
+
+/// Applies `WorldWrite.boss_bar_remove` for `owner_slot` against `SimBlockPolicyState`.
+pub fn sim_boss_bar_remove_locked(mut st: SimBlockPolicyState, owner_slot: u32, key: u64) -> bool {
+    let i: u64 = 0u64
+    while i < st.boss_bars.len() {
+        if st.boss_bars[i].owner_slot == owner_slot && st.boss_bars[i].key == key {
+            try { let _rm = st.boss_bars.swap_remove(i)? } catch { std.NotFound { .. } => {} }
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns the total number of active simulated server boss bars on `SimHost`.
+pub fn sim_boss_bar_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.block_policy.boss_bars.len()
+    })
+}
+
+/// Returns `true` when `player_id` is currently viewing `(owner_slot, key)` on `SimHost`.
+pub fn sim_boss_bar_has_player(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    owner_slot: u32,
+    key: u64,
+    player_id: u32,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < st.block_policy.boss_bars.len() {
+            if st.block_policy.boss_bars[i].owner_slot == owner_slot && st.block_policy.boss_bars[i].key == key {
+                return st.block_policy.boss_bars[i].players.contains(player_id)
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+/// Returns the current progress of `(owner_slot, key)` on `SimHost`, or `.None` if absent.
+pub fn sim_boss_bar_progress(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    owner_slot: u32,
+    key: u64,
+) -> Option<f32> {
+    std.sync.Shared.with_mutex<SimState, Option<f32>>(s, |mut st: SimState| -> Option<f32> {
+        let i: u64 = 0u64
+        while i < st.block_policy.boss_bars.len() {
+            if st.block_policy.boss_bars[i].owner_slot == owner_slot && st.block_policy.boss_bars[i].key == key {
+                return .Some(st.block_policy.boss_bars[i].progress)
+            }
+            i += 1u64
+        }
+        .None
     })
 }

@@ -701,3 +701,56 @@ test "issue_1485_player_food_max_and_hunger_rules_simhost" {
     assert sim_player_food_max(s, pid) == 20i32
     assert sim_player_hunger_rules_off(s, pid) == (HUNGER_RULE_HEAL | HUNGER_RULE_STARVE)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1585_codec_zero_alloc_probe() -> bool {
+    let buf: [u8; 64] = [0u8; 64]
+    let n: u64 = encode_boss_bar_set_req(mut buf, 99u64, "Invoker", 0.5f32, BOSS_BAR_COLOR_PURPLE, BOSS_BAR_OVERLAY_NOTCHED_10, BOSS_BAR_FLAG_DARKEN_SKY | BOSS_BAR_FLAG_PLAY_MUSIC)
+    if n != 27u64 { return false }
+    let .Some(h) = decode_boss_bar_set_req(buf[0u64..n]) else { return false }
+    if h.key != 99u64 || h.progress != 0.5f32 || h.color != BOSS_BAR_COLOR_PURPLE || h.overlay != BOSS_BAR_OVERLAY_NOTCHED_10 || h.flags != 3u32 || h.name_len != 7u64 { return false }
+    if encode_boss_bar_set_req(mut buf, 1u64, "x", 1.5f32, 0u8, 0u8, 0u32) != 0u64 { return false }
+    if encode_boss_bar_set_req(mut buf, 1u64, "x", 0.5f32, 7u8, 0u8, 0u32) != 0u64 { return false }
+    if encode_boss_bar_set_req(mut buf, 1u64, "x", 0.5f32, 0u8, 5u8, 0u32) != 0u64 { return false }
+    if encode_boss_bar_set_req(mut buf, 1u64, "x", 0.5f32, 0u8, 0u8, 16u32) != 0u64 { return false }
+    let pb: [u8; 13] = [0u8; 13]
+    if !encode_boss_bar_set_player_req(mut pb, 99u64, 7u32, true) { return false }
+    if decode_boss_bar_set_player_req(pb) != .Some((99u64, 7u32, true)) { return false }
+    pb[12u64] = 2u8
+    decode_boss_bar_set_player_req(pb).is_none()
+}
+
+test "issue_1585_boss_bar_codec_and_simhost" {
+    assert BOSS_BAR_OVERLAY_COUNT == 5u8 && BOSS_BAR_FLAGS_MASK == 0xFu32
+    assert BOSS_BAR_NAME_MAX_BYTES == 256u64 && BOSS_BAR_NAME_JSON_MAX_BYTES == 2048u64
+    assert BOSS_BAR_MAX_PER_SLOT == 64u64 && BOSS_BAR_MAX_GLOBAL == 256u64
+    assert i1585_codec_zero_alloc_probe()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pid: u32 = 7u32
+    let _ = sim_add_player(s, pid, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.boss_bar_set_player(1u64, pid, true)
+        assert !WorldWrite.boss_bar_remove(1u64)
+        assert WorldWrite.boss_bar_set(1u64, "Invoker", 0.8f32, BOSS_BAR_COLOR_RED, BOSS_BAR_OVERLAY_PROGRESS, BOSS_BAR_FLAG_CREATE_FOG)
+        assert WorldWrite.boss_bar_set(2u64, "{\"text\":\"Boss\"}", 1.0f32, BOSS_BAR_COLOR_BLUE, BOSS_BAR_OVERLAY_NOTCHED_6, BOSS_BAR_FLAG_JSON)
+        assert !WorldWrite.boss_bar_set(3u64, "", 1.0f32, 0u8, 0u8, BOSS_BAR_FLAG_JSON)
+        assert !WorldWrite.boss_bar_set_player(1u64, 9999u32, true)
+        assert WorldWrite.boss_bar_set_player(1u64, pid, true)
+    }
+    assert sim_boss_bar_count(s) == 2u64
+    assert sim_boss_bar_progress(s, 1u32, 1u64) == .Some(0.8f32)
+    assert sim_boss_bar_has_player(s, 1u32, 1u64, pid)
+    provide { SimHost(s) } {
+        assert WorldWrite.boss_bar_set_player(1u64, pid, false)
+        assert WorldWrite.boss_bar_remove(1u64)
+        assert !WorldWrite.boss_bar_remove(1u64)
+    }
+    assert !sim_boss_bar_has_player(s, 1u32, 1u64, pid)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 1u32) == 1u32
+    })
+    assert sim_boss_bar_count(s) == 0u64
+}
