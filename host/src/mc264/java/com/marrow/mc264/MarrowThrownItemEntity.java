@@ -1,6 +1,10 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.CombatEntityCodec;
 import com.marrow.hostcore.EntityBase;
+import com.marrow.hostcore.HostCoreRuntime;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ItemParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
@@ -14,25 +18,33 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 
 /**
  * Typed Minecraft {@code 26.4.1} {@link ThrowableItemProjectile} backing an {@code MCNT}
- * {@code MENB} {@link EntityBase#KIND_THROWN_ITEM} entity definition.
+ * {@code MENB} {@link EntityBase#KIND_THROWN_ITEM} entity definition. Dispatches server-side
+ * {@link CombatEntityCodec#PROJ_EV_HIT_ENTITY} and {@link CombatEntityCodec#PROJ_EV_HIT_BLOCK}
+ * before built-in damage, block hit, break particles, hit sound, and discard.
  */
 public final class MarrowThrownItemEntity extends ThrowableItemProjectile {
     private final EntityBase base;
     private final int defId;
+    private final long typeHash;
+    private boolean hitCancelled;
 
     public MarrowThrownItemEntity(
         EntityType<? extends MarrowThrownItemEntity> type,
         Level level,
         int defId,
+        long typeHash,
         EntityBase base
     ) {
         // Assign before super() (JDK 25 JEP 513): Entity.<init> calls defineSynchedData -> getDefaultItem().
         this.defId = defId;
+        this.typeHash = typeHash;
         this.base = base != null ? base : EntityBase.NONE;
         super(type, level);
     }
@@ -45,9 +57,11 @@ public final class MarrowThrownItemEntity extends ThrowableItemProjectile {
         Level level,
         ItemStack stack,
         int defId,
+        long typeHash,
         EntityBase base
     ) {
         this.defId = defId;
+        this.typeHash = typeHash;
         this.base = base != null ? base : EntityBase.NONE;
         super(type, x, y, z, level, stack);
     }
@@ -55,6 +69,11 @@ public final class MarrowThrownItemEntity extends ThrowableItemProjectile {
     /** Zero-based Marrow {@code TBL_ENTITY} definition ID. */
     public int defId() {
         return defId;
+    }
+
+    /** {@code xxh64("ns:path", 0)} of the registered {@link EntityType}. */
+    public long typeHash() {
+        return typeHash;
     }
 
     @Override
@@ -73,19 +92,77 @@ public final class MarrowThrownItemEntity extends ThrowableItemProjectile {
 
     @Override
     protected void onHitEntity(EntityHitResult hit) {
-        super.onHitEntity(hit);
-        if (this.level() instanceof ServerLevel sl && hit != null) {
+        if (hit == null || hit.getEntity() == null) {
+            return;
+        }
+        if (this.level() instanceof ServerLevel sl && !sl.isClientSide()) {
+            if (this.isRemoved()) {
+                return;
+            }
             Entity target = hit.getEntity();
-            if (target != null) {
-                target.hurtServer(sl, this.damageSources().thrown(this, this.getOwner()), base.hitDamage);
+            HostCoreRuntime.ProjectileEventResult res = Mc264Projectiles.dispatchThrownItemEvent(
+                this, sl, CombatEntityCodec.PROJ_EV_HIT_ENTITY, 255, target,
+                hit.getLocation(), 0, 0, 0, 0, base.hitDamage);
+            if (res.cancelled()) {
+                this.hitCancelled = true;
+                return;
+            }
+            if (this.isRemoved()) {
+                return;
+            }
+            super.onHitEntity(hit);
+            // 0.0f still calls hurtServer for vanilla aggro, knockback, and advancements.
+            target.hurtServer(sl, this.damageSources().thrown(this, this.getOwner()), res.outDamage());
+            return;
+        }
+        super.onHitEntity(hit);
+    }
+
+    @Override
+    protected void onHitBlock(BlockHitResult hit) {
+        if (hit == null) {
+            return;
+        }
+        if (this.level() instanceof ServerLevel sl && !sl.isClientSide()) {
+            if (this.isRemoved()) {
+                return;
+            }
+            BlockPos bp = hit.getBlockPos();
+            Direction dir = hit.getDirection();
+            int face = dir != null ? dir.get3DDataValue() : 255;
+            int sid = Block.getId(sl.getBlockState(bp));
+            HostCoreRuntime.ProjectileEventResult res = Mc264Projectiles.dispatchThrownItemEvent(
+                this, sl, CombatEntityCodec.PROJ_EV_HIT_BLOCK, face, null,
+                hit.getLocation(), bp.getX(), bp.getY(), bp.getZ(), sid, base.hitDamage);
+            if (res.cancelled()) {
+                this.hitCancelled = true;
+                return;
+            }
+            if (this.isRemoved()) {
+                return;
             }
         }
+        super.onHitBlock(hit);
     }
 
     @Override
     protected void onHit(HitResult hit) {
-        super.onHit(hit);
-        if (this.level() instanceof ServerLevel sl) {
+        if (hit == null) {
+            return;
+        }
+        boolean prevCancelled = this.hitCancelled;
+        this.hitCancelled = false;
+        boolean cancelled;
+        try {
+            super.onHit(hit);
+            cancelled = this.hitCancelled;
+        } finally {
+            this.hitCancelled = prevCancelled;
+        }
+        if (cancelled || this.isRemoved()) {
+            return;
+        }
+        if (this.level() instanceof ServerLevel sl && !sl.isClientSide()) {
             if (base.breakParticleCount > 0) {
                 ItemStack stack = this.getItem();
                 if (stack == null || stack.isEmpty()) {

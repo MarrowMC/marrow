@@ -103,9 +103,641 @@ public final class Mc264PillarMPr3Test {
         // Full 100% armor pierce returns unreduced damage without calling CombatRules.
         check(near(Mc264Projectiles.splitArmorPierce(null, 10.0f, null, 20.0f, 8.0f, 1.0f), 10.0f), "100% armor pierce");
 
+        testThrownItemBytecodeContracts();
+
         System.out.println("[Mc264PillarMPr3Test] PASS (" + checks + " checks, bootstrapCp=" + hasBootstrapCp + ")");
     }
 
+    private static java.lang.classfile.ClassModel readClass(String resource) {
+        try (java.io.InputStream in = Mc264PillarMPr3Test.class.getClassLoader().getResourceAsStream(resource)) {
+            check(in != null, "class resource present: " + resource);
+            return java.lang.classfile.ClassFile.of().parse(in.readAllBytes());
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("failed to read " + resource, ioe);
+        }
+    }
+
+    private static java.lang.classfile.MethodModel findMethod(java.lang.classfile.ClassModel cm, String name) {
+        for (java.lang.classfile.MethodModel mm : cm.methods()) {
+            if (mm.methodName().equalsString(name)) return mm;
+        }
+        throw new AssertionError("missing method " + name + " in " + cm.thisClass().asInternalName());
+    }
+
+    private static void testThrownItemBytecodeContracts() {
+        java.lang.classfile.ClassModel thrown = readClass("com/marrow/mc264/MarrowThrownItemEntity.class");
+        java.lang.classfile.MethodModel th = findMethod(thrown, "typeHash");
+        check(th.methodTypeSymbol().descriptorString().equals("()J"), "MarrowThrownItemEntity.typeHash()J");
+
+        // onHitEntity: dispatchThrownItemEvent runs before hurtServer with cancel/removed early return.
+        {
+            int i = 0;
+            int dispatchAt = -1;
+            int cancelledAt = -1;
+            int earlyRetAt = -1;
+            int hurtAt = -1;
+            boolean checksRemoved = false;
+            for (java.lang.classfile.CodeElement el : findMethod(thrown, "onHitEntity").code().orElseThrow()) {
+                if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                    if (inv.name().equalsString("dispatchThrownItemEvent")) dispatchAt = i;
+                    else if (inv.name().equalsString("cancelled")) cancelledAt = i;
+                    else if (inv.name().equalsString("isRemoved")) checksRemoved = true;
+                    else if (inv.name().equalsString("hurtServer")) hurtAt = i;
+                } else if (el instanceof java.lang.classfile.instruction.ReturnInstruction
+                    && dispatchAt >= 0 && hurtAt < 0) {
+                    earlyRetAt = i;
+                }
+                i++;
+            }
+            check(dispatchAt >= 0 && cancelledAt > dispatchAt && earlyRetAt > cancelledAt && hurtAt > earlyRetAt,
+                "onHitEntity dispatches and returns on cancel before hurtServer");
+            check(checksRemoved, "onHitEntity checks isRemoved");
+        }
+
+        // onHitBlock: dispatchThrownItemEvent runs before super.onHitBlock with cancel/removed early return.
+        {
+            int i = 0;
+            int dispatchAt = -1;
+            int cancelledAt = -1;
+            int earlyRetAt = -1;
+            int superAt = -1;
+            boolean checksRemoved = false;
+            for (java.lang.classfile.CodeElement el : findMethod(thrown, "onHitBlock").code().orElseThrow()) {
+                if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                    if (inv.name().equalsString("dispatchThrownItemEvent")) dispatchAt = i;
+                    else if (inv.name().equalsString("cancelled")) cancelledAt = i;
+                    else if (inv.name().equalsString("isRemoved")) checksRemoved = true;
+                    else if (inv.name().equalsString("onHitBlock")) superAt = i;
+                } else if (el instanceof java.lang.classfile.instruction.ReturnInstruction
+                    && dispatchAt >= 0 && superAt < 0) {
+                    earlyRetAt = i;
+                }
+                i++;
+            }
+            check(dispatchAt >= 0 && cancelledAt > dispatchAt && earlyRetAt > cancelledAt && superAt > earlyRetAt,
+                "onHitBlock dispatches and returns on cancel before super.onHitBlock");
+            check(checksRemoved, "onHitBlock checks isRemoved");
+        }
+
+        // onHit: super.onHit runs before sendParticles/playSound/discard with early return guard.
+        {
+            int i = 0;
+            int superAt = -1;
+            int earlyRetAt = -1;
+            int particlesAt = -1;
+            int soundAt = -1;
+            int discardAt = -1;
+            boolean checksRemoved = false;
+            for (java.lang.classfile.CodeElement el : findMethod(thrown, "onHit").code().orElseThrow()) {
+                if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                    if (inv.name().equalsString("onHit")) superAt = i;
+                    else if (inv.name().equalsString("isRemoved")) checksRemoved = true;
+                    else if (inv.name().equalsString("sendParticles")) particlesAt = i;
+                    else if (inv.name().equalsString("playSound")) soundAt = i;
+                    else if (inv.name().equalsString("discard")) discardAt = i;
+                } else if (el instanceof java.lang.classfile.instruction.ReturnInstruction
+                    && superAt >= 0 && particlesAt < 0) {
+                    earlyRetAt = i;
+                }
+                i++;
+            }
+            check(superAt >= 0 && earlyRetAt > superAt && particlesAt > earlyRetAt
+                && soundAt > particlesAt && discardAt > soundAt,
+                "onHit guards particles/sound/discard behind cancel/removed return after super.onHit");
+            check(checksRemoved, "onHit checks isRemoved");
+        }
+
+        // Mc264ThrownItem.register hashes the entity Identifier for typeHash.
+        java.lang.classfile.ClassModel reg = readClass("com/marrow/mc264/Mc264ThrownItem.class");
+        boolean hashesType = false;
+        for (java.lang.classfile.CodeElement el : findMethod(reg, "register").code().orElseThrow()) {
+            if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                && inv.owner().asInternalName().equals("com/marrow/hostcore/Xxh64")
+                && inv.name().equalsString("hash")) {
+                hashesType = true;
+            }
+        }
+        check(hashesType, "Mc264ThrownItem.register computes Xxh64 typeHash");
+
+        // No active adapter -> zero-tax passthrough.
+        HostCoreRuntime.ProjectileEventResult noAd = Mc264Projectiles.dispatchThrownItemEvent(
+            null, null, CombatEntityCodec.PROJ_EV_HIT_ENTITY, 255, null, null, 0, 0, 0, 0, 3.5f);
+        check(!noAd.cancelled() && noAd.outDamage() == 3.5f, "dispatchThrownItemEvent without adapter is no-op");
+    }
+
+    /** Isolated runtime checks for {@link MarrowThrownItemEntity} {@code .ProjectileEvent} dispatch (#1295). */
+    private static final class ProjectileRuntimeChecks {
+        private ProjectileRuntimeChecks() {}
+
+        private record CapturedProjEvent(
+            int kind, int face, int flags, int dim,
+            long projectileId, float damage, long ownerId, long targetId,
+            long typeHash, long itemHash, int defId,
+            double x, double y, double z,
+            int bx, int by, int bz, int blockStateId
+        ) {}
+
+        private static final class StubProjBackend implements com.marrow.hostcore.NativeBackend {
+            private final com.marrow.hostcore.NativeBackend delegate;
+            java.util.function.LongToIntFunction onDispatch = hookBit -> 0;
+
+            StubProjBackend(com.marrow.hostcore.NativeBackend delegate) {
+                this.delegate = delegate;
+            }
+
+            @Override public String backendName() { return delegate.backendName(); }
+            @Override public long hostCapBit() { return delegate.hostCapBit(); }
+            @Override public boolean bind(String absDllPath) { return true; }
+            @Override public boolean isBound() { return true; }
+            @Override public com.marrow.hostcore.OffHeapRegion allocAligned(long bytes, long align) {
+                return delegate.allocAligned(bytes, align);
+            }
+            @Override public int abiVersion() { return HostAbi.ABI_VERSION; }
+            @Override public int init(long frameAddr, long glLoaderAddr) { return 0; }
+            @Override public void shutdown() {}
+            @Override public int dispatch(long frameAddr, long hookBit) {
+                return onDispatch.applyAsInt(hookBit);
+            }
+            @Override public int pollControl(long frameAddr) { return 0; }
+            @Override public void onResize(long frameAddr, int width, int height) {}
+            @Override public long mmapClot(long slot, String clotPath) { return 0L; }
+            @Override public int reloadMod(long slot, String dllPath, String shadowDir) { return 0; }
+            @Override public int setConfig(long flags, String key, String val) { return 0; }
+            @Override public long query(long kind, long arg, long outAddr, long outCap) {
+                if (kind == HostCoreRuntime.QUERY_ABI_SCHEMA_HASH && outAddr != 0L && outCap >= 8L) {
+                    delegate.storeLongRelease(outAddr, HostAbi.ABI_SCHEMA_HASH);
+                    return 8L;
+                }
+                return -1L;
+            }
+            @Override public int threadEnter() { return 0; }
+            @Override public void threadLeave() {}
+            @Override public int lastTrap() { return 0; }
+            @Override public void releaseFence() { delegate.releaseFence(); }
+            @Override public void acquireFence() { delegate.acquireFence(); }
+            @Override public long loadLongAcquire(long addr) { return delegate.loadLongAcquire(addr); }
+            @Override public void storeLongRelease(long addr, long value) { delegate.storeLongRelease(addr, value); }
+        }
+
+        private static final class StubProjLevel extends net.minecraft.server.level.ServerLevel {
+            net.minecraft.server.MinecraftServer serverRef;
+            net.minecraft.core.RegistryAccess regAccess;
+            net.minecraft.util.RandomSource rng;
+            net.minecraft.world.level.block.state.BlockState blockState;
+            java.util.List<String> order;
+            int nextId;
+            int particleCalls;
+            int lastParticleCount;
+            int soundCalls;
+            int blockHitSoundCalls;
+            net.minecraft.sounds.SoundEvent lastSound;
+
+            StubProjLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            void resetCounts() {
+                particleCalls = 0;
+                lastParticleCount = 0;
+                soundCalls = 0;
+                blockHitSoundCalls = 0;
+                lastSound = null;
+            }
+
+            @Override public int getNextEntityId() { return nextId++; }
+            @Override public net.minecraft.server.MinecraftServer getServer() { return serverRef; }
+            @Override public net.minecraft.core.RegistryAccess registryAccess() { return regAccess; }
+            @Override public net.minecraft.util.RandomSource getRandom() { return rng; }
+            @Override public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                return blockState;
+            }
+            @Override public void gameEvent(
+                net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> ev,
+                Vec3 pos,
+                net.minecraft.world.level.gameevent.GameEvent.Context ctx
+            ) {}
+            @Override public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(
+                T particle, double x, double y, double z, int count,
+                double dx, double dy, double dz, double speed
+            ) {
+                particleCalls++;
+                lastParticleCount = count;
+                if (order != null) order.add("particles");
+                return 1;
+            }
+            @Override public void playSound(
+                net.minecraft.world.entity.Entity except, double x, double y, double z,
+                net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource source,
+                float volume, float pitch
+            ) {
+                if (source == net.minecraft.sounds.SoundSource.BLOCKS) {
+                    blockHitSoundCalls++;
+                    if (order != null && !order.contains("block_hit")) order.add("block_hit");
+                } else {
+                    soundCalls++;
+                    lastSound = sound;
+                    if (order != null) order.add("sound");
+                }
+            }
+            @Override public void playSound(
+                net.minecraft.world.entity.Entity except, net.minecraft.core.BlockPos pos,
+                net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource source,
+                float volume, float pitch
+            ) {
+                if (source == net.minecraft.sounds.SoundSource.BLOCKS) {
+                    blockHitSoundCalls++;
+                    if (order != null && !order.contains("block_hit")) order.add("block_hit");
+                } else {
+                    soundCalls++;
+                    lastSound = sound;
+                    if (order != null) order.add("sound");
+                }
+            }
+            @Override public void playSeededSound(
+                net.minecraft.world.entity.Entity except, double x, double y, double z,
+                net.minecraft.core.Holder<net.minecraft.sounds.SoundEvent> sound,
+                net.minecraft.sounds.SoundSource source, float volume, float pitch, long seed
+            ) {
+                if (source == net.minecraft.sounds.SoundSource.BLOCKS) {
+                    blockHitSoundCalls++;
+                    if (order != null && !order.contains("block_hit")) order.add("block_hit");
+                } else {
+                    soundCalls++;
+                    lastSound = sound.value();
+                    if (order != null) order.add("sound");
+                }
+            }
+        }
+
+        private static final class StubClientLevel extends net.minecraft.client.multiplayer.ClientLevel {
+            net.minecraft.world.level.block.state.BlockState blockState;
+            int nextId;
+            int getBlockStateCalls;
+
+            StubClientLevel() {
+                super(null, null, null, null, 0, 0, null, 0);
+            }
+
+            @Override public int getNextEntityId() { return nextId++; }
+            @Override public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                getBlockStateCalls++;
+                return blockState;
+            }
+            @Override public void gameEvent(
+                net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> ev,
+                Vec3 pos,
+                net.minecraft.world.level.gameevent.GameEvent.Context ctx
+            ) {}
+        }
+
+        private static final class StubTargetEntity extends net.minecraft.world.entity.Entity {
+            java.util.List<String> order;
+            int hurtCalls;
+            float lastDamage = -1.0f;
+
+            StubTargetEntity(net.minecraft.world.level.Level level) {
+                super(net.minecraft.world.entity.EntityTypes.MARKER, level);
+            }
+
+            @Override protected void defineSynchedData(net.minecraft.network.syncher.SynchedEntityData.Builder b) {}
+            @Override protected void readAdditionalSaveData(net.minecraft.world.level.storage.ValueInput in) {}
+            @Override protected void addAdditionalSaveData(net.minecraft.world.level.storage.ValueOutput out) {}
+            @Override public boolean hurtServer(
+                net.minecraft.server.level.ServerLevel sl,
+                net.minecraft.world.damagesource.DamageSource src,
+                float amount
+            ) {
+                hurtCalls++;
+                lastDamage = amount;
+                if (order != null) order.add("hurt");
+                return true;
+            }
+        }
+
+        private static void setField(Object target, Class<?> owner, String name, Object val) throws Exception {
+            java.lang.reflect.Field f = owner.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(target, val);
+        }
+
+        @SuppressWarnings("unchecked")
+        private static net.minecraft.world.entity.EntityType<MarrowThrownItemEntity> snowballType() {
+            return (net.minecraft.world.entity.EntityType<MarrowThrownItemEntity>)
+                (net.minecraft.world.entity.EntityType<?>) net.minecraft.world.entity.EntityTypes.SNOWBALL;
+        }
+
+        static void run(net.minecraft.core.HolderLookup.Provider worldLookup) {
+            java.nio.file.Path tmp = null;
+            HostCoreRuntime rt = null;
+            java.lang.reflect.Field activeF = null;
+            Object prevActive = null;
+            try {
+                Class<?> uc = Class.forName("sun.misc.Unsafe");
+                java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+                java.lang.reflect.Method alloc = uc.getMethod("allocateInstance", Class.class);
+
+                var stubSrv = (net.minecraft.server.dedicated.DedicatedServer)
+                    alloc.invoke(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+                setField(stubSrv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+
+                java.util.ArrayList<String> order = new java.util.ArrayList<>();
+                StubProjLevel level = (StubProjLevel) alloc.invoke(unsafe, StubProjLevel.class);
+                level.serverRef = stubSrv;
+                level.regAccess = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(
+                    net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+                level.rng = net.minecraft.util.RandomSource.create(1295L);
+                level.blockState = net.minecraft.world.level.block.Blocks.AMETHYST_BLOCK.defaultBlockState();
+                level.order = order;
+                level.nextId = 200;
+                setField(level, net.minecraft.world.level.Level.class, "isClientSide", false);
+                setField(level, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+                setField(level, net.minecraft.world.level.Level.class, "random", level.rng);
+                setField(level, net.minecraft.world.level.Level.class, "registryAccess", level.regAccess);
+                setField(level, net.minecraft.world.level.Level.class, "damageSources",
+                    new net.minecraft.world.damagesource.DamageSources(worldLookup));
+
+                tmp = java.nio.file.Files.createTempDirectory("marrow-i1295-");
+                StubProjBackend be = new StubProjBackend(com.marrow.hostcore.NativeBackend.create());
+                rt = new HostCoreRuntime(be, tmp, HostAbi.MC_26_4_1, true, false, true);
+                check(rt.init(0L), "i1295: runtime init");
+
+                final com.marrow.hostcore.OffHeapRegion frame = rt.hostFrame();
+                final long expectedHookBit = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG
+                    | Integer.toUnsignedLong(HostCoreRuntime.EXT_HOOK_ID_PROJECTILE_EVENT);
+                final java.util.ArrayList<CapturedProjEvent> events = new java.util.ArrayList<>();
+                final int[] nextReturn = { 0 };
+                final float[] overrideDamage = { Float.NaN };
+                final Runnable[] hookAction = { null };
+                be.onDispatch = hookBit -> {
+                    if (hookBit != expectedHookBit) return 0;
+                    long b = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                    check(frame.getInt(b) == HostCoreRuntime.PROJECTILE_EVENT_MAGIC, "i1295: MPJ1 magic");
+                    events.add(new CapturedProjEvent(
+                        frame.getByte(b + 6L) & 0xFF,
+                        frame.getByte(b + 7L) & 0xFF,
+                        frame.getInt(b + 8L),
+                        frame.getInt(b + 12L),
+                        frame.getLong(b + 16L),
+                        frame.getFloat(b + 24L),
+                        frame.getLong(b + 32L),
+                        frame.getLong(b + 40L),
+                        frame.getLong(b + 48L),
+                        frame.getLong(b + 56L),
+                        frame.getInt(b + 68L),
+                        frame.getDouble(b + 72L),
+                        frame.getDouble(b + 80L),
+                        frame.getDouble(b + 88L),
+                        frame.getInt(b + 96L),
+                        frame.getInt(b + 100L),
+                        frame.getInt(b + 104L),
+                        frame.getInt(b + 108L)
+                    ));
+                    order.add("event");
+                    if (Float.isFinite(overrideDamage[0])) {
+                        frame.putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, overrideDamage[0]);
+                    }
+                    if (hookAction[0] != null) {
+                        hookAction[0].run();
+                    }
+                    return nextReturn[0];
+                };
+
+                activeF = Mc264Adapter.class.getDeclaredField("active");
+                activeF.setAccessible(true);
+                prevActive = activeF.get(null);
+                Mc264Adapter stubAd = (Mc264Adapter) alloc.invoke(unsafe, Mc264Adapter.class);
+                setField(stubAd, Mc264Adapter.class, "runtime", rt);
+                activeF.set(null, stubAd);
+
+                long itemHash = Xxh64.hash("minecraft:snowball");
+                long soundHash = Xxh64.hash("minecraft:entity.snowball.throw");
+                long typeHash = Xxh64.hash("dynamite:stick");
+                EntityBase base = new EntityBase(
+                    EntityBase.KIND_THROWN_ITEM, 8, 0, 3.5f, 0.03f, 1.0f, itemHash, soundHash);
+                EntityBase zeroDmgBase = new EntityBase(
+                    EntityBase.KIND_THROWN_ITEM, 4, 0, 0.0f, 0.03f, 1.0f, itemHash, 0L);
+
+                StubTargetEntity owner = new StubTargetEntity(level);
+                StubTargetEntity target = new StubTargetEntity(level);
+                target.order = order;
+
+                // 1. Unsubscribed (no active ext hooks): zero events, normal damage/particles/sound/discard.
+                frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, 0L);
+                rt.syncHooksMask();
+                {
+                    MarrowThrownItemEntity p = new MarrowThrownItemEntity(
+                        snowballType(), 1.0, 65.0, 2.0, level,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, typeHash, base);
+                    p.setOwner(owner);
+                    p.onHit(new net.minecraft.world.phys.EntityHitResult(target, new Vec3(1.25, 65.5, 2.5)));
+                    check(events.isEmpty(), "i1295: unsubscribed fires no event");
+                    check(target.hurtCalls == 1 && target.lastDamage == 3.5f, "i1295: unsubscribed hurts target");
+                    check(level.particleCalls == 1 && level.lastParticleCount == 8, "i1295: unsubscribed emits particles");
+                    check(level.soundCalls == 1, "i1295: unsubscribed plays sound");
+                    check(p.isRemoved(), "i1295: unsubscribed discards");
+                }
+
+                // Enable extended hooks for remaining server-side checks.
+                frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                rt.syncHooksMask();
+
+                // 2. Entity hit (not cancelled): event fires strictly before hurt, particles, sound, discard; no double-fire.
+                {
+                    events.clear(); order.clear(); level.resetCounts(); target.hurtCalls = 0; target.lastDamage = -1.0f;
+                    nextReturn[0] = 0; overrideDamage[0] = Float.NaN; hookAction[0] = null;
+                    MarrowThrownItemEntity p = new MarrowThrownItemEntity(
+                        snowballType(), 1.0, 65.0, 2.0, level,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, typeHash, base);
+                    p.setOwner(owner);
+                    p.onHit(new net.minecraft.world.phys.EntityHitResult(target, new Vec3(1.25, 65.5, 2.5)));
+                    check(events.size() == 1, "i1295: entity hit fires once");
+                    CapturedProjEvent ev = events.get(0);
+                    check(ev.kind() == CombatEntityCodec.PROJ_EV_HIT_ENTITY && ev.face() == 255, "i1295: entity hit kind/face");
+                    check(ev.defId() == 7 && ev.typeHash() == typeHash && ev.itemHash() == itemHash, "i1295: entity hit ids");
+                    check(ev.projectileId() == Mc264Adapter.liveEntityId(p.getId()), "i1295: entity hit projectileId");
+                    check(ev.ownerId() == Mc264Adapter.liveEntityId(owner.getId()), "i1295: entity hit ownerId");
+                    check(ev.targetId() == Mc264Adapter.liveEntityId(target.getId()), "i1295: entity hit targetId");
+                    check(ev.damage() == 3.5f && near(ev.x(), 1.25) && near(ev.y(), 65.5) && near(ev.z(), 2.5),
+                        "i1295: entity hit damage/pos");
+                    check(order.equals(java.util.List.of("event", "hurt", "particles", "sound")),
+                        "i1295: entity hit order=" + order);
+                    check(target.hurtCalls == 1 && target.lastDamage == 3.5f && p.isRemoved(), "i1295: entity hit applied");
+                    // Second onHit on removed entity must not double-fire or double-emit.
+                    p.onHit(new net.minecraft.world.phys.EntityHitResult(target, new Vec3(1.25, 65.5, 2.5)));
+                    check(events.size() == 1 && target.hurtCalls == 1 && level.particleCalls == 1 && level.soundCalls == 1,
+                        "i1295: removed entity hit does not double-fire");
+                }
+
+                // 3. Entity hit with set_damage_out override.
+                {
+                    events.clear(); order.clear(); level.resetCounts(); target.hurtCalls = 0; target.lastDamage = -1.0f;
+                    nextReturn[0] = 0; overrideDamage[0] = 9.25f; hookAction[0] = null;
+                    MarrowThrownItemEntity p = new MarrowThrownItemEntity(
+                        snowballType(), 1.0, 65.0, 2.0, level,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, typeHash, base);
+                    p.onHit(new net.minecraft.world.phys.EntityHitResult(target, new Vec3(1.0, 65.0, 2.0)));
+                    check(events.size() == 1 && target.hurtCalls == 1 && target.lastDamage == 9.25f && p.isRemoved(),
+                        "i1295: set_damage_out overrides hurtServer damage");
+                }
+
+                // 4. Entity hit with 0.0f hitDamage still calls hurtServer (aggro/knockback/advancements).
+                {
+                    events.clear(); order.clear(); level.resetCounts(); target.hurtCalls = 0; target.lastDamage = -1.0f;
+                    nextReturn[0] = 0; overrideDamage[0] = Float.NaN; hookAction[0] = null;
+                    MarrowThrownItemEntity p = new MarrowThrownItemEntity(
+                        snowballType(), 1.0, 65.0, 2.0, level,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, typeHash, zeroDmgBase);
+                    p.onHit(new net.minecraft.world.phys.EntityHitResult(target, new Vec3(1.0, 65.0, 2.0)));
+                    check(events.size() == 1 && target.hurtCalls == 1 && target.lastDamage == 0.0f
+                        && level.particleCalls == 1 && level.soundCalls == 0 && p.isRemoved(),
+                        "i1295: zero damage still calls hurtServer");
+                }
+
+                // 5. Entity hit cancelled: skips damage/particles/sound/discard, and does not leak to next hit.
+                {
+                    events.clear(); order.clear(); level.resetCounts(); target.hurtCalls = 0;
+                    nextReturn[0] = HostAbi.OUT_CANCEL_EVENT; overrideDamage[0] = Float.NaN; hookAction[0] = null;
+                    MarrowThrownItemEntity p = new MarrowThrownItemEntity(
+                        snowballType(), 1.0, 65.0, 2.0, level,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, typeHash, base);
+                    p.onHit(new net.minecraft.world.phys.EntityHitResult(target, new Vec3(1.0, 65.0, 2.0)));
+                    check(events.size() == 1 && target.hurtCalls == 0 && level.particleCalls == 0
+                        && level.soundCalls == 0 && !p.isRemoved(),
+                        "i1295: cancelled entity hit skips built-in impact and discard");
+
+                    nextReturn[0] = 0;
+                    p.onHit(new net.minecraft.world.phys.EntityHitResult(target, new Vec3(1.0, 65.0, 2.0)));
+                    check(events.size() == 2 && target.hurtCalls == 1 && level.particleCalls == 1
+                        && level.soundCalls == 1 && p.isRemoved(),
+                        "i1295: subsequent uncancelled hit still runs built-in impact");
+                }
+
+                // 6. Entity hit where mod discards projectile inside hook (without cancel_event).
+                {
+                    events.clear(); order.clear(); level.resetCounts(); target.hurtCalls = 0;
+                    nextReturn[0] = 0; overrideDamage[0] = Float.NaN;
+                    MarrowThrownItemEntity p = new MarrowThrownItemEntity(
+                        snowballType(), 1.0, 65.0, 2.0, level,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, typeHash, base);
+                    hookAction[0] = p::discard;
+                    p.onHit(new net.minecraft.world.phys.EntityHitResult(target, new Vec3(1.0, 65.0, 2.0)));
+                    check(events.size() == 1 && target.hurtCalls == 0 && level.particleCalls == 0
+                        && level.soundCalls == 0 && p.isRemoved(),
+                        "i1295: mod-discarded entity hit skips remaining built-in impact");
+                    p.onHit(new net.minecraft.world.phys.EntityHitResult(target, new Vec3(1.0, 65.0, 2.0)));
+                    check(events.size() == 1, "i1295: mod-discarded entity hit does not double-fire");
+                }
+
+                // 7. Block hit (not cancelled): event fires strictly before Block.onProjectileHit, particles, sound, discard.
+                net.minecraft.core.BlockPos bp = new net.minecraft.core.BlockPos(4, 64, -7);
+                int amethystSid = net.minecraft.world.level.block.Block.getId(level.blockState);
+                check(amethystSid > 0, "i1295: amethyst block state id > 0");
+                var bhr = new net.minecraft.world.phys.BlockHitResult(
+                    new Vec3(4.5, 64.5, -7.0), Direction.NORTH, bp, false);
+                {
+                    events.clear(); order.clear(); level.resetCounts();
+                    nextReturn[0] = 0; overrideDamage[0] = Float.NaN; hookAction[0] = null;
+                    MarrowThrownItemEntity p = new MarrowThrownItemEntity(
+                        snowballType(), 4.5, 64.5, -7.0, level,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, typeHash, base);
+                    p.setOwner(owner);
+                    p.onHit(bhr);
+                    check(events.size() == 1, "i1295: block hit fires once");
+                    CapturedProjEvent ev = events.get(0);
+                    check(ev.kind() == CombatEntityCodec.PROJ_EV_HIT_BLOCK
+                        && ev.face() == Direction.NORTH.get3DDataValue(), "i1295: block hit kind/face");
+                    check(ev.targetId() == 0L && ev.bx() == 4 && ev.by() == 64 && ev.bz() == -7
+                        && ev.blockStateId() == amethystSid, "i1295: block hit coords/state");
+                    check(ev.defId() == 7 && ev.typeHash() == typeHash && ev.itemHash() == itemHash,
+                        "i1295: block hit ids");
+                    check(level.blockHitSoundCalls > 0 && level.particleCalls == 1 && level.soundCalls == 1 && p.isRemoved(),
+                        "i1295: block hit ran block effect, particles, sound, discard");
+                    check(order.equals(java.util.List.of("event", "block_hit", "particles", "sound")),
+                        "i1295: block hit order=" + order);
+                    p.onHit(bhr);
+                    check(events.size() == 1 && level.particleCalls == 1 && level.soundCalls == 1,
+                        "i1295: removed block hit does not double-fire");
+                }
+
+                // 8. Block hit cancelled: skips Block.onProjectileHit, particles, sound, and discard.
+                {
+                    events.clear(); order.clear(); level.resetCounts();
+                    nextReturn[0] = HostAbi.OUT_CANCEL_EVENT; overrideDamage[0] = Float.NaN; hookAction[0] = null;
+                    MarrowThrownItemEntity p = new MarrowThrownItemEntity(
+                        snowballType(), 4.5, 64.5, -7.0, level,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, typeHash, base);
+                    p.onHit(bhr);
+                    check(events.size() == 1 && level.blockHitSoundCalls == 0 && level.particleCalls == 0
+                        && level.soundCalls == 0 && !p.isRemoved(),
+                        "i1295: cancelled block hit skips block effect, particles, sound, discard");
+                }
+
+                // 9. Block hit where mod discards projectile inside hook (without cancel_event).
+                {
+                    events.clear(); order.clear(); level.resetCounts();
+                    nextReturn[0] = 0; overrideDamage[0] = Float.NaN;
+                    MarrowThrownItemEntity p = new MarrowThrownItemEntity(
+                        snowballType(), 4.5, 64.5, -7.0, level,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, typeHash, base);
+                    hookAction[0] = p::discard;
+                    p.onHit(bhr);
+                    check(events.size() == 1 && level.blockHitSoundCalls == 0 && level.particleCalls == 0
+                        && level.soundCalls == 0 && p.isRemoved(),
+                        "i1295: mod-discarded block hit skips remaining built-in impact");
+                }
+
+                // 10. Client-side onHit (block + entity): zero dispatch, no crash, not discarded.
+                {
+                    events.clear(); order.clear(); level.resetCounts(); target.hurtCalls = 0;
+                    nextReturn[0] = 0; overrideDamage[0] = Float.NaN; hookAction[0] = null;
+                    StubClientLevel clientLevel = (StubClientLevel) alloc.invoke(unsafe, StubClientLevel.class);
+                    clientLevel.blockState = net.minecraft.world.level.block.Blocks.AMETHYST_BLOCK.defaultBlockState();
+                    clientLevel.nextId = 500;
+                    setField(clientLevel, net.minecraft.world.level.Level.class, "isClientSide", true);
+                    setField(clientLevel, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+                    setField(clientLevel, net.minecraft.world.level.Level.class, "random",
+                        net.minecraft.util.RandomSource.create(1295L));
+                    setField(clientLevel, net.minecraft.world.level.Level.class, "registryAccess", level.regAccess);
+                    MarrowThrownItemEntity cp = new MarrowThrownItemEntity(
+                        snowballType(), 4.5, 64.5, -7.0, clientLevel,
+                        new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                        7, typeHash, base);
+                    cp.onHit(bhr);
+                    cp.onHit(new net.minecraft.world.phys.EntityHitResult(target, new Vec3(4.5, 64.5, -7.0)));
+                    check(events.isEmpty() && target.hurtCalls == 0 && !cp.isRemoved()
+                        && clientLevel.getBlockStateCalls > 0,
+                        "i1295: client-side onHit does not dispatch, crash, or discard");
+                }
+            } catch (Exception ex) {
+                throw new AssertionError("i1295: runtime check failed", ex);
+            } finally {
+                if (activeF != null) {
+                    try { activeF.set(null, prevActive); } catch (IllegalAccessException ignored) {}
+                }
+                if (rt != null) {
+                    rt.shutdown();
+                }
+                if (tmp != null) {
+                    try (var walk = java.nio.file.Files.walk(tmp)) {
+                        walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                            try { java.nio.file.Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
+                        });
+                    } catch (java.io.IOException ignored) {}
+                }
+            }
+        }
+    }
     /** Isolated so compile-only {@code MARROW_MC264_CP} runs never load {@code Bootstrap} or {@code ItemStack}. */
     private static final class BrewRuntimeChecks {
         private BrewRuntimeChecks() {}
@@ -181,6 +813,7 @@ public final class Mc264PillarMPr3Test {
             testApplyBrewEmptyRemainders();
             testApplyBrewStackedReagent();
             testApplyBrewMixedAndNoOp();
+            ProjectileRuntimeChecks.run(worldLookup);
         }
 
         private static void testDecodeBrewEvalWithMcp1(net.minecraft.core.HolderLookup.Provider lookup) {

@@ -26,7 +26,7 @@ pub const CRAFT_KIND_FUEL_CONSUME: u32 = 4u32
 
 /// `ProjectileEvent.kind`: projectile struck an entity (cancellable; `WorldWrite.set_damage_out` overrides damage).
 pub const PROJ_EV_HIT_ENTITY: u8 = 0u8
-/// `ProjectileEvent.kind`: projectile struck a block (cancellable; `PROJ_STATE_BOUNCE` bounces off the face).
+/// `ProjectileEvent.kind`: projectile struck a block (cancellable; `PROJ_STATE_BOUNCE` bounces off the face on arrow, thrown-weapon, and fused-thrown bases).
 pub const PROJ_EV_HIT_BLOCK: u8 = 1u8
 /// `ProjectileEvent.kind`: `AbstractArrow.doPostHurtEffects` after damaging a `LivingEntity`.
 pub const PROJ_EV_POST_HURT: u8 = 2u8
@@ -272,7 +272,10 @@ pub fn decode_projectile_spawn_spec(src: [u8]) -> Option<ProjectileSpawnSpec> {
 
 /// Typed server-side event passed to `pub fn on_projectile_event(ev: marrow.ProjectileEvent)`.
 ///
-/// Call `Core.cancel_event()` to cancel `PROJ_EV_HIT_ENTITY` or `PROJ_EV_HIT_BLOCK`,
+/// Emitted for `ENT_BASE_THROWN_ITEM` (`PROJ_EV_HIT_ENTITY` and `PROJ_EV_HIT_BLOCK`),
+/// `ENT_BASE_ARROW`, `ENT_BASE_THROWN_WEAPON`, and `ENT_BASE_FUSED_THROWN` projectiles.
+/// Call `Core.cancel_event()` to cancel `PROJ_EV_HIT_ENTITY` or `PROJ_EV_HIT_BLOCK`
+/// (on `ENT_BASE_THROWN_ITEM`, this also skips break particles, hit sound, and discard),
 /// `WorldWrite.set_damage_out(dmg)` to override base damage on `PROJ_EV_HIT_ENTITY`,
 /// or `WorldWrite.projectile_set_state(...)` to bounce, steer/return, carry, or discard.
 @derive(Copy)

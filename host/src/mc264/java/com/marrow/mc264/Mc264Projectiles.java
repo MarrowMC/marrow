@@ -37,6 +37,7 @@ import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrowableItemProjectile;
 import net.minecraft.world.item.BowItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -222,12 +223,33 @@ public final class Mc264Projectiles {
         if (ad == null || !ad.runtime().hasActiveExtHooks()) {
             return new HostCoreRuntime.ProjectileEventResult(false, damage);
         }
+        return dispatchThrowableEvent(ad, sl, proj, proj.defId(), proj.typeHash(), kind, face, target,
+            pos, bx, by, bz, blockStateId, damage);
+    }
+
+    static HostCoreRuntime.ProjectileEventResult dispatchThrownItemEvent(
+        MarrowThrownItemEntity proj, ServerLevel sl, int kind, int face, Entity target,
+        Vec3 pos, int bx, int by, int bz, int blockStateId, float damage
+    ) {
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null || !ad.runtime().hasActiveExtHooks()) {
+            return new HostCoreRuntime.ProjectileEventResult(false, damage);
+        }
+        return dispatchThrowableEvent(ad, sl, proj, proj.defId(), proj.typeHash(), kind, face, target,
+            pos, bx, by, bz, blockStateId, damage);
+    }
+
+    private static HostCoreRuntime.ProjectileEventResult dispatchThrowableEvent(
+        Mc264Adapter ad, ServerLevel sl, ThrowableItemProjectile proj, int defId, long typeHash,
+        int kind, int face, Entity target, Vec3 pos, int bx, int by, int bz, int blockStateId, float damage
+    ) {
         int flags = (proj.onGround() ? CombatEntityCodec.PROJ_EV_FLAG_IN_GROUND : 0)
             | (proj.isInWater() ? CombatEntityCodec.PROJ_EV_FLAG_IN_WATER : 0)
             | (proj.isOnFire() ? CombatEntityCodec.PROJ_EV_FLAG_ON_FIRE : 0);
-        return dispatchCommon(ad, sl, proj, proj.defId(), proj.typeHash(), kind, face, flags,
+        Vec3 loc = pos != null ? pos : proj.position();
+        return dispatchCommon(ad, sl, proj, defId, typeHash, kind, face, flags,
             proj.getOwner(), target, proj.getItem(), null,
-            pos, bx, by, bz, blockStateId, damage);
+            loc, bx, by, bz, blockStateId, damage);
     }
 
     private static HostCoreRuntime.ProjectileEventResult dispatchCommon(

@@ -32,7 +32,7 @@ priv const MCNT_MENB_DIR_EXT_OFF: u64 = CONTENT_HEADER_BYTES + TBL_BIOME * MCNT_
 
 /// `EntityBaseDef.kind`: default `MarrowEntity` (`PathfinderMob`); never emitted in `MENB`.
 pub const ENT_BASE_NONE: u8 = 0u8
-/// `EntityBaseDef.kind`: vanilla `ThrowableItemProjectile` rendered with `ThrownItemRenderer`.
+/// `EntityBaseDef.kind`: vanilla `ThrowableItemProjectile` rendered with `ThrownItemRenderer`; emits `PROJ_EV_HIT_ENTITY` and `PROJ_EV_HIT_BLOCK` on `.ProjectileEvent`.
 pub const ENT_BASE_THROWN_ITEM: u8 = 1u8
 /// `EntityBaseDef.kind`: custom `AbstractArrow` rendered with `ArrowRenderer` (supports `potion_contents` and `MPRJ` texture).
 pub const ENT_BASE_ARROW: u8 = 2u8
@@ -156,7 +156,10 @@ pub fn ContentPackBuilder.set_entity_base(
 
 /// Configures the most recently added `EntityDef` matching `ns:path` as a `ThrowableItemProjectile`
 /// (`ENT_BASE_THROWN_ITEM`) rendered with `ThrownItemRenderer` and auto-bound as a `ProjectileItem`
-/// for dispensers when `default_item_hash` matches a Marrow-registered item.
+/// for dispensers when `default_item_hash` matches a Marrow-registered item. On the server,
+/// dispatches `PROJ_EV_HIT_ENTITY` and `PROJ_EV_HIT_BLOCK` to `.ProjectileEvent` subscribers
+/// before built-in damage, block hit, break particles, hit sound, and discard; calling
+/// `Core.cancel_event()` or discarding the entity inside the hook skips the remaining built-in impact.
 pub fn ContentPackBuilder.set_entity_thrown_item(
     mut b: ContentPackBuilder,
     ns: str,

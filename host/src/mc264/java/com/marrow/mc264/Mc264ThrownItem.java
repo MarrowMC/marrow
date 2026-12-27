@@ -36,7 +36,7 @@ import net.minecraft.world.level.Level;
  * {@code WorldWrite.spawn_projectile} handler for {@link EntityBase#KIND_THROWN_ITEM} entities.
  */
 final class Mc264ThrownItem {
-    record Entry(int defId, EntityType<MarrowThrownItemEntity> type, EntityBase base) {}
+    record Entry(int defId, long typeHash, EntityType<MarrowThrownItemEntity> type, EntityBase base) {}
 
     private static final ConcurrentHashMap<Integer, Entry> BY_DEF_ID = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, Entry> BY_ITEM_HASH = new ConcurrentHashMap<>();
@@ -80,8 +80,9 @@ final class Mc264ThrownItem {
         float width = Float.isFinite(ed.width) && ed.width > 0.0f ? ed.width : 0.25f;
         float height = Float.isFinite(ed.height) && ed.height > 0.0f ? ed.height : 0.25f;
         int defId = ed.defId;
+        long typeHash = Xxh64.hash(parsed.toString());
         EntityType.Builder<MarrowThrownItemEntity> builder = EntityType.Builder.<MarrowThrownItemEntity>of(
-            (t, lvl) -> new MarrowThrownItemEntity(t, lvl, defId, base), MobCategory.MISC)
+            (t, lvl) -> new MarrowThrownItemEntity(t, lvl, defId, typeHash, base), MobCategory.MISC)
             .sized(width, height)
             .clientTrackingRange(ed.trackingRange > 0 ? ed.trackingRange : 4)
             .updateInterval(ed.updateInterval > 0 ? ed.updateInterval : 10);
@@ -104,7 +105,7 @@ final class Mc264ThrownItem {
             SharedConstants.CHECK_DATA_FIXER_SCHEMA = prev;
         }
         EntityType<MarrowThrownItemEntity> type = Registry.register(BuiltInRegistries.ENTITY_TYPE, key, built);
-        Entry entry = new Entry(defId, type, base);
+        Entry entry = new Entry(defId, typeHash, type, base);
         BY_DEF_ID.put(Integer.valueOf(defId), entry);
         if (base.autoDispense() && base.defaultItemHash != 0L) {
             BY_ITEM_HASH.putIfAbsent(Long.valueOf(base.defaultItemHash), entry);
@@ -119,7 +120,7 @@ final class Mc264ThrownItem {
         }
         Item defItem = resolveItem(e.base().defaultItemHash);
         ItemStack stack = new ItemStack((defItem != null && defItem != Items.AIR) ? defItem : Items.SNOWBALL);
-        MarrowThrownItemEntity ent = new MarrowThrownItemEntity(e.type(), x, y, z, lvl, stack, e.defId(), e.base());
+        MarrowThrownItemEntity ent = new MarrowThrownItemEntity(e.type(), x, y, z, lvl, stack, e.defId(), e.typeHash(), e.base());
         return lvl.addFreshEntity(ent);
     }
 
@@ -128,7 +129,7 @@ final class Mc264ThrownItem {
         if (e == null || level == null) {
             return null;
         }
-        return new MarrowThrownItemEntity(e.type(), x, y, z, level, stack, e.defId(), e.base());
+        return new MarrowThrownItemEntity(e.type(), x, y, z, level, stack, e.defId(), e.typeHash(), e.base());
     }
 
     /** Handles {@link PlayerOpsCodec#SUB_SPAWN_PROJECTILE} (60 B). */
@@ -165,7 +166,7 @@ final class Mc264ThrownItem {
         }
         Item defItem = resolveItem(e.base().defaultItemHash);
         ItemStack stack = new ItemStack((defItem != null && defItem != Items.AIR) ? defItem : Items.SNOWBALL);
-        MarrowThrownItemEntity proj = new MarrowThrownItemEntity(e.type(), x, y, z, lvl, stack, e.defId(), e.base());
+        MarrowThrownItemEntity proj = new MarrowThrownItemEntity(e.type(), x, y, z, lvl, stack, e.defId(), e.typeHash(), e.base());
         Entity owner = ownerId != 0 ? lvl.getEntity(ownerId) : null;
         if (owner != null) {
             proj.setOwner(owner);
