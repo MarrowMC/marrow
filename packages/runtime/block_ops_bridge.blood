@@ -44,6 +44,8 @@ pub const HC_BLOCK_DESTROY_INFO: u32 = 179u32
 pub const HC_CLIENT_CLIP: u32 = 182u32
 /// Synchronous host-call opcode: read base `BlockBehaviour.Properties` and state-dependent `FireBlock` odds by `state_id` (read-only, Common).
 pub const HC_BLOCK_PROPERTIES: u32 = 184u32
+/// Synchronous host-call opcode: read vanilla `Minecraft.hitResult` (including `MISS` location) and interpolated camera entity eye/view at `getGameTimeDeltaPartialTick(true)` (read-only, Client).
+pub const HC_CLIENT_PICK_INFO: u32 = 185u32
 
 // ---------------------------------------------------------------------------
 // Config ingestion
@@ -389,6 +391,25 @@ priv fn rtw_block_properties(b: HostBridge, state_id: u32) -> Option<marrow.Bloc
         return marrow.decode_block_properties_resp(resp)
     }
     marrow.sim_block_properties_locked(b.sim, state_id)
+}
+
+priv fn rtw_client_pick_info(b: HostBridge) -> Option<marrow.ClientPickInfo> needs { sys.SysC } {
+    if b.is_server_hook || svc_recipes_is_dedicated_server(b) {
+        return .None
+    }
+    if rt_bridge_uses_live_world(b) {
+        if b.host_sync_call_fn == 0u64 {
+            return .None
+        }
+        let empty: [u8; 0] = []
+        let resp: [u8; 79] = [0u8; 79]
+        let rc: i32 = rt_host_sync_call_read(b, HC_CLIENT_PICK_INFO, empty, mut resp)
+        if rc != 79i32 {
+            return .None
+        }
+        return marrow.decode_client_pick_info_resp(resp)
+    }
+    marrow.sim_client_pick_info_locked(b.sim)
 }
 
 priv fn rtw_break_progress(mut b: HostBridge) -> Option<(i32, i32, i32, f32)> needs { sys.SysC } {
@@ -973,6 +994,35 @@ priv fn svc_wr_block_ops(bh: u64, op: u32, in_bytes: [u8], out_ptr: u64, out_cap
             .Some(props) => {
                 let buf: [u8; 25] = [0u8; 25]
                 if !marrow.encode_block_properties_resp(mut buf, props) {
+                    return svc_reply_u8(out_ptr, out_cap, 0u8)
+                }
+                svc_reply_bytes(out_ptr, out_cap, buf)
+            },
+        }
+    }
+    if op == marrow.OP_WR_CLIENT_PICK_INFO {
+        if in_bytes.len() != marrow.CLIENT_PICK_INFO_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].is_server_hook || svc_recipes_is_dedicated_server(b_sl[0u64]) {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < marrow.CLIENT_PICK_INFO_RESP_WIRE_BYTES.to_u32() {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if out_ptr == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let res: Option<marrow.ClientPickInfo> = rtw_client_pick_info(b_sl[0u64])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return match res {
+            .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+            .Some(info) => {
+                let buf: [u8; 79] = [0u8; 79]
+                if !marrow.encode_client_pick_info_resp(mut buf, info) {
                     return svc_reply_u8(out_ptr, out_cap, 0u8)
                 }
                 svc_reply_bytes(out_ptr, out_cap, buf)

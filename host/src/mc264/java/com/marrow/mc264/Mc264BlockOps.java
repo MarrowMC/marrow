@@ -99,6 +99,7 @@ import net.minecraft.world.level.storage.loot.LootTable;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
@@ -127,6 +128,12 @@ public final class Mc264BlockOps {
         }
         default Entity cameraEntity() {
             return null;
+        }
+        default HitResult clientHitResult() {
+            return null;
+        }
+        default float clientPartialTick() {
+            return Float.NaN;
         }
     }
 
@@ -1317,6 +1324,7 @@ public final class Mc264BlockOps {
             case HostCallCodec.HC_BLOCK_DESTROY_INFO -> hcBlockDestroyInfo(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_CLIENT_CLIP -> hcClientClip(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_BLOCK_PROPERTIES -> hcBlockProperties(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_CLIENT_PICK_INFO -> hcClientPickInfo(ad, inLen, out, outCap);
             case HostCallCodec.HC_FEATURE_GET_BLOCK -> Mc264CustomFeatures.hcFeatureGetBlock(in, inLen, out, outCap);
             case HostCallCodec.HC_FEATURE_SET_BLOCK -> Mc264CustomFeatures.hcFeatureSetBlock(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_PLACE_FEATURE -> Mc264CustomFeatures.hcPlaceFeature(ad, in, inLen, out, outCap);
@@ -1953,6 +1961,118 @@ public final class Mc264BlockOps {
             out, 0, outCap,
             destroyTime, explosionResistance, jumpFactor, speedFactor,
             igniteOdds, burnOdds
+        );
+    }
+
+    /**
+     * Client-only, read-only handler for {@link HostCallCodec#HC_CLIENT_PICK_INFO}
+     * ({@code WorldRead.client_pick_info}). Reads the active client's vanilla
+     * {@code Minecraft.hitResult} (distinguishing missing/{@code null} and world-change-invalidated
+     * results from {@code HitResult.Type.MISS}) together with the current camera entity's
+     * interpolated eye position and view vector at {@code getGameTimeDeltaPartialTick(true)}, with
+     * zero reflection, zero chunk loads, and zero server data.
+     */
+    static int hcClientPickInfo(Mc264Adapter ad, int inLen, byte[] out, int outCap) {
+        if (out == null || inLen != HostCallCodec.CLIENT_PICK_INFO_REQ_WIRE_BYTES) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (outCap < HostCallCodec.CLIENT_PICK_INFO_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (ad == null) {
+            return HostCallCodec.HC_ERR_UNBOUND;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || rt.isDedicatedServer() || rt.isShutdown()) {
+            out[0] = 0;
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv != null && srv.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        ClientLookup cl = clientLookup;
+        if (cl == null || !cl.isClientThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        Level level = cl.clientLevel();
+        Entity camera = cl.cameraEntity();
+        float partialTick = cl.clientPartialTick();
+        HitResult hit = cl.clientHitResult();
+        return encodeClientPickInfo(level, camera, hit, partialTick, out, outCap);
+    }
+
+    /**
+     * Evaluates and encodes {@link HostCallCodec#HC_CLIENT_PICK_INFO} for an already-resolved
+     * client {@code level}, {@code camera} entity, {@code hit}, and {@code partialTick} without
+     * loading chunks. Returns {@code 1} with {@code out[0] == 0} when {@code level} is null or not
+     * client-side, {@code camera} is null, removed, or in another level, or {@code partialTick},
+     * {@code eyePos}, or {@code viewDir} is null or non-finite.
+     */
+    static int encodeClientPickInfo(
+        Level level,
+        Entity camera,
+        HitResult hit,
+        float partialTick,
+        byte[] out,
+        int outCap
+    ) {
+        if (out == null || outCap < HostCallCodec.CLIENT_PICK_INFO_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (level == null || !level.isClientSide()
+            || camera == null || camera.isRemoved() || camera.level() != level
+            || !Float.isFinite(partialTick)) {
+            out[0] = 0;
+            return 1;
+        }
+        Vec3 eye = camera.getEyePosition(partialTick);
+        Vec3 view = camera.getViewVector(partialTick);
+        if (eye == null || view == null
+            || !Double.isFinite(eye.x) || !Double.isFinite(eye.y) || !Double.isFinite(eye.z)
+            || !Double.isFinite(view.x) || !Double.isFinite(view.y) || !Double.isFinite(view.z)) {
+            out[0] = 0;
+            return 1;
+        }
+        HitResult effectiveHit = hit;
+        if (effectiveHit instanceof EntityHitResult ehr) {
+            Entity hitEnt = ehr.getEntity();
+            if (hitEnt != null && hitEnt.level() != level) {
+                effectiveHit = null;
+            }
+        }
+        int hitKind = HostCallCodec.CLIENT_PICK_NONE;
+        if (effectiveHit != null) {
+            HitResult.Type type = effectiveHit.getType();
+            if (type != null) {
+                hitKind = switch (type) {
+                    case MISS -> HostCallCodec.CLIENT_PICK_MISS;
+                    case BLOCK -> HostCallCodec.CLIENT_PICK_BLOCK;
+                    case ENTITY -> HostCallCodec.CLIENT_PICK_ENTITY;
+                };
+            }
+        }
+        boolean hasHitPos = false;
+        double hx = 0.0d;
+        double hy = 0.0d;
+        double hz = 0.0d;
+        if (hitKind != HostCallCodec.CLIENT_PICK_NONE) {
+            Vec3 loc = effectiveHit.getLocation();
+            if (loc != null && Double.isFinite(loc.x) && Double.isFinite(loc.y) && Double.isFinite(loc.z)) {
+                hasHitPos = true;
+                hx = loc.x;
+                hy = loc.y;
+                hz = loc.z;
+            }
+        }
+        return HostCallCodec.encodeClientPickInfo(
+            out, 0, outCap,
+            hitKind, hasHitPos, partialTick,
+            hx, hy, hz,
+            eye.x, eye.y, eye.z,
+            view.x, view.y, view.z
         );
     }
 

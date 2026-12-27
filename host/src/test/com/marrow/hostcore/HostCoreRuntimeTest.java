@@ -17208,7 +17208,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-782.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2B7B0B6020651815L, 0L, 5141, "0.3.14"),
             HostAbi.MC_26_4_1, true).ok(), "i1187: prior 782-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 165, "i1187: at least 165 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-783.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFE9B174F80E7DD57L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1221: prior 783-op v0.3.15 SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 166, "i1221: at least 166 compatible ABI v4 hashes");
         checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
         checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");
@@ -17367,6 +17370,43 @@ public final class HostCoreRuntimeTest {
             checkEq(0L, HostCallCodec.getLe64(ccb, 19), "i1201: hit -0.0 folded to +0.0");
             check(Double.longBitsToDouble(HostCallCodec.getLe64(ccb, 27)) == 64.5, "i1201: hit py");
             check(Double.longBitsToDouble(HostCallCodec.getLe64(ccb, 35)) == 3.25, "i1201: hit pz");
+        }
+        checkEq(185, HostCallCodec.HC_CLIENT_PICK_INFO, "i1221: HC_CLIENT_PICK_INFO == 185");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CLIENT_PICK_INFO), "i1221: HC_CLIENT_PICK_INFO in range");
+        checkEq(0, HostCallCodec.CLIENT_PICK_INFO_REQ_WIRE_BYTES, "i1221: req == 0");
+        checkEq(79, HostCallCodec.CLIENT_PICK_INFO_RESP_WIRE_BYTES, "i1221: resp == 79");
+        checkEq(0, HostCallCodec.CLIENT_PICK_NONE, "i1221: NONE == 0");
+        checkEq(1, HostCallCodec.CLIENT_PICK_MISS, "i1221: MISS == 1");
+        checkEq(2, HostCallCodec.CLIENT_PICK_BLOCK, "i1221: BLOCK == 2");
+        checkEq(3, HostCallCodec.CLIENT_PICK_ENTITY, "i1221: ENTITY == 3");
+        checkEq(1, HostCallCodec.CLIENT_PICK_FLAG_HAS_HIT_POS, "i1221: flag has_hit_pos == 1");
+        check(HostCallCodec.isValidClientPickKind(0) && HostCallCodec.isValidClientPickKind(3), "i1221: valid kinds");
+        check(!HostCallCodec.isValidClientPickKind(-1) && !HostCallCodec.isValidClientPickKind(4), "i1221: invalid kinds");
+        {
+            byte[] pib = new byte[79];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientPickInfo(null, 0, 79, 1, true, 0.5f, 1, 2, 3, 0, 0, 0, 1, 0, 0), "i1221: null dst");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, HostCallCodec.encodeClientPickInfo(pib, 0, 78, 1, true, 0.5f, 1, 2, 3, 0, 0, 0, 1, 0, 0), "i1221: short cap");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientPickInfo(pib, 0, 79, 4, false, 0.5f, 0, 0, 0, 0, 0, 0, 1, 0, 0), "i1221: bad kind");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientPickInfo(pib, 0, 79, 0, false, Float.NaN, 0, 0, 0, 0, 0, 0, 1, 0, 0), "i1221: nan pt");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientPickInfo(pib, 0, 79, 0, false, 0.5f, 0, 0, 0, Double.POSITIVE_INFINITY, 0, 0, 1, 0, 0), "i1221: inf eye");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientPickInfo(pib, 0, 79, 0, false, 0.5f, 0, 0, 0, 0, 0, 0, 0, Double.NaN, 1), "i1221: nan view");
+            checkEq(79, HostCallCodec.encodeClientPickInfo(pib, 0, 79, 1, true, -0.0f, -0.0, 62.5, 3.25, -0.0, 65.5, -1.0, 1.0, -0.0, 0.0), "i1221: encode miss");
+            checkEq(1, pib[0] & 0xFF, "i1221: present");
+            checkEq(1, pib[1] & 0xFF, "i1221: has_hit_pos");
+            checkEq(1, pib[2] & 0xFF, "i1221: kind MISS");
+            checkEq(0, HostCallCodec.getLe32(pib, 3), "i1221: -0.0f pt folded");
+            checkEq(0L, HostCallCodec.getLe64(pib, 7), "i1221: -0.0 hx folded");
+            check(Double.longBitsToDouble(HostCallCodec.getLe64(pib, 15)) == 62.5, "i1221: hy");
+            checkEq(0L, HostCallCodec.getLe64(pib, 31), "i1221: -0.0 ex folded");
+            checkEq(0L, HostCallCodec.getLe64(pib, 63), "i1221: -0.0 vy folded");
+            // NONE and non-finite hitPos clear flag and zero hitPos.
+            checkEq(79, HostCallCodec.encodeClientPickInfo(pib, 0, 79, 0, true, 0.25f, 9, 9, 9, 1, 2, 3, 0, 0, 1), "i1221: encode NONE");
+            checkEq(0, pib[1] & 0xFF, "i1221: NONE clears flag");
+            checkEq(0L, HostCallCodec.getLe64(pib, 7), "i1221: NONE zeroes hx");
+            checkEq(79, HostCallCodec.encodeClientPickInfo(pib, 0, 79, 1, true, 0.25f, Double.NaN, 9, 9, 1, 2, 3, 0, 0, 1), "i1221: encode nan hitPos");
+            checkEq(0, pib[1] & 0xFF, "i1221: nan hitPos clears flag");
+            checkEq(1, pib[2] & 0xFF, "i1221: nan hitPos keeps MISS");
+            checkEq(0L, HostCallCodec.getLe64(pib, 15), "i1221: nan hitPos zeroes hy");
         }
         checkEq(184, HostCallCodec.HC_BLOCK_PROPERTIES, "i1208: HC_BLOCK_PROPERTIES == 184");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PROPERTIES), "i1208: HC_BLOCK_PROPERTIES in range");

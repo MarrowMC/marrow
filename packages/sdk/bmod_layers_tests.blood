@@ -1303,6 +1303,36 @@ priv fn mock_dispatch(
                 mock_finish(lm, 1u64)
             }
         },
+        0x07C6u32 => {
+            if in_bytes.len() != CLIENT_PICK_INFO_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let slot: u32 = ctx.mod_slot
+            if slot == 104u32 { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
+            if slot == 105u32 { out[0u64] = 1u8; return mock_finish(lm, 78u64) }
+            if slot == 106u32 { out[0u64] = 2u8; return mock_finish(lm, 79u64) }
+            if slot == 107u32 { return abi_vtable.SVC_ERR_DENIED }
+            let kind: u8 = if slot == 101u32 {
+                CLIENT_PICK_NONE
+            } else if slot == 102u32 {
+                CLIENT_PICK_BLOCK
+            } else if slot == 103u32 {
+                CLIENT_PICK_ENTITY
+            } else {
+                CLIENT_PICK_MISS
+            }
+            let _ = encode_client_pick_info_resp(mut out, ClientPickInfo {
+                hit_kind: kind,
+                has_hit_pos: kind != CLIENT_PICK_NONE,
+                partial_tick: 0.25f32,
+                hit_pos: Vec3d { x: 5.5f64, y: 63.25f64, z: -1.5f64 },
+                eye_pos: Vec3d { x: 1.0f64, y: 65.62f64, z: -1.5f64 },
+                view_dir: Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 },
+            })
+            if slot == 102u32 { out[1u64] = out[1u64] | 0xFEu8 }
+            if slot == 108u32 { out[2u64] = 4u8 }
+            if slot == 109u32 { wire.put_u64_le(mut out, 31u64, 0x7FF8_0000_0000_0000u64) }
+            if slot == 110u32 { wire.put_u64_le(mut out, 7u64, 0x7FF8_0000_0000_0000u64) }
+            mock_finish(lm, 79u64)
+        },
         0x081Fu32 => { out[0u64] = act_reply_id(.Full); mock_finish(lm, 1u64) },
 
         // 8: WorldWrite
@@ -8308,6 +8338,65 @@ test "issue_1187_bmod_ui_hide_sidebar_chars_wire_and_gates" {
         provide { marrow.Ui = BmodUiLayer(unbound) } {
             assert !Ui.hide_sidebar_chars(0xE000u32, 0xE000u32)
         }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1221_bmod_client_pick_info_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let base: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(base) } {
+            let .Some(ms) = WorldRead.client_pick_info() else { assert false; return }
+            assert ms.hit_kind == CLIENT_PICK_MISS && ms.has_hit_pos && ms.partial_tick == 0.25f32
+            assert ms.hit_pos.x == 5.5f64 && ms.hit_pos.y == 63.25f64 && ms.hit_pos.z == -1.5f64
+            assert ms.eye_pos.x == 1.0f64 && ms.eye_pos.y == 65.62f64 && ms.view_dir.x == 1.0f64
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_CLIENT_PICK_INFO)
+            assert mock_last_req(s).len() == 0u64
+        }
+        let c101: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 101u32, granted_caps: base.granted_caps }
+        let c102: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 102u32, granted_caps: base.granted_caps }
+        let c103: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 103u32, granted_caps: base.granted_caps }
+        let c104: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 104u32, granted_caps: base.granted_caps }
+        let c105: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 105u32, granted_caps: base.granted_caps }
+        let c106: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 106u32, granted_caps: base.granted_caps }
+        let c107: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 107u32, granted_caps: base.granted_caps }
+        let c108: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 108u32, granted_caps: base.granted_caps }
+        let c109: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 109u32, granted_caps: base.granted_caps }
+        let c110: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 110u32, granted_caps: base.granted_caps }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c101) } {
+            let .Some(g) = WorldRead.client_pick_info() else { assert false; return }
+            assert g.hit_kind == CLIENT_PICK_NONE && !g.has_hit_pos && g.hit_pos.x == 0.0f64
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c102) } {
+            let .Some(g) = WorldRead.client_pick_info() else { assert false; return }
+            assert g.hit_kind == CLIENT_PICK_BLOCK && g.has_hit_pos && g.hit_pos.x == 5.5f64
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c103) } {
+            let .Some(g) = WorldRead.client_pick_info() else { assert false; return }
+            assert g.hit_kind == CLIENT_PICK_ENTITY && g.has_hit_pos
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c104) } { assert WorldRead.client_pick_info() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c105) } { assert WorldRead.client_pick_info() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c106) } { assert WorldRead.client_pick_info() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c107) } { assert WorldRead.client_pick_info() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c108) } { assert WorldRead.client_pick_info() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c109) } { assert WorldRead.client_pick_info() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c110) } {
+            let .Some(g) = WorldRead.client_pick_info() else { assert false; return }
+            assert g.hit_kind == CLIENT_PICK_MISS && !g.has_hit_pos && g.hit_pos.x == 0.0f64
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_WR_CLIENT_PICK_INFO && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } { assert WorldRead.client_pick_info() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } { assert WorldRead.client_pick_info() is .None }
         assert mock_call_count(s) == before_no
     }
 }

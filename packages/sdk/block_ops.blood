@@ -58,6 +58,20 @@ pub const CLIENT_CLIP_MAX_ABS_Y: f64 = 20_000_000.0f64
 pub const BLOCK_PROPERTIES_REQ_WIRE_BYTES: u64 = 4u64
 /// Fixed wire size in bytes of a present `OP_WR_BLOCK_PROPERTIES` response (`25` bytes: `present: u8, destroy_time: f32, explosion_resistance: f32, jump_factor: f32, speed_factor: f32, ignite_odds: i32, burn_odds: i32`).
 pub const BLOCK_PROPERTIES_RESP_WIRE_BYTES: u64 = 25u64
+/// Fixed wire size in bytes of an `OP_WR_CLIENT_PICK_INFO` request (`0` bytes).
+pub const CLIENT_PICK_INFO_REQ_WIRE_BYTES: u64 = 0u64
+/// Fixed wire size in bytes of a present `OP_WR_CLIENT_PICK_INFO` response (`79` bytes: `present: u8, flags: u8, hit_kind: u8, partial_tick: f32, hit_pos: 3*f64, eye_pos: 3*f64, view_dir: 3*f64`).
+pub const CLIENT_PICK_INFO_RESP_WIRE_BYTES: u64 = 79u64
+/// `ClientPickInfo.hit_kind`: `Minecraft.hitResult` is `null` or invalidated across a world change.
+pub const CLIENT_PICK_NONE: u8 = 0u8
+/// `ClientPickInfo.hit_kind`: `HitResult.Type.MISS` (distinct from `CLIENT_PICK_NONE`; carries `hit_pos` when finite).
+pub const CLIENT_PICK_MISS: u8 = 1u8
+/// `ClientPickInfo.hit_kind`: `HitResult.Type.BLOCK`.
+pub const CLIENT_PICK_BLOCK: u8 = 2u8
+/// `ClientPickInfo.hit_kind`: `HitResult.Type.ENTITY`.
+pub const CLIENT_PICK_ENTITY: u8 = 3u8
+/// `OP_WR_CLIENT_PICK_INFO` response flag bit 0: `hit_pos` holds a finite `HitResult.getLocation()`.
+pub const CLIENT_PICK_FLAG_HAS_HIT_POS: u8 = 1u8 << 0u8
 /// Fixed wire size in bytes of an `OP_WW_DROP_BLOCK_LOOT` request (`48` bytes, matches `wire.CMD_DROP_BLOCK_LOOT_BYTES`).
 pub const DROP_BLOCK_LOOT_WIRE_BYTES: u64 = 48u64
 /// Fixed wire size in bytes of an `OP_WW_PLACE_BLOCK_AS` request (`32` bytes).
@@ -701,6 +715,123 @@ pub fn decode_block_properties_resp(src: [u8]) -> Option<BlockProperties> {
     })
 }
 
+/// Live client-thread snapshot of vanilla `Minecraft.hitResult` and the current camera entity's
+/// interpolated eye position and view vector at `DeltaTracker.getGameTimeDeltaPartialTick(true)`,
+/// returned by `WorldRead.client_pick_info`.
+@derive(Copy)
+pub struct ClientPickInfo {
+    /// Vanilla hit kind: `CLIENT_PICK_NONE` (`0`), `CLIENT_PICK_MISS` (`1`), `CLIENT_PICK_BLOCK` (`2`), or `CLIENT_PICK_ENTITY` (`3`).
+    pub hit_kind: u8
+    /// `true` when `hit_kind != CLIENT_PICK_NONE` and `HitResult.getLocation()` is present and finite.
+    pub has_hit_pos: bool
+    /// Finite `DeltaTracker.getGameTimeDeltaPartialTick(true)` used to sample `eye_pos` and `view_dir` (`-0.0` folded to `+0.0`).
+    pub partial_tick: f32
+    /// Finite world-space `HitResult.getLocation()` when `has_hit_pos` is `true`, otherwise `(0.0, 0.0, 0.0)`.
+    pub hit_pos: Vec3d
+    /// Finite `cameraEntity.getEyePosition(partial_tick)` in world space (`-0.0` folded to `+0.0`).
+    pub eye_pos: Vec3d
+    /// Finite `cameraEntity.getViewVector(partial_tick)` (`-0.0` folded to `+0.0`).
+    pub view_dir: Vec3d
+}
+
+/// Returns `true` when `hit_kind` is a valid `ClientPickInfo.hit_kind` (`0..=3`).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_client_pick_kind(hit_kind: u8) -> bool {
+    hit_kind <= CLIENT_PICK_ENTITY
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cpi_vec_finite(v: Vec3d) -> bool {
+    std.f64.is_finite(v.x) && std.f64.is_finite(v.y) && std.f64.is_finite(v.z)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cpi_norm_vec(v: Vec3d) -> Vec3d {
+    Vec3d { x: cc_norm_f64(v.x), y: cc_norm_f64(v.y), z: cc_norm_f64(v.z) }
+}
+
+/// Normalizes a `ClientPickInfo` record, rejecting unknown `hit_kind` or non-finite
+/// `partial_tick`, `eye_pos`, or `view_dir` with `.None`. Clears `has_hit_pos` and zeroes
+/// `hit_pos` when `hit_kind == CLIENT_PICK_NONE`, `!has_hit_pos`, or `hit_pos` is non-finite,
+/// and folds `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn normalize_client_pick_info(info: ClientPickInfo) -> Option<ClientPickInfo> {
+    if !is_valid_client_pick_kind(info.hit_kind)
+        || !std.f32.is_finite(info.partial_tick)
+        || !cpi_vec_finite(info.eye_pos)
+        || !cpi_vec_finite(info.view_dir)
+    {
+        return .None
+    }
+    let keep_hit: bool = info.hit_kind != CLIENT_PICK_NONE && info.has_hit_pos && cpi_vec_finite(info.hit_pos)
+    let hit_pos: Vec3d = if keep_hit {
+        cpi_norm_vec(info.hit_pos)
+    } else {
+        Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
+    }
+    .Some(ClientPickInfo {
+        hit_kind: info.hit_kind,
+        has_hit_pos: keep_hit,
+        partial_tick: bp_norm_f32(info.partial_tick),
+        hit_pos,
+        eye_pos: cpi_norm_vec(info.eye_pos),
+        view_dir: cpi_norm_vec(info.view_dir),
+    })
+}
+
+/// Encodes a present 79-byte little-endian `OP_WR_CLIENT_PICK_INFO` response into `dst`.
+/// Reserved flag bits `1..7` are written as `0`. Returns `false` if `dst` is too short or
+/// `info` fails `normalize_client_pick_info`.
+@budget(max_heap_allocs: 0)
+pub fn encode_client_pick_info_resp(mut dst: [u8], info: ClientPickInfo) -> bool {
+    if dst.len() < CLIENT_PICK_INFO_RESP_WIRE_BYTES { return false }
+    let .Some(norm) = normalize_client_pick_info(info) else { return false }
+    dst[0u64] = 1u8
+    dst[1u64] = if norm.has_hit_pos { CLIENT_PICK_FLAG_HAS_HIT_POS } else { 0u8 }
+    dst[2u64] = norm.hit_kind
+    wire.put_u32_le(mut dst, 3u64, norm.partial_tick.to_bits())
+    wire.put_f64_le(mut dst, 7u64, norm.hit_pos.x)
+    wire.put_f64_le(mut dst, 15u64, norm.hit_pos.y)
+    wire.put_f64_le(mut dst, 23u64, norm.hit_pos.z)
+    wire.put_f64_le(mut dst, 31u64, norm.eye_pos.x)
+    wire.put_f64_le(mut dst, 39u64, norm.eye_pos.y)
+    wire.put_f64_le(mut dst, 47u64, norm.eye_pos.z)
+    wire.put_f64_le(mut dst, 55u64, norm.view_dir.x)
+    wire.put_f64_le(mut dst, 63u64, norm.view_dir.y)
+    wire.put_f64_le(mut dst, 71u64, norm.view_dir.z)
+    true
+}
+
+/// Decodes a present 79-byte little-endian `OP_WR_CLIENT_PICK_INFO` response.
+/// Returns `.None` for absent (`[0]`), wrong-length, invalid-tag, unknown `hit_kind`, or
+/// non-finite `partial_tick`/`eye_pos`/`view_dir` buffers. Unknown future flag bits (`1..7`)
+/// are ignored for forward compatibility.
+@budget(max_heap_allocs: 0)
+pub fn decode_client_pick_info_resp(src: [u8]) -> Option<ClientPickInfo> {
+    if src.len() != CLIENT_PICK_INFO_RESP_WIRE_BYTES || src[0u64] != 1u8 { return .None }
+    let flags: u8 = src[1u64]
+    normalize_client_pick_info(ClientPickInfo {
+        hit_kind: src[2u64],
+        has_hit_pos: (flags & CLIENT_PICK_FLAG_HAS_HIT_POS) != 0u8,
+        partial_tick: f32.from_bits(wire.get_u32_le(src, 3u64)),
+        hit_pos: Vec3d {
+            x: wire.get_f64_le(src, 7u64),
+            y: wire.get_f64_le(src, 15u64),
+            z: wire.get_f64_le(src, 23u64),
+        },
+        eye_pos: Vec3d {
+            x: wire.get_f64_le(src, 31u64),
+            y: wire.get_f64_le(src, 39u64),
+            z: wire.get_f64_le(src, 47u64),
+        },
+        view_dir: Vec3d {
+            x: wire.get_f64_le(src, 55u64),
+            y: wire.get_f64_le(src, 63u64),
+            z: wire.get_f64_le(src, 71u64),
+        },
+    })
+}
+
 /// Extended static metadata for one block state (`WorldRead.block_meta`).
 @derive(Copy, Eq)
 pub struct BlockMeta {
@@ -1171,6 +1302,8 @@ pub struct SimBlockOpsState {
     pub client_clip: Vec<SimClientClipEntry>
     /// Explicit `block_properties` fixtures keyed by `state_id`.
     pub block_properties: Map<u32, BlockProperties>
+    /// Explicit `client_pick_info` snapshot fixture (`.None` simulates unavailable).
+    pub client_pick_info: Option<ClientPickInfo>
     /// Active client mining progress `(x, y, z, progress)`.
     pub break_progress: Option<(i32, i32, i32, f32)>
     /// Explicit `block_placement_state` overrides.
@@ -1211,6 +1344,7 @@ pub fn SimBlockOpsState.new() -> SimBlockOpsState {
         destroy_info: Vec.new<SimBlockDestroyInfoEntry>(),
         client_clip: Vec.new<SimClientClipEntry>(),
         block_properties: Map.new<u32, BlockProperties>(),
+        client_pick_info: .None,
         break_progress: .None,
         placements: Vec.new<SimPlacementEntry>(),
         default_may_interact: true,
@@ -1383,6 +1517,29 @@ pub fn sim_clear_block_properties(
 ) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         let _ = st.block_ops.block_properties.remove(state_id)
+    })
+}
+
+/// Sets or replaces the simulated `WorldRead.client_pick_info` snapshot.
+/// Pass `.None` to simulate unavailable, or `.Some(info)` for `CLIENT_PICK_NONE`,
+/// `CLIENT_PICK_MISS`, `CLIENT_PICK_BLOCK`, or `CLIENT_PICK_ENTITY`. Invalid records normalize to `.None`.
+pub fn sim_set_client_pick_info(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    info: Option<ClientPickInfo>,
+) {
+    let norm: Option<ClientPickInfo> = match info {
+        .None => .None,
+        .Some(v) => normalize_client_pick_info(v),
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_ops.client_pick_info = norm
+    })
+}
+
+/// Clears any simulated `WorldRead.client_pick_info` snapshot (resets to `.None`).
+pub fn sim_clear_client_pick_info(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_ops.client_pick_info = .None
     })
 }
 
@@ -1843,6 +2000,15 @@ pub fn sim_block_properties_locked(st: SimState, state_id: u32) -> Option<BlockP
     match st.block_ops.block_properties.lookup(state_id) {
         .None => .None,
         .Some(p) => normalize_block_properties(p),
+    }
+}
+
+/// Evaluates `WorldRead.client_pick_info` against a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_client_pick_info_locked(st: SimState) -> Option<ClientPickInfo> {
+    match st.block_ops.client_pick_info {
+        .None => .None,
+        .Some(v) => normalize_client_pick_info(v),
     }
 }
 

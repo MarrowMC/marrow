@@ -8022,6 +8022,7 @@ priv fn svc_dispatch_world_read(
         || op == marrow.OP_WR_BLOCK_DESTROY_INFO
         || op == marrow.OP_WR_CLIENT_CLIP
         || op == marrow.OP_WR_BLOCK_PROPERTIES
+        || op == marrow.OP_WR_CLIENT_PICK_INFO
     {
         svc_wr_block_ops(bh, op, in_bytes, out_ptr, out_cap)
     } else if (op >= marrow.OP_WR_LIVING_DEATH_EVENT && op <= marrow.OP_WR_BLOCK_SOUNDS)

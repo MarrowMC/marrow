@@ -978,3 +978,165 @@ test "issue_1208_block_properties_codec_and_sim_host" {
         assert WorldRead.block_properties(13u32) == .Some(bedrock)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn bot_cpi_eq(a: ClientPickInfo, b: ClientPickInfo) -> bool {
+    a.hit_kind == b.hit_kind
+        && a.has_hit_pos == b.has_hit_pos
+        && a.partial_tick.to_bits() == b.partial_tick.to_bits()
+        && a.hit_pos.x.to_bits() == b.hit_pos.x.to_bits()
+        && a.hit_pos.y.to_bits() == b.hit_pos.y.to_bits()
+        && a.hit_pos.z.to_bits() == b.hit_pos.z.to_bits()
+        && a.eye_pos.x.to_bits() == b.eye_pos.x.to_bits()
+        && a.eye_pos.y.to_bits() == b.eye_pos.y.to_bits()
+        && a.eye_pos.z.to_bits() == b.eye_pos.z.to_bits()
+        && a.view_dir.x.to_bits() == b.view_dir.x.to_bits()
+        && a.view_dir.y.to_bits() == b.view_dir.y.to_bits()
+        && a.view_dir.z.to_bits() == b.view_dir.z.to_bits()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bot_cpi_codec_zero_alloc(info: ClientPickInfo) -> Option<ClientPickInfo> {
+    let resp: [u8; 79] = [0u8; 79]
+    if !encode_client_pick_info_resp(mut resp, info) {
+        return .None
+    }
+    decode_client_pick_info_resp(resp)
+}
+
+test "issue_1221_client_pick_info_codec_and_sim_host" {
+    assert CLIENT_PICK_INFO_REQ_WIRE_BYTES == 0u64
+    assert CLIENT_PICK_INFO_RESP_WIRE_BYTES == 79u64
+    assert CLIENT_PICK_NONE == 0u8
+    assert CLIENT_PICK_MISS == 1u8
+    assert CLIENT_PICK_BLOCK == 2u8
+    assert CLIENT_PICK_ENTITY == 3u8
+    assert CLIENT_PICK_FLAG_HAS_HIT_POS == 1u8
+    assert is_valid_client_pick_kind(0u8) && is_valid_client_pick_kind(1u8)
+    assert is_valid_client_pick_kind(2u8) && is_valid_client_pick_kind(3u8)
+    assert !is_valid_client_pick_kind(4u8) && !is_valid_client_pick_kind(255u8)
+
+    let nzf: f32 = f32.from_bits(0x8000_0000u32)
+    let nanf: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inff: f32 = f32.from_bits(0x7F80_0000u32)
+    let nzd: f64 = f64.from_bits(0x8000_0000_0000_0000u64)
+    let nand: f64 = f64.from_bits(0x7FF8_0000_0000_0000u64)
+    let infd: f64 = f64.from_bits(0x7FF0_0000_0000_0000u64)
+    let zero: Vec3d = Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
+    let eye: Vec3d = Vec3d { x: 1.5f64, y: 65.62f64, z: -2.25f64 }
+    let view: Vec3d = Vec3d { x: 0.0f64, y: -0.6f64, z: 0.8f64 }
+
+    // Distinct MISS with finite location and -0.0 folding.
+    let miss_in: ClientPickInfo = ClientPickInfo {
+        hit_kind: CLIENT_PICK_MISS,
+        has_hit_pos: true,
+        partial_tick: nzf,
+        hit_pos: Vec3d { x: nzd, y: 62.5f64, z: 1.75f64 },
+        eye_pos: Vec3d { x: 1.5f64, y: 65.62f64, z: nzd },
+        view_dir: Vec3d { x: nzd, y: -0.6f64, z: 0.8f64 },
+    }
+    let miss_exp: ClientPickInfo = ClientPickInfo {
+        hit_kind: CLIENT_PICK_MISS,
+        has_hit_pos: true,
+        partial_tick: 0.0f32,
+        hit_pos: Vec3d { x: 0.0f64, y: 62.5f64, z: 1.75f64 },
+        eye_pos: Vec3d { x: 1.5f64, y: 65.62f64, z: 0.0f64 },
+        view_dir: Vec3d { x: 0.0f64, y: -0.6f64, z: 0.8f64 },
+    }
+    let .Some(rt_miss) = bot_cpi_codec_zero_alloc(miss_in) else { assert false; return }
+    assert bot_cpi_eq(rt_miss, miss_exp)
+
+    // NONE always clears has_hit_pos and zeroes hit_pos.
+    let none_in: ClientPickInfo = ClientPickInfo {
+        hit_kind: CLIENT_PICK_NONE, has_hit_pos: true, partial_tick: 0.5f32,
+        hit_pos: Vec3d { x: 9.0f64, y: 9.0f64, z: 9.0f64 }, eye_pos: eye, view_dir: view,
+    }
+    let none_exp: ClientPickInfo = ClientPickInfo {
+        hit_kind: CLIENT_PICK_NONE, has_hit_pos: false, partial_tick: 0.5f32,
+        hit_pos: zero, eye_pos: eye, view_dir: view,
+    }
+    let .Some(rt_none) = bot_cpi_codec_zero_alloc(none_in) else { assert false; return }
+    assert bot_cpi_eq(rt_none, none_exp)
+
+    // Non-finite hit_pos clears has_hit_pos while preserving hit_kind.
+    let .Some(rt_nan_hit) = bot_cpi_codec_zero_alloc(ClientPickInfo {
+        hit_kind: CLIENT_PICK_MISS, has_hit_pos: true, partial_tick: 0.25f32,
+        hit_pos: Vec3d { x: nand, y: 1.0f64, z: 2.0f64 }, eye_pos: eye, view_dir: view,
+    }) else { assert false; return }
+    assert rt_nan_hit.hit_kind == CLIENT_PICK_MISS && !rt_nan_hit.has_hit_pos && rt_nan_hit.hit_pos.x == 0.0f64
+
+    // BLOCK and ENTITY round-trip.
+    let blk: ClientPickInfo = ClientPickInfo {
+        hit_kind: CLIENT_PICK_BLOCK, has_hit_pos: true, partial_tick: 0.75f32,
+        hit_pos: Vec3d { x: 3.0f64, y: 64.5f64, z: 2.0f64 }, eye_pos: eye, view_dir: view,
+    }
+    let ent: ClientPickInfo = ClientPickInfo {
+        hit_kind: CLIENT_PICK_ENTITY, has_hit_pos: true, partial_tick: 1.0f32,
+        hit_pos: Vec3d { x: -4.25f64, y: 65.0f64, z: 0.5f64 }, eye_pos: eye, view_dir: view,
+    }
+    let .Some(rt_blk) = bot_cpi_codec_zero_alloc(blk) else { assert false; return }
+    let .Some(rt_ent) = bot_cpi_codec_zero_alloc(ent) else { assert false; return }
+    assert bot_cpi_eq(rt_blk, blk) && bot_cpi_eq(rt_ent, ent)
+
+    // Rejections and forward-compatible unknown flag bits 1..7.
+    let short_resp: [u8; 78] = [1u8; 78]
+    let long_resp: [u8; 80] = [1u8; 80]
+    let raw: [u8; 79] = [0u8; 79]
+    assert !encode_client_pick_info_resp(mut short_resp, miss_exp)
+    assert decode_client_pick_info_resp([0u8]) is .None
+    assert decode_client_pick_info_resp(short_resp) is .None
+    assert decode_client_pick_info_resp(long_resp) is .None
+    assert !encode_client_pick_info_resp(mut raw, ClientPickInfo { hit_kind: 4u8, has_hit_pos: false, partial_tick: 0.0f32, hit_pos: zero, eye_pos: eye, view_dir: view })
+    assert !encode_client_pick_info_resp(mut raw, ClientPickInfo { hit_kind: CLIENT_PICK_NONE, has_hit_pos: false, partial_tick: nanf, hit_pos: zero, eye_pos: eye, view_dir: view })
+    assert !encode_client_pick_info_resp(mut raw, ClientPickInfo { hit_kind: CLIENT_PICK_NONE, has_hit_pos: false, partial_tick: inff, hit_pos: zero, eye_pos: eye, view_dir: view })
+    assert !encode_client_pick_info_resp(mut raw, ClientPickInfo { hit_kind: CLIENT_PICK_NONE, has_hit_pos: false, partial_tick: 0.5f32, hit_pos: zero, eye_pos: Vec3d { x: infd, y: 0.0f64, z: 0.0f64 }, view_dir: view })
+    assert !encode_client_pick_info_resp(mut raw, ClientPickInfo { hit_kind: CLIENT_PICK_NONE, has_hit_pos: false, partial_tick: 0.5f32, hit_pos: zero, eye_pos: eye, view_dir: Vec3d { x: 0.0f64, y: nand, z: 1.0f64 } })
+
+    assert encode_client_pick_info_resp(mut raw, blk)
+    raw[0u64] = 0u8
+    assert decode_client_pick_info_resp(raw) is .None
+    raw[0u64] = 2u8
+    assert decode_client_pick_info_resp(raw) is .None
+    raw[0u64] = 1u8
+    raw[1u64] = raw[1u64] | 0xFEu8
+    let .Some(fut) = decode_client_pick_info_resp(raw) else { assert false; return }
+    assert bot_cpi_eq(fut, blk)
+    raw[2u64] = 4u8
+    assert decode_client_pick_info_resp(raw) is .None
+
+    // SimHost fixtures: unavailable (.None), NONE, MISS, BLOCK, ENTITY, invalid -> .None, clear.
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    provide { SimHost(s) } {
+        assert WorldRead.client_pick_info() is .None
+    }
+    sim_set_client_pick_info(s, .Some(none_in))
+    provide { SimHost(s) } {
+        let .Some(g) = WorldRead.client_pick_info() else { assert false; return }
+        assert bot_cpi_eq(g, none_exp)
+    }
+    sim_set_client_pick_info(s, .Some(miss_in))
+    provide { SimHost(s) } {
+        let .Some(g) = WorldRead.client_pick_info() else { assert false; return }
+        assert bot_cpi_eq(g, miss_exp)
+    }
+    sim_set_client_pick_info(s, .Some(blk))
+    provide { SimHost(s) } {
+        let .Some(g) = WorldRead.client_pick_info() else { assert false; return }
+        assert bot_cpi_eq(g, blk)
+    }
+    sim_set_client_pick_info(s, .Some(ent))
+    provide { SimHost(s) } {
+        let .Some(g) = WorldRead.client_pick_info() else { assert false; return }
+        assert bot_cpi_eq(g, ent)
+    }
+    sim_set_client_pick_info(s, .Some(ClientPickInfo { hit_kind: 9u8, has_hit_pos: false, partial_tick: 0.0f32, hit_pos: zero, eye_pos: eye, view_dir: view }))
+    provide { SimHost(s) } {
+        assert WorldRead.client_pick_info() is .None
+    }
+    sim_set_client_pick_info(s, .Some(miss_exp))
+    sim_clear_client_pick_info(s)
+    provide { SimHost(s) } {
+        assert WorldRead.client_pick_info() is .None
+    }
+}

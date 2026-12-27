@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 783 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 784 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(783u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(784u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 42u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -397,7 +397,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 90u32, name: "OP_GPU_HELD_ITEM_TINT_SET", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 91u32, name: "OP_GPU_SET_ENTITY_HIDDEN_OVERRIDES", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 92u32, name: "OP_GPU_SET_SKY_OVERRIDE", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 7u32, name: "WorldRead", side: .Common, cap_bit: 1u64 << 7u64, op_count: 197u32 })
+    svcs.push(SdkServiceSpec { id: 7u32, name: "WorldRead", side: .Common, cap_bit: 1u64 << 7u64, op_count: 198u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 1u32, name: "OP_WR_GET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 2u32, name: "OP_WR_IS_LOADED", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 3u32, name: "OP_WR_RAYCAST", wire_rev: 1u32 })
@@ -595,6 +595,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 195u32, name: "OP_WR_COMPARATOR_OUTPUT_SIGNAL", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 196u32, name: "OP_WR_BLOCK_PROPERTIES", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 197u32, name: "OP_WR_MANNEQUIN_DESCRIPTION", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 198u32, name: "OP_WR_CLIENT_PICK_INFO", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 175u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 1u32, name: "OP_WW_SET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 2u32, name: "OP_WW_FILL_BOX", wire_rev: 1u32 })
@@ -1052,6 +1053,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 783-opcode ABI v4 snapshot (17 services, v0.3.15 / #1214 Ui.hide_sidebar_chars).
+    let p783_counts: [u32; 17] = [42u32, 28u32, 4u32, 22u32, 6u32, 141u32, 92u32, 197u32, 175u32, 6u32, 18u32, 17u32, 9u32, 7u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p783_counts) is .Some(h783) {
+        if !out.contains(h783) {
+            out.push(h783)
+        }
     }
     // 782-opcode ABI v4 snapshot (17 services, #1213 WorldRead.mannequin_description).
     let p782_counts: [u32; 17] = [42u32, 28u32, 4u32, 22u32, 6u32, 140u32, 92u32, 197u32, 175u32, 6u32, 18u32, 17u32, 9u32, 7u32, 5u32, 6u32, 8u32]
@@ -2306,7 +2314,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(783u32)
+    assert validate_sdk_schema(schema) == .Ok(784u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -2829,6 +2837,7 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_WR_COMPARATOR_OUTPUT_SIGNAL: u32 = 0x07C3u32")
     assert emitted.contains("pub const OP_WR_BLOCK_PROPERTIES: u32 = 0x07C4u32")
     assert emitted.contains("pub const OP_WR_MANNEQUIN_DESCRIPTION: u32 = 0x07C5u32")
+    assert emitted.contains("pub const OP_WR_CLIENT_PICK_INFO: u32 = 0x07C6u32")
     assert emitted.contains("pub const OP_UI_CLIENT_TEXT: u32 = 0x0587u32")
     assert emitted.contains("pub const OP_UI_HIDE_CLIENT_MESSAGE: u32 = 0x0588u32")
     assert emitted.contains("pub const OP_UI_SCOREBOARD: u32 = 0x0589u32")
@@ -2836,7 +2845,8 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_UI_CLIENT_SESSION: u32 = 0x058Bu32")
     assert emitted.contains("pub const OP_UI_PLAYER_SKIN: u32 = 0x058Cu32")
     assert emitted.contains("pub const OP_UI_HIDE_SIDEBAR_CHARS: u32 = 0x058Du32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 783u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 784u32")
+    assert emitted.contains("0xFE9B174F80E7DD57u64 => true,")
     assert emitted.contains("0x2B7B0B6020651815u64 => true,")
     assert emitted.contains("0x0B1596A81E03676Du64 => true,")
     assert emitted.contains("0x4F0E8EE967DD3D49u64 => true,")

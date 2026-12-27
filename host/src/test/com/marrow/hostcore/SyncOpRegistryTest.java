@@ -336,6 +336,7 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CLIENT_CLIP), "client_clip routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_COMPARATOR_OUTPUT_SIGNAL), "comparator_output_signal routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PROPERTIES), "block_properties routed to hostCall");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CLIENT_PICK_INFO), "client_pick_info routed to hostCall");
         check(!HostCallCodec.isHostCallOp(300), "op 300 not swallowed by hostCall range");
 
         // 3. Sibling internal opcode namespaces stay collision-free.
@@ -443,6 +444,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("HC_CLIENT_CLIP"), "client_clip must stay read-only");
         check(readOnlyOps.contains("HC_COMPARATOR_OUTPUT_SIGNAL"), "comparator_output_signal must stay read-only");
         check(readOnlyOps.contains("HC_BLOCK_PROPERTIES"), "block_properties must stay read-only");
+        check(readOnlyOps.contains("HC_CLIENT_PICK_INFO"), "client_pick_info must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_DAMAGE_EVENTS"), "client_damage_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_BLOCK_EVENTS"), "client_block_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_ENTITY_EVENTS"), "client_entity_events is a read-only ring read");

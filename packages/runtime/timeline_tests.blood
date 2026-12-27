@@ -2126,6 +2126,21 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             sys.SysC.msys_mem_write(out_addr, r)
             return 25i32
         }
+        if op_u == HC_CLIENT_PICK_INFO && out_cap >= 79i32 {
+            if in_len != 0i32 { return -2i32 }
+            let r: [u8; 79] = [0u8; 79]
+            let _ = marrow.encode_client_pick_info_resp(mut r, marrow.ClientPickInfo {
+                hit_kind: marrow.CLIENT_PICK_MISS,
+                has_hit_pos: true,
+                partial_tick: 0.25f32,
+                hit_pos: marrow.Vec3d { x: 6.5f64, y: 63.0f64, z: -2.0f64 },
+                eye_pos: marrow.Vec3d { x: 2.0f64, y: 65.62f64, z: -2.0f64 },
+                view_dir: marrow.Vec3d { x: 0.8f64, y: -0.6f64, z: 0.0f64 },
+            })
+            r[1u64] = r[1u64] | 0x80u8
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 79i32
+        }
         if op_u == HC_BLOCK_DESTROY_INFO && out_cap >= 10i32 {
             let mc_id: u32 = 0u32
             let rx: i32 = 0i32
@@ -2440,7 +2455,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 105] = [
+        let read_ops: [u32; 106] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2540,6 +2555,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             HC_CLIENT_CLIP,
             HC_COMPARATOR_OUTPUT_SIGNAL,
             HC_BLOCK_PROPERTIES,
+            HC_CLIENT_PICK_INFO,
             SYNC_OP_CLIPBOARD_GET,
             SYNC_OP_CHAT_INPUT_GET,
             SYNC_OP_SAMPLE_GEN_COLUMNS,

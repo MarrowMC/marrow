@@ -1061,3 +1061,133 @@ test "issue_1208_block_properties_common_bridge_and_vtable" {
         assert tlt_spy_read(spy_mem).0 == 0u64
     }
 }
+
+test "issue_1221_client_pick_info_client_only_bridge_and_vtable" {
+    assert HC_CLIENT_PICK_INFO == 185u32
+    assert rt_host_sync_op_is_read_only(HC_CLIENT_PICK_INFO)
+    assert !rt_host_sync_op_is_mutating(HC_CLIENT_PICK_INFO)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        rt_sim_sink_reset()
+        defer rt_sim_sink_reset()
+
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        let in_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(96u64)
+        assert frame_addr != 0u64 && spy_mem != 0u64 && in_addr != 0u64 && out_addr != 0u64
+        defer RtC.mrt_free(frame_addr)
+        defer RtC.mrt_free(spy_mem)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        assert spy_fn != 0u64
+
+        // 0. Non-live (headless sim) bridge delegates to b.sim.block_ops.client_pick_info.
+        let b0: HostBridge = HostBridge.new()
+        assert rtw_client_pick_info(b0) is .None
+        b0.sim.block_ops.client_pick_info = .Some(marrow.ClientPickInfo {
+            hit_kind: marrow.CLIENT_PICK_NONE,
+            has_hit_pos: false,
+            partial_tick: 0.5f32,
+            hit_pos: marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 },
+            eye_pos: marrow.Vec3d { x: 1.0f64, y: 64.0f64, z: 2.0f64 },
+            view_dir: marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 1.0f64 },
+        })
+        let .Some(sg) = rtw_client_pick_info(b0) else { assert false; return }
+        assert sg.hit_kind == marrow.CLIENT_PICK_NONE && !sg.has_hit_pos && sg.partial_tick == 0.5f32
+
+        // 1. Live remote client hook sends 0-byte HC_CLIENT_PICK_INFO and ignores future flag bits.
+        b0.frame_addr = frame_addr
+        b0.world_borrowed = true
+        b0.is_headless_sim = false
+        b0.is_server_hook = false
+        b0.mod_cfg.remote_session = true
+        b0.sim.host_caps_mask = RT_SVC_CLIENT_REMOTE_MASK
+        b0.host_sync_call_fn = spy_fn
+
+        tlt_spy_reset(spy_mem)
+        let .Some(lg) = rtw_client_pick_info(b0) else { assert false; return }
+        assert lg.hit_kind == marrow.CLIENT_PICK_MISS && lg.has_hit_pos && lg.partial_tick == 0.25f32
+        assert lg.hit_pos.x == 6.5f64 && lg.eye_pos.x == 2.0f64 && lg.view_dir.x == 0.8f64
+        assert tlt_spy_read(spy_mem) == (1u64, HC_CLIENT_PICK_INFO)
+        let hdr: [u8; 16] = [0u8; 16]
+        sys.SysC.msys_mem_copy(spy_mem, mut hdr)
+        assert wire.get_u32_le(hdr, 12u64) == 0u32
+
+        // 2. Unbound sync fn, server hook, and dedicated server return .None without upcall.
+        tlt_spy_reset(spy_mem)
+        b0.host_sync_call_fn = 0u64
+        assert rtw_client_pick_info(b0) is .None
+        b0.host_sync_call_fn = spy_fn
+        b0.is_server_hook = true
+        assert rtw_client_pick_info(b0) is .None
+        b0.is_server_hook = false
+        b0.host_flags = wire.HOST_FLAG_SERVER
+        assert rtw_client_pick_info(b0) is .None
+        b0.host_flags = 0u32
+        b0.sim.host_caps_mask = RT_SVC_DEDICATED_SERVER_MASK
+        assert rtw_client_pick_info(b0) is .None
+        assert tlt_spy_read(spy_mem).0 == 0u64
+
+        // 3. RuntimeWorldRead and raw vtable gates.
+        b0.sim.host_caps_mask = RT_SVC_CLIENT_REMOTE_MASK
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        provide { RuntimeWorldRead(bh) } {
+            let .Some(rg) = marrow.WorldRead.client_pick_info() else { assert false; return }
+            assert rg.hit_kind == marrow.CLIENT_PICK_MISS && rg.has_hit_pos && rg.hit_pos.y == 63.0f64
+        }
+
+        let wr: u32 = abi_vtable.SVC_WORLD_READ
+        let wr_bit: u64 = abi_vtable.SVC_BIT_WORLD_READ
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, marrow.OP_WR_CLIENT_PICK_INFO, in_addr, 1u32, out_addr, 79u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, marrow.OP_WR_CLIENT_PICK_INFO, 0u64, 0u32, out_addr, 78u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, marrow.OP_WR_CLIENT_PICK_INFO, 0u64, 0u32, 0u64, 79u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(wr, abi_vtable.SVC_BIT_CORE, fl, 0u64, 0u32, marrow.OP_WR_CLIENT_PICK_INFO, 0u64, 0u32, out_addr, 79u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        let rbuf: [u8; 79] = [0u8; 79]
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, marrow.OP_WR_CLIENT_PICK_INFO, 0u64, 0u32, out_addr, 79u32, 0u64, bh) == 79i32
+        sys.SysC.msys_mem_copy(out_addr, mut rbuf)
+        assert rbuf[1u64] == marrow.CLIENT_PICK_FLAG_HAS_HIT_POS
+        let .Some(vg) = marrow.decode_client_pick_info_resp(rbuf) else { assert false; return }
+        assert vg.hit_kind == marrow.CLIENT_PICK_MISS && vg.has_hit_pos && vg.hit_pos.x == 6.5f64
+
+        // Unbound sync fn returns 1-byte absent on vtable.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = 0u64
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, marrow.OP_WR_CLIENT_PICK_INFO, 0u64, 0u32, out_addr, 79u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut rbuf)
+        assert rbuf[0u64] == 0u8
+
+        // Server hook and dedicated server return SVC_ERR_DENIED.
+        tlt_spy_reset(spy_mem)
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].is_server_hook = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, marrow.OP_WR_CLIENT_PICK_INFO, 0u64, 0u32, out_addr, 79u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = false
+            b_sl[0u64].host_flags = wire.HOST_FLAG_SERVER
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, marrow.OP_WR_CLIENT_PICK_INFO, 0u64, 0u32, out_addr, 79u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert tlt_spy_read(spy_mem).0 == 0u64
+    }
+}

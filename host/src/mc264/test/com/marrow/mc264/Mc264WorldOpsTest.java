@@ -345,6 +345,7 @@ public final class Mc264WorldOpsTest {
         testBlockDestroyInfoPure();
         testClientClipPure();
         testBlockPropertiesPure();
+        testClientPickInfoPure();
         if (ranDigBoot) {
             testChunkBlockEntitiesBootstrapped();
             ContainerInUseBootstrapChecks.run();
@@ -357,6 +358,7 @@ public final class Mc264WorldOpsTest {
             BlockDestroyInfoBootstrapChecks.run();
             ClientClipBootstrapChecks.run();
             BlockPropertiesBootstrapChecks.run();
+            ClientPickInfoBootstrapChecks.run();
             SignIsWaxedBootstrapChecks.run();
         }
 
@@ -1955,6 +1957,458 @@ public final class Mc264WorldOpsTest {
                 if (!rt.isShutdown()) rt.shutdown();
                 try {
                     java.nio.file.Files.deleteIfExists(tmp);
+                } catch (java.io.IOException ignored) {
+                    // Best-effort temp directory cleanup.
+                }
+            }
+        }
+    }
+
+    private static void testClientPickInfoPure() {
+        final int op = com.marrow.hostcore.HostCallCodec.HC_CLIENT_PICK_INFO;
+        final int reqLen = com.marrow.hostcore.HostCallCodec.CLIENT_PICK_INFO_REQ_WIRE_BYTES;
+        final int respLen = com.marrow.hostcore.HostCallCodec.CLIENT_PICK_INFO_RESP_WIRE_BYTES;
+        checkEq(185, op, "cpi: HC_CLIENT_PICK_INFO == 185");
+        checkEq(0, reqLen, "cpi: reqLen == 0");
+        checkEq(79, respLen, "cpi: respLen == 79");
+        check(com.marrow.hostcore.HostCallCodec.isHostCallOp(op), "cpi: in HostCallCodec range");
+
+        byte[] out = new byte[respLen];
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientPickInfo(null, 0, null, respLen), "cpi: null out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientPickInfo(null, 1, out, respLen), "cpi: inLen 1");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientPickInfo(null, -1, out, respLen), "cpi: inLen -1");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.hcClientPickInfo(null, 0, out, respLen - 1), "cpi: short outCap");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.hcClientPickInfo(null, 0, new byte[respLen - 1], respLen), "cpi: short backing out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND,
+            Mc264BlockOps.hcClientPickInfo(null, 0, out, respLen), "cpi: null ad direct");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND,
+            Mc264BlockOps.handleHostCall(null, op, null, 0, out, respLen), "cpi: null ad dispatch");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.encodeClientPickInfo(null, null, null, 0.5f, out, respLen - 1), "cpi: encode short cap");
+        out[0] = 1;
+        checkEq(1, Mc264BlockOps.encodeClientPickInfo(null, null, null, 0.5f, out, respLen), "cpi: null args len");
+        checkEq(0, out[0], "cpi: null args absent");
+
+        // Default ClientLookup methods fail closed (null hitResult, NaN partialTick).
+        Mc264BlockOps.ClientLookup stubLookup = new Mc264BlockOps.ClientLookup() {
+            @Override public net.minecraft.world.level.Level levelForDim(int dim) { return null; }
+            @Override public net.minecraft.world.entity.player.Player localPlayer() { return null; }
+            @Override public boolean isClientThread() { return false; }
+        };
+        check(stubLookup.clientHitResult() == null, "cpi: default clientHitResult is null");
+        check(Float.isNaN(stubLookup.clientPartialTick()), "cpi: default clientPartialTick is NaN");
+
+        // Bytecode audit on Mc264BlockOps: dispatches hcClientPickInfo, calls getEyePosition + getViewVector,
+        // zero reflection, zero chunk lookups.
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream("Mc264BlockOps.class")) {
+            check(is != null, "cpi: readable Mc264BlockOps.class");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean dispatches = false;
+            boolean callsEye = false;
+            boolean callsView = false;
+            boolean callsChunk = false;
+            boolean callsReflect = false;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                boolean inCpi = mn.equals("hcClientPickInfo") || mn.equals("encodeClientPickInfo");
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (mn.equals("handleHostCall") && name.equals("hcClientPickInfo")) {
+                            dispatches = true;
+                        } else if (inCpi) {
+                            if (name.equals("getEyePosition")) callsEye = true;
+                            if (name.equals("getViewVector")) callsView = true;
+                            if (name.equals("getChunk") || name.equals("getChunkNow") || name.equals("getChunkAt")) {
+                                callsChunk = true;
+                            }
+                            if (owner.startsWith("java/lang/reflect/") || owner.equals("java/lang/Class")) {
+                                callsReflect = true;
+                            }
+                        }
+                    }
+                }
+            }
+            check(dispatches, "cpi: handleHostCall dispatches hcClientPickInfo");
+            check(callsEye, "cpi: encodeClientPickInfo calls getEyePosition");
+            check(callsView, "cpi: encodeClientPickInfo calls getViewVector");
+            check(!callsChunk, "cpi: zero chunk lookups");
+            check(!callsReflect, "cpi: zero reflection");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("[Mc264WorldOpsTest] failed reading Mc264BlockOps.class", ioe);
+        }
+
+        // Bytecode audit on Mc264BlockOpsClient$1: reads Minecraft.hitResult via filterHitResultForLevel,
+        // and calls getDeltaTracker().getGameTimeDeltaPartialTick(true) (ICONST_1).
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream("Mc264BlockOpsClient$1.class")) {
+            check(is != null, "cpi: readable Mc264BlockOpsClient$1.class");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean readsHitResult = false;
+            boolean callsFilter = false;
+            boolean callsDeltaTracker = false;
+            boolean callsPartialTickTrue = false;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                java.lang.classfile.Opcode prevOp = null;
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (mn.equals("clientHitResult")) {
+                        if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                            && fi.name().stringValue().equals("hitResult")) {
+                            readsHitResult = true;
+                        }
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && inv.name().stringValue().equals("filterHitResultForLevel")) {
+                            callsFilter = true;
+                        }
+                    } else if (mn.equals("clientPartialTick")) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            String name = inv.name().stringValue();
+                            if (name.equals("getDeltaTracker")) callsDeltaTracker = true;
+                            if (name.equals("getGameTimeDeltaPartialTick")
+                                && prevOp == java.lang.classfile.Opcode.ICONST_1) {
+                                callsPartialTickTrue = true;
+                            }
+                        }
+                    }
+                    if (ce instanceof java.lang.classfile.Instruction ins) {
+                        prevOp = ins.opcode();
+                    }
+                }
+            }
+            check(readsHitResult, "cpi: clientHitResult reads Minecraft.hitResult");
+            check(callsFilter, "cpi: clientHitResult calls filterHitResultForLevel");
+            check(callsDeltaTracker, "cpi: clientPartialTick calls getDeltaTracker");
+            check(callsPartialTickTrue, "cpi: clientPartialTick calls getGameTimeDeltaPartialTick(true)");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("[Mc264WorldOpsTest] failed reading Mc264BlockOpsClient$1.class", ioe);
+        }
+
+        // Bytecode audit on Mc264Adapter: world-change and disconnect invalidate Mc264BlockOpsClient pick state.
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream("Mc264Adapter.class")) {
+            check(is != null, "cpi: readable Mc264Adapter.class");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean lvlChanged = false;
+            boolean disconnected = false;
+            boolean resetOnUninstall = false;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264BlockOpsClient")) {
+                        String name = inv.name().stringValue();
+                        if (mn.equals("onClientLevelChanged") && name.equals("onClientLevelChanged")) lvlChanged = true;
+                        if (mn.equals("onClientDisconnect") && name.equals("onClientLevelChanged")) disconnected = true;
+                        if (name.equals("resetPickState")) resetOnUninstall = true;
+                    }
+                }
+            }
+            check(lvlChanged, "cpi: Mc264Adapter.onClientLevelChanged invalidates pick state");
+            check(disconnected, "cpi: Mc264Adapter.onClientDisconnect invalidates pick state");
+            check(resetOnUninstall, "cpi: Mc264Adapter resets pick state on uninstall");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("[Mc264WorldOpsTest] failed reading Mc264Adapter.class", ioe);
+        }
+    }
+
+    /** Isolated so compile-only MARROW_MC264_CP never loads ClientLevel, LocalPlayer, or Bootstrap. */
+    private static final class ClientPickInfoBootstrapChecks {
+        private ClientPickInfoBootstrapChecks() {}
+
+        private record DecodedPick(
+            int hitKind, boolean hasHitPos, float partialTick, int ptBits,
+            double hx, double hy, double hz, long hxBits,
+            double ex, double ey, double ez,
+            double vx, double vy, double vz
+        ) {}
+
+        private static final class StubClientLevel extends net.minecraft.client.multiplayer.ClientLevel {
+            boolean clientSide;
+
+            StubClientLevel() {
+                super(null, null, null, null, 0, 0, null, 0);
+            }
+
+            @Override public boolean isClientSide() { return clientSide; }
+
+            @Override
+            public net.minecraft.client.multiplayer.ClientChunkCache getChunkSource() {
+                throw new AssertionError("CPI unexpected getChunkSource()");
+            }
+        }
+
+        private static void checkAbsent(Mc264Adapter ad, String msg) {
+            byte[] out = new byte[com.marrow.hostcore.HostCallCodec.CLIENT_PICK_INFO_RESP_WIRE_BYTES];
+            out[0] = 1;
+            int rc = Mc264BlockOps.handleHostCall(
+                ad, com.marrow.hostcore.HostCallCodec.HC_CLIENT_PICK_INFO, new byte[0], 0, out, out.length);
+            checkEq(1, rc, msg + " (rc)");
+            checkEq(0, out[0] & 0xFF, msg + " (absent tag)");
+        }
+
+        private static DecodedPick callPresent(Mc264Adapter ad, byte[] in, String msg) {
+            byte[] out = new byte[com.marrow.hostcore.HostCallCodec.CLIENT_PICK_INFO_RESP_WIRE_BYTES];
+            int rc = Mc264BlockOps.handleHostCall(
+                ad, com.marrow.hostcore.HostCallCodec.HC_CLIENT_PICK_INFO, in, 0, out, out.length);
+            checkEq(79, rc, msg + " (rc)");
+            checkEq(1, out[0] & 0xFF, msg + " (present tag)");
+            int flags = out[1] & 0xFF;
+            checkEq(0, flags & ~0x01, msg + " (reserved flag bits zero)");
+            int ptBits = com.marrow.hostcore.HostCallCodec.getLe32(out, 3);
+            long hxBits = com.marrow.hostcore.HostCallCodec.getLe64(out, 7);
+            return new DecodedPick(
+                out[2] & 0xFF,
+                (flags & com.marrow.hostcore.HostCallCodec.CLIENT_PICK_FLAG_HAS_HIT_POS) != 0,
+                Float.intBitsToFloat(ptBits),
+                ptBits,
+                Double.longBitsToDouble(hxBits),
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 15)),
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 23)),
+                hxBits,
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 31)),
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 39)),
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 47)),
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 55)),
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 63)),
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 71))
+            );
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264WorldOpsTest] ClientPickInfoBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            Object unsafe = ContainerInUseBootstrapChecks.getUnsafe();
+            java.nio.file.Path tmpClient = java.nio.file.Files.createTempDirectory("marrow-wops-cpi-c-");
+            java.nio.file.Path tmpDed = java.nio.file.Files.createTempDirectory("marrow-wops-cpi-d-");
+            HostCoreRuntime clientRt = new HostCoreRuntime(
+                new StubCraftBackend(com.marrow.hostcore.NativeBackend.create()),
+                tmpClient, HostAbi.MC_26_4_1, true, false, false);
+            HostCoreRuntime dedRt = new HostCoreRuntime(
+                new StubCraftBackend(com.marrow.hostcore.NativeBackend.create()),
+                tmpDed, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                Mc264Adapter clientAd = new Mc264Adapter(clientRt);
+                Mc264Adapter dedAd = new Mc264Adapter(dedRt);
+                Mc264BlockOpsClient.resetPickState();
+
+                StubClientLevel lvlA = ContainerInUseBootstrapChecks.alloc(unsafe, StubClientLevel.class);
+                lvlA.clientSide = true;
+                StubClientLevel lvlB = ContainerInUseBootstrapChecks.alloc(unsafe, StubClientLevel.class);
+                lvlB.clientSide = true;
+
+                net.minecraft.client.player.LocalPlayer cam =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.client.player.LocalPlayer.class);
+                BlockDestroyInfoBootstrapChecks.initPlayer(cam, 42, lvlA);
+                cam.xo = 10.0;
+                cam.yo = 60.0;
+                cam.zo = 20.0;
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "position", new net.minecraft.world.phys.Vec3(14.0, 62.0, 28.0));
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "eyeHeight", 1.62f);
+                cam.xRotO = 0.0f;
+                cam.yRotO = 0.0f;
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class, "xRot", 30.0f);
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class, "yRot", 90.0f);
+
+                net.minecraft.client.player.LocalPlayer targetA =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.client.player.LocalPlayer.class);
+                BlockDestroyInfoBootstrapChecks.initPlayer(targetA, 77, lvlA);
+                net.minecraft.client.player.LocalPlayer targetB =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.client.player.LocalPlayer.class);
+                BlockDestroyInfoBootstrapChecks.initPlayer(targetB, 78, lvlB);
+
+                // Missing lookup -> unavailable.
+                Mc264BlockOps.setClientLookup(null);
+                checkAbsent(clientAd, "cpi: no lookup");
+
+                final boolean[] onClient = { false };
+                final StubClientLevel[] activeLvl = { lvlA };
+                final net.minecraft.world.entity.Entity[] activeCam = { cam };
+                final net.minecraft.world.phys.HitResult[] activeHit = { null };
+                final float[] activePt = { 0.25f };
+                Mc264BlockOps.setClientLookup(new Mc264BlockOps.ClientLookup() {
+                    @Override public net.minecraft.world.level.Level levelForDim(int dim) { return activeLvl[0]; }
+                    @Override public net.minecraft.world.entity.player.Player localPlayer() { return cam; }
+                    @Override public boolean isClientThread() { return onClient[0]; }
+                    @Override public net.minecraft.world.level.Level clientLevel() { return activeLvl[0]; }
+                    @Override public net.minecraft.world.entity.Entity cameraEntity() { return activeCam[0]; }
+                    @Override public net.minecraft.world.phys.HitResult clientHitResult() {
+                        return Mc264BlockOpsClient.filterHitResultForLevel(activeLvl[0], activeHit[0]);
+                    }
+                    @Override public float clientPartialTick() { return activePt[0]; }
+                });
+
+                // Gate checks.
+                checkAbsent(clientAd, "cpi: off-thread");
+                onClient[0] = true;
+                checkAbsent(dedAd, "cpi: dedicated server");
+                activeLvl[0] = null;
+                checkAbsent(clientAd, "cpi: null level");
+                activeLvl[0] = lvlA;
+                lvlA.clientSide = false;
+                checkAbsent(clientAd, "cpi: non-client level");
+                lvlA.clientSide = true;
+                activeCam[0] = null;
+                checkAbsent(clientAd, "cpi: null camera");
+                activeCam[0] = cam;
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "removalReason", net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                checkAbsent(clientAd, "cpi: removed camera");
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "removalReason", null);
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "level", lvlB);
+                checkAbsent(clientAd, "cpi: camera other level");
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "level", lvlA);
+
+                net.minecraft.server.dedicated.DedicatedServer srv =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "serverThread", Thread.currentThread());
+                ContainerInUseBootstrapChecks.setField(clientAd, Mc264Adapter.class, "server", srv);
+                checkAbsent(clientAd, "cpi: server thread");
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "serverThread", new Thread("marrow-cpi-other-server"));
+
+                // Non-finite partialTick and eye_pos -> unavailable.
+                activePt[0] = Float.NaN;
+                checkAbsent(clientAd, "cpi: nan pt");
+                activePt[0] = Float.POSITIVE_INFINITY;
+                checkAbsent(clientAd, "cpi: inf pt");
+                activePt[0] = Float.NEGATIVE_INFINITY;
+                checkAbsent(clientAd, "cpi: -inf pt");
+                activePt[0] = 0.25f;
+                cam.xo = Double.NaN;
+                checkAbsent(clientAd, "cpi: nan eye");
+                cam.xo = 10.0;
+
+                // 1. Missing (null hitResult) -> CLIENT_PICK_NONE, with exact interpolated eye & view.
+                net.minecraft.world.phys.Vec3 expEye = cam.getEyePosition(0.25f);
+                net.minecraft.world.phys.Vec3 expView = cam.getViewVector(0.25f);
+                DecodedPick pNone = callPresent(clientAd, null, "cpi: NONE (null in)");
+                checkEq(com.marrow.hostcore.HostCallCodec.CLIENT_PICK_NONE, pNone.hitKind(), "cpi: NONE kind");
+                check(!pNone.hasHitPos() && pNone.hx() == 0.0 && pNone.hy() == 0.0 && pNone.hz() == 0.0, "cpi: NONE no hitPos");
+                check(pNone.partialTick() == 0.25f, "cpi: pt 0.25");
+                check(pNone.ex() == expEye.x && pNone.ey() == expEye.y && pNone.ez() == expEye.z, "cpi: exact eye");
+                check(Math.abs(pNone.ex() - 11.0) < 1e-12 && Math.abs(pNone.ez() - 22.0) < 1e-12, "cpi: lerped eye xz");
+                check(Math.abs(pNone.ey() - (60.5 + (double) 1.62f)) < 1e-12, "cpi: lerped eye y");
+                check(pNone.vx() == expView.x && pNone.vy() == expView.y && pNone.vz() == expView.z, "cpi: exact view");
+
+                // 2. MISS with finite location (including -0.0 folded to +0.0) and -0.0f partialTick.
+                net.minecraft.world.phys.BlockHitResult missA = net.minecraft.world.phys.BlockHitResult.miss(
+                    new net.minecraft.world.phys.Vec3(-0.0, 59.25, 25.5),
+                    net.minecraft.core.Direction.UP,
+                    new net.minecraft.core.BlockPos(0, 59, 25));
+                activeHit[0] = missA;
+                activePt[0] = -0.0f;
+                DecodedPick pMiss = callPresent(clientAd, new byte[0], "cpi: MISS");
+                checkEq(com.marrow.hostcore.HostCallCodec.CLIENT_PICK_MISS, pMiss.hitKind(), "cpi: MISS kind");
+                check(pMiss.hasHitPos(), "cpi: MISS hasHitPos");
+                checkEq(0, pMiss.ptBits(), "cpi: -0.0f pt folded");
+                checkEq(0L, pMiss.hxBits(), "cpi: -0.0 hx folded");
+                check(pMiss.hy() == 59.25 && pMiss.hz() == 25.5, "cpi: MISS yz");
+                activePt[0] = 0.25f;
+
+                // 3. MISS with null or non-finite location keeps MISS and clears hasHitPos.
+                activeHit[0] = net.minecraft.world.phys.BlockHitResult.miss(
+                    null, net.minecraft.core.Direction.UP, net.minecraft.core.BlockPos.ZERO);
+                DecodedPick pMissNull = callPresent(clientAd, new byte[0], "cpi: MISS null loc");
+                checkEq(com.marrow.hostcore.HostCallCodec.CLIENT_PICK_MISS, pMissNull.hitKind(), "cpi: MISS null kind");
+                check(!pMissNull.hasHitPos(), "cpi: MISS null no hitPos");
+
+                activeHit[0] = net.minecraft.world.phys.BlockHitResult.miss(
+                    new net.minecraft.world.phys.Vec3(Double.NaN, 1.0, 2.0),
+                    net.minecraft.core.Direction.UP, net.minecraft.core.BlockPos.ZERO);
+                DecodedPick pMissNan = callPresent(clientAd, new byte[0], "cpi: MISS nan loc");
+                checkEq(com.marrow.hostcore.HostCallCodec.CLIENT_PICK_MISS, pMissNan.hitKind(), "cpi: MISS nan kind");
+                check(!pMissNan.hasHitPos() && pMissNan.hx() == 0.0, "cpi: MISS nan no hitPos");
+
+                // 4. BLOCK and ENTITY hits.
+                net.minecraft.world.phys.BlockHitResult blkA = new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(12.0, 61.5, 22.25),
+                    net.minecraft.core.Direction.WEST,
+                    new net.minecraft.core.BlockPos(12, 61, 22), false);
+                activeHit[0] = blkA;
+                DecodedPick pBlk = callPresent(clientAd, new byte[0], "cpi: BLOCK");
+                checkEq(com.marrow.hostcore.HostCallCodec.CLIENT_PICK_BLOCK, pBlk.hitKind(), "cpi: BLOCK kind");
+                check(pBlk.hasHitPos() && pBlk.hx() == 12.0 && pBlk.hy() == 61.5 && pBlk.hz() == 22.25, "cpi: BLOCK pos");
+
+                net.minecraft.world.phys.EntityHitResult entA = new net.minecraft.world.phys.EntityHitResult(
+                    targetA, new net.minecraft.world.phys.Vec3(13.5, 61.0, 23.0));
+                activeHit[0] = entA;
+                DecodedPick pEnt = callPresent(clientAd, new byte[0], "cpi: ENTITY");
+                checkEq(com.marrow.hostcore.HostCallCodec.CLIENT_PICK_ENTITY, pEnt.hitKind(), "cpi: ENTITY kind");
+                check(pEnt.hasHitPos() && pEnt.hx() == 13.5 && pEnt.hy() == 61.0 && pEnt.hz() == 23.0, "cpi: ENTITY pos");
+
+                // Cross-level EntityHitResult suppressed even on direct encodeClientPickInfo.
+                net.minecraft.world.phys.EntityHitResult entB = new net.minecraft.world.phys.EntityHitResult(
+                    targetB, new net.minecraft.world.phys.Vec3(1.0, 2.0, 3.0));
+                byte[] directOut = new byte[79];
+                checkEq(79, Mc264BlockOps.encodeClientPickInfo(lvlA, cam, entB, 0.25f, directOut, 79), "cpi: cross-level direct rc");
+                checkEq(com.marrow.hostcore.HostCallCodec.CLIENT_PICK_NONE, directOut[2] & 0xFF, "cpi: cross-level direct NONE");
+                checkEq(0, directOut[1] & 0xFF, "cpi: cross-level direct no hitPos");
+
+                // 5. World-change & disconnect invalidation (vanilla does not clear mc.hitResult).
+                activeHit[0] = missA;
+                check(Mc264BlockOpsClient.filterHitResultForLevel(lvlA, missA) == missA, "cpi: lvlA accepts missA");
+                Mc264BlockOpsClient.invalidatePickHitResult(lvlB, missA);
+                activeLvl[0] = lvlB;
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class, "level", lvlB);
+                DecodedPick pStale = callPresent(clientAd, new byte[0], "cpi: stale after swap");
+                checkEq(com.marrow.hostcore.HostCallCodec.CLIENT_PICK_NONE, pStale.hitKind(), "cpi: stale missA suppressed");
+                check(!pStale.hasHitPos(), "cpi: stale missA no hitPos");
+
+                net.minecraft.world.phys.BlockHitResult missB = net.minecraft.world.phys.BlockHitResult.miss(
+                    new net.minecraft.world.phys.Vec3(100.0, 70.0, 200.0),
+                    net.minecraft.core.Direction.DOWN,
+                    new net.minecraft.core.BlockPos(100, 70, 200));
+                activeHit[0] = missB;
+                DecodedPick pFresh = callPresent(clientAd, new byte[0], "cpi: fresh after swap");
+                checkEq(com.marrow.hostcore.HostCallCodec.CLIENT_PICK_MISS, pFresh.hitKind(), "cpi: fresh missB accepted");
+                check(pFresh.hasHitPos() && pFresh.hx() == 100.0, "cpi: fresh missB pos");
+
+                // Disconnect + null-mc follow-up + rejoin lvlA while missB is still carried over.
+                Mc264BlockOpsClient.invalidatePickHitResult(null, missB);
+                Mc264BlockOpsClient.invalidatePickHitResult(null, null);
+                check(Mc264BlockOpsClient.filterHitResultForLevel(lvlA, missB) == null, "cpi: stale missB after disconnect");
+                check(Mc264BlockOpsClient.filterHitResultForLevel(lvlA, blkA) == blkA, "cpi: fresh blkA after rejoin");
+
+                // Direct level swap without explicit hook call still suppresses carried-over blkA.
+                check(Mc264BlockOpsClient.filterHitResultForLevel(lvlB, blkA) == null, "cpi: direct swap suppresses blkA");
+                check(Mc264BlockOpsClient.filterHitResultForLevel(lvlB, entA) == null, "cpi: filter suppresses cross-level entA");
+                check(Mc264BlockOpsClient.filterHitResultForLevel(lvlB, entB) == entB, "cpi: filter accepts same-level entB");
+
+                // Shutdown runtime -> unavailable.
+                clientRt.shutdown();
+                checkAbsent(clientAd, "cpi: shutdown rt");
+            } finally {
+                Mc264BlockOps.setClientLookup(null);
+                Mc264BlockOpsClient.resetPickState();
+                if (!clientRt.isShutdown()) clientRt.shutdown();
+                if (!dedRt.isShutdown()) dedRt.shutdown();
+                try {
+                    java.nio.file.Files.deleteIfExists(tmpClient);
+                } catch (java.io.IOException ignored) {
+                    // Best-effort temp directory cleanup.
+                }
+                try {
+                    java.nio.file.Files.deleteIfExists(tmpDed);
                 } catch (java.io.IOException ignored) {
                     // Best-effort temp directory cleanup.
                 }

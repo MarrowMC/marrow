@@ -3,6 +3,8 @@ package com.marrow.mc264;
 import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
+import java.lang.ref.WeakReference;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
@@ -15,6 +17,8 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 
 /**
  * Client-only Minecraft {@code 26.4.1} hooks for {@code MultiPlayerGameMode}:
@@ -27,10 +31,76 @@ public final class Mc264BlockOpsClient {
     private static int lastY;
     private static int lastZ;
     private static int lastProgressBits;
+    // Weakly tracked so old ClientLevel / EntityHitResult graphs are never pinned across swaps.
+    private static WeakReference<ClientLevel> trackedPickLevel;
+    private static WeakReference<HitResult> lastObservedHitResult;
+    private static WeakReference<HitResult> staleHitResult;
 
     private Mc264BlockOpsClient() {}
 
+    /**
+     * Marks the current {@code Minecraft.hitResult} as stale across a {@code ClientLevel} change or
+     * disconnect. Vanilla {@code Minecraft.setLevel} / {@code updateLevelInEngines} does not clear
+     * {@code Minecraft.hitResult}, so suppressing that carried-over instance prevents reporting a
+     * previous world's hit before {@code Minecraft.pick} runs on the new level.
+     */
+    static void onClientLevelChanged(Minecraft mc, ClientLevel newLevel) {
+        invalidatePickHitResult(newLevel, mc != null ? mc.hitResult : null);
+    }
+
+    static void invalidatePickHitResult(ClientLevel newLevel, HitResult currentHit) {
+        HitResult prevObserved = lastObservedHitResult != null ? lastObservedHitResult.get() : null;
+        HitResult prevStale = staleHitResult != null ? staleHitResult.get() : null;
+        HitResult toSuppress = currentHit != null ? currentHit : (prevObserved != null ? prevObserved : prevStale);
+        staleHitResult = toSuppress != null ? new WeakReference<>(toSuppress) : null;
+        lastObservedHitResult = null;
+        trackedPickLevel = newLevel != null ? new WeakReference<>(newLevel) : null;
+    }
+
+    static void resetPickState() {
+        trackedPickLevel = null;
+        lastObservedHitResult = null;
+        staleHitResult = null;
+    }
+
+    static HitResult filterHitResultForLevel(ClientLevel level, HitResult hr) {
+        if (level == null) {
+            invalidatePickHitResult(null, hr);
+            return null;
+        }
+        ClientLevel prevLevel = trackedPickLevel != null ? trackedPickLevel.get() : null;
+        if (prevLevel != level) {
+            if (trackedPickLevel != null) {
+                HitResult prevHit = lastObservedHitResult != null ? lastObservedHitResult.get() : null;
+                if (prevHit != null && hr == prevHit) {
+                    staleHitResult = new WeakReference<>(prevHit);
+                }
+            }
+            trackedPickLevel = new WeakReference<>(level);
+            lastObservedHitResult = null;
+        }
+        if (hr == null) {
+            staleHitResult = null;
+            lastObservedHitResult = null;
+            return null;
+        }
+        HitResult stale = staleHitResult != null ? staleHitResult.get() : null;
+        if (stale != null && hr == stale) {
+            return null;
+        }
+        staleHitResult = null;
+        if (hr instanceof EntityHitResult ehr) {
+            Entity hitEnt = ehr.getEntity();
+            if (hitEnt != null && hitEnt.level() != level) {
+                return null;
+            }
+        }
+        lastObservedHitResult = new WeakReference<>(hr);
+        return hr;
+    }
+
     static void installLookup() {
+        resetPickState();
         Mc264BlockOps.setClientLookup(new Mc264BlockOps.ClientLookup() {
             @Override
             public Level levelForDim(int dim) {
@@ -71,6 +141,19 @@ public final class Mc264BlockOpsClient {
             public Entity cameraEntity() {
                 Minecraft mc = Minecraft.getInstance();
                 return mc != null ? mc.getCameraEntity() : null;
+            }
+
+            @Override
+            public HitResult clientHitResult() {
+                Minecraft mc = Minecraft.getInstance();
+                return mc != null ? filterHitResultForLevel(mc.level, mc.hitResult) : null;
+            }
+
+            @Override
+            public float clientPartialTick() {
+                Minecraft mc = Minecraft.getInstance();
+                DeltaTracker dt = mc != null ? mc.getDeltaTracker() : null;
+                return dt != null ? dt.getGameTimeDeltaPartialTick(true) : Float.NaN;
             }
         });
     }

@@ -1370,6 +1370,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         runtime.setServerCommandListener(null);
         Mc264BlockOps.setClientLookup(null);
         Mc264BlockOps.clearCaches();
+        if (!runtime.isDedicatedServer()) {
+            Mc264BlockOpsClient.resetPickState();
+        }
         runtime.setClientCommandListener(null);
         audio.shutdown();
         bulkNet.shutdown();
@@ -10327,6 +10330,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.textInputScreen = null;
         ad.syncScreenOpenFlag(mc);
         ad.localCrosshair = CrosshairSnapshot.NONE;
+        Mc264BlockOpsClient.onClientLevelChanged(mc, null);
         ad.localView = Mc264EntityInspect.LocalViewSnapshot.NONE;
         ad.clientSenses.clear();
         if (ad.styledText != null) {
@@ -12861,6 +12865,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264EntityCarrier.clearRemoteExceptDim(dimensionId(asLevel(newLevel)));
             }
             Mc264BlockAppearance.onClientLevelChanged(ad, newLevel);
+            Mc264BlockOpsClient.onClientLevelChanged(mc, newLevel);
         }
         if (newLevel == null) {
             MarrowScreen.clearParent(mc);

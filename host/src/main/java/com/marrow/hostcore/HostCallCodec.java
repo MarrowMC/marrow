@@ -22,7 +22,7 @@ public final class HostCallCodec {
     // Enforced across Java and Blood by SyncOpRegistryTest; keep ranges strictly disjoint:
     //   1..49    PlayerOpsCodec     (1..2 player ops, 3..6 XP orb/entity data, 7..12 entity inspect, 13..19 bee/nav/anger, 20..30 world/SNBT/item/shape/menu/container/team ops, 31 open menu, 32 spawn entity NBT, 33 player set game mode, 34 entity eye height, 35 player use block, 36 player respawn, 37 villager info, 38 villager restock, 39 entity effects ex, 40 entity drop timer, 41 entity block state, 42 zombie villager converting, 43 zombie villager conversion ticks, 44 entity pose info, 45 copper golem weather state, 46 copper golem is waxed, 47 mannequin description; 48..49 reserved)
     //   50..99   PublishedSlotTable (50..54 published container slots; 55..99 reserved)
-    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip, 183 comparator output signal, 184 block properties; 185..199 reserved)
+    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip, 183 comparator output signal, 184 block properties, 185 client pick info; 186..199 reserved)
     //   200..299 DebugScreenCodec   (200..210 client-only F3 debug screen & options, 211..212 clipboard, 213..214 chat input; 215..299 reserved)
     //   300..399 WearablesCodec     (300..304 client wearables/mount, 305..314 attrs/traits/equip/trigger/dispense/trait-scalar, 315 client held-item tint, 316 attr base value; 317..399 reserved)
     //   400..499 ClientVfxCodec     (400..409 client particles/filter/tint/events/weather/wind, 410..413 heightmap/climate/visual/item-attr, 414..418 client world-block/block-scene, 419 client particle wind field, 420 client weather lean, 421 block tint batch, 422 world entity draw, 423 entity glow overrides, 424 client entity events, 425 client sound events, 426 entity age ticks, 427 entity hidden overrides, 428 sky override; 429..499 reserved)
@@ -447,6 +447,85 @@ public final class HostCallCodec {
         putLe32(dst, off + 17, igniteOdds);
         putLe32(dst, off + 21, burnOdds);
         return BLOCK_PROPERTIES_RESP_WIRE_BYTES;
+    }
+
+    /**
+     * Client-only, read-only: read the active client's vanilla {@code Minecraft.hitResult} kind
+     * (distinguishing missing/{@code null} from {@code HitResult.Type.MISS}), its finite
+     * world-space location when present, and the current camera entity's interpolated eye position
+     * and view vector at {@code DeltaTracker.getGameTimeDeltaPartialTick(true)}
+     * ({@code 0 B -> 1 B | 79 B}).
+     */
+    public static final int HC_CLIENT_PICK_INFO = 185;
+    /** Exact request byte length for {@link #HC_CLIENT_PICK_INFO} (empty request). */
+    public static final int CLIENT_PICK_INFO_REQ_WIRE_BYTES = 0;
+    /**
+     * Exact present response byte length for {@link #HC_CLIENT_PICK_INFO}
+     * ({@code present: u8 = 1, flags: u8, hit_kind: u8, partial_tick: f32, hit_pos: 3*f64,
+     * eye_pos: 3*f64, view_dir: 3*f64} LE).
+     */
+    public static final int CLIENT_PICK_INFO_RESP_WIRE_BYTES = 79;
+    /** {@link #HC_CLIENT_PICK_INFO} hit kind: {@code Minecraft.hitResult == null} or invalidated across world change. */
+    public static final int CLIENT_PICK_NONE = 0;
+    /** {@link #HC_CLIENT_PICK_INFO} hit kind: {@code HitResult.Type.MISS}. */
+    public static final int CLIENT_PICK_MISS = 1;
+    /** {@link #HC_CLIENT_PICK_INFO} hit kind: {@code HitResult.Type.BLOCK}. */
+    public static final int CLIENT_PICK_BLOCK = 2;
+    /** {@link #HC_CLIENT_PICK_INFO} hit kind: {@code HitResult.Type.ENTITY}. */
+    public static final int CLIENT_PICK_ENTITY = 3;
+    /** {@link #HC_CLIENT_PICK_INFO} response flag bit 0: {@code hit_pos} carries a finite {@code HitResult.getLocation()}. */
+    public static final int CLIENT_PICK_FLAG_HAS_HIT_POS = 1 << 0;
+
+    /** Returns {@code true} when {@code hitKind} is a valid {@link #HC_CLIENT_PICK_INFO} kind ({@code 0..=3}). */
+    public static boolean isValidClientPickKind(int hitKind) {
+        return hitKind >= CLIENT_PICK_NONE && hitKind <= CLIENT_PICK_ENTITY;
+    }
+
+    /**
+     * Encodes a present 79-byte {@link #HC_CLIENT_PICK_INFO} response into
+     * {@code dst[off..off+cap)}. Rejects invalid {@code hitKind} or non-finite
+     * {@code partialTick}, {@code eyePos}, or {@code viewDir} with {@link #HC_ERR_BAD_ARG}.
+     * When {@code hitKind == CLIENT_PICK_NONE}, {@code !hasHitPos}, or any {@code hitPos}
+     * coordinate is non-finite, clears {@link #CLIENT_PICK_FLAG_HAS_HIT_POS} and writes
+     * {@code (0.0, 0.0, 0.0)} for {@code hitPos}. Folds {@code -0.0} to {@code +0.0} and writes
+     * reserved flag bits {@code 1..7} as {@code 0}.
+     */
+    public static int encodeClientPickInfo(
+        byte[] dst, int off, int cap,
+        int hitKind, boolean hasHitPos, float partialTick,
+        double hx, double hy, double hz,
+        double ex, double ey, double ez,
+        double vx, double vy, double vz
+    ) {
+        if (dst == null || off < 0 || cap < 0 || off > dst.length - cap) {
+            return HC_ERR_BAD_ARG;
+        }
+        if (cap < CLIENT_PICK_INFO_RESP_WIRE_BYTES) {
+            return HC_ERR_TOO_SMALL;
+        }
+        if (!isValidClientPickKind(hitKind)
+            || !Float.isFinite(partialTick)
+            || !Double.isFinite(ex) || !Double.isFinite(ey) || !Double.isFinite(ez)
+            || !Double.isFinite(vx) || !Double.isFinite(vy) || !Double.isFinite(vz)) {
+            return HC_ERR_BAD_ARG;
+        }
+        boolean emitHitPos = hitKind != CLIENT_PICK_NONE
+            && hasHitPos
+            && Double.isFinite(hx) && Double.isFinite(hy) && Double.isFinite(hz);
+        dst[off] = 1;
+        dst[off + 1] = (byte) (emitHitPos ? CLIENT_PICK_FLAG_HAS_HIT_POS : 0);
+        dst[off + 2] = (byte) hitKind;
+        putLe32(dst, off + 3, Float.floatToRawIntBits(partialTick == 0.0f ? 0.0f : partialTick));
+        putLe64(dst, off + 7, emitHitPos ? Double.doubleToRawLongBits(hx == 0.0d ? 0.0d : hx) : 0L);
+        putLe64(dst, off + 15, emitHitPos ? Double.doubleToRawLongBits(hy == 0.0d ? 0.0d : hy) : 0L);
+        putLe64(dst, off + 23, emitHitPos ? Double.doubleToRawLongBits(hz == 0.0d ? 0.0d : hz) : 0L);
+        putLe64(dst, off + 31, Double.doubleToRawLongBits(ex == 0.0d ? 0.0d : ex));
+        putLe64(dst, off + 39, Double.doubleToRawLongBits(ey == 0.0d ? 0.0d : ey));
+        putLe64(dst, off + 47, Double.doubleToRawLongBits(ez == 0.0d ? 0.0d : ez));
+        putLe64(dst, off + 55, Double.doubleToRawLongBits(vx == 0.0d ? 0.0d : vx));
+        putLe64(dst, off + 63, Double.doubleToRawLongBits(vy == 0.0d ? 0.0d : vy));
+        putLe64(dst, off + 71, Double.doubleToRawLongBits(vz == 0.0d ? 0.0d : vz));
+        return CLIENT_PICK_INFO_RESP_WIRE_BYTES;
     }
 
     /** Exact request byte length for {@link #HC_CHUNK_TICKET} ({@code slot: u32} + 20 B SDK payload). */

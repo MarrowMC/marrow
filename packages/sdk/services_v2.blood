@@ -3885,6 +3885,23 @@ pub shareable service WorldRead {
     /// hitting anything). Never loads chunks or reads server data. In `SimHost`, configure
     /// per-mode fixtures with `sim_set_client_clip` and `sim_clear_client_clip`.
     fn client_clip(origin: Vec3d, dir: Vec3d, max_dist: f32, block_mode: u8, fluid_mode: u8) -> Option<ClientClipResult>
+    /// Client-only, read-only: returns the active client's vanilla `Minecraft.hitResult` kind
+    /// (`CLIENT_PICK_NONE`, `CLIENT_PICK_MISS`, `CLIENT_PICK_BLOCK`, or `CLIENT_PICK_ENTITY`), its
+    /// finite world-space `HitResult.getLocation()` when present (`has_hit_pos` / `hit_pos`,
+    /// preserving `MISS` endpoints that `player_vitals` folds into `TARGET_NONE`), and the current
+    /// camera entity's interpolated `getEyePosition(partial_tick)` and `getViewVector(partial_tick)`
+    /// sampled at `DeltaTracker.getGameTimeDeltaPartialTick(true)`.
+    ///
+    /// Leaves `player_vitals` and `TARGET_NONE` unchanged. Reads live on the client thread and
+    /// suppresses a `Minecraft.hitResult` carried over across a `ClientLevel` change or disconnect
+    /// (reporting `CLIENT_PICK_NONE` until `Minecraft.pick` produces a fresh result for the new
+    /// level, and rejecting cross-level `EntityHitResult` targets). Returns `.None` when
+    /// unavailable (missing `ClientLevel` or camera entity, removed or mismatched-level camera
+    /// entity, missing `DeltaTracker`, non-finite `partial_tick`/`eye_pos`/`view_dir`, off-thread
+    /// call, or `.Server` hook / dedicated server, which also return `SVC_ERR_DENIED` on the raw
+    /// vtable). Never loads chunks or exposes server data. In `SimHost`, configure fixtures with
+    /// `sim_set_client_pick_info` and `sim_clear_client_pick_info`.
+    fn client_pick_info() -> Option<ClientPickInfo>
     /// Returns `(sent, confirmed)`: the sequence number of the last block action or item use sent
     /// by this client (`BlockStatePredictionHandler.currentSequence()`), and the highest sequence
     /// number confirmed by the server (`ClientboundBlockChangedAckPacket`).
