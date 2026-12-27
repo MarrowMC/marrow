@@ -2214,8 +2214,9 @@ pub const FEATURE_PLACE_FLAG_MASK: u32 = FEATURE_PLACE_FLAG_WORLDGEN_REGION
 pub const EXPLOSION_DETONATE_MAGIC: u32 = 0x3158_454Du32
 /// Wire format version for `MEX1` `.ExplosionDetonate` mailbox payloads.
 pub const EXPLOSION_DETONATE_VERSION: u16 = 1u16
-/// Fixed little-endian byte size of one `MEX1` payload (`<= PLAYER_LIFE_BYTES`).
-pub const EXPLOSION_DETONATE_BYTES: u64 = 56u64
+/// Fixed little-endian byte size of one `MEX1` payload (`56` B v1 prefix + `8` B additive trailer
+/// for `interaction` and `fire`, `<= PLAYER_LIFE_BYTES`; `v0.3.18` `.bmod`s read only bytes `0..56`).
+pub const EXPLOSION_DETONATE_BYTES: u64 = 64u64
 
 /// Little-endian FourCC magic (`"MWS1"`) for `.WorldSpawn` mailbox payloads.
 pub const WORLD_SPAWN_MAGIC: u32 = 0x3153_574Du32

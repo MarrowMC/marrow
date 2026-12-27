@@ -1034,7 +1034,7 @@ public final class HostCoreRuntime {
     private static final ThreadLocal<GrindstoneEvalResult[]> ACTIVE_GRINDSTONE_RESULT = new ThreadLocal<>();
     /** 1-based extended hook ID for server-side {@code .ExplosionDetonate} ({@code on_explosion_detonate}). */
     public static final int EXT_HOOK_ID_EXPLOSION_DETONATE = 16;
-    /** Little-endian {@code "MEX1"} magic for {@code .ExplosionDetonate} mailbox payloads (56 B). */
+    /** Little-endian {@code "MEX1"} magic for {@code .ExplosionDetonate} mailbox payloads (64 B; 56 B v0.3.18 prefix + 8 B trailer). */
     public static final int EXPLOSION_DETONATE_MAGIC = 0x3158_454D;
     public static final int EXPLOSION_DETONATE_VERSION = 1;
 
@@ -12380,13 +12380,29 @@ public final class HostCoreRuntime {
     }
 
     /**
-     * Dispatches the server-side {@code .ExplosionDetonate} extended hook
-     * ({@link #EXT_HOOK_ID_EXPLOSION_DETONATE}, {@code MEX1}, 56 B). Returns {@code true} when
-     * a subscribed mod cancelled the entire explosion via {@code Core.cancel_event()}.
+     * Dispatches the server-side {@code .ExplosionDetonate} extended hook with default
+     * {@link HostCallCodec#EXPLOSION_KEEP} and {@code fire = false}.
      */
     public boolean dispatchExplosionDetonate(
         int dim, double cx, double cy, double cz, float radius,
         long sourceEntityBits, int blockCount, int entityCount
+    ) {
+        return dispatchExplosionDetonate(
+            dim, cx, cy, cz, radius, sourceEntityBits, blockCount, entityCount,
+            HostCallCodec.EXPLOSION_KEEP, false);
+    }
+
+    /**
+     * Dispatches the server-side {@code .ExplosionDetonate} extended hook
+     * ({@link #EXT_HOOK_ID_EXPLOSION_DETONATE}, {@code MEX1}, 64 B: 56 B {@code v0.3.18}-compatible
+     * prefix plus 8 B trailer carrying {@code interaction} at {@code +56} and {@code fire} at
+     * {@code +57}). Returns {@code true} when a subscribed mod cancelled the entire explosion via
+     * {@code Core.cancel_event()}.
+     */
+    public boolean dispatchExplosionDetonate(
+        int dim, double cx, double cy, double cz, float radius,
+        long sourceEntityBits, int blockCount, int entityCount,
+        int interaction, boolean fire
     ) {
         if (shutdownDone || !initialized || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
             return false;
@@ -12394,6 +12410,10 @@ public final class HostCoreRuntime {
         if (skipIfInNativeDispatch("EXT_HOOK_EXPLOSION_DETONATE", EXT_HOOK_ACTIVE_BIT)) {
             return false;
         }
+        int safeInteraction = (interaction >= HostCallCodec.EXPLOSION_KEEP
+            && interaction <= HostCallCodec.EXPLOSION_TRIGGER)
+            ? interaction
+            : HostCallCodec.EXPLOSION_KEEP;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
         synchronized (eventContextLock) {
@@ -12401,8 +12421,8 @@ public final class HostCoreRuntime {
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return false;
             }
-            long[] saved = new long[7];
-            for (int i = 0; i < 7; i++) saved[i] = frame.getLong(base + (long) i * 8L);
+            long[] saved = new long[8];
+            for (int i = 0; i < 8; i++) saved[i] = frame.getLong(base + (long) i * 8L);
             try {
                 frame.putInt(base, EXPLOSION_DETONATE_MAGIC);
                 frame.putShort(base + 4L, (short) EXPLOSION_DETONATE_VERSION);
@@ -12415,9 +12435,12 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 40L, sourceEntityBits);
                 frame.putInt(base + 48L, Math.max(0, blockCount));
                 frame.putInt(base + 52L, Math.max(0, entityCount));
+                frame.putLong(base + 56L, 0L);
+                frame.putByte(base + 56L, (byte) safeInteraction);
+                frame.putByte(base + 57L, (byte) (fire ? 1 : 0));
                 out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_EXPLOSION_DETONATE));
             } finally {
-                for (int i = 0; i < 7; i++) frame.putLong(base + (long) i * 8L, saved[i]);
+                for (int i = 0; i < 8; i++) frame.putLong(base + (long) i * 8L, saved[i]);
             }
         }
         drainServerCommands();

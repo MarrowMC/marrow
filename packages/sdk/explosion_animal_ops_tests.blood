@@ -11,13 +11,30 @@ priv fn mex1_codec_zero_alloc() -> bool {
         source_entity: src,
         block_count: 120u32,
         entity_count: 3u32,
+        interaction: EXPLOSION_DESTROY_WITH_DECAY,
+        fire: true,
     }
-    let buf: [u8; 56] = [0u8; 56]
+    let buf: [u8; 64] = [0u8; 64]
     if !encode_explosion_detonate_event(mut buf, ev) { return false }
+    // Bytes 0..56 keep v0.3.18 header (version == 1, reserved bytes 6..8 == 0).
+    if wire.get_u16_le(buf, 4u64) != 1u16 || wire.get_u16_le(buf, 6u64) != 0u16 { return false }
     let .Some(dec) = decode_explosion_detonate_event(buf) else { return false }
     if dec.dim != ev.dim || dec.center.x != ev.center.x || dec.center.y != ev.center.y || dec.center.z != ev.center.z
         || dec.radius != ev.radius || dec.source_entity.bits != ev.source_entity.bits
-        || dec.block_count != ev.block_count || dec.entity_count != ev.entity_count { return false }
+        || dec.block_count != ev.block_count || dec.entity_count != ev.entity_count
+        || dec.interaction != EXPLOSION_DESTROY_WITH_DECAY || !dec.fire { return false }
+    // Reject invalid interaction (> 3) and fire (> 1), and accept future reserved bytes 58..64.
+    let bad: [u8; 64] = buf
+    bad[56u64] = 4u8
+    if decode_explosion_detonate_event(bad) is .Some(_) { return false }
+    bad[56u64] = EXPLOSION_TRIGGER
+    bad[57u64] = 2u8
+    if decode_explosion_detonate_event(bad) is .Some(_) { return false }
+    bad[57u64] = 0u8
+    bad[58u64] = 0x5Au8
+    let .Some(dec2) = decode_explosion_detonate_event(bad) else { return false }
+    if dec2.interaction != EXPLOSION_TRIGGER || dec2.fire { return false }
+    if decode_explosion_detonate_event(buf[0u64..63u64]) is .Some(_) { return false }
     let ctx: EventContext = explosion_detonate_event_context(ev)
     ctx.x == 10i32 && ctx.y == 64i32 && ctx.z == -5i32 && ctx.damage == 4.0f32
 }

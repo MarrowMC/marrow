@@ -46,6 +46,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.ServerExplosion;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -146,7 +147,7 @@ public final class Mc264ExplosionAnimalOps {
      * {@code beforeInvoke} on {@code ServerExplosion.hurtEntities()} inside {@code ServerExplosion.explode()}.
      * Always pushes a frame (paired with {@link #onExplodeExit()}) when an explosion enters {@code explode()}.
      */
-    public static void onBeforeHurtEntities(ServerExplosion exp, List<BlockPos> blocks) {
+    public static void onBeforeHurtEntities(ServerExplosion exp, List<BlockPos> blocks, boolean fire) {
         if (exp == null || blocks == null) return;
         Mc264Adapter ad = Mc264Adapter.active();
         HostCoreRuntime rt = ad != null ? ad.runtime() : null;
@@ -191,7 +192,8 @@ public final class Mc264ExplosionAnimalOps {
         try {
             long srcBits = src != null ? Mc264Adapter.liveEntityId(src.getId()) : 0L;
             cancelled = rt.dispatchExplosionDetonate(
-                Mc264Adapter.dimensionId(sl), c.x, c.y, c.z, radius, srcBits, bCount, eCount);
+                Mc264Adapter.dimensionId(sl), c.x, c.y, c.z, radius, srcBits, bCount, eCount,
+                blockInteractionCode(exp.getBlockInteraction()), fire);
         } finally {
             ctx.inCallback = false;
         }
@@ -219,6 +221,19 @@ public final class Mc264ExplosionAnimalOps {
             }
             ctx.removedEntityIdSet = rem;
         }
+    }
+
+    /** Maps {@link Explosion.BlockInteraction} to {@code MEX1} {@code EXPLOSION_*} wire codes. */
+    static int blockInteractionCode(Explosion.BlockInteraction bi) {
+        if (bi == null) {
+            return HostCallCodec.EXPLOSION_KEEP;
+        }
+        return switch (bi) {
+            case KEEP -> HostCallCodec.EXPLOSION_KEEP;
+            case DESTROY -> HostCallCodec.EXPLOSION_DESTROY;
+            case DESTROY_WITH_DECAY -> HostCallCodec.EXPLOSION_DESTROY_WITH_DECAY;
+            case TRIGGER_BLOCK -> HostCallCodec.EXPLOSION_TRIGGER;
+        };
     }
 
     /** {@code redirectInvoke} on {@code ServerLevel.getEntities(Entity, AABB)} inside {@code ServerExplosion.hurtEntities()}. */

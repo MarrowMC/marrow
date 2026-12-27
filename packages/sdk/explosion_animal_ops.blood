@@ -17,6 +17,14 @@ namespace marrow
 pub const EXPLOSION_TARGET_BLOCKS: u8 = 0u8
 /// `WorldWrite.explosion_targets` / `explosion_remove` kind: candidate `ai.EntityId` (`u64`, `8` B each).
 pub const EXPLOSION_TARGET_ENTITIES: u8 = 1u8
+/// `ExplosionDetonateEvent.interaction`: leaves blocks untouched (`Explosion.BlockInteraction.KEEP`, e.g. mob griefing off).
+pub const EXPLOSION_KEEP: u8 = 0u8
+/// `ExplosionDetonateEvent.interaction`: breaks blocks with full drops (`Explosion.BlockInteraction.DESTROY`).
+pub const EXPLOSION_DESTROY: u8 = 1u8
+/// `ExplosionDetonateEvent.interaction`: breaks blocks with radius-based drop decay (`Explosion.BlockInteraction.DESTROY_WITH_DECAY`).
+pub const EXPLOSION_DESTROY_WITH_DECAY: u8 = 2u8
+/// `ExplosionDetonateEvent.interaction`: triggers blocks without breaking them (`Explosion.BlockInteraction.TRIGGER_BLOCK`, e.g. wind charges).
+pub const EXPLOSION_TRIGGER: u8 = 3u8
 /// Maximum affected blocks snapshotted per `.ExplosionDetonate` dispatch.
 pub const EXPLOSION_MAX_BLOCKS: u64 = 4096u64
 /// Maximum candidate entities snapshotted per `.ExplosionDetonate` dispatch.
@@ -89,9 +97,17 @@ pub struct ExplosionDetonateEvent {
     pub block_count: u32
     /// Number of snapshotted candidate entities (`0..=512`).
     pub entity_count: u32
+    /// What the explosion does to its blocks: `EXPLOSION_KEEP`, `EXPLOSION_DESTROY`,
+    /// `EXPLOSION_DESTROY_WITH_DECAY`, or `EXPLOSION_TRIGGER` (`ServerExplosion.getBlockInteraction()`).
+    pub interaction: u8
+    /// Whether the explosion creates fire (`ServerExplosion.fire`).
+    pub fire: bool
 }
 
-/// Encodes an `ExplosionDetonateEvent` into a 56-byte little-endian `MEX1` v1 payload.
+/// Encodes an `ExplosionDetonateEvent` into a 64-byte little-endian `MEX1` v1 payload.
+/// Bytes `0..56` stay bit-identical to `v0.3.18` (including `version == 1` and `bytes[6..8] == 0`)
+/// so older ABI v4 `.bmod`s reading 56 bytes keep decoding cleanly; bytes `56..64` carry
+/// `interaction: u8`, `fire: u8`, and 6 zeroed reserved bytes.
 @budget(max_heap_allocs: 0)
 pub fn encode_explosion_detonate_event(mut dst: [u8], ev: ExplosionDetonateEvent) -> bool {
     if dst.len() < wire.EXPLOSION_DETONATE_BYTES
@@ -99,6 +115,7 @@ pub fn encode_explosion_detonate_event(mut dst: [u8], ev: ExplosionDetonateEvent
         || !std.f64.is_finite(ev.center.x) || !std.f64.is_finite(ev.center.y) || !std.f64.is_finite(ev.center.z)
         || ev.block_count.to_u64() > EXPLOSION_MAX_BLOCKS
         || ev.entity_count.to_u64() > EXPLOSION_MAX_ENTITIES
+        || ev.interaction > EXPLOSION_TRIGGER
     {
         return false
     }
@@ -113,10 +130,13 @@ pub fn encode_explosion_detonate_event(mut dst: [u8], ev: ExplosionDetonateEvent
     wire.put_u64_le(mut dst, 40u64, ev.source_entity.bits)
     wire.put_u32_le(mut dst, 48u64, ev.block_count)
     wire.put_u32_le(mut dst, 52u64, ev.entity_count)
+    wire.put_u64_le(mut dst, 56u64, 0u64)
+    dst[56u64] = ev.interaction
+    dst[57u64] = if ev.fire { 1u8 } else { 0u8 }
     true
 }
 
-/// Decodes and validates a 56-byte little-endian `MEX1` v1 `ExplosionDetonateEvent`.
+/// Decodes and validates a 64-byte little-endian `MEX1` v1 `ExplosionDetonateEvent`.
 @budget(max_heap_allocs: 0)
 pub fn decode_explosion_detonate_event(src: [u8]) -> Option<ExplosionDetonateEvent> {
     if src.len() < wire.EXPLOSION_DETONATE_BYTES { return .None }
@@ -129,9 +149,12 @@ pub fn decode_explosion_detonate_event(src: [u8]) -> Option<ExplosionDetonateEve
     let cz: f64 = f64.from_bits(wire.get_u64_le(src, 32u64))
     let bc: u32 = wire.get_u32_le(src, 48u64)
     let ec: u32 = wire.get_u32_le(src, 52u64)
+    let interaction: u8 = src[56u64]
+    let fire_b: u8 = src[57u64]
     if !std.f32.is_finite(radius) || radius < 0.0f32
         || !std.f64.is_finite(cx) || !std.f64.is_finite(cy) || !std.f64.is_finite(cz)
         || bc.to_u64() > EXPLOSION_MAX_BLOCKS || ec.to_u64() > EXPLOSION_MAX_ENTITIES
+        || interaction > EXPLOSION_TRIGGER || fire_b > 1u8
     {
         return .None
     }
@@ -144,6 +167,8 @@ pub fn decode_explosion_detonate_event(src: [u8]) -> Option<ExplosionDetonateEve
         source_entity: se,
         block_count: bc,
         entity_count: ec,
+        interaction: interaction,
+        fire: fire_b == 1u8,
     })
 }
 

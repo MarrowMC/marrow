@@ -3931,8 +3931,8 @@ public final class Mc264Hooks {
                 "explode", "()I",
                 InvokeMatch.first(CLS_SERVER_EXPLOSION, "hurtEntities", "()V"),
                 EXPLOSION_ANIMAL_OPS, "onBeforeHurtEntities",
-                "(Lnet/minecraft/world/level/ServerExplosion;Ljava/util/List;)V",
-                Arg.THIS, Arg.aload(1)),
+                "(Lnet/minecraft/world/level/ServerExplosion;Ljava/util/List;Z)V",
+                Arg.THIS, Arg.aload(1), Arg.field(CLS_SERVER_EXPLOSION, "fire", "Z")),
             Hook.redirectInvoke(
                 "hurtEntities", "()V",
                 InvokeMatch.first(

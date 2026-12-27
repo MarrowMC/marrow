@@ -140,6 +140,15 @@ public final class Mc264PillarOPr4Test {
 
         checkEq(16, HostCoreRuntime.EXT_HOOK_ID_EXPLOSION_DETONATE, "EXT_HOOK_ID_EXPLOSION_DETONATE");
         checkEq(0x3158_454D, HostCoreRuntime.EXPLOSION_DETONATE_MAGIC, "EXPLOSION_DETONATE_MAGIC");
+        checkEq(0, HostCallCodec.EXPLOSION_KEEP, "i1850: EXPLOSION_KEEP");
+        checkEq(1, HostCallCodec.EXPLOSION_DESTROY, "i1850: EXPLOSION_DESTROY");
+        checkEq(2, HostCallCodec.EXPLOSION_DESTROY_WITH_DECAY, "i1850: EXPLOSION_DESTROY_WITH_DECAY");
+        checkEq(3, HostCallCodec.EXPLOSION_TRIGGER, "i1850: EXPLOSION_TRIGGER");
+        checkEq(HostCallCodec.EXPLOSION_KEEP, Mc264ExplosionAnimalOps.blockInteractionCode(null), "i1850: null -> KEEP");
+        checkEq(HostCallCodec.EXPLOSION_KEEP, Mc264ExplosionAnimalOps.blockInteractionCode(net.minecraft.world.level.Explosion.BlockInteraction.KEEP), "i1850: KEEP");
+        checkEq(HostCallCodec.EXPLOSION_DESTROY, Mc264ExplosionAnimalOps.blockInteractionCode(net.minecraft.world.level.Explosion.BlockInteraction.DESTROY), "i1850: DESTROY");
+        checkEq(HostCallCodec.EXPLOSION_DESTROY_WITH_DECAY, Mc264ExplosionAnimalOps.blockInteractionCode(net.minecraft.world.level.Explosion.BlockInteraction.DESTROY_WITH_DECAY), "i1850: DESTROY_WITH_DECAY");
+        checkEq(HostCallCodec.EXPLOSION_TRIGGER, Mc264ExplosionAnimalOps.blockInteractionCode(net.minecraft.world.level.Explosion.BlockInteraction.TRIGGER_BLOCK), "i1850: TRIGGER_BLOCK");
         checkEq(1, PlayerOpsCodec.VANILLA_MENU_CRAFTING, "VANILLA_MENU_CRAFTING");
 
         checkEq(0x494F_504D, McntExtDir.MPOI_MAGIC, "MPOI_MAGIC");

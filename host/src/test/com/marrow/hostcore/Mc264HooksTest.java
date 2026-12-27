@@ -10340,6 +10340,10 @@ public final class Mc264HooksTest {
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATE_BUFFET_BIOME_LIST, true), "server skips CreateBuffetWorldScreen$BiomeList");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATE_BUFFET_BIOME_LIST, false), "client targets CreateBuffetWorldScreen$BiomeList");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SERVER_EXPLOSION, true), "server targets ServerExplosion");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_EXPLOSION, true, false, false).stream()
+            .anyMatch(h -> "onBeforeHurtEntities".equals(h.targetName())
+                && "(Lnet/minecraft/world/level/ServerExplosion;Ljava/util/List;Z)V".equals(h.targetDesc())),
+            "i1850: ServerExplosion.explode passes fire boolean to onBeforeHurtEntities");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_POI_TYPES, true), "server targets PoiTypes");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_GIVE_GIFT_TO_HERO, true), "server targets GiveGiftToHero");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_GIVE_GIFT_TO_HERO, false, false, false),

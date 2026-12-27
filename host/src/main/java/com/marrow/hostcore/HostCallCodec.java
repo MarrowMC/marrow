@@ -110,6 +110,14 @@ public final class HostCallCodec {
     // --- .ExplosionDetonate constants ---
     public static final int EXPLOSION_TARGET_BLOCKS = 0;
     public static final int EXPLOSION_TARGET_ENTITIES = 1;
+    /** {@code MEX1} {@code interaction}: {@code Explosion.BlockInteraction.KEEP}. */
+    public static final int EXPLOSION_KEEP = 0;
+    /** {@code MEX1} {@code interaction}: {@code Explosion.BlockInteraction.DESTROY}. */
+    public static final int EXPLOSION_DESTROY = 1;
+    /** {@code MEX1} {@code interaction}: {@code Explosion.BlockInteraction.DESTROY_WITH_DECAY}. */
+    public static final int EXPLOSION_DESTROY_WITH_DECAY = 2;
+    /** {@code MEX1} {@code interaction}: {@code Explosion.BlockInteraction.TRIGGER_BLOCK}. */
+    public static final int EXPLOSION_TRIGGER = 3;
     public static final int EXPLOSION_MAX_BLOCKS = 4096;
     public static final int EXPLOSION_MAX_ENTITIES = 512;
     public static final int EXPLOSION_TARGETS_PAGE_MAX = 256;
