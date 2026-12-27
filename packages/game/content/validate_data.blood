@@ -1231,24 +1231,36 @@ priv fn vd_is_fluid_block_hash(raw: [u8], view: ContentPackView, h: u64) -> bool
     false
 }
 
+/// Most errors one `validate_data_only_mcnt*` call lists.
+priv const VD_MAX_ERRORS: u64 = 20u64
+
+/// Where `vd_check_core_tables` goes on: after an error, the record behind the one it refused.
+priv struct VdCoreScan {
+    table: u64
+    next: u64
+    kb_maps: Vec<str>
+}
+
+/// Checks the core records from `scan` on and stops at the first bad one.
 priv fn vd_check_core_tables(
     raw: [u8],
     view: ContentPackView,
     owned: [str],
     check_ownership: bool,
     mut expanded: u64,
-) -> Result<u64, str> {
-    let total_recs: u64 = 0u64
-    let kb_maps: Vec<str> = Vec.new<str>()
-    let t: u64 = 0u64
+    mut scan: VdCoreScan,
+) -> Result<(), str> {
+    let t: u64 = scan.table
     while t < TABLE_COUNT {
         let cnt: u64 = view.tab_count[t].to_u64()
         let base: u64 = view.tab_off[t].to_u64()
         let stride: u64 = view.tab_stride[t].to_u64()
         let tname: str = mcnt_table_name(t)
-        let prev_h: u64 = 0u64
-        let i: u64 = 0u64
+        let i: u64 = if t == scan.table { scan.next } else { 0u64 }
+        let prev_h: u64 = if i > 0u64 { wire.get_u64_le(raw, base + (i - 1u64) * stride) } else { 0u64 }
         while i < cnt {
+            scan.table = t
+            scan.next = i + 1u64
             let at: u64 = base + i * stride
             let h: u64 = wire.get_u64_le(raw, at)
             let noff: u32 = wire.get_u32_le(raw, at + 8u64)
@@ -1464,13 +1476,13 @@ priv fn vd_check_core_tables(
                 }
                 let mname: str = vd_kb_mapping_name(id_b)
                 let ki: u64 = 0u64
-                while ki < kb_maps.len() {
-                    if kb_maps[ki] == mname {
+                while ki < scan.kb_maps.len() {
+                    if scan.kb_maps[ki] == mname {
                         return .Err("${label}: keybind translation-key collision on '${mname}'")
                     }
                     ki += 1u64
                 }
-                kb_maps.push(move mname)
+                scan.kb_maps.push(move mname)
             } else if t == TBL_ADVANCEMENT {
                 if raw[at + 49u64] != 0u8 || raw[at + 50u64] != 0u8 || raw[at + 51u64] != 0u8 {
                     return .Err("${label}: non-zero reserved padding")
@@ -1517,10 +1529,102 @@ priv fn vd_check_core_tables(
             }
             i += 1u64
         }
-        total_recs += cnt
         t += 1u64
     }
-    .Ok(total_recs)
+    .Ok(())
+}
+
+/// The printable ID of record `idx` in core table `t`, or `""`.
+priv fn vd_record_name(raw: [u8], view: ContentPackView, t: u64, idx: u64) -> str {
+    if idx >= view.tab_count[t].to_u64() {
+        return ""
+    }
+    let at: u64 = view.tab_off[t].to_u64() + idx * view.tab_stride[t].to_u64()
+    mcnt_sanitize_dup_name(view.read_str(raw, wire.get_u32_le(raw, at + 8u64), wire.get_u32_le(raw, at + 12u64)))
+}
+
+/// Lists the first error of every bad core record, each with the record's ID.
+priv fn vd_collect_core_errors(
+    raw: [u8],
+    view: ContentPackView,
+    owned: [str],
+    check_ownership: bool,
+    mut expanded: u64,
+    mut errs: Vec<str>,
+) {
+    let scan: VdCoreScan = VdCoreScan { table: 0u64, next: 0u64, kb_maps: Vec.new<str>() }
+    while errs.len() < VD_MAX_ERRORS {
+        match vd_check_core_tables(raw, view, owned, check_ownership, mut expanded, mut scan) {
+            .Ok { .. } => return,
+            .Err { error } => {
+                let nm: str = vd_record_name(raw, view, scan.table, scan.next - 1u64)
+                if nm.len() == 0u64 || error.contains("'${nm}'") {
+                    errs.push(move error)
+                } else {
+                    errs.push("${error} ('${nm}')")
+                }
+            },
+        }
+    }
+}
+
+/// Lists every block with an `MSH2` box outside the canonical range, by its first such box.
+priv fn vd_collect_msh2_range_errors(raw: [u8], flags: u32, view: ContentPackView, mut errs: Vec<str>) {
+    if (flags & CONTENT_FLAG_BLOCK_SHAPES_V2) == 0u32 {
+        return
+    }
+    let sl: [u8] = mcnt_msh2_slice(raw)
+    let ec: u64 = msh2_entry_count(sl).to_u64()
+    let pool_off: u64 = MSH2_HEADER_BYTES + ec * MSH2_INDEX_ENTRY_BYTES
+    let told: Option<u32> = .None
+    let i: u64 = 0u64
+    while i < ec && errs.len() < VD_MAX_ERRORS {
+        let rec: u64 = MSH2_HEADER_BYTES + i * MSH2_INDEX_ENTRY_BYTES
+        i += 1u64
+        let blk: u32 = wire.get_u32_le(sl, rec)
+        if told == .Some(blk) {
+            continue
+        }
+        let first: u64 = wire.get_u32_le(sl, rec + 8u64).to_u64()
+        let cnt: u64 = wire.get_u32_le(sl, rec + 12u64).to_u64()
+        let bi: u64 = 0u64
+        while bi < cnt {
+            let b: QuarterBox = mm2_decode_box(sl, pool_off + (first + bi) * MSH2_BOX_BYTES)
+            if !QuarterBox.is_in_range(b) {
+                let nm: str = vd_record_name(raw, view, TBL_BLOCK, blk.to_u64())
+                let sk: u16 = wire.get_u16_le(sl, rec + 4u64)
+                let ch: str = match sl[rec + 6u64] {
+                    MSH2_CH_COLLISION => "collision",
+                    MSH2_CH_RAYCAST => "raycast",
+                    _ => "outline",
+                }
+                errs.push("MSH2 ${ch} shape of block '${nm}', state_key ${sk}, box ${bi}: (${b.min_x}, ${b.min_y}, ${b.min_z})..(${b.max_x}, ${b.max_y}, ${b.max_z}) is outside [${MSH2_MIN_COORD}, ${MSH2_MAX_COORD}] quarter pixels (half a block past each face)")
+                told = .Some(blk)
+                break
+            }
+            bi += 1u64
+        }
+    }
+}
+
+/// One error as it is, several as a list with one to a line.
+priv fn vd_join_errors(errs: Vec<str>) -> str {
+    if errs.len() == 1u64 {
+        return errs[0u64].clone()
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(errs.len() * 96u64)
+    if errs.len() >= VD_MAX_ERRORS {
+        b.push_str("the first ${errs.len()} errors:")
+    } else {
+        b.push_str("${errs.len()} errors:")
+    }
+    let i: u64 = 0u64
+    while i < errs.len() {
+        b.push_str("\n  ")
+        b.push_str(errs[i])
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(b.view_of())
 }
 
 priv fn vd_check_block_state_products(raw: [u8], view: ContentPackView) -> Result<(), str> {
@@ -1625,15 +1729,6 @@ priv fn vd_check_direct_extensions(
                 return .Err("MSH2[${i}]: box count ${cnt} exceeds limit of ${DATA_MCNT_MAX_MSH2_BOXES_PER_ENTRY}")
             }
             i += 1u64
-        }
-        let pool_off: u64 = MSH2_HEADER_BYTES + ec * MSH2_INDEX_ENTRY_BYTES
-        let bi: u64 = 0u64
-        while bi < bc {
-            let qb: QuarterBox = mm2_decode_box(sl, pool_off + bi * MSH2_BOX_BYTES)
-            if !QuarterBox.is_in_range(qb) {
-                return .Err("MSH2 box ${bi}: coordinates outside [-32, 96] quarter-pixel range")
-            }
-            bi += 1u64
         }
         total_recs += ec
     }
@@ -2849,6 +2944,9 @@ pub fn rewrite_mvbl_cfg_keys_for_mod(
 /// always rejected, except empty stubs targeting the 10 standard vanilla item
 /// creative tabs in `TBL_CREATIVE_TAB`). When `require_canonical` is `true`,
 /// also rejects any input whose bytes differ from the canonical re-encoding.
+///
+/// The error lists up to `20` bad core records and out-of-range `MSH2` shapes at once, each with
+/// its ID, one to a line. The remaining checks run when those are clean and stop at their first error.
 pub fn validate_data_only_mcnt(
     raw: [u8],
     owned_namespaces: [str],
@@ -2901,9 +2999,17 @@ pub fn validate_data_only_mcnt_with_deps(
     }
 
     let expanded: u64 = 0u64
-    let total_recs: u64 = match vd_check_core_tables(raw, view, owned_namespaces, check_ownership, mut expanded) {
-        .Ok { value } => value,
-        .Err { error } => return .Err(move error),
+    let errs: Vec<str> = Vec.new<str>()
+    vd_collect_core_errors(raw, view, owned_namespaces, check_ownership, mut expanded, mut errs)
+    vd_collect_msh2_range_errors(raw, flags, view, mut errs)
+    if errs.len() > 0u64 {
+        return .Err(vd_join_errors(errs))
+    }
+    let total_recs: u64 = 0u64
+    let t: u64 = 0u64
+    while t < TABLE_COUNT {
+        total_recs += view.tab_count[t].to_u64()
+        t += 1u64
     }
     match vd_check_direct_extensions(raw, flags, view, owned_namespaces, check_ownership, mut expanded, mut total_recs) {
         .Ok { .. } => (),
