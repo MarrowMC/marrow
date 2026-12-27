@@ -87,6 +87,9 @@ public final class Mc264EntityBasesClient {
                 Registry.register(registry, e.id(), new FrameProvider(fullBright, hideFilled, rot16, showName, frameBlockId));
             }
         }
+        for (Mc264EntityBases.RaiderEntry e : Mc264EntityBases.raiders()) {
+            Mc264MobRenderer.registerProvider(registry, e.id(), e.def());
+        }
     }
 
     private static final class SlimeProvider implements EntityRendererProvider<Mc264EntityBases.MarrowSlimeEntity> {

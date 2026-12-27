@@ -1,0 +1,291 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MRAD` v1: declarative raid-wave participation for custom hostile
+// mod entities (`ContentPackBuilder.set_entity_raider`). Backed by `MarrowRaiderEntity extends Raider`
+// and spawned from `Raid.spawnGroup` with zero reflection (never mutates `Raid.RaiderType` enum).
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MRAD" (0x4441524D)
+//   4..8   count    u32  0..=1024 (RAIDERS_MAX_COUNT)
+//   8..12  stride   u32  16 (STRIDE_RAIDER)
+//   12..16 version  u32  1 (RAIDERS_VERSION)
+//
+// Record layout (16 B, LE, sorted strictly ascending by unsigned `entity_hash`):
+//   0..8   entity_hash  u64      xxh64("ns:path", 0), non-zero, must match own living hostile `TBL_ENTITY`
+//   8..16  raid_waves   [u8; 8]  per-wave counts (each 0..=64, at least one > 0), indexed like
+//                                vanilla `Raid.RaiderType.spawnsPerWaveBeforeBonus` (`isBonus ? numGroups : wave`)
+
+/// Declarative raid-wave spawn counts for a custom hostile mod entity stored in `MEXT`/`MRAD` v1 (`16` bytes).
+@derive(Copy, Eq)
+pub struct RaiderDef {
+    /// Target entity `xxh64("ns:path", 0)` lookup key in this pack's `TBL_ENTITY`.
+    pub entity_hash: u64
+    /// Spawn counts per wave (`0..=64` each, at least one `> 0`), matching vanilla `Raid.RaiderType.spawnsPerWaveBeforeBonus` (`raid_waves[is_bonus ? num_groups : wave]`, where `wave` is 1-based `1..=7` and index `0` is unused by vanilla).
+    pub raid_waves: [u8; 8]
+}
+
+@derive(Copy)
+priv struct RaiderEntry {
+    pub seq: u64
+    pub def: RaiderDef
+}
+
+/// Returns `true` when every entry of `raid_waves` is in `0..=RAIDER_MAX_PER_WAVE` (`64`) and at least one is `> 0`.
+@budget(max_heap_allocs: 0)
+pub fn raider_waves_valid(raid_waves: [u8; 8]) -> bool {
+    let any: bool = false
+    let i: u64 = 0u64
+    while i < RAIDER_WAVE_COUNT {
+        let c: u8 = raid_waves[i]
+        if c > RAIDER_MAX_PER_WAVE {
+            return false
+        }
+        if c > 0u8 {
+            any = true
+        }
+        i += 1u64
+    }
+    any
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mrad_entity_is_hostile_mob(flags: u32, spawn_group: u8) -> bool {
+    (flags & ENT_NON_LIVING) == 0u32
+        && ((flags & ENT_HOSTILE) != 0u32 || spawn_group == SPAWN_MONSTER)
+}
+
+priv fn upsert_raider_entry(
+    mut b: ContentPackBuilder,
+    entity_hash: u64,
+    raid_waves: [u8; 8],
+    keep_first: bool,
+) -> bool {
+    if entity_hash == 0u64 || !raider_waves_valid(raid_waves) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < b.raiders.len() {
+        if b.raiders[i].def.entity_hash == entity_hash {
+            if !keep_first {
+                b.raiders[i].def.raid_waves = raid_waves
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if b.raiders.len() >= RAIDERS_MAX_COUNT {
+        return false
+    }
+    let seq: u64 = b.raiders.len()
+    b.raiders.push(RaiderEntry {
+        seq: seq
+        def: RaiderDef { entity_hash: entity_hash, raid_waves: raid_waves }
+    })
+    true
+}
+
+/// Registers a living hostile mod entity (`ns:path`, already added to `b` via `add_entity`) to be
+/// backed by a vanilla `Raider` subclass (`MarrowRaiderEntity`) and spawned during village raids.
+///
+/// `raid_waves` has 8 entries (`0..=64` each, at least one `> 0`), indexed identically to vanilla
+/// `Raid.RaiderType.spawnsPerWaveBeforeBonus` (`is_bonus ? num_groups : wave`, where `wave` is
+/// 1-based `1..=7`, `num_groups` is `3`/`5`/`7` on Easy/Normal/Hard, and index `0` is unused by
+/// vanilla). Stored in the optional `MEXT`/`MRAD` v1 sub-table (up to `RAIDERS_MAX_COUNT` = `1024`
+/// entities per pack). Calling again for the same entity replaces the prior `raid_waves`.
+///
+/// Returns `false` and leaves `b` unchanged if `ns`/`path` is invalid, the entity is not in `b`,
+/// the entity has `ENT_NON_LIVING`, the entity is neither `ENT_HOSTILE` nor `SPAWN_MONSTER`,
+/// `raid_waves` is invalid, or the `1024`-entry cap is full.
+pub fn ContentPackBuilder.set_entity_raider(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    raid_waves: [u8; 8],
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path) {
+        return false
+    }
+    if !raider_waves_valid(raid_waves) {
+        return false
+    }
+    let .Some(seq) = find_latest_entity_seq(b, ns, path) else { return false }
+    if seq >= b.entities.len() {
+        return false
+    }
+    let ed: EntityDef = b.entities[seq].def
+    if !mrad_entity_is_hostile_mob(ed.flags, ed.spawn_group) {
+        return false
+    }
+    upsert_raider_entry(mut b, id_hash(ns, path), raid_waves, false)
+}
+
+priv fn append_mrad_subtable(
+    mut b: ContentPackBuilder,
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.raiders.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > RAIDERS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: RaiderDef = b.raiders[i].def
+        if d.entity_hash == 0u64 || !raider_waves_valid(d.raid_waves) {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.raiders.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: RaiderEntry, c: RaiderEntry| -> Ordering {
+            if a.def.entity_hash < c.def.entity_hash { .Less }
+            else if a.def.entity_hash > c.def.entity_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        if b.raiders[i - 1u64].def.entity_hash >= b.raiders[i].def.entity_hash {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(RAIDERS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_RAIDER)
+    out.push_u32_le(RAIDERS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: RaiderDef = b.raiders[i].def
+        out.push_u64_le(d.entity_hash)
+        let w: u64 = 0u64
+        while w < RAIDER_WAVE_COUNT {
+            out.push_byte(d.raid_waves[w])
+            w += 1u64
+        }
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: RAIDERS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: RAIDERS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mrad_at(raw: [u8], at: u64) -> RaiderDef {
+    let waves: [u8; 8] = [
+        raw[at + 8u64], raw[at + 9u64], raw[at + 10u64], raw[at + 11u64],
+        raw[at + 12u64], raw[at + 13u64], raw[at + 14u64], raw[at + 15u64],
+    ]
+    RaiderDef {
+        entity_hash: wire.get_u64_le(raw, at)
+        raid_waves: waves
+    }
+}
+
+priv fn validate_mext_raiders_body(raw: [u8], spans: MextSpans) -> Result<(), ContentError> {
+    if !spans.has_mrad {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mrad.count {
+        let d: RaiderDef = read_mrad_at(raw, spans.mrad.off + i * spans.mrad.stride)
+        if d.entity_hash == 0u64 || (i > 0u64 && d.entity_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if !raider_waves_valid(d.raid_waves) {
+            return .Err(.MalformedPacket)
+        }
+        prev_h = d.entity_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_raiders_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.raiders_count()
+    let i: u32 = 0u32
+    while i < n {
+        let .Some(d) = view.raider_at(raw, i) else {
+            return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+        }
+        if strict {
+            let j: u64 = 0u64
+            while j < b.raiders.len() {
+                if b.raiders[j].def.entity_hash == d.entity_hash {
+                    return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TBL_ENTITY.to_u32(), id_hash: d.entity_hash })
+                }
+                j += 1u64
+            }
+        }
+        if !upsert_raider_entry(mut b, d.entity_hash, d.raid_waves, true) {
+            return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of `RaiderDef` records in this view's `MEXT`/`MRAD` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.raiders_count(v: ContentPackView) -> u32 {
+    v.raiders.count.to_u32()
+}
+
+/// Returns the `RaiderDef` at sorted index `idx` from this view's `MEXT`/`MRAD` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.raider_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<RaiderDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.raiders.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mrad_at(raw, v.raiders.off + i * v.raiders.stride))
+}
+
+/// Looks up the `RaiderDef` for `entity_hash` in this view's sorted `MEXT`/`MRAD` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.find_raider(v: ContentPackView, raw: [u8], entity_hash: u64) -> Option<RaiderDef> {
+    if v.raiders.count == 0u64 || raw.len() < v.total_bytes || entity_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.raiders.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = v.raiders.off + mid * v.raiders.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h == entity_hash {
+            return .Some(read_mrad_at(raw, at))
+        }
+        if h < entity_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}

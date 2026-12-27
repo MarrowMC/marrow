@@ -236,6 +236,14 @@ public final class McntExtDir {
     public static final int TOOL_CHANGES_MAX_ID_BYTES = 256;
     public static final int TOOL_CHANGE_AXE = 0;
     public static final int TOOL_CHANGE_SHOVEL = 1;
+
+    /** Little-endian {@code "MRAD"} magic word ({@code 0x4441524D}) for declarative raid-wave entity participation. */
+    public static final int MRAD_MAGIC = 0x4441_524D;
+    public static final int MRAD_VERSION = 1;
+    public static final int STRIDE_RAIDER = 16;
+    public static final int RAIDERS_MAX_COUNT = 1_024;
+    public static final int RAIDER_WAVE_COUNT = 8;
+    public static final int RAIDER_MAX_PER_WAVE = 64;
     public static final int TOOL_CHANGE_HOE = 2;
     public static final int TOOL_CHANGE_MAX = 2;
     public static final int STRIDE_BLOCK_TINT = 16;
@@ -720,7 +728,8 @@ public final class McntExtDir {
         BeaconEffectDef[] beaconEffects,
         BlockModelDef[] blockModels,
         StackClickDef[] stackClicks,
-        ToolChangeDef[] toolChanges
+        ToolChangeDef[] toolChanges,
+        RaiderDef[] raiders
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -730,7 +739,34 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0]);
+    }
+
+    /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
+    public record RaiderDef(long entityHash, byte[] raidWaves) {
+        public RaiderDef {
+            if (raidWaves == null || raidWaves.length != RAIDER_WAVE_COUNT) {
+                throw new IllegalArgumentException("MRAD raidWaves must have length " + RAIDER_WAVE_COUNT);
+            }
+            raidWaves = raidWaves.clone();
+        }
+
+        @Override
+        public byte[] raidWaves() {
+            return raidWaves.clone();
+        }
+
+        /**
+         * Returns the spawn count for {@code wave} (1-based), matching vanilla
+         * {@code Raid.getDefaultNumSpawns}: {@code raidWaves[isBonus ? numGroups : wave]}.
+         */
+        public int countForWave(int wave, boolean isBonus, int numGroups) {
+            int idx = isBonus ? numGroups : wave;
+            if (idx < 0 || idx >= RAIDER_WAVE_COUNT) {
+                return 0;
+            }
+            return raidWaves[idx] & 0xFF;
+        }
     }
 
     private record Range(long start, long end) {}
@@ -928,10 +964,12 @@ public final class McntExtDir {
         ToolChangeDef[] toolChanges = mbtc != null
             ? parseToolChanges(mcnt, mbtc, (int) poolOff, (int) poolLen)
             : new ToolChangeDef[0];
+        DirEntry mrad = entries.get(Integer.valueOf(MRAD_MAGIC));
+        RaiderDef[] raiders = mrad != null ? parseRaiders(mcnt, mrad) : new RaiderDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -940,7 +978,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -997,6 +1035,42 @@ public final class McntExtDir {
             out[i] = new PoiTypeDef(h, readUtf8(mcnt, poolOff, poolLen, nOff, nLen),
                 readUtf8(mcnt, poolOff, poolLen, bOff, bLen), tickets, range);
             prev = h;
+        }
+        return out;
+    }
+
+    private static RaiderDef[] parseRaiders(byte[] mcnt, DirEntry e) {
+        if (e.version() != MRAD_VERSION) {
+            throw new IllegalArgumentException("unsupported MRAD version: " + e.version());
+        }
+        int cnt = validateFixedHeader(mcnt, e, MRAD_MAGIC, STRIDE_RAIDER, MRAD_VERSION, RAIDERS_MAX_COUNT, "MRAD");
+        RaiderDef[] out = new RaiderDef[cnt];
+        long prev = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_RAIDER;
+            long eh = le64(mcnt, at);
+            if (eh == 0L) {
+                throw new IllegalArgumentException("MRAD zero entity_hash at " + i);
+            }
+            if (i > 0 && Long.compareUnsigned(eh, prev) <= 0) {
+                throw new IllegalArgumentException("MRAD entity_hash unsorted or duplicate at " + i);
+            }
+            byte[] waves = new byte[RAIDER_WAVE_COUNT];
+            boolean any = false;
+            for (int w = 0; w < RAIDER_WAVE_COUNT; w++) {
+                int c = mcnt[at + 8 + w] & 0xFF;
+                if (c > RAIDER_MAX_PER_WAVE) {
+                    throw new IllegalArgumentException("MRAD wave count " + c + " exceeds " + RAIDER_MAX_PER_WAVE + " at " + i);
+                }
+                if (c > 0) any = true;
+                waves[w] = (byte) c;
+            }
+            if (!any) {
+                throw new IllegalArgumentException("MRAD all-zero raid_waves at " + i);
+            }
+            out[i] = new RaiderDef(eh, waves);
+            prev = eh;
         }
         return out;
     }

@@ -39,7 +39,13 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.SpawnGroupData;
+import net.minecraft.SharedConstants;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.raid.Raid;
+import net.minecraft.world.entity.raid.Raider;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.monster.Monster;
@@ -72,6 +78,7 @@ public final class Mc264EntityBases {
     record SlimeEntry(int defId, long typeHash, Identifier id, EntityType<MarrowSlimeEntity> type, EntityBase base, McntExtDir.EntityExtDef extra) {}
     record StandEntry(int defId, long typeHash, Identifier id, EntityType<MarrowArmorStandEntity> type, EntityBase base, McntExtDir.EntityExtDef extra) {}
     record FrameEntry(int defId, long typeHash, Identifier id, EntityType<MarrowItemFrameEntity> type, EntityBase base, McntExtDir.EntityExtDef extra) {}
+    record RaiderEntry(int defId, long typeHash, Identifier id, EntityType<MarrowRaiderEntity> type, McntDefs.EntityDef def, McntExtDir.RaiderDef raider) {}
 
     private static final CopyOnWriteArrayList<SlimeEntry> SLIMES = new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArrayList<StandEntry> STANDS = new CopyOnWriteArrayList<>();
@@ -80,7 +87,10 @@ public final class Mc264EntityBases {
     private static final ConcurrentHashMap<EntityType<?>, Integer> ATTR_KINDS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<EntityType<?>, AttributeSupplier> ATTRS = new ConcurrentHashMap<>();
     private static final ThreadLocal<Boolean> ALLOW_PLAYER_VEHICLE = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static final CopyOnWriteArrayList<RaiderEntry> RAIDERS = new CopyOnWriteArrayList<>();
+    private static final ConcurrentHashMap<EntityType<?>, McntDefs.EntityDef> RAIDER_DEFS = new ConcurrentHashMap<>();
     private static volatile boolean hasAny;
+    private static volatile boolean hasAnyRaider;
 
     private Mc264EntityBases() {}
 
@@ -88,6 +98,8 @@ public final class Mc264EntityBases {
     static List<SlimeEntry> slimes() { return SLIMES.isEmpty() ? List.of() : new ArrayList<>(SLIMES); }
     static List<StandEntry> stands() { return STANDS.isEmpty() ? List.of() : new ArrayList<>(STANDS); }
     static List<FrameEntry> frames() { return FRAMES.isEmpty() ? List.of() : new ArrayList<>(FRAMES); }
+    static List<RaiderEntry> raiders() { return RAIDERS.isEmpty() ? List.of() : new ArrayList<>(RAIDERS); }
+    static boolean hasAnyRaider() { return hasAnyRaider; }
 
     static void reset() {
         SLIMES.clear();
@@ -96,6 +108,9 @@ public final class Mc264EntityBases {
         BY_DEF_ID.clear();
         ATTR_KINDS.clear();
         ATTRS.clear();
+        RAIDERS.clear();
+        RAIDER_DEFS.clear();
+        hasAnyRaider = false;
         hasAny = false;
     }
 
@@ -104,6 +119,17 @@ public final class Mc264EntityBases {
         if (!hasAny || type == null) return null;
         AttributeSupplier cached = ATTRS.get(type);
         if (cached != null) return cached;
+        McntDefs.EntityDef rdef = RAIDER_DEFS.get(type);
+        if (rdef != null) {
+            AttributeSupplier.Builder rb = Monster.createMonsterAttributes();
+            if (Float.isFinite(rdef.maxHp) && rdef.maxHp > 0.0f) rb.add(Attributes.MAX_HEALTH, rdef.maxHp);
+            if (Float.isFinite(rdef.moveSpeed) && rdef.moveSpeed > 0.0f) rb.add(Attributes.MOVEMENT_SPEED, rdef.moveSpeed);
+            if (Float.isFinite(rdef.attackDmg) && rdef.attackDmg > 0.0f) rb.add(Attributes.ATTACK_DAMAGE, rdef.attackDmg);
+            if (Float.isFinite(rdef.armor) && rdef.armor > 0.0f) rb.add(Attributes.ARMOR, rdef.armor);
+            AttributeSupplier rBuilt = rb.build();
+            AttributeSupplier prev = ATTRS.putIfAbsent(type, rBuilt);
+            return prev != null ? prev : rBuilt;
+        }
         Integer kind = ATTR_KINDS.get(type);
         if (kind == null) return null;
         AttributeSupplier built = switch (kind.intValue()) {
@@ -118,7 +144,7 @@ public final class Mc264EntityBases {
     }
 
     static boolean hasAttributes(EntityType<?> type) {
-        return hasAny && type != null && ATTR_KINDS.containsKey(type);
+        return hasAny && type != null && (ATTR_KINDS.containsKey(type) || RAIDER_DEFS.containsKey(type));
     }
 
     /** Returns {@code true} while {@link #mountEntity} is executing a {@code SYNC_ENTITY_MOUNT} onto a {@link ServerPlayer}. */
@@ -215,6 +241,269 @@ public final class Mc264EntityBases {
             FRAMES.add(new FrameEntry(defId, typeHash, parsed, type, base, ex));
             BY_DEF_ID.put(Integer.valueOf(defId), type);
             hasAny = true;
+        }
+    }
+
+    /** Registers a custom hostile mod entity carrying an {@code MEXT}/{@code MRAD} record as a {@link MarrowRaiderEntity}. */
+    static EntityType<MarrowRaiderEntity> registerRaider(
+        McntDefs.EntityDef ed, Identifier parsed, McntExtDir.RaiderDef raiderDef
+    ) {
+        if (ed == null || parsed == null || raiderDef == null) return null;
+        float width = Float.isFinite(ed.width) && ed.width > 0.0f ? ed.width : 0.6f;
+        float height = Float.isFinite(ed.height) && ed.height > 0.0f ? ed.height : 1.95f;
+        int defId = ed.defId;
+        int flags = ed.flags;
+        boolean saveable = (flags & McntDefs.ENT_SAVEABLE) != 0;
+        EntityType.Builder<MarrowRaiderEntity> builder = EntityType.Builder.<MarrowRaiderEntity>of(
+            (t, lvl) -> new MarrowRaiderEntity(t, lvl, defId, 0L, flags), MobCategory.MONSTER
+        ).sized(width, height);
+        if (Float.isFinite(ed.eyeHeight) && ed.eyeHeight > 0.0f) builder.eyeHeight(ed.eyeHeight);
+        if (ed.trackingRange > 0) builder.clientTrackingRange(ed.trackingRange);
+        if (ed.updateInterval > 0) builder.updateInterval(ed.updateInterval);
+        if ((flags & McntDefs.ENT_FIRE_IMMUNE) != 0) builder.fireImmune();
+        if ((flags & McntDefs.ENT_SUMMONABLE) == 0) builder.noSummon();
+        if (!saveable) builder.noSave();
+        ResourceKey<EntityType<?>> key = ResourceKey.create(Registries.ENTITY_TYPE, parsed);
+        EntityType<MarrowRaiderEntity> built;
+        boolean prevCheckDfu = SharedConstants.CHECK_DATA_FIXER_SCHEMA;
+        SharedConstants.CHECK_DATA_FIXER_SCHEMA = false;
+        try {
+            built = builder.build(key);
+        } finally {
+            SharedConstants.CHECK_DATA_FIXER_SCHEMA = prevCheckDfu;
+        }
+        EntityType<MarrowRaiderEntity> type = Registry.register(BuiltInRegistries.ENTITY_TYPE, key, built);
+        long hash = Mc264RegistrySwap.effectiveHash(ed.idHash, ed.id);
+        BY_DEF_ID.put(Integer.valueOf(defId), type);
+        RAIDER_DEFS.put(type, ed);
+        RAIDERS.add(new RaiderEntry(defId, hash, parsed, type, ed, raiderDef));
+        hasAny = true;
+        hasAnyRaider = true;
+        return type;
+    }
+
+    /**
+     * {@code beforeInvoke} on {@code Raid.updateBossbar()} inside {@code Raid.spawnGroup}.
+     * Spawns registered {@code MEXT}/{@code MRAD} mod raiders for the current wave and joins them
+     * via {@link Raid#joinRaid} so the boss bar, wave completion, captain assignment, and victory
+     * celebration track them natively. Single-volatile-read, zero-allocation fast path when inactive.
+     */
+    public static void onRaidSpawnGroup(
+        Raid raid,
+        ServerLevel level,
+        BlockPos pos,
+        int wave,
+        boolean isBonus,
+        int numGroups,
+        boolean hasLeader
+    ) {
+        if (!hasAnyRaider || raid == null || level == null || pos == null) {
+            return;
+        }
+        boolean leaderAssigned = hasLeader;
+        for (RaiderEntry e : RAIDERS) {
+            int count = e.raider().countForWave(wave, isBonus, numGroups);
+            for (int i = 0; i < count; i++) {
+                MarrowRaiderEntity raider = e.type().create(level, EntitySpawnReason.EVENT);
+                if (raider == null) {
+                    break;
+                }
+                if (!leaderAssigned && raider.canBeLeader()) {
+                    raider.setPatrolLeader(true);
+                    raid.setLeader(wave, raider);
+                    leaderAssigned = true;
+                }
+                raid.joinRaid(level, wave, raider, pos, false);
+            }
+        }
+    }
+
+    /**
+     * Typed Minecraft {@code 26.4.1} {@link Raider} backing a Marrow-registered hostile entity with
+     * an {@code MEXT}/{@code MRAD} raid-wave record. Preserves {@link Raider}'s native raid goals
+     * and celebration alongside Marrow's {@code .EntityEvent}, {@code .EntityInteract},
+     * {@code ENT_*} flags, and {@code marrow_def_id} / {@code marrow_transient_id} persistence.
+     */
+    public static final class MarrowRaiderEntity extends Raider {
+        private static final String KEY_DEF_ID = "marrow_def_id";
+        private static final String KEY_TRANSIENT_ID = "marrow_transient_id";
+
+        private int marrowDefId;
+        private long marrowTransientId;
+        private final boolean saveable;
+        private final boolean pushable;
+        private final boolean persistent;
+        private final boolean silentDefaultSounds;
+        private final boolean noDrown;
+        private final boolean noFluidPush;
+        private volatile boolean pendingLoadEvent;
+        private boolean loadEventFired;
+        private boolean deathEventFired;
+        private boolean removedEventFired;
+
+        @SuppressWarnings("this-escape")
+        public MarrowRaiderEntity(
+            EntityType<? extends Raider> type, Level level, int defId, long transientId, int flags
+        ) {
+            super(type, level);
+            this.marrowDefId = defId;
+            this.marrowTransientId = transientId;
+            this.saveable = (flags & McntDefs.ENT_SAVEABLE) != 0 && type != null && type.canSerialize();
+            this.pushable = (flags & McntDefs.ENT_PUSHABLE) != 0;
+            this.persistent = (flags & McntDefs.ENT_PERSISTENT) != 0;
+            this.silentDefaultSounds = (flags & McntDefs.ENT_SILENT_DEFAULT_SOUNDS) != 0;
+            this.noDrown = (flags & McntDefs.ENT_NO_DROWN) != 0;
+            this.noFluidPush = (flags & McntDefs.ENT_NO_FLUID_PUSH) != 0;
+            if ((flags & McntDefs.ENT_NO_GRAVITY) != 0) {
+                this.setNoGravity(true);
+            }
+        }
+
+        public int marrowDefId() { return marrowDefId; }
+        public long marrowTransientId() { return marrowTransientId; }
+
+        void markLoadedFromSave() {
+            if (!this.loadEventFired) {
+                this.pendingLoadEvent = true;
+            }
+        }
+
+        boolean consumePendingLoadEvent() {
+            if (!this.pendingLoadEvent || this.loadEventFired) {
+                return false;
+            }
+            this.pendingLoadEvent = false;
+            this.loadEventFired = true;
+            return true;
+        }
+
+        @Override
+        public void applyRaidBuffs(ServerLevel level, int wave, boolean raidEvent) {
+            // Default no-op; mods may equip or buff raiders via WorldWrite / .EntityEvent.
+        }
+
+        @Override
+        public SoundEvent getCelebrateSound() {
+            return SoundEvents.PILLAGER_CELEBRATE;
+        }
+
+        @Override
+        public boolean isPushable() {
+            return pushable && super.isPushable();
+        }
+
+        @Override
+        public boolean removeWhenFarAway(double distanceToClosestPlayer) {
+            return !persistent && super.removeWhenFarAway(distanceToClosestPlayer);
+        }
+
+        @Override
+        protected SoundEvent getHurtSound(DamageSource source) {
+            return silentDefaultSounds ? null : super.getHurtSound(source);
+        }
+
+        @Override
+        protected SoundEvent getDeathSound() {
+            return silentDefaultSounds ? null : super.getDeathSound();
+        }
+
+        @Override
+        public boolean canBreatheUnderwater() {
+            return noDrown || super.canBreatheUnderwater();
+        }
+
+        @Override
+        public boolean isPushedByFluid() {
+            return !noFluidPush && super.isPushedByFluid();
+        }
+
+        @Override
+        public boolean hurtServer(ServerLevel level, DamageSource source, float amount) {
+            HostCoreRuntime hitRt = Mc264Adapter.beginMarrowEntityHurt();
+            if (hitRt == null) {
+                return super.hurtServer(level, source, amount);
+            }
+            try {
+                float filtered = Mc264Adapter.onMarrowEntityHurt(this, this.marrowDefId, level, source, amount);
+                if (filtered < 0.0f) {
+                    return false;
+                }
+                return super.hurtServer(level, source, filtered);
+            } finally {
+                Mc264Adapter.endMarrowEntityHurt(hitRt, source);
+            }
+        }
+
+        @Override
+        public void die(DamageSource source) {
+            boolean shouldFire = !this.deathEventFired && !this.isRemoved() && !this.dead
+                && this.level() instanceof ServerLevel;
+            if (shouldFire) {
+                this.deathEventFired = true;
+            }
+            super.die(source);
+            if (shouldFire && this.level() instanceof ServerLevel serverLevel) {
+                Mc264Adapter.onMarrowEntityDeath(this, this.marrowDefId, serverLevel, source);
+            }
+        }
+
+        @Override
+        public void onRemoval(RemovalReason reason) {
+            super.onRemoval(reason);
+            this.pendingLoadEvent = false;
+            RemovalReason effective = this.getRemovalReason();
+            if (effective == null) effective = reason;
+            if (!this.removedEventFired && effective != null && effective.shouldDestroy()
+                && this.level() instanceof ServerLevel serverLevel) {
+                this.removedEventFired = true;
+                Mc264Adapter.onMarrowEntityRemoved(this, this.marrowDefId, this.marrowTransientId, serverLevel);
+            }
+        }
+
+        @Override
+        protected InteractionResult mobInteract(Player player, InteractionHand hand) {
+            if (this.level().isClientSide() || player == null) {
+                return super.mobInteract(player, hand);
+            }
+            Mc264Adapter adapter = Mc264Adapter.activeAdapter();
+            if (adapter == null) {
+                return super.mobInteract(player, hand);
+            }
+            HostCoreRuntime runtime = adapter.hostRuntime();
+            long gameTime = this.level().getGameTime();
+            if (hand == InteractionHand.OFF_HAND && runtime.consumeSuppressedOffhandUseOn(player.getId(), gameTime)) {
+                return InteractionResult.CONSUME;
+            }
+            if (Mc264Adapter.onEntityInteract(this, this.marrowDefId, player, hand)) {
+                return Mc264EntityInspect.recordHandledEntityInteract(runtime, player, hand, gameTime);
+            }
+            return super.mobInteract(player, hand);
+        }
+
+        @Override
+        public boolean saveAsPassenger(ValueOutput out) {
+            return saveable && super.saveAsPassenger(out);
+        }
+
+        @Override
+        public boolean save(ValueOutput out) {
+            return saveable && super.save(out);
+        }
+
+        @Override
+        protected void addAdditionalSaveData(ValueOutput out) {
+            super.addAdditionalSaveData(out);
+            out.putInt(KEY_DEF_ID, marrowDefId);
+            if (marrowTransientId != 0L) {
+                out.putLong(KEY_TRANSIENT_ID, marrowTransientId);
+            }
+        }
+
+        @Override
+        protected void readAdditionalSaveData(ValueInput in) {
+            super.readAdditionalSaveData(in);
+            this.marrowDefId = in.getIntOr(KEY_DEF_ID, this.marrowDefId);
+            this.marrowTransientId = in.getLongOr(KEY_TRANSIENT_ID, 0L);
         }
     }
 

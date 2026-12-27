@@ -1449,6 +1449,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         attributes.reset();
         Mc264BlockExtras.reset();
         Mc264BlockLifecycle.clearPathDoors();
+        Mc264EntityBases.reset();
         Mc264VanillaBlockLight.reset();
         Mc264BeaconEffects.reset();
         Mc264StackClicks.reset();
@@ -8241,7 +8242,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264BlockExtras.markPlainEntityRegistered();
                 nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
             } else {
-                registerEntityDef(ed, parsed);
+                com.marrow.hostcore.McntExtDir.RaiderDef rd = runtime != null
+                    ? runtime.raiderDef(Mc264RegistrySwap.effectiveHash(ed.idHash, ed.id))
+                    : null;
+                if (rd != null) {
+                    Mc264EntityBases.registerRaider(ed, parsed, rd);
+                    nextEntityDefId = Math.max(nextEntityDefId, ed.defId + 1);
+                } else {
+                    registerEntityDef(ed, parsed);
+                }
             }
             registered++;
         }
@@ -15898,6 +15907,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     /** Dispatches a cancellable server-side player interaction on a {@link MarrowEntity}. */
     public static boolean onEntityInteract(MarrowEntity target, Player player, InteractionHand hand) {
+        return target != null && onEntityInteract(target, target.marrowDefId(), player, hand);
+    }
+
+    static boolean onEntityInteract(Entity target, int defId, Player player, InteractionHand hand) {
         Mc264Adapter ad = active;
         if (ad == null || target == null || player == null || target.level().isClientSide()) {
             return false;
@@ -15922,7 +15935,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             useHand.ordinal(),
             player.isShiftKeyDown(),
             heldHash,
-            target.marrowDefId()
+            defId
         );
     }
 
@@ -15932,11 +15945,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
      * so {@code ENTITY_EVENT_LOADED} fires once after tracking begins.
      */
     public static Entity onEntityTypeCreate(Entity created, EntitySpawnRequest request) {
-        if (created instanceof MarrowEntity me
-            && request != null
-            && request.reason() == EntitySpawnReason.LOAD
-            && !me.level().isClientSide()) {
-            me.markLoadedFromSave();
+        if (request != null && request.reason() == EntitySpawnReason.LOAD && created != null && !created.level().isClientSide()) {
+            if (created instanceof MarrowEntity me) {
+                me.markLoadedFromSave();
+            } else if (created instanceof Mc264EntityBases.MarrowRaiderEntity mr) {
+                mr.markLoadedFromSave();
+            }
         }
         return created;
     }
@@ -15948,10 +15962,17 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
      * published into the native entity mirror so handlers can read and write it by ID.
      */
     public static void onServerEntityTrackingStart(Entity entity) {
-        if (!(entity instanceof MarrowEntity me) || !(me.level() instanceof ServerLevel level)) {
+        if (entity == null || !(entity.level() instanceof ServerLevel level)) {
             return;
         }
-        if (!me.consumePendingLoadEvent()) {
+        final int defId;
+        if (entity instanceof MarrowEntity me) {
+            if (!me.consumePendingLoadEvent()) return;
+            defId = me.marrowDefId();
+        } else if (entity instanceof Mc264EntityBases.MarrowRaiderEntity mr) {
+            if (!mr.consumePendingLoadEvent()) return;
+            defId = mr.marrowDefId();
+        } else {
             return;
         }
         Mc264Adapter ad = active;
@@ -15959,13 +15980,13 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         if (ad.runtime.isEntityMirrorActive()) {
-            ad.streamSingleEntity(me);
+            ad.streamSingleEntity(entity);
         }
-        BlockPos pos = me.blockPosition();
+        BlockPos pos = entity.blockPosition();
         ad.runtime.dispatchEntityEvent(
             HostCoreRuntime.ENTITY_EVENT_LOADED,
-            liveEntityId(me.getId()),
-            me.marrowDefId(),
+            liveEntityId(entity.getId()),
+            defId,
             dimensionId(level),
             WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ()),
             0L,
@@ -16001,6 +16022,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
      * (including {@code 0.0f}, which still passes through vanilla hit and knockback).
      */
     static float onMarrowEntityHurt(MarrowEntity target, ServerLevel level, DamageSource source, float amount) {
+        return onMarrowEntityHurt(target, target != null ? target.marrowDefId() : 0, level, source, amount);
+    }
+
+    static float onMarrowEntityHurt(LivingEntity target, int defId, ServerLevel level, DamageSource source, float amount) {
         float safeAmount = Float.isFinite(amount) && amount > 0.0f ? amount : 0.0f;
         Mc264Adapter ad = active;
         if (ad == null || target == null || level == null) {
@@ -16014,7 +16039,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return ad.runtime.dispatchEntityEvent(
             HostCoreRuntime.ENTITY_EVENT_HURT,
             liveEntityId(target.getId()),
-            target.marrowDefId(),
+            defId,
             dimensionId(level),
             WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ()),
             attackerId,
@@ -16027,6 +16052,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     /** Dispatches {@code ENTITY_EVENT_DEATH} once from {@link MarrowEntity#die}. */
     static void onMarrowEntityDeath(MarrowEntity target, ServerLevel level, DamageSource source) {
+        if (target != null) onMarrowEntityDeath(target, target.marrowDefId(), level, source);
+    }
+
+    static void onMarrowEntityDeath(LivingEntity target, int defId, ServerLevel level, DamageSource source) {
         Mc264Adapter ad = active;
         if (ad == null || target == null || level == null || !ad.runtime.hasActiveExtHooks()) {
             return;
@@ -16039,7 +16068,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.runtime.dispatchEntityEvent(
             HostCoreRuntime.ENTITY_EVENT_DEATH,
             liveEntityId(target.getId()),
-            target.marrowDefId(),
+            defId,
             dimensionId(level),
             WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ()),
             attackerId,
@@ -16052,11 +16081,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     /** Dispatches {@code ENTITY_EVENT_REMOVED} once for permanent {@link MarrowEntity} removal. */
     static void onMarrowEntityRemoved(MarrowEntity target, ServerLevel level) {
+        if (target != null) onMarrowEntityRemoved(target, target.marrowDefId(), target.marrowTransientId(), level);
+    }
+
+    static void onMarrowEntityRemoved(Entity target, int defId, long tid, ServerLevel level) {
         Mc264Adapter ad = active;
         if (ad == null || target == null || level == null) {
             return;
         }
-        long tid = target.marrowTransientId();
         if (tid != 0L) {
             ad.transientAliases.unbindIfMatches(tid, target.getId());
         }
@@ -16067,7 +16099,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.runtime.dispatchEntityEvent(
             HostCoreRuntime.ENTITY_EVENT_REMOVED,
             liveEntityId(target.getId()),
-            target.marrowDefId(),
+            defId,
             dimensionId(level),
             WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ()),
             0L,

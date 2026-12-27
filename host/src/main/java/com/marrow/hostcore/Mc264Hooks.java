@@ -128,6 +128,7 @@ public final class Mc264Hooks {
     public static final String ENTITY_TRAITS = "com/marrow/mc264/Mc264EntityTraits";
     public static final String ENTITY_TRAITS_CLIENT = "com/marrow/mc264/Mc264EntityTraitsClient";
     public static final String ENTITY_CONTROL = "com/marrow/mc264/Mc264EntityControl";
+    public static final String ENTITY_BASES = "com/marrow/mc264/Mc264EntityBases";
     public static final String INDUSTRY_OPS = "com/marrow/mc264/Mc264IndustryOps";
     public static final String PROJECTILES = "com/marrow/mc264/Mc264Projectiles";
     public static final String CUSTOM_BREWING = "com/marrow/mc264/MarrowCustomBrewingRecipe";
@@ -251,6 +252,7 @@ public final class Mc264Hooks {
     public static final String CLS_WALK_NODE_EVALUATOR = "net/minecraft/world/level/pathfinder/WalkNodeEvaluator";
     public static final String CLS_DOOR_INTERACT_GOAL = "net/minecraft/world/entity/ai/goal/DoorInteractGoal";
     public static final String CLS_INTERACT_WITH_DOOR = "net/minecraft/world/entity/ai/behavior/InteractWithDoor";
+    public static final String CLS_RAID = "net/minecraft/world/entity/raid/Raid";
     public static final String CLS_TRAP_DOOR_BLOCK = "net/minecraft/world/level/block/TrapDoorBlock";
     public static final String CLS_FENCE_GATE_BLOCK = "net/minecraft/world/level/block/FenceGateBlock";
     public static final String CLS_BLOCK_STATE_BASE = "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase";
@@ -3265,6 +3267,17 @@ public final class Mc264Hooks {
                 BLOCK_LIFECYCLE, "onNoteBlockPlay",
                 "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V",
                 Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.aload(4))
+        )),
+        // #1586: MEXT/MRAD custom raid-wave participants (zero reflection, no RaiderType enum mutation).
+        Map.entry(CLS_RAID, List.of(
+            Hook.beforeInvoke(
+                "spawnGroup",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
+                InvokeMatch.first(CLS_RAID, "updateBossbar", "()V"),
+                ENTITY_BASES, "onRaidSpawnGroup",
+                "(Lnet/minecraft/world/entity/raid/Raid;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;IZIZ)V",
+                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.iload(4), Arg.iload(6),
+                Arg.field(CLS_RAID, "numGroups", "I"), Arg.iload(3))
         )),
         // #1587: MBLX path_door (WalkNodeEvaluator, DoorInteractGoal, InteractWithDoor, BEV_MOB_DOOR).
         Map.entry(CLS_WALK_NODE_EVALUATOR, List.of(

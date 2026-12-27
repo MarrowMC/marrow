@@ -139,6 +139,8 @@ priv struct MextSpans {
     pub msck: TableSpan
     pub has_mbtc: bool
     pub mbtc: TableSpan
+    pub has_mrad: bool
+    pub mrad: TableSpan
 }
 
 priv fn empty_mext_spans() -> MextSpans {
@@ -195,6 +197,8 @@ priv fn empty_mext_spans() -> MextSpans {
         msck: empty_span()
         has_mbtc: false
         mbtc: empty_span()
+        has_mrad: false
+        mrad: empty_span()
     }
 }
 
@@ -504,6 +508,10 @@ priv fn append_mext_tables(
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
     match append_mbtc_subtable(mut b, spans, pool_view, mut out) {
+        .Err { error } => return .Err(error),
+        .Ok { value } => { if value is .Some(r) { recs.push(r) } },
+    }
+    match append_mrad_subtable(mut b, mut out) {
         .Err { error } => return .Err(error),
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
@@ -848,6 +856,12 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                     .Err { error } => return .Err(error),
                     .Ok { value } => { spans.has_mbtc = true; spans.mbtc = value },
                 }
+            } else if tag == RAIDERS_MAGIC {
+                if e_ver.to_u32() != RAIDERS_VERSION { return .Err(.BadVersion) }
+                match validate_fixed_subtable_header(raw, e_off, e_len, RAIDERS_MAGIC, STRIDE_RAIDER, RAIDERS_VERSION, RAIDERS_MAX_COUNT) {
+                    .Err { error } => return .Err(error),
+                    .Ok { value } => { spans.has_mrad = true; spans.mrad = value },
+                }
             } else if (e_flags & MEXT_ENTRY_FLAG_REQUIRED) != 0u16 {
                 return .Err(.BadVersion)
             }
@@ -936,7 +950,8 @@ priv fn validate_mext_body(raw: [u8], layout: DirLayout, spans: MextSpans) -> Re
     if validate_mext_beacon_effects_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_block_models_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_stack_clicks_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
-    validate_mext_tool_changes_body(raw, po, pl, spans)
+    if validate_mext_tool_changes_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
+    validate_mext_raiders_body(raw, spans)
 }
 
 /// Returns the number of custom `GameEvent` definitions in this view's `MEXT`/`MGEV` table.

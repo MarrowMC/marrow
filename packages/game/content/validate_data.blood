@@ -200,6 +200,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == BEACON_EFFECTS_MAGIC
         || tag == BLOCK_MODELS_MAGIC
         || tag == TOOL_CHANGES_MAGIC
+        || tag == RAIDERS_MAGIC
 }
 
 /// Returns `true` when `ns` is a strict lowercase resource namespace (`1..=64` bytes,
@@ -2745,6 +2746,49 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += btcc.to_u64()
+
+    // MRAD (entity-owned raid-wave participation; must reference a living hostile mob in own TBL_ENTITY).
+    let radc: u32 = view.raiders_count()
+    if radc.to_u64() > RAIDERS_MAX_COUNT {
+        return .Err("MRAD record count ${radc} exceeds limit of ${RAIDERS_MAX_COUNT}")
+    }
+    let prev_rad_h: u64 = 0u64
+    let ent_cnt: u64 = view.tab_count[TBL_ENTITY].to_u64()
+    let ent_base: u64 = view.tab_off[TBL_ENTITY].to_u64()
+    let ent_stride: u64 = view.tab_stride[TBL_ENTITY].to_u64()
+    i = 0u32
+    while i < radc {
+        let .Some(d) = view.raider_at(raw, i) else { return .Err("MRAD[${i}]: unreadable") }
+        if d.entity_hash == 0u64 || (i > 0u32 && d.entity_hash <= prev_rad_h) {
+            return .Err("MRAD[${i}]: zero, duplicate, or unsorted entity_hash")
+        }
+        if !raider_waves_valid(d.raid_waves) {
+            return .Err("MRAD[${i}]: raid_waves must be in 0..=${RAIDER_MAX_PER_WAVE} with at least one wave > 0")
+        }
+        let found_ent: bool = false
+        let ok_hostile: bool = false
+        let ei: u64 = 0u64
+        while ei < ent_cnt {
+            let eat: u64 = ent_base + ei * ent_stride
+            if wire.get_u64_le(raw, eat) == d.entity_hash {
+                found_ent = true
+                let sg: u8 = raw[eat + 47u64]
+                let fl: u32 = wire.get_u32_le(raw, eat + 48u64)
+                ok_hostile = mrad_entity_is_hostile_mob(fl, sg)
+                break
+            }
+            ei += 1u64
+        }
+        if !found_ent {
+            return .Err("MRAD[${i}]: entity_hash must reference an entity defined in this content.mcnt")
+        }
+        if !ok_hostile {
+            return .Err("MRAD[${i}]: entity must be a living hostile mob (not ENT_NON_LIVING, and ENT_HOSTILE or SPAWN_MONSTER)")
+        }
+        prev_rad_h = d.entity_hash
+        i += 1u32
+    }
+    total_recs += radc.to_u64()
     .Ok(())
 }
 
@@ -3380,6 +3424,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MBEF", "beacon_effects", view.beacon_effects.count, mut total)
     vd_push_ext_count(mut exts, "MBMD", "block_models", view.block_models.count, mut total)
     vd_push_ext_count(mut exts, "MBTC", "tool_changes", view.tool_changes.count, mut total)
+    vd_push_ext_count(mut exts, "MRAD", "raiders", view.raiders.count, mut total)
 
     nss.sort()
     .Ok(McntSummary {

@@ -453,6 +453,11 @@ public final class Mc264PillarQPr2Test {
         testStickyMatrix();
         testTraitsAndMtr1();
         testSyncEntitySetSizeValidation();
+        check(net.minecraft.world.entity.raid.Raider.class.isAssignableFrom(Mc264EntityBases.MarrowRaiderEntity.class), "i1586: MarrowRaiderEntity extends Raider");
+        check(!Mc264EntityBases.hasAnyRaider(), "i1586: initially no raiders");
+        Mc264EntityBases.onRaidSpawnGroup(null, null, null, 1, false, 5, false);
+        Mc264EntityBases.reset();
+        check(Mc264EntityBases.raiders().isEmpty(), "i1586: reset clears raiders");
         testFlowerPotTrackerAndFluidFlip();
         boolean rt = hasRuntimeCp();
         if (rt) {

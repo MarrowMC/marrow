@@ -74,6 +74,7 @@ public final class McntExtensionsTest {
         testMsckStackClicks();
         testMbmdBlockModels();
         testMbtcToolChanges();
+        testMradRaiders();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3687,6 +3688,65 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static byte[] buildMradMcnt(long[] hashes, byte[][] waves, int dirVer, int hdrVer, int hdrStride) {
+        int n = hashes.length;
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int off = align8(poolOff);
+        int len = 16 + n * McntExtDir.STRIDE_RAIDER;
+        int mextOff = align8(off + len);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, 0);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(off, McntExtDir.MRAD_MAGIC);
+        bb.putInt(off + 4, n);
+        bb.putInt(off + 8, hdrStride);
+        bb.putInt(off + 12, hdrVer);
+        for (int i = 0; i < n; i++) {
+            int at = off + 16 + i * McntExtDir.STRIDE_RAIDER;
+            bb.putLong(at, hashes[i]);
+            System.arraycopy(waves[i], 0, raw, at + 8, 8);
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MRAD_MAGIC);
+        bb.putInt(mextOff + 20, off);
+        bb.putInt(mextOff + 24, len);
+        bb.putShort(mextOff + 28, (short) dirVer);
+        bb.putShort(mextOff + 30, (short) 0);
+        return raw;
+    }
+
+    private static void testMradRaiders() {
+        check(McntExtDir.MRAD_MAGIC == 0x4441_524D && McntExtDir.MRAD_VERSION == 1
+            && McntExtDir.STRIDE_RAIDER == 16 && McntExtDir.RAIDERS_MAX_COUNT == 1_024
+            && McntExtDir.RAIDER_WAVE_COUNT == 8 && McntExtDir.RAIDER_MAX_PER_WAVE == 64, "MRAD constants");
+        byte[] w1 = new byte[] { 0, 0, 0, 1, 1, 2, 1, 2 };
+        byte[] w2 = new byte[] { 0, 1, 0, 0, 0, 0, 0, 64 };
+        McntExtDir.Parsed p = McntExtDir.parse(buildMradMcnt(new long[] { 10L, 20L }, new byte[][] { w1, w2 }, 1, 1, 16));
+        check(p.raiders().length == 2, "MRAD count 2");
+        check(p.raiders()[0].countForWave(3, false, 7) == 1, "MRAD wave 3");
+        check(p.raiders()[0].countForWave(5, false, 7) == 2, "MRAD wave 5");
+        check(p.raiders()[1].countForWave(8, true, 7) == 64, "MRAD bonus wave uses numGroups");
+        check(p.raiders()[1].countForWave(8, false, 7) == 0, "MRAD out-of-range wave 0");
+        checkThrows(() -> McntExtDir.parse(buildMradMcnt(new long[] { 0L }, new byte[][] { w1 }, 1, 1, 16)), "MRAD zero hash");
+        checkThrows(() -> McntExtDir.parse(buildMradMcnt(new long[] { 10L, 10L }, new byte[][] { w1, w2 }, 1, 1, 16)), "MRAD dup hash");
+        checkThrows(() -> McntExtDir.parse(buildMradMcnt(new long[] { 20L, 10L }, new byte[][] { w1, w2 }, 1, 1, 16)), "MRAD unsorted");
+        checkThrows(() -> McntExtDir.parse(buildMradMcnt(new long[] { 10L }, new byte[][] { new byte[8] }, 1, 1, 16)), "MRAD all-zero");
+        checkThrows(() -> McntExtDir.parse(buildMradMcnt(new long[] { 10L }, new byte[][] { new byte[] { 0, 65, 0, 0, 0, 0, 0, 0 } }, 1, 1, 16)), "MRAD >64");
+        checkThrows(() -> McntExtDir.parse(buildMradMcnt(new long[] { 10L }, new byte[][] { w1 }, 2, 1, 16)), "MRAD bad dirVer");
+        checkThrows(() -> McntExtDir.parse(buildMradMcnt(new long[] { 10L }, new byte[][] { w1 }, 1, 2, 16)), "MRAD bad hdrVer");
+        checkThrows(() -> McntExtDir.parse(buildMradMcnt(new long[] { 10L }, new byte[][] { w1 }, 1, 1, 24)), "MRAD bad stride");
     }
 
     private static void testMbtcToolChanges() {

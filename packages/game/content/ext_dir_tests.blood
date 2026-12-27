@@ -2331,3 +2331,59 @@ test "mext_mbtc_tool_changes_roundtrip_lww_merge_and_validation" {
     let .Some(dkf) = vkf.tool_change_for(rkf.view_of(), h_stem, TOOL_CHANGE_AXE) else { assert false; return }
     assert std.bytes.eq(vkf.read_str(rkf.view_of(), dkf.target_off, dkf.target_len), "sb:stripped_stem")
 }
+
+priv fn mrad_test_entity(spawn_group: u8, flags: u32) -> EntityDef {
+    EntityDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        width: 0.6f32, height: 1.95f32, eye_height: 1.62f32,
+        max_hp: 24.0f32, move_speed: 0.35f32, attack_dmg: 5.0f32, armor: 0.0f32,
+        tracking_range: 8u16, update_interval: 3u8,
+        spawn_group: spawn_group, flags: flags, model_id: 0u32,
+    }
+}
+
+test "mext_mrad_raiders_roundtrip_merge_and_validation" {
+    assert RAIDERS_MAGIC == 0x4441_524Du32
+    assert RAIDERS_VERSION == 1u32
+    assert STRIDE_RAIDER == 16u32
+    assert RAIDERS_MAX_COUNT == 1_024u64
+    assert RAIDER_WAVE_COUNT == 8u64
+    assert RAIDER_MAX_PER_WAVE == 64u8
+
+    let waves_a: [u8; 8] = [0u8, 0u8, 0u8, 1u8, 1u8, 2u8, 1u8, 2u8]
+    let waves_b: [u8; 8] = [0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 64u8]
+    let waves_zero: [u8; 8] = [0u8; 8]
+    let waves_big: [u8; 8] = [0u8, 0u8, 65u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert raider_waves_valid(waves_a) && raider_waves_valid(waves_b)
+    assert !raider_waves_valid(waves_zero) && !raider_waves_valid(waves_big)
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.set_entity_raider("ii", "missing", waves_a)
+    b1.add_entity("ii", "basher", mrad_test_entity(SPAWN_MONSTER, ENT_SAVEABLE | ENT_SUMMONABLE | ENT_HOSTILE))
+    b1.add_entity("ii", "passive", mrad_test_entity(SPAWN_CREATURE, ENT_SAVEABLE | ENT_SUMMONABLE))
+    b1.add_entity("ii", "prop", mrad_test_entity(SPAWN_MONSTER, ENT_NON_LIVING))
+    assert !b1.set_entity_raider("ii", "passive", waves_a)
+    assert !b1.set_entity_raider("ii", "prop", waves_a)
+    assert !b1.set_entity_raider("ii", "basher", waves_zero)
+    assert !b1.set_entity_raider("ii", "basher", waves_big)
+    assert b1.set_entity_raider("ii", "basher", waves_b)
+    // Last-write-wins replacement.
+    assert b1.set_entity_raider("ii", "basher", waves_a)
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.raiders_count() == 1u32
+    let .Some(rd) = v1.find_raider(raw1.view_of(), id_hash("ii", "basher")) else { assert false; return }
+    assert rd.raid_waves == waves_a
+    assert validate_data_only_mcnt(raw1.view_of(), ["ii"], true, true) is .Ok
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_entity("ii", "provoker", mrad_test_entity(SPAWN_MONSTER, ENT_SAVEABLE | ENT_SUMMONABLE))
+    assert b2.set_entity_raider("ii", "provoker", waves_b)
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.raiders_count() == 2u32
+    assert vm.find_raider(merged.view_of(), id_hash("ii", "basher")).is_some()
+    assert vm.find_raider(merged.view_of(), id_hash("ii", "provoker")).is_some()
+}

@@ -14,6 +14,7 @@ import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.core.Registry;
 import net.minecraft.core.WritableRegistry;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Mob;
 
 /**
  * Client-only {@link MobRenderer} for {@link MarrowEntity} types carrying
@@ -28,7 +29,7 @@ import net.minecraft.resources.Identifier;
  * <p>Listed in {@code DedicatedServerTest.CLIENT_ONLY_ADAPTER_CLASSES}.
  */
 public final class Mc264MobRenderer
-    extends MobRenderer<MarrowEntity, LivingEntityRenderState, Mc264MobRenderer.EmptyModel> {
+    extends MobRenderer<Mob, LivingEntityRenderState, Mc264MobRenderer.EmptyModel> {
 
     private static final Identifier UNUSED_TEXTURE =
         Identifier.withDefaultNamespace("textures/misc/unknown_pack.png");
@@ -42,7 +43,7 @@ public final class Mc264MobRenderer
     }
 
     /** Distinct per-entity-type provider so {@code MappedRegistry.register} never sees duplicate values. */
-    static final class Provider implements EntityRendererProvider<MarrowEntity> {
+    static final class Provider implements EntityRendererProvider<Mob> {
         private final float shadowRadius;
 
         Provider(float shadowRadius) {
@@ -54,7 +55,7 @@ public final class Mc264MobRenderer
         }
 
         @Override
-        public EntityRenderer<MarrowEntity, ?> create(EntityRendererProvider.Context ctx) {
+        public EntityRenderer<Mob, ?> create(EntityRendererProvider.Context ctx) {
             return new Mc264MobRenderer(ctx, shadowRadius);
         }
     }
@@ -72,15 +73,15 @@ public final class Mc264MobRenderer
         return Math.clamp(w * 0.5f, 0.0f, MAX_SHADOW_RADIUS);
     }
 
-    private static final class NoopProvider implements EntityRendererProvider<MarrowEntity> {
+    private static final class NoopProvider implements EntityRendererProvider<Mob> {
         @Override
-        public EntityRenderer<MarrowEntity, ?> create(EntityRendererProvider.Context ctx) {
+        public EntityRenderer<Mob, ?> create(EntityRendererProvider.Context ctx) {
             return new NoopRenderer<>(ctx);
         }
     }
 
     /** Allocates a fresh {@link EntityRendererProvider} instance for one {@link MarrowEntity} type. */
-    static EntityRendererProvider<MarrowEntity> newProvider(McntDefs.EntityDef ed) {
+    static EntityRendererProvider<Mob> newProvider(McntDefs.EntityDef ed) {
         return new Provider(shadowRadiusFor(ed));
     }
 
@@ -97,7 +98,7 @@ public final class Mc264MobRenderer
         if (registry == null || key == null || registry.containsKey(key)) {
             return;
         }
-        EntityRendererProvider<MarrowEntity> prov = (ed != null && (ed.flags & McntDefs.ENT_MOB_RENDERER) != 0)
+        EntityRendererProvider<Mob> prov = (ed != null && (ed.flags & McntDefs.ENT_MOB_RENDERER) != 0)
             ? newProvider(ed)
             : new NoopProvider();
         Registry.register(registry, key, prov);

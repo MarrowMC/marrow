@@ -724,6 +724,19 @@ pub const TOOL_CHANGE_HOE: u8 = 2u8
 /// Highest valid `TOOL_CHANGE_*` kind (`2`).
 pub const TOOL_CHANGE_MAX: u8 = 2u8
 
+/// Little-endian 4-byte magic word (`"MRAD"`, `0x4441524D`) for the `MEXT` raid-participant entity sub-table.
+pub const RAIDERS_MAGIC: u32 = 0x4441_524Du32
+/// Binary format version of the `MRAD` sub-table (`1`).
+pub const RAIDERS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MRAD` record (`16` bytes: `entity_hash:u64, raid_waves:[u8; 8]`).
+pub const STRIDE_RAIDER: u32 = 16u32
+/// Maximum total `MRAD` records in one sub-table (`1024`).
+pub const RAIDERS_MAX_COUNT: u64 = 1_024u64
+/// Number of wave-count slots in `RaiderDef.raid_waves` (`8`, matching vanilla `Raid.RaiderType.spawnsPerWaveBeforeBonus`).
+pub const RAIDER_WAVE_COUNT: u64 = 8u64
+/// Maximum spawned count allowed for any single wave slot in `MRAD` (`64`).
+pub const RAIDER_MAX_PER_WAVE: u8 = 64u8
+
 /// Total number of fixed-stride definition tables in an `MCNT` v1 blob.
 pub const TABLE_COUNT: u64 = 16u64
 
