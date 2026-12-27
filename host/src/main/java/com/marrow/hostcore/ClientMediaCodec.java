@@ -180,6 +180,24 @@ public final class ClientMediaCodec {
     public static final int SYNC_OP_MUSIC_DISC_PLAYING = 623;
     /** Set or clear one local mod slot's {@code Ui.set_death_screen} style (36..292 B -> 1 B bool, mutating). */
     public static final int SYNC_OP_SET_DEATH_SCREEN = 624;
+    /** Read one mod slot's {@code Ui.play_client_sound_voice} playback state (12 B -> 1 B {@code VOICE_*}, read-only). */
+    public static final int SYNC_OP_CLIENT_VOICE_STATE = 625;
+    /** Fixed request byte length of {@link #SYNC_OP_CLIENT_VOICE_STATE} ({@code mod_slot: u32 LE, voice_id: u64 LE}). */
+    public static final int CLIENT_VOICE_STATE_REQ_BYTES = 12;
+    /** {@code Ui.client_voice_state}: never started, unknown, ended, stopped, off-thread, or unloaded engine. */
+    public static final int VOICE_NONE = 0;
+    /** {@code Ui.client_voice_state}: queued or asynchronously loading before the channel begins playing. */
+    public static final int VOICE_STARTING = 1;
+    /** {@code Ui.client_voice_state}: actively playing. */
+    public static final int VOICE_PLAYING = 2;
+    /** {@code Ui.client_voice_state}: paused by the owning mod via {@link #SOUND_PAUSE}. */
+    public static final int VOICE_PAUSED = 3;
+    /** Highest valid {@code VOICE_*} discriminant. */
+    public static final int VOICE_STATE_MAX = VOICE_PAUSED;
+    /** Additive {@code Ui.play_client_sound_voice} flag bit 6: pause an active or starting voice (matches {@code wire.SOUND_PAUSE}). */
+    public static final int SOUND_PAUSE = 1 << 6;
+    /** Additive {@code Ui.play_client_sound_voice} flag bit 7: resume a mod-paused voice (matches {@code wire.SOUND_RESUME}). */
+    public static final int SOUND_RESUME = 1 << 7;
     /** {@code DeathScreenStyle.flags} bit 0: hide the vanilla score line. */
     public static final int DEATH_SCREEN_HIDE_SCORE = 1 << 0;
     /** {@code DeathScreenStyle.flags} bit 1: hide the vanilla cause-of-death line. */
@@ -345,7 +363,27 @@ public final class ClientMediaCodec {
     public static final int CLIENT_VOICE_MAX_PER_SLOT = 32;
     /** Valid {@code flags} mask for {@code Ui.play_client_sound_voice}. */
     public static final int CLIENT_VOICE_FLAG_MASK =
-        HostAbi.SOUND_LOOP | HostAbi.SOUND_UPDATE | HostAbi.SOUND_STOP | HostAbi.SOUND_UI_2D;
+        HostAbi.SOUND_LOOP | HostAbi.SOUND_UPDATE | HostAbi.SOUND_STOP | HostAbi.SOUND_UI_2D
+            | SOUND_PAUSE | SOUND_RESUME;
+
+    /** Returns {@code true} when {@code flags} has only valid {@code Ui.play_client_sound_voice} bits and no conflicting stop/pause/resume pair. */
+    public static boolean isValidClientVoiceFlags(int flags) {
+        if ((flags & ~CLIENT_VOICE_FLAG_MASK) != 0) {
+            return false;
+        }
+        boolean stop = (flags & HostAbi.SOUND_STOP) != 0;
+        boolean pause = (flags & SOUND_PAUSE) != 0;
+        boolean resume = (flags & SOUND_RESUME) != 0;
+        if (pause && resume) {
+            return false;
+        }
+        return !(stop && (pause || resume));
+    }
+
+    /** Returns {@code true} when {@code state} is a valid {@code VOICE_*} discriminant ({@code 0..3}). */
+    public static boolean isValidVoiceState(int state) {
+        return state >= VOICE_NONE && state <= VOICE_STATE_MAX;
+    }
     /** Maximum accepted volume multiplier for a client voice (clamped to {@code [0, 64]}). */
     public static final float CLIENT_VOICE_MAX_VOLUME = 64.0f;
     /** Maximum accepted pitch multiplier for a client voice (clamped to {@code [0, 8]}). */
@@ -495,7 +533,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_SET_DEATH_SCREEN;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_CLIENT_VOICE_STATE;
     }
 
     /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */

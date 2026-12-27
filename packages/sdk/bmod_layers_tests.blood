@@ -1434,6 +1434,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x05B1u32 => {
+            if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            out[0u64] = VOICE_PAUSED
+            mock_finish(lm, 1u64)
+        },
         0x05A4u32 => {
             let .Some(_en) = decode_ui_heart_blink_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -14002,5 +14008,48 @@ test "issue_1809_bmod_death_event_set_text_wire_and_gates" {
             assert !WorldWrite.death_event_set_text(DEATH_TEXT_PLAIN, "x")
         }
         assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1812_bmod_and_sim_ui_client_voice_state_and_pause" {
+    assert VOICE_NONE == 0u8 && VOICE_STARTING == 1u8 && VOICE_PLAYING == 2u8 && VOICE_PAUSED == 3u8
+    let z: Vec3d = Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
+
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.client_voice_state(0u64) == VOICE_NONE
+            assert Ui.client_voice_state(7u64) == VOICE_PAUSED
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_CLIENT_VOICE_STATE)
+        }
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert Ui.client_voice_state(7u64) == VOICE_NONE
+        }
+    }
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        assert Ui.client_voice_state(9u64) == VOICE_NONE
+        assert !Ui.play_client_sound_voice(0u64, 9u64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, SOUND_PAUSE | SOUND_RESUME, z)
+        assert !WorldWrite.play_sound_to_player(1u32, 0xCAFEu64, z, 1.0f32, 1.0f32, SOUND_PAUSE)
+        assert Ui.play_client_sound_voice(0x55u64, 9u64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, SOUND_UI_2D, z)
+        assert Ui.client_voice_state(9u64) == VOICE_PLAYING
+        assert Ui.play_client_sound_voice(0u64, 9u64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, SOUND_PAUSE, z)
+        assert Ui.client_voice_state(9u64) == VOICE_PAUSED
+        assert Ui.play_client_sound_voice(0u64, 9u64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, SOUND_RESUME, z)
+        assert Ui.client_voice_state(9u64) == VOICE_PLAYING
+    }
+    sim_set_client_voice_state(sim, 0u32, 9u64, VOICE_STARTING)
+    provide { SimHost(sim) } { assert Ui.client_voice_state(9u64) == VOICE_STARTING }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(sim) } { assert Ui.client_voice_state(9u64) == VOICE_NONE }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(sim) } {
+        assert Ui.play_client_sound_voice(0u64, 9u64, SOUND_SOURCE_UI, 0.0f32, 1.0f32, SOUND_STOP, z)
+        assert Ui.client_voice_state(9u64) == VOICE_NONE
     }
 }

@@ -92,6 +92,8 @@ public final class DedicatedServerTest {
         "EditBoxAccess",
         "MultiLineEditBoxAccess",
         "MusicManagerAccess",
+        "SoundManagerAccess",
+        "SoundEngineAccess",
         "HudTitleAccess",
         "DeathScreenAccess",
         "Mc264DeathScreen",

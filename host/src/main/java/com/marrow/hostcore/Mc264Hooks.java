@@ -171,6 +171,8 @@ public final class Mc264Hooks {
     public static final String EDIT_BOX_ACCESS = "com/marrow/mc264/EditBoxAccess";
     public static final String MULTI_LINE_EDIT_BOX_ACCESS = "com/marrow/mc264/MultiLineEditBoxAccess";
     public static final String MUSIC_MANAGER_ACCESS = "com/marrow/mc264/MusicManagerAccess";
+    public static final String SOUND_MANAGER_ACCESS = "com/marrow/mc264/SoundManagerAccess";
+    public static final String SOUND_ENGINE_ACCESS = "com/marrow/mc264/SoundEngineAccess";
     public static final String HUD_TITLE_ACCESS = "com/marrow/mc264/HudTitleAccess";
     public static final String DEATH_SCREEN = "com/marrow/mc264/Mc264DeathScreen";
     public static final String DEATH_SCREEN_ACCESS = "com/marrow/mc264/DeathScreenAccess";
@@ -591,6 +593,7 @@ public final class Mc264Hooks {
     public static final String CLS_LOCAL_PLAYER = "net/minecraft/client/player/LocalPlayer";
     public static final String CLS_KEYBOARD_INPUT = "net/minecraft/client/player/KeyboardInput";
     public static final String CLS_SOUND_ENGINE = "net/minecraft/client/sounds/SoundEngine";
+    public static final String CLS_SOUND_MANAGER = "net/minecraft/client/sounds/SoundManager";
     public static final String CLS_MUSIC_MANAGER = "net/minecraft/client/sounds/MusicManager";
     public static final String CLS_LEVEL_EVENT_HANDLER = "net/minecraft/client/renderer/LevelEventHandler";
     public static final String CLS_LIGHTMAP = "net/minecraft/client/renderer/Lightmap";
@@ -6335,6 +6338,7 @@ public final class Mc264Hooks {
         cli.add(CLS_SHADER_MANAGER);
         cli.add(CLS_KEYBOARD_INPUT);
         cli.add(CLS_SOUND_ENGINE);
+        cli.add(CLS_SOUND_MANAGER);
         cli.add(CLS_MUSIC_MANAGER);
         cli.add(CLS_TEXT_DISPLAY);
         CLIENT_BASE_TARGETS = Set.copyOf(cli);
@@ -6560,6 +6564,15 @@ public final class Mc264Hooks {
         }
         if (!dedicatedServer && CLS_SOUND_ENGINE.equals(internalName)) {
             return patchSoundEngine(classBytes, resolver);
+        }
+        if (!dedicatedServer && CLS_SOUND_MANAGER.equals(internalName)) {
+            return ClassFileHooker.implementFieldAccessors(
+                classBytes,
+                SOUND_MANAGER_ACCESS,
+                List.of(new ClassFileHooker.FieldAccessor(
+                    "soundEngine", "Lnet/minecraft/client/sounds/SoundEngine;", "marrow$getSoundEngine", null)),
+                resolver
+            );
         }
         if (!dedicatedServer && CLS_MUSIC_MANAGER.equals(internalName)) {
             return patchMusicManager(classBytes, resolver);
@@ -10334,6 +10347,20 @@ public final class Mc264Hooks {
                         inserted[0]++;
                     }
                 }));
+            } else if (ce instanceof java.lang.classfile.MethodModel mm
+                && mm.code().isPresent()
+                && !mm.flags().has(java.lang.reflect.AccessFlag.STATIC)
+                && "resume".equals(mm.methodName().stringValue())
+                && "()V".equals(mm.methodType().stringValue())) {
+                var mtdResume = java.lang.constant.MethodTypeDesc.ofDescriptor(
+                    "(L" + CLS_SOUND_ENGINE + ";)V");
+                cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode((code, el) -> {
+                    if (el instanceof java.lang.classfile.instruction.ReturnInstruction) {
+                        code.aload(0);
+                        code.invokestatic(cdClientVoices, "onSoundEngineResume", mtdResume);
+                    }
+                    code.with(el);
+                }));
             } else {
                 cb.with(ce);
             }
@@ -10341,6 +10368,32 @@ public final class Mc264Hooks {
         if (inserted[0] != 1) {
             throw new IllegalStateException(
                 "Mc264Hooks: failed to insert sound-watch hook in " + CLS_SOUND_ENGINE + ".play");
+        }
+        boolean hasLoaded = false;
+        boolean hasInstMap = false;
+        boolean hasQueuedMap = false;
+        for (var fm : model.fields()) {
+            String fn = fm.fieldName().stringValue();
+            if ("loaded".equals(fn)) hasLoaded = true;
+            else if ("instanceToChannel".equals(fn)) hasInstMap = true;
+            else if ("queuedSounds".equals(fn)) hasQueuedMap = true;
+        }
+        if (hasLoaded && hasInstMap && hasQueuedMap) {
+            byte[] acc = ClassFileHooker.implementFieldAccessors(
+                out,
+                SOUND_ENGINE_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor("loaded", "Z", "marrow$isLoaded", null),
+                    new ClassFileHooker.FieldAccessor(
+                        "instanceToChannel", "Ljava/util/Map;", "marrow$getInstanceToChannel", null),
+                    new ClassFileHooker.FieldAccessor(
+                        "queuedSounds", "Ljava/util/Map;", "marrow$getQueuedSounds", null)
+                ),
+                resolver
+            );
+            if (acc != null) {
+                out = acc;
+            }
         }
         return out;
     }

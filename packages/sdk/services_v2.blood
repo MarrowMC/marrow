@@ -2800,10 +2800,21 @@ pub shareable service Ui {
     /// Starts, modulates, or stops a per-mod-slot client-side `SoundEvent` voice handle without
     /// requiring `.WorldWrite`. `voice_id` is strictly namespaced by calling mod slot and capped at
     /// `CLIENT_VOICE_MAX_PER_SLOT` (`32`) concurrent active voices. Supports `SOUND_LOOP`,
-    /// `SOUND_UPDATE`, `SOUND_STOP` (`voice_id == 0` stops all caller voices), and
-    /// `SOUND_UI_2D` (re-exported from `wire`). Looping and 3D voices auto-stop on pause; all voices auto-stop on
+    /// `SOUND_UPDATE`, `SOUND_STOP` (`voice_id == 0` stops all caller voices), `SOUND_PAUSE`,
+    /// `SOUND_RESUME` (mutually exclusive with each other and `SOUND_STOP`; leaving the pause screen
+    /// does not wake a mod-paused voice, and `SOUND_RESUME` while the game is paused clears the mod
+    /// pause without unpausing early), and `SOUND_UI_2D` (re-exported from `wire`). Looping and 3D voices auto-stop on pause; all voices auto-stop on
     /// disable, quarantine, unload, world swap, disconnect, and shutdown. Client-only; denied on `.Server` hooks.
     fn play_client_sound_voice(sound_hash: u64, voice_id: u64, source: u8, volume: f32, pitch: f32, flags: u16, pos: Vec3d) -> bool
+    /// Returns the playback state of the calling mod slot's own `play_client_sound_voice` handle:
+    /// `VOICE_NONE` (`0`, never started, ended, stopped, `voice_id == 0`, off-thread, or unloaded
+    /// `SoundEngine`), `VOICE_STARTING` (`1`, queued or still asynchronously loading),
+    /// `VOICE_PLAYING` (`2`), or `VOICE_PAUSED` (`3`, paused via `SOUND_PAUSE`).
+    ///
+    /// Strictly scoped to the calling mod slot; never exposes another mod's voices. Client-only
+    /// (`.Hud`), read-only; denied with `SVC_ERR_DENIED` on `.Server` hooks and dedicated servers
+    /// (returning `VOICE_NONE`).
+    fn client_voice_state(voice_id: u64) -> u8
     /// Replaces the calling mod slot's watched sound-ID hash set (`xxh64("ns:path", 0)`, matching
     /// `WorldRead.client_sound_events`) for the opt-in `.ClientSound` hook (`on_client_sound`).
     /// Pass `[]` to clear the slot's watch set. Safe to call from `.Init`.

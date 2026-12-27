@@ -48,8 +48,43 @@ pub const SOUND_STOP: u16 = wire.SOUND_STOP
 pub const SOUND_UI_2D: u16 = wire.SOUND_UI_2D
 /// Sound flag: route through `SoundSource.PLAYERS` instead of `BLOCKS` (re-export of `wire.SOUND_SRC_PLAYERS`).
 pub const SOUND_SRC_PLAYERS: u16 = wire.SOUND_SRC_PLAYERS
-/// Bitmask of valid `flags` for `Ui.play_client_sound_voice` (`SOUND_LOOP | SOUND_UPDATE | SOUND_STOP | SOUND_UI_2D`).
-pub const CLIENT_VOICE_FLAG_MASK: u16 = SOUND_LOOP | SOUND_UPDATE | SOUND_STOP | SOUND_UI_2D
+/// Sound flag: pause an active or starting `Ui.play_client_sound_voice` voice (re-export of `wire.SOUND_PAUSE`).
+pub const SOUND_PAUSE: u16 = wire.SOUND_PAUSE
+/// Sound flag: resume a mod-paused `Ui.play_client_sound_voice` voice (re-export of `wire.SOUND_RESUME`).
+pub const SOUND_RESUME: u16 = wire.SOUND_RESUME
+/// Bitmask of valid `flags` for `Ui.play_client_sound_voice`.
+pub const CLIENT_VOICE_FLAG_MASK: u16 = SOUND_LOOP | SOUND_UPDATE | SOUND_STOP | SOUND_UI_2D | SOUND_PAUSE | SOUND_RESUME
+/// `Ui.client_voice_state` result: never started, unknown, ended, stopped, off-thread, or unloaded `SoundEngine`.
+pub const VOICE_NONE: u8 = 0u8
+/// `Ui.client_voice_state` result: queued or still asynchronously loading before playback starts.
+pub const VOICE_STARTING: u8 = 1u8
+/// `Ui.client_voice_state` result: actively playing.
+pub const VOICE_PLAYING: u8 = 2u8
+/// `Ui.client_voice_state` result: paused by the owning mod via `SOUND_PAUSE`.
+pub const VOICE_PAUSED: u8 = 3u8
+/// Highest valid `VOICE_*` discriminant returned by `Ui.client_voice_state`.
+pub const VOICE_STATE_MAX: u8 = VOICE_PAUSED
+
+/// Returns `true` when `state` is a valid `VOICE_*` discriminant (`0..=3`).
+@budget(max_heap_allocs: 0)
+pub fn client_voice_state_valid(state: u8) -> bool {
+    state <= VOICE_STATE_MAX
+}
+
+/// Returns `true` when `flags` has only valid `Ui.play_client_sound_voice` bits and no conflicting stop/pause/resume pair.
+@budget(max_heap_allocs: 0)
+pub fn client_voice_flags_valid(flags: u16) -> bool {
+    if (flags & (~CLIENT_VOICE_FLAG_MASK)) != 0u16 {
+        return false
+    }
+    let stop: bool = (flags & SOUND_STOP) != 0u16
+    let pause: bool = (flags & SOUND_PAUSE) != 0u16
+    let resume: bool = (flags & SOUND_RESUME) != 0u16
+    if pause && resume {
+        return false
+    }
+    !(stop && (pause || resume))
+}
 /// Fixed wire byte length of an `OP_UI_PLAY_CLIENT_SOUND_VOICE` request.
 pub const UI_PLAY_CLIENT_SOUND_VOICE_REQ_WIRE_BYTES: u64 = 52u64
 /// Maximum volume multiplier applied by the host for a client voice (`[0.0, 64.0]`).
@@ -229,7 +264,7 @@ pub fn encode_ui_play_client_sound_voice_req(
 ) -> bool {
     if out.len() < UI_PLAY_CLIENT_SOUND_VOICE_REQ_WIRE_BYTES
         || source >= SOUND_SOURCE_COUNT
-        || (flags & (~CLIENT_VOICE_FLAG_MASK)) != 0u16
+        || !client_voice_flags_valid(flags)
         || !std.f32.is_finite(volume)
         || !std.f32.is_finite(pitch)
         || volume < 0.0f32
@@ -265,7 +300,7 @@ pub fn decode_ui_play_client_sound_voice_req(
     let source: u8 = src[48u64]
     let pad: u8 = src[49u64]
     let flags: u16 = wire.get_u16_le(src, 50u64)
-    if source >= SOUND_SOURCE_COUNT || pad != 0u8 || (flags & (~CLIENT_VOICE_FLAG_MASK)) != 0u16 {
+    if source >= SOUND_SOURCE_COUNT || pad != 0u8 || !client_voice_flags_valid(flags) {
         return .None
     }
     let sound_hash: u64 = wire.get_u64_le(src, 0u64)
@@ -575,6 +610,8 @@ pub struct SimClientVoice {
     pub pitch: f32
     /// Current world-space position (`(0, 0, 0)` when `ui_2d`).
     pub pos: Vec3d
+    /// Simulated `VOICE_*` playback state returned by `Ui.client_voice_state`.
+    pub state: u8
 }
 
 /// Simulated client-media state stored on `SimState`.
@@ -862,7 +899,7 @@ pub fn sim_play_client_sound_voice_locked(
     pos: Vec3d,
 ) -> bool {
     if source >= SOUND_SOURCE_COUNT
-        || (flags & (~CLIENT_VOICE_FLAG_MASK)) != 0u16
+        || !client_voice_flags_valid(flags)
         || !std.f32.is_finite(volume)
         || !std.f32.is_finite(pitch)
         || volume < 0.0f32
@@ -877,6 +914,8 @@ pub fn sim_play_client_sound_voice_locked(
     let looping: bool = (flags & wire.SOUND_LOOP) != 0u16
     let update: bool = (flags & wire.SOUND_UPDATE) != 0u16
     let ui_2d: bool = (flags & wire.SOUND_UI_2D) != 0u16
+    let pause: bool = (flags & wire.SOUND_PAUSE) != 0u16
+    let resume: bool = (flags & wire.SOUND_RESUME) != 0u16
     let cvol: f32 = if volume > CLIENT_VOICE_MAX_VOLUME { CLIENT_VOICE_MAX_VOLUME } else { volume }
     let cpit: f32 = if pitch > CLIENT_VOICE_MAX_PITCH { CLIENT_VOICE_MAX_PITCH } else { pitch }
     let cpos: Vec3d = if ui_2d { Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 } } else { pos }
@@ -898,7 +937,30 @@ pub fn sim_play_client_sound_voice_locked(
         sounds.push(SoundEvent { sound_hash, voice_id, dim: 0i32, pos: cpos, volume: cvol, pitch: cpit, flags: wire_flags })
         return true
     }
-    if voice_id == 0u64 || (cm.paused && (looping || !ui_2d)) {
+    if voice_id == 0u64 {
+        return false
+    }
+    if pause || resume {
+        let pi: u64 = 0u64
+        while pi < cm.voices.len() {
+            if cm.voices[pi].owner_slot == slot && cm.voices[pi].voice_id == voice_id {
+                if cm.voices[pi].state == VOICE_NONE {
+                    return false
+                }
+                if update {
+                    cm.voices[pi].volume = cvol
+                    cm.voices[pi].pitch = cpit
+                    cm.voices[pi].pos = if cm.voices[pi].ui_2d { Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 } } else { pos }
+                }
+                cm.voices[pi].state = if pause { VOICE_PAUSED } else { VOICE_PLAYING }
+                sounds.push(SoundEvent { sound_hash, voice_id, dim: 0i32, pos: cm.voices[pi].pos, volume: cvol, pitch: cpit, flags: wire_flags })
+                return true
+            }
+            pi += 1u64
+        }
+        return false
+    }
+    if cm.paused && (looping || !ui_2d) {
         return false
     }
     let found: Option<u64> = .None
@@ -938,6 +1000,7 @@ pub fn sim_play_client_sound_voice_locked(
         volume: cvol,
         pitch: cpit,
         pos: cpos,
+        state: VOICE_PLAYING,
     }
     if found is .Some(idx) {
         cm.voices[idx] = v
@@ -949,6 +1012,61 @@ pub fn sim_play_client_sound_voice_locked(
     }
     sounds.push(SoundEvent { sound_hash, voice_id, dim: 0i32, pos: cpos, volume: cvol, pitch: cpit, flags: wire_flags })
     true
+}
+
+/// Returns the simulated `VOICE_*` state for `(slot, voice_id)` on a locked `SimClientMediaState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_client_voice_state_locked(cm: SimClientMediaState, slot: u32, voice_id: u64) -> u8 {
+    if voice_id == 0u64 {
+        return VOICE_NONE
+    }
+    let i: u64 = 0u64
+    while i < cm.voices.len() {
+        if cm.voices[i].owner_slot == slot && cm.voices[i].voice_id == voice_id {
+            let st: u8 = cm.voices[i].state
+            return if client_voice_state_valid(st) { st } else { VOICE_NONE }
+        }
+        i += 1u64
+    }
+    VOICE_NONE
+}
+
+/// Sets or clears (`VOICE_NONE`) the simulated `VOICE_*` state for `(slot, voice_id)` on `SimHost`.
+pub fn sim_set_client_voice_state(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    slot: u32,
+    voice_id: u64,
+    state: u8,
+) {
+    if voice_id == 0u64 {
+        return
+    }
+    let norm: u8 = if client_voice_state_valid(state) { state } else { VOICE_NONE }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.client_media.voices.len() {
+            if st.client_media.voices[i].owner_slot == slot && st.client_media.voices[i].voice_id == voice_id {
+                if norm == VOICE_NONE {
+                    let _rm = st.client_media.voices.swap_remove(i) ?? SimClientVoice {
+                        owner_slot: 0u32, voice_id: 0u64, sound_hash: 0u64, source: 0u8,
+                        looping: false, ui_2d: false, volume: 0.0f32, pitch: 1.0f32,
+                        pos: Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, state: VOICE_NONE,
+                    }
+                } else {
+                    st.client_media.voices[i].state = norm
+                }
+                return
+            }
+            i += 1u64
+        }
+        if norm != VOICE_NONE {
+            st.client_media.voices.push(SimClientVoice {
+                owner_slot: slot, voice_id, sound_hash: 0u64, source: SOUND_SOURCE_UI,
+                looping: false, ui_2d: true, volume: 1.0f32, pitch: 1.0f32,
+                pos: Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, state: norm,
+            })
+        }
+    })
 }
 
 /// Applies `InputWrite.local_player_set_velocity` into `cm`.

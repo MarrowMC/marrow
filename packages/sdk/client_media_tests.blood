@@ -144,7 +144,13 @@ test "sdk_reexports_wire_sound_flags" {
     assert SOUND_STOP == wire.SOUND_STOP
     assert SOUND_UI_2D == wire.SOUND_UI_2D
     assert SOUND_SRC_PLAYERS == wire.SOUND_SRC_PLAYERS
-    assert CLIENT_VOICE_FLAG_MASK == (SOUND_LOOP | SOUND_UPDATE | SOUND_STOP | SOUND_UI_2D)
+    assert SOUND_PAUSE == wire.SOUND_PAUSE && SOUND_PAUSE == 0x0040u16
+    assert SOUND_RESUME == wire.SOUND_RESUME && SOUND_RESUME == 0x0080u16
+    assert CLIENT_VOICE_FLAG_MASK == (SOUND_LOOP | SOUND_UPDATE | SOUND_STOP | SOUND_UI_2D | SOUND_PAUSE | SOUND_RESUME)
+    assert client_voice_flags_valid(SOUND_PAUSE) && client_voice_flags_valid(SOUND_RESUME)
+    assert !client_voice_flags_valid(SOUND_PAUSE | SOUND_RESUME)
+    assert !client_voice_flags_valid(SOUND_STOP | SOUND_PAUSE)
+    assert !client_voice_flags_valid(SOUND_STOP | SOUND_RESUME)
     let vbuf: [u8; 52] = [0u8; 52]
     let z: Vec3d = Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
     assert encode_ui_play_client_sound_voice_req(mut vbuf, 0x55u64, 1u64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, SOUND_UI_2D, z)

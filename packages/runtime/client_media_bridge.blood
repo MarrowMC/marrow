@@ -56,6 +56,8 @@ pub const SYNC_OP_MUSIC_HOLD: u32 = 622u32
 pub const SYNC_OP_MUSIC_DISC_PLAYING: u32 = 623u32
 /// Host sync opcode: set or clear one local mod slot's `Ui.set_death_screen` style (mutating, client-only).
 pub const SYNC_OP_SET_DEATH_SCREEN: u32 = 624u32
+/// Host sync opcode: read one mod slot's `Ui.play_client_sound_voice` playback state (read-only, client-only).
+pub const SYNC_OP_CLIENT_VOICE_STATE: u32 = 625u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -2098,4 +2100,54 @@ pub fn rt_dispatch_ui_set_death_screen(
         rt_box_put<HostBridge>(bh, move b_mk)
     }
     svc_reply_bool(out_ptr, out_cap, ok)
+}
+
+/// Dispatches client-only read-only `Ui.client_voice_state` (`OP_UI_CLIENT_VOICE_STATE`) via
+/// `CFG_HOST_SYNC_CALL` (`SYNC_OP_CLIENT_VOICE_STATE = 625`). Strictly scoped to `mod_slot`;
+/// denies server hooks, dedicated servers, and hosts lacking `SVC_BIT_UI` with `SVC_ERR_DENIED`.
+pub fn rt_dispatch_ui_client_voice_state(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if mod_slot >= MAX_MOD_SLOTS { return abi_vtable.SVC_ERR_DENIED }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let denied: bool = rt_host_bridge_is_server_side(b_sl[0u64])
+        || svc_recipes_is_dedicated_server(b_sl[0u64])
+        || (b_sl[0u64].sim.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl[0u64])
+    let frame_addr: u64 = b_sl[0u64].frame_addr
+    rt_box_put<HostBridge>(bh, move b_bx)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    if in_len != 8u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let in_buf: [u8; 8] = [0u8; 8]
+    sys.SysC.msys_mem_copy(in_ptr, mut in_buf)
+    let voice_id: u64 = wire.get_u64_le(in_buf, 0u64)
+    if voice_id == 0u64 {
+        return svc_reply_u8(out_ptr, out_cap, marrow.VOICE_NONE)
+    }
+    let st: u8 = if frame_addr == 0u64 && sync_ctx.fn_addr == 0u64 {
+        let bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx1)
+        let v: u8 = marrow.sim_client_voice_state_locked(sl1[0u64].sim.client_media, mod_slot, voice_id)
+        rt_box_put<HostBridge>(bh, move bx1)
+        v
+    } else if sync_ctx.fn_addr != 0u64 {
+        let req: [u8; 12] = [0u8; 12]
+        wire.put_u32_le(mut req, 0u64, mod_slot)
+        wire.put_u64_le(mut req, 4u64, voice_id)
+        let out1: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_read_ctx(sync_ctx, SYNC_OP_CLIENT_VOICE_STATE, req, mut out1)
+        if rc == 1i32 && marrow.client_voice_state_valid(out1[0u64]) { out1[0u64] } else { marrow.VOICE_NONE }
+    } else {
+        marrow.VOICE_NONE
+    }
+    svc_reply_u8(out_ptr, out_cap, st)
 }

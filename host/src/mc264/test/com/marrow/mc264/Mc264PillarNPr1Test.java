@@ -756,7 +756,7 @@ public final class Mc264PillarNPr1Test {
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(625), "625 unassigned");
+        check(!ClientMediaCodec.isClientSyncOp(626), "626 unassigned");
 
         check(ClientMediaCodec.isValidStackFlags(0), "stack flags 0");
         check(ClientMediaCodec.isValidStackFlags(ClientMediaCodec.CREATIVE_TAB_STACK_PARENT_ONLY), "parent only");
@@ -1856,6 +1856,47 @@ public final class Mc264PillarNPr1Test {
         }
         check(!Mc264ClientVoices.applyVoiceCommand(3, 33L, 0x11L, () -> ev, SoundSource.PLAYERS, 1f, 1f,
             HostAbi.SOUND_LOOP, 0, 0, 0, false, sink), "slot 3 33rd voice rejected");
+        // #1812: client_voice_state, SOUND_PAUSE, SOUND_RESUME, slot isolation, and game-paused resume.
+        {
+            int[] counts = { 0, 0 }; // pause, unpause
+            java.util.HashSet<Mc264ClientVoices.ModClientVoice> live = new java.util.HashSet<>();
+            Mc264ClientVoices.ModClientVoice[] last = { null };
+            Mc264ClientVoices.VoiceSink vs = new Mc264ClientVoices.VoiceSink() {
+                @Override public void play(Mc264ClientVoices.ModClientVoice v) { live.add(v); last[0] = v; }
+                @Override public void stop(Mc264ClientVoices.ModClientVoice v) { live.remove(v); }
+                @Override public boolean isActive(Mc264ClientVoices.ModClientVoice v) { return live.contains(v); }
+                @Override public void pause(Mc264ClientVoices.ModClientVoice v) { counts[0]++; }
+                @Override public void unpause(Mc264ClientVoices.ModClientVoice v) { counts[1]++; }
+            };
+            check(Mc264ClientVoices.queryVoiceState(5, 0L, vs) == ClientMediaCodec.VOICE_NONE, "i1812: id 0 -> NONE");
+            check(Mc264ClientVoices.applyVoiceCommand(5, 10L, 0x44L, () -> ev, SoundSource.MUSIC, 1f, 1f,
+                HostAbi.SOUND_UI_2D, 0, 0, 0, false, vs), "i1812: start 2D music voice");
+            check(Mc264ClientVoices.queryVoiceState(5, 10L, vs) == ClientMediaCodec.VOICE_STARTING, "i1812: starting before sawPlaying");
+            check(Mc264ClientVoices.queryVoiceState(6, 10L, vs) == ClientMediaCodec.VOICE_NONE, "i1812: slot isolation");
+            last[0].sawPlaying = true;
+            check(Mc264ClientVoices.queryVoiceState(5, 10L, vs) == ClientMediaCodec.VOICE_PLAYING, "i1812: playing after sawPlaying");
+            check(!Mc264ClientVoices.applyVoiceCommand(5, 10L, 0L, () -> ev, SoundSource.MUSIC, 1f, 1f,
+                ClientMediaCodec.SOUND_PAUSE | ClientMediaCodec.SOUND_RESUME, 0, 0, 0, false, vs), "i1812: reject pause|resume");
+            check(Mc264ClientVoices.applyVoiceCommand(5, 10L, 0L, () -> ev, SoundSource.MUSIC, 1f, 1f,
+                ClientMediaCodec.SOUND_PAUSE, 0, 0, 0, false, vs), "i1812: pause ok");
+            check(Mc264ClientVoices.hasModPausedVoices() && counts[0] == 1, "i1812: hasModPausedVoices true");
+            check(Mc264ClientVoices.queryVoiceState(5, 10L, vs) == ClientMediaCodec.VOICE_PAUSED, "i1812: state PAUSED");
+            // Resume while game is paused clears modPaused without calling unpause().
+            check(Mc264ClientVoices.applyVoiceCommand(5, 10L, 0L, () -> ev, SoundSource.MUSIC, 1f, 1f,
+                ClientMediaCodec.SOUND_RESUME, 0, 0, 0, true, vs), "i1812: resume while game paused ok");
+            check(!Mc264ClientVoices.hasModPausedVoices() && counts[1] == 0, "i1812: no unpause while game paused");
+            // Pause then resume while unpaused calls unpause().
+            check(Mc264ClientVoices.applyVoiceCommand(5, 10L, 0L, () -> ev, SoundSource.MUSIC, 1f, 1f,
+                ClientMediaCodec.SOUND_PAUSE, 0, 0, 0, false, vs), "i1812: re-pause ok");
+            check(Mc264ClientVoices.applyVoiceCommand(5, 10L, 0L, () -> ev, SoundSource.MUSIC, 1f, 1f,
+                ClientMediaCodec.SOUND_RESUME, 0, 0, 0, false, vs), "i1812: resume unpaused ok");
+            check(counts[1] == 1 && Mc264ClientVoices.queryVoiceState(5, 10L, vs) == ClientMediaCodec.VOICE_PLAYING, "i1812: unpaused -> PLAYING");
+            // Ended voice prunes cleanly to VOICE_NONE.
+            live.remove(last[0]);
+            check(Mc264ClientVoices.queryVoiceState(5, 10L, vs) == ClientMediaCodec.VOICE_NONE, "i1812: ended -> NONE");
+            check(Mc264ClientVoices.activeCountForSlot(5) == 0, "i1812: ended pruned");
+            Mc264ClientVoices.onSoundEngineResume(null);
+        }
         check(Mc264ClientVoices.applyVoiceCommand(3, 0L, 0L, () -> ev, SoundSource.PLAYERS, 0f, 1f,
             HostAbi.SOUND_STOP, 0, 0, 0, false, sink), "slot 3 stop-all");
         checkEq(0, Mc264ClientVoices.activeCountForSlot(3), "slot 3 cleared");

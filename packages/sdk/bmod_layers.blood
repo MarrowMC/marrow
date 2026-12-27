@@ -4889,6 +4889,16 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_CREATIVE_TAB_SET_STACKS, req.view_of())
     }
+    fn client_voice_state(voice_id: u64) -> u8 {
+        if voice_id == 0u64 || !bmod_can_call(ctx, abi_vtable.SVC_UI) { return VOICE_NONE }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, voice_id)
+        let resp: [u8; 1] = [0u8; 1]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_CLIENT_VOICE_STATE, req, mut resp) else {
+            return VOICE_NONE
+        }
+        if n == 1u64 && client_voice_state_valid(resp[0u64]) { resp[0u64] } else { VOICE_NONE }
+    }
     fn play_client_sound_voice(sound_hash: u64, voice_id: u64, source: u8, volume: f32, pitch: f32, flags: u16, pos: Vec3d) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return false

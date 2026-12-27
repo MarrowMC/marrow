@@ -37,6 +37,8 @@ import net.minecraft.client.resources.sounds.AbstractTickableSoundInstance;
 import net.minecraft.client.resources.sounds.Sound;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.sounds.MusicManager;
+import net.minecraft.client.sounds.ChannelAccess;
+import net.minecraft.client.sounds.SoundEngine;
 import net.minecraft.client.sounds.SoundManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -83,6 +85,12 @@ public final class Mc264ClientVoices {
         final long voiceId;
         final boolean isLooping;
         final boolean isUi2d;
+        /** {@code true} while explicitly paused by the owning mod via {@code SOUND_PAUSE}. */
+        volatile boolean modPaused;
+        /** {@code true} once the underlying OpenAL {@code Channel} was observed playing. */
+        volatile boolean sawPlaying;
+        /** {@code true} once {@code Channel.pause()} was applied for the current {@link #modPaused} state. */
+        volatile boolean pauseApplied;
 
         ModClientVoice(
             int ownerSlot,
@@ -132,12 +140,35 @@ public final class Mc264ClientVoices {
         void play(ModClientVoice voice);
         void stop(ModClientVoice voice);
         boolean isActive(ModClientVoice voice);
+
+        default boolean playResult(ModClientVoice voice) {
+            play(voice);
+            return true;
+        }
+
+        default void pause(ModClientVoice voice) {}
+
+        default void unpause(ModClientVoice voice) {}
+
+        default void probe(ModClientVoice voice) {}
+
+        default int queryState(ModClientVoice voice) {
+            if (voice == null || voice.isStopped() || !isActive(voice)) {
+                return ClientMediaCodec.VOICE_NONE;
+            }
+            if (voice.modPaused) {
+                return ClientMediaCodec.VOICE_PAUSED;
+            }
+            return voice.sawPlaying ? ClientMediaCodec.VOICE_PLAYING : ClientMediaCodec.VOICE_STARTING;
+        }
     }
 
     private static final Object LOCK = new Object();
     private static final HashMap<Integer, HashMap<Long, ModClientVoice>> BY_SLOT = new HashMap<>();
     private static final ConcurrentLinkedQueue<ModClientVoice> PENDING_STOP = new ConcurrentLinkedQueue<>();
     private static volatile boolean hasAnyVoices;
+    /** Lock-free fast-path flag for {@link #onSoundEngineResume(SoundEngine)}. */
+    private static volatile boolean hasModPausedVoices;
     private static long lastCreativeOverrideEpoch;
     /** Per-mod-slot {@code MOVE_HELD_*} bitmask guarded by {@link #LOCK}. */
     private static final byte[] MOVEMENT_BY_SLOT = new byte[ClientMediaCodec.MAX_MOD_SLOTS];
@@ -196,10 +227,207 @@ public final class Mc264ClientVoices {
             }
 
             @Override
+            public boolean playResult(ModClientVoice voice) {
+                enterModSoundPlay();
+                try {
+                    SoundEngine.PlayResult res = sm.play(voice);
+                    return res != SoundEngine.PlayResult.NOT_STARTED;
+                } finally {
+                    exitModSoundPlay();
+                }
+            }
+
+            @Override
             public boolean isActive(ModClientVoice voice) {
                 return sm.isActive(voice);
             }
+
+            @Override
+            public void pause(ModClientVoice voice) {
+                ChannelAccess.ChannelHandle handle = channelHandleFor(sm, voice);
+                if (handle != null && !handle.isStopped()) {
+                    handle.execute(ch -> {
+                        if (ch.playing()) {
+                            voice.sawPlaying = true;
+                            if (voice.modPaused) {
+                                ch.pause();
+                                voice.pauseApplied = true;
+                            }
+                        }
+                    });
+                }
+            }
+
+            @Override
+            public void unpause(ModClientVoice voice) {
+                ChannelAccess.ChannelHandle handle = channelHandleFor(sm, voice);
+                if (handle != null && !handle.isStopped()) {
+                    handle.execute(ch -> {
+                        if (!voice.modPaused) {
+                            ch.unpause();
+                            if (ch.playing()) {
+                                voice.sawPlaying = true;
+                            }
+                        }
+                    });
+                }
+            }
+
+            @Override
+            public void probe(ModClientVoice voice) {
+                ChannelAccess.ChannelHandle handle = channelHandleFor(sm, voice);
+                if (handle != null && !handle.isStopped()) {
+                    handle.execute(ch -> {
+                        if (ch.playing()) {
+                            voice.sawPlaying = true;
+                            if (voice.modPaused) {
+                                ch.pause();
+                                voice.pauseApplied = true;
+                            }
+                        }
+                    });
+                }
+            }
+
+            @Override
+            public int queryState(ModClientVoice voice) {
+                if (voice == null || voice.isStopped()) {
+                    return ClientMediaCodec.VOICE_NONE;
+                }
+                SoundEngineAccess acc = soundEngineAccess(sm);
+                if (acc != null) {
+                    if (!acc.marrow$isLoaded()) {
+                        return ClientMediaCodec.VOICE_NONE;
+                    }
+                    Map<SoundInstance, ChannelAccess.ChannelHandle> map = acc.marrow$getInstanceToChannel();
+                    ChannelAccess.ChannelHandle handle = map != null ? map.get(voice) : null;
+                    if (handle == null) {
+                        Map<SoundInstance, Integer> queued = acc.marrow$getQueuedSounds();
+                        if (queued != null && queued.containsKey(voice)) {
+                            return voice.modPaused ? ClientMediaCodec.VOICE_PAUSED : ClientMediaCodec.VOICE_STARTING;
+                        }
+                        if (sm.isActive(voice)) {
+                            if (voice.modPaused) {
+                                return ClientMediaCodec.VOICE_PAUSED;
+                            }
+                            return voice.sawPlaying ? ClientMediaCodec.VOICE_PLAYING : ClientMediaCodec.VOICE_STARTING;
+                        }
+                        return ClientMediaCodec.VOICE_NONE;
+                    }
+                    if (handle.isStopped()) {
+                        return ClientMediaCodec.VOICE_NONE;
+                    }
+                    if (voice.modPaused) {
+                        if (!voice.pauseApplied) {
+                            probe(voice);
+                        }
+                        return ClientMediaCodec.VOICE_PAUSED;
+                    }
+                    if (!voice.sawPlaying) {
+                        probe(voice);
+                        return ClientMediaCodec.VOICE_STARTING;
+                    }
+                    return ClientMediaCodec.VOICE_PLAYING;
+                }
+                if (!sm.isActive(voice)) {
+                    return ClientMediaCodec.VOICE_NONE;
+                }
+                return voice.modPaused ? ClientMediaCodec.VOICE_PAUSED : ClientMediaCodec.VOICE_PLAYING;
+            }
         };
+    }
+
+    private static SoundEngineAccess soundEngineAccess(SoundManager sm) {
+        if (sm instanceof SoundManagerAccess sma) {
+            SoundEngine se = sma.marrow$getSoundEngine();
+            if (se instanceof SoundEngineAccess sea) {
+                return sea;
+            }
+        }
+        return null;
+    }
+
+    private static ChannelAccess.ChannelHandle channelHandleFor(SoundManager sm, ModClientVoice voice) {
+        SoundEngineAccess acc = soundEngineAccess(sm);
+        if (acc == null || !acc.marrow$isLoaded() || voice == null) {
+            return null;
+        }
+        Map<SoundInstance, ChannelAccess.ChannelHandle> map = acc.marrow$getInstanceToChannel();
+        return map != null ? map.get(voice) : null;
+    }
+
+    private static void recomputeModPausedLocked() {
+        for (HashMap<Long, ModClientVoice> map : BY_SLOT.values()) {
+            for (ModClientVoice v : map.values()) {
+                if (v.modPaused && !v.isStopped()) {
+                    hasModPausedVoices = true;
+                    return;
+                }
+            }
+        }
+        hasModPausedVoices = false;
+    }
+
+    private static void removeVoiceIfSame(int modSlot, long voiceId, ModClientVoice expected) {
+        synchronized (LOCK) {
+            HashMap<Long, ModClientVoice> map = BY_SLOT.get(Integer.valueOf(modSlot));
+            if (map != null && map.get(Long.valueOf(voiceId)) == expected) {
+                map.remove(Long.valueOf(voiceId));
+                if (map.isEmpty()) {
+                    BY_SLOT.remove(Integer.valueOf(modSlot));
+                }
+                hasAnyVoices = !BY_SLOT.isEmpty();
+                recomputeModPausedLocked();
+            }
+        }
+    }
+
+    /** Returns {@code true} when at least one tracked voice is currently mod-paused (for tests). */
+    static boolean hasModPausedVoices() {
+        return hasModPausedVoices;
+    }
+
+    /**
+     * Tail hook on {@code SoundEngine.resume()V}. Re-pauses voices explicitly paused by a mod via
+     * {@code SOUND_PAUSE} so leaving the pause screen never wakes them.
+     */
+    public static void onSoundEngineResume(SoundEngine engine) {
+        if (!hasModPausedVoices || !(engine instanceof SoundEngineAccess acc) || !acc.marrow$isLoaded()) {
+            return;
+        }
+        ArrayList<ModClientVoice> pausedVoices = null;
+        synchronized (LOCK) {
+            for (HashMap<Long, ModClientVoice> map : BY_SLOT.values()) {
+                for (ModClientVoice v : map.values()) {
+                    if (v.modPaused && !v.isStopped()) {
+                        v.pauseApplied = false;
+                        if (pausedVoices == null) {
+                            pausedVoices = new ArrayList<>();
+                        }
+                        pausedVoices.add(v);
+                    }
+                }
+            }
+            if (pausedVoices == null) {
+                hasModPausedVoices = false;
+                return;
+            }
+        }
+        Map<SoundInstance, ChannelAccess.ChannelHandle> map = acc.marrow$getInstanceToChannel();
+        if (map == null) {
+            return;
+        }
+        for (ModClientVoice v : pausedVoices) {
+            ChannelAccess.ChannelHandle handle = map.get(v);
+            if (handle != null && !handle.isStopped()) {
+                handle.execute(ch -> {
+                    if (v.modPaused && ch.playing()) {
+                        ch.pause();
+                        v.pauseApplied = true;
+                    }
+                });
+            }
+        }
     }
 
     /** Dispatches client-only {@link ClientMediaCodec} sync calls (no client types in signature). */
@@ -284,6 +512,8 @@ public final class Mc264ClientVoices {
                 syncMusicDiscPlaying(ad.clientInstance(), inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_SET_DEATH_SCREEN ->
                 Mc264DeathScreen.handleSyncSetDeathScreen(in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_CLIENT_VOICE_STATE ->
+                syncClientVoiceState(ad.clientInstance(), in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -309,7 +539,7 @@ public final class Mc264ClientVoices {
         if (modSlot < 0 || modSlot >= ClientMediaCodec.MAX_MOD_SLOTS
             || pad != 0
             || srcOrd >= sources.length
-            || (flags & ~ClientMediaCodec.CLIENT_VOICE_FLAG_MASK) != 0
+            || !ClientMediaCodec.isValidClientVoiceFlags(flags)
             || !Float.isFinite(volume) || !Float.isFinite(pitch)
             || volume < 0.0f || pitch < 0.0f
             || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
@@ -360,13 +590,16 @@ public final class Mc264ClientVoices {
         boolean paused,
         VoiceSink sink
     ) {
-        if (modSlot < 0 || modSlot >= ClientMediaCodec.MAX_MOD_SLOTS || sink == null) {
+        if (modSlot < 0 || modSlot >= ClientMediaCodec.MAX_MOD_SLOTS || sink == null
+            || !ClientMediaCodec.isValidClientVoiceFlags(flags)) {
             return false;
         }
         boolean stop = (flags & HostAbi.SOUND_STOP) != 0;
         boolean loop = (flags & HostAbi.SOUND_LOOP) != 0;
         boolean update = (flags & HostAbi.SOUND_UPDATE) != 0;
         boolean ui2d = (flags & HostAbi.SOUND_UI_2D) != 0;
+        boolean pause = (flags & ClientMediaCodec.SOUND_PAUSE) != 0;
+        boolean resume = (flags & ClientMediaCodec.SOUND_RESUME) != 0;
 
         if (stop) {
             if (voiceId == 0L) {
@@ -385,8 +618,11 @@ public final class Mc264ClientVoices {
                     BY_SLOT.remove(Integer.valueOf(modSlot));
                 }
                 hasAnyVoices = !BY_SLOT.isEmpty();
+                recomputeModPausedLocked();
             }
             if (prev != null) {
+                prev.modPaused = false;
+                prev.pauseApplied = false;
                 prev.requestStop();
                 sink.stop(prev);
             }
@@ -395,6 +631,42 @@ public final class Mc264ClientVoices {
 
         if (voiceId == 0L) {
             return false;
+        }
+
+        if (pause || resume) {
+            ModClientVoice existing;
+            synchronized (LOCK) {
+                HashMap<Long, ModClientVoice> map = BY_SLOT.get(Integer.valueOf(modSlot));
+                existing = map != null ? map.get(Long.valueOf(voiceId)) : null;
+            }
+            if (existing == null || existing.isStopped()
+                || sink.queryState(existing) == ClientMediaCodec.VOICE_NONE) {
+                if (existing != null) {
+                    removeVoiceIfSame(modSlot, voiceId, existing);
+                }
+                return false;
+            }
+            if (update) {
+                existing.update(volume, pitch, x, y, z);
+            }
+            if (pause) {
+                synchronized (LOCK) {
+                    existing.modPaused = true;
+                    existing.pauseApplied = false;
+                    hasModPausedVoices = true;
+                }
+                sink.pause(existing);
+            } else {
+                synchronized (LOCK) {
+                    existing.modPaused = false;
+                    existing.pauseApplied = false;
+                    recomputeModPausedLocked();
+                }
+                if (!paused) {
+                    sink.unpause(existing);
+                }
+            }
+            return true;
         }
 
         if (paused && (loop || !ui2d)) {
@@ -463,11 +735,69 @@ public final class Mc264ClientVoices {
             hasAnyVoices = true;
         }
         if (replaced != null) {
+            replaced.modPaused = false;
+            replaced.pauseApplied = false;
+            synchronized (LOCK) {
+                recomputeModPausedLocked();
+            }
             replaced.requestStop();
             sink.stop(replaced);
         }
-        sink.play(created);
+        if (!sink.playResult(created)) {
+            removeVoiceIfSame(modSlot, voiceId, created);
+            return false;
+        }
+        sink.probe(created);
         return true;
+    }
+
+    /** Handles {@link ClientMediaCodec#SYNC_OP_CLIENT_VOICE_STATE} ({@code mod_slot:u32, voice_id:u64 -> state:u8}). */
+    static int syncClientVoiceState(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientMediaCodec.CLIENT_VOICE_STATE_REQ_BYTES
+            || in.length < inLen || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int modSlot = PlayerOpsCodec.le32(in, 0);
+        long voiceId = PlayerOpsCodec.le64(in, 4);
+        if (modSlot < 0 || modSlot >= ClientMediaCodec.MAX_MOD_SLOTS) {
+            return -1;
+        }
+        out[0] = (byte) ClientMediaCodec.VOICE_NONE;
+        if (voiceId == 0L || !hasAnyVoices || mc == null || !mc.isSameThread()) {
+            return 1;
+        }
+        SoundManager sm = mc.getSoundManager();
+        if (sm == null) {
+            return 1;
+        }
+        drainPendingStops(sm);
+        out[0] = (byte) queryVoiceState(modSlot, voiceId, sinkFor(sm));
+        return 1;
+    }
+
+    /** Returns the {@code VOICE_*} state of {@code (modSlot, voiceId)}, pruning dead entries. */
+    static int queryVoiceState(int modSlot, long voiceId, VoiceSink sink) {
+        if (modSlot < 0 || modSlot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || voiceId == 0L || sink == null || !hasAnyVoices) {
+            return ClientMediaCodec.VOICE_NONE;
+        }
+        ModClientVoice existing;
+        synchronized (LOCK) {
+            HashMap<Long, ModClientVoice> map = BY_SLOT.get(Integer.valueOf(modSlot));
+            existing = map != null ? map.get(Long.valueOf(voiceId)) : null;
+        }
+        if (existing == null) {
+            return ClientMediaCodec.VOICE_NONE;
+        }
+        if (existing.isStopped()) {
+            removeVoiceIfSame(modSlot, voiceId, existing);
+            return ClientMediaCodec.VOICE_NONE;
+        }
+        int st = sink.queryState(existing);
+        if (st == ClientMediaCodec.VOICE_NONE) {
+            removeVoiceIfSame(modSlot, voiceId, existing);
+        }
+        return ClientMediaCodec.isValidVoiceState(st) ? st : ClientMediaCodec.VOICE_NONE;
     }
 
     private static int syncLocalPlayerSetVelocity(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
@@ -1649,6 +1979,7 @@ public final class Mc264ClientVoices {
             return;
         }
         ArrayList<ModClientVoice> toStop = null;
+        ArrayList<ModClientVoice> toProbe = null;
         synchronized (LOCK) {
             Iterator<Map.Entry<Integer, HashMap<Long, ModClientVoice>>> sit = BY_SLOT.entrySet().iterator();
             while (sit.hasNext()) {
@@ -1657,13 +1988,20 @@ public final class Mc264ClientVoices {
                 while (vit.hasNext()) {
                     ModClientVoice v = vit.next().getValue();
                     if (v.isStopped() || !sink.isActive(v)) {
+                        v.modPaused = false;
                         vit.remove();
                     } else if (paused && (v.isLooping || !v.isUi2d)) {
+                        v.modPaused = false;
                         vit.remove();
                         if (toStop == null) {
                             toStop = new ArrayList<>();
                         }
                         toStop.add(v);
+                    } else if (!v.sawPlaying || (v.modPaused && !v.pauseApplied)) {
+                        if (toProbe == null) {
+                            toProbe = new ArrayList<>();
+                        }
+                        toProbe.add(v);
                     }
                 }
                 if (map.isEmpty()) {
@@ -1671,6 +2009,12 @@ public final class Mc264ClientVoices {
                 }
             }
             hasAnyVoices = !BY_SLOT.isEmpty();
+            recomputeModPausedLocked();
+        }
+        if (toProbe != null) {
+            for (ModClientVoice v : toProbe) {
+                sink.probe(v);
+            }
         }
         if (toStop != null) {
             for (ModClientVoice v : toStop) {
@@ -1684,6 +2028,7 @@ public final class Mc264ClientVoices {
         synchronized (LOCK) {
             HashMap<Long, ModClientVoice> map = BY_SLOT.remove(Integer.valueOf(modSlot));
             hasAnyVoices = !BY_SLOT.isEmpty();
+            recomputeModPausedLocked();
             if (map == null || map.isEmpty()) {
                 return List.of();
             }
@@ -2111,6 +2456,7 @@ public final class Mc264ClientVoices {
             }
             BY_SLOT.clear();
             hasAnyVoices = false;
+            hasModPausedVoices = false;
         }
         stopOrQueue(all);
         Minecraft mc = null;

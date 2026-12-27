@@ -10755,6 +10755,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_creative_tab_set_stacks_locked(mut st.client_media, slot, tab_hash, icon_item_hash, icon_meta_id, flags, stacks)
         })
     }
+    fn client_voice_state(voice_id: u64) -> u8 {
+        if voice_id == 0u64 { return VOICE_NONE }
+        std.sync.Shared.with_mutex<SimState, u8>(s, |mut st: SimState| -> u8 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return VOICE_NONE }
+            sim_client_voice_state_locked(st.client_media, st.active_mod_slot.to_u32(), voice_id)
+        })
+    }
     fn play_client_sound_voice(sound_hash: u64, voice_id: u64, source: u8, volume: f32, pitch: f32, flags: u16, pos: Vec3d) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {

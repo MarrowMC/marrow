@@ -3778,6 +3778,8 @@ public final class HostCoreRuntimeTest {
                 "i1682: dedicated server denies SET_SCREEN_BACKDROP");
             checkEq(-1, h.onHostSyncCall(ClientMediaCodec.SYNC_OP_SET_DEATH_SCREEN, new byte[36], 36, new byte[1], 1),
                 "i1763: dedicated server denies SET_DEATH_SCREEN");
+            checkEq(-1, h.onHostSyncCall(ClientMediaCodec.SYNC_OP_CLIENT_VOICE_STATE, new byte[12], 12, new byte[1], 1),
+                "i1812: dedicated server denies CLIENT_VOICE_STATE");
             checkEq(-1, h.onHostSyncCall(ClientVfxCodec.SYNC_OP_SET_HOTBAR_SELECTION_OFFSET, new byte[8], 8, new byte[1], 1),
                 "i1682: dedicated server denies SET_HOTBAR_SELECTION_OFFSET");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, new byte[4], 4, new byte[16], 16),
@@ -18196,7 +18198,18 @@ public final class HostCoreRuntimeTest {
         check(ClientMediaCodec.isClientSyncOp(623) && !ClientMediaCodec.isCommonSyncOp(623), "i1653: client-only 623");
         checkEq(624, ClientMediaCodec.SYNC_OP_SET_DEATH_SCREEN, "i1763: SYNC_OP_SET_DEATH_SCREEN == 624");
         check(ClientMediaCodec.isClientSyncOp(624) && !ClientMediaCodec.isCommonSyncOp(624), "i1763: client-only 624");
-        check(!ClientMediaCodec.isClientSyncOp(625) && !ClientMediaCodec.isCommonSyncOp(625), "i1763: 625 unassigned");
+        checkEq(625, ClientMediaCodec.SYNC_OP_CLIENT_VOICE_STATE, "i1812: SYNC_OP_CLIENT_VOICE_STATE == 625");
+        check(ClientMediaCodec.isClientSyncOp(625) && !ClientMediaCodec.isCommonSyncOp(625), "i1812: client-only 625");
+        check(!ClientMediaCodec.isClientSyncOp(626) && !ClientMediaCodec.isCommonSyncOp(626), "i1812: 626 unassigned");
+        checkEq(0x40, ClientMediaCodec.SOUND_PAUSE, "i1812: SOUND_PAUSE == 1<<6");
+        checkEq(0x80, ClientMediaCodec.SOUND_RESUME, "i1812: SOUND_RESUME == 1<<7");
+        check(ClientMediaCodec.isValidClientVoiceFlags(ClientMediaCodec.SOUND_PAUSE), "i1812: SOUND_PAUSE valid");
+        check(ClientMediaCodec.isValidClientVoiceFlags(ClientMediaCodec.SOUND_RESUME), "i1812: SOUND_RESUME valid");
+        check(!ClientMediaCodec.isValidClientVoiceFlags(ClientMediaCodec.SOUND_PAUSE | ClientMediaCodec.SOUND_RESUME), "i1812: pause|resume rejected");
+        check(!ClientMediaCodec.isValidClientVoiceFlags(HostAbi.SOUND_STOP | ClientMediaCodec.SOUND_PAUSE), "i1812: stop|pause rejected");
+        check(!ClientMediaCodec.isValidClientVoiceFlags(HostAbi.SOUND_STOP | ClientMediaCodec.SOUND_RESUME), "i1812: stop|resume rejected");
+        check(!ServerPolicyCodec.isValidPlaySoundToPlayerFlags(ClientMediaCodec.SOUND_PAUSE), "i1812: play_sound_to_player rejects SOUND_PAUSE");
+        check(!ServerPolicyCodec.isValidPlaySoundToPlayerFlags(ClientMediaCodec.SOUND_RESUME), "i1812: play_sound_to_player rejects SOUND_RESUME");
         check(ClientMediaCodec.isValidDeathScreenParams(0.0f, 0, 0), "i1763: default params valid");
         check(ClientMediaCodec.isValidDeathScreenParams(-1.0f, 100, ClientMediaCodec.DEATH_SCREEN_FLAGS_MASK), "i1763: -1 scale/100/mask valid");
         check(ClientMediaCodec.isValidDeathScreenParams(0.5f, 20, 0) && ClientMediaCodec.isValidDeathScreenParams(4.0f, 20, 0), "i1763: scale bounds valid");
@@ -18865,6 +18878,10 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xA70901E609541C9CL, 0L, 5141, "0.3.17"),
             HostAbi.MC_26_4_1, true).ok(), "i1809: prior 960-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 306, "i1809: at least 306 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-961.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x771F0E31655B4064L, 0L, 5141, "0.3.17"),
+            HostAbi.MC_26_4_1, true).ok(), "i1812: prior 961-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 307, "i1812: at least 307 compatible ABI v4 hashes");
         checkEq(940, ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT, "i1809: sync op");
         checkEq(557, CombatEntityCodec.SYNC_OP_SET_MINECART_MAX_SPEED, "i1789: sync op");
         checkEq(718, WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED, "i1793: 718");

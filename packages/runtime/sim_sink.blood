@@ -1467,6 +1467,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         // 600..699: ClientMediaCodec (2 read-only)
         || op == SYNC_OP_MUSIC_STATE
         || op == SYNC_OP_MUSIC_DISC_PLAYING
+        || op == SYNC_OP_CLIENT_VOICE_STATE
         || op == SYNC_OP_LECTERN_GET
         // 700..799: WorldGenCodec (8 read-only)
         || op == SYNC_OP_SAMPLE_GEN_COLUMNS

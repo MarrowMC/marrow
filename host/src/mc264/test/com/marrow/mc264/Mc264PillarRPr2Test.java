@@ -67,7 +67,7 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(625), "625 unassigned");
+        check(!ClientMediaCodec.isClientSyncOp(626), "626 unassigned");
         check(!ClientMediaCodec.isCommonSyncOp(610), "610 not common");
 
         // Narrate payload validation & rate limit helper (pure, no MC classes).
@@ -380,7 +380,7 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(625), "625 unassigned");
+        check(!ClientMediaCodec.isClientSyncOp(626), "626 unassigned");
 
         // Pure player eligibility predicate.
         check(Mc264ClientVoices.canPlayerDropHeld(false, true, false, false), "eligible player can drop");
@@ -501,7 +501,7 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(625), "625 unassigned");
+        check(!ClientMediaCodec.isClientSyncOp(626), "626 unassigned");
 
         // All 20 safety flags are individually required.
         check(evalUseBlockGate(-1), "all 20 use_block gates green");
@@ -713,7 +713,7 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(625), "625 unassigned");
+        check(!ClientMediaCodec.isClientSyncOp(626), "626 unassigned");
 
 
         // Issue #1653: Audio.music_hold (622) & Audio.music_disc_playing (623).

@@ -346,6 +346,10 @@ pub const SOUND_UI_2D: u16 = 1u16 << 3u16
 pub const SOUND_SRC_PLAYERS: u16 = 1u16 << 4u16
 /// Sound flag: select an explicit `SoundSource` ordinal (`0..=10`) from `SOUND_SOURCE_MASK`.
 pub const SOUND_HAS_SOURCE: u16 = 1u16 << 5u16
+/// Additive `Ui.play_client_sound_voice` flag bit 6: pause an active or starting voice (preserves `ABI_SCHEMA_HASH`).
+pub const SOUND_PAUSE: u16 = 1u16 << 6u16
+/// Additive `Ui.play_client_sound_voice` flag bit 7: resume a mod-paused voice (preserves `ABI_SCHEMA_HASH`).
+pub const SOUND_RESUME: u16 = 1u16 << 7u16
 /// Bit shift of the 4-bit `SoundSource` ordinal in `CMD_SOUND` flags when `SOUND_HAS_SOURCE` is set.
 pub const SOUND_SOURCE_SHIFT: u16 = 8u16
 /// Bitmask of the 4-bit `SoundSource` ordinal in `CMD_SOUND` flags when `SOUND_HAS_SOURCE` is set.
