@@ -59,11 +59,27 @@ public final class Msh2ShapeReader {
     /** Floating-point divisor converting quarter-pixels to block coordinates (exact power of 2). */
     public static final double INV_UNITS_PER_BLOCK = 1.0 / 64.0;
 
-    /** Minimum coordinate of the canonical extended voxel range (-32 = -0.5 blocks). */
+    /**
+     * Minimum coordinate of the canonical outline/raycast voxel range (-32 = -0.5 blocks).
+     * Matches {@code ServerGamePacketListenerImpl.handleUseItemOn}, which rejects hit points
+     * {@code >= 1.0000001} blocks from the block center on any axis.
+     */
     public static final short MIN_COORD = -32;
 
-    /** Maximum coordinate of the canonical extended voxel range (96 = 1.5 blocks). */
+    /** Maximum coordinate of the canonical outline/raycast voxel range (96 = 1.5 blocks). */
     public static final short MAX_COORD = 96;
+
+    /**
+     * Minimum coordinate allowed on {@link #COLLISION} (-64 = -1.0 blocks).
+     * {@code BlockCollisions} scans one block past the moving {@code AABB} and checks face-adjacent
+     * cells when {@code hasLargeCollisionShape()} is true; edge-adjacent cells (2 axes outside) are
+     * skipped except for {@code Blocks.MOVING_PISTON}, and corner-adjacent cells (3 axes outside)
+     * are always skipped.
+     */
+    public static final short COLLISION_MIN_COORD = -64;
+
+    /** Maximum coordinate allowed on {@link #COLLISION} (128 = 2.0 blocks). */
+    public static final short COLLISION_MAX_COORD = 128;
 
     /** Highest standard 12-bit block-state key (4095, covering 0..=4095). */
     public static final int MAX_STATE_KEY = 4095;
@@ -221,12 +237,20 @@ public final class Msh2ShapeReader {
             return minX <= maxX && minY <= maxY && minZ <= maxZ;
         }
 
-        /** Returns true when valid and inside the canonical extended range {@code [-32, 96]}. */
+        /** Returns true when valid and inside the canonical outline/raycast range {@code [-32, 96]}. */
         public boolean isInRange() {
             return isValid()
                     && minX >= MIN_COORD && maxX <= MAX_COORD
                     && minY >= MIN_COORD && maxY <= MAX_COORD
                     && minZ >= MIN_COORD && maxZ <= MAX_COORD;
+        }
+
+        /** Returns true when valid and inside the {@link #COLLISION} range {@code [-64, 128]}. */
+        public boolean isInCollisionRange() {
+            return isValid()
+                    && minX >= COLLISION_MIN_COORD && maxX <= COLLISION_MAX_COORD
+                    && minY >= COLLISION_MIN_COORD && maxY <= COLLISION_MAX_COORD
+                    && minZ >= COLLISION_MIN_COORD && maxZ <= COLLISION_MAX_COORD;
         }
 
         /** Returns true when at least one axis has zero or negative extent. */

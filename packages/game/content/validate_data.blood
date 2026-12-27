@@ -1585,20 +1585,24 @@ priv fn vd_collect_msh2_range_errors(raw: [u8], flags: u32, view: ContentPackVie
         if told == .Some(blk) {
             continue
         }
+        let ch_id: u8 = sl[rec + 6u64]
         let first: u64 = wire.get_u32_le(sl, rec + 8u64).to_u64()
         let cnt: u64 = wire.get_u32_le(sl, rec + 12u64).to_u64()
         let bi: u64 = 0u64
         while bi < cnt {
             let b: QuarterBox = mm2_decode_box(sl, pool_off + (first + bi) * MSH2_BOX_BYTES)
-            if !QuarterBox.is_in_range(b) {
+            if !QuarterBox.is_in_range_for_channel(b, ch_id) {
                 let nm: str = vd_record_name(raw, view, TBL_BLOCK, blk.to_u64())
                 let sk: u16 = wire.get_u16_le(sl, rec + 4u64)
-                let ch: str = match sl[rec + 6u64] {
+                let ch: str = match ch_id {
                     MSH2_CH_COLLISION => "collision",
                     MSH2_CH_RAYCAST => "raycast",
                     _ => "outline",
                 }
-                errs.push("MSH2 ${ch} shape of block '${nm}', state_key ${sk}, box ${bi}: (${b.min_x}, ${b.min_y}, ${b.min_z})..(${b.max_x}, ${b.max_y}, ${b.max_z}) is outside [${MSH2_MIN_COORD}, ${MSH2_MAX_COORD}] quarter pixels (half a block past each face)")
+                let lo: i16 = if ch_id == MSH2_CH_COLLISION { MSH2_COLLISION_MIN_COORD } else { MSH2_MIN_COORD }
+                let hi: i16 = if ch_id == MSH2_CH_COLLISION { MSH2_COLLISION_MAX_COORD } else { MSH2_MAX_COORD }
+                let span_note: str = if ch_id == MSH2_CH_COLLISION { "one block past each face" } else { "half a block past each face" }
+                errs.push("MSH2 ${ch} shape of block '${nm}', state_key ${sk}, box ${bi}: (${b.min_x}, ${b.min_y}, ${b.min_z})..(${b.max_x}, ${b.max_y}, ${b.max_z}) is outside [${lo}, ${hi}] quarter pixels (${span_note})")
                 told = .Some(blk)
                 break
             }
