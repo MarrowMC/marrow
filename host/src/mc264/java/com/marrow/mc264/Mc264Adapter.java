@@ -8486,6 +8486,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if ((bd.flags() & McntDefs.BLK_HAS_COMPARATOR) != 0) {
                 mb.markDynamicAnalogOutput();
             }
+            if (runtime != null) {
+                mb.configureComparatorProp(bd.id(), runtime.blockComparatorProp(blkHash), runtime);
+            }
             mb.applyExtraFlags(bd.flags());
             if (ext2 != null && ext2.lightDampenFull()) {
                 mb.setLightDampenFull(true);
@@ -8527,6 +8530,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         long hash = Mc264RegistrySwap.effectiveHash(bd.idHash(), bd.id());
         Mc264CraftBlockOps.registerBlockMetadata(blk, hash, bd);
+        if (!(blk instanceof MarrowBlock) && runtime != null && runtime.blockComparatorProp(hash) != null
+            && runtime.diagnostics() != null) {
+            runtime.diagnostics().warn("MBCP_BASE",
+                "Ignoring MBCP comparator_prop on block " + bd.id() + " (unsupported base kind " + bd.base().kind() + ")");
+        }
         Mc264CraftBlockOps.registerBlockCloneItems(blk, hash, bd.id(), runtime);
         Mc264BlockPolish.registerBlock(blk, hash, runtime);
         com.marrow.hostcore.McntExtDir.BlockExt2Def regExt2 = runtime != null ? runtime.blockExt2(hash) : null;

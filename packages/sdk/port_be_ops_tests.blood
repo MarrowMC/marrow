@@ -1297,3 +1297,66 @@ test "issue_1222_debug_inspect_and_pending_loot_codecs_and_sim_host" {
     }
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "sim_comparator_signal_mbcp_table_and_override" {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    let sp_bites: content.StatePropSpec = content.StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: content.PROP_INT, bit_width: 3u8, value_count: 7u16, min_val: 0i16, default_val: 0u16,
+    }
+    let sp_filled: content.StatePropSpec = content.StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: content.PROP_BOOL, bit_width: 1u8, value_count: 2u16, min_val: 0i16, default_val: 0u16,
+    }
+    let sp_stage: content.StatePropSpec = content.StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: content.PROP_ENUM, bit_width: 2u8, value_count: 3u16, min_val: 0i16, default_val: 0u16,
+    }
+    let bd: content.BlockDef = content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 0.5f32, blast_res: 0.5f32, light_level: 0u8, min_tool_tier: 0u8,
+        tool_kind_mask: 0u16, render_layer: content.RENDER_SOLID, flags: 0u32,
+        state_bits: 0u16, model_id: 0u32, loot_table_id: 0u32, map_color: 0xFF888888u32,
+    }
+    b.add_state_prop("bakery", "bites", "", sp_bites)
+    b.add_state_prop("bakery", "filled", "", sp_filled)
+    b.add_state_prop("bakery", "stage", "empty,half,full", sp_stage)
+    b.add_block_with_state_props("bakery", "cake", bd, [content.id_hash("bakery", "bites")])
+    b.add_block_with_state_props("bakery", "jar", bd, [content.id_hash("bakery", "filled")])
+    b.add_block_with_state_props("bakery", "bin", bd, [content.id_hash("bakery", "stage")])
+    assert b.set_block_comparator_prop("bakery", "cake", "bites", [14u8, 12u8, 10u8, 8u8, 6u8, 4u8, 2u8])
+    assert b.set_block_comparator_prop("bakery", "jar", "filled", [0u8, 15u8])
+    assert b.set_block_comparator_prop("bakery", "bin", "stage", [0u8, 7u8, 13u8])
+    let .Ok(mcnt) = content.ContentPackBuilder.finish_checked(move b) else { assert false; return }
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_set_content_pack(s, move mcnt)
+    sim_register_block_state(s, 100u32, "bakery:cake", true, 0u32, 0.5f32, [])
+    sim_register_block_state(s, 101u32, "bakery:cake[bites=2]", false, 0u32, 0.5f32, [])
+    sim_register_block_state(s, 102u32, "bakery:cake[bites=6]", false, 0u32, 0.5f32, [])
+    sim_register_block_state(s, 103u32, "bakery:jar[filled=true]", false, 0u32, 0.5f32, [])
+    sim_register_block_state(s, 104u32, "bakery:bin[stage=full]", false, 0u32, 0.5f32, [])
+
+    provide { SimHost(s) } {
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 100u32)
+        assert WorldRead.comparator_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NORTH) == 14u8
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 101u32)
+        assert WorldRead.comparator_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) == 10u8
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 102u32)
+        assert WorldRead.comparator_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_EAST) == 2u8
+        // Explicit comparator_set (1..=15) wins; 0 clears back to the MBCP table.
+        WorldWrite.comparator_set(0i32, 1i32, 64i32, 1i32, 11u8)
+        assert WorldRead.comparator_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NORTH) == 11u8
+        WorldWrite.comparator_set(0i32, 1i32, 64i32, 1i32, 0u8)
+        assert WorldRead.comparator_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NORTH) == 2u8
+        // Bool and enum properties.
+        WorldWrite.set_block(0i32, 2i32, 64i32, 1i32, 103u32)
+        assert WorldRead.comparator_signal(0i32, 2i32, 64i32, 1i32, prim.FACE_SOUTH) == 15u8
+        WorldWrite.set_block(0i32, 3i32, 64i32, 1i32, 104u32)
+        assert WorldRead.comparator_signal(0i32, 3i32, 64i32, 1i32, prim.FACE_WEST) == 13u8
+        // Replacing with air returns 0.
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 0u32)
+        assert WorldRead.comparator_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NORTH) == 0u8
+    }
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

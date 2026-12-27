@@ -91,6 +91,9 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
     private final boolean signalSource;
     private volatile boolean dynamicSignalSource;
     private volatile boolean dynamicAnalogOutput;
+    private volatile Property<?> comparatorProp;
+    private volatile BoundProp comparatorBoundProp;
+    private volatile byte[] comparatorLevels;
     private volatile boolean faceClickedOutward;
     private volatile boolean axisFromLook;
     private volatile boolean alwaysWaterlogged;
@@ -1626,21 +1629,114 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         return 0;
     }
 
+    /**
+     * Binds (or clears when {@code def == null}) a declarative {@code MEXT}/{@code MBCP}
+     * state-property comparator signal table on this block. Marks {@link #hasAnalogOutputSignal}
+     * {@code true} automatically when valid; warns and ignores on missing property or mismatched
+     * value count.
+     */
+    void configureComparatorProp(
+        String blockId,
+        com.marrow.hostcore.McntExtDir.BlockComparatorPropDef def,
+        HostCoreRuntime rt
+    ) {
+        if (def == null) {
+            this.comparatorProp = null;
+            this.comparatorBoundProp = null;
+            this.comparatorLevels = null;
+            return;
+        }
+        Property<?> prop = this.getStateDefinition().getProperty(def.propName());
+        if (prop == null) {
+            if (rt != null && rt.diagnostics() != null) {
+                rt.diagnostics().warn("MBCP_PROP",
+                    "Block '" + blockId + "' has no state property '" + def.propName() + "' for MBCP comparator table");
+            }
+            return;
+        }
+        byte[] levels = def.levels();
+        int valCount = prop.getPossibleValues().size();
+        if (levels.length != valCount) {
+            if (rt != null && rt.diagnostics() != null) {
+                rt.diagnostics().warn("MBCP_LEN",
+                    "Block '" + blockId + "' MBCP table for '" + def.propName() + "' has " + levels.length
+                        + " levels, expected " + valCount + "; ignoring");
+            }
+            return;
+        }
+        BoundProp matched = null;
+        for (BoundProp bp : customProps) {
+            if (bp.property == prop) {
+                matched = bp;
+                break;
+            }
+        }
+        this.comparatorProp = prop;
+        this.comparatorBoundProp = matched;
+        this.comparatorLevels = levels;
+        this.dynamicAnalogOutput = true;
+    }
+
+    /** Returns {@code true} when a valid {@code MEXT}/{@code MBCP} comparator table is bound. */
+    boolean hasComparatorProp() {
+        return comparatorLevels != null;
+    }
+
+    private static <T extends Comparable<T>> int comparatorInternalIndex(Property<T> prop, BlockState state) {
+        return prop.getInternalIndex(state.getValue(prop));
+    }
+
+    /** Zero-allocation lookup of the {@code MEXT}/{@code MBCP} comparator level for {@code state}. */
+    int comparatorPropSignal(BlockState state) {
+        byte[] levels = this.comparatorLevels;
+        Property<?> prop = this.comparatorProp;
+        if (levels == null || prop == null || state == null || !state.hasProperty(prop)) {
+            return 0;
+        }
+        int idx;
+        BoundProp bp = this.comparatorBoundProp;
+        if (prop instanceof BooleanProperty boolProp) {
+            idx = state.getValue(boolProp).booleanValue() ? 1 : 0;
+        } else if (bp != null && bp.kind != McntDefs.PROP_DIR) {
+            idx = bp.indexOf(state);
+        } else {
+            idx = comparatorInternalIndex(prop, state);
+        }
+        if (idx < 0 || idx >= levels.length) {
+            return 0;
+        }
+        return levels[idx] & 0x0F;
+    }
+
+    /**
+     * Resolves the server-side comparator output for {@code (state, dim, x, y, z)}: an explicit
+     * non-zero {@code WorldWrite.comparator_set} override ({@code 1..15}) wins; otherwise falls
+     * back to {@link #comparatorPropSignal(BlockState)} ({@code 0} when unbound).
+     */
+    int resolveAnalogOutputSignal(BlockState state, int dim, int x, int y, int z) {
+        if (runtime != null && runtime.hasEmittedComparator()) {
+            int override = runtime.getEmittedComparator(dim, x, y, z);
+            if (override > 0) {
+                return Math.min(15, override);
+            }
+        }
+        return comparatorPropSignal(state);
+    }
+
     @Override
     protected boolean hasAnalogOutputSignal(BlockState state) {
-        return dynamicAnalogOutput;
+        return dynamicAnalogOutput || comparatorLevels != null;
     }
 
     @Override
     protected int getAnalogOutputSignal(BlockState state, Level level, BlockPos pos, Direction direction) {
-        if (runtime == null || level == null || level.isClientSide() || pos == null) {
-            return 0;
+        if (runtime != null && runtime.hasEmittedComparator() && level != null && !level.isClientSide() && pos != null) {
+            int override = runtime.getEmittedComparator(Mc264Adapter.dimensionId(level), pos.getX(), pos.getY(), pos.getZ());
+            if (override > 0) {
+                return Math.min(15, override);
+            }
         }
-        return Math.clamp(
-            runtime.getEmittedComparator(Mc264Adapter.dimensionId(level), pos.getX(), pos.getY(), pos.getZ()),
-            0,
-            15
-        );
+        return comparatorPropSignal(state);
     }
 
     @Override
@@ -1930,7 +2026,8 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
                     }
                 }
             }
-            if (runtime.setEmittedComparator(dim, pos.getX(), pos.getY(), pos.getZ(), 0) != 0) {
+            if (runtime.setEmittedComparator(dim, pos.getX(), pos.getY(), pos.getZ(), 0) != 0
+                || comparatorLevels != null) {
                 level.updateNeighbourForOutputSignal(pos, this);
             }
             runtime.setPosMiningOverride(dim, pos.getX(), pos.getY(), pos.getZ(), null);

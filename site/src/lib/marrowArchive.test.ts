@@ -1196,6 +1196,8 @@ describe("inspectMarrowArchive", () => {
     expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
     mdv.setUint32(352, 0x444d494d, true);
     expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
+    mdv.setUint32(352, 0x5043424d, true);
+    expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
 
     expect(scanMcntBinary(new Uint8Array(MAX_CONTENT_MCNT_BYTES + 1)).errs[0]).toContain("exceeds maximum size");
 

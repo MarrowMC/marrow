@@ -1,0 +1,626 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MBCP` v1: declarative per-block state-property comparator analog
+// output tables (`ContentPackBuilder.set_block_comparator_prop`).
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MBCP" (0x5043424D)
+//   4..8   count    u32  0..=8192 (BLOCK_COMPARATOR_PROPS_MAX_COUNT)
+//   8..12  stride   u32  24 (STRIDE_BLOCK_COMPARATOR_PROP)
+//   12..16 version  u32  1 (BLOCK_COMPARATOR_PROPS_VERSION)
+//
+// Record layout (24 B, LE, sorted strictly ascending by unsigned `block_hash`):
+//   0..8   block_hash  u64  xxh64("ns:path", 0), non-zero, must match a standard block in `TBL_BLOCK`
+//   8..12  prop_off    u32  UTF-8 string-pool offset of state property name
+//   12..16 prop_len    u32  byte length of property name (1..=64, strict `[a-z0-9_]+`)
+//   16..20 levels_off  u32  UTF-8 string-pool offset of lowercase hex levels (`[0-9a-f]{1,256}`)
+//   20..22 levels_len  u16  number of property values (1..=256; one hex digit 0..=f per value)
+//   22..24 flags       u16  reserved, must be 0
+//
+// Value ordering matches `MBCI` and `MarrowBlock`:
+//   - bool (`PROP_BOOL`, `lit`, `open`, `powered`, `waterlogged`, `active`): `0 = false, 1 = true`
+//   - int (`PROP_INT`, `tier`): `value - min_val`
+//   - enum (`PROP_ENUM`): declared CSV order (up to 256 values)
+//   - axis (`PROP_AXIS`, `axis`): `0 = x, 1 = y, 2 = z`
+//   - built-in `half` (`STATE_DOUBLE_HALF`): `0 = upper, 1 = lower`
+
+/// Declarative per-block state-property comparator signal table in `MEXT`/`MBCP` v1 (`24` bytes).
+@derive(Copy, Eq)
+pub struct BlockComparatorPropDef {
+    /// Target block `xxh64("ns:path", 0)` lookup key.
+    pub block_hash: u64
+    /// Byte offset of the UTF-8 block-state property name in the `MCNT` string pool.
+    pub prop_off: u32
+    /// Byte length of the UTF-8 block-state property name (`1..=64`, `[a-z0-9_]+`).
+    pub prop_len: u32
+    /// Byte offset of the lowercase hex-encoded levels string (`[0-9a-f]{1,256}`) in the `MCNT` string pool.
+    pub levels_off: u32
+    /// Number of declared comparator levels (`1..=256`, matching the property's exact value count).
+    pub levels_len: u16
+    /// Reserved flags (`0`).
+    pub flags: u16
+}
+
+@derive(Copy)
+priv struct BlockComparatorPropEntry {
+    pub seq: u64
+    pub def: BlockComparatorPropDef
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbcp_decode_hex_nibble(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' {
+        .Some(c - '0')
+    } else if c >= 'a' && c <= 'f' {
+        .Some(10u8 + (c - 'a'))
+    } else {
+        .None
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbcp_is_valid_levels_hex(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n == 0u64 || n > BLOCK_COMPARATOR_PROPS_MAX_LEVELS {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if mbcp_decode_hex_nibble(raw[i]) is .None {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn mbcp_encode_levels_hex(levels: [u8]) -> Option<str> {
+    let n: u64 = levels.len()
+    if n == 0u64 || n > BLOCK_COMPARATOR_PROPS_MAX_LEVELS {
+        return .None
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < n {
+        let lv: u8 = levels[i]
+        if lv > BLOCK_COMPARATOR_MAX_LEVEL {
+            return .None
+        }
+        let ch: u8 = if lv < 10u8 { '0' + lv } else { 'a' + (lv - 10u8) }
+        buf.push_byte(ch)
+        i += 1u64
+    }
+    let s: str = try { std.text.from_utf8_slice(buf.view_of())? } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(s.clone())
+}
+
+priv fn upsert_block_comparator_prop_hash(
+    mut b: ContentPackBuilder,
+    block_hash: u64,
+    prop: str,
+    levels_hex: str,
+    keep_first: bool,
+) -> bool {
+    if block_hash == 0u64 {
+        return false
+    }
+    let pb: [u8] = prop
+    let lb: [u8] = levels_hex
+    if !mbci_is_valid_prop_name(pb) || !mbcp_is_valid_levels_hex(lb) {
+        return false
+    }
+    let existing_idx: Option<u64> = try {
+        .Some(b.block_comparator_props_map.get(block_hash)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    if existing_idx is .Some(idx) {
+        if !keep_first {
+            let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, prop)
+            let lid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, levels_hex)
+            b.block_comparator_props[idx].def.prop_off = pid
+            b.block_comparator_props[idx].def.prop_len = 0u32
+            b.block_comparator_props[idx].def.levels_off = lid
+            b.block_comparator_props[idx].def.levels_len = 0u16
+            b.block_comparator_props[idx].def.flags = 0u16
+        }
+        return true
+    }
+    if b.block_comparator_props.len() >= BLOCK_COMPARATOR_PROPS_MAX_COUNT {
+        return false
+    }
+    let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, prop)
+    let lid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, levels_hex)
+    let idx: u64 = b.block_comparator_props.len()
+    b.block_comparator_props.push(BlockComparatorPropEntry {
+        seq: idx
+        def: BlockComparatorPropDef {
+            block_hash: block_hash
+            prop_off: pid
+            prop_len: 0u32
+            levels_off: lid
+            levels_len: 0u16
+            flags: 0u16
+        }
+    })
+    b.block_comparator_props_map.insert(block_hash, idx)
+    true
+}
+
+/// Declares a stateless comparator analog output table (`0..=15`) driven by one block-state
+/// property `prop` of an already-added standard `MarrowBlock` `ns:path` (stored in `MEXT`/`MBCP` v1).
+///
+/// `levels` supplies one signal level (`0..=15`) for each value of `prop` in declared order:
+/// `bool` (`0 = false, 1 = true`), `int` (`value - min_val`), `enum` (declared CSV order, up to
+/// `256` values), `axis` (`0 = x, 1 = y, 2 = z`), or built-in `half` (`0 = upper, 1 = lower`).
+/// `hasAnalogOutputSignal` becomes `true` automatically (even without `BLK_HAS_COMPARATOR`),
+/// `set_block` updates adjacent comparators, and no per-position state is stored so values survive
+/// chunk unloads and world reloads. A non-zero `WorldWrite.comparator_set` (`1..=15`) still wins at
+/// that position; passing `0` clears the stored override and returns to this table.
+///
+/// Calling this again for the same block replaces the previous table (last call wins). Returns
+/// `false` if `ns`/`path` is invalid, the block has not been added yet, `prop` does not match
+/// `[a-z0-9_]{1,64}`, `levels` is empty or longer than `256`, any level exceeds `15`, or the pack
+/// exceeds `BLOCK_COMPARATOR_PROPS_MAX_COUNT` (`8192`). `validate_data_only_mcnt` (`marrow check`
+/// and `marrow pack`) also rejects missing properties, unsupported property kinds, non-standard
+/// vanilla block bases, and `levels.len()` mismatches against the property's declared value count.
+pub fn ContentPackBuilder.set_block_comparator_prop(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    prop: str,
+    levels: [u8],
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path) {
+        return false
+    }
+    if !mbci_is_valid_prop_name(prop) {
+        return false
+    }
+    let .Some(hex) = mbcp_encode_levels_hex(levels) else {
+        return false
+    }
+    if find_latest_block_seq(b, ns, path) is .None {
+        return false
+    }
+    upsert_block_comparator_prop_hash(mut b, id_hash(ns, path), prop, hex, false)
+}
+
+priv fn append_mbcp_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.block_comparator_props.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > BLOCK_COMPARATOR_PROPS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: BlockComparatorPropDef = b.block_comparator_props[i].def
+        if d.block_hash == 0u64 || d.flags != 0u16 {
+            return .Err(.MalformedPacket)
+        }
+        let psp: StrSpan = resolve_span(spans, d.prop_off)
+        let po: u64 = psp.off.to_u64()
+        let pl: u64 = psp.len.to_u64()
+        if po > pool_view.len() || pl > pool_view.len() - po {
+            return .Err(.PoolOutOfBounds)
+        }
+        if !mbci_is_valid_prop_name(pool_view[po..po + pl]) {
+            return .Err(.MalformedPacket)
+        }
+        let lsp: StrSpan = resolve_span(spans, d.levels_off)
+        let lo: u64 = lsp.off.to_u64()
+        let ll: u64 = lsp.len.to_u64()
+        if lo > pool_view.len() || ll > pool_view.len() - lo {
+            return .Err(.PoolOutOfBounds)
+        }
+        if !mbcp_is_valid_levels_hex(pool_view[lo..lo + ll]) {
+            return .Err(.MalformedPacket)
+        }
+        b.block_comparator_props[i].def.prop_off = psp.off
+        b.block_comparator_props[i].def.prop_len = psp.len
+        b.block_comparator_props[i].def.levels_off = lsp.off
+        b.block_comparator_props[i].def.levels_len = lsp.len.to_u16()
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.block_comparator_props.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: BlockComparatorPropEntry, c: BlockComparatorPropEntry| -> Ordering {
+            if a.def.block_hash < c.def.block_hash { .Less }
+            else if a.def.block_hash > c.def.block_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        if b.block_comparator_props[i - 1u64].def.block_hash >= b.block_comparator_props[i].def.block_hash {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(BLOCK_COMPARATOR_PROPS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_BLOCK_COMPARATOR_PROP)
+    out.push_u32_le(BLOCK_COMPARATOR_PROPS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: BlockComparatorPropDef = b.block_comparator_props[i].def
+        out.push_u64_le(d.block_hash)
+        out.push_u32_le(d.prop_off)
+        out.push_u32_le(d.prop_len)
+        out.push_u32_le(d.levels_off)
+        out.push_u16_le(d.levels_len)
+        out.push_u16_le(0u16)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: BLOCK_COMPARATOR_PROPS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: BLOCK_COMPARATOR_PROPS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mbcp_at(raw: [u8], at: u64) -> BlockComparatorPropDef {
+    BlockComparatorPropDef {
+        block_hash: wire.get_u64_le(raw, at)
+        prop_off: wire.get_u32_le(raw, at + 8u64)
+        prop_len: wire.get_u32_le(raw, at + 12u64)
+        levels_off: wire.get_u32_le(raw, at + 16u64)
+        levels_len: wire.get_u16_le(raw, at + 20u64)
+        flags: wire.get_u16_le(raw, at + 22u64)
+    }
+}
+
+priv fn validate_mext_block_comparator_props_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mbcp {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mbcp.count {
+        let at: u64 = spans.mbcp.off + i * spans.mbcp.stride
+        let d: BlockComparatorPropDef = read_mbcp_at(raw, at)
+        if d.block_hash == 0u64 || (i > 0u64 && d.block_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if d.flags != 0u16 {
+            return .Err(.MalformedPacket)
+        }
+        let p_o: u64 = d.prop_off.to_u64()
+        let p_l: u64 = d.prop_len.to_u64()
+        if p_l == 0u64 || p_l > BLOCK_COMPARATOR_PROPS_MAX_PROP_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, p_o, p_l) is .Err(e) {
+            return .Err(e)
+        }
+        if !mbci_is_valid_prop_name(raw[po + p_o..po + p_o + p_l]) {
+            return .Err(.MalformedPacket)
+        }
+        let l_o: u64 = d.levels_off.to_u64()
+        let l_l: u64 = d.levels_len.to_u64()
+        if l_l == 0u64 || l_l > BLOCK_COMPARATOR_PROPS_MAX_LEVELS {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, l_o, l_l) is .Err(e) {
+            return .Err(e)
+        }
+        if !mbcp_is_valid_levels_hex(raw[po + l_o..po + l_o + l_l]) {
+            return .Err(.MalformedPacket)
+        }
+        prev_h = d.block_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_block_comparator_props_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.block_comparator_props_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.block_comparator_prop_at(raw, i) is .Some(d) {
+            if strict && b.block_comparator_props_map.contains(d.block_hash) {
+                return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TBL_BLOCK.to_u32(), id_hash: d.block_hash })
+            }
+            let pb: [u8] = view.read_str(raw, d.prop_off, d.prop_len)
+            let ps: str = try { std.text.from_utf8_slice(pb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            let lb: [u8] = view.read_str(raw, d.levels_off, d.levels_len.to_u32())
+            let ls: str = try { std.text.from_utf8_slice(lb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            if !upsert_block_comparator_prop_hash(mut b, d.block_hash, ps, ls, true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbcp_find_linked_prop(
+    raw: [u8],
+    view: ContentPackView,
+    block_idx: u32,
+    prop_name: [u8],
+) -> Option<StatePropSpec> {
+    let .Some(span) = view.block_state_props(raw, block_idx) else {
+        return .None
+    }
+    let pi: u64 = 0u64
+    while pi < span.prop_count.to_u64() {
+        if view.linked_state_prop(raw, span, pi.to_u8()) is .Some(sp) {
+            let full_id: [u8] = view.read_str(raw, sp.name_off, sp.name_len)
+            if state_prop_name_start(full_id) is .Some(ns_start) {
+                if std.bytes.eq(full_id[ns_start..full_id.len()], prop_name) {
+                    return .Some(sp)
+                }
+            }
+        }
+        pi += 1u64
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbcp_builtin_prop_cardinality(bits: u16, prop_name: [u8]) -> Option<u64> {
+    if std.bytes.eq(prop_name, "lit") && (bits & STATE_LIT) != 0u16 { return .Some(2u64) }
+    if std.bytes.eq(prop_name, "open") && (bits & STATE_OPEN) != 0u16 { return .Some(2u64) }
+    if std.bytes.eq(prop_name, "powered") && (bits & STATE_POWERED) != 0u16 { return .Some(2u64) }
+    if std.bytes.eq(prop_name, "waterlogged") && (bits & STATE_WATERLOGGED) != 0u16 { return .Some(2u64) }
+    if std.bytes.eq(prop_name, "active") && (bits & STATE_ACTIVE) != 0u16 { return .Some(2u64) }
+    if std.bytes.eq(prop_name, "tier") && (bits & STATE_TIER) != 0u16 { return .Some(4u64) }
+    if std.bytes.eq(prop_name, "axis") && (bits & STATE_AXIS) != 0u16 { return .Some(3u64) }
+    if std.bytes.eq(prop_name, "half") && (bits & STATE_DOUBLE_HALF) != 0u16 { return .Some(2u64) }
+    .None
+}
+
+/// Returns the supported `MBCP` value count for `prop_name` on `block_idx`, or `.None` when absent
+/// or unsupported (`PROP_DIR` / `facing`).
+@budget(max_heap_allocs: 0)
+priv fn mbcp_block_prop_cardinality(
+    raw: [u8],
+    view: ContentPackView,
+    block_idx: u32,
+    prop_name: [u8],
+) -> Option<u64> {
+    if mbcp_find_linked_prop(raw, view, block_idx, prop_name) is .Some(sp) {
+        if sp.kind == PROP_BOOL { return .Some(2u64) }
+        if sp.kind == PROP_INT || sp.kind == PROP_ENUM {
+            let vc: u64 = sp.value_count.to_u64()
+            return if vc >= 1u64 && vc <= BLOCK_COMPARATOR_PROPS_MAX_LEVELS { .Some(vc) } else { .None }
+        }
+        if sp.kind == PROP_AXIS { return .Some(3u64) }
+        return .None
+    }
+    let blk_off: u64 = view.tab_off[TBL_BLOCK].to_u64()
+    let blk_str: u64 = view.tab_stride[TBL_BLOCK].to_u64()
+    let bits: u16 = wire.get_u16_le(raw, blk_off + block_idx.to_u64() * blk_str + 30u64)
+    mbcp_builtin_prop_cardinality(bits, prop_name)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbcp_parse_uint(raw: [u8]) -> Option<u64> {
+    if raw.len() == 0u64 || raw.len() > 10u64 {
+        return .None
+    }
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        if c < '0' || c > '9' {
+            return .None
+        }
+        acc = acc * 10u64 + (c - '0').to_u64()
+        i += 1u64
+    }
+    .Some(acc)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbcp_csv_index(csv: [u8], needle: [u8]) -> Option<u64> {
+    let n: u64 = csv.len()
+    let start: u64 = 0u64
+    let idx: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || csv[i] == ',' {
+            if std.bytes.eq(csv[start..i], needle) {
+                return .Some(idx)
+            }
+            idx += 1u64
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbcp_bool_index(val: [u8]) -> Option<u64> {
+    if std.bytes.eq(val, "false") { .Some(0u64) }
+    else if std.bytes.eq(val, "true") { .Some(1u64) }
+    else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbcp_axis_index(val: [u8]) -> Option<u64> {
+    if std.bytes.eq(val, "x") { .Some(0u64) }
+    else if std.bytes.eq(val, "y") { .Some(1u64) }
+    else if std.bytes.eq(val, "z") { .Some(2u64) }
+    else { .None }
+}
+
+/// Returns the number of `BlockComparatorPropDef` records in this view's `MEXT`/`MBCP` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_comparator_props_count(v: ContentPackView) -> u32 {
+    v.block_comparator_props.count.to_u32()
+}
+
+/// Returns the `BlockComparatorPropDef` at sorted index `idx` from this view's `MEXT`/`MBCP` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_comparator_prop_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<BlockComparatorPropDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.block_comparator_props.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mbcp_at(raw, v.block_comparator_props.off + i * v.block_comparator_props.stride))
+}
+
+/// Looks up the `BlockComparatorPropDef` for `block_hash` in this view's sorted `MEXT`/`MBCP` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_comparator_prop_for(v: ContentPackView, raw: [u8], block_hash: u64) -> Option<BlockComparatorPropDef> {
+    if v.block_comparator_props.count == 0u64 || raw.len() < v.total_bytes || block_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.block_comparator_props.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = v.block_comparator_props.off + mid * v.block_comparator_props.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h == block_hash {
+            return .Some(read_mbcp_at(raw, at))
+        }
+        if h < block_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+/// Returns the comparator signal level (`0..=15`) at 0-based property value index `idx` for `def`.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_comparator_level(
+    v: ContentPackView,
+    raw: [u8],
+    def: BlockComparatorPropDef,
+    idx: u64,
+) -> Option<u8> {
+    if idx >= def.levels_len.to_u64() {
+        return .None
+    }
+    let hex: [u8] = v.read_str(raw, def.levels_off, def.levels_len.to_u32())
+    if idx >= hex.len() {
+        return .None
+    }
+    mbcp_decode_hex_nibble(hex[idx])
+}
+
+/// Resolves the `MEXT`/`MBCP` comparator signal level (`0..=15`) for `block_hash` and serialized
+/// property value token `prop_val` (for example `"2"`, `"true"`, or `"moss"`). An empty `prop_val`
+/// selects the property's declared default value.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_comparator_signal_for_value(
+    v: ContentPackView,
+    raw: [u8],
+    block_hash: u64,
+    prop_val: [u8],
+) -> Option<u8> {
+    let .Some(def) = v.block_comparator_prop_for(raw, block_hash) else {
+        return .None
+    }
+    let blk_span: TableSpan = TableSpan {
+        off: v.tab_off[TBL_BLOCK].to_u64()
+        count: v.tab_count[TBL_BLOCK].to_u64()
+        stride: v.tab_stride[TBL_BLOCK].to_u64()
+    }
+    if blk_span.count == 0u64 {
+        return .None
+    }
+    let .Some(blk_idx) = lower_bound_hash(raw, blk_span, block_hash) else {
+        return .None
+    }
+    let prop_name: [u8] = v.read_str(raw, def.prop_off, def.prop_len)
+    if prop_name.len() == 0u64 {
+        return .None
+    }
+    let idx_opt: Option<u64> = if mbcp_find_linked_prop(raw, v, blk_idx, prop_name) is .Some(sp) {
+        if prop_val.len() == 0u64 {
+            .Some(sp.default_val.to_u64())
+        } else if sp.kind == PROP_BOOL {
+            mbcp_bool_index(prop_val)
+        } else if sp.kind == PROP_INT {
+            if sp.min_val < 0i16 {
+                .None
+            } else if mbcp_parse_uint(prop_val) is .Some(n) {
+                let mn: u64 = sp.min_val.to_u64()
+                if n >= mn { .Some(n - mn) } else { .None }
+            } else {
+                .None
+            }
+        } else if sp.kind == PROP_ENUM {
+            mbcp_csv_index(v.read_str(raw, sp.values_off, sp.values_len), prop_val)
+        } else if sp.kind == PROP_AXIS {
+            mbcp_axis_index(prop_val)
+        } else {
+            .None
+        }
+    } else {
+        let bits: u16 = wire.get_u16_le(raw, blk_span.off + blk_idx.to_u64() * blk_span.stride + 30u64)
+        if mbcp_builtin_prop_cardinality(bits, prop_name) is .None {
+            .None
+        } else if std.bytes.eq(prop_name, "tier") {
+            if prop_val.len() == 0u64 { .Some(0u64) } else { mbcp_parse_uint(prop_val) }
+        } else if std.bytes.eq(prop_name, "axis") {
+            if prop_val.len() == 0u64 { .Some(1u64) } else { mbcp_axis_index(prop_val) }
+        } else if std.bytes.eq(prop_name, "half") {
+            if prop_val.len() == 0u64 { .Some(1u64) }
+            else if std.bytes.eq(prop_val, "upper") { .Some(0u64) }
+            else if std.bytes.eq(prop_val, "lower") { .Some(1u64) }
+            else { .None }
+        } else {
+            if prop_val.len() == 0u64 { .Some(0u64) } else { mbcp_bool_index(prop_val) }
+        }
+    }
+    let .Some(idx) = idx_opt else {
+        return .None
+    }
+    v.block_comparator_level(raw, def, idx)
+}

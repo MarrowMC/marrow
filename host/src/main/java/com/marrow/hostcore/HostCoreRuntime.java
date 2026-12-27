@@ -2405,6 +2405,7 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.ItemBreakDef[] itemBreakDefs = new McntExtDir.ItemBreakDef[0];
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.ItemModelDef> itemModelsByHash = Collections.emptyMap();
+    private volatile Map<Long, McntExtDir.BlockComparatorPropDef> blockComparatorPropsByHash = Collections.emptyMap();
     private volatile McntExtDir.ToolChangeDef[] toolChangeDefs = new McntExtDir.ToolChangeDef[0];
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
     private volatile McntDefs.FluidDef[] fluidDefs = new McntDefs.FluidDef[0];
@@ -6506,6 +6507,7 @@ public final class HostCoreRuntime {
         this.itemBreakDefs = new McntExtDir.ItemBreakDef[0];
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
+        this.blockComparatorPropsByHash = Collections.emptyMap();
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
             this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
@@ -6819,6 +6821,7 @@ public final class HostCoreRuntime {
         this.itemBreakDefs = new McntExtDir.ItemBreakDef[0];
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
+        this.blockComparatorPropsByHash = Collections.emptyMap();
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
         this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
@@ -18133,6 +18136,8 @@ public final class HostCoreRuntime {
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the {@code MEXT}/{@code MIMD} declarative item-model template for {@code itemHash}, or {@code null}. */
     public McntExtDir.ItemModelDef itemModel(long itemHash) { return itemModelsByHash.get(Long.valueOf(itemHash)); }
+    /** Returns the {@code MEXT}/{@code MBCP} state-property comparator table for {@code blockHash}, or {@code null}. */
+    public McntExtDir.BlockComparatorPropDef blockComparatorProp(long blockHash) { return blockComparatorPropsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the merged {@code MEXT}/{@code MBTC} tool-change definitions (sorted by unsigned {@code fromHash}, then {@code tool}). */
     public McntExtDir.ToolChangeDef[] toolChangeDefs() { return toolChangeDefs.clone(); }
     /** Returns {@code true} when at least one {@code MEXT}/{@code MBAP} {@code animateTick} particle binding is loaded. */
@@ -18873,6 +18878,29 @@ public final class HostCoreRuntime {
                 m.put(key, d);
             }
             this.itemModelsByHash = Collections.unmodifiableMap(m);
+        }
+        McntExtDir.BlockComparatorPropDef[] addMbcp = ext.blockComparatorProps();
+        if (addMbcp.length > 0) {
+            HashMap<Long, McntExtDir.BlockComparatorPropDef> m = new HashMap<>(this.blockComparatorPropsByHash);
+            for (McntExtDir.BlockComparatorPropDef d : addMbcp) {
+                if (d == null || d.blockHash() == 0L || !McntExtDir.isValidBlockClonePropName(d.propName())) continue;
+                byte[] lvs = d.levels();
+                if (lvs.length == 0 || lvs.length > McntExtDir.BLOCK_COMPARATOR_PROPS_MAX_LEVELS) continue;
+                boolean ok = true;
+                for (byte lv : lvs) {
+                    if (lv < 0 || lv > McntExtDir.BLOCK_COMPARATOR_MAX_LEVEL) { ok = false; break; }
+                }
+                if (!ok) continue;
+                Long key = Long.valueOf(d.blockHash());
+                if (m.containsKey(key)) continue;
+                if (m.size() >= McntExtDir.BLOCK_COMPARATOR_PROPS_MAX_COUNT) {
+                    diagRing.warn("MBCP_LIMIT", "Ignoring comparator prop for hash 0x" + Long.toHexString(d.blockHash())
+                        + ": exceeds cap of " + McntExtDir.BLOCK_COMPARATOR_PROPS_MAX_COUNT);
+                    continue;
+                }
+                m.put(key, d);
+            }
+            this.blockComparatorPropsByHash = Collections.unmodifiableMap(m);
         }
         McntExtDir.ToolChangeDef[] addMbtc = ext.toolChanges();
         if (addMbtc.length > 0) {

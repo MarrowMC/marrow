@@ -79,6 +79,7 @@ public final class McntExtensionsTest {
         testMiusItemUses();
         testMibkItemBreaks();
         testMimdItemModels();
+        testMbcpBlockComparatorProps();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3335,6 +3336,70 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static void testMbcpBlockComparatorProps() {
+        check(McntExtDir.MBCP_MAGIC == 0x5043_424D && McntExtDir.MBCP_VERSION == 1
+            && McntExtDir.STRIDE_BLOCK_COMPARATOR_PROP == 24
+            && McntExtDir.BLOCK_COMPARATOR_PROPS_MAX_COUNT == 8_192
+            && McntExtDir.BLOCK_COMPARATOR_PROPS_MAX_PROP_BYTES == 64
+            && McntExtDir.BLOCK_COMPARATOR_PROPS_MAX_LEVELS == 256
+            && McntExtDir.BLOCK_COMPARATOR_MAX_LEVEL == 15, "MBCP constants");
+        byte[] prop = "bites".getBytes(StandardCharsets.UTF_8);
+        byte[] hex = "eca8642".getBytes(StandardCharsets.UTF_8);
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int poolLen = prop.length + hex.length;
+        int off = align8(poolOff + poolLen);
+        int len = 16 + McntExtDir.STRIDE_BLOCK_COMPARATOR_PROP;
+        int mextOff = align8(off + len);
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolLen);
+        System.arraycopy(prop, 0, raw, poolOff, prop.length);
+        System.arraycopy(hex, 0, raw, poolOff + prop.length, hex.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(off, McntExtDir.MBCP_MAGIC);
+        bb.putInt(off + 4, 1);
+        bb.putInt(off + 8, McntExtDir.STRIDE_BLOCK_COMPARATOR_PROP);
+        bb.putInt(off + 12, McntExtDir.MBCP_VERSION);
+        int r0 = off + 16;
+        bb.putLong(r0, Xxh64.hash("bakery:cake"));
+        bb.putInt(r0 + 8, 0);
+        bb.putInt(r0 + 12, prop.length);
+        bb.putInt(r0 + 16, prop.length);
+        bb.putShort(r0 + 20, (short) hex.length);
+        bb.putShort(r0 + 22, (short) 0);
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MBCP_MAGIC);
+        bb.putInt(mextOff + 20, off);
+        bb.putInt(mextOff + 24, len);
+        bb.putShort(mextOff + 28, (short) 1);
+        McntExtDir.Parsed p = McntExtDir.parse(raw);
+        check(p.blockComparatorProps().length == 1
+            && "bites".equals(p.blockComparatorProps()[0].propName())
+            && Arrays.equals(new byte[] { 14, 12, 10, 8, 6, 4, 2 }, p.blockComparatorProps()[0].levels()),
+            "MBCP roundtrip");
+        byte[] badUpper = raw.clone(); badUpper[poolOff + prop.length] = 'E';
+        checkThrows(() -> McntExtDir.parse(badUpper), "MBCP uppercase hex rejected");
+        byte[] badHex = raw.clone(); badHex[poolOff + prop.length] = 'g';
+        checkThrows(() -> McntExtDir.parse(badHex), "MBCP non-hex rejected");
+        byte[] badZeroLen = raw.clone(); ByteBuffer.wrap(badZeroLen).order(ByteOrder.LITTLE_ENDIAN).putShort(r0 + 20, (short) 0);
+        checkThrows(() -> McntExtDir.parse(badZeroLen), "MBCP levels_len == 0 rejected");
+        byte[] badFlags = raw.clone(); ByteBuffer.wrap(badFlags).order(ByteOrder.LITTLE_ENDIAN).putShort(r0 + 22, (short) 1);
+        checkThrows(() -> McntExtDir.parse(badFlags), "MBCP flags != 0 rejected");
+        byte[] badProp = raw.clone(); badProp[poolOff] = 'B';
+        checkThrows(() -> McntExtDir.parse(badProp), "MBCP uppercase prop rejected");
+        byte[] badHash = raw.clone(); ByteBuffer.wrap(badHash).order(ByteOrder.LITTLE_ENDIAN).putLong(r0, 0L);
+        checkThrows(() -> McntExtDir.parse(badHash), "MBCP zero block_hash rejected");
     }
 
     private static void testMimdItemModels() {

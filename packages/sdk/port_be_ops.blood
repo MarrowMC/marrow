@@ -2691,6 +2691,10 @@ pub fn sim_redstone_signal_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32
 }
 
 /// Locked `SimHost` implementation of `WorldRead.comparator_signal`.
+///
+/// Checks an explicit `WorldWrite.comparator_set` / `sim_set_comparator_signal` override first
+/// (`1..=15`), then falls back to any `MEXT`/`MBCP` state-property comparator table mounted via
+/// `sim_set_content_pack` for the block state at `(dim, x, y, z)`.
 pub fn sim_comparator_signal_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32, face: u8) -> u8 {
     if !port_be_valid_face(face) { return 0u8 }
     let i: u64 = 0u64
@@ -2701,7 +2705,26 @@ pub fn sim_comparator_signal_locked(st: SimState, dim: i32, x: i32, y: i32, z: i
         }
         i += 1u64
     }
-    0u8
+    let raw: [u8] = st.content_pack.view_of()
+    if raw.len() == 0u64 { return 0u8 }
+    let state_id: u32 = get_block_locked(st, dim, x, y, z)
+    let .Some(sid) = sim_resolve_block_state_locked(st, state_id) else { return 0u8 }
+    let .Some(name) = st.block_state_names.get_view(sid) else { return 0u8 }
+    let nb: [u8] = name
+    let id_end: u64 = 0u64
+    while id_end < nb.len() && nb[id_end] != '[' {
+        id_end += 1u64
+    }
+    if id_end == 0u64 { return 0u8 }
+    let block_hash: u64 = std.hash.xxh64(nb[0u64..id_end], 0u64)
+    let .Ok { value: v } = content.ContentPackView.open_fast(raw) else { return 0u8 }
+    let .Some(def) = v.block_comparator_prop_for(raw, block_hash) else { return 0u8 }
+    let prop_name: [u8] = v.read_str(raw, def.prop_off, def.prop_len)
+    if prop_name.len() == 0u64 { return 0u8 }
+    let val_buf: [u8; 64] = [0u8; 64]
+    let n: i32 = sim_block_state_prop_bytes_locked(st, state_id, prop_name, mut val_buf)
+    let val_len: u64 = if n > 0i32 && n <= 64i32 { n.to_u64() } else { 0u64 }
+    v.block_comparator_signal_for_value(raw, block_hash, val_buf[0u64..val_len]) ?? 0u8
 }
 
 /// Locked `SimHost` implementation of `WorldWrite.storage_transfer_ex`.

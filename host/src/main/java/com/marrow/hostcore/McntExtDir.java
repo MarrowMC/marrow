@@ -253,6 +253,15 @@ public final class McntExtDir {
     public static final int STRIDE_ITEM_MODEL = 64;
     public static final int ITEM_MODELS_MAX_COUNT = 32_768;
     public static final int ITEM_MODELS_MAX_TINTS = 8;
+
+    /** Little-endian {@code "MBCP"} magic word ({@code 0x5043424D}) for state-property comparator tables. */
+    public static final int MBCP_MAGIC = 0x5043_424D;
+    public static final int MBCP_VERSION = 1;
+    public static final int STRIDE_BLOCK_COMPARATOR_PROP = 24;
+    public static final int BLOCK_COMPARATOR_PROPS_MAX_COUNT = 8_192;
+    public static final int BLOCK_COMPARATOR_PROPS_MAX_PROP_BYTES = 64;
+    public static final int BLOCK_COMPARATOR_PROPS_MAX_LEVELS = 256;
+    public static final int BLOCK_COMPARATOR_MAX_LEVEL = 15;
     public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
     public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
@@ -735,6 +744,18 @@ public final class McntExtDir {
         }
     }
 
+    /** Decoded 24-byte {@code MBCP} declarative state-property comparator signal table. */
+    public record BlockComparatorPropDef(long blockHash, String propName, byte[] levels) {
+        public BlockComparatorPropDef {
+            propName = propName == null ? "" : propName;
+            levels = levels == null ? new byte[0] : levels.clone();
+        }
+        @Override
+        public byte[] levels() {
+            return levels.clone();
+        }
+    }
+
     /** Decoded 24-byte {@code MBMD} declarative block-model template entry. */
     public record BlockModelDef(long blockHash, String parent, java.util.List<BlockModelTexture> textures) {
         public BlockModelDef {
@@ -782,7 +803,8 @@ public final class McntExtDir {
         VillagerThreatDef[] villagerThreats,
         ItemUseDef[] itemUses,
         ItemBreakDef[] itemBreaks,
-        ItemModelDef[] itemModels
+        ItemModelDef[] itemModels,
+        BlockComparatorPropDef[] blockComparatorProps
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -792,7 +814,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -1030,10 +1052,14 @@ public final class McntExtDir {
         ItemBreakDef[] itemBreaks = mibk != null ? parseItemBreaks(mcnt, mibk, (int) poolOff, (int) poolLen) : new ItemBreakDef[0];
         DirEntry mimd = entries.get(Integer.valueOf(MIMD_MAGIC));
         ItemModelDef[] itemModels = mimd != null ? parseItemModels(mcnt, mimd, (int) poolOff, (int) poolLen) : new ItemModelDef[0];
+        DirEntry mbcp = entries.get(Integer.valueOf(MBCP_MAGIC));
+        BlockComparatorPropDef[] blockComparatorProps = mbcp != null
+            ? parseBlockComparatorProps(mcnt, mbcp, (int) poolOff, (int) poolLen)
+            : new BlockComparatorPropDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1042,7 +1068,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -2065,6 +2091,59 @@ public final class McntExtDir {
                 }
             }
             out[i] = new ItemModelDef(h, parent, textures, tints);
+            prevHash = h;
+        }
+        return out;
+    }
+
+    private static BlockComparatorPropDef[] parseBlockComparatorProps(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MBCP_VERSION) {
+            throw new IllegalArgumentException("unsupported MBCP version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MBCP_MAGIC, STRIDE_BLOCK_COMPARATOR_PROP, MBCP_VERSION, BLOCK_COMPARATOR_PROPS_MAX_COUNT, "MBCP");
+        BlockComparatorPropDef[] out = new BlockComparatorPropDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_BLOCK_COMPARATOR_PROP;
+            long h = le64(mcnt, at);
+            if (h == 0L) throw new IllegalArgumentException("MBCP zero block_hash at " + i);
+            if (i > 0 && Long.compareUnsigned(h, prevHash) <= 0) {
+                throw new IllegalArgumentException("MBCP block_hash unsorted or duplicate at " + i);
+            }
+            int pOff = Xxh64.le32(mcnt, at + 8);
+            int pLen = Xxh64.le32(mcnt, at + 12);
+            int lOff = Xxh64.le32(mcnt, at + 16);
+            int lLen = le16u(mcnt, at + 20);
+            int flags = le16u(mcnt, at + 22);
+            if (pLen < 1 || pLen > BLOCK_COMPARATOR_PROPS_MAX_PROP_BYTES
+                || lLen < 1 || lLen > BLOCK_COMPARATOR_PROPS_MAX_LEVELS
+                || flags != 0) {
+                throw new IllegalArgumentException("MBCP invalid record at " + i);
+            }
+            String prop = readUtf8(mcnt, poolOff, poolLen, pOff, pLen);
+            if (!isValidBlockClonePropName(prop)) {
+                throw new IllegalArgumentException("MBCP invalid property name at " + i);
+            }
+            String hex = readUtf8(mcnt, poolOff, poolLen, lOff, lLen);
+            if (hex.length() != lLen) {
+                throw new IllegalArgumentException("MBCP non-ASCII levels at " + i);
+            }
+            byte[] levels = new byte[lLen];
+            for (int li = 0; li < lLen; li++) {
+                char c = hex.charAt(li);
+                int lv;
+                if (c >= '0' && c <= '9') {
+                    lv = c - '0';
+                } else if (c >= 'a' && c <= 'f') {
+                    lv = 10 + (c - 'a');
+                } else {
+                    throw new IllegalArgumentException("MBCP invalid level hex digit at " + i + "[" + li + "]");
+                }
+                levels[li] = (byte) lv;
+            }
+            out[i] = new BlockComparatorPropDef(h, prop, levels);
             prevHash = h;
         }
         return out;

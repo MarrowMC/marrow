@@ -200,6 +200,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == BEACON_EFFECTS_MAGIC
         || tag == BLOCK_MODELS_MAGIC
         || tag == ITEM_MODELS_MAGIC
+        || tag == BLOCK_COMPARATOR_PROPS_MAGIC
         || tag == TOOL_CHANGES_MAGIC
         || tag == RAIDERS_MAGIC
         || tag == VILLAGER_THREATS_MAGIC
@@ -2768,6 +2769,60 @@ priv fn vd_check_mext_subtables(
     }
     total_recs += imdc.to_u64()
 
+    // MBCP (declarative state-property comparator signal tables; block-owned).
+    let bcpc: u32 = view.block_comparator_props_count()
+    if bcpc.to_u64() > BLOCK_COMPARATOR_PROPS_MAX_COUNT {
+        return .Err("MBCP record count ${bcpc} exceeds limit of ${BLOCK_COMPARATOR_PROPS_MAX_COUNT}")
+    }
+    let prev_bcp_h: u64 = 0u64
+    let bcp_blk_span: TableSpan = TableSpan {
+        off: view.tab_off[TBL_BLOCK].to_u64()
+        count: view.tab_count[TBL_BLOCK].to_u64()
+        stride: view.tab_stride[TBL_BLOCK].to_u64()
+    }
+    i = 0u32
+    while i < bcpc {
+        let .Some(d) = view.block_comparator_prop_at(raw, i) else { return .Err("MBCP[${i}]: unreadable") }
+        if d.block_hash == 0u64 || (i > 0u32 && d.block_hash <= prev_bcp_h) {
+            return .Err("MBCP[${i}]: zero, duplicate, or unsorted block_hash")
+        }
+        if d.flags != 0u16 {
+            return .Err("MBCP[${i}]: non-zero reserved flags")
+        }
+        let blk_idx_opt: Option<u32> = if bcp_blk_span.count == 0u64 { .None } else { lower_bound_hash(raw, bcp_blk_span, d.block_hash) }
+        let .Some(blk_idx) = blk_idx_opt else {
+            return .Err("MBCP[${i}]: block_hash must reference a block defined in this content.mcnt")
+        }
+        if view.block_base(raw, blk_idx) is .Some(bb) {
+            if bb.kind != BLOCK_BASE_NONE {
+                return .Err("MBCP[${i}]: block uses vanilla block base kind ${bb.kind}; comparator_prop requires a standard MarrowBlock")
+            }
+        }
+        let ps: [u8] = match vd_check_opt_span(raw, view, d.prop_off, d.prop_len, BLOCK_COMPARATOR_PROPS_MAX_PROP_BYTES, mut expanded, "MBCP[${i}].prop") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if !mbci_is_valid_prop_name(ps) {
+            return .Err("MBCP[${i}].prop: invalid property name")
+        }
+        let ls: [u8] = match vd_check_opt_span(raw, view, d.levels_off, d.levels_len.to_u32(), BLOCK_COMPARATOR_PROPS_MAX_LEVELS, mut expanded, "MBCP[${i}].levels") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if !mbcp_is_valid_levels_hex(ls) {
+            return .Err("MBCP[${i}].levels: must be 1..=${BLOCK_COMPARATOR_PROPS_MAX_LEVELS} lowercase hex digits (0..=f)")
+        }
+        let .Some(card) = mbcp_block_prop_cardinality(raw, view, blk_idx, ps) else {
+            return .Err("MBCP[${i}].prop: property not found on target block (or not a supported bool/int/enum/axis property)")
+        }
+        if d.levels_len.to_u64() != card {
+            return .Err("MBCP[${i}].levels: count (${d.levels_len}) does not match property value count (${card})")
+        }
+        prev_bcp_h = d.block_hash
+        i += 1u32
+    }
+    total_recs += bcpc.to_u64()
+
     // MBTC (declarative axe/shovel/hoe block transformations; sorted by (from_hash, tool)).
     let btcc: u32 = view.tool_changes_count()
     if btcc.to_u64() > TOOL_CHANGES_MAX_COUNT {
@@ -3542,6 +3597,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MBEF", "beacon_effects", view.beacon_effects.count, mut total)
     vd_push_ext_count(mut exts, "MBMD", "block_models", view.block_models.count, mut total)
     vd_push_ext_count(mut exts, "MIMD", "item_models", view.item_models.count, mut total)
+    vd_push_ext_count(mut exts, "MBCP", "block_comparator_props", view.block_comparator_props.count, mut total)
     vd_push_ext_count(mut exts, "MBTC", "tool_changes", view.tool_changes.count, mut total)
     vd_push_ext_count(mut exts, "MRAD", "raiders", view.raiders.count, mut total)
     vd_push_ext_count(mut exts, "MVTH", "villager_threats", view.villager_threats.count, mut total)

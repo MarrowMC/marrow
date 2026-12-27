@@ -2748,7 +2748,7 @@ public final class Mc264PillarHPr3Test {
                     ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
                     ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
                     ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
-                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(), ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels()));
+                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(), ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps()));
 
                 var flowerPropDef = new McntDefs.StatePropDef(0, "lb_test:flower", "flower", Xxh64.hash("lb_test:flower"),
                     McntDefs.PROP_INT, 5, 26, 0, 0, List.of());
@@ -2790,6 +2790,93 @@ public final class Mc264PillarHPr3Test {
                     Identifier.parse(barrelId), null, local);
 
                 check(!Mc264CraftBlockOps.hasStateCloneItems(badPropBlk), "i1354: unknown prop skipped");
+
+                // #1765: MEXT/MBCP state-property comparator tables on MarrowBlock (no BLK_HAS_COMPARATOR).
+                {
+                    String cakeId = "lb_test:mbcp_cake";
+                    String caulId = "lb_test:mbcp_caul";
+                    String jarId = "lb_test:mbcp_jar";
+                    String binId = "lb_test:mbcp_bin";
+                    String lampId = "lb_test:mbcp_lamp";
+                    String badLenId = "lb_test:mbcp_badlen";
+                    long hCake = Xxh64.hash(cakeId);
+                    long hCaul = Xxh64.hash(caulId);
+                    long hJar = Xxh64.hash(jarId);
+                    long hBin = Xxh64.hash(binId);
+                    long hLamp = Xxh64.hash(lampId);
+                    long hBadLen = Xxh64.hash(badLenId);
+                    var cpDefs = new com.marrow.hostcore.McntExtDir.BlockComparatorPropDef[] {
+                        new com.marrow.hostcore.McntExtDir.BlockComparatorPropDef(hCake, "bites", new byte[] { 14, 12, 10, 8, 6, 4, 2 }),
+                        new com.marrow.hostcore.McntExtDir.BlockComparatorPropDef(hCaul, "level", new byte[] { 1, 2, 3 }),
+                        new com.marrow.hostcore.McntExtDir.BlockComparatorPropDef(hJar, "filled", new byte[] { 0, 15 }),
+                        new com.marrow.hostcore.McntExtDir.BlockComparatorPropDef(hBin, "plant", new byte[] { 0, 7, 13 }),
+                        new com.marrow.hostcore.McntExtDir.BlockComparatorPropDef(hLamp, "lit", new byte[] { 0, 9 }),
+                        new com.marrow.hostcore.McntExtDir.BlockComparatorPropDef(hBadLen, "lit", new byte[] { 0, 5, 9 }),
+                    };
+                    rt.mergeExtBlockDefs(new com.marrow.hostcore.McntExtDir.Parsed(
+                        ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
+                        ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
+                        ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
+                        ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ep.blockCloneItems(),
+                        ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
+                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), cpDefs));
+                    var bitesPropDef = new McntDefs.StatePropDef(4, "lb_test:bites", "bites", Xxh64.hash("lb_test:bites"),
+                        McntDefs.PROP_INT, 3, 7, 0, 0, List.of());
+                    MarrowBlock cakeBlk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(667, cakeId, hCake, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0, 0,
+                            McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(bitesPropDef), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(cakeId), null, local);
+                    MarrowBlock caulBlk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(668, caulId, hCaul, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0, 0,
+                            McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(levelPropDef), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(caulId), null, local);
+                    MarrowBlock jarBlk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(669, jarId, hJar, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0, 0,
+                            McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(filledPropDef), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(jarId), null, local);
+                    MarrowBlock binBlk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(670, binId, hBin, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0, 0,
+                            McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(plantPropDef), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(binId), null, local);
+                    MarrowBlock lampBlk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(671, lampId, hLamp, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0, McntDefs.STATE_LIT, McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(lampId), null, local);
+                    MarrowBlock badLenBlk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(672, badLenId, hBadLen, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0, McntDefs.STATE_LIT, McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(badLenId), null, local);
+
+                    check(cakeBlk.hasComparatorProp() && cakeBlk.defaultBlockState().hasAnalogOutputSignal(),
+                        "i1765: hasAnalogOutputSignal true without BLK_HAS_COMPARATOR");
+                    check(!badLenBlk.hasComparatorProp() && !badLenBlk.defaultBlockState().hasAnalogOutputSignal(),
+                        "i1765: mismatched MBCP length ignored");
+                    var bitesP = (net.minecraft.world.level.block.state.properties.IntegerProperty) cakeBlk.getStateDefinition().getProperty("bites");
+                    var c0 = cakeBlk.defaultBlockState().setValue(bitesP, 0);
+                    var c3 = cakeBlk.defaultBlockState().setValue(bitesP, 3);
+                    var c6 = cakeBlk.defaultBlockState().setValue(bitesP, 6);
+                    check(cakeBlk.getAnalogOutputSignal(c0, null, BlockPos.ZERO, net.minecraft.core.Direction.NORTH) == 14, "i1765: cake bites=0 -> 14");
+                    check(cakeBlk.getAnalogOutputSignal(c3, null, BlockPos.ZERO, net.minecraft.core.Direction.NORTH) == 8, "i1765: cake bites=3 -> 8");
+                    check(cakeBlk.getAnalogOutputSignal(c6, null, BlockPos.ZERO, net.minecraft.core.Direction.NORTH) == 2, "i1765: cake bites=6 -> 2");
+                    // Explicit comparator_set (1..15) wins; 0 clears back to MBCP table.
+                    rt.setEmittedComparator(0, 5, 64, 5, 11, cakeBlk.defId());
+                    check(cakeBlk.resolveAnalogOutputSignal(c6, 0, 5, 64, 5) == 11, "i1765: comparator_set override wins");
+                    rt.setEmittedComparator(0, 5, 64, 5, 0, cakeBlk.defId());
+                    check(cakeBlk.resolveAnalogOutputSignal(c6, 0, 5, 64, 5) == 2, "i1765: comparator_set 0 clears back to table");
+                    // Shifted int (min=1), bool (0=false, 1=true), enum (declared order), and built-in STATE_LIT.
+                    var clp = (net.minecraft.world.level.block.state.properties.IntegerProperty) caulBlk.getStateDefinition().getProperty("level");
+                    check(caulBlk.comparatorPropSignal(caulBlk.defaultBlockState().setValue(clp, 1)) == 1
+                        && caulBlk.comparatorPropSignal(caulBlk.defaultBlockState().setValue(clp, 3)) == 3, "i1765: shifted int");
+                    var jbp = (net.minecraft.world.level.block.state.properties.BooleanProperty) jarBlk.getStateDefinition().getProperty("filled");
+                    check(jarBlk.comparatorPropSignal(jarBlk.defaultBlockState().setValue(jbp, false)) == 0
+                        && jarBlk.comparatorPropSignal(jarBlk.defaultBlockState().setValue(jbp, true)) == 15, "i1765: bool");
+                    var bep = (MarrowBlock.MarrowEnumProperty) binBlk.getStateDefinition().getProperty("plant");
+                    check(binBlk.comparatorPropSignal(binBlk.defaultBlockState().setValue(bep, "none")) == 0
+                        && binBlk.comparatorPropSignal(binBlk.defaultBlockState().setValue(bep, "fern")) == 7
+                        && binBlk.comparatorPropSignal(binBlk.defaultBlockState().setValue(bep, "moss")) == 13, "i1765: enum");
+                    check(lampBlk.comparatorPropSignal(lampBlk.defaultBlockState().setValue(
+                            net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT, false)) == 0
+                        && lampBlk.comparatorPropSignal(lampBlk.defaultBlockState().setValue(
+                            net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT, true)) == 9, "i1765: built-in STATE_LIT");
+                }
                 var fp = (net.minecraft.world.level.block.state.properties.IntegerProperty) potBlk.getStateDefinition().getProperty("flower");
                 var lp = (net.minecraft.world.level.block.state.properties.IntegerProperty) shiftBlk.getStateDefinition().getProperty("level");
                 var bp = (net.minecraft.world.level.block.state.properties.BooleanProperty) boolBlk.getStateDefinition().getProperty("filled");

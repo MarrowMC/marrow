@@ -149,6 +149,8 @@ priv struct MextSpans {
     pub mibk: TableSpan
     pub has_mimd: bool
     pub mimd: TableSpan
+    pub has_mbcp: bool
+    pub mbcp: TableSpan
 }
 
 priv fn empty_mext_spans() -> MextSpans {
@@ -215,6 +217,8 @@ priv fn empty_mext_spans() -> MextSpans {
         mibk: empty_span()
         has_mimd: false
         mimd: empty_span()
+        has_mbcp: false
+        mbcp: empty_span()
     }
 }
 
@@ -544,6 +548,10 @@ priv fn append_mext_tables(
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
     match append_mimd_subtable(mut b, spans, pool_view, mut out) {
+        .Err { error } => return .Err(error),
+        .Ok { value } => { if value is .Some(r) { recs.push(r) } },
+    }
+    match append_mbcp_subtable(mut b, spans, pool_view, mut out) {
         .Err { error } => return .Err(error),
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
@@ -918,6 +926,12 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                     .Err { error } => return .Err(error),
                     .Ok { value } => { spans.has_mimd = true; spans.mimd = value },
                 }
+            } else if tag == BLOCK_COMPARATOR_PROPS_MAGIC {
+                if e_ver.to_u32() != BLOCK_COMPARATOR_PROPS_VERSION { return .Err(.BadVersion) }
+                match validate_fixed_subtable_header(raw, e_off, e_len, BLOCK_COMPARATOR_PROPS_MAGIC, STRIDE_BLOCK_COMPARATOR_PROP, BLOCK_COMPARATOR_PROPS_VERSION, BLOCK_COMPARATOR_PROPS_MAX_COUNT) {
+                    .Err { error } => return .Err(error),
+                    .Ok { value } => { spans.has_mbcp = true; spans.mbcp = value },
+                }
             } else if (e_flags & MEXT_ENTRY_FLAG_REQUIRED) != 0u16 {
                 return .Err(.BadVersion)
             }
@@ -1011,7 +1025,8 @@ priv fn validate_mext_body(raw: [u8], layout: DirLayout, spans: MextSpans) -> Re
     if validate_mext_villager_threats_body(raw, spans) is .Err(e) { return .Err(e) }
     if validate_mext_item_uses_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_item_breaks_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
-    validate_mext_item_models_body(raw, po, pl, spans)
+    if validate_mext_item_models_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
+    validate_mext_block_comparator_props_body(raw, po, pl, spans)
 }
 
 /// Returns the number of custom `GameEvent` definitions in this view's `MEXT`/`MGEV` table.

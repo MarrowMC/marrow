@@ -225,6 +225,15 @@ assert pack.set_item_model_tinted(
 )
 ```
 
+When a block's comparator output depends only on one block-state property (such as a cake, composter, or layered cauldron), call `set_block_comparator_prop` after adding the block (stored in `MEXT`/`MBCP` v1, up to `8192` blocks per pack and `256` property values, levels `0..=15` in declared order for `bool`, `int`, `enum`, `axis`, or built-in `half`). `hasAnalogOutputSignal` turns on automatically, `set_block` updates adjacent comparators, and nothing is stored per position so signals survive chunk unloads and world reloads. A non-zero `WorldWrite.comparator_set` (`1..=15`) still wins at that position, and `0` clears the override back to the table:
+
+```blood
+assert pack.set_block_comparator_prop(
+    "ember", "cake", "bites",
+    [14u8, 12u8, 10u8, 8u8, 6u8, 4u8, 2u8],
+)
+```
+
 :::details Show manifest, package.blood, model, blockstate & lang JSON
 ```text title="ember/marrow.blood, package.blood & assets/ember/ JSON files"
 // ember/marrow.blood

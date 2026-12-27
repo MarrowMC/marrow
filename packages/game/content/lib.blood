@@ -742,6 +742,21 @@ pub const ITEM_MODELS_MAX_COUNT: u64 = 32_768u64
 /// Maximum constant `minecraft:constant` tint entries per `MIMD` record (`8`).
 pub const ITEM_MODELS_MAX_TINTS: u64 = 8u64
 
+/// Little-endian 4-byte magic word (`"MBCP"`, `0x5043424D`) for the `MEXT` state-property comparator sub-table.
+pub const BLOCK_COMPARATOR_PROPS_MAGIC: u32 = 0x5043_424Du32
+/// Binary format version of the `MBCP` sub-table (`1`).
+pub const BLOCK_COMPARATOR_PROPS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MBCP` record (`24` bytes).
+pub const STRIDE_BLOCK_COMPARATOR_PROP: u32 = 24u32
+/// Maximum total `MBCP` records in one sub-table (`8192`).
+pub const BLOCK_COMPARATOR_PROPS_MAX_COUNT: u64 = 8_192u64
+/// Maximum UTF-8 byte length of a block-state property name in an `MBCP` record (`64`).
+pub const BLOCK_COMPARATOR_PROPS_MAX_PROP_BYTES: u64 = 64u64
+/// Maximum number of property-value comparator levels in one `MBCP` record (`256`).
+pub const BLOCK_COMPARATOR_PROPS_MAX_LEVELS: u64 = 256u64
+/// Maximum comparator analog output signal level (`15`).
+pub const BLOCK_COMPARATOR_MAX_LEVEL: u8 = 15u8
+
 /// Little-endian 4-byte magic word (`"MBTC"`, `0x4354424D`) for the `MEXT` tool-change sub-table.
 pub const TOOL_CHANGES_MAGIC: u32 = 0x4354_424Du32
 /// Binary format version of the `MBTC` sub-table (`1`).

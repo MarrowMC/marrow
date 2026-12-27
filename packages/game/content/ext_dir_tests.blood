@@ -2520,3 +2520,104 @@ test "mext_mimd_item_models_roundtrip_lww_merge_and_validation" {
     assert vm.item_models_count() == 3u32
     assert vm.item_model_for(merged.view_of(), id_hash("dy", "blue_gem")).is_some()
 }
+
+test "mext_mbcp_block_comparator_props_roundtrip_lww_merge_and_validation" {
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.set_block_comparator_prop("bakery", "missing", "bites", [14u8, 12u8])
+    let sp_bites: StatePropSpec = StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: PROP_INT, bit_width: 3u8, value_count: 7u16, min_val: 0i16, default_val: 0u16,
+    }
+    let sp_level: StatePropSpec = StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: PROP_INT, bit_width: 2u8, value_count: 3u16, min_val: 1i16, default_val: 0u16,
+    }
+    let sp_filled: StatePropSpec = StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: PROP_BOOL, bit_width: 1u8, value_count: 2u16, min_val: 0i16, default_val: 0u16,
+    }
+    let sp_stage: StatePropSpec = StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: PROP_ENUM, bit_width: 2u8, value_count: 3u16, min_val: 0i16, default_val: 1u16,
+    }
+    b1.add_state_prop("bakery", "bites", "", sp_bites)
+    b1.add_state_prop("bakery", "level", "", sp_level)
+    b1.add_state_prop("bakery", "filled", "", sp_filled)
+    b1.add_state_prop("bakery", "stage", "empty,half,full", sp_stage)
+    b1.add_block_with_state_props("bakery", "cake", bb_plain_def(), [id_hash("bakery", "bites")])
+    b1.add_block_with_state_props("bakery", "cauldron", bb_plain_def(), [id_hash("bakery", "level")])
+    b1.add_block_with_state_props("bakery", "jar", bb_plain_def(), [id_hash("bakery", "filled")])
+    b1.add_block_with_state_props("bakery", "bin", bb_plain_def(), [id_hash("bakery", "stage")])
+    let lit_def: BlockDef = bb_plain_def()
+    lit_def.state_bits = STATE_LIT
+    b1.add_block("bakery", "lamp", lit_def)
+
+    // Builder-level rejections: bad prop name, empty levels, level > 15.
+    assert !b1.set_block_comparator_prop("bakery", "cake", "Bites", [14u8])
+    assert !b1.set_block_comparator_prop("bakery", "cake", "bites", [])
+    assert !b1.set_block_comparator_prop("bakery", "cake", "bites", [16u8, 12u8, 10u8, 8u8, 6u8, 4u8, 2u8])
+
+    // Last call wins.
+    assert b1.set_block_comparator_prop("bakery", "cake", "bites", [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8])
+    assert b1.set_block_comparator_prop("bakery", "cake", "bites", [14u8, 12u8, 10u8, 8u8, 6u8, 4u8, 2u8])
+    assert b1.set_block_comparator_prop("bakery", "cauldron", "level", [1u8, 2u8, 3u8])
+    assert b1.set_block_comparator_prop("bakery", "jar", "filled", [0u8, 15u8])
+    assert b1.set_block_comparator_prop("bakery", "bin", "stage", [0u8, 7u8, 15u8])
+    assert b1.set_block_comparator_prop("bakery", "lamp", "lit", [0u8, 9u8])
+
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.block_comparator_props_count() == 5u32
+    let h_cake: u64 = id_hash("bakery", "cake")
+    let .Some(cd) = v1.block_comparator_prop_for(raw1.view_of(), h_cake) else { assert false; return }
+    assert cd.levels_len == 7u16 && cd.flags == 0u16
+    assert std.bytes.eq(v1.read_str(raw1.view_of(), cd.prop_off, cd.prop_len), "bites")
+    assert v1.block_comparator_level(raw1.view_of(), cd, 0u64) == .Some(14u8)
+    assert v1.block_comparator_level(raw1.view_of(), cd, 6u64) == .Some(2u8)
+    assert v1.block_comparator_level(raw1.view_of(), cd, 7u64) is .None
+    assert v1.block_comparator_signal_for_value(raw1.view_of(), h_cake, "") == .Some(14u8)
+    assert v1.block_comparator_signal_for_value(raw1.view_of(), h_cake, "3") == .Some(8u8)
+    assert v1.block_comparator_signal_for_value(raw1.view_of(), id_hash("bakery", "cauldron"), "1") == .Some(1u8)
+    assert v1.block_comparator_signal_for_value(raw1.view_of(), id_hash("bakery", "cauldron"), "3") == .Some(3u8)
+    assert v1.block_comparator_signal_for_value(raw1.view_of(), id_hash("bakery", "cauldron"), "0") is .None
+    assert v1.block_comparator_signal_for_value(raw1.view_of(), id_hash("bakery", "jar"), "false") == .Some(0u8)
+    assert v1.block_comparator_signal_for_value(raw1.view_of(), id_hash("bakery", "jar"), "true") == .Some(15u8)
+    assert v1.block_comparator_signal_for_value(raw1.view_of(), id_hash("bakery", "bin"), "") == .Some(7u8)
+    assert v1.block_comparator_signal_for_value(raw1.view_of(), id_hash("bakery", "bin"), "full") == .Some(15u8)
+    assert v1.block_comparator_signal_for_value(raw1.view_of(), id_hash("bakery", "lamp"), "true") == .Some(9u8)
+    assert validate_data_only_mcnt(raw1.view_of(), ["bakery"], true, false) is .Ok
+
+    // Canonical second pack + strict merge.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    let lit2: BlockDef = bb_plain_def()
+    lit2.state_bits = STATE_POWERED
+    b2.add_block("bakery", "relay", lit2)
+    assert b2.set_block_comparator_prop("bakery", "relay", "powered", [0u8, 12u8])
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(raw2.view_of(), ["bakery"], true, true) is .Ok
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.block_comparator_props_count() == 6u32
+    assert vm.block_comparator_prop_for(merged.view_of(), id_hash("bakery", "relay")).is_some()
+
+    // Semantic validation failures: wrong level count, unknown property, unsupported facing prop.
+    let bad_cnt: ContentPackBuilder = ContentPackBuilder.new()
+    bad_cnt.add_block("bakery", "lamp", lit_def)
+    assert bad_cnt.set_block_comparator_prop("bakery", "lamp", "lit", [0u8, 5u8, 10u8])
+    let .Ok(rc) = bad_cnt.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(rc.view_of(), ["bakery"], true, true) is .Err
+
+    let bad_prop: ContentPackBuilder = ContentPackBuilder.new()
+    bad_prop.add_block("bakery", "lamp", lit_def)
+    assert bad_prop.set_block_comparator_prop("bakery", "lamp", "nope", [0u8, 5u8])
+    let .Ok(rp) = bad_prop.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(rp.view_of(), ["bakery"], true, true) is .Err
+
+    let bad_dir: ContentPackBuilder = ContentPackBuilder.new()
+    let fdef: BlockDef = bb_plain_def()
+    fdef.state_bits = STATE_FACING
+    bad_dir.add_block("bakery", "arrow", fdef)
+    assert bad_dir.set_block_comparator_prop("bakery", "arrow", "facing", [1u8, 2u8, 3u8, 4u8])
+    let .Ok(rd) = bad_dir.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(rd.view_of(), ["bakery"], true, true) is .Err
+}
