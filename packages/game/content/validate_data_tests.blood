@@ -524,13 +524,13 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
 
     let bap_other: ContentPackBuilder = ContentPackBuilder.new()
     bap_other.add_block("alchemy", "lamp", plain_blk)
-    add_block_anim_particle_by_hash(mut bap_other, id_hash("alchemy", "lamp"), id_hash("minecraft", "flame"), 0.25f32, 0u32, "victim.displayParticles", true)
+    push_block_anim_particle_by_hash(mut bap_other, id_hash("alchemy", "lamp"), id_hash("minecraft", "flame"), 0.25f32, 0u32, "victim.displayParticles", true, BlockAnimParticleBox.full_block(), true)
     let .Ok { value: ap_other } = ContentPackBuilder.finish_checked(move bap_other) else { assert false; return }
     vdt_expect_err(ap_other.view_of(), owned, true, "MBAP[0].cfg_key")
 
     let bap_res: ContentPackBuilder = ContentPackBuilder.new()
     bap_res.add_block("alchemy", "lamp", plain_blk)
-    add_block_anim_particle_by_hash(mut bap_res, id_hash("alchemy", "lamp"), id_hash("minecraft", "flame"), 0.25f32, 0u32, "minecraft.displayParticles", true)
+    push_block_anim_particle_by_hash(mut bap_res, id_hash("alchemy", "lamp"), id_hash("minecraft", "flame"), 0.25f32, 0u32, "minecraft.displayParticles", true, BlockAnimParticleBox.full_block(), true)
     let .Ok { value: ap_res } = ContentPackBuilder.finish_checked(move bap_res) else { assert false; return }
     vdt_expect_err(ap_res.view_of(), owned, true, "reserved namespace")
 
@@ -568,6 +568,30 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
     assert upsert_block_open_sounds_hash(mut bso_vanilla, id_hash("minecraft", "oak_door"), "minecraft:block.iron_door.open", "", false)
     let .Ok { value: so_vanilla } = ContentPackBuilder.finish_checked(move bso_vanilla) else { assert false; return }
     vdt_expect_err(so_vanilla.view_of(), owned, true, "MBSO[0]: block_hash")
+
+    // 12. MBAP v3 multi-binding + custom spawn box passes canonical re-encode and rejects bad boxes / -0.0.
+    let bap_v3: ContentPackBuilder = ContentPackBuilder.new()
+    bap_v3.add_block("alchemy", "torch", plain_blk)
+    let torch_tip: BlockAnimParticleBox = BlockAnimParticleBox.point(8.0f32, 11.2f32, 8.0f32)
+    bap_v3.set_block_anim_particle_box_if("alchemy", "torch", "minecraft:smoke", 1.0f32, 0u32, torch_tip, "smoke")
+    bap_v3.add_block_anim_particle_box("alchemy", "torch", "minecraft:flame", 1.0f32, 0u32, BlockAnimParticleBox.new(0.0f32, 11.0f32, 8.0f32, 8.0f32, 11.5f32, 8.0f32))
+    let .Ok { value: ap_v3 } = ContentPackBuilder.finish_checked(move bap_v3) else { assert false; return }
+    let .Ok { value: ap_v3_canon } = validate_data_only_mcnt(ap_v3.view_of(), owned, true, true) else { assert false; return }
+    assert std.bytes.eq(ap_v3.view_of(), ap_v3_canon.view_of())
+    let .Ok(ap_v3_view) = ContentPackView.open(ap_v3_canon.view_of()) else { assert false; return }
+    assert ap_v3_view.block_anim_particle_count() == 2u32
+
+    let .Some(ap_d3) = find_mext_dir_entry(ap_v3.view_of(), BLOCK_ANIM_PARTICLE_MAGIC) else { assert false; return }
+    let ap_o3: u64 = wire.get_u32_le(ap_v3.view_of(), ap_d3 + 4u64).to_u64()
+    let ap_bad_box: Vec<u8> = ap_v3.clone()
+    wire.put_u32_le(mut ap_bad_box, ap_o3 + 16u64 + 32u64, 12.0f32.to_bits())
+    be_recompute_digest(mut ap_bad_box)
+    assert validate_data_only_mcnt(ap_bad_box.view_of(), owned, true, true) is .Err { .. }
+
+    let ap_neg_zero: Vec<u8> = ap_v3.clone()
+    wire.put_u32_le(mut ap_neg_zero, ap_o3 + 16u64 + STRIDE_BLOCK_ANIM_PARTICLE_V3.to_u64() + 32u64, 0x8000_0000u32)
+    be_recompute_digest(mut ap_neg_zero)
+    vdt_expect_err(ap_neg_zero.view_of(), owned, true, "canonical")
 }
 
 test "validate_data_only_mcnt_accepts_entity_float_and_rejects_the_next_bit" {

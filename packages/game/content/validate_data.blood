@@ -2039,12 +2039,33 @@ priv fn vd_check_mext_subtables(
     total_recs += bpc.to_u64()
 
     let apc: u32 = view.block_anim_particle_count()
+    let ap_is_v3: bool = view.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V3.to_u64()
+    let prev_ap_h: u64 = 0u64
+    let ap_run: u64 = 0u64
     i = 0u32
     while i < apc {
         let .Some(d) = view.block_anim_particle_at(raw, i) else { return .Err("MBAP[${i}]: unreadable") }
         if !vd_table_has_hash(raw, view, TBL_BLOCK, d.block_hash) {
             return .Err("MBAP[${i}]: block_hash must reference a block defined in this content.mcnt")
         }
+        if !is_valid_block_anim_particle_box(d.min_x, d.min_y, d.min_z, d.max_x, d.max_y, d.max_z) {
+            return .Err("MBAP[${i}]: spawn box coordinates must be finite in -16.0..=32.0 with min <= max")
+        }
+        if i > 0u32 && d.block_hash == prev_ap_h {
+            if !ap_is_v3 {
+                return .Err("MBAP[${i}]: duplicate block_hash requires MBAP v3")
+            }
+            ap_run += 1u64
+            if ap_run > BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK {
+                return .Err("MBAP[${i}]: block exceeds maximum of ${BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK} particle bindings")
+            }
+        } else {
+            if i > 0u32 && d.block_hash < prev_ap_h {
+                return .Err("MBAP[${i}]: block_hash is not sorted ascending")
+            }
+            ap_run = 1u64
+        }
+        prev_ap_h = d.block_hash
         let ks: [u8] = match vd_check_opt_span(raw, view, d.cfg_key_off, d.cfg_key_len, BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES, mut expanded, "MBAP[${i}].cfg_key") {
             .Ok { value } => value, .Err { error } => return .Err(move error),
         }

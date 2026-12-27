@@ -99,6 +99,14 @@ assert pack.set_block_extras("ember", "tinted_glass_door", ex)
 assert pack.set_block_light_dampening("ember", "frosted_trapdoor", 1u8)
 ```
 
+To emit ambient client `animateTick` particles at a fixed point or inside a box (in `1/16`-block units, `-16.0..=32.0`, rotated from `NORTH` with `FACING` or `HORIZONTAL_FACING`), pass a `content.BlockAnimParticleBox` to `set_block_anim_particle_box` and append extra bindings (up to `16` per block, `MEXT`/`MBAP` v3) with `add_block_anim_particle_box`. Use the `*_if` variants to gate individual bindings on a boolean config key:
+
+```blood
+let tip = content.BlockAnimParticleBox.point(8.0f32, 11.2f32, 8.0f32)
+pack.set_block_anim_particle_box("ember", "torch", "minecraft:smoke", 1.0f32, 0u32, tip)
+pack.add_block_anim_particle_box("ember", "torch", "minecraft:flame", 1.0f32, 0u32, tip)
+```
+
 For animated chests and shulker boxes, pass `content.BlockBase.chest()` (single-only), `content.BlockBase.double_chest()` (or `.Chest { double: true }`, joining only with adjacent blocks of the exact same `Block` and `facing`), or `content.BlockBase.shulker_box()` (6-way `facing`, non-nestable item) to `.with_base(...)` with `state_bits: 0u16`. Both reuse vanilla's `ChestRenderer` and `ShulkerBoxRenderer` and auto-synthesize their blockstate, particle-only block model, and 3D `minecraft:special` item definition. Place your textures at `assets/<ns>/textures/entity/chest/<path>.png` (plus `<path>_left.png` and `<path>_right.png` when `double` is `true`) or `assets/<ns>/textures/entity/shulker/<path>.png`, which vanilla's `chests` and `shulker_boxes` atlases stitch automatically, plus an optional `assets/<ns>/textures/block/<path>.png` for break particles. Toggle the lid from the server with `marrow.WorldWrite.block_lid_set(dim, x, y, z, open)`.
 
 For plants backed by vanilla block classes (with `state_bits: 0u16`), pass one of these `content.BlockBase` helpers to `.with_base(...)` so farmer villagers, bees, bone meal, and vanilla `instanceof` checks work automatically:

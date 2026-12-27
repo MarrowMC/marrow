@@ -60,6 +60,7 @@ public final class McntExtensionsTest {
         testMblxFlagsHi();
         testMvprV1AndV2HeroGift();
         testMbapV1AndV2CfgKey();
+        testMbapV3BoxAndMultiBinding();
         testMitxKeepCraftRemainderComponentsFlag();
         testMit2CraftDamage();
         testMblbFallingBlock();
@@ -1241,8 +1242,11 @@ public final class McntExtensionsTest {
         McntExtDir.Parsed p1 = McntExtDir.parse(buildMbapMcnt(1, 1, 24, 24, "", -1, Integer.MIN_VALUE, false, false));
         check(p1.blockAnimParticles().length == 1, "MBAP v1 count == 1");
         check(p1.blockAnimParticles()[0].cfgKey().isEmpty(), "MBAP v1 empty cfgKey");
+        check(p1.blockAnimParticles()[0].isFullBox(), "MBAP v1 default full box");
         check(new McntExtDir.BlockAnimParticleDef(1L, 2L, 0.5f, 0).cfgKey().isEmpty(), "MBAP 4-arg ctor empty cfgKey");
+        check(new McntExtDir.BlockAnimParticleDef(1L, 2L, 0.5f, 0).isFullBox(), "MBAP 4-arg ctor full box");
         check(new McntExtDir.BlockAnimParticleDef(1L, 2L, 0.5f, 0, null).cfgKey().isEmpty(), "MBAP null cfgKey -> empty");
+        check(new McntExtDir.BlockAnimParticleDef(1L, 2L, 0.5f, 0, null).isFullBox(), "MBAP 5-arg ctor full box");
 
         // MBAP v2 (32 B) decodes both gated and ungated records.
         McntExtDir.Parsed p2 = McntExtDir.parse(buildMbapMcnt(2, 2, 32, 32, key, -1, Integer.MIN_VALUE, true, false));
@@ -1281,7 +1285,22 @@ public final class McntExtensionsTest {
 
         // Header/version/stride/span rejections.
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(0, 0, 24, 24, "", -1, Integer.MIN_VALUE, false, false)), "MBAP ver 0");
-        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 3, 32, 32, key, -1, Integer.MIN_VALUE, false, false)), "MBAP ver 3");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 3, 32, 32, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v3 stride 32");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(4, 4, 56, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP ver 4");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(2, 2, 56, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v2 stride 56");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 2, 56, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP dir 3 hdr 2");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(2, 3, 32, 32, key, -1, Integer.MIN_VALUE, false, false)), "MBAP dir 2 hdr 3");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 3, 56, 32, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v3 truncated len");
+
+        // MBAP v1 and v2 still reject duplicate block_hash.
+        byte[] dupV1 = buildMbapMcnt(1, 1, 24, 24, "", -1, Integer.MIN_VALUE, true, false);
+        int dupV1Off = Xxh64.le32(dupV1, Xxh64.le32(dupV1, McntExtDir.MCNT_MEXT_DIR_EXT_OFF) + 20);
+        System.arraycopy(dupV1, dupV1Off + 16, dupV1, dupV1Off + 16 + 24, 8);
+        checkThrows(() -> McntExtDir.parse(dupV1), "MBAP v1 duplicate block_hash");
+        byte[] dupV2 = buildMbapMcnt(2, 2, 32, 32, key, -1, Integer.MIN_VALUE, true, false);
+        int dupV2Off = Xxh64.le32(dupV2, Xxh64.le32(dupV2, McntExtDir.MCNT_MEXT_DIR_EXT_OFF) + 20);
+        System.arraycopy(dupV2, dupV2Off + 16, dupV2, dupV2Off + 16 + 32, 8);
+        checkThrows(() -> McntExtDir.parse(dupV2), "MBAP v2 duplicate block_hash");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(2, 1, 32, 32, key, -1, Integer.MIN_VALUE, false, false)), "MBAP dir 2 hdr 1");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(1, 2, 24, 24, "", -1, Integer.MIN_VALUE, false, false)), "MBAP dir 1 hdr 2");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(1, 1, 32, 32, "", -1, Integer.MIN_VALUE, false, false)), "MBAP v1 stride 32");
@@ -1307,6 +1326,163 @@ public final class McntExtensionsTest {
         }) {
             byte[] raw = buildMbapMcnt(2, 2, 32, 32, bad, -1, Integer.MIN_VALUE, false, false);
             checkThrows(() -> McntExtDir.parse(raw), "MBAP v2 invalid cfg_key: " + bad);
+        }
+    }
+
+    private static byte[] buildMbapV3Mcnt(
+        long[] blockHashes, long[] particleHashes, String[] cfgKeys, float[][] boxes
+    ) {
+        int cnt = blockHashes.length;
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int[] offs = new int[cnt];
+        int[] lens = new int[cnt];
+        for (int i = 0; i < cnt; i++) {
+            String k = cfgKeys[i];
+            if (k != null && !k.isEmpty()) {
+                int[] sp = addStr(pool, k);
+                offs[i] = sp[0];
+                lens[i] = sp[1];
+            }
+        }
+        byte[] poolBytes = pool.toByteArray();
+        int stride = McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V3;
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbapOff = align8(poolOff + poolBytes.length);
+        int mbapLen = 16 + cnt * stride;
+        int mextOff = align8(mbapOff + mbapLen);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolBytes.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        System.arraycopy(poolBytes, 0, raw, poolOff, poolBytes.length);
+
+        bb.putInt(mbapOff, McntExtDir.MBAP_MAGIC);
+        bb.putInt(mbapOff + 4, cnt);
+        bb.putInt(mbapOff + 8, stride);
+        bb.putInt(mbapOff + 12, McntExtDir.MBAP_VERSION_V3);
+        for (int i = 0; i < cnt; i++) {
+            int at = mbapOff + 16 + i * stride;
+            bb.putLong(at, blockHashes[i]);
+            bb.putLong(at + 8, particleHashes[i]);
+            bb.putFloat(at + 16, 1.0f);
+            bb.putInt(at + 20, 0);
+            bb.putInt(at + 24, offs[i]);
+            bb.putInt(at + 28, lens[i]);
+            float[] bx = boxes[i];
+            for (int c = 0; c < 6; c++) {
+                bb.putFloat(at + 32 + c * 4, bx[c]);
+            }
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MBAP_MAGIC);
+        bb.putInt(mextOff + 20, mbapOff);
+        bb.putInt(mextOff + 24, mbapLen);
+        bb.putShort(mextOff + 28, (short) McntExtDir.MBAP_VERSION_V3);
+        return raw;
+    }
+
+    private static void testMbapV3BoxAndMultiBinding() {
+        check(McntExtDir.MBAP_VERSION_V3 == 3, "MBAP_VERSION_V3 == 3");
+        check(McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V3 == 56, "STRIDE_BLOCK_ANIM_PARTICLE_V3 == 56");
+        check(McntExtDir.BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK == 16, "BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK == 16");
+
+        long hLow = 0x200L;
+        long hHigh = 0x8000_0000_0000_0005L;
+        long pSmoke = Xxh64.hash("minecraft:smoke");
+        long pFlame = Xxh64.hash("minecraft:flame");
+
+        // Two bindings on hLow (fixed point + -0.0 normalization) and extended [-16, 32] box on hHigh.
+        McntExtDir.Parsed p3 = McntExtDir.parse(buildMbapV3Mcnt(
+            new long[] { hLow, hLow, hHigh },
+            new long[] { pSmoke, pFlame, pSmoke },
+            new String[] { "at.smoke", "", "" },
+            new float[][] {
+                { 8.0f, 11.2f, 8.0f, 8.0f, 11.2f, 8.0f },
+                { -0.0f, 0.0f, 0.0f, 16.0f, 16.0f, 16.0f },
+                { -16.0f, -16.0f, -16.0f, 32.0f, 32.0f, 32.0f }
+            }
+        ));
+        check(p3.blockAnimParticles().length == 3, "MBAP v3 count == 3");
+        McntExtDir.BlockAnimParticleDef d0 = p3.blockAnimParticles()[0];
+        McntExtDir.BlockAnimParticleDef d1 = p3.blockAnimParticles()[1];
+        McntExtDir.BlockAnimParticleDef d2 = p3.blockAnimParticles()[2];
+        check(d0.blockHash() == hLow && d0.particleHash() == pSmoke && "at.smoke".equals(d0.cfgKey()), "MBAP v3[0] meta");
+        check(!d0.isFullBox() && d0.minX() == 8.0f && d0.minY() == 11.2f && d0.maxY() == 11.2f, "MBAP v3[0] fixed point");
+        check(d1.blockHash() == hLow && d1.particleHash() == pFlame && d1.isFullBox(), "MBAP v3[1] full box");
+        check(Float.floatToRawIntBits(d1.minX()) == 0, "MBAP v3 -0.0f normalized to +0.0f");
+        check(d2.blockHash() == hHigh && d2.minX() == -16.0f && d2.maxZ() == 32.0f, "MBAP v3[2] extended bounds");
+
+        // Unsorted unsigned block_hash rejected.
+        checkThrows(() -> McntExtDir.parse(buildMbapV3Mcnt(
+            new long[] { hHigh, hLow },
+            new long[] { pSmoke, pFlame },
+            new String[] { "", "" },
+            new float[][] { { 0, 0, 0, 16, 16, 16 }, { 0, 0, 0, 16, 16, 16 } }
+        )), "MBAP v3 unsorted unsigned block_hash");
+
+        // Invalid cfg_key rejected in v3.
+        checkThrows(() -> McntExtDir.parse(buildMbapV3Mcnt(
+            new long[] { hLow }, new long[] { pSmoke }, new String[] { "marrow.bad" },
+            new float[][] { { 8, 8, 8, 8, 8, 8 } }
+        )), "MBAP v3 invalid cfg_key");
+
+        // Exact per-block cap: 16 + 16 across two blocks accepted; 17 on one block rejected.
+        int cap = McntExtDir.BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK;
+        long[] bh32 = new long[cap * 2];
+        long[] ph32 = new long[cap * 2];
+        String[] ck32 = new String[cap * 2];
+        float[][] bx32 = new float[cap * 2][];
+        for (int i = 0; i < cap * 2; i++) {
+            bh32[i] = i < cap ? hLow : hHigh;
+            ph32[i] = (i & 1) == 0 ? pSmoke : pFlame;
+            ck32[i] = "";
+            bx32[i] = new float[] { 8, 11.2f, 8, 8, 11.2f, 8 };
+        }
+        check(McntExtDir.parse(buildMbapV3Mcnt(bh32, ph32, ck32, bx32)).blockAnimParticles().length == cap * 2,
+            "MBAP v3 16+16 bindings accepted");
+        bh32[cap] = hLow;
+        checkThrows(() -> McntExtDir.parse(buildMbapV3Mcnt(bh32, ph32, ck32, bx32)),
+            "MBAP v3 17 bindings on one block rejected");
+
+        // Invalid boxes: inverted, out of [-16, 32], NaN, +Inf, -Inf on every axis.
+        float belowMin = Math.nextDown(-16.0f);
+        float aboveMax = Math.nextUp(32.0f);
+        float[][] badBoxes = {
+            { 9, 0, 0, 8, 16, 16 },
+            { 0, 9, 0, 16, 8, 16 },
+            { 0, 0, 9, 16, 16, 8 },
+            { belowMin, 0, 0, 16, 16, 16 },
+            { 0, belowMin, 0, 16, 16, 16 },
+            { 0, 0, belowMin, 16, 16, 16 },
+            { 0, 0, 0, aboveMax, 16, 16 },
+            { 0, 0, 0, 16, aboveMax, 16 },
+            { 0, 0, 0, 16, 16, aboveMax }
+        };
+        for (int i = 0; i < badBoxes.length; i++) {
+            float[] bad = badBoxes[i];
+            check(!McntExtDir.isValidBlockAnimParticleBox(bad[0], bad[1], bad[2], bad[3], bad[4], bad[5]),
+                "MBAP v3 isValid false #" + i);
+            checkThrows(() -> McntExtDir.parse(buildMbapV3Mcnt(
+                new long[] { hLow }, new long[] { pFlame }, new String[] { "" }, new float[][] { bad }
+            )), "MBAP v3 bad box #" + i);
+        }
+        for (int c = 0; c < 6; c++) {
+            for (float nf : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+                float[] bad = { 0, 0, 0, 16, 16, 16 };
+                bad[c] = nf;
+                checkThrows(() -> McntExtDir.parse(buildMbapV3Mcnt(
+                    new long[] { hLow }, new long[] { pFlame }, new String[] { "" }, new float[][] { bad }
+                )), "MBAP v3 non-finite coord " + c + "=" + nf);
+            }
         }
     }
 

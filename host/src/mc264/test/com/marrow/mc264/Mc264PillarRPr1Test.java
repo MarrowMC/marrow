@@ -6,19 +6,27 @@ import com.marrow.hostcore.HudPhaseCodec;
 import com.marrow.hostcore.ItemDef88;
 import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.McntExtDir;
+import com.marrow.hostcore.Msh2ShapeReader;
 import com.marrow.hostcore.RegistryIdsCodec;
 import com.marrow.hostcore.Xxh64;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.particles.PowerParticleOption;
 import net.minecraft.core.particles.SpellParticleOption;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.NoteBlockInstrument;
+import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 
 /**
  * Unit tests for Pillar R PR 1: {@code MBLX_*} bits 27..30, {@code BEV_NOTE_BLOCK_PLAY} /
@@ -194,6 +202,119 @@ public final class Mc264PillarRPr1Test {
         try { McntExtDir.parse(buildMbapMcnt(h0, p0, 0.1f, 8, h1, p1, 0.1f, 0)); }
         catch (IllegalArgumentException ex) { threwFlags = true; }
         check(threwFlags, "MBAP rejects unknown flags");
+
+        // MBAP v3 constants and box rotation/sampling parity with Msh2ShapeReader.rotateFacing.
+        checkEq(3, McntExtDir.MBAP_VERSION_V3, "MBAP_VERSION_V3");
+        checkEq(56, McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V3, "STRIDE_BLOCK_ANIM_PARTICLE_V3");
+        checkEq(16, McntExtDir.BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK, "BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK");
+        check(McntExtDir.BLOCK_ANIM_PARTICLE_BOX_MIN == -16.0f, "BLOCK_ANIM_PARTICLE_BOX_MIN");
+        check(McntExtDir.BLOCK_ANIM_PARTICLE_BOX_MAX == 32.0f, "BLOCK_ANIM_PARTICLE_BOX_MAX");
+        check(parsed.blockAnimParticles()[0].isFullBox(), "MBAP v1 isFullBox");
+        check(parsedV2.blockAnimParticles()[0].isFullBox(), "MBAP v2 isFullBox");
+        if (hasClass("org.apache.commons.lang3.StringEscapeUtils")) {
+            testMbapV3RotationAndSampling();
+        } else {
+            System.out.println("[Mc264PillarRPr1Test] skipping Direction rotation checks (commons-lang3 not on compile CP)");
+        }
+    }
+
+    private static final class CountingRandom implements RandomSource {
+        private final RandomSource delegate;
+        private final float fixedFloat;
+        private final boolean useFixedFloat;
+        int nextDoubleCalls;
+
+        CountingRandom(long seed, boolean useFixedFloat, float fixedFloat) {
+            this.delegate = RandomSource.create(seed);
+            this.useFixedFloat = useFixedFloat;
+            this.fixedFloat = fixedFloat;
+        }
+
+        @Override public RandomSource fork() { return delegate.fork(); }
+        @Override public PositionalRandomFactory forkPositional() { return delegate.forkPositional(); }
+        @Override public void setSeed(long seed) { delegate.setSeed(seed); }
+        @Override public int nextInt() { return delegate.nextInt(); }
+        @Override public int nextInt(int bound) { return delegate.nextInt(bound); }
+        @Override public long nextLong() { return delegate.nextLong(); }
+        @Override public boolean nextBoolean() { return delegate.nextBoolean(); }
+        @Override public float nextFloat() { return useFixedFloat ? fixedFloat : delegate.nextFloat(); }
+        @Override public double nextDouble() { nextDoubleCalls++; return delegate.nextDouble(); }
+        @Override public double nextGaussian() { return delegate.nextGaussian(); }
+    }
+
+    private static void checkNear(double exp, double got, double eps, String msg) {
+        check(Math.abs(exp - got) <= eps, msg + ": expected " + exp + " got " + got);
+    }
+
+    private static void testMbapV3RotationAndSampling() {
+        check(Mc264BlockLifecycle.resolveAnimParticleFacing(null) == Direction.NORTH, "null state -> NORTH");
+        float[][] cases = {
+            { 1.0f, 2.0f, 3.0f, 5.0f, 7.0f, 11.0f },
+            { -4.0f, 14.0f, -0.5f, 20.0f, 18.0f, 2.0f },
+            { 8.0f, 14.72f, 12.32f, 8.0f, 14.72f, 12.32f },
+            { 0.0f, 0.0f, 0.0f, 16.0f, 16.0f, 16.0f }
+        };
+        double[] got = new double[6];
+        for (int ci = 0; ci < cases.length; ci++) {
+            float[] c = cases[ci];
+            McntExtDir.BlockAnimParticleDef def = new McntExtDir.BlockAnimParticleDef(
+                1L, 2L, 1.0f, 0, "", c[0], c[1], c[2], c[3], c[4], c[5]);
+            double[] unit = { c[0] / 16.0, c[1] / 16.0, c[2] / 16.0, c[3] / 16.0, c[4] / 16.0, c[5] / 16.0 };
+            for (Direction dir : Direction.values()) {
+                double[] exp = Msh2ShapeReader.rotateFacing(unit, Msh2ShapeReader.FACE_NORTH, dir.get3DDataValue());
+                Mc264BlockLifecycle.rotateAnimParticleBox(def, dir, got);
+                check(got[0] <= got[3] && got[1] <= got[4] && got[2] <= got[5],
+                    "rotated box normalized case=" + ci + " dir=" + dir);
+                for (int k = 0; k < 6; k++) {
+                    checkNear(exp[k], got[k], 1e-12, "rotate parity case=" + ci + " dir=" + dir + " [" + k + "]");
+                }
+            }
+        }
+
+        // Vanilla wall torch flame point (8, 14.72, 12.32) == (0.5, 0.92, 0.77) facing NORTH.
+        McntExtDir.BlockAnimParticleDef wallTip = new McntExtDir.BlockAnimParticleDef(
+            1L, 2L, 1.0f, 0, "", 8.0f, 14.72f, 12.32f, 8.0f, 14.72f, 12.32f);
+        CountingRandom rng = new CountingRandom(42L, true, 0.0f);
+        double[] off = new double[3];
+        Mc264BlockLifecycle.sampleAnimParticleOffset(wallTip, Direction.NORTH, rng, off);
+        checkNear(0.5, off[0], 1e-6, "wall torch N x");
+        checkNear(0.92, off[1], 1e-6, "wall torch N y");
+        checkNear(0.77, off[2], 1e-6, "wall torch N z");
+        Mc264BlockLifecycle.sampleAnimParticleOffset(wallTip, Direction.EAST, rng, off);
+        checkNear(0.23, off[0], 1e-6, "wall torch E x");
+        checkNear(0.92, off[1], 1e-6, "wall torch E y");
+        checkNear(0.5, off[2], 1e-6, "wall torch E z");
+        Mc264BlockLifecycle.sampleAnimParticleOffset(wallTip, Direction.SOUTH, rng, off);
+        checkNear(0.5, off[0], 1e-6, "wall torch S x");
+        checkNear(0.92, off[1], 1e-6, "wall torch S y");
+        checkNear(0.23, off[2], 1e-6, "wall torch S z");
+        Mc264BlockLifecycle.sampleAnimParticleOffset(wallTip, Direction.WEST, rng, off);
+        checkNear(0.77, off[0], 1e-6, "wall torch W x");
+        checkNear(0.92, off[1], 1e-6, "wall torch W y");
+        checkNear(0.5, off[2], 1e-6, "wall torch W z");
+        checkEq(0, rng.nextDoubleCalls, "fixed point never calls random.nextDouble()");
+
+        // Flat 2D opening (minY == maxY) consumes nextDouble() only on X and Z.
+        McntExtDir.BlockAnimParticleDef opening = new McntExtDir.BlockAnimParticleDef(
+            1L, 2L, 1.0f, 0, "", 4.0f, 16.0f, 4.0f, 12.0f, 16.0f, 12.0f);
+        Mc264BlockLifecycle.sampleAnimParticleOffset(opening, Direction.NORTH, rng, off);
+        checkEq(2, rng.nextDoubleCalls, "2D box calls nextDouble() twice");
+        check(off[1] == 1.0 && off[0] >= 0.25 && off[0] < 0.75 && off[2] >= 0.25 && off[2] < 0.75,
+            "2D box sample in range with exact Y");
+
+        // 3D asymmetric box samples stay inside rotated [min, max) for all 6 facings.
+        McntExtDir.BlockAnimParticleDef asym = new McntExtDir.BlockAnimParticleDef(
+            1L, 2L, 1.0f, 0, "", 1.0f, 2.0f, -2.0f, 5.0f, 7.0f, 1.0f);
+        for (Direction dir : Direction.values()) {
+            Mc264BlockLifecycle.rotateAnimParticleBox(asym, dir, got);
+            for (int s = 0; s < 16; s++) {
+                Mc264BlockLifecycle.sampleAnimParticleOffset(asym, dir, rng, off);
+                check(off[0] >= got[0] && off[0] <= got[3]
+                    && off[1] >= got[1] && off[1] <= got[4]
+                    && off[2] >= got[2] && off[2] <= got[5],
+                    "3D box sample in bounds dir=" + dir + " s=" + s);
+            }
+        }
     }
 
     private static boolean hasClass(String name) {
@@ -453,6 +574,104 @@ public final class Mc264PillarRPr1Test {
             rt.setControl(com.marrow.hostcore.HostCoreRuntime.CTL_CFG_RELOAD_LOCAL, "");
             check(elv.isAnimParticleEnabled(rt), "MarrowBlock reload true -> enabled");
             check(rt.activeBlockAnimParticle(elvHash) != null, "activeBlockAnimParticle restored");
+            check(Mc264BlockLifecycle.resolveAnimParticleFacing(elv.defaultBlockState()) == Direction.NORTH,
+                "non-facing MarrowBlock -> NORTH");
+            Mc264BlockLifecycle.onAnimateTick(rt, elvHash, elv.defaultBlockState(), null, BlockPos.ZERO, null);
+
+            // MBAP v3 multi-binding + HORIZONTAL_FACING and 6-way FACING dispatch (#1260).
+            net.minecraft.resources.ResourceKey<net.minecraft.world.level.block.Block> wtKey =
+                net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.BLOCK,
+                    net.minecraft.resources.Identifier.fromNamespaceAndPath("aquatictorches", "wall_torch"));
+            long wtHash = Xxh64.hash("aquatictorches:wall_torch");
+            MarrowBlock wallTorch = new MarrowBlock(
+                1, McntDefs.STATE_FACING,
+                net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().setId(wtKey),
+                false, null, null, rt);
+            wallTorch.configureExtras(wtHash, 0, null);
+
+            net.minecraft.resources.ResourceKey<net.minecraft.world.level.block.Block> nzKey =
+                net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.BLOCK,
+                    net.minecraft.resources.Identifier.fromNamespaceAndPath("aquatictorches", "nozzle"));
+            long nzHash = Xxh64.hash("aquatictorches:nozzle");
+            MarrowBlock nozzle = new MarrowBlock(
+                2, McntDefs.STATE_FACING_6,
+                net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().setId(nzKey),
+                false, null, null, rt);
+            nozzle.configureExtras(nzHash, 0, null);
+
+            long pSmoke = Xxh64.hash("minecraft:smoke");
+            long pFlame = Xxh64.hash("minecraft:flame");
+            McntExtDir.BlockAnimParticleDef nzDef = new McntExtDir.BlockAnimParticleDef(
+                nzHash, pSmoke, 1.0f, 0, "", 6.0f, 6.0f, -0.5f, 10.0f, 10.0f, 0.5f);
+            McntExtDir.Parsed empty = McntExtDir.Parsed.EMPTY;
+            rt.mergeExtBlockDefs(new McntExtDir.Parsed(
+                empty.entries(), empty.gameEvents(), empty.spawnEggs(), empty.projExtras(),
+                empty.itemExt2(), empty.itemAttrMods(), empty.skulls(), empty.smithingTemplates(),
+                empty.blockTints(),
+                new McntExtDir.BlockAnimParticleDef[] {
+                    new McntExtDir.BlockAnimParticleDef(wtHash, pSmoke, 1.0f, 0, "aquatictorches.smoke", 8f, 14.72f, 12.32f, 8f, 14.72f, 12.32f),
+                    new McntExtDir.BlockAnimParticleDef(wtHash, pFlame, 1.0f, 0, "", 8f, 14.72f, 12.32f, 8f, 14.72f, 12.32f),
+                    nzDef
+                },
+                empty.blockTintProcs(), empty.spawnPlacements(), empty.zombies(), empty.blockExt2(),
+                empty.poiTypes(), empty.villagerProfs(), empty.potions(), empty.entityExts(),
+                empty.vanillaBlockLights(), empty.blockOpenSounds()));
+
+            record Emitted(ParticleOptions opts, double x, double y, double z) {}
+            BlockPos pos = new BlockPos(10, 64, -20);
+            CountingRandom cr = new CountingRandom(7L, true, 0.0f);
+            Direction[] horiz = { Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST };
+            double[][] expWt = {
+                { 10.5, 64.92, -19.23 },
+                { 10.23, 64.92, -19.5 },
+                { 10.5, 64.92, -19.77 },
+                { 10.77, 64.92, -19.5 }
+            };
+            for (int di = 0; di < horiz.length; di++) {
+                BlockState st = wallTorch.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, horiz[di]);
+                check(Mc264BlockLifecycle.resolveAnimParticleFacing(st) == horiz[di], "wallTorch facing " + horiz[di]);
+                List<Emitted> out = new ArrayList<>();
+                Mc264BlockLifecycle.dispatchAnimParticles(rt, wtHash, st, null, pos, cr,
+                    (o, x, y, z) -> out.add(new Emitted(o, x, y, z)));
+                checkEq(2, out.size(), "wallTorch emits 2 particles for " + horiz[di]);
+                check(out.get(0).opts() == ParticleTypes.SMOKE, "wallTorch[0] is SMOKE");
+                check(out.get(1).opts() == ParticleTypes.FLAME, "wallTorch[1] is FLAME");
+                for (int ei = 0; ei < 2; ei++) {
+                    checkNear(expWt[di][0], out.get(ei).x(), 1e-6, "wallTorch " + horiz[di] + " x");
+                    checkNear(expWt[di][1], out.get(ei).y(), 1e-6, "wallTorch " + horiz[di] + " y");
+                    checkNear(expWt[di][2], out.get(ei).z(), 1e-6, "wallTorch " + horiz[di] + " z");
+                }
+            }
+            checkEq(0, cr.nextDoubleCalls, "wallTorch fixed-point dispatch calls nextDouble() 0 times");
+
+            // Gate smoke off -> wallTorch stays enabled and emits only FLAME.
+            cfgState.set(com.marrow.hostcore.HostCoreRuntime.CTL_CFG_BOOL_FALSE);
+            rt.setControl(com.marrow.hostcore.HostCoreRuntime.CTL_CFG_RELOAD_LOCAL, "");
+            check(wallTorch.isAnimParticleEnabled(rt), "wallTorch stays enabled with ungated flame");
+            List<Emitted> flameOnly = new ArrayList<>();
+            Mc264BlockLifecycle.dispatchAnimParticles(rt, wtHash, wallTorch.defaultBlockState(), null, pos, cr,
+                (o, x, y, z) -> flameOnly.add(new Emitted(o, x, y, z)));
+            checkEq(1, flameOnly.size(), "wallTorch emits 1 particle when smoke gated off");
+            check(flameOnly.get(0).opts() == ParticleTypes.FLAME, "wallTorch remaining particle is FLAME");
+
+            // 6-way FACING nozzle (including UP and DOWN).
+            double[] rbox = new double[6];
+            for (Direction dir : Direction.values()) {
+                BlockState st = nozzle.defaultBlockState().setValue(BlockStateProperties.FACING, dir);
+                check(Mc264BlockLifecycle.resolveAnimParticleFacing(st) == dir, "nozzle facing " + dir);
+                Mc264BlockLifecycle.rotateAnimParticleBox(nzDef, dir, rbox);
+                List<Emitted> out = new ArrayList<>();
+                Mc264BlockLifecycle.dispatchAnimParticles(rt, nzHash, st, null, pos, cr,
+                    (o, x, y, z) -> out.add(new Emitted(o, x, y, z)));
+                checkEq(1, out.size(), "nozzle emits 1 particle for " + dir);
+                Emitted em = out.get(0);
+                check(em.x() >= pos.getX() + rbox[0] && em.x() <= pos.getX() + rbox[3]
+                    && em.y() >= pos.getY() + rbox[1] && em.y() <= pos.getY() + rbox[4]
+                    && em.z() >= pos.getZ() + rbox[2] && em.z() <= pos.getZ() + rbox[5],
+                    "nozzle particle in rotated box for " + dir);
+            }
         } finally {
             rt.shutdown();
             try { java.nio.file.Files.deleteIfExists(tmpDir); } catch (java.io.IOException ignored) {}

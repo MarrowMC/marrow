@@ -2021,7 +2021,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         if (rt == null || !isAnimParticleEnabled(rt)) {
             return;
         }
-        Mc264BlockLifecycle.onAnimateTick(rt, this.blockHash, level, pos, random);
+        Mc264BlockLifecycle.onAnimateTick(rt, this.blockHash, state, level, pos, random);
     }
 
     /** Returns the cached per-block {@code MBAP} enabled flag, refreshing only when the host epoch changes. */

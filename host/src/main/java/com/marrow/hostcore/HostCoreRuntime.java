@@ -2084,8 +2084,8 @@ public final class HostCoreRuntime {
     private volatile Map<Long, McntExtDir.SmithingTemplateDef> smithingTemplatesByItemHash = Collections.emptyMap();
     private volatile McntExtDir.BlockTintDef[] blockTintDefs = new McntExtDir.BlockTintDef[0];
     private final Object blockAnimParticleLock = new Object();
-    private volatile Map<Long, McntExtDir.BlockAnimParticleDef> blockAnimParticlesByHash = Collections.emptyMap();
-    private volatile Map<Long, McntExtDir.BlockAnimParticleDef> activeBlockAnimParticlesByHash = Collections.emptyMap();
+    private volatile Map<Long, List<McntExtDir.BlockAnimParticleDef>> blockAnimParticlesByHash = Collections.emptyMap();
+    private volatile Map<Long, List<McntExtDir.BlockAnimParticleDef>> activeBlockAnimParticlesByHash = Collections.emptyMap();
     private volatile Set<String> gatedBlockAnimParticleKeys = Collections.emptySet();
     private volatile Map<String, Boolean> blockAnimParticleKeyStates = Collections.emptyMap();
     private volatile boolean hasGatedBlockAnimParticles;
@@ -16127,25 +16127,46 @@ public final class HostCoreRuntime {
     public boolean hasBlockAnimParticles() { return !blockAnimParticlesByHash.isEmpty(); }
     /** Returns {@code true} when at least one loaded {@code MEXT}/{@code MBAP} binding is currently enabled. */
     public boolean hasActiveBlockAnimParticles() { return !activeBlockAnimParticlesByHash.isEmpty(); }
-    /** Returns the {@code MEXT}/{@code MBAP} {@code animateTick} particle binding for {@code blockHash}, or {@code null}. */
-    public McntExtDir.BlockAnimParticleDef blockAnimParticle(long blockHash) { return blockAnimParticlesByHash.get(Long.valueOf(blockHash)); }
-    /** Returns the enabled {@code MEXT}/{@code MBAP} binding for {@code blockHash}, or {@code null} when absent or disabled by config. */
+    /** Returns the first {@code MEXT}/{@code MBAP} {@code animateTick} particle binding for {@code blockHash}, or {@code null}. */
+    public McntExtDir.BlockAnimParticleDef blockAnimParticle(long blockHash) {
+        List<McntExtDir.BlockAnimParticleDef> defs = blockAnimParticlesByHash.get(Long.valueOf(blockHash));
+        return defs == null || defs.isEmpty() ? null : defs.get(0);
+    }
+    /** Returns the unmodifiable list of {@code MEXT}/{@code MBAP} bindings for {@code blockHash} (empty when absent). */
+    public List<McntExtDir.BlockAnimParticleDef> blockAnimParticles(long blockHash) {
+        List<McntExtDir.BlockAnimParticleDef> defs = blockAnimParticlesByHash.get(Long.valueOf(blockHash));
+        return defs == null ? Collections.emptyList() : defs;
+    }
+    /** Returns the first enabled {@code MEXT}/{@code MBAP} binding for {@code blockHash}, or {@code null} when absent or all disabled by config. */
     public McntExtDir.BlockAnimParticleDef activeBlockAnimParticle(long blockHash) {
-        return activeBlockAnimParticlesByHash.get(Long.valueOf(blockHash));
+        List<McntExtDir.BlockAnimParticleDef> defs = activeBlockAnimParticlesByHash.get(Long.valueOf(blockHash));
+        return defs == null || defs.isEmpty() ? null : defs.get(0);
+    }
+    /** Returns the unmodifiable list of enabled {@code MEXT}/{@code MBAP} bindings for {@code blockHash} (empty when absent or all disabled). */
+    public List<McntExtDir.BlockAnimParticleDef> activeBlockAnimParticles(long blockHash) {
+        List<McntExtDir.BlockAnimParticleDef> defs = activeBlockAnimParticlesByHash.get(Long.valueOf(blockHash));
+        return defs == null ? Collections.emptyList() : defs;
     }
     /**
-     * Returns the cached enabled flag for {@code blockHash}'s {@code MEXT}/{@code MBAP} binding.
+     * Returns {@code true} when at least one {@code MEXT}/{@code MBAP} binding for {@code blockHash} is enabled.
      * Defaults to {@code true} when the block has no binding, is ungated, or its config key is unset.
      */
     public boolean isBlockAnimParticleEnabled(long blockHash) {
         if (!hasGatedBlockAnimParticles) {
             return true;
         }
-        McntExtDir.BlockAnimParticleDef def = blockAnimParticlesByHash.get(Long.valueOf(blockHash));
-        if (def == null || def.cfgKey().isEmpty()) {
+        List<McntExtDir.BlockAnimParticleDef> defs = blockAnimParticlesByHash.get(Long.valueOf(blockHash));
+        if (defs == null || defs.isEmpty()) {
             return true;
         }
-        return !Boolean.FALSE.equals(blockAnimParticleKeyStates.get(def.cfgKey()));
+        Map<String, Boolean> states = this.blockAnimParticleKeyStates;
+        for (int i = 0, n = defs.size(); i < n; i++) {
+            String key = defs.get(i).cfgKey();
+            if (key.isEmpty() || !Boolean.FALSE.equals(states.get(key))) {
+                return true;
+            }
+        }
+        return false;
     }
     /** Monotonic epoch bumped whenever {@code MBAP} bindings or their cached config-gated flags change. */
     public long blockAnimParticleEpoch() { return blockAnimParticleEpoch; }
@@ -16165,8 +16186,8 @@ public final class HostCoreRuntime {
         }
     }
 
-    private static Map<Long, McntExtDir.BlockAnimParticleDef> buildActiveBlockAnimParticles(
-        Map<Long, McntExtDir.BlockAnimParticleDef> all,
+    private static Map<Long, List<McntExtDir.BlockAnimParticleDef>> buildActiveBlockAnimParticles(
+        Map<Long, List<McntExtDir.BlockAnimParticleDef>> all,
         Map<String, Boolean> keyStates
     ) {
         if (all.isEmpty() || keyStates.isEmpty()) {
@@ -16182,11 +16203,28 @@ public final class HostCoreRuntime {
         if (!anyDisabled) {
             return all;
         }
-        HashMap<Long, McntExtDir.BlockAnimParticleDef> active = new HashMap<>(Math.max(4, all.size() * 2));
-        for (Map.Entry<Long, McntExtDir.BlockAnimParticleDef> entry : all.entrySet()) {
-            McntExtDir.BlockAnimParticleDef def = entry.getValue();
-            if (def.cfgKey().isEmpty() || !Boolean.FALSE.equals(keyStates.get(def.cfgKey()))) {
-                active.put(entry.getKey(), def);
+        HashMap<Long, List<McntExtDir.BlockAnimParticleDef>> active = new HashMap<>(Math.max(4, all.size() * 2));
+        for (Map.Entry<Long, List<McntExtDir.BlockAnimParticleDef>> entry : all.entrySet()) {
+            List<McntExtDir.BlockAnimParticleDef> defs = entry.getValue();
+            int n = defs.size();
+            int enabledCount = 0;
+            for (int i = 0; i < n; i++) {
+                String key = defs.get(i).cfgKey();
+                if (key.isEmpty() || !Boolean.FALSE.equals(keyStates.get(key))) {
+                    enabledCount++;
+                }
+            }
+            if (enabledCount == n) {
+                active.put(entry.getKey(), defs);
+            } else if (enabledCount > 0) {
+                ArrayList<McntExtDir.BlockAnimParticleDef> kept = new ArrayList<>(enabledCount);
+                for (int i = 0; i < n; i++) {
+                    McntExtDir.BlockAnimParticleDef def = defs.get(i);
+                    if (def.cfgKey().isEmpty() || !Boolean.FALSE.equals(keyStates.get(def.cfgKey()))) {
+                        kept.add(def);
+                    }
+                }
+                active.put(entry.getKey(), List.copyOf(kept));
             }
         }
         return active.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(active);
@@ -16303,17 +16341,35 @@ public final class HostCoreRuntime {
             }
         }
         if (ext.blockAnimParticles().length > 0) {
+            HashMap<Long, ArrayList<McntExtDir.BlockAnimParticleDef>> incoming = new HashMap<>();
+            for (McntExtDir.BlockAnimParticleDef p : ext.blockAnimParticles()) {
+                if (p == null || p.blockHash() == 0L) continue;
+                Long hk = Long.valueOf(p.blockHash());
+                ArrayList<McntExtDir.BlockAnimParticleDef> group = incoming.get(hk);
+                if (group == null) {
+                    group = new ArrayList<>(2);
+                    incoming.put(hk, group);
+                }
+                if (group.size() >= McntExtDir.BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK) {
+                    throw new IllegalArgumentException(
+                        "MBAP exceeds max " + McntExtDir.BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK + " bindings per block");
+                }
+                group.add(p);
+            }
             boolean needRefresh;
             synchronized (blockAnimParticleLock) {
-                HashMap<Long, McntExtDir.BlockAnimParticleDef> m = new HashMap<>(this.blockAnimParticlesByHash);
-                for (McntExtDir.BlockAnimParticleDef p : ext.blockAnimParticles()) {
-                    if (p != null && p.blockHash() != 0L) m.put(Long.valueOf(p.blockHash()), p);
+                HashMap<Long, List<McntExtDir.BlockAnimParticleDef>> m = new HashMap<>(this.blockAnimParticlesByHash);
+                for (Map.Entry<Long, ArrayList<McntExtDir.BlockAnimParticleDef>> ge : incoming.entrySet()) {
+                    m.put(ge.getKey(), List.copyOf(ge.getValue()));
                 }
-                Map<Long, McntExtDir.BlockAnimParticleDef> all = Collections.unmodifiableMap(m);
+                Map<Long, List<McntExtDir.BlockAnimParticleDef>> all = Collections.unmodifiableMap(m);
                 HashSet<String> keys = new HashSet<>();
-                for (McntExtDir.BlockAnimParticleDef p : all.values()) {
-                    if (!p.cfgKey().isEmpty()) {
-                        keys.add(p.cfgKey());
+                for (List<McntExtDir.BlockAnimParticleDef> defs : all.values()) {
+                    for (int i = 0, n = defs.size(); i < n; i++) {
+                        String ck = defs.get(i).cfgKey();
+                        if (!ck.isEmpty()) {
+                            keys.add(ck);
+                        }
                     }
                 }
                 boolean gated = !keys.isEmpty();

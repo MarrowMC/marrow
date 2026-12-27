@@ -689,8 +689,15 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                 }
             } else if tag == BLOCK_ANIM_PARTICLE_MAGIC {
                 let pv: u32 = e_ver.to_u32()
-                if pv != BLOCK_ANIM_PARTICLE_VERSION && pv != BLOCK_ANIM_PARTICLE_VERSION_V2 { return .Err(.BadVersion) }
-                let ps: u32 = if pv == BLOCK_ANIM_PARTICLE_VERSION_V2 { STRIDE_BLOCK_ANIM_PARTICLE_V2 } else { STRIDE_BLOCK_ANIM_PARTICLE }
+                let ps: u32 = if pv == BLOCK_ANIM_PARTICLE_VERSION {
+                    STRIDE_BLOCK_ANIM_PARTICLE
+                } else if pv == BLOCK_ANIM_PARTICLE_VERSION_V2 {
+                    STRIDE_BLOCK_ANIM_PARTICLE_V2
+                } else if pv == BLOCK_ANIM_PARTICLE_VERSION_V3 {
+                    STRIDE_BLOCK_ANIM_PARTICLE_V3
+                } else {
+                    return .Err(.BadVersion)
+                }
                 match validate_fixed_subtable_header(raw, e_off, e_len, BLOCK_ANIM_PARTICLE_MAGIC, ps, pv, BLOCK_ANIM_PARTICLE_MAX_COUNT) {
                     .Err { error } => return .Err(error),
                     .Ok { value } => { spans.has_mbap = true; spans.mbap = value },

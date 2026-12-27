@@ -521,14 +521,34 @@ priv fn validate_mext_block_body(raw: [u8], po: u64, pl: u64, spans: MextSpans) 
         }
     }
     if spans.has_mbap {
-        let has_v2: bool = spans.mbap.stride == STRIDE_BLOCK_ANIM_PARTICLE_V2.to_u64()
+        let has_v3: bool = spans.mbap.stride == STRIDE_BLOCK_ANIM_PARTICLE_V3.to_u64()
+        let has_v2: bool = has_v3 || spans.mbap.stride == STRIDE_BLOCK_ANIM_PARTICLE_V2.to_u64()
         let prev_h: u64 = 0u64
+        let run: u64 = 0u64
         let i: u64 = 0u64
         while i < spans.mbap.count {
             let at: u64 = spans.mbap.off + i * spans.mbap.stride
-            let d: BlockAnimParticleDef = read_mbap_at(raw, at, has_v2)
-            if !mbap_valid(d) || (i > 0u64 && d.block_hash <= prev_h) {
+            let d: BlockAnimParticleDef = read_mbap_at(raw, at, has_v2, has_v3)
+            if !mbap_valid(d) {
                 return .Err(.MalformedPacket)
+            }
+            if i > 0u64 {
+                if d.block_hash < prev_h {
+                    return .Err(.MalformedPacket)
+                }
+                if d.block_hash == prev_h {
+                    if !has_v3 {
+                        return .Err(.MalformedPacket)
+                    }
+                    run += 1u64
+                    if run > BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK {
+                        return .Err(.MalformedPacket)
+                    }
+                } else {
+                    run = 1u64
+                }
+            } else {
+                run = 1u64
             }
             if has_v2 {
                 if d.cfg_key_len > 0u32 {
@@ -584,13 +604,21 @@ priv fn merge_mext_block_tables(raw: [u8], view: ContentPackView, mut b: Content
         i += 1u32
     }
     let np: u32 = ContentPackView.block_anim_particle_count(view)
+    let prev_ap_h: u64 = 0u64
+    let has_prev_ap: bool = false
     i = 0u32
     while i < np {
         if ContentPackView.block_anim_particle_at(view, raw, i) is .Some(d) {
             let cfg_key: str = mext_read_opt_str(view, raw, d.cfg_key_off, d.cfg_key_len)
-            add_block_anim_particle_by_hash(
-                mut b, d.block_hash, d.particle_hash, d.chance, d.flags, cfg_key, d.cfg_key_len > 0u32,
+            let replace: bool = !has_prev_ap || d.block_hash != prev_ap_h
+            let bounds: BlockAnimParticleBox = BlockAnimParticleBox.new(
+                d.min_x, d.min_y, d.min_z, d.max_x, d.max_y, d.max_z,
             )
+            push_block_anim_particle_by_hash(
+                mut b, d.block_hash, d.particle_hash, d.chance, d.flags, cfg_key, d.cfg_key_len > 0u32, bounds, replace,
+            )
+            prev_ap_h = d.block_hash
+            has_prev_ap = true
         }
         i += 1u32
     }
@@ -651,9 +679,18 @@ pub fn ContentPackView.block_tint_proc_at(v: ContentPackView, raw: [u8], idx: u3
 //   8..16  particle_hash  u64  `xxh64("ns:path", 0)` of `ParticleType` (non-zero)
 //   16..20 chance         f32  finite spawn probability per `animateTick` (`0.0 < chance <= 1.0`)
 //   20..24 flags          u32  `BLOCK_ANIM_PARTICLE_*` bitmask
-// `MBAP` v2 record (32 B, LE; emitted only when at least one surviving record has `cfg_key`):
+// `MBAP` v2 record (32 B, LE; emitted when at least one surviving record has `cfg_key` and no v3 feature is used):
 //   24..28 cfg_key_off    u32  string-pool offset of scoped `"<ns>.<subkey>"` (`0` when `cfg_key_len == 0`)
 //   28..32 cfg_key_len    u32  UTF-8 byte length (`0` or `3..=BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES`)
+// `MBAP` v3 record (56 B, LE, sorted non-decreasing by `block_hash`, up to `BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK`
+// bindings per `block_hash` in deterministic registration order; emitted only when at least one surviving
+// record has a non-full-block spawn box or a `block_hash` has more than one surviving binding):
+//   32..36 min_x          f32  `NORTH`-canonical spawn box min X in `1/16`-block units (`-16.0..=32.0`)
+//   36..40 min_y          f32  `NORTH`-canonical spawn box min Y in `1/16`-block units (`-16.0..=32.0`)
+//   40..44 min_z          f32  `NORTH`-canonical spawn box min Z in `1/16`-block units (`-16.0..=32.0`)
+//   44..48 max_x          f32  `NORTH`-canonical spawn box max X (`min_x <= max_x <= 32.0`)
+//   48..52 max_y          f32  `NORTH`-canonical spawn box max Y (`min_y <= max_y <= 32.0`)
+//   52..56 max_z          f32  `NORTH`-canonical spawn box max Z (`min_z <= max_z <= 32.0`)
 // ---------------------------------------------------------------------------
 
 priv const MBAP_MAX_MOD_ID_BYTES: u64 = 64u64
@@ -662,17 +699,135 @@ priv const MBAP_MAX_CFG_KEY_DEPTH: u64 = 64u64
 /// `BlockAnimParticleDef.flags` bit 0: tint the particle with `Level.getClientLeafTintColor(pos)`
 /// (used with `minecraft:tinted_leaves` and other `ColorParticleOption` types).
 pub const BLOCK_ANIM_PARTICLE_TINT_LEAF: u32 = 1u32 << 0u32
-/// `BlockAnimParticleDef.flags` bit 1: spawn below the block via `ParticleUtils.spawnParticleBelow`
-/// only when the block directly beneath does not have a full `UP` collision face (matches vanilla
-/// `FallingParticlesLeavesBlock`).
+/// `BlockAnimParticleDef.flags` bit 1: only spawn when the block directly beneath does not have a
+/// full `UP` collision face. Uses `ParticleUtils.spawnParticleBelow` for the default full-block box
+/// (matches vanilla `FallingParticlesLeavesBlock`), or the rotated spawn box when a custom box is set.
 pub const BLOCK_ANIM_PARTICLE_BELOW: u32 = 1u32 << 1u32
 /// `BlockAnimParticleDef.flags` bit 2: also emit vanilla `minecraft:dripping_water` beneath the
-/// block when raining at `pos.above()` (matches vanilla `LeavesBlock`).
+/// block when raining at `pos.above()` (matches vanilla `LeavesBlock`, rolled at most once per `animateTick`).
 pub const BLOCK_ANIM_PARTICLE_RAIN_DRIP: u32 = 1u32 << 2u32
 /// Bitmask of all valid `BLOCK_ANIM_PARTICLE_*` flags.
 pub const BLOCK_ANIM_PARTICLE_FLAGS_MASK: u32 = BLOCK_ANIM_PARTICLE_TINT_LEAF | BLOCK_ANIM_PARTICLE_BELOW | BLOCK_ANIM_PARTICLE_RAIN_DRIP
 
-/// One declarative `MarrowBlock.animateTick` ambient particle binding in `MEXT`/`MBAP` v1 (`24` bytes) or v2 (`32` bytes).
+/// `NORTH`-canonical axis-aligned spawn box for an `MBAP` v3 ambient block particle, in `1/16`-block units.
+///
+/// Every coordinate must be finite and within `BLOCK_ANIM_PARTICLE_BOX_MIN..=BLOCK_ANIM_PARTICLE_BOX_MAX`
+/// (`-16.0..=32.0`) with `min <= max` on each axis. Setting `min == max` spawns at that exact fixed
+/// coordinate without sampling `random.nextDouble()`. At runtime the box rotates around `(8, 8, 8)` to
+/// match the block's `FACING` or `HORIZONTAL_FACING` property, using the same `NORTH`-canonical
+/// convention as `quarter_box_rotate_facing` and `MSH2` block shapes.
+@derive(Copy, Eq)
+pub struct BlockAnimParticleBox {
+    /// Minimum X coordinate in `1/16`-block units (`-16.0..=32.0`).
+    pub min_x: f32
+    /// Minimum Y coordinate in `1/16`-block units (`-16.0..=32.0`).
+    pub min_y: f32
+    /// Minimum Z coordinate in `1/16`-block units (`-16.0..=32.0`).
+    pub min_z: f32
+    /// Maximum X coordinate in `1/16`-block units (`min_x..=32.0`).
+    pub max_x: f32
+    /// Maximum Y coordinate in `1/16`-block units (`min_y..=32.0`).
+    pub max_y: f32
+    /// Maximum Z coordinate in `1/16`-block units (`min_z..=32.0`).
+    pub max_z: f32
+}
+
+/// Returns the default full-block spawn box `(0, 0, 0)..=(16, 16, 16)` used by `MBAP` v1 and v2.
+@budget(max_heap_allocs: 0)
+pub fn BlockAnimParticleBox.full_block() -> BlockAnimParticleBox {
+    BlockAnimParticleBox {
+        min_x: 0.0f32
+        min_y: 0.0f32
+        min_z: 0.0f32
+        max_x: 16.0f32
+        max_y: 16.0f32
+        max_z: 16.0f32
+    }
+}
+
+/// Constructs a `BlockAnimParticleBox` from `NORTH`-canonical coordinates in `1/16`-block units.
+@budget(max_heap_allocs: 0)
+pub fn BlockAnimParticleBox.new(
+    min_x: f32,
+    min_y: f32,
+    min_z: f32,
+    max_x: f32,
+    max_y: f32,
+    max_z: f32,
+) -> BlockAnimParticleBox {
+    BlockAnimParticleBox {
+        min_x: min_x
+        min_y: min_y
+        min_z: min_z
+        max_x: max_x
+        max_y: max_y
+        max_z: max_z
+    }
+}
+
+/// Constructs a fixed-point `BlockAnimParticleBox` (`min == max` on every axis) in `1/16`-block units.
+@budget(max_heap_allocs: 0)
+pub fn BlockAnimParticleBox.point(x: f32, y: f32, z: f32) -> BlockAnimParticleBox {
+    BlockAnimParticleBox {
+        min_x: x
+        min_y: y
+        min_z: z
+        max_x: x
+        max_y: y
+        max_z: z
+    }
+}
+
+/// Returns `true` when `bounds` is the default full-block box `(0, 0, 0)..=(16, 16, 16)`.
+@budget(max_heap_allocs: 0)
+pub fn BlockAnimParticleBox.is_full_block(bounds: BlockAnimParticleBox) -> bool {
+    bounds.min_x == 0.0f32
+        && bounds.min_y == 0.0f32
+        && bounds.min_z == 0.0f32
+        && bounds.max_x == 16.0f32
+        && bounds.max_y == 16.0f32
+        && bounds.max_z == 16.0f32
+}
+
+/// Returns `true` when every coordinate of `bounds` is finite and satisfies `-16.0 <= min <= max <= 32.0`.
+@budget(max_heap_allocs: 0)
+pub fn BlockAnimParticleBox.is_valid(bounds: BlockAnimParticleBox) -> bool {
+    is_valid_block_anim_particle_box(
+        bounds.min_x, bounds.min_y, bounds.min_z,
+        bounds.max_x, bounds.max_y, bounds.max_z,
+    )
+}
+
+/// Returns `true` when `(min_x, min_y, min_z)..=(max_x, max_y, max_z)` is a valid `MBAP` v3 spawn box
+/// in `1/16`-block units (all finite, within `-16.0..=32.0`, and `min <= max` on every axis).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_block_anim_particle_box(
+    min_x: f32,
+    min_y: f32,
+    min_z: f32,
+    max_x: f32,
+    max_y: f32,
+    max_z: f32,
+) -> bool {
+    mblx_f32_finite(min_x)
+        && mblx_f32_finite(min_y)
+        && mblx_f32_finite(min_z)
+        && mblx_f32_finite(max_x)
+        && mblx_f32_finite(max_y)
+        && mblx_f32_finite(max_z)
+        && min_x >= BLOCK_ANIM_PARTICLE_BOX_MIN
+        && min_y >= BLOCK_ANIM_PARTICLE_BOX_MIN
+        && min_z >= BLOCK_ANIM_PARTICLE_BOX_MIN
+        && max_x <= BLOCK_ANIM_PARTICLE_BOX_MAX
+        && max_y <= BLOCK_ANIM_PARTICLE_BOX_MAX
+        && max_z <= BLOCK_ANIM_PARTICLE_BOX_MAX
+        && min_x <= max_x
+        && min_y <= max_y
+        && min_z <= max_z
+}
+
+/// One declarative `MarrowBlock.animateTick` ambient particle binding in `MEXT`/`MBAP` v1 (`24` bytes),
+/// v2 (`32` bytes), or v3 (`56` bytes).
 @derive(Copy, Eq)
 pub struct BlockAnimParticleDef {
     /// Target block `xxh64("ns:path", 0)`.
@@ -687,11 +842,24 @@ pub struct BlockAnimParticleDef {
     pub cfg_key_off: u32
     /// String-pool byte length of the optional scoped boolean config key (`0` when ungated or `MBAP` v1).
     pub cfg_key_len: u32
+    /// Minimum X of the `NORTH`-canonical spawn box in `1/16`-block units (`0.0` in `MBAP` v1/v2).
+    pub min_x: f32
+    /// Minimum Y of the `NORTH`-canonical spawn box in `1/16`-block units (`0.0` in `MBAP` v1/v2).
+    pub min_y: f32
+    /// Minimum Z of the `NORTH`-canonical spawn box in `1/16`-block units (`0.0` in `MBAP` v1/v2).
+    pub min_z: f32
+    /// Maximum X of the `NORTH`-canonical spawn box in `1/16`-block units (`16.0` in `MBAP` v1/v2).
+    pub max_x: f32
+    /// Maximum Y of the `NORTH`-canonical spawn box in `1/16`-block units (`16.0` in `MBAP` v1/v2).
+    pub max_y: f32
+    /// Maximum Z of the `NORTH`-canonical spawn box in `1/16`-block units (`16.0` in `MBAP` v1/v2).
+    pub max_z: f32
 }
 
 @derive(Copy)
 priv struct BlockAnimParticleEntry {
     pub seq: u64
+    pub replace: bool
     pub gated: bool
     pub def: BlockAnimParticleDef
 }
@@ -812,8 +980,8 @@ priv fn mbap_scope_cfg_key(ns: str, cfg_key: str) -> str {
 
 /// Registers a declarative client-side `animateTick` particle for block `ns:path` (zero FFM per tick).
 ///
-/// Replaces any earlier binding for `ns:path`, including clearing a `cfg_key` gate from
-/// `set_block_anim_particle_if`.
+/// Replaces all earlier bindings for `ns:path`, including appended bindings, custom spawn boxes, and
+/// any `cfg_key` gate from `set_block_anim_particle_if`.
 pub fn ContentPackBuilder.set_block_anim_particle(
     mut b: ContentPackBuilder,
     ns: str,
@@ -822,24 +990,29 @@ pub fn ContentPackBuilder.set_block_anim_particle(
     chance: f32,
     flags: u32,
 ) {
-    add_block_anim_particle_by_hash(mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64), chance, flags, "", false)
+    push_block_anim_particle_by_hash(
+        mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64),
+        chance, flags, "", false, BlockAnimParticleBox.full_block(), true,
+    )
 }
 
 /// Registers a declarative client-side `animateTick` particle for block `ns:path` gated on a
-/// boolean mod config key (zero FFM per tick; emits `MEXT`/`MBAP` v2, `32` bytes/record).
+/// boolean mod config key (zero FFM per tick; emits `MEXT`/`MBAP` v2, `32` bytes/record, or v3 when
+/// another binding uses a custom spawn box or multiple bindings per block).
 ///
-/// `cfg_key` is scoped to `ns` using the same rule as `Save.cfg_get` and `Save.cfg_set`: it is
-/// prefixed with `"<ns>."` unless it already starts with `"<ns>."` (for example, with
-/// `ns = "quartzelv"`, `"displayParticles"` and `"quartzelv.displayParticles"` both resolve to
-/// `"quartzelv.displayParticles"`, and `"client.displayParticles"` resolves to
-/// `"quartzelv.client.displayParticles"` for a `[client]` section in `config/quartzelv.bcfg`).
+/// Replaces all earlier bindings for `ns:path`. `cfg_key` is scoped to `ns` using the same rule as
+/// `Save.cfg_get` and `Save.cfg_set`: it is prefixed with `"<ns>."` unless it already starts with
+/// `"<ns>."` (for example, with `ns = "quartzelv"`, `"displayParticles"` and
+/// `"quartzelv.displayParticles"` both resolve to `"quartzelv.displayParticles"`, and
+/// `"client.displayParticles"` resolves to `"quartzelv.client.displayParticles"` for a `[client]`
+/// section in `config/quartzelv.bcfg`).
 ///
 /// The client host reads the effective config value (with `marrow:cfg_sync` overlay and
 /// `client_config` precedence) on load and whenever config changes or reloads (`Save.cfg_set`,
 /// `/marrow config reload`, `marrow:cfg_sync`, `setConfig`, or `POST /config`), caches the boolean
-/// per block, and skips emitting (including `BLOCK_ANIM_PARTICLE_RAIN_DRIP`) while `false`. Values
-/// use `bcfg.parse_bool_scalar` (`true`/`1`/`yes`/`on` or `false`/`0`/`no`/`off`, ASCII
-/// case-insensitive, trimmed); unset, missing, or invalid values default to `true`. For
+/// per binding, and skips emitting that binding (including its `BLOCK_ANIM_PARTICLE_RAIN_DRIP`) while
+/// `false`. Values use `bcfg.parse_bool_scalar` (`true`/`1`/`yes`/`on` or `false`/`0`/`no`/`off`,
+/// ASCII case-insensitive, trimmed); unset, missing, or invalid values default to `true`. For
 /// `side: .Both` mods, list the unprefixed key in `marrow.blood` `client_config` to keep it
 /// player-owned across remote servers.
 ///
@@ -855,10 +1028,139 @@ pub fn ContentPackBuilder.set_block_anim_particle_if(
     cfg_key: str,
 ) {
     let scoped: str = mbap_scope_cfg_key(ns, cfg_key)
-    add_block_anim_particle_by_hash(mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64), chance, flags, scoped, true)
+    push_block_anim_particle_by_hash(
+        mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64),
+        chance, flags, scoped, true, BlockAnimParticleBox.full_block(), true,
+    )
 }
 
-/// Registers a declarative client-side `animateTick` particle using precomputed `xxh64("ns:path", 0)` hashes.
+/// Registers a declarative client-side `animateTick` particle for block `ns:path` inside a
+/// `NORTH`-canonical `1/16`-block spawn box (zero FFM per tick; emits `MEXT`/`MBAP` v3, `56`
+/// bytes/record, when `bounds` differs from `BlockAnimParticleBox.full_block()`).
+///
+/// Replaces all earlier bindings for `ns:path`. Use `BlockAnimParticleBox.point(x, y, z)` (or
+/// `min == max`) for an exact fixed point. Invalid boxes (non-finite, outside `-16.0..=32.0`, or
+/// `min > max`) fail `finish_checked` with `.MalformedPacket`.
+pub fn ContentPackBuilder.set_block_anim_particle_box(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    particle_id: str,
+    chance: f32,
+    flags: u32,
+    bounds: BlockAnimParticleBox,
+) {
+    push_block_anim_particle_by_hash(
+        mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64),
+        chance, flags, "", false, bounds, true,
+    )
+}
+
+/// Registers a config-gated declarative client-side `animateTick` particle for block `ns:path`
+/// inside a `NORTH`-canonical `1/16`-block spawn box, replacing all earlier bindings for `ns:path`.
+///
+/// Follows the `cfg_key` scoping rules of `set_block_anim_particle_if` and the box rules of
+/// `set_block_anim_particle_box`.
+pub fn ContentPackBuilder.set_block_anim_particle_box_if(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    particle_id: str,
+    chance: f32,
+    flags: u32,
+    bounds: BlockAnimParticleBox,
+    cfg_key: str,
+) {
+    let scoped: str = mbap_scope_cfg_key(ns, cfg_key)
+    push_block_anim_particle_by_hash(
+        mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64),
+        chance, flags, scoped, true, bounds, true,
+    )
+}
+
+/// Appends a declarative client-side `animateTick` particle binding for block `ns:path` without
+/// removing earlier bindings on the same block (up to `BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK` per block;
+/// emits `MEXT`/`MBAP` v3 when a block has two or more surviving bindings).
+///
+/// Exceeding `BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK` (`16`) surviving bindings on one block fails
+/// `finish_checked` with `.MalformedPacket`.
+pub fn ContentPackBuilder.add_block_anim_particle(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    particle_id: str,
+    chance: f32,
+    flags: u32,
+) {
+    push_block_anim_particle_by_hash(
+        mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64),
+        chance, flags, "", false, BlockAnimParticleBox.full_block(), false,
+    )
+}
+
+/// Appends a config-gated declarative client-side `animateTick` particle binding for block `ns:path`
+/// without removing earlier bindings on the same block (up to `BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK`).
+///
+/// Follows the `cfg_key` scoping rules of `set_block_anim_particle_if`.
+pub fn ContentPackBuilder.add_block_anim_particle_if(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    particle_id: str,
+    chance: f32,
+    flags: u32,
+    cfg_key: str,
+) {
+    let scoped: str = mbap_scope_cfg_key(ns, cfg_key)
+    push_block_anim_particle_by_hash(
+        mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64),
+        chance, flags, scoped, true, BlockAnimParticleBox.full_block(), false,
+    )
+}
+
+/// Appends a declarative client-side `animateTick` particle binding for block `ns:path` inside a
+/// `NORTH`-canonical `1/16`-block spawn box without removing earlier bindings on the same block
+/// (up to `BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK`; emits `MEXT`/`MBAP` v3, `56` bytes/record).
+///
+/// For example, a torch can append both `minecraft:smoke` and `minecraft:flame` at
+/// `BlockAnimParticleBox.point(8.0, 11.2, 8.0)`.
+pub fn ContentPackBuilder.add_block_anim_particle_box(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    particle_id: str,
+    chance: f32,
+    flags: u32,
+    bounds: BlockAnimParticleBox,
+) {
+    push_block_anim_particle_by_hash(
+        mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64),
+        chance, flags, "", false, bounds, false,
+    )
+}
+
+/// Appends a config-gated declarative client-side `animateTick` particle binding for block `ns:path`
+/// inside a `NORTH`-canonical `1/16`-block spawn box without removing earlier bindings on the same
+/// block (up to `BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK`; emits `MEXT`/`MBAP` v3, `56` bytes/record).
+pub fn ContentPackBuilder.add_block_anim_particle_box_if(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    particle_id: str,
+    chance: f32,
+    flags: u32,
+    bounds: BlockAnimParticleBox,
+    cfg_key: str,
+) {
+    let scoped: str = mbap_scope_cfg_key(ns, cfg_key)
+    push_block_anim_particle_by_hash(
+        mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64),
+        chance, flags, scoped, true, bounds, false,
+    )
+}
+
+/// Registers a declarative client-side `animateTick` particle using precomputed `xxh64("ns:path", 0)` hashes,
+/// replacing all earlier bindings for `block_hash`.
 pub fn ContentPackBuilder.set_block_anim_particle_hash(
     mut b: ContentPackBuilder,
     block_hash: u64,
@@ -866,10 +1168,17 @@ pub fn ContentPackBuilder.set_block_anim_particle_hash(
     chance: f32,
     flags: u32,
 ) {
-    add_block_anim_particle_by_hash(mut b, block_hash, particle_hash, chance, flags, "", false)
+    push_block_anim_particle_by_hash(
+        mut b, block_hash, particle_hash, chance, flags, "", false, BlockAnimParticleBox.full_block(), true,
+    )
 }
 
-priv fn add_block_anim_particle_by_hash(
+@budget(max_heap_allocs: 0)
+priv fn mbap_canon_f32(v: f32) -> f32 {
+    if v.to_bits() == 0x8000_0000u32 { 0.0f32 } else { v }
+}
+
+priv fn push_block_anim_particle_by_hash(
     mut b: ContentPackBuilder,
     block_hash: u64,
     particle_hash: u64,
@@ -877,6 +1186,8 @@ priv fn add_block_anim_particle_by_hash(
     flags: u32,
     scoped_cfg_key: str,
     gated: bool,
+    bounds: BlockAnimParticleBox,
+    replace: bool,
 ) {
     let kid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, scoped_cfg_key)
     let d: BlockAnimParticleDef = BlockAnimParticleDef {
@@ -886,10 +1197,32 @@ priv fn add_block_anim_particle_by_hash(
         flags: flags
         cfg_key_off: kid
         cfg_key_len: 0u32
+        min_x: mbap_canon_f32(bounds.min_x)
+        min_y: mbap_canon_f32(bounds.min_y)
+        min_z: mbap_canon_f32(bounds.min_z)
+        max_x: mbap_canon_f32(bounds.max_x)
+        max_y: mbap_canon_f32(bounds.max_y)
+        max_z: mbap_canon_f32(bounds.max_z)
     }
-    b.block_anim_particles.push(BlockAnimParticleEntry { seq: b.block_anim_particles.len(), gated: gated, def: d })
+    b.block_anim_particles.push(BlockAnimParticleEntry {
+        seq: b.block_anim_particles.len()
+        replace: replace
+        gated: gated
+        def: d
+    })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn mbap_is_full_box(d: BlockAnimParticleDef) -> bool {
+    d.min_x == 0.0f32
+        && d.min_y == 0.0f32
+        && d.min_z == 0.0f32
+        && d.max_x == 16.0f32
+        && d.max_y == 16.0f32
+        && d.max_z == 16.0f32
+}
+
+@budget(max_heap_allocs: 0)
 priv fn mbap_valid(d: BlockAnimParticleDef) -> bool {
     d.block_hash != 0u64
         && d.particle_hash != 0u64
@@ -897,10 +1230,11 @@ priv fn mbap_valid(d: BlockAnimParticleDef) -> bool {
         && d.chance > 0.0f32
         && d.chance <= 1.0f32
         && (d.flags & (~BLOCK_ANIM_PARTICLE_FLAGS_MASK)) == 0u32
+        && is_valid_block_anim_particle_box(d.min_x, d.min_y, d.min_z, d.max_x, d.max_y, d.max_z)
 }
 
 @budget(max_heap_allocs: 0)
-priv fn read_mbap_at(raw: [u8], at: u64, has_v2: bool) -> BlockAnimParticleDef {
+priv fn read_mbap_at(raw: [u8], at: u64, has_v2: bool, has_v3: bool) -> BlockAnimParticleDef {
     BlockAnimParticleDef {
         block_hash: wire.get_u64_le(raw, at)
         particle_hash: wire.get_u64_le(raw, at + 8u64)
@@ -908,6 +1242,12 @@ priv fn read_mbap_at(raw: [u8], at: u64, has_v2: bool) -> BlockAnimParticleDef {
         flags: wire.get_u32_le(raw, at + 20u64)
         cfg_key_off: if has_v2 { wire.get_u32_le(raw, at + 24u64) } else { 0u32 }
         cfg_key_len: if has_v2 { wire.get_u32_le(raw, at + 28u64) } else { 0u32 }
+        min_x: if has_v3 { f32.from_bits(wire.get_u32_le(raw, at + 32u64)) } else { 0.0f32 }
+        min_y: if has_v3 { f32.from_bits(wire.get_u32_le(raw, at + 36u64)) } else { 0.0f32 }
+        min_z: if has_v3 { f32.from_bits(wire.get_u32_le(raw, at + 40u64)) } else { 0.0f32 }
+        max_x: if has_v3 { f32.from_bits(wire.get_u32_le(raw, at + 44u64)) } else { 16.0f32 }
+        max_y: if has_v3 { f32.from_bits(wire.get_u32_le(raw, at + 48u64)) } else { 16.0f32 }
+        max_z: if has_v3 { f32.from_bits(wire.get_u32_le(raw, at + 52u64)) } else { 16.0f32 }
     }
 }
 
@@ -955,47 +1295,87 @@ priv fn append_mbap_subtable(
             else { .Equal }
         })
     }
-    let uniq: Vec<BlockAnimParticleDef> = Vec.with_capacity<BlockAnimParticleDef>(n)
+    let kept: Vec<BlockAnimParticleDef> = Vec.with_capacity<BlockAnimParticleDef>(n)
+    let any_cfg_key: bool = false
+    let any_v3: bool = false
     i = 0u64
     while i < n {
-        let d: BlockAnimParticleDef = b.block_anim_particles[i].def
-        if uniq.len() > 0u64 && uniq[uniq.len() - 1u64].block_hash == d.block_hash {
-            uniq[uniq.len() - 1u64] = d
-        } else {
-            uniq.push(d)
+        let bh: u64 = b.block_anim_particles[i].def.block_hash
+        let j: u64 = i + 1u64
+        while j < n && b.block_anim_particles[j].def.block_hash == bh {
+            j += 1u64
         }
-        i += 1u64
-    }
-    let any_cfg_key: bool = false
-    i = 0u64
-    while i < uniq.len() {
-        if uniq[i].cfg_key_len > 0u32 {
-            any_cfg_key = true
-            break
+        let keep_from: u64 = i
+        let k: u64 = i
+        while k < j {
+            if b.block_anim_particles[k].replace {
+                keep_from = k
+            }
+            k += 1u64
         }
-        i += 1u64
+        let group_len: u64 = j - keep_from
+        if group_len > BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK {
+            return .Err(.MalformedPacket)
+        }
+        if group_len > 1u64 {
+            any_v3 = true
+        }
+        k = keep_from
+        while k < j {
+            let d: BlockAnimParticleDef = b.block_anim_particles[k].def
+            if d.cfg_key_len > 0u32 {
+                any_cfg_key = true
+            }
+            if !mbap_is_full_box(d) {
+                any_v3 = true
+            }
+            kept.push(d)
+            k += 1u64
+        }
+        i = j
     }
-    let out_stride: u32 = if any_cfg_key { STRIDE_BLOCK_ANIM_PARTICLE_V2 } else { STRIDE_BLOCK_ANIM_PARTICLE }
-    let out_ver: u32 = if any_cfg_key { BLOCK_ANIM_PARTICLE_VERSION_V2 } else { BLOCK_ANIM_PARTICLE_VERSION }
+    let out_stride: u32 = if any_v3 {
+        STRIDE_BLOCK_ANIM_PARTICLE_V3
+    } else if any_cfg_key {
+        STRIDE_BLOCK_ANIM_PARTICLE_V2
+    } else {
+        STRIDE_BLOCK_ANIM_PARTICLE
+    }
+    let out_ver: u32 = if any_v3 {
+        BLOCK_ANIM_PARTICLE_VERSION_V3
+    } else if any_cfg_key {
+        BLOCK_ANIM_PARTICLE_VERSION_V2
+    } else {
+        BLOCK_ANIM_PARTICLE_VERSION
+    }
+    let write_v2: bool = any_v3 || any_cfg_key
     pad_8(mut out)
     let start: u64 = out.len()
     if start > MCNT_U32_MAX_U64 {
         return .Err(.TableOutOfBounds)
     }
     out.push_u32_le(BLOCK_ANIM_PARTICLE_MAGIC)
-    out.push_u32_le(uniq.len().to_u32())
+    out.push_u32_le(kept.len().to_u32())
     out.push_u32_le(out_stride)
     out.push_u32_le(out_ver)
     i = 0u64
-    while i < uniq.len() {
-        let d: BlockAnimParticleDef = uniq[i]
+    while i < kept.len() {
+        let d: BlockAnimParticleDef = kept[i]
         out.push_u64_le(d.block_hash)
         out.push_u64_le(d.particle_hash)
         out.push_u32_le(d.chance.to_bits())
         out.push_u32_le(d.flags)
-        if any_cfg_key {
+        if write_v2 {
             out.push_u32_le(d.cfg_key_off)
             out.push_u32_le(d.cfg_key_len)
+        }
+        if any_v3 {
+            out.push_u32_le(d.min_x.to_bits())
+            out.push_u32_le(d.min_y.to_bits())
+            out.push_u32_le(d.min_z.to_bits())
+            out.push_u32_le(d.max_x.to_bits())
+            out.push_u32_le(d.max_y.to_bits())
+            out.push_u32_le(d.max_z.to_bits())
         }
         i += 1u64
     }
@@ -1026,6 +1406,7 @@ pub fn ContentPackView.block_anim_particle_at(v: ContentPackView, raw: [u8], idx
         return .None
     }
     let at: u64 = v.block_anim_particles.off + i * v.block_anim_particles.stride
-    let has_v2: bool = v.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V2.to_u64()
-    .Some(read_mbap_at(raw, at, has_v2))
+    let has_v3: bool = v.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V3.to_u64()
+    let has_v2: bool = has_v3 || v.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V2.to_u64()
+    .Some(read_mbap_at(raw, at, has_v2, has_v3))
 }

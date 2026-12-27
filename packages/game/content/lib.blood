@@ -490,13 +490,23 @@ pub const BLOCK_ANIM_PARTICLE_MAGIC: u32 = 0x5041_424Du32
 pub const BLOCK_ANIM_PARTICLE_VERSION: u32 = 1u32
 /// Binary format version of the `MBAP` v2 sub-table (`2`, adds optional scoped boolean `cfg_key`).
 pub const BLOCK_ANIM_PARTICLE_VERSION_V2: u32 = 2u32
+/// Binary format version of the `MBAP` v3 sub-table (`3`, adds `1/16`-block spawn box and multiple bindings per block).
+pub const BLOCK_ANIM_PARTICLE_VERSION_V3: u32 = 3u32
 /// Fixed byte stride of one `MBAP` v1 record (`24` bytes).
 pub const STRIDE_BLOCK_ANIM_PARTICLE: u32 = 24u32
 /// Fixed byte stride of one `MBAP` v2 record (`32` bytes).
 pub const STRIDE_BLOCK_ANIM_PARTICLE_V2: u32 = 32u32
+/// Fixed byte stride of one `MBAP` v3 record (`56` bytes).
+pub const STRIDE_BLOCK_ANIM_PARTICLE_V3: u32 = 56u32
 /// Maximum `MBAP` records in one sub-table (`8192`).
 pub const BLOCK_ANIM_PARTICLE_MAX_COUNT: u64 = 8192u64
-/// Maximum UTF-8 byte length of a scoped `MBAP` v2 `cfg_key` (`"<ns>.<subkey>"`, `256` bytes).
+/// Maximum `MBAP` bindings allowed for a single `block_hash` in `MBAP` v3 (`16`).
+pub const BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK: u64 = 16u64
+/// Minimum coordinate of an `MBAP` v3 spawn box in `1/16`-block units (`-16.0`, equal to `-1.0` block).
+pub const BLOCK_ANIM_PARTICLE_BOX_MIN: f32 = -16.0f32
+/// Maximum coordinate of an `MBAP` v3 spawn box in `1/16`-block units (`32.0`, equal to `2.0` blocks).
+pub const BLOCK_ANIM_PARTICLE_BOX_MAX: f32 = 32.0f32
+/// Maximum UTF-8 byte length of a scoped `MBAP` v2/v3 `cfg_key` (`"<ns>.<subkey>"`, `256` bytes).
 pub const BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES: u64 = 256u64
 
 /// Little-endian 4-byte magic word (`"MBTP"`, `0x5054424D`) for the `MEXT` procedural HSB block-tint sub-table.

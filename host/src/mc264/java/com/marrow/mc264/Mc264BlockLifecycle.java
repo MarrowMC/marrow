@@ -775,65 +775,230 @@ public final class Mc264BlockLifecycle {
         return !isBlockFlagDisabled(clientSide, mb.blockHash(), McntDefs.MBLX_CLIMBABLE_PLAYER_DRY);
     }
 
+    private static final double INV_SIXTEEN = 1.0 / 16.0;
+    private static final ThreadLocal<double[]> ANIM_BOX_SCRATCH = ThreadLocal.withInitial(() -> new double[6]);
+
+    /** Package-private emission sink for testing {@link #dispatchAnimParticles} without a full {@link Level}. */
+    @FunctionalInterface
+    interface AnimParticleSink {
+        void addParticle(ParticleOptions opts, double x, double y, double z);
+    }
+
+    /**
+     * Resolves the {@code facing} direction used to rotate {@code MBAP} v3 spawn boxes
+     * ({@code FACING}, then {@code HORIZONTAL_FACING}, defaulting to {@link Direction#NORTH}).
+     */
+    static Direction resolveAnimParticleFacing(BlockState state) {
+        if (state == null) {
+            return Direction.NORTH;
+        }
+        if (state.hasProperty(BlockStateProperties.FACING)) {
+            return state.getValue(BlockStateProperties.FACING);
+        }
+        if (state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            return state.getValue(BlockStateProperties.HORIZONTAL_FACING);
+        }
+        return Direction.NORTH;
+    }
+
+    /**
+     * Rotates {@code def}'s {@code NORTH}-canonical {@code 1/16}-block spawn box into normalized
+     * block-space {@code [minX, minY, minZ, maxX, maxY, maxZ]} in {@code out6}, matching
+     * {@link com.marrow.hostcore.Msh2ShapeReader#rotateFacing(double[], int, int)} from {@code NORTH}.
+     */
+    static void rotateAnimParticleBox(McntExtDir.BlockAnimParticleDef def, Direction facing, double[] out6) {
+        double x0 = def.minX() * INV_SIXTEEN;
+        double y0 = def.minY() * INV_SIXTEEN;
+        double z0 = def.minZ() * INV_SIXTEEN;
+        double x1 = def.maxX() * INV_SIXTEEN;
+        double y1 = def.maxY() * INV_SIXTEEN;
+        double z1 = def.maxZ() * INV_SIXTEEN;
+        double rx0;
+        double ry0;
+        double rz0;
+        double rx1;
+        double ry1;
+        double rz1;
+        Direction dir = facing != null ? facing : Direction.NORTH;
+        switch (dir) {
+            case EAST -> {
+                rx0 = 1.0 - z1; ry0 = y0; rz0 = x0;
+                rx1 = 1.0 - z0; ry1 = y1; rz1 = x1;
+            }
+            case SOUTH -> {
+                rx0 = 1.0 - x1; ry0 = y0; rz0 = 1.0 - z1;
+                rx1 = 1.0 - x0; ry1 = y1; rz1 = 1.0 - z0;
+            }
+            case WEST -> {
+                rx0 = z0; ry0 = y0; rz0 = 1.0 - x1;
+                rx1 = z1; ry1 = y1; rz1 = 1.0 - x0;
+            }
+            case DOWN -> {
+                rx0 = x0; ry0 = z0; rz0 = 1.0 - y1;
+                rx1 = x1; ry1 = z1; rz1 = 1.0 - y0;
+            }
+            case UP -> {
+                rx0 = x0; ry0 = 1.0 - z1; rz0 = y0;
+                rx1 = x1; ry1 = 1.0 - z0; rz1 = y1;
+            }
+            default -> {
+                rx0 = x0; ry0 = y0; rz0 = z0;
+                rx1 = x1; ry1 = y1; rz1 = z1;
+            }
+        }
+        if (rx0 > rx1) { double t = rx0; rx0 = rx1; rx1 = t; }
+        if (ry0 > ry1) { double t = ry0; ry0 = ry1; ry1 = t; }
+        if (rz0 > rz1) { double t = rz0; rz0 = rz1; rz1 = t; }
+        out6[0] = rx0;
+        out6[1] = ry0;
+        out6[2] = rz0;
+        out6[3] = rx1;
+        out6[4] = ry1;
+        out6[5] = rz1;
+    }
+
+    /**
+     * Samples a block-local offset {@code [x, y, z]} in {@code out3} from {@code def}'s spawn box
+     * rotated to {@code facing}. Axes with {@code min == max} return the exact point without calling
+     * {@link RandomSource#nextDouble()}.
+     */
+    static void sampleAnimParticleOffset(
+        McntExtDir.BlockAnimParticleDef def, Direction facing, RandomSource random, double[] out3
+    ) {
+        double[] box = ANIM_BOX_SCRATCH.get();
+        rotateAnimParticleBox(def, facing, box);
+        out3[0] = sampleAxis(box[0], box[3], random);
+        out3[1] = sampleAxis(box[1], box[4], random);
+        out3[2] = sampleAxis(box[2], box[5], random);
+    }
+
+    private static double sampleAxis(double lo, double hi, RandomSource random) {
+        return lo == hi ? lo : lo + random.nextDouble() * (hi - lo);
+    }
+
     /**
      * Evaluates declarative {@code MEXT}/{@code MBAP} ambient particles for {@link MarrowBlock#animateTick}
      * with zero FFM calls and zero client-only class references.
      */
     static void onAnimateTick(HostCoreRuntime rt, long blockHash, Level level, BlockPos pos, RandomSource random) {
+        onAnimateTick(rt, blockHash, null, level, pos, random);
+    }
+
+    /**
+     * Evaluates declarative {@code MEXT}/{@code MBAP} ambient particles for {@link MarrowBlock#animateTick}
+     * using {@code state}'s {@code facing} property to rotate {@code MBAP} v3 spawn boxes, with zero
+     * FFM calls, zero per-tick box allocations, and zero client-only class references.
+     */
+    static void onAnimateTick(
+        HostCoreRuntime rt, long blockHash, BlockState state, Level level, BlockPos pos, RandomSource random
+    ) {
         if (rt == null || !rt.hasActiveBlockAnimParticles() || level == null || !level.isClientSide()
             || pos == null || random == null) {
             return;
         }
-        McntExtDir.BlockAnimParticleDef def = rt.activeBlockAnimParticle(blockHash);
-        if (def == null) return;
-        int flags = def.flags();
+        dispatchAnimParticles(rt, blockHash, state, level, pos, random, null);
+    }
+
+    static void dispatchAnimParticles(
+        HostCoreRuntime rt,
+        long blockHash,
+        BlockState state,
+        Level level,
+        BlockPos pos,
+        RandomSource random,
+        AnimParticleSink sink
+    ) {
+        List<McntExtDir.BlockAnimParticleDef> defs = rt.activeBlockAnimParticles(blockHash);
+        int defCount = defs.size();
+        if (defCount == 0) return;
         BlockPos belowPos = null;
         BlockState belowState = null;
-        if ((flags & McntExtDir.BLOCK_ANIM_PARTICLE_RAIN_DRIP) != 0
-            && level.isRainingAt(pos.above())
-            && random.nextInt(15) == 1) {
-            belowPos = pos.below();
-            belowState = level.getBlockState(belowPos);
-            if (!belowState.canOcclude() || !belowState.isFaceSturdy(level, belowPos, Direction.UP)) {
-                ParticleUtils.spawnParticleBelow(level, pos, random, ParticleTypes.DRIPPING_WATER);
+        boolean belowFullChecked = false;
+        boolean belowFull = false;
+        boolean rainDripChecked = false;
+        Direction facing = null;
+        for (int i = 0; i < defCount; i++) {
+            McntExtDir.BlockAnimParticleDef def = defs.get(i);
+            int flags = def.flags();
+            if (!rainDripChecked && level != null && (flags & McntExtDir.BLOCK_ANIM_PARTICLE_RAIN_DRIP) != 0) {
+                rainDripChecked = true;
+                if (level.isRainingAt(pos.above()) && random.nextInt(15) == 1) {
+                    if (belowPos == null) {
+                        belowPos = pos.below();
+                        belowState = level.getBlockState(belowPos);
+                    }
+                    if (!belowState.canOcclude() || !belowState.isFaceSturdy(level, belowPos, Direction.UP)) {
+                        ParticleUtils.spawnParticleBelow(level, pos, random, ParticleTypes.DRIPPING_WATER);
+                    }
+                }
             }
-        }
-        if (random.nextFloat() >= def.chance()) {
-            return;
-        }
-        boolean below = (flags & McntExtDir.BLOCK_ANIM_PARTICLE_BELOW) != 0;
-        if (below) {
-            if (belowPos == null) {
-                belowPos = pos.below();
-                belowState = level.getBlockState(belowPos);
+            if (random.nextFloat() >= def.chance()) {
+                continue;
             }
-            if (Block.isFaceFull(belowState.getCollisionShape(level, belowPos), Direction.UP)) {
-                return;
+            boolean below = (flags & McntExtDir.BLOCK_ANIM_PARTICLE_BELOW) != 0;
+            if (below) {
+                if (level == null) {
+                    continue;
+                }
+                if (!belowFullChecked) {
+                    if (belowPos == null) {
+                        belowPos = pos.below();
+                        belowState = level.getBlockState(belowPos);
+                    }
+                    belowFull = Block.isFaceFull(belowState.getCollisionShape(level, belowPos), Direction.UP);
+                    belowFullChecked = true;
+                }
+                if (belowFull) {
+                    continue;
+                }
             }
-        }
-        ParticleType<?> type = resolveParticleByHash64(rt, def.particleHash());
-        if (type == null) return;
-        ParticleOptions opts;
-        if ((flags & McntExtDir.BLOCK_ANIM_PARTICLE_TINT_LEAF) != 0 && type == ParticleTypes.TINTED_LEAVES) {
-            opts = ColorParticleOption.create(ParticleTypes.TINTED_LEAVES, level.getClientLeafTintColor(pos));
-        } else if ((flags & McntExtDir.BLOCK_ANIM_PARTICLE_TINT_LEAF) != 0) {
-            int argb = level.getClientLeafTintColor(pos);
-            int rgba = ((argb & 0x00FF_FFFF) << 8) | ((argb >>> 24) & 0xFF);
-            opts = Mc264Adapter.toParticleOptions(type, rgba);
-        } else {
-            opts = Mc264Adapter.toParticleOptions(type, 0xFFFF_FFFF);
-        }
-        if (opts == null) return;
-        if (below) {
-            ParticleUtils.spawnParticleBelow(level, pos, random, opts);
-        } else {
-            level.addParticle(
-                opts,
-                pos.getX() + random.nextDouble(),
-                pos.getY() + random.nextDouble(),
-                pos.getZ() + random.nextDouble(),
-                0.0, 0.0, 0.0
-            );
+            ParticleType<?> type = resolveParticleByHash64(rt, def.particleHash());
+            if (type == null) continue;
+            ParticleOptions opts;
+            if ((flags & McntExtDir.BLOCK_ANIM_PARTICLE_TINT_LEAF) != 0) {
+                if (level == null) continue;
+                if (type == ParticleTypes.TINTED_LEAVES) {
+                    opts = ColorParticleOption.create(ParticleTypes.TINTED_LEAVES, level.getClientLeafTintColor(pos));
+                } else {
+                    int argb = level.getClientLeafTintColor(pos);
+                    int rgba = ((argb & 0x00FF_FFFF) << 8) | ((argb >>> 24) & 0xFF);
+                    opts = Mc264Adapter.toParticleOptions(type, rgba);
+                }
+            } else {
+                opts = Mc264Adapter.toParticleOptions(type, 0xFFFF_FFFF);
+            }
+            if (opts == null) continue;
+            boolean fullBox = def.isFullBox();
+            if (below && fullBox) {
+                ParticleUtils.spawnParticleBelow(level, pos, random, opts);
+                continue;
+            }
+            double ox;
+            double oy;
+            double oz;
+            if (fullBox) {
+                ox = random.nextDouble();
+                oy = random.nextDouble();
+                oz = random.nextDouble();
+            } else {
+                if (facing == null) {
+                    BlockState resolved = state != null ? state : (level != null ? level.getBlockState(pos) : null);
+                    facing = resolveAnimParticleFacing(resolved);
+                }
+                double[] box = ANIM_BOX_SCRATCH.get();
+                rotateAnimParticleBox(def, facing, box);
+                ox = sampleAxis(box[0], box[3], random);
+                oy = sampleAxis(box[1], box[4], random);
+                oz = sampleAxis(box[2], box[5], random);
+            }
+            double wx = pos.getX() + ox;
+            double wy = pos.getY() + oy;
+            double wz = pos.getZ() + oz;
+            if (sink != null) {
+                sink.addParticle(opts, wx, wy, wz);
+            } else {
+                level.addParticle(opts, wx, wy, wz, 0.0, 0.0, 0.0);
+            }
         }
     }
 

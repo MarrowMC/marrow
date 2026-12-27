@@ -18567,6 +18567,117 @@ public final class HostCoreRuntimeTest {
             checkEq(beforeV1, getBoolCalls.get(), "i1059: ungated v1 never polls get_bool");
             check(rt.hasActiveBlockAnimParticles(), "i1059: v1 active");
             check(rt.isBlockAnimParticleEnabled(hElv), "i1059: cleared gated block defaults true");
+
+            // 1b. MBAP v3 multiple bindings per block (#1260): independent per-binding cfg_key gating,
+            //     order preservation, group replacement on merge, and per-block cap enforcement.
+            long hTorch = Xxh64.hash("aquatictorches:torch");
+            long pSmoke = Xxh64.hash("minecraft:smoke");
+            long pFlame = Xxh64.hash("minecraft:flame");
+            be.configs.put("aquatictorches.smoke", "false");
+            be.configs.put("aquatictorches.flame", "true");
+            McntExtDir.Parsed e = McntExtDir.Parsed.EMPTY;
+            byte[] kSmoke = "aquatictorches.smoke".getBytes(StandardCharsets.UTF_8);
+            byte[] kFlame = "aquatictorches.flame".getBytes(StandardCharsets.UTF_8);
+            int v3PoolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+            int v3PoolLen = kSmoke.length + kFlame.length;
+            int v3MbapOff = (v3PoolOff + v3PoolLen + 7) & ~7;
+            int v3Stride = McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V3;
+            int v3MbapLen = 16 + 2 * v3Stride;
+            int v3MextOff = (v3MbapOff + v3MbapLen + 7) & ~7;
+            int v3Total = v3MextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+            byte[] mcntV3 = new byte[v3Total];
+            ByteBuffer v3bb = ByteBuffer.wrap(mcntV3).order(ByteOrder.LITTLE_ENDIAN);
+            v3bb.putInt(0, ItemDef88.MCNT_MAGIC);
+            v3bb.putInt(4, ItemDef88.MCNT_VERSION);
+            v3bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+            v3bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+            v3bb.putLong(16, v3Total);
+            v3bb.putInt(24, v3PoolOff);
+            v3bb.putInt(28, v3PoolLen);
+            v3bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, v3MextOff);
+            System.arraycopy(kSmoke, 0, mcntV3, v3PoolOff, kSmoke.length);
+            System.arraycopy(kFlame, 0, mcntV3, v3PoolOff + kSmoke.length, kFlame.length);
+            v3bb.putInt(v3MbapOff, McntExtDir.MBAP_MAGIC);
+            v3bb.putInt(v3MbapOff + 4, 2);
+            v3bb.putInt(v3MbapOff + 8, v3Stride);
+            v3bb.putInt(v3MbapOff + 12, McntExtDir.MBAP_VERSION_V3);
+            long[] v3Ph = { pSmoke, pFlame };
+            int[] v3Ko = { 0, kSmoke.length };
+            int[] v3Kl = { kSmoke.length, kFlame.length };
+            for (int ri = 0; ri < 2; ri++) {
+                int at = v3MbapOff + 16 + ri * v3Stride;
+                v3bb.putLong(at, hTorch);
+                v3bb.putLong(at + 8, v3Ph[ri]);
+                v3bb.putFloat(at + 16, 1.0f);
+                v3bb.putInt(at + 20, 0);
+                v3bb.putInt(at + 24, v3Ko[ri]);
+                v3bb.putInt(at + 28, v3Kl[ri]);
+                v3bb.putFloat(at + 32, 8.0f);
+                v3bb.putFloat(at + 36, 11.2f);
+                v3bb.putFloat(at + 40, 8.0f);
+                v3bb.putFloat(at + 44, 8.0f);
+                v3bb.putFloat(at + 48, 11.2f);
+                v3bb.putFloat(at + 52, 8.0f);
+            }
+            v3bb.putInt(v3MextOff, McntExtDir.MEXT_MAGIC);
+            v3bb.putShort(v3MextOff + 4, (short) McntExtDir.MEXT_VERSION);
+            v3bb.putShort(v3MextOff + 6, (short) 1);
+            v3bb.putInt(v3MextOff + 16, McntExtDir.MBAP_MAGIC);
+            v3bb.putInt(v3MextOff + 20, v3MbapOff);
+            v3bb.putInt(v3MextOff + 24, v3MbapLen);
+            v3bb.putShort(v3MextOff + 28, (short) McntExtDir.MBAP_VERSION_V3);
+            rt.loadContentDefs(mcntV3);
+            checkEq(2, rt.blockAnimParticles(hTorch).size(), "i1260: raw torch has 2 bindings");
+            checkEq(pSmoke, rt.blockAnimParticle(hTorch).particleHash(), "i1260: raw first is smoke");
+            check(rt.isBlockAnimParticleEnabled(hTorch), "i1260: torch enabled while flame active");
+            checkEq(1, rt.activeBlockAnimParticles(hTorch).size(), "i1260: only flame active");
+            checkEq(pFlame, rt.activeBlockAnimParticle(hTorch).particleHash(), "i1260: active first is flame");
+            check(rt.hasActiveBlockAnimParticles(), "i1260: hasActive while one binding enabled");
+
+            long epV3 = rt.blockAnimParticleEpoch();
+            checkEq(0, rt.setConfig("aquatictorches.flame", "false"), "i1260: disable flame");
+            check(rt.blockAnimParticleEpoch() > epV3, "i1260: epoch bumped when all disabled");
+            check(!rt.isBlockAnimParticleEnabled(hTorch), "i1260: torch disabled when all bindings off");
+            check(rt.activeBlockAnimParticles(hTorch).isEmpty(), "i1260: active list empty");
+            check(rt.activeBlockAnimParticle(hTorch) == null, "i1260: active first null");
+            check(!rt.hasActiveBlockAnimParticles(), "i1260: no active particles");
+
+            checkEq(0, rt.setConfig("aquatictorches.smoke", "true"), "i1260: enable smoke");
+            checkEq(0, rt.setConfig("aquatictorches.flame", "true"), "i1260: enable flame");
+            checkEq(2, rt.activeBlockAnimParticles(hTorch).size(), "i1260: both restored");
+            checkEq(pSmoke, rt.activeBlockAnimParticles(hTorch).get(0).particleHash(), "i1260: order[0] smoke");
+            checkEq(pFlame, rt.activeBlockAnimParticles(hTorch).get(1).particleHash(), "i1260: order[1] flame");
+
+            // Synthetic 17-binding merge fails closed without mutating existing bindings.
+            McntExtDir.BlockAnimParticleDef[] tooMany =
+                new McntExtDir.BlockAnimParticleDef[McntExtDir.BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK + 1];
+            for (int i = 0; i < tooMany.length; i++) {
+                tooMany[i] = new McntExtDir.BlockAnimParticleDef(hTorch, pFlame, 1.0f, 0);
+            }
+            boolean threwCap = false;
+            try {
+                rt.mergeExtBlockDefs(new McntExtDir.Parsed(
+                    e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
+                    e.skulls(), e.smithingTemplates(), e.blockTints(), tooMany, e.blockTintProcs(),
+                    e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
+                    e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds()));
+            } catch (IllegalArgumentException expected) {
+                threwCap = true;
+            }
+            check(threwCap, "i1260: mergeExtBlockDefs rejects >16 bindings per block");
+            checkEq(2, rt.blockAnimParticles(hTorch).size(), "i1260: prior bindings preserved on cap rejection");
+
+            // Merging a newer group for the same block replaces the whole group.
+            McntExtDir.BlockAnimParticleDef[] single = {
+                new McntExtDir.BlockAnimParticleDef(hTorch, pFlame, 0.5f, 0)
+            };
+            rt.mergeExtBlockDefs(new McntExtDir.Parsed(
+                e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
+                e.skulls(), e.smithingTemplates(), e.blockTints(), single, e.blockTintProcs(),
+                e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
+                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds()));
+            checkEq(1, rt.blockAnimParticles(hTorch).size(), "i1260: merge replaces block group");
+            checkEq(pFlame, rt.blockAnimParticle(hTorch).particleHash(), "i1260: replaced with flame");
         } finally {
             rt.shutdown();
         }
