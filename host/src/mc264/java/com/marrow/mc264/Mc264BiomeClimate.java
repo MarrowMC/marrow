@@ -135,6 +135,8 @@ public final class Mc264BiomeClimate {
     private static final Object DMG_LOCK = new Object();
     private static final byte[][] DMG_RING = new byte[ClientVfxCodec.CLIENT_DMG_RING_CAP][];
     private static final long[] DMG_SEQ = new long[ClientVfxCodec.CLIENT_DMG_RING_CAP];
+    private static final boolean[] DMG_HAS_SRC_POS = new boolean[ClientVfxCodec.CLIENT_DMG_RING_CAP];
+    private static final double[] DMG_SRC_POS = new double[ClientVfxCodec.CLIENT_DMG_RING_CAP * 3];
     private static int dmgHead;
     private static int dmgCount;
     private static long dmgNextSeq = 1L;
@@ -234,6 +236,11 @@ public final class Mc264BiomeClimate {
             for (int i = 0; i < DMG_RING.length; i++) {
                 DMG_RING[i] = null;
                 DMG_SEQ[i] = 0L;
+                DMG_HAS_SRC_POS[i] = false;
+                int sp = i * 3;
+                DMG_SRC_POS[sp] = 0.0;
+                DMG_SRC_POS[sp + 1] = 0.0;
+                DMG_SRC_POS[sp + 2] = 0.0;
             }
             dmgHead = 0;
             dmgCount = 0;
@@ -910,11 +917,15 @@ public final class Mc264BiomeClimate {
         long directId = direct != null ? Mc264Adapter.liveEntityId(direct.getId()) : 0L;
         long dmgTypeHash = holderKeyHash(source.typeHolder());
         float bbH = target.getBbHeight();
+        net.minecraft.world.phys.Vec3 srcPos = source.getSourcePosition();
+        boolean hasSrcPos = srcPos != null
+            && Double.isFinite(srcPos.x) && Double.isFinite(srcPos.y) && Double.isFinite(srcPos.z);
         pushDamageEvent(
             kind, flags, targetId, targetTypeHash, targetVariantHash,
             target.getX(), target.getY(), target.getZ(),
             Float.isFinite(bbH) ? bbH : 0.0f, weaponDmg,
-            attackerId, directId, dmgTypeHash, weaponHash
+            attackerId, directId, dmgTypeHash, weaponHash,
+            hasSrcPos, hasSrcPos ? srcPos.x : 0.0, hasSrcPos ? srcPos.y : 0.0, hasSrcPos ? srcPos.z : 0.0
         );
     }
 
@@ -934,6 +945,37 @@ public final class Mc264BiomeClimate {
         long dmgTypeHash,
         long weaponHash
     ) {
+        return pushDamageEvent(kind, flags, targetId, targetTypeHash, targetVariantHash,
+            tx, ty, tz, bbHeight, weaponDmg, attackerId, directId, dmgTypeHash, weaponHash,
+            false, 0.0, 0.0, 0.0);
+    }
+
+    static long pushDamageEvent(
+        int kind,
+        int flags,
+        long targetId,
+        long targetTypeHash,
+        long targetVariantHash,
+        double tx,
+        double ty,
+        double tz,
+        float bbHeight,
+        float weaponDmg,
+        long attackerId,
+        long directId,
+        long dmgTypeHash,
+        long weaponHash,
+        boolean hasSrcPos,
+        double sx,
+        double sy,
+        double sz
+    ) {
+        boolean validSrc = hasSrcPos && Double.isFinite(sx) && Double.isFinite(sy) && Double.isFinite(sz);
+        if (validSrc) {
+            flags |= ClientVfxCodec.CLIENT_DMG_FLAG_SOURCE_POS;
+        } else {
+            flags &= ~ClientVfxCodec.CLIENT_DMG_FLAG_SOURCE_POS;
+        }
         byte[] rec = new byte[ClientVfxCodec.CLIENT_DMG_EVENT_BYTES];
         rec[8] = (byte) kind;
         PlayerOpsCodec.putLe32(rec, 12, flags);
@@ -954,6 +996,11 @@ public final class Mc264BiomeClimate {
             PlayerOpsCodec.putLe64(rec, 0, seq);
             DMG_RING[dmgHead] = rec;
             DMG_SEQ[dmgHead] = seq;
+            DMG_HAS_SRC_POS[dmgHead] = validSrc;
+            int sp = dmgHead * 3;
+            DMG_SRC_POS[sp] = validSrc && sx != 0.0 ? sx : 0.0;
+            DMG_SRC_POS[sp + 1] = validSrc && sy != 0.0 ? sy : 0.0;
+            DMG_SRC_POS[sp + 2] = validSrc && sz != 0.0 ? sz : 0.0;
             dmgHead = (dmgHead + 1) % DMG_RING.length;
             if (dmgCount < DMG_RING.length) {
                 dmgCount++;
@@ -982,6 +1029,49 @@ public final class Mc264BiomeClimate {
         }
         PlayerOpsCodec.putLe32(out, 0, copied);
         return 4 + copied * ClientVfxCodec.CLIENT_DMG_EVENT_BYTES;
+    }
+
+    /**
+     * Reads the retained {@code DamageSource.getSourcePosition()} for {@code seq} from the bounded
+     * 128-entry {@code ClientDamageEvent} ring. Returns {@code 1} ({@code out[0] == 0}) when
+     * absent, evicted, or {@code seq == 0}, or {@code 25} ({@code 1, x, y, z} as {@code f64} LE).
+     */
+    static int readDamageSourcePos(long seq, byte[] out, int outCap) {
+        int need = ClientVfxCodec.CLIENT_DMG_SOURCE_POS_RESP_BYTES;
+        if (out == null || outCap < need || out.length < need) {
+            return -1;
+        }
+        if (seq == 0L) {
+            out[0] = 0;
+            return 1;
+        }
+        synchronized (DMG_LOCK) {
+            int start = (dmgHead - dmgCount + DMG_RING.length) % DMG_RING.length;
+            for (int i = 0; i < dmgCount; i++) {
+                int idx = (start + i) % DMG_RING.length;
+                if (DMG_SEQ[idx] == seq) {
+                    if (!DMG_HAS_SRC_POS[idx]) {
+                        out[0] = 0;
+                        return 1;
+                    }
+                    int sp = idx * 3;
+                    double x = DMG_SRC_POS[sp];
+                    double y = DMG_SRC_POS[sp + 1];
+                    double z = DMG_SRC_POS[sp + 2];
+                    if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+                        out[0] = 0;
+                        return 1;
+                    }
+                    out[0] = 1;
+                    PlayerOpsCodec.putLe64(out, 1, Double.doubleToRawLongBits(x));
+                    PlayerOpsCodec.putLe64(out, 9, Double.doubleToRawLongBits(y));
+                    PlayerOpsCodec.putLe64(out, 17, Double.doubleToRawLongBits(z));
+                    return need;
+                }
+            }
+        }
+        out[0] = 0;
+        return 1;
     }
 
     // ---- Client-side block event ring (256 entries x 32 B) ----

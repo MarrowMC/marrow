@@ -20,6 +20,8 @@ pub const SYNC_OP_PARTICLE_FILTER_CLEAR_SLOT: u32 = 403u32
 pub const SYNC_OP_BLOCK_TINT_AT: u32 = 404u32
 /// Host sync opcode: read bounded client-side entity damage events after `after_seq`.
 pub const SYNC_OP_CLIENT_DAMAGE_EVENTS: u32 = 405u32
+/// Host sync opcode: read retained `DamageSource.getSourcePosition()` for a `ClientDamageEvent` sequence number (client-only, read-only).
+pub const SYNC_OP_CLIENT_DAMAGE_SOURCE_POS: u32 = 443u32
 /// Host sync opcode: read bounded client-side block events after `after_seq`.
 pub const SYNC_OP_CLIENT_BLOCK_EVENTS: u32 = 406u32
 /// Host sync opcode: set or clear one mod slot's vanilla weather suppression bitmask.
@@ -229,6 +231,7 @@ pub fn rt_is_wr_client_vfx_op(op: u32) -> bool {
         || op == marrow.OP_WR_CLIENT_ENTITY_EVENTS
         || op == marrow.OP_WR_CLIENT_SOUND_EVENTS
         || op == marrow.OP_WR_ENTITY_AGE_TICKS
+        || op == marrow.OP_WR_CLIENT_DAMAGE_SOURCE_POS
 }
 
 /// Runtime implementation of `WorldRead.heightmap_y`.
@@ -350,6 +353,22 @@ pub fn rtw_item_attribute_modifier(b: HostBridge, item_hash: u64, meta_id: u32, 
         return .None
     }
     marrow.sim_item_attribute_modifier_locked(b.sim, item_hash, meta_id, attr_hash, slot)
+}
+
+/// Runtime implementation of `WorldRead.client_damage_source_pos` (client-only, read-only).
+@budget(max_heap_allocs: 0)
+pub fn rtw_client_damage_source_pos(b: HostBridge, seq: u64) -> Option<marrow.Vec3d> needs { sys.SysC } {
+    if seq == 0u64 || b.is_server_hook || (b.host_flags & wire.HOST_FLAG_SERVER) != 0u32 { return .None }
+    if rt_bridge_uses_live_world(b) {
+        if b.host_sync_call_fn == 0u64 { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, seq)
+        let resp: [u8; 25] = [0u8; 25]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_CLIENT_DAMAGE_SOURCE_POS, req, mut resp)
+        if rc != 25i32 { return .None }
+        return marrow.decode_client_damage_source_pos(resp)
+    }
+    marrow.sim_client_damage_source_pos_locked(b.sim, seq)
 }
 
 /// Runtime implementation of `WorldRead.client_damage_events` (client-only on live hosts).
@@ -1228,6 +1247,25 @@ priv fn rt_dispatch_wr_client_vfx(
             resp[0u64] = 1u8
             wire.put_u64_le(mut resp, 1u64, v.to_bits())
             return svc_reply_bytes(out_ptr, out_cap, resp)
+        }
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..1u64])
+    } else if op == marrow.OP_WR_CLIENT_DAMAGE_SOURCE_POS {
+        if in_bytes.len() != marrow.CLIENT_DMG_SOURCE_POS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < marrow.CLIENT_DMG_SOURCE_POS_RESP_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let seq: u64 = wire.get_u64_le(in_bytes, 0u64)
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let v: Option<marrow.Vec3d> = rtw_client_damage_source_pos(b_sl[0u64], seq)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let resp: [u8; 25] = [0u8; 25]
+        if v is .Some(pos) {
+            if marrow.encode_client_damage_source_pos(pos, mut resp) {
+                return svc_reply_bytes(out_ptr, out_cap, resp)
+            }
         }
         return svc_reply_bytes(out_ptr, out_cap, resp[0u64..1u64])
     } else if op == marrow.OP_WR_CLIENT_DAMAGE_EVENTS {

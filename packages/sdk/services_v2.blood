@@ -5422,6 +5422,18 @@ pub shareable service WorldRead {
     /// Copies up to `min(out.len(), CLIENT_DMG_POLL_MAX)` client-side entity hurt/damage events with
     /// `seq > after_seq` from the bounded 128-entry ring (cleared on world swap/disconnect). Client-only.
     fn client_damage_events(after_seq: u64, mut out: [ClientDamageEvent]) -> u32
+    /// Returns the retained `DamageSource.getSourcePosition()` for the `ClientDamageEvent` with
+    /// sequence number `seq` from the same bounded 128-entry client ring (keeping
+    /// `ClientDamageEvent`'s 104-byte fixed-stride ABI v4 wire format unchanged).
+    ///
+    /// Populated from `DamageSource.getSourcePosition()` on the client (the packet's
+    /// `sourcePosition` for entityless explosions such as beds and respawn anchors, or
+    /// `directEntity.position()` when a tracked direct entity is present). Events with a retained
+    /// finite position set `CLIENT_DMG_FLAG_SOURCE_POS` (`1 << 6`) in `ClientDamageEvent.flags`.
+    /// Returns `.None` when `seq == 0`, absent, evicted, cleared on world swap/disconnect, or
+    /// non-finite. Client-only, read-only (requires `.WorldRead`; denied with `SVC_ERR_DENIED` on
+    /// `.Server` hooks and dedicated servers).
+    fn client_damage_source_pos(seq: u64) -> Option<Vec3d>
     /// Copies up to `min(out.len(), CLIENT_BLK_POLL_MAX)` client-side block attack, local destroy, local
     /// place, and integrated-server leaf-decay events with `seq > after_seq` from the bounded 256-entry ring. Client-only.
     fn client_block_events(after_seq: u64, mut out: [ClientBlockEvent]) -> u32

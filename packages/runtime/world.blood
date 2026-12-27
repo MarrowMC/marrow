@@ -7059,6 +7059,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_item_attribute_modifier(b_sl[0u64], item_hash, meta_id, attr_hash, slot)
     }
+    fn client_damage_source_pos(seq: u64) -> Option<marrow.Vec3d> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_client_damage_source_pos(b_sl[0u64], seq)
+    }
     fn client_damage_events(after_seq: u64, mut out: [marrow.ClientDamageEvent]) -> u32 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

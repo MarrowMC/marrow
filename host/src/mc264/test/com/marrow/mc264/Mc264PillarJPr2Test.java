@@ -226,6 +226,32 @@ public final class Mc264PillarJPr2Test {
         Mc264BiomeClimate.readDamageEvents(lastDmg, 2, dmgOut, dmgOut.length);
         checkEq(0, PlayerOpsCodec.le32(dmgOut, 0), "dmg cursor at tail returns 0");
 
+        // #1603: ClientDamageEvent source position parallel ring + CLIENT_DMG_FLAG_SOURCE_POS (104 B stride unchanged).
+        checkEq(104, ClientVfxCodec.CLIENT_DMG_EVENT_BYTES, "dmg event stride stays 104 B");
+        checkEq(1 << 6, ClientVfxCodec.CLIENT_DMG_FLAG_SOURCE_POS, "CLIENT_DMG_FLAG_SOURCE_POS");
+        byte[] spOut = new byte[ClientVfxCodec.CLIENT_DMG_SOURCE_POS_RESP_BYTES];
+        checkEq(-1, Mc264BiomeClimate.readDamageSourcePos(1L, spOut, 24), "sp short outCap");
+        checkEq(1, Mc264BiomeClimate.readDamageSourcePos(0L, spOut, 25), "sp seq 0");
+        checkEq(0, spOut[0], "sp seq 0 absent");
+        checkEq(1, Mc264BiomeClimate.readDamageSourcePos(firstDmg, spOut, 25), "sp evicted");
+        long spSeq = Mc264BiomeClimate.pushDamageEvent(
+            ClientVfxCodec.CLIENT_DMG_KIND_DAMAGE_EVENT, 0, 500L, 20L, 0L, 1, 2, 3, 1.8f, 0f, 0, 0, 0, 0,
+            true, 12.5, -0.0, -7.25);
+        long spNan = Mc264BiomeClimate.pushDamageEvent(
+            ClientVfxCodec.CLIENT_DMG_KIND_DAMAGE_EVENT, ClientVfxCodec.CLIENT_DMG_FLAG_SOURCE_POS,
+            501L, 20L, 0L, 1, 2, 3, 1.8f, 0f, 0, 0, 0, 0,
+            true, Double.NaN, 1.0, 2.0);
+        Mc264BiomeClimate.readDamageEvents(spSeq - 1L, 2, dmgOut, dmgOut.length);
+        check((PlayerOpsCodec.le32(dmgOut, 4 + 12) & ClientVfxCodec.CLIENT_DMG_FLAG_SOURCE_POS) != 0, "sp flag set");
+        check((PlayerOpsCodec.le32(dmgOut, 4 + 104 + 12) & ClientVfxCodec.CLIENT_DMG_FLAG_SOURCE_POS) == 0, "sp NaN clears flag");
+        checkEq(25, Mc264BiomeClimate.readDamageSourcePos(spSeq, spOut, 25), "sp hit len");
+        checkEq(1, spOut[0], "sp hit present");
+        check(Double.longBitsToDouble(PlayerOpsCodec.le64(spOut, 1)) == 12.5, "sp x");
+        checkEq(0L, PlayerOpsCodec.le64(spOut, 9), "sp -0.0 folded to +0.0");
+        check(Double.longBitsToDouble(PlayerOpsCodec.le64(spOut, 17)) == -7.25, "sp z");
+        checkEq(1, Mc264BiomeClimate.readDamageSourcePos(spNan, spOut, 25), "sp NaN absent");
+        checkEq(0, spOut[0], "sp NaN absent byte");
+
         long b1 = Mc264BiomeClimate.pushBlockEvent(0, 1, 64, 2, 77, ClientVfxCodec.CLIENT_BLK_EV_ATTACK_START, 1, ClientVfxCodec.CLIENT_BLK_FLAG_CREATIVE);
         long b2 = Mc264BiomeClimate.pushBlockEvent(0, 3, 70, 4, 88, ClientVfxCodec.CLIENT_BLK_EV_LEAF_DECAY, 255, 0);
         byte[] blkOut = new byte[4 + 4 * ClientVfxCodec.CLIENT_BLK_EVENT_BYTES];

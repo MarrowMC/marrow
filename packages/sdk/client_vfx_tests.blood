@@ -571,3 +571,49 @@ test "issue_1493_client_explosions_and_scope_simhost" {
         assert Gpu.client_explosions(0u64, mut out) == 0u32
     }
 }
+
+test "issue_1603_client_damage_source_pos_sim_host_and_codec" {
+    assert OP_WR_CLIENT_DAMAGE_SOURCE_POS == 0x07DCu32
+    assert CLIENT_DMG_FLAG_SOURCE_POS == (1u32 << 6u32)
+    assert CLIENT_DMG_EVENT_WIRE_BYTES == 104u64
+    assert CLIENT_DMG_SOURCE_POS_REQ_WIRE_BYTES == 8u64
+    assert CLIENT_DMG_SOURCE_POS_RESP_WIRE_BYTES == 25u64
+
+    let nan64: f64 = f64.from_bits(0x7FF8_0000_0000_0000u64)
+    let buf: [u8; 25] = [0u8; 25]
+    assert !encode_client_damage_source_pos(Vec3d { x: nan64, y: 1.0f64, z: 2.0f64 }, mut buf)
+    assert encode_client_damage_source_pos(Vec3d { x: 10.5f64, y: 64.0f64, z: -3.25f64 }, mut buf)
+    let .Some(dp) = decode_client_damage_source_pos(buf) else { assert false; return }
+    assert dp.x == 10.5f64 && dp.y == 64.0f64 && dp.z == -3.25f64
+    assert decode_client_damage_source_pos(buf[0u64..24u64]) is .None
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let ev: ClientDamageEvent = client_damage_event_empty()
+    let s1: u64 = sim_push_client_damage_event_with_source_pos(sim, ev, .Some(Vec3d { x: 12.5f64, y: 32.0f64, z: -8.5f64 }))
+    let s2: u64 = sim_push_client_damage_event(sim, ev)
+    let s3: u64 = sim_push_client_damage_event_with_source_pos(sim, ev, .Some(Vec3d { x: nan64, y: 0.0f64, z: 0.0f64 }))
+
+    provide { SimHost(sim) } {
+        let out: [ClientDamageEvent; 4] = [client_damage_event_empty(); 4]
+        assert WorldRead.client_damage_events(0u64, mut out) == 3u32
+        assert (out[0u64].flags & CLIENT_DMG_FLAG_SOURCE_POS) != 0u32
+        assert (out[1u64].flags & CLIENT_DMG_FLAG_SOURCE_POS) == 0u32
+        assert (out[2u64].flags & CLIENT_DMG_FLAG_SOURCE_POS) == 0u32
+
+        let .Some(p1) = WorldRead.client_damage_source_pos(s1) else { assert false; return }
+        assert p1.x == 12.5f64 && p1.y == 32.0f64 && p1.z == -8.5f64
+        assert WorldRead.client_damage_source_pos(0u64) is .None
+        assert WorldRead.client_damage_source_pos(s2) is .None
+        assert WorldRead.client_damage_source_pos(s3) is .None
+        assert WorldRead.client_damage_source_pos(9999u64) is .None
+
+        // Evict s1 past the 128-entry ring.
+        let i: u64 = 0u64
+        while i < CLIENT_DMG_RING_CAP {
+            let _ = sim_push_client_damage_event(sim, ev)
+            i += 1u64
+        }
+        assert WorldRead.client_damage_source_pos(s1) is .None
+    }
+}

@@ -8890,6 +8890,15 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let v: f64 = f64.from_bits(wire.get_u64_le(resp, 1u64))
         if std.f64.is_finite(v) { .Some(v) } else { .None }
     }
+    fn client_damage_source_pos(seq: u64) -> Option<Vec3d> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || seq == 0u64 { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, seq)
+        let resp: [u8; 25] = [0u8; 25]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CLIENT_DAMAGE_SOURCE_POS, req, mut resp) else { return .None }
+        if n < CLIENT_DMG_SOURCE_POS_RESP_WIRE_BYTES { return .None }
+        decode_client_damage_source_pos(resp)
+    }
     fn client_damage_events(after_seq: u64, mut out: [ClientDamageEvent]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || out.is_empty() { return 0u32 }
         let want: u64 = if out.len() < CLIENT_DMG_POLL_MAX { out.len() } else { CLIENT_DMG_POLL_MAX }

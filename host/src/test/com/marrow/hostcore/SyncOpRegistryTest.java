@@ -646,6 +646,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_VILLAGER_SET_OFFERS"), "villager_set_offers must be mutating");
         check(mutatingOps.contains("SYNC_OP_VILLAGER_RELEASE_POIS"), "villager_release_pois must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_DAMAGE_EVENTS"), "client_damage_events is a read-only ring read");
+        check(readOnlyOps.contains("SYNC_OP_CLIENT_DAMAGE_SOURCE_POS"), "client_damage_source_pos is a read-only ring read");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_DAMAGE_SOURCE_POS), "client_damage_source_pos routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_DAMAGE_SOURCE_POS), "client_damage_source_pos not common");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_BLOCK_EVENTS"), "client_block_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_ENTITY_EVENTS"), "client_entity_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_SOUND_EVENTS"), "client_sound_events is a read-only ring read");

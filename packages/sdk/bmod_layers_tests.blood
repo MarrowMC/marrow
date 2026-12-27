@@ -1913,6 +1913,12 @@ priv fn mock_dispatch(
             mock_finish(lm, 5u64)
         },
 
+        0x07DCu32 => {
+            if in_bytes.len() != CLIENT_DMG_SOURCE_POS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_client_damage_source_pos(Vec3d { x: 1.5f64, y: 2.5f64, z: -3.5f64 }, mut out)
+            mock_finish(lm, 25u64)
+        },
+
         // 8: WorldWrite
         0x0801u32 => abi_vtable.SVC_ERR_OK,
         0x08A7u32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
@@ -8743,6 +8749,29 @@ test "issue_1602_bmod_entity_max_health_wire_and_gates" {
         let b1: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_gpu) } {
             assert WorldRead.entity_max_health(e1) is .None
+        }
+        assert mock_call_count(s) == b1
+    }
+}
+test "issue_1603_bmod_client_damage_source_pos_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_gpu: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_wr) } {
+            let .Some(p) = WorldRead.client_damage_source_pos(7u64) else { assert false; return }
+            assert p.x == 1.5f64 && p.y == 2.5f64 && p.z == -3.5f64
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_CLIENT_DAMAGE_SOURCE_POS)
+            assert mock_last_req(s).len() == 8u64
+            assert wire.get_u64_le(mock_last_req(s).view_of(), 0u64) == 7u64
+            let b0: u64 = mock_call_count(s)
+            assert WorldRead.client_damage_source_pos(0u64) is .None
+            assert mock_call_count(s) == b0
+        }
+        let b1: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_gpu) } {
+            assert WorldRead.client_damage_source_pos(7u64) is .None
         }
         assert mock_call_count(s) == b1
     }

@@ -917,6 +917,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_POLL_INTERCEPTED_PARTICLES -> syncPollIntercepted(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_TINT_AT -> syncBlockTintAt(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_CLIENT_DAMAGE_EVENTS -> syncReadDamageEvents(in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_CLIENT_DAMAGE_SOURCE_POS -> syncReadDamageSourcePos(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_CLIENT_BLOCK_EVENTS -> syncReadBlockEvents(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_CLIENT_ENTITY_EVENTS -> syncReadEntityEvents(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS -> syncReadSoundEvents(in, inLen, out, outCap);
@@ -1159,6 +1160,14 @@ public final class Mc264ClientParticles {
         long afterSeq = PlayerOpsCodec.le64(in, 0);
         int maxCount = PlayerOpsCodec.le32(in, 8);
         return Mc264BiomeClimate.readDamageEvents(afterSeq, maxCount, out, outCap);
+    }
+
+    private static int syncReadDamageSourcePos(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientVfxCodec.CLIENT_DMG_SOURCE_POS_REQ_BYTES
+            || in.length < ClientVfxCodec.CLIENT_DMG_SOURCE_POS_REQ_BYTES) {
+            return -1;
+        }
+        return Mc264BiomeClimate.readDamageSourcePos(PlayerOpsCodec.le64(in, 0), out, outCap);
     }
 
     private static int syncReadBlockEvents(byte[] in, int inLen, byte[] out, int outCap) {

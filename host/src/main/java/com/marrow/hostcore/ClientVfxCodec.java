@@ -132,6 +132,12 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY = 441;
     /** Set or clear one mod slot's vanilla tooltip max line width ({@code Ui.tooltip_set_max_width}). */
     public static final int SYNC_OP_TOOLTIP_SET_MAX_WIDTH = 442;
+    /** Read the retained {@code DamageSource.getSourcePosition()} for a {@code ClientDamageEvent} sequence number ({@code WorldRead.client_damage_source_pos}, client-only, read-only). */
+    public static final int SYNC_OP_CLIENT_DAMAGE_SOURCE_POS = 443;
+    /** Exact request byte size of {@link #SYNC_OP_CLIENT_DAMAGE_SOURCE_POS} ({@code seq: u64} LE). */
+    public static final int CLIENT_DMG_SOURCE_POS_REQ_BYTES = 8;
+    /** Exact present response byte size of {@link #SYNC_OP_CLIENT_DAMAGE_SOURCE_POS} ({@code present: u8, x/y/z: f64} LE). */
+    public static final int CLIENT_DMG_SOURCE_POS_RESP_BYTES = 25;
     /** Fixed byte size of a {@link #SYNC_OP_TOOLTIP_SET_MAX_WIDTH} request ({@code slot: u32, width: u32}). */
     public static final int TOOLTIP_SET_MAX_WIDTH_SYNC_BYTES = 8;
     /** Minimum non-zero {@code Ui.tooltip_set_max_width} limit in scaled GUI pixels. */
@@ -234,7 +240,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_TOOLTIP_SET_MAX_WIDTH);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_CLIENT_DAMAGE_SOURCE_POS);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */
@@ -382,6 +388,8 @@ public final class ClientVfxCodec {
     public static final int CLIENT_DMG_FLAG_DIRECT = 1 << 3;
     public static final int CLIENT_DMG_FLAG_PROJECTILE = 1 << 4;
     public static final int CLIENT_DMG_FLAG_HAS_WEAPON_DMG = 1 << 5;
+    /** {@code ClientDamageEvent.flags} bit 6: finite {@code DamageSource.getSourcePosition()} retained for {@link #SYNC_OP_CLIENT_DAMAGE_SOURCE_POS}. */
+    public static final int CLIENT_DMG_FLAG_SOURCE_POS = 1 << 6;
 
     public static final int CLIENT_DMG_RING_CAP = 128;
     public static final int CLIENT_DMG_POLL_MAX = 64;

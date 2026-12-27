@@ -7318,6 +7318,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_item_attribute_modifier_locked(st, item_hash, meta_id, attr_hash, slot)
         })
     }
+    fn client_damage_source_pos(seq: u64) -> Option<Vec3d> {
+        if seq == 0u64 { return .None }
+        std.sync.Shared.with_mutex<SimState, Option<Vec3d>>(s, |mut st: SimState| -> Option<Vec3d> {
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return .None }
+            sim_client_damage_source_pos_locked(st, seq)
+        })
+    }
     fn client_damage_events(after_seq: u64, mut out: [ClientDamageEvent]) -> u32 {
         let cap: u64 = out.len()
         let items: Vec<ClientDamageEvent> = std.sync.Shared.with_mutex<SimState, Vec<ClientDamageEvent>>(
