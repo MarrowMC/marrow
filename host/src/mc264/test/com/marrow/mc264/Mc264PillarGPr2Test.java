@@ -174,7 +174,17 @@ public final class Mc264PillarGPr2Test {
 
     private static void testSpawnerTryAddPure() {
         checkEq(4, ServerEventCodec.SPAWN_KIND_FINALIZE, "i1282: SPAWN_KIND_FINALIZE == 4");
-        checkEq(4, ServerEventCodec.SPAWN_KIND_MAX, "i1282: SPAWN_KIND_MAX stays 4 for v0.3.15 compat");
+        checkEq(5, ServerEventCodec.SPAWN_KIND_ADDED, "i1520: SPAWN_KIND_ADDED == 5");
+        checkEq(5, ServerEventCodec.SPAWN_KIND_MAX, "i1520: SPAWN_KIND_MAX == 5");
+        check(!Mc264SpawnHooks.shouldVetoAddFreshEntity(null, null), "i1520: add null -> false");
+        check(!Mc264SpawnHooks.shouldVetoMobConvert(null, null, null), "i1520: convert null -> false");
+        check(!Mc264SpawnHooks.onCheckedAddFreshEntity(null, null), "i1520: checked add null -> false");
+        check(!Mc264SpawnHooks.onSummonCommandTryAddEntity(null, null), "i1520: summon null -> false");
+        check(Mc264SpawnHooks.onEntityTypeCreateReason(null, null) == null, "i1520: createReason null -> null");
+        byte[] addBuf = new byte[48];
+        checkEq(48, ServerEventCodec.encodeEntitySpawnEvent(addBuf, 0, ServerEventCodec.SPAWN_KIND_ADDED, 13, 0, ServerEventCodec.SPAWN_FLAG_BABY, 0, 0, 0x1234, 99L, 1.0, 2.0, 3.0), "i1520: encode ADDED");
+        checkEq((byte) 5, addBuf[0], "i1520: ADDED kind byte");
+        checkEq(0, ServerEventCodec.encodeEntitySpawnEvent(addBuf, 0, 6, 0, 0, 0, 0, 0, 0, 99L, 0.0, 0.0, 0.0), "i1520: reject kind 6");
         check(!Mc264SpawnHooks.onBaseSpawnerTryAddEntity(null, null, null, null), "i1282: base null -> false");
         check(!Mc264SpawnHooks.onTrialSpawnerTryAddEntity(null, null, null), "i1282: trial null -> false");
 
@@ -899,7 +909,7 @@ public final class Mc264PillarGPr2Test {
                             frame.getInt(HostAbi.HF_PLAYER_BLOCK_POS + 4L),
                             frame.getInt(HostAbi.HF_PLAYER_BLOCK_POS + 8L),
                             pid != 0 ? Mc264SpawnHooks.findActiveFinalizingMob(pid) : null));
-                        if (kind == ServerEventCodec.SPAWN_KIND_CHECK) {
+                        if (kind == ServerEventCodec.SPAWN_KIND_CHECK || kind == ServerEventCodec.SPAWN_KIND_ADDED) {
                             return checkReturn[0];
                         }
                         if (kind == ServerEventCodec.SPAWN_KIND_FINALIZE) {
@@ -1279,6 +1289,90 @@ public final class Mc264PillarGPr2Test {
                 check(events.get(0).activeFinalizing() == natZombie, "i1282: onMobFinalizeSpawn active bound");
                 checkEq(null, Mc264SpawnHooks.findActiveFinalizingMob(natZombie.getId()),
                     "i1282: onMobFinalizeSpawn active cleared");
+
+                // 6. #1520: SPAWN_KIND_ADDED for Mob only, accurate reasons, LOAD/DIMENSION_TRAVEL skipped,
+                //    zero double-fire inside checked scopes, and Mob.convertTo veto before discard.
+                events.clear();
+                checkReturn[0] = 0;
+                var itemEnt = new net.minecraft.world.entity.item.ItemEntity(EntityTypes.ITEM, level);
+                check(!Mc264SpawnHooks.shouldVetoAddFreshEntity(level, itemEnt), "i1520: ItemEntity ignored");
+                checkEq(0, events.size(), "i1520: ItemEntity emits 0 events");
+
+                // Fallback reason when none recorded -> TRIGGERED.
+                check(!Mc264SpawnHooks.shouldVetoAddFreshEntity(level, natZombie), "i1520: allow fallback");
+                checkEq(1, events.size(), "i1520: 1 ADDED event");
+                checkEq(ServerEventCodec.SPAWN_KIND_ADDED, events.get(0).kind(), "i1520: kind ADDED");
+                checkEq(EntitySpawnReason.TRIGGERED.ordinal(), events.get(0).reason(), "i1520: fallback TRIGGERED");
+
+                // Recorded reason via onEntityTypeCreateReason (STRUCTURE) + veto.
+                events.clear();
+                checkReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                Mc264SpawnHooks.onEntityTypeCreateReason(
+                    natZombie, new net.minecraft.world.entity.EntitySpawnRequest(EntitySpawnReason.STRUCTURE, false));
+                check(Mc264SpawnHooks.shouldVetoAddFreshEntity(level, natZombie), "i1520: veto STRUCTURE");
+                checkEq(1, events.size(), "i1520: 1 STRUCTURE event");
+                checkEq(EntitySpawnReason.STRUCTURE.ordinal(), events.get(0).reason(), "i1520: reason STRUCTURE");
+
+                // LOAD and DIMENSION_TRAVEL are skipped (not new mobs).
+                events.clear();
+                Mc264SpawnHooks.onEntityTypeCreateReason(
+                    natZombie, new net.minecraft.world.entity.EntitySpawnRequest(EntitySpawnReason.LOAD, false));
+                check(!Mc264SpawnHooks.shouldVetoAddFreshEntity(level, natZombie), "i1520: LOAD skipped");
+                Mc264SpawnHooks.onEntityTypeCreateReason(
+                    natZombie, new net.minecraft.world.entity.EntitySpawnRequest(EntitySpawnReason.DIMENSION_TRAVEL, false));
+                check(!Mc264SpawnHooks.shouldVetoAddFreshEntity(level, natZombie), "i1520: DIM_TRAVEL skipped");
+                checkEq(0, events.size(), "i1520: 0 events for LOAD/DIM_TRAVEL");
+
+                // Mob.convertTo head veto fires SPAWN_KIND_ADDED with CONVERSION and preserves old mob.
+                events.clear();
+                check(Mc264SpawnHooks.shouldVetoMobConvert(natZombie, EntityTypes.DROWNED, EntitySpawnReason.CONVERSION),
+                    "i1520: convertTo vetoed");
+                check(!natZombie.isRemoved(), "i1520: old mob stays alive");
+                checkEq(1, events.size(), "i1520: 1 CONVERSION event");
+                checkEq(ServerEventCodec.SPAWN_KIND_ADDED, events.get(0).kind(), "i1520: convert kind ADDED");
+                checkEq(EntitySpawnReason.CONVERSION.ordinal(), events.get(0).reason(), "i1520: convert reason CONVERSION");
+                checkEq(Mc264SpawnHooks.entityTypeHash(EntityTypes.DROWNED), events.get(0).typeHash(), "i1520: convert target type");
+
+                // Scoped checked add suppresses SPAWN_KIND_ADDED and restores depth in finally.
+                events.clear();
+                check(!Mc264SpawnHooks.isCheckedSpawnActive(), "i1520: depth 0 before");
+                var spyDesc = java.lang.constant.ClassDesc.of("com.marrow.mc264.I1520SpyServerLevel");
+                var slDesc = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerLevel");
+                var shDesc = java.lang.constant.ClassDesc.of("com.marrow.mc264.Mc264SpawnHooks");
+                var mtdVeto = java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;)Z");
+                var mtdAdd = java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/Entity;)Z");
+                var mtdAddV = java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/Entity;)V");
+                byte[] spyBytes = java.lang.classfile.ClassFile.of().build(spyDesc, cb -> {
+                    cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                    cb.withSuperclass(slDesc);
+                    cb.withMethodBody("addFreshEntity", mtdAdd, java.lang.classfile.ClassFile.ACC_PUBLIC, c ->
+                        c.aload(0).aload(1).invokestatic(shDesc, "shouldVetoAddFreshEntity", mtdVeto).iconst_1().ixor().ireturn());
+                    cb.withMethodBody("tryAddFreshEntityWithPassengers", mtdAdd, java.lang.classfile.ClassFile.ACC_PUBLIC, c ->
+                        c.aload(0).aload(1).invokevirtual(spyDesc, "addFreshEntity", mtdAdd).ireturn());
+                    cb.withMethodBody("addFreshEntityWithPassengers", mtdAddV, java.lang.classfile.ClassFile.ACC_PUBLIC, c ->
+                        c.aload(0).aload(1).invokevirtual(spyDesc, "addFreshEntity", mtdAdd).pop().return_());
+                });
+                Class<?> spyCls = java.lang.invoke.MethodHandles.lookup().defineClass(spyBytes);
+                var spyLvl = (ServerLevel) alloc.invoke(unsafe, spyCls);
+                var dimF = Level.class.getDeclaredField("dimension");
+                dimF.setAccessible(true);
+                dimF.set(spyLvl, Level.OVERWORLD);
+                // Inside checked scopes: 0 ADDED events, even while checkReturn cancels!
+                check(Mc264SpawnHooks.onCheckedAddFreshEntity(spyLvl, natZombie), "i1520: checked add allowed");
+                Mc264SpawnHooks.onCheckedAddFreshEntityWithPassengers(spyLvl, natZombie);
+                check(Mc264SpawnHooks.tryAddFreshEntityWithPassengersChecked(spyLvl, natZombie), "i1520: checked tryAdd allowed");
+                checkEq(0, events.size(), "i1520: 0 double-fire events in checked scopes");
+                check(!Mc264SpawnHooks.isCheckedSpawnActive(), "i1520: depth 0 after");
+                // SummonCommand scope -> COMMAND + vetoed (returns false).
+                check(!Mc264SpawnHooks.onSummonCommandTryAddEntity(spyLvl, natZombie), "i1520: summon vetoed");
+                checkEq(1, events.size(), "i1520: 1 COMMAND event");
+                checkEq(EntitySpawnReason.COMMAND.ordinal(), events.get(0).reason(), "i1520: reason COMMAND");
+                // Breeding scope (via Mc264ExplosionAnimalOps.onAddBredChild) -> BREEDING.
+                events.clear();
+                Mc264ExplosionAnimalOps.onAddBredChild(spyLvl, natZombie);
+                checkEq(1, events.size(), "i1520: 1 BREEDING event");
+                checkEq(EntitySpawnReason.BREEDING.ordinal(), events.get(0).reason(), "i1520: reason BREEDING");
+                checkReturn[0] = 0;
             } catch (ReflectiveOperationException | java.io.IOException ex) {
                 throw new AssertionError("i1282: bootstrapped spawner test failed", ex);
             } finally {

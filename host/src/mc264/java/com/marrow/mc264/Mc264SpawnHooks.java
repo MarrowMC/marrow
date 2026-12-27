@@ -5,6 +5,7 @@ import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostQueryCodec;
 import com.marrow.hostcore.ServerEventCodec;
 import com.marrow.hostcore.Xxh64;
+import java.lang.ref.WeakReference;
 import java.util.Iterator;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
@@ -17,6 +18,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntitySpawnRequest;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LivingEntity;
@@ -60,6 +62,44 @@ public final class Mc264SpawnHooks {
     private static final ThreadLocal<Entity> ACTIVE_FINALIZING_MOB = new ThreadLocal<>();
     private static final ThreadLocal<BaseSpawner> ACTIVE_BLOCK_SPAWNER = new ThreadLocal<>();
     private static final ThreadLocal<BlockPos> ACTIVE_BLOCK_SPAWNER_POS = new ThreadLocal<>();
+    private static final ThreadLocal<int[]> CHECKED_SPAWN_DEPTH = ThreadLocal.withInitial(() -> new int[1]);
+    private static final ThreadLocal<EntitySpawnReason> SCOPED_SPAWN_REASON = new ThreadLocal<>();
+    private static final ThreadLocal<ReasonRing> CREATED_REASONS = ThreadLocal.withInitial(ReasonRing::new);
+
+    /** Bounded per-thread ring associating freshly created {@link Mob}s with their {@link EntitySpawnReason}. */
+    private static final class ReasonRing {
+        private static final int CAP = 8;
+        @SuppressWarnings("unchecked")
+        private final WeakReference<Entity>[] entities = (WeakReference<Entity>[]) new WeakReference<?>[CAP];
+        private final EntitySpawnReason[] reasons = new EntitySpawnReason[CAP];
+        private int cursor;
+
+        void put(Entity entity, EntitySpawnReason reason) {
+            int slot = cursor;
+            cursor = (slot + 1) & (CAP - 1);
+            entities[slot] = new WeakReference<>(entity);
+            reasons[slot] = reason;
+        }
+
+        EntitySpawnReason take(Entity entity) {
+            for (int i = 0; i < CAP; i++) {
+                WeakReference<Entity> ref = entities[i];
+                if (ref != null) {
+                    Entity cur = ref.get();
+                    if (cur == null) {
+                        entities[i] = null;
+                        reasons[i] = null;
+                    } else if (cur == entity) {
+                        EntitySpawnReason r = reasons[i];
+                        entities[i] = null;
+                        reasons[i] = null;
+                        return r;
+                    }
+                }
+            }
+            return null;
+        }
+    }
     private static volatile long[] cachedTypeHashes = new long[0];
     private static volatile TypeHashIndex cachedTypesByHash;
 
@@ -594,7 +634,7 @@ public final class Mc264SpawnHooks {
             0, level, 0, entity.getX(), entity.getY(), entity.getZ(), sourcePos)) {
             return false;
         }
-        if (!level.tryAddFreshEntityWithPassengers(entity)) {
+        if (!tryAddFreshEntityWithPassengersChecked(level, entity)) {
             return false;
         }
         dispatchSpawnerEntityAdded(level, entity, EntitySpawnReason.SPAWNER, sourcePos);
@@ -618,7 +658,7 @@ public final class Mc264SpawnHooks {
         if (level == null || entity == null) {
             return false;
         }
-        if (!level.tryAddFreshEntityWithPassengers(entity)) {
+        if (!tryAddFreshEntityWithPassengersChecked(level, entity)) {
             return false;
         }
         dispatchSpawnerEntityAdded(level, entity, EntitySpawnReason.TRIAL_SPAWNER, spawnerPos);
@@ -693,6 +733,219 @@ public final class Mc264SpawnHooks {
                 ACTIVE_FINALIZING_MOB.remove();
             }
         }
+    }
+
+    // ---- SPAWN_KIND_ADDED (5): catch-all Mob spawn gate + dedup scopes (#1520) ----
+
+    private static boolean isSpawnHookActive() {
+        HostCoreRuntime rt = Mc264Adapter.activeRuntime();
+        return rt != null && (rt.activeHooksMask() & HostAbi.HOOK_ENTITY_SPAWN) != 0L;
+    }
+
+    /** Returns {@code true} while executing inside an already-checked {@code HOOK_ENTITY_SPAWN} add scope. */
+    static boolean isCheckedSpawnActive() {
+        return CHECKED_SPAWN_DEPTH.get()[0] > 0;
+    }
+
+    /**
+     * Tail-filter target on {@code EntityType.create(Level, EntitySpawnRequest)} that records the
+     * {@link EntitySpawnReason} for newly created server-side {@link Mob} instances so
+     * {@link #shouldVetoAddFreshEntity} reports accurate reasons (including {@code STRUCTURE},
+     * {@code COMMAND}, {@code BREEDING}, {@code MOB_SUMMONED}, {@code JOCKEY}, {@code EVENT},
+     * and {@code TRIGGERED}). Zero-allocation fast path when {@link HostAbi#HOOK_ENTITY_SPAWN} is
+     * unsubscribed.
+     */
+    public static Entity onEntityTypeCreateReason(Entity created, EntitySpawnRequest request) {
+        if (!(created instanceof Mob) || request == null || request.reason() == null) {
+            return created;
+        }
+        if (!isSpawnHookActive()) {
+            return created;
+        }
+        if (created.level() == null || created.level().isClientSide()) {
+            return created;
+        }
+        CREATED_REASONS.get().put(created, request.reason());
+        return created;
+    }
+
+    /** Runs {@code level.tryAddFreshEntityWithPassengers(entity)} suppressed from {@code SPAWN_KIND_ADDED}. */
+    static boolean tryAddFreshEntityWithPassengersChecked(ServerLevel level, Entity entity) {
+        if (!isSpawnHookActive()) {
+            return level.tryAddFreshEntityWithPassengers(entity);
+        }
+        int[] depth = CHECKED_SPAWN_DEPTH.get();
+        depth[0]++;
+        try {
+            return level.tryAddFreshEntityWithPassengers(entity);
+        } finally {
+            depth[0]--;
+        }
+    }
+
+    /**
+     * Redirect target for {@code ServerLevel.addFreshEntityWithPassengers} at spawn sites that
+     * already ran a {@code SPAWN_KIND_*} check ({@code NaturalSpawner}, {@code SpawnUtil},
+     * {@code Zombie.hurtServer}, {@code PhantomSpawner}, {@code PatrolSpawner},
+     * {@code EntityType.spawn}).
+     */
+    public static void onCheckedAddFreshEntityWithPassengers(ServerLevel level, Entity entity) {
+        if (level == null || entity == null) {
+            return;
+        }
+        if (!isSpawnHookActive()) {
+            level.addFreshEntityWithPassengers(entity);
+            return;
+        }
+        int[] depth = CHECKED_SPAWN_DEPTH.get();
+        depth[0]++;
+        try {
+            level.addFreshEntityWithPassengers(entity);
+        } finally {
+            depth[0]--;
+        }
+    }
+
+    /**
+     * Redirect target for {@code ServerLevelAccessor.addFreshEntityWithPassengers} in
+     * {@code NaturalSpawner.spawnMobsForChunkGeneration}.
+     */
+    public static void onCheckedAccessorAddFreshEntityWithPassengers(ServerLevelAccessor level, Entity entity) {
+        if (level == null || entity == null) {
+            return;
+        }
+        if (!(level instanceof ServerLevel) || !isSpawnHookActive()) {
+            level.addFreshEntityWithPassengers(entity);
+            return;
+        }
+        int[] depth = CHECKED_SPAWN_DEPTH.get();
+        depth[0]++;
+        try {
+            level.addFreshEntityWithPassengers(entity);
+        } finally {
+            depth[0]--;
+        }
+    }
+
+    /**
+     * Redirect target for {@code ServerLevel.addFreshEntity} inside {@code Mob.convertTo}, which
+     * already ran {@link #shouldVetoMobConvert} at method head.
+     */
+    public static boolean onCheckedAddFreshEntity(ServerLevel level, Entity entity) {
+        if (level == null || entity == null) {
+            return false;
+        }
+        if (!isSpawnHookActive()) {
+            return level.addFreshEntity(entity);
+        }
+        int[] depth = CHECKED_SPAWN_DEPTH.get();
+        depth[0]++;
+        try {
+            return level.addFreshEntity(entity);
+        } finally {
+            depth[0]--;
+        }
+    }
+
+    /**
+     * Redirect target for {@code ServerLevel.tryAddFreshEntityWithPassengers} inside
+     * {@code SummonCommand.createEntity}, scoping {@link EntitySpawnReason#COMMAND}.
+     */
+    public static boolean onSummonCommandTryAddEntity(ServerLevel level, Entity entity) {
+        if (level == null || entity == null) {
+            return false;
+        }
+        if (!isSpawnHookActive()) {
+            return level.tryAddFreshEntityWithPassengers(entity);
+        }
+        EntitySpawnReason prev = SCOPED_SPAWN_REASON.get();
+        SCOPED_SPAWN_REASON.set(EntitySpawnReason.COMMAND);
+        try {
+            return level.tryAddFreshEntityWithPassengers(entity);
+        } finally {
+            if (prev != null) {
+                SCOPED_SPAWN_REASON.set(prev);
+            } else {
+                SCOPED_SPAWN_REASON.remove();
+            }
+        }
+    }
+
+    /** Calls {@code level.addFreshEntityWithPassengers(entity)} with a scoped {@link EntitySpawnReason}. */
+    static void addFreshEntityWithPassengersReason(ServerLevel level, Entity entity, EntitySpawnReason reason) {
+        if (level == null || entity == null) {
+            return;
+        }
+        if (reason == null || !isSpawnHookActive()) {
+            level.addFreshEntityWithPassengers(entity);
+            return;
+        }
+        EntitySpawnReason prev = SCOPED_SPAWN_REASON.get();
+        SCOPED_SPAWN_REASON.set(reason);
+        try {
+            level.addFreshEntityWithPassengers(entity);
+        } finally {
+            if (prev != null) {
+                SCOPED_SPAWN_REASON.set(prev);
+            } else {
+                SCOPED_SPAWN_REASON.remove();
+            }
+        }
+    }
+
+    /**
+     * Head-veto target on {@code Mob.convertTo(EntityType, ConversionParams, EntitySpawnReason, AfterConversion)}.
+     * Runs {@link ServerEventCodec#SPAWN_KIND_ADDED} before {@code ConversionType.convert} and
+     * {@code discard()} so cancelling a conversion returns {@code null} and keeps the old mob alive
+     * and intact (vanilla {@code Mob.convertTo} ignores {@code addFreshEntity}'s return value and
+     * still discards the old mob).
+     */
+    public static boolean shouldVetoMobConvert(Mob self, EntityType<?> targetType, EntitySpawnReason reason) {
+        if (self == null || self.isRemoved() || targetType == null || !(self.level() instanceof ServerLevel sl)) {
+            return false;
+        }
+        HostCoreRuntime rt = Mc264Adapter.activeRuntime();
+        if (rt == null || (rt.activeHooksMask() & HostAbi.HOOK_ENTITY_SPAWN) == 0L) {
+            return false;
+        }
+        if (isCheckedSpawnActive()) {
+            return false;
+        }
+        EntitySpawnReason eff = reason != null ? reason : EntitySpawnReason.CONVERSION;
+        int flags = self.isBaby() ? ServerEventCodec.SPAWN_FLAG_BABY : 0;
+        return isVetoed(rt, ServerEventCodec.SPAWN_KIND_ADDED, eff, targetType,
+            flags, sl, 0, self.getX(), self.getY(), self.getZ(), null);
+    }
+
+    /**
+     * Head-veto target on {@code ServerLevel.addFreshEntity(Entity)}. Fires
+     * {@link ServerEventCodec#SPAWN_KIND_ADDED} for {@link Mob} instances only, and only when no
+     * other {@code SPAWN_KIND_*} check already ran for this add. Disk loads
+     * ({@code PersistentEntitySectionManager}) and portal/dimension-travel adds
+     * ({@code addDuringTeleport}) bypass {@code addFreshEntity} and never fire this hook.
+     */
+    public static boolean shouldVetoAddFreshEntity(ServerLevel level, Entity entity) {
+        if (level == null || !(entity instanceof Mob mob) || mob.isRemoved()) {
+            return false;
+        }
+        HostCoreRuntime rt = Mc264Adapter.activeRuntime();
+        if (rt == null || (rt.activeHooksMask() & HostAbi.HOOK_ENTITY_SPAWN) == 0L) {
+            return false;
+        }
+        EntitySpawnReason createdReason = CREATED_REASONS.get().take(mob);
+        if (isCheckedSpawnActive()) {
+            return false;
+        }
+        if (createdReason == EntitySpawnReason.LOAD || createdReason == EntitySpawnReason.DIMENSION_TRAVEL) {
+            return false;
+        }
+        EntitySpawnReason reason = SCOPED_SPAWN_REASON.get();
+        if (reason == null) {
+            reason = createdReason != null ? createdReason : EntitySpawnReason.TRIGGERED;
+        }
+        int flags = mob.isBaby() ? ServerEventCodec.SPAWN_FLAG_BABY : 0;
+        return isVetoed(rt, ServerEventCodec.SPAWN_KIND_ADDED, reason, mob.getType(),
+            flags, level, 0, mob.getX(), mob.getY(), mob.getZ(), null);
     }
 
     private static ServerLevel resolveServerLevel(LevelAccessor level) {

@@ -777,7 +777,8 @@ test "issue_1256 Data.entity_type_is_living SimHost and BmodDataLayer" {
 
 test "issue_1282 spawner SPAWN_KIND_FINALIZE covers non-mob and extra-NBT spawns without bumping SPAWN_KIND_MAX" {
     assert SPAWN_KIND_FINALIZE == 4u8
-    assert SPAWN_KIND_MAX == 4u8
+    assert SPAWN_KIND_ADDED == 5u8
+    assert SPAWN_KIND_MAX == 5u8
 
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer sim_close(move s)
@@ -839,4 +840,44 @@ test "issue_1282 spawner SPAWN_KIND_FINALIZE covers non-mob and extra-NBT spawns
         assert WorldRead.entity_uuid(spawn_event_entity_id(dec_cart)) == .Some((1282u64, 2u64))
     }
     sim_set_entity_spawn_event(s, .None)
+}
+
+test "issue_1520 SPAWN_KIND_ADDED encodes, decodes, zeroes pad, and rejects SPAWN_KIND_MAX + 1" {
+    assert SPAWN_KIND_ADDED == 5u8
+    assert SPAWN_KIND_MAX == 5u8
+    let reasons: [u8; 5] = [
+        SPAWN_REASON_COMMAND,
+        SPAWN_REASON_BREEDING,
+        SPAWN_REASON_CONVERSION,
+        SPAWN_REASON_STRUCTURE,
+        SPAWN_REASON_TRIGGERED,
+    ]
+    let i: u64 = 0u64
+    while i < 5u64 {
+        let ev: EntitySpawnEvent = EntitySpawnEvent {
+            kind: SPAWN_KIND_ADDED
+            reason: reasons[i]
+            category: MOB_CAT_MONSTER
+            flags: SPAWN_FLAG_BABY
+            dim: -1i32
+            player_id: 0u32
+            pad: 0xDEAD_BEEFu32
+            entity_type_hash: std.hash.xxh64("minecraft:zombie", 0u64)
+            x: 10.5f64
+            y: 64.0f64
+            z: -20.25f64
+        }
+        let buf: [u8; 48] = [0u8; 48]
+        assert encode_entity_spawn_event(ev, mut buf)
+        let .Some(dec) = decode_entity_spawn_event(buf) else { assert false; return }
+        assert dec.kind == SPAWN_KIND_ADDED
+        assert dec.reason == reasons[i]
+        assert dec.flags == SPAWN_FLAG_BABY
+        assert dec.pad == 0u32
+        assert dec.dim == -1i32
+        assert dec.entity_type_hash == ev.entity_type_hash
+        buf[0u64] = SPAWN_KIND_MAX + 1u8
+        assert decode_entity_spawn_event(buf) is .None
+        i += 1u64
+    }
 }

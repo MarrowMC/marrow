@@ -852,7 +852,8 @@ public final class Mc264ExplosionAnimalOps {
             return;
         }
         if (level != null && baby != null) {
-            level.addFreshEntityWithPassengers(baby);
+            Mc264SpawnHooks.addFreshEntityWithPassengersReason(
+                level, baby, net.minecraft.world.entity.EntitySpawnReason.BREEDING);
         }
     }
 }

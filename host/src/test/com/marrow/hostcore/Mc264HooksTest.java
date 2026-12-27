@@ -11707,6 +11707,13 @@ public final class Mc264HooksTest {
                         check(retCount >= 1 && hookCalls == retCount,
                             "patched 26.4.1 EntityType.create calls onEntityTypeCreate on every return (hooks="
                                 + hookCalls + ", returns=" + retCount + ")");
+                        check(methodInvokes(patched, "create", etCreateDesc)
+                                .contains(Mc264Hooks.SPAWN_HOOKS + ".onEntityTypeCreateReason"),
+                            "patched 26.4.1 EntityType.create calls onEntityTypeCreateReason");
+                        check(methodInvokes(patched, "spawn",
+                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/PostSpawnProcessor;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/EntitySpawnReason;ZZ)Lnet/minecraft/world/entity/Entity;")
+                                .contains(Mc264Hooks.SPAWN_HOOKS + ".onCheckedAddFreshEntityWithPassengers"),
+                            "patched 26.4.1 EntityType.spawn calls onCheckedAddFreshEntityWithPassengers");
                     } else if (Mc264Hooks.CLS_SERVER_ENTITY_CALLBACKS.equals(internal)) {
                         for (String name : List.of("onTrackingStart", "onTrackingEnd")) {
                             check(methodInvokes(patched, name, "(Lnet/minecraft/world/entity/Entity;)V")
@@ -12115,6 +12122,20 @@ public final class Mc264HooksTest {
                         check(!inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerFinalizeSpawn")
                                 && !inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onMobFinalizeSpawn"),
                             "patched 26.4.1 TrialSpawner.spawnMob does not double-hook finalizeSpawn");
+                    } else if (Mc264Hooks.CLS_SUMMON_COMMAND.equals(internal)) {
+                        Set<String> inv = methodInvokes(patched, "createEntity",
+                            "(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/core/Holder$Reference;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/nbt/CompoundTag;Z)Lnet/minecraft/world/entity/Entity;");
+                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onSummonCommandTryAddEntity"),
+                            "patched 26.4.1 SummonCommand.createEntity calls onSummonCommandTryAddEntity");
+                    } else if (Mc264Hooks.CLS_MOB.equals(internal)) {
+                        Set<String> inv = methodInvokes(patched, "convertTo",
+                            "(Lnet/minecraft/world/entity/EntityType;Lnet/minecraft/world/entity/ConversionParams;Lnet/minecraft/world/entity/EntitySpawnReason;Lnet/minecraft/world/entity/ConversionParams$AfterConversion;)Lnet/minecraft/world/entity/Mob;");
+                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".shouldVetoMobConvert"),
+                            "patched 26.4.1 Mob.convertTo calls shouldVetoMobConvert");
+                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onCheckedAddFreshEntity"),
+                            "patched 26.4.1 Mob.convertTo calls onCheckedAddFreshEntity");
+                        check(!inv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".addFreshEntity"),
+                            "patched 26.4.1 Mob.convertTo redirects ServerLevel.addFreshEntity");
                     } else if (Mc264Hooks.CLS_VILLAGE_SIEGE.equals(internal)) {
                         check(methodInvokes(patched, "tryToSetupSiege", "(Lnet/minecraft/server/level/ServerLevel;)Z")
                                 .contains(Mc264Hooks.SPAWN_HOOKS + ".filterVillageSiegePos"),

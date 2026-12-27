@@ -21,7 +21,7 @@ test "entity_combat_ops_flags_codecs_and_simhost" {
     assert ATTACH_FLAG_HURT_OVERLAY == (1u8 << 5u8)
     assert ATTACH_FLAG_MASK == 0x3Fu8
     assert COMBAT_FLAG_PLAIN_ENTITY == (1u32 << 9u32)
-    assert SPAWN_KIND_FINALIZE == 4u8 && SPAWN_KIND_MAX == 4u8
+    assert SPAWN_KIND_FINALIZE == 4u8 && SPAWN_KIND_ADDED == 5u8 && SPAWN_KIND_MAX == 5u8
     assert SPAWN_FLAG_HARD == (1u8 << 6u8) && SPAWN_FLAG_BABY == (1u8 << 7u8)
     assert ec_codec_zero_alloc_probe()
 

@@ -48,7 +48,13 @@ public final class ServerEventCodec {
      * entities).
      */
     public static final int SPAWN_KIND_FINALIZE = 4;
-    public static final int SPAWN_KIND_MAX = 4;
+    /**
+     * {@code EntitySpawnEvent.kind}: a new {@code Mob} is about to enter a {@code ServerLevel}
+     * via {@code ServerLevel.addFreshEntity} (or {@code Mob.convertTo}) and no other
+     * {@code SPAWN_KIND_*} check already ran for it (cancellable).
+     */
+    public static final int SPAWN_KIND_ADDED = 5;
+    public static final int SPAWN_KIND_MAX = 5;
     public static final int SPAWN_REASON_MAX = 18;
     public static final int MOB_CAT_MAX = 7;
 
