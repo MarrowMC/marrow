@@ -298,6 +298,8 @@ pub const SYNC_OP_ENTITY_FUSE: u32 = 555u32
 pub const SYNC_OP_ENTITY_FROZEN_TICKS: u32 = 560u32
 /// Host sync opcode: server-only, mutating `WorldWrite.entity_set_frozen_ticks`.
 pub const SYNC_OP_ENTITY_SET_FROZEN_TICKS: u32 = 561u32
+/// Host sync opcode: server-only, read-only `WorldRead.entity_fire_ticks`.
+pub const SYNC_OP_ENTITY_FIRE_TICKS: u32 = 563u32
 /// Host sync opcode: server-only, read-only `WorldRead.explosion_target_removed`.
 pub const SYNC_OP_EXPLOSION_TARGET_REMOVED: u32 = 562u32
 /// Synchronous host upcall opcode: read an entity's side-local interpolated placement (read-only, server and client).

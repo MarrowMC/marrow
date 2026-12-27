@@ -5755,6 +5755,14 @@ pub shareable service WorldRead {
     /// off-thread calls, or no active world. Full freezing starts at `ENTITY_FROZEN_TICKS_REQUIRED`
     /// (`140`). Minecraft subtracts `2` ticks per tick outside powder snow.
     fn entity_frozen_ticks(entity: ai.EntityId) -> i32
+    /// Returns remaining burn ticks (`Math.max(0, Entity.getRemainingFireTicks())`, clamping
+    /// vanilla's negative `-fireImmuneTicks` cooldown to `0`) for any loaded, non-removed server
+    /// entity including players, or `-1` for `ENTITY_NULL`, unknown/removed/unloaded entities,
+    /// off-thread calls, or no active server. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`, returning `-1` to callers; clients only receive `ENTITY_FLAG_ON_FIRE`).
+    /// In `SimHost`, stays in sync with `WorldWrite.entity_set_fire`, `WorldWrite.player_clear_fire`,
+    /// and `sim_set_player_fire_ticks` (cleared on `WorldWrite.entity_despawn`).
+    fn entity_fire_ticks(entity: ai.EntityId) -> i32
     /// Returns the live generation-1 `ai.EntityId` (`(1 << 32) | mc.player.getId()`, matching
     /// `player_entity`, `entity_attr_value`, `entity_equip_mask`, `entity_leash_holder`,
     /// `entity_placement`, and `entity_max_health`) of the client's local player in both

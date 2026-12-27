@@ -2004,13 +2004,75 @@ pub fn sim_entity_heal_locked(mut st: SimState, entity: ai.EntityId, amount: f32
     true
 }
 
-/// Applies simulated `WorldWrite.entity_set_fire`.
+/// Exact request byte length for `OP_WR_ENTITY_FIRE_TICKS` / `SYNC_OP_ENTITY_FIRE_TICKS` (`8` bytes).
+pub const ENTITY_FIRE_TICKS_REQ_BYTES: u64 = 8u64
+/// Exact response byte length for `OP_WR_ENTITY_FIRE_TICKS` / `SYNC_OP_ENTITY_FIRE_TICKS` (`4` bytes).
+pub const ENTITY_FIRE_TICKS_RESP_BYTES: u64 = 4u64
+
+/// Decodes a 4-byte little-endian `OP_WR_ENTITY_FIRE_TICKS` response (`>= 0`, or `-1` when absent/invalid).
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_fire_ticks_resp(raw: [u8]) -> i32 {
+    if raw.len() < ENTITY_FIRE_TICKS_RESP_BYTES {
+        return -1i32
+    }
+    let v: i32 = wire.get_i32_le(raw, 0u64)
+    if v < 0i32 { -1i32 } else { v }
+}
+
+/// Reads simulated `Math.max(0, Entity.getRemainingFireTicks())` for `entity` from a locked
+/// `SimState`, staying consistent with `WorldWrite.entity_set_fire`, `WorldWrite.player_clear_fire`,
+/// and `sim_set_player_fire_ticks`. Returns `-1` for null, unknown, pending, or despawned entities.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_fire_ticks_locked(st: SimState, entity: ai.EntityId) -> i32 {
+    if ai.EntityId.is_null(entity) { return -1i32 }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return -1i32 }
+    let is_live: bool = ai.EntityWorld.index_of(st.entities, resolved).is_some()
+    if !is_live {
+        let g: u32 = ai.EntityId.gen(resolved)
+        let idx: u64 = ai.EntityId.index(resolved).to_u64()
+        if g != LIVE_ENTITY_GEN && idx < st.entities.gen.len() {
+            return -1i32
+        }
+        if st.ei.fire_ticks.lookup(resolved.bits) is .Some(t) {
+            return if t < 0i32 { 0i32 } else { t }
+        }
+        return -1i32
+    }
+    if st.ei.fire_ticks.lookup(resolved.bits) is .Some(t) {
+        return if t < 0i32 { 0i32 } else { t }
+    }
+    let pi: u64 = 0u64
+    while pi < st.players.len() {
+        if st.players[pi].entity_id.bits == resolved.bits {
+            if spo_find_ext(st, st.players[pi].id) is .Some(ei) {
+                let pt: i32 = st.player_ops.player_ext[ei].fire_ticks
+                return if pt < 0i32 { 0i32 } else { pt }
+            }
+            return 0i32
+        }
+        pi += 1u64
+    }
+    0i32
+}
+
+/// Applies simulated `WorldWrite.entity_set_fire` (and keeps `SimPlayerExt.fire_ticks` in sync for players).
 pub fn sim_entity_set_fire_locked(mut st: SimState, entity: ai.EntityId, ticks: i32) -> bool {
     if ai.EntityId.is_null(entity) { return false }
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
     if ai.EntityId.is_null(resolved) { return false }
     let clean: i32 = if ticks <= 0i32 { 0i32 } else { ticks }
     st.ei.fire_ticks.insert(resolved.bits, clean)
+    let pi: u64 = 0u64
+    while pi < st.players.len() {
+        if st.players[pi].entity_id.bits == resolved.bits {
+            let pid: u32 = st.players[pi].id
+            let ei: u64 = spo_ensure_ext(mut st, pid)
+            st.player_ops.player_ext[ei].fire_ticks = clean
+            break
+        }
+        pi += 1u64
+    }
     true
 }
 

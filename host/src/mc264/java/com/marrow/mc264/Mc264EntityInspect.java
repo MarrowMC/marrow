@@ -1512,6 +1512,53 @@ public final class Mc264EntityInspect {
     }
 
     /**
+     * Server-only, read-only handler for {@link CombatEntityCodec#SYNC_OP_ENTITY_FIRE_TICKS}
+     * ({@code WorldRead.entity_fire_ticks}, 8 B -> 4 B {@code i32} LE; {@code -1} when null,
+     * unknown, removed, unloaded, off-thread, or no active server).
+     */
+    static int syncEntityFireTicks(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_FIRE_TICKS_REQ_BYTES || in.length < inLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < CombatEntityCodec.ENTITY_FIRE_TICKS_RESP_BYTES
+            || out.length < CombatEntityCodec.ENTITY_FIRE_TICKS_RESP_BYTES) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        PlayerOpsCodec.putLe32(out, 0, -1);
+        if (srv == null || adapter == null || adapter.isServerStoppingOrStopped()
+            || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return CombatEntityCodec.ENTITY_FIRE_TICKS_RESP_BYTES;
+        }
+        long entityBits = PlayerOpsCodec.le64(in, 0);
+        if (entityBits == 0L) {
+            return CombatEntityCodec.ENTITY_FIRE_TICKS_RESP_BYTES;
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (e == null || e.isRemoved() || !(e.level() instanceof ServerLevel sl)
+            || !sl.hasChunk(e.getBlockX() >> 4, e.getBlockZ() >> 4)) {
+            return CombatEntityCodec.ENTITY_FIRE_TICKS_RESP_BYTES;
+        }
+        return encodeEntityFireTicks(e, out);
+    }
+
+    /**
+     * Encodes {@code Math.max(0, e.getRemainingFireTicks())} (clamping vanilla's negative
+     * {@code -fireImmuneTicks} to {@code 0}) for a non-removed {@link Entity}, or {@code -1}.
+     */
+    static int encodeEntityFireTicks(Entity e, byte[] out) {
+        int v = (e == null || e.isRemoved()) ? -1 : Math.max(0, e.getRemainingFireTicks());
+        PlayerOpsCodec.putLe32(out, 0, v);
+        return CombatEntityCodec.ENTITY_FIRE_TICKS_RESP_BYTES;
+    }
+
+    /**
      * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_FROZEN_TICKS}
      * ({@code WorldRead.entity_frozen_ticks}) on the calling side only (8 B -> 4 B {@code i32} LE;
      * {@code -1} when absent, removed, off-thread, or no world).

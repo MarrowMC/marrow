@@ -650,6 +650,17 @@ public final class Mc264PillarPPr3Test {
         checkEq(4,
             Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_FROZEN_TICKS, ftGetReq, 8, ftGetOut, 4), "i1849: get null srv 4B");
         checkEq(-1, com.marrow.hostcore.PlayerOpsCodec.le32(ftGetOut, 0), "i1849: get null srv -> -1");
+        // --- #1865: entity_fire_ticks framing & null-server guards ---
+        checkEq(563, CombatEntityCodec.SYNC_OP_ENTITY_FIRE_TICKS, "i1865: op id");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_FIRE_TICKS, ftGetReq, 7, ftGetOut, 4), "i1865: short req");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_FIRE_TICKS, ftGetReq, 8, ftGetOut, 3), "i1865: small out");
+        com.marrow.hostcore.PlayerOpsCodec.putLe64(ftGetReq, 0, (1L << 32) | 5L);
+        checkEq(4,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_FIRE_TICKS, ftGetReq, 8, ftGetOut, 4), "i1865: null srv 4B");
+        checkEq(-1, com.marrow.hostcore.PlayerOpsCodec.le32(ftGetOut, 0), "i1865: null srv -> -1");
+        com.marrow.hostcore.PlayerOpsCodec.putLe64(ftGetReq, 0, 0L);
         byte[] ftSetReq = new byte[12];
         checkEq(HostCallCodec.HC_ERR_BAD_ARG,
             Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_FROZEN_TICKS, ftSetReq, 11, out, 1), "i1849: set short");
@@ -875,6 +886,18 @@ public final class Mc264PillarPPr3Test {
                 check(Mc264EntityInspect.canEntityTakeEffect(zombie, speedH, 1), "i1843: zombie takes speed");
                 // #1849: real 26.4.1 entity_frozen_ticks & entity_set_frozen_ticks (clamp, IMMUNE_TO_FREEZING, thaw=0, null).
                 byte[] ftBuf = new byte[4];
+                // #1865: real 26.4.1 entity_fire_ticks (null, negative -fireImmuneTicks clamp, positive, clearFire).
+                checkEq(4, Mc264EntityInspect.encodeEntityFireTicks(null, ftBuf), "i1865: null len");
+                checkEq(-1, com.marrow.hostcore.PlayerOpsCodec.le32(ftBuf, 0), "i1865: null -> -1");
+                zombie.setRemainingFireTicks(-20);
+                Mc264EntityInspect.encodeEntityFireTicks(zombie, ftBuf);
+                checkEq(0, com.marrow.hostcore.PlayerOpsCodec.le32(ftBuf, 0), "i1865: negative clamped to 0");
+                zombie.setRemainingFireTicks(160);
+                Mc264EntityInspect.encodeEntityFireTicks(zombie, ftBuf);
+                checkEq(160, com.marrow.hostcore.PlayerOpsCodec.le32(ftBuf, 0), "i1865: positive 160");
+                zombie.clearFire();
+                Mc264EntityInspect.encodeEntityFireTicks(zombie, ftBuf);
+                checkEq(0, com.marrow.hostcore.PlayerOpsCodec.le32(ftBuf, 0), "i1865: clearFire -> 0");
                 checkEq(4, Mc264EntityInspect.encodeEntityFrozenTicks(null, ftBuf), "i1849: null len");
                 checkEq(-1, com.marrow.hostcore.PlayerOpsCodec.le32(ftBuf, 0), "i1849: null -> -1");
                 checkEq(140, zombie.getTicksRequiredToFreeze(), "i1849: vanilla required == 140");

@@ -215,6 +215,9 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_ENTITY_FUSE) {
             return Mc264EntityInspect.syncEntityFuse(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_ENTITY_FIRE_TICKS) {
+            return Mc264EntityInspect.syncEntityFireTicks(srv, adapter, in, inLen, out, outCap);
+        }
         if (op == CombatEntityCodec.SYNC_OP_ENTITY_FROZEN_TICKS) {
             return Mc264EntityInspect.syncEntityFrozenTicks(srv, adapter, in, inLen, out, outCap);
         }

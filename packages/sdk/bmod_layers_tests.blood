@@ -14356,3 +14356,28 @@ test "issue_1863_bmod_dragon_killed_before_wire_and_gates" {
         assert mock_call_count(s) == before_no
     }
 }
+
+test "issue_1865_bmod_entity_fire_ticks_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_gpu: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 77u64 }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_wr) } {
+            let _v: i32 = WorldRead.entity_fire_ticks(e1)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_FIRE_TICKS)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 8u64
+            assert wire.get_u64_le(req.view_of(), 0u64) == e1.bits
+            let b0: u64 = mock_call_count(s)
+            assert WorldRead.entity_fire_ticks(ai.ENTITY_NULL) == -1i32
+            assert mock_call_count(s) == b0
+        }
+        let b1: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_gpu) } {
+            assert WorldRead.entity_fire_ticks(e1) == -1i32
+        }
+        assert mock_call_count(s) == b1
+    }
+}

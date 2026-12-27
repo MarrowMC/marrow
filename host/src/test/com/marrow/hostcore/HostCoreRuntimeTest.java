@@ -18939,6 +18939,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 310, "i1849: at least 310 compatible ABI v4 hashes");
         checkEq(560, CombatEntityCodec.SYNC_OP_ENTITY_FROZEN_TICKS, "i1849: get sync op");
         checkEq(561, CombatEntityCodec.SYNC_OP_ENTITY_SET_FROZEN_TICKS, "i1849: set sync op");
+        check(VersionPolicy.checkClotCompat("prev-973.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x779325E09FCBDEA5L, 0L, 5141, "0.3.18"),
+            HostAbi.MC_26_4_1, true).ok(), "i1865: prior 973-op SDK_SCHEMA_HASH stays compatible");
+        checkEq(563, CombatEntityCodec.SYNC_OP_ENTITY_FIRE_TICKS, "i1865: fire ticks sync op");
         check(VersionPolicy.checkClotCompat("prev-971.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xEE800262A95CC3B1L, 0L, 5141, "0.3.18"),
             HostAbi.MC_26_4_1, true).ok(), "i1856: prior 971-op SDK_SCHEMA_HASH stays compatible");

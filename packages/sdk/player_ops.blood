@@ -1812,6 +1812,12 @@ pub fn sim_player_clear_fire_locked(mut st: SimState, player_id: u32) -> bool {
     }
     let ei: u64 = spo_ensure_ext(mut st, player_id)
     st.player_ops.player_ext[ei].fire_ticks = 0i32
+    if find_player_idx(st, player_id) is .Some(pi) {
+        let bits: u64 = st.players[pi].entity_id.bits
+        if bits != 0u64 {
+            st.ei.fire_ticks.insert(bits, 0i32)
+        }
+    }
     true
 }
 
@@ -2239,6 +2245,12 @@ pub fn sim_set_player_fire_ticks(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         let ei: u64 = spo_ensure_ext(mut st, player_id)
         st.player_ops.player_ext[ei].fire_ticks = clean
+        if find_player_idx(st, player_id) is .Some(pi) {
+            let bits: u64 = st.players[pi].entity_id.bits
+            if bits != 0u64 {
+                st.ei.fire_ticks.insert(bits, clean)
+            }
+        }
     })
 }
 
