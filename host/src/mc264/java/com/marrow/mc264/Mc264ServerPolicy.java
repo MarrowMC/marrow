@@ -715,6 +715,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerSetHungerRulesOff(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE ->
                 hcPlayerSetExhaustionScale(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_SET_SPRINT_BLOCKED ->
+                hcPlayerSetSprintBlocked(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE ->
                 hcPlayerSetWearScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION ->
@@ -1351,6 +1353,7 @@ public final class Mc264ServerPolicy {
     /** Resets client-side synced {@code food_max} back to {@code 20} (disconnect, world leave, rollback, uninstall). */
     public static void resetRemoteClient() {
         setClientFoodMax(ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT);
+        clientSprintBlocked = false;
         clearRemoteBoatFriction();
     }
 
@@ -2400,6 +2403,208 @@ public final class Mc264ServerPolicy {
     }
 
     // =========================================================================
+    // #1701: per-(UUID, ownerSlot) sprint-block overrides + MBS1 S2C sync
+    // =========================================================================
+
+    private static final Object SPRINT_LOCK = new Object();
+    private static final Map<UUID, Set<Integer>> SPRINT_BLOCKED_BY_PLAYER = new HashMap<>();
+    private static volatile Set<UUID> sprintBlockedSnapshot = Set.of();
+    private static volatile boolean hasAnySprintBlocked;
+    private static volatile boolean clientSprintBlocked;
+
+    private static boolean isSprintBlockExempt(net.minecraft.world.entity.player.Player player) {
+        return player.isCreative() || player.isSpectator();
+    }
+
+    /**
+     * {@code LivingEntity.setSprinting(boolean)} headVeto hook. Refuses {@code setSprinting(true)}
+     * for non-Creative, non-Spectator {@link ServerPlayer}s with an active sprint block.
+     * Single {@code volatile boolean} read with zero allocation when idle.
+     */
+    public static boolean shouldBlockSetSprinting(net.minecraft.world.entity.LivingEntity entity, boolean sprinting) {
+        if (!sprinting || !hasAnySprintBlocked || !(entity instanceof ServerPlayer sp)) {
+            return false;
+        }
+        if (isSprintBlockExempt(sp)) {
+            return false;
+        }
+        return sprintBlockedSnapshot.contains(sp.getUUID());
+    }
+
+    /**
+     * Client-only {@code LocalPlayer.isSprintingPossible(boolean)} tailFilterReturn hook (typed as
+     * {@code Player} so {@code Mc264ServerPolicy} stays dedicated-server safe). Prevents starting
+     * a sprint and stops an active run/swim sprint without FOV or particle flicker.
+     */
+    public static boolean filterClientSprintingPossible(boolean orig, net.minecraft.world.entity.player.Player player) {
+        if (!orig || !clientSprintBlocked || player == null) {
+            return orig;
+        }
+        if (isSprintBlockExempt(player)) {
+            return orig;
+        }
+        return false;
+    }
+
+    static boolean isClientSprintBlocked() {
+        return clientSprintBlocked;
+    }
+
+    static boolean isPlayerSprintBlocked(UUID uuid) {
+        return hasAnySprintBlocked && uuid != null && sprintBlockedSnapshot.contains(uuid);
+    }
+
+    /** Encodes a 9-byte {@link HostCallCodec#MBS1_PLAYER_SPRINT_BLOCKED} S2C frame. */
+    static byte[] encodeSprintBlockedFrame(boolean blocked) {
+        byte[] b = new byte[HostCallCodec.MBS1_PLAYER_SPRINT_BLOCKED_BYTES];
+        HostCallCodec.putLe32(b, 0, HostCallCodec.MBS1_MAGIC);
+        b[4] = (byte) HostCallCodec.MBS1_VERSION;
+        b[5] = (byte) (HostCallCodec.MBS1_VERSION >>> 8);
+        b[6] = (byte) HostCallCodec.MBS1_PLAYER_SPRINT_BLOCKED;
+        b[7] = (byte) (HostCallCodec.MBS1_PLAYER_SPRINT_BLOCKED >>> 8);
+        b[8] = blocked ? (byte) 1 : (byte) 0;
+        return b;
+    }
+
+    /** Validates and applies an inbound {@link HostCallCodec#MBS1_PLAYER_SPRINT_BLOCKED} S2C frame on the client. */
+    public static boolean onClientSprintBlockedFrame(byte[] data) {
+        if (data == null || data.length != HostCallCodec.MBS1_PLAYER_SPRINT_BLOCKED_BYTES) {
+            return false;
+        }
+        if (HostCallCodec.getLe32(data, 0) != HostCallCodec.MBS1_MAGIC
+            || HostCallCodec.getLe16(data, 4) != HostCallCodec.MBS1_VERSION
+            || HostCallCodec.getLe16(data, 6) != HostCallCodec.MBS1_PLAYER_SPRINT_BLOCKED) {
+            return false;
+        }
+        int flag = data[8] & 0xFF;
+        if (flag > 1) {
+            return false;
+        }
+        clientSprintBlocked = flag == 1;
+        return true;
+    }
+
+    /** Sends {@code player}'s active sprint block when syncing initial {@code MBS1} state (no-op when unblocked). */
+    static void syncSprintBlockedToPlayer(ServerPlayer player) {
+        if (!hasAnySprintBlocked || player == null) {
+            return;
+        }
+        if (sprintBlockedSnapshot.contains(player.getUUID())) {
+            syncSprintBlockedToClient(player, true);
+        }
+    }
+
+    private static void syncSprintBlockedToClient(ServerPlayer sp, boolean blocked) {
+        if (sp == null) {
+            return;
+        }
+        MinecraftServer srv = sp.level() != null ? sp.level().getServer() : null;
+        if (srv != null && !srv.isDedicatedServer() && srv.isSingleplayerOwner(sp.nameAndId())) {
+            clientSprintBlocked = blocked;
+            return;
+        }
+        if (sp.connection != null && Mc264Adapter.isConfirmedMarrowScreenClient(sp)) {
+            Mc264CollisionPolicy.sendOne(sp, encodeSprintBlockedFrame(blocked));
+        }
+    }
+
+    private static void applySprintUnblocked(MinecraftServer srv, java.util.List<UUID> unblocked) {
+        if (srv == null || srv.getPlayerList() == null || unblocked == null) {
+            return;
+        }
+        for (int i = 0; i < unblocked.size(); i++) {
+            UUID uuid = unblocked.get(i);
+            if (isPlayerSprintBlocked(uuid)) {
+                continue;
+            }
+            ServerPlayer sp = srv.getPlayerList().getPlayer(uuid);
+            if (sp != null && !sp.isRemoved()) {
+                syncSprintBlockedToClient(sp, false);
+            }
+        }
+    }
+
+    private static int hcPlayerSetSprintBlocked(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_SPRINT_BLOCKED_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int playerId = HostCallCodec.getLe32(in, 4);
+        int flag = in[8] & 0xFF;
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS || flag > 1) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleMovementCheckPlayer(sp)) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        UUID uuid = sp.getUUID();
+        boolean wasBlocked = isPlayerSprintBlocked(uuid);
+        boolean nowBlocked = setPlayerSprintBlocked(uuid, ownerSlot, flag == 1);
+        if (nowBlocked && !isSprintBlockExempt(sp) && sp.isSprinting()) {
+            sp.setSprinting(false);
+        }
+        if (nowBlocked != wasBlocked) {
+            syncSprintBlockedToClient(sp, nowBlocked);
+        }
+        out[0] = 1;
+        return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+    }
+
+    /**
+     * Updates {@code ownerSlot}'s sprint-block flag for {@code uuid} ({@code false} removes it)
+     * and returns the new OR-combined effective state.
+     */
+    static boolean setPlayerSprintBlocked(UUID uuid, int ownerSlot, boolean blocked) {
+        if (uuid == null || ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return false;
+        }
+        Integer slotKey = Integer.valueOf(ownerSlot);
+        synchronized (SPRINT_LOCK) {
+            Set<Integer> slots = SPRINT_BLOCKED_BY_PLAYER.get(uuid);
+            boolean dirty = false;
+            if (!blocked) {
+                if (slots != null && slots.remove(slotKey) && slots.isEmpty()) {
+                    SPRINT_BLOCKED_BY_PLAYER.remove(uuid);
+                    dirty = true;
+                }
+            } else {
+                if (slots == null) {
+                    slots = new java.util.HashSet<>(2);
+                    SPRINT_BLOCKED_BY_PLAYER.put(uuid, slots);
+                    dirty = true;
+                }
+                slots.add(slotKey);
+            }
+            if (dirty) {
+                publishSprintBlockedSnapshotLocked();
+            }
+            return sprintBlockedSnapshot.contains(uuid);
+        }
+    }
+
+    private static void publishSprintBlockedSnapshotLocked() {
+        if (SPRINT_BLOCKED_BY_PLAYER.isEmpty()) {
+            sprintBlockedSnapshot = Set.of();
+            hasAnySprintBlocked = false;
+        } else {
+            sprintBlockedSnapshot = Set.copyOf(SPRINT_BLOCKED_BY_PLAYER.keySet());
+            hasAnySprintBlocked = true;
+        }
+    }
+
+    // =========================================================================
     // #1585: server-side per-(ownerSlot, key) boss bars (ServerBossEvent)
     // =========================================================================
 
@@ -3060,6 +3265,21 @@ public final class Mc264ServerPolicy {
         clearAllGameEvents();
         clearAllWearScales();
         clearServerBoatFriction();
+        Set<UUID> hadSprintBlocked;
+        synchronized (SPRINT_LOCK) {
+            hadSprintBlocked = sprintBlockedSnapshot;
+            SPRINT_BLOCKED_BY_PLAYER.clear();
+            sprintBlockedSnapshot = Set.of();
+            hasAnySprintBlocked = false;
+        }
+        if (ad != null && srv != null && srv.isSameThread() && !hadSprintBlocked.isEmpty() && srv.getPlayerList() != null) {
+            for (UUID uuid : hadSprintBlocked) {
+                ServerPlayer sp = srv.getPlayerList().getPlayer(uuid);
+                if (sp != null && !sp.isRemoved()) {
+                    syncSprintBlockedToClient(sp, false);
+                }
+            }
+        }
         clearBossBarsOnStop(srv);
         Map<UUID, Integer> hadFoodMax;
         synchronized (FOOD_LOCK) {
@@ -3262,6 +3482,35 @@ public final class Mc264ServerPolicy {
                 }
             }
         }
+        java.util.List<UUID> sprintUnblocked = null;
+        synchronized (SPRINT_LOCK) {
+            if (!SPRINT_BLOCKED_BY_PLAYER.isEmpty()) {
+                Integer sKey = Integer.valueOf(slot);
+                Iterator<Map.Entry<UUID, Set<Integer>>> it = SPRINT_BLOCKED_BY_PLAYER.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map.Entry<UUID, Set<Integer>> e = it.next();
+                    if (e.getValue().remove(sKey) && e.getValue().isEmpty()) {
+                        if (sprintUnblocked == null) sprintUnblocked = new java.util.ArrayList<>(2);
+                        sprintUnblocked.add(e.getKey());
+                        it.remove();
+                    }
+                }
+                if (sprintUnblocked != null) {
+                    publishSprintBlockedSnapshotLocked();
+                }
+            }
+        }
+        if (sprintUnblocked != null && ad != null && !ad.isServerStoppingOrStopped()) {
+            MinecraftServer srv = ad.server();
+            if (srv != null) {
+                final java.util.List<UUID> su = sprintUnblocked;
+                if (srv.isSameThread()) {
+                    applySprintUnblocked(srv, su);
+                } else {
+                    srv.execute(() -> applySprintUnblocked(srv, su));
+                }
+            }
+        }
         if (foodChanged != null && ad != null && !ad.isServerStoppingOrStopped()) {
             MinecraftServer srv = ad.server();
             if (srv != null) {
@@ -3326,6 +3575,9 @@ public final class Mc264ServerPolicy {
             if (HUNGER_RULES_BY_PLAYER.remove(uuid) != null) { publishHungerRulesSnapshotLocked(); }
             if (EXHAUSTION_SCALE_BY_PLAYER.remove(uuid) != null) { publishExhaustionScaleSnapshotLocked(); }
         }
+        synchronized (SPRINT_LOCK) {
+            if (SPRINT_BLOCKED_BY_PLAYER.remove(uuid) != null) { publishSprintBlockedSnapshotLocked(); }
+        }
         synchronized (WEAR_LOCK) {
             Map<Integer, Map<Long, Float>> removed = WEAR_RULES_BY_PLAYER.remove(uuid);
             if (removed != null) {
@@ -3383,6 +3635,12 @@ public final class Mc264ServerPolicy {
         clearAllWearScales();
         clearServerBoatFriction();
         clearRemoteBoatFriction();
+        synchronized (SPRINT_LOCK) {
+            SPRINT_BLOCKED_BY_PLAYER.clear();
+            sprintBlockedSnapshot = Set.of();
+            hasAnySprintBlocked = false;
+            clientSprintBlocked = false;
+        }
         synchronized (FOOD_LOCK) {
             FOOD_MAX_BY_PLAYER.clear();
             HUNGER_RULES_BY_PLAYER.clear();

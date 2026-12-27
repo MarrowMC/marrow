@@ -215,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 346] = [
+    let ops: [u32; 347] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -568,6 +568,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE,
         SYNC_OP_PLAYER_SET_WEAR_SCALE,
         SYNC_OP_SET_BOAT_FRICTION,
+        SYNC_OP_PLAYER_SET_SPRINT_BLOCKED,
         SYNC_OP_RECIPE_FILTER,
         SYNC_OP_SET_GAME_RULE,
         SYNC_OP_SET_GAME_RULE_DEFAULT,
@@ -714,6 +715,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE == 924u32
     assert SYNC_OP_PLAYER_SET_WEAR_SCALE == 927u32
     assert SYNC_OP_SET_BOAT_FRICTION == 929u32
+    assert SYNC_OP_PLAYER_SET_SPRINT_BLOCKED == 933u32
     assert SYNC_OP_RECIPE_FILTER == 902u32
     assert SYNC_OP_SET_GAME_RULE == 908u32
     assert SYNC_OP_SET_GAME_RULE_DEFAULT == 909u32

@@ -972,6 +972,11 @@ public final class Mc264Hooks {
                 Arg.aload(0))
         )),
         Map.entry(CLS_LIVING_ENTITY, List.of(
+            Hook.headVeto(
+                "setSprinting", "(Z)V",
+                SERVER_POLICY, "shouldBlockSetSprinting",
+                "(Lnet/minecraft/world/entity/LivingEntity;Z)Z",
+                Arg.THIS, Arg.iload(1)),
             Hook.redirectInvoke(
                 "<init>",
                 "(Lnet/minecraft/world/entity/EntityType;Lnet/minecraft/world/level/Level;)V",
@@ -5669,6 +5674,11 @@ public final class Mc264Hooks {
                 Arg.THIS)
         )),
         Map.entry(CLS_LOCAL_PLAYER, List.of(
+            Hook.tailFilterReturn(
+                "isSprintingPossible", "(Z)Z",
+                SERVER_POLICY, "filterClientSprintingPossible",
+                "(ZLnet/minecraft/world/entity/player/Player;)Z",
+                Arg.THIS),
             Hook.headVeto("move",
                 "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V",
                 DETACHED_CAM, "shouldVetoLocalPlayerMove",

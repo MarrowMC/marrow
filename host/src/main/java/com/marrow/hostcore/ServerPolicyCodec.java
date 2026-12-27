@@ -602,6 +602,11 @@ public final class ServerPolicyCodec {
             && Float.isFinite(fallScale) && fallScale >= 0.0f && fallScale <= 1.0f;
     }
 
+    /** {@code WorldWrite.player_set_sprint_blocked}: {@code slot:u32@0, player_id:u32@4, blocked:u8@8 -> ok:u8}. */
+    public static final int SYNC_OP_PLAYER_SET_SPRINT_BLOCKED = 933;
+    /** Host-call request byte size for {@link #SYNC_OP_PLAYER_SET_SPRINT_BLOCKED}. */
+    public static final int PLAYER_SPRINT_BLOCKED_HC_REQ_BYTES = 9;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

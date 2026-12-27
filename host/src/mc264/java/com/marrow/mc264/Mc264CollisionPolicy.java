@@ -1625,6 +1625,7 @@ public final class Mc264CollisionPolicy {
         Mc264EnchantRules.syncAllToPlayer(player);
         Mc264WorldOps.syncItemDefaultsToPlayer(player);
         Mc264ServerPolicy.syncFoodMaxToPlayer(player);
+        Mc264ServerPolicy.syncSprintBlockedToPlayer(player);
         Mc264ServerPolicy.syncBoatFrictionToPlayer(player);
         List<Mc264BlockLifecycle.FlagOverrideSnapshot> fos = Mc264BlockLifecycle.snapshotFlagOverrides();
         for (int i = 0; i < fos.size(); i++) {
@@ -1920,6 +1921,9 @@ public final class Mc264CollisionPolicy {
             }
             case HostCallCodec.MBS1_PLAYER_FOOD_MAX -> {
                 return Mc264ServerPolicy.onClientFoodMaxFrame(data);
+            }
+            case HostCallCodec.MBS1_PLAYER_SPRINT_BLOCKED -> {
+                return Mc264ServerPolicy.onClientSprintBlockedFrame(data);
             }
             case HostCallCodec.MBS1_BOAT_FRICTION -> {
                 return Mc264ServerPolicy.onClientBoatFrictionFrame(data);

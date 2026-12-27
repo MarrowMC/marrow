@@ -10492,6 +10492,12 @@ public final class Mc264HooksTest {
             "i1637: server AbstractBoat.getGroundFriction redirects through getBlockFrictionAt");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ABSTRACT_BOAT, false).stream().anyMatch(h -> "getBlockFrictionAt".equals(h.targetName())),
             "i1637: client AbstractBoat.getGroundFriction redirects through getBlockFrictionAt");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_LIVING_ENTITY, true).stream().anyMatch(h -> "shouldBlockSetSprinting".equals(h.targetName())),
+            "i1701: server LivingEntity.setSprinting hooks shouldBlockSetSprinting");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_LOCAL_PLAYER, false).stream().anyMatch(h -> "filterClientSprintingPossible".equals(h.targetName())),
+            "i1701: client LocalPlayer.isSprintingPossible hooks filterClientSprintingPossible");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOCAL_PLAYER, true),
+            "i1701: dedicated server skips LocalPlayer");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TADPOLE, true), "server targets Tadpole");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TADPOLE, false, false, false), "base client targets Tadpole");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ARMADILLO, true), "server targets Armadillo");

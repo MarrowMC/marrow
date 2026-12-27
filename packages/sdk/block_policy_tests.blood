@@ -1458,3 +1458,42 @@ test "issue_1660_set_block_type_inside_effect_simhost" {
     }
     assert sim_block_type_inside_effect(s, leaves) is .None
 }
+
+test "issue_1701_player_sprint_blocked_codec_and_simhost" {
+    let buf: [u8; 5] = [0u8; 5]
+    assert !encode_player_sprint_blocked_req(mut buf, 0u32, true)
+    assert encode_player_sprint_blocked_req(mut buf, 7u32, true)
+    assert decode_player_sprint_blocked_req(buf) == .Some((7u32, true))
+    assert encode_player_sprint_blocked_req(mut buf, 7u32, false)
+    assert decode_player_sprint_blocked_req(buf) == .Some((7u32, false))
+    buf[4u64] = 2u8
+    assert decode_player_sprint_blocked_req(buf).is_none()
+    assert decode_player_sprint_blocked_req(buf[0u64..4u64]).is_none()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pid: u32 = 7u32
+    let _pe: ai.EntityId = sim_add_player(s, pid, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    assert !sim_player_sprint_blocked(s, pid)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_set_sprint_blocked(0u32, true)
+        assert !WorldWrite.player_set_sprint_blocked(999u32, true)
+        assert WorldWrite.player_set_sprint_blocked(pid, true)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_sprint_blocked(pid, true)
+    }
+    assert sim_player_sprint_blocked(s, pid)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_sprint_blocked(pid, false)
+    }
+    assert sim_player_sprint_blocked(s, pid)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 2u32) == 1u32
+    })
+    assert !sim_player_sprint_blocked(s, pid)
+}

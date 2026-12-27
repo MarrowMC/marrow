@@ -2751,7 +2751,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_DIMENSION_FLAGS,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 239] = [
+        let mut_ops: [u32; 240] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2979,6 +2979,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE,
             SYNC_OP_PLAYER_SET_WEAR_SCALE,
             SYNC_OP_SET_BOAT_FRICTION,
+            SYNC_OP_PLAYER_SET_SPRINT_BLOCKED,
             SYNC_OP_RECIPE_FILTER,
             SYNC_OP_SET_GAME_RULE,
             SYNC_OP_SET_GAME_RULE_DEFAULT,

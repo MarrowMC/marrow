@@ -7456,6 +7456,14 @@ pub shareable service WorldWrite {
     /// disable/quarantine/unload, pack swap, player leave, world load, server stop, and uninstall.
     /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn player_set_exhaustion_scale(player_id: u32, scale: f32) -> bool
+    /// Prevents `player_id` from sprinting while `blocked` is `true` (`false` removes the calling
+    /// slot's entry). OR-combined across active mod slots; Creative and Spectator players are
+    /// exempt. Immediately ends an active sprint, refuses `setSprinting(true)` on the server, and
+    /// syncs to confirmed Marrow clients (`MBS1_PLAYER_SPRINT_BLOCKED`) so `LocalPlayer` neither
+    /// starts sprinting nor flickers FOV/particles. Cleared on player leave, slot clear, pack swap,
+    /// world load, server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn player_set_sprint_blocked(player_id: u32, blocked: bool) -> bool
     /// Scales positive item durability loss in `ItemStack.processDurabilityChange` for `player_id`.
     /// `items` is `0` for all items, or `xxh64("ns:path", 0)` of an item ID or item tag (refreshed
     /// on tag reload). `scale` is finite `0.0..=100.0` (`0.0` stops wear, `1.0` removes the rule).

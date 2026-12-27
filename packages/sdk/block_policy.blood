@@ -304,6 +304,8 @@ pub struct SimBlockPolicyState {
     pub hunger_rules_off: Vec<SimPlayerHungerRules>
     /// Active per-slot `WorldWrite.player_set_exhaustion_scale` multipliers.
     pub exhaustion_scales: Vec<SimPlayerExhaustionScale>
+    /// Active per-slot `WorldWrite.player_set_sprint_blocked` entries.
+    pub sprint_blocked: Vec<SimPlayerSprintBlocked>
     /// Active per-slot `WorldWrite.player_set_wear_scale` rules.
     pub wear_scales: Vec<SimPlayerWearScale>
     /// Active per-slot `WorldWrite.set_boat_friction` overrides.
@@ -647,6 +649,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         food_max_overrides: Vec.new<SimPlayerFoodMax>(),
         hunger_rules_off: Vec.new<SimPlayerHungerRules>(),
         exhaustion_scales: Vec.new<SimPlayerExhaustionScale>(),
+        sprint_blocked: Vec.new<SimPlayerSprintBlocked>(),
         wear_scales: Vec.new<SimPlayerWearScale>(),
         boat_frictions: Vec.new<SimBoatFriction>(),
         map_scans: Vec.new<SimMapScan>(),
@@ -1127,6 +1130,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.exhaustion_scales.len() {
         if st.exhaustion_scales[i].owner_slot == slot {
             let _rm = st.exhaustion_scales.swap_remove(i) ?? SimPlayerExhaustionScale { owner_slot: 0u32, player_id: 0u32, scale: 1.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.sprint_blocked.len() {
+        if st.sprint_blocked[i].owner_slot == slot {
+            let _rm = st.sprint_blocked.swap_remove(i) ?? SimPlayerSprintBlocked { owner_slot: 0u32, player_id: 0u32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -5241,5 +5253,86 @@ pub fn sim_block_type_inside_effect(
             i += 1u64
         }
         .None
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.player_set_sprint_blocked` (`5` bytes: `player_id:u32, blocked:u8`).
+pub const PLAYER_SPRINT_BLOCKED_REQ_BYTES: u64 = 5u64
+
+/// Recorded per-slot `WorldWrite.player_set_sprint_blocked` entry in `SimHost` (presence means blocked).
+@derive(Copy, Eq)
+pub struct SimPlayerSprintBlocked {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Target player ID.
+    pub player_id: u32
+}
+
+/// Encodes a 5-byte little-endian `WorldWrite.player_set_sprint_blocked` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_sprint_blocked_req(mut out: [u8], player_id: u32, blocked: bool) -> bool {
+    if out.len() < PLAYER_SPRINT_BLOCKED_REQ_BYTES || player_id == 0u32 {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    out[4u64] = if blocked { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes and validates an exact 5-byte `WorldWrite.player_set_sprint_blocked` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_sprint_blocked_req(raw: [u8]) -> Option<(u32, bool)> {
+    if raw.len() != PLAYER_SPRINT_BLOCKED_REQ_BYTES { return .None }
+    let player_id: u32 = wire.get_u32_le(raw, 0u64)
+    let flag: u8 = raw[4u64]
+    if player_id == 0u32 || flag > 1u8 { return .None }
+    .Some((player_id, flag == 1u8))
+}
+
+/// Returns `true` when any active mod slot blocks sprinting for `player_id` on a locked `SimBlockPolicyState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_player_sprint_blocked_locked(st: SimBlockPolicyState, player_id: u32) -> bool {
+    let i: u64 = 0u64
+    while i < st.sprint_blocked.len() {
+        if st.sprint_blocked[i].player_id == player_id {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Applies `WorldWrite.player_set_sprint_blocked` on a locked `SimState` (`false` removes `owner_slot`'s entry).
+pub fn sim_player_set_sprint_blocked_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    player_id: u32,
+    blocked: bool,
+) -> bool {
+    if player_id == 0u32 || owner_slot >= CHUNK_TICKET_MAX_SLOTS {
+        return false
+    }
+    if find_player_idx(st, player_id).is_none() { return false }
+    let i: u64 = 0u64
+    while i < st.block_policy.sprint_blocked.len() {
+        let cur: SimPlayerSprintBlocked = st.block_policy.sprint_blocked[i]
+        if cur.owner_slot == owner_slot && cur.player_id == player_id {
+            if !blocked {
+                let _rm = st.block_policy.sprint_blocked.swap_remove(i) ?? cur
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if blocked {
+        st.block_policy.sprint_blocked.push(SimPlayerSprintBlocked { owner_slot, player_id })
+    }
+    true
+}
+
+/// Returns `true` when any active mod slot blocks sprinting for `player_id` on `SimHost`.
+pub fn sim_player_sprint_blocked(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_player_sprint_blocked_locked(st.block_policy, player_id)
     })
 }

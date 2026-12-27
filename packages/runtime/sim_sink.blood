@@ -1719,6 +1719,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE
         || op == SYNC_OP_PLAYER_SET_WEAR_SCALE
         || op == SYNC_OP_SET_BOAT_FRICTION
+        || op == SYNC_OP_PLAYER_SET_SPRINT_BLOCKED
         || op == SYNC_OP_RECIPE_FILTER
         || op == SYNC_OP_CHUNK_TICKET_TICKING
         || op == SYNC_OP_PLAYER_SET_FOOD_MAX

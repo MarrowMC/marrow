@@ -20495,7 +20495,12 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-927.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB7038E3111BB48B2L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1653: prior 927-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 278, "i1653: at least 278 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-929.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x8433B3134DAD5F74L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1701: prior 929-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 279, "i1701: at least 279 compatible ABI v4 hashes");
+        checkEq(933, ServerPolicyCodec.SYNC_OP_PLAYER_SET_SPRINT_BLOCKED, "i1701: sync op");
+        checkEq(18, HostCallCodec.MBS1_PLAYER_SPRINT_BLOCKED, "i1701: MBS1_PLAYER_SPRINT_BLOCKED");
         checkEq(932, ServerPolicyCodec.SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT, "i1660: SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT == 932");
         checkEq(17, HostCallCodec.MBS1_BLOCK_TYPE_INSIDE_EFFECT_SET, "i1660: MBS1 17");
         checkEq(450, ClientVfxCodec.SYNC_OP_TOOLTIP_SET_POSITION, "i1681: SYNC_OP_TOOLTIP_SET_POSITION");

@@ -1161,6 +1161,86 @@ public final class Mc264PillarOPr1Test {
         return b;
     }
 
+    private static void testIssue1701PlayerSprintBlocked() {
+        Mc264ServerPolicy.reset();
+        try {
+            checkEq(18, HostCallCodec.MBS1_PLAYER_SPRINT_BLOCKED, "i1701: MBS1_PLAYER_SPRINT_BLOCKED");
+            checkEq(9, HostCallCodec.MBS1_PLAYER_SPRINT_BLOCKED_BYTES, "i1701: MBS1 bytes");
+
+            // Wire validation via handleSyncCall (null adapter).
+            byte[] req = new byte[9];
+            byte[] out = new byte[1];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_SPRINT_BLOCKED, req, 8, out, 1),
+                "i1701: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_SPRINT_BLOCKED, req, 9, out, 0),
+                "i1701: small out");
+            HostCallCodec.putLe32(req, 0, 1);
+            HostCallCodec.putLe32(req, 4, 7);
+            req[8] = 2;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_SPRINT_BLOCKED, req, 9, out, 1),
+                "i1701: flag=2 invalid");
+            HostCallCodec.putLe32(req, 0, ServerPolicyCodec.MAX_MOD_SLOTS);
+            req[8] = 1;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_SPRINT_BLOCKED, req, 9, out, 1),
+                "i1701: bad slot");
+            HostCallCodec.putLe32(req, 0, 1);
+            out[0] = 9;
+            checkEq(1,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_SPRINT_BLOCKED, req, 9, out, 1),
+                "i1701: null adapter ok=0");
+            checkEq(0, out[0], "i1701: null adapter out=0");
+
+            // Per-(UUID, ownerSlot) OR semantics and lifecycle.
+            java.util.UUID u1 = new java.util.UUID(1701L, 1L);
+            java.util.UUID u2 = new java.util.UUID(1701L, 2L);
+            check(!Mc264ServerPolicy.isPlayerSprintBlocked(u1), "i1701: default false");
+            check(Mc264ServerPolicy.setPlayerSprintBlocked(u1, 1, true), "i1701: slot1 true");
+            check(Mc264ServerPolicy.setPlayerSprintBlocked(u1, 2, true), "i1701: slot2 true");
+            check(Mc264ServerPolicy.setPlayerSprintBlocked(u1, 1, false), "i1701: slot1 false keeps slot2");
+            check(!Mc264ServerPolicy.isPlayerSprintBlocked(u2), "i1701: u2 untouched");
+            Mc264ServerPolicy.clearSlot(2);
+            check(!Mc264ServerPolicy.isPlayerSprintBlocked(u1), "i1701: clearSlot 2 unblocks");
+
+            check(Mc264ServerPolicy.setPlayerSprintBlocked(u1, 3, true), "i1701: slot3 true");
+            Mc264ServerPolicy.onPlayerLeave(u1);
+            check(!Mc264ServerPolicy.isPlayerSprintBlocked(u1), "i1701: onPlayerLeave clears");
+
+            check(Mc264ServerPolicy.setPlayerSprintBlocked(u2, 0, true), "i1701: u2 slot0 true");
+            Mc264ServerPolicy.onBeforeServerStop(null, null);
+            check(!Mc264ServerPolicy.isPlayerSprintBlocked(u2), "i1701: onBeforeServerStop clears");
+
+            // Null/idle hook guards.
+            check(!Mc264ServerPolicy.shouldBlockSetSprinting(null, true), "i1701: null entity");
+            check(!Mc264ServerPolicy.shouldBlockSetSprinting(null, false), "i1701: sprinting=false");
+            check(Mc264ServerPolicy.filterClientSprintingPossible(true, null), "i1701: client null player");
+            check(!Mc264ServerPolicy.filterClientSprintingPossible(false, null), "i1701: client orig false");
+
+            // MBS1_PLAYER_SPRINT_BLOCKED encode/decode, fail-closed, resetRemoteClient.
+            check(!Mc264ServerPolicy.isClientSprintBlocked(), "i1701: client default false");
+            byte[] fOn = Mc264ServerPolicy.encodeSprintBlockedFrame(true);
+            byte[] fOff = Mc264ServerPolicy.encodeSprintBlockedFrame(false);
+            checkEq(9, fOn.length, "i1701: frame len");
+            check(Mc264ServerPolicy.onClientSprintBlockedFrame(fOn), "i1701: apply true");
+            check(Mc264ServerPolicy.isClientSprintBlocked(), "i1701: client true");
+            byte[] bad = fOn.clone();
+            bad[8] = 2;
+            check(!Mc264ServerPolicy.onClientSprintBlockedFrame(bad), "i1701: reject flag=2");
+            check(!Mc264ServerPolicy.onClientSprintBlockedFrame(java.util.Arrays.copyOf(fOn, 8)), "i1701: reject short");
+            check(Mc264ServerPolicy.isClientSprintBlocked(), "i1701: bad frame fails closed");
+            check(Mc264ServerPolicy.onClientSprintBlockedFrame(fOff), "i1701: apply false");
+            check(!Mc264ServerPolicy.isClientSprintBlocked(), "i1701: client false");
+            check(Mc264ServerPolicy.onClientSprintBlockedFrame(fOn), "i1701: reapply true");
+            Mc264ServerPolicy.resetRemoteClient();
+            check(!Mc264ServerPolicy.isClientSprintBlocked(), "i1701: resetRemoteClient clears");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1637BoatFriction() {
         Mc264ServerPolicy.reset();
         try {
@@ -3985,6 +4065,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1630PlayerExhaustionScale();
         testIssue1631PlayerWearScale();
         testIssue1637BoatFriction();
+        testIssue1701PlayerSprintBlocked();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");
