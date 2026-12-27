@@ -1733,6 +1733,31 @@ public final class CrossLangWireTest {
         }
         checkEq(3L, seenBe, "C4 MBEF v1 both records decoded accurately");
 
+        // Cross-language MEXT/MBMD v1 (declarative block-model templates, 24 B) decode.
+        byte[] mbmdV1 = Files.readAllBytes(ioDir.resolve("c4_mbmd_v1.bin"));
+        McntExtDir.Parsed bm1 = McntExtDir.parse(mbmdV1);
+        McntExtDir.DirEntry bme1 = bm1.entries().get(Integer.valueOf(McntExtDir.MBMD_MAGIC));
+        check(bme1 != null && bme1.version() == McntExtDir.MBMD_VERSION, "C4 MBMD v1 dir version == 1");
+        if (bme1 != null) {
+            checkEq(McntExtDir.STRIDE_BLOCK_MODEL, le32(mbmdV1, bme1.offset() + 8), "C4 MBMD v1 stride == 24");
+            checkEq(McntExtDir.MBMD_VERSION, le32(mbmdV1, bme1.offset() + 12), "C4 MBMD v1 header version == 1");
+        }
+        checkEq(2L, bm1.blockModels().length, "C4 MBMD v1 count == 2");
+        int seenBm = 0;
+        for (McntExtDir.BlockModelDef d : bm1.blockModels()) {
+            if (d.blockHash() == Xxh64.hash("comp:stone_3") && "comp:block/tier_3".equals(d.parent())
+                && d.textures().size() == 2
+                && "all".equals(d.textures().get(0).key()) && "minecraft:block/stone".equals(d.textures().get(0).value())
+                && "particle".equals(d.textures().get(1).key()) && "#all".equals(d.textures().get(1).value())) {
+                seenBm |= 1;
+            }
+            if (d.blockHash() == Xxh64.hash("comp:plain") && "minecraft:block/stone".equals(d.parent())
+                && d.textures().isEmpty()) {
+                seenBm |= 2;
+            }
+        }
+        checkEq(3L, seenBm, "C4 MBMD v1 both records decoded accurately");
+
         // Cross-language MBLB BLOCK_BASE_FALLING (19) and optional 24-bit RGB dust color parity.
         checkEq(McntDefs.BLOCK_BASE_FALLING, meta[35] & 0xFF, "C4 BLOCK_BASE_FALLING Blood == Java");
         checkEq(McntDefs.BLOCK_BASE_MAX, meta[36] & 0xFF, "C4 BLOCK_BASE_MAX Blood == Java");
@@ -3296,6 +3321,14 @@ public final class CrossLangWireTest {
         s.append("    assert content.ContentPackBuilder.add_beacon_effect(mut cb_be, \"ember:long_reach\", 4u8)\n");
         s.append("    let mcnt_be: Vec<u8> = content.ContentPackBuilder.finish(move cb_be)\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c4_mbef_v1.bin\", mcnt_be.view_of())?\n");
+        s.append("    let cb_bm: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    content.ContentPackBuilder.add_block(mut cb_bm, \"comp\", \"stone_3\", bx_def)\n");
+        s.append("    content.ContentPackBuilder.add_block(mut cb_bm, \"comp\", \"plain\", bx_def)\n");
+        s.append("    assert content.ContentPackBuilder.set_block_model(mut cb_bm, \"comp\", \"stone_3\", \"comp:block/tier_3\", [(\"all\", \"minecraft:block/stone\"), (\"particle\", \"#all\")])\n");
+        s.append("    let empty_bm_tex: Vec<(str, str)> = Vec.new<(str, str)>()\n");
+        s.append("    assert content.ContentPackBuilder.set_block_model(mut cb_bm, \"comp\", \"plain\", \"minecraft:block/stone\", empty_bm_tex.view_of())\n");
+        s.append("    let mcnt_bm: Vec<u8> = content.ContentPackBuilder.finish(move cb_bm)\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c4_mbmd_v1.bin\", mcnt_bm.view_of())?\n");
         s.append("    let cb_fb: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"dust\", bx_def, content.BlockBase.falling())\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"silt\", bx_def, content.BlockBase.falling_colored(0x00DBD3A0u32))\n");

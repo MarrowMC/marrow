@@ -1610,12 +1610,14 @@ public final class VirtualPackV2 {
             isModernMcVersion(mcVersion) ? extractContentBlockDefs(mcnt, source) : null;
         McntDefs.BlockDef[] contentBlockBases =
             isModernMcVersion(mcVersion) ? extractContentBlockBases(mcnt, contentBlockDefs) : null;
+        McntExtDir.BlockModelDef[] contentBlockModels =
+            mcVersion >= HostAbi.MC_26_1_2 ? extractContentBlockModels(mcnt, source) : null;
         if (assetVfs == null || assetVfs.byteSize() == 0L) {
             installSlot(slot, new ByteArraySlot(
                 EMPTY_BYTES, EMPTY_BYTES, 0,
                 contentItems, contentBlocks, contentEntities, contentParticles,
                 contentEnchantments, contentBlockBases, contentBlockDefs
-            ).withTriggers(contentTriggers));
+            ).withTriggers(contentTriggers).withBlockModels(contentBlockModels));
             if (onClose != null) {
                 onClose.run();
             }
@@ -1645,7 +1647,7 @@ public final class VirtualPackV2 {
             contentEnchantments, contentBlockBases, contentBlockDefs,
             onClose
         );
-        mounted.withTriggers(contentTriggers);
+        mounted.withTriggers(contentTriggers).withBlockModels(contentBlockModels);
         mounted.verifySortedHashes();
         installSlot(slot, mounted);
     }
@@ -1682,15 +1684,17 @@ public final class VirtualPackV2 {
             isModernMcVersion(mcVersion) ? extractContentBlockDefs(mcnt, source) : null;
         McntDefs.BlockDef[] contentBlockBases =
             isModernMcVersion(mcVersion) ? extractContentBlockBases(mcnt, contentBlockDefs) : null;
+        McntExtDir.BlockModelDef[] contentBlockModels =
+            mcVersion >= HostAbi.MC_26_1_2 ? extractContentBlockModels(mcnt, source) : null;
         if (vfsSpan == null) {
-            installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers));
+            installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers).withBlockModels(contentBlockModels));
             return;
         }
         validateVfsAndArenaSpans(vfsSpan, arenaSpan);
         byte[] vfs = Arrays.copyOfRange(clotBytes, (int) vfsSpan.offset, (int) (vfsSpan.offset + vfsSpan.byteLen));
         byte[] arena = Arrays.copyOfRange(clotBytes, (int) arenaSpan.offset, (int) (arenaSpan.offset + arenaSpan.byteLen));
         Slot mounted = new ByteArraySlot(vfs, arena, (int) vfsSpan.elemCount, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs);
-        mounted.withTriggers(contentTriggers);
+        mounted.withTriggers(contentTriggers).withBlockModels(contentBlockModels);
         mounted.verifySortedHashes();
         installSlot(slot, mounted);
     }
@@ -1745,15 +1749,17 @@ public final class VirtualPackV2 {
                 isModernMcVersion(mcVersion) ? extractContentBlockDefs(mcnt, source) : null;
             McntDefs.BlockDef[] contentBlockBases =
                 isModernMcVersion(mcVersion) ? extractContentBlockBases(mcnt, contentBlockDefs) : null;
+            McntExtDir.BlockModelDef[] contentBlockModels =
+                mcVersion >= HostAbi.MC_26_1_2 ? extractContentBlockModels(mcnt, source) : null;
             if (vfsSpan == null) {
-                installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers));
+                installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers).withBlockModels(contentBlockModels));
                 return;
             }
             validateVfsAndArenaSpans(vfsSpan, arenaSpan);
             byte[] vfs = readFullyAt(raf, vfsSpan.offset, (int) vfsSpan.byteLen);
             byte[] arena = readFullyAt(raf, arenaSpan.offset, (int) arenaSpan.byteLen);
             Slot mounted = new ByteArraySlot(vfs, arena, (int) vfsSpan.elemCount, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs);
-            mounted.withTriggers(contentTriggers);
+            mounted.withTriggers(contentTriggers).withBlockModels(contentBlockModels);
             mounted.verifySortedHashes();
             installSlot(slot, mounted);
         }
@@ -5678,9 +5684,32 @@ public final class VirtualPackV2 {
             }
 
             Map<String, byte[]> synthesizedClientAssets = null;
-            if (mcVersion >= HostAbi.MC_26_1_2 && baseBlocks != null) {
-                synthesizedClientAssets = synthesizeBlockBaseClientAssets(baseBlocks, clientMap, clientNs);
-                synthesizedClientAssets = aliasSignGuiTextures(snap, mounted, baseBlocks, clientMap, clientNs, synthesizedClientAssets);
+            if (mcVersion >= HostAbi.MC_26_1_2) {
+                Map<Long, McntExtDir.BlockModelDef> blockModels =
+                    knownBlockIds != null && !knownBlockIds.isEmpty() ? collectBlockModels(snap) : null;
+                if (blockModels != null) {
+                    synthesizedClientAssets = synthesizeDeclaredBlockModels(
+                        knownBlockIds, blockModels, clientMap, clientNs, synthesizedClientAssets);
+                }
+                Set<String> baseBlockIds = null;
+                if (baseBlocks != null) {
+                    baseBlockIds = new HashSet<String>(baseBlocks.size() * 2);
+                    for (McntDefs.BlockDef bd : baseBlocks) {
+                        baseBlockIds.add(bd.id());
+                    }
+                    synthesizedClientAssets = synthesizeBlockBaseClientAssets(
+                        baseBlocks, clientMap, clientNs, synthesizedClientAssets);
+                    synthesizedClientAssets = aliasSignGuiTextures(
+                        snap, mounted, baseBlocks, clientMap, clientNs, synthesizedClientAssets);
+                }
+                if (knownBlockIds != null && !knownBlockIds.isEmpty() && !clientMap.isEmpty()) {
+                    synthesizedClientAssets = synthesizeSimpleBlockClientAssets(
+                        knownBlockIds, baseBlockIds, clientMap, clientNs, synthesizedClientAssets);
+                }
+                if (knownItemIds != null && !knownItemIds.isEmpty() && !clientMap.isEmpty()) {
+                    synthesizedClientAssets = synthesizeSimpleItemModels(
+                        knownItemIds, knownBlockIds, baseBlockIds, clientMap, clientNs, synthesizedClientAssets);
+                }
             }
             if (mcVersion >= HostAbi.MC_26_1_2 && !clientMap.isEmpty()) {
                 Map<String, byte[]> itemDefs = synthesizeClientItemDefs(clientMap, clientNs, knownItemIds);
@@ -5845,12 +5874,236 @@ public final class VirtualPackV2 {
         return out;
     }
 
+    private static Map<Long, McntExtDir.BlockModelDef> collectBlockModels(Slot[] snap) {
+        Map<Long, McntExtDir.BlockModelDef> out = null;
+        for (int si = 0; si < MAX_SLOTS; si++) {
+            Slot s = snap[si];
+            if (s == null || s.contentBlockModels == null) {
+                continue;
+            }
+            for (McntExtDir.BlockModelDef bm : s.contentBlockModels) {
+                if (bm == null || bm.blockHash() == 0L) {
+                    continue;
+                }
+                if (out == null) {
+                    out = new HashMap<Long, McntExtDir.BlockModelDef>(Math.max(16, s.contentBlockModels.length * 2));
+                }
+                out.putIfAbsent(Long.valueOf(bm.blockHash()), bm);
+            }
+        }
+        return out;
+    }
+
+    private static byte[] buildDeclaredBlockModelJson(McntExtDir.BlockModelDef bm) {
+        List<McntExtDir.BlockModelTexture> texs = bm.textures();
+        StringBuilder sb = new StringBuilder(32 + bm.parent().length() + texs.size() * 48);
+        sb.append("{\"parent\":\"");
+        appendJsonEscaped(sb, bm.parent());
+        sb.append('"');
+        if (!texs.isEmpty()) {
+            sb.append(",\"textures\":{");
+            for (int i = 0; i < texs.size(); i++) {
+                if (i > 0) {
+                    sb.append(',');
+                }
+                McntExtDir.BlockModelTexture t = texs.get(i);
+                sb.append('"');
+                appendJsonEscaped(sb, t.key());
+                sb.append("\":\"");
+                appendJsonEscaped(sb, t.value());
+                sb.append('"');
+            }
+            sb.append('}');
+        }
+        sb.append('}');
+        return utf8(sb.toString());
+    }
+
+    private static byte[] buildSingleTextureModelJson(String parent, String slotKey, String texRef) {
+        StringBuilder sb = new StringBuilder(36 + parent.length() + slotKey.length() + texRef.length());
+        sb.append("{\"parent\":\"");
+        appendJsonEscaped(sb, parent);
+        sb.append("\",\"textures\":{\"");
+        appendJsonEscaped(sb, slotKey);
+        sb.append("\":\"");
+        appendJsonEscaped(sb, texRef);
+        sb.append("\"}}");
+        return utf8(sb.toString());
+    }
+
+    private static byte[] buildSingleVariantBlockstateJson(String modelRef) {
+        StringBuilder sb = new StringBuilder(32 + modelRef.length());
+        sb.append("{\"variants\":{\"\":{\"model\":\"");
+        appendJsonEscaped(sb, modelRef);
+        sb.append("\"}}}");
+        return utf8(sb.toString());
+    }
+
+    private static Map<String, byte[]> synthesizeDeclaredBlockModels(
+        Set<String> knownBlockIds,
+        Map<Long, McntExtDir.BlockModelDef> blockModels,
+        Map<String, TreeSet<String>> clientMap,
+        TreeSet<String> clientNs,
+        Map<String, byte[]> out
+    ) {
+        for (String blockId : knownBlockIds) {
+            if (blockId == null) {
+                continue;
+            }
+            int colon = blockId.indexOf(':');
+            if (colon <= 0 || colon >= blockId.length() - 1 || blockId.indexOf(':', colon + 1) >= 0) {
+                continue;
+            }
+            McntExtDir.BlockModelDef bm = blockModels.get(Long.valueOf(Xxh64.hash(blockId)));
+            if (bm == null) {
+                continue;
+            }
+            String ns = blockId.substring(0, colon);
+            String path = blockId.substring(colon + 1);
+            if (NS_MINECRAFT.equals(ns) || !isSafeNamespace(ns) || !isSafePath(path)) {
+                continue;
+            }
+            String modelRel = PFX_MODELS_BLOCK + path + SFX_JSON;
+            if (!isSafePath(modelRel)) {
+                continue;
+            }
+            TreeSet<String> existing = clientMap.get(ns);
+            if (existing != null && existing.contains(modelRel)) {
+                continue;
+            }
+            String fullKey = PFX_ASSETS + ns + "/" + modelRel;
+            if (fullKey.length() > MAX_PATH_BYTES) {
+                continue;
+            }
+            if (out == null) {
+                out = new HashMap<String, byte[]>(Math.max(16, blockModels.size() * 4));
+            }
+            if (out.putIfAbsent(fullKey, buildDeclaredBlockModelJson(bm)) == null) {
+                addPath(clientMap, ns, modelRel);
+                clientNs.add(ns);
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, byte[]> synthesizeSimpleBlockClientAssets(
+        Set<String> knownBlockIds,
+        Set<String> baseBlockIds,
+        Map<String, TreeSet<String>> clientMap,
+        TreeSet<String> clientNs,
+        Map<String, byte[]> out
+    ) {
+        for (String blockId : knownBlockIds) {
+            if (blockId == null || (baseBlockIds != null && baseBlockIds.contains(blockId))) {
+                continue;
+            }
+            int colon = blockId.indexOf(':');
+            if (colon <= 0 || colon >= blockId.length() - 1 || blockId.indexOf(':', colon + 1) >= 0) {
+                continue;
+            }
+            String ns = blockId.substring(0, colon);
+            String path = blockId.substring(colon + 1);
+            if (NS_MINECRAFT.equals(ns) || !isSafeNamespace(ns) || !isSafePath(path)) {
+                continue;
+            }
+            TreeSet<String> rels = clientMap.get(ns);
+            if (rels == null) {
+                continue;
+            }
+            String modelRel = PFX_MODELS_BLOCK + path + SFX_JSON;
+            boolean hasModel = rels.contains(modelRel);
+            if (!hasModel && isSafePath(modelRel) && rels.contains(PFX_TEX_BLOCK + path + SFX_PNG)) {
+                String fullKey = PFX_ASSETS + ns + "/" + modelRel;
+                if (fullKey.length() <= MAX_PATH_BYTES) {
+                    if (out == null) {
+                        out = new HashMap<String, byte[]>(Math.max(16, Math.min(knownBlockIds.size() * 2, 65536)));
+                    }
+                    if (out.putIfAbsent(fullKey, buildSingleTextureModelJson(
+                        "minecraft:block/cube_all", "all", ns + ":" + PFX_SPRITE_BLOCK + path)) == null) {
+                        rels.add(modelRel);
+                        clientNs.add(ns);
+                        hasModel = true;
+                    }
+                }
+            }
+            if (hasModel) {
+                String bsRel = PFX_BLOCKSTATES + path + SFX_JSON;
+                if (!rels.contains(bsRel) && isSafePath(bsRel)) {
+                    String fullKey = PFX_ASSETS + ns + "/" + bsRel;
+                    if (fullKey.length() <= MAX_PATH_BYTES) {
+                        if (out == null) {
+                            out = new HashMap<String, byte[]>(Math.max(16, Math.min(knownBlockIds.size() * 2, 65536)));
+                        }
+                        if (out.putIfAbsent(fullKey, buildSingleVariantBlockstateJson(
+                            ns + ":" + PFX_SPRITE_BLOCK + path)) == null) {
+                            rels.add(bsRel);
+                            clientNs.add(ns);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, byte[]> synthesizeSimpleItemModels(
+        Set<String> knownItemIds,
+        Set<String> knownBlockIds,
+        Set<String> baseBlockIds,
+        Map<String, TreeSet<String>> clientMap,
+        TreeSet<String> clientNs,
+        Map<String, byte[]> out
+    ) {
+        for (String itemId : knownItemIds) {
+            if (itemId == null || (baseBlockIds != null && baseBlockIds.contains(itemId))) {
+                continue;
+            }
+            int colon = itemId.indexOf(':');
+            if (colon <= 0 || colon >= itemId.length() - 1 || itemId.indexOf(':', colon + 1) >= 0) {
+                continue;
+            }
+            String ns = itemId.substring(0, colon);
+            String path = itemId.substring(colon + 1);
+            if (NS_MINECRAFT.equals(ns) || !isSafeNamespace(ns) || !isSafePath(path)) {
+                continue;
+            }
+            TreeSet<String> rels = clientMap.get(ns);
+            if (rels == null) {
+                continue;
+            }
+            String modelRel = PFX_MODELS_ITEM + path + SFX_JSON;
+            if (rels.contains(modelRel) || !isSafePath(modelRel)) {
+                continue;
+            }
+            if (knownBlockIds != null && knownBlockIds.contains(itemId)
+                && rels.contains(PFX_MODELS_BLOCK + path + SFX_JSON)) {
+                continue;
+            }
+            if (!rels.contains(PFX_TEX_ITEM + path + SFX_PNG)) {
+                continue;
+            }
+            String fullKey = PFX_ASSETS + ns + "/" + modelRel;
+            if (fullKey.length() > MAX_PATH_BYTES) {
+                continue;
+            }
+            if (out == null) {
+                out = new HashMap<String, byte[]>(Math.max(16, Math.min(knownItemIds.size() * 2, 65536)));
+            }
+            if (out.putIfAbsent(fullKey, buildSingleTextureModelJson(
+                "minecraft:item/generated", "layer0", ns + ":" + PFX_SPRITE_ITEM + path)) == null) {
+                rels.add(modelRel);
+                clientNs.add(ns);
+            }
+        }
+        return out;
+    }
+
     private static Map<String, byte[]> synthesizeBlockBaseClientAssets(
         List<McntDefs.BlockDef> baseBlocks,
         Map<String, TreeSet<String>> clientMap,
-        TreeSet<String> clientNs
+        TreeSet<String> clientNs,
+        Map<String, byte[]> out
     ) {
-        Map<String, byte[]> out = null;
         for (McntDefs.BlockDef bd : baseBlocks) {
             int colon = bd.id().indexOf(':');
             if (colon <= 0 || colon >= bd.id().length() - 1) {
@@ -7867,6 +8120,26 @@ public final class VirtualPackV2 {
             }
         }
         return out;
+    }
+
+    private static McntExtDir.BlockModelDef[] extractContentBlockModels(
+        byte[] mcnt,
+        Supplier<String> source
+    ) {
+        if (mcnt == null || mcnt.length < McntDefs.MCNT_HEADER_AND_DIR_BYTES) {
+            return null;
+        }
+        if (Xxh64.le32(mcnt, 0) != McntDefs.MCNT_MAGIC
+            || (Xxh64.le32(mcnt, 8) & McntExtDir.MCNT_FLAG_EXT_DIR) == 0) {
+            return null;
+        }
+        try {
+            McntExtDir.BlockModelDef[] defs = McntExtDir.parse(mcnt).blockModels();
+            return defs.length == 0 ? null : defs;
+        } catch (IllegalArgumentException e) {
+            warnMalformedMcnt("block models", source, e.getMessage());
+            return null;
+        }
     }
 
     private static Set<String> extractContentItemIds(byte[] mcnt, Supplier<String> source) {
@@ -18901,6 +19174,7 @@ public final class VirtualPackV2 {
         final Set<String> contentEntityIds;
         final Set<String> contentParticleIds;
         Set<String> contentTriggerIds;
+        McntExtDir.BlockModelDef[] contentBlockModels;
         final McntDefs.EnchantmentDef[] contentEnchantments;
         final McntDefs.BlockDef[] contentBlockBases;
         final Map<String, McntDefs.BlockDef> contentBlockDefs;
@@ -18934,6 +19208,11 @@ public final class VirtualPackV2 {
 
         Slot withTriggers(Set<String> triggers) {
             this.contentTriggerIds = triggers;
+            return this;
+        }
+
+        Slot withBlockModels(McntExtDir.BlockModelDef[] models) {
+            this.contentBlockModels = models;
             return this;
         }
 

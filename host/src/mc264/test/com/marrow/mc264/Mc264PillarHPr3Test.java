@@ -2336,7 +2336,7 @@ public final class Mc264PillarHPr3Test {
                     ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
                     ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
                     ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
-                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects()));
+                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels()));
 
                 var flowerPropDef = new McntDefs.StatePropDef(0, "lb_test:flower", "flower", Xxh64.hash("lb_test:flower"),
                     McntDefs.PROP_INT, 5, 26, 0, 0, List.of());

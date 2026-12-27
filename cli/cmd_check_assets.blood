@@ -166,6 +166,12 @@ priv struct CarSoundEntry {
     pub is_event: bool
 }
 
+priv struct CarBlockModel {
+    pub block_id: str
+    pub parent: str
+    pub textures: str
+}
+
 priv struct CarBuilderInfo {
     pub scanned: bool
     pub fn_name: str
@@ -194,6 +200,10 @@ priv struct CarCtx {
     pub item_def_referenced_models: Map<str, bool>
     pub used_as_parent: Map<str, bool>
     pub mcnt_blocks: Map<str, bool>
+    pub mcnt_base_blocks: Map<str, bool>
+    pub mcnt_block_models: Vec<CarBlockModel>
+    pub mcnt_block_model_seen: Map<str, bool>
+    pub synth_models: Map<str, bool>
     pub mcnt_items: Map<str, bool>
     pub mcnt_all: Map<str, bool>
     pub mcnt_enchantments: Map<str, bool>
@@ -227,6 +237,10 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         item_def_referenced_models: Map.new<str, bool>()
         used_as_parent: Map.new<str, bool>()
         mcnt_blocks: Map.new<str, bool>()
+        mcnt_base_blocks: Map.new<str, bool>()
+        mcnt_block_models: Vec.new<CarBlockModel>()
+        mcnt_block_model_seen: Map.new<str, bool>()
+        synth_models: Map.new<str, bool>()
         mcnt_items: Map.new<str, bool>()
         mcnt_all: Map.new<str, bool>()
         mcnt_enchantments: Map.new<str, bool>()
@@ -587,9 +601,36 @@ priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
     ctx.has_mcnt = true
     let i: u32 = 0u32
     let n_blk: u32 = content.ContentPackView.count(view, content.TBL_BLOCK)
+    let has_bases: bool = view.block_base_count() > 0u32
+    let has_mbmd: bool = view.block_models_count() > 0u32
     while i < n_blk {
         if content.block_at(mcnt_bytes, i) is .Some(d) {
             fuse_insert_mcnt_name(view, mcnt_bytes, d.name_off, d.name_len, mut ctx.mcnt_blocks)
+            if has_bases || has_mbmd {
+                let nb: [u8] = view.read_str(mcnt_bytes, d.name_off, d.name_len)
+                if nb.len() > 0u64 {
+                    let bid: str = std.text.from_utf8_lossy(nb)
+                    if has_bases && (view.block_base(mcnt_bytes, i) is .Some(be)) && be.kind != content.BLOCK_BASE_NONE {
+                        ctx.mcnt_base_blocks.insert(bid.clone(), true)
+                    }
+                    if has_mbmd && !ctx.mcnt_block_model_seen.contains(bid) {
+                        if view.block_model_for(mcnt_bytes, d.id_hash) is .Some(bm) {
+                            let ps: str = std.text.from_utf8_lossy(view.read_str(mcnt_bytes, bm.parent_off, bm.parent_len))
+                            let ts: str = if bm.textures_len == 0u32 {
+                                ""
+                            } else {
+                                std.text.from_utf8_lossy(view.read_str(mcnt_bytes, bm.textures_off, bm.textures_len))
+                            }
+                            ctx.mcnt_block_model_seen.insert(bid.clone(), true)
+                            ctx.mcnt_block_models.push(CarBlockModel {
+                                block_id: bid
+                                parent: move ps
+                                textures: move ts
+                            })
+                        }
+                    }
+                }
+            }
         }
         i += 1u32
     }
@@ -844,7 +885,7 @@ priv fn car_check_model_ref(
         if is_root { ctx.root_models.insert(id.clone(), true) }
         if from_item_def { ctx.item_def_referenced_models.insert(id.clone(), true) }
         if is_parent { ctx.used_as_parent.insert(id.clone(), true) }
-        if !ctx.vfs_files.contains(vfs_path) {
+        if !ctx.vfs_files.contains(vfs_path) && !ctx.synth_models.contains(vfs_path) {
             let kind_label: str = if is_parent { "parent model" } else { "model" }
             car_report_missing_file(
                 mut ctx,
@@ -3060,6 +3101,117 @@ priv fn car_check_en_us_lang(
 }
 
 // ---------------------------------------------------------------------------
+/// Seeds `ctx.synth_models` and marks backing textures/models referenced for host-synthesized
+/// `MBMD` block models, `cube_all` block models, single-variant blockstates, and `item/generated`
+/// item models (mirroring `VirtualPackV2`, #1542). Also validates active `MBMD` parent templates
+/// and non-`#ref` texture targets so missing own-namespace templates or textures still fail.
+priv fn car_seed_and_check_synthesized_models(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+) needs { std.sys.Fs } {
+    if !ctx.has_mcnt {
+        return
+    }
+    // 1. Register active MBMD synthesized block models first (explicit models/block/<p>.json wins).
+    let bm_n: u64 = ctx.mcnt_block_models.len()
+    let bmi: u64 = 0u64
+    while bmi < bm_n {
+        let bid: str = ctx.mcnt_block_models[bmi].block_id.clone()
+        if car_parse_res_loc(bid, "minecraft") is .Some((ns, path)) {
+            if ns != "minecraft" {
+                let bmp: str = "assets/${ns}/models/block/${path}.json"
+                if !ctx.vfs_files.contains(bmp) {
+                    ctx.synth_models.insert(move bmp, true)
+                }
+            }
+        }
+        bmi += 1u64
+    }
+    // 2. Simple cube_all block models and single-variant blockstates for non-base blocks.
+    let mb_copy: Vec<str> = Vec.new<str>()
+    let mb_view: [str] = ctx.mcnt_blocks.keys_view()
+    let mbi: u64 = 0u64
+    while mbi < mb_view.len() {
+        mb_copy.push(mb_view[mbi].clone())
+        mbi += 1u64
+    }
+    mbi = 0u64
+    while mbi < mb_copy.len() {
+        let id: str = mb_copy[mbi].clone()
+        if !ctx.mcnt_base_blocks.contains(id) {
+            if car_parse_res_loc(id, "minecraft") is .Some((ns, path)) {
+                if ns != "minecraft" {
+                    let bmp: str = "assets/${ns}/models/block/${path}.json"
+                    let btp: str = "assets/${ns}/textures/block/${path}.png"
+                    let bsp: str = "assets/${ns}/blockstates/${path}.json"
+                    if !ctx.vfs_files.contains(bmp) && !ctx.synth_models.contains(bmp) && ctx.vfs_files.contains(btp) {
+                        ctx.synth_models.insert(bmp.clone(), true)
+                        ctx.referenced.insert(move btp, true)
+                    }
+                    if !ctx.vfs_files.contains(bsp) && ctx.vfs_files.contains(bmp) {
+                        ctx.referenced.insert(move bmp, true)
+                        ctx.root_models.insert("${ns}:block/${path}", true)
+                    }
+                }
+            }
+        }
+        mbi += 1u64
+    }
+    // 3. Simple item/generated models for registered items with textures/item/<p>.png
+    //    (excluding block-items that already have a block model or BlockBase).
+    let mi_copy: Vec<str> = Vec.new<str>()
+    let mi_view: [str] = ctx.mcnt_items.keys_view()
+    let mii: u64 = 0u64
+    while mii < mi_view.len() {
+        mi_copy.push(mi_view[mii].clone())
+        mii += 1u64
+    }
+    mii = 0u64
+    while mii < mi_copy.len() {
+        let id: str = mi_copy[mii].clone()
+        if car_parse_res_loc(id, "minecraft") is .Some((ns, path)) {
+            if ns != "minecraft" {
+                let imp: str = "assets/${ns}/models/item/${path}.json"
+                let itp: str = "assets/${ns}/textures/item/${path}.png"
+                let bmp: str = "assets/${ns}/models/block/${path}.json"
+                let blk_covered: bool = ctx.mcnt_base_blocks.contains(id)
+                    || (ctx.mcnt_blocks.contains(id) && (ctx.vfs_files.contains(bmp) || ctx.synth_models.contains(bmp)))
+                if !ctx.vfs_files.contains(imp) && !blk_covered && ctx.vfs_files.contains(itp) {
+                    ctx.synth_models.insert(move imp, true)
+                    ctx.referenced.insert(move itp, true)
+                }
+            }
+        }
+        mii += 1u64
+    }
+    // 4. Validate active MBMD parent templates and concrete texture references.
+    bmi = 0u64
+    while bmi < bm_n {
+        let bid: str = ctx.mcnt_block_models[bmi].block_id.clone()
+        let parent: str = ctx.mcnt_block_models[bmi].parent.clone()
+        let tex_spec: str = ctx.mcnt_block_models[bmi].textures.clone()
+        if car_parse_res_loc(bid, "minecraft") is .Some((ns, path)) {
+            if ns != "minecraft" {
+                let bmp: str = "assets/${ns}/models/block/${path}.json"
+                if !ctx.vfs_files.contains(bmp) {
+                    let src: str = "content.mcnt (MBMD ${bid})"
+                    car_check_model_ref(mut ctx, mut report, src, parent, "missing_parent", false, false, true)
+                    let pairs: Vec<(str, str)> = content.parse_block_model_textures(tex_spec)
+                    let pi: u64 = 0u64
+                    while pi < pairs.len() {
+                        let (_k, v) = pairs[pi]
+                        if !v.starts_with("#") {
+                            car_check_texture_ref(mut ctx, mut report, src, v, true)
+                        }
+                        pi += 1u64
+                    }
+                }
+            }
+        }
+        bmi += 1u64
+    }
+}
+
 // Unreferenced file collection (reported in `--json` as `asset_refs.unreferenced`)
 // ---------------------------------------------------------------------------
 
@@ -3299,6 +3451,9 @@ pub fn check_mod_dir_asset_refs(
 
     // 0. Atlases -> generated sprite names (and backing texture checks).
     car_ingest_atlases(mut ctx, mut report, atlas_paths)
+
+    // 0b. Host-synthesized MBMD / cube_all / single-variant blockstate / item/generated models (#1542).
+    car_seed_and_check_synthesized_models(mut ctx, mut report)
 
     // 1. Blockstates -> models.
     let bi: u64 = 0u64

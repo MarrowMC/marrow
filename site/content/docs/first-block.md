@@ -154,6 +154,25 @@ For standing and wall torches (with `state_bits: 0u16`), pair `BlockBase.torch()
 - **Particles:** Pass any vanilla or mod-registered `SimpleParticleType` ID (such as `"minecraft:flame"`, `"minecraft:soul_fire_flame"`, `"minecraft:copper_fire_flame"`, or `"mymod:aqua_flame"`), resolved lazily after registration. Pass `""` to spawn neither flame nor smoke. Missing or non-simple particle types warn once and emit nothing.
 - **Waterlogging and tags:** Set `waterloggable: true` to implement `SimpleWaterloggedBlock` with the `waterlogged` property (default `false`); while waterlogged, smoke is suppressed and `particle` still spawns. Standing torches join `#minecraft:wall_post_override`. Only non-waterloggable torches join `#minecraft:washed_away_by_fluids`.
 
+
+### Automatic block states, models, and `set_block_model` {#auto-models}
+
+On Minecraft `26.4.1`, the host fills in simple client JSON files that your mod does not ship (explicit files in `assets/<ns>/` always win, and `marrow check` follows the same rules):
+
+- **Plain cube block:** A registered block (with no `BlockBase`) that has `assets/<ns>/textures/block/<path>.png` and no `models/block/<path>.json` (and no `set_block_model` entry) gets `{"parent":"minecraft:block/cube_all","textures":{"all":"<ns>:block/<path>"}}`.
+- **Single-variant block state:** A registered block (with no `BlockBase`) with no `blockstates/<path>.json` gets `{"variants":{"":{"model":"<ns>:block/<path>"}}}` whenever `models/block/<path>.json` exists or was synthesized (the `""` variant matches every state of the block in `26.4.1`).
+- **Flat item:** A registered item with `assets/<ns>/textures/item/<path>.png` and no `models/item/<path>.json` (and not a block-item that already gets `models/block/<path>.json` or a `BlockBase`) gets `{"parent":"minecraft:item/generated","textures":{"layer0":"<ns>:item/<path>"}}`, and then `items/<path>.json` is synthesized as usual.
+
+For families of blocks that share a template model (such as tiered or compressed blocks), call `set_block_model` after adding the block (stored in the optional `MEXT`/`MBMD` v1 sub-table, up to `32768` blocks per pack and `16` unique `[a-z0-9_.-]{1,64}` texture keys per block; values are strict lowercase `ns:path` IDs or `#ref` variable names; calling it again for the same block replaces the prior entry, and an explicit `models/block/<path>.json` always wins):
+
+```blood
+assert pack.set_block_model(
+    "compressed", "stone_3",
+    "compressed:block/tier_3",
+    [("all", "minecraft:block/stone")],
+)
+```
+
 :::details Show manifest, package.blood, model, blockstate & lang JSON
 ```text title="ember/marrow.blood, package.blood & assets/ember/ JSON files"
 // ember/marrow.blood

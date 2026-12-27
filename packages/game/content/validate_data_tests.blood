@@ -171,7 +171,7 @@ priv fn vdt_zero_alloc_probe() -> u64 {
     if !is_strict_resource_id("alchemy:Bad") { acc += 1u64 }
     if is_safe_mcnt_text("itemGroup.alchemy.main", 256u64) { acc += 1u64 }
     if !is_safe_mcnt_text("bad\nline", 256u64) { acc += 1u64 }
-    if is_known_mext_tag(GAME_EVENT_MAGIC) && is_known_mext_tag(VANILLA_BLOCK_LIGHT_MAGIC) && is_known_mext_tag(BLOCK_OPEN_SOUNDS_MAGIC) && is_known_mext_tag(BLOCK_CLONE_ITEMS_MAGIC) && is_known_mext_tag(BEACON_EFFECTS_MAGIC) && !is_known_mext_tag(0x4C495645u32) { acc += 1u64 }
+    if is_known_mext_tag(GAME_EVENT_MAGIC) && is_known_mext_tag(VANILLA_BLOCK_LIGHT_MAGIC) && is_known_mext_tag(BLOCK_OPEN_SOUNDS_MAGIC) && is_known_mext_tag(BLOCK_CLONE_ITEMS_MAGIC) && is_known_mext_tag(BEACON_EFFECTS_MAGIC) && is_known_mext_tag(BLOCK_MODELS_MAGIC) && !is_known_mext_tag(0x4C495645u32) { acc += 1u64 }
     if is_allowed_vanilla_creative_tab_path("tools_and_utilities") && !is_allowed_vanilla_creative_tab_path("op_blocks") { acc += 1u64 }
     acc
 }
@@ -1309,4 +1309,33 @@ test "validate_data_only_mcnt_mbef_beacon_effects" {
         assert validate_data_only_mcnt_with_deps(rb.view_of(), owned, deps, true, true) is .Err { .. }
         bi += 1u64
     }
+}
+
+test "validate_data_only_mcnt_mbmd_block_models" {
+    let blk: BlockDef = vdt_block()
+    blk.state_bits = 0u16
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_block("comp", "stone_3", blk)
+    assert b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("all", "minecraft:block/stone"), ("particle", "#all")])
+    let .Ok { value: raw } = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    let .Ok { value: canon } = validate_data_only_mcnt(raw.view_of(), ["comp"], true, true) else { assert false; return }
+    assert std.bytes.eq(canon.view_of(), raw.view_of())
+    let .Ok { value: sum } = summarize_mcnt(canon.view_of()) else { assert false; return }
+    let found: bool = false
+    let si: u64 = 0u64
+    while si < sum.extensions.len() {
+        if sum.extensions[si].fourcc == "MBMD" {
+            assert sum.extensions[si].name == "block_models" && sum.extensions[si].count == 1u64
+            found = true
+        }
+        si += 1u64
+    }
+    assert found
+
+    // Tampered block_hash not in TBL_BLOCK is rejected by validate_data_only_mcnt.
+    let .Ok { value: v } = ContentPackView.open(raw.view_of()) else { assert false; return }
+    let bad: Vec<u8> = raw.clone()
+    wire.put_u64_le(mut bad, v.block_models.off, id_hash("comp", "not_in_tbl"))
+    mitd_rehash(mut bad)
+    assert validate_data_only_mcnt(bad.view_of(), ["comp"], true, false) is .Err { .. }
 }

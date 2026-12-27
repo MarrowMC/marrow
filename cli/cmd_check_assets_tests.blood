@@ -726,3 +726,89 @@ test "cli_check_assets_unused_templates_and_atlas_sprites" {
         assert r8.warning_count == 0u64
     }
 }
+
+test "cli_check_assets_synthesized_models_and_mbmd" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-car-1542") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer { fs_remove_tree_quiet(root) }
+
+        let ok_dir: str = pjoin(root, "ok_mod")
+        car_test_write_mod_shell(ok_dir, "comp", "namespace comp\n")
+        assert fs_write_text(pjoin(ok_dir, "assets/comp/textures/block/crate.png"), "PNG")
+        assert fs_write_text(pjoin(ok_dir, "assets/comp/textures/block/overlay.png"), "PNG")
+        assert fs_write_text(pjoin(ok_dir, "assets/comp/textures/item/gem.png"), "PNG")
+        // Template with unresolved #base/#overlay is referenced as parent by MBMD (must not error or be unreferenced).
+        assert fs_write_text(
+            pjoin(ok_dir, "assets/comp/models/block/tier_3.json"),
+            "{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\"#base\",\"particle\":\"#overlay\"}}",
+        )
+        // Explicit items/gem.json referencing the host-synthesized comp:item/gem model.
+        assert fs_write_text(
+            pjoin(ok_dir, "assets/comp/items/gem.json"),
+            "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:item/gem\"}}",
+        )
+        assert fs_write_text(
+            pjoin(ok_dir, "assets/comp/lang/en_us.json"),
+            "{\"block.comp.crate\":\"Crate\",\"block.comp.stone_3\":\"Stone 3\",\"item.comp.gem\":\"Gem\"}",
+        )
+        let blk: content.BlockDef = content.BlockDef {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+            hardness: 1.0f32, blast_res: 1.0f32,
+            light_level: 0u8, min_tool_tier: 0u8,
+            tool_kind_mask: 0u16, render_layer: content.RENDER_SOLID,
+            flags: content.BLK_OPAQUE, state_bits: 0u16,
+            model_id: 0u32, loot_table_id: 0u32, map_color: 0u32,
+        }
+        let itm: content.ItemDef = content.ItemDef {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+            max_stack: 64u16, durability: 0u32, rarity: 0u8,
+            category: content.ITEM_PLAIN, attack_dmg: 0.0f32, attack_speed: 0.0f32,
+            mining_speed: 0.0f32, harvest_tier: 0u8, enchantability: 0u16,
+            armor_slot: content.ARMOR_NONE, armor_pts: 0.0f32, toughness: 0.0f32,
+            knockback_res: 0.0f32, energy_cap: 0u64, nutrition: 0u16,
+            saturation: 0.0f32, flags: 0u32, block_id: 0u32, model_id: 0u32,
+            tab_id: content.CREATIVE_TAB_UNASSIGNED,
+        }
+        let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        b.add_block("comp", "crate", blk)
+        b.add_block("comp", "stone_3", blk)
+        b.add_item("comp", "gem", itm)
+        assert b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("base", "minecraft:block/stone"), ("overlay", "comp:block/overlay")])
+        let raw: Vec<u8> = content.ContentPackBuilder.finish(move b)
+        assert fs_write_bytes(pjoin(ok_dir, "content.mcnt"), raw.view_of())
+
+        let rep_ok: AssetRefReport = car_test_run(ok_dir)
+        assert rep_ok.error_count == 0u64
+        assert rep_ok.unreferenced.len() == 0u64
+
+        // Missing MBMD own-namespace parent template and missing own-namespace texture are errors.
+        let bad_dir: str = pjoin(root, "bad_mod")
+        car_test_write_mod_shell(bad_dir, "comp", "namespace comp\n")
+        assert fs_write_text(pjoin(bad_dir, "assets/comp/lang/en_us.json"), "{\"block.comp.broken\":\"Broken\"}")
+        let bb: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        bb.add_block("comp", "broken", blk)
+        assert bb.set_block_model("comp", "broken", "comp:block/no_such_tpl", [("all", "comp:block/no_such_tex")])
+        let raw_bad: Vec<u8> = content.ContentPackBuilder.finish(move bb)
+        assert fs_write_bytes(pjoin(bad_dir, "content.mcnt"), raw_bad.view_of())
+        let rep_bad: AssetRefReport = car_test_run(bad_dir)
+        assert car_test_has_item(rep_bad, true, "missing_parent", "comp:block/no_such_tpl")
+        assert car_test_has_item(rep_bad, true, "missing_texture", "comp:block/no_such_tex")
+    }
+}

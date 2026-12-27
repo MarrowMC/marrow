@@ -206,6 +206,16 @@ public final class McntExtDir {
     public static final int BEACON_EFFECTS_MAX_ID_BYTES = 256;
     public static final int BEACON_EFFECT_MIN_LEVEL = 1;
     public static final int BEACON_EFFECT_MAX_LEVEL = 4;
+
+    /** Little-endian {@code "MBMD"} magic word ({@code 0x444D424D}) for declarative block-model templates. */
+    public static final int MBMD_MAGIC = 0x444D_424D;
+    public static final int MBMD_VERSION = 1;
+    public static final int STRIDE_BLOCK_MODEL = 24;
+    public static final int BLOCK_MODELS_MAX_COUNT = 32_768;
+    public static final int BLOCK_MODELS_MAX_TEXTURES = 16;
+    public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
+    public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
+    public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
     public static final int STRIDE_BLOCK_TINT = 16;
     public static final int BLOCK_TINT_MAX_COUNT = 8192;
     public static final int BLOCK_TINT_NONE = 0;
@@ -638,6 +648,22 @@ public final class McntExtDir {
         }
     }
 
+    /** One {@code (key, value)} texture-slot binding in a {@link BlockModelDef}. */
+    public record BlockModelTexture(String key, String value) {
+        public BlockModelTexture {
+            key = key == null ? "" : key;
+            value = value == null ? "" : value;
+        }
+    }
+
+    /** Decoded 24-byte {@code MBMD} declarative block-model template entry. */
+    public record BlockModelDef(long blockHash, String parent, java.util.List<BlockModelTexture> textures) {
+        public BlockModelDef {
+            parent = parent == null ? "" : parent;
+            textures = textures == null ? java.util.List.of() : java.util.List.copyOf(textures);
+        }
+    }
+
     /** Parsed {@code MEXT} payload bundle (empty when {@link #MCNT_FLAG_EXT_DIR} is clear). */
     public record Parsed(
         Map<Integer, DirEntry> entries,
@@ -661,7 +687,8 @@ public final class McntExtDir {
         VanillaBlockLightDef[] vanillaBlockLights,
         BlockOpenSoundsDef[] blockOpenSounds,
         BlockCloneItemDef[] blockCloneItems,
-        BeaconEffectDef[] beaconEffects
+        BeaconEffectDef[] beaconEffects,
+        BlockModelDef[] blockModels
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -671,7 +698,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0]);
     }
 
     private record Range(long start, long end) {}
@@ -857,10 +884,14 @@ public final class McntExtDir {
         BeaconEffectDef[] beaconEffects = mbef != null
             ? parseBeaconEffects(mcnt, mbef, (int) poolOff, (int) poolLen)
             : new BeaconEffectDef[0];
+        DirEntry mbmd = entries.get(Integer.valueOf(MBMD_MAGIC));
+        BlockModelDef[] blockModels = mbmd != null
+            ? parseBlockModels(mcnt, mbmd, (int) poolOff, (int) poolLen)
+            : new BlockModelDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -869,7 +900,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -1686,6 +1717,140 @@ public final class McntExtDir {
                 }
             }
             out[i] = new BlockOpenSoundsDef(h, open, close);
+            prevHash = h;
+        }
+        return out;
+    }
+
+    /** Returns {@code true} when {@code s} is a valid {@code MBMD} texture-slot key ({@code [a-z0-9_.-]{1,64}}). */
+    public static boolean isValidBlockModelTextureKey(String s) {
+        if (s == null || s.isEmpty() || s.length() > BLOCK_MODELS_MAX_KEY_BYTES) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '_' || c == '.' || c == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Returns {@code true} when {@code s} is a valid {@code MBMD} texture value: a strict lowercase
+     * {@code ns:path} identifier ({@code 3..=256} bytes) or a {@code #ref} variable reference
+     * ({@code #} followed by {@code [a-z0-9_.-]{1,64}}).
+     */
+    public static boolean isValidBlockModelTextureValue(String s) {
+        if (s == null || s.isEmpty()) {
+            return false;
+        }
+        if (s.charAt(0) == '#') {
+            return isValidBlockModelTextureKey(s.substring(1));
+        }
+        return isValidBlockOpenSoundId(s);
+    }
+
+    /** Parses and validates a comma-separated {@code key=value} {@code MBMD} texture spec. */
+    public static java.util.List<BlockModelTexture> parseBlockModelTextures(String spec) {
+        if (spec == null || spec.isEmpty()) {
+            return java.util.List.of();
+        }
+        if (spec.length() > BLOCK_MODELS_MAX_TEXTURES_BYTES) {
+            throw new IllegalArgumentException("MBMD textures spec exceeds " + BLOCK_MODELS_MAX_TEXTURES_BYTES + " bytes");
+        }
+        java.util.ArrayList<BlockModelTexture> out = new java.util.ArrayList<>();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        int n = spec.length();
+        int pos = 0;
+        while (pos <= n) {
+            if (out.size() >= BLOCK_MODELS_MAX_TEXTURES) {
+                throw new IllegalArgumentException("MBMD textures exceeds " + BLOCK_MODELS_MAX_TEXTURES + " pairs");
+            }
+            int comma = spec.indexOf(',', pos);
+            int end = comma < 0 ? n : comma;
+            if (end == pos) {
+                throw new IllegalArgumentException("MBMD empty texture entry");
+            }
+            int eq = spec.indexOf('=', pos);
+            if (eq <= pos || eq + 1 >= end) {
+                throw new IllegalArgumentException("MBMD malformed texture key=value entry");
+            }
+            String k = spec.substring(pos, eq);
+            String v = spec.substring(eq + 1, end);
+            if (!isValidBlockModelTextureKey(k)) {
+                throw new IllegalArgumentException("MBMD invalid texture key: " + k);
+            }
+            if (!isValidBlockModelTextureValue(v)) {
+                throw new IllegalArgumentException("MBMD invalid texture value for '" + k + "': " + v);
+            }
+            if (!seen.add(k)) {
+                throw new IllegalArgumentException("MBMD duplicate texture key: " + k);
+            }
+            out.add(new BlockModelTexture(k, v));
+            if (comma < 0) {
+                break;
+            }
+            pos = end + 1;
+        }
+        return java.util.List.copyOf(out);
+    }
+
+    private static BlockModelDef[] parseBlockModels(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MBMD_VERSION) {
+            throw new IllegalArgumentException("unsupported MBMD version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MBMD_MAGIC, STRIDE_BLOCK_MODEL, MBMD_VERSION, BLOCK_MODELS_MAX_COUNT, "MBMD");
+        BlockModelDef[] out = new BlockModelDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        // Cache decoded texture lists keyed by (off, len) so shared specs (e.g. tiered blocks) are parsed once.
+        java.util.HashMap<Long, java.util.List<BlockModelTexture>> texCache =
+            cnt >= 64 ? new java.util.HashMap<>() : null;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_BLOCK_MODEL;
+            long h = le64(mcnt, at);
+            if (h == 0L) {
+                throw new IllegalArgumentException("MBMD zero block_hash at " + i);
+            }
+            if (i > 0 && Long.compareUnsigned(h, prevHash) <= 0) {
+                throw new IllegalArgumentException("MBMD block_hash unsorted or duplicate at " + i);
+            }
+            int pOff = Xxh64.le32(mcnt, at + 8);
+            int pLen = Xxh64.le32(mcnt, at + 12);
+            int tOff = Xxh64.le32(mcnt, at + 16);
+            int tLen = Xxh64.le32(mcnt, at + 20);
+            if (pLen < 3 || pLen > BLOCK_MODELS_MAX_ID_BYTES) {
+                throw new IllegalArgumentException("MBMD invalid parent length at " + i + ": " + pLen);
+            }
+            String parent = readUtf8(mcnt, poolOff, poolLen, pOff, pLen);
+            if (!isValidBlockOpenSoundId(parent)) {
+                throw new IllegalArgumentException("MBMD invalid parent identifier at " + i + ": " + parent);
+            }
+            java.util.List<BlockModelTexture> textures;
+            if (tLen == 0) {
+                if (tOff != 0) {
+                    throw new IllegalArgumentException("MBMD non-zero offset for empty textures at " + i);
+                }
+                textures = java.util.List.of();
+            } else {
+                if (tLen < 0 || tLen > BLOCK_MODELS_MAX_TEXTURES_BYTES) {
+                    throw new IllegalArgumentException("MBMD invalid textures length at " + i + ": " + tLen);
+                }
+                Long spanKey = texCache != null ? Long.valueOf((((long) tOff) << 32) | (tLen & 0xFFFF_FFFFL)) : null;
+                textures = spanKey != null ? texCache.get(spanKey) : null;
+                if (textures == null) {
+                    String spec = readUtf8(mcnt, poolOff, poolLen, tOff, tLen);
+                    textures = parseBlockModelTextures(spec);
+                    if (texCache != null) {
+                        texCache.put(spanKey, textures);
+                    }
+                }
+            }
+            out[i] = new BlockModelDef(h, parent, textures);
             prevHash = h;
         }
         return out;

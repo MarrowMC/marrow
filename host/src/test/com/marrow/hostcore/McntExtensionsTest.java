@@ -71,6 +71,7 @@ public final class McntExtensionsTest {
         testMbsoBlockOpenSounds();
         testMbciBlockCloneItems();
         testMbefBeaconEffects();
+        testMbmdBlockModels();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3378,6 +3379,141 @@ public final class McntExtensionsTest {
                 }
                 rt.clearContentDefs();
                 check(rt.beaconEffectDefs().length == 0, "HCR clearContentDefs clears MBEF");
+            } finally {
+                rt.shutdown();
+                java.nio.file.Files.deleteIfExists(tmp);
+            }
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError(ioe);
+        }
+    }
+
+    private static byte[] buildMbmdMcnt(
+        long[] hashes,
+        String[] parents,
+        String[] texSpecs,
+        int dirVer,
+        int hdrVer,
+        int hdrStride,
+        boolean swapFirstTwo
+    ) {
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int n = hashes.length;
+        int[][] pSpans = new int[n][];
+        int[][] tSpans = new int[n][];
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            pSpans[i] = parents[i].isEmpty() ? new int[] { 0, 0 } : addStr(pool, parents[i]);
+            tSpans[i] = texSpecs[i].isEmpty() ? new int[] { 0, 0 } : addStr(pool, texSpecs[i]);
+            order[i] = Integer.valueOf(i);
+        }
+        Arrays.sort(order, (a, b) -> Long.compareUnsigned(hashes[a.intValue()], hashes[b.intValue()]));
+        if (swapFirstTwo && n >= 2) {
+            Integer tmp = order[0];
+            order[0] = order[1];
+            order[1] = tmp;
+        }
+        byte[] poolBytes = pool.toByteArray();
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbmdOff = align8(poolOff + poolBytes.length);
+        int mbmdLen = 16 + n * McntExtDir.STRIDE_BLOCK_MODEL;
+        int mextOff = align8(mbmdOff + mbmdLen);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolBytes.length);
+        System.arraycopy(poolBytes, 0, raw, poolOff, poolBytes.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+
+        bb.putInt(mbmdOff, McntExtDir.MBMD_MAGIC);
+        bb.putInt(mbmdOff + 4, n);
+        bb.putInt(mbmdOff + 8, hdrStride);
+        bb.putInt(mbmdOff + 12, hdrVer);
+        for (int i = 0; i < n; i++) {
+            int src = order[i].intValue();
+            int at = mbmdOff + 16 + i * McntExtDir.STRIDE_BLOCK_MODEL;
+            bb.putLong(at, hashes[src]);
+            bb.putInt(at + 8, pSpans[src][0]);
+            bb.putInt(at + 12, pSpans[src][1]);
+            bb.putInt(at + 16, tSpans[src][0]);
+            bb.putInt(at + 20, tSpans[src][1]);
+        }
+
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MBMD_MAGIC);
+        bb.putInt(mextOff + 20, mbmdOff);
+        bb.putInt(mextOff + 24, mbmdLen);
+        bb.putShort(mextOff + 28, (short) dirVer);
+        bb.putShort(mextOff + 30, (short) 0);
+        return raw;
+    }
+
+    private static void testMbmdBlockModels() {
+        int st = McntExtDir.STRIDE_BLOCK_MODEL;
+        check(McntExtDir.MBMD_MAGIC == 0x444D_424D && McntExtDir.MBMD_VERSION == 1 && st == 24
+            && McntExtDir.BLOCK_MODELS_MAX_COUNT == 32_768
+            && McntExtDir.BLOCK_MODELS_MAX_TEXTURES == 16
+            && McntExtDir.BLOCK_MODELS_MAX_KEY_BYTES == 64
+            && McntExtDir.BLOCK_MODELS_MAX_ID_BYTES == 256
+            && McntExtDir.BLOCK_MODELS_MAX_TEXTURES_BYTES == 5_152, "MBMD constants");
+        check(McntExtDir.isValidBlockModelTextureKey("all_0.a-b")
+            && !McntExtDir.isValidBlockModelTextureKey("")
+            && !McntExtDir.isValidBlockModelTextureKey("All")
+            && McntExtDir.isValidBlockModelTextureValue("#all")
+            && !McntExtDir.isValidBlockModelTextureValue("#")
+            && McntExtDir.isValidBlockModelTextureValue("minecraft:block/stone")
+            && !McntExtDir.isValidBlockModelTextureValue("a:../b"), "MBMD key/value validation");
+
+        long h1 = Xxh64.hash("comp:stone_3");
+        long h2 = Xxh64.hash("comp:plain");
+        byte[] ok = buildMbmdMcnt(
+            new long[] { h1, h2 },
+            new String[] { "comp:block/tier_3", "minecraft:block/stone" },
+            new String[] { "all=minecraft:block/stone,particle=#all", "" },
+            1, 1, st, false);
+        McntExtDir.Parsed p = McntExtDir.parse(ok);
+        check(p.blockModels().length == 2, "MBMD valid parse count == 2");
+
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { h1 }, new String[] { "comp:block/t" }, new String[] { "" }, 2, 1, st, false)), "MBMD bad dirVer");
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { h1 }, new String[] { "comp:block/t" }, new String[] { "" }, 1, 2, st, false)), "MBMD bad hdrVer");
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { h1 }, new String[] { "comp:block/t" }, new String[] { "" }, 1, 1, 16, false)), "MBMD bad stride");
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { 0L }, new String[] { "comp:block/t" }, new String[] { "" }, 1, 1, st, false)), "MBMD zero hash");
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { h1, h1 }, new String[] { "comp:block/t", "comp:block/t" }, new String[] { "", "" }, 1, 1, st, false)), "MBMD dup hash");
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { h1, h2 }, new String[] { "comp:block/t", "comp:block/t" }, new String[] { "", "" }, 1, 1, st, true)), "MBMD unsorted");
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { h1 }, new String[] { "comp:../t" }, new String[] { "" }, 1, 1, st, false)), "MBMD bad parent");
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { h1 }, new String[] { "comp:block/t" }, new String[] { "all=minecraft:block/stone,all=minecraft:block/dirt" }, 1, 1, st, false)), "MBMD dup key");
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { h1 }, new String[] { "comp:block/t" }, new String[] { "all=minecraft:block/stone," }, 1, 1, st, false)), "MBMD trailing comma");
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { h1 }, new String[] { "comp:block/t" }, new String[] { "Bad=minecraft:block/stone" }, 1, 1, st, false)), "MBMD bad key");
+        checkThrows(() -> McntExtDir.parse(buildMbmdMcnt(new long[] { h1 }, new String[] { "comp:block/t" }, new String[] { "all=a:../b" }, 1, 1, st, false)), "MBMD bad val");
+
+        // Non-zero offset with empty textures rejected.
+        byte[] emptyTex = buildMbmdMcnt(new long[] { h1 }, new String[] { "comp:block/t" }, new String[] { "" }, 1, 1, st, false);
+        int rec0 = McntExtDir.parse(emptyTex).entries().get(Integer.valueOf(McntExtDir.MBMD_MAGIC)).offset() + 16;
+        ByteBuffer.wrap(emptyTex).order(ByteOrder.LITTLE_ENDIAN).putInt(rec0 + 16, 1);
+        checkThrows(() -> McntExtDir.parse(emptyTex), "MBMD non-zero off for empty textures");
+
+        // HostCoreRuntime keep-first and clear.
+        try {
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-mbmd-test");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                new FfmNativeBackend(), tmp, HostAbi.MC_26_4_1, true, false, false);
+            try {
+                byte[] p2 = buildMbmdMcnt(new long[] { h1 }, new String[] { "comp:block/tier_9" }, new String[] { "" }, 1, 1, st, false);
+                rt.loadContentDefs(ok, 0, true);
+                rt.loadContentDefs(p2, 0, false);
+                check("comp:block/tier_3".equals(rt.blockModel(h1).parent()), "HCR MBMD keep-first");
+                check(rt.blockModel(h2).textures().isEmpty(), "HCR MBMD empty textures");
+                rt.clearContentDefs();
+                check(rt.blockModel(h1) == null, "HCR clearContentDefs clears MBMD");
             } finally {
                 rt.shutdown();
                 java.nio.file.Files.deleteIfExists(tmp);

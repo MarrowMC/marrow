@@ -238,6 +238,8 @@ pub struct ContentPackBuilder {
     priv block_open_sounds: Vec<BlockOpenSoundsEntry>
     priv block_clone_items: Vec<BlockCloneItemEntry>
     priv beacon_effects: Vec<BeaconEffectEntry>
+    priv block_models: Vec<BlockModelEntry>
+    priv block_models_map: Map<u64, u64>
 }
 
 /// Validated zero-allocation header and directory view over an `MCNT` v1 blob.
@@ -295,6 +297,7 @@ pub struct ContentPackView {
     priv block_open_sounds: TableSpan
     priv block_clone_items: TableSpan
     priv beacon_effects: TableSpan
+    priv block_models: TableSpan
 }
 
 // ---------------------------------------------------------------------------
@@ -538,6 +541,8 @@ pub fn ContentPackBuilder.new() -> ContentPackBuilder {
         block_open_sounds: Vec.new<BlockOpenSoundsEntry>()
         block_clone_items: Vec.new<BlockCloneItemEntry>()
         beacon_effects: Vec.new<BeaconEffectEntry>()
+        block_models: Vec.new<BlockModelEntry>()
+        block_models_map: Map.new<u64, u64>()
     }
 }
 
@@ -5243,6 +5248,7 @@ priv fn populate_view(raw: [u8], trailing: TrailingSpans) -> ContentPackView {
         block_open_sounds: trailing.mext.mbso
         block_clone_items: trailing.mext.mbci
         beacon_effects: trailing.mext.mbef
+        block_models: trailing.mext.mbmd
     }
 }
 

@@ -2141,3 +2141,100 @@ test "mext_mbef_beacon_effects_roundtrip_merge_and_validation" {
     let .Ok { value: r_ex } = ContentPackBuilder.finish_checked(move b_ex) else { assert false; return }
     assert merge_content_packs_keep_first([r_cap, r_ex]) is .Err(.InvalidInput { error: .TableOutOfBounds, .. })
 }
+
+@budget(max_heap_allocs: 0)
+priv fn mbmd_zero_alloc_probe(v: ContentPackView, raw: [u8], h_stone: u64) -> bool {
+    if v.block_models_count() != 2u32 { return false }
+    if v.block_model_at(raw, 2u32) is .Some(_) { return false }
+    if v.block_model_for(raw, 0u64) is .Some(_) { return false }
+    let .Some(d) = v.block_model_for(raw, h_stone) else { return false }
+    d.parent_len > 0u32 && d.textures_len > 0u32
+        && is_valid_block_model_texture_key("layer_0.a-b")
+        && !is_valid_block_model_texture_key("")
+        && !is_valid_block_model_texture_key("Bad")
+        && is_valid_block_model_texture_value("#all")
+        && !is_valid_block_model_texture_value("#")
+        && !is_valid_block_model_texture_value("#Bad")
+        && is_valid_block_model_texture_value("minecraft:block/stone")
+        && is_valid_block_model_textures_spec("all=minecraft:block/stone,particle=#all")
+        && !is_valid_block_model_textures_spec("all=minecraft:block/stone,all=minecraft:block/dirt")
+        && !is_valid_block_model_textures_spec("all=minecraft:block/stone,")
+}
+
+test "mext_mbmd_block_models_roundtrip_lww_merge_and_validation" {
+    assert BLOCK_MODELS_MAGIC == 0x444D_424Du32
+    assert BLOCK_MODELS_VERSION == 1u32
+    assert STRIDE_BLOCK_MODEL == 24u32
+    assert BLOCK_MODELS_MAX_COUNT == 32_768u64
+    assert BLOCK_MODELS_MAX_TEXTURES == 16u64
+    assert BLOCK_MODELS_MAX_KEY_BYTES == 64u64
+    assert BLOCK_MODELS_MAX_ID_BYTES == 256u64
+    assert BLOCK_MODELS_MAX_TEXTURES_BYTES == 5_152u64
+
+    let blk: BlockDef = vdt_block()
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    // Unknown block rejected.
+    assert !b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("all", "minecraft:block/stone")])
+    b.add_block("comp", "stone_3", blk)
+    b.add_block("comp", "plain_tpl", blk)
+
+    // Invalid parent / key / value / duplicate key / >16 pairs rejected.
+    assert !b.set_block_model("comp", "stone_3", "tier_3", [("all", "minecraft:block/stone")])
+    assert !b.set_block_model("comp", "stone_3", "comp:../evil", [("all", "minecraft:block/stone")])
+    assert !b.set_block_model("comp", "stone_3", "comp:block/Bad", [("all", "minecraft:block/stone")])
+    assert !b.set_block_model("comp", "stone_3", "comp:block/\"q\"", [("all", "minecraft:block/stone")])
+    assert !b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("", "minecraft:block/stone")])
+    assert !b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("All", "minecraft:block/stone")])
+    assert !b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("a=b", "minecraft:block/stone")])
+    assert !b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("all", "stone")])
+    assert !b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("all", "comp:../x")])
+    assert !b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("all", "#")])
+    assert !b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("all", "minecraft:block/stone"), ("all", "minecraft:block/dirt")])
+    let too_many: Vec<(str, str)> = Vec.new<(str, str)>()
+    let ti: u64 = 0u64
+    while ti < 17u64 {
+        too_many.push(("k${ti}", "minecraft:block/stone"))
+        ti += 1u64
+    }
+    assert !b.set_block_model("comp", "stone_3", "comp:block/tier_3", too_many.view_of())
+
+    // Valid + last-write-wins replacement + empty textures list.
+    assert b.set_block_model("comp", "stone_3", "comp:block/tier_1", [("all", "minecraft:block/dirt")])
+    assert b.set_block_model("comp", "stone_3", "comp:block/tier_3", [("all", "minecraft:block/stone"), ("particle", "#all")])
+    let empty_tex: Vec<(str, str)> = Vec.new<(str, str)>()
+    assert b.set_block_model("comp", "plain_tpl", "minecraft:block/stone", empty_tex.view_of())
+
+    let .Ok { value: r1 } = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    let .Ok { value: v1 } = ContentPackView.open(r1.view_of()) else { assert false; return }
+    let h_s: u64 = id_hash("comp", "stone_3")
+    let h_p: u64 = id_hash("comp", "plain_tpl")
+    assert mbmd_zero_alloc_probe(v1, r1.view_of(), h_s)
+    let .Some(ds) = v1.block_model_for(r1.view_of(), h_s) else { assert false; return }
+    assert std.bytes.eq(v1.read_str(r1.view_of(), ds.parent_off, ds.parent_len), "comp:block/tier_3")
+    let parsed: Vec<(str, str)> = parse_block_model_textures(v1.read_str(r1.view_of(), ds.textures_off, ds.textures_len))
+    assert parsed.len() == 2u64
+    let (k0, v0) = parsed[0u64]
+    let (k1, v1s) = parsed[1u64]
+    assert k0 == "all" && v0 == "minecraft:block/stone" && k1 == "particle" && v1s == "#all"
+    let .Some(dp) = v1.block_model_for(r1.view_of(), h_p) else { assert false; return }
+    assert dp.textures_off == 0u32 && dp.textures_len == 0u32
+
+    // Merge: disjoint succeeds; duplicate block fails strict and keeps-first on keep_first.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_block("comp", "dirt_1", blk)
+    assert b2.set_block_model("comp", "dirt_1", "comp:block/tier_1", [("all", "minecraft:block/dirt")])
+    let .Ok { value: r2 } = ContentPackBuilder.finish_checked(move b2) else { assert false; return }
+    let .Ok { value: rm } = merge_content_packs_strict([r1.clone(), r2]) else { assert false; return }
+    let .Ok { value: vm } = ContentPackView.open(rm.view_of()) else { assert false; return }
+    assert vm.block_models_count() == 3u32
+
+    let b_dup: ContentPackBuilder = ContentPackBuilder.new()
+    b_dup.add_block("comp", "stone_3", blk)
+    assert b_dup.set_block_model("comp", "stone_3", "comp:block/tier_8", [("all", "minecraft:block/cobblestone")])
+    let .Ok { value: r_dup } = ContentPackBuilder.finish_checked(move b_dup) else { assert false; return }
+    assert merge_content_packs_strict([r1.clone(), r_dup.clone()]) is .Err(.DuplicateId { .. })
+    let .Ok { value: r_kf } = merge_content_packs_keep_first([r1, r_dup]) else { assert false; return }
+    let .Ok { value: v_kf } = ContentPackView.open(r_kf.view_of()) else { assert false; return }
+    let .Some(dkf) = v_kf.block_model_for(r_kf.view_of(), h_s) else { assert false; return }
+    assert std.bytes.eq(v_kf.read_str(r_kf.view_of(), dkf.parent_off, dkf.parent_len), "comp:block/tier_3")
+}

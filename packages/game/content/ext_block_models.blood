@@ -1,0 +1,567 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MBMD` v1: declarative per-block model templates
+// (`ContentPackBuilder.set_block_model`) synthesized by `VirtualPackV2` when a mod does not ship
+// an explicit `assets/<ns>/models/block/<path>.json`.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MBMD" (0x444D424D)
+//   4..8   count    u32  0..=32768 (BLOCK_MODELS_MAX_COUNT)
+//   8..12  stride   u32  24 (STRIDE_BLOCK_MODEL)
+//   12..16 version  u32  1 (BLOCK_MODELS_VERSION)
+//
+// Record layout (24 B, LE, sorted strictly ascending by unsigned `block_hash`):
+//   0..8   block_hash    u64  xxh64("ns:path", 0), non-zero, must match a block in `TBL_BLOCK`
+//   8..12  parent_off    u32  UTF-8 string-pool offset for strict lowercase `ns:path` parent model ID
+//   12..16 parent_len    u32  byte length of parent model ID (3..=256)
+//   16..20 textures_off  u32  UTF-8 string-pool offset for comma-separated `key=value` pairs (0 when len == 0)
+//   20..24 textures_len  u32  byte length of `textures` spec (0..=5152; at most 16 unique keys)
+//
+// Each `key` matches `[a-z0-9_.-]{1,64}`. Each `value` is either a strict lowercase `ns:path`
+// resource ID (3..=256 B) or a `#ref` texture-variable reference (`#` + `[a-z0-9_.-]{1,64}`).
+// Neither `key` nor `value` can contain `,`, `=`, whitespace, quotes, or control bytes, so
+// comma-separated `key=value` is unambiguous and deduplicates cleanly in the `MCNT` string pool.
+
+/// Declarative block-model template stored in `MEXT`/`MBMD` v1 (`24` bytes).
+@derive(Copy, Eq)
+pub struct BlockModelDef {
+    /// Target block `xxh64("ns:path", 0)` lookup key.
+    pub block_hash: u64
+    /// Byte offset of the UTF-8 `ns:path` parent model ID in the `MCNT` string pool.
+    pub parent_off: u32
+    /// Byte length of the UTF-8 `ns:path` parent model ID (`3..=256`).
+    pub parent_len: u32
+    /// Byte offset of the UTF-8 comma-separated `key=value` texture map (`0` when `textures_len == 0`).
+    pub textures_off: u32
+    /// Byte length of the UTF-8 comma-separated `key=value` texture map (`0..=5152`).
+    pub textures_len: u32
+}
+
+@derive(Copy)
+priv struct BlockModelEntry {
+    pub seq: u64
+    pub def: BlockModelDef
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbmd_is_key_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-'
+}
+
+/// Returns `true` when `raw` is a valid `MBMD` model texture-slot key (`[a-z0-9_.-]{1,64}`).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_block_model_texture_key(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n == 0u64 || n > BLOCK_MODELS_MAX_KEY_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if !mbmd_is_key_byte(raw[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `raw` is a valid `MBMD` model texture value: either a strict lowercase
+/// `ns:path` identifier (`3..=256` bytes) or a `#ref` texture-variable reference
+/// (`#` followed by `[a-z0-9_.-]{1,64}`).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_block_model_texture_value(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n == 0u64 {
+        return false
+    }
+    if raw[0u64] == '#' {
+        return is_valid_block_model_texture_key(raw[1u64..n])
+    }
+    n >= 3u64 && n <= BLOCK_MODELS_MAX_ID_BYTES && is_strict_resource_id(raw)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbmd_is_valid_parent_id(raw: [u8]) -> bool {
+    raw.len() >= 3u64 && raw.len() <= BLOCK_MODELS_MAX_ID_BYTES && is_strict_resource_id(raw)
+}
+
+/// Returns `true` when `raw` is a valid `MBMD` wire `textures` string: empty, or `1..=16`
+/// comma-separated `key=value` pairs with valid unique keys and valid values (up to `5152` bytes).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_block_model_textures_spec(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n == 0u64 {
+        return true
+    }
+    if n > BLOCK_MODELS_MAX_TEXTURES_BYTES {
+        return false
+    }
+    let key_starts: [u64; 16] = [0u64; 16]
+    let key_ends: [u64; 16] = [0u64; 16]
+    let count: u64 = 0u64
+    let pos: u64 = 0u64
+    while pos <= n {
+        if count >= BLOCK_MODELS_MAX_TEXTURES {
+            return false
+        }
+        let end: u64 = pos
+        while end < n && raw[end] != ',' {
+            end += 1u64
+        }
+        if end == pos {
+            return false
+        }
+        let eq: u64 = pos
+        while eq < end && raw[eq] != '=' {
+            eq += 1u64
+        }
+        if eq == pos || eq + 1u64 >= end {
+            return false
+        }
+        let k: [u8] = raw[pos..eq]
+        let v: [u8] = raw[eq + 1u64..end]
+        if !is_valid_block_model_texture_key(k) || !is_valid_block_model_texture_value(v) {
+            return false
+        }
+        let j: u64 = 0u64
+        while j < count {
+            if std.bytes.eq(raw[key_starts[j]..key_ends[j]], k) {
+                return false
+            }
+            j += 1u64
+        }
+        key_starts[count] = pos
+        key_ends[count] = eq
+        count += 1u64
+        if end == n {
+            break
+        }
+        pos = end + 1u64
+    }
+    true
+}
+
+/// Parses a validated `MBMD` comma-separated `key=value` texture spec into `(key, value)` pairs.
+/// Returns an empty `Vec` when `raw` is empty or malformed.
+pub fn parse_block_model_textures(raw: [u8]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new<(str, str)>()
+    if raw.len() == 0u64 || !is_valid_block_model_textures_spec(raw) {
+        return out
+    }
+    let n: u64 = raw.len()
+    let pos: u64 = 0u64
+    while pos < n {
+        let end: u64 = pos
+        while end < n && raw[end] != ',' {
+            end += 1u64
+        }
+        let eq: u64 = pos
+        while eq < end && raw[eq] != '=' {
+            eq += 1u64
+        }
+        let ks: str = std.text.from_utf8_lossy(raw[pos..eq])
+        let vs: str = std.text.from_utf8_lossy(raw[eq + 1u64..end])
+        out.push((move ks, move vs))
+        if end == n {
+            break
+        }
+        pos = end + 1u64
+    }
+    out
+}
+
+priv fn mbmd_encode_textures(textures: [(str, str)]) -> Option<str> {
+    let n: u64 = textures.len()
+    if n == 0u64 {
+        return .Some("")
+    }
+    if n > BLOCK_MODELS_MAX_TEXTURES {
+        return .None
+    }
+    let cap: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let (k, v) = textures[i]
+        let kb: [u8] = k
+        let vb: [u8] = v
+        if !is_valid_block_model_texture_key(kb) || !is_valid_block_model_texture_value(vb) {
+            return .None
+        }
+        let j: u64 = 0u64
+        while j < i {
+            let (pk, _pv) = textures[j]
+            if pk == k {
+                return .None
+            }
+            j += 1u64
+        }
+        cap += kb.len() + 1u64 + vb.len() + (if i > 0u64 { 1u64 } else { 0u64 })
+        i += 1u64
+    }
+    if cap > BLOCK_MODELS_MAX_TEXTURES_BYTES {
+        return .None
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)
+    i = 0u64
+    while i < n {
+        if i > 0u64 {
+            buf.push_byte(',')
+        }
+        let (k, v) = textures[i]
+        buf.push_str(k)
+        buf.push_byte('=')
+        buf.push_str(v)
+        i += 1u64
+    }
+    .Some(std.text.from_utf8_lossy(buf.view_of()))
+}
+
+priv fn upsert_block_model_hash(
+    mut b: ContentPackBuilder,
+    block_hash: u64,
+    parent: str,
+    textures_spec: str,
+    keep_first: bool,
+) -> bool {
+    if block_hash == 0u64 {
+        return false
+    }
+    let pb: [u8] = parent
+    let tb: [u8] = textures_spec
+    if !mbmd_is_valid_parent_id(pb) || !is_valid_block_model_textures_spec(tb) {
+        return false
+    }
+    let existing_idx: Option<u64> = try { .Some(b.block_models_map.get(block_hash)?) } catch { std.NotFound { .. } => .None }
+    if existing_idx is .Some(idx) {
+        if !keep_first {
+            let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, parent)
+            let tid: u32 = if tb.len() > 0u64 {
+                intern_string(mut b.pool_strs, mut b.pool_map, textures_spec)
+            } else {
+                EMPTY_STR_ID
+            }
+            b.block_models[idx].def.parent_off = pid
+            b.block_models[idx].def.parent_len = 0u32
+            b.block_models[idx].def.textures_off = tid
+            b.block_models[idx].def.textures_len = 0u32
+        }
+        return true
+    }
+    if b.block_models.len() >= BLOCK_MODELS_MAX_COUNT {
+        return false
+    }
+    let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, parent)
+    let tid: u32 = if tb.len() > 0u64 {
+        intern_string(mut b.pool_strs, mut b.pool_map, textures_spec)
+    } else {
+        EMPTY_STR_ID
+    }
+    let idx: u64 = b.block_models.len()
+    b.block_models.push(BlockModelEntry {
+        seq: idx
+        def: BlockModelDef {
+            block_hash: block_hash
+            parent_off: pid
+            parent_len: 0u32
+            textures_off: tid
+            textures_len: 0u32
+        }
+    })
+    b.block_models_map.insert(block_hash, idx)
+    true
+}
+
+/// Declares a synthesized `models/block/<path>.json` for an already-added block `ns:path` using
+/// `parent` and `textures` (`(slot_key, texture_or_ref)` pairs).
+///
+/// An explicit `assets/<ns>/models/block/<path>.json` shipped by the mod always wins. When the
+/// block has no `BlockBase` and no explicit `blockstates/<path>.json`, the host also synthesizes
+/// `{"variants":{"":{"model":"<ns>:block/<path>"}}}`, and `items/<path>.json` is synthesized for
+/// a matching registered block-item as usual.
+///
+/// Calling `set_block_model` again for the same block replaces the prior entry (last-write-wins).
+/// Stored in the optional `MEXT`/`MBMD` v1 sub-table (at most `BLOCK_MODELS_MAX_COUNT` = `32768`
+/// distinct blocks per pack). Returns `false` and leaves the builder unchanged when `ns:path` is
+/// invalid or has not been added to this builder, `parent` is not a strict lowercase `"ns:path"`
+/// (`3..=256` bytes), `textures` has more than `16` pairs, a key is not `[a-z0-9_.-]{1,64}` or is
+/// duplicated, a value is neither a strict lowercase `"ns:path"` (`3..=256` bytes) nor a valid
+/// `"#ref"` (`#` + `[a-z0-9_.-]{1,64}`), or the `32768`-block cap is full.
+pub fn ContentPackBuilder.set_block_model(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    parent: str,
+    textures: [(str, str)],
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path) {
+        return false
+    }
+    if !mbmd_is_valid_parent_id(parent) {
+        return false
+    }
+    let .Some(spec) = mbmd_encode_textures(textures) else {
+        return false
+    }
+    if find_latest_block_seq(b, ns, path) is .None {
+        return false
+    }
+    upsert_block_model_hash(mut b, id_hash(ns, path), parent, spec, false)
+}
+
+priv fn append_mbmd_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.block_models.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > BLOCK_MODELS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: BlockModelDef = b.block_models[i].def
+        if d.block_hash == 0u64 {
+            return .Err(.MalformedPacket)
+        }
+        let psp: StrSpan = resolve_span(spans, d.parent_off)
+        let po: u64 = psp.off.to_u64()
+        let pl: u64 = psp.len.to_u64()
+        if po > pool_view.len() || pl > pool_view.len() - po {
+            return .Err(.PoolOutOfBounds)
+        }
+        if !mbmd_is_valid_parent_id(pool_view[po..po + pl]) {
+            return .Err(.MalformedPacket)
+        }
+        let tsp: StrSpan = resolve_span(spans, d.textures_off)
+        if tsp.len > 0u32 {
+            let to: u64 = tsp.off.to_u64()
+            let tl: u64 = tsp.len.to_u64()
+            if to > pool_view.len() || tl > pool_view.len() - to {
+                return .Err(.PoolOutOfBounds)
+            }
+            if !is_valid_block_model_textures_spec(pool_view[to..to + tl]) {
+                return .Err(.MalformedPacket)
+            }
+        }
+        b.block_models[i].def.parent_off = psp.off
+        b.block_models[i].def.parent_len = psp.len
+        b.block_models[i].def.textures_off = if tsp.len == 0u32 { 0u32 } else { tsp.off }
+        b.block_models[i].def.textures_len = tsp.len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.block_models.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: BlockModelEntry, c: BlockModelEntry| -> Ordering {
+            if a.def.block_hash < c.def.block_hash { .Less }
+            else if a.def.block_hash > c.def.block_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        if b.block_models[i].def.block_hash <= b.block_models[i - 1u64].def.block_hash {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(BLOCK_MODELS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_BLOCK_MODEL)
+    out.push_u32_le(BLOCK_MODELS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: BlockModelDef = b.block_models[i].def
+        out.push_u64_le(d.block_hash)
+        out.push_u32_le(d.parent_off)
+        out.push_u32_le(d.parent_len)
+        out.push_u32_le(d.textures_off)
+        out.push_u32_le(d.textures_len)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: BLOCK_MODELS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: BLOCK_MODELS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mbmd_at(raw: [u8], at: u64) -> BlockModelDef {
+    BlockModelDef {
+        block_hash: wire.get_u64_le(raw, at)
+        parent_off: wire.get_u32_le(raw, at + 8u64)
+        parent_len: wire.get_u32_le(raw, at + 12u64)
+        textures_off: wire.get_u32_le(raw, at + 16u64)
+        textures_len: wire.get_u32_le(raw, at + 20u64)
+    }
+}
+
+priv fn validate_mext_block_models_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mbmd {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mbmd.count {
+        let d: BlockModelDef = read_mbmd_at(raw, spans.mbmd.off + i * spans.mbmd.stride)
+        if d.block_hash == 0u64 || (i > 0u64 && d.block_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        let p_o: u64 = d.parent_off.to_u64()
+        let p_l: u64 = d.parent_len.to_u64()
+        if p_l < 3u64 || p_l > BLOCK_MODELS_MAX_ID_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, p_o, p_l) is .Err(e) {
+            return .Err(e)
+        }
+        if !mbmd_is_valid_parent_id(raw[po + p_o..po + p_o + p_l]) {
+            return .Err(.MalformedPacket)
+        }
+        let t_o: u64 = d.textures_off.to_u64()
+        let t_l: u64 = d.textures_len.to_u64()
+        if t_l == 0u64 {
+            if t_o != 0u64 {
+                return .Err(.MalformedPacket)
+            }
+        } else {
+            if t_l > BLOCK_MODELS_MAX_TEXTURES_BYTES {
+                return .Err(.MalformedPacket)
+            }
+            if check_pool_span(raw, po, pl, t_o, t_l) is .Err(e) {
+                return .Err(e)
+            }
+            if !is_valid_block_model_textures_spec(raw[po + t_o..po + t_o + t_l]) {
+                return .Err(.MalformedPacket)
+            }
+        }
+        prev_h = d.block_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_block_models_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.block_models_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.block_model_at(raw, i) is .Some(d) {
+            if d.block_hash == 0u64 {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let pb: [u8] = view.read_str(raw, d.parent_off, d.parent_len)
+            if !mbmd_is_valid_parent_id(pb) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let tb: [u8] = if d.textures_len == 0u32 {
+                if d.textures_off != 0u32 {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+                }
+                ""
+            } else {
+                view.read_str(raw, d.textures_off, d.textures_len)
+            }
+            if d.textures_len > 0u32 && (tb.len() != d.textures_len.to_u64() || !is_valid_block_model_textures_spec(tb)) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let ps: str = try { std.text.from_utf8_slice(pb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            let ts: str = try { std.text.from_utf8_slice(tb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            if strict && b.block_models_map.contains(d.block_hash) {
+                return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TABLE_COUNT.to_u32() + 8u32, id_hash: d.block_hash })
+            }
+            if !upsert_block_model_hash(mut b, d.block_hash, ps, ts, true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of declarative block-model entries in this view's `MEXT`/`MBMD` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_models_count(v: ContentPackView) -> u32 {
+    v.block_models.count.to_u32()
+}
+
+/// Returns the `BlockModelDef` at sorted index `idx` from this view's `MEXT`/`MBMD` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_model_at(
+    v: ContentPackView,
+    raw: [u8],
+    idx: u32,
+) -> Option<BlockModelDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.block_models.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mbmd_at(raw, v.block_models.off + i * v.block_models.stride))
+}
+
+/// Looks up the `BlockModelDef` for `block_hash` in this view's sorted `MEXT`/`MBMD` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_model_for(
+    v: ContentPackView,
+    raw: [u8],
+    block_hash: u64,
+) -> Option<BlockModelDef> {
+    if v.block_models.count == 0u64 || raw.len() < v.total_bytes || block_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.block_models.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = v.block_models.off + mid * v.block_models.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h == block_hash {
+            return .Some(read_mbmd_at(raw, at))
+        } else if h < block_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}

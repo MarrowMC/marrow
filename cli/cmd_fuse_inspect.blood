@@ -2781,6 +2781,10 @@ priv struct FuseAssetStage {
     pub item_model_keys: Vec<FuseClientAssetKey>
     /// Canonical `xxh64("<ns>:<id>", 0)` hashes of accepted client `models/block/<id>.json` entries.
     pub seen_block_models: Map<u64, bool>
+    /// Canonical `xxh64("<ns>:<id>", 0)` hashes of accepted client `textures/item/<id>.png` entries.
+    pub seen_item_textures: Map<u64, bool>
+    /// Canonical `xxh64("<ns>:<id>", 0)` hashes of accepted client `textures/block/<id>.png` entries.
+    pub seen_block_textures: Map<u64, bool>
     /// Tag compiler accumulating `data/*/tags/**` JSON payloads.
     pub tc: datapack.TagCompiler
     /// `true` once at least one tag JSON file was staged.
@@ -2930,6 +2934,8 @@ priv fn fuse_stage_new(seed_c_tags: bool) -> FuseAssetStage {
         seen_item_models: Map.new<u64, bool>()
         item_model_keys: Vec.new<FuseClientAssetKey>()
         seen_block_models: Map.new<u64, bool>()
+        seen_item_textures: Map.new<u64, bool>()
+        seen_block_textures: Map.new<u64, bool>()
         tc: move tc
         has_dp_tags: false
         staged_recipes: Vec.new<StagedRecipe>()
@@ -3080,6 +3086,18 @@ priv fn fuse_match_json_subpath(rel: [u8], prefix: [u8]) -> Option<(u64, u64)> {
     .Some((pn, n - 5u64))
 }
 
+priv fn fuse_match_png_subpath(rel: [u8], prefix: [u8]) -> Option<(u64, u64)> {
+    let n: u64 = rel.len()
+    let pn: u64 = prefix.len()
+    if n <= pn + 4u64 {
+        return .None
+    }
+    if !std.bytes.eq(rel[0u64..pn], prefix) || !std.bytes.eq(rel[n - 4u64..n], ".png") {
+        return .None
+    }
+    .Some((pn, n - 4u64))
+}
+
 priv fn fuse_is_bare_synthesized_client_item(path: str, data: [u8]) -> bool {
     if data.len() < 48u64 {
         return false
@@ -3173,6 +3191,10 @@ priv fn fuse_stage_track_client_asset(mut st: FuseAssetStage, ns_path: str) {
         }
     } else if fuse_match_json_subpath(rel, "models/block/") is .Some((id_s, id_e)) {
         st.seen_block_models.insert(fuse_client_id_hash(ns, rel[id_s..id_e]), true)
+    } else if fuse_match_png_subpath(rel, "textures/item/") is .Some((id_s, id_e)) {
+        st.seen_item_textures.insert(fuse_client_id_hash(ns, rel[id_s..id_e]), true)
+    } else if fuse_match_png_subpath(rel, "textures/block/") is .Some((id_s, id_e)) {
+        st.seen_block_textures.insert(fuse_client_id_hash(ns, rel[id_s..id_e]), true)
     }
 }
 
@@ -3222,18 +3244,35 @@ priv fn fuse_synthesize_missing_client_items(
                     if !st.seen_client_items.contains(kh) && !st.seen_item_models.contains(kh) {
                         // BlockBaseAssets synthesizes 3D minecraft:special items/<id>.json for skulls, chests, and shulker boxes
                         // (even when a mod supplies a particle-only models/block/<id>.json).
-                        let is_synth_special: bool = match content.find_block_base_by_hash(mcnt_bytes, idef.id_hash) {
+                        let base_opt: Option<content.BlockBaseEntry> = if view.block_base_count() > 0u32 {
+                            content.find_block_base_by_hash(mcnt_bytes, idef.id_hash)
+                        } else {
+                            .None
+                        }
+                        let has_base: bool = match base_opt {
+                            .Some(be) => be.kind != content.BLOCK_BASE_NONE,
+                            .None => false,
+                        }
+                        let is_synth_special: bool = match base_opt {
                             .Some(be) => be.kind == content.BLOCK_BASE_SKULL
                                 || be.kind == content.BLOCK_BASE_CHEST
                                 || be.kind == content.BLOCK_BASE_SHULKER_BOX,
                             .None => false,
                         }
+                        let has_blk: bool = content.mcnt_has_block_hash(mcnt_bytes, view, idef.id_hash)
+                        let has_mbmd: bool = has_blk && (view.block_model_for(mcnt_bytes, idef.id_hash) is .Some(_))
+                        let has_host_synth: bool = has_mbmd
+                            || (has_blk && !has_base && st.seen_block_textures.contains(kh))
+                            || (!has_base && st.seen_item_textures.contains(kh))
                         if is_synth_special {
                             // Leave items/<id>.json to BlockBaseAssets.
                         } else if st.seen_block_models.contains(kh) {
                             let item_path: str = "assets/${ns}/items/${id}.json"
                             let body: std.bytes.Bytes = fuse_build_client_item_def_json(ns, "block", id)
                             let _ = fuse_stage_add_vfs(mut st, mut cb, item_path, body.view_of())
+                        } else if has_host_synth {
+                            // Leave model/blockstate/items/<id>.json synthesis to VirtualPackV2 at runtime
+                            // (keeps large packs like Compressed Blocks compact inside the .clot).
                         } else {
                             warnings.push("item '${ns}:${id}' has no items/${id}.json, models/item/${id}.json, or models/block/${id}.json")
                         }

@@ -69,6 +69,7 @@ public final class VirtualPackV2Test {
             testFabricAndQuiltConditionalRecipeDeferral();
             testLegacy17TextureListingMcmetaIsolation();
             testMc26ClientItemDefSynthesis();
+            testMc26SimpleBlockAndItemModelSynthesis();
             testMc26BlockBaseSynthesis();
             testMc26SignGuiTextureAliasing();
             testMc26ObjectFormModelTextures();
@@ -6095,6 +6096,181 @@ public final class VirtualPackV2Test {
         vp21Sidecar.mountSlot(1, plurOnlySlot1.vfs, plurOnlySlot1.arena);
         check(!vp21Sidecar.listPaths(false, "demo", "textures/items/").contains("textures/items/gem.png.mcmeta"),
             "1.21.1 does not add plural sidecar for slot1 plural PNG");
+    }
+
+    private static byte[] buildMbmdOnlyMcnt(String[] blockIds, String[] parents, String[] texSpecs) {
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int n = blockIds.length;
+        long[] hashes = new long[n];
+        int[][] pSp = new int[n][];
+        int[][] tSp = new int[n][];
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            hashes[i] = Xxh64.hash(blockIds[i]);
+            byte[] pb = parents[i].getBytes(StandardCharsets.UTF_8);
+            pSp[i] = new int[] { pool.size(), pb.length };
+            pool.writeBytes(pb);
+            if (texSpecs[i].isEmpty()) {
+                tSp[i] = new int[] { 0, 0 };
+            } else {
+                byte[] tb = texSpecs[i].getBytes(StandardCharsets.UTF_8);
+                tSp[i] = new int[] { pool.size(), tb.length };
+                pool.writeBytes(tb);
+            }
+            order[i] = Integer.valueOf(i);
+        }
+        Arrays.sort(order, (a, b) -> Long.compareUnsigned(hashes[a.intValue()], hashes[b.intValue()]));
+        byte[] poolBytes = pool.toByteArray();
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbmdOff = (poolOff + poolBytes.length + 7) & ~7;
+        int mbmdLen = 16 + n * McntExtDir.STRIDE_BLOCK_MODEL;
+        int mextOff = (mbmdOff + mbmdLen + 7) & ~7;
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+        byte[] raw = new byte[total];
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolBytes.length);
+        System.arraycopy(poolBytes, 0, raw, poolOff, poolBytes.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(mbmdOff, McntExtDir.MBMD_MAGIC);
+        bb.putInt(mbmdOff + 4, n);
+        bb.putInt(mbmdOff + 8, McntExtDir.STRIDE_BLOCK_MODEL);
+        bb.putInt(mbmdOff + 12, McntExtDir.MBMD_VERSION);
+        for (int i = 0; i < n; i++) {
+            int s = order[i].intValue();
+            int at = mbmdOff + 16 + i * McntExtDir.STRIDE_BLOCK_MODEL;
+            bb.putLong(at, hashes[s]);
+            bb.putInt(at + 8, pSp[s][0]);
+            bb.putInt(at + 12, pSp[s][1]);
+            bb.putInt(at + 16, tSp[s][0]);
+            bb.putInt(at + 20, tSp[s][1]);
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MBMD_MAGIC);
+        bb.putInt(mextOff + 20, mbmdOff);
+        bb.putInt(mextOff + 24, mbmdLen);
+        bb.putShort(mextOff + 28, (short) McntExtDir.MBMD_VERSION);
+        bb.putShort(mextOff + 30, (short) 0);
+        return raw;
+    }
+
+    private static void testMc26SimpleBlockAndItemModelSynthesis() {
+        String explicitBlockModel = "{\"parent\":\"comp:block/custom_explicit\"}";
+        String explicitBlockState = "{\"variants\":{\"\":{\"model\":\"comp:block/custom_bs_target\"}}}";
+        String explicitItemModel = "{\"parent\":\"minecraft:item/handheld\",\"textures\":{\"layer0\":\"comp:item/wand\"}}";
+        VfsSection vfs = buildVfs(
+            entry("assets/comp/textures/block/crate.png", "PNG"),
+            entry("assets/comp/textures/block/crate_bs.png", "PNG"),
+            entry("assets/comp/blockstates/crate_bs.json", explicitBlockState),
+            entry("assets/comp/textures/block/explicit_mbmd.png", "PNG"),
+            entry("assets/comp/models/block/explicit_mbmd.json", explicitBlockModel),
+            entry("assets/comp/models/block/model_only.json", "{\"parent\":\"minecraft:block/cube_all\"}"),
+            entry("assets/comp/textures/block/both_tex.png", "PNG"),
+            entry("assets/comp/textures/item/both_tex.png", "PNG"),
+            entry("assets/comp/textures/item/gem.png", "PNG"),
+            entry("assets/comp/textures/item/wand.png", "PNG"),
+            entry("assets/comp/models/item/wand.json", explicitItemModel),
+            entry("assets/comp/textures/item/stray_overlay.png", "PNG"),
+            entry("assets/comp/textures/block/stray_side.png", "PNG")
+        );
+        byte[] blocksMcnt = buildMcntWithBlocks(
+            "comp:crate", "comp:crate_bs", "comp:explicit_mbmd", "comp:model_only",
+            "comp:both_tex", "comp:stone_3", "comp:plain_tpl", "comp:missing_all"
+        );
+        byte[] itemsMcnt = buildMinimalMcnt(
+            "comp:crate", "comp:both_tex", "comp:stone_3", "comp:gem", "comp:wand", "comp:missing_item"
+        );
+        byte[] mbmdMcnt = buildMbmdOnlyMcnt(
+            new String[] { "comp:stone_3", "comp:plain_tpl", "comp:explicit_mbmd" },
+            new String[] { "comp:block/tier_3", "minecraft:block/stone", "comp:block/should_lose" },
+            new String[] { "all=minecraft:block/stone,particle=#all", "", "all=minecraft:block/dirt" }
+        );
+
+        VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        vp.mountClotImage(0, buildClotImageWithMcnt(vfs.vfs, vfs.count, vfs.arena, blocksMcnt), true);
+        vp.mountClotImage(1, buildMcntOnlyClotImage(itemsMcnt), true);
+        vp.mountClotImage(2, buildMcntOnlyClotImage(mbmdMcnt), true);
+
+        // 1. Plain cube_all + blockstate + block-item def from textures/block/crate.png.
+        checkStr("{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\"comp:block/crate\"}}",
+            vp.getResource(false, "comp", "models/block/crate.json"), "i1542: crate cube_all");
+        checkStr("{\"variants\":{\"\":{\"model\":\"comp:block/crate\"}}}",
+            vp.getResource(false, "comp", "blockstates/crate.json"), "i1542: crate blockstate");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:block/crate\"}}",
+            vp.getResource(false, "comp", "items/crate.json"), "i1542: crate item def");
+        check(vp.resourceExists(false, "comp", "models/block/crate.json")
+            && vp.listPaths(false, "comp", "blockstates").contains("blockstates/crate.json"),
+            "i1542: crate exists and listed");
+
+        // 2. Explicit blockstate, block model (even over MBMD), and item model always win.
+        checkStr(explicitBlockState, vp.getResource(false, "comp", "blockstates/crate_bs.json"), "i1542: explicit blockstate wins");
+        checkStr(explicitBlockModel, vp.getResource(false, "comp", "models/block/explicit_mbmd.json"), "i1542: explicit block model beats MBMD");
+        checkStr(explicitItemModel, vp.getResource(false, "comp", "models/item/wand.json"), "i1542: explicit item model wins");
+
+        // 3. Explicit models/block/model_only.json gets single-variant blockstate.
+        checkStr("{\"variants\":{\"\":{\"model\":\"comp:block/model_only\"}}}",
+            vp.getResource(false, "comp", "blockstates/model_only.json"), "i1542: model_only blockstate");
+
+        // 4. MBMD synthesizes model + blockstate + item def (and omits textures when empty).
+        checkStr("{\"parent\":\"comp:block/tier_3\",\"textures\":{\"all\":\"minecraft:block/stone\",\"particle\":\"#all\"}}",
+            vp.getResource(false, "comp", "models/block/stone_3.json"), "i1542: MBMD stone_3 model");
+        checkStr("{\"variants\":{\"\":{\"model\":\"comp:block/stone_3\"}}}",
+            vp.getResource(false, "comp", "blockstates/stone_3.json"), "i1542: MBMD stone_3 blockstate");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:block/stone_3\"}}",
+            vp.getResource(false, "comp", "items/stone_3.json"), "i1542: MBMD stone_3 item def");
+        checkStr("{\"parent\":\"minecraft:block/stone\"}",
+            vp.getResource(false, "comp", "models/block/plain_tpl.json"), "i1542: MBMD empty textures");
+
+        // 5. Flat item from textures/item/gem.png -> models/item/gem.json + items/gem.json.
+        checkStr("{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"comp:item/gem\"}}",
+            vp.getResource(false, "comp", "models/item/gem.json"), "i1542: gem item/generated");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:item/gem\"}}",
+            vp.getResource(false, "comp", "items/gem.json"), "i1542: gem item def");
+
+        // 6. Block-item that already gets block/<path> does not get a synthesized models/item/<path>.json.
+        check(vp.getResource(false, "comp", "models/item/both_tex.json") == null, "i1542: block-item skips item/generated");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:block/both_tex\"}}",
+            vp.getResource(false, "comp", "items/both_tex.json"), "i1542: block-item keeps block/ model");
+
+        // 7. Genuinely missing block/item and unregistered stray textures are NOT synthesized.
+        check(vp.getResource(false, "comp", "models/block/missing_all.json") == null
+            && vp.getResource(false, "comp", "blockstates/missing_all.json") == null, "i1542: missing block not masked");
+        check(vp.getResource(false, "comp", "models/item/missing_item.json") == null
+            && vp.getResource(false, "comp", "items/missing_item.json") == null, "i1542: missing item not masked");
+        check(vp.getResource(false, "comp", "models/item/stray_overlay.json") == null
+            && vp.getResource(false, "comp", "models/block/stray_side.json") == null, "i1542: stray textures ignored");
+
+        // 8. Unmount/clear drops synthesized assets cleanly.
+        vp.unmountSlot(2);
+        check(vp.getResource(false, "comp", "models/block/stone_3.json") == null
+            && vp.getResource(false, "comp", "blockstates/stone_3.json") == null, "i1542: unmount clears MBMD");
+        vp.clear();
+        check(vp.getResource(false, "comp", "models/block/crate.json") == null, "i1542: clear drops synthesized");
+
+        // 9. 10,000-block MBMD scale check (zero-asset VFS, mimicking Compressed Blocks).
+        int bigN = 10_000;
+        String[] bigIds = new String[bigN];
+        String[] bigParents = new String[bigN];
+        String[] bigTex = new String[bigN];
+        for (int i = 0; i < bigN; i++) {
+            bigIds[i] = "cb:b_" + i;
+            bigParents[i] = "cb:block/tier_" + (i & 7);
+            bigTex[i] = "all=minecraft:block/stone";
+        }
+        VirtualPackV2 vpBig = new VirtualPackV2(HostAbi.MC_26_4_1);
+        vpBig.mountClotImage(0, buildMcntOnlyClotImage(buildMcntWithBlocks(bigIds)), true);
+        vpBig.mountClotImage(1, buildMcntOnlyClotImage(buildMbmdOnlyMcnt(bigIds, bigParents, bigTex)), true);
+        checkEq(bigN, vpBig.listPaths(false, "cb", "models/block").size(), "i1542: 10k MBMD models");
+        checkEq(bigN, vpBig.listPaths(false, "cb", "blockstates").size(), "i1542: 10k MBMD blockstates");
+        checkStr("{\"parent\":\"cb:block/tier_3\",\"textures\":{\"all\":\"minecraft:block/stone\"}}",
+            vpBig.getResource(false, "cb", "models/block/b_9995.json"), "i1542: 10k sample model");
     }
 
     private static void testMc26ClientItemDefSynthesis() {

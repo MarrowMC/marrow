@@ -2304,6 +2304,7 @@ public final class HostCoreRuntime {
     private volatile Map<Long, List<McntExtDir.BlockCloneItemDef>> blockCloneItemsByHash = Collections.emptyMap();
     private volatile int blockCloneItemCount;
     private volatile McntExtDir.BeaconEffectDef[] beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
+    private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
     private volatile McntDefs.FluidDef[] fluidDefs = new McntDefs.FluidDef[0];
     private volatile NativeBackend.HostSyncCallHandler hostSyncCallHandler;
@@ -6390,6 +6391,7 @@ public final class HostCoreRuntime {
         this.blockCloneItemsByHash = Collections.emptyMap();
         this.blockCloneItemCount = 0;
         this.beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
+        this.blockModelsByHash = Collections.emptyMap();
         this.fluidDefs = new McntDefs.FluidDef[0];
             this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
             this.keybindDefs = new McntDefs.KeybindDef[0];
@@ -6695,6 +6697,7 @@ public final class HostCoreRuntime {
         this.blockCloneItemsByHash = Collections.emptyMap();
         this.blockCloneItemCount = 0;
         this.beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
+        this.blockModelsByHash = Collections.emptyMap();
         this.fluidDefs = new McntDefs.FluidDef[0];
         this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
         this.keybindDefs = new McntDefs.KeybindDef[0];
@@ -17482,6 +17485,8 @@ public final class HostCoreRuntime {
     public List<McntExtDir.BlockCloneItemDef> blockCloneItems(long blockHash) { return blockCloneItemsByHash.getOrDefault(Long.valueOf(blockHash), List.of()); }
     /** Returns the merged {@code MEXT}/{@code MBEF} extra beacon-menu effect definitions (sorted by unsigned {@code effectHash}). */
     public McntExtDir.BeaconEffectDef[] beaconEffectDefs() { return beaconEffectDefs.clone(); }
+    /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
+    public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
     /** Returns {@code true} when at least one {@code MEXT}/{@code MBAP} {@code animateTick} particle binding is loaded. */
     public boolean hasBlockAnimParticles() { return !blockAnimParticlesByHash.isEmpty(); }
     /** Returns {@code true} when at least one loaded {@code MEXT}/{@code MBAP} binding is currently enabled. */
@@ -18100,6 +18105,27 @@ public final class HostCoreRuntime {
                 byHash.put(key, d);
             }
             this.beaconEffectDefs = byHash.values().toArray(new McntExtDir.BeaconEffectDef[0]);
+        }
+        McntExtDir.BlockModelDef[] addMbmd = ext.blockModels();
+        if (addMbmd.length > 0) {
+            HashMap<Long, McntExtDir.BlockModelDef> m = new HashMap<>(this.blockModelsByHash);
+            for (McntExtDir.BlockModelDef d : addMbmd) {
+                if (d == null || d.blockHash() == 0L || !McntExtDir.isValidBlockOpenSoundId(d.parent())) {
+                    continue;
+                }
+                Long key = Long.valueOf(d.blockHash());
+                if (m.containsKey(key)) {
+                    continue;
+                }
+                if (m.size() >= McntExtDir.BLOCK_MODELS_MAX_COUNT) {
+                    diagRing.warn("MBMD_LIMIT",
+                        "Ignoring block model for hash 0x" + Long.toHexString(d.blockHash())
+                            + ": exceeds cap of " + McntExtDir.BLOCK_MODELS_MAX_COUNT);
+                    continue;
+                }
+                m.put(key, d);
+            }
+            this.blockModelsByHash = Collections.unmodifiableMap(m);
         }
     }
     /** Merges {@code MPRJ}, {@code MIT2}, and {@code MIAM} sub-tables from a parsed {@code MEXT} bundle. */

@@ -174,7 +174,7 @@ pub fn is_allowed_vanilla_creative_tab_path(path: [u8]) -> bool {
         || std.bytes.eq(path, "spawn_eggs")
 }
 
-/// Returns `true` when `tag` is one of the 21 recognized `MEXT` v1 sub-table FourCC magics.
+/// Returns `true` when `tag` is one of the 22 recognized `MEXT` v1 sub-table FourCC magics.
 @budget(max_heap_allocs: 0)
 pub fn is_known_mext_tag(tag: u32) -> bool {
     tag == GAME_EVENT_MAGIC
@@ -198,6 +198,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == BLOCK_OPEN_SOUNDS_MAGIC
         || tag == BLOCK_CLONE_ITEMS_MAGIC
         || tag == BEACON_EFFECTS_MAGIC
+        || tag == BLOCK_MODELS_MAGIC
 }
 
 /// Returns `true` when `ns` is a strict lowercase resource namespace (`1..=64` bytes,
@@ -2642,6 +2643,47 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += befc.to_u64()
+
+    // MBMD (declarative block-model templates; sorted strictly ascending by block_hash, own TBL_BLOCK).
+    let bmdc: u32 = view.block_models_count()
+    if bmdc.to_u64() > BLOCK_MODELS_MAX_COUNT {
+        return .Err("MBMD record count ${bmdc} exceeds limit of ${BLOCK_MODELS_MAX_COUNT}")
+    }
+    let prev_bmd_h: u64 = 0u64
+    i = 0u32
+    while i < bmdc {
+        let .Some(d) = view.block_model_at(raw, i) else { return .Err("MBMD[${i}]: unreadable") }
+        if d.block_hash == 0u64 {
+            return .Err("MBMD[${i}]: zero block_hash")
+        }
+        if i > 0u32 && d.block_hash <= prev_bmd_h {
+            return .Err("MBMD[${i}]: duplicate or unsorted block_hash")
+        }
+        if !vd_table_has_hash(raw, view, TBL_BLOCK, d.block_hash) {
+            return .Err("MBMD[${i}]: block_hash does not match any block defined in this content.mcnt")
+        }
+        match vd_check_req_ref_id(raw, view, d.parent_off, d.parent_len, mut expanded, "MBMD[${i}].parent") {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(move error),
+        }
+        if d.textures_len == 0u32 {
+            if d.textures_off != 0u32 {
+                return .Err("MBMD[${i}].textures: non-zero offset for empty string")
+            }
+        } else {
+            match vd_check_opt_text(raw, view, d.textures_off, d.textures_len, BLOCK_MODELS_MAX_TEXTURES_BYTES, false, mut expanded, "MBMD[${i}].textures") {
+                .Ok { .. } => (),
+                .Err { error } => return .Err(move error),
+            }
+            let tb: [u8] = view.read_str(raw, d.textures_off, d.textures_len)
+            if !is_valid_block_model_textures_spec(tb) {
+                return .Err("MBMD[${i}].textures: invalid key=value texture list")
+            }
+        }
+        prev_bmd_h = d.block_hash
+        i += 1u32
+    }
+    total_recs += bmdc.to_u64()
     .Ok(())
 }
 
@@ -3275,6 +3317,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MBSO", "block_open_sounds", view.block_open_sounds.count, mut total)
     vd_push_ext_count(mut exts, "MBCI", "block_clone_items", view.block_clone_items.count, mut total)
     vd_push_ext_count(mut exts, "MBEF", "beacon_effects", view.beacon_effects.count, mut total)
+    vd_push_ext_count(mut exts, "MBMD", "block_models", view.block_models.count, mut total)
 
     nss.sort()
     .Ok(McntSummary {

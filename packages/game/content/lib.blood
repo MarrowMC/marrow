@@ -670,6 +670,23 @@ pub const BEACON_EFFECT_MIN_LEVEL: u8 = 1u8
 /// Maximum beacon pyramid level accepted by `ContentPackBuilder.add_beacon_effect` (`4`).
 pub const BEACON_EFFECT_MAX_LEVEL: u8 = 4u8
 
+/// Little-endian 4-byte magic word (`"MBMD"`, `0x444D424D`) for the `MEXT` declarative block-models sub-table.
+pub const BLOCK_MODELS_MAGIC: u32 = 0x444D_424Du32
+/// Binary format version of the `MBMD` sub-table (`1`).
+pub const BLOCK_MODELS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MBMD` record (`24` bytes).
+pub const STRIDE_BLOCK_MODEL: u32 = 24u32
+/// Maximum total `MBMD` records in one sub-table (`32768`).
+pub const BLOCK_MODELS_MAX_COUNT: u64 = 32_768u64
+/// Maximum texture `(key, value)` pairs per `MBMD` record (`16`).
+pub const BLOCK_MODELS_MAX_TEXTURES: u64 = 16u64
+/// Maximum UTF-8 byte length of one `MBMD` texture-slot key (`64`).
+pub const BLOCK_MODELS_MAX_KEY_BYTES: u64 = 64u64
+/// Maximum UTF-8 byte length of a parent model or texture `"ns:path"` identifier in `MBMD` (`256`).
+pub const BLOCK_MODELS_MAX_ID_BYTES: u64 = 256u64
+/// Maximum UTF-8 byte length of the serialized comma-separated `key=value` `MBMD` texture list (`5152`).
+pub const BLOCK_MODELS_MAX_TEXTURES_BYTES: u64 = 5_152u64
+
 /// Total number of fixed-stride definition tables in an `MCNT` v1 blob.
 pub const TABLE_COUNT: u64 = 16u64
 
