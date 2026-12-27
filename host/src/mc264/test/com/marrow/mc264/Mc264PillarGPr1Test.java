@@ -384,6 +384,32 @@ public final class Mc264PillarGPr1Test {
             check(Mc264ItemDisplay.isBarVisible(probe, nonEmptyBar), "NON_EMPTY visible at 100/100");
             check(!Mc264ItemDisplay.isBarVisible(probe, notFullBar), "NOT_FULL hidden at 100/100");
 
+            // BAR_FLAG_MISSING_IS_FULL: no number means full, a stored 0 stays empty.
+            ItemDisplay.BarDef battery = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_ALWAYS, ItemDisplay.BAR_COLOR_HSV_DURABILITY,
+                ItemDisplay.BAR_FLAG_MISSING_IS_FULL | ItemDisplay.BAR_FLAG_FOIL_WHEN_POSITIVE,
+                100L, 0, "m:v", "m:max", "");
+            ItemDisplay.BarDef batteryNotFull = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_NOT_FULL, ItemDisplay.BAR_COLOR_HSV_DURABILITY,
+                ItemDisplay.BAR_FLAG_MISSING_IS_FULL, 100L, 0, "m:v", "m:max", "");
+            ItemStack fresh = new ItemStack(Items.PAPER);
+            checkEq(13, Mc264ItemDisplay.getBarWidth(fresh, battery), "fresh battery width 13");
+            checkEq(Mth.hsvToRgb(1.0f / 3.0f, 1.0f, 1.0f), Mc264ItemDisplay.getBarColor(fresh, battery), "fresh battery green");
+            check(Mc264ItemDisplay.isFoil(fresh, battery), "fresh battery has foil");
+            check(!Mc264ItemDisplay.isBarVisible(fresh, batteryNotFull), "fresh battery hidden with NOT_FULL");
+            CompoundTag charge = new CompoundTag();
+            charge.putInt("m:max", 200);
+            fresh.set(DataComponents.CUSTOM_DATA, CustomData.of(charge));
+            checkEq(13, Mc264ItemDisplay.getBarWidth(fresh, battery), "battery full at its own max_key");
+            charge.putInt("m:v", 100);
+            fresh.set(DataComponents.CUSTOM_DATA, CustomData.of(charge));
+            checkEq(6, Mc264ItemDisplay.getBarWidth(fresh, battery), "battery width floor(13*100/200)=6");
+            charge.putInt("m:v", 0);
+            fresh.set(DataComponents.CUSTOM_DATA, CustomData.of(charge));
+            checkEq(0, Mc264ItemDisplay.getBarWidth(fresh, battery), "stored 0 is empty");
+            check(!Mc264ItemDisplay.isFoil(fresh, battery), "stored 0 has no foil");
+            check(Mc264ItemDisplay.isBarVisible(fresh, batteryNotFull), "stored 0 visible with NOT_FULL");
+
             // 2. ITEM_NO_ANVIL allows vanilla items and null/empty containers cleanly.
             SimpleContainer inv = new SimpleContainer(2);
             inv.setItem(0, new ItemStack(Items.IRON_SWORD));

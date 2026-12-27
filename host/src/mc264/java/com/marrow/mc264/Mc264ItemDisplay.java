@@ -349,7 +349,7 @@ public final class Mc264ItemDisplay {
             return false;
         }
         CompoundTag tag = readCustomTag(stack, bar);
-        long max = bar.useDamageRemaining() ? resolveMax(stack, bar, tag) : 0L;
+        long max = bar.useDamageRemaining() || bar.missingIsFull() ? resolveMax(stack, bar, tag) : 0L;
         return resolveValue(stack, bar, tag, max) > 0L;
     }
 
@@ -386,7 +386,10 @@ public final class Mc264ItemDisplay {
             return 0L;
         }
         Long v = readNumeric(tag, bar.valueKey());
-        return v != null && v.longValue() > 0L ? v.longValue() : 0L;
+        if (v == null) {
+            return bar.missingIsFull() ? max : 0L;
+        }
+        return Math.max(0L, v.longValue());
     }
 
     /**

@@ -117,7 +117,7 @@ test "MITD round-trip, MITX coexistence, dedup, zero-alloc lookup, and multi-pac
         vis_mode: BAR_VIS_NON_EMPTY
         color_mode: BAR_COLOR_FROM_CUSTOM_DATA
         fixed_rgb: 0x0033CCFFu32
-        flags: BAR_FLAG_ROUND_WIDTH
+        flags: BAR_FLAG_ROUND_WIDTH | BAR_FLAG_MISSING_IS_FULL
     })
     assert b2.add_item_tab_placement_with_flags("mek", "cell", "minecraft", "tools_and_utilities", "", TAB_PLACE_PARENT_ONLY)
     b2.add_item("mek", "plain", mitd_test_item(0u32))
@@ -150,7 +150,7 @@ test "MITD round-trip, MITX coexistence, dedup, zero-alloc lookup, and multi-pac
     let .Some(cb_e) = vm.item_bar(merged.view_of(), cell_idx) else { assert false; return }
     let cb: ItemBarDef = vm.decode_item_bar(merged.view_of(), cb_e)
     assert cb.default_max == 10_000_000_000u64 && cb.color_key == "mek:bar_rgb" && cb.fixed_rgb == 0x0033CCFFu32
-    assert cb.vis_mode == BAR_VIS_NON_EMPTY && cb.color_mode == BAR_COLOR_FROM_CUSTOM_DATA && cb.flags == BAR_FLAG_ROUND_WIDTH
+    assert cb.vis_mode == BAR_VIS_NON_EMPTY && cb.color_mode == BAR_COLOR_FROM_CUSTOM_DATA && cb.flags == (BAR_FLAG_ROUND_WIDTH | BAR_FLAG_MISSING_IS_FULL)
     let cps: Vec<ItemTabPlacement> = vm.item_tab_placements_for(merged.view_of(), cell_idx)
     assert cps.len() == 1u64 && cps[0u64].tab_id == "minecraft:tools_and_utilities" && cps[0u64].after_item_id == "" && cps[0u64].flags == TAB_PLACE_PARENT_ONLY
 
