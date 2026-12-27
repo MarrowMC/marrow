@@ -364,3 +364,122 @@ test "issue_1040_raw_input_event_action_mask_codec_and_sim_host" {
         assert last.kind == RAW_INPUT_CHAR && last.action_mask == 0u32
     }
 }
+
+test "issue_1272_sim_host_keybind_just_pressed_clears_on_advance_frame" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let h_toggle: u64 = prim.id_hash_full("demo:toggle")
+    let h_zoom_name: u64 = prim.id_hash_full("key.demo.zoom")
+    let h_zoom_def: u64 = prim.id_hash_full("demo:zoom")
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let kbs: Vec<SimKeybindEntry> = Vec.new<SimKeybindEntry>()
+        kbs.push(SimKeybindEntry {
+            info: KeybindInfo {
+                id_hash: h_zoom_name, category_hash: prim.id_hash_full("key.category.demo"),
+                flags: KEYBIND_FLAG_MOD, category_order: 0u32, order: 0i32,
+                key_code: 6i32, default_key_code: 6i32, mod_mask: 0u16, default_mod_mask: 0u16,
+                key_type: KEY_TYPE_KEYBOARD, default_key_type: KEY_TYPE_KEYBOARD, context: KEYBIND_CTX_INGAME,
+            }
+            def_id_hash: h_zoom_def
+            name_key: "key.demo.zoom", display_name: "Zoom",
+            category_key: "key.category.demo", category_label: "Demo",
+            key_name: "key.keyboard.c", key_label: "C",
+            default_key_name: "key.keyboard.c", default_key_label: "C",
+        })
+        sim_set_keybinds(mut st, move kbs)
+        // 1. sim_tap_keybind marks just_pressed for one frame without leaving down stuck.
+        sim_tap_keybind(mut st, h_toggle)
+        sim_tap_keybind(mut st, h_zoom_def)
+        // Zero id_hash is ignored.
+        sim_tap_keybind(mut st, 0u64)
+        sim_set_keybind(mut st, 0u64, true)
+        assert !st.keybinds.down.contains(0u64)
+        assert !st.keybinds.just_pressed.contains(0u64)
+    })
+
+    provide { SimHost(s) } {
+        assert Input.keybind_just_pressed(h_toggle) && !Input.keybind_down(h_toggle)
+        assert Input.keybind_just_pressed(h_zoom_def) && Input.keybind_just_pressed(h_zoom_name)
+        assert !Input.keybind_down(h_zoom_def) && !Input.keybind_down(h_zoom_name)
+        assert !Input.keybind_just_pressed(0u64) && !Input.keybind_down(0u64)
+    }
+
+    let f: u32 = 0u32
+    while f < 3u32 {
+        sim_advance_frame(s)
+        provide { SimHost(s) } {
+            assert !Input.keybind_just_pressed(h_toggle) && !Input.keybind_down(h_toggle)
+            assert !Input.keybind_just_pressed(h_zoom_def) && !Input.keybind_just_pressed(h_zoom_name)
+            assert !Input.keybind_down(h_zoom_def) && !Input.keybind_down(h_zoom_name)
+        }
+        f += 1u32
+    }
+
+    // 2. sim_set_keybind false -> true fires just_pressed once; down stays true across frames.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_keybind(mut st, h_toggle, true)
+        sim_set_keybind(mut st, h_zoom_def, true)
+    })
+    provide { SimHost(s) } {
+        assert Input.keybind_down(h_toggle) && Input.keybind_just_pressed(h_toggle)
+        assert Input.keybind_down(h_zoom_name) && Input.keybind_just_pressed(h_zoom_name)
+    }
+
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        assert Input.keybind_down(h_toggle) && !Input.keybind_just_pressed(h_toggle)
+        assert Input.keybind_down(h_zoom_def) && Input.keybind_down(h_zoom_name)
+        assert !Input.keybind_just_pressed(h_zoom_def) && !Input.keybind_just_pressed(h_zoom_name)
+    }
+
+    // 3. sim_set_keybind true -> true (same hash and via alias) does not re-set just_pressed.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_keybind(mut st, h_toggle, true)
+        sim_set_keybind(mut st, h_zoom_name, true)
+    })
+    provide { SimHost(s) } {
+        assert Input.keybind_down(h_toggle) && !Input.keybind_just_pressed(h_toggle)
+        assert Input.keybind_down(h_zoom_def) && Input.keybind_down(h_zoom_name)
+        assert !Input.keybind_just_pressed(h_zoom_def) && !Input.keybind_just_pressed(h_zoom_name)
+    }
+
+    // 4. Tapping while held marks just_pressed for one frame and keeps down held across advance.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_tap_keybind(mut st, h_toggle)
+    })
+    provide { SimHost(s) } {
+        assert Input.keybind_down(h_toggle) && Input.keybind_just_pressed(h_toggle)
+    }
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        assert Input.keybind_down(h_toggle) && !Input.keybind_just_pressed(h_toggle)
+    }
+
+    // 5. sim_set_keybind true -> false (same hash and via alias) clears down without setting just_pressed.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_keybind(mut st, h_toggle, false)
+        sim_set_keybind(mut st, h_zoom_name, false)
+    })
+    provide { SimHost(s) } {
+        assert !Input.keybind_down(h_toggle) && !Input.keybind_just_pressed(h_toggle)
+        assert !Input.keybind_down(h_zoom_def) && !Input.keybind_down(h_zoom_name)
+        assert !Input.keybind_just_pressed(h_zoom_def) && !Input.keybind_just_pressed(h_zoom_name)
+    }
+
+    // 6. Re-pressing after release and same-frame press+release each fire just_pressed for one frame.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_keybind(mut st, h_toggle, true)
+        sim_set_keybind(mut st, h_toggle, false)
+        sim_set_keybind(mut st, h_zoom_name, true)
+    })
+    provide { SimHost(s) } {
+        assert !Input.keybind_down(h_toggle) && Input.keybind_just_pressed(h_toggle)
+        assert Input.keybind_down(h_zoom_def) && Input.keybind_just_pressed(h_zoom_def)
+    }
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        assert !Input.keybind_down(h_toggle) && !Input.keybind_just_pressed(h_toggle)
+        assert Input.keybind_down(h_zoom_def) && !Input.keybind_just_pressed(h_zoom_def)
+    }
+}

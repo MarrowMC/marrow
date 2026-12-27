@@ -5863,7 +5863,7 @@ priv fn sim_effective_actions(st: SimState) -> u32 {
 }
 
 /// Advances the simulation by one frame: increments `frame`, advances `time_ns` by `dt`,
-/// clears single-frame taps, typed characters, pending clicks, emitted UI trees/draws/stacks,
+/// clears single-frame key and keybind taps, typed characters, pending clicks, emitted UI trees/draws/stacks,
 /// hovered ingredient, `mouse_captured`, and per-frame GPU draw lists, and resets `scroll` to `0.0`.
 pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
@@ -5881,6 +5881,7 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         }
         st.prev_keys_down = st.keys_down
         st.keys_tapped = [0u64; 8]
+        st.keybinds.just_pressed = Set.new<u64>()
         st.prev_actions_down = sim_effective_actions(st)
         st.action_clicks = 0u32
         st.pending_turn_yaw = 0.0f32
