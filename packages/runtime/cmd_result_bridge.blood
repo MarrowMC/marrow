@@ -21,6 +21,8 @@ pub const SYNC_OP_EXEC_CMD_CLEAR_ALL: u32 = 804u32
 
 /// `wire.CMD_EXEC` flag: an `id:u64` little-endian request ID precedes the UTF-8 command text.
 pub const CMD_EXEC_FLAG_TRACKED: u16 = 1u16
+/// `wire.CMD_EXEC` flag: waiting driver command (`seq:u64` LE prefix + UTF-8 command text).
+pub const CMD_EXEC_FLAG_AGENT_WAIT: u16 = 2u16
 
 priv const CMD_RESULT_GEN_MAX: u64 = 0x0000_FFFF_FFFF_FFFFu64
 priv const CMD_RESULT_STACK_TEXT_MAX: u64 = 248u64

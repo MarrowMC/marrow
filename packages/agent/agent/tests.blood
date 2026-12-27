@@ -4210,3 +4210,106 @@ test "issue_843_world_click_gating_and_join_readiness" {
     assert !is_teleport_pending(srv)
     assert is_server_idle(srv, ui_ctx)
 }
+
+test "issue_1538_post_act_cmd_wait_result_timeout_and_bounds" {
+    let port: u32 = 40153u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // 1. Omitting wait or setting wait: false keeps the existing immediate queue-only behavior.
+    let (s0, b0) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 100u64, "{\"type\":\"cmd\",\"text\":\"/time set 6000\"}")
+    assert s0 == 200u16 && b0 == "{\"ok\":true}"
+    let (s1, b1) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 100u64, "{\"type\":\"cmd\",\"text\":\"/say hi\",\"wait\":false}")
+    assert s1 == 200u16 && b1 == "{\"ok\":true}"
+    assert take_pending_cmds(mut srv).len() == 2u64
+    assert take_pending_wait_cmds(mut srv).is_empty()
+    assert !has_pending_ready_acts(srv)
+
+    // 2. Invalid wait, invalid timeout_ms, and non-slash wait commands return 400.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 100u64, "{\"type\":\"cmd\",\"text\":\"/seed\",\"wait\":\"yes\"}").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 100u64, "{\"type\":\"cmd\",\"text\":\"/seed\",\"wait\":true,\"timeout_ms\":-5}").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 100u64, "{\"type\":\"cmd\",\"text\":\"/seed\",\"wait\":true,\"timeout_ms\":\"100\"}").0 == 400u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 100u64, "{\"type\":\"cmd\",\"text\":\"hello\",\"wait\":true}").0 == 400u16
+    assert take_pending_wait_cmds(mut srv).is_empty()
+
+    // 3. wait: true parks the request, assigns a monotonic seq, and resolves to the exact JSON shape.
+    let req1: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "", "{\"type\":\"cmd\",\"text\":\"/execute if block 0 64 0 minecraft:stone\",\"wait\":true}")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 201i32, 1_000_000u64, req1.view_of()) is .None
+    assert has_pending_ready_acts(srv)
+    assert !is_server_idle(srv, ui_ctx)
+    assert take_pending_cmds(mut srv).is_empty()
+    let wc1: Vec<PendingWaitCmd> = take_pending_wait_cmds(mut srv)
+    assert wc1.len() == 1u64 && wc1[0u64].seq == 1u64 && wc1[0u64].text == "/execute if block 0 64 0 minecraft:stone"
+    assert drain_next_ready_act(mut srv, mut frame, mut ui_ctx, 4_000_000_000u64) is .None
+
+    // Malformed results return Err; unknown seq returns Ok(None).
+    assert resolve_cmd_result(mut srv, "not-json") is .Err
+    assert resolve_cmd_result(mut srv, "{\"seq\":0,\"success\":true,\"result\":1,\"output\":[]}") is .Err
+    assert resolve_cmd_result(mut srv, "{\"seq\":1,\"success\":true,\"result\":9999999999,\"output\":[]}") is .Err
+    assert resolve_cmd_result(mut srv, "{\"seq\":1,\"success\":true,\"result\":1,\"output\":[123]}") is .Err
+    assert resolve_cmd_result(mut srv, "{\"seq\":999,\"success\":true,\"result\":1,\"output\":[]}") is .Ok { value: .None }
+
+    let .Ok { value: .Some((cid1, resp1)) } = resolve_cmd_result(
+        mut srv,
+        "{\"seq\":1,\"success\":true,\"result\":1,\"output\":[\"Test passed\"]}",
+    ) else { assert false; return }
+    assert cid1 == 201i32
+    let (st1, _h1, rb1) = split_resp(resp1.view_of())
+    assert st1 == 200u16 && rb1 == "{\"ok\":true,\"success\":true,\"result\":1,\"output\":[\"Test passed\"]}"
+    assert !has_pending_ready_acts(srv)
+    assert is_server_idle(srv, ui_ctx)
+
+    // 4. Failure + truncation (65 lines capped to 64, truncated: true).
+    let req2: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "", "{\"type\":\"cmd\",\"text\":\"/bad\",\"wait\":true}")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 202i32, 0u64, req2.view_of()) is .None
+    let _ = take_pending_wait_cmds(mut srv)
+    let big: std.bytes.Bytes = std.bytes.Bytes.new()
+    big.push_str("{\"seq\":2,\"success\":false,\"result\":-1,\"output\":[")
+    let li: u64 = 0u64
+    while li < 65u64 {
+        if li > 0u64 { big.push_byte(',') }
+        big.push_str("\"x\"")
+        li += 1u64
+    }
+    big.push_str("]}")
+    let .Ok { value: .Some((cid2, resp2)) } = resolve_cmd_result(mut srv, finish_utf8(big)) else { assert false; return }
+    assert cid2 == 202i32
+    let (st2, _h2, rb2) = split_resp(resp2.view_of())
+    assert st2 == 200u16 && rb2.contains("\"success\":false") && rb2.contains("\"result\":-1") && rb2.contains("\"truncated\":true")
+
+    // 5. timeout_ms clamps to 1..=30000 and returns 408 {"ok":false,"error":"timeout"}.
+    let req3: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "", "{\"type\":\"cmd\",\"text\":\"/seed\",\"wait\":true,\"timeout_ms\":0}")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 203i32, 10u64, req3.view_of()) is .None
+    let _ = take_pending_wait_cmds(mut srv)
+    assert drain_next_ready_act(mut srv, mut frame, mut ui_ctx, 999_999u64) is .None
+    let .Some((cid3, resp3)) = drain_next_ready_act(mut srv, mut frame, mut ui_ctx, 1_000_010u64) else { assert false; return }
+    assert cid3 == 203i32
+    let (st3, _h3, rb3) = split_resp(resp3.view_of())
+    assert st3 == 408u16 && rb3 == "{\"ok\":false,\"error\":\"timeout\"}"
+    // Late host reply after timeout is discarded cleanly.
+    assert resolve_cmd_result(mut srv, "{\"seq\":3,\"success\":true,\"result\":1,\"output\":[]}") is .Ok { value: .None }
+
+    let req4: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "", "{\"type\":\"cmd\",\"text\":\"/seed\",\"wait\":true,\"timeout_ms\":999999}")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 204i32, 0u64, req4.view_of()) is .None
+    let _ = take_pending_wait_cmds(mut srv)
+    assert drain_next_ready_act(mut srv, mut frame, mut ui_ctx, 29_999_999_999u64) is .None
+    let .Some((cid4, resp4)) = drain_next_ready_act(mut srv, mut frame, mut ui_ctx, 30_000_000_000u64) else { assert false; return }
+    assert cid4 == 204i32 && split_resp(resp4.view_of()).0 == 408u16
+
+    // 6. Dispatch failure (ring full) and server stop return 503 immediately.
+    let req5: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "", "{\"type\":\"cmd\",\"text\":\"/seed\",\"wait\":true}")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 205i32, 0u64, req5.view_of()) is .None
+    let wc5: Vec<PendingWaitCmd> = take_pending_wait_cmds(mut srv)
+    mark_cmd_wait_failed(mut srv, wc5[0u64].seq, CMD_WAIT_FAIL_RING_FULL)
+    let .Some((cid5, resp5)) = drain_next_ready_act(mut srv, mut frame, mut ui_ctx, 1u64) else { assert false; return }
+    assert cid5 == 205i32 && split_resp(resp5.view_of()).0 == 503u16
+
+    let req6: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "", "{\"type\":\"cmd\",\"text\":\"/seed\",\"wait\":true}")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 206i32, 0u64, req6.view_of()) is .None
+    let _ = take_pending_wait_cmds(mut srv)
+    assert set_server_state_json(mut srv, "")
+    let .Some((cid6, resp6)) = drain_next_ready_act(mut srv, mut frame, mut ui_ctx, 1u64) else { assert false; return }
+    assert cid6 == 206i32 && split_resp(resp6.view_of()).0 == 503u16
+}

@@ -24,6 +24,7 @@ priv const CFG_AGENT_WORLD_PROBE_JSON: str = "agent.world_probe_json"
 priv const CFG_AGENT_SERVER_STATE_JSON: str = "agent.server_state_json"
 priv const CFG_AGENT_HOST_SYNTH_INPUT: str = "agent.host_synth_input"
 priv const CFG_AGENT_ASSET_RELOAD_RESULT: str = "agent.asset_reload_result"
+priv const CFG_AGENT_CMD_RESULT: str = "agent.cmd_result"
 priv const CFG_AGENT_DIG_STATE: str = "agent.dig_state"
 priv const CFG_GL_HOST_SHADOW_ADDR: str = "gl.host_shadow_addr"
 priv const CFG_MRHI_ARENA_REGION: str = "mrhi.arena_region"
@@ -6109,6 +6110,41 @@ priv fn drain_agent_actions(
         ci += 1u64
     }
 
+    let wait_cmds: Vec<agent.PendingWaitCmd> = agent.take_pending_wait_cmds(mut core.agent)
+    let wci: u64 = 0u64
+    while wci < wait_cmds.len() {
+        let wseq: u64 = wait_cmds[wci].seq
+        let wtxt: str = wait_cmds[wci].text.clone()
+        if wseq == 0u64 || !wtxt.starts_with("/") || !is_safe_exec_cmd(wtxt) {
+            core.last_error = "pending wait command rejected: command must start with '/' and be 1..4096 UTF-8 bytes with no control characters"
+            agent.record_log(mut core.agent, 2u8, "runtime", core.last_error.clone(), "")
+            agent.mark_cmd_wait_failed(mut core.agent, wseq, agent.CMD_WAIT_FAIL_BAD_CMD)
+        } else if !has_cmd_ring {
+            agent.mark_cmd_wait_failed(mut core.agent, wseq, agent.CMD_WAIT_FAIL_NO_RING)
+            all_cmds_ok = false
+        } else {
+            let wraw: [u8] = wtxt
+            let hdr: [u8; 8] = [0u8; 8]
+            wire.put_u64_le(mut hdr, 0u64, wseq)
+            let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64 + wraw.len())
+            payload.push_bytes(hdr)
+            payload.push_bytes(wraw)
+            if !rt_cmd_push_frame(core.frame.bytes, false, wire.CMD_EXEC, CMD_EXEC_FLAG_AGENT_WAIT, payload.view_of()) {
+                record_cmd_ring_drop(mut core, "pending wait exec command")
+                let _d: bool = rt_emit_diag(
+                    core,
+                    DIAG_SEV_ERROR,
+                    DIAG_NO_MOD_SLOT,
+                    "CMD_RING_FULL",
+                    "command ring full: dropped pending wait exec command",
+                )
+                agent.mark_cmd_wait_failed(mut core.agent, wseq, agent.CMD_WAIT_FAIL_RING_FULL)
+                all_cmds_ok = false
+            }
+        }
+        wci += 1u64
+    }
+
     if !drain_agent_local_msgs(mut core, routes, has_client_cmd_ring) {
         all_cmds_ok = false
     }
@@ -7154,6 +7190,7 @@ priv fn rt_cfg_would_change(key: str, val: str) -> bool needs { RtC } {
         || key == CFG_BLOODSTREAM_ZIP_STATUS
         || key == CFG_BLOODSTREAM_ZIP_ERROR
         || key == CFG_AGENT_ASSET_RELOAD_RESULT
+        || key == CFG_AGENT_CMD_RESULT
         || key == CFG_UI_CLIPBOARD
         || key == "ui.mc_font_ascii_hex"
         || key == "ui.mc_font_nonlatin_hex"
@@ -10873,6 +10910,7 @@ priv fn write_query_bytes(data: [u8], out_ptr: u64, out_len: u64) -> i64 needs {
 
 priv fn rt_agent_has_pending_work(a: agent.AgentServer) -> bool {
     if a.pending_cmds.len() > 0u64
+        || a.pending_wait_cmds.len() > 0u64
         || a.pending_local_msgs.len() > 0u64
         || a.pending_keys.len() > 0u64
         || a.pending_mouse.len() > 0u64
@@ -15767,6 +15805,8 @@ priv fn apply_config_inner(
         return if rt_apply_agent_dig_state(mut core, val) { 0i32 } else { -2i32 }
     } else if key == CFG_AGENT_ASSET_RELOAD_RESULT {
         return if agent.complete_asset_reload_result(mut core.agent, val) { 0i32 } else { -2i32 }
+    } else if key == CFG_AGENT_CMD_RESULT {
+        return if agent.complete_cmd_result(mut core.agent, val) { 0i32 } else { -2i32 }
     } else if key == "fog.rgba" {
         let .Some(rgba) = parse_hex_rgba(val) else {
             return -2i32

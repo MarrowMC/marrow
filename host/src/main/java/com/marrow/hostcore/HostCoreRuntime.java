@@ -2082,6 +2082,18 @@ public final class HostCoreRuntime {
     public static final String CFG_AGENT_HOST_SYNTH_INPUT = "agent.host_synth_input";
     /** Config key reporting the active agent {@code dig} job's sampled block-state ID ({@code "jobId,dim,x,y,z,stateId"}). */
     public static final String CFG_AGENT_DIG_STATE = "agent.dig_state";
+    /** Config key delivering one completed waiting driver command JSON result to the native agent. */
+    public static final String CFG_AGENT_CMD_RESULT = "agent.cmd_result";
+    private static final class QueuedAgentCmdResult {
+        final String json;
+        int attempts;
+
+        QueuedAgentCmdResult(String json) {
+            this.json = json;
+        }
+    }
+    private final Object agentCmdResultLock = new Object();
+    private final ArrayDeque<QueuedAgentCmdResult> pendingAgentCmdResults = new ArrayDeque<>();
     private volatile String lastPublishedWorldProbeJson;
     private volatile String lastPublishedClientStateJson;
     private volatile String lastPublishedServerStateJson;
@@ -7959,6 +7971,9 @@ public final class HostCoreRuntime {
             pendingAssetReloadResults.clear();
             clearPendingStagedAssetsLocked();
             clearPendingStagedDataLocked();
+        }
+        synchronized (agentCmdResultLock) {
+            pendingAgentCmdResults.clear();
         }
         commandSuggestions.clearAll();
         clientResourceReloader = null;
@@ -14069,6 +14084,70 @@ public final class HostCoreRuntime {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Enqueues a completed waiting driver command JSON payload (from
+     * {@link CommandResults.AgentCmdCapture#toJson(long)}) into a bounded ring and attempts
+     * immediate non-blocking delivery via {@value #CFG_AGENT_CMD_RESULT}.
+     */
+    public void publishAgentCmdResult(String json) {
+        if (!agentEnabled || shutdownDone || json == null || json.isEmpty()) {
+            return;
+        }
+        boolean evicted = false;
+        synchronized (agentCmdResultLock) {
+            if (shutdownDone) {
+                return;
+            }
+            if (pendingAgentCmdResults.size() >= CommandResults.AGENT_CMD_MAX_PENDING_RESULTS) {
+                pendingAgentCmdResults.removeFirst();
+                evicted = true;
+            }
+            pendingAgentCmdResults.addLast(new QueuedAgentCmdResult(json));
+        }
+        if (evicted) {
+            diagRing.warn("AGENT_CMD_REPLY_DROP", "Dropped oldest queued agent command reply (ring full)");
+        }
+        flushPendingAgentCmdResults();
+    }
+
+    /**
+     * Flushes queued waiting driver command replies via {@value #CFG_AGENT_CMD_RESULT} without
+     * holding {@code agentCmdResultLock} across the native call. Retries transient failures (such
+     * as {@code mrt_state_try_enter} contention) up to 20 times before dropping.
+     */
+    public void flushPendingAgentCmdResults() {
+        while (!shutdownDone && backend.isBound()) {
+            QueuedAgentCmdResult head;
+            synchronized (agentCmdResultLock) {
+                head = pendingAgentCmdResults.pollFirst();
+            }
+            if (head == null) {
+                return;
+            }
+            int rc = setConfig(CFG_AGENT_CMD_RESULT, head.json);
+            if (rc == 0) {
+                continue;
+            }
+            if (++head.attempts >= 20) {
+                diagRing.warn("AGENT_CMD_REPLY_DROP", "Dropped agent command reply after rc=" + rc);
+                continue;
+            }
+            synchronized (agentCmdResultLock) {
+                if (!shutdownDone && pendingAgentCmdResults.size() < CommandResults.AGENT_CMD_MAX_PENDING_RESULTS) {
+                    pendingAgentCmdResults.addFirst(head);
+                }
+            }
+            return;
+        }
+    }
+
+    /** Package-private test helper returning the number of queued, undelivered driver command replies. */
+    int pendingAgentCmdResultCountForTest() {
+        synchronized (agentCmdResultLock) {
+            return pendingAgentCmdResults.size();
+        }
     }
 
     /**

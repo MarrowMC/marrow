@@ -4000,6 +4000,79 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
+    /**
+     * Quiet capturing {@link CommandSource} for waiting driver commands ({@code POST /act}
+     * {@code type: "cmd", wait: true}). Accepts success and failure messages into {@code cap}
+     * without forwarding them to the server console or operator chat.
+     */
+    static CommandSource agentCommandSource(CommandResults.AgentCmdCapture cap) {
+        return new CommandSource() {
+            @Override public void sendSystemMessage(Component message) {
+                if (message != null) {
+                    cap.appendLine(message.getString());
+                }
+            }
+            @Override public boolean acceptsSuccess() { return true; }
+            @Override public boolean acceptsFailure() { return true; }
+            @Override public boolean shouldInformAdmins() { return false; }
+        };
+    }
+
+    /**
+     * Executes one waiting driver command ({@link CommandResults#CMD_EXEC_FLAG_AGENT_WAIT}) on the
+     * server thread, captures its {@link CommandSource} messages and {@code CommandResultCallback}
+     * outcome quietly, and publishes the bounded JSON result to the native agent.
+     */
+    private void runAgentWaitCommand(MinecraftServer srv, long seq, String cmd) {
+        CommandResults.AgentCmdCapture cap = new CommandResults.AgentCmdCapture();
+        CommandSourceStack src = srv.createCommandSourceStack()
+            .withSource(agentCommandSource(cap))
+            .withCallback(cap::report);
+        String bare = Commands.trimOptionalPrefix(cmd);
+        ParseBox.Result parsed;
+        try {
+            parsed = srv.getCommands().parseBox().parse(bare, ParseContext.of(src));
+        } catch (RuntimeException e) {
+            String msg = e.getMessage();
+            cap.fail(msg != null && !msg.isBlank() ? msg : e.getClass().getSimpleName());
+            runtime.publishAgentCmdResult(cap.toJson(seq));
+            return;
+        }
+        CommandSourceStack prevSrc = this.trackedCommandSource;
+        boolean prevVetoed = this.trackedCommandVetoed;
+        this.trackedCommandSource = src;
+        this.trackedCommandVetoed = false;
+        boolean vetoed = false;
+        boolean threw = false;
+        try {
+            Commands.performCommand(src, parsed, bare);
+            vetoed = this.trackedCommandVetoed;
+        } catch (RuntimeException e) {
+            threw = true;
+            String msg = e.getMessage();
+            cap.failWithMessage(msg != null && !msg.isBlank() ? msg : e.getClass().getSimpleName());
+        } finally {
+            this.trackedCommandSource = prevSrc;
+            this.trackedCommandVetoed = prevVetoed;
+        }
+        if (!threw) {
+            if (vetoed) {
+                cap.fail("command vetoed");
+            } else {
+                try {
+                    parsed.unpack();
+                } catch (CommandSyntaxException e) {
+                    String msg = e.getMessage();
+                    cap.fail(msg != null && !msg.isBlank() ? msg : "invalid command syntax");
+                }
+            }
+        }
+        runtime.publishAgentCmdResult(cap.toJson(seq));
+        if (runtime.isAgentEnabled()) {
+            Mc264ServerState.refreshPrimaryReadiness(srv);
+        }
+    }
+
     @Override
     public boolean onServerCommand(int opcode, int flags, byte[] payload, int offset, int length) {
         MinecraftServer srv = this.server;
@@ -4012,11 +4085,20 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 && offset <= payload.length - length) {
                 commandResults.reject(le64(payload, offset), CommandResults.STATUS_FAILED);
             }
+            if (opcode == HostAbi.CMD_EXEC && flags == CommandResults.CMD_EXEC_FLAG_AGENT_WAIT
+                && payload != null && offset >= 0 && length >= CommandResults.TRACKED_ID_BYTES
+                && offset <= payload.length - length) {
+                long seq = le64(payload, offset);
+                if (seq != 0L) {
+                    runtime.publishAgentCmdResult(CommandResults.AgentCmdCapture.failureJson(seq, "server is not running"));
+                }
+            }
             return false;
         }
         return switch (opcode) {
             case HostAbi.CMD_EXEC -> {
                 boolean hasTrackedFlag = (flags & CommandResults.CMD_EXEC_FLAG_TRACKED) != 0;
+                boolean hasAgentWaitFlag = (flags & CommandResults.CMD_EXEC_FLAG_AGENT_WAIT) != 0;
                 long requestId = 0L;
                 if (hasTrackedFlag) {
                     if ((flags & ~CommandResults.CMD_EXEC_FLAG_TRACKED) != 0
@@ -4042,11 +4124,32 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     if (!commandResults.start(requestId)) {
                         yield true;
                     }
+                } else if (hasAgentWaitFlag) {
+                    if ((flags & ~CommandResults.CMD_EXEC_FLAG_AGENT_WAIT) != 0
+                        || length < CommandResults.TRACKED_ID_BYTES) {
+                        yield false;
+                    }
+                    requestId = le64(payload, offset);
+                    offset += CommandResults.TRACKED_ID_BYTES;
+                    length -= CommandResults.TRACKED_ID_BYTES;
+                    if (requestId == 0L) {
+                        yield false;
+                    }
+                    if (isServerStoppingOrStopped()) {
+                        runtime.publishAgentCmdResult(CommandResults.AgentCmdCapture.failureJson(requestId, "server is stopping"));
+                        yield true;
+                    }
+                    if (!CommandResults.isValidTrackedCommandBytes(payload, offset, length)) {
+                        runtime.publishAgentCmdResult(CommandResults.AgentCmdCapture.failureJson(requestId, "invalid command"));
+                        yield true;
+                    }
                 }
                 String cmd = new String(payload, offset, length, java.nio.charset.StandardCharsets.UTF_8);
                 if (cmd.isBlank()) {
                     if (hasTrackedFlag) {
                         commandResults.reject(requestId, CommandResults.STATUS_INVALID);
+                    } else if (hasAgentWaitFlag) {
+                        runtime.publishAgentCmdResult(CommandResults.AgentCmdCapture.failureJson(requestId, "command must be non-empty"));
                     }
                     yield true;
                 }
@@ -4063,6 +4166,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         boolean saved = srv.saveEverything(false, flush, true);
                         if (hasTrackedFlag) {
                             commandResults.report(requestId, saved, saved ? 1 : 0);
+                        } else if (hasAgentWaitFlag) {
+                            CommandResults.AgentCmdCapture cap = new CommandResults.AgentCmdCapture();
+                            cap.report(saved, saved ? 1 : 0);
+                            cap.appendLine(saved ? "Saved the game" : "Saving failed");
+                            runtime.publishAgentCmdResult(cap.toJson(requestId));
                         } else if (!saved) {
                             runtime.diagnostics().warn("CMD_EXEC_FAIL", "Command failed (result=0): " + cmd);
                         }
@@ -4071,6 +4179,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 }
                 if (hasTrackedFlag) {
                     runTrackedCommand(srv, requestId, cmd);
+                    yield true;
+                }
+                if (hasAgentWaitFlag) {
+                    runAgentWaitCommand(srv, requestId, cmd);
                     yield true;
                 }
                 if (Mc264WorldOps.tryHandleIdempotentTimeSet(srv, cmd)
@@ -15333,6 +15445,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             ad.syncServerWorldProbes();
             if (ad.runtime.isAgentEnabled()) {
+                ad.runtime.flushPendingAgentCmdResults();
                 Mc264ServerState.publish(srv, ad.runtime, ad::lookupItemStackMeta);
             }
         }
@@ -15402,6 +15515,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.acts.stop(srv);
         ad.worldQuery.onServerStop();
         ad.commandResults.closeAndClear();
+        ad.runtime.flushPendingAgentCmdResults();
         ad.runtime.commandSuggestions().clearSide(CommandTreeCodec.SIDE_SERVER);
     }
 

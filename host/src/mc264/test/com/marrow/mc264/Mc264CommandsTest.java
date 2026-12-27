@@ -1194,6 +1194,43 @@ public final class Mc264CommandsTest {
         CommandSource src = Mc264Adapter.modCommandSource(null);
         check(!src.shouldInformAdmins() && !src.acceptsSuccess() && src.acceptsFailure(),
             "mod commands log failures and tell operators nothing");
+
+        // #1538: waiting driver command source captures success & failure quietly (no admin broadcast).
+        com.marrow.hostcore.CommandResults.AgentCmdCapture cap = new com.marrow.hostcore.CommandResults.AgentCmdCapture();
+        CommandSource agSrc = Mc264Adapter.agentCommandSource(cap);
+        check(agSrc.acceptsSuccess() && agSrc.acceptsFailure() && !agSrc.shouldInformAdmins(),
+            "i1538: agentCommandSource accepts success/failure and stays quiet to admins");
+        agSrc.sendSystemMessage(net.minecraft.network.chat.Component.literal("Test passed"));
+        agSrc.sendSystemMessage(null);
+        cap.report(true, 1);
+        check(cap.toJson(5L).equals("{\"seq\":5,\"success\":true,\"result\":1,\"output\":[\"Test passed\"]}"),
+            "i1538: agentCommandSource captures Component text into AgentCmdCapture");
+
+        boolean sawRunAgentWait = false;
+        boolean sawAgentSource = false;
+        boolean sawAgentPerform = false;
+        boolean sawAgentPublish = false;
+        boolean sawAgentFlushTick = false;
+        for (MethodModel mm : cm.methods()) {
+            if (mm.code().isEmpty()) continue;
+            String mname = mm.methodName().stringValue();
+            if (mname.equals("runAgentWaitCommand")) sawRunAgentWait = true;
+            for (CodeElement ce : mm.code().get()) {
+                if (!(ce instanceof InvokeInstruction inv)) continue;
+                String owner = inv.owner().asInternalName();
+                String name = inv.name().stringValue();
+                if (mname.equals("runAgentWaitCommand")) {
+                    if (name.equals("agentCommandSource")) sawAgentSource = true;
+                    if (owner.equals("net/minecraft/commands/Commands") && name.equals("performCommand")) sawAgentPerform = true;
+                    if (name.equals("publishAgentCmdResult")) sawAgentPublish = true;
+                }
+                if (mname.equals("onServerTick") && name.equals("flushPendingAgentCmdResults")) {
+                    sawAgentFlushTick = true;
+                }
+            }
+        }
+        check(sawRunAgentWait && sawAgentSource && sawAgentPerform && sawAgentPublish && sawAgentFlushTick,
+            "i1538: Mc264Adapter wires runAgentWaitCommand and flushes pending replies on tick");
     }
 
     private static void putMcmdStr(ByteBuffer bb, String s) {

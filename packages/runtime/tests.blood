@@ -16595,3 +16595,60 @@ test "issue_843_drain_world_actions_tags_agent_teleport_and_reports_no_ring" {
         assert !agent.is_teleport_pending(core.agent)
     }
 }
+
+test "issue_1538_runtime_agent_cmd_wait_routing_and_cfg" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live } {
+        assert rt_is_host_only_cfg_key(CFG_AGENT_CMD_RESULT)
+        let ok_json: str = "{\"seq\":999,\"success\":true,\"result\":1,\"output\":[\"Test passed\"]}"
+        assert !rt_cfg_would_change(CFG_AGENT_CMD_RESULT, ok_json)
+
+        let sc: u64 = test_glue_alloc_dual_ring(256u64)
+        defer RtC.mrt_free(sc)
+        let dg: u64 = test_glue_alloc_dual_ring(256u64)
+        defer RtC.mrt_free(dg)
+
+        let core: RuntimeCore = RuntimeCore.new()
+        let ctx: ui.UiContext = ui.UiContext.new()
+        core.agent = agent.new_offline("", "26.4.1", "tok-1538", 43298u32)
+        wire.put_u64_le(mut core.frame.bytes, wire.HF_SERVER_CMD_RING_ADDR, sc)
+        wire.put_u64_le(mut core.frame.bytes, wire.HF_DIAG_RING_ADDR, dg)
+
+        // Host config key routes to agent.complete_cmd_result and rejects malformed JSON.
+        assert apply_config_inner(mut core, 0u64, CFG_AGENT_CMD_RESULT.clone(), ok_json.clone()) == 0i32
+        assert apply_config_inner(mut core, 0u64, CFG_AGENT_CMD_RESULT.clone(), "bad") == -2i32
+
+        // Waiting cmd parks and drains into CMD_EXEC with CMD_EXEC_FLAG_AGENT_WAIT and LE seq prefix.
+        let req: Vec<u8> = test_http_req("POST", "/act", "tok-1538", 43298u32, "{\"type\":\"cmd\",\"text\":\"/seed\",\"wait\":true}")
+        assert dispatch_agent_http(mut core, mut ctx, 77i32, req.view_of()) is .None
+        assert rt_agent_has_pending_work(core.agent)
+        assert drain_agent_actions(mut core)
+
+        let out: [u8; 128] = [0u8; 128]
+        let .Some((op, fl, len)) = dual_ring_cmd_pop(sc, mut out) else {
+            assert false
+            return
+        }
+        assert op == wire.CMD_EXEC && fl == CMD_EXEC_FLAG_AGENT_WAIT && len == 13u32
+        assert wire.get_u64_le(out, 0u64) == 1u64
+        assert bytes_to_str(out[8u64..13u64]) == "/seed"
+
+        // Resolving via agent.resolve_cmd_result produces the HTTP 200 payload and clears pending work.
+        let .Ok { value: .Some((cid, resp)) } = agent.resolve_cmd_result(
+            mut core.agent,
+            "{\"seq\":1,\"success\":true,\"result\":1,\"output\":[\"Seed: [42]\"]}",
+        ) else { assert false; return }
+        assert cid == 77i32
+        let (_hdr, body): (str, str) = test_w6_split_http(resp.view_of())
+        assert body == "{\"ok\":true,\"success\":true,\"result\":1,\"output\":[\"Seed: [42]\"]}"
+        assert !rt_agent_has_pending_work(core.agent)
+
+        // Ring-full drop marks the parked cmd failed and emits CMD_RING_FULL.
+        let tiny_sc: u64 = test_glue_alloc_dual_ring(16u64)
+        defer RtC.mrt_free(tiny_sc)
+        wire.put_u64_le(mut core.frame.bytes, wire.HF_SERVER_CMD_RING_ADDR, tiny_sc)
+        let req2: Vec<u8> = test_http_req("POST", "/act", "tok-1538", 43298u32, "{\"type\":\"cmd\",\"text\":\"/say this-exceeds-tiny-ring\",\"wait\":true}")
+        assert dispatch_agent_http(mut core, mut ctx, 78i32, req2.view_of()) is .None
+        assert !drain_agent_actions(mut core)
+        assert core.cmd_ring_dropped == 1u64
+    }
+}

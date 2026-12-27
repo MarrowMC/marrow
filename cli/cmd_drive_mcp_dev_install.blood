@@ -153,7 +153,7 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
     } else if verb == "logs" {
         .Some("usage: marrow drive logs [<since> | --since <seq>] [--mod <id>] [--all] [--game-dir <dir>] [--json]")
     } else if verb == "cmd" {
-        .Some("usage: marrow drive cmd <slash-cmd> [--game-dir <dir>] [--json]")
+        .Some("usage: marrow drive cmd <slash-cmd> [--no-wait] [--timeout-ms <ms>] [--game-dir <dir>] [--json]")
     } else if verb == "chat" {
         .Some("usage: marrow drive chat <text> [--game-dir <dir>] [--json]")
     } else if verb == "local-msg" {
@@ -183,6 +183,8 @@ pub struct DrivePlan {
     pub body: str
     /// True when the verb fetches a PNG screenshot from `/screenshot`.
     pub is_shot: bool
+    /// True when `marrow drive cmd` waits for the command result and prints `output` lines.
+    pub is_cmd_wait: bool
     /// Destination file path for `shot` (from `-o`/`--out` or positional arg), or empty.
     pub out_path: str
     /// True when `--json` was passed.
@@ -239,7 +241,7 @@ priv fn is_valid_i32_token(s: str) -> bool {
     }
 }
 
-priv fn build_cmd_act_json(parts: Vec<str>, start_idx: u64) -> Result<str, str> {
+priv fn build_cmd_act_json(parts: Vec<str>, start_idx: u64, wait: bool, timeout_opt: Option<u32>) -> Result<str, str> {
     if start_idx >= parts.len() {
         return .Err("usage: marrow drive cmd <slash-cmd>")
     }
@@ -263,8 +265,51 @@ priv fn build_cmd_act_json(parts: Vec<str>, start_idx: u64) -> Result<str, str> 
     let jb: std.bytes.Bytes = std.bytes.Bytes.new()
     jb.push_str("{\"type\":\"cmd\",\"text\":")
     json_push_str(mut jb, cmd_text)
+    if wait {
+        jb.push_str(",\"wait\":true")
+        if timeout_opt is .Some(ms) {
+            jb.push_str(",\"timeout_ms\":")
+            jb.push_u64(ms.to_u64())
+        }
+    }
     jb.push_byte('}')
     .Ok(bytes_to_str_lossy(jb))
+}
+
+priv struct CmdWaitReply {
+    priv success: bool
+    priv result: i64
+    priv output: Vec<str>
+    priv truncated: bool
+}
+
+priv fn parse_cmd_wait_reply(raw_text: str) -> Option<CmdWaitReply> {
+    let raw: [u8] = raw_text
+    let c: std.json.Cursor = std.json.Cursor.new(raw)
+    let success: bool = try { c.field("success")?.as_bool()? } catch { std.json.Bad { .. } => return .None }
+    let result: i64 = try { c.field("result")?.as_i64()? } catch { std.json.Bad { .. } => return .None }
+    let truncated: bool = try {
+        match c.opt_field("truncated")? {
+            .Some(tc) => tc.as_bool()?,
+            .None => false,
+        }
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let arr: std.json.Cursor = try { c.field("output")? } catch { std.json.Bad { .. } => return .None }
+    let k: std.json.Kind = try { arr.kind()? } catch { std.json.Bad { .. } => return .None }
+    if k != .Array {
+        return .None
+    }
+    let lines: Vec<str> = Vec.new<str>()
+    let it: std.json.Cursor = arr
+    while true {
+        let eo: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => return .None }
+        let .Some(el) = eo else { break }
+        let s: str = try { el.as_str()? } catch { std.json.Bad { .. } => return .None }
+        lines.push(move s)
+    }
+    .Some(CmdWaitReply { success: success, result: result, output: move lines, truncated: truncated })
 }
 
 priv fn build_chat_act_json(parts: Vec<str>, start_idx: u64) -> Result<str, str> {
@@ -428,7 +473,7 @@ priv fn build_act_payload(pos: Vec<str>) -> Result<str, str> {
         jb.push_byte('}')
         return .Ok(bytes_to_str_lossy(jb))
     } else if first == "cmd" && pos.len() >= 2u64 {
-        return build_cmd_act_json(pos, 1u64)
+        return build_cmd_act_json(pos, 1u64, false, .None)
     } else if first == "chat" && pos.len() >= 2u64 {
         return build_chat_act_json(pos, 1u64)
     } else if first == "local-msg" && pos.len() >= 2u64 {
@@ -564,6 +609,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     let since: str = ""
     let mod_filter: str = ""
     let show_all_logs: bool = false
+    let no_wait: bool = false
     let out_opt: Option<str> = .None
     let frames_opt: Option<str> = .None
     let job_opt: Option<str> = .None
@@ -624,6 +670,8 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             }
         } else if a == "--all" {
             show_all_logs = true
+        } else if a == "--no-wait" {
+            no_wait = true
         } else if a == "--json" {
             as_json = true
         } else {
@@ -651,11 +699,15 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     if kind_opt is .Some && sub != "local-msg" {
         return .Err("--kind is only valid with 'marrow drive local-msg'")
     }
+    if no_wait && sub != "cmd" {
+        return .Err("--no-wait is only valid with 'marrow drive cmd'")
+    }
 
     let method: str = "GET"
     let path: str = "/state"
     let body: str = ""
     let is_shot: bool = false
+    let is_cmd_wait: bool = false
     let out_path: str = ""
     let max_resp: u64 = 1048576u64
 
@@ -687,12 +739,26 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
+        if eb_json_field_u64(body, "timeout_ms") is .Some(bms) {
+            let sock_ms: u32 = wait_socket_ms(bms)
+            if sock_ms > timeout_ms {
+                timeout_ms = sock_ms
+            }
+        }
     } else if sub == "cmd" {
         method = "POST"
         path = "/act"
-        body = match build_cmd_act_json(pos, 0u64) {
+        let wait_cmd: bool = !no_wait
+        let t_opt: Option<u32> = if wait_cmd && timeout_set { .Some(timeout_ms) } else { .None }
+        body = match build_cmd_act_json(pos, 0u64, wait_cmd, t_opt) {
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
+        }
+        if wait_cmd {
+            is_cmd_wait = true
+            let req_ms: u64 = if timeout_set { timeout_ms.to_u64() } else { 5000u64 }
+            let clamped_req: u64 = if req_ms > 30000u64 { 30000u64 } else { req_ms }
+            timeout_ms = wait_socket_ms(clamped_req)
         }
     } else if sub == "chat" {
         method = "POST"
@@ -872,6 +938,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
         path: move path
         body: move body
         is_shot: is_shot
+        is_cmd_wait: is_cmd_wait
         out_path: move out_path
         as_json: as_json
         max_resp: max_resp
@@ -956,6 +1023,25 @@ priv fn cmd_drive(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     }
 
     let text: str = slice_to_str_lossy(resp.body.view_of())
+    if plan.is_cmd_wait && !as_json {
+        if parse_cmd_wait_reply(text) is .Some(reply) {
+            let li: u64 = 0u64
+            while li < reply.output.len() {
+                out_line(reply.output[li])
+                li += 1u64
+            }
+            if reply.truncated {
+                out_line("[output truncated]")
+            }
+            if !reply.success {
+                if reply.output.is_empty() {
+                    cli_err_out(false, "command failed (result=${reply.result})")
+                }
+                return 1u8
+            }
+            return 0u8
+        }
+    }
     out_line(text)
     0u8
 }
@@ -5409,29 +5495,51 @@ test "cli_drive_arg_parsing_and_http_utf8_framing" {
     assert parse_drive_args(["drive", "wait", "--frames"], ".") is .Err { .. }
     assert parse_drive_args(["drive", "wait", "nope"], ".") is .Err { .. }
 
-    // cmd (single arg and multi-arg join)
+    // cmd (single arg and multi-arg join; waits by default, --no-wait queues only)
     match parse_drive_args(["drive", "cmd", "/time set 6000"], ".") {
-        .Ok { value } => assert value.method == "POST" && value.path == "/act" && value.body == "{\"type\":\"cmd\",\"text\":\"/time set 6000\"}",
+        .Ok { value } => assert value.method == "POST" && value.path == "/act" && value.is_cmd_wait && value.timeout_ms == 15000u32 && value.body == "{\"type\":\"cmd\",\"text\":\"/time set 6000\",\"wait\":true}",
         .Err { .. } => assert false,
     }
+    match parse_drive_args(["drive", "cmd", "--no-wait", "/time set 6000"], ".") {
+        .Ok { value } => assert !value.is_cmd_wait && value.body == "{\"type\":\"cmd\",\"text\":\"/time set 6000\"}",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "cmd", "--timeout-ms", "20000", "/data get entity @p"], ".") {
+        .Ok { value } => assert value.is_cmd_wait && value.timeout_ms == 22000u32 && value.body == "{\"type\":\"cmd\",\"text\":\"/data get entity @p\",\"wait\":true,\"timeout_ms\":20000}",
+        .Err { .. } => assert false,
+    }
+    assert parse_drive_args(["drive", "state", "--no-wait"], ".") is .Err { .. }
+    match parse_drive_args(["drive", "act", "cmd", "/time set 6000"], ".") {
+        .Ok { value } => assert !value.is_cmd_wait && value.body == "{\"type\":\"cmd\",\"text\":\"/time set 6000\"}",
+        .Err { .. } => assert false,
+    }
+    match parse_cmd_wait_reply("{\"ok\":true,\"success\":true,\"result\":1,\"output\":[\"Test passed\"]}") {
+        .Some(r) => assert r.success && r.result == 1i64 && !r.truncated && r.output.len() == 1u64 && r.output[0u64] == "Test passed",
+        .None => assert false,
+    }
+    match parse_cmd_wait_reply("{\"ok\":true,\"success\":false,\"result\":0,\"output\":[\"Unknown command\"],\"truncated\":true}") {
+        .Some(r) => assert !r.success && r.result == 0i64 && r.truncated && r.output.len() == 1u64,
+        .None => assert false,
+    }
+    assert parse_cmd_wait_reply("{\"ok\":true}") is .None
     match parse_drive_args(["drive", "cmd", "/tp", "@s", "-10", "64", "-20"], ".") {
-        .Ok { value } => assert value.body == "{\"type\":\"cmd\",\"text\":\"/tp @s -10 64 -20\"}",
+        .Ok { value } => assert value.body == "{\"type\":\"cmd\",\"text\":\"/tp @s -10 64 -20\",\"wait\":true}",
         .Err { .. } => assert false,
     }
     match parse_drive_args(["drive", "cmd", "/say it's"], ".") {
-        .Ok { value } => assert value.body == "{\"type\":\"cmd\",\"text\":\"/say it's\"}",
+        .Ok { value } => assert value.body == "{\"type\":\"cmd\",\"text\":\"/say it's\",\"wait\":true}",
         .Err { .. } => assert false,
     }
     match parse_drive_args(["drive", "cmd", "/say a;b"], ".") {
-        .Ok { value } => assert value.body == "{\"type\":\"cmd\",\"text\":\"/say a;b\"}",
+        .Ok { value } => assert value.body == "{\"type\":\"cmd\",\"text\":\"/say a;b\",\"wait\":true}",
         .Err { .. } => assert false,
     }
     match parse_drive_args(["drive", "cmd", "/execute if entity @a[distance=..10] run say near"], ".") {
-        .Ok { value } => assert value.body == "{\"type\":\"cmd\",\"text\":\"/execute if entity @a[distance=..10] run say near\"}",
+        .Ok { value } => assert value.body == "{\"type\":\"cmd\",\"text\":\"/execute if entity @a[distance=..10] run say near\",\"wait\":true}",
         .Err { .. } => assert false,
     }
     match parse_drive_args(["drive", "cmd", "/tellraw @a {\"text\":\"hi\"}"], ".") {
-        .Ok { value } => assert value.body == "{\"type\":\"cmd\",\"text\":\"/tellraw @a {\\\"text\\\":\\\"hi\\\"}\"}",
+        .Ok { value } => assert value.body == "{\"type\":\"cmd\",\"text\":\"/tellraw @a {\\\"text\\\":\\\"hi\\\"}\",\"wait\":true}",
         .Err { .. } => assert false,
     }
     match parse_drive_args(["drive", "cmd", ""], ".") {

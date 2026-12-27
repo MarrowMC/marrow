@@ -344,6 +344,33 @@ priv const TELEPORT_TAG_MOD: u64 = 65535u64
 priv const MAX_PARSED_FAILED_TP_TAGS: u64 = 16u64
 priv const LEVEL_LOADING_SCREEN_CLASS: str = "net.minecraft.client.gui.screens.LevelLoadingScreen"
 
+/// Minimum clamped `timeout_ms` for `POST /act` (`type: "cmd"`, `wait: true`).
+pub const MIN_CMD_WAIT_TIMEOUT_MS: u64 = 1u64
+/// Maximum clamped `timeout_ms` for `POST /act` (`type: "cmd"`, `wait: true`).
+pub const MAX_CMD_WAIT_TIMEOUT_MS: u64 = 30_000u64
+/// Maximum captured output lines returned by a waiting `POST /act` `cmd` response.
+pub const MAX_CMD_OUTPUT_LINES: u64 = 64u64
+/// Maximum combined UTF-8 byte length of captured output lines in a waiting `POST /act` `cmd` response.
+pub const MAX_CMD_OUTPUT_BYTES: u64 = 16_384u64
+/// No dispatch failure recorded for a parked waiting `cmd`.
+pub const CMD_WAIT_FAIL_NONE: u8 = 0u8
+/// Parked waiting `cmd` could not be pushed because the command ring was full.
+pub const CMD_WAIT_FAIL_RING_FULL: u8 = 1u8
+/// Parked waiting `cmd` could not be pushed because no command ring is attached.
+pub const CMD_WAIT_FAIL_NO_RING: u8 = 2u8
+/// Parked waiting `cmd` aborted because the server stopped before replying.
+pub const CMD_WAIT_FAIL_SERVER_STOPPED: u8 = 3u8
+/// Parked waiting `cmd` was rejected by runtime command validation.
+pub const CMD_WAIT_FAIL_BAD_CMD: u8 = 4u8
+
+/// One queued `POST /act` (`type: "cmd"`, `wait: true`) slash command awaiting `CmdRing` dispatch.
+pub struct PendingWaitCmd {
+    /// Monotonic non-zero sequence number correlating the host's `agent.cmd_result` reply.
+    pub seq: u64
+    /// Validated slash command text starting with `'/'`.
+    pub text: str
+}
+
 @derive(Copy)
 priv enum PendingReadyAct {
     Teleport {
@@ -361,6 +388,12 @@ priv enum PendingReadyAct {
         flags: u32,
         hold_ticks: u32,
         deadline_ns: u64,
+    },
+    Cmd {
+        client_id: i32,
+        seq: u64,
+        deadline_ns: u64,
+        fail_code: u8,
     },
 }
 
@@ -500,6 +533,8 @@ pub struct AgentServer {
     pub pending_input: Vec<PendingInput>
     /// Queued host console commands drained by `runtime`.
     pub pending_cmds: Vec<str>
+    /// Queued waiting driver slash commands (`wait: true`) drained by `runtime` into `CMD_EXEC`.
+    pub pending_wait_cmds: Vec<PendingWaitCmd>
     /// Queued strictly local client-only messages drained by `runtime` into `CMD_CHAT` (`CHAT_FLAG_LOCAL`).
     pub pending_local_msgs: Vec<marrow.LocalClientMessage>
     /// `true` once `POST /act` `{"type":"quit"}` has been accepted.
@@ -622,7 +657,9 @@ pub struct AgentServer {
     priv tp_handled_seq: u64
     /// Count of leading untracked `.Teleport` entries in `pending_world_actions` to leave untagged.
     priv tp_skip_untagged: u64
-    /// Parked `POST /act` `teleport` and in-world `click` requests awaiting readiness (capped at `MAX_WAITS`).
+    /// Next non-zero sequence number assigned to a waiting `POST /act` `cmd` request.
+    priv next_cmd_wait_seq: u64
+    /// Parked `POST /act` `teleport`, in-world `click`, and waiting `cmd` requests (capped at `MAX_WAITS`).
     priv pending_ready_acts: Vec<PendingReadyAct>
     /// Validated inner JSON object members for world-probe fields merged into `GET /state`.
     priv world_probe_body: str
@@ -1593,6 +1630,7 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         pending_mouse: Vec.new<PendingMouse>(),
         pending_input: Vec.new<PendingInput>(),
         pending_cmds: Vec.new<str>(),
+        pending_wait_cmds: Vec.new<PendingWaitCmd>(),
         pending_local_msgs: Vec.new<marrow.LocalClientMessage>(),
         quit_requested: false,
         waits: Vec.with_capacity<PendingWait>(MAX_WAITS),
@@ -1654,6 +1692,7 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         tp_last_pushed_seq: 0u64,
         tp_handled_seq: 0u64,
         tp_skip_untagged: 0u64,
+        next_cmd_wait_seq: 1u64,
         pending_ready_acts: Vec.new<PendingReadyAct>(),
         host_screenshot_enabled: false,
         host_record_mode: RECORD_MODE_UNSUPPORTED,
@@ -1751,6 +1790,7 @@ priv fn reset_server_stopped(mut srv: AgentServer) needs { std.sys.Fs } {
     srv.waits.clear()
     srv.active_wait_count = 0u32
     srv.pending_ready_acts.clear()
+    srv.pending_wait_cmds.clear()
     srv.pending_asset_reloads.clear()
     srv.pending_local_msgs.clear()
     reset_mod_ext_on_stop(mut srv)
@@ -2403,6 +2443,15 @@ priv fn clear_server_readiness(mut srv: AgentServer) {
                     fail_code: TP_FAIL_SERVER_STOPPED,
                 }
             }
+        } else if srv.pending_ready_acts[i] is .Cmd { client_id, seq, deadline_ns, fail_code } {
+            if fail_code == CMD_WAIT_FAIL_NONE {
+                srv.pending_ready_acts[i] = .Cmd {
+                    client_id: client_id,
+                    seq: seq,
+                    deadline_ns: deadline_ns,
+                    fail_code: CMD_WAIT_FAIL_SERVER_STOPPED,
+                }
+            }
         }
         i += 1u64
     }
@@ -2696,6 +2745,220 @@ priv fn handle_click_pos_action(
     }
     apply_action(mut srv, mut frame, mut ui_ctx, .ClickPos(x, y, button, act_code, flags, hold_ticks))
     .Some(build_json_response(200u16, "{\"ok\":true}"))
+}
+
+priv fn build_cmd_wait_fail_response(fail_code: u8) -> std.bytes.Bytes {
+    if fail_code == CMD_WAIT_FAIL_BAD_CMD {
+        return build_json_response(400u16, "{\"ok\":false,\"error\":\"invalid_command\",\"message\":\"command rejected before dispatch\"}")
+    }
+    if fail_code == CMD_WAIT_FAIL_RING_FULL {
+        return build_json_response(503u16, "{\"ok\":false,\"error\":\"queue_full\",\"message\":\"command ring full\"}")
+    }
+    if fail_code == CMD_WAIT_FAIL_NO_RING {
+        return build_json_response(503u16, "{\"ok\":false,\"error\":\"no_command_ring\",\"message\":\"no server command ring attached\"}")
+    }
+    build_json_response(503u16, "{\"ok\":false,\"error\":\"server_stopped\",\"message\":\"server stopped before the command completed\"}")
+}
+
+priv fn handle_cmd_action(
+    mut srv: AgentServer,
+    mut frame: wire.HostFrame,
+    mut ui_ctx: ui.UiContext,
+    client_id: i32,
+    now_ns: u64,
+    body: [u8],
+    move text: str,
+) -> Option<std.bytes.Bytes> {
+    let wait_opt: Option<bool> = try {
+        let c: std.json.Cursor = std.json.Cursor.new(body)
+        match c.opt_field("wait")? {
+            .Some(wc) => .Some(wc.as_bool()?),
+            .None => .Some(false),
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(wait) = wait_opt else {
+        return .Some(build_json_response(400u16, "{\"error\":\"bad_action\"}"))
+    }
+    if !wait {
+        apply_action(mut srv, mut frame, mut ui_ctx, .Cmd(move text))
+        return .Some(build_json_response(200u16, "{\"ok\":true}"))
+    }
+    let timeout_opt: Option<u64> = try {
+        let c: std.json.Cursor = std.json.Cursor.new(body)
+        match c.opt_field("timeout_ms")? {
+            .Some(tc) => .Some(tc.as_u64()?),
+            .None => .Some(DEFAULT_WAIT_TIMEOUT_MS),
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(raw_ms) = timeout_opt else {
+        return .Some(build_json_response(400u16, "{\"error\":\"bad_action\"}"))
+    }
+    if !text.starts_with("/") {
+        return .Some(build_json_response(400u16, "{\"error\":\"invalid_command\",\"message\":\"wait requires a slash command starting with '/'\"}" ))
+    }
+    let clamped_ms: u64 = if raw_ms < MIN_CMD_WAIT_TIMEOUT_MS {
+        MIN_CMD_WAIT_TIMEOUT_MS
+    } else if raw_ms > MAX_CMD_WAIT_TIMEOUT_MS {
+        MAX_CMD_WAIT_TIMEOUT_MS
+    } else {
+        raw_ms
+    }
+    let deadline_ns: u64 = compute_deadline_ns(now_ns, clamped_ms)
+    if deadline_ns <= now_ns {
+        return .Some(build_json_response(408u16, "{\"ok\":false,\"error\":\"timeout\"}"))
+    }
+    if srv.pending_ready_acts.len() >= MAX_WAITS || srv.pending_wait_cmds.len() >= MAX_WAITS {
+        return .Some(build_json_response(503u16, "{\"ok\":false,\"error\":\"wait_queue_full\"}"))
+    }
+    let seq: u64 = if srv.next_cmd_wait_seq == 0u64 { 1u64 } else { srv.next_cmd_wait_seq }
+    srv.next_cmd_wait_seq = if seq == std.u64.MAX { 1u64 } else { seq + 1u64 }
+    srv.pending_wait_cmds.push(PendingWaitCmd { seq: seq, text: move text })
+    srv.pending_ready_acts.push(.Cmd {
+        client_id: client_id,
+        seq: seq,
+        deadline_ns: deadline_ns,
+        fail_code: CMD_WAIT_FAIL_NONE,
+    })
+    .None
+}
+
+/// Drains all queued waiting `POST /act` (`type: "cmd"`, `wait: true`) commands for `runtime` dispatch.
+pub fn take_pending_wait_cmds(mut srv: AgentServer) -> Vec<PendingWaitCmd> {
+    let out: Vec<PendingWaitCmd> = move srv.pending_wait_cmds
+    srv.pending_wait_cmds = Vec.new<PendingWaitCmd>()
+    out
+}
+
+/// Marks a parked waiting `cmd` request as failed before host execution so the next `poll_once`
+/// returns an immediate error response instead of waiting for `timeout_ms`.
+pub fn mark_cmd_wait_failed(mut srv: AgentServer, seq: u64, fail_code: u8) {
+    if seq == 0u64 || fail_code == CMD_WAIT_FAIL_NONE {
+        return
+    }
+    let i: u64 = 0u64
+    while i < srv.pending_ready_acts.len() {
+        if srv.pending_ready_acts[i] is .Cmd { client_id, seq: wseq, deadline_ns, fail_code: cur } {
+            if wseq == seq && cur == CMD_WAIT_FAIL_NONE {
+                srv.pending_ready_acts[i] = .Cmd {
+                    client_id: client_id,
+                    seq: wseq,
+                    deadline_ns: deadline_ns,
+                    fail_code: fail_code,
+                }
+                return
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Parses a host-reported `agent.cmd_result` JSON object, removes the matching parked waiting `cmd`
+/// request, and returns the framed HTTP/1.1 `200` JSON response for its client.
+/// Returns `.Ok(.None)` if `seq` already timed out or is unknown, or `.Err(())` on malformed JSON.
+pub fn resolve_cmd_result(
+    mut srv: AgentServer,
+    result_json: str,
+) -> Result<Option<(i32, std.bytes.Bytes)>, ()> {
+    let raw: [u8] = result_json
+    if !json_object_is_complete(raw) {
+        return .Err(())
+    }
+    let c: std.json.Cursor = std.json.Cursor.new(raw)
+    let seq: u64 = try { c.field("seq")?.as_u64()? } catch { std.json.Bad { .. } => return .Err(()) }
+    if seq == 0u64 {
+        return .Err(())
+    }
+    let success: bool = try { c.field("success")?.as_bool()? } catch { std.json.Bad { .. } => return .Err(()) }
+    let res_i64: i64 = try { c.field("result")?.as_i64()? } catch { std.json.Bad { .. } => return .Err(()) }
+    if res_i64 < -2147483648i64 || res_i64 > 2147483647i64 {
+        return .Err(())
+    }
+    let truncated: bool = try {
+        match c.opt_field("truncated")? {
+            .None => false,
+            .Some(tc) => tc.as_bool()?,
+        }
+    } catch {
+        std.json.Bad { .. } => return .Err(()),
+    }
+    let arr_cur: std.json.Cursor = try { c.field("output")? } catch { std.json.Bad { .. } => return .Err(()) }
+    let k: std.json.Kind = try { arr_cur.kind()? } catch { std.json.Bad { .. } => return .Err(()) }
+    if k != .Array {
+        return .Err(())
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("{\"ok\":true,\"success\":")
+    out.push_str(if success { "true" } else { "false" })
+    out.push_str(",\"result\":")
+    push_dec_i64(mut out, res_i64)
+    out.push_str(",\"output\":[")
+    let it: std.json.Cursor = arr_cur
+    let emitted: u64 = 0u64
+    let used_bytes: u64 = 0u64
+    while true {
+        let eo: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => return .Err(()) }
+        let .Some(el) = eo else { break }
+        let line: str = try { el.as_str()? } catch { std.json.Bad { .. } => return .Err(()) }
+        if emitted >= MAX_CMD_OUTPUT_LINES {
+            truncated = true
+            continue
+        }
+        let lraw: [u8] = line
+        let rem: u64 = MAX_CMD_OUTPUT_BYTES - used_bytes
+        if lraw.len() > 0u64 && rem == 0u64 {
+            truncated = true
+            continue
+        }
+        let take_n: u64 = if lraw.len() <= rem {
+            lraw.len()
+        } else {
+            truncated = true
+            prim.utf8_clamp_boundary(lraw, rem)
+        }
+        if lraw.len() > 0u64 && take_n == 0u64 {
+            continue
+        }
+        if emitted > 0u64 {
+            out.push_byte(',')
+        }
+        push_json_str(mut out, line, take_n)
+        used_bytes += take_n
+        emitted += 1u64
+    }
+    out.push_byte(']')
+    if truncated {
+        out.push_str(",\"truncated\":true")
+    }
+    out.push_byte('}')
+
+    let i: u64 = 0u64
+    while i < srv.pending_ready_acts.len() {
+        if srv.pending_ready_acts[i] is .Cmd { client_id, seq: wseq, .. } {
+            if wseq == seq {
+                try { let _ = srv.pending_ready_acts.remove(i)? } catch { _ => () }
+                return .Ok(.Some((client_id, build_json_response(200u16, finish_utf8(out)))))
+            }
+        }
+        i += 1u64
+    }
+    .Ok(.None)
+}
+
+/// Applies a host-reported `agent.cmd_result` JSON payload and sends the HTTP response to the
+/// parked IPC client when still waiting. Returns `false` only on malformed JSON.
+pub fn complete_cmd_result(mut srv: AgentServer, result_json: str) -> bool needs { sys.SysC } {
+    match resolve_cmd_result(mut srv, result_json) {
+        .Ok { value: .Some((cid, resp)) } => {
+            let _sent: i32 = sys.SysC.msys_ipc_send_resp(cid, resp.view_of())
+            true
+        },
+        .Ok { value: .None } => true,
+        .Err { .. } => false,
+    }
 }
 
 /// Sets optional world-probe snapshot fields (`blocks`, `inventories`, `conduits`,
@@ -4739,6 +5002,7 @@ priv fn is_server_idle(srv: AgentServer, ui_ctx: ui.UiContext) -> bool {
         && srv.pending_mouse.is_empty()
         && srv.pending_input.is_empty()
         && srv.pending_cmds.is_empty()
+        && srv.pending_wait_cmds.is_empty()
         && srv.pending_local_msgs.is_empty()
         && srv.pending_knobs.is_empty()
         && srv.pending_world_actions.is_empty()
@@ -4849,6 +5113,15 @@ priv fn drain_next_ready_act(
                     .Some((client_id, build_json_response(200u16, "{\"ok\":true}")))
                 } else if now_ns >= deadline_ns {
                     .Some((client_id, build_json_response(408u16, encode_not_ready_timeout_json(srv, "world_input_not_ready"))))
+                } else {
+                    .None
+                }
+            },
+            .Cmd { client_id, seq: _, deadline_ns, fail_code } => {
+                if fail_code != CMD_WAIT_FAIL_NONE {
+                    .Some((client_id, build_cmd_wait_fail_response(fail_code)))
+                } else if now_ns >= deadline_ns {
+                    .Some((client_id, build_json_response(408u16, "{\"ok\":false,\"error\":\"timeout\"}")))
                 } else {
                     .None
                 }
@@ -5547,6 +5820,12 @@ priv fn dispatch_http_core(
                     }
                     apply_action(mut srv, mut frame, mut ui_ctx, .LocalMsg(move text, dest))
                     return .Reply(build_json_response(200u16, "{\"ok\":true}"))
+                },
+                .Cmd(text) => {
+                    match handle_cmd_action(mut srv, mut frame, mut ui_ctx, client_id, now_ns, body, move text) {
+                        .Some(b) => return .Reply(move b),
+                        .None => return .Parked,
+                    }
                 },
                 .ClickPos(x, y, button, act_code, flags, hold_ticks) => {
                     match handle_click_pos_action(

@@ -42,6 +42,157 @@ public final class CommandResults {
 
     /** {@link HostAbi#CMD_EXEC} flag indicating an {@code id:u64} LE prefix precedes the UTF-8 command. */
     public static final int CMD_EXEC_FLAG_TRACKED = 1;
+    /**
+     * {@link HostAbi#CMD_EXEC} flag for a driver {@code POST /act} ({@code type: "cmd", wait: true})
+     * command. Mutually exclusive with {@link #CMD_EXEC_FLAG_TRACKED}; an unsigned {@code seq:u64}
+     * LE prefix precedes the UTF-8 command, and the host reports the captured output via
+     * {@link HostCoreRuntime#CFG_AGENT_CMD_RESULT}.
+     */
+    public static final int CMD_EXEC_FLAG_AGENT_WAIT = 2;
+    /** Maximum captured output lines returned for one waiting driver command. */
+    public static final int AGENT_CMD_MAX_LINES = 64;
+    /** Maximum combined UTF-8 byte length of captured output lines for one waiting driver command. */
+    public static final int AGENT_CMD_MAX_OUTPUT_BYTES = 16_384;
+    /** Maximum queued, undelivered driver command replies retained by {@link HostCoreRuntime}. */
+    public static final int AGENT_CMD_MAX_PENDING_RESULTS = 32;
+
+    /**
+     * Bounded, thread-safe output and result collector for one waiting driver command
+     * ({@link #CMD_EXEC_FLAG_AGENT_WAIT}).
+     *
+     * <p>Every method synchronizes on {@code this} as a strict leaf lock.
+     */
+    public static final class AgentCmdCapture {
+        private final List<String> lines = new ArrayList<>();
+        private int usedBytes;
+        private boolean truncated;
+        private boolean reported;
+        private boolean anySuccess;
+        private boolean forcedFailure;
+        private int result;
+
+        /** Appends one message line, enforcing {@link #AGENT_CMD_MAX_LINES} and {@link #AGENT_CMD_MAX_OUTPUT_BYTES}. */
+        public synchronized void appendLine(String line) {
+            if (line == null) {
+                return;
+            }
+            if (lines.size() >= AGENT_CMD_MAX_LINES) {
+                truncated = true;
+                return;
+            }
+            byte[] utf8 = line.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            if (utf8.length == 0) {
+                lines.add("");
+                return;
+            }
+            int rem = AGENT_CMD_MAX_OUTPUT_BYTES - usedBytes;
+            if (rem <= 0) {
+                truncated = true;
+                return;
+            }
+            if (utf8.length <= rem) {
+                lines.add(line);
+                usedBytes += utf8.length;
+                return;
+            }
+            int cut = utf8FloorBoundary(utf8, rem);
+            if (cut > 0) {
+                lines.add(new String(utf8, 0, cut, java.nio.charset.StandardCharsets.UTF_8));
+                usedBytes += cut;
+            }
+            truncated = true;
+        }
+
+        /** Records one vanilla {@code CommandResultCallback} report. */
+        public synchronized void report(boolean ok, int value) {
+            reported = true;
+            if (ok) {
+                anySuccess = true;
+                result = value;
+            } else if (!anySuccess) {
+                result = value;
+            }
+        }
+
+        /** Marks the command failed and appends {@code message} only when no output line was captured yet. */
+        public synchronized void fail(String message) {
+            forcedFailure = true;
+            anySuccess = false;
+            result = 0;
+            if (lines.isEmpty() && message != null && !message.isBlank()) {
+                appendLine(message);
+            }
+        }
+
+        /** Marks the command failed and appends {@code message} even if earlier output lines exist. */
+        public synchronized void failWithMessage(String message) {
+            forcedFailure = true;
+            anySuccess = false;
+            result = 0;
+            if (message != null && !message.isBlank()) {
+                appendLine(message);
+            }
+        }
+
+        /** Returns {@code true} when at least one callback succeeded and no failure was forced. */
+        public synchronized boolean isSuccess() {
+            return !forcedFailure && reported && anySuccess;
+        }
+
+        /** Returns the captured integer result code. */
+        public synchronized int result() {
+            return forcedFailure ? 0 : result;
+        }
+
+        /** Returns {@code true} when output exceeded the line or UTF-8 byte cap. */
+        public synchronized boolean isTruncated() {
+            return truncated;
+        }
+
+        /** Returns an immutable snapshot of captured lines. */
+        public synchronized List<String> lines() {
+            return List.copyOf(lines);
+        }
+
+        /** Encodes the compact JSON payload sent via {@link HostCoreRuntime#CFG_AGENT_CMD_RESULT}. */
+        public synchronized String toJson(long seq) {
+            StringBuilder sb = new StringBuilder(Math.min(usedBytes + 128, AGENT_CMD_MAX_OUTPUT_BYTES + 256));
+            sb.append("{\"seq\":").append(Long.toUnsignedString(seq))
+                .append(",\"success\":").append(isSuccess())
+                .append(",\"result\":").append(result())
+                .append(",\"output\":[");
+            for (int i = 0; i < lines.size(); i++) {
+                if (i > 0) {
+                    sb.append(',');
+                }
+                HostCoreRuntime.appendJsonString(sb, lines.get(i));
+            }
+            sb.append(']');
+            if (truncated) {
+                sb.append(",\"truncated\":true");
+            }
+            sb.append('}');
+            return sb.toString();
+        }
+
+        /** Convenience builder for an immediate failure JSON payload with a single error message. */
+        public static String failureJson(long seq, String message) {
+            AgentCmdCapture cap = new AgentCmdCapture();
+            cap.fail(message);
+            return cap.toJson(seq);
+        }
+
+        private static int utf8FloorBoundary(byte[] utf8, int maxBytes) {
+            if (maxBytes >= utf8.length) {
+                return utf8.length;
+            }
+            int i = maxBytes;
+            while (i > 0 && (utf8[i] & 0xC0) == 0x80) {
+                i--;
+            }
+            return i;
+        }
+    }
     /** Byte length of the leading {@code id:u64} in a tracked {@link HostAbi#CMD_EXEC} payload. */
     public static final int TRACKED_ID_BYTES = 8;
     /** Maximum UTF-8 byte length of a tracked command string (matches {@code Admin.exec_cmd}). */

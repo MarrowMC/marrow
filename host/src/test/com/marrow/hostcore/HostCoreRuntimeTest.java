@@ -19130,7 +19130,74 @@ public final class HostCoreRuntimeTest {
         check(!HostCallCodec.isValidChunkTicketArgs(0, 0, 0, 0xFFFF_FFFFL), "i1006: u32 max ticks rejected");
 
         testCommandResultsIssue1020();
+        testAgentCmdCaptureIssue1538();
         testCommandSuggestionsIssue1074();
+    }
+
+    private static void testAgentCmdCaptureIssue1538() {
+        checkEq(2, CommandResults.CMD_EXEC_FLAG_AGENT_WAIT, "i1538: flag is 2");
+        check((CommandResults.CMD_EXEC_FLAG_TRACKED & CommandResults.CMD_EXEC_FLAG_AGENT_WAIT) == 0,
+            "i1538: flags are disjoint");
+
+        // Happy path + unsigned u64 seq + JSON escaping.
+        CommandResults.AgentCmdCapture ok = new CommandResults.AgentCmdCapture();
+        ok.appendLine("Test passed");
+        ok.report(true, 1);
+        check(ok.isSuccess() && ok.result() == 1 && !ok.isTruncated(), "i1538: ok state");
+        checkEq("{\"seq\":1,\"success\":true,\"result\":1,\"output\":[\"Test passed\"]}",
+            ok.toJson(1L), "i1538: exact JSON");
+        check(ok.toJson(-1L).startsWith("{\"seq\":18446744073709551615,"), "i1538: unsigned seq");
+
+        // fail() does not duplicate an already-captured error line; failWithMessage() appends.
+        CommandResults.AgentCmdCapture fail = new CommandResults.AgentCmdCapture();
+        fail.appendLine("Unknown command");
+        fail.fail("duplicate fallback");
+        check(!fail.isSuccess() && fail.result() == 0 && fail.lines().size() == 1, "i1538: no dup error");
+        fail.failWithMessage("boom");
+        checkEq(2, fail.lines().size(), "i1538: failWithMessage appends");
+
+        // Line cap (64 lines).
+        CommandResults.AgentCmdCapture many = new CommandResults.AgentCmdCapture();
+        for (int i = 0; i < CommandResults.AGENT_CMD_MAX_LINES + 5; i++) {
+            many.appendLine("l" + i);
+        }
+        many.report(true, 69);
+        checkEq(CommandResults.AGENT_CMD_MAX_LINES, many.lines().size(), "i1538: 64-line cap");
+        check(many.isTruncated() && many.toJson(7L).endsWith(",\"truncated\":true}"), "i1538: truncated line flag");
+
+        // UTF-8 byte cap (16,384 bytes) truncates on a valid code-point boundary (no split 2-byte char).
+        CommandResults.AgentCmdCapture bytes = new CommandResults.AgentCmdCapture();
+        bytes.appendLine("a".repeat(CommandResults.AGENT_CMD_MAX_OUTPUT_BYTES - 1));
+        bytes.appendLine("\u00e9xyz");
+        check(bytes.isTruncated(), "i1538: byte cap sets truncated");
+        checkEq(1, bytes.lines().size(), "i1538: split 2-byte char omitted cleanly");
+
+        CommandResults.AgentCmdCapture bytes2 = new CommandResults.AgentCmdCapture();
+        bytes2.appendLine("a".repeat(CommandResults.AGENT_CMD_MAX_OUTPUT_BYTES - 2));
+        bytes2.appendLine("\u00e9xyz");
+        check(bytes2.isTruncated() && bytes2.lines().size() == 2 && "\u00e9".equals(bytes2.lines().get(1)),
+            "i1538: exact UTF-8 boundary kept");
+
+        // failureJson helper.
+        checkEq("{\"seq\":9,\"success\":false,\"result\":0,\"output\":[\"server is stopping\"]}",
+            CommandResults.AgentCmdCapture.failureJson(9L, "server is stopping"), "i1538: failureJson");
+
+        // Bounded pending ring when agent is enabled and backend is unbound (never leaks past 32).
+        MockBackend fb = new MockBackend();
+        fb.bound = false;
+        HostCoreRuntime rt = new HostCoreRuntime(
+            fb, Path.of(System.getProperty("java.io.tmpdir"), "marrow-i1538-test"), HostAbi.MC_26_4_1, true, true, false);
+        for (int i = 1; i <= CommandResults.AGENT_CMD_MAX_PENDING_RESULTS + 10; i++) {
+            rt.publishAgentCmdResult(CommandResults.AgentCmdCapture.failureJson(i, "m" + i));
+        }
+        checkEq(CommandResults.AGENT_CMD_MAX_PENDING_RESULTS, rt.pendingAgentCmdResultCountForTest(),
+            "i1538: pending ring capped at 32");
+        fb.bound = true;
+        rt.flushPendingAgentCmdResults();
+        checkEq(0, rt.pendingAgentCmdResultCountForTest(), "i1538: flush drains all queued replies");
+        check(fb.configs.get(HostCoreRuntime.CFG_AGENT_CMD_RESULT).contains("\"seq\":42"),
+            "i1538: newest reply delivered last");
+        rt.shutdown();
     }
 
     private static void testCommandResultsIssue1020() {
