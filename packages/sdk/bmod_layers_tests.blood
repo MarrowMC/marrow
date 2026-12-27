@@ -1398,6 +1398,12 @@ priv fn mock_dispatch(
             let _c: u64 = copy_bytes_into(sample[0u64..fit], mut out[4u64..(4u64 + fit)])
             mock_finish(lm, 4u64 + fit)
         },
+        0x05ABu32 => {
+            if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            out[0u64] = HUD_BAR_LOCATOR
+            mock_finish(lm, 1u64)
+        },
         0x05A4u32 => {
             let .Some(_en) = decode_ui_heart_blink_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -13434,3 +13440,34 @@ test "issue_1701_bmod_player_sprint_blocked_wire_and_gates" {
         assert mock_call_count(s) == before_no
     }
 }
+
+test "issue_1702_bmod_and_sim_ui_contextual_bar" {
+    assert HUD_BAR_NONE == 0u8 && HUD_BAR_EXPERIENCE == 1u8 && HUD_BAR_LOCATOR == 2u8 && HUD_BAR_JUMP == 3u8 && HUD_BAR_MAX == 3u8
+    assert contextual_bar_valid(0u8) && contextual_bar_valid(3u8) && !contextual_bar_valid(4u8)
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx { vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.contextual_bar() == HUD_BAR_LOCATOR
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_CONTEXTUAL_BAR)
+            assert mock_last_req(s).len() == 0u64
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert Ui.contextual_bar() == HUD_BAR_NONE }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert Ui.contextual_bar() == HUD_BAR_NONE }
+        assert mock_call_count(s) == before_no
+    }
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } { assert Ui.contextual_bar() == HUD_BAR_NONE }
+    sim_set_contextual_bar(sim, HUD_BAR_EXPERIENCE)
+    provide { SimHost(sim) } { assert Ui.contextual_bar() == HUD_BAR_EXPERIENCE }
+    sim_set_contextual_bar(sim, HUD_BAR_JUMP)
+    provide { SimHost(sim) } { assert Ui.contextual_bar() == HUD_BAR_JUMP }
+    sim_set_contextual_bar(sim, 99u8)
+    provide { SimHost(sim) } { assert Ui.contextual_bar() == HUD_BAR_NONE }
+}
+

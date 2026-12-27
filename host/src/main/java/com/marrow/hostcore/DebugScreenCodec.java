@@ -112,6 +112,8 @@ public final class DebugScreenCodec {
     public static final int HEART_BLINK_SYNC_BYTES = 5;
     /** Client-only: set or clear one mod slot's {@code ChatComponent} line fade-in and indicator flags (12 B -> 1 B bool). */
     public static final int SYNC_OP_SET_CHAT_LINE_STYLE = 225;
+    /** Client-only read-only: query which contextual bar is shown above the hotbar (0 B -> 1 B {@code HUD_BAR_*}). */
+    public static final int SYNC_OP_CONTEXTUAL_BAR = 226;
     /** Fixed request byte length for {@link #SYNC_OP_SET_CHAT_LINE_STYLE} ({@code owner_slot:u32, fade_in_ms:u32, flags:u32}). */
     public static final int CHAT_LINE_STYLE_SYNC_BYTES = 12;
     /** Maximum fade-in duration in milliseconds accepted by {@code Ui.set_chat_line_style}. */
@@ -142,7 +144,7 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_CHAT_LINE_STYLE;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_CONTEXTUAL_BAR;
     }
 
     /** Returns {@code true} when {@code fadeInMs} is in {@code 0..=2000} and {@code flags} has only bits in {@link #CHAT_LINE_FLAGS_MASK}. */

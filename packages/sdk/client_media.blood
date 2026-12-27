@@ -621,6 +621,8 @@ pub struct SimClientMediaState {
     pub keep_break_progress_slots: [u64; 16]
     /// 1024-bit mask of mod slots currently suppressing vanilla HUD heart blinking via `Ui.set_heart_blink(false)`.
     pub heart_blink_suppressed_slots: [u64; 16]
+    /// Simulated `HUD_BAR_*` discriminant returned by `Ui.contextual_bar` in `SimHost`.
+    pub contextual_bar: u8
     /// When `true`, `SimHost` rejects `Ui.open_chat` (simulating outside-world, unclosable screen, or disallowed chat).
     pub open_chat_blocked: bool
     /// Active per-mod-slot `Ui.set_screen_offset` contributions in `SimHost`.
@@ -685,6 +687,7 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         music_state: .None,
         keep_break_progress_slots: [0u64; 16],
         heart_blink_suppressed_slots: [0u64; 16],
+        contextual_bar: HUD_BAR_NONE,
         open_chat_blocked: false,
         screen_offsets: Vec.new<SimScreenOffset>(),
         screen_offset_sum: (0.0f32, 0.0f32),

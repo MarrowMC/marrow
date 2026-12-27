@@ -469,7 +469,8 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP), "223 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_HEART_BLINK), "224 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE), "225 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(226), "226 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR), "226 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(227), "227 outside debug sync range");
         // #1657: Ui.set_heart_blink per-slot suppression, bounds, and lifecycle.
         Mc264HudPhases.resetHeartBlink();
         try {

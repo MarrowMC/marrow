@@ -43,8 +43,8 @@ public final class DebugScreenCodecTest {
     }
 
     private static void testFlagsAndSoundParser() {
-        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(224), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(226) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(226), "sync op range");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(227) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -343,6 +343,13 @@ public final class DebugScreenCodecTest {
         checkEq(221, DebugScreenCodec.SYNC_OP_EDITOR_INSERT, "SYNC_OP_EDITOR_INSERT");
         checkEq(224, DebugScreenCodec.SYNC_OP_SET_HEART_BLINK, "SYNC_OP_SET_HEART_BLINK");
         checkEq(5, DebugScreenCodec.HEART_BLINK_SYNC_BYTES, "HEART_BLINK_SYNC_BYTES");
+        checkEq(226, DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR, "SYNC_OP_CONTEXTUAL_BAR");
+        checkEq(0, HudPhaseCodec.HUD_BAR_NONE, "HUD_BAR_NONE");
+        checkEq(1, HudPhaseCodec.HUD_BAR_EXPERIENCE, "HUD_BAR_EXPERIENCE");
+        checkEq(2, HudPhaseCodec.HUD_BAR_LOCATOR, "HUD_BAR_LOCATOR");
+        checkEq(3, HudPhaseCodec.HUD_BAR_JUMP, "HUD_BAR_JUMP");
+        check(HudPhaseCodec.isValidContextualBar(0) && HudPhaseCodec.isValidContextualBar(3), "contextual bar valid");
+        check(!HudPhaseCodec.isValidContextualBar(-1) && !HudPhaseCodec.isValidContextualBar(4), "contextual bar invalid");
         checkEq(225, DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE, "SYNC_OP_SET_CHAT_LINE_STYLE");
         checkEq(12, DebugScreenCodec.CHAT_LINE_STYLE_SYNC_BYTES, "CHAT_LINE_STYLE_SYNC_BYTES");
         check(DebugScreenCodec.isValidChatLineStyle(0, 0) && DebugScreenCodec.isValidChatLineStyle(2000, 1), "chat line style valid");

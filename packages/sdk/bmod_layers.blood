@@ -4598,6 +4598,15 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         let _ = encode_ui_heart_blink_req(mut req, enabled)
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_HEART_BLINK, req)
     }
+    fn contextual_bar() -> u8 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return HUD_BAR_NONE }
+        let req: [u8; 0] = []
+        let resp: [u8; 1] = [0u8; 1]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_CONTEXTUAL_BAR, req, mut resp) else {
+            return HUD_BAR_NONE
+        }
+        if n == 1u64 && contextual_bar_valid(resp[0u64]) { resp[0u64] } else { HUD_BAR_NONE }
+    }
     fn chat_history(index: u32, mut out: [u8]) -> i64 {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return -1i64 }
         let want: u64 = if out.len() < CHAT_HISTORY_MAX_BYTES { out.len() } else { CHAT_HISTORY_MAX_BYTES }

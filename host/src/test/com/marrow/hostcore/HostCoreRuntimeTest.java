@@ -3788,6 +3788,8 @@ public final class HostCoreRuntimeTest {
                 "i1638: dedicated server denies SET_CHAT_KEEP");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_HEART_BLINK, new byte[5], 5, new byte[1], 1),
                 "i1657: dedicated server denies SET_HEART_BLINK");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR, new byte[0], 0, new byte[1], 1),
+                "i1702: dedicated server denies CONTEXTUAL_BAR");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE, new byte[12], 12, new byte[1], 1),
                 "i1678: dedicated server denies SET_CHAT_LINE_STYLE");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
@@ -20518,7 +20520,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-936.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xCE4B9F19F3553A5BL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1700: prior 936-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 283, "i1700: at least 283 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-937.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC11D92B6AA746840L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1702: prior 937-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 284, "i1702: at least 284 compatible ABI v4 hashes");
         checkEq(453, ClientVfxCodec.SYNC_OP_TOOLTIP_SET_COLORS, "i1700: SYNC_OP_TOOLTIP_SET_COLORS");
         check(ClientVfxCodec.isClientSyncOp(453) && !ClientVfxCodec.isCommonSyncOp(453), "i1700: client-only");
         checkEq(451, ClientVfxCodec.SYNC_OP_SET_SCREEN_BACKDROP, "i1682: SYNC_OP_SET_SCREEN_BACKDROP");

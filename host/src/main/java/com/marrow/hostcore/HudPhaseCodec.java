@@ -140,6 +140,24 @@ public final class HudPhaseCodec {
     public static final int ATTACK_INDICATOR_CROSSHAIR = 1;
     public static final int ATTACK_INDICATOR_HOTBAR = 2;
 
+    // ---- Contextual bar above the hotbar (Ui.contextual_bar) ----
+
+    /** No contextual bar is shown above the hotbar (or outside a world / hidden HUD). */
+    public static final int HUD_BAR_NONE = 0;
+    /** Vanilla experience bar ({@code Hud$ContextualInfo.EXPERIENCE}). */
+    public static final int HUD_BAR_EXPERIENCE = 1;
+    /** Vanilla waypoint locator bar ({@code Hud$ContextualInfo.LOCATOR}). */
+    public static final int HUD_BAR_LOCATOR = 2;
+    /** Vanilla jumpable-mount jump bar ({@code Hud$ContextualInfo.JUMPABLE_VEHICLE}). */
+    public static final int HUD_BAR_JUMP = 3;
+    /** Highest valid {@code HUD_BAR_*} discriminant. */
+    public static final int HUD_BAR_MAX = HUD_BAR_JUMP;
+
+    /** Returns {@code true} when {@code bar} is a valid {@code HUD_BAR_*} discriminant ({@code 0..3}). */
+    public static boolean isValidContextualBar(int bar) {
+        return bar >= HUD_BAR_NONE && bar <= HUD_BAR_MAX;
+    }
+
     // ---- HUD suppress & inset constants ----
 
     public static final int SUPPRESS_DEBUG_TEXT = 1;

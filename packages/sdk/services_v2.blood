@@ -2496,6 +2496,14 @@ pub shareable service Ui {
     /// `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, unregistered/disabled/quarantined
     /// slots, and remote server-pushed mods not also installed locally.
     fn set_heart_blink(enabled: bool) -> bool
+    /// Returns which contextual bar Minecraft chose to show above the hotbar for the current frame:
+    /// `HUD_BAR_NONE` (`0`), `HUD_BAR_EXPERIENCE` (`1`), `HUD_BAR_LOCATOR` (`2`), or `HUD_BAR_JUMP` (`3`).
+    ///
+    /// Works in both `HOOK_HUD_PHASE` (including phases before the hotbar) and `HOOK_HUD_2D`, and
+    /// still reports `HUD_BAR_EXPERIENCE` when a mod hides the experience bar via `HUD_SUPPRESS_XP`.
+    /// Client-only (`.Hud`), read-only; returns `HUD_BAR_NONE` outside a world, while the HUD is hidden,
+    /// on server hooks, on dedicated servers, or when denied.
+    fn contextual_bar() -> u8
     /// Copies the line `index` steps back in the local chat box's sent history
     /// (`ChatComponent.getRecentChat()`, up to `CHAT_HISTORY_MAX_ENTRIES = 100` entries) into
     /// `out`, where `0` is the newest line, `1` is the second newest, and so on.

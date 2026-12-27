@@ -65,6 +65,8 @@ pub const SYNC_OP_SET_CHAT_KEEP: u32 = 223u32
 pub const SYNC_OP_SET_HEART_BLINK: u32 = 224u32
 /// `CFG_HOST_SYNC_CALL` opcode: set or clear one mod slot's `ChatComponent` line fade-in and indicator flags.
 pub const SYNC_OP_SET_CHAT_LINE_STYLE: u32 = 225u32
+/// `CFG_HOST_SYNC_CALL` opcode: read which contextual bar is shown above the hotbar (`0 B -> 1 B`).
+pub const SYNC_OP_CONTEXTUAL_BAR: u32 = 226u32
 
 priv const DBG_MAX_PENDING_OPS: u64 = 128u64
 priv const DBG_MAX_REQ_BYTES: u32 = 1024u32
@@ -1797,3 +1799,40 @@ pub fn rt_dispatch_ui_set_heart_blink(
     }
     svc_reply_bool(out_ptr, out_cap, ok)
 }
+
+/// Dispatches client-only read-only `Ui.contextual_bar` (`OP_UI_CONTEXTUAL_BAR`) via
+/// `CFG_HOST_SYNC_CALL` (`SYNC_OP_CONTEXTUAL_BAR = 226`). Denies server hooks, dedicated servers,
+/// and hosts lacking `SVC_BIT_UI` with `SVC_ERR_DENIED`.
+pub fn rt_dispatch_ui_contextual_bar(
+    bh: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let denied: bool = rt_host_bridge_is_server_side(b_sl[0u64])
+        || svc_recipes_is_dedicated_server(b_sl[0u64])
+        || (b_sl[0u64].sim.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl[0u64])
+    let frame_addr: u64 = b_sl[0u64].frame_addr
+    let sim_bar: u8 = b_sl[0u64].sim.client_media.contextual_bar
+    rt_box_put<HostBridge>(bh, move b_bx)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    if in_len != 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let bar: u8 = if frame_addr == 0u64 && sync_ctx.fn_addr == 0u64 {
+        if marrow.contextual_bar_valid(sim_bar) { sim_bar } else { marrow.HUD_BAR_NONE }
+    } else if sync_ctx.fn_addr != 0u64 {
+        let empty: [u8; 0] = []
+        let out1: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_read_ctx(sync_ctx, SYNC_OP_CONTEXTUAL_BAR, empty, mut out1)
+        if rc == 1i32 && marrow.contextual_bar_valid(out1[0u64]) { out1[0u64] } else { marrow.HUD_BAR_NONE }
+    } else {
+        marrow.HUD_BAR_NONE
+    }
+    svc_reply_u8(out_ptr, out_cap, bar)
+}
+

@@ -568,6 +568,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_HEART_BLINK"), "set_heart_blink must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_CHAT_LINE_STYLE"), "set_chat_line_style must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CHAT_HISTORY_GET"), "chat_history_get must be read-only");
+        check(readOnlyOps.contains("SYNC_OP_CONTEXTUAL_BAR"), "contextual_bar must be read-only");
         check(mutatingOps.contains("SYNC_OP_CLIPBOARD_SET_SCREENSHOT"), "clipboard_set_screenshot must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CHAT_INPUT_GET"), "chat_input_get must stay read-only");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_GET), "chat_input_get routed to debugSync");
@@ -581,6 +582,7 @@ public final class SyncOpRegistryTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_HISTORY_LIMIT), "set_chat_history_limit routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP), "set_chat_keep routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_HEART_BLINK), "set_heart_blink routed to debugSync");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR), "contextual_bar routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE), "set_chat_line_style routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT), "clipboard_set_screenshot routed to debugSync");
         check(mutatingOps.contains("SYNC_OP_EXPLODE"), "explode must be mutating");

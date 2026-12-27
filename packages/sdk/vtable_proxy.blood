@@ -10315,6 +10315,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_heart_blink_locked(mut st, slot, enabled)
         })
     }
+    fn contextual_bar() -> u8 {
+        std.sync.Shared.with_mutex<SimState, u8>(s, |mut st: SimState| -> u8 {
+            let b: u8 = st.client_media.contextual_bar
+            if contextual_bar_valid(b) { b } else { HUD_BAR_NONE }
+        })
+    }
     fn chat_history(index: u32, mut out: [u8]) -> i64 {
         let want: u64 = if out.len() < CHAT_HISTORY_MAX_BYTES { out.len() } else { CHAT_HISTORY_MAX_BYTES }
         let (total, copied, data): (i64, u64, [u8; 768]) = std.sync.Shared.with_mutex<SimState, (i64, u64, [u8; 768])>(s, |mut st: SimState| -> (i64, u64, [u8; 768]) {
@@ -16751,6 +16757,18 @@ pub fn sim_set_hud_bars(
 ) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.hud_bars = bars
+    })
+}
+
+/// Sets the simulated `HUD_BAR_*` discriminant returned by `Ui.contextual_bar()` on `SimHost`.
+/// Values outside `0..=HUD_BAR_MAX` normalize to `HUD_BAR_NONE`.
+pub fn sim_set_contextual_bar(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    bar: u8,
+) {
+    let norm: u8 = if contextual_bar_valid(bar) { bar } else { HUD_BAR_NONE }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.contextual_bar = norm
     })
 }
 

@@ -41,6 +41,12 @@ import net.minecraft.client.gui.Hud;
 import net.minecraft.client.gui.components.DebugScreenOverlay;
 import net.minecraft.client.gui.contextualbar.ContextualBar;
 import net.minecraft.client.gui.contextualbar.ExperienceBar;
+import net.minecraft.client.gui.contextualbar.JumpableVehicleBar;
+import net.minecraft.client.gui.contextualbar.LocatorBar;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.waypoints.ClientWaypointManager;
+import net.minecraft.world.entity.PlayerRideableJumping;
 import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.PlayerInfo;
@@ -578,6 +584,7 @@ public final class Mc264HudPhases {
 
     /** Resets cached anchors and replay state on disconnect, uninstall, or shutdown. */
     static void reset() {
+        lastContextualBar = HudPhaseCodec.HUD_BAR_NONE;
         hasTabPingText = false;
         pendingItemTintPremulArgb = -1;
         pendingChatInsetPx = 0;
@@ -784,6 +791,8 @@ public final class Mc264HudPhases {
     private static final long[] HEART_BLINK_SUPPRESSED = new long[HEART_BLINK_MAX_SLOTS / 64];
     private static int heartBlinkSuppressedCount;
     private static volatile boolean heartBlinkSuppressed;
+    /** Most recent {@code HUD_BAR_*} selected by {@code Hud} for the current frame. */
+    private static volatile int lastContextualBar = HudPhaseCodec.HUD_BAR_NONE;
 
     /**
      * {@code BEFORE_INVOKE} right before {@code Hud.extractHearts(..., boolean blinking)} inside
@@ -1112,6 +1121,93 @@ public final class Mc264HudPhases {
     }
 
     /** Returns {@code true} only for {@link ExperienceBar} when {@link HudPhaseCodec#SUPPRESS_XP} is set. */
+    /** Returns the last recorded {@code HUD_BAR_*} discriminant for the current frame. */
+    static int lastContextualBar() {
+        return lastContextualBar;
+    }
+
+    /** Maps a live {@link ContextualBar} selected by {@code Hud.extractHotbarAndDecorations} to {@code HUD_BAR_*}. */
+    static int classifyContextualBar(ContextualBar bar) {
+        if (bar instanceof ExperienceBar) {
+            return HudPhaseCodec.HUD_BAR_EXPERIENCE;
+        }
+        if (bar instanceof LocatorBar) {
+            return HudPhaseCodec.HUD_BAR_LOCATOR;
+        }
+        if (bar instanceof JumpableVehicleBar) {
+            return HudPhaseCodec.HUD_BAR_JUMP;
+        }
+        return HudPhaseCodec.HUD_BAR_NONE;
+    }
+
+    /**
+     * Pure mirror of {@code 26.4.1} {@code Hud.nextContextualInfoState()} priority rules, used at
+     * {@link #onHudExtractHead} so phases running before {@code extractHotbarAndDecorations} observe
+     * the current frame's bar with zero one-frame lag.
+     */
+    static int resolveContextualBar(
+        boolean hasWaypoints,
+        boolean hasJumpable,
+        boolean prioritizeJump,
+        boolean hasXp,
+        boolean prioritizeXp
+    ) {
+        if (hasWaypoints) {
+            if (hasJumpable && prioritizeJump) {
+                return HudPhaseCodec.HUD_BAR_JUMP;
+            }
+            if (hasXp && prioritizeXp) {
+                return HudPhaseCodec.HUD_BAR_EXPERIENCE;
+            }
+            return HudPhaseCodec.HUD_BAR_LOCATOR;
+        }
+        if (hasJumpable) {
+            return HudPhaseCodec.HUD_BAR_JUMP;
+        }
+        if (hasXp) {
+            return HudPhaseCodec.HUD_BAR_EXPERIENCE;
+        }
+        return HudPhaseCodec.HUD_BAR_NONE;
+    }
+
+    /** Evaluates {@code 26.4.1} {@code Hud.nextContextualInfoState()} without reflection or allocation. */
+    static int sampleContextualBar(Minecraft mc) {
+        if (mc == null || mc.level == null) {
+            return HudPhaseCodec.HUD_BAR_NONE;
+        }
+        LocalPlayer player = mc.player;
+        MultiPlayerGameMode gm = mc.gameMode;
+        if (player == null || player.connection == null || gm == null) {
+            return HudPhaseCodec.HUD_BAR_NONE;
+        }
+        ClientWaypointManager wm = player.connection.getWaypointManager();
+        boolean hasWaypoints = wm != null && wm.hasWaypoints();
+        PlayerRideableJumping vehicle = player.jumpableVehicle();
+        boolean hasJumpable = vehicle != null;
+        boolean hasXp = gm.hasExperience();
+        boolean prioritizeJump = hasJumpable
+            && (player.getJumpRidingScale() > 0.0f || vehicle.getJumpCooldown() > 0);
+        boolean prioritizeXp = hasXp && (player.experienceDisplayStartTick + 100 > player.tickCount);
+        return resolveContextualBar(hasWaypoints, hasJumpable, prioritizeJump, hasXp, prioritizeXp);
+    }
+
+    /**
+     * Handles {@link com.marrow.hostcore.DebugScreenCodec#SYNC_OP_CONTEXTUAL_BAR}
+     * ({@code 0 B -> bar:u8}). Returns {@link HudPhaseCodec#HUD_BAR_NONE} outside a world.
+     */
+    static int handleContextualBar(Minecraft mc, int inLen, byte[] out, int outCap) {
+        if (inLen != 0 || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        if (mc == null || mc.level == null || mc.player == null || mc.gameMode == null) {
+            out[0] = (byte) HudPhaseCodec.HUD_BAR_NONE;
+            return 1;
+        }
+        int bar = lastContextualBar;
+        out[0] = (byte) (HudPhaseCodec.isValidContextualBar(bar) ? bar : HudPhaseCodec.HUD_BAR_NONE);
+        return 1;
+    }
+
     static boolean shouldSuppressContextualBar(ContextualBar bar, int suppressMask) {
         return (suppressMask & HudPhaseCodec.SUPPRESS_XP) != 0 && bar instanceof ExperienceBar;
     }
@@ -1123,6 +1219,7 @@ public final class Mc264HudPhases {
      * {@code LocatorBar} visible.
      */
     public static void extractContextualBarBackground(ContextualBar bar, GuiGraphicsExtractor graphics) {
+        lastContextualBar = classifyContextualBar(bar);
         if (shouldSuppressContextualBar(bar, activeSuppressMask())) {
             return;
         }
@@ -1427,6 +1524,9 @@ public final class Mc264HudPhases {
         if (ad == null || hud == null || graphics == null) {
             return;
         }
+        if (hud.isHidden()) {
+            lastContextualBar = HudPhaseCodec.HUD_BAR_NONE;
+        }
         HostCoreRuntime rt = ad.hostRuntime();
         if (rt == null || !rt.isHudMirrorActive()) {
             return;
@@ -1443,8 +1543,10 @@ public final class Mc264HudPhases {
         int gh = graphics.guiHeight();
         publishBars(rt, mc, hud, gw, gh);
         if (mc.gui.screen() instanceof LevelLoadingScreen || hud.isHidden()) {
+            lastContextualBar = HudPhaseCodec.HUD_BAR_NONE;
             return;
         }
+        lastContextualBar = sampleContextualBar(mc);
         if ((rt.activeHooksMask() & HostAbi.HOOK_HUD_PHASE) == 0L) {
             return;
         }

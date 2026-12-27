@@ -279,6 +279,24 @@ public final class Mc264PillarNPr2Test {
         Mc264HudPhases.extractContextualBarRenderState(otherBar, null);
         checkEq(1, calls[0], "otherBar.extractBackground forwarded");
         checkEq(1, calls[1], "otherBar.extractRenderState forwarded");
+        // #1702: Ui.contextual_bar classification, priority rules, handler bounds, and reset.
+        checkEq(HudPhaseCodec.HUD_BAR_NONE, Mc264HudPhases.classifyContextualBar(null), "classify null -> NONE");
+        checkEq(HudPhaseCodec.HUD_BAR_NONE, Mc264HudPhases.classifyContextualBar(ContextualBar.EMPTY), "classify EMPTY -> NONE");
+        checkEq(HudPhaseCodec.HUD_BAR_NONE, Mc264HudPhases.classifyContextualBar(otherBar), "classify custom -> NONE");
+        checkEq(HudPhaseCodec.HUD_BAR_NONE, Mc264HudPhases.lastContextualBar(), "otherBar sets lastContextualBar NONE");
+        checkEq(HudPhaseCodec.HUD_BAR_NONE, Mc264HudPhases.resolveContextualBar(false, false, false, false, false), "resolve none");
+        checkEq(HudPhaseCodec.HUD_BAR_EXPERIENCE, Mc264HudPhases.resolveContextualBar(false, false, false, true, false), "resolve xp");
+        checkEq(HudPhaseCodec.HUD_BAR_JUMP, Mc264HudPhases.resolveContextualBar(false, true, false, true, true), "resolve jump over xp");
+        checkEq(HudPhaseCodec.HUD_BAR_LOCATOR, Mc264HudPhases.resolveContextualBar(true, true, false, true, false), "resolve locator default");
+        checkEq(HudPhaseCodec.HUD_BAR_EXPERIENCE, Mc264HudPhases.resolveContextualBar(true, true, false, true, true), "resolve xp priority over locator");
+        checkEq(HudPhaseCodec.HUD_BAR_JUMP, Mc264HudPhases.resolveContextualBar(true, true, true, true, true), "resolve jump priority over xp+locator");
+        checkEq(HudPhaseCodec.HUD_BAR_NONE, Mc264HudPhases.sampleContextualBar(null), "sample null mc -> NONE");
+        byte[] cbOut = new byte[] { 9 };
+        checkEq(-1, Mc264HudPhases.handleContextualBar(null, 1, cbOut, 1), "handleContextualBar rejects inLen=1");
+        checkEq(-1, Mc264HudPhases.handleContextualBar(null, 0, null, 1), "handleContextualBar rejects null out");
+        checkEq(-1, Mc264HudPhases.handleContextualBar(null, 0, cbOut, 0), "handleContextualBar rejects outCap=0");
+        checkEq(1, Mc264HudPhases.handleContextualBar(null, 0, cbOut, 1), "handleContextualBar null mc ok");
+        checkEq(HudPhaseCodec.HUD_BAR_NONE, cbOut[0] & 0xFF, "handleContextualBar null mc -> NONE");
 
         // AttackIndicatorStatus.<clinit> needs commons-lang3 and ExperienceBar/LocatorBar.<clinit>
         // call Identifier.withDefaultNamespace (needs netty-codec), absent on compile-only CP.
@@ -313,6 +331,27 @@ public final class Mc264PillarNPr2Test {
                 "ExperienceBar kept when SUPPRESS_XP clear");
             check(!Mc264HudPhases.shouldSuppressContextualBar(locatorBar, HudPhaseCodec.SUPPRESS_XP),
                 "LocatorBar kept when SUPPRESS_XP set");
+            net.minecraft.client.gui.contextualbar.JumpableVehicleBar jumpBar;
+            try {
+                Class<?> uc = Class.forName("sun.misc.Unsafe");
+                java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+                jumpBar = (net.minecraft.client.gui.contextualbar.JumpableVehicleBar)
+                    uc.getMethod("allocateInstance", Class.class)
+                        .invoke(unsafe, net.minecraft.client.gui.contextualbar.JumpableVehicleBar.class);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("allocate JumpableVehicleBar", e);
+            }
+            checkEq(HudPhaseCodec.HUD_BAR_EXPERIENCE, Mc264HudPhases.classifyContextualBar(xpBar),
+                "classify ExperienceBar -> EXPERIENCE");
+            checkEq(HudPhaseCodec.HUD_BAR_LOCATOR, Mc264HudPhases.classifyContextualBar(locatorBar),
+                "classify LocatorBar -> LOCATOR");
+            checkEq(HudPhaseCodec.HUD_BAR_JUMP, Mc264HudPhases.classifyContextualBar(jumpBar),
+                "classify JumpableVehicleBar -> JUMP");
+            Mc264HudPhases.reset();
+            checkEq(HudPhaseCodec.HUD_BAR_NONE, Mc264HudPhases.lastContextualBar(),
+                "reset clears lastContextualBar");
         }
     }
 

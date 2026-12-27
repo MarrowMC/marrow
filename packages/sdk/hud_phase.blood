@@ -210,6 +210,23 @@ pub const HUD_PHASE_FLAG_HARDCORE: u8 = 1u8 << 1u8
 /// Bitmask of all defined `HudPhaseContext.flags` bits.
 pub const HUD_PHASE_FLAG_MASK: u8 = HUD_PHASE_FLAG_BLINKING | HUD_PHASE_FLAG_HARDCORE
 
+/// `Ui.contextual_bar` result: no contextual bar is shown above the hotbar (or outside a world, hidden HUD, server, or denied).
+pub const HUD_BAR_NONE: u8 = 0u8
+/// `Ui.contextual_bar` result: vanilla experience bar is shown above the hotbar.
+pub const HUD_BAR_EXPERIENCE: u8 = 1u8
+/// `Ui.contextual_bar` result: vanilla waypoint locator bar is shown above the hotbar.
+pub const HUD_BAR_LOCATOR: u8 = 2u8
+/// `Ui.contextual_bar` result: vanilla jumpable-mount jump bar is shown above the hotbar.
+pub const HUD_BAR_JUMP: u8 = 3u8
+/// Highest valid `HUD_BAR_*` discriminant returned by `Ui.contextual_bar`.
+pub const HUD_BAR_MAX: u8 = HUD_BAR_JUMP
+
+/// Returns `true` when `bar` is a valid `HUD_BAR_*` discriminant (`0..=3`).
+@budget(max_heap_allocs: 0)
+pub fn contextual_bar_valid(bar: u8) -> bool {
+    bar <= HUD_BAR_MAX
+}
+
 /// Fixed little-endian wire byte length of `HudPhaseContext`.
 pub const HUD_PHASE_CONTEXT_WIRE_BYTES: u64 = 56u64
 
