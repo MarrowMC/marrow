@@ -254,3 +254,133 @@ test "held_item_tint_codec_sim_ownership_caps_and_despawn" {
     })
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_slot_tint_codec_zero_alloc() -> bool {
+    let buf: [u8; 8] = [0u8; 8]
+    if !encode_slot_tint_req(mut buf, SLOT_TINT_OFFHAND, 0xFF22_4480u32) {
+        return false
+    }
+    if decode_slot_tint_req(buf) != .Some((40u16, 0xFF22_4480u32)) {
+        return false
+    }
+    let short_buf: [u8; 7] = [0u8; 7]
+    if encode_slot_tint_req(mut short_buf, 0u16, 0xFF00_00FFu32) {
+        return false
+    }
+    if decode_slot_tint_req(short_buf).is_some() {
+        return false
+    }
+    let long_buf: [u8; 9] = [0u8; 9]
+    if decode_slot_tint_req(long_buf).is_some() {
+        return false
+    }
+    if encode_slot_tint_req(mut buf, 41u16, 0xFF00_00FFu32) {
+        return false
+    }
+    let bad_slot: [u8; 8] = [0u8; 8]
+    wire.put_u16_le(mut bad_slot, 0u64, 41u16)
+    if decode_slot_tint_req(bad_slot).is_some() {
+        return false
+    }
+    wire.put_u16_le(mut bad_slot, 0u64, 0xFFFFu16)
+    if decode_slot_tint_req(bad_slot).is_some() {
+        return false
+    }
+    let bad_pad: [u8; 8] = buf
+    bad_pad[2u64] = 1u8
+    if decode_slot_tint_req(bad_pad).is_some() {
+        return false
+    }
+    bad_pad[2u64] = 0u8
+    bad_pad[3u64] = 0x80u8
+    if decode_slot_tint_req(bad_pad).is_some() {
+        return false
+    }
+    slot_tint_is_clear(0u32)
+        && slot_tint_is_clear(0xFFFF_FFFFu32)
+        && !slot_tint_is_clear(0xFF00_0000u32)
+        && !slot_tint_is_clear(0x00FF_00FFu32)
+        && slot_tint_slot_ok(0u16)
+        && slot_tint_slot_ok(40u16)
+        && !slot_tint_slot_ok(41u16)
+}
+
+test "slot_tint_set codec, SimHost ownership, bounds, and caps" {
+    assert check_slot_tint_codec_zero_alloc()
+    assert SLOT_TINT_REQ_BYTES == 8u64
+    assert SLOT_TINT_MAX_SLOT == 40u16
+    assert SLOT_TINT_SLOT_COUNT == 41u64
+    assert SLOT_TINT_OFFHAND == 40u16
+    assert SLOT_TINT_MAX_GLOBAL == 4096u64
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(s) } {
+        // Out-of-range slots rejected.
+        assert !Gpu.slot_tint_set(41u16, 0xFF00_00FFu32)
+        assert !Gpu.slot_tint_set(100u16, 0xFF00_00FFu32)
+        assert !Gpu.slot_tint_set(0xFFFFu16, SLOT_TINT_CLEAR)
+        assert sim_slot_tint_get(s, 41u16) == .None
+
+        // Hotbar, main, armor, and offhand slots are independent; unaffected by entity_attachments_clear.
+        assert Gpu.slot_tint_set(0u16, 0xFF00_00FFu32)
+        assert Gpu.slot_tint_set(9u16, 0x00FF_00FFu32)
+        assert Gpu.slot_tint_set(36u16, 0x0000_FFFFu32)
+        assert Gpu.slot_tint_set(SLOT_TINT_OFFHAND, 0xFF00_0000u32)
+        assert sim_slot_tint_get(s, 0u16) == .Some(0xFF00_00FFu32)
+        assert sim_slot_tint_get(s, 9u16) == .Some(0x00FF_00FFu32)
+        assert sim_slot_tint_get(s, 36u16) == .Some(0x0000_FFFFu32)
+        assert sim_slot_tint_get(s, 40u16) == .Some(0xFF00_0000u32)
+        assert sim_slot_tint_get(s, 1u16) == .None
+        assert Gpu.entity_attachments_clear(ai.ENTITY_NULL)
+        assert sim_slot_tint_get(s, 40u16) == .Some(0xFF00_0000u32)
+
+        // Multi-mod ownership: last writer wins; clearing mod 2 restores mod 0.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+            st.active_mod_slot = 2u16
+        })
+        assert Gpu.slot_tint_set(40u16, 0x1122_33FFu32)
+        assert sim_slot_tint_get(s, 40u16) == .Some(0x1122_33FFu32)
+        assert Gpu.slot_tint_set(40u16, SLOT_TINT_IDENTITY)
+        assert sim_slot_tint_get(s, 40u16) == .Some(0xFF00_0000u32)
+
+        // Mod 0 clears via 0 and 0xFFFFFFFF.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+            st.active_mod_slot = 0u16
+        })
+        assert Gpu.slot_tint_set(40u16, SLOT_TINT_CLEAR)
+        assert sim_slot_tint_get(s, 40u16) == .None
+        assert Gpu.slot_tint_set(0u16, SLOT_TINT_IDENTITY)
+        assert sim_slot_tint_get(s, 0u16) == .None
+        assert Gpu.slot_tint_set(9u16, SLOT_TINT_CLEAR)
+        assert Gpu.slot_tint_set(36u16, SLOT_TINT_CLEAR)
+
+        // Denied when SVC_BIT_GPU is absent.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+        })
+        assert !Gpu.slot_tint_set(0u16, 0xFF00_00FFu32)
+    }
+
+    // Global cap (4096 = 128 * 32) + in-place update + clear at cap + clear_slot.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        let m: u32 = 0u32
+        while m < 128u32 {
+            let k: u16 = 0u16
+            while k < 32u16 {
+                assert sim_slot_tint_set_locked(mut st, m, k, 0x2244_66FFu32)
+                k += 1u16
+            }
+            m += 1u32
+        }
+        assert st.wearables.slot_tints.len() == SLOT_TINT_MAX_GLOBAL
+        assert !sim_slot_tint_set_locked(mut st, 128u32, 0u16, 0x4466_88FFu32)
+        assert sim_slot_tint_set_locked(mut st, 0u32, 0u16, 0x3355_77FFu32)
+        assert sim_slot_tint_get_locked(st, 0u16) == .Some(0x3355_77FFu32)
+        assert sim_slot_tint_set_locked(mut st, 128u32, 0u16, SLOT_TINT_CLEAR)
+        assert sim_slot_tint_clear_slot_locked(mut st.wearables, 0u32) == 32u32
+        assert sim_slot_tint_set_locked(mut st, 128u32, 0u16, 0x4466_88FFu32)
+        assert !sim_slot_tint_set_locked(mut st, abi_vtable.BMOD_MAX_MOD_SLOTS, 0u16, 0x4466_88FFu32)
+    })
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

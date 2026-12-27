@@ -56,6 +56,7 @@ public final class Mc264PillarHPr2Test {
         testMcrtParseAndReject();
         testWearablesTableAndDecode();
         testHeldItemTintTableAndRendering();
+        testSlotTintTableAndMapping();
         testTraitsMergeAndCleanup();
 
         ClassLoader cl = Mc264PillarHPr2Test.class.getClassLoader();
@@ -81,6 +82,7 @@ public final class Mc264PillarHPr2Test {
             testCriterionTriggerCodec(reloadable);
             testHeldItemTintQuadsAndDispatch();
             testHeldItemTintTranslucentSheets();
+            SlotTintRuntimeChecks.run();
             System.out.println("[Mc264PillarHPr2Test] PASS (" + checks + " checks, including bootstrap)");
         } else {
             System.out.println("[Mc264PillarHPr2Test] PASS (" + checks + " checks, bootstrap skipped)");
@@ -92,7 +94,7 @@ public final class Mc264PillarHPr2Test {
             check(!PublishedSlotTable.isContainerSyncOp(op), "PlayerOps op " + op + " must not collide with container");
             check(!WearablesCodec.isClientSyncOp(op) && !WearablesCodec.isAttrSyncOp(op), "PlayerOps op " + op + " disjoint from wearables");
         }
-        for (int op = WearablesCodec.SYNC_OP_CLIENT_BASE; op <= WearablesCodec.SYNC_OP_HELD_ITEM_TINT_SET; op++) {
+        for (int op = WearablesCodec.SYNC_OP_CLIENT_BASE; op <= WearablesCodec.SYNC_OP_SLOT_TINT_SET; op++) {
             check(!DebugScreenCodec.isDebugSyncOp(op), "Wearables op " + op + " disjoint from debug");
             check(!PublishedSlotTable.isContainerSyncOp(op), "Wearables op " + op + " disjoint from container");
             check(op > HostCallCodec.HC_MOD_ITEM_PORT_MARK, "Wearables op " + op + " above HostCallCodec");
@@ -249,6 +251,225 @@ public final class Mc264PillarHPr2Test {
         req[12] = (byte) hand;
         bb.putInt(16, rgba);
         return req;
+    }
+
+    private static byte[] slotTintReq(int modSlot, int slot, int rgba) {
+        byte[] req = new byte[WearablesCodec.SLOT_TINT_REQ_BYTES];
+        WearablesCodec.putLe32(req, 0, modSlot);
+        req[4] = (byte) slot;
+        req[5] = (byte) (slot >>> 8);
+        WearablesCodec.putLe32(req, 8, rgba);
+        return req;
+    }
+
+    private static void testSlotTintTableAndMapping() {
+        Mc264Wearables.reset();
+        try {
+            check(!Mc264SlotTint.hasAny() && Mc264SlotTint.activeMask() == 0L, "slot tint initially inactive");
+            check(Mc264SlotTint.totalEntryCount() == 0, "slot tint initially 0 entries");
+            check(Mc264SlotTint.lookupPremulArgb(0) == -1, "inactive slot 0 returns -1");
+            check(Mc264SlotTint.lookupPremulArgb(40) == -1, "inactive slot 40 returns -1");
+            check(Mc264SlotTint.lookupPremulArgb(-1) == -1 && Mc264SlotTint.lookupPremulArgb(41) == -1,
+                "out-of-range lookup returns -1");
+
+            // Hud.extractItemHotbar seed -> local-player slot mapping.
+            check(Mc264SlotTint.hudSeedToSlot(0) == -1, "seed 0 invalid");
+            for (int i = 0; i < 9; i++) {
+                check(Mc264SlotTint.hudSeedToSlot(i + 1) == i, "seed " + (i + 1) + " -> hotbar " + i);
+            }
+            check(Mc264SlotTint.hudSeedToSlot(10) == WearablesCodec.SLOT_TINT_OFFHAND, "seed 10 -> offhand 40");
+            check(Mc264SlotTint.hudSeedToSlot(11) == -1, "seed 11 invalid");
+            check(Mc264SlotTint.resolveLocalPlayerSlot(null, null) == -1, "null slot/inventory -> -1");
+
+            // Sync-op framing and validation.
+            byte[] out = new byte[4];
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_SLOT_TINT_SET, new byte[11], 11, out, 1) == -1,
+                "slot tint reject short req");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_SLOT_TINT_SET, new byte[13], 13, out, 1) == -1,
+                "slot tint reject long req");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_SLOT_TINT_SET, slotTintReq(0, 0, 0xFF00_00FF), 12, out, 0) == -1,
+                "slot tint reject 0 outCap");
+            byte[] badPad = slotTintReq(0, 0, 0xFF00_00FF);
+            badPad[6] = 1;
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_SLOT_TINT_SET, badPad, 12, out, 1) == 1 && out[0] == 0,
+                "slot tint reject non-zero pad[0]");
+            badPad[6] = 0;
+            badPad[7] = (byte) 0x80;
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_SLOT_TINT_SET, badPad, 12, out, 1) == 1 && out[0] == 0,
+                "slot tint reject non-zero pad[1]");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_SLOT_TINT_SET, slotTintReq(0, 41, 0xFF00_00FF), 12, out, 1) == 1 && out[0] == 0,
+                "slot tint reject slot 41");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_SLOT_TINT_SET, slotTintReq(0, 0xFFFF, 0xFF00_00FF), 12, out, 1) == 1 && out[0] == 0,
+                "slot tint reject slot 65535");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_SLOT_TINT_SET, slotTintReq(-1, 0, 0xFF00_00FF), 12, out, 1) == 1 && out[0] == 0,
+                "slot tint reject negative modSlot");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_SLOT_TINT_SET, slotTintReq(WearablesCodec.MAX_MOD_SLOTS, 0, 0xFF00_00FF), 12, out, 1) == 1 && out[0] == 0,
+                "slot tint reject modSlot >= MAX");
+
+            // Opaque, translucent (premultiplied), and alpha-0 (hidden) RGBA -> premul ARGB.
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_SLOT_TINT_SET, slotTintReq(1, 40, 0xFF00_00FF), 12, out, 1) == 1 && out[0] == 1,
+                "set offhand opaque red");
+            check(Mc264SlotTint.activeMask() == (1L << 40), "bit 40 set");
+            check(Mc264SlotTint.lookupPremulArgb(40) == 0xFFFF_0000, "0xFF0000FF -> 0xFFFF0000");
+            check(Mc264SlotTint.setTint(1, 0, 0xFF00_0080), "set slot 0 translucent red");
+            check(Mc264SlotTint.lookupPremulArgb(0) == 0x8080_0000, "0xFF000080 -> premul 0x80800000");
+            check(Mc264SlotTint.setTint(1, 39, 0xFF00_0000), "set slot 39 alpha-0");
+            check(Mc264SlotTint.lookupPremulArgb(39) == 0, "0xFF000000 -> premul 0 (active, not -1)");
+            check(Mc264SlotTint.setTint(1, 40, 0xFF00_00FF), "idempotent same-value update");
+            check(Mc264SlotTint.totalEntryCount() == 3, "still 3 entries after idempotent update");
+
+            // Multi-mod ownership: last writer wins; clearing via 0xFFFFFFFF restores prior mod.
+            check(Mc264SlotTint.setTint(2, 40, 0x00FF_00FF), "mod 2 overrides offhand");
+            check(Mc264SlotTint.lookupPremulArgb(40) == 0xFF00_FF00, "mod 2 wins");
+            check(Mc264SlotTint.setTint(2, 40, WearablesCodec.SLOT_TINT_IDENTITY), "mod 2 clears via 0xFFFFFFFF");
+            check(Mc264SlotTint.lookupPremulArgb(40) == 0xFFFF_0000, "mod 1 restored");
+            // Re-writing same color from earlier mod promotes it back to last writer.
+            check(Mc264SlotTint.setTint(2, 40, 0x00FF_00FF), "mod 2 overrides again");
+            check(Mc264SlotTint.setTint(1, 40, 0xFF00_00FF), "mod 1 re-asserts");
+            check(Mc264SlotTint.lookupPremulArgb(40) == 0xFFFF_0000, "mod 1 wins after re-assert");
+
+            // entity_attachments_clear(null) must NOT clear slot tints; SYNC_OP_WEARABLES_CLEAR_SLOT MUST.
+            byte[] clrAtt = new byte[12];
+            WearablesCodec.putLe32(clrAtt, 0, 1);
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_ATTACHMENTS_CLEAR, clrAtt, 12, out, 1) == 1 && out[0] == 1,
+                "attachments_clear(null) ok");
+            check(Mc264SlotTint.lookupPremulArgb(40) == 0xFFFF_0000, "attachments_clear preserves slot tint");
+            byte[] clrSlot = new byte[4];
+            WearablesCodec.putLe32(clrSlot, 0, 1);
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_WEARABLES_CLEAR_SLOT, clrSlot, 4, out, 1) == 1 && out[0] == 1,
+                "wearables_clear_slot(1) ok");
+            check(Mc264SlotTint.lookupPremulArgb(40) == 0xFF00_FF00, "clearing mod 1 restores mod 2 on slot 40");
+            check(Mc264SlotTint.activeMask() == (1L << 40), "only slot 40 remains active");
+            check(Mc264SlotTint.setTint(2, 40, WearablesCodec.SLOT_TINT_CLEAR), "mod 2 clears via 0");
+            check(!Mc264SlotTint.hasAny() && Mc264SlotTint.totalEntryCount() == 0, "empty after clear");
+
+            // All 41 bits (0..=40) fit in activeMask without overflow.
+            for (int s = 0; s <= WearablesCodec.SLOT_TINT_MAX_SLOT; s++) {
+                check(Mc264SlotTint.setTint(0, s, 0x1234_56FF), "set slot " + s);
+            }
+            check(Mc264SlotTint.activeMask() == ((1L << 41) - 1L), "all 41 bits set");
+            Mc264SlotTint.clearSlot(0);
+            check(Mc264SlotTint.activeMask() == 0L && Mc264SlotTint.totalEntryCount() == 0, "clearSlot drops all 41");
+
+            // Global cap (4096 = 128 * 32), in-place update, clear at cap, and Mc264Wearables.reset().
+            for (int m = 0; m < 128; m++) {
+                for (int s = 0; s < 32; s++) {
+                    check(Mc264SlotTint.setTint(m, s, 0x2244_66FF), "cap fill m=" + m + " s=" + s);
+                }
+            }
+            check(Mc264SlotTint.totalEntryCount() == WearablesCodec.SLOT_TINT_MAX_GLOBAL, "global cap 4096 reached");
+            check(!Mc264SlotTint.setTint(128, 0, 0x4466_88FF), "global cap rejects 4097th");
+            check(Mc264SlotTint.setTint(0, 0, 0x3355_77FF), "in-place update succeeds at global cap");
+            check(Mc264SlotTint.lookupPremulArgb(0) == 0xFF33_5577, "in-place update promoted");
+            check(Mc264SlotTint.setTint(128, 0, WearablesCodec.SLOT_TINT_CLEAR), "clear succeeds at global cap");
+            Mc264SlotTint.clearSlot(0);
+            check(Mc264SlotTint.totalEntryCount() == WearablesCodec.SLOT_TINT_MAX_GLOBAL - 32, "clearSlot frees 32");
+            check(Mc264SlotTint.setTint(128, 0, 0x4466_88FF), "insert succeeds after clearSlot");
+            Mc264Wearables.reset();
+            check(!Mc264SlotTint.hasAny() && Mc264SlotTint.totalEntryCount() == 0, "Mc264Wearables.reset clears slot tints");
+        } finally {
+            Mc264Wearables.reset();
+        }
+    }
+
+    /** Isolated so compile-only 18-JAR {@code MARROW_MC264_CP} never triggers client/item clinits. */
+    private static final class SlotTintRuntimeChecks {
+        private static final class FakeWrappedSlot extends net.minecraft.world.inventory.Slot
+            implements com.marrow.hostcore.SlotWrapperAccess {
+            private final net.minecraft.world.inventory.Slot target;
+
+            FakeWrappedSlot(net.minecraft.world.inventory.Slot target, int menuIdx) {
+                super(target.container, menuIdx, 0, 0, target.getSection());
+                this.target = target;
+            }
+
+            @Override
+            public Object marrow$targetSlot() {
+                return target;
+            }
+        }
+
+        static void run() {
+            // 1. Slot resolution: player inventory (0..40), wrapped Creative SlotWrapper, chest rejected, 41 rejected.
+            net.minecraft.world.SimpleContainer playerInv = new net.minecraft.world.SimpleContainer(43);
+            net.minecraft.world.SimpleContainer chestInv = new net.minecraft.world.SimpleContainer(27);
+            net.minecraft.world.inventory.Slot.Section sec = net.minecraft.world.inventory.Slot.Section.INVENTORY;
+            net.minecraft.world.inventory.Slot hotbar0 = new net.minecraft.world.inventory.Slot(playerInv, 0, 0, 0, sec);
+            net.minecraft.world.inventory.Slot armorHead = new net.minecraft.world.inventory.Slot(playerInv, 39, 0, 0, sec);
+            net.minecraft.world.inventory.Slot offhand = new net.minecraft.world.inventory.Slot(playerInv, 40, 0, 0, sec);
+            net.minecraft.world.inventory.Slot bodyArmor = new net.minecraft.world.inventory.Slot(playerInv, 41, 0, 0, sec);
+            net.minecraft.world.inventory.Slot chest0 = new net.minecraft.world.inventory.Slot(chestInv, 0, 0, 0, sec);
+            // Creative survival-inventory tab wraps offhand (containerSlot 40) at menu index 45, hotbar 0 at 36, armor head at 5.
+            FakeWrappedSlot wrappedOffhand = new FakeWrappedSlot(offhand, 45);
+            FakeWrappedSlot wrappedHotbar0 = new FakeWrappedSlot(hotbar0, 36);
+            FakeWrappedSlot wrappedHead = new FakeWrappedSlot(armorHead, 5);
+            FakeWrappedSlot wrappedChest = new FakeWrappedSlot(chest0, 0);
+
+            check(Mc264SlotTint.resolveLocalPlayerSlot(hotbar0, playerInv) == 0, "hotbar 0 resolves to 0");
+            check(Mc264SlotTint.resolveLocalPlayerSlot(armorHead, playerInv) == 39, "armor head resolves to 39");
+            check(Mc264SlotTint.resolveLocalPlayerSlot(offhand, playerInv) == 40, "offhand resolves to 40");
+            check(Mc264SlotTint.resolveLocalPlayerSlot(bodyArmor, playerInv) == -1, "slot 41 rejected");
+            check(Mc264SlotTint.resolveLocalPlayerSlot(chest0, playerInv) == -1, "chest slot rejected");
+            check(Mc264SlotTint.resolveLocalPlayerSlot(wrappedOffhand, playerInv) == 40, "wrapped offhand (menu 45) -> 40");
+            check(Mc264SlotTint.resolveLocalPlayerSlot(wrappedHotbar0, playerInv) == 0, "wrapped hotbar 0 (menu 36) -> 0");
+            check(Mc264SlotTint.resolveLocalPlayerSlot(wrappedHead, playerInv) == 39, "wrapped head (menu 5) -> 39");
+            check(Mc264SlotTint.resolveLocalPlayerSlot(wrappedChest, playerInv) == -1, "wrapped non-player slot rejected");
+
+            // 2. Blit-time tinting for both regular item-atlas blits and oversized_in_gui PiP blits.
+            Mc264HudPhases.onGuiRenderStateReset();
+            try {
+                java.util.List<net.minecraft.client.renderer.state.gui.BlitRenderState> recorded = new java.util.ArrayList<>();
+                net.minecraft.client.renderer.state.gui.GuiRenderState grs =
+                    new net.minecraft.client.renderer.state.gui.GuiRenderState() {
+                        @Override
+                        public void addBlitToCurrentLayer(net.minecraft.client.renderer.state.gui.BlitRenderState b) {
+                            recorded.add(b);
+                        }
+                    };
+                net.minecraft.client.renderer.item.TrackingItemStackRenderState sharedTrack =
+                    new net.minecraft.client.renderer.item.TrackingItemStackRenderState();
+                net.minecraft.client.renderer.state.gui.GuiItemRenderState tinted =
+                    new net.minecraft.client.renderer.state.gui.GuiItemRenderState(
+                        new org.joml.Matrix3x2f(), sharedTrack, 0, 0, null);
+                net.minecraft.client.renderer.state.gui.GuiItemRenderState untinted =
+                    new net.minecraft.client.renderer.state.gui.GuiItemRenderState(
+                        new org.joml.Matrix3x2f(), sharedTrack, 20, 0, null);
+                net.minecraft.client.renderer.state.gui.GuiItemRenderState oversized =
+                    new net.minecraft.client.renderer.state.gui.GuiItemRenderState(
+                        new org.joml.Matrix3x2f(), sharedTrack, 40, 0, null);
+
+                int prev = Mc264HudPhases.swapPendingItemTintPremulArgb(0x8080_0000);
+                try {
+                    Mc264HudPhases.onGuiRenderStateAddItem(tinted);
+                } finally {
+                    Mc264HudPhases.swapPendingItemTintPremulArgb(prev);
+                }
+                Mc264HudPhases.onGuiRenderStateAddItem(untinted);
+                prev = Mc264HudPhases.swapPendingItemTintPremulArgb(0x0000_0000);
+                try {
+                    Mc264HudPhases.onGuiRenderStateAddItem(oversized);
+                } finally {
+                    Mc264HudPhases.swapPendingItemTintPremulArgb(prev);
+                }
+
+                net.minecraft.client.renderer.state.gui.BlitRenderState baseBlit =
+                    new net.minecraft.client.renderer.state.gui.BlitRenderState(
+                        null, null, new org.joml.Matrix3x2f(), 0, 0, 16, 16, 0f, 1f, 0f, 1f, -1, null, null);
+                Mc264HudPhases.onItemAtlasAddBlit(grs, baseBlit, tinted);
+                Mc264HudPhases.onItemAtlasAddBlit(grs, baseBlit, untinted);
+                net.minecraft.client.renderer.state.gui.pip.OversizedItemRenderState pipState =
+                    new net.minecraft.client.renderer.state.gui.pip.OversizedItemRenderState(oversized, 0, 0, 32, 32);
+                Mc264HudPhases.onPipAddBlit(grs, baseBlit, pipState);
+
+                check(recorded.size() == 3, "3 blits recorded");
+                check(recorded.get(0).color() == 0x8080_0000, "tinted atlas blit carries premul ARGB");
+                check(recorded.get(1) == baseBlit && recorded.get(1).color() == -1,
+                    "untinted copy sharing TrackingItemStackRenderState stays -1 without realloc");
+                check(recorded.get(2).color() == 0, "oversized alpha-0 PiP blit carries color 0");
+            } finally {
+                Mc264HudPhases.onGuiRenderStateReset();
+            }
+        }
     }
 
     private static void testHeldItemTintTableAndRendering() {

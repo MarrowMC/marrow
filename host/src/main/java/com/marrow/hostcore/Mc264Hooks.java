@@ -39,6 +39,7 @@ public final class Mc264Hooks {
     public static final String BLOCK_ENTITY_POSE = "com/marrow/mc264/Mc264BlockEntityPose";
     public static final String WEARABLES = "com/marrow/mc264/Mc264Wearables";
     public static final String HELD_ITEM_TINT = "com/marrow/mc264/Mc264HeldItemTint";
+    public static final String SLOT_TINT = "com/marrow/mc264/Mc264SlotTint";
     public static final String ATTRIBUTES = "com/marrow/mc264/Mc264Attributes";
     public static final String BLOCK_EXTRAS = "com/marrow/mc264/Mc264BlockExtras";
     public static final String FLOWER_POTS = "com/marrow/mc264/Mc264FlowerPots";
@@ -550,6 +551,8 @@ public final class Mc264Hooks {
         "net/minecraft/client/renderer/state/gui/GuiRenderState";
     public static final String CLS_GUI_RENDERER =
         "net/minecraft/client/gui/render/GuiRenderer";
+    public static final String CLS_PICTURE_IN_PICTURE_RENDERER =
+        "net/minecraft/client/gui/render/pip/PictureInPictureRenderer";
     public static final String CLS_SLOT_WIDGET =
         "net/minecraft/client/gui/components/inventory/SlotWidget";
     public static final String CLS_TOOLTIP_RENDER_UTIL =
@@ -4057,6 +4060,12 @@ public final class Mc264Hooks {
                 InvokeMatch.first(CLS_OPTION_INSTANCE, "get", "()Ljava/lang/Object;"),
                 HUD_PHASES, "getHudAttackIndicator",
                 "(Lnet/minecraft/client/OptionInstance;)Ljava/lang/Object;"),
+            Hook.redirectInvoke("extractSlot",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IILnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;I)V",
+                InvokeMatch.first(CLS_GUI_GRAPHICS_EXTRACTOR, "item",
+                    "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;III)V"),
+                SLOT_TINT, "drawHudSlotItem",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;III)V"),
             Hook.head("extractDebugOverlay", DESC_TOAST_EXTRACT,
                 HUD_PHASES, "onDebugHead",
                 "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",
@@ -4656,7 +4665,14 @@ public final class Mc264Hooks {
                 Arg.THIS, Arg.aload(1)),
             Hook.exit(
                 "extractTooltipForNextRenderPass", DESC_TOAST_EXTRACT,
-                TOOLTIP_BRIDGE, "onSlotWidgetTooltipExit", "()V")
+                TOOLTIP_BRIDGE, "onSlotWidgetTooltipExit", "()V"),
+            Hook.redirectInvoke(
+                "extractWidgetRenderState", DESC_TOAST_EXTRACT,
+                InvokeMatch.first(CLS_GUI_GRAPHICS_EXTRACTOR, "item",
+                    "(Lnet/minecraft/world/item/ItemStack;III)V"),
+                SLOT_TINT, "drawSlotWidgetItem",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/item/ItemStack;IIILnet/minecraft/client/gui/components/inventory/SlotWidget;)V",
+                Arg.THIS)
         )),
         Map.entry(CLS_SCREEN, List.of(
             // Must precede onScreenExtractHead so HEAD_VETO keeps tooltip head/exit hooks balanced.
@@ -4726,6 +4742,15 @@ public final class Mc264Hooks {
                     "(Lnet/minecraft/client/renderer/state/gui/BlitRenderState;)V"),
                 HUD_PHASES, "onItemAtlasAddBlit",
                 "(Lnet/minecraft/client/renderer/state/gui/GuiRenderState;Lnet/minecraft/client/renderer/state/gui/BlitRenderState;Lnet/minecraft/client/renderer/state/gui/GuiItemRenderState;)V",
+                Arg.aload(1))
+        )),
+        Map.entry(CLS_PICTURE_IN_PICTURE_RENDERER, List.of(
+            Hook.redirectInvoke("blitTexture",
+                "(Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;Lnet/minecraft/client/renderer/state/gui/GuiRenderState;)V",
+                InvokeMatch.first(CLS_GUI_RENDER_STATE, "addBlitToCurrentLayer",
+                    "(Lnet/minecraft/client/renderer/state/gui/BlitRenderState;)V"),
+                HUD_PHASES, "onPipAddBlit",
+                "(Lnet/minecraft/client/renderer/state/gui/GuiRenderState;Lnet/minecraft/client/renderer/state/gui/BlitRenderState;Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;)V",
                 Arg.aload(1))
         )),
         // Inject client-side /mod and /marrow tab-completion nodes into SuggestionBox.fromPacket

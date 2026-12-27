@@ -42,6 +42,8 @@ import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.state.gui.BlitRenderState;
 import net.minecraft.client.renderer.state.gui.GuiItemRenderState;
 import net.minecraft.client.renderer.state.gui.GuiRenderState;
+import net.minecraft.client.renderer.state.gui.pip.OversizedItemRenderState;
+import net.minecraft.client.renderer.state.gui.pip.PictureInPictureRenderState;
 import net.minecraft.client.resources.DefaultPlayerSkin;
 import com.mojang.realmsclient.gui.screens.configuration.RealmsPreferredRegionSelectionScreen;
 import net.minecraft.client.gui.components.PopupScreen;
@@ -269,6 +271,16 @@ public final class Mc264HudPhases {
         spriteIndexDirty = true;
     }
 
+    /**
+     * Replaces the render-thread pending premultiplied ARGB item tint and returns the previous
+     * value so callers (such as {@link Mc264SlotTint}) can restore it in a {@code finally} block.
+     */
+    static int swapPendingItemTintPremulArgb(int premulArgb) {
+        int prev = pendingItemTintPremulArgb;
+        pendingItemTintPremulArgb = premulArgb;
+        return prev;
+    }
+
     /** {@code HEAD} on {@code GuiRenderState.addItem(GuiItemRenderState)}. */
     public static void onGuiRenderStateAddItem(GuiItemRenderState state) {
         int tint = pendingItemTintPremulArgb;
@@ -317,6 +329,26 @@ public final class Mc264HudPhases {
                     blit.bounds()
                 );
             }
+        }
+        renderState.addBlitToCurrentLayer(blit);
+    }
+
+    /**
+     * Redirects {@code GuiRenderState.addBlitToCurrentLayer} inside
+     * {@code PictureInPictureRenderer.blitTexture} so {@code oversized_in_gui} items also receive
+     * their per-instance premultiplied tint without altering the cached PiP texture.
+     */
+    public static void onPipAddBlit(
+        GuiRenderState renderState,
+        BlitRenderState blit,
+        PictureInPictureRenderState pipState
+    ) {
+        if (renderState == null || blit == null) {
+            return;
+        }
+        if (!TINTED_ITEMS.isEmpty() && pipState instanceof OversizedItemRenderState oversized) {
+            onItemAtlasAddBlit(renderState, blit, oversized.guiItemRenderState());
+            return;
         }
         renderState.addBlitToCurrentLayer(blit);
     }

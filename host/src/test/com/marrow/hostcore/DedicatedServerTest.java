@@ -106,6 +106,7 @@ public final class DedicatedServerTest {
         "Mc264SkullsClient",
         "Mc264Wearables",
         "Mc264HeldItemTint",
+        "Mc264SlotTint",
         "Mc264HostAssets",
         "Mc264HudPhases",
         "Mc264ItemTooltips",

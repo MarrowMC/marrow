@@ -6473,6 +6473,26 @@ public final class Mc264HooksTest {
             "patched 26.4.1 Hud.extractItemHotbar keeps onHotbarHead and onHotbarTail");
         check(hotbarInv.contains(hp + ".getHudAttackIndicator") && !hotbarInv.contains(optGet),
             "patched 26.4.1 Hud.extractItemHotbar redirects OptionInstance.get to getHudAttackIndicator");
+        String dHudSlot = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IILnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;I)V";
+        Set<String> hudSlotInv = methodInvokes(patched, "extractSlot", dHudSlot);
+        check(hudSlotInv.contains(Mc264Hooks.SLOT_TINT + ".drawHudSlotItem")
+                && !hudSlotInv.contains("net/minecraft/client/gui/GuiGraphicsExtractor.item")
+                && hudSlotInv.contains("net/minecraft/client/gui/GuiGraphicsExtractor.itemDecorations"),
+            "patched 26.4.1 Hud.extractSlot redirects item to Mc264SlotTint.drawHudSlotItem and keeps itemDecorations");
+        int hudSlotCallers = 0;
+        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(raw).methods()) {
+            if (mm.code().isEmpty()) continue;
+            boolean calls = mm.code().get().elementStream().anyMatch(ce ->
+                ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                    && Mc264Hooks.CLS_HUD.equals(ii.owner().asInternalName())
+                    && "extractSlot".equals(ii.name().stringValue()));
+            if (calls) {
+                check("extractItemHotbar".equals(mm.methodName().stringValue()),
+                    "Hud.extractSlot called only from extractItemHotbar, got " + mm.methodName().stringValue());
+                hudSlotCallers++;
+            }
+        }
+        check(hudSlotCallers == 1, "expected exactly 1 caller method of Hud.extractSlot, got " + hudSlotCallers);
 
         Set<String> decInv = methodInvokes(patched, "extractHotbarAndDecorations", dExt);
         check(decInv.contains(hp + ".shouldSuppressHotbar") && decInv.contains(hp + ".onHotbarDecorationsTail"),
@@ -9814,13 +9834,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 278,
-            "expected 278 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 279,
+            "expected 279 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 279,
-            "expected 279 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 280,
+            "expected 280 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 280, "expected 280 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 281, "expected 281 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -9965,6 +9985,10 @@ public final class Mc264HooksTest {
             "dedicated server skips GuiRenderState");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_GUI_RENDERER, true),
             "dedicated server skips GuiRenderer");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PICTURE_IN_PICTURE_RENDERER, false, false, false),
+            "base client targets PictureInPictureRenderer");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PICTURE_IN_PICTURE_RENDERER, true),
+            "dedicated server skips PictureInPictureRenderer");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MODEL_BLOCK_RENDERER, false, false, false),
             "base client targets ModelBlockRenderer");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MODEL_BLOCK_RENDERER, true),
@@ -10397,6 +10421,8 @@ public final class Mc264HooksTest {
                     "dedicated server hook must not target Mc264Wearables: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.HELD_ITEM_TINT.equals(h.targetOwner()),
                     "dedicated server hook must not target Mc264HeldItemTint: " + internal + "." + h.methodName());
+                check(!Mc264Hooks.SLOT_TINT.equals(h.targetOwner()),
+                    "dedicated server hook must not target Mc264SlotTint: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.CLIENT_PARTICLES.equals(h.targetOwner()),
                     "dedicated server hook must not target Mc264ClientParticles: " + internal + "." + h.methodName());
                 check(!Mc264Hooks.WEATHER_CTRL.equals(h.targetOwner()),
@@ -13435,6 +13461,11 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 SlotWidget calls onSlotWidgetTooltipHead");
                         check(swInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onSlotWidgetTooltipExit"),
                             "patched 26.4.1 SlotWidget calls onSlotWidgetTooltipExit");
+                        Set<String> swDrawInv = methodInvokes(patched, "extractWidgetRenderState", Mc264Hooks.DESC_TOAST_EXTRACT);
+                        check(swDrawInv.contains(Mc264Hooks.SLOT_TINT + ".drawSlotWidgetItem")
+                                && !swDrawInv.contains("net/minecraft/client/gui/GuiGraphicsExtractor.item")
+                                && swDrawInv.contains("net/minecraft/client/gui/GuiGraphicsExtractor.itemDecorations"),
+                            "patched 26.4.1 SlotWidget.extractWidgetRenderState redirects item to Mc264SlotTint.drawSlotWidgetItem");
                     } else if (Mc264Hooks.CLS_LOADING_OVERLAY.equals(internal)) {
                         check(invokesBefore(patched, "extractRenderState", Mc264Hooks.DESC_TOAST_EXTRACT,
                                 Mc264Hooks.HUD_PHASES + ".shouldSuppressOverlay",
@@ -13581,6 +13612,14 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/client/renderer/state/gui/GuiItemRenderState;Lnet/minecraft/client/gui/render/GuiItemAtlas$SlotView;)V")
                                 .contains(Mc264Hooks.HUD_PHASES + ".onItemAtlasAddBlit"),
                             "patched 26.4.1 GuiRenderer.submitBlitFromItemAtlas redirects addBlitToCurrentLayer");
+                    } else if (Mc264Hooks.CLS_PICTURE_IN_PICTURE_RENDERER.equals(internal)) {
+                        Set<String> pipInv = methodInvokes(patched, "blitTexture",
+                            "(Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;Lnet/minecraft/client/renderer/state/gui/GuiRenderState;)V");
+                        check(pipInv.contains(Mc264Hooks.HUD_PHASES + ".onPipAddBlit")
+                                && !pipInv.contains(Mc264Hooks.CLS_GUI_RENDER_STATE + ".addBlitToCurrentLayer"),
+                            "patched 26.4.1 PictureInPictureRenderer.blitTexture redirects addBlitToCurrentLayer");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 PictureInPictureRenderer");
                     } else if (Mc264Hooks.CLS_ENCHANTMENT.equals(internal)) {
                         check(methodInvokes(patched, "isPrimaryItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
                                 .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".shouldDenyPrimaryEnchant"),

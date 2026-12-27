@@ -5034,6 +5034,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_held_item_tint_set_locked(mut st, slot, entity, hand, rgba)
         })
     }
+    fn slot_tint_set(slot: u16, rgba: u32) -> bool {
+        if !slot_tint_slot_ok(slot) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            let owner: u32 = st.active_mod_slot.to_u32()
+            sim_slot_tint_set_locked(mut st, owner, slot, rgba)
+        })
+    }
     fn set_smooth_camera_override(mode: u8) -> bool {
         if !smooth_camera_mode_valid(mode) {
             return false

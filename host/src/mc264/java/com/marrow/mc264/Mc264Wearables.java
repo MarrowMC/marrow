@@ -145,6 +145,7 @@ public final class Mc264Wearables {
     static void reset() {
         Mc264EntityTraits.resetRemoteClient();
         Mc264HeldItemTint.reset();
+        Mc264SlotTint.reset();
         STATES.clear();
         activeEntityCount = 0;
         lastParentScreen = new WeakReference<>(null);
@@ -158,6 +159,7 @@ public final class Mc264Wearables {
 
     static void clearSlot(int modSlot) {
         Mc264HeldItemTint.clearSlot(modSlot);
+        Mc264SlotTint.clearSlot(modSlot);
         clearWearablesOnly(modSlot);
     }
 
@@ -205,6 +207,7 @@ public final class Mc264Wearables {
             }
             case WearablesCodec.SYNC_OP_MENU_MOUNT_ENTITY -> opMenuMountEntity(adapter, out, outCap);
             case WearablesCodec.SYNC_OP_HELD_ITEM_TINT_SET -> Mc264HeldItemTint.handleSyncSet(adapter, in, inLen, out, outCap);
+            case WearablesCodec.SYNC_OP_SLOT_TINT_SET -> Mc264SlotTint.handleSyncSet(adapter, in, inLen, out, outCap);
             default -> -1;
         };
     }

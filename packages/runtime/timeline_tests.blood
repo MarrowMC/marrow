@@ -2686,7 +2686,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_STRUCTURES_AT,
             SYNC_OP_WORLD_SPAWN,
         ]
-        let mut_ops: [u32; 151] = [
+        let mut_ops: [u32; 152] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2733,6 +2733,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_ATTACHMENTS_CLEAR,
             SYNC_OP_WEARABLES_CLEAR_SLOT,
             SYNC_OP_HELD_ITEM_TINT_SET,
+            SYNC_OP_SLOT_TINT_SET,
             SYNC_OP_ATTR_MOD_SET,
             SYNC_OP_ATTR_MOD_REMOVE,
             SYNC_OP_ENTITY_TRAITS_SET,
@@ -3120,6 +3121,10 @@ test "timeline_sim_sink_guards_sync_call_bridges_and_preserves_pending_flushes" 
             assert marrow.encode_held_item_tint_req(mut hit16, marrow.player_entity(1u32), marrow.HAND_OFF, 0x00FF_00FFu32)
             assert rt_dispatch_gpu_wearables(bh, 0u32, marrow.OP_GPU_HELD_ITEM_TINT_SET, hit16, out_mem, 1u32) == 1i32
             assert tlt_read_u8(out_mem) == 0u8
+            let st8: [u8; 8] = [0u8; 8]
+            assert marrow.encode_slot_tint_req(mut st8, marrow.SLOT_TINT_OFFHAND, 0xFF00_00FFu32)
+            assert rt_dispatch_gpu_wearables(bh, 0u32, marrow.OP_GPU_SLOT_TINT_SET, st8, out_mem, 1u32) == 1i32
+            assert tlt_read_u8(out_mem) == 0u8
 
             let sp72: [u8; 72] = [0u8; 72]
             wire.put_u64_le(mut sp72, 0u64, 1u64)
@@ -3182,7 +3187,7 @@ test "timeline_sim_sink_guards_sync_call_bridges_and_preserves_pending_flushes" 
             // Zero live host sync calls across every single mutating bridge and flush!
             assert tlt_spy_read(spy_mem).0 == 0u64
             let sup_before_reads: u64 = rt_sim_sink_stats().suppressed
-            assert sup_before_reads == 57u64
+            assert sup_before_reads == 58u64
 
             // 4. Read-only bridges still invoke the live host and decode responses cleanly.
             let oget: [u8; 4] = [0u8; 4]

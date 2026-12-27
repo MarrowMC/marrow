@@ -9037,6 +9037,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.client = mc;
         Mc264ClientParticles.onClientTick();
         Mc264HeldItemTint.onClientTick(mc);
+        Mc264SlotTint.onClientTick(mc);
         Mc264ClientVoices.onClientTick(mc);
         if (mc.level != null) {
             ad.runtime.setClientDimension(dimensionId(asLevel(mc.level)));

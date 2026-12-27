@@ -127,6 +127,65 @@ pub fn decode_held_item_tint_req(src: [u8]) -> Option<(ai.EntityId, u8, u32)> {
     .Some((entity, hand, rgba))
 }
 
+/// Exact little-endian wire size of `OP_GPU_SLOT_TINT_SET` (`slot: u16, pad: [u8; 2], rgba: u32`).
+pub const SLOT_TINT_REQ_BYTES: u64 = 8u64
+/// Highest valid local-player inventory slot index for `Gpu.slot_tint_set` (`40`, offhand).
+pub const SLOT_TINT_MAX_SLOT: u16 = 40u16
+/// Number of valid local-player inventory slots for `Gpu.slot_tint_set` (`0..=40`).
+pub const SLOT_TINT_SLOT_COUNT: u64 = 41u64
+/// Local-player offhand inventory slot index for `Gpu.slot_tint_set` (`40`).
+pub const SLOT_TINT_OFFHAND: u16 = 40u16
+/// `Gpu.slot_tint_set` clear sentinel (`0`, matching `HELD_ITEM_TINT_CLEAR`).
+pub const SLOT_TINT_CLEAR: u32 = 0u32
+/// `Gpu.slot_tint_set` opaque white multiplicative identity (`0xFFFFFFFF`, also clears the calling slot's tint).
+pub const SLOT_TINT_IDENTITY: u32 = 0xFFFF_FFFFu32
+/// Maximum active `(mod_slot, slot)` slot-tint entries retained across all mod slots (`4096`).
+pub const SLOT_TINT_MAX_GLOBAL: u64 = 4096u64
+
+/// Returns `true` when `rgba` clears the calling mod slot's slot tint (`0` or `0xFFFFFFFF`).
+@budget(max_heap_allocs: 0)
+pub fn slot_tint_is_clear(rgba: u32) -> bool {
+    rgba == SLOT_TINT_CLEAR || rgba == SLOT_TINT_IDENTITY
+}
+
+/// Returns `true` when `slot` is a valid local-player inventory slot (`0..=40`).
+@budget(max_heap_allocs: 0)
+pub fn slot_tint_slot_ok(slot: u16) -> bool {
+    slot <= SLOT_TINT_MAX_SLOT
+}
+
+/// Encodes an 8-byte little-endian `OP_GPU_SLOT_TINT_SET` request into `dst`.
+/// Returns `false` when `dst.len() < SLOT_TINT_REQ_BYTES` or `slot > SLOT_TINT_MAX_SLOT`.
+@budget(max_heap_allocs: 0)
+pub fn encode_slot_tint_req(mut dst: [u8], slot: u16, rgba: u32) -> bool {
+    if dst.len() < SLOT_TINT_REQ_BYTES || !slot_tint_slot_ok(slot) {
+        return false
+    }
+    wire.put_u16_le(mut dst, 0u64, slot)
+    dst[2u64] = 0u8
+    dst[3u64] = 0u8
+    wire.put_u32_le(mut dst, 4u64, rgba)
+    true
+}
+
+/// Decodes and validates an exact 8-byte `OP_GPU_SLOT_TINT_SET` request.
+/// Rejects wrong lengths, non-zero reserved padding bytes (`2..4`), and `slot > SLOT_TINT_MAX_SLOT`.
+@budget(max_heap_allocs: 0)
+pub fn decode_slot_tint_req(src: [u8]) -> Option<(u16, u32)> {
+    if src.len() != SLOT_TINT_REQ_BYTES {
+        return .None
+    }
+    if src[2u64] != 0u8 || src[3u64] != 0u8 {
+        return .None
+    }
+    let slot: u16 = wire.get_u16_le(src, 0u64)
+    if !slot_tint_slot_ok(slot) {
+        return .None
+    }
+    let rgba: u32 = wire.get_u32_le(src, 4u64)
+    .Some((slot, rgba))
+}
+
 /// One retained 3D bone-attached accessory rendered on a `LivingEntity` (including `Ui.entity` previews).
 @derive(Copy)
 pub struct EntityAttachment {
@@ -484,6 +543,19 @@ pub struct SimHeldItemTint {
     pub seq: u64
 }
 
+/// Simulated `Gpu.slot_tint_set` record in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimSlotTint {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Local-player inventory slot index (`0..=40`).
+    pub slot: u16
+    /// Canonical `0xRRGGBBAA` multiplicative tint color.
+    pub rgba: u32
+    /// Monotonic write sequence used for last-writer-wins resolution across mod slots.
+    pub seq: u64
+}
+
 /// Simulated `Gpu.entity_equip_override` record in `SimHost`.
 @derive(Copy, Eq)
 pub struct SimEquipOverride {
@@ -538,6 +610,10 @@ pub struct SimWearablesState {
     pub held_item_tints: Vec<SimHeldItemTint>
     /// Monotonic write counter for `held_item_tints` last-writer-wins precedence.
     pub held_item_tint_seq: u64
+    /// Retained per-mod-slot multiplicative local-player inventory slot tint overrides.
+    pub slot_tints: Vec<SimSlotTint>
+    /// Monotonic write counter for `slot_tints` last-writer-wins precedence.
+    pub slot_tint_seq: u64
     /// Base attribute values `(entity_bits, attr_hash, base_value)`.
     pub attr_bases: Vec<(u64, u64, f64)>
     /// Active attribute modifiers.
@@ -565,6 +641,8 @@ pub fn sim_wearables_state_new() -> SimWearablesState {
         equip_overrides: Vec.new<SimEquipOverride>()
         held_item_tints: Vec.new<SimHeldItemTint>()
         held_item_tint_seq: 0u64
+        slot_tints: Vec.new<SimSlotTint>()
+        slot_tint_seq: 0u64
         attr_bases: Vec.new<(u64, u64, f64)>()
         attr_mods: Vec.new<SimAttrModifier>()
         traits: Vec.new<SimEntityTraits>()
@@ -797,6 +875,108 @@ pub fn sim_held_item_tint_remove_entity_locked(mut ws: SimWearablesState, entity
         if ws.held_item_tints[i].entity_bits == entity_bits {
             let _rm: SimHeldItemTint = ws.held_item_tints.swap_remove(i)
                 ?? SimHeldItemTint { owner_slot: 0u32, entity_bits: 0u64, hand: 0u8, rgba: 0u32, seq: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    removed
+}
+
+/// Applies `Gpu.slot_tint_set` for `owner_slot` against locked `SimState`.
+/// Passing `0` or `0xFFFFFFFF` clears `owner_slot`'s entry for `slot`. Enforces
+/// `SLOT_TINT_MAX_SLOT` (`0..=40`) and `SLOT_TINT_MAX_GLOBAL` (in-place updates and clears always fit).
+pub fn sim_slot_tint_set_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    slot: u16,
+    rgba: u32,
+) -> bool {
+    if owner_slot >= abi_vtable.BMOD_MAX_MOD_SLOTS || !slot_tint_slot_ok(slot) {
+        return false
+    }
+    let is_clear: bool = slot_tint_is_clear(rgba)
+    let found: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < st.wearables.slot_tints.len() {
+        let e: SimSlotTint = st.wearables.slot_tints[i]
+        if e.owner_slot == owner_slot && e.slot == slot {
+            found = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    if is_clear {
+        if found is .Some(idx) {
+            let _rm: SimSlotTint = st.wearables.slot_tints.swap_remove(idx)
+                ?? SimSlotTint { owner_slot: 0u32, slot: 0u16, rgba: 0u32, seq: 0u64 }
+        }
+        return true
+    }
+    if found is .Some(idx) {
+        st.wearables.slot_tint_seq += 1u64
+        let seq: u64 = st.wearables.slot_tint_seq
+        st.wearables.slot_tints[idx] = SimSlotTint {
+            owner_slot: owner_slot
+            slot: slot
+            rgba: rgba
+            seq: seq
+        }
+        return true
+    }
+    if st.wearables.slot_tints.len() >= SLOT_TINT_MAX_GLOBAL {
+        return false
+    }
+    st.wearables.slot_tint_seq += 1u64
+    let seq: u64 = st.wearables.slot_tint_seq
+    st.wearables.slot_tints.push(SimSlotTint {
+        owner_slot: owner_slot
+        slot: slot
+        rgba: rgba
+        seq: seq
+    })
+    true
+}
+
+/// Returns the effective `0xRRGGBBAA` slot tint for local-player `slot` from locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_slot_tint_get_locked(st: SimState, slot: u16) -> Option<u32> {
+    if !slot_tint_slot_ok(slot) {
+        return .None
+    }
+    let best_seq: u64 = 0u64
+    let best: Option<u32> = .None
+    let i: u64 = 0u64
+    while i < st.wearables.slot_tints.len() {
+        let e: SimSlotTint = st.wearables.slot_tints[i]
+        if e.slot == slot && (best.is_none() || e.seq >= best_seq) {
+            best_seq = e.seq
+            best = .Some(e.rgba)
+        }
+        i += 1u64
+    }
+    best
+}
+
+/// Returns the effective `0xRRGGBBAA` slot tint for local-player `slot` in `SimHost`.
+pub fn sim_slot_tint_get(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    slot: u16,
+) -> Option<u32> {
+    std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
+        sim_slot_tint_get_locked(st, slot)
+    })
+}
+
+/// Removes all simulated slot tints owned by `owner_slot` and returns the removed count.
+@budget(max_heap_allocs: 0)
+pub fn sim_slot_tint_clear_slot_locked(mut ws: SimWearablesState, owner_slot: u32) -> u32 {
+    let removed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < ws.slot_tints.len() {
+        if ws.slot_tints[i].owner_slot == owner_slot {
+            let _rm: SimSlotTint = ws.slot_tints.swap_remove(i)
+                ?? SimSlotTint { owner_slot: 0u32, slot: 0u16, rgba: 0u32, seq: 0u64 }
             removed += 1u32
         } else {
             i += 1u64

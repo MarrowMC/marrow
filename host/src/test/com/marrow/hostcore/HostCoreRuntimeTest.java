@@ -17889,7 +17889,14 @@ public final class HostCoreRuntimeTest {
         check(WearablesCodec.isClientSyncOp(315) && !WearablesCodec.isAttrSyncOp(315), "i1077: 315 is client-only wearables sync op");
         checkEq(316, WearablesCodec.SYNC_OP_ATTR_BASE_VALUE, "i1145: SYNC_OP_ATTR_BASE_VALUE == 316");
         check(WearablesCodec.isAttrSyncOp(316) && !WearablesCodec.isClientSyncOp(316), "i1145: 316 is attr (non-client-only) wearables sync op");
-        check(!WearablesCodec.isClientSyncOp(317) && !WearablesCodec.isAttrSyncOp(317), "i1145: 317 is unassigned");
+        checkEq(317, WearablesCodec.SYNC_OP_SLOT_TINT_SET, "i1339: SYNC_OP_SLOT_TINT_SET == 317");
+        check(WearablesCodec.isClientSyncOp(317) && !WearablesCodec.isAttrSyncOp(317), "i1339: 317 is client-only wearables sync op");
+        check(!WearablesCodec.isClientSyncOp(318) && !WearablesCodec.isAttrSyncOp(318), "i1339: 318 is unassigned");
+        checkEq(12, WearablesCodec.SLOT_TINT_REQ_BYTES, "i1339: SLOT_TINT_REQ_BYTES == 12");
+        check(WearablesCodec.isSlotTintClear(0) && WearablesCodec.isSlotTintClear(0xFFFF_FFFF), "i1339: 0 and 0xFFFFFFFF clear");
+        check(!WearablesCodec.isSlotTintClear(0xFF00_00FF) && !WearablesCodec.isSlotTintClear(0xFF00_0000), "i1339: active slot tints do not clear");
+        check(WearablesCodec.isSlotTintSlotValid(0) && WearablesCodec.isSlotTintSlotValid(40), "i1339: 0 and 40 valid");
+        check(!WearablesCodec.isSlotTintSlotValid(-1) && !WearablesCodec.isSlotTintSlotValid(41), "i1339: -1 and 41 invalid");
         check(WearablesCodec.isHeldItemTintClear(0) && WearablesCodec.isHeldItemTintClear(0xFFFF_FFFF), "i1077: 0 and 0xFFFFFFFF clear");
         check(!WearablesCodec.isHeldItemTintClear(0x00FF_00FF) && !WearablesCodec.isHeldItemTintClear(0xFF00_0000), "i1077: active tints do not clear");
         check(VersionPolicy.checkClotCompat("prev-746.clot",
@@ -18108,7 +18115,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-809.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD1F4C74A9BB8CED6L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1326: prior 809-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 185, "i1326: at least 185 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-810.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC9B7CC2C97AAD4D2L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1339: prior 810-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 186, "i1339: at least 186 compatible ABI v4 hashes");
         checkEq(198, HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX, "i1326: HC_BLOCK_PLACEMENT_STATE_EX == 198");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "i1326: 198 in range");
         checkEq(52, HostCallCodec.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES, "i1326: req == 52");

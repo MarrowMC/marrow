@@ -3795,6 +3795,38 @@ pub shareable service Gpu {
     /// change, shutdown, and when the target entity is removed from the client level. Client-only
     /// (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks and dedicated servers).
     fn held_item_tint_set(entity: ai.EntityId, hand: u8, rgba: u32) -> bool
+    /// Sets or clears a retained client-side multiplicative color tint on the item icon drawn for
+    /// one slot of the local player's inventory (`0..=40`: hotbar `0..=8`, main inventory
+    /// `9..=35`, armor `36..=39` feet/legs/chest/head, and offhand `40` / `SLOT_TINT_OFFHAND`).
+    ///
+    /// Applies wherever Minecraft draws that slot of the local player: the HUD hotbar and offhand
+    /// slot, the survival inventory, the player inventory rows of container screens, and the
+    /// creative inventory (including the survival-inventory tab). Does not tint chest or other
+    /// non-player container slots, the floating cursor stack, or another player's hotbar while
+    /// spectating.
+    ///
+    /// `rgba` uses canonical `0xRRGGBBAA` byte order, matching `held_item_tint_set` (for example
+    /// `0xFF0000FF` is opaque red and `0x00FF00FF` is opaque green). Pass `0` (`SLOT_TINT_CLEAR`)
+    /// or `0xFFFFFFFF` (`SLOT_TINT_IDENTITY`) to clear the calling mod slot's tint for `slot`.
+    /// Non-zero `rgba` with alpha `1..=254` is premultiplied for translucent icon blitting;
+    /// non-zero `rgba` with alpha `0` hides the icon.
+    ///
+    /// Tints only the blitted item icon silhouette (including 2D sprites, 3D blocks, shields and
+    /// other special models, `marrow:patterned`, and `oversized_in_gui` items) without tinting the
+    /// slot background, highlight, stack count, durability bar, or cooldown overlay, and without
+    /// altering the shared item-atlas cache for untinted copies of the same item.
+    ///
+    /// Values of `slot > 40` (`SLOT_TINT_MAX_SLOT`) are rejected (`false` / `SVC_ERR_BAD_ARG`).
+    /// Entries are owned per mod slot (last writer wins; clearing or unloading one mod restores
+    /// any remaining mod's tint on the same `slot`), bounded to `SLOT_TINT_MAX_GLOBAL` (`4096`)
+    /// total across all mod slots (in-place updates and clears still succeed at cap), and
+    /// unaffected by `entity_attachments_clear`. Zero-allocation single-bitmask fast path while no
+    /// slot tint is active.
+    ///
+    /// Auto-cleared on mod disable, reload, unload, quarantine, pack swap, disconnect, level drop
+    /// or world change, client close, and shutdown. Client-only (requires `.Render`; denied with
+    /// `SVC_ERR_DENIED` on server hooks and dedicated servers).
+    fn slot_tint_set(slot: u16, rgba: u32) -> bool
     /// Sets or clears a render-only override for the time of day and weather drawn on this client.
     ///
     /// Does not change server state, game rules, `WorldRead.world_info`, `ClientLevel` world

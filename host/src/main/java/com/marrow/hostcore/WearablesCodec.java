@@ -46,6 +46,10 @@ public final class WearablesCodec {
     /** Read-only (server/common): read an entity's unmodified {@code AttributeMap.getBaseValue} ({@code WorldRead.entity_attr_base_value}). */
     public static final int SYNC_OP_ATTR_BASE_VALUE = 316;
 
+    // --- Client-only local-player slot tint sync op (317) ---
+    /** Client-only: set or clear one mod slot's multiplicative local-player slot-icon tint ({@code Gpu.slot_tint_set}). */
+    public static final int SYNC_OP_SLOT_TINT_SET = 317;
+
     /** Reserved S2C-only host channel replicating merged entity traits and movement/use scalars to remote clients. */
     public static final String CHANNEL_TRAITS = "marrow:traits";
     /** {@code xxh64("marrow:traits", 0)} used to block spoofed mod frames. */
@@ -65,7 +69,8 @@ public final class WearablesCodec {
 
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_CLIENT_BASE && op <= SYNC_OP_CLIENT_END)
-            || op == SYNC_OP_HELD_ITEM_TINT_SET;
+            || op == SYNC_OP_HELD_ITEM_TINT_SET
+            || op == SYNC_OP_SLOT_TINT_SET;
     }
 
     public static boolean isAttrSyncOp(int op) {
@@ -137,6 +142,32 @@ public final class WearablesCodec {
     /** Returns {@code true} when {@code rgba} clears the calling slot's held-item tint ({@code 0} or {@code 0xFFFFFFFF}). */
     public static boolean isHeldItemTintClear(int rgba) {
         return rgba == HELD_ITEM_TINT_CLEAR || rgba == HELD_ITEM_TINT_IDENTITY;
+    }
+
+    // --- Local-player slot tint overrides (Gpu.slot_tint_set, SYNC_OP_SLOT_TINT_SET = 317) ---
+    /** Exact LE byte size of {@link #SYNC_OP_SLOT_TINT_SET}: {@code modSlot(4) + slot(2) + pad(2) + rgba(4)}. */
+    public static final int SLOT_TINT_REQ_BYTES = 12;
+    /** Highest valid local-player inventory slot index ({@code 40}, offhand). */
+    public static final int SLOT_TINT_MAX_SLOT = 40;
+    /** Number of valid local-player inventory slots ({@code 0..=40}). */
+    public static final int SLOT_TINT_SLOT_COUNT = 41;
+    /** Local-player offhand inventory slot index ({@code 40}). */
+    public static final int SLOT_TINT_OFFHAND = 40;
+    /** Clear sentinel ({@code 0}, matching {@link #HELD_ITEM_TINT_CLEAR}). */
+    public static final int SLOT_TINT_CLEAR = 0;
+    /** Opaque white multiplicative identity ({@code 0xFFFFFFFF}, also clears the calling slot's tint). */
+    public static final int SLOT_TINT_IDENTITY = 0xFFFF_FFFF;
+    /** Maximum active {@code (modSlot, slot)} slot-tint entries across all mod slots. */
+    public static final int SLOT_TINT_MAX_GLOBAL = 4096;
+
+    /** Returns {@code true} when {@code rgba} clears the calling slot's slot tint ({@code 0} or {@code 0xFFFFFFFF}). */
+    public static boolean isSlotTintClear(int rgba) {
+        return rgba == SLOT_TINT_CLEAR || rgba == SLOT_TINT_IDENTITY;
+    }
+
+    /** Returns {@code true} when {@code slot} is a valid local-player inventory slot ({@code 0..=40}). */
+    public static boolean isSlotTintSlotValid(int slot) {
+        return slot >= 0 && slot <= SLOT_TINT_MAX_SLOT;
     }
 
     // --- AttributeModifier operations ---
