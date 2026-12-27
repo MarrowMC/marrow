@@ -41,11 +41,42 @@ test "xp_orb_event_codec_roundtrip_and_bounds" {
     assert dec.other_value == 73i32 && dec.other_count == 2i32 && dec.other_age == 40i32
     assert dec.player_xp_delay == 2i32
 
-    // Invalid kinds 0 and 6 are rejected.
+    // XP_ORB_EV_SPAWN (6) round-trips with null orb_id and incoming value in other_value (#1853).
+    let sp: XpOrbEvent = XpOrbEvent {
+        kind: XP_ORB_EV_SPAWN,
+        removal_reason: ENTITY_REMOVAL_UNKNOWN,
+        flags: 0u32,
+        dim: 0i32,
+        orb_id: ai.EntityId { bits: 0u64 },
+        other_orb_id: ai.EntityId { bits: 0u64 },
+        player_id: 0u32,
+        pos: Vec3d { x: 4.5f64, y: 65.0f64, z: -8.25f64 },
+        orb_value: 0i32,
+        orb_count: 0i32,
+        orb_age: 0i32,
+        orb_health: 0i32,
+        other_value: 7i32,
+        other_count: 1i32,
+        other_age: 0i32,
+        player_xp_delay: 0i32,
+    }
+    let sp_buf: [u8; 88] = [0u8; 88]
+    assert encode_xp_orb_event(sp, mut sp_buf)
+    let .Some(sp_dec) = decode_xp_orb_event(sp_buf) else { assert false; return }
+    assert sp_dec.kind == XP_ORB_EV_SPAWN && sp_dec.kind == 6u8
+    assert ai.EntityId.is_null(sp_dec.orb_id) && ai.EntityId.is_null(sp_dec.other_orb_id)
+    assert sp_dec.orb_value == 0i32 && sp_dec.orb_count == 0i32 && sp_dec.orb_age == 0i32 && sp_dec.orb_health == 0i32
+    assert sp_dec.other_value == 7i32 && sp_dec.other_count == 1i32
+    assert sp_dec.pos.x == 4.5f64 && sp_dec.pos.y == 65.0f64 && sp_dec.pos.z == -8.25f64
+
+    // Invalid kinds 0 and 7 are rejected.
     buf[0u64] = 0u8
     assert decode_xp_orb_event(buf) is .None
-    buf[0u64] = 6u8
+    buf[0u64] = 7u8
     assert decode_xp_orb_event(buf) is .None
+    let bad_sp: XpOrbEvent = sp
+    bad_sp.kind = 7u8
+    assert !encode_xp_orb_event(bad_sp, mut sp_buf)
 
     // xp_orb_set_args_valid bounds.
     assert !xp_orb_set_args_valid(10i32, 1i32, 0i32, 0u32)

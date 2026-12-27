@@ -118,16 +118,19 @@ public final class Mc264XpOrbBridge {
         long actorId,
         boolean alwaysDrain
     ) {
-        int effFlags = flags | (hasMarrowEntityData(a) ? ServerEventCodec.XP_ORB_FLAG_HAS_ENTITY_DATA : 0);
+        int effFlags = flags | (a != null && hasMarrowEntityData(a) ? ServerEventCodec.XP_ORB_FLAG_HAS_ENTITY_DATA : 0);
         int len = ServerEventCodec.encodeXpOrbEvent(
             eventScratch, 0,
             kind, removalReason, effFlags, dim, playerId,
-            Mc264Adapter.liveEntityId(a.getId()),
+            a != null ? Mc264Adapter.liveEntityId(a.getId()) : 0L,
             b != null ? Mc264Adapter.liveEntityId(b.getId()) : 0L,
             x, y, z,
-            a.getValue(), orbCount(a), orbAge(a),
+            a != null ? a.getValue() : 0,
+            a != null ? orbCount(a) : 0,
+            a != null ? orbAge(a) : 0,
             otherVal, otherCnt, otherAge,
-            playerXpDelay, orbHealth(a)
+            playerXpDelay,
+            a != null ? orbHealth(a) : 0
         );
         if (len != ServerEventCodec.XP_ORB_EVENT_BYTES) {
             return 0;
@@ -152,6 +155,22 @@ public final class Mc264XpOrbBridge {
         }
     }
 
+    /**
+     * Dispatches {@link ServerEventCodec#XP_ORB_EV_SPAWN} once for an awarded orb before scanning
+     * nearby merge candidates ({@code orbId == 0}, {@code otherValue == value}, {@code otherCount == 1}).
+     */
+    int dispatchSpawn(int dim, double x, double y, double z, int value) {
+        return dispatchPinned(
+            null, null,
+            ServerEventCodec.XP_ORB_EV_SPAWN,
+            ServerEventCodec.REMOVAL_UNKNOWN,
+            0, dim, 0,
+            x, y, z,
+            value, 1, 0, 0,
+            0L, true
+        );
+    }
+
     /** Head-veto (returns {@code true} on veto) on {@code ExperienceOrb.tryMergeToExisting}. */
     public static boolean onTryMergeToExisting(ServerLevel level, Vec3 pos, int value) {
         Mc264Adapter ad = Mc264Adapter.active();
@@ -162,6 +181,11 @@ public final class Mc264XpOrbBridge {
         if ((rt.activeHooksMask() & HostAbi.HOOK_XP_ORB) == 0L) {
             return false;
         }
+        int dim = Mc264Adapter.dimensionId(level);
+        Mc264XpOrbBridge bridge = ad.xpOrbBridge();
+        if ((bridge.dispatchSpawn(dim, pos.x, pos.y, pos.z, value) & HostAbi.OUT_CANCEL_EVENT) != 0) {
+            return true;
+        }
         List<ExperienceOrb> candidates = level.getEntities(
             EntityTypeTest.forClass(ExperienceOrb.class),
             AABB.ofSize(pos, 1.0, 1.0, 1.0),
@@ -170,8 +194,6 @@ public final class Mc264XpOrbBridge {
         if (candidates.isEmpty()) {
             return false;
         }
-        int dim = Mc264Adapter.dimensionId(level);
-        Mc264XpOrbBridge bridge = ad.xpOrbBridge();
         for (int i = 0; i < candidates.size(); i++) {
             ExperienceOrb orb = candidates.get(i);
             if (orb == null || !orb.isAlive()) {

@@ -339,7 +339,7 @@ public final class ServerEventCodec {
 
     /** Exact wire size of one {@code XpOrbEvent} payload ({@code 88 B}). */
     public static final int XP_ORB_EVENT_BYTES = 88;
-    /** {@code XpOrbEvent.kind}: {@code ExperienceOrb.tryMergeToExisting}. */
+    /** {@code XpOrbEvent.kind}: {@code ExperienceOrb.tryMergeToExisting} (once per nearby live candidate). */
     public static final int XP_ORB_EV_TRY_MERGE_SPAWN = 1;
     /** {@code XpOrbEvent.kind}: {@code ExperienceOrb.merge}. */
     public static final int XP_ORB_EV_MERGE = 2;
@@ -349,6 +349,8 @@ public final class ServerEventCodec {
     public static final int XP_ORB_EV_TRACK_START = 4;
     /** {@code XpOrbEvent.kind}: {@code ServerLevel$EntityCallbacks.onTrackingEnd}. */
     public static final int XP_ORB_EV_TRACK_END = 5;
+    /** {@code XpOrbEvent.kind}: once per awarded orb before merge-candidate scan and spawn ({@code orbId == 0}). */
+    public static final int XP_ORB_EV_SPAWN = 6;
 
     /** {@code XpOrbEvent.flags} bit 0: vanilla {@code canMerge} would accept this pair. */
     public static final int XP_ORB_FLAG_VANILLA_CAN_MERGE = 1;
@@ -404,7 +406,7 @@ public final class ServerEventCodec {
         int orbHealth
     ) {
         if (dst == null || off < 0 || dst.length - off < XP_ORB_EVENT_BYTES
-            || kind < XP_ORB_EV_TRY_MERGE_SPAWN || kind > XP_ORB_EV_TRACK_END) {
+            || kind < XP_ORB_EV_TRY_MERGE_SPAWN || kind > XP_ORB_EV_SPAWN) {
             return 0;
         }
         dst[off] = (byte) kind;

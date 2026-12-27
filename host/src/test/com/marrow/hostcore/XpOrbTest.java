@@ -125,9 +125,19 @@ public final class XpOrbTest {
         check(ServerEventCodec.encodeXpOrbEvent(
             buf, 0, 0, 255, 0, 0, 0, 1L, 0L, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ) == 0, "reject kind 0");
+        check(ServerEventCodec.XP_ORB_EV_SPAWN == 6, "XP_ORB_EV_SPAWN == 6");
         check(ServerEventCodec.encodeXpOrbEvent(
-            buf, 0, 6, 255, 0, 0, 0, 1L, 0L, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-        ) == 0, "reject kind 6");
+            buf, 0, ServerEventCodec.XP_ORB_EV_SPAWN, ServerEventCodec.REMOVAL_UNKNOWN,
+            0, 0, 0, 0L, 0L, 4.5, 65.0, -8.25, 0, 0, 0, 7, 1, 0, 0, 0
+        ) == 88, "encode XP_ORB_EV_SPAWN");
+        check((buf[0] & 0xFF) == ServerEventCodec.XP_ORB_EV_SPAWN, "spawn kind");
+        check(PlayerOpsCodec.le64(buf, 16) == 0L && PlayerOpsCodec.le64(buf, 24) == 0L, "spawn null orb ids");
+        check(PlayerOpsCodec.le32(buf, 56) == 0 && PlayerOpsCodec.le32(buf, 60) == 0
+            && PlayerOpsCodec.le32(buf, 64) == 0 && PlayerOpsCodec.le32(buf, 84) == 0, "spawn orb_* zero");
+        check(PlayerOpsCodec.le32(buf, 68) == 7 && PlayerOpsCodec.le32(buf, 72) == 1, "spawn otherValue/Count");
+        check(ServerEventCodec.encodeXpOrbEvent(
+            buf, 0, 7, 255, 0, 0, 0, 1L, 0L, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ) == 0, "reject kind 7");
         check(ServerEventCodec.encodeXpOrbEvent(
             new byte[87], 0, 1, 255, 0, 0, 0, 1L, 0L, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ) == 0, "reject short buffer");

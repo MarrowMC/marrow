@@ -1,10 +1,13 @@
 namespace marrow
 
-// `HOOK_XP_ORB` (5 event kinds), `ExperienceOrb` state, overflow-safe Mending
+// `HOOK_XP_ORB` (6 event kinds), `ExperienceOrb` state, overflow-safe Mending
 // batch absorption, XP levels, `spawn_xp_orb`, and mod-scoped per-entity
 // persistent data (`DataComponents.CUSTOM_DATA`) types, codecs, and SimHost helpers.
 
-/// `XpOrbEvent.kind`: `ExperienceOrb.tryMergeToExisting` (cancel to claim merge and skip spawning).
+/// `XpOrbEvent.kind`: `ExperienceOrb.tryMergeToExisting` merge candidate (fires once per live nearby
+/// orb within a 1x1x1 box around `pos` when `XP_ORB_EV_SPAWN` was not cancelled; does not fire when
+/// no orb is nearby; cancel to claim the merge and skip spawning). Use `XP_ORB_EV_SPAWN` to
+/// intercept every awarded orb once, including lone orbs.
 pub const XP_ORB_EV_TRY_MERGE_SPAWN: u8 = 1u8
 /// `XpOrbEvent.kind`: `ExperienceOrb.merge` (cancel to replace vanilla merge).
 pub const XP_ORB_EV_MERGE: u8 = 2u8
@@ -14,6 +17,11 @@ pub const XP_ORB_EV_PICKUP: u8 = 3u8
 pub const XP_ORB_EV_TRACK_START: u8 = 4u8
 /// `XpOrbEvent.kind`: `ServerLevel$EntityCallbacks.onTrackingEnd`.
 pub const XP_ORB_EV_TRACK_END: u8 = 5u8
+/// `XpOrbEvent.kind`: fired once per awarded orb at the start of `ExperienceOrb.tryMergeToExisting`
+/// (before checking nearby merge candidates), whether 0, 1, or many orbs are nearby. `orb_id` is
+/// null, `orb_*` fields are `0`, `pos`/`dim` are the spawn location, `other_value` is the incoming
+/// XP value, and `other_count` is `1`. Cancel to skip both merging and spawning.
+pub const XP_ORB_EV_SPAWN: u8 = 6u8
 
 /// `XpOrbEvent.removal_reason`: `Entity.RemovalReason.KILLED`.
 pub const ENTITY_REMOVAL_KILLED: u8 = 0u8
@@ -69,25 +77,25 @@ pub struct XpOrbEvent {
     pub flags: u32
     /// Numeric dimension ID.
     pub dim: i32
-    /// Primary / target `ExperienceOrb` entity ID.
+    /// Primary / target `ExperienceOrb` entity ID (null on `SPAWN`).
     pub orb_id: ai.EntityId
     /// Secondary `ExperienceOrb` entity ID (`MERGE` only; null otherwise).
     pub other_orb_id: ai.EntityId
     /// Touching `ServerPlayer` entity ID (`PICKUP` only; `0` otherwise).
     pub player_id: u32
-    /// Spawn position (`TRY_MERGE_SPAWN`) or primary orb position.
+    /// Spawn position (`SPAWN` and `TRY_MERGE_SPAWN`) or primary orb position.
     pub pos: Vec3d
-    /// Primary orb `getValue()`.
+    /// Primary orb `getValue()` (`0` on `SPAWN`).
     pub orb_value: i32
-    /// Primary orb `count`.
+    /// Primary orb `count` (`0` on `SPAWN`).
     pub orb_count: i32
-    /// Primary orb `age`.
+    /// Primary orb `age` (`0` on `SPAWN`).
     pub orb_age: i32
-    /// Primary orb `health`.
+    /// Primary orb `health` (`0` on `SPAWN`).
     pub orb_health: i32
-    /// Incoming XP value (`TRY_MERGE_SPAWN`) or secondary orb `getValue()` (`MERGE`).
+    /// Incoming XP value (`SPAWN` and `TRY_MERGE_SPAWN`) or secondary orb `getValue()` (`MERGE`).
     pub other_value: i32
-    /// Secondary orb `count` (`MERGE`; `1` on `TRY_MERGE_SPAWN`).
+    /// Secondary orb `count` (`MERGE`; `1` on `SPAWN` and `TRY_MERGE_SPAWN`).
     pub other_count: i32
     /// Secondary orb `age` (`MERGE`).
     pub other_age: i32
@@ -122,7 +130,7 @@ pub struct XpAbsorbBucket {
 pub fn encode_xp_orb_event(ev: XpOrbEvent, mut dst: [u8]) -> bool {
     if dst.len() < XP_ORB_EVENT_WIRE_BYTES
         || ev.kind < XP_ORB_EV_TRY_MERGE_SPAWN
-        || ev.kind > XP_ORB_EV_TRACK_END
+        || ev.kind > XP_ORB_EV_SPAWN
     {
         return false
     }
@@ -158,7 +166,7 @@ pub fn decode_xp_orb_event(src: [u8]) -> Option<XpOrbEvent> {
         return .None
     }
     let kind: u8 = src[0u64]
-    if kind < XP_ORB_EV_TRY_MERGE_SPAWN || kind > XP_ORB_EV_TRACK_END {
+    if kind < XP_ORB_EV_TRY_MERGE_SPAWN || kind > XP_ORB_EV_SPAWN {
         return .None
     }
     let rx: f64 = wire.get_f64_le(src, 32u64)

@@ -1936,6 +1936,26 @@ public final class Mc264PillarOPr2Test {
                 "i1400: " + spec[0] + "." + spec[1] + " calls refreshActingPlayer before " + spec[2] + ": " + calls);
         }
 
+        // #1853: onTryMergeToExisting fires XP_ORB_EV_SPAWN (dispatchSpawn) once before scanning nearby orbs.
+        {
+            byte[] xpBytes;
+            try (InputStream in = cl1400.getResourceAsStream("com/marrow/mc264/Mc264XpOrbBridge.class")) {
+                check(in != null, "i1853: Mc264XpOrbBridge.class present");
+                xpBytes = in.readAllBytes();
+            }
+            var xpCf = ClassFile.of().parse(xpBytes);
+            List<String> tmCalls = invokedNames(xpCf, "onTryMergeToExisting");
+            int si = tmCalls.indexOf("dispatchSpawn");
+            int gi = tmCalls.indexOf("getEntities");
+            int pi = tmCalls.indexOf("dispatchPinned");
+            check(si >= 0 && gi > si && pi > gi,
+                "i1853: onTryMergeToExisting calls dispatchSpawn before getEntities and dispatchPinned: " + tmCalls);
+            List<String> dsCalls = invokedNames(xpCf, "dispatchSpawn");
+            check(dsCalls.contains("dispatchPinned"), "i1853: dispatchSpawn delegates to dispatchPinned");
+            check(!Mc264XpOrbBridge.onTryMergeToExisting(null, null, 5), "i1853: null level/pos returns false");
+            check(!Mc264XpOrbBridge.onTryMergeToExisting(null, null, 0), "i1853: zero value returns false");
+        }
+
         List<String> streamCalls = invokedNames(adapter, "streamJoinedPlayer");
         int sSynth = streamCalls.indexOf("isSyntheticPlayer");
         int sPub = streamCalls.indexOf("publishEntityMirror");
