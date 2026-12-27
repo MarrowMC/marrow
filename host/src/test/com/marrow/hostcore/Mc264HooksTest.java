@@ -9673,6 +9673,104 @@ public final class Mc264HooksTest {
         check(cSlot.getField("directCalls").getInt(slot) == 0, "Slot.onQuickCraft replaced, not double-called");
     }
 
+    private static void testKeyboardInputHookSynthetic() throws Exception {
+        ClassFile cf = ClassFile.of();
+        ClassDesc cdVec2 = ClassDesc.ofInternalName("net/minecraft/world/phys/Vec2");
+        ClassDesc cdCi = ClassDesc.ofInternalName("net/minecraft/client/player/ClientInput");
+        ClassDesc cdKi = ClassDesc.ofInternalName(Mc264Hooks.CLS_KEYBOARD_INPUT);
+        ClassDesc cdCv = ClassDesc.ofInternalName(Mc264Hooks.CLIENT_VOICES);
+        ClassDesc cdObj = ClassDesc.ofInternalName("java/lang/Object");
+        var mtdVoid = java.lang.constant.MethodTypeDesc.ofDescriptor("()V");
+        var mtdHook = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(L" + Mc264Hooks.CLS_KEYBOARD_INPUT + ";)Lnet/minecraft/world/phys/Vec2;");
+
+        byte[] rawVec2 = cf.build(cdVec2, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC);
+            cb.withField("tag", ClassDesc.ofDescriptor("I"), ClassFile.ACC_PUBLIC);
+            cb.withMethodBody("<init>", java.lang.constant.MethodTypeDesc.ofDescriptor("(I)V"), ClassFile.ACC_PUBLIC, code -> {
+                code.aload(0).invokespecial(cdObj, "<init>", mtdVoid);
+                code.aload(0).iload(1).putfield(cdVec2, "tag", ClassDesc.ofDescriptor("I"));
+                code.return_();
+            });
+        });
+        byte[] rawCi = cf.build(cdCi, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC);
+            cb.withField("moveVector", cdVec2, ClassFile.ACC_PROTECTED);
+            cb.withMethodBody("<init>", mtdVoid, ClassFile.ACC_PUBLIC, code ->
+                code.aload(0).invokespecial(cdObj, "<init>", mtdVoid).return_());
+            cb.withMethodBody("getMoveVector", java.lang.constant.MethodTypeDesc.ofDescriptor("()Lnet/minecraft/world/phys/Vec2;"),
+                ClassFile.ACC_PUBLIC, code -> code.aload(0).getfield(cdCi, "moveVector", cdVec2).areturn());
+        });
+        byte[] rawKi = cf.build(cdKi, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC);
+            cb.withSuperclass(cdCi);
+            cb.withMethodBody("<init>", mtdVoid, ClassFile.ACC_PUBLIC, code ->
+                code.aload(0).invokespecial(cdCi, "<init>", mtdVoid).return_());
+            cb.withMethodBody("tick", mtdVoid, ClassFile.ACC_PUBLIC, code -> {
+                code.aload(0).new_(cdVec2).dup().iconst_1()
+                    .invokespecial(cdVec2, "<init>", java.lang.constant.MethodTypeDesc.ofDescriptor("(I)V"))
+                    .putfield(cdKi, "moveVector", cdVec2);
+                code.return_();
+            });
+        });
+        byte[] rawCv = cf.build(cdCv, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL);
+            cb.withField("next", cdVec2, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC);
+            cb.withMethodBody("onKeyboardInputTick", mtdHook, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code ->
+                code.getstatic(cdCv, "next", cdVec2).areturn());
+        });
+
+        ClassHierarchyResolver resolver = ClassFileHooker.offlineResolver(null);
+        byte[] patchedKi = Mc264Hooks.patchClass(Mc264Hooks.CLS_KEYBOARD_INPUT, rawKi, false, resolver);
+        check(patchedKi != null && patchedKi.length > 0, "synthetic KeyboardInput patched");
+        List<VerifyError> errs = ClassFileHooker.verify(patchedKi, resolver);
+        check(errs.isEmpty(), "synthetic KeyboardInput verifies cleanly: " + errs);
+        check(Mc264Hooks.patchClass(Mc264Hooks.CLS_KEYBOARD_INPUT, patchedKi, false, resolver) == null,
+            "synthetic KeyboardInput patch is idempotent");
+        check(Mc264Hooks.patchClass(Mc264Hooks.CLS_KEYBOARD_INPUT, rawKi, true, resolver) == null,
+            "synthetic KeyboardInput skipped on dedicated server");
+
+        Map<String, byte[]> defs = Map.of(
+            "net.minecraft.world.phys.Vec2", rawVec2,
+            "net.minecraft.client.player.ClientInput", rawCi,
+            "net.minecraft.client.player.KeyboardInput", patchedKi,
+            "com.marrow.mc264.Mc264ClientVoices", rawCv
+        );
+        IsolatedSdlLoader loader = new IsolatedSdlLoader(Mc264HooksTest.class.getClassLoader(), defs);
+        Class<?> vec2Cls = loader.loadClass("net.minecraft.world.phys.Vec2");
+        Class<?> kiCls = loader.loadClass("net.minecraft.client.player.KeyboardInput");
+        Class<?> cvCls = loader.loadClass("com.marrow.mc264.Mc264ClientVoices");
+        Object ki = kiCls.getDeclaredConstructor().newInstance();
+        // Null return keeps vanilla moveVector (tag == 1).
+        cvCls.getField("next").set(null, null);
+        kiCls.getMethod("tick").invoke(ki);
+        Object mv1 = kiCls.getMethod("getMoveVector").invoke(ki);
+        check(vec2Cls.getField("tag").getInt(mv1) == 1, "synthetic KeyboardInput null return keeps vanilla moveVector");
+        // Non-null return writes inherited protected moveVector (tag == 7).
+        Object repl = vec2Cls.getDeclaredConstructor(int.class).newInstance(7);
+        cvCls.getField("next").set(null, repl);
+        kiCls.getMethod("tick").invoke(ki);
+        Object mv2 = kiCls.getMethod("getMoveVector").invoke(ki);
+        check(mv2 == repl && vec2Cls.getField("tag").getInt(mv2) == 7,
+            "synthetic KeyboardInput non-null return replaces moveVector");
+
+        // Fail closed on missing tick()V or missing moveVector putfield anchor.
+        byte[] noTick = cf.build(cdKi, cb -> cb.withFlags(ClassFile.ACC_PUBLIC));
+        byte[] noAnchor = cf.build(cdKi, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC);
+            cb.withMethodBody("tick", mtdVoid, ClassFile.ACC_PUBLIC, code -> code.return_());
+        });
+        for (byte[] bad : new byte[][] { noTick, noAnchor }) {
+            boolean threw = false;
+            try {
+                Mc264Hooks.patchClass(Mc264Hooks.CLS_KEYBOARD_INPUT, bad, false, resolver);
+            } catch (IllegalStateException expected) {
+                threw = true;
+            }
+            check(threw, "KeyboardInput patch fails closed on missing anchor");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
@@ -9691,13 +9789,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 270,
-            "expected 270 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 271,
+            "expected 271 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 271,
-            "expected 271 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 272,
+            "expected 272 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 272, "expected 272 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 273, "expected 273 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -9839,6 +9937,7 @@ public final class Mc264HooksTest {
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SHADER_MANAGER, true),
             "dedicated server skips ShaderManager");
         testShaderManagerEndOfFrameHookSynthetic();
+        testKeyboardInputHookSynthetic();
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM_STACK, false, false, false),
             "base client targets ItemStack");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM_STACK, true),
@@ -10067,6 +10166,7 @@ public final class Mc264HooksTest {
             Mc264Hooks.CLS_ABSTRACT_MOUNT_INVENTORY_SCREEN,
             Mc264Hooks.CLS_CHAT_SCREEN,
             Mc264Hooks.CLS_MERCHANT_SCREEN,
+            Mc264Hooks.CLS_KEYBOARD_INPUT,
             Mc264Hooks.CLS_MODEL_FEATURE_RENDERER,
             Mc264Hooks.CLS_BANNER_RENDERER,
             Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_DISPATCHER,
@@ -12483,6 +12583,47 @@ public final class Mc264HooksTest {
                             "EquipmentLayerRenderer patch is idempotent");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 EquipmentLayerRenderer");
+                    } else if (Mc264Hooks.CLS_KEYBOARD_INPUT.equals(internal)) {
+                        String hookDesc = "(L" + Mc264Hooks.CLS_KEYBOARD_INPUT + ";)Lnet/minecraft/world/phys/Vec2;";
+                        ClassModel kiModel = ClassFile.of().parse(patched);
+                        int hookCalls = 0;
+                        int mvWrites = 0;
+                        int hookPos = -1;
+                        int lastMvPos = -1;
+                        int retPos = -1;
+                        int pos = 0;
+                        for (java.lang.classfile.MethodModel mm : kiModel.methods()) {
+                            if ("tick".equals(mm.methodName().stringValue())
+                                && "()V".equals(mm.methodType().stringValue())
+                                && mm.code().isPresent()) {
+                                for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
+                                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                                        && inv.opcode() == java.lang.classfile.Opcode.INVOKESTATIC
+                                        && Mc264Hooks.CLIENT_VOICES.equals(inv.owner().asInternalName())
+                                        && "onKeyboardInputTick".equals(inv.name().stringValue())
+                                        && hookDesc.equals(inv.type().stringValue())) {
+                                        hookCalls++;
+                                        hookPos = pos;
+                                    } else if (el instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                        && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                                        && "moveVector".equals(fi.name().stringValue())
+                                        && "Lnet/minecraft/world/phys/Vec2;".equals(fi.type().stringValue())) {
+                                        mvWrites++;
+                                        lastMvPos = pos;
+                                    } else if (el instanceof java.lang.classfile.instruction.ReturnInstruction ri
+                                        && ri.opcode() == java.lang.classfile.Opcode.RETURN) {
+                                        retPos = pos;
+                                    }
+                                    pos++;
+                                }
+                            }
+                        }
+                        check(hookCalls == 1 && mvWrites == 2 && hookPos > 0 && lastMvPos > hookPos && retPos > lastMvPos,
+                            "patched 26.4.1 KeyboardInput.tick invokes onKeyboardInputTick and writes moveVector before return");
+                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                            "KeyboardInput patch is idempotent");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 KeyboardInput");
                     } else if (Mc264Hooks.CLS_SHADER_MANAGER.equals(internal)) {
                         String validDesc = "(Lnet/minecraft/resources/Identifier;Ljava/util/Set;)Z";
                         String idDesc = "Lnet/minecraft/resources/Identifier;";

@@ -12048,6 +12048,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_local_player_drop_held_locked(mut st, entire)
         })
     }
+    fn movement_set_held(mask: u32) -> bool {
+        if (mask & (~MOVE_HELD_MASK)) != 0u32 {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 {
+                return false
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_mod_held_movement_locked(mut st, slot, mask)
+        })
+    }
     fn keybind_save() -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 {
@@ -15100,6 +15112,88 @@ pub fn sim_set_view_angles(s: std.sync.Shared<std.sync.Mutex<SimState>>, yaw: f3
 /// Returns the bitmask of logical actions currently held by `InputWrite.action_set_held` on `SimHost`.
 pub fn sim_mod_held_actions(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
     std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 { st.mod_held_actions })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_mod_held_movement_locked(mut st: SimState) {
+    let acc: u32 = 0u32
+    let i: u64 = 0u64
+    let n: u64 = st.mod_held_movement_slots.len()
+    while i < n {
+        let (_sl, m) = st.mod_held_movement_slots[i]
+        acc = acc | m
+        i += 1u64
+    }
+    st.mod_held_movement = acc & MOVE_HELD_MASK
+}
+
+/// Sets or clears `slot`'s `MOVE_HELD_*` mask on a locked `SimState` and updates the OR union.
+/// Returns `false` when `mask` contains bits outside `MOVE_HELD_MASK`.
+pub fn sim_set_mod_held_movement_locked(mut st: SimState, slot: u32, mask: u32) -> bool {
+    if (mask & (~MOVE_HELD_MASK)) != 0u32 {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = st.mod_held_movement_slots.len()
+    while i < n {
+        let (sl, _prev) = st.mod_held_movement_slots[i]
+        if sl == slot {
+            if mask == 0u32 {
+                try { let _ = st.mod_held_movement_slots.remove(i)? } catch { std.NotFound { .. } => () }
+            } else {
+                st.mod_held_movement_slots[i] = (slot, mask)
+            }
+            sim_recompute_mod_held_movement_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    if mask != 0u32 {
+        st.mod_held_movement_slots.push((slot, mask))
+        st.mod_held_movement = (st.mod_held_movement | mask) & MOVE_HELD_MASK
+    }
+    true
+}
+
+/// Clears `slot`'s `MOVE_HELD_*` mask on a locked `SimState` without allocating.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_mod_held_movement_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.mod_held_movement_slots.len() {
+        let (sl, _m) = st.mod_held_movement_slots[i]
+        if sl == slot {
+            try { let _ = st.mod_held_movement_slots.remove(i)? } catch { std.NotFound { .. } => () }
+            sim_recompute_mod_held_movement_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Clears every mod slot's `MOVE_HELD_*` mask on a locked `SimState` without allocating.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_mod_held_movement_locked(mut st: SimState) {
+    st.mod_held_movement_slots.clear()
+    st.mod_held_movement = 0u32
+}
+
+/// Returns the OR-composed `MOVE_HELD_*` bitmask currently held via `InputWrite.movement_set_held` on `SimHost`.
+pub fn sim_mod_held_movement(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 { st.mod_held_movement })
+}
+
+/// Clears `slot`'s `InputWrite.movement_set_held` mask on `SimHost`.
+pub fn sim_clear_mod_held_movement_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_mod_held_movement_slot_locked(mut st, slot)
+    })
+}
+
+/// Clears all `InputWrite.movement_set_held` masks on `SimHost`.
+pub fn sim_clear_mod_held_movement(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_mod_held_movement_locked(mut st)
+    })
 }
 
 /// Returns the bitmask of one-shot logical action clicks queued on the current `SimHost` frame.

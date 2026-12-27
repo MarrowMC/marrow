@@ -1042,6 +1042,25 @@ pub const ACTION_COUNT: u32 = 21u32
 /// Bitmask covering all valid logical player action bits (`0x1FFFFF`).
 pub const ACTION_VALID_MASK: u32 = 0x1FFFFFu32
 
+/// `InputWrite.movement_set_held` bit 0: move forward (matches `1u32 << ACTION_FORWARD`).
+pub const MOVE_HELD_FORWARD: u32 = 1u32 << 0u32
+/// `InputWrite.movement_set_held` bit 1: move backward (matches `1u32 << ACTION_BACK`).
+pub const MOVE_HELD_BACK: u32 = 1u32 << 1u32
+/// `InputWrite.movement_set_held` bit 2: strafe left (matches `1u32 << ACTION_LEFT`).
+pub const MOVE_HELD_LEFT: u32 = 1u32 << 2u32
+/// `InputWrite.movement_set_held` bit 3: strafe right (matches `1u32 << ACTION_RIGHT`).
+pub const MOVE_HELD_RIGHT: u32 = 1u32 << 3u32
+/// `InputWrite.movement_set_held` bit 4: jump (matches `1u32 << ACTION_JUMP`).
+pub const MOVE_HELD_JUMP: u32 = 1u32 << 4u32
+/// `InputWrite.movement_set_held` bit 5: sneak / crouch (matches `1u32 << ACTION_SNEAK`).
+pub const MOVE_HELD_SNEAK: u32 = 1u32 << 5u32
+/// `InputWrite.movement_set_held` bit 6: sprint (matches `1u32 << ACTION_SPRINT`).
+pub const MOVE_HELD_SPRINT: u32 = 1u32 << 6u32
+/// Bitmask covering all seven valid `InputWrite.movement_set_held` bits (`0x7F`).
+/// Unlike the ordinal `ACTION_*` indices passed to `action_set_held`, `MOVE_HELD_*` values are
+/// bit flags that can be combined with `|`.
+pub const MOVE_HELD_MASK: u32 = 0x7Fu32
+
 /// Service `1` (`abi_vtable.SVC_INPUT`): keyboard, pointer, scroll, typed characters,
 /// active modifier keys, logical player action reads, local player view angles, window focus, and open chat box reads.
 pub shareable service Input {
@@ -7394,6 +7413,28 @@ pub shareable service InputWrite {
     /// when no client level, connection, player, or `gameMode` is active, when the local player is
     /// a spectator, dead, or removed, or when the selected hotbar slot is empty.
     fn drop_held(entire: bool) -> bool
+    /// Sets this mod's local-player movement-input hold mask (`MOVE_HELD_*`; `0` clears).
+    ///
+    /// Unlike `action_set_held`, this never mutates vanilla `KeyMapping`s or toggle-key state.
+    /// Instead, the OR of all active mod slots' masks is merged into `KeyboardInput.keyPresses`
+    /// and its normalized `moveVector` right after `KeyboardInput.tick()` (opposite directions
+    /// cancel to `0`, matching vanilla), so movement continues while the inventory, chat, a
+    /// container screen, or a mod-owned `MarrowScreen` is open.
+    ///
+    /// Application is suppressed (without clearing the stored hold) while the game is paused,
+    /// when no local player or level is active, when the local player is dead, dying, or removed,
+    /// when `INPUT_CAP_MOVEMENT` replaces `mc.player.input`, or while a protected, consent,
+    /// non-hideable screen or built-in `MarrowScreen` is open. A slot's mask is cleared on
+    /// disable, quarantine, reload, and unload, and all masks are cleared on disconnect, level
+    /// drop, world change, client close, and adapter uninstall.
+    ///
+    /// Client-only and gated on `.InputWrite`: returns `SVC_ERR_DENIED` on `.Server` hooks, on
+    /// dedicated servers, for unregistered, disabled, or quarantined slots, and for remote
+    /// server-pushed mods (`server_mod_ids \ local_mod_ids`). Rejects any bit outside
+    /// `MOVE_HELD_MASK` (`0x7F`) with `SVC_ERR_BAD_ARG` (returning `false` in the SDK layer).
+    /// Returns `false` without mutating state when suppressed outside live command mode, or when
+    /// setting a non-zero mask off the client thread or without an active client level and player.
+    fn movement_set_held(mask: u32) -> bool
 }
 
 /// Service `12` (`abi_vtable.SVC_MENU_WRITE`, client-only, `.MenuWrite`): queued player-like

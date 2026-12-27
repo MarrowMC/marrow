@@ -17398,7 +17398,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-798.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB59FBF25A13C0402L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1252: prior 798-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 175, "i1252: at least 175 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-799.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xCC2E775E4A14E8CFL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1270: prior 799-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 176, "i1270: at least 176 compatible ABI v4 hashes");
         checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
         checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");
@@ -17786,6 +17789,11 @@ public final class HostCoreRuntimeTest {
         checkEq(611, ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_DROP_HELD, "i1061: SYNC_OP_LOCAL_PLAYER_DROP_HELD == 611");
         checkEq(1, ClientMediaCodec.DROP_HELD_REQ_BYTES, "i1061: DROP_HELD_REQ_BYTES == 1");
         check(ClientMediaCodec.isClientSyncOp(611) && !ClientMediaCodec.isCommonSyncOp(611), "i1061: client-only 611");
+        checkEq(612, ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD, "i1270: SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD == 612");
+        checkEq(8, ClientMediaCodec.MOVEMENT_SET_HELD_REQ_BYTES, "i1270: MOVEMENT_SET_HELD_REQ_BYTES == 8");
+        checkEq(0x7F, ClientMediaCodec.MOVE_HELD_MASK, "i1270: MOVE_HELD_MASK == 0x7F");
+        check(ClientMediaCodec.isClientSyncOp(612) && !ClientMediaCodec.isCommonSyncOp(612), "i1270: client-only 612");
+        check(!ClientMediaCodec.isClientSyncOp(613), "i1270: 613 unassigned");
         checkEq(315, WearablesCodec.SYNC_OP_HELD_ITEM_TINT_SET, "i1077: SYNC_OP_HELD_ITEM_TINT_SET == 315");
         check(WearablesCodec.isClientSyncOp(315) && !WearablesCodec.isAttrSyncOp(315), "i1077: 315 is client-only wearables sync op");
         checkEq(316, WearablesCodec.SYNC_OP_ATTR_BASE_VALUE, "i1145: SYNC_OP_ATTR_BASE_VALUE == 316");

@@ -4,20 +4,25 @@ import com.marrow.hostcore.ClientMediaCodec;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.PlayerOpsCodec;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.client.player.KeyboardInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.resources.sounds.AbstractTickableSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.sounds.SoundManager;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -35,7 +40,7 @@ import net.minecraft.world.phys.Vec3;
  * disable, quarantine, unload, world swap, disconnect, and shutdown. {@link #clearSlot(int)} is
  * thread-safe so server-thread quarantine flushes never touch {@link SoundManager} off-thread.
  */
-final class Mc264ClientVoices {
+public final class Mc264ClientVoices {
     /** Tickable client voice supporting both looping and non-looping modulated playback. */
     static final class ModClientVoice extends AbstractTickableSoundInstance {
         final int ownerSlot;
@@ -98,6 +103,10 @@ final class Mc264ClientVoices {
     private static final ConcurrentLinkedQueue<ModClientVoice> PENDING_STOP = new ConcurrentLinkedQueue<>();
     private static volatile boolean hasAnyVoices;
     private static long lastCreativeOverrideEpoch;
+    /** Per-mod-slot {@code MOVE_HELD_*} bitmask guarded by {@link #LOCK}. */
+    private static final byte[] MOVEMENT_BY_SLOT = new byte[ClientMediaCodec.MAX_MOD_SLOTS];
+    /** Cached OR of {@link #MOVEMENT_BY_SLOT}; read lock-free in {@link #onKeyboardInputTick}. */
+    private static volatile int movementHeldMask;
 
     private Mc264ClientVoices() {}
 
@@ -134,6 +143,7 @@ final class Mc264ClientVoices {
             }
             int slot = PlayerOpsCodec.le32(in, 0);
             clearSlot(slot);
+            clearMovementSlot(slot);
             Mc264CreativeVariants.clearSlot(slot);
             Mc264FrameReadback.clearSlot(slot);
             Mc264HeldCanvas.clearSlot(slot);
@@ -167,6 +177,8 @@ final class Mc264ClientVoices {
                 syncNarrate(ad, ad.clientInstance(), in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_DROP_HELD ->
                 syncLocalPlayerDropHeld(ad.clientInstance(), in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD ->
+                syncLocalPlayerMovementSetHeld(ad.clientInstance(), in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -445,6 +457,197 @@ final class Mc264ClientVoices {
         return 1;
     }
 
+    /** Returns the OR-composed {@code MOVE_HELD_*} mask across all active mod slots. */
+    static int activeMovementHeldMask() {
+        return movementHeldMask;
+    }
+
+    private static void recomputeMovementHeldMaskLocked() {
+        int acc = 0;
+        for (int i = 0; i < MOVEMENT_BY_SLOT.length; i++) {
+            acc |= MOVEMENT_BY_SLOT[i] & ClientMediaCodec.MOVE_HELD_MASK;
+        }
+        movementHeldMask = acc;
+    }
+
+    /** Thread-safely sets or clears {@code slot}'s {@code MOVE_HELD_*} mask and refreshes the union. */
+    static void setMovementSlot(int slot, int mask) {
+        if (slot < 0 || slot >= MOVEMENT_BY_SLOT.length) {
+            return;
+        }
+        int clean = mask & ClientMediaCodec.MOVE_HELD_MASK;
+        synchronized (LOCK) {
+            int prev = MOVEMENT_BY_SLOT[slot] & ClientMediaCodec.MOVE_HELD_MASK;
+            if (prev == clean) {
+                return;
+            }
+            MOVEMENT_BY_SLOT[slot] = (byte) clean;
+            if ((prev & ~clean) == 0) {
+                movementHeldMask = (movementHeldMask | clean) & ClientMediaCodec.MOVE_HELD_MASK;
+            } else {
+                recomputeMovementHeldMaskLocked();
+            }
+        }
+    }
+
+    /** Thread-safely clears {@code slot}'s {@code MOVE_HELD_*} mask. */
+    static void clearMovementSlot(int slot) {
+        if (movementHeldMask == 0 || slot < 0 || slot >= MOVEMENT_BY_SLOT.length) {
+            return;
+        }
+        synchronized (LOCK) {
+            if (MOVEMENT_BY_SLOT[slot] != 0) {
+                MOVEMENT_BY_SLOT[slot] = 0;
+                recomputeMovementHeldMaskLocked();
+            }
+        }
+    }
+
+    /** Thread-safely clears all mod slots' {@code MOVE_HELD_*} masks. */
+    static void resetMovementHeld() {
+        synchronized (LOCK) {
+            if (movementHeldMask != 0) {
+                Arrays.fill(MOVEMENT_BY_SLOT, (byte) 0);
+                movementHeldMask = 0;
+            }
+        }
+    }
+
+    /** Handles {@link ClientMediaCodec#SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD} ({@code 8 B}: slot, mask). */
+    static int syncLocalPlayerMovementSetHeld(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientMediaCodec.MOVEMENT_SET_HELD_REQ_BYTES
+            || in.length < ClientMediaCodec.MOVEMENT_SET_HELD_REQ_BYTES
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        int mask = PlayerOpsCodec.le32(in, 4);
+        if (slot < 0 || slot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || (mask & ~ClientMediaCodec.MOVE_HELD_MASK) != 0) {
+            return -1;
+        }
+        out[0] = 0;
+        if (mask == 0) {
+            // Clearing is thread-safe and always succeeds so releases and quarantine flushes never stick.
+            clearMovementSlot(slot);
+            out[0] = 1;
+            return 1;
+        }
+        if (mc == null || !mc.isSameThread() || mc.level == null || mc.player == null) {
+            return 1;
+        }
+        setMovementSlot(slot, mask);
+        out[0] = 1;
+        return 1;
+    }
+
+    /** Pure eligibility gate for applying {@code InputWrite.movement_set_held} during {@code KeyboardInput.tick()}. */
+    static boolean canApplyMovementHeld(
+        boolean paused,
+        boolean hasLevel,
+        boolean hasPlayer,
+        boolean playerDeadOrDying,
+        boolean playerRemoved,
+        boolean matchesPlayerInput,
+        Class<?> screenClass,
+        boolean builtinMarrowOpen
+    ) {
+        return !paused
+            && hasLevel
+            && hasPlayer
+            && !playerDeadOrDying
+            && !playerRemoved
+            && matchesPlayerInput
+            && Mc264HudPhases.canSuppressOverlay(screenClass, builtinMarrowOpen);
+    }
+
+    /**
+     * ORs the 7 {@code MOVE_HELD_*} bits in {@code mask} into {@code cur}, returning {@code cur}
+     * unchanged (zero allocation) when every requested bit is already pressed.
+     */
+    static Input mergeMovementInput(Input cur, int mask) {
+        Input base = cur != null ? cur : Input.EMPTY;
+        int clean = mask & ClientMediaCodec.MOVE_HELD_MASK;
+        if (clean == 0) {
+            return base;
+        }
+        boolean fwd = base.forward() || (clean & ClientMediaCodec.MOVE_HELD_FORWARD) != 0;
+        boolean back = base.backward() || (clean & ClientMediaCodec.MOVE_HELD_BACK) != 0;
+        boolean left = base.left() || (clean & ClientMediaCodec.MOVE_HELD_LEFT) != 0;
+        boolean right = base.right() || (clean & ClientMediaCodec.MOVE_HELD_RIGHT) != 0;
+        boolean jump = base.jump() || (clean & ClientMediaCodec.MOVE_HELD_JUMP) != 0;
+        boolean shift = base.shift() || (clean & ClientMediaCodec.MOVE_HELD_SNEAK) != 0;
+        boolean sprint = base.sprint() || (clean & ClientMediaCodec.MOVE_HELD_SPRINT) != 0;
+        if (fwd == base.forward()
+            && back == base.backward()
+            && left == base.left()
+            && right == base.right()
+            && jump == base.jump()
+            && shift == base.shift()
+            && sprint == base.sprint()) {
+            return base;
+        }
+        return new Input(fwd, back, left, right, jump, shift, sprint);
+    }
+
+    /**
+     * Recomputes {@code ClientInput.moveVector} matching Minecraft {@code 26.4.1}
+     * {@code KeyboardInput.tick()}: opposite directions cancel to {@code 0}, {@code x = left - right},
+     * {@code y = forward - backward}, normalized via {@link Vec2#normalized()}.
+     */
+    static Vec2 computeMoveVector(Input in) {
+        if (in == null) {
+            return Vec2.ZERO;
+        }
+        float fwd = in.forward() == in.backward() ? 0.0f : (in.forward() ? 1.0f : -1.0f);
+        float left = in.left() == in.right() ? 0.0f : (in.left() ? 1.0f : -1.0f);
+        if (left == 0.0f && fwd == 0.0f) {
+            return Vec2.ZERO;
+        }
+        return new Vec2(left, fwd).normalized();
+    }
+
+    /**
+     * Tail hook on {@code KeyboardInput.tick()}. Returns the replacement normalized
+     * {@code moveVector} when {@code input.keyPresses} changed, or {@code null} to leave
+     * {@code moveVector} untouched (zero-allocation fast path when no movement hold is active).
+     */
+    public static Vec2 onKeyboardInputTick(KeyboardInput input) {
+        int mask = movementHeldMask;
+        if (mask == 0 || input == null) {
+            return null;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return null;
+        }
+        Minecraft mc = ad.clientInstance();
+        if (mc == null) {
+            return null;
+        }
+        LocalPlayer player = mc.player;
+        Screen screen = mc.gui != null ? mc.gui.screen() : null;
+        if (!canApplyMovementHeld(
+            mc.isPaused(),
+            mc.level != null,
+            player != null,
+            player != null && player.isDeadOrDying(),
+            player != null && player.isRemoved(),
+            player != null && player.input == input,
+            screen != null ? screen.getClass() : null,
+            ad.isBuiltinMarrowScreenOpen()
+        )) {
+            return null;
+        }
+        Input cur = input.keyPresses;
+        Input merged = mergeMovementInput(cur, mask);
+        if (merged == cur) {
+            return null;
+        }
+        input.keyPresses = merged;
+        return computeMoveVector(merged);
+    }
+
     /** Called once per client tick on the render thread to refresh open creative-tab icons, drain deferred stops, and stop voices on pause. */
     static void onClientTick(Minecraft mc) {
         if (mc == null) {
@@ -627,6 +830,7 @@ final class Mc264ClientVoices {
     }
 
     static void reset() {
+        resetMovementHeld();
         resetNarrateRateLimit();
         Mc264FrameReadback.reset();
         Mc264HeldCanvas.reset();

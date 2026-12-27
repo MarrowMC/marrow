@@ -13189,6 +13189,16 @@ pub layer BmodInputWriteLayer(ctx: VtableCallCtx): InputWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_DROP_HELD, req)
     }
+    fn movement_set_held(mask: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_INPUT_WRITE) {
+            return false
+        }
+        let req: [u8; 4] = [0u8; 4]
+        if !encode_movement_set_held_req(mut req, mask) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_MOVEMENT_SET_HELD, req)
+    }
 }
 
 // ---------------------------------------------------------------------------

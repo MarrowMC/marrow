@@ -138,6 +138,7 @@ public final class Mc264Hooks {
     public static final String FIRE_BLOCK_ACCESS = "com/marrow/mc264/FireBlockAccess";
     public static final String SERVER_GAME_NET_ACCESS = "com/marrow/mc264/ServerGameNetAccess";
     public static final String HELD_CANVAS = "com/marrow/mc264/Mc264HeldCanvas";
+    public static final String CLIENT_VOICES = "com/marrow/mc264/Mc264ClientVoices";
     public static final String ANVIL_SCREEN_ACCESS = "com/marrow/mc264/AnvilScreenAccess";
     public static final String MERCHANT_SCREEN_ACCESS = "com/marrow/mc264/MerchantScreenAccess";
     public static final String CHAT_SCREEN_ACCESS = "com/marrow/mc264/ChatScreenAccess";
@@ -498,6 +499,7 @@ public final class Mc264Hooks {
     public static final String CLS_KEY_MAPPING = "net/minecraft/client/KeyMapping";
     public static final String CLS_TOGGLE_KEY_MAPPING = "net/minecraft/client/ToggleKeyMapping";
     public static final String CLS_LOCAL_PLAYER = "net/minecraft/client/player/LocalPlayer";
+    public static final String CLS_KEYBOARD_INPUT = "net/minecraft/client/player/KeyboardInput";
     public static final String CLS_LIGHTMAP = "net/minecraft/client/renderer/Lightmap";
     public static final String CLS_ENTITY_RENDER_DISPATCHER =
         "net/minecraft/client/renderer/entity/EntityRenderDispatcher";
@@ -4696,6 +4698,7 @@ public final class Mc264Hooks {
         cli.add(CLS_SECTION_BUFFER_BUILDER);
         cli.add(CLS_EQUIPMENT_LAYER_RENDERER);
         cli.add(CLS_SHADER_MANAGER);
+        cli.add(CLS_KEYBOARD_INPUT);
         cli.add(CLS_TEXT_DISPLAY);
         CLIENT_BASE_TARGETS = Set.copyOf(cli);
 
@@ -4905,6 +4908,9 @@ public final class Mc264Hooks {
         }
         if (!dedicatedServer && CLS_SHADER_MANAGER.equals(internalName)) {
             return patchShaderManager(classBytes, resolver);
+        }
+        if (!dedicatedServer && CLS_KEYBOARD_INPUT.equals(internalName)) {
+            return patchKeyboardInput(classBytes, resolver);
         }
         if (!dedicatedServer && CLS_MERCHANT_SCREEN.equals(internalName)) {
             return ClassFileHooker.implementFieldAccessors(
@@ -7415,6 +7421,97 @@ public final class Mc264Hooks {
         if (!inserted[0]) {
             throw new IllegalStateException(
                 "Mc264Hooks: failed to insert END_OF_FRAME_POST_EFFECT guard in " + CLS_SHADER_MANAGER);
+        }
+        return out;
+    }
+
+    /**
+     * Inserts a client-only tail hook in {@code KeyboardInput.tick()V} that invokes
+     * {@code Mc264ClientVoices.onKeyboardInputTick(KeyboardInput)} and, when a non-null
+     * {@code Vec2} is returned, writes it to the inherited protected {@code moveVector} field
+     * with zero reflection and zero {@code KeyMapping} mutation.
+     */
+    private static byte[] patchKeyboardInput(byte[] classBytes, ClassHierarchyResolver resolver) {
+        String vec2Internal = "net/minecraft/world/phys/Vec2";
+        String vec2Desc = "Lnet/minecraft/world/phys/Vec2;";
+        String hookDesc = "(L" + CLS_KEYBOARD_INPUT + ";)" + vec2Desc;
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        var cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        var model = cf.parse(classBytes);
+        java.lang.classfile.MethodModel target = null;
+        for (var mm : model.methods()) {
+            if ("tick".equals(mm.methodName().stringValue())
+                && "()V".equals(mm.methodType().stringValue())
+                && !mm.flags().has(java.lang.reflect.AccessFlag.STATIC)
+                && mm.code().isPresent()) {
+                target = mm;
+                break;
+            }
+        }
+        if (target == null) {
+            throw new IllegalStateException(
+                "Mc264Hooks: missing tick()V anchor in " + CLS_KEYBOARD_INPUT);
+        }
+        boolean sawMoveVectorWrite = false;
+        for (var el : target.code().orElseThrow()) {
+            if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                && inv.opcode() == java.lang.classfile.Opcode.INVOKESTATIC
+                && CLIENT_VOICES.equals(inv.owner().asInternalName())
+                && "onKeyboardInputTick".equals(inv.name().stringValue())
+                && hookDesc.equals(inv.type().stringValue())) {
+                return null;
+            }
+            if (el instanceof java.lang.classfile.instruction.FieldInstruction fi
+                && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                && "moveVector".equals(fi.name().stringValue())
+                && vec2Desc.equals(fi.type().stringValue())) {
+                sawMoveVectorWrite = true;
+            }
+        }
+        if (!sawMoveVectorWrite) {
+            throw new IllegalStateException(
+                "Mc264Hooks: missing moveVector putfield anchor in " + CLS_KEYBOARD_INPUT + ".tick()V");
+        }
+        var cdClientVoices = java.lang.constant.ClassDesc.ofInternalName(CLIENT_VOICES);
+        var cdKeyboardInput = java.lang.constant.ClassDesc.ofInternalName(CLS_KEYBOARD_INPUT);
+        var cdVec2 = java.lang.constant.ClassDesc.ofInternalName(vec2Internal);
+        var mtdHook = java.lang.constant.MethodTypeDesc.ofDescriptor(hookDesc);
+        int[] inserted = { 0 };
+        byte[] out = cf.transformClass(model, (cb, ce) -> {
+            if (ce instanceof java.lang.classfile.MethodModel mm
+                && mm.code().isPresent()
+                && !mm.flags().has(java.lang.reflect.AccessFlag.STATIC)
+                && "tick".equals(mm.methodName().stringValue())
+                && "()V".equals(mm.methodType().stringValue())) {
+                int[] tmpSlot = { -1 };
+                cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode((code, el) -> {
+                    if (el instanceof java.lang.classfile.instruction.ReturnInstruction ri
+                        && ri.opcode() == java.lang.classfile.Opcode.RETURN) {
+                        if (tmpSlot[0] < 0) {
+                            tmpSlot[0] = code.allocateLocal(java.lang.classfile.TypeKind.REFERENCE);
+                        }
+                        var skip = code.newLabel();
+                        code.aload(0);
+                        code.invokestatic(cdClientVoices, "onKeyboardInputTick", mtdHook);
+                        code.astore(tmpSlot[0]);
+                        code.aload(tmpSlot[0]);
+                        code.ifnull(skip);
+                        code.aload(0);
+                        code.aload(tmpSlot[0]);
+                        code.putfield(cdKeyboardInput, "moveVector", cdVec2);
+                        code.labelBinding(skip);
+                        inserted[0]++;
+                    }
+                    code.with(el);
+                }));
+                return;
+            }
+            cb.with(ce);
+        });
+        if (inserted[0] == 0) {
+            throw new IllegalStateException(
+                "Mc264Hooks: failed to insert tail hook in " + CLS_KEYBOARD_INPUT + ".tick()V");
         }
         return out;
     }

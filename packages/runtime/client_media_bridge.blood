@@ -30,6 +30,8 @@ pub const SYNC_OP_SET_POTION_COLOR_OVERRIDE: u32 = 609u32
 pub const SYNC_OP_NARRATE: u32 = 610u32
 /// Host sync opcode: drop one item or the entire selected hotbar stack on the local client player.
 pub const SYNC_OP_LOCAL_PLAYER_DROP_HELD: u32 = 611u32
+/// Host sync opcode: set or clear one mod slot's local-player `KeyboardInput` movement-hold mask.
+pub const SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD: u32 = 612u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -95,6 +97,9 @@ pub fn rt_client_media_clear_slot(mut b: HostBridge, slot: u32) {
 /// Flushes pending quarantined/disabled/unloaded slot clears to the host (host handler is thread-safe).
 @budget(max_heap_allocs: 0)
 pub fn rt_client_media_flush_pending(mut b: HostBridge) needs { sys.SysC } {
+    if b.mod_move_clear_dirty {
+        rt_flush_pending_movement_clears(mut b)
+    }
     if b.host_sync_call_fn == 0u64 || b.sim_cmd_mode != SIM_CMD_LIVE {
         return
     }
@@ -325,6 +330,80 @@ pub fn rt_input_write_drop_held(
     let out: [u8; 1] = [0u8; 1]
     let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_LOCAL_PLAYER_DROP_HELD, in_bytes, mut out)
     rc == 1i32 && out[0u64] == 1u8
+}
+
+/// Flushes queued per-slot `InputWrite.movement_set_held` clears to the host (host clear is thread-safe).
+@budget(max_heap_allocs: 0)
+pub fn rt_flush_pending_movement_clears(mut b: HostBridge) needs { sys.SysC } {
+    if !b.mod_move_clear_dirty {
+        return
+    }
+    if b.host_sync_call_fn == 0u64 {
+        b.mod_move_clear_pending = [0u64; 16]
+        b.mod_move_clear_dirty = false
+        return
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        return
+    }
+    let req: [u8; 8] = [0u8; 8]
+    let out: [u8; 1] = [0u8; 1]
+    let w: u64 = 0u64
+    while w < CM_SLOT_WORDS {
+        let mask: u64 = b.mod_move_clear_pending[w]
+        if mask != 0u64 {
+            let k: u64 = 0u64
+            while k < 64u64 {
+                if (mask & (1u64 << k)) != 0u64 {
+                    wire.put_u32_le(mut req, 0u64, (w * 64u64 + k).to_u32())
+                    wire.put_u32_le(mut req, 4u64, 0u32)
+                    let _rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD, req, mut out)
+                }
+                k += 1u64
+            }
+            b.mod_move_clear_pending[w] = 0u64
+        }
+        w += 1u64
+    }
+    b.mod_move_clear_dirty = false
+}
+
+/// Applies `InputWrite.movement_set_held` via `SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD` (or offline `HostBridge`/`SimState`).
+@budget(max_heap_allocs: 0)
+pub fn rt_input_write_movement_set_held(
+    mut b: HostBridge,
+    mod_slot: u32,
+    mask: u32,
+) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS || (mask & (~marrow.MOVE_HELD_MASK)) != 0u32 {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        return false
+    }
+    if b.frame_addr == 0u64 && b.host_sync_call_fn == 0u64 {
+        rt_input_write_record_movement_slot(mut b, mod_slot, mask)
+        b.sim.mod_held_movement = b.mod_held_movement_union
+        return true
+    }
+    if b.host_sync_call_fn == 0u64 {
+        return false
+    }
+    // Drain any queued slot clears first so a stale reload/unload clear cannot overwrite this call.
+    rt_client_media_flush_pending(mut b)
+    let req: [u8; 8] = [0u8; 8]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    wire.put_u32_le(mut req, 4u64, mask)
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD, req, mut out)
+    if rc == 1i32 && out[0u64] == 1u8 {
+        rt_input_write_record_movement_slot(mut b, mod_slot, mask)
+        if mask != 0u32 {
+            cm_mark_slot_active(mut b.client_media, mod_slot)
+        }
+        return true
+    }
+    false
 }
 
 /// Returns `true` when `op` is a non-`UiContext` `SVC_UI` opcode handled by `svc_dispatch_ui_client_media`.

@@ -44,6 +44,26 @@ public final class ClientMediaCodec {
     public static final int SYNC_OP_LOCAL_PLAYER_DROP_HELD = 611;
     /** Fixed byte length of {@link #SYNC_OP_LOCAL_PLAYER_DROP_HELD} ({@code entire: u8}, {@code 0} or {@code 1}). */
     public static final int DROP_HELD_REQ_BYTES = 1;
+    /** Set or clear one mod slot's local-player {@code KeyboardInput} movement-hold mask. */
+    public static final int SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD = 612;
+    /** Fixed byte length of {@link #SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD} ({@code mod_slot: u32 LE, mask: u32 LE}). */
+    public static final int MOVEMENT_SET_HELD_REQ_BYTES = 8;
+    /** {@code InputWrite.movement_set_held} bit 0: move forward. */
+    public static final int MOVE_HELD_FORWARD = 1 << 0;
+    /** {@code InputWrite.movement_set_held} bit 1: move backward. */
+    public static final int MOVE_HELD_BACK = 1 << 1;
+    /** {@code InputWrite.movement_set_held} bit 2: strafe left. */
+    public static final int MOVE_HELD_LEFT = 1 << 2;
+    /** {@code InputWrite.movement_set_held} bit 3: strafe right. */
+    public static final int MOVE_HELD_RIGHT = 1 << 3;
+    /** {@code InputWrite.movement_set_held} bit 4: jump. */
+    public static final int MOVE_HELD_JUMP = 1 << 4;
+    /** {@code InputWrite.movement_set_held} bit 5: sneak / crouch. */
+    public static final int MOVE_HELD_SNEAK = 1 << 5;
+    /** {@code InputWrite.movement_set_held} bit 6: sprint. */
+    public static final int MOVE_HELD_SPRINT = 1 << 6;
+    /** Bitmask of all seven valid {@code InputWrite.movement_set_held} bits ({@code 0x7F}). */
+    public static final int MOVE_HELD_MASK = 0x7F;
     /** Maximum UTF-8 bytes accepted by {@link #SYNC_OP_NARRATE}. */
     public static final int NARRATE_MAX_BYTES = 256;
     /** Minimum interval between accepted {@link #SYNC_OP_NARRATE} calls (1 second). */
@@ -243,7 +263,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_LOCAL_PLAYER_DROP_HELD;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD;
     }
 
     /** Returns {@code true} when {@code op} is a common/server {@link ClientMediaCodec} sync op. */

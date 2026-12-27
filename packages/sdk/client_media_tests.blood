@@ -278,3 +278,95 @@ test "issue_1061_drop_held_codec_and_sim_host" {
         assert WorldRead.player_slot_get(LOCAL_PLAYER_ID, 2u16).amount == 64i64
     }
 }
+
+test "issue_1270_movement_set_held_codec_and_sim_host" {
+    assert OP_INPUT_WRITE_MOVEMENT_SET_HELD == 0x0B12u32
+    assert MOVEMENT_SET_HELD_REQ_WIRE_BYTES == 4u64
+    assert MOVE_HELD_FORWARD == (1u32 << ACTION_FORWARD) && MOVE_HELD_FORWARD == 1u32
+    assert MOVE_HELD_BACK == (1u32 << ACTION_BACK) && MOVE_HELD_BACK == 2u32
+    assert MOVE_HELD_LEFT == (1u32 << ACTION_LEFT) && MOVE_HELD_LEFT == 4u32
+    assert MOVE_HELD_RIGHT == (1u32 << ACTION_RIGHT) && MOVE_HELD_RIGHT == 8u32
+    assert MOVE_HELD_JUMP == (1u32 << ACTION_JUMP) && MOVE_HELD_JUMP == 16u32
+    assert MOVE_HELD_SNEAK == (1u32 << ACTION_SNEAK) && MOVE_HELD_SNEAK == 32u32
+    assert MOVE_HELD_SPRINT == (1u32 << ACTION_SPRINT) && MOVE_HELD_SPRINT == 64u32
+    assert MOVE_HELD_MASK == 0x7Fu32
+    assert MOVE_HELD_MASK == (MOVE_HELD_FORWARD | MOVE_HELD_BACK | MOVE_HELD_LEFT | MOVE_HELD_RIGHT | MOVE_HELD_JUMP | MOVE_HELD_SNEAK | MOVE_HELD_SPRINT)
+
+    // Codec round-trip and strict validation.
+    let short_buf: [u8; 3] = [0xAAu8; 3]
+    assert !encode_movement_set_held_req(mut short_buf, MOVE_HELD_FORWARD)
+    assert short_buf[0u64] == 0xAAu8
+    let buf: [u8; 4] = [0x55u8; 4]
+    for bad in [0x80u32, 0xFFu32, 0x100u32, 1u32 << 31u32, 0xFFFF_FFFFu32] {
+        assert !encode_movement_set_held_req(mut buf, bad)
+        assert buf[0u64] == 0x55u8
+        let raw_bad: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut raw_bad, 0u64, bad)
+        assert decode_movement_set_held_req(raw_bad).is_none()
+    }
+    let m: u32 = 0u32
+    while m <= MOVE_HELD_MASK {
+        assert encode_movement_set_held_req(mut buf, m)
+        assert decode_movement_set_held_req(buf) == .Some(m)
+        m += 1u32
+    }
+    let empty_buf: [u8; 0] = []
+    let long_buf: [u8; 5] = [1u8, 0u8, 0u8, 0u8, 0u8]
+    assert decode_movement_set_held_req(empty_buf).is_none()
+    assert decode_movement_set_held_req(short_buf).is_none()
+    assert decode_movement_set_held_req(long_buf).is_none()
+
+    // SimHost per-slot OR-composition and isolation from action_set_held.
+    let s = sim_new()
+    defer sim_close(move s)
+    assert sim_mod_held_movement(s) == 0u32
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !InputWrite.movement_set_held(0x80u32)
+        assert !InputWrite.movement_set_held(1u32 << ACTION_ATTACK)
+        assert InputWrite.movement_set_held(MOVE_HELD_FORWARD | MOVE_HELD_SPRINT)
+    }
+    assert sim_mod_held_movement(s) == (MOVE_HELD_FORWARD | MOVE_HELD_SPRINT)
+    assert sim_mod_held_actions(s) == 0u32
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert InputWrite.movement_set_held(MOVE_HELD_FORWARD | MOVE_HELD_JUMP)
+    }
+    assert sim_mod_held_movement(s) == (MOVE_HELD_FORWARD | MOVE_HELD_SPRINT | MOVE_HELD_JUMP)
+
+    // Updating slot 1 replaces slot 1's mask while keeping slot 2's shared FORWARD bit.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert InputWrite.movement_set_held(MOVE_HELD_SNEAK)
+    }
+    assert sim_mod_held_movement(s) == (MOVE_HELD_FORWARD | MOVE_HELD_JUMP | MOVE_HELD_SNEAK)
+
+    sim_clear_mod_held_movement_slot(s, 2u32)
+    assert sim_mod_held_movement(s) == MOVE_HELD_SNEAK
+
+    // Missing SVC_BIT_INPUT_WRITE in host_caps_mask -> false without changing state.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_INPUT_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !InputWrite.movement_set_held(MOVE_HELD_FORWARD)
+        assert !InputWrite.movement_set_held(0u32)
+    }
+    assert sim_mod_held_movement(s) == MOVE_HELD_SNEAK
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_INPUT_WRITE
+    })
+    provide { SimHost(s) } {
+        assert InputWrite.movement_set_held(0u32)
+    }
+    assert sim_mod_held_movement(s) == 0u32
+
+    provide { SimHost(s) } {
+        assert InputWrite.movement_set_held(MOVE_HELD_MASK)
+    }
+    sim_clear_mod_held_movement(s)
+    assert sim_mod_held_movement(s) == 0u32
+}

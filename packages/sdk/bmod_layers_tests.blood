@@ -1680,6 +1680,11 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !absent)
             mock_finish(lm, 1u64)
         },
+        0x0B12u32 => {
+            if decode_movement_set_held_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, !absent)
+            mock_finish(lm, 1u64)
+        },
         _ => abi_vtable.SVC_ERR_UNKNOWN_OP,
     }
 }
@@ -7256,6 +7261,50 @@ test "issue_1061_bmod_input_write_drop_held_wire_and_gates" {
         }
         provide { marrow.InputWrite = BmodInputWriteLayer(unbound) } {
             assert !InputWrite.drop_held(true)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1270_bmod_input_write_movement_set_held_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_INPUT_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_INPUT)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.InputWrite = BmodInputWriteLayer(ctx) } {
+            let want: u32 = MOVE_HELD_FORWARD | MOVE_HELD_SPRINT
+            assert InputWrite.movement_set_held(want)
+            assert mock_last_op(s) == (abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_MOVEMENT_SET_HELD)
+            let r0: Vec<u8> = mock_last_req(s)
+            assert r0.len() == 4u64 && wire.get_u32_le(r0.view_of(), 0u64) == want
+
+            assert InputWrite.movement_set_held(0u32)
+            let r1: Vec<u8> = mock_last_req(s)
+            assert r1.len() == 4u64 && wire.get_u32_le(r1.view_of(), 0u64) == 0u32
+
+            let before_bad: u64 = mock_call_count(s)
+            assert !InputWrite.movement_set_held(0x80u32)
+            assert !InputWrite.movement_set_held(0xFFFF_FFFFu32)
+            assert mock_call_count(s) == before_bad
+
+            std.sync.Shared.with_mutex<MockInvokerState, ()>(s, |mut st: MockInvokerState| {
+                st.return_absent = true
+            })
+            assert !InputWrite.movement_set_held(MOVE_HELD_FORWARD)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.InputWrite = BmodInputWriteLayer(ctx_no) } {
+            assert !InputWrite.movement_set_held(MOVE_HELD_FORWARD)
+        }
+        provide { marrow.InputWrite = BmodInputWriteLayer(unbound) } {
+            assert !InputWrite.movement_set_held(MOVE_HELD_FORWARD)
         }
         assert mock_call_count(s) == before_no
     }

@@ -1,6 +1,8 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.ClientMediaCodec;
 import com.marrow.hostcore.HostAbi;
+import com.marrow.hostcore.PlayerOpsCodec;
 import com.marrow.hostcore.HudPhaseCodec;
 import com.marrow.hostcore.InputDpiNormalizer;
 import com.marrow.hostcore.LodBridgeCodec;
@@ -1071,6 +1073,270 @@ public final class Mc264PillarKFcTest {
         testIssue1040RawInputActionMask();
         testIssue1037CameraRoll();
         testIssue1269ToggleKeyPreservation();
+        testIssue1270MovementSetHeld();
         System.out.println("[Mc264PillarKFcTest] PASS (" + checks + " checks)");
+    }
+
+    /** Isolated so compile-only 18-JAR {@code MARROW_MC264_CP} skips {@code Input}/{@code Screen} runtime clinits. */
+    private static final class LiveMovementHeldChecks {
+        static void run() throws Exception {
+            // 1. mergeMovementInput ORs all 7 bits and returns the same instance when already set.
+            net.minecraft.world.entity.player.Input empty = net.minecraft.world.entity.player.Input.EMPTY;
+            check(Mc264ClientVoices.mergeMovementInput(empty, 0) == empty, "i1270: mask 0 returns same Input");
+            net.minecraft.world.entity.player.Input all =
+                Mc264ClientVoices.mergeMovementInput(empty, ClientMediaCodec.MOVE_HELD_MASK);
+            check(all.forward() && all.backward() && all.left() && all.right()
+                && all.jump() && all.shift() && all.sprint(), "i1270: all 7 bits merged");
+            check(Mc264ClientVoices.mergeMovementInput(all, ClientMediaCodec.MOVE_HELD_FORWARD) == all,
+                "i1270: already-set bit returns same Input (zero alloc)");
+            net.minecraft.world.entity.player.Input fwdOnly =
+                new net.minecraft.world.entity.player.Input(true, false, false, false, false, false, false);
+            net.minecraft.world.entity.player.Input fwdSprint =
+                Mc264ClientVoices.mergeMovementInput(fwdOnly, ClientMediaCodec.MOVE_HELD_SPRINT);
+            check(fwdSprint.forward() && fwdSprint.sprint() && !fwdSprint.backward()
+                && !fwdSprint.left() && !fwdSprint.right() && !fwdSprint.jump() && !fwdSprint.shift(),
+                "i1270: preserves player forward and adds sprint");
+
+            // 2. computeMoveVector matches 26.4.1 KeyboardInput.tick() (including cancellation & normalization).
+            net.minecraft.world.phys.Vec2 z = Mc264ClientVoices.computeMoveVector(empty);
+            check(z == net.minecraft.world.phys.Vec2.ZERO, "i1270: empty -> Vec2.ZERO");
+            net.minecraft.world.phys.Vec2 vf = Mc264ClientVoices.computeMoveVector(fwdOnly);
+            checkNear(vf.x, 0.0f, 1e-6f, "i1270: forward x");
+            checkNear(vf.y, 1.0f, 1e-6f, "i1270: forward y");
+            net.minecraft.world.phys.Vec2 vb = Mc264ClientVoices.computeMoveVector(
+                Mc264ClientVoices.mergeMovementInput(empty, ClientMediaCodec.MOVE_HELD_BACK));
+            checkNear(vb.x, 0.0f, 1e-6f, "i1270: back x");
+            checkNear(vb.y, -1.0f, 1e-6f, "i1270: back y");
+            net.minecraft.world.phys.Vec2 vl = Mc264ClientVoices.computeMoveVector(
+                Mc264ClientVoices.mergeMovementInput(empty, ClientMediaCodec.MOVE_HELD_LEFT));
+            checkNear(vl.x, 1.0f, 1e-6f, "i1270: left x");
+            checkNear(vl.y, 0.0f, 1e-6f, "i1270: left y");
+            net.minecraft.world.phys.Vec2 vr = Mc264ClientVoices.computeMoveVector(
+                Mc264ClientVoices.mergeMovementInput(empty, ClientMediaCodec.MOVE_HELD_RIGHT));
+            checkNear(vr.x, -1.0f, 1e-6f, "i1270: right x");
+            checkNear(vr.y, 0.0f, 1e-6f, "i1270: right y");
+            // Opposite directions cancel to 0.
+            net.minecraft.world.phys.Vec2 vfb = Mc264ClientVoices.computeMoveVector(
+                Mc264ClientVoices.mergeMovementInput(fwdOnly, ClientMediaCodec.MOVE_HELD_BACK));
+            check(vfb == net.minecraft.world.phys.Vec2.ZERO, "i1270: forward + back cancels to ZERO");
+            net.minecraft.world.phys.Vec2 vlr = Mc264ClientVoices.computeMoveVector(
+                Mc264ClientVoices.mergeMovementInput(empty,
+                    ClientMediaCodec.MOVE_HELD_LEFT | ClientMediaCodec.MOVE_HELD_RIGHT));
+            check(vlr == net.minecraft.world.phys.Vec2.ZERO, "i1270: left + right cancels to ZERO");
+            net.minecraft.world.phys.Vec2 vAll = Mc264ClientVoices.computeMoveVector(all);
+            check(vAll == net.minecraft.world.phys.Vec2.ZERO, "i1270: all 4 dirs cancel to ZERO");
+            // Diagonal matches new Vec2(left, fwd).normalized() bit-for-bit.
+            net.minecraft.world.phys.Vec2 vDiag = Mc264ClientVoices.computeMoveVector(
+                Mc264ClientVoices.mergeMovementInput(empty,
+                    ClientMediaCodec.MOVE_HELD_FORWARD | ClientMediaCodec.MOVE_HELD_RIGHT));
+            net.minecraft.world.phys.Vec2 wantDiag = new net.minecraft.world.phys.Vec2(-1.0f, 1.0f).normalized();
+            check(vDiag.x == wantDiag.x && vDiag.y == wantDiag.y,
+                "i1270: forward+right matches Vec2(-1, 1).normalized()");
+            // forward + back + left -> pure left (1, 0).
+            net.minecraft.world.phys.Vec2 vFbl = Mc264ClientVoices.computeMoveVector(
+                Mc264ClientVoices.mergeMovementInput(empty,
+                    ClientMediaCodec.MOVE_HELD_FORWARD | ClientMediaCodec.MOVE_HELD_BACK | ClientMediaCodec.MOVE_HELD_LEFT));
+            checkNear(vFbl.x, 1.0f, 1e-6f, "i1270: fwd+back+left x");
+            checkNear(vFbl.y, 0.0f, 1e-6f, "i1270: fwd+back+left y");
+
+            // 3. canApplyMovementHeld allows gameplay/inventory/chat/container/mod MarrowScreen
+            //    and suppresses paused, missing level/player, dead, removed, mismatched input,
+            //    built-in MarrowScreen, and protected/consent/non-hideable screens.
+            check(Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, true, null, false),
+                "i1270: allowed with no screen");
+            check(Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, true,
+                net.minecraft.client.gui.screens.inventory.InventoryScreen.class, false),
+                "i1270: allowed with InventoryScreen");
+            check(Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, true,
+                net.minecraft.client.gui.screens.ChatScreen.class, false),
+                "i1270: allowed with ChatScreen");
+            check(Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, true,
+                net.minecraft.client.gui.screens.inventory.ContainerScreen.class, false),
+                "i1270: allowed with ContainerScreen");
+            check(Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, true,
+                MarrowScreen.class, false),
+                "i1270: allowed with mod-owned MarrowScreen");
+            check(!Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, true,
+                MarrowScreen.class, true),
+                "i1270: suppressed with built-in MarrowScreen");
+            check(!Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, true,
+                MarrowPackConsentScreen.class, false),
+                "i1270: suppressed with MarrowPackConsentScreen");
+            check(!Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, true,
+                net.minecraft.client.gui.screens.ConfirmScreen.class, false),
+                "i1270: suppressed with ConfirmScreen");
+            check(!Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, true,
+                net.minecraft.client.gui.screens.ConfirmLinkScreen.class, false),
+                "i1270: suppressed with ConfirmLinkScreen");
+            check(!Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, true,
+                net.minecraft.client.gui.screens.DisconnectedScreen.class, false),
+                "i1270: suppressed with DisconnectedScreen");
+            check(!Mc264ClientVoices.canApplyMovementHeld(true, true, true, false, false, true, null, false),
+                "i1270: suppressed when paused");
+            check(!Mc264ClientVoices.canApplyMovementHeld(false, false, true, false, false, true, null, false),
+                "i1270: suppressed without level");
+            check(!Mc264ClientVoices.canApplyMovementHeld(false, true, false, false, false, true, null, false),
+                "i1270: suppressed without player");
+            check(!Mc264ClientVoices.canApplyMovementHeld(false, true, true, true, false, true, null, false),
+                "i1270: suppressed when dead or dying");
+            check(!Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, true, true, null, false),
+                "i1270: suppressed when removed");
+            check(!Mc264ClientVoices.canApplyMovementHeld(false, true, true, false, false, false, null, false),
+                "i1270: suppressed when input != player.input");
+
+            // 4. Fast path when mask == 0 or no active adapter returns null without touching keyPresses.
+            Mc264ClientVoices.resetMovementHeld();
+            check(Mc264ClientVoices.onKeyboardInputTick(null) == null, "i1270: null input -> null");
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            Field theUnsafe = unsafeCls.getDeclaredField("theUnsafe");
+            theUnsafe.setAccessible(true);
+            Object unsafe = theUnsafe.get(null);
+            net.minecraft.client.player.KeyboardInput ki = (net.minecraft.client.player.KeyboardInput)
+                unsafeCls.getMethod("allocateInstance", Class.class)
+                    .invoke(unsafe, net.minecraft.client.player.KeyboardInput.class);
+            ki.keyPresses = empty;
+            check(Mc264ClientVoices.onKeyboardInputTick(ki) == null && ki.keyPresses == empty,
+                "i1270: mask==0 fast path is a no-op");
+            Mc264ClientVoices.setMovementSlot(0, ClientMediaCodec.MOVE_HELD_FORWARD);
+            try {
+                check(Mc264ClientVoices.onKeyboardInputTick(ki) == null && ki.keyPresses == empty,
+                    "i1270: inactive adapter is a safe no-op");
+            } finally {
+                Mc264ClientVoices.resetMovementHeld();
+            }
+        }
+    }
+
+    private static void testIssue1270MovementSetHeld() throws Exception {
+        // 1. Constants & per-slot OR-composition & sync handler validation (works on 18-JAR CP).
+        check(ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD == 612, "i1270: sync op 612");
+        check(ClientMediaCodec.MOVEMENT_SET_HELD_REQ_BYTES == 8, "i1270: req bytes 8");
+        check(ClientMediaCodec.MOVE_HELD_MASK == 0x7F, "i1270: MOVE_HELD_MASK 0x7F");
+        check((ClientMediaCodec.MOVE_HELD_FORWARD | ClientMediaCodec.MOVE_HELD_BACK
+            | ClientMediaCodec.MOVE_HELD_LEFT | ClientMediaCodec.MOVE_HELD_RIGHT
+            | ClientMediaCodec.MOVE_HELD_JUMP | ClientMediaCodec.MOVE_HELD_SNEAK
+            | ClientMediaCodec.MOVE_HELD_SPRINT) == 0x7F, "i1270: 7 bits union to 0x7F");
+
+        Mc264ClientVoices.resetMovementHeld();
+        try {
+            check(Mc264ClientVoices.activeMovementHeldMask() == 0, "i1270: starts 0");
+            Mc264ClientVoices.setMovementSlot(1, ClientMediaCodec.MOVE_HELD_FORWARD | ClientMediaCodec.MOVE_HELD_SPRINT);
+            Mc264ClientVoices.setMovementSlot(1023, ClientMediaCodec.MOVE_HELD_FORWARD | ClientMediaCodec.MOVE_HELD_JUMP);
+            check(Mc264ClientVoices.activeMovementHeldMask()
+                == (ClientMediaCodec.MOVE_HELD_FORWARD | ClientMediaCodec.MOVE_HELD_SPRINT | ClientMediaCodec.MOVE_HELD_JUMP),
+                "i1270: OR across slots 1 and 1023");
+
+            // SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT clears slot 1 while keeping slot 1023.
+            byte[] clrReq = new byte[4];
+            byte[] out = new byte[1];
+            PlayerOpsCodec.putLe32(clrReq, 0, 1);
+            check(Mc264ClientVoices.handleSyncCall(null, ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT,
+                clrReq, 4, out, 1) == 1 && out[0] == 1, "i1270: CLEAR_SLOT succeeds");
+            check(Mc264ClientVoices.activeMovementHeldMask()
+                == (ClientMediaCodec.MOVE_HELD_FORWARD | ClientMediaCodec.MOVE_HELD_JUMP),
+                "i1270: CLEAR_SLOT preserves other slot");
+
+            // syncLocalPlayerMovementSetHeld rejects bad lengths, bad slots, and bits outside 0x7F.
+            byte[] req = new byte[8];
+            check(Mc264ClientVoices.syncLocalPlayerMovementSetHeld(null, null, 8, out, 1) == -1, "i1270: null in");
+            check(Mc264ClientVoices.syncLocalPlayerMovementSetHeld(null, req, 4, out, 1) == -1, "i1270: short in");
+            check(Mc264ClientVoices.syncLocalPlayerMovementSetHeld(null, req, 8, out, 0) == -1, "i1270: short out");
+            PlayerOpsCodec.putLe32(req, 0, -1);
+            PlayerOpsCodec.putLe32(req, 4, 0);
+            check(Mc264ClientVoices.syncLocalPlayerMovementSetHeld(null, req, 8, out, 1) == -1, "i1270: slot -1");
+            PlayerOpsCodec.putLe32(req, 0, ClientMediaCodec.MAX_MOD_SLOTS);
+            check(Mc264ClientVoices.syncLocalPlayerMovementSetHeld(null, req, 8, out, 1) == -1, "i1270: slot 1024");
+            PlayerOpsCodec.putLe32(req, 0, 0);
+            PlayerOpsCodec.putLe32(req, 4, 0x80);
+            check(Mc264ClientVoices.syncLocalPlayerMovementSetHeld(null, req, 8, out, 1) == -1, "i1270: bit 0x80 rejected");
+
+            // Non-zero mask with null Minecraft returns false without mutating; mask==0 always clears.
+            PlayerOpsCodec.putLe32(req, 0, 2);
+            PlayerOpsCodec.putLe32(req, 4, ClientMediaCodec.MOVE_HELD_SNEAK);
+            check(Mc264ClientVoices.syncLocalPlayerMovementSetHeld(null, req, 8, out, 1) == 1 && out[0] == 0,
+                "i1270: non-zero mask without mc returns false");
+            check((Mc264ClientVoices.activeMovementHeldMask() & ClientMediaCodec.MOVE_HELD_SNEAK) == 0,
+                "i1270: rejected call leaves mask unchanged");
+            PlayerOpsCodec.putLe32(req, 0, 1023);
+            PlayerOpsCodec.putLe32(req, 4, 0);
+            check(Mc264ClientVoices.syncLocalPlayerMovementSetHeld(null, req, 8, out, 1) == 1 && out[0] == 1,
+                "i1270: mask==0 clears even without mc");
+            check(Mc264ClientVoices.activeMovementHeldMask() == 0, "i1270: mask cleared to 0");
+
+            // reset() clears all slots globally.
+            Mc264ClientVoices.setMovementSlot(7, ClientMediaCodec.MOVE_HELD_MASK);
+            Mc264ClientVoices.reset();
+            check(Mc264ClientVoices.activeMovementHeldMask() == 0, "i1270: reset() clears all slots");
+        } finally {
+            Mc264ClientVoices.resetMovementHeld();
+        }
+
+        // 2. Bytecode contract: zero reflection, zero KeyMapping references, and lifecycle reset wiring.
+        ClassLoader cl = Mc264PillarKFcTest.class.getClassLoader();
+        try (InputStream in = cl.getResourceAsStream("com/marrow/mc264/Mc264ClientVoices.class")) {
+            check(in != null, "i1270: Mc264ClientVoices.class readable");
+            ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+            check(cm.flags().has(java.lang.reflect.AccessFlag.PUBLIC), "i1270: Mc264ClientVoices is public for hook");
+            boolean sawHook = false;
+            boolean usesReflectOrKm = false;
+            boolean callsCanSuppress = false;
+            for (MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                if (!("onKeyboardInputTick".equals(mn) || "mergeMovementInput".equals(mn)
+                    || "computeMoveVector".equals(mn) || "canApplyMovementHeld".equals(mn)
+                    || "syncLocalPlayerMovementSetHeld".equals(mn))) {
+                    continue;
+                }
+                if ("onKeyboardInputTick".equals(mn)) sawHook = true;
+                for (CodeElement el : mm.code().get()) {
+                    if (el instanceof InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        if (owner.startsWith("java/lang/reflect/")
+                            || owner.startsWith("java/lang/invoke/MethodHandle")
+                            || owner.contains("KeyMapping")) {
+                            usesReflectOrKm = true;
+                        }
+                        if ("com/marrow/mc264/Mc264HudPhases".equals(owner)
+                            && "canSuppressOverlay".equals(inv.name().stringValue())) {
+                            callsCanSuppress = true;
+                        }
+                    }
+                }
+            }
+            check(sawHook && !usesReflectOrKm && callsCanSuppress,
+                "i1270: onKeyboardInputTick uses canSuppressOverlay with zero reflection and zero KeyMapping");
+        }
+        try (InputStream in = cl.getResourceAsStream("com/marrow/mc264/Mc264Adapter.class")) {
+            check(in != null, "i1270: Mc264Adapter.class readable");
+            ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+            Set<String> resetCallers = new TreeSet<>();
+            for (MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                for (CodeElement el : mm.code().get()) {
+                    if (el instanceof InvokeInstruction inv
+                        && "com/marrow/mc264/Mc264ClientVoices".equals(inv.owner().asInternalName())
+                        && "reset".equals(inv.name().stringValue())) {
+                        resetCallers.add(mn);
+                    }
+                }
+            }
+            check(resetCallers.containsAll(Set.of("uninstall", "onClientDisconnect", "onClientClose", "onClientLevelChanged")),
+                "i1270: Mc264Adapter resets Mc264ClientVoices on all 4 lifecycle paths, got " + resetCallers);
+        }
+
+        // 3. Live Input/Vec2/Screen checks on full-runtime CP.
+        boolean hasRuntimeDeps = cl.getResource("org/slf4j/LoggerFactory.class") != null
+            && cl.getResource("com/mojang/logging/LogUtils.class") != null
+            && cl.getResource("org/apache/logging/log4j/LogManager.class") != null
+            && cl.getResource("org/apache/commons/lang3/StringEscapeUtils.class") != null
+            && cl.getResource("com/mojang/authlib/GameProfile.class") != null
+            && cl.getResource("io/netty/handler/codec/DecoderException.class") != null;
+        if (hasRuntimeDeps) {
+            LiveMovementHeldChecks.run();
+        } else {
+            System.out.println("[Mc264PillarKFcTest] SKIP i1270 live Input/Vec2/Screen checks (compile-only CP)");
+        }
     }
 }

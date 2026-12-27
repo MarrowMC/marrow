@@ -11533,6 +11533,9 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].sim.block_policy.chunk_tickets.clear()
     rt_pending_redstone_clear(mut b_sl62[0u64])
     rt_input_write_clear_all(mut b_sl62[0u64])
+    rt_flush_pending_movement_clears(mut b_sl62[0u64])
+    b_sl62[0u64].mod_move_clear_pending = [0u64; 16]
+    b_sl62[0u64].mod_move_clear_dirty = false
     b_sl62[0u64].raw_actions = 0u32
     b_sl62[0u64].prev_actions_down = 0u32
     b_sl62[0u64].actions_tapped = 0u32
@@ -15947,6 +15950,8 @@ priv fn apply_config_inner(
             b_sl87[0u64].sim.rng_seed = prim.CANONICAL_SEED
             b_sl87[0u64].sim.seed = 0u64
             let _rm_seed: Option<str> = b_sl87[0u64].config.remove(CFG_WORLD_SEED)
+            rt_input_write_clear_movement_all(mut b_sl87[0u64])
+            rt_flush_pending_movement_clears(mut b_sl87[0u64])
             rt_hud_clear_local(mut b_sl87[0u64])
             rt_menu_actions_clear(mut b_sl87[0u64])
             rt_recipes_clear_local(mut b_sl87[0u64])

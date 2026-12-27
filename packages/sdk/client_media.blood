@@ -73,6 +73,8 @@ pub const LOCAL_VEL_MAX_COMPONENT: f32 = 3.9f32
 pub const LOCAL_VEL_REQ_WIRE_BYTES: u64 = 16u64
 /// Fixed wire byte length of an `OP_INPUT_WRITE_DROP_HELD` request (`entire: u8`, `0` or `1`).
 pub const DROP_HELD_REQ_WIRE_BYTES: u64 = 1u64
+/// Fixed wire byte length of an `OP_INPUT_WRITE_MOVEMENT_SET_HELD` request (`mask: u32` LE, subset of `MOVE_HELD_MASK`).
+pub const MOVEMENT_SET_HELD_REQ_WIRE_BYTES: u64 = 4u64
 
 /// Returns `true` when `flags` is a valid `CreativeTabStack.flags` value (`0`, `1`, or `2`).
 @budget(max_heap_allocs: 0)
@@ -340,6 +342,32 @@ pub fn decode_drop_held_req(src: [u8]) -> Option<bool> {
     } else {
         .None
     }
+}
+
+/// Encodes a 4-byte little-endian `OP_INPUT_WRITE_MOVEMENT_SET_HELD` request into `out[0..4]`.
+/// Returns `false` without mutating `out` when `out` is shorter than 4 bytes or `mask` contains
+/// bits outside `MOVE_HELD_MASK` (`0x7F`).
+@budget(max_heap_allocs: 0)
+pub fn encode_movement_set_held_req(mut out: [u8], mask: u32) -> bool {
+    if out.len() < MOVEMENT_SET_HELD_REQ_WIRE_BYTES || (mask & (~MOVE_HELD_MASK)) != 0u32 {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, mask)
+    true
+}
+
+/// Decodes an exact 4-byte little-endian `OP_INPUT_WRITE_MOVEMENT_SET_HELD` request.
+/// Returns `.None` when `src.len() != 4` or any bit outside `MOVE_HELD_MASK` (`0x7F`) is set.
+@budget(max_heap_allocs: 0)
+pub fn decode_movement_set_held_req(src: [u8]) -> Option<u32> {
+    if src.len() != MOVEMENT_SET_HELD_REQ_WIRE_BYTES {
+        return .None
+    }
+    let mask: u32 = wire.get_u32_le(src, 0u64)
+    if (mask & (~MOVE_HELD_MASK)) != 0u32 {
+        return .None
+    }
+    .Some(mask)
 }
 
 // ---------------------------------------------------------------------------

@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 226] = [
+    let ops: [u32; 227] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -434,6 +434,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_SET_POTION_COLOR_OVERRIDE,
         SYNC_OP_NARRATE,
         SYNC_OP_LOCAL_PLAYER_DROP_HELD,
+        SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD,
         SYNC_OP_LECTERN_GET,
         SYNC_OP_LECTERN_SET,
         // 700..799: WorldGenCodec
@@ -492,6 +493,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert HC_PLAYER_INVENTORY_TRANSFER == 192u32
     assert HC_PLAYER_GIVE == 193u32
     assert SYNC_OP_ATTR_BASE_VALUE == 316u32
+    assert SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD == 612u32
     assert SYNC_OP_STRUCTURES_AT == 709u32
     assert SYNC_OP_WORLD_SPAWN == 710u32
     assert SYNC_OP_EXEC_CMD_RESERVE == 800u32
