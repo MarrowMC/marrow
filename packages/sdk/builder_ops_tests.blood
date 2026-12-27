@@ -333,3 +333,43 @@ test "issue_1778_enchantment_deny_pair_simhost_parity" {
     assert !sim_enchantment_pair_denied(s, mend, unbr)
     assert sim_enchantment_pair_allowed(s, mend, unbr)
 }
+
+test "issue_1783_enchantment_deny_codec_and_simhost" {
+    let unbr: u64 = std.hash.xxh64("minecraft:unbreaking", 0u64)
+    let buf: [u8; 16] = [0u8; 16]
+    assert !encode_enchantment_deny_req(mut buf, 0u64, ENCHANT_SOURCE_TABLE, true)
+    assert !encode_enchantment_deny_req(mut buf, unbr, 0u32, true)
+    assert !encode_enchantment_deny_req(mut buf, unbr, 2u32, true)
+    assert encode_enchantment_deny_req(mut buf, unbr, ENCHANT_SOURCE_TABLE, true)
+    assert decode_enchantment_deny_req(buf) == .Some((unbr, ENCHANT_SOURCE_TABLE, true))
+    buf[13u64] = 1u8
+    assert decode_enchantment_deny_req(buf).is_none()
+    buf[13u64] = 0u8
+    buf[12u64] = 2u8
+    assert decode_enchantment_deny_req(buf).is_none()
+    assert decode_enchantment_deny_req(buf[0u64..15u64]).is_none()
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    assert !sim_enchantment_denied(s, unbr, ENCHANT_SOURCE_TABLE)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.enchantment_deny(0u64, ENCHANT_SOURCE_TABLE, true)
+        assert !WorldWrite.enchantment_deny(unbr, 0u32, true)
+        assert !WorldWrite.enchantment_deny(unbr, 0x80u32, true)
+        assert WorldWrite.enchantment_deny(unbr, ENCHANT_SOURCE_TABLE, true)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } { assert WorldWrite.enchantment_deny(unbr, ENCHANT_SOURCE_TABLE, true) }
+    assert sim_enchantment_denied(s, unbr, ENCHANT_SOURCE_TABLE)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } { assert WorldWrite.enchantment_deny(unbr, ENCHANT_SOURCE_TABLE, false) }
+    assert sim_enchantment_denied(s, unbr, ENCHANT_SOURCE_TABLE)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_enchant_allow_clear_slot_locked(mut st.builder_ops, 2u32) == 1u32
+    })
+    assert !sim_enchantment_denied(s, unbr, ENCHANT_SOURCE_TABLE)
+}

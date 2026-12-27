@@ -347,6 +347,7 @@ public final class Mc264Hooks {
     public static final String CLS_EXPERIMENTAL_REDSTONE_UTILS =
         "net/minecraft/world/level/redstone/ExperimentalRedstoneUtils";
     public static final String CLS_ENCHANTMENT = "net/minecraft/world/item/enchantment/Enchantment";
+    public static final String CLS_ENCHANTMENT_MENU = "net/minecraft/world/inventory/EnchantmentMenu";
     public static final String CLS_CHISELED_BOOKSHELF_BLOCK_ENTITY =
         "net/minecraft/world/level/block/entity/ChiseledBookShelfBlockEntity";
     public static final String CLS_LIST_BACKED_CONTAINER =
@@ -3160,6 +3161,17 @@ public final class Mc264Hooks {
                 REDSTONE_WIRE, "filterInitialOrientation",
                 "(Lnet/minecraft/world/level/redstone/Orientation;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/Direction;)Lnet/minecraft/world/level/redstone/Orientation;",
                 Arg.aload(0), Arg.aload(1))
+        )),
+        Map.entry(CLS_ENCHANTMENT_MENU, List.of(
+            Hook.redirectInvoke(
+                "getEnchantmentList",
+                "(Lnet/minecraft/core/HolderGetter$Provider;Lnet/minecraft/world/item/ItemStack;II)Ljava/util/List;",
+                InvokeMatch.first(
+                    CLS_ENCHANTMENT_HELPER,
+                    "selectEnchantment",
+                    "(Lnet/minecraft/util/RandomSource;Lnet/minecraft/world/item/ItemStack;ILjava/util/stream/Stream;)Ljava/util/List;"),
+                BLOCK_ENTITY_NBT, "selectTableEnchantments",
+                "(Lnet/minecraft/util/RandomSource;Lnet/minecraft/world/item/ItemStack;ILjava/util/stream/Stream;)Ljava/util/List;")
         )),
         Map.entry(CLS_ENCHANTMENT, List.of(
             Hook.headVeto(

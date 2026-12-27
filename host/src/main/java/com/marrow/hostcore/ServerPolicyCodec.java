@@ -654,6 +654,21 @@ public final class ServerPolicyCodec {
     /** {@code WorldWrite.enchantment_deny_pair}: {@code slot:u32@0, ench_a:u64@4, ench_b:u64@12, deny:u8@20, pad[3]=0@21 -> ok:u8}. */
     public static final int SYNC_OP_ENCHANTMENT_DENY_PAIR = 936;
 
+    /** {@code WorldWrite.enchantment_deny}: {@code slot:u32@0, ench_hash:u64@4, sources:u32@12, deny:u8@16, pad[3]=0@17 -> ok:u8}. */
+    public static final int SYNC_OP_ENCHANTMENT_DENY = 937;
+    /** Exact host-call request byte size for {@link #SYNC_OP_ENCHANTMENT_DENY}. */
+    public static final int ENCHANT_DENY_HC_REQ_BYTES = 20;
+    /** {@code WorldWrite.enchantment_deny} source bit 0: enchanting table ({@code EnchantmentMenu.getEnchantmentList}). */
+    public static final int ENCHANT_SOURCE_TABLE = 1 << 0;
+    /** Bitmask of all valid {@code ENCHANT_SOURCE_*} bits. */
+    public static final int ENCHANT_SOURCE_VALID_MASK = ENCHANT_SOURCE_TABLE;
+    /** Maximum active per-slot {@code WorldWrite.enchantment_deny} entries across all slots. */
+    public static final int ENCHANT_DENY_MAX_RULES = 4096;
+    /** Returns {@code true} when {@code (enchHash, sources)} satisfies {@link #SYNC_OP_ENCHANTMENT_DENY} bounds. */
+    public static boolean isValidEnchantDenyArgs(long enchHash, int sources) {
+        return enchHash != 0L && sources != 0 && (sources & ~ENCHANT_SOURCE_VALID_MASK) == 0;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

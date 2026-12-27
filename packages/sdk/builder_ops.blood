@@ -521,6 +521,8 @@ pub struct SimBuilderOpsState {
     pub enchant_allow_pairs: Vec<SimEnchantAllowPair>
     /// Active per-slot `WorldWrite.enchantment_deny_pair` rules (unsigned `lo < hi`).
     pub enchant_deny_pairs: Vec<SimEnchantAllowPair>
+    /// Active per-slot `WorldWrite.enchantment_deny` source rules.
+    pub enchant_denies: Vec<SimEnchantDeny>
     /// When `true`, `SimHost` allows `Ui.get_clipboard` even without an open screen (default `true` for unit tests; set `false` to test denial).
     pub allow_clipboard_read: bool
     /// Simulated retained screenshot ring (at most `SCREENSHOT_RING_CAP` = `2` entries; no pixels stored).
@@ -546,6 +548,7 @@ pub fn sim_builder_ops_state_new() -> SimBuilderOpsState {
         enchant_allow_items: Vec.new<SimEnchantAllowItem>(),
         enchant_allow_pairs: Vec.new<SimEnchantAllowPair>(),
         enchant_deny_pairs: Vec.new<SimEnchantAllowPair>(),
+        enchant_denies: Vec.new<SimEnchantDeny>(),
         allow_clipboard_read: true,
         screenshots: Vec.new<ScreenshotSavedEvent>(),
         next_screenshot_id: 1u32,
@@ -963,6 +966,15 @@ pub fn sim_enchant_allow_clear_slot_locked(mut st: SimBuilderOpsState, slot: u32
             k += 1u64
         }
     }
+    let m: u64 = 0u64
+    while m < st.enchant_denies.len() {
+        if st.enchant_denies[m].owner_slot == slot {
+            let _rm: SimEnchantDeny = st.enchant_denies.swap_remove(m) ?? SimEnchantDeny { owner_slot: 0u32, ench_hash: 0u64, sources: 0u32 }
+            removed += 1u32
+        } else {
+            m += 1u64
+        }
+    }
     removed
 }
 
@@ -971,6 +983,7 @@ pub fn sim_enchant_allow_clear_all_locked(mut st: SimBuilderOpsState) {
     st.enchant_allow_items.clear()
     st.enchant_allow_pairs.clear()
     st.enchant_deny_pairs.clear()
+    st.enchant_denies.clear()
 }
 
 /// Returns `true` when `st.builder_ops.enchant_filters` explicitly denies `(item_hash, ench_hash)` for `deny_bit`.
@@ -1130,5 +1143,116 @@ pub fn sim_enchant_allow_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>
 pub fn sim_enchant_allow_counts(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (u64, u64) {
     std.sync.Shared.with_mutex<SimState, (u64, u64)>(s, |mut st: SimState| -> (u64, u64) {
         (st.builder_ops.enchant_allow_items.len(), st.builder_ops.enchant_allow_pairs.len())
+    })
+}
+
+/// `WorldWrite.enchantment_deny` source bit 0: enchanting table (`EnchantmentMenu.getEnchantmentList`).
+pub const ENCHANT_SOURCE_TABLE: u32 = 1u32 << 0u32
+/// Bitmask of all valid `ENCHANT_SOURCE_*` bits accepted by `WorldWrite.enchantment_deny`.
+pub const ENCHANT_SOURCE_VALID_MASK: u32 = ENCHANT_SOURCE_TABLE
+/// Fixed little-endian request size for `WorldWrite.enchantment_deny` (`16` bytes: `ench_hash:u64, sources:u32, deny:u8, pad[3]=0`).
+pub const ENCHANT_DENY_REQ_WIRE_BYTES: u64 = 16u64
+/// Maximum active per-slot `WorldWrite.enchantment_deny` entries across all mod slots.
+pub const ENCHANT_DENY_MAX_RULES: u64 = 4096u64
+
+/// One simulated per-mod-slot `WorldWrite.enchantment_deny` rule.
+@derive(Copy, Eq)
+pub struct SimEnchantDeny {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Target enchantment ID hash (`xxh64("ns:path", 0)`), non-zero.
+    pub ench_hash: u64
+    /// Non-zero bitmask of denied `ENCHANT_SOURCE_*` bits.
+    pub sources: u32
+}
+
+/// Returns `true` when `(ench_hash, sources)` satisfies `WorldWrite.enchantment_deny` bounds.
+@budget(max_heap_allocs: 0)
+pub fn enchantment_deny_args_ok(ench_hash: u64, sources: u32) -> bool {
+    ench_hash != 0u64 && sources != 0u32 && (sources & (0xFFFF_FFFFu32 ^ ENCHANT_SOURCE_VALID_MASK)) == 0u32
+}
+
+/// Encodes a 16-byte little-endian `WorldWrite.enchantment_deny` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_enchantment_deny_req(mut out: [u8], ench_hash: u64, sources: u32, deny: bool) -> bool {
+    if out.len() < ENCHANT_DENY_REQ_WIRE_BYTES || !enchantment_deny_args_ok(ench_hash, sources) {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, ench_hash)
+    wire.put_u32_le(mut out, 8u64, sources)
+    out[12u64] = if deny { 1u8 } else { 0u8 }
+    out[13u64] = 0u8
+    out[14u64] = 0u8
+    out[15u64] = 0u8
+    true
+}
+
+/// Decodes and validates an exact 16-byte `WorldWrite.enchantment_deny` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_enchantment_deny_req(buf: [u8]) -> Option<(u64, u32, bool)> {
+    if buf.len() != ENCHANT_DENY_REQ_WIRE_BYTES { return .None }
+    if buf[12u64] > 1u8 || buf[13u64] != 0u8 || buf[14u64] != 0u8 || buf[15u64] != 0u8 { return .None }
+    let ench_hash: u64 = wire.get_u64_le(buf, 0u64)
+    let sources: u32 = wire.get_u32_le(buf, 8u64)
+    if !enchantment_deny_args_ok(ench_hash, sources) { return .None }
+    .Some((ench_hash, sources, buf[12u64] == 1u8))
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.enchantment_deny` scoped to `slot`.
+pub fn sim_enchantment_deny_locked(
+    mut st: SimBuilderOpsState,
+    slot: u32,
+    ench_hash: u64,
+    sources: u32,
+    deny: bool,
+) -> bool {
+    if slot >= 1024u32 || !enchantment_deny_args_ok(ench_hash, sources) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.enchant_denies.len() {
+        let r: SimEnchantDeny = st.enchant_denies[i]
+        if r.owner_slot == slot && r.ench_hash == ench_hash {
+            let next: u32 = if deny { r.sources | sources } else { r.sources & (0xFFFF_FFFFu32 ^ sources) }
+            if next == 0u32 {
+                let _rm: SimEnchantDeny = st.enchant_denies.swap_remove(i) ?? r
+            } else {
+                st.enchant_denies[i] = SimEnchantDeny { owner_slot: slot, ench_hash, sources: next }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if !deny { return true }
+    if st.enchant_denies.len() >= ENCHANT_DENY_MAX_RULES {
+        return false
+    }
+    st.enchant_denies.push(SimEnchantDeny { owner_slot: slot, ench_hash, sources })
+    true
+}
+
+/// Locked `SimHost` check for whether any active mod slot denies `ench_hash` for any bit in `source_mask`.
+@budget(max_heap_allocs: 0)
+pub fn sim_enchantment_denied_locked(st: SimBuilderOpsState, ench_hash: u64, source_mask: u32) -> bool {
+    if ench_hash == 0u64 || source_mask == 0u32 { return false }
+    let i: u64 = 0u64
+    while i < st.enchant_denies.len() {
+        let r: SimEnchantDeny = st.enchant_denies[i]
+        if r.ench_hash == ench_hash && (r.sources & source_mask) != 0u32 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Evaluates whether any active `enchantment_deny` rule in `SimHost` denies `ench_hash` for any bit in `source_mask`.
+pub fn sim_enchantment_denied(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ench_hash: u64,
+    source_mask: u32,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_enchantment_denied_locked(st.builder_ops, ench_hash, source_mask)
     })
 }

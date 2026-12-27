@@ -8457,6 +8457,15 @@ pub shareable service WorldWrite {
     /// disconnect, server stop, uninstall) as `enchantment_allow_pair`. Server-only
     /// (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn enchantment_deny_pair(ench_a: u64, ench_b: u64, deny: bool) -> bool
+    /// Sets (`true`) or clears (`false`) this mod slot's rule keeping `ench_hash` (`xxh64("ns:path", 0)`,
+    /// non-zero) out of the given `sources` bitmask (`ENCHANT_SOURCE_TABLE = 1 << 0`; rejects `0` or
+    /// bits outside `ENCHANT_SOURCE_VALID_MASK`). OR-combined across active mod slots and capped at
+    /// `ENCHANT_DENY_MAX_RULES` (`4096`). For `ENCHANT_SOURCE_TABLE`, filters the candidate stream
+    /// inside `EnchantmentMenu.getEnchantmentList` before the roll (including `minecraft:book`) so
+    /// offers, clues, and results agree without affecting loot or mob-equipment rolls. Cleared on
+    /// slot clear/disable/unload, pack swap, server stop, and uninstall. Server-only
+    /// (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn enchantment_deny(ench_hash: u64, sources: u32, deny: bool) -> bool
     /// Replaces this mod slot's server-side recipe removal filter (`[]` clears it).
     ///
     /// Each entry in `patterns` must be either an exact lowercase `ns:path` recipe ID (for example

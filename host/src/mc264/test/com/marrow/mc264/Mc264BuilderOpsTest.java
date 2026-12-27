@@ -1653,6 +1653,46 @@ public final class Mc264BuilderOpsTest {
             checkEq(HostCallCodec.HC_ERR_BAD_ARG,
                 Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR, preq, 23, out, 1),
                 "i1778: deny pair short req");
+            // #1783: enchantment_deny wire validation, OR semantics, slot clear, and reset.
+            byte[] dreq = new byte[20];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY, dreq, 19, out, 1),
+                "i1783: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY, dreq, 20, out, 0),
+                "i1783: small out");
+            HostCallCodec.putLe32(dreq, 0, 1);
+            HostCallCodec.putLe64(dreq, 4, 0xABCDL);
+            HostCallCodec.putLe32(dreq, 12, 0);
+            dreq[16] = 1;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY, dreq, 20, out, 1),
+                "i1783: sources=0 rejected");
+            HostCallCodec.putLe32(dreq, 12, 2);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY, dreq, 20, out, 1),
+                "i1783: unknown source bit rejected");
+            HostCallCodec.putLe32(dreq, 12, com.marrow.hostcore.ServerPolicyCodec.ENCHANT_SOURCE_TABLE);
+            dreq[17] = 1;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY, dreq, 20, out, 1),
+                "i1783: nonzero pad rejected");
+            dreq[17] = 0;
+            out[0] = 9;
+            checkEq(1,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY, dreq, 20, out, 1),
+                "i1783: null adapter ok=0");
+            checkEq(0, out[0], "i1783: null adapter out=0");
+            check(!Mc264EnchantRules.hasAnyTableDenyRules(), "i1783: idle false");
+            check(Mc264EnchantRules.setSourceDenyServer(1, 0xABCDL, com.marrow.hostcore.ServerPolicyCodec.ENCHANT_SOURCE_TABLE, true), "i1783: slot1 deny");
+            check(Mc264EnchantRules.setSourceDenyServer(2, 0xABCDL, com.marrow.hostcore.ServerPolicyCodec.ENCHANT_SOURCE_TABLE, true), "i1783: slot2 deny");
+            check(Mc264EnchantRules.hasAnyTableDenyRules(), "i1783: active true");
+            check(Mc264EnchantRules.isEnchantmentDenied(0xABCDL, com.marrow.hostcore.ServerPolicyCodec.ENCHANT_SOURCE_TABLE), "i1783: denied");
+            check(Mc264EnchantRules.setSourceDenyServer(1, 0xABCDL, com.marrow.hostcore.ServerPolicyCodec.ENCHANT_SOURCE_TABLE, false), "i1783: slot1 clear");
+            check(Mc264EnchantRules.isEnchantmentDenied(0xABCDL, com.marrow.hostcore.ServerPolicyCodec.ENCHANT_SOURCE_TABLE), "i1783: slot2 keeps deny");
+            check(Mc264EnchantRules.clearSlot(2), "i1783: clearSlot 2");
+            check(!Mc264EnchantRules.hasAnyTableDenyRules(), "i1783: idle after clearSlot");
+            check(!Mc264EnchantRules.isEnchantmentDenied(0xABCDL, com.marrow.hostcore.ServerPolicyCodec.ENCHANT_SOURCE_TABLE), "i1783: cleared");
             checkEq(HostCallCodec.HC_ERR_BAD_ARG,
                 Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, preq, 23, out, 1),
                 "i1246: pair short in");
@@ -2089,6 +2129,14 @@ public final class Mc264BuilderOpsTest {
                 Mc264EnchantRules.setTestSideOverride(2);
                 check(Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending), "i1778: allow restored on remote");
                 check(!Mc264EnchantRules.hasAnyDenyPairRules(), "i1778: no deny after clear");
+                // #1783: selectTableEnchantments filters denied enchantment for minecraft:book before the roll.
+                net.minecraft.world.item.ItemStack bookStack = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BOOK);
+                check(Mc264EnchantRules.setSourceDenyServer(4, infinityH, com.marrow.hostcore.ServerPolicyCodec.ENCHANT_SOURCE_TABLE, true), "i1783: deny infinity at table");
+                java.util.List<net.minecraft.world.item.enchantment.EnchantmentInstance> rolled =
+                    Mc264BlockEntityNbt.selectTableEnchantments(net.minecraft.util.RandomSource.create(1783L), bookStack, 30,
+                        java.util.stream.Stream.of(hInfinity));
+                check(rolled.isEmpty(), "i1783: book table roll excludes denied infinity");
+                check(Mc264EnchantRules.clearSlot(4), "i1783: clearSlot 4");
 
                 // When launched with patched Enchantment.class prepended, verify live hooked methods too.
                 if (Boolean.getBoolean("marrow.test.patchedEnchantment")) {

@@ -54,6 +54,7 @@ public final class Mc264EnchantRules {
         }
     }
     private record SlotPairKey(int slot, long lo, long hi) {}
+    private record SlotEnchKey(int slot, long enchHash) {}
 
     private static final class ModeCounts {
         int supported;
@@ -92,6 +93,9 @@ public final class Mc264EnchantRules {
     private static final HashMap<PairKey, Integer> SERVER_PAIR_MERGED = new HashMap<>();
     private static final HashSet<SlotPairKey> SERVER_DENY_PAIR_BY_SLOT = new HashSet<>();
     private static final HashMap<PairKey, Integer> SERVER_DENY_PAIR_MERGED = new HashMap<>();
+    private static final HashMap<SlotEnchKey, Integer> SERVER_SOURCE_DENY_BY_SLOT = new HashMap<>();
+    private static volatile Long2IntOpenHashMap sourceDenySnap;
+    private static volatile boolean hasAnyTableDenyRules;
 
     // Bounded coalesced S2C dirty queues (guarded by LOCK).
     private static final LinkedHashSet<ItemRuleKey> DIRTY_ITEMS = new LinkedHashSet<>();
@@ -137,6 +141,11 @@ public final class Mc264EnchantRules {
         return hasAnyDenyPairRules;
     }
 
+    /** Returns {@code true} when any server-side {@code ENCHANT_SOURCE_TABLE} deny rule is active. */
+    public static boolean hasAnyTableDenyRules() {
+        return hasAnyTableDenyRules;
+    }
+
     /** Clears all server rules, remote-client rules, pending sync deltas, and cached item hashes. */
     public static void reset() {
         synchronized (LOCK) {
@@ -146,6 +155,9 @@ public final class Mc264EnchantRules {
             SERVER_PAIR_MERGED.clear();
             SERVER_DENY_PAIR_BY_SLOT.clear();
             SERVER_DENY_PAIR_MERGED.clear();
+            SERVER_SOURCE_DENY_BY_SLOT.clear();
+            sourceDenySnap = null;
+            hasAnyTableDenyRules = false;
             DIRTY_ITEMS.clear();
             DIRTY_PAIRS.clear();
             DIRTY_DENY_PAIRS.clear();
@@ -233,6 +245,90 @@ public final class Mc264EnchantRules {
      */
     static int hcEnchantmentDenyPair(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
         return hcEnchantmentPair(ad, in, inLen, out, outCap, true);
+    }
+
+    /**
+     * Handles {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_ENCHANTMENT_DENY} (20 B request -> 1 B bool).
+     * Layout: {@code mod_slot:u32@0, ench_hash:u64@4, sources:u32@12, deny:u8@16, pad[3]=0@17}.
+     */
+    static int hcEnchantmentDeny(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != com.marrow.hostcore.ServerPolicyCodec.ENCHANT_DENY_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        long enchHash = HostCallCodec.getLe64(in, 4);
+        int sources = HostCallCodec.getLe32(in, 12);
+        int denyByte = in[16] & 0xFF;
+        if (slot < 0 || slot >= MAX_MOD_SLOTS
+            || !com.marrow.hostcore.ServerPolicyCodec.isValidEnchantDenyArgs(enchHash, sources)
+            || denyByte > 1 || in[17] != 0 || in[18] != 0 || in[19] != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        MinecraftServer srv = ad != null && !ad.isServerStoppingOrStopped() ? ad.server() : null;
+        if (srv == null || !srv.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = (byte) (setSourceDenyServer(slot, enchHash, sources, denyByte == 1) ? 1 : 0);
+        return 1;
+    }
+
+    /** Sets or clears {@code sources} bits in {@code slot}'s deny rule for {@code enchHash} (OR across slots). */
+    static boolean setSourceDenyServer(int slot, long enchHash, int sources, boolean deny) {
+        if (slot < 0 || slot >= MAX_MOD_SLOTS
+            || !com.marrow.hostcore.ServerPolicyCodec.isValidEnchantDenyArgs(enchHash, sources)) {
+            return false;
+        }
+        SlotEnchKey sk = new SlotEnchKey(slot, enchHash);
+        synchronized (LOCK) {
+            Integer prevObj = SERVER_SOURCE_DENY_BY_SLOT.get(sk);
+            int prev = prevObj != null ? prevObj.intValue() : 0;
+            int next = deny ? (prev | sources) : (prev & ~sources);
+            if (next == prev) {
+                return true;
+            }
+            if (next == 0) {
+                SERVER_SOURCE_DENY_BY_SLOT.remove(sk);
+            } else {
+                if (prevObj == null
+                    && SERVER_SOURCE_DENY_BY_SLOT.size() >= com.marrow.hostcore.ServerPolicyCodec.ENCHANT_DENY_MAX_RULES) {
+                    return false;
+                }
+                SERVER_SOURCE_DENY_BY_SLOT.put(sk, Integer.valueOf(next));
+            }
+            publishSourceDenyLocked();
+            return true;
+        }
+    }
+
+    private static void publishSourceDenyLocked() {
+        if (SERVER_SOURCE_DENY_BY_SLOT.isEmpty()) {
+            sourceDenySnap = null;
+            hasAnyTableDenyRules = false;
+            return;
+        }
+        Long2IntOpenHashMap merged = new Long2IntOpenHashMap(SERVER_SOURCE_DENY_BY_SLOT.size());
+        boolean anyTable = false;
+        for (Map.Entry<SlotEnchKey, Integer> e : SERVER_SOURCE_DENY_BY_SLOT.entrySet()) {
+            long eh = e.getKey().enchHash();
+            int mask = merged.get(eh) | e.getValue().intValue();
+            merged.put(eh, mask);
+            if ((mask & com.marrow.hostcore.ServerPolicyCodec.ENCHANT_SOURCE_TABLE) != 0) {
+                anyTable = true;
+            }
+        }
+        sourceDenySnap = merged;
+        hasAnyTableDenyRules = anyTable;
+    }
+
+    /** Returns {@code true} when any active mod slot denies {@code enchHash} for any bit in {@code sourceMask}. */
+    static boolean isEnchantmentDenied(long enchHash, int sourceMask) {
+        if (enchHash == 0L || sourceMask == 0) return false;
+        Long2IntOpenHashMap snap = sourceDenySnap;
+        return snap != null && (snap.get(enchHash) & sourceMask) != 0;
     }
 
     private static int hcEnchantmentPair(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap, boolean isDeny) {
@@ -458,6 +554,11 @@ public final class Mc264EnchantRules {
                         SERVER_DENY_PAIR_MERGED.put(pk, Integer.valueOf(next));
                     }
                 }
+            }
+            if (!SERVER_SOURCE_DENY_BY_SLOT.isEmpty()
+                && SERVER_SOURCE_DENY_BY_SLOT.keySet().removeIf(k -> k.slot() == slot)) {
+                anyRemoved = true;
+                publishSourceDenyLocked();
             }
             if (itemsChanged || pairsChanged || denyPairsChanged) {
                 Long2ObjectOpenHashMap<EnchTargets> byEnch = itemsChanged

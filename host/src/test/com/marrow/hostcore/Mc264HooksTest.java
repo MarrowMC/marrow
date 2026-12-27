@@ -10162,7 +10162,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 191, "expected 191 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 192, "expected 192 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL, true), "server targets EndermanTakeBlockGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL, true), "server targets EndermanLeaveBlockGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BREAK_DOOR_GOAL, true), "server targets BreakDoorGoal");
@@ -10221,13 +10221,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 319,
-            "expected 319 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 320,
+            "expected 320 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 320,
-            "expected 320 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 321,
+            "expected 321 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 321, "expected 321 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 322, "expected 322 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, true), "dedicated server skips DeathScreen");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_DEATH_SCREEN, false).size() == 2, "DeathScreen has 2 client hooks");
@@ -10401,6 +10401,9 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_WORLD_DIMENSIONS, true).size() == 1,
             "WorldDimensions has 1 common hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENCHANTMENT, true), "server targets Enchantment");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENCHANTMENT_MENU, true), "i1783: server targets EnchantmentMenu");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENCHANTMENT_MENU, true).stream().anyMatch(h -> "selectTableEnchantments".equals(h.targetName())),
+            "i1783: EnchantmentMenu.getEnchantmentList redirects selectEnchantment");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENCHANTMENT, true).size() == 7, "Enchantment has 7 common hooks");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_REDSTONE_WIRE_BLOCK, true), "server targets RedstoneWireBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_REDSTONE_WIRE_BLOCK, false), "client targets RedstoneWireBlock");
@@ -15033,6 +15036,12 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 EntityHitboxDebugRenderer.emitGizmos vetoes via shouldSuppressEntityHitboxes: " + hbInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 EntityHitboxDebugRenderer");
+                    } else if (Mc264Hooks.CLS_ENCHANTMENT_MENU.equals(internal)) {
+                        Set<String> emInv = methodInvokes(patched, "getEnchantmentList",
+                            "(Lnet/minecraft/core/HolderGetter$Provider;Lnet/minecraft/world/item/ItemStack;II)Ljava/util/List;");
+                        check(emInv.contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".selectTableEnchantments")
+                                && !emInv.contains(Mc264Hooks.CLS_ENCHANTMENT_HELPER + ".selectEnchantment"),
+                            "i1783: patched 26.4.1 EnchantmentMenu.getEnchantmentList redirects selectEnchantment: " + emInv);
                     } else if (Mc264Hooks.CLS_ENCHANTMENT.equals(internal)) {
                         check(methodInvokes(patched, "isPrimaryItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
                                 .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".shouldDenyPrimaryEnchant"),

@@ -20616,7 +20616,11 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-953.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x86D210A1F18DBE6BL, 0L, 5141, "0.3.17"),
             HostAbi.MC_26_4_1, true).ok(), "i1778: prior 953-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 299, "i1778: at least 299 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-954.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x76CF335D45BB4371L, 0L, 5141, "0.3.17"),
+            HostAbi.MC_26_4_1, true).ok(), "i1783: prior 954-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 300, "i1783: at least 300 compatible ABI v4 hashes");
+        checkEq(937, ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY, "i1783: sync op");
         checkEq(936, ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR, "i1778: sync op");
         checkEq(19, HostCallCodec.MBS1_ENCHANT_DENY_PAIRS_SET, "i1778: MBS1_ENCHANT_DENY_PAIRS_SET");
         checkEq(555, CombatEntityCodec.SYNC_OP_ENTITY_FUSE, "i1753: SYNC_OP_ENTITY_FUSE == 555");

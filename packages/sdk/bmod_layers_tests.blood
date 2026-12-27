@@ -2288,6 +2288,11 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, enchantment_allow_pair_args_ok(v.0, v.1))
             mock_finish(lm, 1u64)
         },
+        0x08F2u32 => {
+            if decode_enchantment_deny_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08D8u32 => {
             let .Some((pid, _mk)) = decode_player_hunger_rules_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, pid != 0u32)
@@ -13829,6 +13834,30 @@ test "issue_1778_bmod_enchantment_deny_pair_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
             assert !WorldWrite.enchantment_deny_pair(0x200u64, 0x100u64, true)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1783_bmod_enchantment_deny_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.enchantment_deny(0xBEEFu64, ENCHANT_SOURCE_TABLE, true)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_ENCHANTMENT_DENY)
+            assert decode_enchantment_deny_req(mock_last_req(s).view_of()) == .Some((0xBEEFu64, ENCHANT_SOURCE_TABLE, true))
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.enchantment_deny(0u64, ENCHANT_SOURCE_TABLE, true)
+            assert !WorldWrite.enchantment_deny(0xBEEFu64, 0u32, true)
+            assert !WorldWrite.enchantment_deny(0xBEEFu64, 2u32, true)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.enchantment_deny(0xBEEFu64, ENCHANT_SOURCE_TABLE, true)
         }
         assert mock_call_count(s) == before_no
     }

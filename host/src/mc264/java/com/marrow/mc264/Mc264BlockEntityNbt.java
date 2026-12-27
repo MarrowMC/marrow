@@ -760,6 +760,30 @@ public final class Mc264BlockEntityNbt {
         return Mc264EnchantRules.filterPairCompatible(orig, ha, hb);
     }
 
+    /**
+     * {@code redirectInvoke} on {@code EnchantmentHelper.selectEnchantment} inside
+     * {@code EnchantmentMenu.getEnchantmentList} (server-side {@code access.execute} only).
+     * Filters out enchantments denied for {@code ENCHANT_SOURCE_TABLE} before the roll (including
+     * {@code minecraft:book}) so offers, clues, and results agree, without affecting loot or mob
+     * equipment rolls. Single {@code volatile boolean} read when inactive.
+     */
+    public static java.util.List<net.minecraft.world.item.enchantment.EnchantmentInstance> selectTableEnchantments(
+        net.minecraft.util.RandomSource random,
+        ItemStack stack,
+        int cost,
+        java.util.stream.Stream<Holder<Enchantment>> source
+    ) {
+        if (!Mc264EnchantRules.hasAnyTableDenyRules() || source == null) {
+            return net.minecraft.world.item.enchantment.EnchantmentHelper.selectEnchantment(random, stack, cost, source);
+        }
+        java.util.stream.Stream<Holder<Enchantment>> filtered = source.filter(h -> {
+            long eh = resolveEnchantmentHolderHash(h);
+            return eh == 0L || !Mc264EnchantRules.isEnchantmentDenied(
+                eh, com.marrow.hostcore.ServerPolicyCodec.ENCHANT_SOURCE_TABLE);
+        });
+        return net.minecraft.world.item.enchantment.EnchantmentHelper.selectEnchantment(random, stack, cost, filtered);
+    }
+
     private static boolean isExtraEnchantAllowed(Enchantment ench, ItemStack stack, boolean requirePrimary) {
         if (ench == null || stack == null || stack.isEmpty()) return false;
         Item item = stack.getItem();

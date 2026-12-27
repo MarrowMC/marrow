@@ -723,6 +723,8 @@ public final class Mc264ServerPolicy {
                 Mc264PickupAnvil.syncAnvilAdjustWear(in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->
+                Mc264EnchantRules.hcEnchantmentDeny(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE ->
                 hcPlayerSetWearScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION ->
