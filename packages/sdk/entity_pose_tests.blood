@@ -55,8 +55,9 @@ test "entity_pose codec roundtrip, clamping, and validation are zero-alloc" {
     assert clamped.rot_rad == [POSE_ROT_MAX_RAD, -POSE_ROT_MAX_RAD, 0.0f32]
     assert clamped.pos_off == [POSE_POS_MAX_BLOCKS, -POSE_POS_MAX_BLOCKS, POSE_POS_MAX_BLOCKS]
 
-    // POSE_PART_ROOT (6) roundtrips and clamps identically to limb parts.
+    // POSE_PART_ROOT (6) roundtrips and clamps translation to POSE_ROOT_POS_MAX_BLOCKS (4.0, #1820).
     assert POSE_PART_ROOT == 6u32 && POSE_PART_COUNT == 7u32
+    assert POSE_POS_MAX_BLOCKS == 2.0f32 && POSE_ROOT_POS_MAX_BLOCKS == 4.0f32
     let .Some(root_rt) = ep_t_roundtrip_zero_alloc(
         eid,
         POSE_PART_ROOT,
@@ -68,7 +69,9 @@ test "entity_pose codec roundtrip, clamping, and validation are zero-alloc" {
     }
     assert root_rt.part == POSE_PART_ROOT
     assert root_rt.rot_rad == [0.0f32, POSE_ROT_MAX_RAD, -0.25f32]
-    assert root_rt.pos_off == [0.125f32, -POSE_POS_MAX_BLOCKS, 0.0f32]
+    assert root_rt.pos_off == [0.125f32, -POSE_ROOT_POS_MAX_BLOCKS, 0.0f32]
+    let .Some(root_25) = ep_t_roundtrip_zero_alloc(eid, POSE_PART_ROOT, [0.0f32, 0.0f32, 0.0f32], [0.0f32, 2.5f32, -3.5f32]) else { assert false; return }
+    assert root_25.pos_off == [0.0f32, 2.5f32, -3.5f32]
 
     let raw: [u8; 36] = [0u8; 36]
     assert encode_entity_pose_req(mut raw, eid, POSE_PART_HEAD, [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32])
@@ -158,7 +161,12 @@ test "SimHost entity_pose_offset accumulates additively, caps at 256 entities, a
     let .Some(root_off) = sim_entity_pose_offset(sh, e1, POSE_PART_ROOT) else { assert false; return }
     assert root_off.rot_rad[1u64] == POSE_ROT_MAX_RAD
     assert std.f32.abs(root_off.rot_rad[2u64] - 0.2f32) < 1.0e-6f32
-    assert root_off.pos_off[1u64] == -POSE_POS_MAX_BLOCKS
+    assert root_off.pos_off[1u64] == -2.5f32
+    provide { SimHost(sh) } {
+        assert Gpu.entity_pose_offset(e1, POSE_PART_ROOT, [0.0f32, 0.0f32, 0.0f32], [0.0f32, -2.0f32, 0.0f32])
+    }
+    let .Some(root_clamped) = sim_entity_pose_offset(sh, e1, POSE_PART_ROOT) else { assert false; return }
+    assert root_clamped.pos_off[1u64] == -POSE_ROOT_POS_MAX_BLOCKS
     assert std.f32.abs(root_off.pos_off[2u64] - 0.25f32) < 1.0e-6f32
 
     // Fill to POSE_MAX_ENTITIES (256); 257th distinct entity is rejected while existing entities still accept updates.

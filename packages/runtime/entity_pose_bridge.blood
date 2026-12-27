@@ -121,9 +121,9 @@ pub fn rt_mrhi_encode_entity_pose_entry(
     wire.put_f32_le(mut out, off + 8u64, marrow.entity_pose_clamp_rot(rot_rad[0u64]))
     wire.put_f32_le(mut out, off + 12u64, marrow.entity_pose_clamp_rot(rot_rad[1u64]))
     wire.put_f32_le(mut out, off + 16u64, marrow.entity_pose_clamp_rot(rot_rad[2u64]))
-    wire.put_f32_le(mut out, off + 20u64, marrow.entity_pose_clamp_pos(pos_off[0u64]))
-    wire.put_f32_le(mut out, off + 24u64, marrow.entity_pose_clamp_pos(pos_off[1u64]))
-    wire.put_f32_le(mut out, off + 28u64, marrow.entity_pose_clamp_pos(pos_off[2u64]))
+    wire.put_f32_le(mut out, off + 20u64, marrow.entity_pose_clamp_pos_for_part(part, pos_off[0u64]))
+    wire.put_f32_le(mut out, off + 24u64, marrow.entity_pose_clamp_pos_for_part(part, pos_off[1u64]))
+    wire.put_f32_le(mut out, off + 28u64, marrow.entity_pose_clamp_pos_for_part(part, pos_off[2u64]))
     true
 }
 

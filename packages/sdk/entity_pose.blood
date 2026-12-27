@@ -31,8 +31,11 @@ pub const POSE_PART_COUNT: u32 = 7u32
 pub const POSE_MAX_ENTITIES: u32 = 256u32
 /// Maximum absolute additive rotation per axis in radians (`2 * pi`).
 pub const POSE_ROT_MAX_RAD: f32 = 6.2831855f32
-/// Maximum absolute additive translation per axis in blocks (`2.0` blocks = `32` model pixels).
+/// Maximum absolute additive translation per axis in blocks for non-root parts (`2.0` blocks = `32` model pixels).
 pub const POSE_POS_MAX_BLOCKS: f32 = 2.0f32
+/// Maximum absolute additive translation per axis in blocks for `POSE_PART_ROOT` (`4.0` blocks = `64` model pixels),
+/// large enough to rotate small mobs about their center despite `Model.root()`'s `1.501`-block pivot height.
+pub const POSE_ROOT_POS_MAX_BLOCKS: f32 = 4.0f32
 
 /// Exact little-endian vtable request size for `OP_GPU_ENTITY_POSE_OFFSET` (`36` bytes).
 pub const ENTITY_POSE_REQ_WIRE_BYTES: u64 = 36u64
@@ -155,6 +158,23 @@ pub fn entity_pose_clamp_pos(v: f32) -> f32 {
     }
 }
 
+/// Clamps a finite translation offset in blocks for `part`:
+/// `[-POSE_ROOT_POS_MAX_BLOCKS, POSE_ROOT_POS_MAX_BLOCKS]` for `POSE_PART_ROOT`, and
+/// `[-POSE_POS_MAX_BLOCKS, POSE_POS_MAX_BLOCKS]` for all other parts. Returns `0.0` for non-finite inputs.
+@budget(max_heap_allocs: 0)
+pub fn entity_pose_clamp_pos_for_part(part: u32, v: f32) -> f32 {
+    let lim: f32 = if part == POSE_PART_ROOT { POSE_ROOT_POS_MAX_BLOCKS } else { POSE_POS_MAX_BLOCKS }
+    if !std.f32.is_finite(v) {
+        0.0f32
+    } else if v < -lim {
+        -lim
+    } else if v > lim {
+        lim
+    } else {
+        v
+    }
+}
+
 /// Encodes a 36-byte little-endian `OP_GPU_ENTITY_POSE_OFFSET` request into `out[0..36]`.
 /// Rejects short buffers, null entities, unknown parts, and non-finite floats; clamps finite values.
 @budget(max_heap_allocs: 0)
@@ -173,9 +193,9 @@ pub fn encode_entity_pose_req(
     wire.put_f32_le(mut out, 12u64, entity_pose_clamp_rot(rot_rad[0u64]))
     wire.put_f32_le(mut out, 16u64, entity_pose_clamp_rot(rot_rad[1u64]))
     wire.put_f32_le(mut out, 20u64, entity_pose_clamp_rot(rot_rad[2u64]))
-    wire.put_f32_le(mut out, 24u64, entity_pose_clamp_pos(pos_off[0u64]))
-    wire.put_f32_le(mut out, 28u64, entity_pose_clamp_pos(pos_off[1u64]))
-    wire.put_f32_le(mut out, 32u64, entity_pose_clamp_pos(pos_off[2u64]))
+    wire.put_f32_le(mut out, 24u64, entity_pose_clamp_pos_for_part(part, pos_off[0u64]))
+    wire.put_f32_le(mut out, 28u64, entity_pose_clamp_pos_for_part(part, pos_off[1u64]))
+    wire.put_f32_le(mut out, 32u64, entity_pose_clamp_pos_for_part(part, pos_off[2u64]))
     true
 }
 
@@ -210,9 +230,9 @@ pub fn decode_entity_pose_req(src: [u8]) -> Option<EntityPoseReq> {
             entity_pose_clamp_rot(rot[2u64]),
         ],
         pos_off: [
-            entity_pose_clamp_pos(pos[0u64]),
-            entity_pose_clamp_pos(pos[1u64]),
-            entity_pose_clamp_pos(pos[2u64]),
+            entity_pose_clamp_pos_for_part(part, pos[0u64]),
+            entity_pose_clamp_pos_for_part(part, pos[1u64]),
+            entity_pose_clamp_pos_for_part(part, pos[2u64]),
         ],
     })
 }
@@ -246,9 +266,9 @@ priv fn pose_entry_accum(mut e: SimEntityPoseEntry, part: u32, rot_rad: [f32; 3]
     let rx: f32 = entity_pose_clamp_rot(rot_rad[0u64])
     let ry: f32 = entity_pose_clamp_rot(rot_rad[1u64])
     let rz: f32 = entity_pose_clamp_rot(rot_rad[2u64])
-    let px: f32 = entity_pose_clamp_pos(pos_off[0u64])
-    let py: f32 = entity_pose_clamp_pos(pos_off[1u64])
-    let pz: f32 = entity_pose_clamp_pos(pos_off[2u64])
+    let px: f32 = entity_pose_clamp_pos_for_part(part, pos_off[0u64])
+    let py: f32 = entity_pose_clamp_pos_for_part(part, pos_off[1u64])
+    let pz: f32 = entity_pose_clamp_pos_for_part(part, pos_off[2u64])
     if (e.part_mask & bit) == 0u32 {
         e.vals[base] = rx
         e.vals[base + 1u64] = ry
@@ -261,9 +281,9 @@ priv fn pose_entry_accum(mut e: SimEntityPoseEntry, part: u32, rot_rad: [f32; 3]
         e.vals[base] = entity_pose_clamp_rot(e.vals[base] + rx)
         e.vals[base + 1u64] = entity_pose_clamp_rot(e.vals[base + 1u64] + ry)
         e.vals[base + 2u64] = entity_pose_clamp_rot(e.vals[base + 2u64] + rz)
-        e.vals[base + 3u64] = entity_pose_clamp_pos(e.vals[base + 3u64] + px)
-        e.vals[base + 4u64] = entity_pose_clamp_pos(e.vals[base + 4u64] + py)
-        e.vals[base + 5u64] = entity_pose_clamp_pos(e.vals[base + 5u64] + pz)
+        e.vals[base + 3u64] = entity_pose_clamp_pos_for_part(part, e.vals[base + 3u64] + px)
+        e.vals[base + 4u64] = entity_pose_clamp_pos_for_part(part, e.vals[base + 4u64] + py)
+        e.vals[base + 5u64] = entity_pose_clamp_pos_for_part(part, e.vals[base + 5u64] + pz)
     }
 }
 

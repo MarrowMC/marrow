@@ -11603,7 +11603,10 @@ public final class HostCoreRuntimeTest {
         LodBridgeCodec.EntityPoseEntry epRoot = LodBridgeCodec.decodeEntityPoseEntry(epBuf, 16);
         check(epRoot != null && epRoot.part() == LodBridgeCodec.POSE_PART_ROOT
             && epRoot.rotY() == -LodBridgeCodec.POSE_ROT_MAX_RAD
-            && epRoot.posY() == LodBridgeCodec.POSE_POS_MAX_BLOCKS, "i592: decode root clamped");
+            && epRoot.posY() == LodBridgeCodec.POSE_ROOT_POS_MAX_BLOCKS, "i1820: decode root clamped to 4.0");
+        check(LodBridgeCodec.POSE_POS_MAX_BLOCKS == 2.0f && LodBridgeCodec.POSE_ROOT_POS_MAX_BLOCKS == 4.0f, "i1820: pose pos caps");
+        check(LodBridgeCodec.clampPosePos(LodBridgeCodec.POSE_PART_ROOT, 2.5f) == 2.5f, "i1820: root keeps 2.5");
+        check(LodBridgeCodec.clampPosePos(LodBridgeCodec.POSE_PART_HEAD, 2.5f) == 2.0f, "i1820: head stays clamped to 2.0");
         checkEq(-1, LodBridgeCodec.encodeEntityPoseEntry(epBuf, 16, 42, 7, 0f, 0f, 0f, 0f, 0f, 0f), "i592: reject part 7");
         checkEq(-1, LodBridgeCodec.encodeEntityPoseEntry(epBuf, 16, 42, 0, Float.NaN, 0f, 0f, 0f, 0f, 0f), "i456: reject NaN");
 

@@ -334,7 +334,7 @@ public final class Mc264CameraOpsTest {
         // Simulate LivingEntityRenderer.submit -> onAfterSetupAnim.
         Mc264EntityPose.onAfterSetupAnim(adultBee, beePosed);
         checkNear(adultBee.root().yRot, LodBridgeCodec.POSE_ROT_MAX_RAD, 1.0e-6f, "AdultBeeModel root.yRot clamped");
-        checkNear(adultBee.root().y, -LodBridgeCodec.POSE_POS_MAX_BLOCKS * 16.0f, 1.0e-5f, "AdultBeeModel root.y clamped");
+        checkNear(adultBee.root().y, -LodBridgeCodec.POSE_ROOT_POS_MAX_BLOCKS * 16.0f, 1.0e-5f, "AdultBeeModel root.y clamped");
         checkNear(adultBee.root().z, 0.125f * 16.0f, 1.0e-5f, "AdultBeeModel root.z in model pixels");
         checkNear(beeBone.y, boneBaseY, 1.0e-6f, "AdultBeeModel bone.y local unchanged");
         checkNear(beeBone.yRot, boneBaseYRot, 1.0e-6f, "AdultBeeModel bone.yRot local unchanged");
@@ -345,12 +345,12 @@ public final class Mc264CameraOpsTest {
         beeBone.translateAndRotate(beePs);
         beeBody.translateAndRotate(beePs);
         checkNear(beePs.last().pose().m31(),
-            -LodBridgeCodec.POSE_POS_MAX_BLOCKS + (boneBaseY + bodyBaseY) / 16.0f,
+            -LodBridgeCodec.POSE_ROOT_POS_MAX_BLOCKS + (boneBaseY + bodyBaseY) / 16.0f,
             1.0e-4f, "AdultBeeModel root translation propagates to body");
         // Simulate ModelFeatureRenderer.prepareModel calling setupAnim again: must NOT double-apply.
         adultBee.setupAnim(beePosed);
         Mc264EntityPose.onAfterSetupAnim(adultBee, beePosed);
-        checkNear(adultBee.root().y, -LodBridgeCodec.POSE_POS_MAX_BLOCKS * 16.0f, 1.0e-5f, "AdultBeeModel root not double-applied");
+        checkNear(adultBee.root().y, -LodBridgeCodec.POSE_ROOT_POS_MAX_BLOCKS * 16.0f, 1.0e-5f, "AdultBeeModel root not double-applied");
         // Next unposed bee sharing the same AdultBeeModel instance must NOT leak root offset.
         TaggedBeeState beePlain = new TaggedBeeState();
         beePlain.marrow$setEntityId(32);
@@ -440,6 +440,14 @@ public final class Mc264CameraOpsTest {
             checkNear(out6[3], 0.125f, 1.0e-6f, "summed posX");
             checkNear(out6[4], -LodBridgeCodec.POSE_POS_MAX_BLOCKS, 1.0e-6f, "clamped summed posY");
             checkNear(out6[5], 0.5f, 1.0e-6f, "summed posZ");
+
+            // #1820: POSE_PART_ROOT allows up to +-4.0 blocks (single and summed); other parts stay +-2.0.
+            check(Mc264EntityPose.addOffset(7, LodBridgeCodec.POSE_PART_ROOT, 0f, 0f, 0f, 0f, 2.5f, 0f), "i1820: root +2.5");
+            check(Mc264EntityPose.readOffset(7, LodBridgeCodec.POSE_PART_ROOT, out6), "i1820: read root +2.5");
+            checkNear(out6[4], 2.5f, 1.0e-6f, "i1820: root 2.5 unclamped");
+            check(Mc264EntityPose.addOffset(7, LodBridgeCodec.POSE_PART_ROOT, 0f, 0f, 0f, 0f, 2.5f, 0f), "i1820: root +2.5 again");
+            check(Mc264EntityPose.readOffset(7, LodBridgeCodec.POSE_PART_ROOT, out6), "i1820: read root summed");
+            checkNear(out6[4], LodBridgeCodec.POSE_ROOT_POS_MAX_BLOCKS, 1.0e-6f, "i1820: root sum clamped to 4.0");
 
             // Compile-only CP model checks (no Bootstrap/commons-lang3 required).
             net.minecraft.client.model.geom.ModelPart hHat = emptyPart(java.util.Map.of());

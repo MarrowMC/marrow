@@ -207,6 +207,8 @@ public final class LodBridgeCodec {
     public static final float POSE_ROT_MAX_RAD = 6.2831855f;
     /** Maximum absolute additive translation per axis in blocks ({@code 32} model pixels). */
     public static final float POSE_POS_MAX_BLOCKS = 2.0f;
+    /** Maximum absolute additive translation per axis in blocks for {@link #POSE_PART_ROOT} ({@code 4.0} blocks = {@code 64} model pixels). */
+    public static final float POSE_ROOT_POS_MAX_BLOCKS = 4.0f;
 
     /** {@link #MRHI_RES_CAMERA_CTRL} flag: hide first-person hands and held items. */
     public static final int CAM_CTRL_FLAG_HAND_HIDDEN = 1;
@@ -1313,6 +1315,19 @@ public final class LodBridgeCodec {
         return Math.max(-POSE_POS_MAX_BLOCKS, Math.min(POSE_POS_MAX_BLOCKS, v));
     }
 
+    /**
+     * Clamps a finite pose translation offset in blocks for {@code part}:
+     * {@code [-POSE_ROOT_POS_MAX_BLOCKS, POSE_ROOT_POS_MAX_BLOCKS]} for {@link #POSE_PART_ROOT},
+     * and {@code [-POSE_POS_MAX_BLOCKS, POSE_POS_MAX_BLOCKS]} for all other parts.
+     */
+    public static float clampPosePos(int part, float v) {
+        if (!Float.isFinite(v)) {
+            return 0.0f;
+        }
+        float max = part == POSE_PART_ROOT ? POSE_ROOT_POS_MAX_BLOCKS : POSE_POS_MAX_BLOCKS;
+        return Math.max(-max, Math.min(max, v));
+    }
+
     /** Validates the 16-byte {@link #MRHI_RES_ENTITY_POSE} header against the exact packet byte length. */
     public static boolean isValidEntityPoseHeader(int subop, int flags, int count, int reserved, int totalBytes) {
         if (subop != MRHI_RES_ENTITY_POSE
@@ -1357,9 +1372,9 @@ public final class LodBridgeCodec {
         putIntLE(dst, off + 8, Float.floatToRawIntBits(clampPoseRot(rotX)));
         putIntLE(dst, off + 12, Float.floatToRawIntBits(clampPoseRot(rotY)));
         putIntLE(dst, off + 16, Float.floatToRawIntBits(clampPoseRot(rotZ)));
-        putIntLE(dst, off + 20, Float.floatToRawIntBits(clampPosePos(posX)));
-        putIntLE(dst, off + 24, Float.floatToRawIntBits(clampPosePos(posY)));
-        putIntLE(dst, off + 28, Float.floatToRawIntBits(clampPosePos(posZ)));
+        putIntLE(dst, off + 20, Float.floatToRawIntBits(clampPosePos(part, posX)));
+        putIntLE(dst, off + 24, Float.floatToRawIntBits(clampPosePos(part, posY)));
+        putIntLE(dst, off + 28, Float.floatToRawIntBits(clampPosePos(part, posZ)));
         return MRHI_RES_ENTITY_POSE_ENTRY_BYTES;
     }
 
@@ -1386,7 +1401,7 @@ public final class LodBridgeCodec {
         return new EntityPoseEntry(
             entityId, part,
             clampPoseRot(rx), clampPoseRot(ry), clampPoseRot(rz),
-            clampPosePos(px), clampPosePos(py), clampPosePos(pz)
+            clampPosePos(part, px), clampPosePos(part, py), clampPosePos(part, pz)
         );
     }
 

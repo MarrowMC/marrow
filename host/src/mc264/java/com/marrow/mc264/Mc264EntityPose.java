@@ -192,9 +192,9 @@ public final class Mc264EntityPose {
         float crx = LodBridgeCodec.clampPoseRot(rx);
         float cry = LodBridgeCodec.clampPoseRot(ry);
         float crz = LodBridgeCodec.clampPoseRot(rz);
-        float cpx = LodBridgeCodec.clampPosePos(px);
-        float cpy = LodBridgeCodec.clampPosePos(py);
-        float cpz = LodBridgeCodec.clampPosePos(pz);
+        float cpx = LodBridgeCodec.clampPosePos(part, px);
+        float cpy = LodBridgeCodec.clampPosePos(part, py);
+        float cpz = LodBridgeCodec.clampPosePos(part, pz);
         int bit = 1 << part;
         int off = slot * FLOATS_PER_ENTITY + part * FLOATS_PER_PART;
         int mask = slotPartMasks[slot];
@@ -210,9 +210,9 @@ public final class Mc264EntityPose {
             slotValues[off] = LodBridgeCodec.clampPoseRot(slotValues[off] + crx);
             slotValues[off + 1] = LodBridgeCodec.clampPoseRot(slotValues[off + 1] + cry);
             slotValues[off + 2] = LodBridgeCodec.clampPoseRot(slotValues[off + 2] + crz);
-            slotValues[off + 3] = LodBridgeCodec.clampPosePos(slotValues[off + 3] + cpx);
-            slotValues[off + 4] = LodBridgeCodec.clampPosePos(slotValues[off + 4] + cpy);
-            slotValues[off + 5] = LodBridgeCodec.clampPosePos(slotValues[off + 5] + cpz);
+            slotValues[off + 3] = LodBridgeCodec.clampPosePos(part, slotValues[off + 3] + cpx);
+            slotValues[off + 4] = LodBridgeCodec.clampPosePos(part, slotValues[off + 4] + cpy);
+            slotValues[off + 5] = LodBridgeCodec.clampPosePos(part, slotValues[off + 5] + cpz);
         }
         return true;
     }
