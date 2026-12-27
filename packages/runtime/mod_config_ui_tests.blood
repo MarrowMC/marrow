@@ -880,3 +880,278 @@ test "issue_1769_config_reload_side_isolation_deferred_server_and_remote" {
         }
     }
 }
+
+priv struct Cr1942CliBox {
+    pub n: u32
+}
+
+priv struct Cr1942SrvBox {
+    pub n: u32
+}
+
+priv struct Cr1942State {
+    pub p_in: u64
+    pub p_out: u64
+    pub err_count: u32
+    pub cli_pass_cli_ok: bool
+    pub cli_pass_srv_none: bool
+    pub cli_pass_srv_try_missing: bool
+    pub cli_pass_ww_wide_soft_ok: bool
+    pub cli_pass_missing_cap_denied: bool
+    pub cli_pass_quarantined_denied: bool
+    pub srv_pass_cli_none: bool
+    pub srv_pass_cli_try_missing: bool
+    pub srv_pass_srv_ok: bool
+    pub srv_pass_cli_val_seen: u32
+    pub srv_pass_srv_val_seen: u32
+    pub cli_pass_count: u32
+    pub srv_pass_count: u32
+}
+
+priv layer Cr1942Invoker(sh: u64): marrow.VtableInvoker needs { sys.SysC, RtC } {
+    fn call(ctx: marrow.VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out_buf: [u8]) -> i32 {
+        let (p_in, p_out): (u64, u64) = {
+            let st: Cr1942State = std.hot.box_take<Cr1942State>(sh)
+            let pair: (u64, u64) = (st.p_in, st.p_out)
+            std.hot.box_put<Cr1942State>(sh, move st)
+            pair
+        }
+        if in_bytes.len() > 0u64 {
+            sys.SysC.msys_mem_write(p_in, in_bytes)
+        }
+        let rc: i32 = mrt_svc_dispatch_inner(
+            svc_id, 0u64, ctx.mod_slot, op,
+            if in_bytes.len() > 0u64 { p_in } else { 0u64 }, in_bytes.len().to_u32(),
+            if out_buf.len() > 0u64 { p_out } else { 0u64 }, out_buf.len().to_u32(),
+        )
+        if rc > 0i32 && rc.to_u64() <= out_buf.len() {
+            sys.SysC.msys_mem_copy(p_out, mut out_buf[0u64..rc.to_u64()])
+        }
+        rc
+    }
+    fn on_error(_ctx: marrow.VtableCallCtx, _svc_id: u32, _op: u32, code: i32) {
+        if code < 0i32 && code != abi_vtable.SVC_ERR_TOO_SMALL {
+            let st: Cr1942State = std.hot.box_take<Cr1942State>(sh)
+            st.err_count += 1u32
+            std.hot.box_put<Cr1942State>(sh, move st)
+        }
+    }
+}
+
+priv layer Cr1942MockDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { 0i32 }
+    fn call(slot: u32, _op: u64, _a0: u64, a1: u64, mut _trap: [u8]) -> i64 {
+        if a1 != wire.HOOK_CONFIG_RELOAD || slot != BUILTIN_MOD_COUNT {
+            return 0i64
+        }
+        let bh: u64 = bridge_handle()
+        let is_srv: bool = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook
+        }
+        let ctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 1u64
+            host_ctx: 0u64
+            mod_slot: slot
+            granted_caps: abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_WRITE
+        }
+        let cli_try_missing: bool = false
+        let srv_try_missing: bool = false
+        let cli_claimed: bool = false
+        let srv_claimed: bool = false
+        let cli_val: u32 = 0u32
+        let srv_val: u32 = 0u32
+        provide { Cr1942Invoker(sh), marrow.BmodCoreLayer(ctx) } {
+            match marrow.state_try_claim_client<Cr1942CliBox>() {
+                .Missing => { cli_try_missing = true },
+                .Ready { lease } => { marrow.state_release<Cr1942CliBox>(move lease) },
+                .Busy => {},
+            }
+            match marrow.state_try_claim_server<Cr1942SrvBox>() {
+                .Missing => { srv_try_missing = true },
+                .Ready { lease } => { marrow.state_release<Cr1942SrvBox>(move lease) },
+                .Busy => {},
+            }
+            if marrow.state_claim_client<Cr1942CliBox>(|| Cr1942CliBox { n: 10u32 }) is .Some(cl) {
+                cl.value.n += 1u32
+                cli_val = cl.value.n
+                cli_claimed = true
+                marrow.state_release<Cr1942CliBox>(move cl)
+            }
+            if marrow.state_claim_server<Cr1942SrvBox>(|| Cr1942SrvBox { n: 20u32 }) is .Some(sv) {
+                sv.value.n += 1u32
+                srv_val = sv.value.n
+                srv_claimed = true
+                marrow.state_release<Cr1942SrvBox>(move sv)
+            }
+        }
+        let st: Cr1942State = std.hot.box_take<Cr1942State>(sh)
+        if !is_srv {
+            st.cli_pass_count += 1u32
+            st.cli_pass_cli_ok = cli_claimed && cli_val == 11u32
+            st.cli_pass_srv_none = !srv_claimed
+            st.cli_pass_srv_try_missing = srv_try_missing
+            // Audit out_cap > 1 opposite-side WorldWrite soft-deny (17-byte transfer response).
+            let req32: [u8; 32] = [0u8; 32]
+            sys.SysC.msys_mem_write(st.p_in, req32)
+            let sentinel: [u8; 1] = [0xAAu8]
+            sys.SysC.msys_mem_write(st.p_out, sentinel)
+            let wrc: i32 = svc_dispatch_with_handles(
+                abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+                0u64, slot, marrow.OP_WW_PLAYER_INVENTORY_TRANSFER, st.p_in, 32u32, st.p_out, 17u32, 0u64, bh,
+            )
+            let ob: [u8; 1] = [0xFFu8]
+            sys.SysC.msys_mem_copy(st.p_out, mut ob)
+            st.cli_pass_ww_wide_soft_ok = wrc == 1i32 && ob[0u64] == 0u8
+            // Missing capability and quarantined slot MUST still strictly return SVC_ERR_DENIED.
+            let mrc: i32 = svc_dispatch_with_handles(
+                abi_vtable.SVC_WORLD_WRITE, 0u64, BMOD_SLOT_FLAG_ACTIVE,
+                0u64, slot + 1u32, marrow.OP_WW_PLAYER_INVENTORY_TRANSFER, st.p_in, 32u32, st.p_out, 17u32, 0u64, bh,
+            )
+            let qrc: i32 = svc_dispatch_with_handles(
+                abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_QUARANTINED,
+                0u64, slot + 1u32, marrow.OP_CORE_STATE_HANDLE_GET_DOMAIN, st.p_in, 4u32, st.p_out, 8u32, 0u64, bh,
+            )
+            st.cli_pass_missing_cap_denied = mrc == abi_vtable.SVC_ERR_DENIED
+            st.cli_pass_quarantined_denied = qrc == abi_vtable.SVC_ERR_DENIED
+        } else {
+            st.srv_pass_count += 1u32
+            st.srv_pass_cli_none = !cli_claimed
+            st.srv_pass_cli_try_missing = cli_try_missing
+            st.srv_pass_srv_ok = srv_claimed
+            st.srv_pass_cli_val_seen = cli_val
+            st.srv_pass_srv_val_seen = srv_val
+        }
+        std.hot.box_put<Cr1942State>(sh, move st)
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "issue_1942_config_reload_state_domain_and_soft_deny" {
+    provide { std.sys.Host, sys.SysC, RtC, TltSyncSpySym } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let p_in: u64 = RtC.mrt_alloc_zero(64u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(64u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+
+        let sh: u64 = std.hot.box_new<Cr1942State>(Cr1942State {
+            p_in, p_out, err_count: 0u32,
+            cli_pass_cli_ok: false, cli_pass_srv_none: false, cli_pass_srv_try_missing: false,
+            cli_pass_ww_wide_soft_ok: false, cli_pass_missing_cap_denied: false, cli_pass_quarantined_denied: false,
+            srv_pass_cli_none: false, srv_pass_cli_try_missing: false, srv_pass_srv_ok: false,
+            srv_pass_cli_val_seen: 0u32, srv_pass_srv_val_seen: 0u32,
+            cli_pass_count: 0u32, srv_pass_count: 0u32,
+        })
+        defer { let _ = std.hot.box_take<Cr1942State>(sh) }
+
+        rt_shutdown()
+        defer rt_shutdown()
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        assert rt_init(f_addr, 0u64) == 0i32
+
+        let slot: u32 = BUILTIN_MOD_COUNT
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        {
+            let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            uit_mount_named_mod(mut c_sl[0u64], mut b_sl[0u64], slot, "both_cfg", wire.HOOK_CONFIG_RELOAD)
+            let rec: manifest.CatalogRecord = manifest.catalog_record_minimal("both_cfg", "both_cfg", "0.1.0")
+            rec.side = manifest.Side.Both
+            b_sl[0u64].screen_meta.mcat.records.push(move rec)
+            c_sl[0u64].loader.active_hooks_mask = wire.HOOK_CONFIG_RELOAD
+            c_sl[0u64].active_dyn_slots_valid = false
+            b_sl[0u64].world_borrowed = true
+            b_sl[0u64].is_headless_sim = false
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            rt_box_put<HostBridge>(bh, move b_bx)
+            rt_box_put<RuntimeCore>(ch, move c_bx)
+        }
+        RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE)
+
+        provide { Cr1942MockDyn(sh) } {
+            // 1. Client pass: state_claim_client succeeds, state_claim_server returns .None (even when exclusive).
+            {
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                rt_dispatch_config_reload_with(mut c_sl[0u64])
+                assert c_sl[0u64].pending_server_cfg_reload
+                assert c_sl[0u64].last_error.len() == 0u64
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            // 2. Deferred server pass on HOOK_SERVER_TICK: state_claim_client returns .None, state_claim_server succeeds.
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_SERVER_TICK)
+            {
+                let st: Cr1942State = std.hot.box_take<Cr1942State>(sh)
+                assert st.err_count == 0u32
+                assert st.cli_pass_count == 1u32
+                assert st.cli_pass_cli_ok
+                assert st.cli_pass_srv_none
+                assert st.cli_pass_srv_try_missing
+                assert st.cli_pass_ww_wide_soft_ok
+                assert st.cli_pass_missing_cap_denied
+                assert st.cli_pass_quarantined_denied
+                assert st.srv_pass_count == 1u32
+                assert st.srv_pass_cli_none
+                assert st.srv_pass_cli_try_missing
+                assert st.srv_pass_srv_ok && st.srv_pass_srv_val_seen == 21u32
+                std.hot.box_put<Cr1942State>(sh, move st)
+            }
+            // Zero QUERY_LAST_ERROR, zero svc_errors on the .Both mod slot, and both domain handles remain intact.
+            assert test_str_query(wire.QUERY_LAST_ERROR, 0u64) == ""
+            {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                assert b_sl[0u64].svc_errors[slot.to_u64()].code == 0i32
+                assert rt_state_handle_get_domain(b_sl[0u64], slot, marrow.STATE_DOMAIN_CLIENT) != 0u64
+                assert rt_state_handle_get_domain(b_sl[0u64], slot, marrow.STATE_DOMAIN_SERVER) != 0u64
+                assert !b_sl[0u64].in_cfg_reload
+                rt_box_put<HostBridge>(bh, move b_bx)
+            }
+            // 3. Dedicated server pass: state_claim_client still returns .None cleanly, state_claim_server increments to 22.
+            {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                b_sl[0u64].host_flags = b_sl[0u64].host_flags | wire.HOST_FLAG_SERVER
+                rt_box_put<HostBridge>(bh, move b_bx)
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                c_sl[0u64].host_flags = c_sl[0u64].host_flags | wire.HOST_FLAG_SERVER
+                rt_dispatch_config_reload_with(mut c_sl[0u64])
+                assert c_sl[0u64].last_error.len() == 0u64
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            {
+                let st: Cr1942State = std.hot.box_take<Cr1942State>(sh)
+                assert st.err_count == 0u32
+                assert st.srv_pass_count == 2u32
+                assert st.srv_pass_cli_none
+                assert st.srv_pass_srv_ok && st.srv_pass_srv_val_seen == 22u32
+                std.hot.box_put<Cr1942State>(sh, move st)
+            }
+            assert test_str_query(wire.QUERY_LAST_ERROR, 0u64) == ""
+            // 4. Outside in_cfg_reload, wrong-side GET_DOMAIN / SET_DOMAIN still strictly returns SVC_ERR_DENIED.
+            let req4: [u8; 4] = [0u8; 4]
+            wire.put_u32_le(mut req4, 0u64, marrow.STATE_DOMAIN_CLIENT)
+            sys.SysC.msys_mem_write(p_in, req4)
+            let drc: i32 = mrt_svc_dispatch_inner(
+                abi_vtable.SVC_CORE, 0u64, slot, marrow.OP_CORE_STATE_HANDLE_GET_DOMAIN, p_in, 4u32, p_out, 8u32,
+            )
+            assert drc == abi_vtable.SVC_ERR_DENIED
+        }
+    }
+}

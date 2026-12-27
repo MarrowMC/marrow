@@ -541,9 +541,14 @@ priv fn rt_dispatch_core_command_suggestions_set(
     }
     let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
     let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let in_cfg_reload: bool = b_sl[0u64].in_cfg_reload
     let rc: i32 = rt_cmd_suggest_set_for(mut b_sl[0u64], mod_slot, dom_tag, command, argument, player_id, words)
     rt_box_put<HostBridge>(bh, move b_bx)
     if rc < 0i32 {
+        let is_audio: bool = dom_tag == (MRT_DOMAIN_AUDIO + 1u32).to_u64()
+        if in_cfg_reload && !is_audio {
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
         return abi_vtable.SVC_ERR_DENIED
     }
     svc_reply_bool(out_ptr, out_cap, rc > 0i32)

@@ -2547,7 +2547,9 @@ pub fn rt_state_handle_set(mut b: HostBridge, slot: u32, handle: u64) {
 /// `STATE_DOMAIN_SHARED` is always allowed on hook threads. `STATE_DOMAIN_CLIENT` is denied on
 /// server hooks and dedicated servers. `STATE_DOMAIN_SERVER` is denied on non-exclusive client
 /// and `.AudioTick` hooks. Exclusive lifecycle hooks (`on_init`, `on_shutdown`, `on_state_save`,
-/// `on_state_load`, `on_config_reload`) allow both (except `CLIENT` on dedicated servers).
+/// `on_state_load`) allow both (except `CLIENT` on dedicated servers). `on_config_reload` runs
+/// separate client and server passes (see `rt_cfg_reload_state_domain_allowed`), and the opposite
+/// domain returns `0`/`false` cleanly without `SVC_ERR_DENIED` (#1942).
 @budget(max_heap_allocs: 0)
 pub fn rt_state_domain_allowed(
     active_dom: u32,
@@ -2573,6 +2575,29 @@ pub fn rt_state_domain_allowed(
             return false
         }
         return true
+    }
+    false
+}
+
+/// Returns `true` when `req_domain` (`marrow.STATE_DOMAIN_*`) matches the active
+/// `HOOK_CONFIG_RELOAD` pass (`is_server_hook == false` for the client pass, `true` for the server
+/// pass). `STATE_DOMAIN_SHARED` is allowed on both passes; `STATE_DOMAIN_CLIENT` is allowed only on
+/// the client pass (never on dedicated servers); `STATE_DOMAIN_SERVER` is allowed only on the server
+/// pass, even when the client pass runs under an exclusive lock (#1942).
+@budget(max_heap_allocs: 0)
+pub fn rt_cfg_reload_state_domain_allowed(
+    is_server_hook: bool,
+    host_flags: u32,
+    req_domain: u32,
+) -> bool {
+    if req_domain == marrow.STATE_DOMAIN_SHARED {
+        return true
+    }
+    if req_domain == marrow.STATE_DOMAIN_CLIENT {
+        return !is_server_hook && (host_flags & wire.HOST_FLAG_SERVER) == 0u32
+    }
+    if req_domain == marrow.STATE_DOMAIN_SERVER {
+        return is_server_hook
     }
     false
 }

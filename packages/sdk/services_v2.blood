@@ -1043,7 +1043,9 @@ pub shareable service Core {
     /// `STATE_DOMAIN_CLIENT` is denied on server hooks and dedicated servers;
     /// `STATE_DOMAIN_SERVER` is denied on client and `.AudioTick` hooks. Both are allowed
     /// during exclusive lifecycle hooks (`on_init`, `on_shutdown`, `on_state_save`,
-    /// `on_state_load`, `on_config_reload`). Returns `0` when unset, invalid, or denied.
+    /// `on_state_load`). During `on_config_reload`, the client pass allows `SHARED` and `CLIENT`
+    /// and the server pass allows `SHARED` and `SERVER`; requesting the opposite domain returns
+    /// `0` cleanly without trapping. Returns `0` when unset, invalid, or denied.
     fn state_handle_get_domain(domain: u32) -> u64
     /// Stores `handle` in this mod slot's in-memory state handle slot for `domain`
     /// (`STATE_DOMAIN_SHARED`, `STATE_DOMAIN_CLIENT`, or `STATE_DOMAIN_SERVER`), following

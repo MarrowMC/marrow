@@ -5865,13 +5865,19 @@ priv fn svc_dispatch_core_state_domain(
         }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-        let allowed: bool = rt_state_domain_allowed(
-            active_dom,
-            is_excl,
-            b_sl[0u64].is_server_hook,
-            b_sl[0u64].host_flags,
-            req_dom,
-        )
+        let in_cfg_reload: bool = b_sl[0u64].in_cfg_reload
+        let is_srv: bool = b_sl[0u64].is_server_hook
+        let allowed: bool = if in_cfg_reload {
+            rt_cfg_reload_state_domain_allowed(is_srv, b_sl[0u64].host_flags, req_dom)
+        } else {
+            rt_state_domain_allowed(
+                active_dom,
+                is_excl,
+                is_srv,
+                b_sl[0u64].host_flags,
+                req_dom,
+            )
+        }
         let handle: u64 = if allowed {
             rt_state_handle_get_domain(b_sl[0u64], mod_slot, req_dom)
         } else {
@@ -5879,6 +5885,11 @@ priv fn svc_dispatch_core_state_domain(
         }
         rt_box_put<HostBridge>(bh, move b_bx)
         if !allowed {
+            if in_cfg_reload {
+                // Opposite-side `on_config_reload` pass: reply `0` so `state_try_claim_*` returns
+                // `.Missing` and `state_claim_*` returns `.None` without trapping (#1942).
+                return svc_reply_u64(out_ptr, out_cap, 0u64)
+            }
             return abi_vtable.SVC_ERR_DENIED
         }
         return svc_reply_u64(out_ptr, out_cap, handle)
@@ -5896,13 +5907,19 @@ priv fn svc_dispatch_core_state_domain(
         }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-        let allowed: bool = rt_state_domain_allowed(
-            active_dom,
-            is_excl,
-            b_sl[0u64].is_server_hook,
-            b_sl[0u64].host_flags,
-            req_dom,
-        )
+        let in_cfg_reload: bool = b_sl[0u64].in_cfg_reload
+        let is_srv: bool = b_sl[0u64].is_server_hook
+        let allowed: bool = if in_cfg_reload {
+            rt_cfg_reload_state_domain_allowed(is_srv, b_sl[0u64].host_flags, req_dom)
+        } else {
+            rt_state_domain_allowed(
+                active_dom,
+                is_excl,
+                is_srv,
+                b_sl[0u64].host_flags,
+                req_dom,
+            )
+        }
         let stored: bool = if allowed && out_cap >= 1u32 {
             rt_state_handle_set_domain(mut b_sl[0u64], mod_slot, req_dom, handle)
         } else {
@@ -5910,6 +5927,11 @@ priv fn svc_dispatch_core_state_domain(
         }
         rt_box_put<HostBridge>(bh, move b_bx)
         if !allowed {
+            if in_cfg_reload {
+                // Opposite-side `on_config_reload` pass: reply `false` so `state_init_domain`
+                // reclaims its temporary box and `state_claim_*` returns `.None` (#1942).
+                return svc_reply_bool(out_ptr, out_cap, false)
+            }
             return abi_vtable.SVC_ERR_DENIED
         }
         return svc_reply_bool(out_ptr, out_cap, stored)
@@ -12400,8 +12422,14 @@ priv fn svc_dispatch_with_handles_aux(
 /// During a `HOOK_CONFIG_RELOAD` pass, a `.Both` mod may call a server-only `WorldWrite` op on
 /// the client pass (before its deferred server-tick pass runs) or a client-only UI/GPU/input/audio
 /// op on the server pass. When the slot is active, non-quarantined, and actually holds the service
-/// capability, turn `SVC_ERR_DENIED` on void/bool ops (`out_cap <= 1`) into a clean `false`/no-op
-/// instead of trapping `VtableInvoker.on_error` and poisoning `QUERY_LAST_ERROR` (#1769).
+/// capability, turn `SVC_ERR_DENIED` into a clean no-op instead of trapping `VtableInvoker.on_error`
+/// and poisoning `QUERY_LAST_ERROR` (#1769, #1942).
+///
+/// For `out_cap == 0`, returns `0`. For `out_cap >= 1`, writes a single `0u8` byte and returns `1`
+/// (not `0`, because `bmod_call_fixed` maps `rc == 0` to `out_buf.len()`): `bool` decodes as
+/// `false`, tagged `Option<T>` decodes as `.None`, and multi-byte decoders (`u32`/`i32`/`u64`/`i64`,
+/// `read_i64`, batch counts, and `opt_str`) see a short 1-byte slice and return their own fallback
+/// sentinel (for example `0`, `-1`, or `.None`).
 @budget(max_heap_allocs: 0)
 priv fn rt_cfg_reload_soft_deny(
     bh: u64,
@@ -12411,7 +12439,7 @@ priv fn rt_cfg_reload_soft_deny(
     out_ptr: u64,
     out_cap: u32,
 ) -> Option<i32> needs { sys.SysC } {
-    if bh == 0u64 || out_cap > 1u32 {
+    if bh == 0u64 {
         return .None
     }
     if (slot_flags & (BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_QUARANTINED)) != BMOD_SLOT_FLAG_ACTIVE {
@@ -12441,7 +12469,7 @@ priv fn rt_cfg_reload_soft_deny(
     if !wrong_side {
         return .None
     }
-    if out_cap == 1u32 {
+    if out_cap >= 1u32 {
         if out_ptr == 0u64 {
             return .None
         }

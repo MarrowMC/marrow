@@ -270,6 +270,7 @@ pub fn state_try_claim_client<T: std.Storable>() -> StateClaim<T> needs { Core }
 }
 
 /// Claims (or lazily initializes) the calling mod's `STATE_DOMAIN_CLIENT` state box.
+/// Returns `.None` cleanly without trapping during the server pass of `on_config_reload`.
 /// Release with `state_release`.
 pub fn state_claim_client<T: std.Storable>(init: () -> T) -> Option<StateLease<T>> needs { Core } {
     state_claim_domain<T>(STATE_DOMAIN_CLIENT, init)
@@ -286,6 +287,7 @@ pub fn state_try_claim_server<T: std.Storable>() -> StateClaim<T> needs { Core }
 }
 
 /// Claims (or lazily initializes) the calling mod's `STATE_DOMAIN_SERVER` state box.
+/// Returns `.None` cleanly without trapping during the client pass of `on_config_reload`.
 /// Release with `state_release`.
 pub fn state_claim_server<T: std.Storable>(init: () -> T) -> Option<StateLease<T>> needs { Core } {
     state_claim_domain<T>(STATE_DOMAIN_SERVER, init)
