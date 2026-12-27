@@ -111,7 +111,8 @@ test "crop_query_sim_host_and_snbt_mcp1_merge" {
         assert snbt_id != 0u32 && snbt_id != META_ID_INVALID
         let merged_empty: u32 = WorldWrite.component_merge(snbt_id, emp)
         assert merged_empty != META_ID_INVALID && merged_empty != 0u32
-        let rbuf: [u8; 32] = [0u8; 32]
-        assert WorldRead.component_read(snbt_id, 0u64, mut rbuf) == 12i64
+        let rbuf: [u8; 128] = [0u8; 128]
+        let rn: i64 = WorldRead.component_read(snbt_id, 0u64, mut rbuf)
+        assert rn > 12i64 && wire.get_u32_le(rbuf, 8u64) == 1u32 && sim_mcp1_payloads_valid(rbuf[0u64..rn.to_u64()])
     }
 }

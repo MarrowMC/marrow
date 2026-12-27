@@ -171,7 +171,7 @@ priv fn rtw_item_components_snbt(b: HostBridge, item_hash: u64, meta_id: u32, in
         let rc: i32 = rt_host_sync_call_read(b, HC_ITEM_COMPONENTS_SNBT, req, mut resp.view_of_mut())
         return wt_unpack_text_reply(resp.view_of(), rc, mut out)
     }
-    let .Some(s) = marrow.sim_item_components_snbt_locked(b.sim.world_telemetry, item_hash, meta_id, include_defaults) else {
+    let .Some(s) = marrow.sim_item_components_snbt_state_locked(b.sim, item_hash, meta_id, include_defaults) else {
         return marrow.TELEMETRY_ERR_UNAVAILABLE
     }
     let raw: Vec<u8> = std.bytes.of_str(s)

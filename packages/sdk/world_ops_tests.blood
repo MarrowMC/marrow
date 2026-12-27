@@ -364,10 +364,11 @@ test "component_intern_snbt preserves base MCP1 entries and matches live parity"
         assert WorldRead.component_read(0x7000_0001u32, h_tag, mut buf) == 3i64
         assert buf[0u64] == 0xAAu8 && buf[2u64] == 0xCCu8
 
-        // Full MCP1 blob remains canonical and identical to m1 when SNBT touches a disjoint key.
+        // Full MCP1 blob remains canonical and now retains the written SNBT entry alongside m1 (#1569).
         let full_n: i64 = WorldRead.component_read(m2, 0u64, mut buf)
-        assert full_n == p_pages3.len().to_i64()
-        assert sim_mcp1_is_valid(buf[0u64..full_n.to_u64()], COMPONENT_MAX_PATCH_BYTES)
+        assert full_n > p_pages3.len().to_i64()
+        assert wire.get_u32_le(buf, 8u64) == 2u32
+        assert sim_mcp1_payloads_valid(buf[0u64..full_n.to_u64()])
 
         // Deduplication and canonical key-order / implicit minecraft: normalization.
         let m2_dup: u32 = WorldWrite.component_intern_snbt(
@@ -426,7 +427,8 @@ test "component_intern_snbt preserves base MCP1 entries and matches live parity"
         let cd1: u32 = WorldWrite.component_intern_snbt(0u32, SNBT_ITEM_CUSTOM_DATA, "{a:1}")
         let cd1_cmp: u32 = WorldWrite.component_intern_snbt(0u32, SNBT_ITEM_COMPONENTS, "{\"minecraft:custom_data\":{a:1}}")
         assert cd1 != META_ID_EMPTY && cd1 != META_ID_INVALID && cd1 == cd1_cmp
-        assert WorldRead.component_read(cd1, 0u64, mut buf) == 12i64
+        let cd1_n: i64 = WorldRead.component_read(cd1, 0u64, mut buf)
+        assert cd1_n > 12i64 && wire.get_u32_le(buf, 8u64) == 1u32 && sim_mcp1_payloads_valid(buf[0u64..cd1_n.to_u64()])
         let cd2: u32 = WorldWrite.component_intern_snbt(cd1, SNBT_ITEM_CUSTOM_DATA, "{b:2}")
         let cd2_fresh: u32 = WorldWrite.component_intern_snbt(0u32, SNBT_ITEM_CUSTOM_DATA, "{b:2}")
         assert cd2 == cd2_fresh && cd2 != cd1
@@ -447,10 +449,11 @@ test "component_intern_snbt preserves base MCP1 entries and matches live parity"
             "{\"minecraft:custom_name\":\"New\"}",
         )
         assert ov_name == ov_name_fresh
-        assert WorldRead.component_read(ov_name, h_name, mut buf) == COMPONENT_READ_ERR_NOT_FOUND
+        assert WorldRead.component_read(ov_name, h_name, mut buf) == 3i64 && std.bytes.eq(buf[0u64..3u64], "New")
         assert WorldRead.component_read(ov_name, h_pages, mut buf) == 2i64 && buf[0u64] == 3u8
         let ov_cd: u32 = WorldWrite.component_intern_snbt(with_name_cd, SNBT_ITEM_CUSTOM_DATA, "{tier:5}")
-        assert WorldRead.component_read(ov_cd, h_cd, mut buf) == COMPONENT_READ_ERR_NOT_FOUND
+        let ov_cd_n: i64 = WorldRead.component_read(ov_cd, h_cd, mut buf)
+        assert ov_cd_n > 0i64
         assert WorldRead.component_read(ov_cd, h_name, mut buf) == 3i64
         assert WorldRead.component_read(ov_cd, h_pages, mut buf) == 2i64
 
@@ -583,7 +586,7 @@ test "component_intern_snbt preserves base MCP1 entries and matches live parity"
         let ovr_id: u32 = WorldWrite.component_intern_snbt(88u32, SNBT_ITEM_COMPONENTS, "{\"minecraft:custom_name\":\"Replaced\"}")
         assert ovr_id != META_ID_INVALID
         assert WorldRead.component_read(ovr_id, h_ovr, mut buf) == 1i64 && buf[0u64] == 1u8
-        assert WorldRead.component_read(ovr_id, h_name, mut buf) == COMPONENT_READ_ERR_NOT_FOUND
+        assert WorldRead.component_read(ovr_id, h_name, mut buf) == 8i64 && std.bytes.eq(buf[0u64..8u64], "Replaced")
 
         // Client intern preserves base MCP1 and enforces CLIENT_COMPONENT_INTERN_MAX_BYTES (256 KiB).
         let cl_ok: u32 = Ui.component_intern_snbt_client(m1, SNBT_ITEM_COMPONENTS, "{\"minecraft:dyed_color\":12}")
@@ -1159,5 +1162,111 @@ test "issue_1490_component_intern_snbt_item_components_64k" {
             assert WorldWrite.component_intern_snbt(0u32, SNBT_ITEM_COMPONENTS, ed_64k_plus) == META_ID_INVALID
             assert WorldWrite.component_intern_snbt(0u32, SNBT_ITEM_CUSTOM_DATA, cd_16k_plus) == META_ID_INVALID
         }
+    }
+}
+
+test "issue_1569_sim_component_intern_snbt_preserves_values_and_roundtrips" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let sim2 = sim_new()
+    defer sim_close(move sim2)
+
+    let h_sw: u64 = std.hash.xxh64("minecraft:diamond_sword", 0u64)
+    let h_dmg: u64 = std.hash.xxh64("minecraft:damage", 0u64)
+    let exp5: Vec<u8> = Vec.new<u8>()
+    let exp9: Vec<u8> = Vec.new<u8>()
+    let exp_rich: Vec<u8> = Vec.new<u8>()
+
+    provide { SimHost(sim) } {
+        // 1. Exact #1569 repro: damage 5 vs damage 9 produce distinct, valid MCP1 exports with exact LE i32 values.
+        let m5: u32 = WorldWrite.component_intern_snbt(0u32, SNBT_ITEM_COMPONENTS, "{\"minecraft:damage\":5}")
+        let m9: u32 = WorldWrite.component_intern_snbt(0u32, SNBT_ITEM_COMPONENTS, "{\"minecraft:damage\":9}")
+        assert m5 != META_ID_EMPTY && m5 != META_ID_INVALID && m9 != META_ID_INVALID && m5 != m9
+        let b5: [u8; 512] = [0u8; 512]
+        let b9: [u8; 512] = [0u8; 512]
+        let n5: i64 = WorldRead.component_export(m5, mut b5)
+        let n9: i64 = WorldRead.component_export(m9, mut b9)
+        assert n5 > 12i64 && n9 > 12i64
+        assert sim_mcp1_payloads_valid(b5[0u64..n5.to_u64()])
+        assert sim_mcp1_payloads_valid(b9[0u64..n9.to_u64()])
+        assert !std.bytes.eq(b5[0u64..n5.to_u64()], b9[0u64..n9.to_u64()])
+        let dv: [u8; 16] = [0u8; 16]
+        assert WorldRead.component_read(m5, h_dmg, mut dv) == 4i64 && wire.get_i32_le(dv, 0u64) == 5i32
+        assert WorldRead.component_read(m9, h_dmg, mut dv) == 4i64 && wire.get_i32_le(dv, 0u64) == 9i32
+        // Overwriting replaces prior value and !key removes it.
+        let m5_to_9: u32 = WorldWrite.component_intern_snbt(m5, SNBT_ITEM_COMPONENTS, "{\"minecraft:damage\":9}")
+        assert m5_to_9 == m9
+        let m_rem: u32 = WorldWrite.component_intern_snbt(m9, SNBT_ITEM_COMPONENTS, "{\"!minecraft:damage\":{}}")
+        assert WorldRead.component_read(m_rem, h_dmg, mut dv) == COMPONENT_READ_ERR_NOT_FOUND
+        exp5 = copy_slice_to_vec(b5[0u64..n5.to_u64()])
+        exp9 = copy_slice_to_vec(b9[0u64..n9.to_u64()])
+
+        // 2. Rich patch: damage, max_damage, max_stack_size, custom_name, lore, enchantments, unbreakable, custom_data.
+        let mr0: u32 = WorldWrite.component_intern_snbt(
+            0u32,
+            SNBT_ITEM_COMPONENTS,
+            "{\"minecraft:damage\":12,\"minecraft:max_damage\":1561,\"minecraft:max_stack_size\":16,\"minecraft:custom_name\":\"Sunblade\",\"minecraft:unbreakable\":{},\"minecraft:lore\":[\"Sharp\"],\"minecraft:enchantments\":{\"minecraft:sharpness\":5}}",
+        )
+        assert mr0 != META_ID_INVALID
+        let mr: u32 = WorldWrite.component_intern_snbt(mr0, SNBT_ITEM_CUSTOM_DATA, "{owner:\"alice\",tier:3}")
+        assert mr != META_ID_INVALID
+        let br: [u8; 2048] = [0u8; 2048]
+        let nr: i64 = WorldRead.component_export(mr, mut br)
+        assert nr > 12i64 && sim_mcp1_payloads_valid(br[0u64..nr.to_u64()])
+        exp_rich = copy_slice_to_vec(br[0u64..nr.to_u64()])
+
+        // Client intern keeps values too.
+        let mc: u32 = Ui.component_intern_snbt_client(0u32, SNBT_ITEM_COMPONENTS, "{\"minecraft:damage\":7}")
+        assert mc != META_ID_INVALID
+        assert WorldRead.component_read(mc, h_dmg, mut dv) == 4i64 && wire.get_i32_le(dv, 0u64) == 7i32
+
+        // Compound custom_name extracts text in item_text_for.
+        let mcn: u32 = WorldWrite.component_intern_snbt(0u32, SNBT_ITEM_COMPONENTS, "{\"minecraft:custom_name\":{text:\"Gilded\",color:\"gold\"}}")
+        let tb: [u8; 64] = [0u8; 64]
+        assert WorldRead.item_text_for(h_sw, mcn, ITEM_TEXT_CUSTOM_NAME, 0u32, mut tb) == 6u32
+        assert std.bytes.eq(tb[0u64..6u64], "Gilded")
+    }
+
+    // 3. Round-trip into a brand-new SimHost via component_intern -> item_components_snbt, item_details_for, item_text_for.
+    provide { SimHost(sim2) } {
+        assert WorldWrite.component_intern(0x8000_0050u32, exp5.view_of())
+        assert WorldWrite.component_intern(0x8000_0051u32, exp9.view_of())
+        assert WorldWrite.component_intern(0x8000_0052u32, exp_rich.view_of())
+
+        let sbuf: [u8; 1024] = [0u8; 1024]
+        let sn5: i64 = WorldRead.item_components_snbt(h_sw, 0x8000_0050u32, false, mut sbuf)
+        assert sn5 > 0i64 && std.bytes.eq(sbuf[0u64..sn5.to_u64()], "{\"minecraft:damage\":5}")
+        let sn9: i64 = WorldRead.item_components_snbt(h_sw, 0x8000_0051u32, false, mut sbuf)
+        assert sn9 > 0i64 && std.bytes.eq(sbuf[0u64..sn9.to_u64()], "{\"minecraft:damage\":9}")
+        assert WorldRead.item_components_snbt(h_sw, 0x8000_0050u32, true, mut sbuf) == TELEMETRY_ERR_UNAVAILABLE
+
+        let snr: i64 = WorldRead.item_components_snbt(h_sw, 0x8000_0052u32, false, mut sbuf)
+        assert snr > 0i64
+        let snr_str: str = match try std.text.from_utf8_slice(sbuf[0u64..snr.to_u64()]) {
+            .Ok(v) => move v,
+            .Err(_) => "",
+        }
+        assert snr_str.contains("\"minecraft:damage\":12")
+        assert snr_str.contains("\"minecraft:max_stack_size\":16")
+        assert snr_str.contains("\"minecraft:custom_name\":\"Sunblade\"")
+        assert snr_str.contains("\"minecraft:custom_data\":{owner:\"alice\",tier:3}")
+        assert snr_str.contains("\"minecraft:lore\":[\"Sharp\"]")
+        assert snr_str.contains("\"minecraft:enchantments\":{\"minecraft:sharpness\":5}")
+
+        let .Some(det) = WorldRead.item_details_for(h_sw, 0x8000_0052u32) else { assert false; return }
+        assert det.damage == 12u32 && det.max_damage == 1561u32 && det.max_stack == 16u32
+        assert (det.flags & ITEM_FLAG_CUSTOM_NAME) != 0u32
+        assert (det.flags & ITEM_FLAG_UNBREAKABLE) != 0u32
+
+        let tb: [u8; 64] = [0u8; 64]
+        assert WorldRead.item_text_for(h_sw, 0x8000_0052u32, ITEM_TEXT_CUSTOM_NAME, 0u32, mut tb) == 8u32
+        assert std.bytes.eq(tb[0u64..8u64], "Sunblade")
+        let cd_n: u32 = WorldRead.item_text_for(h_sw, 0x8000_0052u32, ITEM_TEXT_CUSTOM_DATA, 0u32, mut tb)
+        assert cd_n == 22u32 && std.bytes.eq(tb[0u64..22u64], "{owner:\"alice\",tier:3}")
+
+        // Explicit sim_set_item_components_snbt still takes precedence.
+        sim_set_item_components_snbt(sim2, h_sw, 0x8000_0050u32, false, "{\"explicit\":1}")
+        let se: i64 = WorldRead.item_components_snbt(h_sw, 0x8000_0050u32, false, mut sbuf)
+        assert se == 14i64 && std.bytes.eq(sbuf[0u64..14u64], "{\"explicit\":1}")
     }
 }
