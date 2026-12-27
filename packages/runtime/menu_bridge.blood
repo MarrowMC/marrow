@@ -592,11 +592,41 @@ pub fn rt_menu_encode_action(mut out: [u8], act: PendingMenuAction) -> bool {
     true
 }
 
+@budget(max_heap_allocs: 0)
+priv fn rt_menu_closed_inv_allowed(b: HostBridge) -> bool {
+    if b.is_server_hook
+        || (b.host_flags & wire.HOST_FLAG_SERVER) != 0u32
+        || (b.sim.host_caps_mask & abi_vtable.SVC_BIT_MENU_WRITE) == 0u64
+        || b.sim_cmd_mode != SIM_CMD_LIVE
+    {
+        return false
+    }
+    if b.menu.virt.info.is_some() {
+        return false
+    }
+    if rt_bridge_has_marrow_screen(b) && b.active_screen_id >= BUILTIN_SCREEN_MIN.to_u32() {
+        return false
+    }
+    true
+}
+
+priv fn rt_menu_has_local_player(b: HostBridge) -> bool needs { sys.SysC } {
+    if b.frame_addr == 0u64 {
+        return true
+    }
+    b.local_player_entity_id != 0u64
+        || raw_read_u64(b.frame_addr + wire.HF_LOCAL_PLAYER_ENTITY) != 0u64
+}
+
 /// Validates and enqueues a `MenuWrite.menu_click` action owned by `mod_slot`.
 ///
-/// Returns `.Err(abi_vtable.SVC_ERR_BAD_ARG)` for an invalid `kind` or for an out-of-range `slot`
-/// when `container_id` matches the open menu. Returns `.Ok(false)` cleanly when no menu is open,
-/// `container_id` does not match, or the bounded queue is full.
+/// When no vanilla or virtual container screen is open, `container_id == 0`
+/// (`MENU_INVENTORY_CONTAINER_ID`) targets the local player's `InventoryMenu`
+/// (`MENU_INVENTORY_SLOT_COUNT` slots). Returns `.Err(abi_vtable.SVC_ERR_BAD_ARG)` for an invalid
+/// `kind`, a `button` outside `-128..=127`, an out-of-range `slot` when `container_id` matches, or
+/// an unsafe `MENU_SLOT_OUTSIDE` pairing. Returns `.Ok(false)` cleanly when `container_id` does not
+/// match, on server hooks or dedicated servers, outside `SIM_CMD_LIVE`, over a built-in `0xFF00+`
+/// screen, or when the bounded queue is full.
 pub fn rt_menu_enqueue_click(
     mut b: HostBridge,
     mod_slot: u32,
@@ -605,16 +635,36 @@ pub fn rt_menu_enqueue_click(
     button: i32,
     kind: u32,
 ) -> Result<bool, i32> {
-    if !marrow.menu_click_kind_valid(kind) {
+    if !marrow.menu_click_kind_valid(kind) || !marrow.menu_click_button_valid(button) {
         return .Err(abi_vtable.SVC_ERR_BAD_ARG)
     }
-    let .Some(info) = b.menu.info else {
-        return rt_virt_menu_enqueue_click(mut b, mod_slot, container_id, slot, button, kind)
-    }
-    if info.container_id != container_id {
+    if b.is_server_hook
+        || (b.host_flags & wire.HOST_FLAG_SERVER) != 0u32
+        || (b.sim.host_caps_mask & abi_vtable.SVC_BIT_MENU_WRITE) == 0u64
+        || b.sim_cmd_mode != SIM_CMD_LIVE
+    {
         return .Ok(false)
     }
-    if !marrow.menu_slot_valid(slot, info.slot_count) {
+    let slot_count: u32 = match b.menu.info {
+        .Some(info) => {
+            if info.container_id != container_id {
+                return .Ok(false)
+            }
+            info.slot_count
+        },
+        .None => {
+            if b.menu.virt.info.is_some() || container_id != marrow.MENU_INVENTORY_CONTAINER_ID {
+                return rt_virt_menu_enqueue_click(mut b, mod_slot, container_id, slot, button, kind)
+            }
+            if !rt_menu_closed_inv_allowed(b) {
+                return .Ok(false)
+            }
+            marrow.MENU_INVENTORY_SLOT_COUNT
+        },
+    }
+    if !marrow.menu_slot_valid(slot, slot_count)
+        || (slot == marrow.MENU_SLOT_OUTSIDE && !marrow.menu_click_allows_outside_slot(kind, button))
+    {
         return .Err(abi_vtable.SVC_ERR_BAD_ARG)
     }
     if b.menu.pending.len() >= marrow.MENU_MAX_PENDING_ACTIONS {
@@ -1089,18 +1139,54 @@ pub fn rt_sync_menu_mirror_from_bridge(mut b: HostBridge) -> u32 needs { sys.Sys
 /// Flushes queued `b.menu.pending` actions in FIFO order into `CFG_MENU_ACTION_RING`
 /// (`"marrow.menu_action_ring"`).
 ///
-/// Drops all queued actions if no menu is currently open, and drops any action whose
-/// `container_id` no longer matches `b.menu.info`. Retains unsent actions in FIFO order when the
-/// ring is unbound or full. Returns the number of `MMA1` records pushed.
+/// When a vanilla container menu is open, drops any action whose `container_id` no longer matches
+/// `b.menu.info`. When no vanilla menu is open, retains and flushes only `MMA1_OP_CLICK` actions
+/// targeting `MENU_INVENTORY_CONTAINER_ID` (`0`) while screenless inventory clicks are allowed on
+/// an active local client, dropping all other queued actions. Suppresses flushing during server
+/// hooks and outside `SIM_CMD_LIVE`. Retains unsent actions in FIFO order when the ring is unbound or full. Returns
+/// the number of `MMA1` records pushed.
 pub fn rt_flush_pending_menu_actions(mut b: HostBridge) -> u64 needs { sys.SysC } {
-    if b.menu.pending.len() == 0u64 {
+    if b.menu.pending.len() == 0u64 || b.is_server_hook || b.sim_cmd_mode != SIM_CMD_LIVE {
         return 0u64
     }
     let _synced: u32 = rt_sync_menu_mirror_from_bridge(mut b)
-    let .Some(info) = b.menu.info else {
-        b.menu.pending.clear()
+    let open_info: Option<marrow.MenuInfo> = b.menu.info
+    let target_cid: i32 = marrow.MENU_INVENTORY_CONTAINER_ID
+    let open_type_hash: u64 = 0u64
+    let is_open: bool = false
+    if open_info is .Some(info) {
+        target_cid = info.container_id
+        open_type_hash = info.menu_type_hash
+        is_open = true
+    } else {
         b.menu.pending_rename_bytes.clear()
-        return 0u64
+        let frame_srv: bool = b.frame_addr != 0u64
+            && (raw_read_u32(b.frame_addr + wire.HF_HOST_FLAGS) & wire.HOST_FLAG_SERVER) != 0u32
+        if frame_srv || !rt_menu_closed_inv_allowed(b) || !rt_menu_has_local_player(b) {
+            b.menu.pending.clear()
+            return 0u64
+        }
+        let pn: u64 = b.menu.pending.len()
+        let ri: u64 = 0u64
+        let wi: u64 = 0u64
+        while ri < pn {
+            let act: PendingMenuAction = b.menu.pending[ri]
+            if act.op == MMA1_OP_CLICK && act.container_id == marrow.MENU_INVENTORY_CONTAINER_ID {
+                if wi != ri {
+                    b.menu.pending[wi] = act
+                }
+                wi += 1u64
+            }
+            ri += 1u64
+        }
+        while b.menu.pending.len() > wi {
+            let _ = try { b.menu.pending.pop()? } catch { NotFound { .. } => PendingMenuAction {
+                mod_slot: 0u32, op: 0u32, container_id: 0i32, arg0: 0i32, arg1: 0i32, arg2: 0u32,
+            } }
+        }
+        if b.menu.pending.len() == 0u64 {
+            return 0u64
+        }
     }
     let cfg_opt: Option<str> = b.config.lookup(CFG_MENU_ACTION_RING)
     rt_refresh_menu_ring_cfg(
@@ -1128,12 +1214,12 @@ pub fn rt_flush_pending_menu_actions(mut b: HostBridge) -> u64 needs { sys.SysC 
     let rec: [u8; 174] = [0u8; 174]
     while idx < n {
         let act: PendingMenuAction = b.menu.pending[idx]
-        if act.container_id != info.container_id {
+        if act.container_id != target_cid || (!is_open && act.op != MMA1_OP_CLICK) {
             idx += 1u64
             continue
         }
         let rec_len: u64 = if act.op == MMA1_OP_RENAME {
-            if !marrow.menu_type_is_anvil(info.menu_type_hash) || act.arg0 < 0i32 {
+            if !is_open || !marrow.menu_type_is_anvil(open_type_hash) || act.arg0 < 0i32 {
                 0u64
             } else {
                 let off: u64 = act.arg2.to_u64()

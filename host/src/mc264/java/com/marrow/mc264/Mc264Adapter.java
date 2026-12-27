@@ -10333,13 +10333,19 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 }
                 runtime.clearMenuActionRing();
             }
+            if (invMenu != null && mc.level != null && runtime.isMenuWriteActive()) {
+                // Ensure the return action ring is published for screenless container_id == 0 clicks.
+                runtime.menuActionRing();
+            }
             Mc264ContainerScreen.onClosedOrInactive(runtime, false, false);
             menuItemDetails.onClosedOrInactive(runtime);
             return;
         }
-        if (lastMenuInstance != null && lastMenuInstance != menu) {
+        if (lastMenuInstance != menu) {
+            // Also drops stale screenless container_id == 0 clicks when a container screen opens
+            // (for example InventoryScreen or CreativeModeInventoryScreen, which share containerId 0).
             runtime.clearMenuActionRing();
-            if (clientMenuMetaOwner != menu) {
+            if (lastMenuInstance != null && clientMenuMetaOwner != menu) {
                 releaseClientMenuSlotMeta();
             }
         }
@@ -10418,10 +10424,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     private int drainMenuActions(Minecraft mc, int maxActions) {
-        if (mc == null || !mc.isSameThread() || maxActions <= 0 || !runtime.isMenuMetaMirrorActive()) {
+        if (mc == null || !mc.isSameThread() || maxActions <= 0) {
             return 0;
         }
         if (runtime.menuActionRingAddress() == 0L) {
+            return 0;
+        }
+        if (!runtime.isMenuWriteActive()) {
+            runtime.clearMenuActionRing();
             return 0;
         }
         int limit = Math.min(maxActions, MENU_MAX_ACTIONS_PER_TICK);
@@ -10441,14 +10451,29 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 runtime.diagnostics().warn("MENU_ACTION_BAD", "Dropped malformed MMA1 record op=" + op + " len=" + n);
                 continue;
             }
-            AbstractContainerMenu menu = openClientMenu(mc);
+            AbstractContainerMenu openMenu = openClientMenu(mc);
             MultiPlayerGameMode gm = mc.gameMode;
             Player player = asPlayer(mc.player);
-            if (menu == null || gm == null || player == null) {
+            if (gm == null || player == null
+                || openMenu != lastMenuInstance
+                || (openMenu == null && lastMenuOpen)) {
                 runtime.clearMenuActionRing();
                 break;
             }
             int containerId = le32(buf, 8);
+            AbstractContainerMenu menu = openMenu;
+            boolean closedInventory = false;
+            if (menu == null) {
+                menu = Mc264ClientMenuEx.closedInventoryMenuForClick(mc, isBuiltinMarrowScreenOpen());
+                if (menu == null) {
+                    runtime.clearMenuActionRing();
+                    break;
+                }
+                if (op != MMA1_OP_CLICK || containerId != net.minecraft.world.inventory.InventoryMenu.CONTAINER_ID) {
+                    continue;
+                }
+                closedInventory = true;
+            }
             if (containerId != menu.containerId) {
                 continue;
             }
@@ -10461,13 +10486,16 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         runtime.diagnostics().warn("MENU_ACTION_BAD", "Dropped menu_click with invalid kind=" + arg2);
                         continue;
                     }
-                    if (arg0 != AbstractContainerMenu.SLOT_CLICKED_OUTSIDE
-                        && (arg0 < 0 || arg0 >= menu.slots.size())) {
+                    if (arg1 < Byte.MIN_VALUE || arg1 > Byte.MAX_VALUE) {
+                        runtime.diagnostics().warn("MENU_ACTION_BAD", "Dropped menu_click with out-of-range button=" + arg1);
+                        continue;
+                    }
+                    if (!Mc264ClientMenuEx.isValidMenuClick(arg0, menu.slots.size(), arg1, arg2, ContainerInputs.VALUES.length)) {
                         runtime.diagnostics().warn("MENU_ACTION_BAD", "Dropped menu_click with out-of-range slot=" + arg0);
                         continue;
                     }
                     ContainerInput cInput = ContainerInputs.VALUES[arg2];
-                    if (arg0 < 0 || !Mc264ContainerScreen.trySlotClicked(mc, menu, arg0, arg1, cInput)) {
+                    if (closedInventory || arg0 < 0 || !Mc264ContainerScreen.trySlotClicked(mc, menu, arg0, arg1, cInput)) {
                         gm.handleContainerInput(containerId, arg0, arg1, cInput, player);
                     }
                     executed++;

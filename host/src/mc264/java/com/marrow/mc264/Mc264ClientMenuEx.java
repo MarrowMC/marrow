@@ -27,6 +27,7 @@ import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.CreativeModeTab;
@@ -198,6 +199,93 @@ public final class Mc264ClientMenuEx implements HostQueryCodec.Handler {
         acc.marrow$setSelectedOfferIndex(offerIndex);
         acc.marrow$setHasSelectedTrade(true);
         return true;
+    }
+
+    /** {@code ContainerInput.SWAP} ordinal (kept literal so compile-only CP checks stay pure). */
+    static final int MENU_CLICK_SWAP = 2;
+    /** {@code ContainerInput.QUICK_CRAFT} ordinal (kept literal so compile-only CP checks stay pure). */
+    static final int MENU_CLICK_QUICK_CRAFT = 5;
+    /** Vanilla {@link InventoryMenu} slot count (0 result, 1..5 craft, 5..9 armor, 9..36 main, 36..45 hotbar, 45 offhand). */
+    static final int INVENTORY_MENU_SLOT_COUNT = 46;
+
+    /**
+     * Returns {@code mc.player.inventoryMenu} when a screenless {@code container_id == 0}
+     * {@code MenuWrite.menu_click} is allowed, or {@code null} otherwise.
+     */
+    static AbstractContainerMenu closedInventoryMenuForClick(Minecraft mc, boolean builtinMarrowOpen) {
+        if (mc == null || mc.gui == null || mc.player == null || mc.level == null || mc.gameMode == null) {
+            return null;
+        }
+        LocalPlayer player = mc.player;
+        AbstractContainerMenu invMenu = player.inventoryMenu;
+        Screen screen = mc.gui.screen();
+        boolean invActive = invMenu != null
+            && invMenu.containerId == InventoryMenu.CONTAINER_ID
+            && player.containerMenu == invMenu;
+        if (!canClickClosedInventory(
+            true,
+            true,
+            true,
+            mc.isPaused(),
+            player.isDeadOrDying(),
+            player.isSpectator(),
+            invActive,
+            screen != null ? screen.getClass() : null,
+            builtinMarrowOpen
+        )) {
+            return null;
+        }
+        return invMenu;
+    }
+
+    /**
+     * Pure guard for screenless {@code container_id == 0} {@code MenuWrite.menu_click} execution.
+     * Denies open {@link AbstractContainerScreen}s and protected, consent, non-hideable, or
+     * built-in {@link MarrowScreen} surfaces via {@link Mc264HudPhases#canSuppressOverlay}.
+     */
+    static boolean canClickClosedInventory(
+        boolean hasPlayer,
+        boolean hasLevel,
+        boolean hasGameMode,
+        boolean paused,
+        boolean deadOrDying,
+        boolean spectator,
+        boolean inventoryMenuActive,
+        Class<?> screenClass,
+        boolean builtinMarrowOpen
+    ) {
+        if (!hasPlayer || !hasLevel || !hasGameMode
+            || paused || deadOrDying || spectator || !inventoryMenuActive) {
+            return false;
+        }
+        if (screenClass == null) {
+            return true;
+        }
+        if (AbstractContainerScreen.class.isAssignableFrom(screenClass)) {
+            return false;
+        }
+        return Mc264HudPhases.canSuppressOverlay(screenClass, builtinMarrowOpen);
+    }
+
+    /**
+     * Returns {@code true} when an {@code MMA1_OP_CLICK} payload is safe to pass to
+     * {@link MultiPlayerGameMode#handleContainerInput} for a menu with {@code slotCount} slots.
+     * Rejects out-of-range kinds, buttons outside signed {@code byte} (which fail
+     * {@code SignedBytes.checkedCast}), out-of-range slots, and {@code SLOT_CLICKED_OUTSIDE}
+     * paired with {@code SWAP} or {@code QUICK_CRAFT} add-slot header {@code 1} (which index
+     * {@code slots.get(-999)} in vanilla {@code AbstractContainerMenu.doClick}).
+     */
+    static boolean isValidMenuClick(int slot, int slotCount, int button, int kind, int kindCount) {
+        if (kind < 0 || kind >= kindCount) {
+            return false;
+        }
+        if (button < Byte.MIN_VALUE || button > Byte.MAX_VALUE) {
+            return false;
+        }
+        if (slot == AbstractContainerMenu.SLOT_CLICKED_OUTSIDE) {
+            return kind != MENU_CLICK_SWAP && !(kind == MENU_CLICK_QUICK_CRAFT && (button & 3) == 1);
+        }
+        return slot >= 0 && slot < slotCount;
     }
 
     private static long handleSlotMetaEx(byte[] in, byte[] out) {

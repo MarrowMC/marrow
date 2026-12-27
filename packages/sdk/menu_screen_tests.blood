@@ -599,3 +599,169 @@ test "menu_screen_text_focused_flag_and_sim_host_parity" {
         assert Ui.close_local_screen()
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ms_test_closed_inv_validators_zero_alloc() -> bool {
+    MENU_INVENTORY_CONTAINER_ID == 0i32
+        && MENU_INVENTORY_SLOT_COUNT == 46u32
+        && menu_click_button_valid(-128i32)
+        && menu_click_button_valid(0i32)
+        && menu_click_button_valid(40i32)
+        && menu_click_button_valid(127i32)
+        && !menu_click_button_valid(-129i32)
+        && !menu_click_button_valid(128i32)
+        && menu_slot_valid(0i32, MENU_INVENTORY_SLOT_COUNT)
+        && menu_slot_valid(45i32, MENU_INVENTORY_SLOT_COUNT)
+        && !menu_slot_valid(46i32, MENU_INVENTORY_SLOT_COUNT)
+        && !menu_slot_valid(-1i32, MENU_INVENTORY_SLOT_COUNT)
+        && menu_slot_valid(MENU_SLOT_OUTSIDE, MENU_INVENTORY_SLOT_COUNT)
+        && menu_click_allows_outside_slot(MENU_CLICK_PICKUP, 0i32)
+        && menu_click_allows_outside_slot(MENU_CLICK_THROW, 0i32)
+        && menu_click_allows_outside_slot(MENU_CLICK_QUICK_CRAFT, 0i32)
+        && menu_click_allows_outside_slot(MENU_CLICK_QUICK_CRAFT, 2i32)
+        && !menu_click_allows_outside_slot(MENU_CLICK_SWAP, 0i32)
+        && !menu_click_allows_outside_slot(MENU_CLICK_QUICK_CRAFT, 1i32)
+        && !menu_click_allows_outside_slot(MENU_CLICK_QUICK_CRAFT, 5i32)
+        && !menu_click_allows_outside_slot(MENU_CLICK_QUICK_CRAFT, 9i32)
+        && !menu_click_allows_outside_slot(MENU_CLICK_QUICK_CRAFT, -3i32)
+}
+
+test "issue_1303_sim_host_closed_inventory_menu_click" {
+    assert ms_test_closed_inv_validators_zero_alloc()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    // 1. No container screen open: container_id == 0 targets player.inventoryMenu (46 slots).
+    provide { SimHost(s) } {
+        assert Ui.menu_info() is .None
+        assert MenuWrite.menu_click(0i32, 9i32, 0i32, MENU_CLICK_SWAP)
+        assert MenuWrite.menu_click(0i32, 45i32, 40i32, MENU_CLICK_SWAP)
+        assert MenuWrite.menu_click(0i32, 0i32, 0i32, MENU_CLICK_PICKUP)
+        assert MenuWrite.menu_click(0i32, 36i32, 1i32, MENU_CLICK_PICKUP)
+        assert MenuWrite.menu_click(0i32, MENU_SLOT_OUTSIDE, 0i32, MENU_CLICK_PICKUP)
+        assert MenuWrite.menu_click(0i32, MENU_SLOT_OUTSIDE, 0i32, MENU_CLICK_THROW)
+        assert MenuWrite.menu_click(0i32, MENU_SLOT_OUTSIDE, 0i32, MENU_CLICK_QUICK_CRAFT)
+        assert MenuWrite.menu_click(0i32, MENU_SLOT_OUTSIDE, 2i32, MENU_CLICK_QUICK_CRAFT)
+
+        // Non-zero container IDs and other MenuWrite ops stay denied cleanly when closed.
+        assert !MenuWrite.menu_click(1i32, 0i32, 0i32, MENU_CLICK_PICKUP)
+        assert !MenuWrite.menu_click(-1i32, 99i32, 0i32, MENU_CLICK_PICKUP)
+        assert !MenuWrite.menu_click(marrow_screen_container_id(7u32), 0i32, 0i32, MENU_CLICK_PICKUP)
+        assert !MenuWrite.menu_button(0i32, 0i32)
+        assert !MenuWrite.menu_place_recipe(0i32, 1u32, false)
+        assert !MenuWrite.menu_select_trade(0i32, 0u32)
+        assert !MenuWrite.menu_cancel_quick_craft(0i32, 0i32, false)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.menu_actions.len() == 8u64
+        assert st.menu_last_error == 0i32
+        assert st.menu_actions[0u64].container_id == 0i32
+            && st.menu_actions[0u64].slot == 9i32
+            && st.menu_actions[0u64].button == 0i32
+            && st.menu_actions[0u64].kind == MENU_CLICK_SWAP
+        assert st.menu_actions[1u64].slot == 45i32 && st.menu_actions[1u64].button == 40i32
+    })
+
+    // 2. Invalid slot, button, kind, and unsafe MENU_SLOT_OUTSIDE pairings record SVC_ERR_BAD_ARG.
+    let bad_slots: [i32; 3] = [46i32, -1i32, -998i32]
+    for bs in bad_slots {
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.menu_last_error = 0i32 })
+        provide { SimHost(s) } {
+            assert !MenuWrite.menu_click(0i32, bs, 0i32, MENU_CLICK_PICKUP)
+        }
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.menu_last_error == abi_vtable.SVC_ERR_BAD_ARG
+        })
+    }
+    let bad_btns: [i32; 2] = [-129i32, 128i32]
+    for bb in bad_btns {
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.menu_last_error = 0i32 })
+        provide { SimHost(s) } {
+            assert !MenuWrite.menu_click(0i32, 9i32, bb, MENU_CLICK_PICKUP)
+        }
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.menu_last_error == abi_vtable.SVC_ERR_BAD_ARG
+        })
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.menu_last_error = 0i32 })
+    provide { SimHost(s) } {
+        assert !MenuWrite.menu_click(0i32, 9i32, 0i32, MENU_CLICK_KIND_COUNT)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.menu_last_error == abi_vtable.SVC_ERR_BAD_ARG
+        st.menu_last_error = 0i32
+    })
+    provide { SimHost(s) } {
+        assert !MenuWrite.menu_click(0i32, MENU_SLOT_OUTSIDE, 0i32, MENU_CLICK_SWAP)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.menu_last_error == abi_vtable.SVC_ERR_BAD_ARG
+        st.menu_last_error = 0i32
+    })
+    provide { SimHost(s) } {
+        assert !MenuWrite.menu_click(0i32, MENU_SLOT_OUTSIDE, 5i32, MENU_CLICK_QUICK_CRAFT)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.menu_last_error == abi_vtable.SVC_ERR_BAD_ARG
+        assert st.menu_actions.len() == 8u64
+        st.menu_last_error = 0i32
+    })
+
+    // 3. Built-in 0xFF00+ screen denies container_id == 0; plain slotless mod screen allows it.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.gui_screen_open = true
+        st.gui_screen_id = 0xFF01u32
+    })
+    provide { SimHost(s) } {
+        assert !MenuWrite.menu_click(0i32, 9i32, 0i32, MENU_CLICK_SWAP)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.gui_screen_id = 22u32
+    })
+    provide { SimHost(s) } {
+        assert MenuWrite.menu_click(0i32, 10i32, 1i32, MENU_CLICK_SWAP)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.gui_screen_open = false
+        st.gui_screen_id = 0u32
+        assert st.menu_actions.len() == 9u64
+    })
+
+    // 4. Opening a chest or virtual MarrowScreen clears queued screenless clicks and denies cid 0.
+    let no_data: [i32; 0] = []
+    let sh: StackHandle = StackHandle { key: resource.key_from_bits(5u64), amount: 1i64, aux_val: 0u64 }
+    sim_set_menu(s, std.hash.xxh64("minecraft:generic_9x3", 0u64), 7i32, 1i32, 0u32, [sh], stack_handle_empty(), no_data)
+    provide { SimHost(s) } {
+        assert !MenuWrite.menu_click(0i32, 9i32, 0i32, MENU_CLICK_SWAP)
+        assert MenuWrite.menu_click(7i32, 0i32, 0i32, MENU_CLICK_PICKUP)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.menu_actions.len() == 1u64 && st.menu_actions[0u64].container_id == 7i32
+        assert st.menu_last_error == 0i32
+    })
+    sim_set_menu(s, 0u64, marrow_screen_container_id(12u32), 0i32, 0u32, [sh], stack_handle_empty(), no_data)
+    provide { SimHost(s) } {
+        assert !MenuWrite.menu_click(0i32, 9i32, 0i32, MENU_CLICK_SWAP)
+    }
+    sim_close_menu(s)
+
+    // 5. Dedicated server (no SVC_BIT_MENU_WRITE) denies; queue cap enforced when closed.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_MENU_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !MenuWrite.menu_click(0i32, 9i32, 0i32, MENU_CLICK_SWAP)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK
+    })
+    provide { SimHost(s) } {
+        let i: u64 = 0u64
+        while i < MENU_MAX_PENDING_ACTIONS {
+            assert MenuWrite.menu_click(0i32, 9i32, 0i32, MENU_CLICK_SWAP)
+            i += 1u64
+        }
+        assert !MenuWrite.menu_click(0i32, 9i32, 0i32, MENU_CLICK_SWAP)
+    }
+}

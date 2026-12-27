@@ -13266,7 +13266,7 @@ pub layer BmodMenuWriteLayer(ctx: VtableCallCtx): MenuWrite needs { VtableInvoke
         if !bmod_can_call(ctx, abi_vtable.SVC_MENU_WRITE) {
             return false
         }
-        if !menu_click_kind_valid(kind) {
+        if !menu_click_kind_valid(kind) || !menu_click_button_valid(button) {
             VtableInvoker.on_error(ctx, abi_vtable.SVC_MENU_WRITE, OP_MW_MENU_CLICK, abi_vtable.SVC_ERR_BAD_ARG)
             return false
         }

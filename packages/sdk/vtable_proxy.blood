@@ -12142,17 +12142,33 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     // --- 12: MenuWrite ---
     fn menu_click(container_id: i32, slot: i32, button: i32, kind: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if !menu_click_kind_valid(kind) {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_MENU_WRITE) == 0u64 {
+                return false
+            }
+            if !menu_click_kind_valid(kind) || !menu_click_button_valid(button) {
                 st.menu_last_error = abi_vtable.SVC_ERR_BAD_ARG
                 return false
             }
-            let .Some(info) = st.menu_info else {
-                return false
+            let slot_count: u32 = match st.menu_info {
+                .Some(info) => {
+                    if info.container_id != container_id {
+                        return false
+                    }
+                    info.slot_count
+                },
+                .None => {
+                    if container_id != MENU_INVENTORY_CONTAINER_ID {
+                        return false
+                    }
+                    if st.gui_screen_open && st.gui_screen_id >= 0xFF00u32 {
+                        return false
+                    }
+                    MENU_INVENTORY_SLOT_COUNT
+                },
             }
-            if info.container_id != container_id {
-                return false
-            }
-            if !menu_slot_valid(slot, info.slot_count) {
+            if !menu_slot_valid(slot, slot_count)
+                || (slot == MENU_SLOT_OUTSIDE && !menu_click_allows_outside_slot(kind, button))
+            {
                 st.menu_last_error = abi_vtable.SVC_ERR_BAD_ARG
                 return false
             }

@@ -15478,6 +15478,15 @@ public final class HostCoreRuntime {
             && (activeCapsMask & (HostAbi.CAP_HUD | HostAbi.CAP_MENU_WRITE)) != 0L;
     }
 
+    /**
+     * Returns {@code true} on a client when any enabled, non-quarantined mod holds
+     * {@link HostAbi#CAP_MENU_WRITE}, gating {@code MMA1} menu action draining and action-ring
+     * allocation while no container screen is open.
+     */
+    public boolean isMenuWriteActive() {
+        return !isDedicatedServer() && (activeCapsMask & HostAbi.CAP_MENU_WRITE) != 0L;
+    }
+
     /** Returns {@code true} when any active mod holds {@link HostAbi#CAP_WORLD_READ} or {@link HostAbi#CAP_WORLD_WRITE}. */
     public boolean isEntityMirrorActive() {
         return (activeCapsMask & (HostAbi.CAP_WORLD_READ | HostAbi.CAP_WORLD_WRITE)) != 0L;

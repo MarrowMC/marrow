@@ -273,14 +273,25 @@ public final class HostCoreRuntimeTest {
             cli.syncHooksMask();
             check(cli.isKeybindMirrorActive() && cli.isKeybindWriteActive(), "CAP_INPUT_WRITE enables mirror and write");
             check(cli.keybindActionRing() != null, "keybindActionRing allocates on client");
+            check(!cli.isMenuMetaMirrorActive() && !cli.isMenuWriteActive(), "menu mirror/write inactive without HUD or MENU_WRITE");
+            cli.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) HostAbi.CAP_HUD);
+            cli.syncHooksMask();
+            check(cli.isMenuMetaMirrorActive() && !cli.isMenuWriteActive(), "CAP_HUD enables menu mirror only");
+            cli.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) HostAbi.CAP_MENU_WRITE);
+            cli.syncHooksMask();
+            check(cli.isMenuMetaMirrorActive() && cli.isMenuWriteActive(), "CAP_MENU_WRITE enables menu mirror and write");
         } finally {
             cli.shutdown();
         }
         HostCoreRuntime srv = new HostCoreRuntime(new MockBackend(), gd, HostAbi.MC_26_4_1, true, false, true);
         try {
-            srv.hostFrame().putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) (HostAbi.CAP_INPUT | HostAbi.CAP_INPUT_WRITE));
+            srv.hostFrame().putInt(
+                HostCoreRuntime.HF_ACTIVE_CAPS_MASK,
+                (int) (HostAbi.CAP_INPUT | HostAbi.CAP_INPUT_WRITE | HostAbi.CAP_HUD | HostAbi.CAP_MENU_WRITE)
+            );
             srv.syncHooksMask();
             check(!srv.isKeybindMirrorActive() && !srv.isKeybindWriteActive(), "dedicated server disables keybind mirror/write");
+            check(!srv.isMenuMetaMirrorActive() && !srv.isMenuWriteActive(), "dedicated server disables menu mirror/write");
             check(!srv.publishKeybindsRegion(mkb1), "dedicated server rejects publishKeybindsRegion");
             check(srv.keybindActionRing() == null, "dedicated server returns null keybindActionRing");
         } finally {

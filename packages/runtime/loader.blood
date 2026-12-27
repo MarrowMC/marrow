@@ -10896,7 +10896,21 @@ priv fn svc_dispatch_menu_write(
             rt_box_put<HostBridge>(bh, move b_bx92)
             return abi_vtable.SVC_ERR_DENIED
         }
+        if svc_recipes_is_dedicated_server(b_sl92[0u64]) || b_sl92[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            rt_box_put<HostBridge>(bh, move b_bx92)
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
         let _s: u32 = rt_sync_menu_mirror_from_bridge(mut b_sl92[0u64])
+        if marrow.menu_click_kind_valid(kind)
+            && marrow.menu_click_button_valid(button)
+            && b_sl92[0u64].menu.info.is_none()
+            && b_sl92[0u64].menu.virt.info.is_none()
+            && container_id == marrow.MENU_INVENTORY_CONTAINER_ID
+            && !rt_menu_has_local_player(b_sl92[0u64])
+        {
+            rt_box_put<HostBridge>(bh, move b_bx92)
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
         let res: Result<bool, i32> = rt_menu_enqueue_click(mut b_sl92[0u64], mod_slot, container_id, slot, button, kind)
         rt_box_put<HostBridge>(bh, move b_bx92)
         match res {

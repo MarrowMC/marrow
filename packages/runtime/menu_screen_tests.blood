@@ -901,3 +901,254 @@ test "rt_menu_screen_text_focused_flag" {
         rt_slot_put<HostBridge>(bh, move b_after2)
     }
 }
+
+test "rt_issue_1303_closed_inventory_menu_click_and_guards" {
+    provide { sys.SysC, RtC } {
+        let mm_len: u64 = dual_ring_total_bytes(4096u64)
+        let mm_addr: u64 = RtC.mrt_alloc_zero(mm_len)
+        let ma_len: u64 = dual_ring_total_bytes(4096u64)
+        let ma_addr: u64 = RtC.mrt_alloc_zero(ma_len)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        assert mm_addr != 0u64 && ma_addr != 0u64 && f_addr != 0u64
+        defer RtC.mrt_free(mm_addr)
+        defer RtC.mrt_free(ma_addr)
+        defer RtC.mrt_free(f_addr)
+        assert dual_ring_init(mm_addr, 4096u64)
+        assert dual_ring_init(ma_addr, 4096u64)
+
+        let prev_bh: u64 = RtC.mrt_slot_get(SLOT_BRIDGE)
+        let b0: HostBridge = HostBridge.new()
+        b0.config.insert(CFG_MENU_MIRROR_RING.clone(), "${mm_addr}:${mm_len}")
+        b0.config.insert(CFG_MENU_ACTION_RING.clone(), "${ma_addr}:${ma_len}")
+        let bh: u64 = rt_slot_new_local<HostBridge>(move b0)
+        RtC.mrt_slot_set(SLOT_BRIDGE, bh)
+        defer {
+            RtC.mrt_slot_set(SLOT_BRIDGE, prev_bh)
+            let _drop_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        }
+
+        let slot_a: u32 = 10u32
+        let slot_b: u32 = 11u32
+        let slot_nocap: u32 = 12u32
+        let mw_caps: u64 = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_MENU_WRITE
+        RtC.mrt_slot_caps_set(slot_a, mw_caps, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(slot_b, mw_caps, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(slot_nocap, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        defer {
+            RtC.mrt_slot_caps_set(slot_a, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(slot_b, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(slot_nocap, 0u64, 0u32)
+        }
+
+        let seen_ops: std.sync.Shared<std.sync.Mutex<Vec<u32>>> = std.sync.Shared.new_mutex<Vec<u32>>(Vec.new<u32>())
+        defer std.sync.Shared.release_mutex<Vec<u32>>(move seen_ops)
+        let vctx_a: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 0x1000u64, host_ctx: 0u64, mod_slot: slot_a, granted_caps: mw_caps,
+        }
+
+        // 1. Screenless container_id == 0 clicks queue and flush in FIFO order; non-0 and other ops return false.
+        provide { LiveMrtInvoker(seen_ops) } {
+            provide { marrow.BmodMenuWriteLayer(vctx_a) } {
+                assert marrow.MenuWrite.menu_click(0i32, 9i32, 0i32, marrow.MENU_CLICK_SWAP)
+                assert marrow.MenuWrite.menu_click(0i32, 45i32, 40i32, marrow.MENU_CLICK_SWAP)
+                assert marrow.MenuWrite.menu_click(0i32, marrow.MENU_SLOT_OUTSIDE, 0i32, marrow.MENU_CLICK_PICKUP)
+                assert !marrow.MenuWrite.menu_click(1i32, 0i32, 0i32, marrow.MENU_CLICK_PICKUP)
+                assert !marrow.MenuWrite.menu_click(-1007i32, 0i32, 0i32, marrow.MENU_CLICK_PICKUP)
+                assert !marrow.MenuWrite.menu_click(0i32, 9i32, 128i32, marrow.MENU_CLICK_PICKUP)
+                assert !marrow.MenuWrite.menu_button(0i32, 0i32)
+                assert !marrow.MenuWrite.menu_place_recipe(0i32, 1u32, false)
+                assert !marrow.MenuWrite.menu_select_trade(0i32, 0u32)
+            }
+        }
+
+        // 2. Raw OP_MW_MENU_CLICK rejects bad slot/button/kind and unsafe MENU_SLOT_OUTSIDE pairings.
+        let req: [u8; 16] = [0u8; 16]
+        let out1: [u8; 1] = [0u8; 1]
+        wire.put_i32_le(mut req, 0u64, 0i32)
+        wire.put_i32_le(mut req, 4u64, 46i32)
+        wire.put_i32_le(mut req, 8u64, 0i32)
+        wire.put_u32_le(mut req, 12u64, marrow.MENU_CLICK_PICKUP)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_i32_le(mut req, 4u64, -1i32)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_i32_le(mut req, 4u64, 9i32)
+        wire.put_i32_le(mut req, 8u64, 128i32)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_i32_le(mut req, 8u64, -129i32)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_i32_le(mut req, 8u64, 0i32)
+        wire.put_u32_le(mut req, 12u64, marrow.MENU_CLICK_KIND_COUNT)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_i32_le(mut req, 4u64, marrow.MENU_SLOT_OUTSIDE)
+        wire.put_u32_le(mut req, 12u64, marrow.MENU_CLICK_SWAP)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_i32_le(mut req, 8u64, 1i32)
+        wire.put_u32_le(mut req, 12u64, marrow.MENU_CLICK_QUICK_CRAFT)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Server-hook flush and non-live flush leave client-queued clicks untouched; client flush emits FIFO.
+        let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+        b1.menu.pending.push(PendingMenuAction {
+            mod_slot: slot_a, op: MMA1_OP_BUTTON, container_id: 0i32, arg0: 1i32, arg1: 0i32, arg2: 0u32,
+        })
+        b1.menu.pending.push(PendingMenuAction {
+            mod_slot: slot_a, op: MMA1_OP_CLICK, container_id: 5i32, arg0: 0i32, arg1: 0i32, arg2: 0u32,
+        })
+        b1.is_server_hook = true
+        assert rt_flush_pending_menu_actions(mut b1) == 0u64
+        assert b1.menu.pending.len() == 5u64
+        b1.is_server_hook = false
+        b1.sim_cmd_mode = SIM_CMD_FORECAST
+        assert rt_flush_pending_menu_actions(mut b1) == 0u64
+        assert b1.menu.pending.len() == 5u64
+        b1.sim_cmd_mode = SIM_CMD_LIVE
+        assert rt_flush_pending_menu_actions(mut b1) == 3u64
+        assert b1.menu.pending.is_empty()
+        rt_slot_put<HostBridge>(bh, move b1)
+
+        let rec: [u8; 24] = [0u8; 24]
+        assert dual_ring_pop(ma_addr, mut rec) == 24i64
+        assert wire.get_u32_le(rec, 0u64) == MMA1_MAGIC && wire.get_u32_le(rec, 4u64) == MMA1_OP_CLICK
+            && wire.get_i32_le(rec, 8u64) == 0i32 && wire.get_i32_le(rec, 12u64) == 9i32
+            && wire.get_i32_le(rec, 16u64) == 0i32 && wire.get_u32_le(rec, 20u64) == marrow.MENU_CLICK_SWAP
+        assert dual_ring_pop(ma_addr, mut rec) == 24i64
+        assert wire.get_i32_le(rec, 12u64) == 45i32 && wire.get_i32_le(rec, 16u64) == 40i32
+        assert dual_ring_pop(ma_addr, mut rec) == 24i64
+        assert wire.get_i32_le(rec, 12u64) == marrow.MENU_SLOT_OUTSIDE
+            && wire.get_u32_le(rec, 20u64) == marrow.MENU_CLICK_PICKUP
+        assert dual_ring_peek_len(ma_addr) == DUAL_RING_EMPTY
+
+        // 3. Capability, inactive/quarantined slot, server hook, dedicated server, and sim_cmd_mode guards.
+        wire.put_i32_le(mut req, 0u64, 0i32)
+        wire.put_i32_le(mut req, 4u64, 9i32)
+        wire.put_i32_le(mut req, 8u64, 0i32)
+        wire.put_u32_le(mut req, 12u64, marrow.MENU_CLICK_SWAP)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_nocap, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_DENIED
+        RtC.mrt_slot_caps_set(slot_b, mw_caps, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_QUARANTINED)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_b, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_DENIED
+        RtC.mrt_slot_caps_set(slot_b, mw_caps, 0u32)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_b, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_DENIED
+        RtC.mrt_slot_caps_set(slot_b, mw_caps, BMOD_SLOT_FLAG_ACTIVE)
+
+        let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+        b2.is_server_hook = true
+        rt_slot_put<HostBridge>(bh, move b2)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == abi_vtable.SVC_ERR_DENIED
+
+        let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+        b3.is_server_hook = false
+        b3.host_flags = wire.HOST_FLAG_SERVER
+        rt_slot_put<HostBridge>(bh, move b3)
+        out1[0u64] = 1u8
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == 1i32 && out1[0u64] == 0u8
+
+        let b4: HostBridge = rt_slot_take<HostBridge>(bh)
+        b4.host_flags = 0u32
+        b4.sim.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_MENU_WRITE)
+        rt_slot_put<HostBridge>(bh, move b4)
+        out1[0u64] = 1u8
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == 1i32 && out1[0u64] == 0u8
+
+        let b5: HostBridge = rt_slot_take<HostBridge>(bh)
+        b5.sim.host_caps_mask = abi_vtable.SVC_ALL_MASK
+        b5.sim_cmd_mode = SIM_CMD_COALESCE
+        rt_slot_put<HostBridge>(bh, move b5)
+        out1[0u64] = 1u8
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == 1i32 && out1[0u64] == 0u8
+
+        let b6: HostBridge = rt_slot_take<HostBridge>(bh)
+        b6.sim_cmd_mode = SIM_CMD_FORECAST
+        rt_slot_put<HostBridge>(bh, move b6)
+        out1[0u64] = 1u8
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == 1i32 && out1[0u64] == 0u8
+
+        // 4. Live frame requires HF_LOCAL_PLAYER_ENTITY != 0 and rejects HF_HOST_FLAGS SERVER.
+        let b7: HostBridge = rt_slot_take<HostBridge>(bh)
+        b7.sim_cmd_mode = SIM_CMD_LIVE
+        b7.frame_addr = f_addr
+        assert b7.menu.pending.is_empty()
+        rt_slot_put<HostBridge>(bh, move b7)
+        out1[0u64] = 1u8
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == 1i32 && out1[0u64] == 0u8
+
+        raw_write_u64(f_addr + wire.HF_LOCAL_PLAYER_ENTITY, 42u64)
+        raw_write_u32(f_addr + wire.HF_HOST_FLAGS, wire.HOST_FLAG_SERVER)
+        out1[0u64] = 1u8
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == 1i32 && out1[0u64] == 0u8
+
+        raw_write_u32(f_addr + wire.HF_HOST_FLAGS, 0u32)
+        assert lt_raw_mrt_call(abi_vtable.SVC_MENU_WRITE, slot_a, marrow.OP_MW_MENU_CLICK, req, mut out1) == 1i32 && out1[0u64] == 1u8
+        // Losing the local player before flush drops pending screenless clicks.
+        raw_write_u64(f_addr + wire.HF_LOCAL_PLAYER_ENTITY, 0u64)
+        let b8: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert rt_flush_pending_menu_actions(mut b8) == 0u64
+        assert b8.menu.pending.is_empty()
+        raw_write_u64(f_addr + wire.HF_LOCAL_PLAYER_ENTITY, 42u64)
+
+        // 5. Built-in 0xFF00+ MarrowScreen and virtual container MarrowScreen deny container_id == 0.
+        b8.marrow_screen_open = true
+        b8.active_screen_id = 0xFF01u32
+        assert rt_menu_enqueue_click(mut b8, slot_a, 0i32, 9i32, 0i32, marrow.MENU_CLICK_SWAP) == .Ok(false)
+        b8.active_screen_id = 12u32
+        b8.menu.virt.info = .Some(marrow.MenuInfo {
+            menu_type_hash: 0u64,
+            container_id: marrow.marrow_screen_container_id(12u32),
+            state_id: 0i32,
+            slot_count: 1u32,
+            player_slot_count: 0u32,
+            data_count: 0u32,
+            offer_count: 0u32,
+        })
+        assert rt_menu_enqueue_click(mut b8, slot_a, 0i32, 9i32, 0i32, marrow.MENU_CLICK_SWAP) == .Ok(false)
+        assert rt_menu_enqueue_click(mut b8, slot_a, marrow.marrow_screen_container_id(12u32), 0i32, 0i32, marrow.MENU_CLICK_PICKUP) == .Ok(true)
+        assert b8.menu.pending.is_empty() && b8.menu.virt.pending.len() == 1u64
+        rt_virt_menu_clear(mut b8.menu.virt)
+        b8.marrow_screen_open = false
+        b8.active_screen_id = 0u32
+
+        // 6. Opening a chest or InventoryScreen drops queued screenless clicks; chest denies cid 0;
+        //    closing InventoryScreen drops stale open-screen cid 0 clicks; per-slot drop and cap hold.
+        assert rt_menu_enqueue_click(mut b8, slot_a, 0i32, 9i32, 0i32, marrow.MENU_CLICK_SWAP) == .Ok(true)
+        let s0: marrow.StackHandle = marrow.stack_handle_empty()
+        let no_data: [i32; 0] = []
+        let no_off: [marrow.MenuOffer; 0] = []
+        let snap: [u8; 256] = [0u8; 256]
+        let chest_info: marrow.MenuInfo = marrow.MenuInfo {
+            menu_type_hash: std.hash.xxh64("minecraft:generic_9x3", 0u64),
+            container_id: 7i32, state_id: 1i32, slot_count: 1u32,
+            player_slot_count: 0u32, data_count: 0u32, offer_count: 0u32,
+        }
+        let cn: u64 = rt_menu_encode_open(mut snap, chest_info, s0, [s0], no_data, no_off)
+        assert rt_menu_apply_snapshot(mut b8.menu, snap[0u64..cn])
+        assert b8.menu.pending.is_empty()
+        assert rt_menu_enqueue_click(mut b8, slot_a, 0i32, 9i32, 0i32, marrow.MENU_CLICK_SWAP) == .Ok(false)
+
+        let closed: [u8; 40] = [0u8; 40]
+        assert rt_menu_encode_closed(mut closed)
+        assert rt_menu_apply_snapshot(mut b8.menu, closed)
+        assert rt_menu_enqueue_click(mut b8, slot_a, 0i32, 9i32, 0i32, marrow.MENU_CLICK_SWAP) == .Ok(true)
+
+        let inv_info: marrow.MenuInfo = marrow.MenuInfo {
+            menu_type_hash: 0u64, container_id: 0i32, state_id: 2i32, slot_count: 1u32,
+            player_slot_count: 1u32, data_count: 0u32, offer_count: 0u32,
+        }
+        let in_n: u64 = rt_menu_encode_open(mut snap, inv_info, s0, [s0], no_data, no_off)
+        assert rt_menu_apply_snapshot(mut b8.menu, snap[0u64..in_n])
+        assert b8.menu.pending.is_empty()
+        assert rt_menu_enqueue_click(mut b8, slot_a, 0i32, 0i32, 0i32, marrow.MENU_CLICK_PICKUP) == .Ok(true)
+        assert dual_ring_push(mm_addr, closed)
+        assert rt_flush_pending_menu_actions(mut b8) == 0u64
+        assert b8.menu.info.is_none() && b8.menu.pending.is_empty()
+
+        assert rt_menu_enqueue_click(mut b8, slot_a, 0i32, 9i32, 0i32, marrow.MENU_CLICK_SWAP) == .Ok(true)
+        assert rt_menu_enqueue_click(mut b8, slot_b, 0i32, 10i32, 1i32, marrow.MENU_CLICK_SWAP) == .Ok(true)
+        assert rt_menu_actions_drop_slot(mut b8, slot_a) == 1u32
+        assert b8.menu.pending.len() == 1u64 && b8.menu.pending[0u64].mod_slot == slot_b
+        while b8.menu.pending.len() < marrow.MENU_MAX_PENDING_ACTIONS {
+            assert rt_menu_enqueue_click(mut b8, slot_b, 0i32, 9i32, 0i32, marrow.MENU_CLICK_SWAP) == .Ok(true)
+        }
+        assert rt_menu_enqueue_click(mut b8, slot_b, 0i32, 9i32, 0i32, marrow.MENU_CLICK_SWAP) == .Ok(false)
+        b8.frame_addr = 0u64
+        rt_slot_put<HostBridge>(bh, move b8)
+    }
+}

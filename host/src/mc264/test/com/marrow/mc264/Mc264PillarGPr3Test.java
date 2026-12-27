@@ -155,6 +155,7 @@ public final class Mc264PillarGPr3Test {
         checkEq(4 + 2047, brc, "UTF-8 clamp bytes written");
 
         testMenuSelectedOfferPure();
+        testClosedInventoryMenuClickPure();
 
         // Bootstrap-gated real 26.4.1 tests.
         try {
@@ -179,6 +180,7 @@ public final class Mc264PillarGPr3Test {
         testServerMenuPermuteAndMove();
         testCreativeOpPlanning();
         MerchantSelectedOfferBootstrapChecks.run();
+        ClosedInventoryBootstrapChecks.run();
         System.out.println("[Mc264PillarGPr3Test] PASS (" + passed + " checks)");
     }
 
@@ -687,6 +689,201 @@ public final class Mc264PillarGPr3Test {
                     new Mc264ClientMenuEx().handle(HostQueryCodec.OP_MENU_SELECTED_OFFER, new byte[0], out),
                     "mso: null Minecraft -> ERR_NOT_FOUND");
             }
+        }
+    }
+
+    private static void testClosedInventoryMenuClickPure() {
+        check(Mc264ClientMenuEx.closedInventoryMenuForClick(null, false) == null, "cic: null mc");
+        checkEq(0, net.minecraft.world.inventory.InventoryMenu.CONTAINER_ID, "cic: InventoryMenu.CONTAINER_ID == 0");
+        checkEq(46, Mc264ClientMenuEx.INVENTORY_MENU_SLOT_COUNT, "cic: INVENTORY_MENU_SLOT_COUNT == 46");
+
+        // Truth table for player/level/gameMode/paused/dead/spectator/inventoryMenuActive.
+        check(Mc264ClientMenuEx.canClickClosedInventory(true, true, true, false, false, false, true, null, false),
+            "cic: allowed with no screen");
+        check(!Mc264ClientMenuEx.canClickClosedInventory(false, true, true, false, false, false, true, null, false),
+            "cic: deny no player");
+        check(!Mc264ClientMenuEx.canClickClosedInventory(true, false, true, false, false, false, true, null, false),
+            "cic: deny no level");
+        check(!Mc264ClientMenuEx.canClickClosedInventory(true, true, false, false, false, false, true, null, false),
+            "cic: deny no gameMode");
+        check(!Mc264ClientMenuEx.canClickClosedInventory(true, true, true, true, false, false, true, null, false),
+            "cic: deny paused");
+        check(!Mc264ClientMenuEx.canClickClosedInventory(true, true, true, false, true, false, true, null, false),
+            "cic: deny deadOrDying");
+        check(!Mc264ClientMenuEx.canClickClosedInventory(true, true, true, false, false, true, true, null, false),
+            "cic: deny spectator");
+        check(!Mc264ClientMenuEx.canClickClosedInventory(true, true, true, false, false, false, false, null, false),
+            "cic: deny non-inventory containerMenu");
+
+        // Hideable non-container screens and mod-owned MarrowScreen allowed; container & protected screens denied.
+        check(Mc264ClientMenuEx.canClickClosedInventory(
+            true, true, true, false, false, false, true, net.minecraft.client.gui.screens.ChatScreen.class, false),
+            "cic: allow ChatScreen");
+        check(Mc264ClientMenuEx.canClickClosedInventory(
+            true, true, true, false, false, false, true, MarrowScreen.class, false),
+            "cic: allow mod MarrowScreen");
+        check(!Mc264ClientMenuEx.canClickClosedInventory(
+            true, true, true, false, false, false, true, MarrowScreen.class, true),
+            "cic: deny built-in MarrowScreen");
+        for (Class<?> denied : List.of(
+            net.minecraft.client.gui.screens.inventory.InventoryScreen.class,
+            net.minecraft.client.gui.screens.inventory.ContainerScreen.class,
+            net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen.class,
+            MarrowPackConsentScreen.class,
+            net.minecraft.client.gui.screens.ConfirmScreen.class,
+            net.minecraft.client.gui.screens.ConfirmLinkScreen.class,
+            net.minecraft.client.gui.screens.DisconnectedScreen.class,
+            net.minecraft.client.gui.screens.ErrorScreen.class,
+            net.minecraft.client.gui.screens.ProgressScreen.class,
+            String.class
+        )) {
+            check(!Mc264ClientMenuEx.canClickClosedInventory(
+                true, true, true, false, false, false, true, denied, false),
+                "cic: deny " + denied.getSimpleName());
+        }
+
+        // Click argument validation (46-slot InventoryMenu, 7 ContainerInput kinds).
+        final int slots = Mc264ClientMenuEx.INVENTORY_MENU_SLOT_COUNT;
+        final int kinds = 7;
+        for (int s : new int[] { 0, 9, 36, 45 }) {
+            check(Mc264ClientMenuEx.isValidMenuClick(s, slots, 0, 0, kinds), "cic: valid slot " + s);
+        }
+        check(Mc264ClientMenuEx.isValidMenuClick(9, slots, 0, Mc264ClientMenuEx.MENU_CLICK_SWAP, kinds), "cic: swap hotbar 0");
+        check(Mc264ClientMenuEx.isValidMenuClick(9, slots, 8, Mc264ClientMenuEx.MENU_CLICK_SWAP, kinds), "cic: swap hotbar 8");
+        check(Mc264ClientMenuEx.isValidMenuClick(45, slots, 40, Mc264ClientMenuEx.MENU_CLICK_SWAP, kinds), "cic: swap offhand");
+        check(Mc264ClientMenuEx.isValidMenuClick(9, slots, -128, 0, kinds), "cic: button -128");
+        check(Mc264ClientMenuEx.isValidMenuClick(9, slots, 127, 0, kinds), "cic: button 127");
+        check(!Mc264ClientMenuEx.isValidMenuClick(9, slots, -129, 0, kinds), "cic: deny button -129");
+        check(!Mc264ClientMenuEx.isValidMenuClick(9, slots, 128, 0, kinds), "cic: deny button 128");
+        check(!Mc264ClientMenuEx.isValidMenuClick(46, slots, 0, 0, kinds), "cic: deny slot 46");
+        check(!Mc264ClientMenuEx.isValidMenuClick(-1, slots, 0, 0, kinds), "cic: deny slot -1");
+        check(!Mc264ClientMenuEx.isValidMenuClick(-998, slots, 0, 0, kinds), "cic: deny slot -998");
+        check(!Mc264ClientMenuEx.isValidMenuClick(0, slots, 0, -1, kinds), "cic: deny kind -1");
+        check(!Mc264ClientMenuEx.isValidMenuClick(0, slots, 0, 7, kinds), "cic: deny kind 7");
+        final int outside = AbstractContainerMenu.SLOT_CLICKED_OUTSIDE;
+        for (int k : new int[] { 0, 1, 3, 4, 6 }) {
+            check(Mc264ClientMenuEx.isValidMenuClick(outside, slots, 0, k, kinds), "cic: outside ok kind " + k);
+        }
+        check(!Mc264ClientMenuEx.isValidMenuClick(outside, slots, 0, Mc264ClientMenuEx.MENU_CLICK_SWAP, kinds),
+            "cic: deny outside SWAP");
+        for (int b : new int[] { 0, 2, 4, 6, 8, 10 }) {
+            check(Mc264ClientMenuEx.isValidMenuClick(outside, slots, b, Mc264ClientMenuEx.MENU_CLICK_QUICK_CRAFT, kinds),
+                "cic: outside QUICK_CRAFT ok btn " + b);
+        }
+        for (int b : new int[] { 1, 5, 9, -3 }) {
+            check(!Mc264ClientMenuEx.isValidMenuClick(outside, slots, b, Mc264ClientMenuEx.MENU_CLICK_QUICK_CRAFT, kinds),
+                "cic: deny outside QUICK_CRAFT add btn " + b);
+        }
+
+        // Bytecode audit: zero java.lang.reflect usage in helpers and Mc264Adapter wires all guards.
+        try (java.io.InputStream is = Mc264PillarGPr3Test.class.getResourceAsStream("Mc264ClientMenuEx.class")) {
+            check(is != null, "cic: readable Mc264ClientMenuEx.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean callsReflect = false;
+            boolean callsCanSuppress = false;
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                if (!mn.equals("closedInventoryMenuForClick")
+                    && !mn.equals("canClickClosedInventory")
+                    && !mn.equals("isValidMenuClick")) {
+                    continue;
+                }
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (owner.startsWith("java/lang/reflect/")
+                            || (owner.equals("java/lang/Class") && !name.equals("isAssignableFrom"))) {
+                            callsReflect = true;
+                        }
+                        if (owner.equals("com/marrow/mc264/Mc264HudPhases") && name.equals("canSuppressOverlay")) {
+                            callsCanSuppress = true;
+                        }
+                    }
+                }
+            }
+            check(!callsReflect, "cic: zero reflection in Mc264ClientMenuEx helpers");
+            check(callsCanSuppress, "cic: delegates screen check to Mc264HudPhases.canSuppressOverlay");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("cic: failed reading Mc264ClientMenuEx.class", ioe);
+        }
+
+        try (java.io.InputStream is = Mc264PillarGPr3Test.class.getResourceAsStream("Mc264Adapter.class")) {
+            check(is != null, "cic: readable Mc264Adapter.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean syncChecksWrite = false;
+            int syncRingCalls = 0;
+            boolean drainChecksWrite = false;
+            boolean drainCallsClosedInv = false;
+            boolean drainCallsValidClick = false;
+            boolean drainCallsHandleInput = false;
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                if (!mn.equals("syncMenuMirror") && !mn.equals("drainMenuActions")) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (mn.equals("syncMenuMirror")) {
+                            if (name.equals("isMenuWriteActive")) syncChecksWrite = true;
+                            if (name.equals("menuActionRing")) syncRingCalls++;
+                        } else {
+                            if (name.equals("isMenuWriteActive")) drainChecksWrite = true;
+                            if (owner.equals("com/marrow/mc264/Mc264ClientMenuEx")
+                                && name.equals("closedInventoryMenuForClick")) {
+                                drainCallsClosedInv = true;
+                            }
+                            if (owner.equals("com/marrow/mc264/Mc264ClientMenuEx")
+                                && name.equals("isValidMenuClick")) {
+                                drainCallsValidClick = true;
+                            }
+                            if (name.equals("handleContainerInput")) drainCallsHandleInput = true;
+                        }
+                    }
+                }
+            }
+            check(syncChecksWrite && syncRingCalls >= 2, "cic: syncMenuMirror allocates ring for screenless CAP_MENU_WRITE");
+            check(drainChecksWrite, "cic: drainMenuActions checks isMenuWriteActive");
+            check(drainCallsClosedInv, "cic: drainMenuActions calls closedInventoryMenuForClick");
+            check(drainCallsValidClick, "cic: drainMenuActions calls isValidMenuClick");
+            check(drainCallsHandleInput, "cic: drainMenuActions calls handleContainerInput");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("cic: failed reading Mc264Adapter.class", ioe);
+        }
+    }
+
+    /** Isolated so compile-only MARROW_MC264_CP never initializes InventoryMenu or ContainerInput. */
+    private static final class ClosedInventoryBootstrapChecks {
+        private ClosedInventoryBootstrapChecks() {}
+
+        static void run() {
+            var vals = net.minecraft.world.inventory.ContainerInput.values();
+            checkEq(7, vals.length, "cic-boot: ContainerInput count == 7");
+            checkEq(net.minecraft.world.inventory.ContainerInput.SWAP.ordinal(),
+                Mc264ClientMenuEx.MENU_CLICK_SWAP, "cic-boot: SWAP ordinal");
+            checkEq(net.minecraft.world.inventory.ContainerInput.QUICK_CRAFT.ordinal(),
+                Mc264ClientMenuEx.MENU_CLICK_QUICK_CRAFT, "cic-boot: QUICK_CRAFT ordinal");
+            for (int b = Byte.MIN_VALUE; b <= Byte.MAX_VALUE; b++) {
+                checkEq(AbstractContainerMenu.getQuickcraftHeader(b), b & 3,
+                    "cic-boot: getQuickcraftHeader(" + b + ")");
+            }
+            var inv = new net.minecraft.world.entity.player.Inventory(
+                null, new net.minecraft.world.entity.EntityEquipment());
+            var menu = new net.minecraft.world.inventory.InventoryMenu(inv, true, null);
+            checkEq(0, menu.containerId, "cic-boot: InventoryMenu.containerId == 0");
+            checkEq(Mc264ClientMenuEx.INVENTORY_MENU_SLOT_COUNT, menu.slots.size(),
+                "cic-boot: InventoryMenu.slots.size() == 46");
+            check(menu.stillValid(null), "cic-boot: InventoryMenu.stillValid");
+            check(Mc264ClientMenuEx.isValidMenuClick(
+                net.minecraft.world.inventory.InventoryMenu.SHIELD_SLOT,
+                menu.slots.size(), 40,
+                net.minecraft.world.inventory.ContainerInput.SWAP.ordinal(), vals.length),
+                "cic-boot: SHIELD_SLOT (45) valid");
+            check(!Mc264ClientMenuEx.isValidMenuClick(
+                menu.slots.size(), menu.slots.size(), 0, 0, vals.length),
+                "cic-boot: slot == slots.size() rejected");
         }
     }
 }
