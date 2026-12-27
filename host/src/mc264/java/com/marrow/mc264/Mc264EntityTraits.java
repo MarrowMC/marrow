@@ -35,6 +35,7 @@ import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MoverType;
+import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.ai.goal.AvoidEntityGoal;
 import net.minecraft.world.entity.animal.feline.CatSoundVariant;
 import net.minecraft.world.entity.animal.feline.CatSoundVariants;
@@ -835,6 +836,17 @@ public final class Mc264EntityTraits {
     /** {@code Entity.isInWall()} HEAD veto returning {@code false} when {@code TRAIT_PHASE_WALLS} is active. */
     public static boolean shouldSkipInWall(Entity entity) {
         return hasPhaseWallsTrait(entity);
+    }
+
+    /**
+     * {@code TamableAnimal.unableToMoveToOwner()} tailFilterReturn ({@code TRAIT_STAY_FROM_OWNER}).
+     * Returns {@code true} when the trait is active so tamed animals (wolves, cats, parrots, and any
+     * {@code TamableAnimal} subclass) stop following and teleporting to their owner while still
+     * wandering, fighting, and sitting normally. Dedicated-server safe; gated on volatile trait counts.
+     */
+    public static boolean filterUnableToMoveToOwner(boolean orig, TamableAnimal animal) {
+        if (orig) return true;
+        return hasTrait(animal, WearablesCodec.TRAIT_STAY_FROM_OWNER);
     }
 
     /** Pure floor-retention predicate for {@code TRAIT_PHASE_WALLS} (package-private for tests). */

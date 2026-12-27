@@ -565,6 +565,7 @@ public final class Mc264Hooks {
     public static final String CLS_MATCH_TOOL = "net/minecraft/world/level/storage/loot/predicates/MatchTool";
     public static final String CLS_SERVER_EXPLOSION = "net/minecraft/world/level/ServerExplosion";
     public static final String CLS_ANIMAL = "net/minecraft/world/entity/animal/Animal";
+    public static final String CLS_TAMABLE_ANIMAL = "net/minecraft/world/entity/TamableAnimal";
     public static final String CLS_PROJECTILE = "net/minecraft/world/entity/projectile/Projectile";
     public static final String CLS_POI_TYPES = "net/minecraft/world/entity/ai/village/poi/PoiTypes";
     public static final String CLS_GIVE_GIFT_TO_HERO = "net/minecraft/world/entity/ai/behavior/GiveGiftToHero";
@@ -1548,6 +1549,13 @@ public final class Mc264Hooks {
                 "registerGoals", "()V",
                 ENTITY_TRAITS, "onCreeperRegisterGoals",
                 "(Lnet/minecraft/world/entity/monster/Creeper;)V",
+                Arg.THIS)
+        )),
+        Map.entry(CLS_TAMABLE_ANIMAL, List.of(
+            Hook.tailFilterReturn(
+                "unableToMoveToOwner", "()Z",
+                ENTITY_TRAITS, "filterUnableToMoveToOwner",
+                "(ZLnet/minecraft/world/entity/TamableAnimal;)Z",
                 Arg.THIS)
         )),
         Map.entry(CLS_NEAREST_ATTACKABLE_TARGET_GOAL, List.of(

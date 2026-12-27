@@ -130,7 +130,8 @@ public final class Mc264PillarPPr3Test {
         checkEq(1 << 22, ServerEventCodec.ED_FLAG_SILENT, "ED_FLAG_SILENT");
         checkEq(1 << 19, WearablesCodec.TRAIT_PHASE_WALLS, "TRAIT_PHASE_WALLS");
         checkEq(1 << 20, WearablesCodec.TRAIT_NO_AIR_MINE_PENALTY, "TRAIT_NO_AIR_MINE_PENALTY");
-        checkEq((1 << 21) - 1, WearablesCodec.TRAIT_MASK, "TRAIT_MASK 21 bits");
+        checkEq(1 << 21, WearablesCodec.TRAIT_STAY_FROM_OWNER, "TRAIT_STAY_FROM_OWNER");
+        checkEq((1 << 22) - 1, WearablesCodec.TRAIT_MASK, "TRAIT_MASK 22 bits");
         checkEq(12, WearablesCodec.TRAIT_STAT_MOB_DETECT_RANGE_MULT, "TRAIT_STAT_MOB_DETECT_RANGE_MULT");
         checkEq(13, WearablesCodec.TRAIT_STAT_BREAK_SPEED_MULT, "TRAIT_STAT_BREAK_SPEED_MULT");
         checkEq(21, WearablesCodec.TRAIT_STAT_MAX, "TRAIT_STAT_MAX");
@@ -238,7 +239,18 @@ public final class Mc264PillarPPr3Test {
             checkEq(1, Mc264Attributes.activePhaseCount(), "phase count still 1");
             check(Mc264Attributes.setTraitsForTest(1, 55, 0, WearablesCodec.TRAIT_PHASE_WALLS, 0, 0), "clear phase");
             checkEq(0, Mc264Attributes.activePhaseCount(), "phase count back to 0");
-            check(!Mc264Attributes.setTraitsForTest(1, 55, 1 << 21, 0, 0, 0), "reject bit 21");
+            check(Mc264Attributes.setTraitsForTest(1, 55, WearablesCodec.TRAIT_STAY_FROM_OWNER, 0, 0, 0), "set stay-from-owner");
+            checkEq(0, Mc264Attributes.activePhaseCount(), "stay-from-owner does not bump phase count");
+            check((Mc264Attributes.traitMaskOfId(55) & WearablesCodec.TRAIT_STAY_FROM_OWNER) != 0, "stay-from-owner stored");
+            check(Mc264EntityTraits.filterUnableToMoveToOwner(true, null), "filterUnableToMoveToOwner preserves true");
+            check(!Mc264EntityTraits.filterUnableToMoveToOwner(false, null), "filterUnableToMoveToOwner null stays false");
+            check(Mc264Attributes.setTraitsForTest(2, 55, WearablesCodec.TRAIT_STAY_FROM_OWNER, 0, 0, 0), "slot 2 stay-from-owner");
+            Mc264Attributes.clearTraitsForSlot(2);
+            check((Mc264Attributes.traitMaskOfId(55) & WearablesCodec.TRAIT_STAY_FROM_OWNER) != 0, "stay-from-owner kept while slot 1 holds it");
+            check(Mc264Attributes.setTraitsForTest(1, 55, 0, WearablesCodec.TRAIT_STAY_FROM_OWNER, 0, 0), "clear stay-from-owner");
+            check((Mc264Attributes.traitMaskOfId(55) & WearablesCodec.TRAIT_STAY_FROM_OWNER) == 0, "stay-from-owner cleared");
+            check(!Mc264Attributes.setTraitsForTest(1, 55, 1 << 22, 0, 0, 0), "reject bit 22 set");
+            check(!Mc264Attributes.setTraitsForTest(1, 55, 0, 1 << 22, 0, 0), "reject bit 22 clear");
 
             check(Mc264EntityTraits.setScalar(1, 55, WearablesCodec.TRAIT_STAT_MOB_DETECT_RANGE_MULT, 0.5f), "detect 0.5");
             check(Mc264EntityTraits.setScalar(2, 55, WearablesCodec.TRAIT_STAT_MOB_DETECT_RANGE_MULT, 0.5f), "detect 0.5 #2");

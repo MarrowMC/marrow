@@ -39,7 +39,7 @@ public final class Mc264PillarMPr2Test {
         // Constants and reserved channel.
         check(WearablesCodec.TRAIT_WALK_ON_WATER == (1 << 8), "TRAIT_WALK_ON_WATER");
         check(WearablesCodec.TRAIT_NO_WATER_MINE_PENALTY == (1 << 18), "TRAIT_NO_WATER_MINE_PENALTY");
-        check(WearablesCodec.TRAIT_MASK == ((1 << 21) - 1), "TRAIT_MASK");
+        check(WearablesCodec.TRAIT_MASK == ((1 << 22) - 1), "TRAIT_MASK");
         check(WearablesCodec.SYNC_OP_ENTITY_TRAIT_SCALAR_SET == 314, "SYNC_OP 314");
         check(WearablesCodec.isAttrSyncOp(314), "314 in attr sync op");
         check(CombatEntityCodec.SYNC_OP_ITEM_SET_DEFAULT_COMPONENTS_SNBT == 501, "SYNC_OP 501");
@@ -106,8 +106,8 @@ public final class Mc264PillarMPr2Test {
             check(Mc264EntityTraits.activeScalarCount() == 0, "entity 42 evicted after slot 1 clear");
 
             // Extended trait bits accepted in Mc264Attributes.
-            check(Mc264Attributes.setTraitsForTest(1, 42, WearablesCodec.TRAIT_MASK, 0, 0, 0), "accept all 21 trait bits");
-            check(Mc264Attributes.traitMaskOfId(42) == WearablesCodec.TRAIT_MASK, "all 21 trait bits stored");
+            check(Mc264Attributes.setTraitsForTest(1, 42, WearablesCodec.TRAIT_MASK, 0, 0, 0), "accept all 22 trait bits");
+            check(Mc264Attributes.traitMaskOfId(42) == WearablesCodec.TRAIT_MASK, "all 22 trait bits stored");
             Mc264Attributes.clearTraitsForSlot(1);
             check(Mc264Attributes.traitMaskOfId(42) == 0, "traits cleared on slot clear");
 

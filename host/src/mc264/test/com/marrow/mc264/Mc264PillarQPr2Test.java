@@ -92,7 +92,8 @@ public final class Mc264PillarQPr2Test {
         check(HostCoreRuntime.EFFECT_APPLY_OUT_CANCEL == 1 && HostCoreRuntime.EFFECT_APPLY_OUT_MODIFY == 2, "MEF1 out flags");
 
         check(WearablesCodec.TRAIT_NO_AIR_MINE_PENALTY == (1 << 20), "TRAIT_NO_AIR_MINE_PENALTY");
-        check(WearablesCodec.TRAIT_MASK == ((1 << 21) - 1), "TRAIT_MASK 21 bits");
+        check(WearablesCodec.TRAIT_STAY_FROM_OWNER == (1 << 21), "TRAIT_STAY_FROM_OWNER");
+        check(WearablesCodec.TRAIT_MASK == ((1 << 22) - 1), "TRAIT_MASK 22 bits");
         check(WearablesCodec.TRAIT_STAT_USE_ITEM_SPEED_MULT == 14, "STAT 14");
         check(WearablesCodec.TRAIT_STAT_BOUNCY == 15, "STAT 15");
         check(WearablesCodec.TRAIT_STAT_JUMP_COUNT == 16, "STAT 16");

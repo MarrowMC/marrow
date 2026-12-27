@@ -244,9 +244,10 @@ public final class WearablesCodec {
     public static final int TRAIT_NO_WATER_MINE_PENALTY = 1 << 18;
     public static final int TRAIT_PHASE_WALLS = 1 << 19;
     public static final int TRAIT_NO_AIR_MINE_PENALTY = 1 << 20;
+    public static final int TRAIT_STAY_FROM_OWNER = 1 << 21;
     public static final int TRAIT_FLUID_WALK_MASK =
         TRAIT_WALK_ON_WATER | TRAIT_WALK_ON_LAVA | TRAIT_WALK_ON_ALL_FLUIDS;
-    public static final int TRAIT_MASK = (1 << 21) - 1;
+    public static final int TRAIT_MASK = (1 << 22) - 1;
 
     // --- Retained per-entity wearable stat scalars (WorldWrite.entity_set_trait_scalar) ---
     public static final int TRAIT_STAT_SWIM_SPEED_MULT = 1;

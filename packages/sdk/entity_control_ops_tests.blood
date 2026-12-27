@@ -34,7 +34,8 @@ test "pillar_p_pr3_constants_and_zero_alloc" {
     assert (ENT_CTRL_INVISIBLE & (ENT_CTRL_NO_AI | ENT_CTRL_NO_GRAVITY | ENT_CTRL_SILENT | ENT_CTRL_HIDE_BOSS_BAR)) == 0u32
     assert TRAIT_PHASE_WALLS == (1u32 << 19u32)
     assert TRAIT_NO_AIR_MINE_PENALTY == (1u32 << 20u32)
-    assert TRAIT_MASK == ((1u32 << 21u32) - 1u32)
+    assert TRAIT_STAY_FROM_OWNER == (1u32 << 21u32)
+    assert TRAIT_MASK == ((1u32 << 22u32) - 1u32)
     assert TRAIT_STAT_MOB_DETECT_RANGE_MULT == 12u16
     assert TRAIT_STAT_BREAK_SPEED_MULT == 13u16
     assert TRAIT_STAT_MAX == 21u16
