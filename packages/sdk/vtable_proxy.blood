@@ -4476,6 +4476,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 SimGpuVfxState.drop_post_passes_for_resource(mut st.vfx, GPU_BIND_TEXTURE, tex_id)
                 let tb_sink: [(u32, u64); 0] = []
                 let _tb: u32 = SimGpuStreamState.drop_terrain_bindings_for_resource(mut st.gpu_stream, GPU_BIND_TEXTURE, tex_id, mut tb_sink)
+                let _ht: u32 = sim_held_item_texture_on_tex_destroyed_locked(mut st.wearables, tex_id)
                 sim_detach_all_for_texture(mut st, tex_id)
             }
             ok
@@ -5322,6 +5323,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_held_item_tint_set_locked(mut st, slot, entity, hand, rgba)
+        })
+    }
+    fn held_item_texture_set(entity: ai.EntityId, hand: u8, texture_id: u32) -> bool {
+        if !held_item_tint_args_ok(entity, hand) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_held_item_texture_set_locked(mut st, slot, entity, hand, texture_id)
         })
     }
     fn slot_tint_set(slot: u16, rgba: u32) -> bool {

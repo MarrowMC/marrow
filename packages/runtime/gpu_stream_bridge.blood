@@ -219,6 +219,7 @@ pub fn rt_gpu_stream_on_tex_destroyed(mut b: HostBridge, tex_id: u32) {
     let _us: u32 = marrow.SimGpuStreamState.unshare_handle(mut b.sim.gpu_stream, marrow.GPU_BIND_TEXTURE, tex_id)
     rt_gpu_stream_drop_tex_writes(mut b.gpu_stream, tex_id)
     marrow.SimGpuVfxState.drop_post_passes_for_resource(mut b.sim.vfx, marrow.GPU_BIND_TEXTURE, tex_id)
+    let _ht: u32 = marrow.sim_held_item_texture_on_tex_destroyed_locked(mut b.sim.wearables, tex_id)
     if b.sim.gpu_stream.terrain_bindings.len() > 0u64 {
         let aff: [(u32, u64); 32] = [(0u32, 0u64); 32]
         let n: u32 = marrow.SimGpuStreamState.drop_terrain_bindings_for_resource(mut b.sim.gpu_stream, marrow.GPU_BIND_TEXTURE, tex_id, mut aff)

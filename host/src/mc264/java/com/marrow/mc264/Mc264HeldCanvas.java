@@ -630,7 +630,7 @@ public final class Mc264HeldCanvas {
         return ad.worldBridge().resolveModGpuTexView(ad.clientInstance(), ad.hostRuntime(), handle) != null;
     }
 
-    private static Identifier bindPooledTexture(int texId, boolean linear) {
+    static Identifier bindPooledTexture(int texId, boolean linear) {
         if (texId <= 0 || (texId & ~HostQueryCodec.GPU_STREAM_MAX_HANDLE) != 0) {
             return null;
         }

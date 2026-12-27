@@ -544,6 +544,12 @@ priv fn mock_dispatch(
             mock_finish(lm, 1u64)
         },
 
+        0x066Au32 => {
+            if decode_held_item_texture_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+
         // 7: WorldRead
         0x0701u32 => { let _ = encode_u32_resp(mut out, 17u32); mock_finish(lm, 4u64) },
         0x0702u32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
@@ -8524,6 +8530,31 @@ test "issue_1491_bmod_entity_texture_and_layers_wire_and_gates" {
         provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } {
             assert !Gpu.entity_texture_set(e1, "m:a")
             assert !Gpu.entity_layers_set(e1, l1)
+        }
+        assert mock_call_count(s) == b1
+    }
+}
+test "issue_1497_bmod_held_item_texture_set_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_gpu: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let p9: ai.EntityId = player_entity(9u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx_gpu) } {
+            assert Gpu.held_item_texture_set(p9, HAND_OFF, 42u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_HELD_ITEM_TEXTURE_SET)
+            assert decode_held_item_texture_req(mock_last_req(s).view_of()) == .Some((p9, HAND_OFF, 42u32))
+            assert Gpu.held_item_texture_set(p9, HAND_MAIN, 0u32)
+            assert decode_held_item_texture_req(mock_last_req(s).view_of()) == .Some((p9, HAND_MAIN, 0u32))
+            let b0: u64 = mock_call_count(s)
+            assert !Gpu.held_item_texture_set(ai.ENTITY_NULL, HAND_OFF, 42u32)
+            assert !Gpu.held_item_texture_set(p9, 2u8, 42u32)
+            assert mock_call_count(s) == b0
+        }
+        let b1: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } {
+            assert !Gpu.held_item_texture_set(p9, HAND_OFF, 42u32)
         }
         assert mock_call_count(s) == b1
     }

@@ -4255,6 +4255,26 @@ pub shareable service Gpu {
     /// change, shutdown, and when the target entity is removed from the client level. Client-only
     /// (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks and dedicated servers).
     fn held_item_tint_set(entity: ai.EntityId, hand: u8, rgba: u32) -> bool
+    /// Draws the held shield or trident in `entity`'s `hand` (`HAND_MAIN = 0`, `HAND_OFF = 1`) with
+    /// the calling mod slot's live custom GPU texture `texture_id` (from `texture_upload_rgba8` or
+    /// `texture_from_sprite`) in both first-person and third-person views. Passing `0`
+    /// (`HELD_ITEM_TEXTURE_CLEAR`) removes the calling slot's override.
+    ///
+    /// Supports single-sheet special models (`minecraft:shield` and `minecraft:trident`). Returns
+    /// `false` for `ai.ENTITY_NULL`, invalid `hand`, unknown/destroyed/other-slot `texture_id`, or
+    /// when the entity is not currently holding a shield or trident in `hand` (clearing with `0`
+    /// still succeeds after swapping items). Also re-checked at render time so swapping to another
+    /// item leaves it untouched. On patterned shields, the replacement sheet replaces the base and
+    /// banner-pattern passes while keeping enchantment glint; combines cleanly with
+    /// `held_item_tint_set` (for example, tinting a grayscale shield sheet).
+    ///
+    /// Same per-`(slot, entity, hand)` last-writer-wins ownership, bounds
+    /// (`HELD_ITEM_TEXTURE_MAX_PER_SLOT = 512`, `HELD_ITEM_TEXTURE_MAX_GLOBAL = 4096`), and single
+    /// `volatile boolean` fast path as `held_item_tint_set`. Auto-cleared on `tex_destroy`, entity
+    /// removal, world change, disconnect, slot clear, pack swap, client close, and shutdown.
+    /// Client-only (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks and dedicated
+    /// servers; suppressed outside `SIM_CMD_LIVE`).
+    fn held_item_texture_set(entity: ai.EntityId, hand: u8, texture_id: u32) -> bool
     /// Sets or clears a retained client-side multiplicative color tint on the item icon drawn for
     /// one slot of the local player's inventory (`0..=40`: hotbar `0..=8`, main inventory
     /// `9..=35`, armor `36..=39` feet/legs/chest/head, and offhand `40` / `SLOT_TINT_OFFHAND`).

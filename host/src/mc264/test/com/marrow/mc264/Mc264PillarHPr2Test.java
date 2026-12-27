@@ -56,6 +56,7 @@ public final class Mc264PillarHPr2Test {
         testMcrtParseAndReject();
         testWearablesTableAndDecode();
         testHeldItemTintTableAndRendering();
+        testHeldItemTextureTableAndLifecycle();
         testSlotTintTableAndMapping();
         testTraitsMergeAndCleanup();
 
@@ -94,7 +95,7 @@ public final class Mc264PillarHPr2Test {
             check(!PublishedSlotTable.isContainerSyncOp(op), "PlayerOps op " + op + " must not collide with container");
             check(!WearablesCodec.isClientSyncOp(op) && !WearablesCodec.isAttrSyncOp(op), "PlayerOps op " + op + " disjoint from wearables");
         }
-        for (int op = WearablesCodec.SYNC_OP_CLIENT_BASE; op <= WearablesCodec.SYNC_OP_SLOT_TINT_SET; op++) {
+        for (int op = WearablesCodec.SYNC_OP_CLIENT_BASE; op <= WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET; op++) {
             check(!DebugScreenCodec.isDebugSyncOp(op), "Wearables op " + op + " disjoint from debug");
             check(!PublishedSlotTable.isContainerSyncOp(op), "Wearables op " + op + " disjoint from container");
             check(op > HostCallCodec.HC_MOD_ITEM_PORT_MARK, "Wearables op " + op + " above HostCallCodec");
@@ -745,8 +746,94 @@ public final class Mc264PillarHPr2Test {
         } finally {
             Mc264EntityTextures.reset();
         }
+        // #1497: bootstrapped isSupportedHeldItem + wrapCollector for ShieldModel, TridentModel, and non-supported models.
+        check(Mc264HeldItemTint.isSupportedHeldItem(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHIELD)), "htex rt: shield supported");
+        check(Mc264HeldItemTint.isSupportedHeldItem(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.TRIDENT)), "htex rt: trident supported");
+        check(!Mc264HeldItemTint.isSupportedHeldItem(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.IRON_SWORD)), "htex rt: sword rejected");
+        check(!Mc264HeldItemTint.isSupportedHeldItem(net.minecraft.world.item.ItemStack.EMPTY), "htex rt: empty rejected");
+        var ovId = net.minecraft.resources.Identifier.fromNamespaceAndPath("marrow", "held_canvas_0");
+        var shieldModel = new net.minecraft.client.model.object.equipment.ShieldModel(
+            net.minecraft.client.model.object.equipment.ShieldModel.createLayer().bakeRoot());
+        var tridentModel = new net.minecraft.client.model.object.projectile.TridentModel(
+            net.minecraft.client.model.object.projectile.TridentModel.createLayer().bakeRoot());
+        var otherModel = new net.minecraft.client.model.EntityModel<net.minecraft.client.renderer.entity.state.LivingEntityRenderState>(
+            new net.minecraft.client.model.geom.ModelPart(java.util.List.of(), java.util.Map.of())) {};
+        var ps = new com.mojang.blaze3d.vertex.PoseStack();
+        RecordingCollector recTex = new RecordingCollector();
+        var wrappedTex = Mc264HeldItemTint.wrapCollector(recTex, 0xFFFF_0000, ovId);
+        wrappedTex.submitModel(shieldModel, net.minecraft.util.Unit.INSTANCE, ps, 15, 0, -1,
+            net.minecraft.client.renderer.Sheets.SHIELD_BASE_NO_PATTERN, null, 0);
+        wrappedTex.order(1).submitModel(shieldModel, net.minecraft.util.Unit.INSTANCE, ps,
+            net.minecraft.client.renderer.rendertype.RenderTypes.bannerPattern(net.minecraft.client.renderer.Sheets.SHIELD_SHEET),
+            15, 0, -1, null, 0);
+        wrappedTex.order(2).submitModel(shieldModel, net.minecraft.util.Unit.INSTANCE, ps,
+            net.minecraft.client.renderer.rendertype.RenderTypes.patternedShieldGlint(),
+            15, 0, -1, null, 0);
+        wrappedTex.submitModel(tridentModel, net.minecraft.util.Unit.INSTANCE, ps,
+            net.minecraft.client.renderer.rendertype.RenderTypes.entitySolidGlint(net.minecraft.client.model.object.projectile.TridentModel.TEXTURE),
+            15, 0, 0);
+        var origRt = net.minecraft.client.renderer.rendertype.RenderTypes.entityCutout(
+            net.minecraft.resources.Identifier.fromNamespaceAndPath("minecraft", "textures/entity/pig/pig.png"));
+        wrappedTex.submitModel(otherModel, new TaggedArmedState(1), ps, origRt, 15, 0, -1, null, 0);
+        check(recTex.modelRenderTypes.size() == 4, "htex rt: 4 submits (banner pattern suppressed)");
+        check(recTex.modelRenderTypes.get(0) == net.minecraft.client.renderer.rendertype.RenderTypes.entityCutout(ovId), "htex rt: shield -> entityCutout(ovId)");
+        check(recTex.modelColors.get(0) == 0xFFFF_0000, "htex rt: shield tinted red");
+        check(recTex.modelRenderTypes.get(1) == net.minecraft.client.renderer.rendertype.RenderTypes.patternedShieldGlint(), "htex rt: patterned glint kept");
+        check(recTex.modelRenderTypes.get(2) == net.minecraft.client.renderer.rendertype.RenderTypes.entitySolidGlint(ovId), "htex rt: trident glint -> entitySolidGlint(ovId)");
+        check(recTex.modelRenderTypes.get(3) == origRt, "htex rt: other model untouched");
     }
 
+    private static void testHeldItemTextureTableAndLifecycle() {
+        Mc264HeldItemTint.reset();
+        try {
+            check(!Mc264HeldItemTint.hasAnyTexture(), "htex initially inactive");
+            check(Mc264HeldItemTint.lookupTextureId(42, 1) == 0, "htex inactive lookup 0");
+            byte[] out = new byte[1];
+            long e42 = (1L << 32) | 42L;
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, new byte[19], 19, out, 1) == -1, "htex reject short");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, new byte[21], 21, out, 1) == -1, "htex reject long");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, heldTintReq(0, e42, 0, 5), 20, out, 0) == -1, "htex reject 0 outCap");
+            byte[] badPad = heldTintReq(0, e42, 0, 5);
+            badPad[13] = 1;
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, badPad, 20, out, 1) == 1 && out[0] == 0, "htex reject pad");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, heldTintReq(0, e42, 2, 5), 20, out, 1) == 1 && out[0] == 0, "htex reject hand 2");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, heldTintReq(0, 0L, 0, 5), 20, out, 1) == 1 && out[0] == 0, "htex reject null eid");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, heldTintReq(0, e42, 0, 0x1000_0000), 20, out, 1) == 1 && out[0] == 0, "htex reject out-of-range texId");
+
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, heldTintReq(1, e42, 1, 10), 20, out, 1) == 1 && out[0] == 1, "htex s1 set");
+            check(Mc264HeldItemTint.hasAnyTexture() && !Mc264HeldItemTint.hasAny(), "htex does not set tint hasAny");
+            check(Mc264HeldItemTint.lookupTextureId(42, 1) == 10 && Mc264HeldItemTint.lookupTextureId(42, 0) == 0, "htex s1 offhand only");
+            check(Mc264HeldItemTint.setTexture(2, 42, 1, 20), "htex s2 override");
+            check(Mc264HeldItemTint.lookupTextureId(42, 1) == 20, "htex s2 wins");
+            Mc264HeldItemTint.onTextureDestroyed(20);
+            check(Mc264HeldItemTint.lookupTextureId(42, 1) == 10, "htex destroy 20 restores s1");
+            check(Mc264HeldItemTint.totalTextureEntryCount() == 1, "htex count 1");
+
+            check(Mc264HeldItemTint.setTexture(2, 43, 0, 30), "htex s2 43");
+            Mc264ClientParticles.clearSlot(1);
+            check(Mc264HeldItemTint.lookupTextureId(42, 1) == 0, "htex cleared by slot clear 403");
+            check(Mc264HeldItemTint.lookupTextureId(43, 0) == 30, "htex s2 kept");
+            Mc264HeldItemTint.onEntityRemoved(43);
+            check(!Mc264HeldItemTint.hasAnyTexture() && Mc264HeldItemTint.totalTextureEntryCount() == 0, "htex pruned onEntityRemoved");
+
+            for (int sl = 0; sl < 8; sl++) {
+                for (int k = 1; k <= 512; k++) {
+                    check(Mc264HeldItemTint.setTexture(sl, k, 0, 100 + sl), "htex fill");
+                }
+                check(!Mc264HeldItemTint.setTexture(sl, 9999, 0, 100 + sl), "htex per-slot cap");
+                check(Mc264HeldItemTint.setTexture(sl, 1, 0, 200 + sl), "htex in-place at cap");
+            }
+            check(Mc264HeldItemTint.totalTextureEntryCount() == WearablesCodec.HELD_ITEM_TEXTURE_MAX_GLOBAL, "htex global 4096");
+            check(!Mc264HeldItemTint.setTexture(8, 1, 0, 999), "htex global cap");
+            check(Mc264HeldItemTint.setTexture(8, 1, 0, 0), "htex clear at global cap");
+            Mc264Wearables.clearSlot(0);
+            check(Mc264HeldItemTint.totalTextureEntryCount() == 4096 - 512, "htex wearables clearSlot frees 512");
+            Mc264Wearables.reset();
+            check(!Mc264HeldItemTint.hasAnyTexture() && Mc264HeldItemTint.totalTextureEntryCount() == 0, "htex reset clears all");
+        } finally {
+            Mc264HeldItemTint.reset();
+        }
+    }
     private static net.minecraft.client.resources.model.geometry.BakedQuad dummyQuad(
         int tintIndex, net.minecraft.client.renderer.rendertype.RenderType rt
     ) {

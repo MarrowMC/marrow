@@ -49,6 +49,8 @@ public final class WearablesCodec {
     // --- Client-only local-player slot tint sync op (317) ---
     /** Client-only: set or clear one mod slot's multiplicative local-player slot-icon tint ({@code Gpu.slot_tint_set}). */
     public static final int SYNC_OP_SLOT_TINT_SET = 317;
+    /** Set or clear a mod slot's client-side held shield/trident mod texture ({@code Gpu.held_item_texture_set}). */
+    public static final int SYNC_OP_HELD_ITEM_TEXTURE_SET = 318;
 
     /** Reserved S2C-only host channel replicating merged entity traits and movement/use scalars to remote clients. */
     public static final String CHANNEL_TRAITS = "marrow:traits";
@@ -70,7 +72,8 @@ public final class WearablesCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_CLIENT_BASE && op <= SYNC_OP_CLIENT_END)
             || op == SYNC_OP_HELD_ITEM_TINT_SET
-            || op == SYNC_OP_SLOT_TINT_SET;
+            || op == SYNC_OP_SLOT_TINT_SET
+            || op == SYNC_OP_HELD_ITEM_TEXTURE_SET;
     }
 
     public static boolean isAttrSyncOp(int op) {
@@ -138,6 +141,16 @@ public final class WearablesCodec {
     public static final int HELD_ITEM_TINT_MAX_PER_SLOT = 512;
     /** Maximum active {@code (modSlot, entity, hand)} held-item tint entries across all mod slots. */
     public static final int HELD_ITEM_TINT_MAX_GLOBAL = 4096;
+
+    // --- Held-item texture overrides (Gpu.held_item_texture_set, SYNC_OP_HELD_ITEM_TEXTURE_SET = 318) ---
+    /** Exact LE byte size of {@link #SYNC_OP_HELD_ITEM_TEXTURE_SET}: {@code modSlot(4) + entity(8) + hand(1) + pad(3) + textureId(4)}. */
+    public static final int HELD_ITEM_TEXTURE_REQ_BYTES = 20;
+    /** Clear sentinel for {@link #SYNC_OP_HELD_ITEM_TEXTURE_SET}. */
+    public static final int HELD_ITEM_TEXTURE_CLEAR = 0;
+    /** Maximum held-item texture overrides per mod slot. */
+    public static final int HELD_ITEM_TEXTURE_MAX_PER_SLOT = 512;
+    /** Maximum total {@code (modSlot, entity, hand)} held-item texture overrides across all mod slots. */
+    public static final int HELD_ITEM_TEXTURE_MAX_GLOBAL = 4096;
 
     /** Returns {@code true} when {@code rgba} clears the calling slot's held-item tint ({@code 0} or {@code 0xFFFFFFFF}). */
     public static boolean isHeldItemTintClear(int rgba) {

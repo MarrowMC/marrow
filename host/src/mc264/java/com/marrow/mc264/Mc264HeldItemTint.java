@@ -2,6 +2,7 @@ package com.marrow.mc264;
 
 import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.EntityRenderStateAccess;
+import com.marrow.hostcore.HostQueryCodec;
 import com.marrow.hostcore.LayeredModelCodec;
 import com.marrow.hostcore.WearablesCodec;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -18,6 +19,8 @@ import java.util.function.IntPredicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.model.Model;
+import net.minecraft.client.model.object.equipment.ShieldModel;
+import net.minecraft.client.model.object.projectile.TridentModel;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.OrderedSubmitNodeCollector;
 import net.minecraft.client.renderer.Sheets;
@@ -46,7 +49,10 @@ import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.joml.Quaternionf;
@@ -87,6 +93,14 @@ public final class Mc264HeldItemTint {
     private static int totalEntries;
     private static volatile Snapshot snapshot = EMPTY_SNAPSHOT;
     private static volatile boolean hasAny;
+    /** Maps packed {@code (mcEntityId, hand)} to insertion-ordered {@code modSlot -> texId} (last writer wins). */
+    private static final HashMap<Long, LinkedHashMap<Integer, Integer>> TEX_BY_KEY = new HashMap<>();
+    private static final HashMap<Integer, Integer> TEX_COUNT_BY_SLOT = new HashMap<>();
+    private static int texTotalEntries;
+    private static volatile Snapshot texSnapshot = EMPTY_SNAPSHOT;
+    private static volatile boolean hasAnyTexture;
+    /** Combined single {@code volatile boolean} fast path ({@code hasAny || hasAnyTexture}) for render hooks. */
+    private static volatile boolean hasAnyOverride;
     private static int pruneTickCounter;
 
     private static final Object QUAD_CACHE_LOCK = new Object();
@@ -137,6 +151,269 @@ public final class Mc264HeldItemTint {
         return idx >= 0 ? s.argb[idx] : NO_TINT_ARGB;
     }
 
+    /** Returns {@code true} when at least one held-item texture override is currently active. */
+    static boolean hasAnyTexture() {
+        return hasAnyTexture;
+    }
+
+    /** Returns the total number of retained {@code (modSlot, entity, hand)} texture overrides. */
+    static int totalTextureEntryCount() {
+        synchronized (LOCK) {
+            return texTotalEntries;
+        }
+    }
+
+    /** Returns {@code true} when {@code stack} uses a supported single-sheet special model (shield or trident). */
+    static boolean isSupportedHeldItem(ItemStack stack) {
+        return stack != null && !stack.isEmpty() && (stack.is(Items.SHIELD) || stack.is(Items.TRIDENT));
+    }
+
+    /** Returns {@code true} when {@code model} is a supported held special model (shield or trident). */
+    static boolean isSupportedSpecialModel(Model<?> model) {
+        return model instanceof ShieldModel || model instanceof TridentModel;
+    }
+
+    /** Lock-free, zero-allocation lookup returning the winning mod {@code texture_id}, or {@code 0}. */
+    static int lookupTextureId(int mcEntityId, int hand) {
+        if (!hasAnyTexture || mcEntityId == 0 || (hand != WearablesCodec.HELD_ITEM_TINT_HAND_MAIN
+            && hand != WearablesCodec.HELD_ITEM_TINT_HAND_OFF)) {
+            return 0;
+        }
+        Snapshot s = texSnapshot;
+        int idx = Arrays.binarySearch(s.keys, packKey(mcEntityId, hand));
+        return idx >= 0 ? s.argb[idx] : 0;
+    }
+
+    /**
+     * Handles {@link WearablesCodec#SYNC_OP_HELD_ITEM_TEXTURE_SET} (20-byte LE request, 1-byte bool reply).
+     * Calling-slot ownership of {@code texture_id} is verified in the Blood runtime before dispatch;
+     * when {@code texture_id != 0} and a live client level is present, this also verifies that the
+     * target entity is a live {@link LivingEntity} currently holding a shield or trident in {@code hand}.
+     */
+    static int handleSyncSetTexture(Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != WearablesCodec.HELD_ITEM_TEXTURE_REQ_BYTES || out == null || outCap < 1) {
+            return -1;
+        }
+        Minecraft mc = adapter != null ? adapter.clientInstance() : null;
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int modSlot = WearablesCodec.le32(in, 0);
+        long entityBits = WearablesCodec.le64(in, 4);
+        int hand = in[12] & 0xFF;
+        if (in[13] != 0 || in[14] != 0 || in[15] != 0) {
+            out[0] = 0;
+            return 1;
+        }
+        int texId = WearablesCodec.le32(in, 16);
+        if (modSlot < 0 || modSlot >= WearablesCodec.MAX_MOD_SLOTS
+            || entityBits == 0L
+            || (hand != WearablesCodec.HELD_ITEM_TINT_HAND_MAIN && hand != WearablesCodec.HELD_ITEM_TINT_HAND_OFF)
+            || texId < 0
+            || (texId & ~HostQueryCodec.GPU_STREAM_MAX_HANDLE) != 0) {
+            out[0] = 0;
+            return 1;
+        }
+        long gen = entityBits >>> 32;
+        int mcId = 0;
+        if (gen == 1L) {
+            mcId = (int) entityBits;
+        } else if (adapter != null) {
+            Entity resolved = adapter.resolveClientEntityForGlow(entityBits);
+            if (resolved != null) {
+                mcId = resolved.getId();
+            }
+        }
+        if (mcId == 0) {
+            out[0] = 0;
+            return 1;
+        }
+        if (texId != WearablesCodec.HELD_ITEM_TEXTURE_CLEAR && adapter != null) {
+            if (mc == null || mc.level == null) {
+                out[0] = 0;
+                return 1;
+            }
+            Entity target = mc.level.getEntity(mcId);
+            if (!(target instanceof LivingEntity living) || living.isRemoved()) {
+                out[0] = 0;
+                return 1;
+            }
+            InteractionHand ih = hand == WearablesCodec.HELD_ITEM_TINT_HAND_OFF
+                ? InteractionHand.OFF_HAND
+                : InteractionHand.MAIN_HAND;
+            if (!isSupportedHeldItem(living.getItemInHand(ih))) {
+                out[0] = 0;
+                return 1;
+            }
+        }
+        out[0] = (byte) (setTexture(modSlot, mcId, hand, texId) ? 1 : 0);
+        return 1;
+    }
+
+    /**
+     * Sets or clears ({@code texId == 0}) one mod slot's held-item texture override for
+     * {@code (mcEntityId, hand)}. Last writer wins across slots.
+     */
+    static boolean setTexture(int modSlot, int mcEntityId, int hand, int texId) {
+        if (modSlot < 0 || modSlot >= WearablesCodec.MAX_MOD_SLOTS
+            || mcEntityId == 0
+            || (hand != WearablesCodec.HELD_ITEM_TINT_HAND_MAIN && hand != WearablesCodec.HELD_ITEM_TINT_HAND_OFF)
+            || texId < 0
+            || (texId & ~HostQueryCodec.GPU_STREAM_MAX_HANDLE) != 0) {
+            return false;
+        }
+        Long keyObj = Long.valueOf(packKey(mcEntityId, hand));
+        Integer slotObj = Integer.valueOf(modSlot);
+        synchronized (LOCK) {
+            LinkedHashMap<Integer, Integer> owners = TEX_BY_KEY.get(keyObj);
+            if (texId == WearablesCodec.HELD_ITEM_TEXTURE_CLEAR) {
+                if (owners != null && owners.remove(slotObj) != null) {
+                    decrementTexSlotLocked(slotObj);
+                    if (owners.isEmpty()) {
+                        TEX_BY_KEY.remove(keyObj);
+                    }
+                    rebuildTexLocked();
+                }
+                return true;
+            }
+            boolean exists = owners != null && owners.containsKey(slotObj);
+            if (!exists) {
+                int slotCount = TEX_COUNT_BY_SLOT.getOrDefault(slotObj, 0);
+                if (slotCount >= WearablesCodec.HELD_ITEM_TEXTURE_MAX_PER_SLOT
+                    || texTotalEntries >= WearablesCodec.HELD_ITEM_TEXTURE_MAX_GLOBAL) {
+                    return false;
+                }
+                TEX_COUNT_BY_SLOT.put(slotObj, Integer.valueOf(slotCount + 1));
+                texTotalEntries++;
+            }
+            if (owners == null) {
+                owners = new LinkedHashMap<>();
+                TEX_BY_KEY.put(keyObj, owners);
+            } else if (exists) {
+                owners.remove(slotObj);
+            }
+            owners.put(slotObj, Integer.valueOf(texId));
+            rebuildTexLocked();
+            return true;
+        }
+    }
+
+    /** Clears all held-item texture overrides owned by {@code modSlot} (also called from slot clear {@code 403}). */
+    static void clearTextureSlot(int modSlot) {
+        if (!hasAnyTexture) {
+            return;
+        }
+        Integer slotObj = Integer.valueOf(modSlot);
+        synchronized (LOCK) {
+            clearTextureSlotLocked(slotObj);
+        }
+    }
+
+    private static void clearTextureSlotLocked(Integer slotObj) {
+        if (!TEX_COUNT_BY_SLOT.containsKey(slotObj)) {
+            return;
+        }
+        boolean changed = false;
+        Iterator<Map.Entry<Long, LinkedHashMap<Integer, Integer>>> it = TEX_BY_KEY.entrySet().iterator();
+        while (it.hasNext()) {
+            LinkedHashMap<Integer, Integer> owners = it.next().getValue();
+            if (owners.remove(slotObj) != null) {
+                texTotalEntries--;
+                changed = true;
+                if (owners.isEmpty()) {
+                    it.remove();
+                }
+            }
+        }
+        TEX_COUNT_BY_SLOT.remove(slotObj);
+        if (changed) {
+            rebuildTexLocked();
+        }
+    }
+
+    /** Drops every held-item texture override referencing a destroyed mod {@code texId}. */
+    static void onTextureDestroyed(int texId) {
+        if (!hasAnyTexture || texId <= 0) {
+            return;
+        }
+        synchronized (LOCK) {
+            boolean changed = false;
+            Iterator<Map.Entry<Long, LinkedHashMap<Integer, Integer>>> it = TEX_BY_KEY.entrySet().iterator();
+            while (it.hasNext()) {
+                LinkedHashMap<Integer, Integer> owners = it.next().getValue();
+                Iterator<Map.Entry<Integer, Integer>> oit = owners.entrySet().iterator();
+                while (oit.hasNext()) {
+                    Map.Entry<Integer, Integer> oe = oit.next();
+                    if (oe.getValue().intValue() == texId) {
+                        oit.remove();
+                        decrementTexSlotLocked(oe.getKey());
+                        changed = true;
+                    }
+                }
+                if (owners.isEmpty()) {
+                    it.remove();
+                }
+            }
+            if (changed) {
+                rebuildTexLocked();
+            }
+        }
+    }
+
+    private static boolean removeTexKeyLocked(Long keyObj) {
+        LinkedHashMap<Integer, Integer> owners = TEX_BY_KEY.remove(keyObj);
+        if (owners == null) {
+            return false;
+        }
+        for (Integer slotObj : owners.keySet()) {
+            decrementTexSlotLocked(slotObj);
+        }
+        return true;
+    }
+
+    private static void decrementTexSlotLocked(Integer slotObj) {
+        texTotalEntries--;
+        Integer cur = TEX_COUNT_BY_SLOT.get(slotObj);
+        if (cur == null || cur.intValue() <= 1) {
+            TEX_COUNT_BY_SLOT.remove(slotObj);
+        } else {
+            TEX_COUNT_BY_SLOT.put(slotObj, Integer.valueOf(cur.intValue() - 1));
+        }
+    }
+
+    private static void rebuildTexLocked() {
+        int n = TEX_BY_KEY.size();
+        if (n == 0) {
+            texSnapshot = EMPTY_SNAPSHOT;
+            hasAnyTexture = false;
+            hasAnyOverride = hasAny;
+            return;
+        }
+        long[] keys = new long[n];
+        int i = 0;
+        for (Long k : TEX_BY_KEY.keySet()) {
+            keys[i++] = k.longValue();
+        }
+        Arrays.sort(keys);
+        int[] vals = new int[n];
+        for (int j = 0; j < n; j++) {
+            LinkedHashMap<Integer, Integer> owners = TEX_BY_KEY.get(Long.valueOf(keys[j]));
+            Map.Entry<Integer, Integer> last = owners != null ? owners.lastEntry() : null;
+            vals[j] = last != null ? last.getValue().intValue() : 0;
+        }
+        texSnapshot = new Snapshot(keys, vals);
+        hasAnyTexture = true;
+        hasAnyOverride = true;
+    }
+
+    private static boolean isSolidGlintRenderType(RenderType rt) {
+        if (rt == null) {
+            return false;
+        }
+        return rt == RenderTypes.entitySolidGlint(Sheets.SHIELD_BASE_NO_PATTERN.atlasLocation())
+            || rt == RenderTypes.entitySolidGlint(TridentModel.TEXTURE);
+    }
     /** Handles {@link WearablesCodec#SYNC_OP_HELD_ITEM_TINT_SET} (20-byte LE request, 1-byte bool reply). */
     static int handleSyncSet(Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap) {
         if (in == null || inLen != WearablesCodec.HELD_ITEM_TINT_REQ_BYTES || out == null || outCap < 1) {
@@ -242,11 +519,12 @@ public final class Mc264HeldItemTint {
 
     /** Thread-safely clears every held-item tint owned by {@code modSlot}. */
     static void clearSlot(int modSlot) {
-        if (!hasAny) {
+        if (!hasAnyOverride) {
             return;
         }
         Integer slotObj = Integer.valueOf(modSlot);
         synchronized (LOCK) {
+            clearTextureSlotLocked(slotObj);
             if (!COUNT_BY_SLOT.containsKey(slotObj)) {
                 return;
             }
@@ -279,6 +557,14 @@ public final class Mc264HeldItemTint {
                 snapshot = EMPTY_SNAPSHOT;
                 hasAny = false;
             }
+            if (!TEX_BY_KEY.isEmpty() || !TEX_COUNT_BY_SLOT.isEmpty() || texTotalEntries != 0 || hasAnyTexture) {
+                TEX_BY_KEY.clear();
+                TEX_COUNT_BY_SLOT.clear();
+                texTotalEntries = 0;
+                texSnapshot = EMPTY_SNAPSHOT;
+                hasAnyTexture = false;
+            }
+            hasAnyOverride = false;
             pruneTickCounter = 0;
         }
         clearQuadCache();
@@ -295,21 +581,32 @@ public final class Mc264HeldItemTint {
     public static void onEntityRemoved(int mcEntityId) {
         Mc264EntityGlow.onEntityRemoved(mcEntityId);
         Mc264EntityTextures.onEntityRemoved(mcEntityId);
-        if (!hasAny || mcEntityId == 0) {
+        if (!hasAnyOverride || mcEntityId == 0) {
             return;
         }
+        Long mainKey = Long.valueOf(packKey(mcEntityId, WearablesCodec.HELD_ITEM_TINT_HAND_MAIN));
+        Long offKey = Long.valueOf(packKey(mcEntityId, WearablesCodec.HELD_ITEM_TINT_HAND_OFF));
         synchronized (LOCK) {
-            boolean changed = removeKeyLocked(Long.valueOf(packKey(mcEntityId, WearablesCodec.HELD_ITEM_TINT_HAND_MAIN)));
-            changed |= removeKeyLocked(Long.valueOf(packKey(mcEntityId, WearablesCodec.HELD_ITEM_TINT_HAND_OFF)));
-            if (changed) {
-                rebuildLocked();
+            if (hasAny) {
+                boolean changed = removeKeyLocked(mainKey);
+                changed |= removeKeyLocked(offKey);
+                if (changed) {
+                    rebuildLocked();
+                }
+            }
+            if (hasAnyTexture) {
+                boolean tChanged = removeTexKeyLocked(mainKey);
+                tChanged |= removeTexKeyLocked(offKey);
+                if (tChanged) {
+                    rebuildTexLocked();
+                }
             }
         }
     }
 
     /** Periodic client-tick sweep that prunes entities discarded without {@code ClientLevel.removeEntity}. */
     static void onClientTick(Minecraft mc) {
-        if (!hasAny || mc == null) {
+        if (!hasAnyOverride || mc == null) {
             return;
         }
         if (++pruneTickCounter < PRUNE_INTERVAL_TICKS) {
@@ -321,10 +618,26 @@ public final class Mc264HeldItemTint {
             reset();
             return;
         }
-        pruneMissing(eid -> {
+        IntPredicate alive = eid -> {
             Entity e = level.getEntity(eid);
             return e != null && !e.isRemoved();
-        });
+        };
+        pruneMissing(alive);
+        if (hasAnyTexture) {
+            long[] tKeys = texSnapshot.keys;
+            int last = 0;
+            for (int i = 0; i < tKeys.length; i++) {
+                int eid = unpackEntityId(tKeys[i]);
+                if ((i == 0 || eid != last) && !alive.test(eid)) {
+                    synchronized (LOCK) {
+                        boolean tc = removeTexKeyLocked(Long.valueOf(packKey(eid, WearablesCodec.HELD_ITEM_TINT_HAND_MAIN)));
+                        tc |= removeTexKeyLocked(Long.valueOf(packKey(eid, WearablesCodec.HELD_ITEM_TINT_HAND_OFF)));
+                        if (tc) rebuildTexLocked();
+                    }
+                }
+                last = eid;
+            }
+        }
     }
 
     /** Removes all entries whose entity ID fails {@code isAlive}; returns the number of removed keys. */
@@ -397,6 +710,7 @@ public final class Mc264HeldItemTint {
         if (n == 0) {
             snapshot = EMPTY_SNAPSHOT;
             hasAny = false;
+            hasAnyOverride = hasAnyTexture;
             return;
         }
         long[] keys = new long[n];
@@ -413,6 +727,7 @@ public final class Mc264HeldItemTint {
         }
         snapshot = new Snapshot(keys, vals);
         hasAny = true;
+        hasAnyOverride = true;
     }
 
     // -----------------------------------------------------------------------
@@ -433,7 +748,7 @@ public final class Mc264HeldItemTint {
         PlayerRenderState playerState,
         InteractionHand hand
     ) {
-        if (!hasAny || itemState == null || collector == null || hand == null) {
+        if (!hasAnyOverride || itemState == null || collector == null || hand == null) {
             if (itemState != null) {
                 itemState.submit(poseStack, collector, lightCoords, overlayCoords, outlineColor);
             }
@@ -458,8 +773,11 @@ public final class Mc264HeldItemTint {
         int handIdx = hand == InteractionHand.OFF_HAND
             ? WearablesCodec.HELD_ITEM_TINT_HAND_OFF
             : WearablesCodec.HELD_ITEM_TINT_HAND_MAIN;
-        submitWithTint(itemState, poseStack, collector, lightCoords, overlayCoords, outlineColor,
-            lookupTintArgb(eid, handIdx));
+        int tintArgb = hasAny ? lookupTintArgb(eid, handIdx) : NO_TINT_ARGB;
+        int texId = hasAnyTexture ? lookupTextureId(eid, handIdx) : 0;
+        Identifier overrideTex = texId != 0 ? Mc264HeldCanvas.bindPooledTexture(texId, false) : null;
+        submitWithOverrides(itemState, poseStack, collector, lightCoords, overlayCoords, outlineColor,
+            tintArgb, overrideTex);
     }
 
     /**
@@ -476,7 +794,7 @@ public final class Mc264HeldItemTint {
         ArmedEntityRenderState entityState,
         HumanoidArm arm
     ) {
-        if (!hasAny || itemState == null || collector == null || entityState == null || arm == null) {
+        if (!hasAnyOverride || itemState == null || collector == null || entityState == null || arm == null) {
             if (itemState != null) {
                 itemState.submit(poseStack, collector, lightCoords, overlayCoords, outlineColor);
             }
@@ -492,8 +810,11 @@ public final class Mc264HeldItemTint {
         int handIdx = arm == entityState.mainArm
             ? WearablesCodec.HELD_ITEM_TINT_HAND_MAIN
             : WearablesCodec.HELD_ITEM_TINT_HAND_OFF;
-        submitWithTint(itemState, poseStack, collector, lightCoords, overlayCoords, outlineColor,
-            lookupTintArgb(eid, handIdx));
+        int tintArgb = hasAny ? lookupTintArgb(eid, handIdx) : NO_TINT_ARGB;
+        int texId = hasAnyTexture ? lookupTextureId(eid, handIdx) : 0;
+        Identifier overrideTex = texId != 0 ? Mc264HeldCanvas.bindPooledTexture(texId, false) : null;
+        submitWithOverrides(itemState, poseStack, collector, lightCoords, overlayCoords, outlineColor,
+            tintArgb, overrideTex);
     }
 
     static void submitWithTint(
@@ -516,11 +837,37 @@ public final class Mc264HeldItemTint {
     }
 
     /** Wraps {@code delegate} so submitted items, models, and custom geometry are multiplied by {@code tintArgb}. */
+    static void submitWithOverrides(
+        ItemStackRenderState itemState,
+        PoseStack poseStack,
+        SubmitNodeCollector collector,
+        int lightCoords,
+        int overlayCoords,
+        int outlineColor,
+        int tintArgb,
+        Identifier overrideTex
+    ) {
+        if (tintArgb == NO_TINT_ARGB && overrideTex == null) {
+            itemState.submit(poseStack, collector, lightCoords, overlayCoords, outlineColor);
+            return;
+        }
+        if ((tintArgb >>> 24) == 0) {
+            return;
+        }
+        itemState.submit(poseStack, wrapCollector(collector, tintArgb, overrideTex),
+            lightCoords, overlayCoords, outlineColor);
+    }
+
     static SubmitNodeCollector wrapCollector(SubmitNodeCollector delegate, int tintArgb) {
-        if (delegate == null || tintArgb == NO_TINT_ARGB) {
+        return wrapCollector(delegate, tintArgb, null);
+    }
+
+    /** Wraps {@code delegate} with an optional multiplicative tint and/or shield/trident sheet texture override. */
+    static SubmitNodeCollector wrapCollector(SubmitNodeCollector delegate, int tintArgb, Identifier overrideTex) {
+        if (delegate == null || (tintArgb == NO_TINT_ARGB && overrideTex == null)) {
             return delegate;
         }
-        return new TintedSubmitNodeCollector(delegate, tintArgb);
+        return new TintedSubmitNodeCollector(delegate, tintArgb, overrideTex);
     }
 
     /**
@@ -704,11 +1051,15 @@ public final class Mc264HeldItemTint {
     private static class TintedOrderedCollector implements OrderedSubmitNodeCollector {
         private final OrderedSubmitNodeCollector delegate;
         final int tintArgb;
+        final Identifier overrideTex;
+        private final int order;
         private final boolean translucent;
 
-        TintedOrderedCollector(OrderedSubmitNodeCollector delegate, int tintArgb) {
+        TintedOrderedCollector(OrderedSubmitNodeCollector delegate, int tintArgb, Identifier overrideTex, int order) {
             this.delegate = delegate;
             this.tintArgb = tintArgb;
+            this.overrideTex = overrideTex;
+            this.order = order;
             this.translucent = (tintArgb >>> 24) < 0xFF;
         }
 
@@ -762,6 +1113,32 @@ public final class Mc264HeldItemTint {
                     tintedColor, uvMapping, outlineColor);
                 return;
             }
+            if (overrideTex != null && isSupportedSpecialModel(model)) {
+                int color = tintArgb == NO_TINT_ARGB ? tintedColor : LayeredModelCodec.multiplyArgb(tintedColor, tintArgb);
+                if (order > 0) {
+                    if (renderType == RenderTypes.patternedShieldGlint()) {
+                        delegate.submitModel(model, state, poseStack, renderType, lightCoords, overlayCoords,
+                            color, null, outlineColor);
+                    }
+                    return;
+                }
+                RenderType ovRt;
+                if (isSolidGlintRenderType(renderType)) {
+                    ovRt = RenderTypes.entitySolidGlint(overrideTex);
+                } else if (translucent) {
+                    ovRt = RenderTypes.entityTranslucent(overrideTex);
+                } else {
+                    ovRt = RenderTypes.entityCutout(overrideTex);
+                }
+                delegate.submitModel(model, state, poseStack, ovRt, lightCoords, overlayCoords,
+                    color, null, outlineColor);
+                return;
+            }
+            if (tintArgb == NO_TINT_ARGB) {
+                delegate.submitModel(model, state, poseStack, renderType, lightCoords, overlayCoords,
+                    tintedColor, uvMapping, outlineColor);
+                return;
+            }
             RenderType effectiveRt = renderType;
             if (translucent && effectiveRt != null) {
                 if (effectiveRt == RenderTypes.bannerPattern(Sheets.SHIELD_SHEET)) {
@@ -798,6 +1175,11 @@ public final class Mc264HeldItemTint {
             Model<S> model, S state, PoseStack poseStack, int lightCoords, int overlayCoords,
             int tintedColor, SpriteId spriteId, SpriteGetter sprites, int outlineColor
         ) {
+            if (overrideTex != null && isSupportedSpecialModel(model)) {
+                submitModel(model, state, poseStack, (RenderType) null, lightCoords, overlayCoords,
+                    tintedColor, null, outlineColor);
+                return;
+            }
             if (translucent) {
                 RenderType rt = spriteId.renderType(model.renderType());
                 if (rt != null && !rt.hasBlending()) {
@@ -860,7 +1242,7 @@ public final class Mc264HeldItemTint {
             PoseStack poseStack, ItemDisplayContext displayContext, int lightCoords, int overlayCoords,
             int outlineColor, int[] tintLayers, ItemQuads quads, ItemStackRenderState.FoilType foilType
         ) {
-            if (quads == null || quads.isEmpty()) {
+            if (tintArgb == NO_TINT_ARGB || quads == null || quads.isEmpty()) {
                 delegate.submitItem(poseStack, displayContext, lightCoords, overlayCoords,
                     outlineColor, tintLayers, quads, foilType);
                 return;
@@ -876,7 +1258,7 @@ public final class Mc264HeldItemTint {
         public void submitCustomGeometry(
             PoseStack poseStack, RenderType renderType, SubmitNodeCollector.CustomGeometryRenderer renderer
         ) {
-            if (renderer == null || (renderType != null && renderType.isOutline())) {
+            if (tintArgb == NO_TINT_ARGB || renderer == null || (renderType != null && renderType.isOutline())) {
                 delegate.submitCustomGeometry(poseStack, renderType, renderer);
                 return;
             }
@@ -901,14 +1283,14 @@ public final class Mc264HeldItemTint {
     private static final class TintedSubmitNodeCollector extends TintedOrderedCollector implements SubmitNodeCollector {
         private final SubmitNodeCollector root;
 
-        TintedSubmitNodeCollector(SubmitNodeCollector root, int tintArgb) {
-            super(root, tintArgb);
+        TintedSubmitNodeCollector(SubmitNodeCollector root, int tintArgb, Identifier overrideTex) {
+            super(root, tintArgb, overrideTex, 0);
             this.root = root;
         }
 
         @Override
         public OrderedSubmitNodeCollector order(int order) {
-            return new TintedOrderedCollector(root.order(order), tintArgb);
+            return new TintedOrderedCollector(root.order(order), tintArgb, overrideTex, order);
         }
     }
 

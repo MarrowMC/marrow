@@ -79,6 +79,26 @@ pub const HELD_ITEM_TINT_IDENTITY: u32 = 0xFFFF_FFFFu32
 pub const HELD_ITEM_TINT_MAX_PER_SLOT: u64 = 512u64
 /// Maximum active `(mod_slot, entity, hand)` held-item tint entries retained across all mod slots (`4096`).
 pub const HELD_ITEM_TINT_MAX_GLOBAL: u64 = 4096u64
+/// Exact little-endian wire size of `OP_GPU_HELD_ITEM_TEXTURE_SET` (`entity: u64, hand: u8, pad: [u8; 3], texture_id: u32`).
+pub const HELD_ITEM_TEXTURE_REQ_BYTES: u64 = 16u64
+/// `Gpu.held_item_texture_set` clear sentinel (`0`).
+pub const HELD_ITEM_TEXTURE_CLEAR: u32 = 0u32
+/// Maximum held-item texture overrides per mod slot.
+pub const HELD_ITEM_TEXTURE_MAX_PER_SLOT: u64 = 512u64
+/// Maximum total `(slot, entity, hand)` held-item texture overrides across all mod slots.
+pub const HELD_ITEM_TEXTURE_MAX_GLOBAL: u64 = 4096u64
+
+/// Encodes a 16-byte little-endian `OP_GPU_HELD_ITEM_TEXTURE_SET` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_held_item_texture_req(mut dst: [u8], entity: ai.EntityId, hand: u8, texture_id: u32) -> bool {
+    encode_held_item_tint_req(mut dst, entity, hand, texture_id)
+}
+
+/// Decodes and validates an exact 16-byte `OP_GPU_HELD_ITEM_TEXTURE_SET` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_held_item_texture_req(src: [u8]) -> Option<(ai.EntityId, u8, u32)> {
+    decode_held_item_tint_req(src)
+}
 
 /// Returns `true` when `rgba` clears the calling mod slot's held-item tint (`0` or `0xFFFFFFFF`).
 @budget(max_heap_allocs: 0)
@@ -528,6 +548,21 @@ pub struct SimEntityTraits {
     pub looting_bonus: i16
 }
 
+/// Simulated `Gpu.held_item_texture_set` record in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimHeldItemTexture {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Resolved target entity handle bits.
+    pub entity_bits: u64
+    /// Hand discriminant (`HAND_MAIN = 0` or `HAND_OFF = 1`).
+    pub hand: u8
+    /// Live mod texture handle owned by `owner_slot`.
+    pub texture_id: u32
+    /// Monotonic write sequence for last-writer-wins ordering.
+    pub seq: u64
+}
+
 /// Simulated `Gpu.held_item_tint_set` record in `SimHost`.
 @derive(Copy, Eq)
 pub struct SimHeldItemTint {
@@ -610,6 +645,12 @@ pub struct SimWearablesState {
     pub held_item_tints: Vec<SimHeldItemTint>
     /// Monotonic write counter for `held_item_tints` last-writer-wins precedence.
     pub held_item_tint_seq: u64
+    /// Retained per-slot held shield/trident mod texture overrides.
+    pub held_item_textures: Vec<SimHeldItemTexture>
+    /// Monotonic write counter for `held_item_textures` last-writer-wins precedence.
+    pub held_item_texture_seq: u64
+    /// `(entity_bits, hand)` pairs explicitly marked as holding an unsupported item in `SimHost`.
+    pub held_item_texture_unsupported: Vec<(u64, u8)>
     /// Retained per-mod-slot multiplicative local-player inventory slot tint overrides.
     pub slot_tints: Vec<SimSlotTint>
     /// Monotonic write counter for `slot_tints` last-writer-wins precedence.
@@ -641,6 +682,9 @@ pub fn sim_wearables_state_new() -> SimWearablesState {
         equip_overrides: Vec.new<SimEquipOverride>()
         held_item_tints: Vec.new<SimHeldItemTint>()
         held_item_tint_seq: 0u64
+        held_item_textures: Vec.new<SimHeldItemTexture>()
+        held_item_texture_seq: 0u64
+        held_item_texture_unsupported: Vec.new<(u64, u8)>()
         slot_tints: Vec.new<SimSlotTint>()
         slot_tint_seq: 0u64
         attr_bases: Vec.new<(u64, u64, f64)>()
@@ -855,6 +899,186 @@ pub fn sim_held_item_tint_clear_slot_locked(mut ws: SimWearablesState, owner_slo
         if ws.held_item_tints[i].owner_slot == owner_slot {
             let _rm: SimHeldItemTint = ws.held_item_tints.swap_remove(i)
                 ?? SimHeldItemTint { owner_slot: 0u32, entity_bits: 0u64, hand: 0u8, rgba: 0u32, seq: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    removed
+}
+
+/// Marks whether `(entity, hand)` is treated as holding a supported special-model item (shield or
+/// trident) for `Gpu.held_item_texture_set` in `SimHost` (defaults to `true` when unset).
+pub fn sim_set_held_item_texture_supported(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    hand: u8,
+    supported: bool,
+) {
+    if !held_item_tint_args_ok(entity, hand) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let i: u64 = 0u64
+        while i < st.wearables.held_item_texture_unsupported.len() {
+            let (eb, h): (u64, u8) = st.wearables.held_item_texture_unsupported[i]
+            if eb == resolved.bits && h == hand {
+                if supported {
+                    let _rm: (u64, u8) = st.wearables.held_item_texture_unsupported.swap_remove(i) ?? (0u64, 0u8)
+                }
+                return
+            }
+            i += 1u64
+        }
+        if !supported {
+            st.wearables.held_item_texture_unsupported.push((resolved.bits, hand))
+        }
+    })
+}
+
+/// Returns `true` when `texture_id` is a live custom mod texture owned by `caller_slot`.
+@budget(max_heap_allocs: 0)
+pub fn sim_held_item_texture_owned_by(st: SimState, caller_slot: u32, texture_id: u32) -> bool {
+    sim_gpu_can_bind(st, caller_slot, GPU_BIND_TEXTURE, texture_id)
+        && st.gpu_stream.owns_tex(caller_slot, texture_id)
+}
+
+/// Applies `Gpu.held_item_texture_set` for `owner_slot` against locked `SimState`.
+/// Clears on `texture_id == 0`; otherwise requires `texture_id` to be a live mod texture owned by
+/// `owner_slot` and `(entity, hand)` not marked unsupported. Last writer wins across slots.
+pub fn sim_held_item_texture_set_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    entity: ai.EntityId,
+    hand: u8,
+    texture_id: u32,
+) -> bool {
+    if owner_slot >= abi_vtable.BMOD_MAX_MOD_SLOTS || !held_item_tint_args_ok(entity, hand) {
+        return false
+    }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) {
+        return false
+    }
+    let is_clear: bool = texture_id == HELD_ITEM_TEXTURE_CLEAR
+    if !is_clear {
+        if !sim_held_item_texture_owned_by(st, owner_slot, texture_id) {
+            return false
+        }
+        let u: u64 = 0u64
+        while u < st.wearables.held_item_texture_unsupported.len() {
+            let (eb, h): (u64, u8) = st.wearables.held_item_texture_unsupported[u]
+            if eb == resolved.bits && h == hand {
+                return false
+            }
+            u += 1u64
+        }
+    }
+    let slot_count: u64 = 0u64
+    let found: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < st.wearables.held_item_textures.len() {
+        let e: SimHeldItemTexture = st.wearables.held_item_textures[i]
+        if e.owner_slot == owner_slot {
+            slot_count += 1u64
+            if e.entity_bits == resolved.bits && e.hand == hand {
+                found = .Some(i)
+            }
+        }
+        i += 1u64
+    }
+    if is_clear {
+        if found is .Some(idx) {
+            let _rm: SimHeldItemTexture = st.wearables.held_item_textures.swap_remove(idx)
+                ?? SimHeldItemTexture { owner_slot: 0u32, entity_bits: 0u64, hand: 0u8, texture_id: 0u32, seq: 0u64 }
+        }
+        return true
+    }
+    if found is .Some(idx) {
+        st.wearables.held_item_texture_seq += 1u64
+        let seq: u64 = st.wearables.held_item_texture_seq
+        st.wearables.held_item_textures[idx] = SimHeldItemTexture {
+            owner_slot,
+            entity_bits: resolved.bits,
+            hand,
+            texture_id,
+            seq,
+        }
+        return true
+    }
+    if slot_count >= HELD_ITEM_TEXTURE_MAX_PER_SLOT || st.wearables.held_item_textures.len() >= HELD_ITEM_TEXTURE_MAX_GLOBAL {
+        return false
+    }
+    st.wearables.held_item_texture_seq += 1u64
+    let seq: u64 = st.wearables.held_item_texture_seq
+    st.wearables.held_item_textures.push(SimHeldItemTexture {
+        owner_slot,
+        entity_bits: resolved.bits,
+        hand,
+        texture_id,
+        seq,
+    })
+    true
+}
+
+/// Returns the effective mod `texture_id` (last writer wins) for `(entity, hand)` in locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_held_item_texture_get_locked(st: SimState, entity: ai.EntityId, hand: u8) -> Option<u32> {
+    if !held_item_tint_args_ok(entity, hand) { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    let best_seq: u64 = 0u64
+    let best: Option<u32> = .None
+    let i: u64 = 0u64
+    while i < st.wearables.held_item_textures.len() {
+        let e: SimHeldItemTexture = st.wearables.held_item_textures[i]
+        if e.entity_bits == resolved.bits && e.hand == hand && (best.is_none() || e.seq >= best_seq) {
+            best_seq = e.seq
+            best = .Some(e.texture_id)
+        }
+        i += 1u64
+    }
+    best
+}
+
+/// Returns the effective mod `texture_id` for `(entity, hand)` in `SimHost`.
+pub fn sim_held_item_texture_get(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    hand: u8,
+) -> Option<u32> {
+    std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
+        sim_held_item_texture_get_locked(st, entity, hand)
+    })
+}
+
+/// Removes all simulated held-item texture overrides owned by `owner_slot` and returns the removed count.
+@budget(max_heap_allocs: 0)
+pub fn sim_held_item_texture_clear_slot_locked(mut ws: SimWearablesState, owner_slot: u32) -> u32 {
+    let removed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < ws.held_item_textures.len() {
+        if ws.held_item_textures[i].owner_slot == owner_slot {
+            let _rm: SimHeldItemTexture = ws.held_item_textures.swap_remove(i)
+                ?? SimHeldItemTexture { owner_slot: 0u32, entity_bits: 0u64, hand: 0u8, texture_id: 0u32, seq: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    removed
+}
+
+/// Removes all simulated held-item texture overrides referencing a destroyed `texture_id`.
+@budget(max_heap_allocs: 0)
+pub fn sim_held_item_texture_on_tex_destroyed_locked(mut ws: SimWearablesState, texture_id: u32) -> u32 {
+    if texture_id == 0u32 { return 0u32 }
+    let removed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < ws.held_item_textures.len() {
+        if ws.held_item_textures[i].texture_id == texture_id {
+            let _rm: SimHeldItemTexture = ws.held_item_textures.swap_remove(i)
+                ?? SimHeldItemTexture { owner_slot: 0u32, entity_bits: 0u64, hand: 0u8, texture_id: 0u32, seq: 0u64 }
             removed += 1u32
         } else {
             i += 1u64

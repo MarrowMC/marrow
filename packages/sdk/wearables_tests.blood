@@ -384,3 +384,66 @@ test "slot_tint_set codec, SimHost ownership, bounds, and caps" {
     })
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_1497_held_item_texture_set_sim_host_parity" {
+    assert OP_GPU_HELD_ITEM_TEXTURE_SET == 0x066Au32
+    assert HELD_ITEM_TEXTURE_REQ_BYTES == 16u64
+    assert HELD_ITEM_TEXTURE_CLEAR == 0u32
+    assert HELD_ITEM_TEXTURE_MAX_PER_SLOT == 512u64
+    assert HELD_ITEM_TEXTURE_MAX_GLOBAL == 4096u64
+
+    let s = sim_new()
+    defer sim_close(move s)
+    let p1: ai.EntityId = player_entity(7u32)
+    let px: [u8; 16] = [0xFFu8; 16]
+
+    let t0: u32 = 0u32
+    provide { SimHost(s) } {
+        t0 = Gpu.texture_upload_rgba8(2u32, 2u32, px, 0u32)
+        assert t0 != 0u32
+        assert !Gpu.held_item_texture_set(ai.ENTITY_NULL, HAND_OFF, t0)
+        assert !Gpu.held_item_texture_set(p1, 2u8, t0)
+        assert !Gpu.held_item_texture_set(p1, HAND_OFF, 99999u32)
+        assert Gpu.held_item_texture_set(p1, HAND_OFF, t0)
+    }
+    assert sim_held_item_texture_get(s, p1, HAND_OFF) == .Some(t0)
+    assert sim_held_item_texture_get(s, p1, HAND_MAIN) == .None
+
+    let t2: u32 = 0u32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert !Gpu.held_item_texture_set(p1, HAND_OFF, t0)
+        t2 = Gpu.texture_upload_rgba8(2u32, 2u32, px, 0u32)
+        assert t2 != 0u32 && t2 != t0
+        assert Gpu.held_item_texture_set(p1, HAND_OFF, t2)
+    }
+    assert sim_held_item_texture_get(s, p1, HAND_OFF) == .Some(t2)
+
+    provide { SimHost(s) } {
+        assert Gpu.tex_destroy(t2)
+    }
+    assert sim_held_item_texture_get(s, p1, HAND_OFF) == .Some(t0)
+
+    sim_set_held_item_texture_supported(s, p1, HAND_OFF, false)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(s) } {
+        assert !Gpu.held_item_texture_set(p1, HAND_OFF, t0)
+        assert Gpu.held_item_texture_set(p1, HAND_OFF, HELD_ITEM_TEXTURE_CLEAR)
+    }
+    assert sim_held_item_texture_get(s, p1, HAND_OFF) == .None
+    sim_set_held_item_texture_supported(s, p1, HAND_OFF, true)
+
+    provide { SimHost(s) } {
+        let k: u32 = 1u32
+        while k <= 512u32 {
+            assert Gpu.held_item_texture_set(player_entity(k), HAND_MAIN, t0)
+            k += 1u32
+        }
+        assert !Gpu.held_item_texture_set(player_entity(9999u32), HAND_MAIN, t0)
+        assert Gpu.held_item_texture_set(player_entity(1u32), HAND_MAIN, t0)
+        assert Gpu.held_item_texture_set(player_entity(9999u32), HAND_MAIN, 0u32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_held_item_texture_clear_slot_locked(mut st.wearables, 0u32) == 512u32
+    })
+}
