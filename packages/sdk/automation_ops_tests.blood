@@ -68,11 +68,13 @@ test "automation_ops_codecs_and_simhost" {
         assert !WorldWrite.block_spawn_after_break(0i32, 1i32, 64i32, 2i32, 10u32, bucket_h, META_ID_INVALID, true)
         assert DMG_EX_AS_PLAYER == 1u32
         assert DMG_EX_SUPPRESS_DROPS == 2u32
-        assert DMG_EX_FLAGS_MASK == (DMG_EX_AS_PLAYER | DMG_EX_SUPPRESS_DROPS)
+        assert DMG_EX_INDIRECT == 4u32
+        assert DMG_EX_FLAGS_MASK == (DMG_EX_AS_PLAYER | DMG_EX_SUPPRESS_DROPS | DMG_EX_INDIRECT)
         assert WorldWrite.apply_damage_ex(ai.EntityId { bits: 9u64 }, 0u64, 5.0f32, ai.ENTITY_NULL, DMG_EX_AS_PLAYER, 3u8)
         assert WorldWrite.apply_damage_ex(ai.EntityId { bits: 10u64 }, 0u64, 20.0f32, ai.ENTITY_NULL, DMG_EX_SUPPRESS_DROPS, 0u8)
         assert WorldWrite.apply_damage_ex(ai.EntityId { bits: 11u64 }, 0u64, 20.0f32, ai.ENTITY_NULL, DMG_EX_AS_PLAYER | DMG_EX_SUPPRESS_DROPS, 15u8)
-        assert !WorldWrite.apply_damage_ex(ai.EntityId { bits: 9u64 }, 0u64, 5.0f32, ai.ENTITY_NULL, 1u32 << 2u32, 0u8)
+        assert WorldWrite.apply_damage_ex(ai.EntityId { bits: 12u64 }, 0u64, 4.0f32, ai.EntityId { bits: 99u64 }, DMG_EX_INDIRECT, 0u8)
+        assert !WorldWrite.apply_damage_ex(ai.EntityId { bits: 9u64 }, 0u64, 5.0f32, ai.ENTITY_NULL, 1u32 << 3u32, 0u8)
         assert !WorldWrite.apply_damage_ex(ai.EntityId { bits: 9u64 }, 0u64, 5.0f32, ai.ENTITY_NULL, 0x8000_0000u32, 0u8)
         assert !WorldWrite.apply_damage_ex(ai.EntityId { bits: 9u64 }, 0u64, -1.0f32, ai.ENTITY_NULL, 0u32, 0u8)
         assert WorldWrite.entity_teleport(ai.EntityId { bits: 9u64 }, -1i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.0f32, 0.0f32, 0u32).bits == 9u64
@@ -85,11 +87,12 @@ test "automation_ops_codecs_and_simhost" {
         assert WorldWrite.fluid_pickup_block(0i32, 2i32, 64i32, 2i32, false) is .None
     }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-        assert st.automation.damage_ex_calls.len() == 3u64
+        assert st.automation.damage_ex_calls.len() == 4u64
         assert st.automation.damage_ex_calls[0u64].flags == DMG_EX_AS_PLAYER
         assert st.automation.damage_ex_calls[1u64].flags == DMG_EX_SUPPRESS_DROPS
         assert st.automation.damage_ex_calls[2u64].flags == (DMG_EX_AS_PLAYER | DMG_EX_SUPPRESS_DROPS)
         assert st.automation.damage_ex_calls[2u64].looting_level == DMG_EX_MAX_LOOTING
+        assert st.automation.damage_ex_calls[3u64].flags == DMG_EX_INDIRECT
     })
     std.sync.Shared.release_mutex<SimState>(move s)
 }

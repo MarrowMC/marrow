@@ -823,6 +823,19 @@ public final class Mc264FakePlayer {
         return false;
     }
 
+    /**
+     * Builds a {@link DamageSource} for {@code HC_APPLY_DAMAGE_EX}. When {@code indirect} is
+     * {@code true} and {@code attacker != null}, sets {@code directEntity = null} and
+     * {@code causingEntity = attacker} ({@code isDirect() == false},
+     * {@code getSourcePosition() == null}). Without an attacker, {@code indirect} is a no-op.
+     */
+    static DamageSource makeDamageSource(Holder<DamageType> type, Entity attacker, boolean indirect) {
+        if (attacker == null) {
+            return new DamageSource(type);
+        }
+        return indirect ? new DamageSource(type, null, attacker) : new DamageSource(type, attacker);
+    }
+
     private static int hcApplyDamageEx(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
         if (in == null || inLen != 36) return HostCallCodec.HC_ERR_BAD_ARG;
         MinecraftServer srv = ad != null ? ad.server() : null;
@@ -843,6 +856,7 @@ public final class Mc264FakePlayer {
         Entity attacker = attackerBits != 0L ? ad.resolveTargetEntity(srv, attackerBits, (int) attackerBits) : null;
         boolean asPlayer = (flags & HostCallCodec.DMG_EX_AS_PLAYER) != 0;
         boolean suppressDrops = (flags & HostCallCodec.DMG_EX_SUPPRESS_DROPS) != 0;
+        boolean indirect = (flags & HostCallCodec.DMG_EX_INDIRECT) != 0;
         ServerPlayer synth = null;
         if (attacker == null && asPlayer) {
             synth = getOrCreate(srv, sl);
@@ -854,13 +868,14 @@ public final class Mc264FakePlayer {
         Holder<DamageType> dt = resolveDamageType(srv, dtHash);
         DamageSource src;
         if (dt != null) {
-            src = attacker != null ? new DamageSource(dt, attacker) : new DamageSource(dt);
+            src = makeDamageSource(dt, attacker, indirect);
         } else if (attacker instanceof Player p) {
-            src = sl.damageSources().playerAttack(p);
+            DamageSource pa = sl.damageSources().playerAttack(p);
+            src = indirect ? new DamageSource(pa.typeHolder(), null, p) : pa;
         } else if (attacker != null) {
             Holder<DamageType> gen = srv.registryAccess().lookup(Registries.DAMAGE_TYPE)
                 .flatMap(r -> r.get(DamageTypes.GENERIC)).orElse(null);
-            src = gen != null ? new DamageSource(gen, attacker) : sl.damageSources().generic();
+            src = gen != null ? makeDamageSource(gen, attacker, indirect) : sl.damageSources().generic();
         } else {
             src = sl.damageSources().generic();
         }

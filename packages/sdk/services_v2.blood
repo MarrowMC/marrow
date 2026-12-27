@@ -8863,7 +8863,11 @@ pub shareable service WorldWrite {
     /// and XP orbs. With `DMG_EX_SUPPRESS_DROPS`, skips vanilla death item drops and XP orbs
     /// (`LivingEntity.dropAllDeathLoot`) when this hit kills a non-player `LivingEntity`, preserving
     /// normal death sound, animation, and other mods' death hooks (use this after capturing drops via
-    /// `roll_loot_table` and `entity_xp_reward`). Runs synchronously on the server thread, so the
+    /// `roll_loot_table` and `entity_xp_reward`). With `DMG_EX_INDIRECT` and a non-null `attacker`
+    /// (including the synthetic player from `DMG_EX_AS_PLAYER`), builds
+    /// `new DamageSource(type, null, attacker)` so `attacker` is the causing entity only
+    /// (`getDirectEntity() == null`, `isDirect() == false`, `getSourcePosition() == null`); no-op
+    /// without an attacker. Runs synchronously on the server thread, so the
     /// calling mod's own `on_living_death` and `on_combat_damage` hooks will not re-enter during the
     /// call (unlike queued `WorldWrite.apply_damage`). `looting_level` (`0..=10`) applies synthetic
     /// `minecraft:looting`. Server-only.

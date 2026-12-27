@@ -78,18 +78,20 @@ public final class Mc264PillarOPr2Test {
         check(HostCallCodec.SYNTH_FLAGS_MASK == 0x3F, "SYNTH_FLAGS_MASK == 0x3F");
         check(HostCallCodec.DMG_EX_AS_PLAYER == 1
             && HostCallCodec.DMG_EX_SUPPRESS_DROPS == 2
-            && HostCallCodec.DMG_EX_FLAGS_MASK == (HostCallCodec.DMG_EX_AS_PLAYER | HostCallCodec.DMG_EX_SUPPRESS_DROPS)
+            && HostCallCodec.DMG_EX_INDIRECT == 4
+            && HostCallCodec.DMG_EX_FLAGS_MASK == (HostCallCodec.DMG_EX_AS_PLAYER | HostCallCodec.DMG_EX_SUPPRESS_DROPS | HostCallCodec.DMG_EX_INDIRECT)
             && HostCallCodec.DMG_EX_MAX_LOOTING == 10, "DMG_EX");
         check(Mc264FakePlayer.isValidDamageExArgs(1L, 0.0f, 0), "dmg_ex valid 0");
         check(Mc264FakePlayer.isValidDamageExArgs(1L, 5.0f, HostCallCodec.DMG_EX_AS_PLAYER), "dmg_ex valid as_player");
         check(Mc264FakePlayer.isValidDamageExArgs(1L, 5.0f, HostCallCodec.DMG_EX_SUPPRESS_DROPS), "dmg_ex valid suppress_drops");
+        check(Mc264FakePlayer.isValidDamageExArgs(1L, 5.0f, HostCallCodec.DMG_EX_INDIRECT), "dmg_ex valid indirect");
         check(Mc264FakePlayer.isValidDamageExArgs(1L, 5.0f,
-            HostCallCodec.DMG_EX_AS_PLAYER | HostCallCodec.DMG_EX_SUPPRESS_DROPS), "dmg_ex valid combined");
+            HostCallCodec.DMG_EX_AS_PLAYER | HostCallCodec.DMG_EX_SUPPRESS_DROPS | HostCallCodec.DMG_EX_INDIRECT), "dmg_ex valid combined");
         check(!Mc264FakePlayer.isValidDamageExArgs(0L, 5.0f, 0), "dmg_ex reject null target");
         check(!Mc264FakePlayer.isValidDamageExArgs(1L, -0.1f, 0), "dmg_ex reject negative");
         check(!Mc264FakePlayer.isValidDamageExArgs(1L, Float.NaN, 0), "dmg_ex reject NaN");
         check(!Mc264FakePlayer.isValidDamageExArgs(1L, Float.POSITIVE_INFINITY, 0), "dmg_ex reject Inf");
-        check(!Mc264FakePlayer.isValidDamageExArgs(1L, 5.0f, 1 << 2), "dmg_ex reject unknown bit 2");
+        check(!Mc264FakePlayer.isValidDamageExArgs(1L, 5.0f, 1 << 3), "dmg_ex reject unknown bit 3");
         check(!Mc264FakePlayer.isValidDamageExArgs(1L, 5.0f, 0x8000_0000), "dmg_ex reject sign bit");
         check(!Mc264FakePlayer.pushSuppressDeathLoot(null), "dmg_ex push null");
         Mc264FakePlayer.popSuppressDeathLoot(null);
@@ -768,12 +770,15 @@ public final class Mc264PillarOPr2Test {
 
             @Override
             public net.minecraft.world.damagesource.DamageSource generic() {
-                return null;
+                return new net.minecraft.world.damagesource.DamageSource(
+                    net.minecraft.core.Holder.direct(new net.minecraft.world.damagesource.DamageType("generic", 0.0f)));
             }
 
             @Override
             public net.minecraft.world.damagesource.DamageSource playerAttack(net.minecraft.world.entity.player.Player player) {
-                return null;
+                return new net.minecraft.world.damagesource.DamageSource(
+                    net.minecraft.core.Holder.direct(new net.minecraft.world.damagesource.DamageType("player", 0.1f)),
+                    player);
             }
         }
 
@@ -796,6 +801,8 @@ public final class Mc264PillarOPr2Test {
                 this.lastPlayer = player;
             }
 
+            net.minecraft.world.damagesource.DamageSource lastSource;
+
             @Override
             public boolean hurtServer(
                 net.minecraft.server.level.ServerLevel level,
@@ -803,6 +810,7 @@ public final class Mc264PillarOPr2Test {
                 float amount
             ) {
                 hurtCalls++;
+                lastSource = source;
                 if (onHurt != null) {
                     onHurt.run();
                 }
@@ -1664,11 +1672,42 @@ public final class Mc264PillarOPr2Test {
                 check(caughtHurt, "i927: hurtServer throw propagates");
                 check(!Mc264Adapter.shouldSuppressDeathLoot(mobA), "i927: hurtServer throw clears suppression");
 
+                // #1808: DMG_EX_INDIRECT sets directEntity=null, causingEntity=attacker; no-op without attacker.
+                dRc = Mc264FakePlayer.handleHostCall(
+                    adapter, HostCallCodec.HC_APPLY_DAMAGE_EX, dmgExReq(201L, 5.0f, HostCallCodec.DMG_EX_AS_PLAYER, 0), 36, dmgOut, dmgOut.length);
+                check(dRc == 1 && dmgOut[0] == 1 && mobA.lastSource != null
+                    && mobA.lastSource.getDirectEntity() != null
+                    && mobA.lastSource.getEntity() == mobA.lastSource.getDirectEntity()
+                    && mobA.lastSource.isDirect(), "i1808: direct AS_PLAYER sets directEntity == causingEntity");
+                dRc = Mc264FakePlayer.handleHostCall(
+                    adapter, HostCallCodec.HC_APPLY_DAMAGE_EX,
+                    dmgExReq(201L, 5.0f, HostCallCodec.DMG_EX_AS_PLAYER | HostCallCodec.DMG_EX_INDIRECT, 0), 36, dmgOut, dmgOut.length);
+                check(dRc == 1 && dmgOut[0] == 1 && mobA.lastSource != null
+                    && mobA.lastSource.getDirectEntity() == null
+                    && mobA.lastSource.getEntity() != null
+                    && !mobA.lastSource.isDirect()
+                    && mobA.lastSource.getSourcePosition() == null, "i1808: AS_PLAYER|INDIRECT has null directEntity and non-null causingEntity");
+                var dtHolder = mobA.lastSource.typeHolder();
+                var dsInd = Mc264FakePlayer.makeDamageSource(dtHolder, mobB, true);
+                check(dsInd.getDirectEntity() == null && dsInd.getEntity() == mobB && !dsInd.isDirect()
+                    && dsInd.getSourcePosition() == null, "i1808: makeDamageSource indirect");
+                var dsDir = Mc264FakePlayer.makeDamageSource(dtHolder, mobB, false);
+                check(dsDir.getDirectEntity() == mobB && dsDir.getEntity() == mobB && dsDir.isDirect(),
+                    "i1808: makeDamageSource direct");
+                var dsNone = Mc264FakePlayer.makeDamageSource(dtHolder, null, true);
+                check(dsNone.getDirectEntity() == null && dsNone.getEntity() == null,
+                    "i1808: makeDamageSource indirect without attacker is no-op");
+                dRc = Mc264FakePlayer.handleHostCall(
+                    adapter, HostCallCodec.HC_APPLY_DAMAGE_EX, dmgExReq(201L, 5.0f, HostCallCodec.DMG_EX_INDIRECT, 0), 36, dmgOut, dmgOut.length);
+                check(dRc == 1 && dmgOut[0] == 1 && mobA.lastSource != null
+                    && mobA.lastSource.getDirectEntity() == null && mobA.lastSource.getEntity() == null,
+                    "i1808: INDIRECT without attacker is no-op");
+
                 // Unknown flag bit fails closed without calling hurtServer.
                 int beforeBad = mobA.hurtCalls;
                 dRc = Mc264FakePlayer.handleHostCall(
-                    adapter, HostCallCodec.HC_APPLY_DAMAGE_EX, dmgExReq(201L, 5.0f, 1 << 2, 0), 36, dmgOut, dmgOut.length);
-                check(dRc == 1 && dmgOut[0] == 0 && mobA.hurtCalls == beforeBad, "i927: unknown flag rejected");
+                    adapter, HostCallCodec.HC_APPLY_DAMAGE_EX, dmgExReq(201L, 5.0f, 1 << 3, 0), 36, dmgOut, dmgOut.length);
+                check(dRc == 1 && dmgOut[0] == 0 && mobA.hurtCalls == beforeBad, "i1808: unknown flag bit 3 rejected");
 
                 // reset() clears any latched suppression entry.
                 check(Mc264FakePlayer.pushSuppressDeathLoot(mobA), "i927: push mobA before reset");

@@ -62,8 +62,16 @@ pub const DMG_EX_AS_PLAYER: u32 = 1u32 << 0u32
 /// (`LivingEntity.dropAllDeathLoot`) if this synchronous hit kills a non-player `LivingEntity`,
 /// while still running normal death handling, sound, animation, and other mods' death hooks.
 pub const DMG_EX_SUPPRESS_DROPS: u32 = 1u32 << 1u32
+/// `WorldWrite.apply_damage_ex` flag bit 2: treat `attacker` as the causing entity only (not the
+/// direct entity), constructing `new DamageSource(type, null, attacker)` so
+/// `getDirectEntity() == null`, `getEntity() == attacker`, `isDirect() == false`, and
+/// `getSourcePosition() == null`. No-op when there is no attacker. Note: in Minecraft `26.4.1`,
+/// `DamageSource.getLocalizedDeathMessage` still checks `causingEntity`'s renamed main-hand item
+/// when `causingEntity != null` (it only uses `death.attack.<type>.player` via
+/// `victim.getKillCredit()` when both `directEntity` and `causingEntity` are `null`).
+pub const DMG_EX_INDIRECT: u32 = 1u32 << 2u32
 /// Bitmask of all valid `DMG_EX_*` flags.
-pub const DMG_EX_FLAGS_MASK: u32 = DMG_EX_AS_PLAYER | DMG_EX_SUPPRESS_DROPS
+pub const DMG_EX_FLAGS_MASK: u32 = DMG_EX_AS_PLAYER | DMG_EX_SUPPRESS_DROPS | DMG_EX_INDIRECT
 /// Maximum synthetic `minecraft:looting` level applied by `WorldWrite.apply_damage_ex` (`10`).
 pub const DMG_EX_MAX_LOOTING: u8 = 10u8
 
