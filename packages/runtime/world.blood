@@ -8659,6 +8659,12 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_spawn_entity_nbt(mut b_sl[0u64], dim, pos, type_hash, snbt)
     }
+    fn spawn_entity_nbt_now(dim: i32, pos: marrow.Vec3d, type_hash: u64, snbt: str) -> ai.EntityId {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_spawn_entity_nbt_now(mut b_sl[0u64], dim, pos, type_hash, snbt)
+    }
     fn component_intern_snbt(base_meta_id: u32, kind: u8, snbt: str) -> u32 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

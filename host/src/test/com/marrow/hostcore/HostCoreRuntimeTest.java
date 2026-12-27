@@ -18676,6 +18676,10 @@ public final class HostCoreRuntimeTest {
         check(!WorldGenCodec.isValidStructureSpacingFactor(Float.NaN), "i1417: NaN rejected");
         check(!WorldGenCodec.isValidStructureSpacingFactor(Float.POSITIVE_INFINITY), "i1417: +Inf rejected");
         check(!WorldGenCodec.isValidStructureSpacingFactor(Float.NEGATIVE_INFINITY), "i1417: -Inf rejected");
+        check(VersionPolicy.checkClotCompat("prev-856.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xF2F494B366200C16L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1496: prior 856-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 223, "i1496: at least 223 compatible ABI v4 hashes");
         checkEq(198, HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX, "i1326: HC_BLOCK_PLACEMENT_STATE_EX == 198");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "i1326: 198 in range");
         checkEq(52, HostCallCodec.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES, "i1326: req == 52");

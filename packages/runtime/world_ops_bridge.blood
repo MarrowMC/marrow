@@ -145,6 +145,68 @@ pub fn rtw_player_item_cooldown(mut b: HostBridge, player_id: u32, item_hash: u6
     marrow.sim_player_item_cooldown_locked(b.sim, player_id, item_hash)
 }
 
+priv fn rtw_spawn_entity_nbt_sync(
+    mut b: HostBridge,
+    dim: i32,
+    pos: marrow.Vec3d,
+    type_hash: u64,
+    sb: [u8],
+) -> ai.EntityId needs { sys.SysC } {
+    if !rt_host_sync_mut_allowed(b) {
+        return ai.ENTITY_NULL
+    }
+    let stotal: u64 = 40u64 + sb.len()
+    let sbuf: Vec<u8> = Vec.filled<u8>(stotal, 0u8)
+    let sm: [u8] = sbuf.view_of_mut()
+    wire.put_i32_le(mut sm, 0u64, dim)
+    wire.put_u32_le(mut sm, 4u64, sb.len().to_u32())
+    wire.put_u64_le(mut sm, 8u64, pos.x.to_bits())
+    wire.put_u64_le(mut sm, 16u64, pos.y.to_bits())
+    wire.put_u64_le(mut sm, 24u64, pos.z.to_bits())
+    wire.put_u64_le(mut sm, 32u64, type_hash)
+    rtx_copy_bytes(sb, mut sm, 40u64)
+    let resp: [u8; 8] = [0u8; 8]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SPAWN_ENTITY_NBT, sbuf.view_of(), mut resp)
+    if rc != 8i32 {
+        return ai.ENTITY_NULL
+    }
+    let bits: u64 = wire.get_u64_le(resp, 0u64)
+    if bits == 0u64 {
+        return ai.ENTITY_NULL
+    }
+    let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
+    ai.EntityId { bits: bits }
+}
+
+/// Runtime implementation of `WorldWrite.spawn_entity_nbt_now`: always spawns synchronously via
+/// `SYNC_OP_SPAWN_ENTITY_NBT` for all valid payload sizes (`0..=ENTITY_SAVE_SNBT_MAX_BYTES`).
+pub fn rtw_spawn_entity_nbt_now(
+    mut b: HostBridge,
+    dim: i32,
+    pos: marrow.Vec3d,
+    type_hash: u64,
+    snbt: str,
+) -> ai.EntityId needs { sys.SysC } {
+    if b.mod_cfg.remote_session
+        || type_hash == 0u64 || marrow.is_forbidden_spawn_entity_hash(type_hash)
+        || !std.f64.is_finite(pos.x) || !std.f64.is_finite(pos.y) || !std.f64.is_finite(pos.z)
+        || !marrow.entity_snbt_lexical_bounds_ok(snbt) {
+        return ai.ENTITY_NULL
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return ai.ENTITY_NULL
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook {
+            return ai.ENTITY_NULL
+        }
+        let sb: [u8] = snbt
+        return rtw_spawn_entity_nbt_sync(mut b, dim, pos, type_hash, sb)
+    }
+    marrow.sim_spawn_entity_nbt_locked(mut b.sim, dim, pos, type_hash, snbt)
+}
+
 /// Runtime implementation of `WorldWrite.spawn_entity_nbt`.
 pub fn rtw_spawn_entity_nbt(
     mut b: HostBridge,
@@ -168,26 +230,7 @@ pub fn rtw_spawn_entity_nbt(
         }
         let sb: [u8] = snbt
         if sb.len() > marrow.SNBT_MAX_BYTES {
-            if !rt_host_sync_mut_allowed(b) {
-                return ai.ENTITY_NULL
-            }
-            let stotal: u64 = 40u64 + sb.len()
-            let sbuf: Vec<u8> = Vec.filled<u8>(stotal, 0u8)
-            let sm: [u8] = sbuf.view_of_mut()
-            wire.put_i32_le(mut sm, 0u64, dim)
-            wire.put_u32_le(mut sm, 4u64, sb.len().to_u32())
-            wire.put_u64_le(mut sm, 8u64, pos.x.to_bits())
-            wire.put_u64_le(mut sm, 16u64, pos.y.to_bits())
-            wire.put_u64_le(mut sm, 24u64, pos.z.to_bits())
-            wire.put_u64_le(mut sm, 32u64, type_hash)
-            rtx_copy_bytes(sb, mut sm, 40u64)
-            let resp: [u8; 8] = [0u8; 8]
-            let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SPAWN_ENTITY_NBT, sbuf.view_of(), mut resp)
-            if rc != 8i32 {
-                return ai.ENTITY_NULL
-            }
-            let bits: u64 = wire.get_u64_le(resp, 0u64)
-            return if bits == 0u64 { ai.ENTITY_NULL } else { ai.EntityId { bits: bits } }
+            return rtw_spawn_entity_nbt_sync(mut b, dim, pos, type_hash, sb)
         }
         let total: u64 = 56u64 + sb.len()
         let tid: ai.EntityId = rt_next_transient_entity_id(mut b)
@@ -653,7 +696,7 @@ priv fn svc_ww_world_ops(
     out_ptr: u64,
     out_cap: u32,
 ) -> i32 needs { sys.SysC } {
-    if op == marrow.OP_WW_SPAWN_ENTITY_NBT {
+    if op == marrow.OP_WW_SPAWN_ENTITY_NBT || op == marrow.OP_WW_SPAWN_ENTITY_NBT_NOW {
         if in_bytes.len() < 40u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 8u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
         let dim: i32 = wire.get_i32_le(in_bytes, 0u64)
@@ -673,11 +716,22 @@ priv fn svc_ww_world_ops(
         }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-        if rt_bridge_uses_live_world(b_sl[0u64]) && !b_sl[0u64].is_server_hook {
+        let is_now: bool = op == marrow.OP_WW_SPAWN_ENTITY_NBT_NOW
+        let denied: bool = if is_now {
+            b_sl[0u64].mod_cfg.remote_session
+                || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        } else {
+            rt_bridge_uses_live_world(b_sl[0u64]) && !b_sl[0u64].is_server_hook
+        }
+        if denied {
             rt_box_put<HostBridge>(bh, move b_bx)
             return abi_vtable.SVC_ERR_DENIED
         }
-        let eid: ai.EntityId = rtw_spawn_entity_nbt(mut b_sl[0u64], dim, pos, type_hash, snbt)
+        let eid: ai.EntityId = if is_now {
+            rtw_spawn_entity_nbt_now(mut b_sl[0u64], dim, pos, type_hash, snbt)
+        } else {
+            rtw_spawn_entity_nbt(mut b_sl[0u64], dim, pos, type_hash, snbt)
+        }
         rt_box_put<HostBridge>(bh, move b_bx)
         let resp: [u8; 8] = [0u8; 8]
         wire.put_u64_le(mut resp, 0u64, eid.bits)

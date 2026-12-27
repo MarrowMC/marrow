@@ -11235,6 +11235,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_spawn_entity_nbt_locked(mut st, dim, pos, type_hash, snbt)
         })
     }
+    fn spawn_entity_nbt_now(dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId {
+        std.sync.Shared.with_mutex<SimState, ai.EntityId>(s, |mut st: SimState| -> ai.EntityId {
+            sim_spawn_entity_nbt_locked(mut st, dim, pos, type_hash, snbt)
+        })
+    }
     fn component_intern_snbt(base_meta_id: u32, kind: u8, snbt: str) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return META_ID_INVALID }

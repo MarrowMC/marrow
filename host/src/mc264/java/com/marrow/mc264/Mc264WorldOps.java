@@ -2202,7 +2202,8 @@ public final class Mc264WorldOps {
         }
         PlayerOpsCodec.putLe64(out, 0, 0L);
         if (!PlayerOpsCodec.isValidSyncSpawnEntityNbtRequest(in, inLen)
-            || srv == null || adapter == null || !srv.isSameThread()) {
+            || srv == null || adapter == null || !srv.isSameThread()
+            || adapter.isRemoteServerSession() || adapter.isServerStoppingOrStopped()) {
             return PlayerOpsCodec.SYNC_SPAWN_ENTITY_NBT_RESP_BYTES;
         }
         int dim = PlayerOpsCodec.le32(in, 0);
@@ -2215,7 +2216,7 @@ public final class Mc264WorldOps {
             in, PlayerOpsCodec.SYNC_SPAWN_ENTITY_NBT_HDR_BYTES, snbtLen,
             CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES
         );
-        if (ent == null) {
+        if (ent == null || ent.isRemoved()) {
             return PlayerOpsCodec.SYNC_SPAWN_ENTITY_NBT_RESP_BYTES;
         }
         HostCoreRuntime rt = adapter.runtime();
@@ -2319,11 +2320,26 @@ public final class Mc264WorldOps {
         if (ent == null) {
             return null;
         }
+        if (lvl.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL
+            && ent instanceof Mob && !ent.getType().isAllowedInPeaceful()) {
+            return null;
+        }
         if (wasEmpty && ent instanceof Mob mob) {
             mob.finalizeSpawn(lvl, lvl.getCurrentDifficultyAt(bp), EntitySpawnReason.TRIGGERED, null);
         }
-        if (!lvl.tryAddFreshEntityWithPassengers(ent)) {
+        // Call addFreshEntity directly so a veto on the root entity returns false (vanilla
+        // tryAddFreshEntityWithPassengers ignores addFreshEntity's boolean return) and does not
+        // strand passengers in the world.
+        if (!lvl.addFreshEntity(ent) || ent.isRemoved() || lvl.getEntity(ent.getId()) != ent) {
             return null;
+        }
+        if (ent.isVehicle()) {
+            java.util.List<Entity> passengers = ent.getSelfAndPassengers().skip(1L).toList();
+            for (Entity passenger : passengers) {
+                if (!lvl.addFreshEntity(passenger) || passenger.isRemoved()) {
+                    passenger.stopRiding();
+                }
+            }
         }
         return ent;
     }

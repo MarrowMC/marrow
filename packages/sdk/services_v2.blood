@@ -7143,7 +7143,18 @@ pub shareable service WorldWrite {
     /// larger payloads up to `65536` bytes spawn synchronously on the server thread and return the live
     /// `EntityId` (or `ENTITY_NULL` on refusal). Rejects `player`, `command_block_minecart`, and
     /// `spawner_minecart` (including inside `Passengers`), and assigns fresh UUIDs at `pos`.
+    /// Use `spawn_entity_nbt_now` when you need a synchronous live `EntityId` (or `ENTITY_NULL` on
+    /// refusal) for all payload sizes, including `<= 16384` bytes.
     fn spawn_entity_nbt(dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId
+    /// Like `spawn_entity_nbt`, but always spawns synchronously on the server thread for every valid
+    /// payload size (`0..=ENTITY_SAVE_SNBT_MAX_BYTES`, `65536` bytes), reusing the synchronous
+    /// spawn path without queueing on `serverCmd`. Returns the live `ai.EntityId` (immediately
+    /// published to the entity mirror so `entity_set_velocity` and `entity_get` work in the same
+    /// tick) or `ai.ENTITY_NULL` when refused (invalid type/SNBT, non-finite `pos`, unloaded chunk,
+    /// Peaceful difficulty for disallowed mobs, stopping server, or a vetoed `addFreshEntity`).
+    /// Denied on client hooks and remote sessions (`SVC_ERR_DENIED`), and suppressed outside live
+    /// simulation.
+    fn spawn_entity_nbt_now(dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId
     /// Synchronously parses bounded SNBT (`SNBT_ITEM_CUSTOM_DATA` or `SNBT_ITEM_COMPONENTS`), validates
     /// container depth and rejects reserved Marrow wrapper keys and command-block/jigsaw/structure-block
     /// payloads, merges onto `base_meta_id`, and returns the interned `meta_id` (or `META_ID_INVALID`).

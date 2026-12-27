@@ -11123,6 +11123,35 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if n < 8u64 { return ai.ENTITY_NULL }
         ai.EntityId { bits: wire.get_u64_le(resp, 0u64) }
     }
+    fn spawn_entity_nbt_now(dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || type_hash == 0u64
+            || is_forbidden_spawn_entity_hash(type_hash)
+            || !std.f64.is_finite(pos.x) || !std.f64.is_finite(pos.y) || !std.f64.is_finite(pos.z)
+            || !entity_snbt_lexical_bounds_ok(snbt) {
+            return ai.ENTITY_NULL
+        }
+        let sb: [u8] = snbt
+        let total: u64 = 40u64 + sb.len()
+        let req: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        let rm: [u8] = req.view_of_mut()
+        wire.put_i32_le(mut rm, 0u64, dim)
+        wire.put_u32_le(mut rm, 4u64, sb.len().to_u32())
+        wire.put_u64_le(mut rm, 8u64, pos.x.to_bits())
+        wire.put_u64_le(mut rm, 16u64, pos.y.to_bits())
+        wire.put_u64_le(mut rm, 24u64, pos.z.to_bits())
+        wire.put_u64_le(mut rm, 32u64, type_hash)
+        let i: u64 = 0u64
+        while i < sb.len() {
+            rm[40u64 + i] = sb[i]
+            i += 1u64
+        }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SPAWN_ENTITY_NBT_NOW, req.view_of(), mut resp) else {
+            return ai.ENTITY_NULL
+        }
+        if n < 8u64 { return ai.ENTITY_NULL }
+        ai.EntityId { bits: wire.get_u64_le(resp, 0u64) }
+    }
     fn component_intern_snbt(base_meta_id: u32, kind: u8, snbt: str) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
             || base_meta_id == META_ID_INVALID
