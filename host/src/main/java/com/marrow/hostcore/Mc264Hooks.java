@@ -3602,7 +3602,20 @@ public final class Mc264Hooks {
                 ENTITY_BASES, "onRaidSpawnGroup",
                 "(Lnet/minecraft/world/entity/raid/Raid;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;IZIZ)V",
                 Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.iload(4), Arg.iload(6),
-                Arg.field(CLS_RAID, "numGroups", "I"), Arg.iload(3))
+                Arg.field(CLS_RAID, "numGroups", "I"), Arg.iload(3)),
+            // #1833: WorldWrite.set_raid_waves overrides for vanilla Raid$RaiderType counts and bonus spawns.
+            Hook.tailFilterReturn(
+                "getDefaultNumSpawns",
+                "(Lnet/minecraft/world/entity/raid/Raid$RaiderType;IZ)I",
+                ENTITY_BASES, "filterRaidDefaultSpawns",
+                "(ILjava/lang/Enum;IZI)I",
+                Arg.aload(1), Arg.iload(2), Arg.iload(3), Arg.field(CLS_RAID, "numGroups", "I")),
+            Hook.tailFilterReturn(
+                "getPotentialBonusSpawns",
+                "(Lnet/minecraft/world/entity/raid/Raid$RaiderType;Lnet/minecraft/util/RandomSource;ILnet/minecraft/world/DifficultyInstance;Z)I",
+                ENTITY_BASES, "filterRaidBonusSpawns",
+                "(ILjava/lang/Enum;IZI)I",
+                Arg.aload(1), Arg.iload(3), Arg.iload(5), Arg.field(CLS_RAID, "numGroups", "I"))
         )),
         // #1587: MBLX path_door (WalkNodeEvaluator, DoorInteractGoal, InteractWithDoor, BEV_MOB_DOOR).
         Map.entry(CLS_WALK_NODE_EVALUATOR, List.of(

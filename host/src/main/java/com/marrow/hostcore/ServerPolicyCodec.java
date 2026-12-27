@@ -739,6 +739,21 @@ public final class ServerPolicyCodec {
     public static final int DEATH_TEXT_PLAIN_MAX_BYTES = 1024;
     /** Maximum UTF-8 bytes for {@code DEATH_TEXT_JSON} in {@link #SYNC_OP_DEATH_EVENT_SET_TEXT}. */
     public static final int DEATH_TEXT_JSON_MAX_BYTES = PlayerOpsCodec.DEATH_TEXT_MAX_BYTES;
+
+    /** {@code WorldWrite.set_raid_waves}: {@code slot:u32@0, id_len:u16@4, count_len:u8@6 (0|8), pad:u8=0@7, counts:[u8;8]@8, id[id_len]@16 -> ok:u8}. */
+    public static final int SYNC_OP_SET_RAID_WAVES = 942;
+    /** Fixed header byte size for {@link #SYNC_OP_SET_RAID_WAVES}. */
+    public static final int RAID_WAVES_HC_HDR_BYTES = 16;
+    /** Number of raid wave slots ({@code 8}, matching {@link McntExtDir#RAIDER_WAVE_COUNT}). */
+    public static final int RAID_WAVES_COUNT = McntExtDir.RAIDER_WAVE_COUNT;
+    /** Maximum spawns per wave ({@code 64}, matching {@link McntExtDir#RAIDER_MAX_PER_WAVE}). */
+    public static final int RAID_WAVES_MAX_PER_WAVE = McntExtDir.RAIDER_MAX_PER_WAVE;
+    /** Maximum UTF-8 byte length of {@code entity_type} in {@link #SYNC_OP_SET_RAID_WAVES}. */
+    public static final int RAID_WAVES_MAX_ID_BYTES = 256;
+    /** Maximum active raid-wave overrides per mod slot. */
+    public static final int RAID_WAVES_MAX_PER_SLOT = 256;
+    /** Maximum active raid-wave overrides across all mod slots. */
+    public static final int RAID_WAVES_MAX_TOTAL = 1_024;
     /** Returns {@code true} when {@code text} has no NUL, C0, DEL, C1, or legacy section sign ({@code U+00A7}). */
     public static boolean isValidPlainDeathText(String text) {
         if (text == null) return false;

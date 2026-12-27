@@ -8704,6 +8704,24 @@ pub shareable service WorldWrite {
     /// `remote_session`), and lifecycle as `set_structure_enabled`. Inspect in `SimHost` via
     /// `sim_structure_entry_enabled`.
     fn set_structure_entry_enabled(structure_hash: u64, enabled: bool) -> bool
+    /// Overrides how many of `entity_type` (strict lowercase `"ns:path"`, up to `256` bytes) join
+    /// each of the eight raid wave slots (`0..=7`, matching `MRAD` and vanilla
+    /// `Raid.getDefaultNumSpawns`: `counts[is_bonus ? num_groups : wave]`, each `0..=64`).
+    ///
+    /// Works for all six vanilla `Raider` types (`minecraft:vindicator`, `minecraft:evoker`,
+    /// `minecraft:pillager`, `minecraft:witch`, `minecraft:ravager`, and `minecraft:illusioner`)
+    /// and for `MEXT`/`MRAD` raiders in a namespace owned by the calling mod. Passing `8` zeros
+    /// keeps the mob out of raids (and suppresses vanilla `getPotentialBonusSpawns` whenever a
+    /// vanilla `RaiderType`'s overridden wave count is `0`). Passing an empty `counts` slice (`[]`)
+    /// clears this mod slot's override and restores `MRAD` / vanilla counts. Any other length or
+    /// count above `64` returns `false` without modifying prior state; unknown types, non-raiders,
+    /// and another mod's raiders also return `false`.
+    ///
+    /// Stored per `(entity_type, mod_slot)` (`256`/slot, `1024` total); highest active slot wins.
+    /// Cleared on mod slot unload/disable, pack swap, server stop/world close, and uninstall.
+    /// Server-only (`on_init`, `on_config_reload`, and server hooks; `SVC_ERR_DENIED` on
+    /// client-only hooks and `remote_session`). Inspect in `SimHost` via `sim_raid_waves`.
+    fn set_raid_waves(entity_type: str, counts: [u8]) -> bool
     /// Sets (`0..=i32.MAX`, matching `ExtraCodecs.NON_NEGATIVE_INT`) or removes (`salt < 0`) this
     /// mod slot's placement `salt` override for a specific `worldgen/structure_set`
     /// (`set_hash = std.hash.xxh64("ns:path", 0u64)`; `0u64` is rejected so every set cannot be

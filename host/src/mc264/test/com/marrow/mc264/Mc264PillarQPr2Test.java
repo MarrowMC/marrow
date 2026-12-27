@@ -459,6 +459,54 @@ public final class Mc264PillarQPr2Test {
         Mc264EntityBases.onRaidSpawnGroup(null, null, null, 1, false, 5, false);
         Mc264EntityBases.reset();
         check(Mc264EntityBases.raiders().isEmpty(), "i1586: reset clears raiders");
+        // #1833: WorldWrite.set_raid_waves validation, highest-slot precedence, vanilla & bonus filtering, illusioner, MRAD, clear/reset.
+        {
+            enum FakeRaiderType { VINDICATOR, EVOKER, PILLAGER, WITCH, RAVAGER }
+            long hBasher = com.marrow.hostcore.Xxh64.hash("ii:basher");
+            java.util.function.LongPredicate isMrad = h -> h == hBasher;
+            byte[] wZero = new byte[8];
+            byte[] wRav = new byte[] { 0, 0, 1, 2, 0, 3, 4, 5 };
+            byte[] wIll = new byte[] { 0, 0, 0, 1, 1, 2, 2, 3 };
+            check(!Mc264EntityBases.hasAnyRaidWaveOverride(), "i1833: initially inactive");
+            check(!Mc264EntityBases.setRaidWaves(0, "minecraft:zombie", wRav, isMrad), "i1833: rejects non-raider vanilla");
+            check(!Mc264EntityBases.setRaidWaves(0, "ii:unknown", wRav, isMrad), "i1833: rejects unknown mod entity");
+            check(!Mc264EntityBases.setRaidWaves(0, "minecraft:ravager", new byte[7], isMrad), "i1833: rejects len 7");
+            check(!Mc264EntityBases.setRaidWaves(0, "minecraft:ravager", new byte[] { 0, 0, 0, 0, 0, 0, 0, 65 }, isMrad), "i1833: rejects > 64");
+            check(Mc264EntityBases.setRaidWaves(1, "minecraft:ravager", wRav, isMrad), "i1833: set ravager slot 1");
+            check(!Mc264EntityBases.setRaidWaves(1, "minecraft:ravager", new byte[3], isMrad), "i1833: bad len rejected");
+            check(Mc264EntityBases.filterRaidDefaultSpawns(9, FakeRaiderType.RAVAGER, 3, false, 5) == 2, "i1833: ravager wave 3 -> 2");
+            check(Mc264EntityBases.filterRaidDefaultSpawns(9, FakeRaiderType.RAVAGER, 6, true, 5) == 3, "i1833: ravager bonus uses numGroups=5 -> 3");
+            check(Mc264EntityBases.filterRaidBonusSpawns(2, FakeRaiderType.RAVAGER, 3, false, 5) == 2, "i1833: non-zero wave keeps bonus");
+            check(Mc264EntityBases.filterRaidBonusSpawns(2, FakeRaiderType.RAVAGER, 4, false, 5) == 0, "i1833: zero wave suppresses bonus");
+            check(Mc264EntityBases.filterRaidDefaultSpawns(4, FakeRaiderType.PILLAGER, 3, false, 5) == 4, "i1833: unoverridden pillager untouched");
+            // Higher slot (4) wins over slot 1; clearing slot 4 restores slot 1.
+            check(Mc264EntityBases.setRaidWaves(4, "minecraft:ravager", wZero, isMrad), "i1833: slot 4 zeros ravager");
+            check(Mc264EntityBases.filterRaidDefaultSpawns(9, FakeRaiderType.RAVAGER, 3, false, 5) == 0
+                && Mc264EntityBases.filterRaidBonusSpawns(2, FakeRaiderType.RAVAGER, 3, false, 5) == 0, "i1833: slot 4 wins & suppresses bonus");
+            Mc264ServerPolicy.clearSlot(4);
+            check(Mc264EntityBases.filterRaidDefaultSpawns(9, FakeRaiderType.RAVAGER, 3, false, 5) == 2, "i1833: clearSlot restores slot 1");
+            // Illusioner & MRAD mod raider.
+            check(Mc264EntityBases.setRaidWaves(1, "minecraft:illusioner", wIll, isMrad), "i1833: set illusioner");
+            check(java.util.Arrays.equals(wIll, Mc264EntityBases.illusionerRaidWaves()), "i1833: illusioner waves stored");
+            check(Mc264EntityBases.setRaidWaves(1, "ii:basher", wZero, isMrad), "i1833: set MRAD raider");
+            check(java.util.Arrays.equals(wZero, Mc264EntityBases.modRaidWaves(hBasher)), "i1833: MRAD waves stored");
+            // Empty counts clears slot 1 ravager.
+            check(Mc264EntityBases.setRaidWaves(1, "minecraft:ravager", new byte[0], isMrad), "i1833: empty clears");
+            check(Mc264EntityBases.filterRaidDefaultSpawns(9, FakeRaiderType.RAVAGER, 3, false, 5) == 9, "i1833: ravager restored to vanilla");
+            // hcSetRaidWaves wire validation + Mc264ServerPolicy.reset clears all.
+            byte[] rwOut = new byte[1];
+            check(Mc264EntityBases.hcSetRaidWaves(null, new byte[8], 8, rwOut, 1) == com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG, "i1833: hc bad len");
+            byte[] idBytes = "minecraft:witch".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] rwIn = new byte[16 + idBytes.length];
+            rwIn[4] = (byte) idBytes.length;
+            rwIn[6] = 8;
+            rwIn[8 + 2] = 5;
+            System.arraycopy(idBytes, 0, rwIn, 16, idBytes.length);
+            check(Mc264EntityBases.hcSetRaidWaves(null, rwIn, rwIn.length, rwOut, 1) == 1 && rwOut[0] == 1, "i1833: hc witch ok");
+            check(Mc264EntityBases.filterRaidDefaultSpawns(0, FakeRaiderType.WITCH, 2, false, 5) == 5, "i1833: hc witch wave 2 -> 5");
+            Mc264ServerPolicy.reset();
+            check(!Mc264EntityBases.hasAnyRaidWaveOverride(), "i1833: ServerPolicy.reset clears all");
+        }
         check(!Mc264EntityBases.hasAnyVillagerThreat(), "i1647: initially no villager threats");
         // #1780: MarrowSoundedEntity implemented on all living Marrow entities + syncEntitySetSounds guards.
         check(MarrowSoundedEntity.class.isAssignableFrom(MarrowEntity.class)

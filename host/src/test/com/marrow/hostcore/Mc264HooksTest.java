@@ -12948,6 +12948,14 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V")
                                 .contains(Mc264Hooks.ENTITY_BASES + ".onRaidSpawnGroup"),
                             "i1586: Raid.spawnGroup calls Mc264EntityBases.onRaidSpawnGroup");
+                        check(methodInvokes(patched, "getDefaultNumSpawns",
+                                "(Lnet/minecraft/world/entity/raid/Raid$RaiderType;IZ)I")
+                                .contains(Mc264Hooks.ENTITY_BASES + ".filterRaidDefaultSpawns"),
+                            "i1833: Raid.getDefaultNumSpawns calls Mc264EntityBases.filterRaidDefaultSpawns");
+                        check(methodInvokes(patched, "getPotentialBonusSpawns",
+                                "(Lnet/minecraft/world/entity/raid/Raid$RaiderType;Lnet/minecraft/util/RandomSource;ILnet/minecraft/world/DifficultyInstance;Z)I")
+                                .contains(Mc264Hooks.ENTITY_BASES + ".filterRaidBonusSpawns"),
+                            "i1833: Raid.getPotentialBonusSpawns calls Mc264EntityBases.filterRaidBonusSpawns");
                     } else if (Mc264Hooks.CLS_WALK_NODE_EVALUATOR.equals(internal)) {
                         check(methodInvokes(patched, "getPathTypeFromState",
                                 "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/pathfinder/PathType;")

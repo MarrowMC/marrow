@@ -368,6 +368,8 @@ pub struct SimBlockPolicyState {
     pub structure_salt_rules: Vec<SimStructureSaltRule>
     /// Active per-slot `WorldWrite.set_structure_entry_enabled(..., false)` entries.
     pub structure_entry_disabled_rules: Vec<SimStructureEntryDisabledRule>
+    /// Active per-slot `WorldWrite.set_raid_waves` entries.
+    pub raid_wave_rules: Vec<SimRaidWaveRule>
     /// Active per-slot `WorldWrite.set_game_rule_default` entries.
     pub game_rule_defaults: Vec<SimGameRuleDefault>
 }
@@ -697,6 +699,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         structure_enabled_rules: Vec.new<SimStructureEnabledRule>(),
         structure_salt_rules: Vec.new<SimStructureSaltRule>(),
         structure_entry_disabled_rules: Vec.new<SimStructureEntryDisabledRule>(),
+        raid_wave_rules: Vec.new<SimRaidWaveRule>(),
         game_rule_defaults: Vec.new<SimGameRuleDefault>(),
     }
 }
@@ -1302,6 +1305,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.structure_entry_disabled_rules.len() {
         if st.structure_entry_disabled_rules[i].owner_slot == slot {
             let _rm = st.structure_entry_disabled_rules.swap_remove(i) ?? SimStructureEntryDisabledRule { owner_slot: 0u32, structure_hash: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.raid_wave_rules.len() {
+        if st.raid_wave_rules[i].owner_slot == slot {
+            let _rm = st.raid_wave_rules.swap_remove(i) ?? SimRaidWaveRule { owner_slot: 0u32, entity_hash: 0u64, counts: [0u8; 8] }
             removed += 1u32
         } else {
             i += 1u64
@@ -5702,6 +5714,203 @@ pub fn sim_structure_entry_enabled_locked(st: SimBlockPolicyState, structure_has
 pub fn sim_structure_entry_enabled(s: std.sync.Shared<std.sync.Mutex<SimState>>, structure_hash: u64) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
         sim_structure_entry_enabled_locked(st.block_policy, structure_hash)
+    })
+}
+
+/// Number of raid wave slots accepted by `WorldWrite.set_raid_waves` (`8`, matching `MRAD`).
+pub const RAID_WAVES_COUNT: u64 = 8u64
+/// Maximum spawns per wave accepted by `WorldWrite.set_raid_waves` (`64`, matching `MRAD`).
+pub const RAID_WAVES_MAX_PER_WAVE: u8 = 64u8
+/// Maximum UTF-8 byte length of `entity_type` in `WorldWrite.set_raid_waves` (`256`).
+pub const RAID_WAVES_MAX_ID_BYTES: u64 = 256u64
+/// Fixed header byte size of an `OP_WW_SET_RAID_WAVES` request (`id_len:u16, count_len:u8, pad:u8, counts:[u8; 8]`).
+pub const RAID_WAVES_REQ_HDR_BYTES: u64 = 12u64
+/// Maximum byte length of an `OP_WW_SET_RAID_WAVES` request (`268`).
+pub const RAID_WAVES_REQ_MAX_BYTES: u64 = 268u64
+/// Maximum active `WorldWrite.set_raid_waves` overrides per mod slot (`256`).
+pub const RAID_WAVES_MAX_PER_SLOT: u64 = 256u64
+/// Maximum active `WorldWrite.set_raid_waves` overrides across all mod slots (`1024`).
+pub const RAID_WAVES_MAX_TOTAL: u64 = 1_024u64
+
+/// Recorded per-slot `WorldWrite.set_raid_waves` override in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimRaidWaveRule {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Target entity type `xxh64("ns:path", 0)`.
+    pub entity_hash: u64
+    /// Spawn count per wave index `0..=7` (each `0..=64`).
+    pub counts: [u8; 8]
+}
+
+/// Returns `true` when `entity_type` is one of Minecraft `26.4.1`'s six vanilla `Raider` entity types
+/// (the five `Raid$RaiderType` entries plus `minecraft:illusioner`).
+@budget(max_heap_allocs: 0)
+pub fn is_vanilla_raider_id(entity_type: [u8]) -> bool {
+    std.bytes.eq(entity_type, "minecraft:vindicator")
+        || std.bytes.eq(entity_type, "minecraft:evoker")
+        || std.bytes.eq(entity_type, "minecraft:pillager")
+        || std.bytes.eq(entity_type, "minecraft:witch")
+        || std.bytes.eq(entity_type, "minecraft:ravager")
+        || std.bytes.eq(entity_type, "minecraft:illusioner")
+}
+
+/// Returns `true` when `entity_type` is a strict lowercase `ns:path` (`3..=256` bytes) and
+/// `counts` has length `0` (clear) or `8` with every element `0..=64`.
+@budget(max_heap_allocs: 0)
+pub fn raid_waves_args_valid(entity_type: [u8], counts: [u8]) -> bool {
+    if entity_type.len() < 3u64 || entity_type.len() > RAID_WAVES_MAX_ID_BYTES {
+        return false
+    }
+    if !content.is_strict_resource_id(entity_type) {
+        return false
+    }
+    if counts.len() == 0u64 {
+        return true
+    }
+    if counts.len() != RAID_WAVES_COUNT {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < RAID_WAVES_COUNT {
+        if counts[i] > RAID_WAVES_MAX_PER_WAVE {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes an `OP_WW_SET_RAID_WAVES` request into `out`, returning the exact byte length or `0` on invalid input.
+@budget(max_heap_allocs: 0)
+pub fn encode_set_raid_waves_req(mut out: [u8], entity_type: str, counts: [u8]) -> u64 {
+    let eb: [u8] = entity_type
+    if !raid_waves_args_valid(eb, counts) {
+        return 0u64
+    }
+    let total: u64 = RAID_WAVES_REQ_HDR_BYTES + eb.len()
+    if out.len() < total {
+        return 0u64
+    }
+    wire.put_u16_le(mut out, 0u64, eb.len().to_u16())
+    out[2u64] = counts.len().to_u8()
+    out[3u64] = 0u8
+    let i: u64 = 0u64
+    while i < RAID_WAVES_COUNT {
+        out[4u64 + i] = if counts.len() == RAID_WAVES_COUNT { counts[i] } else { 0u8 }
+        i += 1u64
+    }
+    i = 0u64
+    while i < eb.len() {
+        out[RAID_WAVES_REQ_HDR_BYTES + i] = eb[i]
+        i += 1u64
+    }
+    total
+}
+
+/// Validates and decodes an `OP_WW_SET_RAID_WAVES` request header into `(id_len, count_len, counts)`.
+@budget(max_heap_allocs: 0)
+pub fn decode_set_raid_waves_req(raw: [u8]) -> Option<(u64, u8, [u8; 8])> {
+    if raw.len() < RAID_WAVES_REQ_HDR_BYTES + 3u64 || raw.len() > RAID_WAVES_REQ_MAX_BYTES {
+        return .None
+    }
+    let id_len: u64 = wire.get_u16_le(raw, 0u64).to_u64()
+    let count_len: u8 = raw[2u64]
+    let pad: u8 = raw[3u64]
+    if pad != 0u8 || RAID_WAVES_REQ_HDR_BYTES + id_len != raw.len() {
+        return .None
+    }
+    if count_len != 0u8 && count_len != 8u8 {
+        return .None
+    }
+    let counts: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < RAID_WAVES_COUNT {
+        let c: u8 = raw[4u64 + i]
+        if count_len == 0u8 {
+            if c != 0u8 { return .None }
+        } else if c > RAID_WAVES_MAX_PER_WAVE {
+            return .None
+        }
+        counts[i] = c
+        i += 1u64
+    }
+    let eb: [u8] = raw[RAID_WAVES_REQ_HDR_BYTES..raw.len()]
+    if !content.is_strict_resource_id(eb) {
+        return .None
+    }
+    .Some((id_len, count_len, counts))
+}
+
+/// Applies `WorldWrite.set_raid_waves` for `owner_slot` against `SimBlockPolicyState`.
+pub fn sim_set_raid_waves_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    entity_type: str,
+    counts: [u8],
+) -> bool {
+    let eb: [u8] = entity_type
+    if !raid_waves_args_valid(eb, counts) {
+        return false
+    }
+    if eb.len() >= 10u64 && std.bytes.eq(eb[0u64..10u64], "minecraft:") && !is_vanilla_raider_id(eb) {
+        return false
+    }
+    let h: u64 = std.hash.xxh64(eb, 0u64)
+    if h == 0u64 {
+        return false
+    }
+    let clear: bool = counts.len() == 0u64
+    let i: u64 = 0u64
+    let slot_cnt: u64 = 0u64
+    while i < st.raid_wave_rules.len() {
+        let r: SimRaidWaveRule = st.raid_wave_rules[i]
+        if r.owner_slot == owner_slot {
+            if r.entity_hash == h {
+                if clear {
+                    let _rm = st.raid_wave_rules.swap_remove(i) ?? SimRaidWaveRule { owner_slot: 0u32, entity_hash: 0u64, counts: [0u8; 8] }
+                } else {
+                    let arr: [u8; 8] = [counts[0u64], counts[1u64], counts[2u64], counts[3u64], counts[4u64], counts[5u64], counts[6u64], counts[7u64]]
+                    st.raid_wave_rules[i].counts = arr
+                }
+                return true
+            }
+            slot_cnt += 1u64
+        }
+        i += 1u64
+    }
+    if clear {
+        return true
+    }
+    if slot_cnt >= RAID_WAVES_MAX_PER_SLOT || st.raid_wave_rules.len() >= RAID_WAVES_MAX_TOTAL {
+        return false
+    }
+    let arr: [u8; 8] = [counts[0u64], counts[1u64], counts[2u64], counts[3u64], counts[4u64], counts[5u64], counts[6u64], counts[7u64]]
+    st.raid_wave_rules.push(SimRaidWaveRule { owner_slot: owner_slot, entity_hash: h, counts: arr })
+    true
+}
+
+/// Returns the winning (highest active `owner_slot`) `WorldWrite.set_raid_waves` override for
+/// `entity_type` in `SimHost`, or `.None` when no override is active.
+pub fn sim_raid_waves(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity_type: str) -> Option<[u8; 8]> {
+    let eb: [u8] = entity_type
+    if eb.len() == 0u64 { return .None }
+    let h: u64 = std.hash.xxh64(eb, 0u64)
+    std.sync.Shared.with_mutex<SimState, Option<[u8; 8]>>(s, |mut st: SimState| -> Option<[u8; 8]> {
+        let found: bool = false
+        let best_slot: u32 = 0u32
+        let best: [u8; 8] = [0u8; 8]
+        let i: u64 = 0u64
+        while i < st.block_policy.raid_wave_rules.len() {
+            let r: SimRaidWaveRule = st.block_policy.raid_wave_rules[i]
+            if r.entity_hash == h && (!found || r.owner_slot > best_slot) {
+                found = true
+                best_slot = r.owner_slot
+                best = r.counts
+            }
+            i += 1u64
+        }
+        if found { .Some(best) } else { .None }
     })
 }
 

@@ -1779,3 +1779,37 @@ test "issue_1821_set_player_display_name_codec_and_simhost" {
     provide { SimHost(s) } { assert WorldWrite.set_player_display_name(pid, "") }
     assert sim_player_display_name(s, pid).is_none()
 }
+
+test "issue_1833_sim_set_raid_waves_precedence_and_clear" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let w1: [u8; 8] = [0u8, 1u8, 1u8, 2u8, 2u8, 3u8, 3u8, 4u8]
+    let w2: [u8; 8] = [0u8; 8]
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.set_raid_waves("minecraft:zombie", w1)
+        assert !WorldWrite.set_raid_waves("minecraft:ravager", [1u8, 2u8, 3u8])
+        assert WorldWrite.set_raid_waves("minecraft:ravager", w1)
+        // Bad call does not wipe prior entry.
+        assert !WorldWrite.set_raid_waves("minecraft:ravager", [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 65u8])
+        assert WorldWrite.set_raid_waves("minecraft:illusioner", w1)
+    }
+    assert sim_raid_waves(s, "minecraft:ravager") == .Some(w1)
+    assert sim_raid_waves(s, "minecraft:illusioner") == .Some(w1)
+    // Higher slot wins; clearing slot 3 falls back to slot 1.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.set_raid_waves("minecraft:ravager", w2)
+    }
+    assert sim_raid_waves(s, "minecraft:ravager") == .Some(w2)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 3u32) == 1u32
+    })
+    assert sim_raid_waves(s, "minecraft:ravager") == .Some(w1)
+    // Empty counts clears slot 1's override.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.set_raid_waves("minecraft:ravager", [])
+    }
+    assert sim_raid_waves(s, "minecraft:ravager") is .None
+}

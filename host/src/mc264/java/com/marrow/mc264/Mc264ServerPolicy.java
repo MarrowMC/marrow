@@ -737,6 +737,8 @@ public final class Mc264ServerPolicy {
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->
                 hcSetPlayerDisplayName(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_RAID_WAVES ->
+                Mc264EntityBases.hcSetRaidWaves(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE ->
                 hcSetRandomTickRate(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->
@@ -4084,6 +4086,7 @@ public final class Mc264ServerPolicy {
             return;
         }
         Mc264BlockCollider.clearServerSlot(slot);
+        Mc264EntityBases.clearRaidWavesForSlot(slot);
         synchronized (MG_LOCK) {
             if (MG_WATCH_SLOT_COUNTS[slot] > 0) {
                 MG_WATCHES.removeIf(k -> k.ownerSlot() == slot);
@@ -4382,6 +4385,7 @@ public final class Mc264ServerPolicy {
     /** Clears all server runtime policies (world load, server stop, uninstall). */
     public static void reset() {
         Mc264BlockCollider.resetServer();
+        Mc264EntityBases.clearAllRaidWaves();
         synchronized (MOVE_LOCK) {
             MOVE_DISABLED_BY_PLAYER.clear();
             MOVE_AUDIT_LAST_NS.clear();

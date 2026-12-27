@@ -102,6 +102,25 @@ public final class Mc264EntityBases {
     private static volatile java.util.Map<EntityType<?>, EntitySoundPair> entitySounds = java.util.Collections.emptyMap();
     private static volatile boolean hasAnyEntitySound;
 
+    // #1833: per-(ownerSlot, entityHash) WorldWrite.set_raid_waves overrides (highest active slot wins).
+    private static final int VANILLA_RAIDER_TYPE_COUNT = 5;
+    private static final long HASH_VINDICATOR = Xxh64.hash("minecraft:vindicator");
+    private static final long HASH_EVOKER = Xxh64.hash("minecraft:evoker");
+    private static final long HASH_PILLAGER = Xxh64.hash("minecraft:pillager");
+    private static final long HASH_WITCH = Xxh64.hash("minecraft:witch");
+    private static final long HASH_RAVAGER = Xxh64.hash("minecraft:ravager");
+    private static final long HASH_ILLUSIONER = Xxh64.hash("minecraft:illusioner");
+    private record RaidWaveKey(int ownerSlot, long entityHash) {}
+    record RaidWaveSnapshot(byte[][] vanillaByOrdinal, byte[] illusioner, java.util.Map<Long, byte[]> modByHash) {
+        static final RaidWaveSnapshot EMPTY = new RaidWaveSnapshot(
+            new byte[VANILLA_RAIDER_TYPE_COUNT][], null, java.util.Collections.emptyMap());
+    }
+    private static final Object RAID_WAVE_LOCK = new Object();
+    private static final java.util.HashMap<RaidWaveKey, byte[]> RAID_WAVE_RULES = new java.util.HashMap<>();
+    private static final int[] RAID_WAVE_SLOT_COUNTS = new int[com.marrow.hostcore.ServerPolicyCodec.MAX_MOD_SLOTS];
+    private static volatile RaidWaveSnapshot raidWaveSnapshot = RaidWaveSnapshot.EMPTY;
+    private static volatile boolean hasAnyRaidWaveOverride;
+
     private Mc264EntityBases() {}
 
     static boolean hasAny() { return hasAny; }
@@ -125,6 +144,7 @@ public final class Mc264EntityBases {
         villagerThreats = EMPTY_VILLAGER_THREATS;
         hasAnyEntitySound = false;
         entitySounds = java.util.Collections.emptyMap();
+        clearAllRaidWaves();
         hasAny = false;
     }
 
@@ -512,14 +532,35 @@ public final class Mc264EntityBases {
         int numGroups,
         boolean hasLeader
     ) {
-        if (!hasAnyRaider || raid == null || level == null || pos == null) {
+        if ((!hasAnyRaider && !hasAnyRaidWaveOverride) || raid == null || level == null || pos == null) {
             return;
         }
+        RaidWaveSnapshot snap = hasAnyRaidWaveOverride ? raidWaveSnapshot : null;
         boolean leaderAssigned = hasLeader;
-        for (RaiderEntry e : RAIDERS) {
-            int count = e.raider().countForWave(wave, isBonus, numGroups);
+        if (hasAnyRaider) {
+            for (RaiderEntry e : RAIDERS) {
+                byte[] ov = snap != null ? snap.modByHash().get(Long.valueOf(e.typeHash())) : null;
+                int count = ov != null
+                    ? raidWaveCount(ov, wave, isBonus, numGroups)
+                    : e.raider().countForWave(wave, isBonus, numGroups);
+                for (int i = 0; i < count; i++) {
+                    MarrowRaiderEntity raider = e.type().create(level, EntitySpawnReason.EVENT);
+                    if (raider == null) {
+                        break;
+                    }
+                    if (!leaderAssigned && raider.canBeLeader()) {
+                        raider.setPatrolLeader(true);
+                        raid.setLeader(wave, raider);
+                        leaderAssigned = true;
+                    }
+                    raid.joinRaid(level, wave, raider, pos, false);
+                }
+            }
+        }
+        if (snap != null && snap.illusioner() != null) {
+            int count = raidWaveCount(snap.illusioner(), wave, isBonus, numGroups);
             for (int i = 0; i < count; i++) {
-                MarrowRaiderEntity raider = e.type().create(level, EntitySpawnReason.EVENT);
+                Raider raider = net.minecraft.world.entity.EntityTypes.ILLUSIONER.create(level, EntitySpawnReason.EVENT);
                 if (raider == null) {
                     break;
                 }
@@ -531,6 +572,233 @@ public final class Mc264EntityBases {
                 raid.joinRaid(level, wave, raider, pos, false);
             }
         }
+    }
+
+    /** Returns {@code true} when any {@code WorldWrite.set_raid_waves} override is active. */
+    static boolean hasAnyRaidWaveOverride() {
+        return hasAnyRaidWaveOverride;
+    }
+
+    /** Returns the active {@code minecraft:illusioner} wave-count override copy, or {@code null}. */
+    static byte[] illusionerRaidWaves() {
+        byte[] w = hasAnyRaidWaveOverride ? raidWaveSnapshot.illusioner() : null;
+        return w != null ? w.clone() : null;
+    }
+
+    /** Returns the active {@code MRAD} mod-raider wave-count override copy, or {@code null}. */
+    static byte[] modRaidWaves(long entityHash) {
+        if (!hasAnyRaidWaveOverride) return null;
+        byte[] w = raidWaveSnapshot.modByHash().get(Long.valueOf(entityHash));
+        return w != null ? w.clone() : null;
+    }
+
+    private static int vanillaRaiderOrdinal(long hash) {
+        if (hash == HASH_VINDICATOR) return 0;
+        if (hash == HASH_EVOKER) return 1;
+        if (hash == HASH_PILLAGER) return 2;
+        if (hash == HASH_WITCH) return 3;
+        if (hash == HASH_RAVAGER) return 4;
+        return -1;
+    }
+
+    private static int raidWaveCount(byte[] waves, int wave, boolean isBonus, int numGroups) {
+        int idx = isBonus ? numGroups : wave;
+        if (idx < 0 || idx >= waves.length) {
+            return 0;
+        }
+        return waves[idx] & 0xFF;
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code Raid.getDefaultNumSpawns}. Replaces the vanilla wave count
+     * when a {@code WorldWrite.set_raid_waves} override is active for {@code raiderType}.
+     */
+    public static int filterRaidDefaultSpawns(int vanilla, Enum<?> raiderType, int wave, boolean isBonus, int numGroups) {
+        if (!hasAnyRaidWaveOverride || raiderType == null) {
+            return vanilla;
+        }
+        int ord = raiderType.ordinal();
+        byte[][] vb = raidWaveSnapshot.vanillaByOrdinal();
+        if (ord < 0 || ord >= vb.length) {
+            return vanilla;
+        }
+        byte[] waves = vb[ord];
+        return waves != null ? raidWaveCount(waves, wave, isBonus, numGroups) : vanilla;
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code Raid.getPotentialBonusSpawns}. Suppresses bonus spawns to
+     * {@code 0} when {@code raiderType}'s overridden wave count is {@code 0}.
+     */
+    public static int filterRaidBonusSpawns(int vanilla, Enum<?> raiderType, int wave, boolean isBonus, int numGroups) {
+        if (!hasAnyRaidWaveOverride || raiderType == null) {
+            return vanilla;
+        }
+        int ord = raiderType.ordinal();
+        byte[][] vb = raidWaveSnapshot.vanillaByOrdinal();
+        if (ord < 0 || ord >= vb.length) {
+            return vanilla;
+        }
+        byte[] waves = vb[ord];
+        if (waves != null && raidWaveCount(waves, wave, isBonus, numGroups) == 0) {
+            return 0;
+        }
+        return vanilla;
+    }
+
+    private static boolean isKnownMradRaider(long hash, Mc264Adapter ad) {
+        for (RaiderEntry e : RAIDERS) {
+            if (e.typeHash() == hash) return true;
+        }
+        return ad != null && ad.runtime() != null && ad.runtime().raiderDef(hash) != null;
+    }
+
+    private static void publishRaidWaveSnapshotLocked() {
+        if (RAID_WAVE_RULES.isEmpty()) {
+            raidWaveSnapshot = RaidWaveSnapshot.EMPTY;
+            hasAnyRaidWaveOverride = false;
+            return;
+        }
+        java.util.HashMap<Long, Integer> bestSlot = new java.util.HashMap<>();
+        java.util.HashMap<Long, byte[]> bestWaves = new java.util.HashMap<>();
+        for (var entry : RAID_WAVE_RULES.entrySet()) {
+            RaidWaveKey k = entry.getKey();
+            Long hk = Long.valueOf(k.entityHash());
+            Integer prev = bestSlot.get(hk);
+            if (prev == null || k.ownerSlot() > prev.intValue()) {
+                bestSlot.put(hk, Integer.valueOf(k.ownerSlot()));
+                bestWaves.put(hk, entry.getValue());
+            }
+        }
+        byte[][] vb = new byte[VANILLA_RAIDER_TYPE_COUNT][];
+        byte[] ill = null;
+        java.util.HashMap<Long, byte[]> mod = new java.util.HashMap<>();
+        for (var entry : bestWaves.entrySet()) {
+            long h = entry.getKey().longValue();
+            int ord = vanillaRaiderOrdinal(h);
+            if (ord >= 0) {
+                vb[ord] = entry.getValue();
+            } else if (h == HASH_ILLUSIONER) {
+                ill = entry.getValue();
+            } else {
+                mod.put(entry.getKey(), entry.getValue());
+            }
+        }
+        raidWaveSnapshot = new RaidWaveSnapshot(vb, ill, mod.isEmpty() ? java.util.Collections.emptyMap() : java.util.Collections.unmodifiableMap(mod));
+        hasAnyRaidWaveOverride = true;
+    }
+
+    /** Clears all {@code WorldWrite.set_raid_waves} overrides owned by {@code slot}. */
+    static void clearRaidWavesForSlot(int slot) {
+        if (slot < 0 || slot >= RAID_WAVE_SLOT_COUNTS.length) {
+            return;
+        }
+        synchronized (RAID_WAVE_LOCK) {
+            if (RAID_WAVE_SLOT_COUNTS[slot] == 0) {
+                return;
+            }
+            RAID_WAVE_RULES.keySet().removeIf(k -> k.ownerSlot() == slot);
+            RAID_WAVE_SLOT_COUNTS[slot] = 0;
+            publishRaidWaveSnapshotLocked();
+        }
+    }
+
+    /** Clears all {@code WorldWrite.set_raid_waves} overrides across every mod slot. */
+    static void clearAllRaidWaves() {
+        synchronized (RAID_WAVE_LOCK) {
+            if (RAID_WAVE_RULES.isEmpty() && !hasAnyRaidWaveOverride) {
+                return;
+            }
+            RAID_WAVE_RULES.clear();
+            java.util.Arrays.fill(RAID_WAVE_SLOT_COUNTS, 0);
+            raidWaveSnapshot = RaidWaveSnapshot.EMPTY;
+            hasAnyRaidWaveOverride = false;
+        }
+    }
+
+    /**
+     * Applies or clears ({@code counts == null || counts.length == 0}) one mod slot's raid-wave
+     * override for {@code entityType}. Rejects unknown/non-raider types, invalid lengths/counts,
+     * and cap overflows without mutating any prior entry.
+     */
+    static boolean setRaidWaves(int slot, String entityType, byte[] counts, java.util.function.LongPredicate mradCheck) {
+        if (slot < 0 || slot >= com.marrow.hostcore.ServerPolicyCodec.MAX_MOD_SLOTS
+            || entityType == null || entityType.length() > com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_MAX_ID_BYTES
+            || !McntExtDir.isValidBlockOpenSoundId(entityType)) {
+            return false;
+        }
+        boolean clear = counts == null || counts.length == 0;
+        if (!clear) {
+            if (counts.length != com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_COUNT) {
+                return false;
+            }
+            for (byte c : counts) {
+                if ((c & 0xFF) > com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_MAX_PER_WAVE) {
+                    return false;
+                }
+            }
+        }
+        long hash = Xxh64.hash(entityType);
+        boolean isVanilla = vanillaRaiderOrdinal(hash) >= 0 || hash == HASH_ILLUSIONER;
+        if (!isVanilla) {
+            if (entityType.startsWith("minecraft:") || mradCheck == null || !mradCheck.test(hash)) {
+                return false;
+            }
+        }
+        RaidWaveKey key = new RaidWaveKey(slot, hash);
+        synchronized (RAID_WAVE_LOCK) {
+            if (clear) {
+                if (RAID_WAVE_RULES.remove(key) != null) {
+                    if (RAID_WAVE_SLOT_COUNTS[slot] > 0) RAID_WAVE_SLOT_COUNTS[slot]--;
+                    publishRaidWaveSnapshotLocked();
+                }
+                return true;
+            }
+            boolean exists = RAID_WAVE_RULES.containsKey(key);
+            if (!exists && (RAID_WAVE_SLOT_COUNTS[slot] >= com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_MAX_PER_SLOT
+                || RAID_WAVE_RULES.size() >= com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_MAX_TOTAL)) {
+                return false;
+            }
+            RAID_WAVE_RULES.put(key, counts.clone());
+            if (!exists) RAID_WAVE_SLOT_COUNTS[slot]++;
+            publishRaidWaveSnapshotLocked();
+            return true;
+        }
+    }
+
+    /** Handles {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_SET_RAID_WAVES} (init/config-reload safe). */
+    static int hcSetRaidWaves(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        final int hdr = com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_HC_HDR_BYTES;
+        if (in == null || inLen < hdr + 3 || inLen > hdr + com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_MAX_ID_BYTES
+            || in.length < inLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int slot = com.marrow.hostcore.HostCallCodec.getLe32(in, 0);
+        int idLen = (in[4] & 0xFF) | ((in[5] & 0xFF) << 8);
+        int countLen = in[6] & 0xFF;
+        int pad = in[7] & 0xFF;
+        if (pad != 0 || hdr + idLen != inLen || (countLen != 0 && countLen != com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_COUNT)
+            || slot < 0 || slot >= com.marrow.hostcore.ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        byte[] counts = countLen == 0 ? new byte[0] : new byte[com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_COUNT];
+        for (int i = 0; i < com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_COUNT; i++) {
+            int c = in[8 + i] & 0xFF;
+            if (countLen == 0) {
+                if (c != 0) return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+            } else {
+                if (c > com.marrow.hostcore.ServerPolicyCodec.RAID_WAVES_MAX_PER_WAVE) {
+                    return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+                }
+                counts[i] = (byte) c;
+            }
+        }
+        String id = new String(in, hdr, idLen, java.nio.charset.StandardCharsets.UTF_8);
+        out[0] = setRaidWaves(slot, id, counts, h -> isKnownMradRaider(h, ad)) ? (byte) 1 : (byte) 0;
+        return 1;
     }
 
     /**

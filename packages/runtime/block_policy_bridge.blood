@@ -102,6 +102,8 @@ pub const SYNC_OP_SET_WORLD_WEATHER: u32 = 939u32
 pub const SYNC_OP_DEATH_EVENT_SET_TEXT: u32 = 940u32
 /// Host sync opcode: set or clear a per-slot player display-name override (mutating).
 pub const SYNC_OP_SET_PLAYER_DISPLAY_NAME: u32 = 941u32
+/// Host sync opcode: set or clear one mod slot's `WorldWrite.set_raid_waves` override (mutating, server-only, init/config-reload safe).
+pub const SYNC_OP_SET_RAID_WAVES: u32 = 942u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
@@ -1880,6 +1882,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_SET_STRUCTURE_SPACING
         || op == marrow.OP_WW_SET_STRUCTURE_ENABLED
         || op == marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED
+        || op == marrow.OP_WW_SET_RAID_WAVES
         || op == marrow.OP_WW_SET_STRUCTURE_SALT
         || op == marrow.OP_WW_SET_GAME_RULE
         || op == marrow.OP_WW_SET_GAME_RULE_DEFAULT
@@ -1946,6 +1949,94 @@ pub fn rtw_set_game_rule_default(mut b: HostBridge, mod_slot: u32, rule_hash: u6
     if ok {
         let _m: bool = marrow.sim_set_game_rule_default_locked(mut b.sim.block_policy, mod_slot, rule_hash, value)
         if vb.len() > 0u64 {
+            rt_block_policy_mark_slot(mut b, mod_slot)
+        }
+    }
+    ok
+}
+
+priv fn rt_raid_waves_ns_allowed(b: HostBridge, mod_slot: u32, entity_type: [u8]) -> bool {
+    let colon: u64 = 0u64
+    while colon < entity_type.len() && entity_type[colon] != ':' {
+        colon += 1u64
+    }
+    if colon == 0u64 || colon + 1u64 >= entity_type.len() {
+        return false
+    }
+    let ns: [u8] = entity_type[0u64..colon]
+    if std.bytes.eq(ns, "minecraft") {
+        return true
+    }
+    let ns_buf: [u8; 1024] = [0u8; 1024]
+    let ns_len: u64 = cm_collect_slot_namespaces(b, mod_slot, mut ns_buf)
+    if ns_len > 0u64 {
+        let start: u64 = 0u64
+        let i: u64 = 0u64
+        while i < ns_len {
+            if ns_buf[i] == 0u8 {
+                if std.bytes.eq(ns_buf[start..i], ns) {
+                    return true
+                }
+                start = i + 1u64
+            }
+            i += 1u64
+        }
+        return false
+    }
+    if mod_slot.to_u64() < b.mods.len() && b.mods[mod_slot.to_u64()].id.len() > 0u64 {
+        let mid: [u8] = b.mods[mod_slot.to_u64()].id
+        return std.bytes.eq(mid, ns)
+    }
+    // Headless unit-test sim without registered slot mod IDs; live worlds fail closed.
+    !(rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64)
+}
+
+/// Validates and applies `WorldWrite.set_raid_waves` for `mod_slot` against `b`.
+pub fn rtw_set_raid_waves(mut b: HostBridge, mod_slot: u32, entity_type: str, counts: [u8]) -> bool needs { sys.SysC } {
+    let eb: [u8] = entity_type
+    if mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || !rt_recipe_filter_context_allowed(b)
+        || !marrow.raid_waves_args_valid(eb, counts)
+        || !rt_raid_waves_ns_allowed(b, mod_slot, eb)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) || b.sim_cmd_mode != SIM_CMD_LIVE {
+            return false
+        }
+        let ok: bool = marrow.sim_set_raid_waves_locked(mut b.sim.block_policy, mod_slot, entity_type, counts)
+        if ok && counts.len() == marrow.RAID_WAVES_COUNT {
+            rt_block_policy_mark_slot(mut b, mod_slot)
+        }
+        return ok
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return false
+    }
+    rt_block_policy_flush_pending(mut b)
+    let req: [u8; 272] = [0u8; 272]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    wire.put_u16_le(mut req, 4u64, eb.len().to_u16())
+    req[6u64] = counts.len().to_u8()
+    req[7u64] = 0u8
+    let i: u64 = 0u64
+    while i < marrow.RAID_WAVES_COUNT {
+        req[8u64 + i] = if counts.len() == marrow.RAID_WAVES_COUNT { counts[i] } else { 0u8 }
+        i += 1u64
+    }
+    i = 0u64
+    while i < eb.len() {
+        req[16u64 + i] = eb[i]
+        i += 1u64
+    }
+    let total: u64 = 16u64 + eb.len()
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_RAID_WAVES, req[0u64..total], mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok {
+        let _m: bool = marrow.sim_set_raid_waves_locked(mut b.sim.block_policy, mod_slot, entity_type, counts)
+        if counts.len() == marrow.RAID_WAVES_COUNT {
             rt_block_policy_mark_slot(mut b, mod_slot)
         }
     }
@@ -2468,6 +2559,7 @@ pub fn rt_dispatch_ww_block_policy_raw(
         || op == marrow.OP_WW_SET_STRUCTURE_SPACING
         || op == marrow.OP_WW_SET_STRUCTURE_ENABLED
         || op == marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED
+        || op == marrow.OP_WW_SET_RAID_WAVES
         || op == marrow.OP_WW_SET_STRUCTURE_SALT
         || op == marrow.OP_WW_SET_GAME_RULE_DEFAULT
     if !has_init_reload_gate && rt_bridge_uses_live_world(b_sl[0u64]) && !b_sl[0u64].is_server_hook {
@@ -3344,6 +3436,28 @@ pub fn rt_dispatch_ww_block_policy_raw(
         } else {
             rtw_set_game_rule(mut b_sl[0u64], rule_hash, value)
         }
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_SET_RAID_WAVES {
+        if !rt_recipe_filter_context_allowed(b_sl[0u64]) {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il < marrow.RAID_WAVES_REQ_HDR_BYTES + 3u64 || il > marrow.RAID_WAVES_REQ_MAX_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let req_buf: [u8; 268] = [0u8; 268]
+        sys.SysC.msys_mem_copy(in_ptr, mut req_buf[0u64..il])
+        let .Some((id_len, count_len, counts)) = marrow.decode_set_raid_waves_req(req_buf[0u64..il]) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let id_str: str = try {
+            std.text.from_utf8_slice(req_buf[marrow.RAID_WAVES_REQ_HDR_BYTES..marrow.RAID_WAVES_REQ_HDR_BYTES + id_len])?
+        } catch {
+            std.Malformed { .. } => return abi_vtable.SVC_ERR_BAD_ARG,
+        }
+        let c_slice: [u8] = if count_len == 8u8 { counts[0u64..8u64] } else { counts[0u64..0u64] }
+        let ok: bool = rtw_set_raid_waves(mut b_sl[0u64], mod_slot, id_str, c_slice)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_SET_STRUCTURE_ENTRY_ENABLED {

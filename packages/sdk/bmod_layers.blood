@@ -12925,6 +12925,17 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_STRUCTURE_ENTRY_ENABLED, req)
     }
+    fn set_raid_waves(entity_type: str, counts: [u8]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return false
+        }
+        let req: [u8; 268] = [0u8; 268]
+        let n: u64 = encode_set_raid_waves_req(mut req, entity_type, counts)
+        if n == 0u64 {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_RAID_WAVES, req[0u64..n])
+    }
     fn set_structure_enabled(set_hash: u64, enabled: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return false

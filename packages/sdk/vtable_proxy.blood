@@ -12290,6 +12290,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_structure_entry_enabled_locked(mut st.block_policy, slot, structure_hash, enabled)
         })
     }
+    fn set_raid_waves(entity_type: str, counts: [u8]) -> bool {
+        if !raid_waves_args_valid(entity_type, counts) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_raid_waves_locked(mut st.block_policy, slot, entity_type, counts)
+        })
+    }
     fn set_structure_enabled(set_hash: u64, enabled: bool) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             let slot: u32 = st.active_mod_slot.to_u32()
