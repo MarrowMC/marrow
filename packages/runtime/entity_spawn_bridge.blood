@@ -17,6 +17,8 @@ pub const HQ_ENTITY_TYPE_CATEGORIES: u32 = 27u32
 pub const HQ_ENTITY_TYPE_IS_LIVING: u32 = 52u32
 /// Synchronous host-query opcode for `Data.entity_attr_default`. Matches `HostQueryCodec.OP_ENTITY_ATTR_DEFAULT`.
 pub const HQ_ENTITY_ATTR_DEFAULT: u32 = 57u32
+/// Synchronous host-query opcode for `Data.effect_info`. Matches `HostQueryCodec.OP_EFFECT_INFO`.
+pub const HQ_EFFECT_INFO: u32 = 58u32
 
 /// Returns the active `EntitySpawnEvent` during `HOOK_ENTITY_SPAWN`, or `.None` otherwise.
 pub fn rtw_entity_spawn_event(b: HostBridge) -> Option<marrow.EntitySpawnEvent> {
@@ -211,6 +213,33 @@ priv fn rtd_entity_attr_default(bh: u64, type_hash: u64, attr_hash: u64) -> Opti
     }
     let v: f64 = f64.from_bits(wire.get_u64_le(resp, 1u64))
     if v.is_finite() { .Some(v) } else { .None }
+}
+
+/// Resolves `Data.effect_info` via `HQ_EFFECT_INFO` (live) or `SimState` (offline).
+/// Releases the `HostBridge` box before invoking the host-query upcall.
+@budget(max_heap_allocs: 0)
+priv fn rtd_effect_info(bh: u64, effect_hash: u64) -> Option<marrow.EffectInfo> needs { sys.SysC } {
+    if effect_hash == 0u64 {
+        return .None
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let use_live: bool = rt_bridge_uses_live_world(b_sl[0u64])
+        || (!b_sl[0u64].is_headless_sim && sys.SysC.msys_host_query_get_fn() != 0u64)
+    if !use_live {
+        let ans: Option<marrow.EffectInfo> = marrow.sim_effect_info_locked(b_sl[0u64].sim, effect_hash)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return ans
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let req: [u8; 8] = [0u8; 8]
+    wire.put_u64_le(mut req, 0u64, effect_hash)
+    let resp: [u8; 8] = [0u8; 8]
+    let rc: i64 = sys.SysC.msys_host_query_call(HQ_EFFECT_INFO, req, mut resp)
+    if rc != 8i64 {
+        return .None
+    }
+    marrow.decode_effect_info(resp)
 }
 
 /// Resolves `Data.entity_type_categories` via `HQ_ENTITY_TYPE_CATEGORIES` (live) or `SimState` (offline).
@@ -494,6 +523,17 @@ priv fn svc_data_entity_spawn(
         let th: u64 = wire.get_u64_le(in_bytes, 0u64)
         let living: bool = rtd_entity_type_is_living(bh, th)
         svc_reply_bool(out_ptr, out_cap, living)
+    } else if op == marrow.OP_DATA_EFFECT_INFO {
+        if in_bytes.len() != marrow.EFFECT_INFO_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < marrow.EFFECT_INFO_RESP_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let eh: u64 = wire.get_u64_le(in_bytes, 0u64)
+        let val: Option<marrow.EffectInfo> = rtd_effect_info(bh, eh)
+        let buf: [u8; 8] = [0u8; 8]
+        if val is .Some(info) {
+            let _ = marrow.encode_effect_info_resp(info, mut buf)
+        }
+        svc_reply_bytes(out_ptr, out_cap, buf)
     } else if op == marrow.OP_DATA_ENTITY_ATTR_DEFAULT {
         if in_bytes.len() != marrow.ENTITY_ATTR_DEFAULT_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 9u32 { return abi_vtable.SVC_ERR_TOO_SMALL }

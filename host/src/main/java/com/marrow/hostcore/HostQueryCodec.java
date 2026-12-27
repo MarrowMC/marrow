@@ -170,6 +170,12 @@ public final class HostQueryCodec {
     public static final int ENTITY_ATTR_DEFAULT_REQ_BYTES = 16;
     /** Reply byte size for {@link #OP_ENTITY_ATTR_DEFAULT}: {@code present: u8} ({@code 0}/{@code 1}) + {@code value_bits: u64 LE}. */
     public static final int ENTITY_ATTR_DEFAULT_REPLY_BYTES = 9;
+    /** Read static {@code MobEffect} registry metadata ({@code Data.effect_info}, both-side, read-only). */
+    public static final int OP_EFFECT_INFO = 58;
+    /** Request byte size for {@link #OP_EFFECT_INFO}: {@code effect_hash: u64 LE}. */
+    public static final int EFFECT_INFO_REQ_BYTES = 8;
+    /** Reply byte size for {@link #OP_EFFECT_INFO}: {@code present: u8, category: u8, instant: u8, reserved: u8, color_rgba: u32 LE}. */
+    public static final int EFFECT_INFO_REPLY_BYTES = 8;
 
     /** Fixed request header byte size for {@link #OP_SET_TAB_PING_TEXT}: {@code owner_slot: u32, uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32}. */
     public static final int SET_TAB_PING_TEXT_REQ_HDR_BYTES = 28;

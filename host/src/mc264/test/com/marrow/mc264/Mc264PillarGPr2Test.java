@@ -113,6 +113,33 @@ public final class Mc264PillarGPr2Test {
         checkEq(err, Mc264SpawnHooks.handleEntityAttrDefaultQuery(eadReq, new byte[8]), "ead: short out");
         checkEq(9L, Mc264SpawnHooks.handleEntityAttrDefaultQuery(eadReq, eadOut), "ead: zero hashes rc == 9");
         checkEq(0, (int) eadOut[0], "ead: zero hashes -> absent");
+
+        // --- #1718: Data.effect_info framing, zero-hash guards, and RGBA encoding ---
+        checkEq(58, com.marrow.hostcore.HostQueryCodec.OP_EFFECT_INFO, "ei: OP == 58");
+        checkEq(8, com.marrow.hostcore.HostQueryCodec.EFFECT_INFO_REQ_BYTES, "ei: req == 8");
+        checkEq(8, com.marrow.hostcore.HostQueryCodec.EFFECT_INFO_REPLY_BYTES, "ei: reply == 8");
+        byte[] eiReq = new byte[8];
+        byte[] eiOut = new byte[8];
+        eiOut[0] = (byte) 0x55;
+        checkEq(err, Mc264SpawnHooks.handleEffectInfoQuery(null, eiOut), "ei: null in");
+        checkEq(err, Mc264SpawnHooks.handleEffectInfoQuery(eiReq, null), "ei: null out");
+        checkEq(err, Mc264SpawnHooks.handleEffectInfoQuery(new byte[7], eiOut), "ei: short in");
+        checkEq(err, Mc264SpawnHooks.handleEffectInfoQuery(new byte[9], eiOut), "ei: long in");
+        checkEq(err, Mc264SpawnHooks.handleEffectInfoQuery(eiReq, new byte[7]), "ei: short out");
+        checkEq(8L, Mc264SpawnHooks.handleEffectInfoQuery(eiReq, eiOut), "ei: zero hash rc == 8");
+        checkEq(0, (int) eiOut[0], "ei: zero hash -> absent");
+        checkEq(null, Mc264SpawnHooks.resolveMobEffectByHash(0L), "ei: resolve 0 -> null");
+        checkEq(com.marrow.hostcore.HostQueryCodec.EFFECT_CAT_BENEFICIAL, Mc264SpawnHooks.mapEffectCategory(net.minecraft.world.effect.MobEffectCategory.BENEFICIAL), "ei: cat ben");
+        checkEq(com.marrow.hostcore.HostQueryCodec.EFFECT_CAT_HARMFUL, Mc264SpawnHooks.mapEffectCategory(net.minecraft.world.effect.MobEffectCategory.HARMFUL), "ei: cat harm");
+        checkEq(com.marrow.hostcore.HostQueryCodec.EFFECT_CAT_NEUTRAL, Mc264SpawnHooks.mapEffectCategory(net.minecraft.world.effect.MobEffectCategory.NEUTRAL), "ei: cat neut");
+        checkEq(com.marrow.hostcore.HostQueryCodec.EFFECT_CAT_NEUTRAL, Mc264SpawnHooks.mapEffectCategory(null), "ei: cat null");
+        checkEq(8L, Mc264SpawnHooks.encodeEffectInfoRaw(com.marrow.hostcore.HostQueryCodec.EFFECT_CAT_HARMFUL, 0xAA12_3456, true, eiOut), "ei: encode raw len");
+        checkEq(1, eiOut[0] & 0xFF, "ei: present");
+        checkEq(1, eiOut[1] & 0xFF, "ei: harmful");
+        checkEq(1, eiOut[2] & 0xFF, "ei: instant");
+        checkEq(0, eiOut[3] & 0xFF, "ei: reserved 0");
+        int eiRgba = (eiOut[4] & 0xFF) | ((eiOut[5] & 0xFF) << 8) | ((eiOut[6] & 0xFF) << 16) | ((eiOut[7] & 0xFF) << 24);
+        checkEq(0x1234_56FF, eiRgba, "ei: opaque 0xRRGGBBAA");
         checkEq((byte) 0, out[0], "etil: zero hash -> 0");
         checkEq(null, Mc264SpawnHooks.resolveEntityTypeByHash(0L), "etil: resolve 0 -> null");
         check(!Mc264SpawnHooks.isEntityTypeLiving(null), "etil: null type -> false");
@@ -163,25 +190,30 @@ public final class Mc264PillarGPr2Test {
             var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
             boolean hasCase52 = false;
             boolean callsHandler = false;
+            boolean hasCase58 = false;
+            boolean callsEffectHandler = false;
             for (var mm : cm.methods()) {
                 if (!mm.methodName().stringValue().equals("handle") || mm.code().isEmpty()) continue;
                 for (var ce : mm.code().get()) {
                     if (ce instanceof java.lang.classfile.instruction.TableSwitchInstruction ts) {
                         for (var c : ts.cases()) {
                             if (c.caseValue() == com.marrow.hostcore.HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING) hasCase52 = true;
+                            if (c.caseValue() == com.marrow.hostcore.HostQueryCodec.OP_EFFECT_INFO) hasCase58 = true;
                         }
                     } else if (ce instanceof java.lang.classfile.instruction.LookupSwitchInstruction ls) {
                         for (var c : ls.cases()) {
                             if (c.caseValue() == com.marrow.hostcore.HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING) hasCase52 = true;
+                            if (c.caseValue() == com.marrow.hostcore.HostQueryCodec.OP_EFFECT_INFO) hasCase58 = true;
                         }
                     } else if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                        && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264SpawnHooks")
-                        && inv.name().stringValue().equals("handleEntityTypeIsLivingQuery")) {
-                        callsHandler = true;
+                        && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264SpawnHooks")) {
+                        if (inv.name().stringValue().equals("handleEntityTypeIsLivingQuery")) callsHandler = true;
+                        if (inv.name().stringValue().equals("handleEffectInfoQuery")) callsEffectHandler = true;
                     }
                 }
             }
             check(hasCase52 && callsHandler, "etil: Mc264ItemComponents.handle routes case 52 to Mc264SpawnHooks");
+            check(hasCase58 && callsEffectHandler, "ei: Mc264ItemComponents.handle routes case 58 to Mc264SpawnHooks");
         } catch (java.io.IOException ioe) {
             throw new AssertionError("etil: failed reading Mc264ItemComponents.class", ioe);
         }
@@ -552,6 +584,32 @@ public final class Mc264PillarGPr2Test {
             Mc264SpawnHooks.resetCache();
             long maxHealth = Xxh64.hash("minecraft:max_health");
             long flyingSpeed = Xxh64.hash("minecraft:flying_speed");
+            // #1718: real 26.4.1 BuiltInRegistries.MOB_EFFECT lookups + cache reset.
+            Mc264SpawnHooks.resetCache();
+            byte[] effReq = new byte[8];
+            byte[] effOut = new byte[8];
+            ByteBuffer.wrap(effReq).order(ByteOrder.LITTLE_ENDIAN).putLong(0, Xxh64.hash("minecraft:speed"));
+            checkEq(8L, Mc264SpawnHooks.handleEffectInfoQuery(effReq, effOut), "ei live: speed rc");
+            checkEq(1, effOut[0] & 0xFF, "ei live: speed present");
+            checkEq(com.marrow.hostcore.HostQueryCodec.EFFECT_CAT_BENEFICIAL, effOut[1], "ei live: speed beneficial");
+            checkEq(0, effOut[2] & 0xFF, "ei live: speed not instant");
+            checkEq(0xFF, effOut[4] & 0xFF, "ei live: speed alpha 0xFF");
+            ByteBuffer.wrap(effReq).order(ByteOrder.LITTLE_ENDIAN).putLong(0, Xxh64.hash("minecraft:wither"));
+            checkEq(8L, Mc264SpawnHooks.handleEffectInfoQuery(effReq, effOut), "ei live: wither rc");
+            checkEq(1, effOut[0] & 0xFF, "ei live: wither present");
+            checkEq(com.marrow.hostcore.HostQueryCodec.EFFECT_CAT_HARMFUL, effOut[1], "ei live: wither harmful");
+            checkEq(0, effOut[2] & 0xFF, "ei live: wither not instant");
+            ByteBuffer.wrap(effReq).order(ByteOrder.LITTLE_ENDIAN).putLong(0, Xxh64.hash("minecraft:glowing"));
+            checkEq(8L, Mc264SpawnHooks.handleEffectInfoQuery(effReq, effOut), "ei live: glowing rc");
+            checkEq(com.marrow.hostcore.HostQueryCodec.EFFECT_CAT_NEUTRAL, effOut[1], "ei live: glowing neutral");
+            ByteBuffer.wrap(effReq).order(ByteOrder.LITTLE_ENDIAN).putLong(0, Xxh64.hash("minecraft:instant_health"));
+            checkEq(8L, Mc264SpawnHooks.handleEffectInfoQuery(effReq, effOut), "ei live: instant_health rc");
+            checkEq(com.marrow.hostcore.HostQueryCodec.EFFECT_CAT_BENEFICIAL, effOut[1], "ei live: instant_health beneficial");
+            checkEq(1, effOut[2] & 0xFF, "ei live: instant_health instant");
+            ByteBuffer.wrap(effReq).order(ByteOrder.LITTLE_ENDIAN).putLong(0, Xxh64.hash("marrow_test:no_such_effect"));
+            checkEq(8L, Mc264SpawnHooks.handleEffectInfoQuery(effReq, effOut), "ei live: unknown rc");
+            checkEq(0, effOut[0] & 0xFF, "ei live: unknown absent");
+            Mc264SpawnHooks.resetCache();
             Double zombieHp = queryAttrDefault(Xxh64.hash("minecraft:zombie"), maxHealth);
             check(zombieHp != null && zombieHp.doubleValue() == 20.0, "ead: zombie max_health == 20.0, got " + zombieHp);
             Double playerHp = queryAttrDefault(Xxh64.hash("minecraft:player"), maxHealth);

@@ -542,6 +542,8 @@ pub struct SimSpawnState {
     pub entity_type_living: Map<u64, bool>
     /// Custom `(type_hash, attr_hash, value)` overrides for `Data.entity_attr_default`.
     pub entity_attr_defaults: Vec<(u64, u64, f64)>
+    /// Custom `Data.effect_info` overrides keyed by `effect_hash`.
+    pub effect_infos: Map<u64, EffectInfo>
     /// Custom `fluid_hash -> 0x00RRGGBB` overrides for `Data.fluid_tint`.
     pub fluid_tints: Map<u64, u32>
     /// Custom `fluid_hash -> still_tex` sprite ID overrides for `Data.fluid_texture`.
@@ -565,6 +567,7 @@ pub fn SimSpawnState.new() -> SimSpawnState {
         entity_type_categories: .None
         entity_type_living: Map.new<u64, bool>()
         entity_attr_defaults: Vec.new<(u64, u64, f64)>()
+        effect_infos: Map.new<u64, EffectInfo>()
         fluid_tints: Map.new<u64, u32>()
         fluid_still_tex: Map.new<u64, str>()
         fluid_flow_tex: Map.new<u64, str>()
@@ -799,4 +802,94 @@ pub fn sim_fluid_flags_locked(st: SimState, fluid_hash: u64) -> Option<u32> {
         }
     }
     vanilla_fluid_flags(fluid_hash)
+}
+
+/// Request wire size for `Data.effect_info` (`effect_hash: u64` LE).
+pub const EFFECT_INFO_REQ_WIRE_BYTES: u64 = 8u64
+/// Response wire size for `Data.effect_info` (`present: u8, category: u8, instant: u8, reserved: u8, color_rgba: u32` LE).
+pub const EFFECT_INFO_RESP_WIRE_BYTES: u64 = 8u64
+
+/// Static registry metadata for a `MobEffect` returned by `Data.effect_info`.
+@derive(Copy, Eq)
+pub struct EffectInfo {
+    /// `EFFECT_CAT_BENEFICIAL` (`0`), `EFFECT_CAT_HARMFUL` (`1`), or `EFFECT_CAT_NEUTRAL` (`2`).
+    pub category: u8
+    /// Opaque `0xRRGGBBAA` effect color (`((MobEffect.getColor() & 0x00FF_FFFF) << 8) | 0xFF`),
+    /// matching `WorldRead.arrow_color`.
+    pub color: u32
+    /// `true` for instantaneous effects (`MobEffect.isInstantaneous()`).
+    pub instant: bool
+}
+
+/// Encodes a present 8-byte `Data.effect_info` response into `out`.
+/// Returns `false` if `out.len() < 8` or `info.category > EFFECT_CAT_MAX`.
+@budget(max_heap_allocs: 0)
+pub fn encode_effect_info_resp(info: EffectInfo, mut out: [u8]) -> bool {
+    if out.len() < EFFECT_INFO_RESP_WIRE_BYTES || info.category > EFFECT_CAT_MAX {
+        return false
+    }
+    out[0u64] = 1u8
+    out[1u64] = info.category
+    out[2u64] = if info.instant { 1u8 } else { 0u8 }
+    out[3u64] = 0u8
+    wire.put_u32_le(mut out, 4u64, info.color)
+    true
+}
+
+/// Decodes an 8-byte `Data.effect_info` response, returning `.None` when absent, truncated,
+/// or malformed (`category > EFFECT_CAT_MAX`, `instant > 1`, or non-zero reserved byte).
+@budget(max_heap_allocs: 0)
+pub fn decode_effect_info(raw: [u8]) -> Option<EffectInfo> {
+    if raw.len() < EFFECT_INFO_RESP_WIRE_BYTES
+        || raw[0u64] != 1u8
+        || raw[1u64] > EFFECT_CAT_MAX
+        || raw[2u64] > 1u8
+        || raw[3u64] != 0u8
+    {
+        return .None
+    }
+    .Some(EffectInfo {
+        category: raw[1u64],
+        color: wire.get_u32_le(raw, 4u64),
+        instant: raw[2u64] == 1u8,
+    })
+}
+
+/// Sets or clears a simulated `Data.effect_info` entry for `effect_hash` on `SimHost`.
+/// Passing `0` for `effect_hash` is a no-op; passing `.None` or an invalid `category > EFFECT_CAT_MAX`
+/// clears any existing entry.
+pub fn sim_set_effect_info(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    effect_hash: u64,
+    info: Option<EffectInfo>,
+) {
+    if effect_hash == 0u64 { return }
+    let clean: Option<EffectInfo> = match info {
+        .Some(v) => if v.category <= EFFECT_CAT_MAX { .Some(v) } else { .None },
+        .None => .None,
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        match clean {
+            .Some(v) => { st.spawn.effect_infos.insert(effect_hash, v) },
+            .None => { let _ = st.spawn.effect_infos.remove(effect_hash) },
+        }
+    })
+}
+
+/// Clears all simulated `Data.effect_info` overrides on `SimHost`.
+pub fn sim_clear_effect_infos(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.spawn.effect_infos.clear()
+    })
+}
+
+/// Resolves `Data.effect_info` against a locked `SimState` (returns `.None` when `effect_hash == 0`
+/// or absent).
+@budget(max_heap_allocs: 0)
+pub fn sim_effect_info_locked(st: SimState, effect_hash: u64) -> Option<EffectInfo> {
+    if effect_hash == 0u64 { return .None }
+    if st.spawn.effect_infos.lookup(effect_hash) is .Some(v) {
+        if v.category <= EFFECT_CAT_MAX { return .Some(v) }
+    }
+    .None
 }

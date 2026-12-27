@@ -2620,6 +2620,12 @@ priv fn mock_dispatch(
             wire.put_u32_le(mut out, 1u64, 55u32)
             mock_finish(lm, 5u64)
         },
+        0x0A17u32 => {
+            if in_bytes.len() != EFFECT_INFO_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < EFFECT_INFO_RESP_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_effect_info_resp(EffectInfo { category: EFFECT_CAT_BENEFICIAL, color: 0x33EB_FFFFu32, instant: true }, mut out)
+            mock_finish(lm, EFFECT_INFO_RESP_WIRE_BYTES)
+        },
         0x0A04u32 => {
             if absent { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
             out[0u64] = 1u8
@@ -13495,6 +13501,29 @@ test "issue_1715_bmod_entity_leash_holder_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
             assert WorldRead.entity_leash_holder(cow) == ai.ENTITY_NULL
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1718_bmod_data_effect_info_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_DATA)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let h: u64 = 0x1122_3344_5566_7788u64
+    let want: EffectInfo = EffectInfo { category: EFFECT_CAT_BENEFICIAL, color: 0x33EB_FFFFu32, instant: true }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Data = BmodDataLayer(ctx) } {
+            assert Data.effect_info(h) == .Some(want)
+            assert mock_last_op(s) == (abi_vtable.SVC_DATA, OP_DATA_EFFECT_INFO)
+            let before_zero: u64 = mock_call_count(s)
+            assert Data.effect_info(0u64) is .None
+            assert mock_call_count(s) == before_zero
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Data = BmodDataLayer(ctx_no) } {
+            assert Data.effect_info(h) is .None
         }
         assert mock_call_count(s) == before_no
     }

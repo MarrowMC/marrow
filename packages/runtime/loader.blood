@@ -9477,6 +9477,7 @@ priv fn svc_dispatch_data(
     } else if op == marrow.OP_DATA_ENTITY_TYPE_CATEGORIES
         || op == marrow.OP_DATA_ENTITY_TYPE_IS_LIVING
         || op == marrow.OP_DATA_ENTITY_ATTR_DEFAULT
+        || op == marrow.OP_DATA_EFFECT_INFO
         || op == marrow.OP_DATA_FLUID_TINT
         || op == marrow.OP_DATA_FLUID_TEXTURE
         || op == marrow.OP_DATA_FLUID_FLAGS

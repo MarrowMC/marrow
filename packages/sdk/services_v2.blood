@@ -9345,6 +9345,15 @@ pub shareable service Data {
     /// configure overrides with `sim_set_entity_attr_default` and reset with
     /// `sim_clear_entity_attr_defaults`. Common.
     fn entity_attr_default(type_hash: u64, attr_hash: u64) -> Option<f64>
+    /// Returns static registry metadata (`category`, opaque `0xRRGGBBAA` `color`, and `instant`)
+    /// for the `MobEffect` identified by `effect_hash = xxh64("ns:path", 0)` from
+    /// `BuiltInRegistries.MOB_EFFECT` (vanilla and mod-registered effects, on both client and
+    /// server including remote clients and dedicated servers). Returns `.None` for `0` or unknown
+    /// hashes. `category` uses `EFFECT_CAT_BENEFICIAL` (`0`), `EFFECT_CAT_HARMFUL` (`1`), or
+    /// `EFFECT_CAT_NEUTRAL` (`2`); `color` is `((MobEffect.getColor() & 0x00FF_FFFF) << 8) | 0xFF`.
+    /// In `SimHost`, configure overrides with `sim_set_effect_info` and clear with
+    /// `sim_clear_effect_infos`. Common (granted by `.WorldRead`, `.Assets`, `.Gen`, or `.Machine`).
+    fn effect_info(effect_hash: u64) -> Option<EffectInfo>
     /// Returns a read-only summary of dimension `dim`'s live `ChunkGenerator` / `NoiseGeneratorSettings`
     /// (`seed`, `min_y`, `height`, `sea_level`, `default_fluid_state`, `DIM_WG_FLAG_*`, and
     /// `settings_id_hash`). Server-only: safe in `on_world_load`, server hooks, and staged chunk-gen

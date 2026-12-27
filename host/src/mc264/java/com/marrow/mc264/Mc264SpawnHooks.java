@@ -16,6 +16,8 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntitySpawnRequest;
@@ -112,6 +114,7 @@ public final class Mc264SpawnHooks {
         cachedTypeHashes = new long[0];
         cachedTypesByHash = null;
         cachedAttrsByHash = null;
+        cachedEffectsByHash = null;
     }
 
     /** O(1) zero-allocation lookup of {@code xxh64("ns:path", 0)} for {@code type} after warmup. */
@@ -526,6 +529,162 @@ public final class Mc264SpawnHooks {
         out[7] = (byte) (bits >>> 48);
         out[8] = (byte) (bits >>> 56);
         return HostQueryCodec.ENTITY_ATTR_DEFAULT_REPLY_BYTES;
+    }
+
+    private static volatile EffectHashIndex cachedEffectsByHash;
+
+    private static final class EffectHashIndex {
+        final int registrySize;
+        final long[] keys;
+        final MobEffect[] values;
+        final int mask;
+
+        EffectHashIndex(int registrySize, long[] keys, MobEffect[] values) {
+            this.registrySize = registrySize;
+            this.keys = keys;
+            this.values = values;
+            this.mask = keys.length - 1;
+        }
+
+        MobEffect get(long hash) {
+            int slot = (int) (hash ^ (hash >>> 32)) & mask;
+            while (true) {
+                long k = keys[slot];
+                if (k == 0L) return null;
+                if (k == hash) return values[slot];
+                slot = (slot + 1) & mask;
+            }
+        }
+    }
+
+    private static EffectHashIndex buildEffectHashIndex(int expectedSize) {
+        int cap = 16;
+        while (cap < expectedSize * 2) {
+            cap <<= 1;
+        }
+        long[] keys = new long[cap];
+        MobEffect[] values = new MobEffect[cap];
+        int mask = cap - 1;
+        int count = 0;
+        boolean complete = true;
+        Iterator<Holder.Reference<MobEffect>> it = BuiltInRegistries.MOB_EFFECT.listElements().iterator();
+        while (it.hasNext()) {
+            Holder.Reference<MobEffect> ref = it.next();
+            if (ref == null || ref.key() == null || ref.key().identifier() == null || !ref.isBound()) {
+                complete = false;
+                continue;
+            }
+            MobEffect eff = ref.value();
+            long h = Xxh64.hash(ref.key().identifier().toString());
+            if (eff == null || h == 0L) {
+                complete = false;
+                continue;
+            }
+            if ((count + 1) * 2 > cap) {
+                int newCap = cap << 1;
+                long[] nk = new long[newCap];
+                MobEffect[] nv = new MobEffect[newCap];
+                int nm = newCap - 1;
+                for (int i = 0; i < cap; i++) {
+                    long ek = keys[i];
+                    if (ek == 0L) continue;
+                    int s = (int) (ek ^ (ek >>> 32)) & nm;
+                    while (nk[s] != 0L) s = (s + 1) & nm;
+                    nk[s] = ek;
+                    nv[s] = values[i];
+                }
+                keys = nk;
+                values = nv;
+                cap = newCap;
+                mask = nm;
+            }
+            int slot = (int) (h ^ (h >>> 32)) & mask;
+            while (keys[slot] != 0L && keys[slot] != h) {
+                slot = (slot + 1) & mask;
+            }
+            if (keys[slot] == 0L) {
+                keys[slot] = h;
+                values[slot] = eff;
+                count++;
+            }
+        }
+        EffectHashIndex built = new EffectHashIndex(complete && count == expectedSize ? expectedSize : -1, keys, values);
+        if (built.registrySize >= 0) {
+            cachedEffectsByHash = built;
+        }
+        return built;
+    }
+
+    /**
+     * Resolves {@code xxh64("ns:path", 0)} to its registered {@link MobEffect}, or {@code null}
+     * when {@code effectHash == 0} or absent from {@link BuiltInRegistries#MOB_EFFECT}.
+     * Zero-allocation and lock-free after warmup; refreshes on registry size change and clears in
+     * {@link #resetCache()}.
+     */
+    static MobEffect resolveMobEffectByHash(long effectHash) {
+        if (effectHash == 0L) {
+            return null;
+        }
+        int size = BuiltInRegistries.MOB_EFFECT.size();
+        if (size <= 0 || size > HostQueryCodec.MAX_ENTITY_TYPE_CATEGORIES) {
+            return null;
+        }
+        EffectHashIndex idx = cachedEffectsByHash;
+        if (idx == null || idx.registrySize != size) {
+            idx = buildEffectHashIndex(size);
+        }
+        return idx.get(effectHash);
+    }
+
+    /** Maps a {@link MobEffectCategory} to {@link HostQueryCodec} {@code EFFECT_CAT_*} ({@code 0..2}). */
+    static byte mapEffectCategory(MobEffectCategory cat) {
+        if (cat == null) {
+            return HostQueryCodec.EFFECT_CAT_NEUTRAL;
+        }
+        return switch (cat) {
+            case BENEFICIAL -> HostQueryCodec.EFFECT_CAT_BENEFICIAL;
+            case HARMFUL -> HostQueryCodec.EFFECT_CAT_HARMFUL;
+            case NEUTRAL -> HostQueryCodec.EFFECT_CAT_NEUTRAL;
+        };
+    }
+
+    /** Encodes a present 8-byte {@link HostQueryCodec#OP_EFFECT_INFO} reply with opaque {@code 0xRRGGBBAA} color. */
+    static long encodeEffectInfoRaw(byte category, int rawRgb, boolean instant, byte[] out) {
+        int rgba = ((rawRgb & 0x00FF_FFFF) << 8) | 0xFF;
+        out[0] = 1;
+        out[1] = category;
+        out[2] = instant ? (byte) 1 : (byte) 0;
+        out[3] = 0;
+        out[4] = (byte) rgba;
+        out[5] = (byte) (rgba >>> 8);
+        out[6] = (byte) (rgba >>> 16);
+        out[7] = (byte) (rgba >>> 24);
+        return HostQueryCodec.EFFECT_INFO_REPLY_BYTES;
+    }
+
+    /**
+     * Handles {@link HostQueryCodec#OP_EFFECT_INFO}: reads {@code effect_hash: u64 LE} (8 bytes)
+     * and writes {@code present: u8, category: u8, instant: u8, reserved: u8, color_rgba: u32 LE}
+     * (8 bytes). Works on both sides (including remote clients and dedicated servers) for vanilla
+     * and mod-registered {@link MobEffect}s.
+     */
+    static long handleEffectInfoQuery(byte[] in, byte[] out) {
+        if (in == null || in.length != HostQueryCodec.EFFECT_INFO_REQ_BYTES
+            || out == null || out.length < HostQueryCodec.EFFECT_INFO_REPLY_BYTES) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        for (int i = 0; i < HostQueryCodec.EFFECT_INFO_REPLY_BYTES; i++) {
+            out[i] = 0;
+        }
+        long effectHash = readLe64(in, 0);
+        if (effectHash == 0L) {
+            return HostQueryCodec.EFFECT_INFO_REPLY_BYTES;
+        }
+        MobEffect eff = resolveMobEffectByHash(effectHash);
+        if (eff == null) {
+            return HostQueryCodec.EFFECT_INFO_REPLY_BYTES;
+        }
+        return encodeEffectInfoRaw(mapEffectCategory(eff.getCategory()), eff.getColor(), eff.isInstantaneous(), out);
     }
 
     /** Redirect target for {@code Mob.checkSpawnRules} in {@code NaturalSpawner.isValidPositionForMob} and {@code SpawnUtil.trySpawnMob}. */

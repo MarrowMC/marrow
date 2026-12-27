@@ -13976,6 +13976,15 @@ pub layer BmodDataLayer(ctx: VtableCallCtx): Data needs { VtableInvoker } {
         let v: f64 = f64.from_bits(wire.get_u64_le(out, 1u64))
         if v.is_finite() { .Some(v) } else { .None }
     }
+    fn effect_info(effect_hash: u64) -> Option<EffectInfo> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_DATA) || effect_hash == 0u64 { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, effect_hash)
+        let out: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_DATA, OP_DATA_EFFECT_INFO, req, mut out) else { return .None }
+        if n != EFFECT_INFO_RESP_WIRE_BYTES { return .None }
+        decode_effect_info(out)
+    }
     fn entity_type_is_living(type_hash: u64) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_DATA) || type_hash == 0u64 { return false }
         let req: [u8; 8] = [0u8; 8]

@@ -20541,6 +20541,14 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x8F90FCC8D09A817AL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1715: prior 938-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 285, "i1715: at least 285 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-939.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x07B9253D984A37D3L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1718: prior 939-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-941.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x8240278DB7C7CA65L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1718: prior 941-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 287, "i1718: at least 287 compatible ABI v4 hashes");
+        checkEq(58, HostQueryCodec.OP_EFFECT_INFO, "i1718: HostQueryCodec.OP_EFFECT_INFO == 58");
         checkEq(553, CombatEntityCodec.SYNC_OP_ENTITY_LEASH_HOLDER, "i1715: SYNC_OP_ENTITY_LEASH_HOLDER == 553");
         checkEq(453, ClientVfxCodec.SYNC_OP_TOOLTIP_SET_COLORS, "i1700: SYNC_OP_TOOLTIP_SET_COLORS");
         check(ClientVfxCodec.isClientSyncOp(453) && !ClientVfxCodec.isCommonSyncOp(453), "i1700: client-only");

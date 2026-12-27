@@ -14898,6 +14898,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     private void resetRegistryIdsLocal() {
+        Mc264SpawnHooks.resetCache();
         synchronized (registryIdsPublishLock) {
             publishedStaticRegistrySizes = null;
             publishedStaticRegistryEpoch = -1L;

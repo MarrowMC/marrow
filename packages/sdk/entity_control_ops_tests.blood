@@ -885,3 +885,60 @@ test "issue_1644_entity_attr_default_sim" {
         assert Data.entity_attr_default(h_zombie, h_hp) is .None
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1718_effect_info_codec_zero_alloc(st: SimState, h: u64) -> bool {
+    let info: EffectInfo = EffectInfo { category: EFFECT_CAT_HARMFUL, color: 0x352A_27FFu32, instant: false }
+    let buf: [u8; 8] = [0u8; 8]
+    if !encode_effect_info_resp(info, mut buf) { return false }
+    if decode_effect_info(buf) != .Some(info) { return false }
+    if decode_effect_info(buf[0u64..7u64]).is_some() { return false }
+    let bad: [u8; 8] = buf
+    bad[1u64] = 3u8
+    if decode_effect_info(bad).is_some() { return false }
+    bad = buf; bad[2u64] = 2u8
+    if decode_effect_info(bad).is_some() { return false }
+    bad = buf; bad[3u64] = 1u8
+    if decode_effect_info(bad).is_some() { return false }
+    bad = buf; bad[0u64] = 0u8
+    if decode_effect_info(bad).is_some() { return false }
+    if encode_effect_info_resp(EffectInfo { category: 3u8, color: 0u32, instant: false }, mut buf) { return false }
+    sim_effect_info_locked(st, h) == .Some(info)
+}
+
+test "issue_1718_data_effect_info_sim_and_codec" {
+    assert OP_DATA_EFFECT_INFO == 0x0A17u32
+    assert EFFECT_INFO_REQ_WIRE_BYTES == 8u64
+    assert EFFECT_INFO_RESP_WIRE_BYTES == 8u64
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let h_wither: u64 = std.hash.xxh64("minecraft:wither", 0u64)
+    let h_heal: u64 = std.hash.xxh64("minecraft:instant_health", 0u64)
+    let wither: EffectInfo = EffectInfo { category: EFFECT_CAT_HARMFUL, color: 0x352A_27FFu32, instant: false }
+    let heal: EffectInfo = EffectInfo { category: EFFECT_CAT_BENEFICIAL, color: 0xF824_23FFu32, instant: true }
+
+    provide { SimHost(s) } {
+        assert Data.effect_info(0u64) is .None
+        assert Data.effect_info(h_wither) is .None
+    }
+    sim_set_effect_info(s, 0u64, .Some(wither))
+    sim_set_effect_info(s, h_wither, .Some(wither))
+    sim_set_effect_info(s, h_heal, .Some(heal))
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert i1718_effect_info_codec_zero_alloc(st, h_wither)
+    })
+    provide { SimHost(s) } {
+        assert Data.effect_info(0u64) is .None
+        assert Data.effect_info(h_wither) == .Some(wither)
+        assert Data.effect_info(h_heal) == .Some(heal)
+    }
+    sim_set_effect_info(s, h_wither, .Some(EffectInfo { category: 9u8, color: 0u32, instant: false }))
+    provide { SimHost(s) } {
+        assert Data.effect_info(h_wither) is .None
+        assert Data.effect_info(h_heal) == .Some(heal)
+    }
+    sim_clear_effect_infos(s)
+    provide { SimHost(s) } {
+        assert Data.effect_info(h_heal) is .None
+    }
+}
