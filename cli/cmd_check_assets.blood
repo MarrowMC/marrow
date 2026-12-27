@@ -611,13 +611,18 @@ priv fn car_report_missing_file(
 // ---------------------------------------------------------------------------
 
 priv fn car_int_values(first: i64, count: i64) -> str {
-    let out: str = "${first}"
+    if count <= 0i64 || count > 256i64 {
+        return ""
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity((count * 4i64).to_u64())
+    b.push_i64(first)
     let i: i64 = 1i64
     while i < count {
-        out = "${out}|${first + i}"
+        b.push_byte('|')
+        b.push_i64(first + i)
         i += 1i64
     }
-    out
+    bytes_to_str_lossy(b)
 }
 
 /// Returns the block-state properties of a registered block as `;name=value|value` entries, the
@@ -649,7 +654,7 @@ priv fn car_block_props(view: content.ContentPackView, raw: [u8], block_idx: u32
         if k == content.BLOCK_BASE_BUTTON { return .Some(";face=floor|wall|ceiling${facing4}${powered}") }
         if k == content.BLOCK_BASE_PRESSURE_PLATE { return .Some(powered) }
         if k == content.BLOCK_BASE_PILLAR { return .Some(";axis=x|y|z") }
-        let rotation: str = ";rotation=${car_int_values(0i64, 16i64)}"
+        let rotation: str = ";rotation=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15"
         if k == content.BLOCK_BASE_STANDING_SIGN { return .Some("${rotation}${water}") }
         if k == content.BLOCK_BASE_CEILING_HANGING_SIGN { return .Some("${rotation};attached=false|true${water}") }
         if k == content.BLOCK_BASE_WALL_SIGN || k == content.BLOCK_BASE_WALL_HANGING_SIGN {
@@ -660,7 +665,16 @@ priv fn car_block_props(view: content.ContentPackView, raw: [u8], block_idx: u32
         if k == content.BLOCK_BASE_CHEST { return .Some("${facing4};type=single|left|right${water}") }
         if k == content.BLOCK_BASE_SHULKER_BOX { return .Some(facing6) }
         if k == content.BLOCK_BASE_BARREL { return .Some("${facing6}${open}") }
-        if k == content.BLOCK_BASE_CROP { return .Some(";age=${car_int_values(0i64, base.param.to_i64() + 1i64)}") }
+        if k == content.BLOCK_BASE_CROP {
+            let max_age: u8 = if base.param < content.BLOCK_BASE_CROP_MIN_AGE {
+                content.BLOCK_BASE_CROP_MIN_AGE
+            } else if base.param > content.BLOCK_BASE_CROP_MAX_AGE {
+                content.BLOCK_BASE_CROP_MAX_AGE
+            } else {
+                base.param
+            }
+            return .Some(";age=${car_int_values(0i64, max_age.to_i64() + 1i64)}")
+        }
         if k == content.BLOCK_BASE_BERRY_BUSH { return .Some(";age=0|1|2|3") }
         if k == content.BLOCK_BASE_GROWING_PLANT { return .Some(";age=${car_int_values(0i64, 26i64)}") }
         if k == content.BLOCK_BASE_DOUBLE_PLANT { return .Some(half) }
@@ -779,7 +793,11 @@ priv fn car_check_state_fields(
     source_path: str,
     block: str,
     node: std.json.DocNode,
+    depth: u64,
 ) {
+    if depth > CAR_MAX_JSON_WALK_DEPTH {
+        return
+    }
     let it: std.json.DocFields = node.fields()
     loop {
         let .Some(f) = it.next(node) else {
@@ -791,7 +809,7 @@ priv fn car_check_state_fields(
             while i < f.value.len() {
                 if f.value.at(i) is .Some(child) {
                     if child.is_object() {
-                        car_check_state_fields(mut ctx, mut report, source_path, block, child)
+                        car_check_state_fields(mut ctx, mut report, source_path, block, child, depth + 1u64)
                     }
                 }
                 i += 1u64
@@ -843,7 +861,7 @@ priv fn car_walk_state_conditions(
                     if node.get(if old { "properties" } else { "state" }) is .Some(props) {
                         if bn.as_str() is .Some(block) {
                             if props.is_object() {
-                                car_check_state_fields(mut ctx, mut report, source_path, block, props)
+                                car_check_state_fields(mut ctx, mut report, source_path, block, props, depth + 1u64)
                             }
                         }
                     }
@@ -1389,7 +1407,7 @@ priv fn car_check_blockstate(
                     if part.is_object() {
                         if part.get("when") is .Some(when) {
                             if when.is_object() {
-                                car_check_state_fields(mut ctx, mut report, pack_path, block, when)
+                                car_check_state_fields(mut ctx, mut report, pack_path, block, when, 0u64)
                             }
                         }
                         if part.get("apply") is .Some(app) {
