@@ -1169,12 +1169,15 @@ public final class Mc264Hooks {
                 "playerTouch",
                 "(Lnet/minecraft/world/entity/player/Player;)V",
                 PICKUP_ANVIL, "exitArrowPlayerTouch", "()V"),
-            Hook.headVeto(
+            Hook.redirectInvoke(
                 "tryPickup",
                 "(Lnet/minecraft/world/entity/player/Player;)Z",
+                InvokeMatch.first(
+                    "net/minecraft/world/entity/player/Inventory",
+                    "add",
+                    "(Lnet/minecraft/world/item/ItemStack;)Z"),
                 PICKUP_ANVIL, "onArrowPickup",
-                "(Lnet/minecraft/world/entity/projectile/arrow/AbstractArrow;Lnet/minecraft/world/entity/player/Player;)Z",
-                false, true,
+                "(Lnet/minecraft/world/entity/player/Inventory;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/projectile/arrow/AbstractArrow;Lnet/minecraft/world/entity/player/Player;)Z",
                 Arg.THIS, Arg.aload(1))
         )),
         Map.entry(CLS_INVENTORY, List.of(

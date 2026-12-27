@@ -10320,11 +10320,27 @@ public final class HostCoreRuntime {
         return outcome;
     }
 
+    /** Bit 32 of {@link #dispatchItemPickup}'s packed result: set when a handler returned {@link HostAbi#OUT_CANCEL_EVENT}. */
+    public static final long ITEM_PICKUP_CANCELLED_BIT = 1L << 32;
+
+    /** Extracts the clamped consumed count ({@code 0..count}) from {@link #dispatchItemPickup}'s packed result. */
+    public static int itemPickupConsumed(long result) {
+        return (int) result;
+    }
+
+    /** Returns {@code true} when {@link #dispatchItemPickup}'s packed result has {@link #ITEM_PICKUP_CANCELLED_BIT} set. */
+    public static boolean itemPickupCancelled(long result) {
+        return (result & ITEM_PICKUP_CANCELLED_BIT) != 0L;
+    }
+
     /**
      * Dispatches the server-side {@code .ItemPickup} extended hook ({@link #EXT_HOOK_ID_ITEM_PICKUP},
-     * {@code MIP1}, 72 B). Returns the clamped number of items consumed directly by mods ({@code 0..count}).
+     * {@code MIP1}, 72 B). Returns a packed {@code long}: low 32 bits are the clamped number of items
+     * consumed directly by mods ({@code 0..count}, via {@link #itemPickupConsumed}), and
+     * {@link #ITEM_PICKUP_CANCELLED_BIT} (via {@link #itemPickupCancelled}) is set when a mod called
+     * {@code Core.cancel_event()} to refuse any unconsumed remainder.
      */
-    public int dispatchItemPickup(
+    public long dispatchItemPickup(
         int kind, int playerId, long playerActorId, int dim, long entityId,
         long itemHash, int metaId, int count, double x, double y, double z
     ) {
@@ -10338,7 +10354,7 @@ public final class HostCoreRuntime {
      * ({@link #EXT_HOOK_ID_INVENTORY_ADD}, {@code MIP1}, 72 B, {@link CombatEntityCodec#PICKUP_KIND_ADDED})
      * at the head of {@code Inventory.add(int, ItemStack)} outside item and arrow pickup.
      * Returns the clamped number of items consumed directly by mods ({@code 0..count});
-     * {@code Core.cancel_event()} is ignored, matching {@link #dispatchItemPickup}.
+     * {@code Core.cancel_event()} is ignored (unlike {@link #dispatchItemPickup}).
      */
     public int dispatchInventoryAdd(
         int playerId, long playerActorId, int dim,
@@ -10347,30 +10363,31 @@ public final class HostCoreRuntime {
         if (metaId == ComponentInternBridge.META_ID_INVALID) {
             return 0;
         }
-        return dispatchItemPickupMailbox(
+        return itemPickupConsumed(dispatchItemPickupMailbox(
             EXT_HOOK_ID_INVENTORY_ADD, "EXT_HOOK_INVENTORY_ADD",
             CombatEntityCodec.PICKUP_KIND_ADDED, playerId, playerActorId, dim, 0L,
-            itemHash, metaId, count, x, y, z);
+            itemHash, metaId, count, x, y, z));
     }
 
-    private int dispatchItemPickupMailbox(
+    private long dispatchItemPickupMailbox(
         int extHookId, String reentryTag,
         int kind, int playerId, long playerActorId, int dim, long entityId,
         long itemHash, int metaId, int count, double x, double y, double z
     ) {
         if (count <= 0 || itemHash == 0L || shutdownDone || !initialized
             || !hasActiveExtHook(extHookId)) {
-            return 0;
+            return 0L;
         }
         if (skipIfInNativeDispatch(reentryTag, EXT_HOOK_ACTIVE_BIT)) {
-            return 0;
+            return 0L;
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int consumed = 0;
+        boolean cancelled = false;
         synchronized (eventContextLock) {
             OffHeapRegion frame = this.hostFrame;
             if (frame == null || shutdownDone || !hasActiveExtHook(extHookId)) {
-                return 0;
+                return 0L;
             }
             long[] saved = new long[9];
             for (int i = 0; i < 9; i++) saved[i] = frame.getLong(base + (long) i * 8L);
@@ -10394,13 +10411,14 @@ public final class HostCoreRuntime {
                 if (out >= 0) {
                     long raw = Integer.toUnsignedLong(frame.getInt(base + 64L));
                     consumed = (int) Math.min(raw, (long) count);
+                    cancelled = (out & HostAbi.OUT_CANCEL_EVENT) != 0;
                 }
             } finally {
                 for (int i = 0; i < 9; i++) frame.putLong(base + (long) i * 8L, saved[i]);
             }
         }
         drainServerCommandsForActor(playerActorId);
-        return consumed;
+        return Integer.toUnsignedLong(consumed) | (cancelled ? ITEM_PICKUP_CANCELLED_BIT : 0L);
     }
 
     /**

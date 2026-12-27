@@ -10031,6 +10031,12 @@ public final class Mc264HooksTest {
                 && hook.point() == ClassFileHooker.Point.FINALLY
                 && hook.targetName().equals("exitArrowPlayerTouch")),
             "server hooks AbstractArrow.playerTouch FINALLY with exitArrowPlayerTouch");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ABSTRACT_ARROW, true).stream().anyMatch(hook ->
+            hook.methodName().equals("tryPickup")
+                && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+                && hook.targetOwner().equals(Mc264Hooks.PICKUP_ANVIL)
+                && hook.targetName().equals("onArrowPickup")),
+            "i1408: server redirects Inventory.add in AbstractArrow.tryPickup to onArrowPickup");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_NOTE_BLOCK, true), "server targets NoteBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DOOR_BLOCK, true), "server targets DoorBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TRAP_DOOR_BLOCK, true), "server targets TrapDoorBlock");

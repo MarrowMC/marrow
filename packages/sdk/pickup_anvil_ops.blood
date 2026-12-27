@@ -41,7 +41,12 @@ pub const POTION_FLAG_INSTANT: u32 = 1u32 << 3u32
 /// and triggers `minecraft:inventory_changed` for the consumed copy. On `.InventoryAdd`, the host
 /// shrinks the incoming stack, triggers `minecraft:inventory_changed` for the consumed copy, returns
 /// `true` immediately when emptied, and otherwise lets vanilla `Inventory.add` insert the remainder.
-/// On both hooks, `Core.cancel_event()` is ignored; use `item_pickup_set_consumed` to absorb items.
+/// On `.ItemPickup`, calling `Core.cancel_event()` refuses the remaining pickup: when `0` items were
+/// consumed, the host skips `Inventory.add` (and refuses `AbstractArrow.tryPickup`), leaving the
+/// entity untouched with no sound, stat, `minecraft:inventory_changed`, or `.ItemPickupTaken`; when
+/// another mod already consumed part of the stack, the consumed portion still applies and the
+/// remainder stays on the ground without firing `.ItemPickupTaken`. On `.InventoryAdd`,
+/// `Core.cancel_event()` is ignored; use `item_pickup_set_consumed` to absorb items.
 ///
 /// `.InventoryAdd` covers server-thread `Inventory.add(int, ItemStack)` callers outside
 /// `ItemEntity.playerTouch` and `AbstractArrow.playerTouch` (such as `/give`,

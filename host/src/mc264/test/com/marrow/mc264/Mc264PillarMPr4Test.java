@@ -88,6 +88,10 @@ public final class Mc264PillarMPr4Test {
         check(HostCoreRuntime.ITEM_PICKUP_TAKEN_BYTES == 48, "MPT1 bytes");
         check(HostCoreRuntime.ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER == 1, "MPT1 local flag");
         check(!Mc264PickupAnvil.handleItemEntityInventoryAdd(null, null, null, null, null), "i1290: null inv");
+        check(!Mc264PickupAnvil.onArrowPickup(null, null, null, null), "i1408: null arrow inv");
+        check(HostCoreRuntime.itemPickupConsumed(7L | HostCoreRuntime.ITEM_PICKUP_CANCELLED_BIT) == 7
+            && HostCoreRuntime.itemPickupCancelled(7L | HostCoreRuntime.ITEM_PICKUP_CANCELLED_BIT)
+            && !HostCoreRuntime.itemPickupCancelled(7L), "i1408: packed result helpers");
         Mc264ClientParticles.onClientTakeItemEntity(null, null);
         Mc264ClientParticles.dispatchClientTakeItemEntity(null, null, 0, null);
         check(HostCoreRuntime.ANVIL_EVAL_MAGIC == 0x3156_414D, "MAV1 magic");
@@ -460,10 +464,72 @@ public final class Mc264PillarMPr4Test {
             }
 
             net.minecraft.server.MinecraftServer stubServer;
+            net.minecraft.server.level.ServerChunkCache stubChunkSource;
+            net.minecraft.server.ServerScoreboard stubScoreboard;
 
             @Override
             public net.minecraft.server.MinecraftServer getServer() {
                 return stubServer;
+            }
+
+            @Override
+            public net.minecraft.server.level.ServerChunkCache getChunkSource() {
+                return stubChunkSource != null ? stubChunkSource : super.getChunkSource();
+            }
+
+            @Override
+            public net.minecraft.server.ServerScoreboard getScoreboard() {
+                return stubScoreboard != null ? stubScoreboard : super.getScoreboard();
+            }
+        }
+
+        private static final class RecordingChunkCache extends net.minecraft.server.level.ServerChunkCache {
+            List<Integer> takeAmounts;
+
+            RecordingChunkCache() {
+                super(null, null, null, null, null, null, 0, 0, false, null);
+            }
+
+            @Override
+            public void sendToTrackingPlayers(
+                net.minecraft.world.entity.Entity entity,
+                net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet
+            ) {
+                if (packet instanceof net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket tp) {
+                    takeAmounts.add(tp.amount());
+                }
+            }
+        }
+
+        private static final class RecordingStatsCounter extends net.minecraft.stats.ServerStatsCounter {
+            int total;
+
+            RecordingStatsCounter() {
+                super(null, null);
+            }
+
+            @Override
+            public void increment(net.minecraft.world.entity.player.Player player, net.minecraft.stats.Stat<?> stat, int amount) {
+                total += amount;
+            }
+        }
+
+        private static final class NoopContainerMenu extends net.minecraft.world.inventory.AbstractContainerMenu {
+            NoopContainerMenu() {
+                super(null, 0);
+            }
+
+            @Override
+            public void broadcastChanges() {}
+
+            @Override
+            public ItemStack quickMoveStack(net.minecraft.world.entity.player.Player player, int slot) {
+                return ItemStack.EMPTY;
+            }
+
+            @Override
+            public boolean stillValid(net.minecraft.world.entity.player.Player player) {
+                return true;
             }
         }
 
@@ -958,7 +1024,7 @@ public final class Mc264PillarMPr4Test {
                 net.minecraft.world.entity.item.ItemEntity ie0 =
                     new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 1));
                 check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie0.getItem(), ie0, sp), "i1320/bs: unsub add");
-                check(!Mc264PickupAnvil.onArrowPickup(arrow, sp), "i1320/bs: unsub arrow");
+                check(!Mc264PickupAnvil.onArrowPickup(inv, ItemStack.EMPTY, arrow, sp), "i1320/bs: unsub arrow");
                 check(rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == gen0 && dispatches[0] == 0,
                     "i1320/bs: unsub does not refresh or dispatch");
 
@@ -966,7 +1032,7 @@ public final class Mc264PillarMPr4Test {
                 net.minecraft.world.entity.item.ItemEntity ie0b =
                     new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 1));
                 check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie0b.getItem(), ie0b, sp), "i1320/bs: other ext add");
-                check(!Mc264PickupAnvil.onArrowPickup(arrow, sp), "i1320/bs: other ext arrow");
+                check(!Mc264PickupAnvil.onArrowPickup(inv, ItemStack.EMPTY, arrow, sp), "i1320/bs: other ext arrow");
                 check(rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == gen0 && dispatches[0] == 0,
                     "i1320/bs: unrelated ext hook does not refresh or dispatch");
 
@@ -1027,7 +1093,7 @@ public final class Mc264PillarMPr4Test {
                 check(seenTakenSlot1Hash[0] == dirtHash && seenTakenSlot1Count[0] == 12,
                     "i1320/bs: on_item_pickup_taken sees 5+7=12 dirt in slot 1, got " + seenTakenSlot1Count[0]);
                 // Arrow pickup is .ItemPickup-only, so .ItemPickupTaken-only must not refresh or dispatch.
-                check(!Mc264PickupAnvil.onArrowPickup(arrow, sp)
+                check(!Mc264PickupAnvil.onArrowPickup(inv, ItemStack.EMPTY, arrow, sp)
                     && rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == seenTakenGen[0]
                     && seenPreCalls[0] == 0,
                     "i1320/bs: arrow ignores .ItemPickupTaken-only");
@@ -1114,7 +1180,7 @@ public final class Mc264PillarMPr4Test {
                     }
                     return 0;
                 };
-                check(Mc264PickupAnvil.onArrowPickup(arrow, sp), "i1320/bs: arrow consumed");
+                check(Mc264PickupAnvil.onArrowPickup(inv, ItemStack.EMPTY, arrow, sp), "i1320/bs: arrow consumed");
                 check(arrowKind[0] == CombatEntityCodec.PICKUP_KIND_ARROW
                     && arrowGen[0] == genBeforeArrow + 1
                     && arrowSlot40[0] == boxHash,
@@ -1272,18 +1338,115 @@ public final class Mc264PillarMPr4Test {
                 check(adv.triggerCalls == 1 && adv.awarded.equals(List.of("diamond_any", "diamond_exact_3")),
                     "i1321/bs: partial triggers once with count=3, got calls=" + adv.triggerCalls + " " + adv.awarded);
 
-                // 4. Arrow pickup: consumed == 0 skips, consumed == 1 triggers once without mutating origin.
+                // 4. Arrow pickup: consumed == 0 delegates to inv.add and skips trigger; consumed == 1 triggers once without mutating origin.
+                net.minecraft.world.entity.player.Inventory arrowInv =
+                    new net.minecraft.world.entity.player.Inventory(sp, new net.minecraft.world.entity.player.PlayerEquipment(sp));
                 adv.triggerCalls = 0;
                 adv.awarded.clear();
                 consume[0] = 0;
-                check(!Mc264PickupAnvil.onArrowPickup(arrow, sp), "i1321/bs: arrow c=0");
+                check(Mc264PickupAnvil.onArrowPickup(arrowInv, new ItemStack(Items.ARROW, 1), arrow, sp), "i1321/bs: arrow c=0 delegates");
+                check(arrowInv.getItem(0).is(Items.ARROW) && arrowInv.getItem(0).getCount() == 1,
+                    "i1321/bs: arrow c=0 inserted into inv");
                 check(adv.triggerCalls == 0 && adv.awarded.isEmpty() && arrowOrigin.getCount() == 1,
                     "i1321/bs: arrow c=0 skips trigger");
 
+                arrowInv.clearContent();
                 consume[0] = 1;
-                check(Mc264PickupAnvil.onArrowPickup(arrow, sp), "i1321/bs: arrow c=1");
+                check(Mc264PickupAnvil.onArrowPickup(arrowInv, new ItemStack(Items.ARROW, 1), arrow, sp), "i1321/bs: arrow c=1");
+                check(arrowInv.isEmpty(), "i1321/bs: arrow c=1 skips inv.add");
                 check(adv.triggerCalls == 1 && adv.awarded.equals(List.of("arrow_1")) && arrowOrigin.getCount() == 1,
                     "i1321/bs: arrow c=1 triggers once and leaves origin unmutated, got " + adv.awarded);
+
+                // 4b. #1408: OUT_CANCEL_EVENT on .ItemPickup refuses unconsumed items and arrows.
+                final long takenWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN;
+                final boolean[] cancel = { true };
+                final int[] takenCalls = { 0 };
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT,
+                    HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP)
+                        | HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN));
+                be.onDispatch = hb -> {
+                    if (hb == preWord) {
+                        if (consume[0] > 0) {
+                            rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, consume[0]);
+                        }
+                        return cancel[0] ? HostAbi.OUT_CANCEL_EVENT : 0;
+                    }
+                    if (hb == takenWord) {
+                        takenCalls[0]++;
+                    }
+                    return 0;
+                };
+                RecordingChunkCache recChunks = (RecordingChunkCache) alloc.invoke(unsafe, RecordingChunkCache.class);
+                recChunks.takeAmounts = new java.util.ArrayList<>();
+                RecordingStatsCounter recStats = (RecordingStatsCounter) alloc.invoke(unsafe, RecordingStatsCounter.class);
+                level.stubChunkSource = recChunks;
+                level.stubScoreboard = new net.minecraft.server.ServerScoreboard(srv);
+                setField(sp, net.minecraft.server.level.ServerPlayer.class, "stats", recStats);
+                setField(sp, net.minecraft.world.entity.player.Player.class, "containerMenu",
+                    alloc.invoke(unsafe, NoopContainerMenu.class));
+
+                // 4b-i. consumed == 0 + cancel: entity untouched, no inv.add, no take/stat/INVENTORY_CHANGED/taken.
+                inv.clearContent();
+                adv.triggerCalls = 0;
+                adv.awarded.clear();
+                consume[0] = 0;
+                net.minecraft.world.entity.item.ItemEntity ieCancel0 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIAMOND, 5));
+                check(!Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ieCancel0.getItem(), ieCancel0, sp),
+                    "i1408/bs: c=0 cancel returns false");
+                check(ieCancel0.getItem().getCount() == 5 && !ieCancel0.isRemoved() && inv.isEmpty(),
+                    "i1408/bs: c=0 cancel leaves entity untouched and inv empty");
+                check(recChunks.takeAmounts.isEmpty() && recStats.total == 0
+                    && adv.triggerCalls == 0 && takenCalls[0] == 0,
+                    "i1408/bs: c=0 cancel skips take/stat/INVENTORY_CHANGED/taken");
+
+                // 4b-ii. consumed == 3 of 5 + cancel: consumed 3 apply (shrink, take, stat, INVENTORY_CHANGED), 2 stay on ground, no taken.
+                consume[0] = 3;
+                net.minecraft.world.entity.item.ItemEntity ieCancelPart =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIAMOND, 5));
+                check(!Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ieCancelPart.getItem(), ieCancelPart, sp),
+                    "i1408/bs: partial cancel returns false");
+                check(ieCancelPart.getItem().getCount() == 2 && !ieCancelPart.isRemoved() && inv.isEmpty(),
+                    "i1408/bs: partial cancel leaves 2 on ground and skips inv.add");
+                check(recChunks.takeAmounts.equals(List.of(3)) && recStats.total == 3,
+                    "i1408/bs: partial cancel runs take/stat for consumed=3, got " + recChunks.takeAmounts + " stat=" + recStats.total);
+                check(adv.triggerCalls == 1 && adv.awarded.equals(List.of("diamond_any", "diamond_exact_3")) && takenCalls[0] == 0,
+                    "i1408/bs: partial cancel triggers INVENTORY_CHANGED(3) and skips .ItemPickupTaken");
+
+                // 4b-iii. consumed == 5 of 5 + cancel: fully consumed, returns true so playerTouch discards entity, no taken.
+                adv.triggerCalls = 0;
+                adv.awarded.clear();
+                consume[0] = 5;
+                net.minecraft.world.entity.item.ItemEntity ieCancelFull =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIAMOND, 5));
+                check(Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ieCancelFull.getItem(), ieCancelFull, sp),
+                    "i1408/bs: full consume + cancel returns true");
+                check(ieCancelFull.getItem().isEmpty() && inv.isEmpty()
+                    && adv.triggerCalls == 1 && adv.awarded.equals(List.of("diamond_any", "diamond_exact_5"))
+                    && takenCalls[0] == 0,
+                    "i1408/bs: full consume + cancel empties stack and triggers INVENTORY_CHANGED(5)");
+
+                // 4b-iv. Arrow: consumed == 0 + cancel returns false without inserting or triggering; consumed == 1 + cancel consumes.
+                arrowInv.clearContent();
+                adv.triggerCalls = 0;
+                adv.awarded.clear();
+                consume[0] = 0;
+                check(!Mc264PickupAnvil.onArrowPickup(arrowInv, new ItemStack(Items.ARROW, 1), arrow, sp),
+                    "i1408/bs: arrow c=0 cancel returns false");
+                check(arrowInv.isEmpty() && adv.triggerCalls == 0 && arrowOrigin.getCount() == 1 && !arrow.isRemoved(),
+                    "i1408/bs: arrow c=0 cancel leaves arrow and inv untouched");
+
+                consume[0] = 1;
+                check(Mc264PickupAnvil.onArrowPickup(arrowInv, new ItemStack(Items.ARROW, 1), arrow, sp),
+                    "i1408/bs: arrow c=1 cancel consumes");
+                check(arrowInv.isEmpty() && adv.triggerCalls == 1 && adv.awarded.equals(List.of("arrow_1"))
+                    && arrowOrigin.getCount() == 1,
+                    "i1408/bs: arrow c=1 cancel triggers INVENTORY_CHANGED(1)");
+
+                cancel[0] = false;
+                consume[0] = 0;
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT,
+                    HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP));
 
                 // 5. Guards: empty/null stack, dead player, removed player, null advancements.
                 adv.triggerCalls = 0;

@@ -20030,7 +20030,7 @@ public final class HostCoreRuntimeTest {
             check(rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH), "i1320: .PlayerDeath active");
             check(!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP), "i1320: .ItemPickup inactive");
             check(!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN), "i1320: .ItemPickupTaken inactive");
-            checkEq(0, rt.dispatchItemPickup(0, 7, 7L, 0, 99L, 0x1122L, 0, 5, 0, 64, 0), "i1320: pickup skipped for unrelated ext hook");
+            checkEq(0L, rt.dispatchItemPickup(0, 7, 7L, 0, 99L, 0x1122L, 0, 5, 0, 64, 0), "i1320: pickup skipped for unrelated ext hook");
             rt.dispatchItemPickupTaken(7, 7L, 0, 99L, 0x1122L, 0, 5, 0);
             checkEq(before, be.dispatchedHooks.size(), "i1320: unrelated ext hook skips pickup & taken");
             rt.extHooksMaskRegion().storeLongRelease(0L,
@@ -20159,7 +20159,7 @@ public final class HostCoreRuntimeTest {
             checkEq(0, rt.dispatchInventoryAdd(7, 7L, 0, 0L, 0, 5, 1, 64, 2), "i1322: hash 0");
             checkEq(0, rt.dispatchInventoryAdd(7, 7L, 0, 0x1122L, ComponentInternBridge.META_ID_INVALID, 5, 1, 64, 2),
                 "i1322: invalid meta");
-            checkEq(0, rt.dispatchItemPickup(0, 7, 7L, 0, 99L, 0x1122L, 0, 5, 1, 64, 2),
+            checkEq(0L, rt.dispatchItemPickup(0, 7, 7L, 0, 99L, 0x1122L, 0, 5, 1, 64, 2),
                 "i1322: iad-only does not arm .ItemPickup");
             checkEq(before, be.dispatchedHooks.size(), "i1322: invalid/other skipped");
 
@@ -20199,6 +20199,49 @@ public final class HostCoreRuntimeTest {
             for (int i = 0; i < 9; i++) {
                 checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1322: mailbox restored " + i);
             }
+
+            // #1408: .ItemPickup preserves OUT_CANCEL_EVENT alongside clamped consumed count.
+            rt.extHooksMaskRegion().storeLongRelease(0L,
+                HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP));
+            rt.syncHooksMask();
+            AtomicInteger wantConsumed = new AtomicInteger();
+            AtomicInteger wantOut = new AtomicInteger();
+            be.onDispatchHook = (fa, hb) -> {
+                if (hb == preWord) {
+                    frame.putInt(base + 64L, wantConsumed.get());
+                    return wantOut.get();
+                }
+                return 0L;
+            };
+            wantConsumed.set(0);
+            wantOut.set(0);
+            long r0 = rt.dispatchItemPickup(0, 7, 7L, 0, 99L, 0x1122L, 0, 16, 1, 64, 2);
+            checkEq(0, HostCoreRuntime.itemPickupConsumed(r0), "i1408: c=0 ok");
+            check(!HostCoreRuntime.itemPickupCancelled(r0), "i1408: not cancelled");
+
+            wantConsumed.set(0);
+            wantOut.set(HostAbi.OUT_CANCEL_EVENT);
+            long r1 = rt.dispatchItemPickup(0, 7, 7L, 0, 99L, 0x1122L, 0, 16, 1, 64, 2);
+            checkEq(0, HostCoreRuntime.itemPickupConsumed(r1), "i1408: c=0 cancel consumed");
+            check(HostCoreRuntime.itemPickupCancelled(r1), "i1408: c=0 cancelled");
+
+            wantConsumed.set(5);
+            wantOut.set(HostAbi.OUT_CANCEL_EVENT);
+            long r2 = rt.dispatchItemPickup(0, 7, 7L, 0, 99L, 0x1122L, 0, 16, 1, 64, 2);
+            checkEq(5, HostCoreRuntime.itemPickupConsumed(r2), "i1408: c=5 cancel consumed");
+            check(HostCoreRuntime.itemPickupCancelled(r2), "i1408: c=5 cancelled");
+
+            wantConsumed.set(999);
+            wantOut.set(HostAbi.OUT_CANCEL_EVENT);
+            long r3 = rt.dispatchItemPickup(1, 7, 7L, 0, 99L, 0x1122L, 0, 16, 1, 64, 2);
+            checkEq(16, HostCoreRuntime.itemPickupConsumed(r3), "i1408: c=999 clamped to 16");
+            check(HostCoreRuntime.itemPickupCancelled(r3), "i1408: clamped still cancelled");
+
+            wantConsumed.set(4);
+            wantOut.set(-1);
+            long r4 = rt.dispatchItemPickup(0, 7, 7L, 0, 99L, 0x1122L, 0, 16, 1, 64, 2);
+            checkEq(0, HostCoreRuntime.itemPickupConsumed(r4), "i1408: error out -> c=0");
+            check(!HostCoreRuntime.itemPickupCancelled(r4), "i1408: error out -> not cancelled");
         } finally {
             rt.shutdown();
         }
