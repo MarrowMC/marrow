@@ -683,7 +683,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
                     b_unreg.active_hook_id = prev_hook
                     rt_slot_put<HostBridge>(bh, move b_unreg)
                     src
-                } else if op == marrow.OP_UI_CLIENT_SESSION || op == marrow.OP_UI_HIDE_SIDEBAR_CHARS || op == marrow.OP_UI_SET_TAB_PING_TEXT || op == marrow.OP_UI_SET_CROSSHAIR_OFFSET || op == marrow.OP_UI_SHOW_TOAST || op == marrow.OP_UI_DEBUG_HIDE_LINES || op == marrow.OP_UI_OPEN_CHAT || op == marrow.OP_UI_SET_SCREEN_OFFSET || op == marrow.OP_INPUT_WRITE_MOVEMENT_SET_HELD || op == marrow.OP_INPUT_WRITE_USE_BLOCK || op == marrow.OP_INPUT_WRITE_KEEP_BREAK_PROGRESS || op == marrow.OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE || op == marrow.OP_AUDIO_SET_MUSIC_DELAY {
+                } else if op == marrow.OP_UI_CLIENT_SESSION || op == marrow.OP_UI_CAPTURE_MOUSE || op == marrow.OP_UI_HIDE_SIDEBAR_CHARS || op == marrow.OP_UI_SET_TAB_PING_TEXT || op == marrow.OP_UI_SET_CROSSHAIR_OFFSET || op == marrow.OP_UI_SHOW_TOAST || op == marrow.OP_UI_DEBUG_HIDE_LINES || op == marrow.OP_UI_OPEN_CHAT || op == marrow.OP_UI_SET_SCREEN_OFFSET || op == marrow.OP_INPUT_WRITE_MOVEMENT_SET_HELD || op == marrow.OP_INPUT_WRITE_USE_BLOCK || op == marrow.OP_INPUT_WRITE_KEEP_BREAK_PROGRESS || op == marrow.OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE || op == marrow.OP_AUDIO_SET_MUSIC_DELAY {
                     // Strictly denied for unregistered slots even outside remote_session.
                     RtC.mrt_slot_caps_set(slot, grant_mask, BMOD_SLOT_FLAG_ACTIVE)
                     assert mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32) == abi_vtable.SVC_ERR_DENIED
