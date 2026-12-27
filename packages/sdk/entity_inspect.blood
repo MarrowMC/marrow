@@ -3247,7 +3247,17 @@ pub fn sim_spawned_particles(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Ve
     })
 }
 
-/// Returns recorded `WorldWrite.drop_item_ex` calls on `s`.
+/// Returns items dropped into `SimState.dropped_items` by `WorldWrite.drop_item` and
+/// `WorldWrite.drop_block_loot` on `s`. See `sim_dropped_items_ex` for drops recorded by
+/// `WorldWrite.drop_item_ex` (stored separately with velocity, pickup delay, and `StackHandle`).
+pub fn sim_dropped_items(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<DroppedItem> {
+    std.sync.Shared.with_mutex<SimState, Vec<DroppedItem>>(s, |mut st: SimState| -> Vec<DroppedItem> {
+        st.dropped_items.clone()
+    })
+}
+
+/// Returns recorded `WorldWrite.drop_item_ex` calls on `s`. See `sim_dropped_items` for drops
+/// recorded by `WorldWrite.drop_item` and `WorldWrite.drop_block_loot`.
 pub fn sim_dropped_items_ex(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimDroppedItemEx> {
     std.sync.Shared.with_mutex<SimState, Vec<SimDroppedItemEx>>(s, |mut st: SimState| -> Vec<SimDroppedItemEx> {
         st.ei.drops.clone()

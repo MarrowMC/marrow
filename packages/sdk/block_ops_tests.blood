@@ -1404,3 +1404,34 @@ test "issue_1326_block_placement_state_ex_codec_and_sim_host" {
         assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 1u8, 0.5f32, 0.5f32, 0.5f32, lantern_h, PLACEMENT_IGNORE_CELL) is .None
     }
 }
+
+test "issue_1570_sim_dropped_items_returns_drop_block_loot" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let wheat_h: u64 = std.hash.xxh64("minecraft:wheat", 0u64)
+    let seeds_h: u64 = std.hash.xxh64("minecraft:wheat_seeds", 0u64)
+    sim_set_block_loot(sim, 200u32, [
+        LootStack { item_hash: wheat_h, count: 1u32, meta_id: 0u32 },
+        LootStack { item_hash: seeds_h, count: 3u32, meta_id: 0u32 },
+    ])
+    sim_set_block_drops_rule(sim, true)
+    assert sim_dropped_items(sim).is_empty()
+    assert sim_dropped_items_ex(sim).is_empty()
+
+    provide { SimHost(sim) } {
+        assert WorldWrite.drop_block_loot(0i32, 2i32, 64i32, 3i32, 200u32, 0u32, TOOL_SLOT_MAINHAND, 0u64, 0u32, 0u32)
+    }
+
+    let drops: Vec<DroppedItem> = sim_dropped_items(sim)
+    assert drops.len() == 2u64
+    assert drops[0u64].dim == 0i32 && drops[0u64].stack.key.bits == wheat_h && drops[0u64].stack.amount == 1i64
+    assert drops[1u64].dim == 0i32 && drops[1u64].stack.key.bits == seeds_h && drops[1u64].stack.amount == 3i64
+    assert sim_dropped_items_ex(sim).is_empty()
+
+    // Disabling block drops rule prevents further drop_block_loot entries.
+    sim_set_block_drops_rule(sim, false)
+    provide { SimHost(sim) } {
+        let _ = WorldWrite.drop_block_loot(0i32, 2i32, 64i32, 3i32, 200u32, 0u32, TOOL_SLOT_MAINHAND, 0u64, 0u32, 0u32)
+    }
+    assert sim_dropped_items(sim).len() == 2u64
+}
