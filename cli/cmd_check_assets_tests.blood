@@ -245,6 +245,8 @@ test "cli_check_assets_models_parents_textures_and_vars" {
         // 3. Missing texture (string & sprite object), unresolved #var (deduplicated + particle + empty #), #var cycle.
         let m3: str = pjoin(root, "m3")
         car_test_write_mod_shell(m3, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(m3, "assets/demo/blockstates/bad_tex.json"),
+            "{\"variants\":{\"\":{\"model\":\"demo:block/bad_tex\"}}}")
         assert fs_write_text(pjoin(m3, "assets/demo/models/block/bad_tex.json"),
             "{\"textures\":{\"a\":\"demo:block/nope1\",\"b\":{\"sprite\":\"demo:block/nope2\"},\"particle\":\"#ghost\"},\"elements\":[{\"faces\":{\"up\":{\"texture\":\"#miss\"},\"down\":{\"texture\":\"#miss\"},\"north\":{\"texture\":\"#\"}}}]}")
         assert fs_write_text(pjoin(m3, "assets/demo/models/block/var_cyc.json"),
@@ -271,6 +273,8 @@ test "cli_check_assets_models_parents_textures_and_vars" {
             "{\"parent\":\"demo:block/tpl\",\"textures\":{\"top\":\"demo:block/ok\"}}")
         assert fs_write_text(pjoin(m4, "assets/demo/models/block/child_missing.json"),
             "{\"parent\":\"demo:block/tpl\"}")
+        assert fs_write_text(pjoin(m4, "assets/demo/blockstates/child_missing.json"),
+            "{\"variants\":{\"\":{\"model\":\"demo:block/child_missing\"}}}")
         assert fs_write_text(pjoin(m4, "assets/demo/models/block/tpl_cyc.json"),
             "{\"textures\":{\"a\":\"#b\",\"b\":\"#a\"},\"elements\":[{\"faces\":{\"up\":{\"texture\":\"#b\"}}}]}")
         assert fs_write_text(pjoin(m4, "assets/demo/models/block/child_breaks_cyc.json"),
@@ -282,7 +286,7 @@ test "cli_check_assets_models_parents_textures_and_vars" {
             "{\"elements\":[{\"faces\":{\"up\":{\"texture\":\"#blade\"}}}]}")
         assert fs_write_text(pjoin(m4, "assets/demo/models/item/dagger.json"),
             "{\"parent\":\"demo:item/tpl_tool\",\"textures\":{\"blade\":\"demo:item/blade\"}}")
-        assert fs_write_text(pjoin(m4, "assets/demo/lang/en_us.json"), "{\"item.demo.dagger\":\"Dagger\"}")
+        assert fs_write_text(pjoin(m4, "assets/demo/lang/en_us.json"), "{\"item.demo.dagger\":\"Dagger\",\"block.demo.child_missing\":\"Child Missing\"}")
         let r4: AssetRefReport = car_test_run(m4)
         assert r4.error_count == 1u64
         assert r4.items[0u64].path == "assets/demo/models/block/child_missing.json"
@@ -532,5 +536,193 @@ test "cli_check_assets_sounds_data_lang_aliases_json_and_split" {
         assert rpb.error_count == 2u64
         assert car_test_has_item(rpb, true, "missing_model", "demo:item/miss_body")
         assert car_test_has_item(rpb, true, "missing_texture", "demo:entity/shield/miss_mask")
+    }
+}
+
+test "cli_check_assets_unused_templates_and_atlas_sprites" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-car-1262") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer { fs_remove_tree_quiet(root) }
+
+        let tpl_json: str = "{\"textures\":{\"particle\":\"#side\"},\"elements\":[{\"from\":[0,0,0],\"to\":[16,16,16],\"faces\":{\"up\":{\"texture\":\"#side\"}}}]}"
+
+        // Case 1 (#1262 table row 1): no extra asset files -> ok: true.
+        let c1: str = pjoin(root, "c1_none")
+        car_test_write_mod_shell(c1, "vitals", "namespace vitals\n")
+        assert cmd_check(["check", c1.clone(), "--json"]) == 0u8
+        let j1: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert is_valid_json_text(j1.trim()) && j1.contains("\"ok\":true")
+
+        // Case 2 (#1262 table row 2): unreferenced template without a child -> warning, ok: true, listed in unreferenced.
+        let c2: str = pjoin(root, "c2_tpl_only")
+        car_test_write_mod_shell(c2, "vitals", "namespace vitals\n")
+        assert fs_write_text(pjoin(c2, "assets/vitals/models/block/tpl.json"), tpl_json)
+        let r2: AssetRefReport = car_test_run(c2)
+        assert r2.error_count == 0u64
+        assert r2.warning_count == 1u64
+        assert car_test_has_item(r2, false, "unresolved_texture_var", "#side")
+        assert r2.unreferenced.len() == 1u64
+        assert r2.unreferenced[0u64] == "assets/vitals/models/block/tpl.json"
+        assert cmd_check(["check", c2.clone(), "--json"]) == 0u8
+        let j2: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert is_valid_json_text(j2.trim())
+        assert j2.contains("\"ok\":true")
+        assert j2.contains("\"severity\":\"warning\",\"rule\":\"unresolved_texture_var\"")
+        assert j2.contains("\"assets/vitals/models/block/tpl.json\"")
+
+        // Case 3 (#1262 table row 3): template with one child supplying #side -> ok: true, 0 errors, 0 warnings.
+        let c3: str = pjoin(root, "c3_tpl_child")
+        car_test_write_mod_shell(c3, "vitals", "namespace vitals\n")
+        assert fs_write_text(pjoin(c3, "assets/vitals/models/block/tpl.json"), tpl_json)
+        assert fs_write_text(pjoin(c3, "assets/vitals/models/block/box.json"),
+            "{\"parent\":\"vitals:block/tpl\",\"textures\":{\"side\":\"vitals:block/box_side\"}}")
+        assert fs_write_text(pjoin(c3, "assets/vitals/textures/block/box_side.png"), "PNG")
+        assert fs_write_text(pjoin(c3, "assets/vitals/blockstates/box.json"),
+            "{\"variants\":{\"\":{\"model\":\"vitals:block/box\"}}}")
+        assert fs_write_text(pjoin(c3, "assets/vitals/lang/en_us.json"), "{\"block.vitals.box\":\"Box\"}")
+        let r3: AssetRefReport = car_test_run(c3)
+        assert r3.error_count == 0u64
+        assert r3.warning_count == 0u64
+        assert r3.unreferenced.len() == 0u64
+        assert cmd_check(["check", c3.clone(), "--json"]) == 0u8
+        let j3: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert is_valid_json_text(j3.trim()) && j3.contains("\"ok\":true")
+
+        // Case 4 (#1262 table row 4): minecraft:single atlas source and item model using it -> ok: true.
+        let c4: str = pjoin(root, "c4_atlas_single")
+        car_test_write_mod_shell(c4, "vitals", "namespace vitals\n")
+        assert fs_write_text(pjoin(c4, "assets/minecraft/atlases/items.json"),
+            "{\"sources\":[{\"type\":\"minecraft:single\",\"resource\":\"minecraft:entity/chest/normal\",\"sprite\":\"vitals:item/chest\"}]}")
+        assert fs_write_text(pjoin(c4, "assets/vitals/items/a.json"),
+            "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"vitals:item/a\"}}")
+        assert fs_write_text(pjoin(c4, "assets/vitals/models/item/a.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"vitals:item/chest\"}}")
+        assert fs_write_text(pjoin(c4, "assets/vitals/lang/en_us.json"), "{\"item.vitals.a\":\"A\"}")
+        let r4: AssetRefReport = car_test_run(c4)
+        assert r4.error_count == 0u64
+        assert r4.warning_count == 0u64
+        assert cmd_check(["check", c4.clone(), "--json"]) == 0u8
+        let j4: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert is_valid_json_text(j4.trim()) && j4.contains("\"ok\":true")
+
+        // Case 5: referenced models with open #var stay hard errors (blockstate, item def,
+        // marrow:patterned), while an unreferenced sub-template only warns.
+        let c5: str = pjoin(root, "c5_ref_errors")
+        car_test_write_mod_shell(c5, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c5, "assets/demo/models/block/bs_open.json"), tpl_json)
+        assert fs_write_text(pjoin(c5, "assets/demo/blockstates/bs_open.json"),
+            "{\"variants\":{\"\":{\"model\":\"demo:block/bs_open\"}}}")
+        assert fs_write_text(pjoin(c5, "assets/demo/models/block/id_open.json"),
+            "{\"elements\":[{\"faces\":{\"up\":{\"texture\":\"#top\"}}}]}")
+        assert fs_write_text(pjoin(c5, "assets/demo/items/id_open.json"),
+            "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"demo:block/id_open\"}}")
+        assert fs_write_text(pjoin(c5, "assets/demo/models/block/pat_open.json"),
+            "{\"elements\":[{\"faces\":{\"up\":{\"texture\":\"#face\"}}}]}")
+        assert fs_write_text(pjoin(c5, "assets/demo/models/block/pat_base.json"), "{}")
+        assert fs_write_text(pjoin(c5, "assets/demo/items/shield.json"),
+            "{\"model\":{\"type\":\"minecraft:special\",\"base\":\"demo:block/pat_base\",\"model\":{\"type\":\"marrow:patterned\",\"model\":\"demo:block/pat_open\",\"face\":\"north\"}}}")
+        assert fs_write_text(pjoin(c5, "assets/demo/models/block/sub_tpl.json"),
+            "{\"parent\":\"demo:block/bs_open\"}")
+        assert fs_write_text(pjoin(c5, "assets/demo/lang/en_us.json"),
+            "{\"block.demo.bs_open\":\"B\",\"item.demo.id_open\":\"I\",\"item.demo.shield\":\"S\"}")
+        let r5: AssetRefReport = car_test_run(c5)
+        assert r5.error_count == 3u64
+        assert car_test_has_item(r5, true, "unresolved_texture_var", "#side")
+        assert car_test_has_item(r5, true, "unresolved_texture_var", "#top")
+        assert car_test_has_item(r5, true, "unresolved_texture_var", "#face")
+        assert r5.warning_count == 1u64
+        assert car_test_has_item(r5, false, "unresolved_texture_var", "#side")
+        assert cmd_check(["check", c5.clone(), "--json"]) == 1u8
+        let j5: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert j5.contains("\"ok\":false")
+
+        // Case 6: directory, paletted_permutations (default and custom separator), unstitch,
+        // unprefixed single (with own-ns resource), marrow:concentric_rings, filter (ignored),
+        // and nested atlas path; plus missing own-ns backing resource and unmapped sprite still fail.
+        let c6: str = pjoin(root, "c6_atlas_all")
+        car_test_write_mod_shell(c6, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c6, "assets/demo/textures/entity/raw_orb.png"), "PNG")
+        assert fs_write_text(pjoin(c6, "assets/demo/textures/custom/gem.png"), "PNG")
+        assert fs_write_text(pjoin(c6, "assets/demo/textures/custom/sub/ruby.png"), "PNG")
+        assert fs_write_text(pjoin(c6, "assets/demo/textures/custom2/skip.png"), "PNG")
+        assert fs_write_text(pjoin(c6, "assets/demo/textures/item/trim_base.png"), "PNG")
+        assert fs_write_text(pjoin(c6, "assets/demo/textures/gui/sheet.png"), "PNG")
+        assert fs_write_text(pjoin(c6, "assets/demo/textures/block/unused_blk.png"), "PNG")
+        assert fs_write_text(pjoin(c6, "assets/minecraft/atlases/blocks.json"),
+            "{\"sources\":[{\"type\":\"directory\",\"source\":\"block\",\"prefix\":\"block/\"},{\"type\":\"minecraft:directory\",\"source\":\"custom\",\"prefix\":\"item/c_\"},{\"type\":\"single\",\"resource\":\"demo:entity/raw_orb\",\"sprite\":\"demo:item/orb_alias\"},{\"type\":\"minecraft:paletted_permutations\",\"textures\":[\"demo:item/trim_base\"],\"palette_key\":\"minecraft:trims/color_palettes/trim_palette\",\"permutations\":{\"gold\":\"minecraft:trims/color_palettes/gold\",\"iron\":\"demo:trims/iron\"}},{\"type\":\"paletted_permutations\",\"textures\":[\"demo:item/trim_base\"],\"palette_key\":\"minecraft:trims/color_palettes/trim_palette\",\"permutations\":{\"alt\":\"demo:trims/alt\"},\"separator\":\"-\"},{\"type\":\"minecraft:unstitch\",\"resource\":\"demo:gui/sheet\",\"regions\":[{\"sprite\":\"demo:item/sheet_slot\",\"x\":0,\"y\":0,\"width\":16,\"height\":16}]},{\"type\":\"marrow:concentric_rings\",\"source\":\"minecraft:block/oak_log_top\",\"sprite\":\"demo:block/oak_rings\"},{\"type\":\"minecraft:filter\",\"pattern\":{\"namespace\":\"demo\",\"path\":\"^item/c_.*\"}}]}")
+        assert fs_write_text(pjoin(c6, "assets/demo/atlases/sub/extra.json"),
+            "{\"sources\":[{\"type\":\"single\",\"resource\":\"demo:entity/raw_orb\"}]}")
+        assert fs_write_text(pjoin(c6, "assets/demo/items/all.json"),
+            "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"demo:item/all\"}}")
+        assert fs_write_text(pjoin(c6, "assets/demo/models/item/all.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/c_gem\",\"layer1\":\"demo:item/c_sub/ruby\",\"layer2\":\"demo:item/orb_alias\",\"layer3\":\"demo:item/trim_base_gold\",\"layer4\":\"demo:item/trim_base-alt\",\"layer5\":\"demo:item/sheet_slot\",\"layer6\":\"demo:block/oak_rings\",\"layer7\":\"demo:entity/raw_orb\"}}")
+        assert fs_write_text(pjoin(c6, "assets/demo/lang/en_us.json"), "{\"item.demo.all\":\"All\"}")
+        let r6: AssetRefReport = car_test_run(c6)
+        assert r6.error_count == 0u64
+        assert r6.warning_count == 0u64
+        // `directory` on `block` must not hide genuinely unused block PNGs; `trim_base.png` is referenced by the atlas.
+        assert r6.unreferenced.len() == 1u64
+        assert r6.unreferenced[0u64] == "assets/demo/textures/block/unused_blk.png"
+
+        // Failure paths: missing own-ns atlas resource, non-matching directory sibling (`custom2`),
+        // and `marrow:patterned` mask rejecting an atlas-only sprite.
+        let c7: str = pjoin(root, "c7_atlas_bad")
+        car_test_write_mod_shell(c7, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c7, "assets/demo/textures/custom2/skip.png"), "PNG")
+        assert fs_write_text(pjoin(c7, "assets/minecraft/atlases/items.json"),
+            "{\"sources\":[{\"type\":\"minecraft:single\",\"resource\":\"demo:entity/missing_src\",\"sprite\":\"demo:item/from_missing\"},{\"type\":\"minecraft:single\",\"resource\":\"minecraft:entity/chest/normal\",\"sprite\":\"demo:item/atlas_only\"},{\"type\":\"minecraft:directory\",\"source\":\"custom\",\"prefix\":\"item/c_\"}]}")
+        assert fs_write_text(pjoin(c7, "assets/demo/items/bad.json"),
+            "{\"model\":{\"type\":\"minecraft:special\",\"base\":\"demo:item/bad\",\"model\":{\"type\":\"marrow:patterned\",\"model\":\"demo:item/bad\",\"face\":\"north\",\"mask\":\"demo:item/atlas_only\"}}}")
+        assert fs_write_text(pjoin(c7, "assets/demo/models/item/bad.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/from_missing\",\"layer1\":\"demo:item/c_skip\"}}")
+        assert fs_write_text(pjoin(c7, "assets/demo/lang/en_us.json"), "{\"item.demo.bad\":\"Bad\"}")
+        let r7: AssetRefReport = car_test_run(c7)
+        assert r7.error_count == 3u64
+        assert car_test_has_item(r7, true, "missing_texture", "demo:entity/missing_src")
+        assert !car_test_has_item(r7, true, "missing_texture", "demo:item/from_missing")
+        assert car_test_has_item(r7, true, "missing_texture", "demo:item/c_skip")
+        assert car_test_has_item(r7, true, "missing_texture", "demo:item/atlas_only")
+
+        // Companion .clot atlas JSON in --assets-dir is also honored.
+        let c8: str = pjoin(root, "c8_clot_atlas")
+        let c8_ext: str = pjoin(root, "c8_ext")
+        car_test_write_mod_shell(c8, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c8, "assets/demo/items/c.json"),
+            "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"demo:item/c\"}}")
+        assert fs_write_text(pjoin(c8, "assets/demo/models/item/c.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/clot_chest\"}}")
+        assert fs_write_text(pjoin(c8, "assets/demo/lang/en_us.json"), "{\"item.demo.c\":\"C\"}")
+        assert fs_mkdir_all(c8_ext)
+        let cb8: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb8.add_asset("assets/minecraft/atlases/items.json",
+            "{\"sources\":[{\"type\":\"minecraft:single\",\"resource\":\"minecraft:entity/chest/normal\",\"sprite\":\"demo:item/clot_chest\"}]}")
+        let cb8_bytes: Vec<u8> = pack.ClotBuilder.finish(move cb8)
+        assert fs_write_bytes(pjoin(c8_ext, "atlas.clot"), cb8_bytes.view_of())
+        let r8: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(c8, "demo", "", [c8_ext.clone()], mut r8)
+        assert r8.error_count == 0u64
+        assert r8.warning_count == 0u64
     }
 }
