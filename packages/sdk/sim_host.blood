@@ -2087,6 +2087,8 @@ pub struct SimState {
     pub client_state_handles: Map<u64, u64>
     /// Per-mod-slot `STATE_DOMAIN_SERVER` in-memory `u64` state handles keyed by `active_mod_slot.to_u64()`.
     pub server_state_handles: Map<u64, u64>
+    /// Per-mod-slot bitmask (`1 << STATE_DOMAIN_*`) of `STATE_MISMATCH_WARN_*` warnings already logged.
+    pub state_mismatch_warned: Map<u64, u8>
     /// Active simulated state-handle domain gate (`STATE_DOMAIN_SHARED` = unrestricted lifecycle,
     /// `STATE_DOMAIN_CLIENT` = denies server domain, `STATE_DOMAIN_SERVER` = denies client domain).
     pub active_state_domain: u32
@@ -2937,6 +2939,7 @@ pub fn SimState.new() -> SimState {
         state_handles: Map.new<u64, u64>()
         client_state_handles: Map.new<u64, u64>()
         server_state_handles: Map.new<u64, u64>()
+        state_mismatch_warned: Map.new<u64, u8>()
         active_state_domain: STATE_DOMAIN_SHARED
         job_state_handles: Map.new<u64, u64>()
         job_state_held: Map.new<u64, bool>()

@@ -27,7 +27,53 @@ pub enum StateClaim<T> {
     Busy
 }
 
-/// Attempts to claim the calling mod's existing `T` state box without allocating.
+/// Warning logged once per mod slot when the shared state slot holds a non-zero handle of another
+/// type or stale layout and is cleared without dropping the old box.
+pub const STATE_MISMATCH_WARN_SHARED: str = "[marrow.state] shared state slot held another type or stale layout; cleared without dropping old box. Use state_claim_client and state_claim_server for separate sides (also happens after hot-reload with a changed struct layout)."
+/// Warning logged once per mod slot when the client state slot holds a non-zero handle of another
+/// type or stale layout and is cleared without dropping the old box.
+pub const STATE_MISMATCH_WARN_CLIENT: str = "[marrow.state] client state slot held another type or stale layout; cleared without dropping old box. Keep one type per slot (use state_claim_client and state_claim_server per side; also happens after hot-reload layout changes)."
+/// Warning logged once per mod slot when the server state slot holds a non-zero handle of another
+/// type or stale layout and is cleared without dropping the old box.
+pub const STATE_MISMATCH_WARN_SERVER: str = "[marrow.state] server state slot held another type or stale layout; cleared without dropping old box. Keep one type per slot (use state_claim_client and state_claim_server per side; also happens after hot-reload layout changes)."
+
+/// Returns the `STATE_DOMAIN_*` ID when `msg` is one of the built-in `STATE_MISMATCH_WARN_*`
+/// messages, enabling per-mod-slot warn-once deduplication in the runtime and `SimHost`.
+@budget(max_heap_allocs: 0)
+pub fn state_mismatch_warn_domain(msg: str) -> Option<u32> {
+    if !msg.starts_with("[marrow.state] ") {
+        return .None
+    }
+    if msg == STATE_MISMATCH_WARN_SHARED {
+        .Some(STATE_DOMAIN_SHARED)
+    } else if msg == STATE_MISMATCH_WARN_CLIENT {
+        .Some(STATE_DOMAIN_CLIENT)
+    } else if msg == STATE_MISMATCH_WARN_SERVER {
+        .Some(STATE_DOMAIN_SERVER)
+    } else {
+        .None
+    }
+}
+
+priv fn state_mismatch_warn_msg(domain: u32) -> str {
+    if domain == STATE_DOMAIN_CLIENT {
+        STATE_MISMATCH_WARN_CLIENT
+    } else if domain == STATE_DOMAIN_SERVER {
+        STATE_MISMATCH_WARN_SERVER
+    } else {
+        STATE_MISMATCH_WARN_SHARED
+    }
+}
+
+/// Attempts to claim the calling mod's existing `T` state box without allocating on the normal
+/// path.
+///
+/// Each mod has one shared state slot, shared by client and server hooks in singleplayer. If the
+/// slot holds a non-zero handle of a different type (for example when a `.Both` mod claims the
+/// shared slot with two types) or a stale layout after a hot-reload, the slot is cleared to `0`
+/// without dropping the old box, a warning is logged once per mod slot via `Core.log`, and
+/// `.Missing` is returned. Use `state_try_claim_client` and `state_try_claim_server` for separate
+/// client and server state.
 pub fn state_try_claim<T: std.Storable>() -> StateClaim<T> needs { Core } {
     let h: u64 = Core.state_handle_get()
     if h == 0u64 {
@@ -39,6 +85,7 @@ pub fn state_try_claim<T: std.Storable>() -> StateClaim<T> needs { Core } {
         .Invalid => {
             // Never drop a handle that belongs to a different type; just clear the slot.
             Core.state_handle_set(0u64)
+            Core.log(.Warn, STATE_MISMATCH_WARN_SHARED)
             .Missing
         },
     }
@@ -67,9 +114,13 @@ pub fn state_init<T: std.Storable>(move initial: T) -> Option<StateLease<T>> nee
     }
 }
 
-/// Claims the calling mod's persistent `T` state box, calling `init` only on the first call.
+/// Claims the calling mod's persistent `T` state box, calling `init` when the slot is empty.
 ///
-/// Returns `.None` when the box is currently busy (re-entrant call).
+/// Each mod has one shared state slot, shared by client and server hooks in singleplayer. If the
+/// slot holds a non-zero handle of a different type (or a stale layout after a hot-reload), the
+/// slot is cleared without dropping the old box, a warning is logged once per mod slot, and `init`
+/// runs again to install a fresh `T`. Use `state_claim_client` and `state_claim_server` for
+/// separate client and server state. Returns `.None` when the box is currently busy (re-entrant call).
 pub fn state_claim<T: std.Storable>(init: () -> T) -> Option<StateLease<T>> needs { Core } {
     match state_try_claim<T>() {
         .Ready { lease } => .Some(move lease),
@@ -125,6 +176,9 @@ pub const STATE_DOMAIN_COUNT: u32 = 3u32
 /// concurrent client, server, and audio hooks via a per-slot lock (`g_mrt_slot_locks`).
 /// Separate `STATE_DOMAIN_CLIENT` and `STATE_DOMAIN_SERVER` slots isolate client and server
 /// `std.hot` boxes and enforce side gating without changing `Core.state_handle_get`/`set`.
+/// If the slot holds a non-zero handle of a different type or a stale layout after a hot-reload,
+/// the slot is cleared without dropping the old box, a warning is logged once per mod slot and
+/// domain via `Core.log`, and `.Missing` is returned.
 pub fn state_try_claim_domain<T: std.Storable>(domain: u32) -> StateClaim<T> needs { Core } {
     if domain >= STATE_DOMAIN_COUNT {
         return .Missing
@@ -139,6 +193,7 @@ pub fn state_try_claim_domain<T: std.Storable>(domain: u32) -> StateClaim<T> nee
         .Invalid => {
             // Never drop a handle that belongs to a different type; just clear the slot.
             let _ = Core.state_handle_set_domain(domain, 0u64)
+            Core.log(.Warn, state_mismatch_warn_msg(domain))
             .Missing
         },
     }
@@ -763,4 +818,75 @@ test "typed_events_and_craft_output_helpers" {
     assert stack_handle_is_empty(none_out.result) && none_out.remainders.is_empty()
     assert port_domain_id("marrow:item") != port_domain_id("mymod:mana")
     std.sync.Shared.release_mutex<SimState>(move sim)
+}
+
+test "issue_1478_state_claim_type_mismatch_warns_once_per_slot_and_domain" {
+    let sim = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    provide { SimHost(sim) } {
+        // Shared slot: alternating two types clears safely without dropping the wrong type and warns once.
+        let .Some(a1) = state_claim<StateTestBox>(|| StateTestBox { count: 1u32, label_id: 1u64 }) else {
+            assert false
+            return
+        }
+        let ah1: u64 = a1.handle
+        state_release<StateTestBox>(move a1)
+
+        let .Some(b1) = state_claim<StateTestOther>(|| StateTestOther { flag: true }) else {
+            assert false
+            return
+        }
+        let bh1: u64 = b1.handle
+        state_release<StateTestOther>(move b1)
+        // Old box of StateTestBox was NOT dropped when cleared.
+        assert std.hot.try_box_drop<StateTestBox>(ah1)
+
+        // Second mismatch on the same slot + shared domain is deduplicated.
+        let .Some(a2) = state_claim<StateTestBox>(|| StateTestBox { count: 2u32, label_id: 2u64 }) else {
+            assert false
+            return
+        }
+        state_release<StateTestBox>(move a2)
+        assert std.hot.try_box_drop<StateTestOther>(bh1)
+        state_drop<StateTestBox>()
+
+        // Client and server domains each warn once on mismatch.
+        let .Ok(ch) = std.hot.try_box_new_shared<StateTestOther>(StateTestOther { flag: false }) else {
+            assert false
+            return
+        }
+        assert Core.state_handle_set_domain(STATE_DOMAIN_CLIENT, ch)
+        assert state_try_claim_client<StateTestBox>() is .Missing
+        assert Core.state_handle_set_domain(STATE_DOMAIN_CLIENT, ch)
+        assert state_try_claim_client<StateTestBox>() is .Missing
+
+        assert Core.state_handle_set_domain(STATE_DOMAIN_SERVER, ch)
+        assert state_try_claim_server<StateTestBox>() is .Missing
+        assert Core.state_handle_set_domain(STATE_DOMAIN_SERVER, ch)
+        assert state_try_claim_server<StateTestBox>() is .Missing
+        assert std.hot.try_box_drop<StateTestOther>(ch)
+    }
+    let count_before: u64 = std.sync.Shared.with_mutex<SimState, u64>(sim, |mut st: SimState| -> u64 {
+        assert st.logs.len() == 3u64
+        assert st.logs[0u64].0 is .Warn && st.logs[0u64].1 == STATE_MISMATCH_WARN_SHARED
+        assert st.logs[0u64].1.contains("state_claim_client") && st.logs[0u64].1.contains("state_claim_server")
+        assert st.logs[0u64].1.contains("hot-reload")
+        assert st.logs[1u64].0 is .Warn && st.logs[1u64].1 == STATE_MISMATCH_WARN_CLIENT
+        assert st.logs[2u64].0 is .Warn && st.logs[2u64].1 == STATE_MISMATCH_WARN_SERVER
+        st.logs.len()
+    })
+    assert count_before == 3u64
+
+    // Resetting the slot (as on unload/reload) allows the warning to fire once again.
+    sim_reset_state_handle(sim, 0u16)
+    provide { SimHost(sim) } {
+        let .Ok(oh) = std.hot.try_box_new_shared<StateTestOther>(StateTestOther { flag: true }) else {
+            assert false
+            return
+        }
+        Core.state_handle_set(oh)
+        assert state_try_claim<StateTestBox>() is .Missing
+        assert std.hot.try_box_drop<StateTestOther>(oh)
+    }
+    assert std.sync.Shared.with_mutex<SimState, u64>(sim, |mut st: SimState| -> u64 { st.logs.len() }) == 4u64
 }

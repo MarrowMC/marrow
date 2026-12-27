@@ -1065,6 +1065,8 @@ pub struct HostBridge {
     pub client_state_handles: Vec<u64>
     /// Per-mod-slot `STATE_DOMAIN_SERVER` in-memory `u64` state handles indexed by `0..MAX_MOD_SLOTS`.
     pub server_state_handles: Vec<u64>
+    /// Per-mod-slot bitmask (`1 << STATE_DOMAIN_*`) of `STATE_MISMATCH_WARN_*` warnings already logged.
+    pub state_mismatch_warned: Vec<u8>
     /// Per-mod-slot `SVC_BIT_*` mask of services that were denied, shifted left by 32 once logged.
     pub denied_svcs: Vec<u64>
     /// `true` while `denied_svcs` holds a service that is not in the log yet.
@@ -2241,6 +2243,7 @@ pub fn HostBridge.new() -> HostBridge {
         state_handles: Vec.filled<u64>(MAX_MOD_SLOTS.to_u64(), 0u64),
         client_state_handles: Vec.filled<u64>(MAX_MOD_SLOTS.to_u64(), 0u64),
         server_state_handles: Vec.filled<u64>(MAX_MOD_SLOTS.to_u64(), 0u64),
+        state_mismatch_warned: Vec.filled<u8>(MAX_MOD_SLOTS.to_u64(), 0u8),
         denied_svcs: Vec.filled<u64>(MAX_MOD_SLOTS.to_u64(), 0u64),
         has_unlogged_denials: false,
         svc_errors: Vec.filled<SvcErrorRecord>(MAX_MOD_SLOTS.to_u64(), svc_error_record_empty()),
@@ -2618,6 +2621,28 @@ pub fn rt_state_handle_reset(mut b: HostBridge, slot: u32) {
     if idx < b.server_state_handles.len() {
         b.server_state_handles[idx] = 0u64
     }
+    if idx < b.state_mismatch_warned.len() {
+        b.state_mismatch_warned[idx] = 0u8
+    }
+}
+
+/// Marks and returns `true` the first time `slot` emits a `STATE_MISMATCH_WARN_*` message for
+/// `domain` since the last `rt_state_handle_reset`.
+@budget(max_heap_allocs: 0)
+pub fn rt_state_mismatch_should_warn(mut b: HostBridge, slot: u32, domain: u32) -> bool {
+    if domain >= marrow.STATE_DOMAIN_COUNT {
+        return true
+    }
+    let idx: u64 = slot.to_u64()
+    if idx >= b.state_mismatch_warned.len() {
+        return true
+    }
+    let bit: u8 = 1u8 << domain.to_u8()
+    if (b.state_mismatch_warned[idx] & bit) != 0u8 {
+        return false
+    }
+    b.state_mismatch_warned[idx] = b.state_mismatch_warned[idx] | bit
+    true
 }
 
 /// Resets every per-mod-slot state handle (shared, client, and server) in `b` back to `0`.
@@ -2636,6 +2661,11 @@ pub fn rt_state_handles_reset_all(mut b: HostBridge) {
     while si < b.server_state_handles.len() {
         b.server_state_handles[si] = 0u64
         si += 1u64
+    }
+    let wi: u64 = 0u64
+    while wi < b.state_mismatch_warned.len() {
+        b.state_mismatch_warned[wi] = 0u8
+        wi += 1u64
     }
 }
 

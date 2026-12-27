@@ -2755,6 +2755,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn log(level: LogLevel, msg: str) {
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            if level is .Warn {
+                if state_mismatch_warn_domain(msg) is .Some(dom) {
+                    let k: u64 = st.active_mod_slot.to_u64()
+                    let bit: u8 = 1u8 << dom.to_u8()
+                    let cur: u8 = st.state_mismatch_warned.lookup(k) ?? 0u8
+                    if (cur & bit) != 0u8 {
+                        return
+                    }
+                    st.state_mismatch_warned.insert(k, cur | bit)
+                }
+            }
             st.logs.push((level, msg.clone()))
         })
     }
@@ -15057,6 +15068,7 @@ pub fn sim_reset_state_handle(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_
         let _: Option<u64> = st.state_handles.remove(k)
         let _: Option<u64> = st.client_state_handles.remove(k)
         let _: Option<u64> = st.server_state_handles.remove(k)
+        let _: Option<u8> = st.state_mismatch_warned.remove(k)
         let _: Option<u64> = st.job_state_handles.remove(k)
         let _: Option<bool> = st.job_state_held.remove(k)
     })

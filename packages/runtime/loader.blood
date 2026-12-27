@@ -4755,6 +4755,17 @@ priv fn svc_dispatch_core(
         let .Some((level, msg)) = marrow.decode_log_req(in_bytes) else {
             return abi_vtable.SVC_ERR_BAD_ARG
         }
+        if level is .Warn {
+            if marrow.state_mismatch_warn_domain(msg) is .Some(dom) {
+                let b_bx_w: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl_w: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx_w)
+                let emit: bool = rt_state_mismatch_should_warn(mut b_sl_w[0u64], mod_slot, dom)
+                rt_box_put<HostBridge>(bh, move b_bx_w)
+                if !emit {
+                    return abi_vtable.SVC_ERR_OK
+                }
+            }
+        }
         provide { RuntimeHost(bh) } { RtHost.log(level, msg) }
         abi_vtable.SVC_ERR_OK
     } else if op == marrow.OP_CORE_MOD_META {
