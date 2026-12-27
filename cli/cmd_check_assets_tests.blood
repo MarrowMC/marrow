@@ -1128,6 +1128,16 @@ test "check_assets_warns_on_block_states_the_block_does_not_have" {
         b.add_block_with_state_props("bs", "lamp", bd, [content.id_hash("bs", "lamp/mode"), content.id_hash("bs", "lamp/level")])
         b.add_block_with_base("bs", "slab", content.BlockDef { state_bits: 0u16, ..bd }, .Slab)
         b.add_block_with_base("bs", "fence", content.BlockDef { state_bits: 0u16, ..bd }, .Fence)
+        b.add_block("bs", "oil_block", bd)
+        b.add_fluid("bs", "oil", content.FluidDef {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+            color_rgba: 0u32, density: 1000i32, viscosity: 1000u32, temp_mk: 300_000u32,
+            luminosity: 0u8, is_gas: false, flags: 0u32,
+            block_id: 0u32, bucket_id: 0u32, tex_still_id: 0u32, tex_flow_id: 0u32,
+        })
+        let oil: content.FluidExtras = content.fluid_extras_default()
+        oil.block_hash = content.id_hash("bs", "oil_block")
+        b.set_fluid_extras("bs", "oil", oil)
         let .Ok(mcnt) = b.finish_checked() else { assert false; return }
         assert fs_write_bytes(pjoin(mdir, "content.mcnt"), mcnt.view_of())
 
@@ -1162,5 +1172,23 @@ test "check_assets_warns_on_block_states_the_block_does_not_have" {
         assert car_test_has_item(bad, false, "unknown_block_state", "bs:slab[type=both]")
         assert car_test_count_rule(bad, "unknown_block_state") == 9u64
         assert bad.error_count == good.error_count
+
+        // Whole states in the source: `$name` values, components, commands, comments, and tests are left alone.
+        fs_remove_tree_quiet(states)
+        fs_remove_tree_quiet(loot)
+        let head: str = "namespace bs\n\nfn a(way: str) -> Vec<str> {\n    ["
+        assert fs_write_text(
+            pjoin(mdir, "blocks.blood"),
+            "${head}\"bs:lamp[facing=$$way, mode=fast]\", \"bs:lamp[facing=$${way}up]\", \"bs:lamp[minecraft:damage=3]\", \"give @s bs:lamp[lti=1]\", \"other:lamp[lti=true]\"] // \"bs:lamp[lti=true]\"\n}\n",
+        )
+        assert fs_write_text(pjoin(mdir, "blocks_tests.blood"), "${head}\"bs:lamp[lti=true]\"]\n}\n")
+        assert car_test_count_rule(car_test_run(mdir), "unknown_block_state") == 0u64
+        assert fs_mkdir_all(pjoin(mdir, "sub"))
+        assert fs_write_text(pjoin(mdir, "sub/more.blood"), "${head}\"bs:lamp[facing=north,mode=slow]\", \"bs:lamp[lti=$$way]\", \"bs:slab[type=top]\", \"bs:oil_block[level=15]\", \"bs:oil_block[lit=true]\"]\n}\n")
+        let src: AssetRefReport = car_test_run(mdir)
+        assert car_test_has_item(src, false, "unknown_block_state", "bs:lamp[mode=slow]")
+        assert car_test_has_item(src, false, "unknown_block_state", "bs:lamp[lti]")
+        assert car_test_has_item(src, false, "unknown_block_state", "bs:oil_block[lit]")
+        assert car_test_count_rule(src, "unknown_block_state") == 3u64
     }
 }

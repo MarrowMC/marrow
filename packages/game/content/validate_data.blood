@@ -1259,7 +1259,9 @@ priv fn vd_check_enum_values_csv(raw: [u8], want_count: u16, label: str) -> Resu
     .Ok(())
 }
 
-priv fn vd_is_fluid_block_hash(raw: [u8], view: ContentPackView, h: u64) -> bool {
+/// Returns `true` when the host registers the block with ID hash `h` as the liquid block of a fluid
+/// in this pack, whose only state property is `level` (`0..=15`).
+pub fn is_fluid_block(raw: [u8], view: ContentPackView, h: u64) -> bool {
     if vd_table_has_hash(raw, view, TBL_FLUID, h) {
         match view.find_fluid_extras(raw, h) {
             .Some(fe) => {
@@ -1386,7 +1388,7 @@ priv fn vd_check_core_tables(
                         .None => false,
                     }
                     if !has_mitx_blk {
-                        if !vd_table_has_hash(raw, view, TBL_BLOCK, h) || vd_is_fluid_block_hash(raw, view, h) {
+                        if !vd_table_has_hash(raw, view, TBL_BLOCK, h) || is_fluid_block(raw, view, h) {
                             return .Err("${label}: ITEM_BLOCK_ITEM must match a non-fluid block of the same ID in this content.mcnt or set MITX block_id to an owned block")
                         }
                     }
