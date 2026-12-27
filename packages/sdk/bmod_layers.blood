@@ -11170,7 +11170,7 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
             || base_meta_id == META_ID_INVALID
             || (kind != SNBT_ITEM_CUSTOM_DATA && kind != SNBT_ITEM_COMPONENTS)
-            || !snbt_lexical_bounds_ok(snbt) {
+            || !component_intern_snbt_lexical_bounds_ok(kind, snbt) {
             return META_ID_INVALID
         }
         let sb: [u8] = snbt

@@ -841,7 +841,7 @@ public final class Mc264WorldOps {
         if (in[5] != 0 || in[6] != 0 || in[7] != 0
             || baseMetaId == ComponentInternBridge.META_ID_INVALID
             || (kind != PlayerOpsCodec.SNBT_ITEM_CUSTOM_DATA && kind != PlayerOpsCodec.SNBT_ITEM_COMPONENTS)
-            || snbtLen < 0 || snbtLen > PlayerOpsCodec.SNBT_MAX_BYTES
+            || snbtLen < 0 || snbtLen > PlayerOpsCodec.componentInternSnbtMaxBytes(kind)
             || 12 + snbtLen != inLen) {
             PlayerOpsCodec.putLe32(out, 0, ComponentInternBridge.META_ID_INVALID);
             return 4;
@@ -859,10 +859,28 @@ public final class Mc264WorldOps {
     static DataComponentPatch parseComponentPatchSnbt(
         net.minecraft.core.HolderLookup.Provider registries, int kind, byte[] buf, int off, int len
     ) {
+        return parseComponentPatchSnbt(registries, kind, buf, off, len, true);
+    }
+
+    /**
+     * Parses and validates a bounded SNBT compound, enabling 64 KiB / 8,192-node entity SNBT bounds
+     * for {@link PlayerOpsCodec#SNBT_ITEM_COMPONENTS} only when {@code allowEntityBounds} is
+     * {@code true} (server {@code WorldWrite.component_intern_snbt}).
+     */
+    static DataComponentPatch parseComponentPatchSnbt(
+        net.minecraft.core.HolderLookup.Provider registries,
+        int kind,
+        byte[] buf,
+        int off,
+        int len,
+        boolean allowEntityBounds
+    ) {
         if (registries == null) {
             return null;
         }
-        CompoundTag parsed = parseBoundedSnbt(buf, off, len);
+        CompoundTag parsed = (allowEntityBounds && kind == PlayerOpsCodec.SNBT_ITEM_COMPONENTS)
+            ? parseBoundedEntitySnbt(buf, off, len)
+            : parseBoundedSnbt(buf, off, len);
         if (parsed == null) {
             return null;
         }

@@ -781,13 +781,31 @@ test "issue_907_spawn_entity_nbt_64k_routing_and_guards" {
         assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_SPAWN_ENTITY_NBT, in_addr, n64p, out_addr, 8u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
         assert svc_dispatch_with_handles(ww, abi_vtable.SVC_BIT_CORE, fl, 0u64, 0u32, marrow.OP_WW_SPAWN_ENTITY_NBT, in_addr, n32, out_addr, 8u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
 
-        // OP_WW_COMPONENT_INTERN_SNBT rejects 16 KiB + 1.
+        // OP_WW_COMPONENT_INTERN_SNBT: SNBT_ITEM_CUSTOM_DATA rejects 16 KiB + 1;
+        // SNBT_ITEM_COMPONENTS forwards up to 64 KiB (12 + 65,536 B) and rejects 64 KiB + 1 (#1490).
         let chdr: [u8; 12] = [0u8; 12]
         wire.put_u32_le(mut chdr, 8u64, 16_385u32)
         sys.SysC.msys_mem_write(in_addr, chdr)
         let s16p_b: [u8] = s_16k_plus
         sys.SysC.msys_mem_write(in_addr + 12u64, s16p_b)
         assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_COMPONENT_INTERN_SNBT, in_addr, 12u32 + 16_385u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        tlt_spy_reset(spy_mem)
+        chdr[4u64] = marrow.SNBT_ITEM_COMPONENTS
+        wire.put_u32_le(mut chdr, 8u64, 65_536u32)
+        sys.SysC.msys_mem_write(in_addr, chdr)
+        let s64_b: [u8] = s_64k
+        sys.SysC.msys_mem_write(in_addr + 12u64, s64_b)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_COMPONENT_INTERN_SNBT, in_addr, 12u32 + 65_536u32, out_addr, 4u32, 0u64, bh) == 4i32
+        assert tlt_spy_read(spy_mem).0 == 1u64
+        assert tlt_spy_read(spy_mem).1 == SYNC_OP_COMPONENT_INTERN_SNBT
+        assert pot_spy_last_in_len(spy_mem) == 12u32 + 65_536u32
+
+        wire.put_u32_le(mut chdr, 8u64, 65_537u32)
+        sys.SysC.msys_mem_write(in_addr, chdr)
+        let s64p_b: [u8] = s_64k_plus
+        sys.SysC.msys_mem_write(in_addr + 12u64, s64p_b)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_COMPONENT_INTERN_SNBT, in_addr, 12u32 + 65_537u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
 
         // Client hook denied.
         {

@@ -790,7 +790,7 @@ public final class Mc264EmiMenu {
             || baseMetaId == ComponentInternBridge.META_ID_INVALID) {
             return ComponentInternBridge.META_ID_INVALID;
         }
-        DataComponentPatch patch = Mc264WorldOps.parseComponentPatchSnbt(registries, kind, buf, off, len);
+        DataComponentPatch patch = Mc264WorldOps.parseComponentPatchSnbt(registries, kind, buf, off, len, false);
         if (patch == null) {
             return ComponentInternBridge.META_ID_INVALID;
         }

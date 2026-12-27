@@ -10172,6 +10172,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         total
     }
     fn component_intern_snbt_client(base_meta_id: u32, kind: u8, snbt: str) -> u32 {
+        if !snbt_lexical_bounds_ok(snbt) { return META_ID_INVALID }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return META_ID_INVALID }
             sim_component_intern_snbt_bounded_locked(mut st, base_meta_id, kind, snbt, CLIENT_COMPONENT_INTERN_MAX_BYTES)

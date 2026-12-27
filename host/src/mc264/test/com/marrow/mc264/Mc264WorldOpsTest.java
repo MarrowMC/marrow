@@ -9618,6 +9618,95 @@ public final class Mc264WorldOpsTest {
         patchOk.put("minecraft:custom_data", cdOk);
         check(Mc264WorldOps.validateComponentPatchTag(patchOk), "allow non-reserved custom_data key");
 
+        // Issue #1490: SNBT_ITEM_COMPONENTS accepts up to 64 KiB / 8,192 nodes (e.g. > 20 KiB minecraft:entity_data),
+        // while SNBT_ITEM_CUSTOM_DATA and client-bounded parsing stay at 16 KiB / 2,048 nodes.
+        {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            var regs = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(
+                net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+            String note20k = "v".repeat(20_500);
+            byte[] ed20k = ("{\"minecraft:entity_data\":{id:\"minecraft:villager\",note:\"" + note20k + "\"}}")
+                .getBytes(StandardCharsets.UTF_8);
+            check(ed20k.length > 20_000 && ed20k.length <= CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES,
+                "i1490: ed20k > 20 KiB and <= 64 KiB");
+            var patch20k = Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, ed20k, 0, ed20k.length);
+            check(patch20k != null && !patch20k.isEmpty(), "i1490: >20 KiB entity_data patch parsed");
+            var regOps = net.minecraft.resources.RegistryOps.create(net.minecraft.nbt.NbtOps.INSTANCE, regs);
+            var rtTag = net.minecraft.core.component.DataComponentPatch.CODEC.encodeStart(regOps, patch20k)
+                .result().orElse(null);
+            check(rtTag instanceof CompoundTag ct
+                && ct.get("minecraft:entity_data") instanceof CompoundTag ed
+                && "minecraft:villager".equals(ed.getStringOr("id", ""))
+                && note20k.equals(ed.getStringOr("note", "")),
+                "i1490: >20 KiB entity_data round-trips intact");
+
+            // Exact 65,536 B accepted; 65,537 B rejected.
+            String pfx = "{\"minecraft:entity_data\":{id:\"minecraft:villager\",note:\"";
+            String sfx = "\"}}";
+            byte[] ed64k = (pfx + "v".repeat(CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES - pfx.length() - sfx.length()) + sfx)
+                .getBytes(StandardCharsets.UTF_8);
+            checkEq(65_536, ed64k.length, "i1490: exact 64 KiB");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, ed64k, 0, ed64k.length) != null,
+                "i1490: exact 64 KiB SNBT_ITEM_COMPONENTS accepted");
+            byte[] ed64kPlus = (pfx + "v".repeat(CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES + 1 - pfx.length() - sfx.length()) + sfx)
+                .getBytes(StandardCharsets.UTF_8);
+            checkEq(65_537, ed64kPlus.length, "i1490: 64 KiB + 1");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, ed64kPlus, 0, ed64kPlus.length) == null,
+                "i1490: 65,537 B SNBT_ITEM_COMPONENTS rejected");
+
+            // > 2,048 and <= 8,192 nodes accepted for SNBT_ITEM_COMPONENTS; > 8,192 rejected.
+            StringBuilder n3k = new StringBuilder("{\"minecraft:entity_data\":{id:\"minecraft:villager\",l:[");
+            for (int i = 0; i < 3_000; i++) {
+                if (i > 0) n3k.append(',');
+                n3k.append("1b");
+            }
+            n3k.append("]}}");
+            byte[] n3kBytes = n3k.toString().getBytes(StandardCharsets.UTF_8);
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, n3kBytes, 0, n3kBytes.length) != null,
+                "i1490: 3,000-node SNBT_ITEM_COMPONENTS accepted");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, n3kBytes, 0, n3kBytes.length, false) == null,
+                "i1490: client-bounded parse still rejects 3,000 nodes");
+
+            StringBuilder n9k = new StringBuilder("{\"minecraft:entity_data\":{id:\"minecraft:villager\",l:[");
+            for (int i = 0; i < 8_200; i++) {
+                if (i > 0) n9k.append(',');
+                n9k.append("1b");
+            }
+            n9k.append("]}}");
+            byte[] n9kBytes = n9k.toString().getBytes(StandardCharsets.UTF_8);
+            check(n9kBytes.length <= CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES, "i1490: n9k fits in 64 KiB");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, n9kBytes, 0, n9kBytes.length) == null,
+                "i1490: >8,192-node SNBT_ITEM_COMPONENTS rejected");
+
+            // SNBT_ITEM_CUSTOM_DATA and client-bounded SNBT_ITEM_COMPONENTS stay at 16 KiB.
+            byte[] cdOver = makeAsciiSnbt(PlayerOpsCodec.SNBT_MAX_BYTES + 1);
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_CUSTOM_DATA, cdOver, 0, cdOver.length) == null,
+                "i1490: SNBT_ITEM_CUSTOM_DATA still rejects 16 KiB + 1");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, ed20k, 0, ed20k.length, false) == null,
+                "i1490: client-bounded SNBT_ITEM_COMPONENTS still rejects >16 KiB");
+
+            // Operator/forbidden entity & block-entity checks remain enforced above 20 KiB.
+            byte[] badPlayer = ("{\"minecraft:entity_data\":{id:\"minecraft:player\",note:\"" + note20k + "\"}}")
+                .getBytes(StandardCharsets.UTF_8);
+            byte[] badCmd = ("{\"minecraft:block_entity_data\":{id:\"minecraft:command_block\",note:\"" + note20k + "\"}}")
+                .getBytes(StandardCharsets.UTF_8);
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, badPlayer, 0, badPlayer.length) == null,
+                "i1490: >20 KiB player entity_data rejected");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, badCmd, 0, badCmd.length) == null,
+                "i1490: >20 KiB command_block block_entity_data rejected");
+        }
+
         // Issue #907: entity SNBT parser accepts 0..=64 KiB (with 4x node/byte budget) and rejects > 64 KiB.
         CompoundTag eEmpty = Mc264WorldOps.parseBoundedEntitySnbt(empty, 0, 0);
         check(eEmpty != null && eEmpty.isEmpty(), "entity empty snbt -> empty compound");
@@ -9785,6 +9874,23 @@ public final class Mc264WorldOpsTest {
         checkEq(16_384, PlayerOpsCodec.SNBT_MAX_BYTES, "SNBT_MAX_BYTES unchanged");
         checkEq(65_536, CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES, "ENTITY_SAVE_SNBT_MAX_BYTES == 65536");
         checkEq(8_192, PlayerOpsCodec.ENTITY_SPAWN_SNBT_MAX_NODES, "ENTITY_SPAWN_SNBT_MAX_NODES == 8192");
+        checkEq(16_384, PlayerOpsCodec.componentInternSnbtMaxBytes(PlayerOpsCodec.SNBT_ITEM_CUSTOM_DATA), "i1490: custom_data max 16 KiB");
+        checkEq(65_536, PlayerOpsCodec.componentInternSnbtMaxBytes(PlayerOpsCodec.SNBT_ITEM_COMPONENTS), "i1490: components max 64 KiB");
+        checkEq(2_048, PlayerOpsCodec.componentInternSnbtMaxNodes(PlayerOpsCodec.SNBT_ITEM_CUSTOM_DATA), "i1490: custom_data nodes 2048");
+        checkEq(8_192, PlayerOpsCodec.componentInternSnbtMaxNodes(PlayerOpsCodec.SNBT_ITEM_COMPONENTS), "i1490: components nodes 8192");
+        {
+            byte[] iOut = new byte[4];
+            byte[] cdReq = new byte[12 + 16_385];
+            cdReq[4] = (byte) PlayerOpsCodec.SNBT_ITEM_CUSTOM_DATA;
+            PlayerOpsCodec.putLe32(cdReq, 8, 16_385);
+            checkEq(4, Mc264WorldOps.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_COMPONENT_INTERN_SNBT, cdReq, cdReq.length, iOut, 4), "i1490: custom_data 16k+1 rc");
+            checkEq(com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID, PlayerOpsCodec.le32(iOut, 0), "i1490: custom_data 16k+1 rejected");
+            byte[] cpReq = new byte[12 + 65_537];
+            cpReq[4] = (byte) PlayerOpsCodec.SNBT_ITEM_COMPONENTS;
+            PlayerOpsCodec.putLe32(cpReq, 8, 65_537);
+            checkEq(4, Mc264WorldOps.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_COMPONENT_INTERN_SNBT, cpReq, cpReq.length, iOut, 4), "i1490: components 64k+1 rc");
+            checkEq(com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID, PlayerOpsCodec.le32(iOut, 0), "i1490: components 64k+1 rejected");
+        }
 
         // Lexical pre-scan accepts 32 KiB and exact 64 KiB compounds.
         check(PlayerOpsCodec.checkSnbtLexicalBounds(

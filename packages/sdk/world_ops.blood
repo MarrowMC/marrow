@@ -24,16 +24,18 @@ pub const DEATH_TEXT_MAX_BYTES: u64 = 4096u64
 /// Exact wire byte size of an encoded `WorldBorderInfo` (`80` bytes).
 pub const WORLD_BORDER_WIRE_BYTES: u64 = 80u64
 
-/// Maximum UTF-8 byte length of SNBT accepted by `component_intern_snbt`, `item_set_default_components_snbt`,
-/// client `HostQuery` callers, and the queued `serverCmd` path of `spawn_entity_nbt`.
-/// `WorldWrite.spawn_entity_nbt` accepts up to `ENTITY_SAVE_SNBT_MAX_BYTES` (`65536`).
+/// Maximum UTF-8 byte length of SNBT accepted by `component_intern_snbt` (`SNBT_ITEM_CUSTOM_DATA`),
+/// `item_set_default_components_snbt`, client `HostQuery` callers, and the queued `serverCmd` path
+/// of `spawn_entity_nbt`. `WorldWrite.spawn_entity_nbt` and `WorldWrite.component_intern_snbt`
+/// with `SNBT_ITEM_COMPONENTS` accept up to `ENTITY_SAVE_SNBT_MAX_BYTES` (`65536`).
 pub const SNBT_MAX_BYTES: u64 = 16384u64
 /// Maximum container nesting depth of SNBT accepted by `spawn_entity_nbt` and `component_intern_snbt`.
 pub const SNBT_MAX_DEPTH: u32 = 32u32
 /// Maximum total NBT nodes accepted by the host after parsing `SNBT_MAX_BYTES`-bounded item/component SNBT.
 pub const SNBT_MAX_NODES: u32 = 2048u32
-/// Maximum total NBT nodes accepted by the host after parsing `WorldWrite.spawn_entity_nbt` SNBT
-/// (scaled 4x from `SNBT_MAX_NODES` to match `ENTITY_SAVE_SNBT_MAX_BYTES`).
+/// Maximum total NBT nodes accepted by the host after parsing `WorldWrite.spawn_entity_nbt` and
+/// `WorldWrite.component_intern_snbt` (`SNBT_ITEM_COMPONENTS`) SNBT (scaled 4x from
+/// `SNBT_MAX_NODES` to match `ENTITY_SAVE_SNBT_MAX_BYTES`).
 pub const ENTITY_SPAWN_SNBT_MAX_NODES: u32 = 8192u32
 /// Maximum total entities (root plus recursive `Passengers`) spawned by one `spawn_entity_nbt` call.
 pub const SNBT_MAX_PASSENGERS_TOTAL: u32 = 4u32
@@ -305,12 +307,33 @@ pub fn snbt_lexical_bounds_ok(snbt: str) -> bool {
     wo_snbt_lexical_bounds_ok(snbt, SNBT_MAX_BYTES)
 }
 
-/// Quote-aware lexical check for entity SNBT compound strings accepted by `WorldWrite.spawn_entity_nbt`.
+/// Quote-aware lexical check for entity SNBT compound strings accepted by `WorldWrite.spawn_entity_nbt`
+/// and `WorldWrite.component_intern_snbt` with `SNBT_ITEM_COMPONENTS`.
 /// Enforces `ENTITY_SAVE_SNBT_MAX_BYTES` (`65536`), compound `{...}` root, balanced braces/brackets,
 /// closed quotes, and nesting depth `<= SNBT_MAX_DEPTH`.
 @budget(max_heap_allocs: 0)
 pub fn entity_snbt_lexical_bounds_ok(snbt: str) -> bool {
     wo_snbt_lexical_bounds_ok(snbt, ENTITY_SAVE_SNBT_MAX_BYTES)
+}
+
+/// Returns the maximum UTF-8 SNBT byte length accepted by `WorldWrite.component_intern_snbt` for
+/// `kind` (`ENTITY_SAVE_SNBT_MAX_BYTES` = `65536` for `SNBT_ITEM_COMPONENTS`, `SNBT_MAX_BYTES` =
+/// `16384` for `SNBT_ITEM_CUSTOM_DATA` and other kinds).
+@budget(max_heap_allocs: 0)
+pub fn component_intern_snbt_max_bytes(kind: u8) -> u64 {
+    if kind == SNBT_ITEM_COMPONENTS {
+        ENTITY_SAVE_SNBT_MAX_BYTES
+    } else {
+        SNBT_MAX_BYTES
+    }
+}
+
+/// Quote-aware lexical check for `WorldWrite.component_intern_snbt` matching `kind`:
+/// `SNBT_ITEM_COMPONENTS` uses `entity_snbt_lexical_bounds_ok` (`65536` B, depth `32`), while
+/// `SNBT_ITEM_CUSTOM_DATA` uses `snbt_lexical_bounds_ok` (`16384` B, depth `32`).
+@budget(max_heap_allocs: 0)
+pub fn component_intern_snbt_lexical_bounds_ok(kind: u8, snbt: str) -> bool {
+    wo_snbt_lexical_bounds_ok(snbt, component_intern_snbt_max_bytes(kind))
 }
 
 /// Returns `true` for entity type hashes rejected by `WorldWrite.spawn_entity_nbt`
@@ -990,6 +1013,10 @@ priv fn wo_scan_snbt_value(raw: [u8], start: u64, base_depth: u32, max_depth: u3
 }
 
 priv fn wo_parse_snbt_compound(raw: [u8], base_depth: u32, max_depth: u32) -> Option<Vec<(str, str)>> {
+    wo_parse_snbt_compound_max(raw, base_depth, max_depth, SNBT_MAX_NODES.to_u64())
+}
+
+priv fn wo_parse_snbt_compound_max(raw: [u8], base_depth: u32, max_depth: u32, max_entries: u64) -> Option<Vec<(str, str)>> {
     let pos: u64 = wo_skip_ws(raw, 0u64)
     if pos >= raw.len() || raw[pos] != '{' || base_depth >= max_depth {
         return .None
@@ -1004,7 +1031,7 @@ priv fn wo_parse_snbt_compound(raw: [u8], base_depth: u32, max_depth: u32) -> Op
         return .Some(move out)
     }
     while pos < raw.len() {
-        if out.len() >= SNBT_MAX_NODES.to_u64() {
+        if out.len() >= max_entries {
             return .None
         }
         let .Some((key, after_key)) = wo_parse_snbt_atom(raw, pos) else {
@@ -1115,7 +1142,7 @@ priv fn wo_compound_id_forbidden(val: str, is_entity: bool) -> bool {
     if raw.is_empty() || raw[0u64] != '{' {
         return false
     }
-    let .Some(fields) = wo_parse_snbt_compound(raw, 1u32, SNBT_MAX_DEPTH) else {
+    let .Some(fields) = wo_parse_snbt_compound_max(raw, 1u32, SNBT_MAX_DEPTH, ENTITY_SPAWN_SNBT_MAX_NODES.to_u64()) else {
         return true
     }
     let i: u64 = 0u64
@@ -1147,7 +1174,8 @@ priv fn wo_parse_snbt_overlay(kind: u8, trimmed: str) -> Option<Vec<SimSnbtEntry
     if trimmed.is_empty() {
         return .Some(Vec.new<SimSnbtEntry>())
     }
-    let .Some(raw_entries) = wo_parse_snbt_compound(trimmed, 0u32, SNBT_MAX_DEPTH) else {
+    let max_entries: u64 = if kind == SNBT_ITEM_COMPONENTS { ENTITY_SPAWN_SNBT_MAX_NODES.to_u64() } else { SNBT_MAX_NODES.to_u64() }
+    let .Some(raw_entries) = wo_parse_snbt_compound_max(trimmed, 0u32, SNBT_MAX_DEPTH, max_entries) else {
         return .None
     }
     if raw_entries.is_empty() {
@@ -1500,7 +1528,7 @@ priv fn sim_component_intern_snbt_bounded_locked(
 ) -> u32 {
     if base_meta_id == META_ID_INVALID
         || (kind != SNBT_ITEM_CUSTOM_DATA && kind != SNBT_ITEM_COMPONENTS)
-        || !snbt_lexical_bounds_ok(snbt)
+        || !component_intern_snbt_lexical_bounds_ok(kind, snbt)
     {
         return META_ID_INVALID
     }

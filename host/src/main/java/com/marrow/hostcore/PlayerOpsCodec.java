@@ -586,8 +586,9 @@ public final class PlayerOpsCodec {
     public static final int WORLD_BORDER_WIRE_BYTES = 80;
     /**
      * Maximum UTF-8 byte length of SNBT accepted by queued {@link #SUB_SPAWN_ENTITY_NBT},
-     * {@link #SYNC_OP_COMPONENT_INTERN_SNBT}, and client {@code HostQuery} callers.
-     * {@link #SYNC_OP_SPAWN_ENTITY_NBT} accepts up to {@link CombatEntityCodec#ENTITY_SAVE_SNBT_MAX_BYTES}.
+     * {@link #SYNC_OP_COMPONENT_INTERN_SNBT} ({@link #SNBT_ITEM_CUSTOM_DATA}), and client {@code HostQuery} callers.
+     * {@link #SYNC_OP_SPAWN_ENTITY_NBT} and {@link #SYNC_OP_COMPONENT_INTERN_SNBT}
+     * ({@link #SNBT_ITEM_COMPONENTS}) accept up to {@link CombatEntityCodec#ENTITY_SAVE_SNBT_MAX_BYTES}.
      */
     public static final int SNBT_MAX_BYTES = 16_384;
     /** Maximum container nesting depth of SNBT accepted by entity-spawn and component-intern SNBT ops. */
@@ -605,6 +606,16 @@ public final class PlayerOpsCodec {
     public static final int SNBT_ITEM_CUSTOM_DATA = 0;
     /** {@link #SYNC_OP_COMPONENT_INTERN_SNBT} kind: parse compound as {@code DataComponentPatch}. */
     public static final int SNBT_ITEM_COMPONENTS = 1;
+
+    /** Returns the maximum UTF-8 SNBT byte length accepted by {@link #SYNC_OP_COMPONENT_INTERN_SNBT} for {@code kind}. */
+    public static int componentInternSnbtMaxBytes(int kind) {
+        return kind == SNBT_ITEM_COMPONENTS ? CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES : SNBT_MAX_BYTES;
+    }
+
+    /** Returns the maximum parsed NBT node count accepted by {@link #SYNC_OP_COMPONENT_INTERN_SNBT} for {@code kind}. */
+    public static int componentInternSnbtMaxNodes(int kind) {
+        return kind == SNBT_ITEM_COMPONENTS ? ENTITY_SPAWN_SNBT_MAX_NODES : SNBT_MAX_NODES;
+    }
     /** Maximum cooldown duration (ticks) accepted by {@link #SUB_SET_ITEM_COOLDOWN}. */
     public static final int ITEM_COOLDOWN_MAX_TICKS = 1_000_000;
     /** Maximum runtime {@code useDuration} (ticks) accepted by {@link #SYNC_OP_ITEM_SET_RUNTIME_PROPS}. */

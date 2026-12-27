@@ -7171,9 +7171,12 @@ pub shareable service WorldWrite {
     /// Denied on client hooks and remote sessions (`SVC_ERR_DENIED`), and suppressed outside live
     /// simulation.
     fn spawn_entity_nbt_now(dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId
-    /// Synchronously parses bounded SNBT (`SNBT_ITEM_CUSTOM_DATA` or `SNBT_ITEM_COMPONENTS`), validates
-    /// container depth and rejects reserved Marrow wrapper keys and command-block/jigsaw/structure-block
-    /// payloads, merges onto `base_meta_id`, and returns the interned `meta_id` (or `META_ID_INVALID`).
+    /// Synchronously parses bounded SNBT (`SNBT_ITEM_CUSTOM_DATA` up to `SNBT_MAX_BYTES` = `16384` B /
+    /// `SNBT_MAX_NODES` = `2048` nodes, or `SNBT_ITEM_COMPONENTS` up to `ENTITY_SAVE_SNBT_MAX_BYTES` =
+    /// `65536` B / `ENTITY_SPAWN_SNBT_MAX_NODES` = `8192` nodes; both depth `<= SNBT_MAX_DEPTH` = `32`
+    /// and finished patch `<= COMPONENT_MAX_PATCH_BYTES` = `1 MiB`), rejects reserved Marrow wrapper
+    /// keys and forbidden entity/command-block/jigsaw/structure-block payloads, merges onto
+    /// `base_meta_id`, and returns the interned `meta_id` (or `META_ID_INVALID`).
     fn component_intern_snbt(base_meta_id: u32, kind: u8, snbt: str) -> u32
     /// Sets (`ticks > 0`, max `ITEM_COOLDOWN_MAX_TICKS`) or clears (`ticks <= 0`) a player's vanilla
     /// `ItemCooldowns` entry (including the client HUD sweep) for `item_hash`.
