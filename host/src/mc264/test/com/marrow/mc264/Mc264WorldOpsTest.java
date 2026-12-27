@@ -349,6 +349,7 @@ public final class Mc264WorldOpsTest {
         testClientPickInfoPure();
         testClientBlockRenderStackPure();
         testFurnaceAwardXpPure();
+        testModContainerInfoPure();
         if (ranDigBoot) {
             testChunkBlockEntitiesBootstrapped();
             ContainerInUseBootstrapChecks.run();
@@ -366,6 +367,7 @@ public final class Mc264WorldOpsTest {
             ClientBlockRenderStackBootstrapChecks.run();
             SignIsWaxedBootstrapChecks.run();
             FurnaceAwardXpBootstrapChecks.run();
+            ModContainerInfoBootstrapChecks.run();
         }
 
         System.out.println("[Mc264WorldOpsTest] PASS (" + checks + " checks"
@@ -5098,6 +5100,494 @@ public final class Mc264WorldOpsTest {
                 try (java.util.stream.Stream<java.nio.file.Path> w = java.nio.file.Files.walk(tmp)) {
                     w.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
                         try { java.nio.file.Files.deleteIfExists(path); } catch (java.io.IOException ignored) {}
+                    });
+                }
+            }
+        }
+    }
+
+    private static void testModContainerInfoPure() {
+        // Bytecode audit for #1319: resolveContainer + hcContainerInfo stay non-blocking,
+        // reflection-free, client-free, NBT-free, and never call getItem or unpackLootTable.
+        try (java.io.InputStream is = Mc264PortBeOps.class.getResourceAsStream("Mc264PortBeOps.class")) {
+            check(is != null, "i1319: Mc264PortBeOps.class readable");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean sawGetChunkNow = false;
+            boolean sawIsLocked = false;
+            boolean sawCanOpen = false;
+            int seen = 0;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!"resolveContainer".equals(mn) && !"hcContainerInfo".equals(mn)) continue;
+                seen++;
+                for (java.lang.classfile.CodeElement ce : mm.code().orElseThrow()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String owner = ii.owner().asInternalName();
+                        String name = ii.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/") && !owner.startsWith("java/lang/invoke/"),
+                            "i1319: no reflection in " + mn + ": " + owner);
+                        check(!owner.startsWith("net/minecraft/client/"),
+                            "i1319: no client ref in " + mn + ": " + owner);
+                        check(!"getChunk".equals(name) && !"getChunkAt".equals(name),
+                            "i1319: no blocking chunk load in " + mn + ": " + name);
+                        check(!"unpackLootTable".equals(name) && !"getItem".equals(name),
+                            "i1319: no loot unpack or getItem in " + mn + ": " + name);
+                        check(!name.startsWith("saveCustom") && !name.startsWith("saveWith") && !"getUpdateTag".equals(name),
+                            "i1319: no NBT serialization in " + mn + ": " + name);
+                        check(!"predicate".equals(name) && !"addToTag".equals(name),
+                            "i1319: no lock predicate read in " + mn + ": " + name);
+                        if ("getChunkNow".equals(name)) sawGetChunkNow = true;
+                        if ("isLocked".equals(name)) sawIsLocked = true;
+                        if ("canOpen".equals(name)) sawCanOpen = true;
+                    }
+                }
+            }
+            checkEq(2, seen, "i1319: inspected resolveContainer and hcContainerInfo");
+            check(sawGetChunkNow && sawIsLocked && sawCanOpen,
+                "i1319: uses getChunkNow, isLocked, and canOpen");
+        } catch (java.io.IOException e) {
+            throw new AssertionError("[Mc264WorldOpsTest] i1319 bytecode audit failed", e);
+        }
+    }
+
+    /** Regression checks for #1319: {@code container_info} on Marrow {@code BaseContainerBlockEntity} blocks. */
+    private static final class ModContainerInfoBootstrapChecks {
+        private ModContainerInfoBootstrapChecks() {}
+
+        private static final class TestMarrowBarrel extends net.minecraft.world.level.block.BarrelBlock
+                implements MarrowBlockBases.MarrowBlockRef {
+            TestMarrowBarrel(net.minecraft.world.level.block.state.BlockBehaviour.Properties props) { super(props); }
+            @Override public int defId() { return 903; }
+            @Override public int wireDefId() { return 904; }
+        }
+
+        private static final class TestMarrowTrappedChest extends net.minecraft.world.level.block.TrappedChestBlock
+                implements MarrowBlockBases.MarrowBlockRef {
+            TestMarrowTrappedChest(net.minecraft.world.level.block.state.BlockBehaviour.Properties props) {
+                super(props);
+            }
+            @Override public int defId() { return 904; }
+            @Override public int wireDefId() { return 905; }
+        }
+
+        private static final class TestMarrowJukebox extends net.minecraft.world.level.block.JukeboxBlock
+                implements MarrowBlockBases.MarrowBlockRef {
+            TestMarrowJukebox(net.minecraft.world.level.block.state.BlockBehaviour.Properties props) { super(props); }
+            @Override public int defId() { return 905; }
+            @Override public int wireDefId() { return 906; }
+        }
+
+        private static final class GuardedChestBe extends net.minecraft.world.level.block.entity.ChestBlockEntity {
+            GuardedChestBe(net.minecraft.core.BlockPos pos) {
+                super(pos, Blocks.CHEST.defaultBlockState());
+            }
+            @Override
+            public void unpackLootTable(net.minecraft.world.entity.player.Player player) {
+                throw new AssertionError("i1319: container_info must never call unpackLootTable");
+            }
+            @Override
+            public net.minecraft.world.item.ItemStack getItem(int slot) {
+                throw new AssertionError("i1319: container_info must never call getItem");
+            }
+        }
+
+        private static final class StubLevel extends net.minecraft.server.level.ServerLevel {
+            CampfireInfoBootstrapChecks.StubChunkCache cache;
+            net.minecraft.server.MinecraftServer srv;
+            List<net.minecraft.server.level.ServerPlayer> playerList;
+
+            StubLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            @Override public net.minecraft.server.level.ServerChunkCache getChunkSource() { return cache; }
+            @Override public net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension() {
+                return net.minecraft.world.level.Level.OVERWORLD;
+            }
+            @Override public net.minecraft.server.MinecraftServer getServer() { return srv; }
+            @Override public List<net.minecraft.server.level.ServerPlayer> players() { return playerList; }
+            @Override public int getMinY() { return -64; }
+            @Override public int getHeight() { return 384; }
+
+            @Override
+            public BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                net.minecraft.world.level.chunk.LevelChunk c = cache.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+                if (c == null || c.isEmpty()) {
+                    throw new AssertionError("i1319: unexpected getBlockState on unloaded chunk at " + pos);
+                }
+                return c.getBlockState(pos);
+            }
+
+            @Override
+            public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(net.minecraft.core.BlockPos pos) {
+                net.minecraft.world.level.chunk.LevelChunk c = cache.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+                if (c == null || c.isEmpty()) {
+                    throw new AssertionError("i1319: unexpected getBlockEntity on unloaded chunk at " + pos);
+                }
+                return c.getBlockEntity(pos, net.minecraft.world.level.chunk.LevelChunk.EntityCreationType.CHECK);
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunkAt(net.minecraft.core.BlockPos pos) {
+                throw new AssertionError("i1319: unexpected getChunkAt(" + pos + ")");
+            }
+        }
+
+        private static byte[] ciReq(net.minecraft.core.BlockPos pos, int playerId) {
+            byte[] req = new byte[20];
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 0, 0);
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 4, pos.getX());
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 8, pos.getY());
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 12, pos.getZ());
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 16, playerId);
+            return req;
+        }
+
+        private static void applyStickLock(
+            net.minecraft.world.level.block.entity.BaseContainerBlockEntity be,
+            net.minecraft.core.HolderLookup.Provider lookup
+        ) {
+            net.minecraft.nbt.CompoundTag lock = new net.minecraft.nbt.CompoundTag();
+            lock.putString("items", "minecraft:stick");
+            net.minecraft.nbt.CompoundTag root = new net.minecraft.nbt.CompoundTag();
+            root.put("lock", lock);
+            be.loadCustomOnly(net.minecraft.world.level.storage.TagValueInput.create(
+                net.minecraft.util.ProblemReporter.DISCARDING, lookup, root));
+            check(be.isLocked(), "i1319: lock:{items:\"minecraft:stick\"} applied");
+        }
+
+        private static net.minecraft.world.level.block.state.BlockBehaviour.Properties props(String id) {
+            return net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()
+                .setId(net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.BLOCK,
+                    net.minecraft.resources.Identifier.parse(id)));
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264WorldOpsTest] ModContainerInfoBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            final int op = com.marrow.hostcore.HostCallCodec.HC_CONTAINER_INFO;
+            final int fLoot = com.marrow.hostcore.HostCallCodec.CONTAINER_FLAG_HAS_LOOT_TABLE;
+            final int fLocked = com.marrow.hostcore.HostCallCodec.CONTAINER_FLAG_LOCKED;
+            final int fCanOpen = com.marrow.hostcore.HostCallCodec.CONTAINER_FLAG_CAN_OPEN;
+            final int fDouble = com.marrow.hostcore.HostCallCodec.CONTAINER_FLAG_IS_DOUBLE;
+            final int fSided = com.marrow.hostcore.HostCallCodec.CONTAINER_FLAG_IS_SIDED;
+
+            Object unsafe = ContainerInUseBootstrapChecks.getUnsafe();
+            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var reloadableLookup = net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
+
+            // Register synthetic Marrow container-base blocks (restore frozen state immediately).
+            var blockReg = net.minecraft.core.registries.BuiltInRegistries.BLOCK;
+            java.lang.reflect.Field fr = net.minecraft.core.MappedRegistry.class.getDeclaredField("frozen");
+            fr.setAccessible(true);
+            java.lang.reflect.Field ih = net.minecraft.core.MappedRegistry.class.getDeclaredField("unregisteredIntrusiveHolders");
+            ih.setAccessible(true);
+            fr.setBoolean(blockReg, false);
+            ih.set(blockReg, new java.util.IdentityHashMap<>());
+            MarrowBlockBases.MarrowChestBlock modChest;
+            MarrowBlockBases.MarrowChestBlock modSingleOnlyChest;
+            MarrowBlockBases.MarrowShulkerBoxBlock modShulker;
+            TestMarrowBarrel modBarrel;
+            TestMarrowTrappedChest modTrapped;
+            TestMarrowJukebox modJukebox;
+            MarrowBlock plainMarrow;
+            try {
+                modChest = net.minecraft.core.Registry.register(blockReg, "i1319:chest",
+                    new MarrowBlockBases.MarrowChestBlock(900,
+                        net.minecraft.resources.Identifier.parse("i1319:chest"), true, false, props("i1319:chest"), null));
+                modSingleOnlyChest = net.minecraft.core.Registry.register(blockReg, "i1319:single_chest",
+                    new MarrowBlockBases.MarrowChestBlock(901,
+                        net.minecraft.resources.Identifier.parse("i1319:single_chest"), false, false, props("i1319:single_chest"), null));
+                modShulker = net.minecraft.core.Registry.register(blockReg, "i1319:shulker",
+                    new MarrowBlockBases.MarrowShulkerBoxBlock(902,
+                        net.minecraft.resources.Identifier.parse("i1319:shulker"), false, props("i1319:shulker"), null));
+                modBarrel = net.minecraft.core.Registry.register(blockReg, "i1319:barrel",
+                    new TestMarrowBarrel(props("i1319:barrel")));
+                modTrapped = net.minecraft.core.Registry.register(blockReg, "i1319:trapped_chest",
+                    new TestMarrowTrappedChest(props("i1319:trapped_chest")));
+                modJukebox = net.minecraft.core.Registry.register(blockReg, "i1319:jukebox",
+                    new TestMarrowJukebox(props("i1319:jukebox")));
+                plainMarrow = net.minecraft.core.Registry.register(blockReg, "i1319:plain",
+                    new MarrowBlock(906, props("i1319:plain"), false,
+                        net.minecraft.world.phys.shapes.Shapes.block(),
+                        net.minecraft.world.phys.shapes.Shapes.block(), null));
+            } finally {
+                ih.set(blockReg, null);
+                fr.setBoolean(blockReg, true);
+            }
+
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-i1319-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                com.marrow.hostcore.NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                CampfireInfoBootstrapChecks.StubServer srv =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, CampfireInfoBootstrapChecks.StubServer.class);
+                ContainerInUseBootstrapChecks.setField(
+                    srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+
+                CampfireInfoBootstrapChecks.StubChunk chunk00 =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, CampfireInfoBootstrapChecks.StubChunk.class);
+                chunk00.states = new HashMap<>();
+                chunk00.bes = new HashMap<>();
+                chunk00.empty = false;
+
+                CampfireInfoBootstrapChecks.StubChunkCache cache =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, CampfireInfoBootstrapChecks.StubChunkCache.class);
+                cache.loaded = new HashMap<>();
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(0, 0), chunk00);
+
+                StubLevel overworld = ContainerInUseBootstrapChecks.alloc(unsafe, StubLevel.class);
+                overworld.cache = cache;
+                overworld.srv = srv;
+                ContainerInUseBootstrapChecks.setField(overworld, net.minecraft.world.level.Level.class, "isClientSide", false);
+                ContainerInUseBootstrapChecks.setField(overworld, net.minecraft.world.level.Level.class,
+                    "dimension", net.minecraft.world.level.Level.OVERWORLD);
+
+                var hpKey = ContainerInUseBootstrapChecks.healthAccessor();
+                net.minecraft.server.level.ServerPlayer sp =
+                    ContainerInUseBootstrapChecks.newTestPlayer(unsafe, overworld, 71, hpKey);
+                ContainerInUseBootstrapChecks.setField(sp.gameMode,
+                    net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                    net.minecraft.world.level.GameType.SURVIVAL);
+                overworld.playerList = List.of(sp);
+
+                Map<Object, Object> levels = new java.util.LinkedHashMap<>();
+                levels.put(net.minecraft.world.level.Level.OVERWORLD, overworld);
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class, "levels", levels);
+                var pl = ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.server.dedicated.DedicatedPlayerList.class);
+                ContainerInUseBootstrapChecks.setField(pl, net.minecraft.server.players.PlayerList.class, "players", List.of(sp));
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class, "playerList", pl);
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "server", srv);
+
+                byte[] out = new byte[128];
+
+                // 1. Single unlocked MarrowChestBlock.
+                var pSingle = new net.minecraft.core.BlockPos(1, 64, 1);
+                var beSingle = new GuardedChestBe(pSingle);
+                chunk00.states.put(pSingle, modChest.defaultBlockState());
+                chunk00.bes.put(pSingle, beSingle);
+                int n = Mc264PortBeOps.handleHostCall(ad, op, ciReq(pSingle, 71), 20, out, out.length);
+                checkEq(16, n, "i1319: single unlocked len");
+                checkEq(1, out[0], "i1319: single unlocked present");
+                checkEq(27, com.marrow.hostcore.HostCallCodec.getLe32(out, 4), "i1319: single slots 27");
+                checkEq(fCanOpen, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: single unlocked flags");
+
+                // 2. Single locked MarrowChestBlock with {lock:{items:"minecraft:stick"}}.
+                applyStickLock(beSingle, reloadableLookup);
+                java.util.Arrays.fill(out, (byte) 0x5A);
+                n = Mc264PortBeOps.handleHostCall(ad, op, ciReq(pSingle, 0), 20, out, out.length);
+                checkEq(16, n, "i1319: locked response is exact 16 B (no lock data leaked)");
+                checkEq(fLocked, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: player 0 locked !canOpen");
+                checkEq(0, com.marrow.hostcore.HostCallCodec.getLe32(out, 12), "i1319: locked loot_len 0");
+                checkEq(0x5A, out[16] & 0xFF, "i1319: no trailing bytes written past 16");
+
+                // Empty hand -> locked, cannot open.
+                sp.getInventory().setItem(0, net.minecraft.world.item.ItemStack.EMPTY);
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pSingle, 71), 20, out, out.length);
+                checkEq(fLocked, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: empty hand !canOpen");
+
+                // Wrong item -> locked, cannot open.
+                sp.getInventory().setItem(0,
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIRT));
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pSingle, 71), 20, out, out.length);
+                checkEq(fLocked, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: dirt !canOpen");
+
+                // Key item (stick) in main hand -> locked, CAN open!
+                sp.getInventory().setItem(0,
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STICK));
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pSingle, 71), 20, out, out.length);
+                checkEq(fLocked | fCanOpen, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: stick canOpen");
+
+                // Spectator with empty hand -> matches vanilla LockCode.canUnlock.
+                sp.getInventory().setItem(0, net.minecraft.world.item.ItemStack.EMPTY);
+                ContainerInUseBootstrapChecks.setField(sp.gameMode,
+                    net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                    net.minecraft.world.level.GameType.SPECTATOR);
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pSingle, 71), 20, out, out.length);
+                checkEq(fLocked | fCanOpen, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: spectator canOpen");
+                ContainerInUseBootstrapChecks.setField(sp.gameMode,
+                    net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                    net.minecraft.world.level.GameType.SURVIVAL);
+
+                // 3. Double MarrowChestBlock (allowDouble=true), partner half locked with stick.
+                var leftState = modChest.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.ChestBlock.FACING, net.minecraft.core.Direction.NORTH)
+                    .setValue(net.minecraft.world.level.block.ChestBlock.TYPE,
+                        net.minecraft.world.level.block.state.properties.ChestType.LEFT);
+                var rightState = modChest.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.ChestBlock.FACING, net.minecraft.core.Direction.NORTH)
+                    .setValue(net.minecraft.world.level.block.ChestBlock.TYPE,
+                        net.minecraft.world.level.block.state.properties.ChestType.RIGHT);
+                var pLeft = new net.minecraft.core.BlockPos(2, 64, 2);
+                var pRight = pLeft.relative(net.minecraft.world.level.block.ChestBlock.getConnectedDirection(leftState));
+                var beLeft = new GuardedChestBe(pLeft);
+                var beRight = new GuardedChestBe(pRight);
+                applyStickLock(beRight, reloadableLookup);
+                chunk00.states.put(pLeft, leftState);
+                chunk00.states.put(pRight, rightState);
+                chunk00.bes.put(pLeft, beLeft);
+                chunk00.bes.put(pRight, beRight);
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pLeft, 71), 20, out, out.length);
+                checkEq(54, com.marrow.hostcore.HostCallCodec.getLe32(out, 4), "i1319: double slots 54");
+                checkEq(fDouble | fLocked, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: double partner lock !canOpen");
+                sp.getInventory().setItem(0,
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STICK));
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pLeft, 71), 20, out, out.length);
+                checkEq(fDouble | fLocked | fCanOpen, com.marrow.hostcore.HostCallCodec.getLe32(out, 8),
+                    "i1319: double partner lock stick canOpen");
+
+                // 4. Double chest with partner in unloaded chunk (x=15 -> x=16): no chunk load, single half.
+                var pEdge = new net.minecraft.core.BlockPos(15, 64, 2);
+                checkEq(16, pEdge.relative(net.minecraft.world.level.block.ChestBlock.getConnectedDirection(leftState)).getX(),
+                    "i1319: edge partner is in chunk 1");
+                chunk00.states.put(pEdge, leftState);
+                chunk00.bes.put(pEdge, new GuardedChestBe(pEdge));
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pEdge, 71), 20, out, out.length);
+                checkEq(27, com.marrow.hostcore.HostCallCodec.getLe32(out, 4), "i1319: unloaded partner stays 27");
+                checkEq(fCanOpen, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: unloaded partner !IS_DOUBLE");
+
+                // 5. allowDouble=false forced to TYPE=LEFT and mismatched neighbor block do NOT combine or leak lock/loot.
+                var lootKey = net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.LOOT_TABLE,
+                    net.minecraft.resources.Identifier.parse("minecraft:chests/simple_dungeon"));
+                var pNoDbl = new net.minecraft.core.BlockPos(2, 64, 4);
+                var noDblState = modSingleOnlyChest.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.ChestBlock.FACING, net.minecraft.core.Direction.NORTH)
+                    .setValue(net.minecraft.world.level.block.ChestBlock.TYPE,
+                        net.minecraft.world.level.block.state.properties.ChestType.LEFT);
+                var pNoDblNbr = pNoDbl.relative(net.minecraft.world.level.block.ChestBlock.getConnectedDirection(noDblState));
+                var beNbr = new GuardedChestBe(pNoDblNbr);
+                applyStickLock(beNbr, reloadableLookup);
+                beNbr.setLootTable(lootKey, 42L);
+                chunk00.states.put(pNoDbl, noDblState);
+                chunk00.states.put(pNoDblNbr, modSingleOnlyChest.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.ChestBlock.FACING, net.minecraft.core.Direction.NORTH)
+                    .setValue(net.minecraft.world.level.block.ChestBlock.TYPE,
+                        net.minecraft.world.level.block.state.properties.ChestType.RIGHT));
+                chunk00.bes.put(pNoDbl, new GuardedChestBe(pNoDbl));
+                chunk00.bes.put(pNoDblNbr, beNbr);
+                sp.getInventory().setItem(0, net.minecraft.world.item.ItemStack.EMPTY);
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pNoDbl, 71), 20, out, out.length);
+                checkEq(27, com.marrow.hostcore.HostCallCodec.getLe32(out, 4), "i1319: allowDouble=false stays 27");
+                checkEq(fCanOpen, com.marrow.hostcore.HostCallCodec.getLe32(out, 8),
+                    "i1319: allowDouble=false does not leak neighbor lock/loot");
+
+                // Mismatched neighbor (modChest next to vanilla CHEST).
+                var pMis = new net.minecraft.core.BlockPos(2, 64, 6);
+                var pMisNbr = pMis.relative(net.minecraft.world.level.block.ChestBlock.getConnectedDirection(leftState));
+                chunk00.states.put(pMis, leftState);
+                chunk00.states.put(pMisNbr, Blocks.CHEST.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.ChestBlock.FACING, net.minecraft.core.Direction.NORTH)
+                    .setValue(net.minecraft.world.level.block.ChestBlock.TYPE,
+                        net.minecraft.world.level.block.state.properties.ChestType.RIGHT));
+                chunk00.bes.put(pMis, new GuardedChestBe(pMis));
+                chunk00.bes.put(pMisNbr, beNbr);
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pMis, 71), 20, out, out.length);
+                checkEq(27, com.marrow.hostcore.HostCallCodec.getLe32(out, 4), "i1319: mismatched neighbor stays 27");
+                checkEq(fCanOpen, com.marrow.hostcore.HostCallCodec.getLe32(out, 8),
+                    "i1319: mismatched neighbor does not leak lock/loot");
+
+                // 6. Unopened loot table on MarrowChestBlock: reported without calling unpackLootTable or getItem.
+                var pLoot = new net.minecraft.core.BlockPos(5, 64, 1);
+                var beLoot = new GuardedChestBe(pLoot);
+                beLoot.setLootTable(lootKey, 99L);
+                chunk00.states.put(pLoot, modChest.defaultBlockState());
+                chunk00.bes.put(pLoot, beLoot);
+                n = Mc264PortBeOps.handleHostCall(ad, op, ciReq(pLoot, 71), 20, out, out.length);
+                String expectedLoot = "minecraft:chests/simple_dungeon";
+                checkEq(16 + expectedLoot.length(), n, "i1319: loot len");
+                checkEq(fLoot | fCanOpen, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: loot flags");
+                check(expectedLoot.equals(new String(out, 16, expectedLoot.length(), java.nio.charset.StandardCharsets.UTF_8)),
+                    "i1319: loot id matches");
+                check(beLoot.getLootTable() == lootKey, "i1319: loot table still unopened");
+
+                // 7. MarrowShulkerBoxBlock, TrappedChest, and Barrel (all BaseContainerBlockEntity).
+                var pShulker = new net.minecraft.core.BlockPos(6, 64, 1);
+                var beShulker = new net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity(
+                    pShulker, Blocks.SHULKER_BOX.defaultBlockState());
+                applyStickLock(beShulker, reloadableLookup);
+                chunk00.states.put(pShulker, modShulker.defaultBlockState());
+                chunk00.bes.put(pShulker, beShulker);
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pShulker, 71), 20, out, out.length);
+                checkEq(27, com.marrow.hostcore.HostCallCodec.getLe32(out, 4), "i1319: shulker slots 27");
+                checkEq(fLocked | fSided, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: shulker locked !canOpen");
+
+                var pBarrel = new net.minecraft.core.BlockPos(7, 64, 1);
+                var beBarrel = new net.minecraft.world.level.block.entity.BarrelBlockEntity(
+                    pBarrel, Blocks.BARREL.defaultBlockState());
+                applyStickLock(beBarrel, reloadableLookup);
+                chunk00.states.put(pBarrel, modBarrel.defaultBlockState());
+                chunk00.bes.put(pBarrel, beBarrel);
+                sp.getInventory().setItem(0,
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STICK));
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pBarrel, 71), 20, out, out.length);
+                checkEq(27, com.marrow.hostcore.HostCallCodec.getLe32(out, 4), "i1319: barrel slots 27");
+                checkEq(fLocked | fCanOpen, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: barrel stick canOpen");
+
+                var pTrap = new net.minecraft.core.BlockPos(8, 64, 1);
+                var beTrap = new net.minecraft.world.level.block.entity.TrappedChestBlockEntity(
+                    pTrap, Blocks.TRAPPED_CHEST.defaultBlockState());
+                chunk00.states.put(pTrap, modTrapped.defaultBlockState());
+                chunk00.bes.put(pTrap, beTrap);
+                Mc264PortBeOps.handleHostCall(ad, op, ciReq(pTrap, 71), 20, out, out.length);
+                checkEq(27, com.marrow.hostcore.HostCallCodec.getLe32(out, 4), "i1319: trapped chest slots 27");
+                checkEq(fCanOpen, com.marrow.hostcore.HostCallCodec.getLe32(out, 8), "i1319: trapped chest canOpen");
+
+                // 8. Plain MarrowBlock (no BE) and non-BaseContainerBlockEntity MarrowBlockRef (Jukebox) -> absent.
+                var pPlain = new net.minecraft.core.BlockPos(9, 64, 1);
+                chunk00.states.put(pPlain, plainMarrow.defaultBlockState());
+                out[0] = 9;
+                checkEq(1, Mc264PortBeOps.handleHostCall(ad, op, ciReq(pPlain, 71), 20, out, out.length), "i1319: plain len");
+                checkEq(0, out[0], "i1319: plain MarrowBlock absent");
+
+                var pJuke = new net.minecraft.core.BlockPos(10, 64, 1);
+                chunk00.states.put(pJuke, modJukebox.defaultBlockState());
+                chunk00.bes.put(pJuke, new net.minecraft.world.level.block.entity.JukeboxBlockEntity(
+                    pJuke, Blocks.JUKEBOX.defaultBlockState()));
+                out[0] = 9;
+                checkEq(1, Mc264PortBeOps.handleHostCall(ad, op, ciReq(pJuke, 71), 20, out, out.length), "i1319: jukebox len");
+                checkEq(0, out[0], "i1319: non-BaseContainerBlockEntity MarrowBlockRef absent");
+
+                // 9. Unloaded chunk -> absent without loading.
+                out[0] = 9;
+                checkEq(1, Mc264PortBeOps.handleHostCall(ad, op, ciReq(new net.minecraft.core.BlockPos(64, 64, 0), 71),
+                    20, out, out.length), "i1319: unloaded len");
+                checkEq(0, out[0], "i1319: unloaded absent");
+
+                // 10. Non-container_info callers (port_info, container_slot_get, container_slot_name) stay vanilla-only.
+                byte[] piReq = new byte[17];
+                com.marrow.hostcore.HostCallCodec.putLe32(piReq, 4, pSingle.getX());
+                com.marrow.hostcore.HostCallCodec.putLe32(piReq, 8, pSingle.getY());
+                com.marrow.hostcore.HostCallCodec.putLe32(piReq, 12, pSingle.getZ());
+                piReq[16] = 0;
+                out[0] = 9;
+                checkEq(1, Mc264PortBeOps.handleHostCall(ad, com.marrow.hostcore.HostCallCodec.HC_PORT_INFO,
+                    piReq, 17, out, out.length), "i1319: port_info still rejects MarrowChestBlock");
+                checkEq(0, out[0], "i1319: port_info absent");
+
+                byte[] csReq = new byte[18];
+                com.marrow.hostcore.HostCallCodec.putLe32(csReq, 4, pSingle.getX());
+                com.marrow.hostcore.HostCallCodec.putLe32(csReq, 8, pSingle.getY());
+                com.marrow.hostcore.HostCallCodec.putLe32(csReq, 12, pSingle.getZ());
+                checkEq(24, Mc264PortBeOps.handleHostCall(ad, com.marrow.hostcore.HostCallCodec.HC_CONTAINER_SLOT_GET,
+                    csReq, 18, out, out.length), "i1319: slot_get len (did not call getItem)");
+                checkEq(0L, com.marrow.hostcore.HostCallCodec.getLe64(out, 0), "i1319: slot_get empty");
+                checkEq(4, Mc264PortBeOps.handleHostCall(ad, com.marrow.hostcore.HostCallCodec.HC_CONTAINER_SLOT_NAME,
+                    csReq, 18, out, out.length), "i1319: slot_name len");
+                checkEq(-1, com.marrow.hostcore.HostCallCodec.getLe32(out, 0), "i1319: slot_name absent");
+            } finally {
+                rt.shutdown();
+                try (var s = java.nio.file.Files.walk(tmp)) {
+                    s.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try { java.nio.file.Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
                     });
                 }
             }

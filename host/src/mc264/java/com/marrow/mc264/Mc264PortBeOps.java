@@ -148,6 +148,20 @@ final class Mc264PortBeOps {
      * neighbor chunks and without ever calling {@code getItem} or {@code unpackLootTable}.
      */
     private static ResolvedContainer resolveVanillaContainer(ServerLevel sl, BlockPos pos) {
+        return resolveContainer(sl, pos, false);
+    }
+
+    /**
+     * Resolves a loaded block container without force-loading neighbor chunks and without ever
+     * calling {@code getItem} or {@code unpackLootTable}. When {@code allowMarrowBaseContainer}
+     * is {@code true}, Marrow blocks whose loaded block entity is a
+     * {@link BaseContainerBlockEntity} (such as chest, trapped chest, shulker box, and barrel
+     * bases) resolve the same way as vanilla containers, while plain Marrow blocks return
+     * {@code null}.
+     */
+    private static ResolvedContainer resolveContainer(
+        ServerLevel sl, BlockPos pos, boolean allowMarrowBaseContainer
+    ) {
         if (sl == null || !sl.isInWorldBounds(pos)) {
             return null;
         }
@@ -160,10 +174,11 @@ final class Mc264PortBeOps {
             return null;
         }
         Block block = state.getBlock();
-        if (block instanceof MarrowBlockBases.MarrowBlockRef) {
+        boolean isMarrow = block instanceof MarrowBlockBases.MarrowBlockRef;
+        if (isMarrow && !allowMarrowBaseContainer) {
             return null;
         }
-        if (Mc264Adapter.isVanillaWorldlyContainerHolder(block)) {
+        if (!isMarrow && Mc264Adapter.isVanillaWorldlyContainerHolder(block)) {
             WorldlyContainer wc = ((WorldlyContainerHolder) block).getContainer(state, sl, pos);
             if (wc == null) {
                 return null;
@@ -175,6 +190,9 @@ final class Mc264PortBeOps {
         }
         BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
         if (!(be instanceof Container container) || be.isRemoved()) {
+            return null;
+        }
+        if (isMarrow && !(be instanceof BaseContainerBlockEntity)) {
             return null;
         }
         String lootId = lootTableString(be);
@@ -189,11 +207,11 @@ final class Mc264PortBeOps {
                         partnerPos, LevelChunk.EntityCreationType.CHECK
                     );
                     if (partnerBe instanceof ChestBlockEntity && !partnerBe.isRemoved()) {
-                        if (lootId.isEmpty()) {
-                            lootId = lootTableString(partnerBe);
-                        }
                         Container combined = ChestBlock.getContainer(chestBlock, state, sl, pos, true);
-                        if (combined != null) {
+                        if (combined instanceof CompoundContainer) {
+                            if (lootId.isEmpty()) {
+                                lootId = lootTableString(partnerBe);
+                            }
                             return new ResolvedContainer(
                                 combined, state, be, partnerBe, minPos(pos, partnerPos),
                                 true, combined instanceof WorldlyContainer, lootId
@@ -270,7 +288,7 @@ final class Mc264PortBeOps {
         if (sl == null) {
             return 1;
         }
-        ResolvedContainer rc = resolveVanillaContainer(sl, new BlockPos(x, y, z));
+        ResolvedContainer rc = resolveContainer(sl, new BlockPos(x, y, z), true);
         if (rc == null) {
             return 1;
         }
