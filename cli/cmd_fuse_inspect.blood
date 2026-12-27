@@ -6031,6 +6031,7 @@ priv fn fuse_content_merge_err(paths: Vec<str>, mcnts: Vec<Vec<u8>>, error: cont
         },
         .InvalidInput { slot_idx, error } => match error {
             .InvalidBlockBase => "${paths[slot_idx.to_u64()]}: content cannot be merged: invalid block base definition",
+            .ShapeTableOverflow { .. } => "${paths[slot_idx.to_u64()]}: content cannot be merged: ${content.format_content_error(error)}",
             .DuplicateId { table_idx, .. } => "${paths[slot_idx.to_u64()]}: content cannot be merged: table '${content.mcnt_table_name(table_idx.to_u64())}': duplicate id_hash",
             .InvalidRecord { .. } => "${paths[slot_idx.to_u64()]}: content cannot be merged: ${content.format_content_error(error)}",
             _ => "${paths[slot_idx.to_u64()]}: content cannot be merged: malformed or overlapping records",
@@ -7777,6 +7778,7 @@ priv fn gen_content_exporter_source(
         b.push_str("            let msg: str = match error {\n")
         b.push_str("                .InvalidBlockBase => \"invalid block base (unknown kind/flag, missing/self/invalid stairs target, or incompatible state_bits/state props)\",\n")
         b.push_str("                .PropPoolOverflow => \"block state-property link pool exceeded 65535 entries\",\n")
+        b.push_str("                .ShapeTableOverflow { .. } => content.format_content_error(error),\n")
         b.push_str("                .DuplicateId { .. } => content.format_content_error(error),\n")
         b.push_str("                .InvalidRecord { .. } => content.format_content_error(error),\n")
         b.push_str("                _ => \"failed to encode MCNT content definitions\",\n")
@@ -7884,6 +7886,7 @@ priv const FUSE_CEX_KIND_MCNT: u32 = 1u32
 priv const FUSE_CEX_KIND_CLOT: u32 = 2u32
 priv const FUSE_CEX_ERR_INVALID_BLOCK_BASE: u32 = 1u32
 priv const FUSE_CEX_ERR_PROP_POOL_OVERFLOW: u32 = 2u32
+priv const FUSE_CEX_ERR_SHAPE_TABLE_OVERFLOW: u32 = 6u32
 priv const FUSE_CEX_ERR_ENCODE: u32 = 3u32
 priv const FUSE_CEX_ERR_DUPLICATE_ID: u32 = 4u32
 priv const FUSE_CEX_ERR_INVALID_RECORD: u32 = 5u32
@@ -7931,6 +7934,7 @@ priv fn gen_fused_content_export_source(builders: Vec<FuseContentBuilderSpec>) -
         b.push_str("    match err {\n")
         b.push_str("        .InvalidBlockBase => 1u32,\n")
         b.push_str("        .PropPoolOverflow => 2u32,\n")
+        b.push_str("        .ShapeTableOverflow { .. } => 6u32,\n")
         b.push_str("        .DuplicateId { .. } => 4u32,\n")
         b.push_str("        .InvalidRecord { .. } => 5u32,\n")
         b.push_str("        _ => 3u32,\n")
@@ -7966,7 +7970,7 @@ priv fn gen_fused_content_export_source(builders: Vec<FuseContentBuilderSpec>) -
             b.push_str(") {\n")
             b.push_str("                .Ok { value } => BmodContentExportOut { kind: 1u32, err_code: 0u32, bytes: move value },\n")
             b.push_str("                .Err { error } => {\n")
-            b.push_str("                    let detail: Vec<u8> = if error is .InvalidRecord { .. } || error is .DuplicateId { .. } { std.bytes.of_str(content.format_content_error(error)) } else { Vec.new<u8>() }\n")
+            b.push_str("                    let detail: Vec<u8> = if error is .InvalidRecord { .. } || error is .DuplicateId { .. } || error is .ShapeTableOverflow { .. } { std.bytes.of_str(content.format_content_error(error)) } else { Vec.new<u8>() }\n")
             b.push_str("                    BmodContentExportOut { kind: 0u32, err_code: bmod_content_err_code(error), bytes: move detail }\n")
             b.push_str("                },\n")
             b.push_str("            }\n")
@@ -8031,6 +8035,8 @@ priv fn fuse_cex_format_err_code(code: u32) -> str {
         "invalid block base (unknown kind/flag, missing/self/invalid stairs target, or incompatible state_bits/state props)"
     } else if code == FUSE_CEX_ERR_PROP_POOL_OVERFLOW {
         "block state-property link pool exceeded 65535 entries"
+    } else if code == FUSE_CEX_ERR_SHAPE_TABLE_OVERFLOW {
+        "MSH2 shape table exceeded 16384 entries"
     } else if code == FUSE_CEX_ERR_ENCODE {
         "failed to encode MCNT content definitions"
     } else if code == FUSE_CEX_ERR_DUPLICATE_ID {

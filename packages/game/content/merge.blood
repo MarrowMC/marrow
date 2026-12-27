@@ -49,14 +49,24 @@ priv fn copy_block(
     stage_block_sound(mut b, seq, view.block_sound(raw, block_idx))
     if view.block_state_props(raw, block_idx) is .Some(span) {
         let prop_hashes: Vec<u64> = Vec.with_capacity<u64>(span.prop_count.to_u64())
+        let shape_hashes: Vec<u64> = Vec.new<u64>()
+        let any_ignored: bool = false
         let i: u8 = 0u8
         while i < span.prop_count {
             if view.linked_state_prop(raw, span, i) is .Some(prop) {
                 prop_hashes.push(prop.id_hash)
+                if view.linked_state_prop_shape_ignored(raw, span, i) {
+                    any_ignored = true
+                } else {
+                    shape_hashes.push(prop.id_hash)
+                }
             }
             i += 1u8
         }
         stage_block_prop_links(mut b, seq, prop_hashes.view_of())
+        if any_ignored {
+            stage_block_shape_props(mut b, seq, shape_hashes.view_of())
+        }
     }
     if view.block_base(raw, block_idx) is .Some(be) {
         let of_id: str = if be.of_len > 0u32 {

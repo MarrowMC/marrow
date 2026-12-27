@@ -93,6 +93,10 @@ public final class McntDefs {
     public static final int MBSP_HEADER_BYTES = 16;
     /** Fixed {@code MBSP} block-linkage entry stride in bytes ({@code 8}). */
     public static final int STRIDE_MBSP_ENTRY = 8;
+    /** High bit ({@code 1 << 31}) on an {@code MBSP} index-pool {@code u32} marking a property ignored for {@code MSH2} shape lookup. */
+    public static final int MBSP_LINK_SHAPE_IGNORED = 0x8000_0000;
+    /** Bitmask extracting the {@code TBL_STATE_PROP} index from an {@code MBSP} index-pool {@code u32}. */
+    public static final int MBSP_LINK_INDEX_MASK = 0x7FFF_FFFF;
     /** Byte offset of the {@code MBSP} extension offset field inside {@code MCNT} ({@code 0x13C}). */
     public static final int MCNT_MBSP_DIR_EXT_OFF =
         ItemDef88.MCNT_HEADER_BYTES + TBL_STATE_PROP * ItemDef88.MCNT_DIR_ENTRY_BYTES + 12;
@@ -1103,12 +1107,28 @@ public final class McntDefs {
         int valueCount,
         int minVal,
         int defaultVal,
-        List<String> enumValues
+        List<String> enumValues,
+        boolean shapeIgnored
     ) {
+        public StatePropDef(
+            int propIdx, String id, String propName, long idHash, int kind,
+            int bitWidth, int valueCount, int minVal, int defaultVal, List<String> enumValues
+        ) {
+            this(propIdx, id, propName, idHash, kind, bitWidth, valueCount, minVal, defaultVal, enumValues, false);
+        }
+
         public StatePropDef {
             id = id == null ? "" : id;
             propName = propName == null ? "" : propName;
             enumValues = enumValues == null ? List.of() : List.copyOf(enumValues);
+        }
+
+        /** Returns a copy of this property with {@code shapeIgnored} set for a specific block's {@code MBSP} link. */
+        public StatePropDef withShapeIgnored(boolean ignored) {
+            if (this.shapeIgnored == ignored) {
+                return this;
+            }
+            return new StatePropDef(propIdx, id, propName, idHash, kind, bitWidth, valueCount, minVal, defaultVal, enumValues, ignored);
         }
 
         /** Returns {@code true} when this property represents vanilla {@code half=lower|upper}. */
@@ -1582,11 +1602,13 @@ public final class McntDefs {
             if (propCount > 0) {
                 ArrayList<StatePropDef> linked = new ArrayList<>(propCount);
                 for (int k = 0; k < propCount; k++) {
-                    long pidx = Integer.toUnsignedLong(Xxh64.le32(mcnt, idxPoolOff + (propStart + k) * 4));
+                    int rawLink = Xxh64.le32(mcnt, idxPoolOff + (propStart + k) * 4);
+                    boolean ignored = (rawLink & MBSP_LINK_SHAPE_IGNORED) != 0;
+                    int pidx = rawLink & MBSP_LINK_INDEX_MASK;
                     if (pidx >= props.length) {
                         throw new IllegalArgumentException("MBSP prop_idx out of bounds: " + pidx);
                     }
-                    linked.add(props[(int) pidx]);
+                    linked.add(ignored ? props[pidx].withShapeIgnored(true) : props[pidx]);
                 }
                 blocks[blkIdx] = blocks[blkIdx].withStateProps(linked);
             }

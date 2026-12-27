@@ -182,6 +182,19 @@ assert pack.set_fence_shape("gardens", "whistlecane_fence", content.FenceShape {
 })
 ```
 
+
+When a block links custom `MBSP` state properties that do not change its `MSH2` geometry (for example 8 snow-layer depths on a 32-state wall), call `set_block_shape_props` after `add_block_with_state_props` or `set_block_state_props` to list only the property hashes the shape depends on. Unlisted linked properties are tagged with `MBSP_LINK_SHAPE_IGNORED` (`1 << 31`) in the existing `MBSP` index pool (no new `MEXT` tag; blocks without a call stay byte-identical) and masked to `0` before `MSH2` lookup with zero allocation. Every property keeps its original bit shift, so register `MSH2` shapes with ignored properties at index `0`; built-in `state_bits` (except `STATE_WATERLOGGED`) stay included, and `stateMeta` remains unmasked. `finish_checked` also returns `ContentError.ShapeTableOverflow { count }` immediately if a pack's `MSH2` table exceeds `16,384` entries:
+
+```blood
+assert pack.set_block_shape_props("snow", "snowy_wall", [
+    content.id_hash("snow", "north"),
+    content.id_hash("snow", "east"),
+    content.id_hash("snow", "south"),
+    content.id_hash("snow", "west"),
+    content.id_hash("snow", "up"),
+])
+```
+
 ### Automatic block states, models, and `set_block_model` {#auto-models}
 
 On Minecraft `26.4.1`, the host fills in simple client JSON files that your mod does not ship (explicit files in `assets/<ns>/` always win, and `marrow check` follows the same rules):

@@ -658,6 +658,61 @@ public final class Mc264PillarHPr3Test {
         Mc264BeaconEffectsClient.layoutButtons(List.of(), 0, 0);
     }
 
+    private static void testBlockShapePropsBootstrap() {
+        var pNorth = new McntDefs.StatePropDef(
+            0, "snow:north", "north", Xxh64.hash("snow:north"),
+            McntDefs.PROP_BOOL, 1, 2, 0, 0, List.of(), false);
+        var pLayers = new McntDefs.StatePropDef(
+            1, "snow:layers", "layers", Xxh64.hash("snow:layers"),
+            McntDefs.PROP_INT, 3, 8, 1, 0, List.of(), true);
+        // Build a minimal MSH2 table for defId=0 with state_key=0 (half height) and state_key=1 (full height).
+        int hdr = com.marrow.hostcore.Msh2ShapeReader.HEADER_BYTES;
+        int ent = com.marrow.hostcore.Msh2ShapeReader.INDEX_ENTRY_BYTES;
+        int box = com.marrow.hostcore.Msh2ShapeReader.BOX_BYTES;
+        int poolOff = hdr + 2 * ent;
+        int crcOff = poolOff + 2 * box;
+        byte[] buf = new byte[crcOff + 4];
+        var bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, com.marrow.hostcore.Msh2ShapeReader.MAGIC);
+        bb.putShort(4, (short) com.marrow.hostcore.Msh2ShapeReader.VERSION);
+        bb.putInt(8, 2);
+        bb.putInt(12, 2);
+        // entry 0: blk=0, sk=0, ch=0, first=0, cnt=1
+        bb.putInt(hdr, 0); bb.putShort(hdr + 4, (short) 0); bb.put(hdr + 6, (byte) 0); bb.putInt(hdr + 8, 0); bb.putInt(hdr + 12, 1);
+        // entry 1: blk=0, sk=1, ch=0, first=1, cnt=1
+        bb.putInt(hdr + ent, 0); bb.putShort(hdr + ent + 4, (short) 1); bb.put(hdr + ent + 6, (byte) 0); bb.putInt(hdr + ent + 8, 1); bb.putInt(hdr + ent + 12, 1);
+        // box 0: (0,0,0)..(64,32,64); box 1: (0,0,0)..(64,48,64)
+        bb.putShort(poolOff + 6, (short) 64); bb.putShort(poolOff + 8, (short) 32); bb.putShort(poolOff + 10, (short) 64);
+        bb.putShort(poolOff + box + 6, (short) 64); bb.putShort(poolOff + box + 8, (short) 48); bb.putShort(poolOff + box + 10, (short) 64);
+        var crc = new java.util.zip.CRC32();
+        crc.update(buf, 0, crcOff);
+        bb.putInt(crcOff, (int) crc.getValue());
+        var reader = com.marrow.hostcore.Msh2ShapeReader.parse(buf);
+
+        var key = net.minecraft.resources.ResourceKey.create(
+            net.minecraft.core.registries.Registries.BLOCK,
+            net.minecraft.resources.Identifier.fromNamespaceAndPath("i1590", "snowy_wall"));
+        MarrowBlock mb = MarrowBlock.create(
+            0, 0, false, false, false, false, List.of(pNorth, pLayers),
+            net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().setId(key),
+            false, null, null, reader, null);
+        var northProp = (net.minecraft.world.level.block.state.properties.BooleanProperty) mb.getStateDefinition().getProperty("north");
+        var layersProp = (net.minecraft.world.level.block.state.properties.IntegerProperty) mb.getStateDefinition().getProperty("layers");
+        for (int l = 1; l <= 8; l++) {
+            var s0 = mb.defaultBlockState().setValue(northProp, false).setValue(layersProp, l);
+            var s1 = mb.defaultBlockState().setValue(northProp, true).setValue(layersProp, l);
+            check(mb.shapeStateKeyFor(s0) == 0 && mb.shapeStateKeyFor(s1) == 1, "i1590: masked key for layers=" + l);
+            if (l > 1) {
+                check(mb.stateKeyFor(s0) != 0, "i1590: unmasked stateKeyFor keeps layers=" + l);
+            }
+            double h0 = s0.getShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO)
+                .max(net.minecraft.core.Direction.Axis.Y);
+            double h1 = s1.getShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO)
+                .max(net.minecraft.core.Direction.Axis.Y);
+            check(Math.abs(h0 - 0.5) < 1e-6 && Math.abs(h1 - 0.75) < 1e-6, "i1590: shape ignores layers=" + l);
+        }
+    }
+
     private static void testSizedShulkerBoxBootstrap() {
         check(McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_SHULKER_BOX, 0, 0)
             && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_SHULKER_BOX, 1 << 1, 0)
@@ -3509,6 +3564,7 @@ public final class Mc264PillarHPr3Test {
                 check(events.isEmpty(), "i1067: null runtime is a safe no-op");
                 testFenceShapeBootstrap();
                 testSizedShulkerBoxBootstrap();
+                testBlockShapePropsBootstrap();
             } finally {
                 rt.shutdown();
             }

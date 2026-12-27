@@ -878,3 +878,80 @@ test "MCNT scoped TBL_STATE_PROP IDs round-trip merge and fail closed on invalid
     assert find_block_state_props(bad_dup_raw.view_of(), id_hash("tconstruct", "seared_channel")).is_none()
     assert block_state_prop_count(bad_dup_raw.view_of()) == 0u32
 }
+
+test "MBSP set_block_shape_props round-trip, merge, validation, and MSH2 overflow" {
+    assert MBSP_LINK_SHAPE_IGNORED == 0x8000_0000u32
+    assert MBSP_LINK_INDEX_MASK == 0x7FFF_FFFFu32
+
+    let blk: BlockDef = vdt_block()
+    blk.state_bits = 0u16
+    let p_north: StatePropSpec = StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        kind: PROP_BOOL, bit_width: 1u8, value_count: 2u16,
+        min_val: 0i16, default_val: 0u16, values_off: 0u32, values_len: 0u32,
+    }
+    let p_layers: StatePropSpec = StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        kind: PROP_INT, bit_width: 3u8, value_count: 8u16,
+        min_val: 1i16, default_val: 0u16, values_off: 0u32, values_len: 0u32,
+    }
+    let h_n: u64 = id_hash("snow", "north")
+    let h_l: u64 = id_hash("snow", "layers")
+    let h_u: u64 = id_hash("snow", "unknown")
+
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_state_prop("snow", "north", "", p_north)
+    b.add_state_prop("snow", "layers", "", p_layers)
+    b.add_block("snow", "plain", blk)
+    b.add_block_with_state_props("snow", "wall", blk, [h_n, h_l])
+    b.add_block_with_state_props("snow", "full_wall", blk, [h_n, h_l])
+
+    assert !b.set_block_shape_props("snow", "missing", [h_n])
+    assert !b.set_block_shape_props("snow", "plain", [h_n])
+    assert !b.set_block_shape_props("snow", "wall", [h_n, h_u])
+    assert b.set_block_shape_props("snow", "wall", [h_n])
+
+    let .Ok { value: raw } = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    let .Ok { value: canon } = validate_data_only_mcnt(raw.view_of(), ["snow"], true, true) else { assert false; return }
+    assert std.bytes.eq(canon.view_of(), raw.view_of())
+
+    let .Ok { value: v } = ContentPackView.open(raw.view_of()) else { assert false; return }
+    let .Some(ws) = find_block_state_props(raw.view_of(), id_hash("snow", "wall")) else { assert false; return }
+    assert ws.prop_count == 2u8
+    assert !v.linked_state_prop_shape_ignored(raw.view_of(), ws, 0u8)
+    assert v.linked_state_prop_shape_ignored(raw.view_of(), ws, 1u8)
+    let .Some(fs) = find_block_state_props(raw.view_of(), id_hash("snow", "full_wall")) else { assert false; return }
+    assert !v.linked_state_prop_shape_ignored(raw.view_of(), fs, 0u8)
+    assert !v.linked_state_prop_shape_ignored(raw.view_of(), fs, 1u8)
+
+    // Merge preserves MBSP_LINK_SHAPE_IGNORED.
+    let .Ok { value: merged } = merge_content_packs_strict([raw]) else { assert false; return }
+    let .Ok { value: mv } = ContentPackView.open(merged.view_of()) else { assert false; return }
+    let .Some(mws) = find_block_state_props(merged.view_of(), id_hash("snow", "wall")) else { assert false; return }
+    assert !mv.linked_state_prop_shape_ignored(merged.view_of(), mws, 0u8)
+    assert mv.linked_state_prop_shape_ignored(merged.view_of(), mws, 1u8)
+
+    // finish_checked returns ShapeTableOverflow { count } when MSH2 exceeds 16,384 entries.
+    let bo: ContentPackBuilder = ContentPackBuilder.new()
+    let cube: [QuarterBox; 1] = [QuarterBox.full_cube()]
+    let bi: u64 = 0u64
+    while bi < 5u64 {
+        let nm: str = "b${bi}"
+        bo.add_block("snow", nm, blk)
+        let lim: u16 = if bi < 4u64 { 4096u16 } else { 1u16 }
+        let sk: u16 = 0u16
+        while sk < lim {
+            assert bo.set_block_shape_msh2("snow", nm, sk, cube)
+            sk += 1u16
+        }
+        bi += 1u64
+    }
+    match ContentPackBuilder.finish_checked(move bo) {
+        .Err(.ShapeTableOverflow { count }) => {
+            assert count == 16_385u32
+            let msg: str = format_content_error(.ShapeTableOverflow { count: count })
+            assert msg.contains("16385") && msg.contains("16384")
+        },
+        _ => assert false,
+    }
+}

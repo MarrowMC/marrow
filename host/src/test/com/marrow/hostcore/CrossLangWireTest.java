@@ -1778,6 +1778,14 @@ public final class CrossLangWireTest {
         McntDefs.FenceShape fsDec = fsBlocks[0].base().fenceShape();
         check(new McntDefs.FenceShape(3, 16, 2, 15, 24).equals(fsDec), "C4 MBLB FenceShape decoded: " + fsDec);
 
+        // Cross-language MBSP_LINK_SHAPE_IGNORED decode (#1590).
+        byte[] spRaw = Files.readAllBytes(ioDir.resolve("c4_mbsp_shape_props.bin"));
+        McntDefs.BlockDef[] spBlocks = McntDefs.decodeBlocksFromMcnt(spRaw, 0);
+        checkEq(1L, spBlocks.length, "C4 MBSP shape_props block count == 1");
+        checkEq(2L, spBlocks[0].stateProps().size(), "C4 MBSP shape_props linked count == 2");
+        check(!spBlocks[0].stateProps().get(0).shapeIgnored(), "C4 MBSP north kept");
+        check(spBlocks[0].stateProps().get(1).shapeIgnored(), "C4 MBSP layers shapeIgnored");
+
         // Cross-language MBLB BLOCK_BASE_FALLING (19) and optional 24-bit RGB dust color parity.
         checkEq(McntDefs.BLOCK_BASE_FALLING, meta[35] & 0xFF, "C4 BLOCK_BASE_FALLING Blood == Java");
         checkEq(McntDefs.BLOCK_BASE_MAX, meta[36] & 0xFF, "C4 BLOCK_BASE_MAX Blood == Java");
@@ -3361,6 +3369,13 @@ public final class CrossLangWireTest {
         s.append("    assert content.ContentPackBuilder.set_fence_shape(mut cb_fs, \"g\", \"whistlecane_fence\", content.FenceShape { post_width: 3u8, post_height: 16u8, rail_width: 2u8, rail_height: 15u8, collision_height: 24u8 })\n");
         s.append("    let mcnt_fs: Vec<u8> = content.ContentPackBuilder.finish(move cb_fs)\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c4_mblb_fence_shape.bin\", mcnt_fs.view_of())?\n");
+        s.append("    let cb_sp: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    content.ContentPackBuilder.add_state_prop(mut cb_sp, \"snow\", \"north\", \"\", content.StatePropSpec { id_hash: 0u64, name_off: 0u32, name_len: 0u32, kind: content.PROP_BOOL, bit_width: 1u8, value_count: 2u16, min_val: 0i16, default_val: 0u16, values_off: 0u32, values_len: 0u32 })\n");
+        s.append("    content.ContentPackBuilder.add_state_prop(mut cb_sp, \"snow\", \"layers\", \"\", content.StatePropSpec { id_hash: 0u64, name_off: 0u32, name_len: 0u32, kind: content.PROP_INT, bit_width: 3u8, value_count: 8u16, min_val: 1i16, default_val: 0u16, values_off: 0u32, values_len: 0u32 })\n");
+        s.append("    content.ContentPackBuilder.add_block_with_state_props(mut cb_sp, \"snow\", \"wall\", bx_def, [content.id_hash(\"snow\", \"north\"), content.id_hash(\"snow\", \"layers\")])\n");
+        s.append("    assert content.ContentPackBuilder.set_block_shape_props(mut cb_sp, \"snow\", \"wall\", [content.id_hash(\"snow\", \"north\")])\n");
+        s.append("    let mcnt_sp: Vec<u8> = content.ContentPackBuilder.finish(move cb_sp)\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c4_mbsp_shape_props.bin\", mcnt_sp.view_of())?\n");
         s.append("    let cb_fb: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"dust\", bx_def, content.BlockBase.falling())\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"silt\", bx_def, content.BlockBase.falling_colored(0x00DBD3A0u32))\n");

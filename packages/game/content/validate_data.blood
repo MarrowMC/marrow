@@ -653,6 +653,7 @@ priv fn vd_fmt_content_err(err: ContentError) -> str {
         .DigestMismatch => "MCNT BLAKE3-256 digest mismatch",
         .MalformedPacket => "malformed MCNT record, extension payload, or invalid UTF-8 string",
         .PropPoolOverflow => "MCNT MBSP state-property link pool exceeds 65535 entries",
+        .ShapeTableOverflow { count } => "MSH2 entry count ${count} exceeds limit of ${DATA_MCNT_MAX_MSH2_ENTRIES}",
         .InvalidBlockBase => "invalid MCNT MBLB block-base definition",
         .DuplicateId { table_idx, .. } => "table '${mcnt_table_name(table_idx.to_u64())}': duplicate id_hash",
         .InvalidRecord { table_idx, id_hash, field } => "table '${mcnt_table_name(table_idx.to_u64())}': invalid field '${content_field_name(field)}' (id_hash ${fmt_hex_u64(id_hash)})",
@@ -1654,10 +1655,10 @@ priv fn vd_check_block_state_products(raw: [u8], view: ContentPackView) -> Resul
                 + view.prop_links.entry_count * STRIDE_BLOCK_STATE_PROP.to_u64()
             let pi: u64 = 0u64
             while pi < span.prop_count.to_u64() {
-                let pidx: u32 = wire.get_u32_le(raw, pool_off + (span.prop_start.to_u64() + pi) * 4u64)
+                let pidx: u32 = wire.get_u32_le(raw, pool_off + (span.prop_start.to_u64() + pi) * 4u64) & MBSP_LINK_INDEX_MASK
                 let pj: u64 = 0u64
                 while pj < pi {
-                    let prev_pidx: u32 = wire.get_u32_le(raw, pool_off + (span.prop_start.to_u64() + pj) * 4u64)
+                    let prev_pidx: u32 = wire.get_u32_le(raw, pool_off + (span.prop_start.to_u64() + pj) * 4u64) & MBSP_LINK_INDEX_MASK
                     if prev_pidx == pidx {
                         return .Err("MBSP entry for block ${bi} links duplicate state_prop index ${pidx}")
                     }

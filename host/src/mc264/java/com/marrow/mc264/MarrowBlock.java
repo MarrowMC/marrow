@@ -84,6 +84,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
 
     private final int stateBits;
     private final BoundProp[] customProps;
+    private final int shapeKeyMask;
     private final boolean faceClicked;
     private final boolean doubleTall;
     private final boolean airLike;
@@ -314,7 +315,8 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         int minVal,
         int defaultIdx,
         boolean doubleHalf,
-        boolean lowerFirst
+        boolean lowerFirst,
+        boolean shapeIgnored
     ) {
         int mask() {
             return bits >= 31 ? -1 : ((1 << bits) - 1);
@@ -426,7 +428,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
             BoundProp bp = switch (sp.kind()) {
                 case McntDefs.PROP_BOOL -> new BoundProp(
                     BooleanProperty.create(name), McntDefs.PROP_BOOL,
-                    bitsForCount(2, sp.bitWidth()), 0, sp.defaultVal(), false, false);
+                    bitsForCount(2, sp.bitWidth()), 0, sp.defaultVal(), false, false, sp.shapeIgnored());
                 case McntDefs.PROP_INT -> {
                     if (sp.valueCount() < 1 || sp.valueCount() > 256 || sp.minVal() < 0) {
                         yield null;
@@ -434,7 +436,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
                     int max = sp.minVal() + sp.valueCount() - 1;
                     yield new BoundProp(
                         IntegerProperty.create(name, sp.minVal(), max), McntDefs.PROP_INT,
-                        bitsForCount(sp.valueCount(), sp.bitWidth()), sp.minVal(), sp.defaultVal(), false, false);
+                        bitsForCount(sp.valueCount(), sp.bitWidth()), sp.minVal(), sp.defaultVal(), false, false, sp.shapeIgnored());
                 }
                 case McntDefs.PROP_ENUM -> {
                     List<String> vals = sp.enumValues();
@@ -455,18 +457,18 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
                         boolean lowerFirst = "lower".equals(vals.getFirst());
                         yield new BoundProp(
                             BlockStateProperties.DOUBLE_BLOCK_HALF, McntDefs.PROP_ENUM,
-                            bitsForCount(2, sp.bitWidth()), 0, sp.defaultVal(), true, lowerFirst);
+                            bitsForCount(2, sp.bitWidth()), 0, sp.defaultVal(), true, lowerFirst, sp.shapeIgnored());
                     }
                     yield new BoundProp(
                         new MarrowEnumProperty(name, vals), McntDefs.PROP_ENUM,
-                        bitsForCount(vals.size(), sp.bitWidth()), 0, sp.defaultVal(), false, false);
+                        bitsForCount(vals.size(), sp.bitWidth()), 0, sp.defaultVal(), false, false, sp.shapeIgnored());
                 }
                 case McntDefs.PROP_DIR -> new BoundProp(
                     EnumProperty.create(name, Direction.class), McntDefs.PROP_DIR,
-                    bitsForCount(6, sp.bitWidth()), 0, sp.defaultVal(), false, false);
+                    bitsForCount(6, sp.bitWidth()), 0, sp.defaultVal(), false, false, sp.shapeIgnored());
                 case McntDefs.PROP_AXIS -> new BoundProp(
                     EnumProperty.create(name, Direction.Axis.class), McntDefs.PROP_AXIS,
-                    bitsForCount(3, sp.bitWidth()), 0, sp.defaultVal(), false, false);
+                    bitsForCount(3, sp.bitWidth()), 0, sp.defaultVal(), false, false, sp.shapeIgnored());
                 default -> null;
             };
             if (bp == null) {
@@ -697,6 +699,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         BoundProp[] builtProps = buildCustomProps(stateBits, stateProps, runtime);
         this.stateBits = stateBits;
         this.customProps = builtProps;
+        this.shapeKeyMask = shapeKeyMaskFor(stateBits & ~McntDefs.STATE_WATERLOGGED, builtProps);
         super(properties);
         this.defId = defId;
         this.wireDefId = defId + 1;
@@ -726,7 +729,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
             IdentityHashMap<BlockState, VoxelShape> colMap = new IdentityHashMap<>(possible.size());
             IdentityHashMap<double[][], VoxelShape> built = new IdentityHashMap<>();
             for (BlockState st : possible) {
-                int sk = stateKeyFor(st, shapeBits, builtProps);
+                int sk = maskShapeKey(stateKeyFor(st, shapeBits, builtProps), this.shapeKeyMask);
                 int fk = facingKeyFor(st, shapeBits);
                 double[][] outBoxes = lookupChannelForState(shapes, defId, sk, fk, Msh2ShapeReader.OUTLINE);
                 VoxelShape out = outBoxes != null
@@ -1020,9 +1023,44 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         return stateKeyFor(state, stateBits, EMPTY_PROPS);
     }
 
-    /** Computes the {@code MSH2} {@code state_key} including any linked {@code MBSP} properties. */
+    /** Computes the full unmasked {@code state_key} including all linked {@code MBSP} properties. */
     public int stateKeyFor(BlockState state) {
         return stateKeyFor(state, this.stateBits, this.customProps);
+    }
+
+    /** Computes the {@code MSH2} lookup {@code state_key} with {@code MBSP_LINK_SHAPE_IGNORED} properties masked to {@code 0}. */
+    public int shapeStateKeyFor(BlockState state) {
+        return maskShapeKey(stateKeyFor(state, this.stateBits, this.customProps), this.shapeKeyMask);
+    }
+
+    private static int maskShapeKey(int key, int mask) {
+        return key == Msh2ShapeReader.STATE_DEFAULT ? key : (key & mask);
+    }
+
+    private static int shapeKeyMaskFor(int stateBits, BoundProp[] customProps) {
+        int shift = 0;
+        if ((stateBits & (McntDefs.STATE_FACING_6 | McntDefs.STATE_FACING)) != 0) shift += 3;
+        if ((stateBits & McntDefs.STATE_AXIS) != 0) shift += 2;
+        if ((stateBits & McntDefs.STATE_OPEN) != 0) shift += 1;
+        if ((stateBits & McntDefs.STATE_LIT) != 0) shift += 1;
+        if ((stateBits & McntDefs.STATE_POWERED) != 0) shift += 1;
+        if ((stateBits & McntDefs.STATE_ACTIVE) != 0) shift += 1;
+        if ((stateBits & McntDefs.STATE_TIER) != 0) shift += 2;
+        if ((stateBits & McntDefs.STATE_DOUBLE_HALF) != 0) shift += 1;
+        int mask = shift == 0 ? 0 : ((1 << shift) - 1);
+        if (customProps != null) {
+            for (BoundProp bp : customProps) {
+                int bits = bp.bits();
+                if (shift + bits > 15) {
+                    break;
+                }
+                if (!bp.shapeIgnored()) {
+                    mask |= bp.mask() << shift;
+                }
+                shift += bits;
+            }
+        }
+        return mask;
     }
 
     private static int stateKeyFor(BlockState state, int stateBits, BoundProp[] customProps) {

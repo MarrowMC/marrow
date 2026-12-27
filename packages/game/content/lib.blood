@@ -57,6 +57,11 @@ pub const BLOCK_STATE_PROP_HEADER_BYTES: u64 = 16u64
 /// Fixed byte stride of one sparse `MBSP` block-linkage record (`8` bytes: `block_idx`, `prop_start`, `prop_count`, `reserved`).
 pub const STRIDE_BLOCK_STATE_PROP: u32 = 8u32
 
+/// High bit (`1 << 31`) on an `MBSP` index-pool `u32` entry marking a linked `TBL_STATE_PROP`
+/// as ignored (masked to `0`) during `MSH2` `state_key` shape lookup (`set_block_shape_props`).
+pub const MBSP_LINK_SHAPE_IGNORED: u32 = 0x8000_0000u32
+/// Bitmask extracting the `TBL_STATE_PROP` index from an `MBSP` index-pool `u32` entry.
+pub const MBSP_LINK_INDEX_MASK: u32 = 0x7FFF_FFFFu32
 /// Most block-to-state-property links one `MBSP` table can hold, because `prop_start` is a `u16`.
 pub const BLOCK_STATE_PROP_MAX_LINKS: u64 = 65535u64
 
@@ -811,6 +816,11 @@ pub enum ContentError {
     MalformedPacket
     /// The combined `MBSP` block-to-state-property index pool exceeded `65,535` entries.
     PropPoolOverflow
+    /// The `MSH2` multi-box shape table exceeded `DATA_MCNT_MAX_MSH2_ENTRIES` (`16,384`) entries.
+    ShapeTableOverflow {
+        /// Actual deduplicated `MSH2` index entry count produced by the builder.
+        count: u32,
+    }
     /// A trailing `MBLB` block-base entry used an unknown kind, flag, or parameter, an invalid/missing/self target, an out-of-range falling dust color, or incompatible custom block-state properties.
     InvalidBlockBase
     /// Two records in the same core `MCNT` table shared the same `id_hash` (duplicate `ns:path`).
