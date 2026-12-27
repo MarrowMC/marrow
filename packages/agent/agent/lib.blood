@@ -395,6 +395,12 @@ priv enum PendingReadyAct {
         deadline_ns: u64,
         fail_code: u8,
     },
+    DriverPlayer {
+        client_id: i32,
+        seq: u64,
+        deadline_ns: u64,
+        fail_code: u8,
+    },
 }
 
 /// Asynchronous `POST /wait` request parked without blocking the render loop.
@@ -481,6 +487,10 @@ pub struct AgentServer {
     pub pending_asset_reloads: Vec<PendingAssetReload>
     /// Next monotonic sequence number for `PendingAssetReload`.
     pub next_asset_reload_seq: u32
+    /// Queued `player_join`/`player_leave` requests awaiting host claim via `QUERY_AGENT_DRIVER_PLAYER`.
+    pub pending_driver_players: Vec<PendingDriverPlayerReq>
+    /// Next monotonic sequence number for `PendingDriverPlayerReq`.
+    priv next_driver_player_seq: u64
     /// Immutable host-reported `-Dmarrow.dev=true` flag gating mutating `/mod/*` and `/pack/*` routes.
     pub dev_mode: bool
     /// Immutable host-reported `-Dmarrow.dev.auto_confirm=true` flag skipping per-session agent consent.
@@ -1702,6 +1712,8 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         host_asset_reload_mode: ASSET_RELOAD_MODE_CLIENT,
         pending_asset_reloads: Vec.new<PendingAssetReload>(),
         next_asset_reload_seq: 1u32,
+        pending_driver_players: Vec.new<PendingDriverPlayerReq>(),
+        next_driver_player_seq: 1u64,
         dev_mode: false,
         dev_auto_confirm: false,
         local_singleplayer: false,
@@ -1792,6 +1804,7 @@ priv fn reset_server_stopped(mut srv: AgentServer) needs { std.sys.Fs } {
     srv.pending_ready_acts.clear()
     srv.pending_wait_cmds.clear()
     srv.pending_asset_reloads.clear()
+    srv.pending_driver_players.clear()
     srv.pending_local_msgs.clear()
     reset_mod_ext_on_stop(mut srv)
     reset_dev_ext_on_stop(mut srv)
@@ -2452,9 +2465,19 @@ priv fn clear_server_readiness(mut srv: AgentServer) {
                     fail_code: CMD_WAIT_FAIL_SERVER_STOPPED,
                 }
             }
+        } else if srv.pending_ready_acts[i] is .DriverPlayer { client_id, seq, deadline_ns, fail_code } {
+            if fail_code == CMD_WAIT_FAIL_NONE {
+                srv.pending_ready_acts[i] = .DriverPlayer {
+                    client_id: client_id,
+                    seq: seq,
+                    deadline_ns: deadline_ns,
+                    fail_code: CMD_WAIT_FAIL_SERVER_STOPPED,
+                }
+            }
         }
         i += 1u64
     }
+    srv.pending_driver_players.clear()
 }
 
 priv fn update_client_readiness(mut srv: AgentServer, raw: [u8]) {
@@ -2959,6 +2982,324 @@ pub fn complete_cmd_result(mut srv: AgentServer, result_json: str) -> bool needs
         .Ok { value: .None } => true,
         .Err { .. } => false,
     }
+}
+
+/// Operation code for `POST /act` `{"type":"player_join","name":"..."}` in `QUERY_AGENT_DRIVER_PLAYER`.
+pub const DRIVER_PLAYER_OP_JOIN: u8 = 1u8
+/// Operation code for `POST /act` `{"type":"player_leave","name":"..."}` in `QUERY_AGENT_DRIVER_PLAYER`.
+pub const DRIVER_PLAYER_OP_LEAVE: u8 = 2u8
+/// Maximum ASCII byte length of a Minecraft username accepted by `player_join` / `player_leave`.
+pub const MAX_DRIVER_PLAYER_NAME_BYTES: u64 = 16u64
+/// Fixed header byte length of one `QUERY_AGENT_DRIVER_PLAYER` wire payload (`seq: u64, op: u8, name_len: u8`).
+pub const DRIVER_PLAYER_WIRE_HEADER_BYTES: u64 = 10u64
+/// Default timeout in nanoseconds for a parked `player_join` / `player_leave` request (15 seconds).
+pub const DRIVER_PLAYER_TIMEOUT_NS: u64 = 15_000_000_000u64
+
+/// One queued `POST /act` (`player_join` or `player_leave`) request awaiting host claim via `QUERY_AGENT_DRIVER_PLAYER`.
+pub struct PendingDriverPlayerReq {
+    /// Monotonic non-zero sequence number correlating the host's `agent.driver_player_result` reply.
+    pub seq: u64
+    /// `DRIVER_PLAYER_OP_JOIN` (`1`) or `DRIVER_PLAYER_OP_LEAVE` (`2`).
+    pub op: u8
+    /// Validated `1..=16` ASCII `[A-Za-z0-9_]` Minecraft username.
+    pub name: str
+}
+
+/// Returns `true` when `name` is a valid Minecraft username (`1..=16` ASCII `[A-Za-z0-9_]`).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_driver_player_name(name: str) -> bool {
+    let raw: [u8] = name
+    if raw.len() == 0u64 || raw.len() > MAX_DRIVER_PLAYER_NAME_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        let ok: bool = (b >= 'a' && b <= 'z')
+            || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9')
+            || b == '_'
+        if !ok {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    let ra: [u8] = a
+    let rb: [u8] = b
+    if ra.len() != rb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < ra.len() {
+        let ca: u8 = if ra[i] >= 'A' && ra[i] <= 'Z' { ra[i] + 32u8 } else { ra[i] }
+        let cb: u8 = if rb[i] >= 'A' && rb[i] <= 'Z' { rb[i] + 32u8 } else { rb[i] }
+        if ca != cb {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns the wire byte length of the next queued `player_join`/`player_leave` request, or `0` when empty.
+@budget(max_heap_allocs: 0)
+pub fn next_driver_player_byte_len(srv: AgentServer) -> u64 {
+    if srv.pending_driver_players.is_empty() {
+        return 0u64
+    }
+    DRIVER_PLAYER_WIRE_HEADER_BYTES + srv.pending_driver_players[0u64].name.len()
+}
+
+/// Claims and encodes the next queued `player_join`/`player_leave` request into `dst`
+/// (`seq: u64 LE, op: u8, name_len: u8, name: ASCII[name_len]`).
+/// Returns `0` without removing the entry when empty or when `dst` is too small.
+pub fn take_next_driver_player_bytes(mut srv: AgentServer, mut dst: [u8]) -> u64 {
+    if srv.pending_driver_players.is_empty() {
+        return 0u64
+    }
+    let need: u64 = DRIVER_PLAYER_WIRE_HEADER_BYTES + srv.pending_driver_players[0u64].name.len()
+    if dst.len() < need {
+        return 0u64
+    }
+    let req: PendingDriverPlayerReq = try {
+        srv.pending_driver_players.remove(0u64)?
+    } catch {
+        _ => return 0u64,
+    }
+    let nraw: [u8] = req.name
+    wire.put_u64_le(mut dst, 0u64, req.seq)
+    dst[8u64] = req.op
+    dst[9u64] = nraw.len().to_u8()
+    let i: u64 = 0u64
+    while i < nraw.len() {
+        dst[DRIVER_PLAYER_WIRE_HEADER_BYTES + i] = nraw[i]
+        i += 1u64
+    }
+    need
+}
+
+priv fn handle_driver_player_action(
+    mut srv: AgentServer,
+    op: u8,
+    c: std.json.Cursor,
+    client_id: i32,
+    now_ns: u64,
+) -> Option<std.bytes.Bytes> fails { std.json.Bad } {
+    let name: str = c.field("name")?.as_str()?
+    if !is_valid_driver_player_name(name) {
+        return .Some(build_json_response(400u16, "{\"ok\":false,\"error\":\"invalid_name\",\"message\":\"player name must be 1..16 ASCII characters matching [A-Za-z0-9_]\"}"))
+    }
+    if srv.remote_session {
+        return .Some(build_json_response(409u16, "{\"ok\":false,\"error\":\"remote_session\",\"message\":\"stand-in players are unavailable on a remote server session\"}"))
+    }
+    if srv.server_state_json.len() == 0u64 {
+        return .Some(build_json_response(409u16, "{\"ok\":false,\"error\":\"no_server\",\"message\":\"no active server world\"}"))
+    }
+    if srv.pending_ready_acts.len() >= MAX_WAITS || srv.pending_driver_players.len() >= MAX_WAITS {
+        return .Some(build_json_response(503u16, "{\"ok\":false,\"error\":\"queue_full\"}"))
+    }
+    let seq: u64 = if srv.next_driver_player_seq == 0u64 { 1u64 } else { srv.next_driver_player_seq }
+    srv.next_driver_player_seq = if seq == 0xFFFF_FFFF_FFFF_FFFFu64 { 1u64 } else { seq + 1u64 }
+    let deadline_ns: u64 = if now_ns > 0xFFFF_FFFF_FFFF_FFFFu64 - DRIVER_PLAYER_TIMEOUT_NS {
+        0xFFFF_FFFF_FFFF_FFFFu64
+    } else {
+        now_ns + DRIVER_PLAYER_TIMEOUT_NS
+    }
+    srv.pending_driver_players.push(PendingDriverPlayerReq {
+        seq: seq,
+        op: op,
+        name: name.clone(),
+    })
+    srv.pending_ready_acts.push(.DriverPlayer {
+        client_id: client_id,
+        seq: seq,
+        deadline_ns: deadline_ns,
+        fail_code: CMD_WAIT_FAIL_NONE,
+    })
+    .None
+}
+
+/// Parses a host-reported `agent.driver_player_result` JSON object, removes the matching parked
+/// `player_join`/`player_leave` request, and returns the framed HTTP/1.1 JSON response.
+/// Returns `.Ok(.None)` if `seq` already timed out or is unknown, or `.Err(())` on malformed JSON.
+pub fn resolve_driver_player_result(
+    mut srv: AgentServer,
+    result_json: str,
+) -> Result<Option<(i32, std.bytes.Bytes)>, ()> {
+    let raw: [u8] = result_json
+    if !json_object_is_complete(raw) {
+        return .Err(())
+    }
+    let c: std.json.Cursor = std.json.Cursor.new(raw)
+    let seq: u64 = try { c.field("seq")?.as_u64()? } catch { std.json.Bad { .. } => return .Err(()) }
+    if seq == 0u64 {
+        return .Err(())
+    }
+    let ok: bool = try { c.field("ok")?.as_bool()? } catch { std.json.Bad { .. } => return .Err(()) }
+    let status_u64: u64 = try { c.field("status")?.as_u64()? } catch { std.json.Bad { .. } => return .Err(()) }
+    if status_u64 < 200u64 || status_u64 > 599u64 {
+        return .Err(())
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if ok {
+        let name: str = try { c.field("name")?.as_str()? } catch { std.json.Bad { .. } => return .Err(()) }
+        let uuid: str = try { c.field("uuid")?.as_str()? } catch { std.json.Bad { .. } => return .Err(()) }
+        out.push_str("{\"ok\":true,\"name\":")
+        push_json_str(mut out, name, MAX_DRIVER_PLAYER_NAME_BYTES)
+        out.push_str(",\"uuid\":")
+        push_json_str(mut out, uuid, 64u64)
+        out.push_byte('}')
+    } else {
+        let err_code: str = try { c.field("error")?.as_str()? } catch { std.json.Bad { .. } => return .Err(()) }
+        let msg: str = try { c.str_or("message", "")? } catch { std.json.Bad { .. } => return .Err(()) }
+        out.push_str("{\"ok\":false,\"error\":")
+        push_json_str(mut out, err_code, 64u64)
+        if msg.len() > 0u64 {
+            out.push_str(",\"message\":")
+            push_json_str(mut out, msg, MAX_LOG_STR_BYTES)
+        }
+        out.push_byte('}')
+    }
+    let i: u64 = 0u64
+    while i < srv.pending_ready_acts.len() {
+        if srv.pending_ready_acts[i] is .DriverPlayer { client_id, seq: wseq, .. } {
+            if wseq == seq {
+                try { let _ = srv.pending_ready_acts.remove(i)? } catch { _ => () }
+                return .Ok(.Some((client_id, build_json_response(status_u64.to_u16(), finish_utf8(out)))))
+            }
+        }
+        i += 1u64
+    }
+    .Ok(.None)
+}
+
+/// Applies a host-reported `agent.driver_player_result` JSON payload and sends the HTTP response
+/// to the parked IPC client when still waiting. Returns `false` only on malformed JSON.
+pub fn complete_driver_player_result(mut srv: AgentServer, result_json: str) -> bool needs { sys.SysC } {
+    match resolve_driver_player_result(mut srv, result_json) {
+        .Ok { value: .Some((cid, resp)) } => {
+            let _sent: i32 = sys.SysC.msys_ipc_send_resp(cid, resp.view_of())
+            true
+        },
+        .Ok { value: .None } => true,
+        .Err { .. } => false,
+    }
+}
+
+priv fn extract_query_param_raw(query: [u8], key: str) -> Option<str> {
+    if query.len() == 0u64 {
+        return .None
+    }
+    let kb: [u8] = key
+    let n: u64 = query.len()
+    let i: u64 = 0u64
+    while i < n {
+        let amp: u64 = i
+        while amp < n && query[amp] != '&' {
+            amp += 1u64
+        }
+        let seg: [u8] = query[i..amp]
+        let eq: u64 = 0u64
+        while eq < seg.len() && seg[eq] != '=' {
+            eq += 1u64
+        }
+        if eq == kb.len() && std.bytes.eq(seg[0u64..eq], kb) {
+            if eq < seg.len() {
+                let val: [u8] = seg[(eq + 1u64)..seg.len()]
+                if !std.bytes.is_valid_utf8(val) {
+                    return .Some("")
+                }
+                return .Some(copy_slice_to_str(val))
+            }
+            return .Some("")
+        }
+        i = amp + 1u64
+    }
+    .None
+}
+
+priv fn player_obj_matches_name(pc: std.json.Cursor, want: str) -> bool {
+    let k: std.json.Kind = try { pc.kind()? } catch { std.json.Bad { .. } => return false }
+    if k != .Object {
+        return false
+    }
+    let n: str = try { pc.field("name")?.as_str()? } catch { std.json.Bad { .. } => return false }
+    ascii_eq_ignore_case(n, want)
+}
+
+/// Rewrites a `server_state_json` object so its `"player"` field holds the named online player
+/// (matched case-insensitively against `"players"` and `"player"`). Returns `.None` when offline.
+priv fn rewrite_server_state_for_player(server_json: str, want_name: str) -> Option<str> {
+    if server_json.len() == 0u64 {
+        return .None
+    }
+    let raw: [u8] = server_json
+    let c: std.json.Cursor = std.json.Cursor.new(raw)
+    let matched_raw: Option<str> = .None
+    let pls_opt: Option<std.json.Cursor> = try { c.opt_field("players")? } catch { std.json.Bad { .. } => .None }
+    if pls_opt is .Some(pls) {
+        let pk: std.json.Kind = try { pls.kind()? } catch { std.json.Bad { .. } => .Null }
+        if pk == .Array {
+            let it: std.json.Cursor = pls
+            while true {
+                let eo: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => break }
+                let .Some(el) = eo else { break }
+                if player_obj_matches_name(el, want_name) {
+                    let er: [u8] = try { el.raw()? } catch { std.json.Bad { .. } => return .None }
+                    matched_raw = .Some(copy_slice_to_str(er))
+                    break
+                }
+            }
+        }
+    }
+    if matched_raw is .None {
+        let po: Option<std.json.Cursor> = try { c.opt_field("player")? } catch { std.json.Bad { .. } => .None }
+        if po is .Some(pc) {
+            if player_obj_matches_name(pc, want_name) {
+                return .Some(server_json.clone())
+            }
+        }
+    }
+    let .Some(target_player_json) = matched_raw else {
+        return .None
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('{')
+    let it: std.json.Cursor = std.json.Cursor.new(raw)
+    let first: bool = true
+    let saw_player: bool = false
+    while true {
+        let fo: Option<std.json.Field> = try { it.next_field()? } catch { std.json.Bad { .. } => return .None }
+        let .Some(f) = fo else { break }
+        if !first {
+            out.push_byte(',')
+        }
+        first = false
+        let fk: str = try { f.key_str()? } catch { std.json.Bad { .. } => return .None }
+        push_json_str(mut out, fk, fk.len())
+        out.push_byte(':')
+        if fk == "player" {
+            out.push_str(target_player_json)
+            saw_player = true
+        } else {
+            let vr: [u8] = try { f.value.raw()? } catch { std.json.Bad { .. } => return .None }
+            out.push_str(copy_slice_to_str(vr))
+        }
+    }
+    if !saw_player {
+        if !first {
+            out.push_byte(',')
+        }
+        out.push_str("\"player\":")
+        out.push_str(target_player_json)
+    }
+    out.push_byte('}')
+    .Some(finish_utf8(out))
 }
 
 /// Sets optional world-probe snapshot fields (`blocks`, `inventories`, `conduits`,
@@ -4436,6 +4777,16 @@ priv fn encode_state_json(
     gpu_ctx: gpu.GpuPipeline,
     include_dropped: bool,
 ) -> str {
+    encode_state_json_with_server(srv, frame, gpu_ctx, include_dropped, srv.server_state_json)
+}
+
+priv fn encode_state_json_with_server(
+    srv: AgentServer,
+    frame: wire.HostFrame,
+    gpu_ctx: gpu.GpuPipeline,
+    include_dropped: bool,
+    server_json: str,
+) -> str {
     let mc_code: u32 = wire.get_u32_le(frame.bytes, wire.HF_MC_VERSION_ID)
     let frame_idx: u64 = wire.get_u64_le(frame.bytes, wire.HF_FRAME_INDEX)
     let dt: f32 = wire.get_f32_le(frame.bytes, wire.HF_DT_SEC)
@@ -4570,9 +4921,9 @@ priv fn encode_state_json(
         out.push_str(",\"client\":")
         out.push_str(srv.client_state_json)
     }
-    if srv.server_state_json.len() > 0u64 {
+    if server_json.len() > 0u64 {
         out.push_str(",\"server\":")
-        out.push_str(srv.server_state_json)
+        out.push_str(server_json)
     }
     if srv.world_probe_body.len() > 0u64 {
         out.push_byte(',')
@@ -4995,6 +5346,7 @@ priv fn state_field_equals(srv: AgentServer, frame: wire.HostFrame, field: str, 
 priv fn is_server_idle(srv: AgentServer, ui_ctx: ui.UiContext) -> bool {
     srv.pending_reloads.is_empty()
         && srv.pending_asset_reloads.is_empty()
+        && srv.pending_driver_players.is_empty()
         && !has_pending_pack_loads(srv)
         && !has_pending_ext_reads(srv)
         && srv.pending_toggles.is_empty()
@@ -5120,6 +5472,15 @@ priv fn drain_next_ready_act(
             .Cmd { client_id, seq: _, deadline_ns, fail_code } => {
                 if fail_code != CMD_WAIT_FAIL_NONE {
                     .Some((client_id, build_cmd_wait_fail_response(fail_code)))
+                } else if now_ns >= deadline_ns {
+                    .Some((client_id, build_json_response(408u16, "{\"ok\":false,\"error\":\"timeout\"}")))
+                } else {
+                    .None
+                }
+            },
+            .DriverPlayer { client_id, seq: _, deadline_ns, fail_code } => {
+                if fail_code != CMD_WAIT_FAIL_NONE {
+                    .Some((client_id, build_json_response(409u16, "{\"ok\":false,\"error\":\"server_stopped\",\"message\":\"server stopped before replying\"}")))
                 } else if now_ns >= deadline_ns {
                     .Some((client_id, build_json_response(408u16, "{\"ok\":false,\"error\":\"timeout\"}")))
                 } else {
@@ -5792,6 +6153,19 @@ priv fn dispatch_http_core(
 
     if eq_str_bytes("/state", path) {
         if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        if extract_query_param_raw(query, "player") is .Some(want_player) {
+            if !is_valid_driver_player_name(want_player) {
+                return .Reply(build_json_response(400u16, "{\"error\":\"invalid_name\",\"message\":\"player name must be 1..16 ASCII characters matching [A-Za-z0-9_]\"}"))
+            }
+            let .Some(rewritten) = rewrite_server_state_for_player(srv.server_state_json, want_player) else {
+                let nf: std.bytes.Bytes = std.bytes.Bytes.new()
+                nf.push_str("{\"error\":\"player_not_found\",\"player\":")
+                push_json_str(mut nf, want_player, MAX_DRIVER_PLAYER_NAME_BYTES)
+                nf.push_byte('}')
+                return .Reply(build_json_response(404u16, finish_utf8(nf)))
+            }
+            return .Reply(build_json_response(200u16, encode_state_json_with_server(srv, frame, gpu_ctx, include_dropped, rewritten)))
+        }
         return .Reply(build_json_response(200u16, encode_state_json(srv, frame, gpu_ctx, include_dropped)))
     }
     if eq_str_bytes("/tree", path) {

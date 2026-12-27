@@ -91,6 +91,16 @@ marrow record --scenario script.json --out clip.webm
 
 For CI and headless recording workflows, validate specs with `marrow e2e --validate`, run property suites with `marrow prop`, record headless clips with `marrow record`, check golden PNGs with `marrow snapshot`, and verify parity crops with `marrow parity`. Mark prerequisite scenario steps or assertions with `"required": true`, or pass `--fail-fast` to `marrow e2e` or `marrow mc-driver`, to skip remaining steps (except the first authenticated `POST /act` `{"type":"quit"}` step) and report `skipped` and `aborted_at` in JSON output.
 
+## Second players in scenarios {#stand-in-players}
+
+`marrow mc-driver` and `marrow e2e` scenarios can add up to 8 server-side stand-in players without starting a second game client. These actions are driver-only (gated by the same loopback and bearer-token checks as `POST /act`) and are never exposed to mods.
+
+- **`player_join`:** `{ "type": "player_join", "name": "Bob" }` (or `POST /act` with the same body) places a real `ServerPlayer` with a deterministic offline UUID and a drop-all connection through `PlayerList.placeNewPlayer`. Join hooks (`.PlayerJoin`), `@a`, commands (`execute as Bob`, `tp Bob`, `item replace entity Bob`), menus, damage, death, riding, and playerdata saving run normally. Names must be `1..16` ASCII `[A-Za-z0-9_]` and cannot collide with an online player or the local singleplayer owner.
+- **`player_leave`:** `{ "type": "player_leave", "name": "Bob" }` removes a driver-spawned stand-in on the normal disconnect path so `.PlayerLeave` and the playerdata save run once. It refuses to remove a real player (HTTP `403`, `not_driver_player`). Any remaining stand-in players spawned by a scenario are removed automatically when the scenario ends (and before `quit` or on server stop).
+- **Inspecting a named player:** `GET /state` includes `server.players` (up to 16 online players, with `name`, `uuid`, `driver_player`, and `alive` on each player object) while keeping `server.player` on the primary non-driver player. `GET /state?player=Bob` returns the same `/state` shape with `server.player` set to `Bob` (or HTTP `404` `player_not_found` when offline). Scenario `state` steps and the `state_eq`, `state_near`, `wait_state`, `player_near`, `inventory_check`, `meta_id_preserved`, and `item_total_eq` assertions accept an optional `"player": "Bob"` field and default to the local player when omitted.
+
+Stand-in players are server-side only, so they do not render a second client screen.
+
 ## Connect an MCP client {#mcp}
 
 Run `marrow mcp` over stdio JSON-RPC 2.0 so coding agents can inspect the semantic UI tree, click widgets, step frames, read logs (`mc_logs` accepts optional `since`, `mod`, and `all`, defaulting to `all: false` to hide `runtime` `slow_frame` entries), and capture screenshots without scraping pixels.

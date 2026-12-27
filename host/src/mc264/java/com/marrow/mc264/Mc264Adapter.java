@@ -12556,6 +12556,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.serverStopping = false;
         ad.serverSavedDuringStop = false;
         ad.serverStopped = false;
+        Mc264DriverPlayers.reset();
         Mc264ServerState.reset();
         ad.transientAliases.clear(true);
         ad.transientAliasFullWarned = false;
@@ -15623,8 +15624,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             ad.syncServerWorldProbes();
             if (ad.runtime.isAgentEnabled()) {
+                Mc264DriverPlayers.onServerTick(srv, ad.runtime);
                 ad.runtime.flushPendingAgentCmdResults();
                 Mc264ServerState.publish(srv, ad.runtime, ad::lookupItemStackMeta);
+                ad.runtime.flushPendingAgentDriverPlayerResults();
             }
         }
     }
@@ -15737,6 +15740,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         boolean flushSave = !alreadyStopped && !alreadySaved && (wasLoaded || ad.runtime.worldDir() != null);
         Path targetDir = (!alreadyStopped && srv != null) ? srv.getWorldPath(LevelResource.ROOT) : null;
         try {
+            if (!alreadyStopped && srv != null) {
+                Mc264DriverPlayers.removeAll(srv);
+            } else {
+                Mc264DriverPlayers.reset();
+            }
             Mc264ServerState.reset();
             if (ad.runtime.isAgentEnabled() && ad.runtime.isInitialized()) {
                 ad.runtime.publishServerStateJson("");
@@ -18598,6 +18606,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264DetachedContainers.onPlayerLeave(player);
             ad.playerOps.onPlayerLeave(player);
             ad.runtime.commandSuggestions().clearPlayer(player.getId());
+            Mc264DriverPlayers.onPlayerLeave(player);
             if (ad.runtime.isAgentEnabled()) {
                 Mc264ServerState.onPlayerLeaving(
                     ad.server != null ? ad.server : player.level().getServer(), player);

@@ -582,6 +582,8 @@ priv fn mp_valid_act_verbs() -> Vec<str> {
     v.push("load_chunk")
     v.push("unload_chunk")
     v.push("save_world")
+    v.push("player_join")
+    v.push("player_leave")
     v.push("reload_world")
     v.push("set_time")
     v.push("set_weather")

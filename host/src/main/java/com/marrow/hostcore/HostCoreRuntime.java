@@ -1948,6 +1948,19 @@ public final class HostCoreRuntime {
     public static final long QUERY_AGENT_DIG_TARGET = 34L;
     /** Exact byte length of one {@link #QUERY_AGENT_DIG_TARGET} payload ({@code job_id: u32, x: i32, y: i32, z: i32}). */
     public static final int AGENT_DIG_TARGET_BYTES = 16;
+    /** Additive {@code marrow_query} opcode claiming the next parked {@code player_join}/{@code player_leave} request ({@code runtime.QUERY_AGENT_DRIVER_PLAYER}). */
+    public static final long QUERY_AGENT_DRIVER_PLAYER = 35L;
+    /** Maximum byte length of one {@link #QUERY_AGENT_DRIVER_PLAYER} payload ({@code seq: u64, op: u8, name_len: u8, name[1..16]}). */
+    public static final int MAX_AGENT_DRIVER_PLAYER_BYTES = 26;
+    /** {@link #QUERY_AGENT_DRIVER_PLAYER} operation code for {@code player_join}. */
+    public static final int DRIVER_PLAYER_OP_JOIN = 1;
+    /** {@link #QUERY_AGENT_DRIVER_PLAYER} operation code for {@code player_leave}. */
+    public static final int DRIVER_PLAYER_OP_LEAVE = 2;
+    /** Maximum queued undelivered {@link #CFG_AGENT_DRIVER_PLAYER_RESULT} replies. */
+    static final int AGENT_DRIVER_PLAYER_MAX_PENDING_RESULTS = 32;
+
+    /** Decoded {@code player_join} or {@code player_leave} request claimed from {@link #QUERY_AGENT_DRIVER_PLAYER}. */
+    public record DriverPlayerRequest(long seq, int op, String name) {}
 
     /** Host-only control-key prefix dispatched via {@code marrow_set_config}. */
     public static final String CTL_PREFIX = "marrow.ctl.";
@@ -2288,6 +2301,8 @@ public final class HostCoreRuntime {
     public static final String CFG_AGENT_DIG_STATE = "agent.dig_state";
     /** Config key delivering one completed waiting driver command JSON result to the native agent. */
     public static final String CFG_AGENT_CMD_RESULT = "agent.cmd_result";
+    /** Config key delivering one completed driver stand-in player JSON result to the native agent. */
+    public static final String CFG_AGENT_DRIVER_PLAYER_RESULT = "agent.driver_player_result";
     private static final class QueuedAgentCmdResult {
         final String json;
         int attempts;
@@ -2298,6 +2313,8 @@ public final class HostCoreRuntime {
     }
     private final Object agentCmdResultLock = new Object();
     private final ArrayDeque<QueuedAgentCmdResult> pendingAgentCmdResults = new ArrayDeque<>();
+    private final Object agentDriverPlayerResultLock = new Object();
+    private final ArrayDeque<QueuedAgentCmdResult> pendingAgentDriverPlayerResults = new ArrayDeque<>();
     private volatile String lastPublishedWorldProbeJson;
     private volatile String lastPublishedClientStateJson;
     private volatile String lastPublishedServerStateJson;
@@ -8233,6 +8250,9 @@ public final class HostCoreRuntime {
         }
         synchronized (agentCmdResultLock) {
             pendingAgentCmdResults.clear();
+        }
+        synchronized (agentDriverPlayerResultLock) {
+            pendingAgentDriverPlayerResults.clear();
         }
         commandSuggestions.clearAll();
         clientResourceReloader = null;
@@ -15374,6 +15394,116 @@ public final class HostCoreRuntime {
             synchronized (agentCmdResultLock) {
                 if (!shutdownDone && pendingAgentCmdResults.size() < CommandResults.AGENT_CMD_MAX_PENDING_RESULTS) {
                     pendingAgentCmdResults.addFirst(head);
+                }
+            }
+            return;
+        }
+    }
+
+    /** Returns {@code true} when {@code name} is {@code 1..=16} ASCII {@code [A-Za-z0-9_]}. */
+    public static boolean isValidDriverPlayerName(String name) {
+        if (name == null || name.isEmpty() || name.length() > 16) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9')
+                || c == '_';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Decodes a packed {@link #QUERY_AGENT_DRIVER_PLAYER} payload
+     * ({@code seq: u64 LE, op: u8, name_len: u8, name: ASCII[name_len]}), or returns {@code null}
+     * on malformed or invalid input.
+     */
+    public static DriverPlayerRequest decodeAgentDriverPlayer(byte[] raw) {
+        if (raw == null || raw.length < 11 || raw.length > MAX_AGENT_DRIVER_PLAYER_BYTES) {
+            return null;
+        }
+        long seq = 0L;
+        for (int i = 0; i < 8; i++) {
+            seq |= (raw[i] & 0xFFL) << (i * 8);
+        }
+        int op = raw[8] & 0xFF;
+        int nameLen = raw[9] & 0xFF;
+        if (seq == 0L || (op != DRIVER_PLAYER_OP_JOIN && op != DRIVER_PLAYER_OP_LEAVE)) {
+            return null;
+        }
+        if (nameLen < 1 || nameLen > 16 || raw.length != 10 + nameLen) {
+            return null;
+        }
+        String name = new String(raw, 10, nameLen, StandardCharsets.US_ASCII);
+        if (!isValidDriverPlayerName(name)) {
+            return null;
+        }
+        return new DriverPlayerRequest(seq, op, name);
+    }
+
+    /**
+     * Claims the next parked {@link #QUERY_AGENT_DRIVER_PLAYER} ({@code 35}) request, or returns
+     * {@code null} when the agent is disabled, empty, or unavailable.
+     */
+    public DriverPlayerRequest pollAgentDriverPlayer() {
+        if (!agentEnabled) {
+            return null;
+        }
+        byte[] raw = pollBoundedClaimQuery(QUERY_AGENT_DRIVER_PLAYER, MAX_AGENT_DRIVER_PLAYER_BYTES);
+        if (raw == null) {
+            return null;
+        }
+        return decodeAgentDriverPlayer(raw);
+    }
+
+    /**
+     * Enqueues a completed driver stand-in player JSON reply for delivery via
+     * {@link #flushPendingAgentDriverPlayerResults()} (callers publish updated server state first).
+     */
+    public void enqueueAgentDriverPlayerResult(String json) {
+        if (!agentEnabled || shutdownDone || json == null || json.isEmpty()) {
+            return;
+        }
+        synchronized (agentDriverPlayerResultLock) {
+            if (shutdownDone) {
+                return;
+            }
+            if (pendingAgentDriverPlayerResults.size() >= AGENT_DRIVER_PLAYER_MAX_PENDING_RESULTS) {
+                pendingAgentDriverPlayerResults.removeFirst();
+            }
+            pendingAgentDriverPlayerResults.addLast(new QueuedAgentCmdResult(json));
+        }
+    }
+
+    /**
+     * Flushes queued driver stand-in player replies via {@value #CFG_AGENT_DRIVER_PLAYER_RESULT},
+     * retrying transient failures up to 20 times before dropping.
+     */
+    public void flushPendingAgentDriverPlayerResults() {
+        while (!shutdownDone && backend.isBound()) {
+            QueuedAgentCmdResult head;
+            synchronized (agentDriverPlayerResultLock) {
+                head = pendingAgentDriverPlayerResults.pollFirst();
+            }
+            if (head == null) {
+                return;
+            }
+            int rc = setConfig(CFG_AGENT_DRIVER_PLAYER_RESULT, head.json);
+            if (rc == 0) {
+                continue;
+            }
+            if (++head.attempts >= 20) {
+                diagRing.warn("AGENT_DRIVER_PLAYER_REPLY_DROP", "Dropped driver player reply after rc=" + rc);
+                continue;
+            }
+            synchronized (agentDriverPlayerResultLock) {
+                if (!shutdownDone && pendingAgentDriverPlayerResults.size() < AGENT_DRIVER_PLAYER_MAX_PENDING_RESULTS) {
+                    pendingAgentDriverPlayerResults.addFirst(head);
                 }
             }
             return;

@@ -267,6 +267,8 @@ pub struct E2eStep {
     pub spec_json: str
     /// When true, a failure skips remaining steps (except a shutdown `quit` step) and assertions.
     pub required: bool
+    /// Optional online player name for `state` and player-scoped assertions (empty selects the local player).
+    pub player: str
 }
 
 /// One validated E2E scenario document.
@@ -430,6 +432,7 @@ priv struct E2eRunState {
     pub registered_probes: Vec<(i32, i32, i32, i32)>
     pub child_pid: u64
     pub child_died: bool
+    pub spawned_players: Vec<str>
 }
 
 // ---------------------------------------------------------------------------
@@ -523,6 +526,7 @@ priv fn e2e_make_step(kind: E2eStepKind, is_assertion: bool, label: str) -> E2eS
         expect_status: 0u32,
         spec_json: "",
         required: false,
+        player: "",
     }
 }
 
@@ -555,6 +559,7 @@ priv fn e2e_new_run_state(game_dir: str) -> E2eRunState {
         registered_probes: Vec.new<(i32, i32, i32, i32)>(),
         child_pid: 0u64,
         child_died: false,
+        spawned_players: Vec.new<str>(),
     }
 }
 
@@ -1896,6 +1901,16 @@ priv fn e2e_validate_act_body(bc: std.json.Cursor, ctx: str) -> Result<(str, str
             .Err(msg) => return .Err("${ctx}: ${msg}"),
         }
     }
+    if act_type == "player_join" || act_type == "player_leave" {
+        let pname: str = match e2e_opt_str_field(bc, "name", "${ctx}.body") {
+            .Ok(.Some(t)) => t.clone(),
+            .Ok(.None) => return .Err("${ctx}.body: ${act_type} action requires string 'name'"),
+            .Err(msg) => return .Err(msg.clone()),
+        }
+        if !e2e_is_valid_player_name(pname) {
+            return .Err("${ctx}.body.name: must be 1..16 ASCII characters matching [A-Za-z0-9_]")
+        }
+    }
     let raw_slice: [u8] = try {
         bc.raw()?
     } catch {
@@ -2746,11 +2761,12 @@ priv fn e2e_parse_inventory_check(obj: std.json.Cursor, is_assertion: bool, ctx:
         .Ok(.None) => "",
         .Err(msg) => return .Err(msg.clone()),
     }
-    if !has_pos && target.len() == 0u64 {
-        return .Err("${ctx}: inventory_check requires 'pos' or 'target'")
+    let inv_player: str = e2e_parse_opt_player(obj, ctx)?
+    if !has_pos && target.len() == 0u64 && inv_player.len() == 0u64 {
+        return .Err("${ctx}: inventory_check requires 'pos', 'target', or 'player'")
     }
     if !has_pos {
-        pos_lbl = target.clone()
+        pos_lbl = if target.len() > 0u64 { target.clone() } else { "player:${inv_player}" }
     }
     let has_rule: bool = false
     let co: Option<std.json.Cursor> = try {
@@ -3736,7 +3752,7 @@ priv fn e2e_try_parse_assertion_kind(
     // Fail closed on unknown keys before field parsing so typos such as `lable`
     // name the unknown key instead of failing on a missing required field.
     let key_chk: Result<(), str> = if kind_str == "state_eq" {
-        e2e_check_typed_keys(obj, ["field", "value"], disc_key, kind_str, ctx)
+        e2e_check_typed_keys(obj, ["field", "value", "player"], disc_key, kind_str, ctx)
     } else if kind_str == "tree_has" || kind_str == "tree_node" {
         e2e_check_typed_keys(obj, ["id", "role", "label", "nonzero_bounds"], disc_key, kind_str, ctx)
     } else if kind_str == "diff_png" {
@@ -3758,9 +3774,9 @@ priv fn e2e_try_parse_assertion_kind(
     } else if kind_str == "block_state" {
         e2e_check_typed_keys(obj, ["pos", "dim", "block", "props"], disc_key, kind_str, ctx)
     } else if kind_str == "inventory_check" {
-        e2e_check_typed_keys(obj, ["pos", "target", "contains", "excludes", "empty"], disc_key, kind_str, ctx)
+        e2e_check_typed_keys(obj, ["pos", "target", "player", "contains", "excludes", "empty"], disc_key, kind_str, ctx)
     } else if kind_str == "meta_id_preserved" {
-        e2e_check_typed_keys(obj, ["item", "id", "meta_id", "require_nonzero_meta", "damage", "enchantments", "custom_name"], disc_key, kind_str, ctx)
+        e2e_check_typed_keys(obj, ["item", "id", "player", "meta_id", "require_nonzero_meta", "damage", "enchantments", "custom_name"], disc_key, kind_str, ctx)
     } else if kind_str == "process_exit" {
         e2e_check_typed_keys(obj, ["code", "expected", "exit_code", "max_ms", "max_exit_ms"], disc_key, kind_str, ctx)
     } else if kind_str == "capbank_cluster" {
@@ -3768,7 +3784,7 @@ priv fn e2e_try_parse_assertion_kind(
     } else if kind_str == "entity_roundtrip" {
         e2e_check_typed_keys(obj, ["entity", "near_pos", "radius"], disc_key, kind_str, ctx)
     } else if kind_str == "player_near" {
-        e2e_check_typed_keys(obj, ["pos", "radius"], disc_key, kind_str, ctx)
+        e2e_check_typed_keys(obj, ["pos", "radius", "player"], disc_key, kind_str, ctx)
     } else if kind_str == "msav_exists" {
         e2e_check_typed_keys(obj, ["path", "non_empty"], disc_key, kind_str, ctx)
     } else if kind_str == "persistence_eq" {
@@ -3784,11 +3800,11 @@ priv fn e2e_try_parse_assertion_kind(
     } else if kind_str == "tree_absent" {
         e2e_check_typed_keys(obj, ["id", "id_prefix", "id_suffix", "owner_mod"], disc_key, kind_str, ctx)
     } else if kind_str == "wait_state" {
-        e2e_check_typed_keys(obj, ["field", "path", "op", "value", "expected", "timeout_ms", "poll_ms"], disc_key, kind_str, ctx)
+        e2e_check_typed_keys(obj, ["field", "path", "op", "value", "expected", "timeout_ms", "poll_ms", "player"], disc_key, kind_str, ctx)
     } else if kind_str == "state_near" {
-        e2e_check_typed_keys(obj, ["field", "expected", "value", "epsilon"], disc_key, kind_str, ctx)
+        e2e_check_typed_keys(obj, ["field", "expected", "value", "epsilon", "player"], disc_key, kind_str, ctx)
     } else if kind_str == "item_total_eq" {
-        e2e_check_typed_keys(obj, ["item", "expected", "meta_id", "include_tree_prefix", "include_tree_ids", "include_inventory", "include_carried", "include_dropped"], disc_key, kind_str, ctx)
+        e2e_check_typed_keys(obj, ["item", "expected", "meta_id", "include_tree_prefix", "include_tree_ids", "include_inventory", "include_carried", "include_dropped", "player"], disc_key, kind_str, ctx)
     } else if kind_str == "pixel_sanity" {
         e2e_check_typed_keys(obj, ["file", "actual", "screenshot", "roi", "max_checker_edges", "max_magenta_px", "max_white_ratio", "max_flat_neutral_ratio", "reject_blank"], disc_key, kind_str, ctx)
     } else if kind_str == "image_compare" {
@@ -3799,7 +3815,7 @@ priv fn e2e_try_parse_assertion_kind(
     if key_chk is .Err(msg) {
         return .Some(.Err(move msg))
     }
-    if kind_str == "state_eq" {
+    let parsed_opt: Option<Result<E2eStep, str>> = if kind_str == "state_eq" {
         .Some(e2e_parse_state_eq(obj, is_assertion, ctx))
     } else if kind_str == "tree_has" || kind_str == "tree_node" {
         .Some(e2e_parse_tree_has(obj, is_assertion, ctx))
@@ -3859,6 +3875,32 @@ priv fn e2e_try_parse_assertion_kind(
         .Some(e2e_parse_image_compare(obj, is_assertion, ctx))
     } else {
         .None
+    }
+    let supports_player: bool = kind_str == "state_eq"
+        || kind_str == "state_near"
+        || kind_str == "wait_state"
+        || kind_str == "player_near"
+        || kind_str == "inventory_check"
+        || kind_str == "meta_id_preserved"
+        || kind_str == "item_total_eq"
+    if !supports_player {
+        return parsed_opt
+    }
+    let pname: str = match e2e_parse_opt_player(obj, ctx) {
+        .Ok(s) => move s,
+        .Err(msg) => return .Some(.Err(move msg)),
+    }
+    if pname.len() == 0u64 {
+        return parsed_opt
+    }
+    let .Some(res) = parsed_opt else { return .None }
+    match res {
+        .Ok(step) => {
+            let out_step: E2eStep = move step
+            out_step.player = move pname
+            .Some(.Ok(move out_step))
+        },
+        .Err(msg) => .Some(.Err(move msg)),
     }
 }
 
@@ -4427,11 +4469,14 @@ priv fn e2e_parse_step_inner(
     }
 
     if kind_str == "state" {
-        e2e_check_typed_keys(obj, ["timeout_ms", "check_unauth"], disc_key, "state", ctx)?
+        e2e_check_typed_keys(obj, ["timeout_ms", "check_unauth", "player"], disc_key, "state", ctx)?
         let timeout_ms: u64 = e2e_parse_opt_timeout(obj, ctx)?
-        let step: E2eStep = e2e_make_step(.State, false, "GET /state")
+        let pname: str = e2e_parse_opt_player(obj, ctx)?
+        let path: str = if pname.len() > 0u64 { "/state?player=${pname}" } else { "/state" }
+        let step: E2eStep = e2e_make_step(.State, false, "GET ${path}")
         step.method = "GET"
-        step.path = "/state"
+        step.path = move path
+        step.player = move pname
         step.timeout_ms = timeout_ms
         match e2e_opt_bool_field(obj, "check_unauth", ctx) {
             .Ok(.Some(b)) => { step.check_unauth = b },
@@ -4659,6 +4704,30 @@ priv fn e2e_parse_step_inner(
         json_push_str(mut jb, cmd_text)
         jb.push_byte('}')
         let step: E2eStep = e2e_make_step(.Act, false, "POST /act (cmd)")
+        step.method = "POST"
+        step.path = "/act"
+        step.body_json = bytes_to_str_lossy(jb)
+        step.timeout_ms = timeout_ms
+        return .Ok(move step)
+    }
+    if kind_str == "player_join" || kind_str == "player_leave" {
+        e2e_check_typed_keys(obj, ["timeout_ms", "name"], disc_key, kind_str, ctx)?
+        let timeout_ms: u64 = e2e_parse_opt_timeout(obj, ctx)?
+        let pname: str = match e2e_opt_str_field(obj, "name", ctx) {
+            .Ok(.Some(t)) => t.clone(),
+            .Ok(.None) => return .Err("${ctx}: ${kind_str} step requires string 'name'"),
+            .Err(msg) => return .Err(msg.clone()),
+        }
+        if !e2e_is_valid_player_name(pname) {
+            return .Err("${ctx}.name: must be 1..16 ASCII characters matching [A-Za-z0-9_]")
+        }
+        let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+        jb.push_str("{\"type\":")
+        json_push_str(mut jb, kind_str)
+        jb.push_str(",\"name\":")
+        json_push_str(mut jb, pname)
+        jb.push_byte('}')
+        let step: E2eStep = e2e_make_step(.Act, false, "POST /act (${kind_str} ${pname})")
         step.method = "POST"
         step.path = "/act"
         step.body_json = bytes_to_str_lossy(jb)
@@ -6367,38 +6436,53 @@ pub fn eval_e2e_inventory_check(state_json: str, spec_json: str) -> Result<str, 
         .Ok(t) => .Some(t),
         .Err(_) => .None,
     }
+    let want_player: str = match e2e_opt_str_field(sc, "player", "inventory_check") {
+        .Ok(.Some(s)) => s.clone(),
+        _ => "",
+    }
     let loc_lbl: str = match pos_opt {
         .Some((ix, iy, iz)) => "[${e2e_fmt_pos3(ix, iy, iz)}]",
-        .None => target.clone(),
+        .None => if target.len() > 0u64 { target.clone() } else { "player:${want_player}" },
     }
-    let invs_raw: str = if state_json.len() > 0u64 {
-        match e2e_extract_object_field_raw(state_json, "inventories") {
-            .Ok(.Some(v)) => move v,
-            _ => return .Err("inventory_check ${loc_lbl}: inventories not exposed by /state"),
+    let items_raw: str = if want_player.len() > 0u64 && pos_opt is .None && (target.len() == 0u64 || target == "player") {
+        if state_json.len() == 0u64 {
+            return .Err("inventory_check ${loc_lbl}: no /state response captured")
+        }
+        match e2e_extract_path_raw(state_json, "server.player.inventory") {
+            .Some(v) => move v,
+            .None => return .Err("inventory_check ${loc_lbl}: server.player.inventory not exposed by /state"),
         }
     } else {
-        return .Err("inventory_check ${loc_lbl}: no /state response captured")
-    }
-    let entry_opt: Option<str> = match pos_opt {
-        .Some((ix, iy, iz)) => e2e_find_entry_by_pos(invs_raw, ix, iy, iz, "pos", ""),
-        .None => .None,
-    }
-    if entry_opt is .None && target.len() > 0u64 {
-        let ic: std.json.Cursor = std.json.Cursor.new(invs_raw)
-        let ik: std.json.Kind = try { ic.kind()? } catch { std.json.Bad { .. } => .Null }
-        if ik == .Object {
-            if e2e_extract_object_field_raw(invs_raw, target) is .Ok(.Some(v)) {
-                entry_opt = .Some(move v)
+        let invs_raw: str = if state_json.len() > 0u64 {
+            match e2e_extract_object_field_raw(state_json, "inventories") {
+                .Ok(.Some(v)) => move v,
+                _ => return .Err("inventory_check ${loc_lbl}: inventories not exposed by /state"),
             }
-        } else if ik == .Array {
-            entry_opt = e2e_find_entry_by_str_field(invs_raw, "target", target)
+        } else {
+            return .Err("inventory_check ${loc_lbl}: no /state response captured")
         }
-    }
-    let .Some(entry_raw) = entry_opt else {
-        return .Err("inventory_check ${loc_lbl}: inventory not exposed by /state")
-    }
-    let .Some(items_raw) = e2e_inv_extract_items_array(entry_raw) else {
-        return .Err("inventory_check ${loc_lbl}: inventory entry missing 'items' or 'slots' array")
+        let entry_opt: Option<str> = match pos_opt {
+            .Some((ix, iy, iz)) => e2e_find_entry_by_pos(invs_raw, ix, iy, iz, "pos", ""),
+            .None => .None,
+        }
+        if entry_opt is .None && target.len() > 0u64 {
+            let ic: std.json.Cursor = std.json.Cursor.new(invs_raw)
+            let ik: std.json.Kind = try { ic.kind()? } catch { std.json.Bad { .. } => .Null }
+            if ik == .Object {
+                if e2e_extract_object_field_raw(invs_raw, target) is .Ok(.Some(v)) {
+                    entry_opt = .Some(move v)
+                }
+            } else if ik == .Array {
+                entry_opt = e2e_find_entry_by_str_field(invs_raw, "target", target)
+            }
+        }
+        let .Some(entry_raw) = entry_opt else {
+            return .Err("inventory_check ${loc_lbl}: inventory not exposed by /state")
+        }
+        let .Some(ir) = e2e_inv_extract_items_array(entry_raw) else {
+            return .Err("inventory_check ${loc_lbl}: inventory entry missing 'items' or 'slots' array")
+        }
+        ir
     }
     let items_cur: std.json.Cursor = std.json.Cursor.new(items_raw)
     let ikind: std.json.Kind = try { items_cur.kind()? } catch { std.json.Bad { .. } => return .Err("inventory_check ${loc_lbl}: malformed items") }
@@ -6917,13 +7001,27 @@ pub fn eval_e2e_player_near(state_json: str, spec_json: str) -> Result<str, str>
         .Ok(.Some(r)) => r,
         _ => return .Err("player_near: missing 'radius'"),
     }
+    let want_player: str = match e2e_opt_str_field(sc, "player", "player_near") {
+        .Ok(.Some(s)) => s.clone(),
+        _ => "",
+    }
     let pos_raw: str = if state_json.len() > 0u64 {
-        match e2e_extract_path_raw(state_json, "pos") {
-            .Some(v) => move v,
-            .None => match e2e_extract_path_raw(state_json, "player.pos") {
-                .Some(v2) => move v2,
-                .None => return .Err("player_near: player 'pos' not exposed by /state"),
-            },
+        if want_player.len() > 0u64 {
+            match e2e_extract_path_raw(state_json, "server.player.pos") {
+                .Some(v) => move v,
+                .None => return .Err("player_near: server.player.pos not exposed for player '${want_player}'"),
+            }
+        } else {
+            match e2e_extract_path_raw(state_json, "pos") {
+                .Some(v) => move v,
+                .None => match e2e_extract_path_raw(state_json, "player.pos") {
+                    .Some(v2) => move v2,
+                    .None => match e2e_extract_path_raw(state_json, "server.player.pos") {
+                        .Some(v3) => move v3,
+                        .None => return .Err("player_near: player 'pos' not exposed by /state"),
+                    },
+                },
+            }
         }
     } else {
         return .Err("player_near: no /state response captured")
@@ -9202,6 +9300,178 @@ priv fn e2e_ensure_state(
     e2e_fetch_state_fresh(ctrl, timeout_ms, mut st)
 }
 
+priv fn e2e_is_valid_player_name(name: str) -> bool {
+    let raw: [u8] = name
+    if raw.len() == 0u64 || raw.len() > 16u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        let ok: bool = (b >= 'a' && b <= 'z')
+            || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9')
+            || b == '_'
+        if !ok {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn e2e_ascii_eq_ci(a: str, b: str) -> bool {
+    let ra: [u8] = a
+    let rb: [u8] = b
+    if ra.len() != rb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < ra.len() {
+        let ca: u8 = if ra[i] >= 'A' && ra[i] <= 'Z' { ra[i] + 32u8 } else { ra[i] }
+        let cb: u8 = if rb[i] >= 'A' && rb[i] <= 'Z' { rb[i] + 32u8 } else { rb[i] }
+        if ca != cb {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn e2e_parse_opt_player(obj: std.json.Cursor, ctx: str) -> Result<str, str> {
+    match e2e_opt_str_field(obj, "player", ctx) {
+        .Ok(.None) => .Ok(""),
+        .Ok(.Some(name)) => {
+            if !e2e_is_valid_player_name(name) {
+                return .Err("${ctx}.player: must be 1..16 ASCII characters matching [A-Za-z0-9_]")
+            }
+            .Ok(move name)
+        },
+        .Err(msg) => .Err(move msg),
+    }
+}
+
+priv fn e2e_track_driver_player_act(mut st: E2eRunState, body_json: str) {
+    if !e2e_is_valid_json_object(body_json) {
+        return
+    }
+    let c: std.json.Cursor = std.json.Cursor.new(body_json)
+    let kind: str = match e2e_opt_str_field(c, "type", "act") {
+        .Ok(.Some(s)) => move s,
+        _ => return,
+    }
+    if kind != "player_join" && kind != "player_leave" {
+        return
+    }
+    let name: str = match e2e_opt_str_field(c, "name", "act") {
+        .Ok(.Some(s)) => move s,
+        _ => return,
+    }
+    if !e2e_is_valid_player_name(name) {
+        return
+    }
+    if kind == "player_join" {
+        let i: u64 = 0u64
+        while i < st.spawned_players.len() {
+            if e2e_ascii_eq_ci(st.spawned_players[i], name) {
+                return
+            }
+            i += 1u64
+        }
+        st.spawned_players.push(move name)
+    } else {
+        let i: u64 = 0u64
+        while i < st.spawned_players.len() {
+            if e2e_ascii_eq_ci(st.spawned_players[i], name) {
+                try { let _ = st.spawned_players.remove(i)? } catch { _ => () }
+                return
+            }
+            i += 1u64
+        }
+    }
+}
+
+priv fn e2e_cleanup_spawned_players(
+    ctrl: ControlInfo,
+    timeout_ms: u32,
+    mut st: E2eRunState,
+) needs { E2eRawHttp } {
+    if st.quit_sent || st.spawned_players.is_empty() {
+        st.spawned_players.clear()
+        return
+    }
+    let names: Vec<str> = move st.spawned_players
+    st.spawned_players = Vec.new<str>()
+    let idx: u64 = names.len()
+    while idx > 0u64 {
+        idx -= 1u64
+        let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+        jb.push_str("{\"type\":\"player_leave\",\"name\":")
+        json_push_str(mut jb, names[idx])
+        jb.push_byte('}')
+        let spec: E2eHttpRequest = E2eHttpRequest {
+            port: ctrl.port,
+            token: ctrl.token.clone(),
+            method: "POST",
+            path: "/act",
+            body: bytes_to_str_lossy(jb),
+            origin: "",
+        }
+        let _ = e2e_http_send(spec, E2E_TEXT_MAX_RESP, timeout_ms)
+    }
+    st.state_dirty = true
+}
+
+priv fn e2e_fetch_state_for_player(
+    ctrl: ControlInfo,
+    timeout_ms: u32,
+    player: str,
+    st: E2eRunState,
+) -> Result<str, str> needs { E2eRawHttp } {
+    if st.quit_sent {
+        return .Err("cannot fetch GET /state?player=${player} after quit")
+    }
+    let path: str = "/state?player=${player}"
+    let spec: E2eHttpRequest = E2eHttpRequest {
+        port: ctrl.port,
+        token: ctrl.token.clone(),
+        method: "GET",
+        path: path.clone(),
+        body: "",
+        origin: "",
+    }
+    match e2e_http_send(spec, E2E_TEXT_MAX_RESP, timeout_ms) {
+        .Err(msg) => .Err("GET ${path} failed: ${msg}"),
+        .Ok((resp, _ct)) => {
+            if resp.status == 404u32 {
+                return .Err("player '${player}' is offline or not found (HTTP 404)")
+            }
+            if resp.status != 200u32 {
+                return .Err("GET ${path} returned HTTP ${resp.status}")
+            }
+            let body: str = slice_to_str_lossy(resp.body.view_of())
+            if !e2e_is_valid_json_object(body) {
+                return .Err("GET ${path} returned invalid JSON")
+            }
+            .Ok(move body)
+        },
+    }
+}
+
+priv fn e2e_state_json_for_step(
+    ctrl: ControlInfo,
+    timeout_ms: u32,
+    force_if_dirty: bool,
+    player: str,
+    mut st: E2eRunState,
+) -> Result<str, str> needs { E2eRawHttp } {
+    if player.len() > 0u64 {
+        return e2e_fetch_state_for_player(ctrl, timeout_ms, player, st)
+    }
+    e2e_ensure_state(ctrl, timeout_ms, force_if_dirty, mut st)?
+    .Ok(st.last_state_json.clone())
+}
+
 priv fn e2e_probe_pos_contains(items: [(i32, i32, i32, i32)], target: (i32, i32, i32, i32)) -> bool {
     let i: u64 = 0u64
     while i < items.len() {
@@ -9727,7 +9997,7 @@ priv fn e2e_exec_one_step_with_http(
                                 let allows_failed: bool = step.spec_json.contains("\"failed_mods\"")
                                 let nbytes: u64 = body.len()
                                 st.last_state_json = move body
-                                st.state_dirty = false
+                                st.state_dirty = step.player.len() > 0u64 || step.path.contains("player=")
                                 if fm_val > 0u64 && !allows_failed {
                                     detail = "/state reported failed_mods=${fm_val} (check GET /logs)"
                                 } else {
@@ -9779,6 +10049,7 @@ priv fn e2e_exec_one_step_with_http(
                 if sc.strict_logs || st.strict_logs {
                     let _ = e2e_fetch_state_fresh(ctrl, timeout_ms, mut st)
                 }
+                e2e_cleanup_spawned_players(ctrl, timeout_ms, mut st)
             }
             match e2e_http_send_step(ctrl, tok, step, E2E_TEXT_MAX_RESP, timeout_ms) {
                 .Err(msg) => { detail = msg.clone() },
@@ -9799,6 +10070,9 @@ priv fn e2e_exec_one_step_with_http(
                             }
                         }
                     } else {
+                        if resp.status == 200u32 && authed {
+                            e2e_track_driver_player_act(mut st, step.body_json)
+                        }
                         st.state_dirty = true
                         st.tree_dirty = true
                         st.logs_dirty = true
@@ -10115,9 +10389,9 @@ priv fn e2e_exec_one_step_with_http(
             }
         },
         .StateEq => {
-            match e2e_ensure_state(ctrl, timeout_ms, true, mut st) {
+            match e2e_state_json_for_step(ctrl, timeout_ms, true, step.player, mut st) {
                 .Err(msg) => { detail = msg.clone() },
-                .Ok(_) => match eval_e2e_state_eq(st.last_state_json, step.field, step.expected_val) {
+                .Ok(sjson) => match eval_e2e_state_eq(sjson, step.field, step.expected_val) {
                     .Ok(msg) => {
                         ok = true
                         detail = msg.clone()
@@ -10362,18 +10636,18 @@ priv fn e2e_exec_one_step_with_http(
             }
         },
         .InventoryCheck => {
-            match e2e_ensure_state(ctrl, timeout_ms, step.is_assertion, mut st) {
+            match e2e_state_json_for_step(ctrl, timeout_ms, step.is_assertion, step.player, mut st) {
                 .Err(msg) => { detail = msg.clone() },
-                .Ok(_) => match eval_e2e_inventory_check(st.last_state_json, step.spec_json) {
+                .Ok(sjson) => match eval_e2e_inventory_check(sjson, step.spec_json) {
                     .Ok(msg) => { ok = true; detail = msg.clone() },
                     .Err(msg) => { detail = msg.clone() },
                 },
             }
         },
         .MetaIdPreserved => {
-            match e2e_ensure_state(ctrl, timeout_ms, step.is_assertion, mut st) {
+            match e2e_state_json_for_step(ctrl, timeout_ms, step.is_assertion, step.player, mut st) {
                 .Err(msg) => { detail = msg.clone() },
-                .Ok(_) => match eval_e2e_meta_id_preserved(st.last_state_json, step.spec_json) {
+                .Ok(sjson) => match eval_e2e_meta_id_preserved(sjson, step.spec_json) {
                     .Ok(msg) => { ok = true; detail = msg.clone() },
                     .Err(msg) => { detail = msg.clone() },
                 },
@@ -10425,9 +10699,9 @@ priv fn e2e_exec_one_step_with_http(
             }
         },
         .PlayerNear => {
-            match e2e_ensure_state(ctrl, timeout_ms, step.is_assertion, mut st) {
+            match e2e_state_json_for_step(ctrl, timeout_ms, step.is_assertion, step.player, mut st) {
                 .Err(msg) => { detail = msg.clone() },
-                .Ok(_) => match eval_e2e_player_near(st.last_state_json, step.spec_json) {
+                .Ok(sjson) => match eval_e2e_player_near(sjson, step.spec_json) {
                     .Ok(msg) => { ok = true; detail = msg.clone() },
                     .Err(msg) => { detail = msg.clone() },
                 },
@@ -10587,9 +10861,17 @@ priv fn e2e_exec_one_step_with_http(
                 let attempts: u64 = 0u64
                 while true {
                     attempts += 1u64
-                    match e2e_fetch_state_fresh(ctrl, req_timeout, mut st) {
+                    let polled: Result<str, str> = if step.player.len() > 0u64 {
+                        e2e_fetch_state_for_player(ctrl, req_timeout, step.player, st)
+                    } else {
+                        match e2e_fetch_state_fresh(ctrl, req_timeout, mut st) {
+                            .Ok(_) => .Ok(st.last_state_json.clone()),
+                            .Err(e) => .Err(move e),
+                        }
+                    }
+                    match polled {
                         .Err(msg) => { last_err = move msg },
-                        .Ok(_) => match eval_e2e_state_cmp(st.last_state_json, step.field, op, step.expected_val) {
+                        .Ok(sjson) => match eval_e2e_state_cmp(sjson, step.field, op, step.expected_val) {
                             .Ok(msg) => {
                                 ok = true
                                 detail = "${msg} (${attempts} poll(s))"
@@ -10609,9 +10891,9 @@ priv fn e2e_exec_one_step_with_http(
         },
         .StateNear => {
             let exp_f: f64 = e2e_json_value_as_f64(step.expected_val) ?? 0.0f64
-            match e2e_ensure_state(ctrl, timeout_ms, true, mut st) {
+            match e2e_state_json_for_step(ctrl, timeout_ms, true, step.player, mut st) {
                 .Err(msg) => { detail = msg.clone() },
-                .Ok(_) => match eval_e2e_state_near(st.last_state_json, step.field, exp_f, step.max_mae) {
+                .Ok(sjson) => match eval_e2e_state_near(sjson, step.field, exp_f, step.max_mae) {
                     .Ok(msg) => { ok = true; detail = move msg },
                     .Err(msg) => { detail = move msg },
                 },
@@ -10632,9 +10914,9 @@ priv fn e2e_exec_one_step_with_http(
             } else {
                 false
             }
-            match e2e_ensure_state(ctrl, timeout_ms, true, mut st) {
+            match e2e_state_json_for_step(ctrl, timeout_ms, true, step.player, mut st) {
                 .Err(msg) => { detail = msg.clone() },
-                .Ok(_) => {
+                .Ok(sjson) => {
                     let tree_prep: Result<(), str> = if needs_tree {
                         e2e_ensure_tree_http(ctrl, timeout_ms, true, mut st)
                     } else {
@@ -10642,7 +10924,7 @@ priv fn e2e_exec_one_step_with_http(
                     }
                     match tree_prep {
                         .Err(msg) => { detail = msg.clone() },
-                        .Ok(_) => match eval_e2e_item_total_eq(st.last_state_json, st.last_tree_json, step.spec_json) {
+                        .Ok(_) => match eval_e2e_item_total_eq(sjson, st.last_tree_json, step.spec_json) {
                             .Ok(msg) => { ok = true; detail = move msg },
                             .Err(msg) => { detail = move msg },
                         },
@@ -10904,6 +11186,11 @@ priv fn run_e2e_scenario_with_http_collect(
             },
         }
         idx += 1u64
+    }
+
+    if !st.quit_sent && !st.spawned_players.is_empty() {
+        let ctimeout: u32 = e2e_effective_timeout_ms(0u64, sc.timeout_ms, cli_timeout_ms)
+        e2e_cleanup_spawned_players(ctrl, ctimeout, mut st)
     }
 
     e2e_append_keyframes(mut keyframes_out, st.keyframes.view_of())
@@ -14213,4 +14500,63 @@ test "cli_e2e_required_step_and_fail_fast_execution" {
             let _ = e2e_test_take(cap)
         }
     }
+}
+
+test "issue_1954_e2e_driver_player_steps_and_assertions" {
+    let doc: str = """
+    {
+      "id": "two_players",
+      "mc_versions": ["26.4.1"],
+      "steps": [
+        {"type": "player_join", "name": "Bob"},
+        {"type": "state", "player": "Bob", "check_unauth": false},
+        {"type": "wait_state", "player": "Bob", "field": "server.player.health", "op": "==", "value": 14},
+        {"type": "player_leave", "name": "Bob"}
+      ],
+      "assertions": [
+        {"type": "state_eq", "player": "Bob", "field": "server.player.name", "value": "Bob"},
+        {"type": "state_near", "player": "Bob", "field": "server.player.health", "expected": 14.0, "epsilon": 0.1},
+        {"type": "player_near", "player": "Bob", "pos": [10.0, 65.0, -4.0], "radius": 0.5},
+        {"type": "inventory_check", "player": "Bob", "contains": [{"id": "minecraft:diamond", "count": 3}]},
+        {"type": "item_total_eq", "player": "Bob", "item": "minecraft:diamond", "expected": 3}
+      ]
+    }
+    """
+    let .Ok(sc) = parse_e2e_scenario_json(doc) else { assert false; return }
+    assert sc.steps.len() == 4u64
+    assert sc.steps[0u64].kind == .Act && sc.steps[0u64].body_json == "{\"type\":\"player_join\",\"name\":\"Bob\"}"
+    assert sc.steps[1u64].kind == .State && sc.steps[1u64].path == "/state?player=Bob" && sc.steps[1u64].player == "Bob"
+    assert sc.steps[2u64].kind == .WaitState && sc.steps[2u64].player == "Bob"
+    assert sc.steps[3u64].kind == .Act && sc.steps[3u64].body_json == "{\"type\":\"player_leave\",\"name\":\"Bob\"}"
+    assert sc.assertions.len() == 5u64
+    assert sc.assertions[0u64].player == "Bob"
+    assert sc.assertions[2u64].player == "Bob"
+    assert sc.assertions[3u64].player == "Bob"
+    assert sc.assertions[4u64].player == "Bob"
+
+    // Invalid names are rejected at parse time across shorthand, act body, state, and assertions.
+    assert parse_e2e_scenario_json("{\"id\":\"b1\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"type\":\"player_join\",\"name\":\"bad name\"}]}") is .Err
+    assert parse_e2e_scenario_json("{\"id\":\"b2\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"type\":\"act\",\"body\":{\"type\":\"player_leave\",\"name\":\"@a\"}}]}") is .Err
+    assert parse_e2e_scenario_json("{\"id\":\"b3\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"type\":\"state\",\"player\":\"\"}]}") is .Err
+    assert parse_e2e_scenario_json("{\"id\":\"b4\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"type\":\"player_near\",\"player\":\"toolongname123456\",\"pos\":[0,0,0],\"radius\":1}]}") is .Err
+
+    // player_near with "player" reads server.player.pos, never top-level local-player "pos".
+    let bob_state: str = "{\"pos\":[0.0,64.0,0.0],\"server\":{\"player\":{\"name\":\"Bob\",\"pos\":[10.0,65.0,-4.0],\"health\":14.0,\"carried\":null,\"inventory\":[{\"slot\":0,\"id\":\"minecraft:diamond\",\"count\":3}]},\"dropped_items\":[]}}"
+    assert eval_e2e_player_near(bob_state, "{\"player\":\"Bob\",\"pos\":[10.0,65.0,-4.0],\"radius\":0.5}") is .Ok
+    assert eval_e2e_player_near(bob_state, "{\"player\":\"Bob\",\"pos\":[0.0,64.0,0.0],\"radius\":0.5}") is .Err
+    // Without "player", top-level pos remains used for backwards compatibility.
+    assert eval_e2e_player_near(bob_state, "{\"pos\":[0.0,64.0,0.0],\"radius\":0.5}") is .Ok
+    // inventory_check and item_total_eq read server.player.inventory when "player" is set.
+    assert eval_e2e_inventory_check(bob_state, "{\"player\":\"Bob\",\"contains\":[{\"id\":\"minecraft:diamond\",\"count\":3}]}") is .Ok
+    assert eval_e2e_inventory_check(bob_state, "{\"player\":\"Bob\",\"empty\":true}") is .Err
+    assert eval_e2e_item_total_eq(bob_state, "", "{\"player\":\"Bob\",\"item\":\"minecraft:diamond\",\"expected\":3}") is .Ok
+
+    // Track/untrack + automatic cleanup on scenario completion (case-insensitive dedup, reverse order).
+    let st: E2eRunState = e2e_new_run_state("")
+    e2e_track_driver_player_act(mut st, "{\"type\":\"player_join\",\"name\":\"Bob\"}")
+    e2e_track_driver_player_act(mut st, "{\"type\":\"player_join\",\"name\":\"bob\"}")
+    e2e_track_driver_player_act(mut st, "{\"type\":\"player_join\",\"name\":\"Carol\"}")
+    assert st.spawned_players.len() == 2u64
+    e2e_track_driver_player_act(mut st, "{\"type\":\"player_leave\",\"name\":\"BOB\"}")
+    assert st.spawned_players.len() == 1u64 && st.spawned_players[0u64] == "Carol"
 }

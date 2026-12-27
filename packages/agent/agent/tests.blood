@@ -4313,3 +4313,104 @@ test "issue_1538_post_act_cmd_wait_result_timeout_and_bounds" {
     let .Some((cid6, resp6)) = drain_next_ready_act(mut srv, mut frame, mut ui_ctx, 1u64) else { assert false; return }
     assert cid6 == 206i32 && split_resp(resp6.view_of()).0 == 503u16
 }
+
+test "issue_1954_driver_players_and_state_player_query" {
+    let port: u32 = 40195u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // 1. Auth (401) and Origin (403) gating match all other /act and /state routes.
+    let r_unauth: Vec<u8> = make_req("POST", "/act", port, "deadbeef", "", "{\"type\":\"player_join\",\"name\":\"Bob\"}")
+    let .Some(ru) = dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 100u64, r_unauth.view_of()) else { assert false; return }
+    assert split_resp(ru.view_of()).0 == 401u16
+    let r_origin: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "Origin: https://evil.example\r\n", "{\"type\":\"player_join\",\"name\":\"Bob\"}")
+    let .Some(ro) = dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 2i32, 100u64, r_origin.view_of()) else { assert false; return }
+    assert split_resp(ro.view_of()).0 == 403u16
+    let r_state_unauth: Vec<u8> = make_req("GET", "/state?player=Bob", port, "deadbeef", "", "")
+    let .Some(rsu) = dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 3i32, 100u64, r_state_unauth.view_of()) else { assert false; return }
+    assert split_resp(rsu.view_of()).0 == 401u16
+
+    // 2. Invalid names fail with 400.
+    for bad in ["", "A_123456789012345", "Bob Smith", "Bob-2", "@a", "../Bob"] {
+        let body: str = "{\"type\":\"player_join\",\"name\":\"${bad}\"}"
+        let (st, rb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 100u64, body)
+        assert st == 400u16 && rb.contains("invalid_name")
+    }
+
+    // 3. No active server -> 409 no_server; remote session -> 409 remote_session.
+    let (sns, bns) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 100u64, "{\"type\":\"player_join\",\"name\":\"Bob\"}")
+    assert sns == 409u16 && bns.contains("no_server")
+
+    let state_json: str = "{\"level_id\":\"w\",\"tick\":10,\"player_count\":2,\"player\":{\"name\":\"Steve\",\"uuid\":\"u-steve\",\"driver_player\":false,\"alive\":true,\"pos\":[0.0,64.0,0.0],\"health\":20.0,\"inventory\":[]},\"players\":[{\"name\":\"Steve\",\"uuid\":\"u-steve\",\"driver_player\":false,\"alive\":true,\"pos\":[0.0,64.0,0.0],\"health\":20.0,\"inventory\":[]},{\"name\":\"Bob\",\"uuid\":\"u-bob\",\"driver_player\":true,\"alive\":true,\"pos\":[10.0,65.0,-4.0],\"health\":14.0,\"inventory\":[{\"slot\":0,\"id\":\"minecraft:diamond\",\"count\":3}]}],\"dropped_items\":[]}"
+    assert set_server_state_json(mut srv, state_json)
+
+    srv.remote_session = true
+    let (srs, brs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 100u64, "{\"type\":\"player_join\",\"name\":\"Bob\"}")
+    assert srs == 409u16 && brs.contains("remote_session")
+    srv.remote_session = false
+
+    // 4. player_join parks, encodes via two-step probe/claim, and resolves 200.
+    let rj: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "", "{\"type\":\"player_join\",\"name\":\"Bob\"}")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 301i32, 1_000_000u64, rj.view_of()) is .None
+    assert has_pending_ready_acts(srv)
+    assert !is_server_idle(srv, ui_ctx)
+    assert next_driver_player_byte_len(srv) == 13u64
+    let small: Vec<u8> = Vec.filled<u8>(12u64, 0u8)
+    assert take_next_driver_player_bytes(mut srv, mut small.view_of_mut()) == 0u64
+    assert next_driver_player_byte_len(srv) == 13u64
+    let buf: Vec<u8> = Vec.filled<u8>(13u64, 0u8)
+    assert take_next_driver_player_bytes(mut srv, mut buf.view_of_mut()) == 13u64
+    assert next_driver_player_byte_len(srv) == 0u64
+    assert wire.get_u64_le(buf.view_of(), 0u64) == 1u64
+    assert buf[8u64] == DRIVER_PLAYER_OP_JOIN
+    assert buf[9u64] == 3u8
+    assert buf[10u64] == 'B' && buf[11u64] == 'o' && buf[12u64] == 'b'
+
+    assert resolve_driver_player_result(mut srv, "bad") is .Err
+    assert resolve_driver_player_result(mut srv, "{\"seq\":999,\"ok\":true,\"status\":200,\"name\":\"Bob\",\"uuid\":\"u-bob\"}") is .Ok { value: .None }
+    let .Ok { value: .Some((cid1, resp1)) } = resolve_driver_player_result(
+        mut srv,
+        "{\"seq\":1,\"ok\":true,\"status\":200,\"name\":\"Bob\",\"uuid\":\"u-bob\"}",
+    ) else { assert false; return }
+    assert cid1 == 301i32
+    let (st1, _h1, rb1) = split_resp(resp1.view_of())
+    assert st1 == 200u16 && rb1 == "{\"ok\":true,\"name\":\"Bob\",\"uuid\":\"u-bob\"}"
+    assert !has_pending_ready_acts(srv)
+
+    // 5. player_leave refusing a real player propagates 403 not_driver_player.
+    let rl: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "", "{\"type\":\"player_leave\",\"name\":\"Steve\"}")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 302i32, 2_000_000u64, rl.view_of()) is .None
+    let lbuf: Vec<u8> = Vec.filled<u8>(15u64, 0u8)
+    assert take_next_driver_player_bytes(mut srv, mut lbuf.view_of_mut()) == 15u64
+    assert wire.get_u64_le(lbuf.view_of(), 0u64) == 2u64
+    assert lbuf[8u64] == DRIVER_PLAYER_OP_LEAVE
+    let .Ok { value: .Some((cid2, resp2)) } = resolve_driver_player_result(
+        mut srv,
+        "{\"seq\":2,\"ok\":false,\"status\":403,\"error\":\"not_driver_player\",\"message\":\"refusing to remove real player 'Steve'\"}",
+    ) else { assert false; return }
+    assert cid2 == 302i32
+    let (st2, _h2, rb2) = split_resp(resp2.view_of())
+    assert st2 == 403u16 && rb2.contains("not_driver_player")
+
+    // 6. GET /state?player=<name> rewrites server.player case-insensitively, 404s when offline, 400s when invalid.
+    let (sb_st, sb_body) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?player=bob", 3_000_000u64, "")
+    assert sb_st == 200u16
+    assert sb_body.contains("\"player\":{\"name\":\"Bob\"")
+    assert sb_body.contains("\"health\":14.0")
+    let (sd_st, sd_body) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 3_000_000u64, "")
+    assert sd_st == 200u16 && sd_body.contains("\"player\":{\"name\":\"Steve\"")
+    let (snf_st, snf_body) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?player=Ghost", 3_000_000u64, "")
+    assert snf_st == 404u16 && snf_body.contains("player_not_found")
+    let (sbad_st, _sbad_body) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?player=bad!", 3_000_000u64, "")
+    assert sbad_st == 400u16
+
+    // 7. Server stop aborts parked request with 409 and clears pending queue.
+    let rj2: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "", "{\"type\":\"player_join\",\"name\":\"Carol\"}")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 303i32, 4_000_000u64, rj2.view_of()) is .None
+    assert set_server_state_json(mut srv, "")
+    assert next_driver_player_byte_len(srv) == 0u64
+    let .Some((cid3, resp3)) = drain_next_ready_act(mut srv, mut frame, mut ui_ctx, 4_000_001u64) else { assert false; return }
+    assert cid3 == 303i32 && split_resp(resp3.view_of()).0 == 409u16
+}

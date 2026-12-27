@@ -54,6 +54,9 @@ final class Mc264ServerState {
     private static final int OPEN_MENU_JSON_BUDGET = 40_000;
     private static final int OPEN_MENU_TOTAL_BUDGET = 48_000;
     private static final int OPEN_MENU_MAX_SLOTS = 512;
+    static final int MAX_STATE_PLAYERS = 16;
+    private static final int PLAYERS_TOTAL_BUDGET = 60_000;
+    private static final int PLAYERS_MENU_BUDGET = 24_000;
 
     static final int READY_HAS_PLAYER = 1;
     static final int READY_CLIENT_LOADED = 1 << 1;
@@ -122,6 +125,24 @@ final class Mc264ServerState {
         return conn instanceof ServerGameNetAccess acc && acc.marrow$getAwaitingPositionFromClient() != null;
     }
 
+    /** Selects the primary player, preferring the first non-driver player so stand-ins never displace the local player. */
+    private static ServerPlayer selectPrimaryPlayer(List<ServerPlayer> players, ServerPlayer exclude) {
+        ServerPlayer fallback = null;
+        for (int i = 0; i < players.size(); i++) {
+            ServerPlayer p = players.get(i);
+            if (p == null || p == exclude) {
+                continue;
+            }
+            if (!Mc264DriverPlayers.isDriverPlayer(p)) {
+                return p;
+            }
+            if (fallback == null) {
+                fallback = p;
+            }
+        }
+        return fallback;
+    }
+
     /** Refreshes the atomic primary-player readiness snapshot from the server thread. */
     static void refreshPrimaryReadiness(MinecraftServer srv) {
         if (srv == null || srv.getPlayerList() == null) {
@@ -129,7 +150,7 @@ final class Mc264ServerState {
             return;
         }
         List<ServerPlayer> players = srv.getPlayerList().getPlayers();
-        updatePrimaryReadiness(players.isEmpty() ? null : players.get(0));
+        updatePrimaryReadiness(selectPrimaryPlayer(players, null));
     }
 
     /** Updates the atomic primary-player readiness snapshot right before {@code leaving} is removed. */
@@ -139,10 +160,10 @@ final class Mc264ServerState {
             return;
         }
         List<ServerPlayer> players = srv.getPlayerList().getPlayers();
-        if (players.isEmpty() || players.get(0) != leaving) {
+        if (selectPrimaryPlayer(players, null) != leaving) {
             return;
         }
-        updatePrimaryReadiness(players.size() > 1 ? players.get(1) : null);
+        updatePrimaryReadiness(selectPrimaryPlayer(players, leaving));
     }
 
     private static void updatePrimaryReadiness(ServerPlayer player) {
@@ -221,7 +242,7 @@ final class Mc264ServerState {
         String levelId = resolveLevelId(srv);
         List<ServerPlayer> players = srv.getPlayerList() != null ? srv.getPlayerList().getPlayers() : List.of();
         int playerCount = players.size();
-        ServerPlayer player = playerCount > 0 ? players.get(0) : null;
+        ServerPlayer player = selectPrimaryPlayer(players, null);
         boolean clientLoaded = false;
         boolean teleportPending = false;
         if (player != null) {
@@ -241,9 +262,43 @@ final class Mc264ServerState {
         if (player == null) {
             sb.append("null");
         } else {
-            appendPlayer(sb, player, clientLoaded, teleportPending, metaLookup);
+            appendPlayer(sb, player, clientLoaded, teleportPending, true, metaLookup);
         }
-        sb.append(",\"dropped_items\":[");
+        sb.append(",\"players\":[");
+        int emittedPlayers = 0;
+        int limit = Math.min(playerCount, MAX_STATE_PLAYERS);
+        for (int i = 0; i < limit; i++) {
+            ServerPlayer sp = players.get(i);
+            if (sp == null) {
+                continue;
+            }
+            ServerGamePacketListenerImpl spConn = sp.connection;
+            boolean spLoaded = spConn != null && spConn.hasClientLoaded();
+            boolean spTpPending = isTeleportPending(spConn);
+            int mark = sb.length();
+            if (emittedPlayers > 0) {
+                sb.append(',');
+            }
+            boolean includeMenu = sb.length() < PLAYERS_MENU_BUDGET;
+            appendPlayer(sb, sp, spLoaded, spTpPending, includeMenu, metaLookup);
+            if (sb.length() > PLAYERS_TOTAL_BUDGET) {
+                sb.setLength(mark);
+                if (includeMenu) {
+                    if (emittedPlayers > 0) {
+                        sb.append(',');
+                    }
+                    appendPlayer(sb, sp, spLoaded, spTpPending, false, metaLookup);
+                    if (sb.length() > PLAYERS_TOTAL_BUDGET) {
+                        sb.setLength(mark);
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            emittedPlayers++;
+        }
+        sb.append("],\"dropped_items\":[");
         if (player != null) {
             appendDroppedItems(sb, player, metaLookup);
         }
@@ -284,6 +339,7 @@ final class Mc264ServerState {
         ServerPlayer p,
         boolean clientLoaded,
         boolean teleportPending,
+        boolean includeOpenMenu,
         ToLongFunction<ItemStack> metaLookup
     ) {
         Inventory inv = p.getInventory();
@@ -291,7 +347,13 @@ final class Mc264ServerState {
         String modeName = mode != null ? mode.getName().toLowerCase(Locale.ROOT) : "survival";
         ItemStack carried = p.containerMenu != null ? p.containerMenu.getCarried() : ItemStack.EMPTY;
 
-        sb.append("{\"pos\":[");
+        sb.append("{\"name\":");
+        HostCoreRuntime.appendJsonString(sb, p.getPlainTextName());
+        sb.append(",\"uuid\":");
+        HostCoreRuntime.appendJsonString(sb, p.getUUID().toString());
+        sb.append(",\"driver_player\":").append(Mc264DriverPlayers.isDriverPlayer(p));
+        sb.append(",\"alive\":").append(p.isAlive());
+        sb.append(",\"pos\":[");
         appendFinite(sb, p.getX());
         sb.append(',');
         appendFinite(sb, p.getY());
@@ -314,7 +376,11 @@ final class Mc264ServerState {
         sb.append(",\"inventory\":[");
         appendInventory(sb, inv, metaLookup);
         sb.append("],\"open_menu\":");
-        appendOpenMenu(sb, p.containerMenu, p.containerMenu == p.inventoryMenu, inv, metaLookup);
+        if (includeOpenMenu) {
+            appendOpenMenu(sb, p.containerMenu, p.containerMenu == p.inventoryMenu, inv, metaLookup);
+        } else {
+            sb.append("null");
+        }
         sb.append('}');
     }
 

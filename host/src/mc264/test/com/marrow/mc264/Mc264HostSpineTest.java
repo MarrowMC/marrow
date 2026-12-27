@@ -259,7 +259,101 @@ public final class Mc264HostSpineTest {
                 check(Mc264AgentDriver.isWorldClickWaitExpired(t0, t0 + Mc264AgentDriver.WORLD_CLICK_WAIT_TIMEOUT_NS,
                         Mc264AgentDriver.WORLD_CLICK_WAIT_TIMEOUT_NS),
                     "i843: wait expires at deadline");
+                // #1954: driver-only stand-in player validation, wire codec, DriverConnection, and factory bytecode.
+                check(HostCoreRuntime.isValidDriverPlayerName("Bob"), "i1954: Bob valid");
+                check(HostCoreRuntime.isValidDriverPlayerName("A_12345678901234"), "i1954: 16-char valid");
+                check(!HostCoreRuntime.isValidDriverPlayerName(""), "i1954: empty invalid");
+                check(!HostCoreRuntime.isValidDriverPlayerName(null), "i1954: null invalid");
+                check(!HostCoreRuntime.isValidDriverPlayerName("A_123456789012345"), "i1954: 17-char invalid");
+                check(!HostCoreRuntime.isValidDriverPlayerName("Bob Smith"), "i1954: space invalid");
+                check(!HostCoreRuntime.isValidDriverPlayerName("Bob-2"), "i1954: hyphen invalid");
+                check(!HostCoreRuntime.isValidDriverPlayerName("@a"), "i1954: selector invalid");
+
+                byte[] validJoin = new byte[] { 7, 0, 0, 0, 0, 0, 0, 0, 1, 3, 'B', 'o', 'b' };
+                HostCoreRuntime.DriverPlayerRequest req = HostCoreRuntime.decodeAgentDriverPlayer(validJoin);
+                check(req != null && req.seq() == 7L && req.op() == HostCoreRuntime.DRIVER_PLAYER_OP_JOIN
+                    && "Bob".equals(req.name()), "i1954: decode valid join");
+                byte[] validLeave = new byte[] { 9, 0, 0, 0, 0, 0, 0, 0, 2, 4, 'A', 'l', 'e', 'x' };
+                HostCoreRuntime.DriverPlayerRequest lreq = HostCoreRuntime.decodeAgentDriverPlayer(validLeave);
+                check(lreq != null && lreq.seq() == 9L && lreq.op() == HostCoreRuntime.DRIVER_PLAYER_OP_LEAVE
+                    && "Alex".equals(lreq.name()), "i1954: decode valid leave");
+                check(HostCoreRuntime.decodeAgentDriverPlayer(new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 'B', 'o', 'b' }) == null,
+                    "i1954: seq 0 rejected");
+                check(HostCoreRuntime.decodeAgentDriverPlayer(new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 3, 3, 'B', 'o', 'b' }) == null,
+                    "i1954: bad op rejected");
+                check(HostCoreRuntime.decodeAgentDriverPlayer(new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 1, 4, 'B', 'o', 'b' }) == null,
+                    "i1954: len mismatch rejected");
+                check(HostCoreRuntime.decodeAgentDriverPlayer(new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 1, 2, '@', 'a' }) == null,
+                    "i1954: bad name bytes rejected");
+
+                java.util.UUID u1 = Mc264DriverPlayers.offlineUuid("Bob");
+                java.util.UUID u2 = java.util.UUID.nameUUIDFromBytes("OfflinePlayer:Bob".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                check(u1.equals(u2), "i1954: deterministic offline UUID matches vanilla");
+
+                check(Mc264DriverPlayers.validateJoin("Bob", 0, false, false, false) == null, "i1954: join allowed");
+                check(Mc264DriverPlayers.validateJoin("bad!", 0, false, false, false).status() == 400, "i1954: join bad name 400");
+                check("duplicate_player".equals(Mc264DriverPlayers.validateJoin("Bob", 1, true, false, false).error()), "i1954: join dup tracked");
+                check("duplicate_player".equals(Mc264DriverPlayers.validateJoin("Bob", 0, false, true, false).error()), "i1954: join owner collision");
+                check("duplicate_player".equals(Mc264DriverPlayers.validateJoin("Bob", 0, false, false, true).error()), "i1954: join online collision");
+                check("max_driver_players".equals(Mc264DriverPlayers.validateJoin("Bob", Mc264DriverPlayers.MAX_DRIVER_PLAYERS, false, false, false).error()),
+                    "i1954: join cap enforced");
+
+                check(Mc264DriverPlayers.validateLeave("Bob", true, false) == null, "i1954: leave tracked allowed");
+                Mc264DriverPlayers.Outcome realRefused = Mc264DriverPlayers.validateLeave("Steve", false, true);
+                check(realRefused.status() == 403 && "not_driver_player".equals(realRefused.error()),
+                    "i1954: leave refuses real player with 403");
+                Mc264DriverPlayers.Outcome missing = Mc264DriverPlayers.validateLeave("Ghost", false, false);
+                check(missing.status() == 404 && "player_not_found".equals(missing.error()),
+                    "i1954: leave missing returns 404");
+                check(Mc264DriverPlayers.join(null, "Bob").status() == 409, "i1954: join null server 409");
+                check(Mc264DriverPlayers.leave(null, "Bob").status() == 409, "i1954: leave null server 409");
+                check(Mc264DriverPlayers.Outcome.success("Bob", u1.toString()).toResultJson(7L).contains("\"ok\":true"),
+                    "i1954: outcome JSON ok");
+                check(realRefused.toResultJson(8L).contains("\"not_driver_player\""),
+                    "i1954: outcome JSON error");
+
+                byte[] factoryBytes = Mc264DriverPlayers.buildFactoryClassBytes();
+                var cm = java.lang.classfile.ClassFile.of().parse(factoryBytes);
+                check(cm.methods().size() == 2, "i1954: factory has createPlayer and createCookie");
+                check(cm.methods().stream().anyMatch(m -> "createPlayer".equals(m.methodName().stringValue())),
+                    "i1954: factory has createPlayer");
+                check(cm.methods().stream().anyMatch(m -> "createCookie".equals(m.methodName().stringValue())),
+                    "i1954: factory has createCookie");
+
+                // DriverConnection exercises null-channel safety + keepalive/teleport capture when runtime deps (slf4j) exist.
+                boolean hasSlf4j = false;
+                try {
+                    Class.forName("org.slf4j.LoggerFactory", false, Mc264DriverPlayers.class.getClassLoader());
+                    hasSlf4j = true;
+                } catch (ClassNotFoundException ignored) {
+                }
+                if (hasSlf4j) {
+                    Mc264DriverPlayers.DriverConnection dc = new Mc264DriverPlayers.DriverConnection();
+                    check(dc.isConnected() && dc.isMemoryConnection(), "i1954: conn initially connected & memory");
+                    check(dc.getRemoteAddress() != null && "local".equals(dc.getLoggableAddress(true)), "i1954: conn addr");
+                    dc.setupInboundProtocol(null, null);
+                    dc.setupOutboundProtocol(null);
+                    dc.setListenerForServerboundHandshake(null);
+                    dc.setReadOnly();
+                    dc.flushChannel();
+                    dc.tick();
+                    dc.send(new net.minecraft.network.protocol.common.ClientboundKeepAlivePacket(12345L));
+                    check(dc.hasPendingKeepAlive() && dc.consumePendingKeepAlive() == 12345L && !dc.hasPendingKeepAlive(),
+                        "i1954: conn captures keepalive");
+                    dc.send(new net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket(
+                        77, new net.minecraft.world.entity.PositionMoveRotation(
+                            net.minecraft.world.phys.Vec3.ZERO, net.minecraft.world.phys.Vec3.ZERO, 0f, 0f),
+                        java.util.Set.of()), null, true);
+                    check(dc.hasPendingTeleport() && dc.consumePendingTeleport() == 77 && !dc.hasPendingTeleport(),
+                        "i1954: conn captures teleport id");
+                    dc.disconnect(net.minecraft.network.chat.Component.literal("bye"));
+                    check(!dc.isConnected(), "i1954: conn disconnected");
+                    dc.handleDisconnection();
+                    dc.handleDisconnectionOnShutdown();
+                }
+                Mc264DriverPlayers.reset();
             } finally {
+                Mc264DriverPlayers.reset();
                 Mc264ServerState.reset();
             }
         }

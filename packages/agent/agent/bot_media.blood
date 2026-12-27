@@ -933,6 +933,8 @@ priv fn handle_bot_media_action(
     try {
         let kind: str = c.field("type")?.as_str()?
         if kind == "teleport" { return dispatch_teleport_act(mut srv, c, client_id, now_ns)? }
+        if kind == "player_join" { return handle_driver_player_action(mut srv, DRIVER_PLAYER_OP_JOIN, c, client_id, now_ns)? }
+        if kind == "player_leave" { return handle_driver_player_action(mut srv, DRIVER_PLAYER_OP_LEAVE, c, client_id, now_ns)? }
         if kind == "move" { return .Some(dispatch_move_act(mut srv, c)?) }
         if kind == "look" { return .Some(dispatch_look_act(mut srv, frame, c)?) }
         if kind == "goto" { return .Some(dispatch_goto_act(mut srv, c)?) }
