@@ -1,0 +1,240 @@
+# Marrow Standalone Bedrock Edition Symbol & Byte-Pattern Registry
+# Format: [target.<platform>.<version>.<hook_id>]
+#   symbol  = Optional exported/PDB/ELF symbol name (tried first via GetProcAddress / dlsym / DbgHelp)
+#   pattern = IDA-style hex byte signature with '?' wildcards (fallback via sig_scanner)
+#   offset  = Optional signed relative adjustment from match address (default 0)
+#   rip_rel = Optional bool: resolve 32-bit RIP-relative call/lea target at match + offset
+
+[meta]
+schema_version = 1
+supported_versions = ["bedrock:26.71"]
+
+# ---- Windows x86_64 Bedrock Dedicated Server (1.26.71.1, each pattern found exactly once) ----
+[target.win_bds.26_71.level_tick]
+symbol = "?tick@Level@@UEAAXXZ"
+pattern = "55 56 57 53 48 81 EC B8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 30 FE FF FF FF 48 89 CF 8B 05"
+offset = 0
+
+[target.win_bds.26_71.server_instance_update]
+symbol = "?_update@ServerInstance@@AEAAXXZ"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 58 01 00 00 48 8D AC 24 80 00 00 00 66 0F 29 BD C0"
+offset = 0
+
+[target.win_bds.26_71.server_level_subtick]
+symbol = "?_subTick@ServerLevel@@UEAAXXZ"
+pattern = "55 41 57 41 56 56 57 53 48 81 EC F8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 70 FE FF FF FF 48 89 CF 8B 05"
+offset = 0
+
+[target.win_bds.26_71.dedicated_server_stop]
+symbol = "?stop@DedicatedServer@@UEAA_NXZ"
+pattern = "55 56 57 48 81 EC A0 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 18 FE FF FF FF 48 89 CE 48 C7 45"
+offset = 0
+
+[target.win_bds.26_71.player_join]
+symbol = "?_onClientAuthenticated@ServerNetworkHandler@@AEAAXAEBVNetworkIdentifier@@AEBVCertificate@@@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC A8 02 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 10 02 00 00 48 C7 85 08 02 00 00 FE FF FF FF 4D 89 C7"
+offset = 0
+
+[target.win_bds.26_71.player_leave]
+symbol = "?_onPlayerLeft@ServerNetworkHandler@@AEAAXPEAVServerPlayer@@_N@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 28 02 00 00 48 8D AC 24 80 00 00 00 48 C7 85 A0 01 00 00 FE FF FF FF 48 89 D6 48 89 CF 48 8B 4A 10"
+offset = 0
+
+[target.win_bds.26_71.login_packet_handle]
+symbol = "?_processValidatedLoginPacket@ServerNetworkHandler@@AEAAXAEBVNetworkIdentifier@@V?$shared_ptr@VLoginPacket@@@std@@AEBVPlayerAuthenticationInfo@@AEBV?$optional@VMessToken@@@brstd@@@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC E8 06 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 50 06 00 00 48 C7 85 48 06 00 00 FE FF FF FF 4C 89 CF 4C 89 85 38 06 00 00 48"
+offset = 0
+
+[target.win_bds.26_71.subclient_auth]
+symbol = "?_onSubClientAuthenticated@ServerNetworkHandler@@AEAAXAEBVNetworkIdentifier@@V?$shared_ptr@VSubClientLoginPacket@@@std@@AEBVPlayerAuthenticationInfo@@@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 28 06 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 90 05 00 00 48 C7 85 88 05 00 00 FE FF FF FF 48 89 95"
+offset = 0
+
+[target.win_bds.26_71.resource_pack_repo_get]
+symbol = "?getResourcePackInPath@ResourcePackRepository@@UEBA?AV?$Async@V?$shared_ptr@VResourcePack@@@std@@@Threading@Bedrock@@AEBVPath@Core@@@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 18 02 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 80 01 00 00 48 C7 85 78 01 00 00 FE FF FF FF 4D 89 C7 48 89 95 98 00 00 00 48"
+offset = 0
+
+[target.win_bds.26_71.recipes_add_shaped]
+symbol = "?addShapedRecipe@Recipes@@QEAAXV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AEBVItemInstance@@AEBV?$vector@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@V?$allocator@V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@2@@3@AEBV?$vector@VType@Recipes@@V?$allocator@VType@Recipes@@@std@@@3@AEBV?$vector@VHashedString@@V?$allocator@VHashedString@@@std@@@3@H@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 38 02 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 A0 01 00 00 48 C7 85 98 01 00 00 FE FF FF FF 4C 89 45 50 48 89 95 F8 00 00 00"
+offset = 0
+
+[target.win_bds.26_71.server_player_tick_world]
+symbol = "?tickWorld@ServerPlayer@@UEAAXAEBUTick@@@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 58 02 00 00 48 8D AC 24 80 00 00 00 44 0F 29 A5 C0 01 00 00 44 0F 29 9D B0 01 00 00"
+offset = 0
+
+[target.win_bds.26_71.item_use_tx_handle]
+symbol = "?handle@ItemUseInventoryTransaction@@UEBA?AW4InventoryTransactionError@@AEAVPlayer@@_N@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC B8 02 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 20 02 00 00 48 C7 85 18 02 00 00 FE FF FF FF 45 89 C7"
+offset = 0
+
+[target.win_bds.26_71.actor_mark_velocity_dirty]
+symbol = "?markVelocityDirty@Actor@@QEAAXXZ"
+pattern = "55 56 57 53 48 81 EC A8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 20 FE FF FF FF 4C 8B 49 08 8B 41 10 49 8B 51 48 4D 8B 41 50"
+offset = 0
+
+[target.win_bds.26_71.block_type_registry_lookup]
+symbol = "?lookupByName@BlockTypeRegistry@@SA?AV?$WeakPtr@VBlockLegacy@@@@AEBVHashedString@@_N@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC E8 01 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 50 01 00 00 48 C7 85 48 01 00 00 FE FF FF FF 4D 89 C6 48 89 95 38 01 00 00"
+offset = 0
+
+[target.win_bds.26_71.block_type_registry_global_ref]
+symbol = ""
+pattern = "48 8D 35 ? ? ? ? 48 8D 3D ? ? ? ? 48 8D 5D C0 0F 1F 44 00 00 C7 44 24 20 00 00 00 00 48 89 F1 48 89 DA 49 89 F8"
+offset = 3
+rip_rel = true
+
+[target.win_bds.26_71.hashed_string_air_ref]
+symbol = ""
+pattern = "48 8D 3D ? ? ? ? 48 8D 5D C0 0F 1F 44 00 00 C7 44 24 20 00 00 00 00 48 89 F1 48 89 DA 49 89 F8 45 31 C9 E8 ? ? ? ?"
+offset = 3
+rip_rel = true
+
+[target.win_bds.26_71.actor_get_attribute]
+symbol = "?getAttribute@Actor@@QEBAAEBVAttributeInstance@@AEBVAttribute@@@Z"
+pattern = "56 48 83 EC 20 48 89 D6 48 8B 51 10 8B 41 18 48 8B 4A 48 4C 8B 4A 50 49 29 C9 49 C1 E9 03 41 FF C9 41 81 E1 13 06 3B FD"
+offset = 0
+
+[target.win_bds.26_71.xp_orb_player_touch]
+symbol = "?playerTouch@ExperienceOrb@@UEAAXAEAVPlayer@@@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 48 01 00 00 48 8D AC 24 80 00 00 00 48 C7 85 C0 00 00 00 FE FF FF FF 48 89 D7 48 89 CE 48 8B 9A 00"
+offset = 0
+
+[target.win_bds.26_71.xp_orb_spawn_orbs]
+symbol = "?spawnOrbs@ExperienceOrb@@SAXAEAVBlockSource@@AEBVVec3@@HW4DropType@1@PEAVPlayer@@@Z"
+pattern = "41 57 41 56 56 57 55 53 48 83 EC 68 44 89 CD 44 89 C6 48 89 D7 48 89 CB"
+offset = 0
+
+[target.win_bds.26_71.xp_orb_try_merge]
+symbol = "?_tryMergeExistingOrbs@ExperienceOrb@@CA_NAEAVBlockSource@@AEBVVec3@@H@Z"
+pattern = "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC B8 00 00 00 44 89 C6 48 8B"
+offset = 0
+
+[target.win_bds.26_71.spawner_spawn_mob]
+symbol = "?spawnMob@Spawner@@QEAAPEAVMob@@AEAVBlockSource@@AEBUActorDefinitionIdentifier@@PEAVActor@@AEBVVec3@@_N44@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 98 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 10 FE FF FF FF 4C 89 CB 4D 89 C6 48 89 D6 4C 8B BD 80"
+offset = 0
+
+[target.win_bds.26_71.spawner_spawn_item]
+symbol = "?spawnItem@Spawner@@QEAAPEAVItemActor@@AEAVBlockSource@@AEBVItemStack@@PEAVActor@@AEBVVec3@@H@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 58 01 00 00 48 8D AC 24 80 00 00 00 48 C7 85 D0 00 00 00 FE FF FF FF 4D 89 CE 4C 89 C3 48 89 D6 4C"
+offset = 0
+
+[target.win_bds.26_71.block_legacy_get_state_legacy_data]
+symbol = "?tryGetStateFromLegacyData@BlockLegacy@@QEBAPEBVBlock@@G@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC E8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 60 FE FF FF FF 89 D7 48 89 CE"
+offset = 0
+
+[target.win_bds.26_71.item_stack_ctor_str]
+symbol = "??0ItemStack@@QEAA@V?$basic_string_view@DU?$char_traits@D@std@@@std@@HHPEBVCompoundTag@@@Z"
+pattern = "55 56 57 53 48 81 EC 08 01 00 00 48 8D AC 24 80 00 00 00 48 C7 85 80 00 00 00 FE FF FF FF 44 89 C6 48 89 D7 44 89 4D 74"
+offset = 0
+
+[target.win_bds.26_71.item_stack_dtor]
+symbol = "??1ItemStack@@UEAA@XZ"
+pattern = "56 57 48 83 EC 28 48 89 CE 48 8D 05 80 C4 91 09 48 89 01 48 8B 49 78 48"
+offset = 0
+
+[target.win_bds.26_71.script_msg_pkt_ctor]
+symbol = "??0ScriptMessagePacket@@QEAA@$$QEAU0Payload@@@Z"
+pattern = "56 57 48 83 EC 28 48 89 D7 48 89 CE 48 B8 02 00 00 00 01 00 00 00 48 89 41 08 66 C7 41 10 00 00 0F 57 C0 0F 11 41 18 C7 41 28 00 00 00 00 48 8D 05 CB 99 5B"
+offset = 0
+
+[target.win_bds.26_71.script_msg_pkt_dtor]
+symbol = "??1ScriptMessagePacket@@UEAA@XZ"
+pattern = "56 57 48 83 EC 28 89 D7 48 89 CE 48 8D 05 3E 72 4C 07 48 89 01 48 8B 41"
+offset = 0
+
+[target.win_bds.26_71.script_msg_pkt_read]
+symbol = "?read@ScriptMessagePacket@@UEAA?AV?$Result@XVerror_code@std@@@Bedrock@@AEAVReadOnlyBinaryStream@@@Z"
+pattern = "55 41 56 56 57 53 48 81 EC 70 01 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 E0 00 00 00 48 C7 85 D8 00 00 00 FE FF FF FF 4C 89 C7 48 89 D6 48 8B 01 48 8B 80 80 00 00 00 48 8D 55 48 FF 15 87 C4 B2"
+offset = 0
+
+# ---- Windows x86_64 GDK Client (1.26.7101.0, each pattern found exactly once) ----
+[target.win_gdk.26_71.minecraft_game_ontick]
+symbol = "?onTick@MinecraftGame@@AEAAXXZ"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 38 01 00 00 48 8D AC 24 80 00 00 00 48 C7 85 B0 00 00 00 FE FF FF FF 48 89 CE 8B 05 ? ? ? ? 8B"
+offset = 0
+
+[target.win_gdk.26_71.minecraft_game_start_frame]
+symbol = "?startFrame@MinecraftGame@@AEAAXXZ"
+pattern = "55 41 57 41 56 41 54 56 57 53 48 81 EC 00 03 00 00 48 8D AC 24 80 00 00 00 48 C7 85 78 02 00 00 FE FF FF FF 8B 81 DC 02"
+offset = 0
+
+[target.win_gdk.26_71.minecraft_game_end_frame]
+symbol = "?endFrame@MinecraftGame@@AEAAXXZ"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 08 06 00 00 48 8D AC 24 80 00 00 00 44"
+offset = 0
+
+[target.win_gdk.26_71.minecraft_game_update_graphics]
+symbol = "?updateGraphics@MinecraftGame@@AEAAXAEBV?$NotNullNonOwnerPtr@VIClientInstance@@@Bedrock@@AEBVTimer@@@Z"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC E8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 60 FE FF FF FF 4C 89 C3 49 89 D6 48 89 CF 8B 05 ? ? ? ? 8B 0D ? ? ? ? 65 48 8B 14 25 58 00 00 00 48 8B 0C CA 3B 81 04 00 00 00 0F 8F ? ? ? ? 48 8D 0D ? ? ? ? 48 89 4D C0 C6 45 C8 00 48 8D 75 D0"
+offset = 0
+
+[target.win_gdk.26_71.level_tick]
+symbol = "?tick@Level@@UEAAXXZ"
+pattern = "55 56 57 53 48 81 EC B8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 30 FE FF FF FF 48 89 CF 8B 05"
+offset = 0
+
+[target.win_gdk.26_71.server_instance_update]
+symbol = "?_update@ServerInstance@@AEAAXXZ"
+pattern = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 58 01 00 00 48 8D AC 24 80 00 00 00 66 0F 29 BD C0 00 00 00 0F 29 B5 B0 00"
+offset = 0
+
+[target.win_gdk.26_71.connection_request_create]
+symbol = "?create@ConnectionRequest@@SA?AV1@PEAVPrivateKeyManager@@AEBVPlayerAuthenticationInfo@@AEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z"
+pattern = "55 41 56 56 57 53 48 81 EC C0 01 00 00 48 8D AC 24 80 00 00 00 48 C7 85 38 01 00 00 FE FF FF FF 4C 89 CB 4C"
+offset = 0
+
+[target.win_gdk.26_71.webtoken_create_from_data]
+symbol = "?createFromData@WebToken@@SA?AV?$optional@VWebToken@@@std@@AEBVValue@Json@@AEBVPrivateKeyManager@@@Z"
+pattern = "55 56 57 53 48 81 EC 88 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 00 FE FF FF FF 4C 89 C7 48 89 D3 48 89 CE C6 45 E8 00"
+offset = 0
+
+[target.win_gdk.26_71.json_value_ctor_i64]
+symbol = "??0Value@Json@@QEAA@_J@Z"
+pattern = "48 89 C8 C6 41 08 01 48 89 11 C3 CC CC CC CC CC 48 89 C8 C6 41 08 02 48"
+offset = 0
+
+[target.win_gdk.26_71.json_value_index_cstr]
+symbol = "??AValue@Json@@QEAAAEAV01@PEBD@Z"
+pattern = "55 41 57 41 56 56 57 53 48 83 EC 58 48 8D 6C 24 50 48 C7 45 00 FE FF FF FF 48 89 D6 48 89 CF 80 79 08 07 74"
+offset = 0
+
+[target.win_gdk.26_71.json_value_assign]
+symbol = "??4Value@Json@@QEAAAEAV01@AEBV01@@Z"
+pattern = "56 48 83 EC 30 48 89 CE 0F B6 41 08 C6 41 08 00 88 44 24 28 48 8B 01 48"
+offset = 0
+
+[target.win_gdk.26_71.json_value_dtor]
+symbol = "??1Value@Json@@QEAA@XZ"
+pattern = "55 41 56 56 57 53 48 83 EC 30 48 8D 6C 24 30 48 C7 45 F8 FE FF FF FF 48 89 CE 0F B6 41 08 83 F8"
+offset = 0
+
+[target.win_gdk.26_71.ci_is_screen_name]
+symbol = "?isCurrentScreenName@ClientInstance@@AEBA_NV?$basic_string_view@DU?$char_traits@D@std@@@std@@@Z"
+pattern = "55 56 57 53 48 83 EC 78 48 8D 6C 24 70 48 C7 45 00 FE FF FF FF 48 89 D6 48 89 CB C6"
+offset = 0
+
+[target.win_gdk.26_71.script_msg_pkt_ctor]
+symbol = "??0ScriptMessagePacket@@QEAA@$$QEAU0Payload@@@Z"
+pattern = "56 57 48 83 EC 28 48 89 D7 48 89 CE 48 B8 02 00 00 00 01 00 00 00 48 89 41 08 66 C7 41 10 00 00 0F 57 C0 0F 11 41 18 C7 41 28 00 00 00 00 48 8D 05 9B CD 6F"
+offset = 0
+
+[target.win_gdk.26_71.script_msg_pkt_dtor]
+symbol = "??1ScriptMessagePacket@@UEAA@XZ"
+pattern = "56 57 48 83 EC 28 89 D7 48 89 CE 48 8D 05 0E 2E D8 0D 48 89 01 48 8B 41"
+offset = 0
+
+[target.win_gdk.26_71.script_msg_pkt_read]
+symbol = "?read@ScriptMessagePacket@@UEAA?AV?$Result@XVerror_code@std@@@Bedrock@@AEAVReadOnlyBinaryStream@@@Z"
+pattern = "55 41 56 56 57 53 48 81 EC 70 01 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 E0 00 00 00 48 C7 85 D8 00 00 00 FE FF FF FF 4C 89 C7 48 89 D6 48 8B 01 48 8B 80 80 00 00 00 48 8D 55 48 FF 15 EF 36 02"
+offset = 0
+
+[target.win_gdk.26_71.block_type_registry_global_ref]
+symbol = ""
+pattern = "48 8D 35 ? ? ? ? 48 8D 3D ? ? ? ? 48 8D 5D C0 0F 1F 44 00 00 C7 44 24 20 00 00 00 00 48 89 F1 48 89 DA 49 89 F8"
+offset = 3
+rip_rel = true

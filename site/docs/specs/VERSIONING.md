@@ -15,7 +15,7 @@ Marrow therefore separates three things that change at different speeds:
 | **MC Host Adapter** | `com.marrow.mc<ver>` (`~2,800` LOC typed Java 25, `java.lang.classfile`) | `<mc>+<rev>` (for example `26.4.1+1`, `27.1+1`) | Mojang releases or host-hook fixes |
 | **Instance / Modpack** | `marrow.lock.json` and `<world>/.marrow/pack.lock.json` | Exact pinned tuple (`mc`, `marrow`, `host`, `blood`, mod BLAKE3 digests) | Only an explicit user or pack-author update |
 
-**Rule:** Never fork the 68-package Blood engine per Minecraft drop, and never silently upgrade an existing instance's Minecraft version or Marrow major/minor version.
+**Rule:** Never fork the 70-package Blood engine per Minecraft drop, and never silently upgrade an existing instance's Minecraft version or Marrow major/minor version.
 
 ## 2. Version Numbers and Immutability
 
@@ -74,8 +74,8 @@ Mod {
 
 - **`sdk`:** SemVer requirement string parsed by `packages/core/semver` (for example `"^0.3.1"`, `">=0.3.1, <0.4.0"`, `"^1.0.0"`). Optional during the `0.3.x` transition (empty string skips the check); required by `marrow new` and `MarrowMC/registry` submissions. Checked by `manifest.check_sdk_compat` before compiling or fusing so an incompatible mod fails immediately with one clear message instead of dozens of compiler errors.
 - **`mc`:** List of exact Minecraft versions or SemVer ranges (`["26.4.1"]`, `[">=26.4.1"]`, or `["*"]` for pure-SDK mods with no version-specific vanilla content, datapack format, or worldgen assumptions).
-  - **Bedrock Edition:** Marrow ships a host for Java Edition only. A mod can still say that it works on a Bedrock host from another project with a `bedrock:` entry (`["26.4.1", "bedrock:26.10"]`, `["bedrock:>=26.10.0"]`). An entry without the prefix always means Java, and `["*"]` covers both editions.
-  - `marrow fuse --mc bedrock:26.10` builds a pack for that host. A pack is never built for Bedrock without it. Mods that only list Java versions are refused unless you pass `--allow-java-mods`. `marrow fuse` does not check hooks for a Bedrock pack, because it does not know which ones that host calls.
+  - **Bedrock Edition:** The Bedrock host in `host/bedrock` supports Bedrock `26.71` on Windows. A mod says that it works there with a `bedrock:` entry (`["26.4.1", "bedrock:26.71"]`, `["bedrock:>=26.10.0"]`). An entry without the prefix always means Java, and `["*"]` covers both editions.
+  - `marrow fuse --mc bedrock:26.71` builds a pack for that host. A pack is never built for Bedrock without it. Mods that only list Java versions are refused unless you pass `--allow-java-mods`. `marrow fuse` does not check hooks for a Bedrock pack, because it does not know which ones that host calls.
 - **Modpacks (`kind: .Pack`):** Always pin exact `mc`, `marrow`, `host`, `blood`, and per-mod versions plus BLAKE3 digests in `marrow.lock.json`.
 
 ## 4. Side-by-Side On-Disk Layout (`rustup` Model)

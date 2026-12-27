@@ -32,6 +32,7 @@ A task is **not done** until all applicable items below pass against the real co
 - **Explicit non-Blood exceptions (call out any new one before adding):**
   - `site/` (`marrowmc.com` browser frontend: React + TypeScript + Vite SSR, fed by `marrow docs --json` and `marrow bench --json`).
   - `host` and JVM-side FFM/comparator tests (`NativeE2eTest.java`, `JavaBlockEntityBench.java`) that must execute inside Minecraft's JVM.
+  - `host/bedrock` (C++20) and `host/common-c` (C11), which run inside the native Bedrock client and server.
   - `packages/engine/sys/c/*.c` (and `.m` on macOS) thin C11/ObjC OS/GPU shim; JNI is removed in favor of JDK 25 FFM (shrink as Blood gains native equivalents; do not append to `BLOOD_FEEDBACK.md`, search for duplicates and file missing primitives directly on `anomalyco/blood`, then continue).
 
 ## In-Game UI Must Feel Native to Minecraft (No Web Components)

@@ -60,7 +60,7 @@ Live `16x16x16` chunk sections stream through `ChunkIngestQueue` into `world_mir
 
 ## Strict Tier 0..7 DAG & zero Java ticking {#dag}
 
-- All **68** workspace packages (**270** edges, **0** cycles, **0** upward deps, **0** strict-wiring violations) obey `Tier(dep) < Tier(pkg)` across Tiers `0..7` (verified by `marrow check`, with zero-dependency `prim` at Tier `0`). Low-level math, `resource`, `graph`, `noise`, and `wire` packages stay completely free of OS or GPU dependencies. See [Multi-tier packages](multi-tier-packages.md).
+- All **70** workspace packages (**281** edges, **0** cycles, **0** upward deps, **0** strict-wiring violations) obey `Tier(dep) < Tier(pkg)` across Tiers `0..7` (verified by `marrow check`, with zero-dependency `prim` at Tier `0`). Low-level math, `resource`, `graph`, `noise`, and `wire` packages stay completely free of OS or GPU dependencies. See [Multi-tier packages](multi-tier-packages.md).
 - Custom machines, cables, and chests use `BLK_TICKLESS`, so zero Java `BlockEntity` objects tick on the JVM heap. Simulation runs in flat SoA and CSR arrays inside Blood.
 - The **17-service capability-split mod SDK v3** exposes **886 opcodes** across `Core`, `Input`, `Assets`, `Net`, `Admin`, `Ui`, `Gpu`, `WorldRead`, `WorldWrite`, `Save`, `Data`, `InputWrite`, `MenuWrite`, `Audio`, `Mic`, `Files`, and `Cache`, paired with **51 CLI commands**.
 - Graphics and assets run through the zero-allocation `MRHI` v1 command stream over `Renderpearl` (Vulkan on Windows/Linux, native Metal 3 `libmarrow_metal.dylib` on macOS), including the reserved `PIPE_VFX_XRAY` (`0x4000_000B`) through-wall overlay pipeline, `VirtualPackV2` (`MarrowPackResources`) resource and datapack serving, and Minecraft's native fonts.
