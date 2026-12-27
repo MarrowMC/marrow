@@ -128,6 +128,7 @@ public final class Mc264Hooks {
     public static final String CUSTOM_BREWING = "com/marrow/mc264/MarrowCustomBrewingRecipe";
     public static final String RECIPE_CONDITIONS = "com/marrow/mc264/MarrowRecipeConditions";
     public static final String RECIPE_FILTER = "com/marrow/mc264/Mc264RecipeFilter";
+    public static final String GAME_RULES = "com/marrow/mc264/Mc264GameRules";
     public static final String PICKUP_ANVIL = "com/marrow/mc264/Mc264PickupAnvil";
     public static final String SERVER_POLICY = "com/marrow/mc264/Mc264ServerPolicy";
     public static final String SKULLS_CLIENT = "com/marrow/mc264/Mc264SkullsClient";
@@ -536,6 +537,8 @@ public final class Mc264Hooks {
     public static final String CLS_PAUSE_SCREEN = "net/minecraft/client/gui/screens/PauseScreen";
     public static final String CLS_CREATE_WORLD_MORE_TAB =
         "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen$MoreTab";
+    public static final String CLS_WORLD_CREATION_UI_STATE =
+        "net/minecraft/client/gui/screens/worldselection/WorldCreationUiState";
     public static final String CLS_OPTIONS_SUB_SCREEN = "net/minecraft/client/gui/screens/options/OptionsSubScreen";
     public static final String CLS_CLIENT_BRAND_RETRIEVER = "net/minecraft/client/ClientBrandRetriever";
     public static final String CLS_KEY_MAPPING = "net/minecraft/client/KeyMapping";
@@ -710,6 +713,18 @@ public final class Mc264Hooks {
                 ADAPTER, "onBeforeRegistryFreeze", "()V")
         )),
         Map.entry(CLS_SERVER, List.of(
+            // Apply WorldWrite.set_game_rule_default only when GameRuleMap.TYPE has no saved file
+            // yet and initialGameRules (arg 5) is empty (fresh dedicated-server world).
+            Hook.redirectInvoke(
+                "<init>",
+                "(Ljava/lang/Thread;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Ljava/util/Optional;Ljava/net/Proxy;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/server/Services;Lnet/minecraft/server/level/progress/LevelLoadListener;ZLnet/minecraft/server/notifications/NotificationManager;J)V",
+                InvokeMatch.all(
+                    "net/minecraft/world/level/storage/SavedDataStorage",
+                    "computeIfAbsent",
+                    "(Lnet/minecraft/world/level/saveddata/SavedDataType;)Lnet/minecraft/world/level/saveddata/SavedData;"),
+                GAME_RULES, "computeSavedDataWithDefaults",
+                "(Lnet/minecraft/world/level/storage/SavedDataStorage;Lnet/minecraft/world/level/saveddata/SavedDataType;Ljava/util/Optional;)Lnet/minecraft/world/level/saveddata/SavedData;",
+                Arg.aload(5)),
             Hook.head("loadLevel", "()V",
                 ADAPTER, "onBeforeServerLoadLevel", "(Lnet/minecraft/server/MinecraftServer;)V", Arg.THIS),
             Hook.headVeto("setInitialSpawn",
@@ -5299,6 +5314,19 @@ public final class Mc264Hooks {
                     "(Lnet/minecraft/client/gui/layouts/LayoutElement;ILnet/minecraft/client/gui/layouts/LayoutSettings;)Lnet/minecraft/client/gui/layouts/LayoutElement;", 1),
                 SCREEN_HOOKS, "onPauseAddIconRow",
                 "(Lnet/minecraft/client/gui/layouts/GridLayout$RowHelper;Lnet/minecraft/client/gui/layouts/LayoutElement;ILnet/minecraft/client/gui/layouts/LayoutSettings;)Lnet/minecraft/client/gui/layouts/LayoutElement;")
+        )),
+        Map.entry(CLS_WORLD_CREATION_UI_STATE, List.of(
+            // Apply WorldWrite.set_game_rule_default before initialWorldCreationOptions
+            // gameRuleOverwrites so CreateWorldScreen shows the defaults and lets the player edit them.
+            Hook.redirectInvoke(
+                "<init>",
+                "(Ljava/nio/file/Path;Lnet/minecraft/client/gui/screens/worldselection/WorldCreationContext;Ljava/util/Optional;Ljava/util/OptionalLong;)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/gamerules/GameRules",
+                    "setAll",
+                    "(Lnet/minecraft/world/level/gamerules/GameRuleMap;Lnet/minecraft/server/MinecraftServer;)V"),
+                GAME_RULES, "applyDefaultsThenSetAll",
+                "(Lnet/minecraft/world/level/gamerules/GameRules;Lnet/minecraft/world/level/gamerules/GameRuleMap;Lnet/minecraft/server/MinecraftServer;)V")
         )),
         Map.entry(CLS_CREATE_WORLD_MORE_TAB, List.of(
             Hook.tail("<init>", "(Lnet/minecraft/client/gui/screens/worldselection/CreateWorldScreen;)V",

@@ -34,6 +34,10 @@ pub const HC_ENCHANTMENT_ALLOW_ITEMS: u32 = 194u32
 pub const HC_ENCHANTMENT_ALLOW_PAIR: u32 = 195u32
 /// Host sync opcode: replace or clear one mod slot's server-side `WorldWrite.recipe_filter` patterns.
 pub const SYNC_OP_RECIPE_FILTER: u32 = 902u32
+/// Host sync opcode: set a server-wide game rule on the running server (`WorldWrite.set_game_rule`).
+pub const SYNC_OP_SET_GAME_RULE: u32 = 908u32
+/// Host sync opcode: set or clear one mod slot's new-world game-rule default (`WorldWrite.set_game_rule_default`).
+pub const SYNC_OP_SET_GAME_RULE_DEFAULT: u32 = 909u32
 /// Host sync opcode: set or remove one mod slot's `WorldWrite.set_structure_spacing` rule.
 pub const SYNC_OP_SET_STRUCTURE_SPACING: u32 = 711u32
 /// Host sync opcode: set or clear batched client-side per-position `0xRRGGBBAA` block tints.
@@ -187,6 +191,40 @@ pub fn rt_structure_spacing_clear_all(mut b: HostBridge) needs { sys.SysC } {
         }
     }
     b.sim.block_policy.structure_spacing_rules.clear()
+}
+
+/// Returns `true` when `WorldWrite.set_game_rule_default` may run for `mod_slot` in `b`:
+/// denied in `remote_session` and for remote-pushed/disabled/quarantined slots (via
+/// `rt_client_session_slot_allowed`), and allowed only in `on_init` and `on_config_reload`.
+pub fn rt_game_rule_default_context_allowed(b: HostBridge, mod_slot: u32) -> bool {
+    if b.mod_cfg.remote_session || !rt_client_session_slot_allowed(b, mod_slot) {
+        return false
+    }
+    let init_id: u16 = std.u64.trailing_zeros(wire.HOOK_INIT).to_u16()
+    let cfg_reload_id: u16 = std.u64.trailing_zeros(wire.HOOK_CONFIG_RELOAD).to_u16()
+    b.active_hook_id == init_id || b.active_hook_id == cfg_reload_id
+}
+
+/// Clears every mod slot's `WorldWrite.set_game_rule_default` entries during full pack-swap
+/// teardown and notifies the live host immediately when `CFG_HOST_SYNC_CALL` is bound and live.
+pub fn rt_game_rule_defaults_clear_all(mut b: HostBridge) needs { sys.SysC } {
+    let n: u64 = b.sim.block_policy.game_rule_defaults.len()
+    if n == 0u64 {
+        return
+    }
+    if b.host_sync_call_fn != 0u64 && b.sim_cmd_mode == SIM_CMD_LIVE {
+        let req: [u8; 13] = [0u8; 13]
+        let out: [u8; 1] = [0u8; 1]
+        let i: u64 = 0u64
+        while i < n {
+            wire.put_u32_le(mut req, 0u64, b.sim.block_policy.game_rule_defaults[i].owner_slot)
+            wire.put_u64_le(mut req, 4u64, b.sim.block_policy.game_rule_defaults[i].rule_hash)
+            req[12u64] = 0u8
+            let _rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_GAME_RULE_DEFAULT, req, mut out)
+            i += 1u64
+        }
+    }
+    b.sim.block_policy.game_rule_defaults.clear()
 }
 
 /// Flushes pending `HC_BLOCK_POLICY_CLEAR_SLOT` notifications (the host handler is thread-safe and
@@ -560,6 +598,75 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_RANDOM_TICK_WATCH
         || op == marrow.OP_WW_RECIPE_FILTER
         || op == marrow.OP_WW_SET_STRUCTURE_SPACING
+        || op == marrow.OP_WW_SET_GAME_RULE
+        || op == marrow.OP_WW_SET_GAME_RULE_DEFAULT
+}
+
+/// Validates and applies `WorldWrite.set_game_rule` against `b`.
+pub fn rtw_set_game_rule(mut b: HostBridge, rule_hash: u64, value: str) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || rule_hash == 0u64 || !marrow.game_rule_value_valid(value, false) {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) || b.sim_cmd_mode != SIM_CMD_LIVE {
+            return false
+        }
+        return marrow.sim_set_game_rule_str_locked(mut b.sim, rule_hash, value)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) {
+        return false
+    }
+    let req: [u8; 73] = [0u8; 73]
+    let .Some(n) = marrow.encode_game_rule_req(mut req, rule_hash, value, false) else {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_GAME_RULE, req[0u64..n], mut out)
+    rc == 1i32 && out[0u64] == 1u8
+}
+
+/// Validates and applies `WorldWrite.set_game_rule_default` for `mod_slot` against `b`.
+pub fn rtw_set_game_rule_default(mut b: HostBridge, mod_slot: u32, rule_hash: u64, value: str) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || rule_hash == 0u64 || !marrow.game_rule_value_valid(value, true)
+        || !rt_game_rule_default_context_allowed(b, mod_slot)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) || b.sim_cmd_mode != SIM_CMD_LIVE {
+            return false
+        }
+        let ok: bool = marrow.sim_set_game_rule_default_locked(mut b.sim.block_policy, mod_slot, rule_hash, value)
+        if ok && value.len() > 0u64 {
+            rt_block_policy_mark_slot(mut b, mod_slot)
+        }
+        return ok
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return false
+    }
+    rt_block_policy_flush_pending(mut b)
+    let vb: [u8] = value
+    let req: [u8; 77] = [0u8; 77]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    wire.put_u64_le(mut req, 4u64, rule_hash)
+    req[12u64] = vb.len().to_u8()
+    let i: u64 = 0u64
+    while i < vb.len() {
+        req[13u64 + i] = vb[i]
+        i += 1u64
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_GAME_RULE_DEFAULT, req[0u64..(13u64 + vb.len())], mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok {
+        let _m: bool = marrow.sim_set_game_rule_default_locked(mut b.sim.block_policy, mod_slot, rule_hash, value)
+        if vb.len() > 0u64 {
+            rt_block_policy_mark_slot(mut b, mod_slot)
+        }
+    }
+    ok
 }
 
 /// Validates and applies `WorldWrite.set_structure_spacing` for `mod_slot` against `b`.
@@ -1271,6 +1378,33 @@ pub fn rt_dispatch_ww_block_policy_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_set_item_merge_rule(mut b_sl[0u64], mod_slot, tag_hash, radius, radius_y)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_SET_GAME_RULE || op == marrow.OP_WW_SET_GAME_RULE_DEFAULT {
+        let is_def: bool = op == marrow.OP_WW_SET_GAME_RULE_DEFAULT
+        if is_def {
+            if !rt_game_rule_default_context_allowed(b_sl[0u64], mod_slot) {
+                return abi_vtable.SVC_ERR_DENIED
+            }
+        } else if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il < marrow.GAME_RULE_REQ_HDR_BYTES || il > marrow.GAME_RULE_REQ_MAX_WIRE_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let req: [u8; 73] = [0u8; 73]
+        sys.SysC.msys_mem_copy(in_ptr, mut req[0u64..il])
+        let .Some((rule_hash, value)) = marrow.decode_game_rule_req(req[0u64..il], is_def) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = if is_def {
+            rtw_set_game_rule_default(mut b_sl[0u64], mod_slot, rule_hash, value)
+        } else {
+            rtw_set_game_rule(mut b_sl[0u64], rule_hash, value)
+        }
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_SET_STRUCTURE_SPACING {

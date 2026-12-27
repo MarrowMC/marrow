@@ -10087,13 +10087,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 294,
-            "expected 293 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 295,
+            "expected 295 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 295,
-            "expected 294 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 296,
+            "expected 296 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 296, "expected 295 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 297, "expected 297 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, false, false, false), "base client targets MapItem");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM, true).size() == 2, "MapItem has 2 common hooks");
@@ -10136,6 +10136,22 @@ public final class Mc264HooksTest {
                 && hook.targetOwner().equals(Mc264Hooks.RECIPE_CONDITIONS)
                 && hook.targetName().equals("loadRegistryResource")),
             "server hooks ResourceManagerRegistryLoadTask.lambda$load$2 redirectInvoke");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_WORLD_CREATION_UI_STATE, true),
+            "dedicated server does not target WorldCreationUiState");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_WORLD_CREATION_UI_STATE, false, false, false),
+            "base client targets WorldCreationUiState");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_WORLD_CREATION_UI_STATE, false).stream().anyMatch(hook ->
+            hook.methodName().equals("<init>")
+                && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+                && hook.targetOwner().equals(Mc264Hooks.GAME_RULES)
+                && hook.targetName().equals("applyDefaultsThenSetAll")),
+            "client hooks WorldCreationUiState.<init> redirectInvoke");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER, true).stream().anyMatch(hook ->
+            hook.methodName().equals("<init>")
+                && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+                && hook.targetOwner().equals(Mc264Hooks.GAME_RULES)
+                && hook.targetName().equals("computeSavedDataWithDefaults")),
+            "server hooks MinecraftServer.<init> computeIfAbsent redirectInvoke");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_RECIPE_MANAGER, true),
             "server targets RecipeManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_RECIPE_MANAGER, false, false, false),
@@ -12849,6 +12865,12 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/Explosion;Ljava/util/function/BiConsumer;)V")
                                 .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onExplosionOpenChanged"),
                             "patched 26.4.1 FenceGateBlock.onExplosionHit calls onExplosionOpenChanged");
+                    } else if (Mc264Hooks.CLS_WORLD_CREATION_UI_STATE.equals(internal)) {
+                        Set<String> wcInv = methodInvokes(patched, "<init>", "(Ljava/nio/file/Path;Lnet/minecraft/client/gui/screens/worldselection/WorldCreationContext;Ljava/util/Optional;Ljava/util/OptionalLong;)V");
+                        check(wcInv.contains(Mc264Hooks.GAME_RULES + ".applyDefaultsThenSetAll"),
+                            "patched 26.4.1 WorldCreationUiState.<init> calls applyDefaultsThenSetAll");
+                        check(!wcInv.contains("net/minecraft/world/level/gamerules/GameRules.setAll"),
+                            "patched 26.4.1 WorldCreationUiState.<init> redirects GameRules.setAll");
                     } else if (Mc264Hooks.CLS_CREATE_WORLD_MORE_TAB.equals(internal)) {
                         check(methodInvokes(patched, "<init>",
                                 "(Lnet/minecraft/client/gui/screens/worldselection/CreateWorldScreen;)V")
@@ -13011,6 +13033,9 @@ public final class Mc264HooksTest {
                                 && !mainInv.contains("java/lang/Runtime.addShutdownHook"),
                             "patched 26.4.1 " + internal + ".main registers its shutdown hook through HostCoreAgent.Boot");
                     } else if (Mc264Hooks.CLS_SERVER.equals(internal)) {
+                        Set<String> srvInitInv = methodInvokes(patched, "<init>", "(Ljava/lang/Thread;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Ljava/util/Optional;Ljava/net/Proxy;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/server/Services;Lnet/minecraft/server/level/progress/LevelLoadListener;ZLnet/minecraft/server/notifications/NotificationManager;J)V");
+                        check(srvInitInv.contains(Mc264Hooks.GAME_RULES + ".computeSavedDataWithDefaults"),
+                            "patched 26.4.1 MinecraftServer.<init> calls computeSavedDataWithDefaults");
                         ClassModel sm = ClassFile.of().parse(patched);
                         int iBefore = -1, iSave = -1, iStop = -1, stopCalls = 0;
                         boolean sawTypedBeforeCatchAll = false;

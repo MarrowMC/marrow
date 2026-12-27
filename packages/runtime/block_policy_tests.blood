@@ -2192,3 +2192,149 @@ test "issue_1479_chunk_ticket_ticking_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem) == (2u64, SYNC_OP_CHUNK_TICKET_TICKING)
     }
 }
+
+test "issue_1492_game_rules_dispatch_and_gates" {
+    assert rt_is_ww_block_policy_op(marrow.OP_WW_SET_GAME_RULE)
+    assert rt_is_ww_block_policy_op(marrow.OP_WW_SET_GAME_RULE_DEFAULT)
+    assert SYNC_OP_SET_GAME_RULE == 908u32
+    assert SYNC_OP_SET_GAME_RULE_DEFAULT == 909u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_SET_GAME_RULE)
+    assert rt_host_sync_op_is_mutating(SYNC_OP_SET_GAME_RULE_DEFAULT)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_SET_GAME_RULE)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_SET_GAME_RULE_DEFAULT)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let p_in: u64 = RtC.mrt_alloc_zero(128u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.mods.push(cst_make_mod_meta(2u32, "pref_rules"))
+        b0.mods.push(cst_make_mod_meta(3u32, "server_only_mod"))
+        let _ins_s: bool = b0.mod_cfg.server_mod_ids.insert("server_only_mod")
+        b0.active_hook_id = std.u64.trailing_zeros(wire.HOOK_INIT).to_u16()
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let keep_inv: u64 = std.hash.xxh64("minecraft:keep_inventory", 0u64)
+        let req: [u8; 73] = [0u8; 73]
+        let .Some(rn) = marrow.encode_game_rule_req(mut req, keep_inv, "true", false) else { assert false; return }
+        let out_b: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_write(p_in, req[0u64..rn])
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let ww_bit: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+
+        // Offline: set_game_rule_default works in HOOK_INIT for local slot 2, denied for server-pushed slot 3.
+        assert svc_dispatch_with_handles(ww, 0u64, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 3u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, rn.to_u32(), p_out, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, 8u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut out_b)
+        assert out_b[0u64] == 1u8
+
+        // Offline set_game_rule updates SimState; empty value rejected with BAD_ARG.
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut out_b)
+        assert out_b[0u64] == 1u8
+        let clr: [u8; 9] = [0u8; 9]
+        let .Some(cn) = marrow.encode_game_rule_req(mut clr, keep_inv, "", true) else { assert false; return }
+        sys.SysC.msys_mem_write(p_in, clr[0u64..cn])
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE, p_in, cn.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            assert marrow.sim_game_rule_bool_locked(b_sl[0u64].sim, 0i32, keep_inv) == .Some(true)
+            assert marrow.sim_eval_game_rule_default_locked(b_sl[0u64].sim.block_policy, keep_inv) == .Some("true")
+            rt_block_policy_clear_slot(mut b_sl[0u64], 2u32)
+            assert marrow.sim_eval_game_rule_default_locked(b_sl[0u64].sim.block_policy, keep_inv).is_none()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+
+        // Live host-sync gating.
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        assert spy_fn != 0u64
+        sys.SysC.msys_mem_write(p_in, req[0u64..rn])
+
+        // HOOK_SERVER_TICK: set_game_rule allowed, set_game_rule_default DENIED!
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].is_server_hook = true
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_SERVER_TICK).to_u16()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_SET_GAME_RULE)
+
+        // HOOK_CLIENT_TICK: both DENIED.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = false
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CLIENT_TICK).to_u16()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        // HOOK_CONFIG_RELOAD (client/singleplayer, is_server_hook=false): default allowed, remote_session denied, FORECAST suppressed.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CONFIG_RELOAD).to_u16()
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = false
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut out_b)
+        assert out_b[0u64] == 0u8
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        // Flushes pending clear for slot 2 then calls SYNC_OP_SET_GAME_RULE_DEFAULT.
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 2u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, rn.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+        assert tlt_spy_read(spy_mem) == (2u64, SYNC_OP_SET_GAME_RULE_DEFAULT)
+
+        // Pack-swap rt_game_rule_defaults_clear_all notifies host.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            assert marrow.sim_set_game_rule_default_locked(mut b_sl[0u64].sim.block_policy, 2u32, keep_inv, "true")
+            tlt_spy_reset(spy_mem)
+            rt_game_rule_defaults_clear_all(mut b_sl[0u64])
+            assert b_sl[0u64].sim.block_policy.game_rule_defaults.len() == 0u64
+            assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_SET_GAME_RULE_DEFAULT)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+    }
+}

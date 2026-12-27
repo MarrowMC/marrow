@@ -11682,6 +11682,23 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_enchantment_allow_pair_locked(mut st.builder_ops, slot, ench_a, ench_b, allow)
         })
     }
+    fn set_game_rule(rule_hash: u64, value: str) -> bool {
+        if rule_hash == 0u64 || !game_rule_value_valid(value, false) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_set_game_rule_str_locked(mut st, rule_hash, value)
+        })
+    }
+    fn set_game_rule_default(rule_hash: u64, value: str) -> bool {
+        if rule_hash == 0u64 || !game_rule_value_valid(value, true) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_game_rule_default_locked(mut st.block_policy, slot, rule_hash, value)
+        })
+    }
     fn set_structure_spacing(set_hash: u64, factor: f32) -> bool {
         if !structure_spacing_factor_valid(factor) {
             return false

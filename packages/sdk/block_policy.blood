@@ -304,6 +304,8 @@ pub struct SimBlockPolicyState {
     pub random_tick_watches: Vec<SimRandomTickWatch>
     /// Active per-slot `WorldWrite.set_structure_spacing` entries.
     pub structure_spacing_rules: Vec<SimStructureSpacingRule>
+    /// Active per-slot `WorldWrite.set_game_rule_default` entries.
+    pub game_rule_defaults: Vec<SimGameRuleDefault>
 }
 
 /// Recorded client-side per-position, per-layer block-tint override in `SimHost`.
@@ -601,6 +603,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         random_tick_rates: Vec.new<SimRandomTickRate>(),
         random_tick_watches: Vec.new<SimRandomTickWatch>(),
         structure_spacing_rules: Vec.new<SimStructureSpacingRule>(),
+        game_rule_defaults: Vec.new<SimGameRuleDefault>(),
     }
 }
 
@@ -1064,6 +1067,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.random_tick_watches.len() {
         if st.random_tick_watches[i].owner_slot == slot {
             let _rm = st.random_tick_watches.swap_remove(i) ?? SimRandomTickWatch { owner_slot: 0u32, block_hash: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.game_rule_defaults.len() {
+        if st.game_rule_defaults[i].owner_slot == slot {
+            let _rm = st.game_rule_defaults.swap_remove(i) ?? SimGameRuleDefault { owner_slot: 0u32, rule_hash: 0u64, value: "" }
             removed += 1u32
         } else {
             i += 1u64
@@ -2542,5 +2554,180 @@ pub fn sim_raise_block_random_tick(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.current_event = next_ev
         st.event_cancelled = false
+    })
+}
+
+/// Maximum UTF-8 byte length of a `WorldWrite.set_game_rule` / `set_game_rule_default` value.
+pub const GAME_RULE_VALUE_MAX_BYTES: u64 = 64u64
+/// SDK vtable request header byte size for `set_game_rule` and `set_game_rule_default` (`rule_hash: u64, val_len: u8`).
+pub const GAME_RULE_REQ_HDR_BYTES: u64 = 9u64
+/// Maximum SDK vtable request byte size for `set_game_rule` and `set_game_rule_default`.
+pub const GAME_RULE_REQ_MAX_WIRE_BYTES: u64 = 73u64
+/// Maximum active `WorldWrite.set_game_rule_default` entries owned by one mod slot.
+pub const GAME_RULE_DEFAULT_MAX_PER_SLOT: u64 = 256u64
+/// Maximum total active `WorldWrite.set_game_rule_default` entries across all mod slots.
+pub const GAME_RULE_DEFAULT_MAX_TOTAL: u64 = 512u64
+
+/// Recorded per-slot `WorldWrite.set_game_rule_default` entry in `SimHost`.
+pub struct SimGameRuleDefault {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Game rule `xxh64("ns:path", 0)` (non-zero).
+    pub rule_hash: u64
+    /// Raw text value (`1..=64` UTF-8 bytes, no NUL).
+    pub value: str
+}
+
+/// Returns `true` when `value` is a valid game-rule value string (`<= 64` UTF-8 bytes, no NUL byte,
+/// and non-empty unless `allow_empty` is `true`).
+@budget(max_heap_allocs: 0)
+pub fn game_rule_value_valid(value: str, allow_empty: bool) -> bool {
+    let vb: [u8] = value
+    if vb.len() > GAME_RULE_VALUE_MAX_BYTES || (!allow_empty && vb.len() == 0u64) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < vb.len() {
+        if vb[i] == 0u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes a `set_game_rule` (`allow_empty = false`) or `set_game_rule_default` (`allow_empty = true`)
+/// SDK vtable request (`rule_hash: u64, val_len: u8, val_utf8[val_len]`) into `out`, returning the
+/// written byte count or `.None` on invalid input or insufficient buffer space.
+@budget(max_heap_allocs: 0)
+pub fn encode_game_rule_req(mut out: [u8], rule_hash: u64, value: str, allow_empty: bool) -> Option<u64> {
+    if rule_hash == 0u64 || !game_rule_value_valid(value, allow_empty) {
+        return .None
+    }
+    let vb: [u8] = value
+    let total: u64 = GAME_RULE_REQ_HDR_BYTES + vb.len()
+    if out.len() < total {
+        return .None
+    }
+    wire.put_u64_le(mut out, 0u64, rule_hash)
+    out[8u64] = vb.len().to_u8()
+    let i: u64 = 0u64
+    while i < vb.len() {
+        out[GAME_RULE_REQ_HDR_BYTES + i] = vb[i]
+        i += 1u64
+    }
+    .Some(total)
+}
+
+/// Decodes and validates a `set_game_rule` or `set_game_rule_default` SDK vtable request.
+pub fn decode_game_rule_req(raw: [u8], allow_empty: bool) -> Option<(u64, str)> {
+    if raw.len() < GAME_RULE_REQ_HDR_BYTES || raw.len() > GAME_RULE_REQ_MAX_WIRE_BYTES {
+        return .None
+    }
+    let rule_hash: u64 = wire.get_u64_le(raw, 0u64)
+    let vlen: u64 = raw[8u64].to_u64()
+    if rule_hash == 0u64 || vlen > GAME_RULE_VALUE_MAX_BYTES
+        || GAME_RULE_REQ_HDR_BYTES + vlen != raw.len()
+        || (!allow_empty && vlen == 0u64)
+    {
+        return .None
+    }
+    let vb: [u8] = raw[GAME_RULE_REQ_HDR_BYTES..(GAME_RULE_REQ_HDR_BYTES + vlen)]
+    let i: u64 = 0u64
+    while i < vlen {
+        if vb[i] == 0u8 {
+            return .None
+        }
+        i += 1u64
+    }
+    match try std.text.from_utf8_slice(vb) {
+        .Ok(s) => .Some((rule_hash, move s)),
+        .Err(_) => .None,
+    }
+}
+
+/// Applies `WorldWrite.set_game_rule_default` for `owner_slot` against `SimBlockPolicyState`.
+/// An empty `value` clears `(owner_slot, rule_hash)` and returns `true`.
+pub fn sim_set_game_rule_default_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    rule_hash: u64,
+    value: str,
+) -> bool {
+    if rule_hash == 0u64 || !game_rule_value_valid(value, true) {
+        return false
+    }
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.game_rule_defaults.len() {
+        if st.game_rule_defaults[i].owner_slot == owner_slot {
+            if st.game_rule_defaults[i].rule_hash == rule_hash {
+                if value.len() == 0u64 {
+                    let _rm = st.game_rule_defaults.swap_remove(i) ?? SimGameRuleDefault { owner_slot: 0u32, rule_hash: 0u64, value: "" }
+                } else {
+                    st.game_rule_defaults[i].value = value.clone()
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if value.len() == 0u64 {
+        return true
+    }
+    if slot_count >= GAME_RULE_DEFAULT_MAX_PER_SLOT || st.game_rule_defaults.len() >= GAME_RULE_DEFAULT_MAX_TOTAL {
+        return false
+    }
+    st.game_rule_defaults.push(SimGameRuleDefault { owner_slot, rule_hash, value: value.clone() })
+    true
+}
+
+/// Evaluates the winning `SimHost` new-world game-rule default for `rule_hash` (highest
+/// `owner_slot` wins ties), or `.None` when unset.
+pub fn sim_eval_game_rule_default_locked(st: SimBlockPolicyState, rule_hash: u64) -> Option<str> {
+    if rule_hash == 0u64 {
+        return .None
+    }
+    let found: bool = false
+    let best_slot: u32 = 0u32
+    let best_idx: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.game_rule_defaults.len() {
+        if st.game_rule_defaults[i].rule_hash == rule_hash {
+            let sl: u32 = st.game_rule_defaults[i].owner_slot
+            if !found || sl > best_slot {
+                found = true
+                best_slot = sl
+                best_idx = i
+            }
+        }
+        i += 1u64
+    }
+    if found { .Some(st.game_rule_defaults[best_idx].value.clone()) } else { .None }
+}
+
+/// Returns a copy of all active `SimHost` game-rule default entries.
+pub fn sim_game_rule_defaults(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimGameRuleDefault> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimGameRuleDefault>>(s, |mut st: SimState| -> Vec<SimGameRuleDefault> {
+        let out: Vec<SimGameRuleDefault> = Vec.with_capacity<SimGameRuleDefault>(st.block_policy.game_rule_defaults.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.game_rule_defaults.len() {
+            out.push(SimGameRuleDefault {
+                owner_slot: st.block_policy.game_rule_defaults[i].owner_slot,
+                rule_hash: st.block_policy.game_rule_defaults[i].rule_hash,
+                value: st.block_policy.game_rule_defaults[i].value.clone(),
+            })
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Evaluates the winning `SimHost` new-world game-rule default for `rule_hash` (highest
+/// `owner_slot` wins ties), or `.None` when unset.
+pub fn sim_eval_game_rule_default(s: std.sync.Shared<std.sync.Mutex<SimState>>, rule_hash: u64) -> Option<str> {
+    std.sync.Shared.with_mutex<SimState, Option<str>>(s, |mut st: SimState| -> Option<str> {
+        sim_eval_game_rule_default_locked(st.block_policy, rule_hash)
     })
 }

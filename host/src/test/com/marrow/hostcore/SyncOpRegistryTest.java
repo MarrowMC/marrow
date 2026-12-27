@@ -394,6 +394,10 @@ public final class SyncOpRegistryTest {
             "chunk_ticket_ticking routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RECIPE_FILTER),
             "recipe_filter routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_GAME_RULE),
+            "set_game_rule routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_GAME_RULE_DEFAULT),
+            "set_game_rule_default routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE),
             "set_item_merge_rule routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE),
@@ -554,6 +558,8 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_MAP_SCAN"), "set_map_scan must be mutating");
         check(mutatingOps.contains("SYNC_OP_CHUNK_TICKET_TICKING"), "chunk_ticket_ticking must be mutating");
         check(mutatingOps.contains("SYNC_OP_RECIPE_FILTER"), "recipe_filter must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_GAME_RULE"), "set_game_rule must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_GAME_RULE_DEFAULT"), "set_game_rule_default must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_ITEM_MERGE_RULE"), "set_item_merge_rule must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_RANDOM_TICK_RATE"), "set_random_tick_rate must be mutating");
         check(mutatingOps.contains("SYNC_OP_RANDOM_TICK_WATCH"), "random_tick_watch must be mutating");

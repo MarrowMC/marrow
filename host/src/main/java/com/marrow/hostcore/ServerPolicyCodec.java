@@ -154,6 +154,54 @@ public final class ServerPolicyCodec {
     /** Maximum active random-tick rate (or watch) entries across all mod slots. */
     public static final int RANDOM_TICK_MAX_GLOBAL = 4096;
 
+    /**
+     * {@code WorldWrite.set_game_rule(rule_hash, value) -> bool}.
+     * Host-call request: {@code rule_hash:u64@0, val_len:u8@8, val_utf8[1..64]@9} (9..73 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_SET_GAME_RULE = 908;
+
+    /**
+     * {@code WorldWrite.set_game_rule_default(rule_hash, value) -> bool}.
+     * Host-call request: {@code owner_slot:u32@0, rule_hash:u64@4, val_len:u8@12, val_utf8[0..64]@13} (13..77 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_SET_GAME_RULE_DEFAULT = 909;
+
+    /** Maximum UTF-8 byte length of a game-rule value string. */
+    public static final int GAME_RULE_VALUE_MAX_BYTES = 64;
+    /** SDK request header byte size for {@code set_game_rule} and {@code set_game_rule_default}. */
+    public static final int GAME_RULE_SDK_HDR_BYTES = 9;
+    /** Maximum SDK request byte size for {@code set_game_rule} and {@code set_game_rule_default}. */
+    public static final int GAME_RULE_SDK_MAX_BYTES = GAME_RULE_SDK_HDR_BYTES + GAME_RULE_VALUE_MAX_BYTES;
+    /** Host-call request header byte size for {@link #SYNC_OP_SET_GAME_RULE_DEFAULT}. */
+    public static final int GAME_RULE_DEFAULT_HC_HDR_BYTES = 13;
+    /** Maximum host-call request byte size for {@link #SYNC_OP_SET_GAME_RULE_DEFAULT}. */
+    public static final int GAME_RULE_DEFAULT_HC_MAX_BYTES =
+        GAME_RULE_DEFAULT_HC_HDR_BYTES + GAME_RULE_VALUE_MAX_BYTES;
+    /** Response byte size for {@link #SYNC_OP_SET_GAME_RULE} and {@link #SYNC_OP_SET_GAME_RULE_DEFAULT}. */
+    public static final int GAME_RULE_RESP_BYTES = 1;
+    /** Maximum active {@code set_game_rule_default} entries owned by one mod slot. */
+    public static final int GAME_RULE_DEFAULT_MAX_PER_SLOT = 256;
+    /** Maximum total active {@code set_game_rule_default} entries across all mod slots. */
+    public static final int GAME_RULE_DEFAULT_MAX_TOTAL = 512;
+
+    /** Returns {@code true} when {@code buf[off..off+len)} satisfies game-rule value length and no-NUL bounds. */
+    public static boolean isValidGameRuleValueBytes(byte[] buf, int off, int len, boolean allowEmpty) {
+        if (buf == null || off < 0 || len < 0 || len > GAME_RULE_VALUE_MAX_BYTES || off > buf.length - len) {
+            return false;
+        }
+        if (!allowEmpty && len == 0) {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
+            if (buf[off + i] == 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

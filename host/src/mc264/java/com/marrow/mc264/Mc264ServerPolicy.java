@@ -277,6 +277,10 @@ public final class Mc264ServerPolicy {
                 hcSetRandomTickRate(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->
                 hcRandomTickWatch(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_GAME_RULE ->
+                Mc264GameRules.hcSetGameRule(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_GAME_RULE_DEFAULT ->
+                Mc264GameRules.hcSetGameRuleDefault(ad, in, inLen, out, outCap);
             default -> HostCallCodec.HC_ERR_BAD_ARG;
         };
     }

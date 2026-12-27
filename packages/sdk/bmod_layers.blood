@@ -12214,6 +12214,26 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENCHANTMENT_ALLOW_PAIR, req)
     }
+    fn set_game_rule(rule_hash: u64, value: str) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return false
+        }
+        let req: [u8; 73] = [0u8; 73]
+        let .Some(n) = encode_game_rule_req(mut req, rule_hash, value, false) else {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_GAME_RULE, req[0u64..n])
+    }
+    fn set_game_rule_default(rule_hash: u64, value: str) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return false
+        }
+        let req: [u8; 73] = [0u8; 73]
+        let .Some(n) = encode_game_rule_req(mut req, rule_hash, value, true) else {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_GAME_RULE_DEFAULT, req[0u64..n])
+    }
     fn set_structure_spacing(set_hash: u64, factor: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return false

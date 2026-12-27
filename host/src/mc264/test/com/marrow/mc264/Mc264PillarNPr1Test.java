@@ -170,6 +170,7 @@ public final class Mc264PillarNPr1Test {
         testSoundWatchSetAndCodec();
         testRecipeFilterCodecAndSlotOwnership();
         testStructureSpacingCodecAndTransform();
+        testGameRulesCodecAndDefaultsOwnership();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             testShrinkPattern();
@@ -266,6 +267,88 @@ public final class Mc264PillarNPr1Test {
         HostCallCodec.putLe64(buf, 4, setHash);
         HostCallCodec.putLe32(buf, 12, Float.floatToRawIntBits(factor));
         return buf;
+    }
+
+    private static byte[] encodeGameRuleDefaultHc(int slot, long ruleHash, String value) {
+        byte[] vb = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] buf = new byte[com.marrow.hostcore.ServerPolicyCodec.GAME_RULE_DEFAULT_HC_HDR_BYTES + vb.length];
+        HostCallCodec.putLe32(buf, 0, slot);
+        HostCallCodec.putLe64(buf, 4, ruleHash);
+        buf[12] = (byte) vb.length;
+        System.arraycopy(vb, 0, buf, 13, vb.length);
+        return buf;
+    }
+
+    private static void testGameRulesCodecAndDefaultsOwnership() {
+        Mc264GameRules.reset();
+        try {
+            check(!Mc264GameRules.hasAnyDefault(), "i1492: idle fast path false");
+            long keepInv = Xxh64.hash("minecraft:keep_inventory");
+            byte[] out = new byte[1];
+
+            // Route SYNC_OP_SET_GAME_RULE_DEFAULT through Mc264ServerPolicy with ad == null (on_init).
+            byte[] r0 = encodeGameRuleDefaultHc(0, keepInv, "true");
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(
+                null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_GAME_RULE_DEFAULT, r0, r0.length, out, 1),
+                "i1492: default set rc=1");
+            checkEq((byte) 1, out[0], "i1492: default set ok=1");
+            check(Mc264GameRules.hasAnyDefault(), "i1492: hasAnyDefault true");
+            checkEq("true", Mc264GameRules.resolveDefault(keepInv), "i1492: slot 0 true");
+
+            // Highest slot wins; clearing restores lower slot.
+            check(Mc264GameRules.setDefault(2, keepInv, "false"), "i1492: slot 2 false");
+            checkEq("false", Mc264GameRules.resolveDefault(keepInv), "i1492: slot 2 wins");
+            byte[] clr2 = encodeGameRuleDefaultHc(2, keepInv, "");
+            checkEq(1, Mc264GameRules.hcSetGameRuleDefault(null, clr2, clr2.length, out, 1), "i1492: clear slot 2");
+            checkEq("true", Mc264GameRules.resolveDefault(keepInv), "i1492: slot 0 restored");
+
+            // Invalid inputs fail closed (NUL, bad UTF-8, > 64 B, zero hash, bad slot, empty set_game_rule).
+            byte[] badNul = encodeGameRuleDefaultHc(0, keepInv, "tr\0ue");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264GameRules.hcSetGameRuleDefault(null, badNul, badNul.length, out, 1), "i1492: NUL rejected");
+            byte[] badUtf8 = encodeGameRuleDefaultHc(0, keepInv, "a");
+            badUtf8[13] = (byte) 0xFF;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264GameRules.hcSetGameRuleDefault(null, badUtf8, badUtf8.length, out, 1), "i1492: bad UTF-8 rejected");
+            byte[] badOver = encodeGameRuleDefaultHc(0, keepInv, "1".repeat(65));
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264GameRules.hcSetGameRuleDefault(null, badOver, badOver.length, out, 1), "i1492: >64 B rejected");
+            byte[] badHash = encodeGameRuleDefaultHc(0, 0L, "true");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264GameRules.hcSetGameRuleDefault(null, badHash, badHash.length, out, 1), "i1492: hash 0 rejected");
+            byte[] badSlot = encodeGameRuleDefaultHc(1024, keepInv, "true");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264GameRules.hcSetGameRuleDefault(null, badSlot, badSlot.length, out, 1), "i1492: slot 1024 rejected");
+            checkEq("true", Mc264GameRules.resolveDefault(keepInv), "i1492: prior default kept");
+
+            byte[] setEmpty = new byte[9];
+            HostCallCodec.putLe64(setEmpty, 0, keepInv);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264GameRules.hcSetGameRule(null, setEmpty, 9, out, 1), "i1492: set_game_rule empty rejected");
+            byte[] setOk = new byte[13];
+            HostCallCodec.putLe64(setOk, 0, keepInv);
+            setOk[8] = 4;
+            System.arraycopy("true".getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, setOk, 9, 4);
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(
+                null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_GAME_RULE, setOk, 13, out, 1),
+                "i1492: set_game_rule null ad rc=1");
+            checkEq((byte) 0, out[0], "i1492: set_game_rule null ad returns 0");
+
+            // Preserved across Mc264CollisionPolicy.reset(), cleared by HC_BLOCK_POLICY_CLEAR_SLOT.
+            Mc264CollisionPolicy.reset();
+            check(Mc264GameRules.hasAnyDefault(), "i1492: preserved across world stop");
+            byte[] clrSlot = new byte[4];
+            HostCallCodec.putLe32(clrSlot, 0, 0);
+            checkEq(1, Mc264CollisionPolicy.handleHostCall(null, HostCallCodec.HC_BLOCK_POLICY_CLEAR_SLOT, clrSlot, 4, out, 1), "i1492: hcClearSlot 0");
+            check(!Mc264GameRules.hasAnyDefault(), "i1492: cleared -> false");
+
+            // 256/slot and 512 total caps.
+            for (int sl = 0; sl < 2; sl++) {
+                for (long k = 1; k <= 256; k++) {
+                    check(Mc264GameRules.setDefault(sl, k, "true"), "i1492: fill cap");
+                }
+                check(!Mc264GameRules.setDefault(sl, 999L, "true"), "i1492: 256/slot cap");
+                check(Mc264GameRules.setDefault(sl, 1L, "false"), "i1492: update at cap");
+            }
+            checkEq(512, Mc264GameRules.totalDefaultCount(), "i1492: 512 total");
+            check(!Mc264GameRules.setDefault(2, 1L, "true"), "i1492: 512 total cap");
+        } finally {
+            Mc264GameRules.reset();
+        }
     }
 
     private static void testStructureSpacingCodecAndTransform() {
@@ -1820,6 +1903,7 @@ public final class Mc264PillarNPr1Test {
             testMarrowConfigConditionsLifecycle(regs);
             testRecipeFilterLifecycle(regs);
             testStructureSpacingCodecDecode(regs);
+            testGameRulesApplyAndDefaults(regs);
 
             // 7. Issue #958: Mc264VanillaCatalog integrated-server isolation, dedicated-server
             // parity, disconnect/registry-swap reset, and concurrent CreativeModeTabs rebuild +
@@ -3285,6 +3369,81 @@ public final class Mc264PillarNPr1Test {
                 deleteTree(vanillaPack);
                 deleteTree(modPack);
                 deleteTree(topPack);
+            }
+        }
+
+        private static void testGameRulesApplyAndDefaults(RegistryAccess.Frozen regs) throws Exception {
+            Mc264GameRules.reset();
+            HostDiagRing diag = new HostDiagRing();
+            Mc264GameRules.setDiagForTest(diag);
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-gr-1492-");
+            try {
+                var features = net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS;
+                var rules = new net.minecraft.world.level.gamerules.GameRules(features);
+                long keepInvHash = Xxh64.hash("minecraft:keep_inventory");
+                long rtsHash = Xxh64.hash("minecraft:random_tick_speed");
+                var keepInv = Mc264GameRules.resolveRule(keepInvHash);
+                var rts = Mc264GameRules.resolveRule(rtsHash);
+                check(keepInv == net.minecraft.world.level.gamerules.GameRules.KEEP_INVENTORY, "i1492-boot: resolve keep_inventory");
+                check(rts == net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED, "i1492-boot: resolve random_tick_speed");
+                check(Mc264GameRules.resolveRule(0xDEAD_BEEFL) == null, "i1492-boot: unknown null");
+
+                // applyRuleValue uses GameRule.deserialize (bounds + no trailing chars).
+                check(Mc264GameRules.applyRuleValue(rules, keepInv, "true", null), "i1492-boot: set keep_inventory true");
+                checkEq(Boolean.TRUE, rules.get(net.minecraft.world.level.gamerules.GameRules.KEEP_INVENTORY), "i1492-boot: keep_inventory is true");
+                check(!Mc264GameRules.applyRuleValue(rules, keepInv, "yes", null), "i1492-boot: reject yes");
+                check(!Mc264GameRules.applyRuleValue(rules, keepInv, "true extra", null), "i1492-boot: reject trailing");
+                check(Mc264GameRules.applyRuleValue(rules, rts, "12", null), "i1492-boot: set rts 12");
+                checkEq(Integer.valueOf(12), rules.get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED), "i1492-boot: rts is 12");
+                check(!Mc264GameRules.applyRuleValue(rules, rts, "-1", null), "i1492-boot: reject negative rts");
+                checkEq(Integer.valueOf(12), rules.get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED), "i1492-boot: rts unchanged");
+
+                // CreateWorldScreen hook: defaults apply before gameRuleOverwrites; unknown/invalid warn once & skip.
+                check(Mc264GameRules.setDefault(0, keepInvHash, "true"), "i1492-boot: def keep_inventory");
+                check(Mc264GameRules.setDefault(0, rtsHash, "9"), "i1492-boot: def rts");
+                check(Mc264GameRules.setDefault(0, 0xBAD1L, "true"), "i1492-boot: def unknown");
+                long spawnMobsHash = Xxh64.hash("minecraft:spawn_mobs");
+                check(Mc264GameRules.setDefault(0, spawnMobsHash, "notabool"), "i1492-boot: def invalid");
+
+                var uiRules = new net.minecraft.world.level.gamerules.GameRules(features);
+                var overwrites = net.minecraft.world.level.gamerules.GameRuleMap.of();
+                overwrites.set(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED, 5);
+                Mc264GameRules.applyDefaultsThenSetAll(uiRules, overwrites, null);
+                checkEq(Boolean.TRUE, uiRules.get(net.minecraft.world.level.gamerules.GameRules.KEEP_INVENTORY), "i1492-boot: ui default applied");
+                checkEq(Integer.valueOf(5), uiRules.get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED), "i1492-boot: overwrite beats default");
+                checkEq(Boolean.TRUE, uiRules.get(net.minecraft.world.level.gamerules.GameRules.SPAWN_MOBS), "i1492-boot: invalid default skipped");
+                long w1 = diag.snapshotSince(0L).stream()
+                    .filter(e -> Mc264GameRules.WARN_CODE_INVALID_DEFAULT.equals(e.code())).count();
+                checkEq(2L, w1, "i1492-boot: 2 warnings (unknown + invalid)");
+                // Second application does not re-warn.
+                Mc264GameRules.applyDefaultsToRules(new net.minecraft.world.level.gamerules.GameRules(features));
+                long w2 = diag.snapshotSince(0L).stream()
+                    .filter(e -> Mc264GameRules.WARN_CODE_INVALID_DEFAULT.equals(e.code())).count();
+                checkEq(2L, w2, "i1492-boot: warned once per hash");
+
+                // Dedicated server hook: fresh SavedDataStorage gets defaults; existing saved map is NEVER overwritten;
+                // present initialGameRules (CreateWorldScreen) skips map defaults so player's choice wins.
+                var storage = new net.minecraft.world.level.storage.SavedDataStorage(
+                    tmp, net.minecraft.util.datafix.DataFixers.getDataFixer(), regs);
+                var freshMap = Mc264GameRules.computeSavedDataWithDefaults(
+                    storage, net.minecraft.world.level.gamerules.GameRuleMap.TYPE, java.util.Optional.empty());
+                var srvRules = new net.minecraft.world.level.gamerules.GameRules(features, freshMap);
+                checkEq(Boolean.TRUE, srvRules.get(net.minecraft.world.level.gamerules.GameRules.KEEP_INVENTORY), "i1492-boot: fresh server gets default");
+                checkEq(Integer.valueOf(9), srvRules.get(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED), "i1492-boot: fresh server rts=9");
+
+                // Simulate existing saved world where player turned keep_inventory back off.
+                srvRules.set(net.minecraft.world.level.gamerules.GameRules.KEEP_INVENTORY, Boolean.FALSE, null);
+                storage.saveAndJoin();
+                var storage2 = new net.minecraft.world.level.storage.SavedDataStorage(
+                    tmp, net.minecraft.util.datafix.DataFixers.getDataFixer(), regs);
+                var existingMap = Mc264GameRules.computeSavedDataWithDefaults(
+                    storage2, net.minecraft.world.level.gamerules.GameRuleMap.TYPE, java.util.Optional.empty());
+                var srvRules2 = new net.minecraft.world.level.gamerules.GameRules(features, existingMap);
+                checkEq(Boolean.FALSE, srvRules2.get(net.minecraft.world.level.gamerules.GameRules.KEEP_INVENTORY), "i1492-boot: existing saved world untouched");
+            } finally {
+                Mc264GameRules.setDiagForTest(null);
+                Mc264GameRules.reset();
+                deleteTree(tmp);
             }
         }
 

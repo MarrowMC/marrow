@@ -1998,6 +1998,20 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x08D2u32 => {
+            let .Some((_rh, _rv)) = decode_game_rule_req(in_bytes, false) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+        0x08D3u32 => {
+            let .Some((_rh, _rv)) = decode_game_rule_req(in_bytes, true) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08B7u32 => {
             if ctx.mod_slot == 218u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((pid, _seen)) = decode_anger_piglins_req(in_bytes) else {
@@ -11862,4 +11876,112 @@ test "issue_1494_bmod_input_write_keep_break_progress" {
         }
         assert mock_call_count(s) == before
     }
+}
+
+test "issue_1492_bmod_game_rules_codec_and_sim_host" {
+    let keep_inv: u64 = std.hash.xxh64("minecraft:keep_inventory", 0u64)
+    let rts: u64 = std.hash.xxh64("minecraft:random_tick_speed", 0u64)
+    let buf: [u8; 73] = [0u8; 73]
+    let short_b: [u8; 10] = [0u8; 10]
+
+    // Value validation & codec round-trip (64 B max, no NUL, empty only for default).
+    assert game_rule_value_valid("true", false)
+    assert !game_rule_value_valid("", false)
+    assert game_rule_value_valid("", true)
+    let v64: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65u64)
+    let vi: u64 = 0u64
+    while vi < 64u64 { v64.push_byte('1'); vi += 1u64 }
+    let .Ok(s64) = try std.text.from_utf8_slice(v64.view_of()) else { assert false; return }
+    assert game_rule_value_valid(s64, false)
+    v64.push_byte('1')
+    let .Ok(s65) = try std.text.from_utf8_slice(v64.view_of()) else { assert false; return }
+    assert !game_rule_value_valid(s65, true)
+    assert encode_game_rule_req(mut buf, 0u64, "true", false).is_none()
+    assert encode_game_rule_req(mut buf, keep_inv, "", false).is_none()
+    assert encode_game_rule_req(mut buf, keep_inv, s65, true).is_none()
+    assert encode_game_rule_req(mut short_b, keep_inv, "true", false).is_none()
+    let .Some(n_true) = encode_game_rule_req(mut buf, keep_inv, "true", false) else { assert false; return }
+    assert n_true == 13u64
+    let .Some((dh, dv)) = decode_game_rule_req(buf[0u64..n_true], false) else { assert false; return }
+    assert dh == keep_inv && dv == "true"
+    assert decode_game_rule_req(buf[0u64..(n_true - 1u64)], false).is_none()
+    // NUL byte and invalid UTF-8 rejected.
+    buf[10u64] = 0u8
+    assert decode_game_rule_req(buf[0u64..n_true], true).is_none()
+    buf[10u64] = 0xFFu8
+    assert decode_game_rule_req(buf[0u64..n_true], true).is_none()
+    let .Some(n_clr) = encode_game_rule_req(mut buf, keep_inv, "", true) else { assert false; return }
+    assert n_clr == 9u64
+    assert decode_game_rule_req(buf[0u64..n_clr], false).is_none()
+    let .Some((ch, cv)) = decode_game_rule_req(buf[0u64..n_clr], true) else { assert false; return }
+    assert ch == keep_inv && cv == ""
+
+    // Default ownership, highest slot wins, clear, and 256/512 caps.
+    let st: SimBlockPolicyState = sim_block_policy_state_new()
+    assert sim_set_game_rule_default_locked(mut st, 0u32, keep_inv, "true")
+    assert sim_set_game_rule_default_locked(mut st, 2u32, keep_inv, "false")
+    assert sim_eval_game_rule_default_locked(st, keep_inv) == .Some("false")
+    assert sim_set_game_rule_default_locked(mut st, 2u32, keep_inv, "")
+    assert sim_eval_game_rule_default_locked(st, keep_inv) == .Some("true")
+    assert sim_block_policy_clear_slot_locked(mut st, 0u32) == 1u32
+    assert sim_eval_game_rule_default_locked(st, keep_inv).is_none()
+
+    let sl: u32 = 0u32
+    while sl < 2u32 {
+        let k: u64 = 1u64
+        while k <= 256u64 {
+            assert sim_set_game_rule_default_locked(mut st, sl, k, "true")
+            k += 1u64
+        }
+        assert !sim_set_game_rule_default_locked(mut st, sl, 999u64, "true")
+        assert sim_set_game_rule_default_locked(mut st, sl, 1u64, "false")
+        sl += 1u32
+    }
+    assert st.game_rule_defaults.len() == 512u64
+    assert !sim_set_game_rule_default_locked(mut st, 2u32, 1u64, "true")
+    assert sim_set_game_rule_default_locked(mut st, 1u32, 1u64, "")
+    assert sim_set_game_rule_default_locked(mut st, 2u32, 1u64, "true")
+
+    // BmodWorldWriteLayer forwarding & short-circuit.
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.set_game_rule(keep_inv, "true")
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_GAME_RULE)
+            assert WorldWrite.set_game_rule_default(keep_inv, "true")
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_GAME_RULE_DEFAULT)
+            assert WorldWrite.set_game_rule_default(keep_inv, "")
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.set_game_rule(keep_inv, "")
+            assert !WorldWrite.set_game_rule(0u64, "true")
+            assert !WorldWrite.set_game_rule_default(keep_inv, s65)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.set_game_rule(keep_inv, "true")
+            assert !WorldWrite.set_game_rule_default(keep_inv, "true")
+        }
+        assert mock_call_count(s) == before_no
+    }
+
+    // SimHost parity (set_game_rule updates WorldRead.game_rule_bool/int; rejects type mismatch).
+    let sh: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move sh)
+    provide { SimHost(sh) } {
+        assert WorldWrite.set_game_rule(keep_inv, "true")
+        assert WorldRead.game_rule_bool(0i32, keep_inv) == .Some(true)
+        assert !WorldWrite.set_game_rule(keep_inv, "42")
+        assert WorldWrite.set_game_rule(rts, "10")
+        assert WorldRead.game_rule_int(0i32, rts) == .Some(10i32)
+        assert !WorldWrite.set_game_rule(rts, "true")
+        assert !WorldWrite.set_game_rule(rts, "99999999999")
+        assert !WorldWrite.set_game_rule(rts, "10abc")
+        assert WorldWrite.set_game_rule_default(keep_inv, "true")
+    }
+    assert sim_game_rule_defaults(sh).len() == 1u64
+    assert sim_eval_game_rule_default(sh, keep_inv) == .Some("true")
 }

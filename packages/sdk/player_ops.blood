@@ -2405,3 +2405,73 @@ pub fn sim_advancement_grants(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> V
         out
     })
 }
+
+@budget(max_heap_allocs: 0)
+priv fn spo_parse_game_rule_i32(value: str) -> Option<i32> {
+    let vb: [u8] = value
+    if vb.len() == 0u64 {
+        return .None
+    }
+    let neg: bool = vb[0u64] == '-'
+    let i: u64 = if neg { 1u64 } else { 0u64 }
+    if i >= vb.len() {
+        return .None
+    }
+    let limit: i64 = if neg { 2_147_483_648i64 } else { 2_147_483_647i64 }
+    let acc: i64 = 0i64
+    while i < vb.len() {
+        let c: u8 = vb[i]
+        if c < '0' || c > '9' {
+            return .None
+        }
+        acc = acc * 10i64 + (c - '0').to_i64()
+        if acc > limit {
+            return .None
+        }
+        i += 1u64
+    }
+    let signed: i64 = if neg { 0i64 - acc } else { acc }
+    .Some(signed.to_i32())
+}
+
+/// Applies `WorldWrite.set_game_rule(rule_hash, value)` against a locked `SimState`.
+/// Accepts `"true"` / `"false"` (bool, kind `1`) or strict signed decimal `i32` (int, kind `2`),
+/// rejects kind mismatches against already-recorded entries for `rule_hash`, updates all recorded
+/// dimensions for `rule_hash` (server-wide), and ensures `dim = 0` is populated.
+pub fn sim_set_game_rule_str_locked(mut st: SimState, rule_hash: u64, value: str) -> bool {
+    if rule_hash == 0u64 || !game_rule_value_valid(value, false) {
+        return false
+    }
+    let (kind, parsed): (u8, i32) = if value == "true" {
+        (1u8, 1i32)
+    } else if value == "false" {
+        (1u8, 0i32)
+    } else {
+        let .Some(n) = spo_parse_game_rule_i32(value) else {
+            return false
+        }
+        (2u8, n)
+    }
+    let i: u64 = 0u64
+    while i < st.player_ops.game_rules.len() {
+        if st.player_ops.game_rules[i].rule_hash == rule_hash && st.player_ops.game_rules[i].kind != kind {
+            return false
+        }
+        i += 1u64
+    }
+    let saw_zero: bool = false
+    i = 0u64
+    while i < st.player_ops.game_rules.len() {
+        if st.player_ops.game_rules[i].rule_hash == rule_hash {
+            st.player_ops.game_rules[i].value = parsed
+            if st.player_ops.game_rules[i].dim == 0i32 {
+                saw_zero = true
+            }
+        }
+        i += 1u64
+    }
+    if !saw_zero {
+        spo_set_game_rule_locked(mut st, 0i32, rule_hash, kind, parsed, true)
+    }
+    true
+}

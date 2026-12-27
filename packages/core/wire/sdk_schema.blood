@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 867 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 869 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(867u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(869u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 44u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -639,7 +639,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 210u32, name: "OP_WR_TRADE_PRICE_OFFERS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 211u32, name: "OP_WR_ENTITY_PLACEMENT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 212u32, name: "OP_WR_PLAYER_MENU_SLOT_GET", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 209u32 })
+    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 211u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 1u32, name: "OP_WW_SET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 2u32, name: "OP_WW_FILL_BOX", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 3u32, name: "OP_WW_SPAWN_ENTITY", wire_rev: 1u32 })
@@ -849,6 +849,8 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 207u32, name: "OP_WW_CHUNK_TICKET_TICKING", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 208u32, name: "OP_WW_SET_RANDOM_TICK_RATE", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 209u32, name: "OP_WW_RANDOM_TICK_WATCH", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 210u32, name: "OP_WW_SET_GAME_RULE", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 211u32, name: "OP_WW_SET_GAME_RULE_DEFAULT", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 9u32, name: "Save", side: .Common, cap_bit: 1u64 << 9u64, op_count: 6u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 1u32, name: "OP_SAVE_SAVE_BLOB", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 2u32, name: "OP_SAVE_LOAD_BLOB", wire_rev: 1u32 })
@@ -1136,6 +1138,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 867-opcode ABI v4 snapshot (17 services, prior main ae08f1a9a).
+    let p867_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 156u32, 104u32, 212u32, 209u32, 6u32, 19u32, 20u32, 9u32, 9u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p867_counts) is .Some(h867) {
+        if !out.contains(h867) {
+            out.push(h867)
+        }
     }
     // 866-opcode ABI v4 snapshot (17 services, prior main 35fc83374).
     let p866_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 156u32, 104u32, 212u32, 209u32, 6u32, 19u32, 19u32, 9u32, 9u32, 5u32, 6u32, 8u32]
@@ -2852,7 +2861,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(867u32)
+    assert validate_sdk_schema(schema) == .Ok(869u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -3466,7 +3475,10 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_GPU_ENTITY_TEXTURE_SET: u32 = 0x0667u32")
     assert emitted.contains("pub const OP_GPU_ENTITY_LAYERS_SET: u32 = 0x0668u32")
     assert emitted.contains("pub const OP_INPUT_WRITE_KEEP_BREAK_PROGRESS: u32 = 0x0B14u32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 867u32")
+    assert emitted.contains("pub const OP_WW_SET_GAME_RULE: u32 = 0x08D2u32")
+    assert emitted.contains("pub const OP_WW_SET_GAME_RULE_DEFAULT: u32 = 0x08D3u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 869u32")
+    assert emitted.contains("0x2387FFBA1CC0BC61u64 => true,")
     assert emitted.contains("0x81825B8103D2FED4u64 => true,")
     assert emitted.contains("0xECEE3B0A4F5E264Du64 => true,")    assert emitted.contains("0x40A75CEFB8538F4Du64 => true,")
     assert emitted.contains("0xCE265E7C5BF7A143u64 => true,")

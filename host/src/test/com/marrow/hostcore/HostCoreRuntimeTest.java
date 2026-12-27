@@ -18752,6 +18752,17 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xF2F494B366200C16L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1496: prior 856-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 223, "i1496: at least 223 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-867.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2387FFBA1CC0BC61L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1492: prior 867-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 232, "i1492: at least 232 compatible ABI v4 hashes");
+        checkEq(908, ServerPolicyCodec.SYNC_OP_SET_GAME_RULE, "i1492: SYNC_OP_SET_GAME_RULE == 908");
+        checkEq(909, ServerPolicyCodec.SYNC_OP_SET_GAME_RULE_DEFAULT, "i1492: SYNC_OP_SET_GAME_RULE_DEFAULT == 909");
+        check(ServerPolicyCodec.isServerPolicySyncOp(908) && ServerPolicyCodec.isServerPolicySyncOp(909), "i1492: 908/909 in range");
+        check(ServerPolicyCodec.isValidGameRuleValueBytes(new byte[0], 0, 0, true), "i1492: empty allowed for default");
+        check(!ServerPolicyCodec.isValidGameRuleValueBytes(new byte[0], 0, 0, false), "i1492: empty rejected for set");
+        check(!ServerPolicyCodec.isValidGameRuleValueBytes(new byte[] { 'a', 0, 'b' }, 0, 3, true), "i1492: NUL rejected");
+        check(!ServerPolicyCodec.isValidGameRuleValueBytes(new byte[65], 0, 65, true), "i1492: 65 B rejected");
         checkEq(198, HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX, "i1326: HC_BLOCK_PLACEMENT_STATE_EX == 198");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "i1326: 198 in range");
         checkEq(52, HostCallCodec.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES, "i1326: req == 52");

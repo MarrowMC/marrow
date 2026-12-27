@@ -7601,6 +7601,24 @@ pub shareable service WorldWrite {
     /// sessions and client-only hooks, and suppressed outside live simulation. Rules persist across
     /// singleplayer world loads and clear on slot disable, quarantine, unload, pack swap, or shutdown.
     fn set_structure_spacing(set_hash: u64, factor: f32) -> bool
+    /// Sets a server-wide game rule (`rule_hash = std.hash.xxh64("ns:path", 0u64)`, vanilla or
+    /// registered mod rule) on the running server using the rule's own parser and bounds
+    /// (`GameRule.deserialize`, matching `/gamerule`), then notifies clients and levels via
+    /// `MinecraftServer.onGameRuleChanged` when the value changes. Rejects empty, `> 64`-byte,
+    /// NUL-containing, invalid-UTF-8, unknown, feature-disabled, or out-of-range values, as well
+    /// as client hooks, remote sessions (`SVC_ERR_DENIED`), off-thread calls, and stopping servers.
+    /// Suppressed outside live simulation.
+    fn set_game_rule(rule_hash: u64, value: str) -> bool
+    /// Sets (or clears when `value == ""`) this mod slot's default value for a game rule
+    /// (`rule_hash = std.hash.xxh64("ns:path", 0u64)`) applied only when creating a new world
+    /// (both singleplayer `CreateWorldScreen`, where the player sees and can still edit it, and
+    /// fresh dedicated-server worlds; existing saved worlds are never overwritten). Allowed only
+    /// in `on_init` and `on_config_reload` for local (non-remote-pushed) slots; denied in remote
+    /// sessions and all other hooks (`SVC_ERR_DENIED`), and suppressed outside live simulation.
+    /// Highest owning mod slot wins ties (up to `256` rules per slot, `512` total; `value <= 64`
+    /// UTF-8 bytes, no NUL). Unknown or invalid values warn once and are skipped on world creation.
+    /// Cleared on slot disable, quarantine, unload, pack swap, or shutdown.
+    fn set_game_rule_default(rule_hash: u64, value: str) -> bool
     /// Sets (or clears when equal to `trait_stat_default(stat)`) this mod slot's per-entity wearable
     /// stat scalar (`TRAIT_STAT_*`). Merged across mods, synced S2C to remote clients, and auto-cleared
     /// on mod disable, quarantine, unload, entity removal, disconnect, and shutdown.
