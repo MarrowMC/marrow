@@ -5038,6 +5038,7 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
                 let _ = b_sl35[0u64].sim.ei.pose_info.remove(resolved.bits)
                 let _ = b_sl35[0u64].sim.ei.copper_golem_state.remove(resolved.bits)
                 let _ = b_sl35[0u64].sim.ei.mannequin_descriptions.remove(resolved.bits)
+                let _ = b_sl35[0u64].sim.ei.arrow_colors.remove(resolved.bits)
                 let _ = b_sl35[0u64].sim.port_be.entity_loot_tables.remove(resolved.bits)
                 let _ = b_sl35[0u64].sim.port_be.entity_pending_loot.remove(resolved.bits)
                 let _ = b_sl35[0u64].sim.ei.effects.remove(resolved.bits)
@@ -7176,6 +7177,11 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
         rtw_mannequin_description(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], entity)
+    }
+    fn arrow_color(entity: ai.EntityId) -> Option<u32> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        rtw_arrow_color(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], entity)
     }
     fn entity_drop_timer(entity: ai.EntityId) -> Option<marrow.EntityDropTimer> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

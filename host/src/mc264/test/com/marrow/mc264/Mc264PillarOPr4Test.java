@@ -344,6 +344,45 @@ public final class Mc264PillarOPr4Test {
         checkEq(1, Mc264EntityInspect.encodeEntityOwner(null, ownOut), "encodeEntityOwner null len");
         checkEq(0, ownOut[0], "encodeEntityOwner null absent");
 
+        // #1522: SYNC_OP_ARROW_COLOR (542, client-only, read-only): 8 B -> 1 B (0) or 5 B (1, rgba u32 LE).
+        checkEq(542, CombatEntityCodec.SYNC_OP_ARROW_COLOR, "SYNC_OP_ARROW_COLOR");
+        checkEq(8, CombatEntityCodec.ARROW_COLOR_REQ_BYTES, "ARROW_COLOR_REQ_BYTES");
+        checkEq(5, CombatEntityCodec.ARROW_COLOR_RESP_BYTES, "ARROW_COLOR_RESP_BYTES");
+        checkEq(-1, CombatEntityCodec.ARROW_NO_EFFECT_COLOR, "ARROW_NO_EFFECT_COLOR");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ARROW_COLOR), "isCombatEntitySyncOp 542");
+        byte[] acReq = new byte[8];
+        PlayerOpsCodec.putLe64(acReq, 0, (1L << 32) | 42L);
+        byte[] acOut = new byte[5];
+        checkEq(-1, Mc264EntityInspect.syncArrowColor(null, null, null, 8, acOut, 5), "arrow_color null in");
+        checkEq(-1, Mc264EntityInspect.syncArrowColor(null, null, acReq, 7, acOut, 5), "arrow_color short inLen");
+        checkEq(-1, Mc264EntityInspect.syncArrowColor(null, null, new byte[9], 9, acOut, 5), "arrow_color long inLen");
+        checkEq(-1, Mc264EntityInspect.syncArrowColor(null, null, new byte[4], 8, acOut, 5), "arrow_color short in array");
+        checkEq(-1, Mc264EntityInspect.syncArrowColor(null, null, acReq, 8, null, 5), "arrow_color null out");
+        checkEq(-1, Mc264EntityInspect.syncArrowColor(null, null, acReq, 8, acOut, 4), "arrow_color short outCap");
+        checkEq(-1, Mc264EntityInspect.syncArrowColor(null, null, acReq, 8, new byte[4], 5), "arrow_color short out array");
+        for (long badId : new long[] { 0L, 42L, 1L << 32, (2L << 32) | 42L, (1L << 32) | 42L }) {
+            PlayerOpsCodec.putLe64(acReq, 0, badId);
+            acOut[0] = 9;
+            checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ARROW_COLOR, acReq, 8, acOut, 5),
+                "arrow_color routed via Mc264EntityCombat for id=" + badId);
+            checkEq(0, acOut[0], "arrow_color absent for null srv/adapter id=" + badId);
+        }
+        checkEq(1, Mc264EntityInspect.encodeArrowColor(null, acOut), "encodeArrowColor null len");
+        checkEq(0, acOut[0], "encodeArrowColor null absent");
+        checkEq(1, Mc264EntityInspect.encodeArrowColorRaw(-1, acOut), "encodeArrowColorRaw -1 len");
+        checkEq(0, acOut[0], "encodeArrowColorRaw -1 absent");
+        // PotionContents.BASE_POTION_COLOR = -13083194 (0xFF385DC6) -> 0x385DC6FF.
+        checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(-13083194, acOut), "encodeArrowColorRaw base len");
+        checkEq(1, acOut[0], "encodeArrowColorRaw base present");
+        checkEq(0x385D_C6FF, PlayerOpsCodec.le32(acOut, 1), "encodeArrowColorRaw base rgba");
+        // 24-bit custom_color (0x00123456) and white (0x00FFFFFF) become opaque 0xRRGGBBFF.
+        checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(0x0012_3456, acOut), "encodeArrowColorRaw custom len");
+        checkEq(0x1234_56FF, PlayerOpsCodec.le32(acOut, 1), "encodeArrowColorRaw custom rgba");
+        checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(0x00FF_FFFF, acOut), "encodeArrowColorRaw white len");
+        checkEq(0xFFFF_FFFF, PlayerOpsCodec.le32(acOut, 1), "encodeArrowColorRaw white rgba");
+        checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(0xFF00_0000, acOut), "encodeArrowColorRaw black len");
+        checkEq(0x0000_00FF, PlayerOpsCodec.le32(acOut, 1), "encodeArrowColorRaw black rgba");
+
         // #1442: SYNC_OP_ENTITY_PLACEMENT (539, common, read-only): 12 B -> 1 B (0) or 41 B (1, dim, pos[3], yaw, pitch, body_yaw).
         checkEq(539, CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT, "SYNC_OP_ENTITY_PLACEMENT");
         checkEq(12, CombatEntityCodec.ENTITY_PLACEMENT_REQ_BYTES, "ENTITY_PLACEMENT_REQ_BYTES");

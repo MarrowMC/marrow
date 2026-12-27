@@ -5067,6 +5067,19 @@ pub shareable service WorldRead {
     /// and dedicated servers also return `SVC_ERR_DENIED` on the raw vtable). In `SimHost`,
     /// configure fixtures with `sim_set_mannequin_description` and `sim_clear_mannequin_description`.
     fn mannequin_description(entity: ai.EntityId) -> Option<MannequinDescription>
+    /// Returns the synced potion color of a client-tracked `Arrow` (`Arrow.getColor()`) as opaque
+    /// canonical `0xRRGGBBAA` (`((raw & 0x00FFFFFF) << 8) | 0xFF`, matching Marrow's `Gpu`/`Ui`
+    /// tint convention; for example vanilla's `PotionContents.BASE_POTION_COLOR` `0xFF385DC6`
+    /// returns `.Some(0x385DC6FF)`).
+    ///
+    /// Client-only and read-only: reads `Minecraft.getInstance().level`'s client entity on the
+    /// client thread, even in singleplayer. Returns `.None` for null, invalid, missing, removed,
+    /// or non-`Arrow` entities, for arrows with no potion color (`Arrow.getColor() == -1`,
+    /// vanilla's `NO_EFFECT_COLOR`; note a 24-bit `custom_color` of `0x00FFFFFF` is not `-1` and
+    /// returns `.Some(0xFFFFFFFF)`), when off-thread, or on `.Server` hooks and dedicated servers
+    /// (which also return `SVC_ERR_DENIED` on the raw vtable). In `SimHost`, configure fixtures
+    /// with `sim_set_arrow_color` and `sim_clear_arrow_color`.
+    fn arrow_color(entity: ai.EntityId) -> Option<u32>
     /// Returns the server-only remaining drop or cooldown timer for an already loaded `Chicken`
     /// (`ENTITY_DROP_TIMER_EGG`, raw `Chicken.eggTime`), `Armadillo` (`ENTITY_DROP_TIMER_SCUTE`,
     /// raw `Armadillo.scuteTime`), or `Sniffer` (`ENTITY_DROP_TIMER_SNIFF`, remaining

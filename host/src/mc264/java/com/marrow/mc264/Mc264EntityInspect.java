@@ -98,6 +98,7 @@ import net.minecraft.world.entity.npc.villager.VillagerProfession;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.FishingHook;
+import net.minecraft.world.entity.projectile.arrow.Arrow;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -2173,6 +2174,72 @@ public final class Mc264EntityInspect {
             cachedDefaultMannequinDescription = c;
         }
         return c;
+    }
+
+    /**
+     * Strictly client-only, read-only handler for {@link CombatEntityCodec#SYNC_OP_ARROW_COLOR}
+     * ({@code WorldRead.arrow_color}). Resolves the client-tracked entity through
+     * {@link Mc264BiomeClimate#clientEntityOnClientThread(int)} (never importing or loading
+     * {@code net.minecraft.client.*} here, never reading the server entity even in singleplayer,
+     * and never using reflection). Returns {@code -1} on malformed/undersized buffers, {@code 1}
+     * with {@code out[0] == 0} when unavailable/non-{@link Arrow}/removed/uncolored, or {@code 5}
+     * with {@code out[0] == 1} and opaque canonical {@code 0xRRGGBBAA} LE in {@code out[1..5]}.
+     */
+    static int syncArrowColor(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ARROW_COLOR_REQ_BYTES
+            || in.length < CombatEntityCodec.ARROW_COLOR_REQ_BYTES
+            || out == null || outCap < CombatEntityCodec.ARROW_COLOR_RESP_BYTES
+            || out.length < CombatEntityCodec.ARROW_COLOR_RESP_BYTES) {
+            return -1;
+        }
+        if ((srv != null && srv.isSameThread()) || adapter == null) {
+            out[0] = 0;
+            return 1;
+        }
+        HostCoreRuntime rt = adapter.hostRuntime();
+        if (rt == null || rt.isDedicatedServer()) {
+            out[0] = 0;
+            return 1;
+        }
+        long rawId = PlayerOpsCodec.le64(in, 0);
+        long gen = rawId >>> 32;
+        int lowId = (int) rawId;
+        if (rawId == 0L || gen != 1L || lowId == 0) {
+            out[0] = 0;
+            return 1;
+        }
+        Entity e = Mc264BiomeClimate.clientEntityOnClientThread(lowId);
+        return encodeArrowColor(e, out);
+    }
+
+    /** Encodes {@link Arrow#getColor()} for a non-removed {@link Arrow} into {@code out[0..5)}. */
+    static int encodeArrowColor(Entity e, byte[] out) {
+        if (!(e instanceof Arrow arrow) || arrow.isRemoved()) {
+            out[0] = 0;
+            return 1;
+        }
+        return encodeArrowColorRaw(arrow.getColor(), out);
+    }
+
+    /**
+     * Encodes a raw {@link Arrow#getColor()} value ({@code -1} = {@code NO_EFFECT_COLOR}) into
+     * {@code out[0..5)} as opaque canonical {@code 0xRRGGBBAA}.
+     */
+    static int encodeArrowColorRaw(int rawColor, byte[] out) {
+        if (rawColor == CombatEntityCodec.ARROW_NO_EFFECT_COLOR) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = 1;
+        PlayerOpsCodec.putLe32(out, 1, CombatEntityCodec.arrowColorToRgba(rawColor));
+        return CombatEntityCodec.ARROW_COLOR_RESP_BYTES;
     }
 
     /**

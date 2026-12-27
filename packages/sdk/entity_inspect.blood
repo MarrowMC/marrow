@@ -1292,6 +1292,8 @@ pub struct SimEntityInspectState {
     pub copper_golem_state: Map<u64, SimCopperGolemState>
     /// Simulated client-side `MannequinDescription` snapshots keyed by `EntityId.bits`.
     pub mannequin_descriptions: Map<u64, MannequinDescription>
+    /// Simulated `0xRRGGBBAA` potion colors for `WorldRead.arrow_color`, keyed by resolved `EntityId.bits`.
+    pub arrow_colors: Map<u64, u32>
     /// Simulated `EntityDropTimer` snapshots keyed by `EntityId.bits`.
     pub drop_timers: Map<u64, EntityDropTimer>
     /// Simulated `EntityEffect` lists keyed by `EntityId.bits`.
@@ -1359,6 +1361,7 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         pose_info: Map.new<u64, EntityPoseInfo>(),
         copper_golem_state: Map.new<u64, SimCopperGolemState>(),
         mannequin_descriptions: Map.new<u64, MannequinDescription>(),
+        arrow_colors: Map.new<u64, u32>(),
         drop_timers: Map.new<u64, EntityDropTimer>(),
         effects: Map.new<u64, Vec<EntityEffect>>(),
         effects_ex: Map.new<u64, Vec<EntityEffectEx>>(),
@@ -3072,6 +3075,70 @@ pub fn sim_clear_mannequin_description(
         let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
         if ai.EntityId.is_null(resolved) { return }
         let _ = st.ei.mannequin_descriptions.remove(resolved.bits)
+    })
+}
+
+/// Wire byte length of an `OP_WR_ARROW_COLOR` request (`entity: u64` LE).
+pub const ARROW_COLOR_REQ_WIRE_BYTES: u64 = 8u64
+
+/// Wire byte length of a present `OP_WR_ARROW_COLOR` response (`present: u8`, `rgba: u32` LE).
+pub const ARROW_COLOR_RESP_WIRE_BYTES: u64 = 5u64
+
+/// Encodes a present `OP_WR_ARROW_COLOR` response (`[1, rgba LE]`) into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_arrow_color(mut out: [u8], rgba: u32) -> bool {
+    if out.len() < ARROW_COLOR_RESP_WIRE_BYTES {
+        return false
+    }
+    out[0u64] = 1u8
+    wire.put_u32_le(mut out, 1u64, rgba)
+    true
+}
+
+/// Decodes an `OP_WR_ARROW_COLOR` response (`[0]` for absent, or `[1, rgba LE]` for present).
+/// Returns `.None` when absent, malformed, or not exactly 5 bytes with `present == 1`.
+@budget(max_heap_allocs: 0)
+pub fn decode_arrow_color(raw: [u8]) -> Option<u32> {
+    if raw.len() != ARROW_COLOR_RESP_WIRE_BYTES || raw[0u64] != 1u8 {
+        return .None
+    }
+    .Some(wire.get_u32_le(raw, 1u64))
+}
+
+/// Reads the simulated `0xRRGGBBAA` potion color of `entity` (`WorldRead.arrow_color`) from a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_arrow_color_locked(st: SimState, entity: ai.EntityId) -> Option<u32> {
+    if ai.EntityId.is_null(entity) { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    st.ei.arrow_colors.lookup(resolved.bits)
+}
+
+/// Sets the simulated `0xRRGGBBAA` potion color returned by `WorldRead.arrow_color` for `entity`.
+/// Ignores null or unresolvable handles. Cleared automatically on `WorldWrite.entity_despawn`.
+pub fn sim_set_arrow_color(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    rgba: u32,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let _ = st.ei.arrow_colors.insert(resolved.bits, rgba)
+    })
+}
+
+/// Removes the simulated potion color for `entity` (making `WorldRead.arrow_color` return `.None`).
+pub fn sim_clear_arrow_color(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let _ = st.ei.arrow_colors.remove(resolved.bits)
     })
 }
 

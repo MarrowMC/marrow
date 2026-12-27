@@ -380,6 +380,7 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MERGE_NBT), "entity_merge_nbt routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "entity_owner routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT), "entity_placement routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ARROW_COLOR), "arrow_color routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "anvil_adjust routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX), "player_add_xp_ex routed to combatEntity");
@@ -609,6 +610,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_ENTITY_EYE_HEIGHT"), "entity_eye_height must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_OWNER"), "entity_owner must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_PLACEMENT"), "entity_placement must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_ARROW_COLOR"), "arrow_color must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_STRUCTURES_AT"), "structures_at must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_WORLD_SPAWN"), "world_spawn must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_RESPAWN"), "player_respawn must stay read-only");

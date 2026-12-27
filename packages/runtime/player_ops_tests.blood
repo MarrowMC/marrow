@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 292] = [
+    let ops: [u32; 293] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -400,6 +400,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_OPEN_PLAYER_INVENTORY,
         SYNC_OP_ENTITY_OWNER,
         SYNC_OP_ENTITY_PLACEMENT,
+        SYNC_OP_ARROW_COLOR,
         SYNC_OP_ANVIL_ADJUST,
         SYNC_OP_ENTITY_SET_MELEE,
         SYNC_OP_ENTITY_SET_CUSTOM_NAME,
@@ -580,6 +581,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_OPEN_PLAYER_INVENTORY == 541u32
     assert SYNC_OP_ENTITY_OWNER == 531u32
     assert SYNC_OP_ENTITY_PLACEMENT == 539u32
+    assert SYNC_OP_ARROW_COLOR == 542u32
     assert SYNC_OP_ANVIL_ADJUST == 535u32
     assert SYNC_OP_ENTITY_SET_MELEE == 540u32
     assert SYNC_OP_ATTR_BASE_VALUE == 316u32

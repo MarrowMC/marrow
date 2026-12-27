@@ -4553,3 +4553,68 @@ test "issue_1439_set_blocks_hidden_runtime_dispatch" {
         assert raw_read_u32(spy_mem + 12u64) == 28u32
     }
 }
+
+test "issue_1522_arrow_color_dispatch_readonly_and_server_denial" {
+    provide { sys.SysC, RtC } {
+        let op: u32 = marrow.OP_WR_ARROW_COLOR
+        assert SYNC_OP_ARROW_COLOR == 542u32
+        assert rt_host_sync_op_is_read_only(SYNC_OP_ARROW_COLOR)
+        assert !rt_host_sync_op_is_mutating(SYNC_OP_ARROW_COLOR)
+        assert required_cap_for_op(abi_vtable.SVC_WORLD_READ, op) == abi_vtable.SVC_BIT_WORLD_READ
+
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let b: HostBridge = HostBridge.new()
+        let eid: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 42u64 }
+        let _ = b.sim.ei.arrow_colors.insert(eid.bits, 0x385D_C6FFu32)
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, eid.bits)
+        sys.SysC.msys_mem_write(p_in, req)
+        let resp: [u8; 5] = [0u8; 5]
+
+        // Missing cap, bad length, small out buffer.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, fl, 0u64, 1u32, op, p_in, 8u32, p_out, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 7u32, p_out, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 9u32, p_out, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 8u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+
+        // Client hook returns .Some(0x385DC6FF) (and stays readable in SIM_CMD_FORECAST).
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 8u32, p_out, 5u32, 0u64, bh) == 5i32
+        sys.SysC.msys_mem_copy(p_out, mut resp)
+        assert marrow.decode_arrow_color(resp) == .Some(0x385D_C6FFu32)
+
+        // Null entity returns 1-byte [0].
+        wire.put_u64_le(mut req, 0u64, 0u64)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 8u32, p_out, 5u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut resp)
+        assert resp[0u64] == 0u8
+
+        // Server hook and dedicated server return SVC_ERR_DENIED.
+        wire.put_u64_le(mut req, 0u64, eid.bits)
+        sys.SysC.msys_mem_write(p_in, req)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = true
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 8u32, p_out, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = false
+            sl[0u64].host_flags = wire.HOST_FLAG_SERVER
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 8u32, p_out, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

@@ -2812,3 +2812,64 @@ test "issue_1442_sim_entity_placement_and_codec" {
         assert st.ei.prev_placements.lookup(cart.bits) is .None
     })
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_arrow_color_codec_zero_alloc() -> bool {
+    let buf: [u8; 5] = [0u8; 5]
+    let short_b: [u8; 4] = [0u8; 4]
+    if encode_arrow_color(mut short_b, 0x385D_C6FFu32) { return false }
+    if !encode_arrow_color(mut buf, 0x385D_C6FFu32) { return false }
+    if decode_arrow_color(buf) != .Some(0x385D_C6FFu32) { return false }
+    if decode_arrow_color([0u8]).is_some() { return false }
+    if decode_arrow_color([1u8, 0u8, 0u8, 0u8]).is_some() { return false }
+    if decode_arrow_color([1u8, 0u8, 0u8, 0u8, 0u8, 0u8]).is_some() { return false }
+    if decode_arrow_color([2u8, 0u8, 0u8, 0u8, 0u8]).is_some() { return false }
+    true
+}
+
+test "issue_1522_arrow_color_codec_and_sim_host" {
+    assert ARROW_COLOR_REQ_WIRE_BYTES == 8u64
+    assert ARROW_COLOR_RESP_WIRE_BYTES == 5u64
+    assert check_arrow_color_codec_zero_alloc()
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let gen0: ai.EntityId = ai.EntityId { bits: 77u64 }
+    let unknown: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 999u64 }
+    let a1: ai.EntityId = ai.ENTITY_NULL
+    let a2: ai.EntityId = ai.ENTITY_NULL
+    provide { SimHost(s) } {
+        a1 = WorldWrite.spawn_entity(1u32, 0i32, pos, 0.25f32, 0.5f32, 1.0f32)
+        a2 = WorldWrite.spawn_entity(1u32, 0i32, pos, 0.25f32, 0.5f32, 1.0f32)
+        assert WorldRead.arrow_color(a1) is .None
+        assert WorldRead.arrow_color(ai.ENTITY_NULL) is .None
+        assert WorldRead.arrow_color(gen0) is .None
+        assert WorldRead.arrow_color(unknown) is .None
+    }
+    sim_set_arrow_color(s, ai.ENTITY_NULL, 0xFF00_00FFu32)
+    sim_set_arrow_color(s, gen0, 0xFF00_00FFu32)
+    sim_set_arrow_color(s, a1, 0x385D_C6FFu32)
+    sim_set_arrow_color(s, a2, 0xFFFF_FFFFu32)
+    provide { SimHost(s) } {
+        assert WorldRead.arrow_color(a1) == .Some(0x385D_C6FFu32)
+        assert WorldRead.arrow_color(a2) == .Some(0xFFFF_FFFFu32)
+        // Server domain and missing .WorldRead return .None.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert WorldRead.arrow_color(a1) is .None
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.active_state_domain = STATE_DOMAIN_CLIENT
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_READ)
+        })
+        assert WorldRead.arrow_color(a1) is .None
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_WORLD_READ
+        })
+        sim_clear_arrow_color(s, a1)
+        assert WorldRead.arrow_color(a1) is .None
+        assert WorldWrite.entity_despawn(a2)
+        assert WorldRead.arrow_color(a2) is .None
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.ei.arrow_colors.lookup(a2.bits) is .None
+    })
+}

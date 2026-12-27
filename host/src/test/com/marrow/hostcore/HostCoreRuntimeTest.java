@@ -20015,6 +20015,13 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xECEE3B0A4F5E264DL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1491: prior 864-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 230, "i1491: at least 230 compatible ABI v4 hashes");
+        checkEq(542, CombatEntityCodec.SYNC_OP_ARROW_COLOR, "i1522: SYNC_OP_ARROW_COLOR == 542");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ARROW_COLOR), "i1522: 542 in range");
+        checkEq(0x385D_C6FF, CombatEntityCodec.arrowColorToRgba(-13083194), "i1522: base potion color to RGBA");
+        check(VersionPolicy.checkClotCompat("prev-866.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x81825B8103D2FED4L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1522: prior 866-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 231, "i1522: at least 231 compatible ABI v4 hashes");
         checkEq(439, ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET, "i1491: SYNC_OP_ENTITY_TEXTURE_SET");
         checkEq(440, ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET, "i1491: SYNC_OP_ENTITY_LAYERS_SET");
         check(ClientVfxCodec.isClientSyncOp(439) && !ClientVfxCodec.isCommonSyncOp(439), "i1491: client-only tex");

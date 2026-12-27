@@ -74,6 +74,19 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_ENTITY_NAVIGATION = 529;
     /** Common, read-only: resolve an entity's live owner ID (8 B -> 1 B absent or 9 B present + u64). */
     public static final int SYNC_OP_ENTITY_OWNER = 531;
+    /** Read a client-tracked {@code Arrow}'s synced potion color ({@code WorldRead.arrow_color}, client-only, read-only). */
+    public static final int SYNC_OP_ARROW_COLOR = 542;
+    /** Exact request byte length for {@link #SYNC_OP_ARROW_COLOR} ({@code entity: u64} LE). */
+    public static final int ARROW_COLOR_REQ_BYTES = 8;
+    /** Exact present response byte length for {@link #SYNC_OP_ARROW_COLOR} ({@code present: u8, rgba: u32} LE). */
+    public static final int ARROW_COLOR_RESP_BYTES = 5;
+    /** Vanilla {@code Arrow.NO_EFFECT_COLOR} sentinel returned by {@code Arrow.getColor()} when no potion is set. */
+    public static final int ARROW_NO_EFFECT_COLOR = -1;
+
+    /** Converts a non-{@code -1} {@code Arrow.getColor()} value ({@code 0xAARRGGBB} or 24-bit {@code 0x00RRGGBB}) to opaque canonical {@code 0xRRGGBBAA}. */
+    public static int arrowColorToRgba(int rawColor) {
+        return ((rawColor & 0x00FF_FFFF) << 8) | 0xFF;
+    }
     /** Server-only: merge bounded SNBT into an existing non-player entity (12 + len B -> 1 B bool). */
     public static final int SYNC_OP_ENTITY_MERGE_NBT = 534;
     /** Server-only, read-only: read active {@code .TradePrices} offers (4 B -> 4 + 32*N B, N <= 64). */

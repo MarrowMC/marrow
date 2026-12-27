@@ -2086,6 +2086,18 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !(lim == 999i32 && rc == 999i32))
             mock_finish(lm, 1u64)
         },
+        0x07D5u32 => {
+            if in_bytes.len() != ARROW_COLOR_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < ARROW_COLOR_RESP_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let low: u64 = wire.get_u64_le(in_bytes, 0u64) & 0xFFFF_FFFFu64
+            if low == 1u64 {
+                let _ = encode_arrow_color(mut out, 0x385D_C6FFu32)
+                mock_finish(lm, 5u64)
+            } else {
+                out[0u64] = 0u8
+                mock_finish(lm, 1u64)
+            }
+        },
         0x07D3u32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             if in_bytes.len() != ENTITY_PLACEMENT_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -9565,7 +9577,11 @@ test "issue_1209_bmod_mannequin_description_wire_and_gates" {
             let before_null: u64 = mock_call_count(s)
             assert WorldRead.mannequin_description(ai.ENTITY_NULL) is .None
             assert WorldRead.mannequin_description(ai.EntityId { bits: 1u64 }) is .None
+            assert WorldRead.arrow_color(ai.ENTITY_NULL) is .None
             assert mock_call_count(s) == before_null
+            assert WorldRead.arrow_color(m1) == .Some(0x385D_C6FFu32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_ARROW_COLOR)
+            assert WorldRead.arrow_color(miss) is .None
         }
         let errs: Vec<SdkCallFailure> = mock_errors(s)
         assert errs.len() == 1u64 && errs[0u64].op == OP_WR_MANNEQUIN_DESCRIPTION && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
@@ -9573,9 +9589,11 @@ test "issue_1209_bmod_mannequin_description_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
             assert WorldRead.mannequin_description(m3) is .None
+            assert WorldRead.arrow_color(m1) is .None
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
             assert WorldRead.mannequin_description(m3) is .None
+            assert WorldRead.arrow_color(m1) is .None
         }
         assert mock_call_count(s) == before_no
     }
