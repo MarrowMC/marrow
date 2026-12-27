@@ -783,6 +783,26 @@ public final class ServerPolicyCodec {
     /** Exact response byte size for {@link #SYNC_OP_DRAGON_KILLED_BEFORE}. */
     public static final int DRAGON_KILLED_BEFORE_RESP_BYTES = 1;
 
+    /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
+    public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;
+    /** Fixed request header byte size for {@link #SYNC_OP_COMMAND_ARG_ENTITIES}. */
+    public static final int COMMAND_ARG_ENTITIES_REQ_HDR_BYTES = 4;
+    /** Fixed response header byte size for {@link #SYNC_OP_COMMAND_ARG_ENTITIES}. */
+    public static final int COMMAND_ARG_ENTITIES_RESP_HDR_BYTES = 12;
+    /** Maximum UTF-8 byte length of an argument name in {@link #SYNC_OP_COMMAND_ARG_ENTITIES}. */
+    public static final int COMMAND_ARG_NAME_MAX_BYTES = 64;
+    /** Maximum entity IDs copied in a single {@link #SYNC_OP_COMMAND_ARG_ENTITIES} response ({@code 32 KiB} payload). */
+    public static final int COMMAND_ARG_ENTITIES_MAX = 4096;
+    /** Returns {@code true} when {@code name} is non-empty and free of NUL, C0, DEL, and C1 controls. */
+    public static boolean isValidCommandArgName(String name) {
+        if (name == null || name.isEmpty()) return false;
+        for (int i = 0, n = name.length(); i < n; i++) {
+            char c = name.charAt(i);
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)) return false;
+        }
+        return true;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

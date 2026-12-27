@@ -5543,6 +5543,16 @@ pub shareable service WorldRead {
     /// off-thread, the End level is not loaded, or the world has no dragon fight. Server-only
     /// (`SVC_ERR_DENIED` on client hooks and `remote_session`, returning `.None` to callers).
     fn dragon_killed_before() -> Option<bool>
+    /// Inside `.CommandExec`, lazily resolves the entity-selector argument `name` (`.Player`,
+    /// `.Players`, `.Entity`, or `.Entities`; `1..=64` UTF-8 bytes, no NUL/control chars) using
+    /// the active command's `CommandSourceStack` (preserving source position, dimension, rotation,
+    /// and `COMMANDS_ENTITY_SELECTORS` permission). Writes up to
+    /// `min(total, out.len(), COMMAND_ARG_ENTITIES_MAX)` (`4096`) live entity IDs into `out`
+    /// (players as their entity ID; skipping removed or unassigned-ID entities) and returns the
+    /// total matched count (`0` when nobody matches). Returns `-1` outside `.CommandExec`, for an
+    /// unknown `name`, non-selector argument kind, off-thread call, or selector permission error.
+    /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`, returning `-1`).
+    fn command_arg_entities(name: str, mut out: [ai.EntityId]) -> i64
     /// Registers, updates, or removes (`radius <= 0.0`) a per-slot server-side `GameEvent` listener
     /// at `(dim, pos)` with `radius` up to `GAME_EVENT_LISTEN_MAX_RADIUS` (`64.0` blocks). Pass
     /// `GAME_EVENT_LISTEN_CHECK_OCCLUSION` (`1 << 0`) to test vanilla wool/vibration occlusion

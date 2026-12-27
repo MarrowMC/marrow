@@ -733,6 +733,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerHasAdvancement(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE ->
                 hcDragonKilledBefore(ad, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES ->
+                Mc264Brigadier.hcCommandArgEntities(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE ->
                 hcPlayerSetWearScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION ->
@@ -4592,6 +4594,7 @@ public final class Mc264ServerPolicy {
 
     /** Clears all server runtime policies (world load, server stop, uninstall). */
     public static void reset() {
+        Mc264Brigadier.clearActiveServerContexts();
         Mc264BlockCollider.resetServer();
         Mc264EntityBases.clearAllRaidWaves();
         synchronized (MOVE_LOCK) {

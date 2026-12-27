@@ -328,6 +328,8 @@ pub struct SimBlockPolicyState {
     pub entity_freezes: Vec<SimEntityFreeze>
     /// Simulated `WorldRead.dragon_killed_before` result (default `.None`).
     pub dragon_killed_before: Option<bool>
+    /// Simulated `WorldRead.command_arg_entities` bindings.
+    pub command_arg_entities: Vec<SimCommandArgEntities>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
@@ -683,6 +685,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         player_display_names: Vec.new<SimPlayerDisplayName>(),
         entity_freezes: Vec.new<SimEntityFreeze>(),
         dragon_killed_before: .None,
+        command_arg_entities: Vec.new<SimCommandArgEntities>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
         map_scans_for: Vec.new<SimMapScanFor>(),
@@ -6832,4 +6835,132 @@ pub fn sim_mob_target_rule(s: std.sync.Shared<std.sync.Mutex<SimState>>, mob_typ
     std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
         sim_mob_target_rule_locked(st.block_policy, mob_type, target_type)
     })
+}
+
+/// Fixed request header byte size for `WorldRead.command_arg_entities` (`name_len:u16, pad:u16=0`).
+pub const COMMAND_ARG_ENTITIES_REQ_HDR_BYTES: u64 = 4u64
+/// Fixed response header byte size for `WorldRead.command_arg_entities` (`total:i64, copied:u32`).
+pub const COMMAND_ARG_ENTITIES_RESP_HDR_BYTES: u64 = 12u64
+/// Maximum UTF-8 byte length of `name` in `WorldRead.command_arg_entities`.
+pub const COMMAND_ARG_NAME_MAX_BYTES: u64 = 64u64
+/// Maximum `ai.EntityId` entries copied in a single `WorldRead.command_arg_entities` call (`32 KiB`).
+pub const COMMAND_ARG_ENTITIES_MAX: u64 = 4096u64
+
+/// Simulated resolved entity-selector argument for `WorldRead.command_arg_entities` in `SimHost`.
+pub struct SimCommandArgEntities {
+    /// Argument name.
+    pub name: str
+    /// Resolved entity IDs.
+    pub entities: Vec<ai.EntityId>
+}
+
+/// Returns `true` when `raw` is a non-empty strict UTF-8 argument name (`<= 64` B) with no NUL/C0/DEL/C1 controls.
+@budget(max_heap_allocs: 0)
+pub fn command_arg_name_bytes_valid(raw: [u8]) -> bool {
+    if raw.is_empty() || raw.len() > COMMAND_ARG_NAME_MAX_BYTES || !std.bytes.is_valid_utf8(raw) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b < 0x20u8 || b == 0x7Fu8 { return false }
+        if b == 0xC2u8 && i + 1u64 < raw.len() {
+            let b1: u8 = raw[i + 1u64]
+            if b1 >= 0x80u8 && b1 <= 0x9Fu8 { return false }
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes a `WorldRead.command_arg_entities` request (`4 + raw.len()` bytes) into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_command_arg_entities_req(mut out: [u8], raw: [u8]) -> bool {
+    let need: u64 = COMMAND_ARG_ENTITIES_REQ_HDR_BYTES + raw.len()
+    if out.len() < need || !command_arg_name_bytes_valid(raw) { return false }
+    wire.put_u16_le(mut out, 0u64, raw.len().to_u16())
+    wire.put_u16_le(mut out, 2u64, 0u16)
+    let i: u64 = 0u64
+    while i < raw.len() {
+        out[4u64 + i] = raw[i]
+        i += 1u64
+    }
+    true
+}
+
+/// Decodes a `WorldRead.command_arg_entities` response buffer into `out`, returning `total` (or `-1` on error).
+@budget(max_heap_allocs: 0)
+pub fn decode_command_arg_entities_resp(resp: [u8], mut out: [ai.EntityId]) -> i64 {
+    if resp.len() < COMMAND_ARG_ENTITIES_RESP_HDR_BYTES { return -1i64 }
+    let total: i64 = wire.get_i64_le(resp, 0u64)
+    if total < 0i64 { return -1i64 }
+    let copied: u64 = wire.get_u32_le(resp, 8u64).to_u64()
+    let avail: u64 = (resp.len() - COMMAND_ARG_ENTITIES_RESP_HDR_BYTES) / 8u64
+    let n0: u64 = if copied < avail { copied } else { avail }
+    let n1: u64 = if n0 < out.len() { n0 } else { out.len() }
+    let n: u64 = if n1 < COMMAND_ARG_ENTITIES_MAX { n1 } else { COMMAND_ARG_ENTITIES_MAX }
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = ai.EntityId { bits: wire.get_u64_le(resp, 12u64 + i * 8u64) }
+        i += 1u64
+    }
+    total
+}
+
+/// Sets the simulated resolved entities for command argument `name` in `SimHost`.
+pub fn sim_set_command_arg_entities(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    name: str,
+    entities: [ai.EntityId],
+) {
+    let raw: [u8] = name
+    if !command_arg_name_bytes_valid(raw) { return }
+    let owned_name: str = name.clone()
+    let list: Vec<ai.EntityId> = Vec.with_capacity<ai.EntityId>(entities.len())
+    let i: u64 = 0u64
+    while i < entities.len() {
+        list.push(entities[i])
+        i += 1u64
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let k: u64 = 0u64
+        while k < st.block_policy.command_arg_entities.len() {
+            if st.block_policy.command_arg_entities[k].name == owned_name {
+                st.block_policy.command_arg_entities[k] = SimCommandArgEntities { name: move owned_name, entities: move list }
+                return
+            }
+            k += 1u64
+        }
+        st.block_policy.command_arg_entities.push(SimCommandArgEntities { name: move owned_name, entities: move list })
+    })
+}
+
+/// Clears all simulated `WorldRead.command_arg_entities` entries in `SimHost`.
+pub fn sim_clear_command_arg_entities(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.command_arg_entities.clear()
+    })
+}
+
+/// Locked `SimHost` implementation of `WorldRead.command_arg_entities`.
+@budget(max_heap_allocs: 0)
+pub fn sim_command_arg_entities_locked(st: SimBlockPolicyState, name: str, mut out: [ai.EntityId]) -> i64 {
+    let raw: [u8] = name
+    if !command_arg_name_bytes_valid(raw) { return -1i64 }
+    let i: u64 = 0u64
+    while i < st.command_arg_entities.len() {
+        if st.command_arg_entities[i].name == name {
+            let total: u64 = st.command_arg_entities[i].entities.len()
+            let n0: u64 = if total < out.len() { total } else { out.len() }
+            let n: u64 = if n0 < COMMAND_ARG_ENTITIES_MAX { n0 } else { COMMAND_ARG_ENTITIES_MAX }
+            let j: u64 = 0u64
+            while j < n {
+                out[j] = st.command_arg_entities[i].entities[j]
+                j += 1u64
+            }
+            return total.to_i64()
+        }
+        i += 1u64
+    }
+    -1i64
 }

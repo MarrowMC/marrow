@@ -100,6 +100,8 @@ pub const SYNC_OP_ENCHANTMENT_DENY: u32 = 937u32
 pub const SYNC_OP_PLAYER_HAS_ADVANCEMENT: u32 = 938u32
 /// Host sync opcode: server-only, read-only `WorldRead.dragon_killed_before`.
 pub const SYNC_OP_DRAGON_KILLED_BEFORE: u32 = 943u32
+/// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
+pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
 pub const SYNC_OP_SET_WORLD_WEATHER: u32 = 939u32
 /// Host sync opcode: replace or hide the active `.PlayerDeath` message (mutating).
@@ -830,6 +832,113 @@ pub fn rtw_dragon_killed_before(b: HostBridge) -> Option<bool> needs { sys.SysC 
         return marrow.decode_dragon_killed_before_resp(out)
     }
     b.sim.block_policy.dragon_killed_before
+}
+
+/// Runtime implementation of server-only, read-only `WorldRead.command_arg_entities`.
+pub fn rtw_command_arg_entities(b: HostBridge, name: str, mut out: [ai.EntityId]) -> i64 needs { sys.SysC } {
+    let raw: [u8] = name
+    if b.mod_cfg.remote_session || !marrow.command_arg_name_bytes_valid(raw) { return -1i64 }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 { return -1i64 }
+        let req: [u8; 68] = [0u8; 68]
+        let rlen: u64 = marrow.COMMAND_ARG_ENTITIES_REQ_HDR_BYTES + raw.len()
+        if !marrow.encode_command_arg_entities_req(mut req[0u64..rlen], raw) { return -1i64 }
+        let want: u64 = if out.len() < marrow.COMMAND_ARG_ENTITIES_MAX { out.len() } else { marrow.COMMAND_ARG_ENTITIES_MAX }
+        let need: u64 = marrow.COMMAND_ARG_ENTITIES_RESP_HDR_BYTES + want * 8u64
+        if want <= 16u64 {
+            let sresp: [u8; 140] = [0u8; 140]
+            let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_COMMAND_ARG_ENTITIES, req[0u64..rlen], mut sresp[0u64..need])
+            if rc < 12i32 { return -1i64 }
+            return marrow.decode_command_arg_entities_resp(sresp[0u64..rc.to_u64()], mut out)
+        }
+        let vresp: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_COMMAND_ARG_ENTITIES, req[0u64..rlen], mut vresp.view_of_mut())
+        if rc < 12i32 { return -1i64 }
+        let vs: [u8] = vresp.view_of()
+        return marrow.decode_command_arg_entities_resp(vs[0u64..rc.to_u64()], mut out)
+    }
+    marrow.sim_command_arg_entities_locked(b.sim.block_policy, name, mut out)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_COMMAND_ARG_ENTITIES` (server-only, read-only `WorldRead`).
+pub fn rt_dispatch_wr_command_arg_entities_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let ilen: u64 = in_len.to_u64()
+    if ilen < 4u64 || ilen > 68u64 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 12u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].mod_cfg.remote_session
+        || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+    {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let req: [u8; 68] = [0u8; 68]
+    sys.SysC.msys_mem_copy(in_ptr, mut req[0u64..ilen])
+    let nlen: u64 = wire.get_u16_le(req, 0u64).to_u64()
+    let pad: u16 = wire.get_u16_le(req, 2u64)
+    if pad != 0u16 || 4u64 + nlen != ilen || !marrow.command_arg_name_bytes_valid(req[4u64..ilen]) {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let fit0: u64 = (out_cap.to_u64() - 12u64) / 8u64
+    let fit: u64 = if fit0 < marrow.COMMAND_ARG_ENTITIES_MAX { fit0 } else { marrow.COMMAND_ARG_ENTITIES_MAX }
+    let need: u64 = 12u64 + fit * 8u64
+    if rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64 {
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            let hdr: [u8; 12] = [0u8; 12]
+            wire.put_i64_le(mut hdr, 0u64, -1i64)
+            return svc_reply_bytes(out_ptr, out_cap, hdr)
+        }
+        if fit <= 16u64 {
+            let sresp: [u8; 140] = [0u8; 140]
+            let rc: i32 = rt_host_sync_call_read(b_sl[0u64], SYNC_OP_COMMAND_ARG_ENTITIES, req[0u64..ilen], mut sresp[0u64..need])
+            rt_box_put<HostBridge>(bh, move b_bx)
+            if rc < 12i32 {
+                wire.put_i64_le(mut sresp, 0u64, -1i64)
+                wire.put_u32_le(mut sresp, 8u64, 0u32)
+                return svc_reply_bytes(out_ptr, out_cap, sresp[0u64..12u64])
+            }
+            return svc_reply_bytes(out_ptr, out_cap, sresp[0u64..rc.to_u64()])
+        }
+        let vresp: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let rc: i32 = rt_host_sync_call_read(b_sl[0u64], SYNC_OP_COMMAND_ARG_ENTITIES, req[0u64..ilen], mut vresp.view_of_mut())
+        rt_box_put<HostBridge>(bh, move b_bx)
+        if rc < 12i32 {
+            let hdr: [u8; 12] = [0u8; 12]
+            wire.put_i64_le(mut hdr, 0u64, -1i64)
+            return svc_reply_bytes(out_ptr, out_cap, hdr)
+        }
+        let vs: [u8] = vresp.view_of()
+        return svc_reply_bytes(out_ptr, out_cap, vs[0u64..rc.to_u64()])
+    }
+    let .Ok(nm) = try std.text.from_utf8_slice(req[4u64..ilen]) else {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let ids: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(fit, ai.ENTITY_NULL)
+    let total: i64 = marrow.sim_command_arg_entities_locked(b_sl[0u64].sim.block_policy, nm, mut ids.view_of_mut())
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let copied: u64 = if total <= 0i64 { 0u64 } else if total.to_u64() < fit { total.to_u64() } else { fit }
+    let rbuf: Vec<u8> = Vec.filled<u8>(12u64 + copied * 8u64, 0u8)
+    let rm: [u8] = rbuf.view_of_mut()
+    wire.put_i64_le(mut rm, 0u64, total)
+    wire.put_u32_le(mut rm, 8u64, copied.to_u32())
+    let i: u64 = 0u64
+    while i < copied {
+        wire.put_u64_le(mut rm, 12u64 + i * 8u64, ids[i].bits)
+        i += 1u64
+    }
+    svc_reply_bytes(out_ptr, out_cap, rbuf.view_of())
 }
 
 /// Raw-pointer dispatcher for `OP_WR_DRAGON_KILLED_BEFORE` (server-only, read-only `WorldRead`).

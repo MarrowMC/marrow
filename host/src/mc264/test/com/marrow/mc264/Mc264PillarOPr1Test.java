@@ -1277,6 +1277,68 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    private static void testIssue1892CommandArgEntities() {
+        Mc264Brigadier.clearActiveServerContexts();
+        try {
+            checkEq(944, ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES, "i1892: sync op");
+            check(ServerPolicyCodec.isValidCommandArgName("player"), "i1892: valid name");
+            check(!ServerPolicyCodec.isValidCommandArgName(""), "i1892: empty invalid");
+            check(!ServerPolicyCodec.isValidCommandArgName("a\nb"), "i1892: C0 invalid");
+            check(!ServerPolicyCodec.isValidCommandArgName("a\u007Fb"), "i1892: DEL invalid");
+            check(!ServerPolicyCodec.isValidCommandArgName("a\u0085b"), "i1892: C1 invalid");
+
+            byte[] req = new byte[] { 1, 0, 0, 0, 'p' };
+            byte[] out = new byte[64];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES, req, 3, out, 64),
+                "i1892: short hdr");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES, req, 5, out, 11),
+                "i1892: small out");
+            req[2] = 1;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES, req, 5, out, 64),
+                "i1892: nonzero pad");
+            req[2] = 0;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES, req, 4, out, 64),
+                "i1892: len mismatch");
+            checkEq(12,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES, req, 5, out, 64),
+                "i1892: null adapter 12B");
+            checkEq(-1L, HostCallCodec.getLe64(out, 0), "i1892: null adapter total=-1");
+            checkEq(0, HostCallCodec.getLe32(out, 8), "i1892: null adapter copied=0");
+
+            // Outside .CommandExec -> -1; empty list -> 0.
+            checkEq(12, Mc264Brigadier.resolveCommandArgEntities(null, "target", out, 64), "i1892: null ctx 12B");
+            checkEq(-1L, HostCallCodec.getLe64(out, 0), "i1892: null ctx total=-1");
+            checkEq(12, Mc264Brigadier.encodeCommandArgEntities(java.util.List.of(), out, 64), "i1892: empty 12B");
+            checkEq(0L, HostCallCodec.getLe64(out, 0), "i1892: empty total=0");
+
+            // Non-EntitySelector arg and unknown arg on a real Brigadier CommandContext -> -1, plus nested push/pop.
+            var range = com.mojang.brigadier.context.StringRange.between(0, 3);
+            var ctx1 = new com.mojang.brigadier.context.CommandContext<net.minecraft.commands.CommandSourceStack>(
+                null, "foo 5",
+                java.util.Map.of("count", new com.mojang.brigadier.context.ParsedArgument<>(0, 1, Integer.valueOf(5))),
+                null, null, java.util.List.of(), range, null, null, false);
+            var ctx2 = new com.mojang.brigadier.context.CommandContext<net.minecraft.commands.CommandSourceStack>(
+                null, "bar", java.util.Map.of(), null, null, java.util.List.of(), range, null, null, false);
+            Mc264Brigadier.pushServerContext(ctx1);
+            Mc264Brigadier.pushServerContext(ctx2);
+            check(Mc264Brigadier.currentServerContext() == ctx2, "i1892: nested top is ctx2");
+            Mc264Brigadier.popServerContext();
+            check(Mc264Brigadier.currentServerContext() == ctx1, "i1892: popped back to ctx1");
+            checkEq(12, Mc264Brigadier.resolveCommandArgEntities(ctx1, "missing", out, 64), "i1892: missing 12B");
+            checkEq(-1L, HostCallCodec.getLe64(out, 0), "i1892: missing -> -1");
+            checkEq(12, Mc264Brigadier.resolveCommandArgEntities(ctx1, "count", out, 64), "i1892: non-selector 12B");
+            checkEq(-1L, HostCallCodec.getLe64(out, 0), "i1892: non-selector -> -1");
+            Mc264ServerPolicy.reset();
+            check(Mc264Brigadier.currentServerContext() == null, "i1892: reset clears stack");
+        } finally {
+            Mc264Brigadier.clearActiveServerContexts();
+        }
+    }
+
     private static void testIssue1863DragonKilledBefore() {
         byte[] out = new byte[1];
         checkEq(943, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, "i1863: sync op");
@@ -4381,6 +4443,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1740PlaySoundToPlayer();
         testIssue1789MinecartMaxSpeed();
         testIssue1863DragonKilledBefore();
+        testIssue1892CommandArgEntities();
         testIssue1821PlayerDisplayName();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();

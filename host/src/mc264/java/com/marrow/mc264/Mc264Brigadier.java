@@ -57,6 +57,7 @@ import net.minecraft.server.permissions.Permissions;
  */
 public final class Mc264Brigadier {
     private static final ThreadLocal<Boolean> IN_BRIGADIER_EXEC = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static final ThreadLocal<java.util.ArrayDeque<CommandContext<CommandSourceStack>>> ACTIVE_SERVER_CTX = new ThreadLocal<>();
     private static final Command<SuggestionContext> CLIENT_NOOP = ctx -> 0;
     private static volatile java.util.Set<String> registeredServerRoots = java.util.Set.of();
 
@@ -198,6 +199,141 @@ public final class Mc264Brigadier {
         return Boolean.TRUE.equals(IN_BRIGADIER_EXEC.get());
     }
 
+    static void pushServerContext(CommandContext<CommandSourceStack> ctx) {
+        if (ctx == null) {
+            return;
+        }
+        java.util.ArrayDeque<CommandContext<CommandSourceStack>> q = ACTIVE_SERVER_CTX.get();
+        if (q == null) {
+            q = new java.util.ArrayDeque<>(2);
+            ACTIVE_SERVER_CTX.set(q);
+        }
+        q.addLast(ctx);
+    }
+
+    static void popServerContext() {
+        java.util.ArrayDeque<CommandContext<CommandSourceStack>> q = ACTIVE_SERVER_CTX.get();
+        if (q == null) {
+            return;
+        }
+        q.pollLast();
+        if (q.isEmpty()) {
+            ACTIVE_SERVER_CTX.remove();
+        }
+    }
+
+    static CommandContext<CommandSourceStack> currentServerContext() {
+        java.util.ArrayDeque<CommandContext<CommandSourceStack>> q = ACTIVE_SERVER_CTX.get();
+        return q != null ? q.peekLast() : null;
+    }
+
+    /** Clears any active server {@link CommandContext} stack on the calling thread (reset/uninstall). */
+    static void clearActiveServerContexts() {
+        ACTIVE_SERVER_CTX.remove();
+    }
+
+    private static int writeCmdArgHeader(byte[] out, long total, int copied) {
+        com.marrow.hostcore.HostCallCodec.putLe64(out, 0, total);
+        com.marrow.hostcore.HostCallCodec.putLe32(out, 8, copied);
+        return com.marrow.hostcore.ServerPolicyCodec.COMMAND_ARG_ENTITIES_RESP_HDR_BYTES;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_COMMAND_ARG_ENTITIES}.
+     * Lazily resolves an {@link net.minecraft.commands.arguments.selector.EntitySelector} argument
+     * on the active {@link #executeServer} {@link CommandContext} with its {@link CommandSourceStack}.
+     */
+    static int hcCommandArgEntities(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < com.marrow.hostcore.ServerPolicyCodec.COMMAND_ARG_ENTITIES_REQ_HDR_BYTES || in.length < inLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < com.marrow.hostcore.ServerPolicyCodec.COMMAND_ARG_ENTITIES_RESP_HDR_BYTES
+            || out.length < com.marrow.hostcore.ServerPolicyCodec.COMMAND_ARG_ENTITIES_RESP_HDR_BYTES) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int nameLen = (in[0] & 0xFF) | ((in[1] & 0xFF) << 8);
+        int pad = (in[2] & 0xFF) | ((in[3] & 0xFF) << 8);
+        if (pad != 0 || inLen != com.marrow.hostcore.ServerPolicyCodec.COMMAND_ARG_ENTITIES_REQ_HDR_BYTES + nameLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (nameLen == 0 || nameLen > com.marrow.hostcore.ServerPolicyCodec.COMMAND_ARG_NAME_MAX_BYTES
+            || ad == null || ad.isServerStoppingOrStopped()) {
+            return writeCmdArgHeader(out, -1L, 0);
+        }
+        net.minecraft.server.MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return writeCmdArgHeader(out, -1L, 0);
+        }
+        String name = com.marrow.hostcore.HudBridgeCodec.decodeStrictUtf8(
+            in, com.marrow.hostcore.ServerPolicyCodec.COMMAND_ARG_ENTITIES_REQ_HDR_BYTES, nameLen);
+        if (!com.marrow.hostcore.ServerPolicyCodec.isValidCommandArgName(name)) {
+            return writeCmdArgHeader(out, -1L, 0);
+        }
+        return resolveCommandArgEntities(currentServerContext(), name, out, Math.min(outCap, out.length));
+    }
+
+    /** Resolves {@code name} as an {@code EntitySelector} on {@code ctx} and writes the 12+8*copied B reply. */
+    static int resolveCommandArgEntities(
+        CommandContext<CommandSourceStack> ctx, String name, byte[] out, int outCap
+    ) {
+        if (ctx == null || !com.marrow.hostcore.ServerPolicyCodec.isValidCommandArgName(name)) {
+            return writeCmdArgHeader(out, -1L, 0);
+        }
+        final net.minecraft.commands.arguments.selector.EntitySelector selector;
+        try {
+            selector = ctx.getArgument(name, net.minecraft.commands.arguments.selector.EntitySelector.class);
+        } catch (IllegalArgumentException | NullPointerException ex) {
+            return writeCmdArgHeader(out, -1L, 0);
+        }
+        if (selector == null) {
+            return writeCmdArgHeader(out, -1L, 0);
+        }
+        CommandSourceStack source = ctx.getSource();
+        if (source == null) {
+            return writeCmdArgHeader(out, -1L, 0);
+        }
+        final List<? extends net.minecraft.world.entity.Entity> found;
+        try {
+            // In 26.4.1, findEntities calls checkPermissions(source) and delegates to findPlayers
+            // when !includesEntities, returning an empty list when nothing matches.
+            found = selector.findEntities(source);
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException ex) {
+            var type = ex.getType();
+            if (type == EntityArgument.NO_ENTITIES_FOUND || type == EntityArgument.NO_PLAYERS_FOUND) {
+                return writeCmdArgHeader(out, 0L, 0);
+            }
+            return writeCmdArgHeader(out, -1L, 0);
+        }
+        return encodeCommandArgEntities(found, out, outCap);
+    }
+
+    /** Encodes non-removed entities with positive IDs as {@code liveEntityId}s, returning total bytes written. */
+    static int encodeCommandArgEntities(
+        List<? extends net.minecraft.world.entity.Entity> found, byte[] out, int outCap
+    ) {
+        if (found == null || found.isEmpty()) {
+            return writeCmdArgHeader(out, 0L, 0);
+        }
+        int hdr = com.marrow.hostcore.ServerPolicyCodec.COMMAND_ARG_ENTITIES_RESP_HDR_BYTES;
+        int maxCopy = Math.min(Math.max(0, (outCap - hdr) / 8),
+            com.marrow.hostcore.ServerPolicyCodec.COMMAND_ARG_ENTITIES_MAX);
+        long total = 0L;
+        int copied = 0;
+        for (int i = 0, n = found.size(); i < n; i++) {
+            net.minecraft.world.entity.Entity e = found.get(i);
+            if (e == null || e.isRemoved() || e.getId() <= 0) {
+                continue;
+            }
+            total++;
+            if (copied < maxCopy) {
+                com.marrow.hostcore.HostCallCodec.putLe64(out, hdr + copied * 8, Mc264Adapter.liveEntityId(e.getId()));
+                copied++;
+            }
+        }
+        writeCmdArgHeader(out, total, copied);
+        return hdr + copied * 8;
+    }
+
     /** Returns {@code true} when {@code command}'s leading root was registered into server Brigadier. */
     static boolean isRegisteredServerRoot(String command) {
         java.util.Set<String> roots = registeredServerRoots;
@@ -296,9 +432,11 @@ public final class Mc264Brigadier {
         String sub = Commands.trimOptionalPrefix(input.substring(start));
         boolean prev = isInBrigadierExec();
         IN_BRIGADIER_EXEC.set(Boolean.TRUE);
+        pushServerContext(ctx);
         try {
             return Mc264Adapter.onCommand(ctx.getSource(), sub) ? 1 : 0;
         } finally {
+            popServerContext();
             IN_BRIGADIER_EXEC.set(prev);
         }
     }

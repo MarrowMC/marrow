@@ -9616,6 +9616,26 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         }
         n.to_u32()
     }
+    fn command_arg_entities(name: str, mut out: [ai.EntityId]) -> i64 {
+        let raw: [u8] = name
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || !command_arg_name_bytes_valid(raw) {
+            return -1i64
+        }
+        let req: [u8; 68] = [0u8; 68]
+        let rlen: u64 = COMMAND_ARG_ENTITIES_REQ_HDR_BYTES + raw.len()
+        if !encode_command_arg_entities_req(mut req[0u64..rlen], raw) { return -1i64 }
+        let want: u64 = if out.len() < COMMAND_ARG_ENTITIES_MAX { out.len() } else { COMMAND_ARG_ENTITIES_MAX }
+        let need: u64 = COMMAND_ARG_ENTITIES_RESP_HDR_BYTES + want * 8u64
+        if want <= 16u64 {
+            let sresp: [u8; 140] = [0u8; 140]
+            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_COMMAND_ARG_ENTITIES, req[0u64..rlen], mut sresp[0u64..need]) else { return -1i64 }
+            return decode_command_arg_entities_resp(sresp[0u64..n], mut out)
+        }
+        let vresp: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_COMMAND_ARG_ENTITIES, req[0u64..rlen], mut vresp.view_of_mut()) else { return -1i64 }
+        let vs: [u8] = vresp.view_of()
+        decode_command_arg_entities_resp(vs[0u64..n], mut out)
+    }
     fn dragon_killed_before() -> Option<bool> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let req: [u8; 0] = []

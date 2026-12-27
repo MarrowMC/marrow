@@ -7267,6 +7267,24 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         cnt
     }
+    fn command_arg_entities(name: str, mut out: [ai.EntityId]) -> i64 {
+        let raw: [u8] = name
+        if !command_arg_name_bytes_valid(raw) { return -1i64 }
+        let owned: str = name.clone()
+        let want: u64 = if out.len() < COMMAND_ARG_ENTITIES_MAX { out.len() } else { COMMAND_ARG_ENTITIES_MAX }
+        let res: (i64, Vec<ai.EntityId>) = std.sync.Shared.with_mutex<SimState, (i64, Vec<ai.EntityId>)>(s, |mut st: SimState| -> (i64, Vec<ai.EntityId>) {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return (-1i64, Vec.new<ai.EntityId>()) }
+            let tmp_out: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(want, ai.ENTITY_NULL)
+            let total: i64 = sim_command_arg_entities_locked(st.block_policy, owned, mut tmp_out.view_of_mut())
+            (total, move tmp_out)
+        })
+        if res.0 > 0i64 {
+            let n: u64 = if res.0.to_u64() < want { res.0.to_u64() } else { want }
+            let i: u64 = 0u64
+            while i < n { out[i] = res.1[i]; i += 1u64 }
+        }
+        res.0
+    }
     fn dragon_killed_before() -> Option<bool> {
         std.sync.Shared.with_mutex<SimState, Option<bool>>(s, |mut st: SimState| -> Option<bool> {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }
