@@ -18599,7 +18599,16 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-840.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5341F88D34A36249L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1417: prior 840-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 212, "i1417: at least 212 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-841.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x25E7015ECA08CE04L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1401: prior 841-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 213, "i1401: at least 213 compatible ABI v4 hashes");
+        checkEq(903, ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN, "i1401: SYNC_OP_SET_MAP_SCAN == 903");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN), "i1401: 903 in range");
+        checkEq(8, ServerPolicyCodec.MAP_SCAN_SDK_REQ_BYTES, "i1401: sdk req == 8");
+        checkEq(12, ServerPolicyCodec.MAP_SCAN_HC_REQ_BYTES, "i1401: hc req == 12");
+        checkEq(1, ServerPolicyCodec.MAP_SCAN_RESP_BYTES, "i1401: resp == 1");
+        checkEq(256, ServerPolicyCodec.MAP_SCAN_MAX_ENTRIES, "i1401: max entries == 256");
         checkEq(711, WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING, "i1417: SYNC_OP_SET_STRUCTURE_SPACING == 711");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING), "i1417: 711 in range");
         checkEq(12, WorldGenCodec.STRUCTURE_SPACING_SDK_REQ_BYTES, "i1417: sdk req 12");

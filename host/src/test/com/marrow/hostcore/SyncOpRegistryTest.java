@@ -377,6 +377,8 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX), "player_add_xp_ex routed to combatEntity");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK),
             "player_set_movement_check routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
+            "set_map_scan routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RECIPE_FILTER),
             "recipe_filter routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE),
@@ -511,6 +513,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_ALL"), "cmd_suggest_clear_all must be mutating");
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_SERVER"), "cmd_suggest_clear_server must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_MOVEMENT_CHECK"), "player_set_movement_check must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_MAP_SCAN"), "set_map_scan must be mutating");
         check(mutatingOps.contains("SYNC_OP_RECIPE_FILTER"), "recipe_filter must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_ITEM_MERGE_RULE"), "set_item_merge_rule must be mutating");
         check(readOnlyOps.contains("HC_MATCH_CRAFTING"), "match_crafting must stay read-only");

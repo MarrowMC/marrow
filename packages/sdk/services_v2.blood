@@ -7522,6 +7522,19 @@ pub shareable service WorldWrite {
     /// stopping servers, or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and
     /// `remote_session`).
     fn player_set_movement_check(player_id: u32, enabled: bool) -> bool
+    /// Sets or clears a server-side map column-scan starting height `y` for dimension `dim`.
+    ///
+    /// While active for `dim`, `MapItem.update` treats the dimension as having no ceiling (so maps
+    /// in the Nether or custom roofed dimensions draw terrain instead of grey/brown noise and use
+    /// the full update radius) and starts each column scan at `y` instead of the `WORLD_SURFACE`
+    /// heightmap, stepping down through `MapColor.NONE` blocks to `min_y` just like vanilla. Pass
+    /// any `y` outside `[level.getMinY(), level.getMaxY()]` (for example `i32.MIN`) to remove the
+    /// calling mod slot's override for `dim` (returns `true`, idempotent). Ownership is per mod
+    /// slot with last-writer-wins per `dim` (bounded to `MAP_SCAN_MAX_ENTRIES = 256` total entries);
+    /// cleared automatically on mod disable, quarantine, or unload, world load, server stop, and
+    /// adapter uninstall. Returns `false` for unknown dimensions, a full table, stopping servers,
+    /// or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn set_map_scan(dim: i32, y: i32) -> bool
     /// Sets, replaces, or removes this mod slot's dropped-item merge rule for `item_tag_hash`
     /// (`0` for all items, or `xxh64("ns:path", 0)` of an item tag with no leading `#`).
     ///

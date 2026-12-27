@@ -501,6 +501,7 @@ public final class Mc264Hooks {
     public static final String CLS_ITEM_STACK = "net/minecraft/world/item/ItemStack";
     public static final String CLS_CRAFTING_MENU = "net/minecraft/world/inventory/CraftingMenu";
     public static final String CLS_CROSSBOW_ITEM = "net/minecraft/world/item/CrossbowItem";
+    public static final String CLS_MAP_ITEM = "net/minecraft/world/item/MapItem";
     public static final String CLS_FISHING_HOOK = "net/minecraft/world/entity/projectile/FishingHook";
     public static final String CLS_SHEEP = "net/minecraft/world/entity/animal/sheep/Sheep";
     public static final String CLS_MUSHROOM_COW = "net/minecraft/world/entity/animal/cow/MushroomCow";
@@ -3121,6 +3122,26 @@ public final class Mc264Hooks {
                 ITEM_PROPS, "filterDefaultCraftingRemainder",
                 "(Lnet/minecraft/core/NonNullList;Lnet/minecraft/world/item/crafting/CraftingInput;)Lnet/minecraft/core/NonNullList;",
                 Arg.aload(0))
+        )),
+        // WorldWrite.set_map_scan: let maps render terrain in ceiling dimensions from a chosen Y.
+        Map.entry(CLS_MAP_ITEM, List.of(
+            Hook.redirectInvoke(
+                "update",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V",
+                InvokeMatch.all("net/minecraft/world/level/dimension/DimensionType", "hasCeiling", "()Z"),
+                SERVER_POLICY, "mapHasCeiling",
+                "(Lnet/minecraft/world/level/dimension/DimensionType;Lnet/minecraft/world/level/Level;)Z",
+                Arg.aload(1)),
+            Hook.redirectInvoke(
+                "update",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/chunk/LevelChunk",
+                    "getHeight",
+                    "(Lnet/minecraft/world/level/levelgen/Heightmap$Types;II)I"),
+                SERVER_POLICY, "mapScanHeight",
+                "(Lnet/minecraft/world/level/chunk/LevelChunk;Lnet/minecraft/world/level/levelgen/Heightmap$Types;IILnet/minecraft/world/level/Level;)I",
+                Arg.aload(1))
         )),
         // MIT2 v2 crossbow draw_speed_mult / draw_ticks scaling.
         Map.entry(CLS_CROSSBOW_ITEM, List.of(

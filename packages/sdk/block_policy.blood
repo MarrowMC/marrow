@@ -290,6 +290,10 @@ pub struct SimBlockPolicyState {
     pub chunk_tickets: Vec<SimChunkTicket>
     /// Active per-slot `WorldWrite.player_set_movement_check(..., false)` overrides.
     pub movement_check_disables: Vec<SimMovementCheckDisable>
+    /// Active per-slot `WorldWrite.set_map_scan` overrides.
+    pub map_scans: Vec<SimMapScan>
+    /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
+    pub map_scan_seq: u64
     /// Active per-slot `WorldWrite.set_item_merge_rule` entries.
     pub item_merge_rules: Vec<SimItemMergeRule>
     /// Active per-slot `WorldWrite.set_structure_spacing` entries.
@@ -584,6 +588,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         home_bindings: Vec.new<SimEntityHomeBinding>(),
         chunk_tickets: Vec.new<SimChunkTicket>(),
         movement_check_disables: Vec.new<SimMovementCheckDisable>(),
+        map_scans: Vec.new<SimMapScan>(),
+        map_scan_seq: 0u64,
         item_merge_rules: Vec.new<SimItemMergeRule>(),
         structure_spacing_rules: Vec.new<SimStructureSpacingRule>(),
     }
@@ -995,6 +1001,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.movement_check_disables.len() {
         if st.movement_check_disables[i].owner_slot == slot {
             let _rm = st.movement_check_disables.swap_remove(i) ?? SimMovementCheckDisable { owner_slot: 0u32, player_id: 0u32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.map_scans.len() {
+        if st.map_scans[i].owner_slot == slot {
+            let _rm = st.map_scans.swap_remove(i) ?? SimMapScan { owner_slot: 0u32, dim: 0i32, y: 0i32, seq: 0u64 }
             removed += 1u32
         } else {
             i += 1u64
@@ -1885,5 +1900,125 @@ pub fn sim_structure_spacing_rules(s: std.sync.Shared<std.sync.Mutex<SimState>>)
 pub fn sim_eval_structure_spacing(s: std.sync.Shared<std.sync.Mutex<SimState>>, set_hash: u64) -> Option<f32> {
     std.sync.Shared.with_mutex<SimState, Option<f32>>(s, |mut st: SimState| -> Option<f32> {
         sim_eval_structure_spacing_locked(st.block_policy, set_hash)
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.set_map_scan` (`8` bytes: `dim:i32, y:i32`).
+pub const MAP_SCAN_REQ_WIRE_BYTES: u64 = 8u64
+/// Maximum total active `(owner_slot, dim)` `WorldWrite.set_map_scan` overrides across all mod slots (`256`).
+pub const MAP_SCAN_MAX_ENTRIES: u64 = 256u64
+
+/// Recorded per-slot `WorldWrite.set_map_scan` override in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimMapScan {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Target dimension ID.
+    pub dim: i32
+    /// Starting column-scan Y coordinate (inclusive, inside the dimension's build height).
+    pub y: i32
+    /// Monotonic write sequence (highest wins when multiple slots target the same `dim`).
+    pub seq: u64
+}
+
+/// Encodes an 8-byte little-endian `WorldWrite.set_map_scan` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_map_scan_req(mut out: [u8], dim: i32, y: i32) -> bool {
+    if out.len() < MAP_SCAN_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    wire.put_i32_le(mut out, 4u64, y)
+    true
+}
+
+/// Decodes an exact 8-byte little-endian `WorldWrite.set_map_scan` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_map_scan_req(raw: [u8]) -> Option<(i32, i32)> {
+    if raw.len() != MAP_SCAN_REQ_WIRE_BYTES {
+        return .None
+    }
+    .Some((wire.get_i32_le(raw, 0u64), wire.get_i32_le(raw, 4u64)))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_map_scan_bounds(st: SimState, dim: i32) -> Option<(i32, i32)> {
+    if sim_world_info_locked(st, dim) is .Some(wi) {
+        if wi.height > 0i32 {
+            return .Some((wi.min_y, wi.min_y + wi.height - 1i32))
+        }
+    }
+    if dim == 0i32 {
+        .Some((-64i32, 319i32))
+    } else if dim == -1i32 || dim == 1i32 {
+        .Some((0i32, 255i32))
+    } else {
+        .None
+    }
+}
+
+/// Applies `WorldWrite.set_map_scan` for `owner_slot` against `SimState`.
+/// Returns `false` for unknown dimensions (not in `world_info` and not `0`/`-1`/`1`) or when the
+/// `MAP_SCAN_MAX_ENTRIES` (`256`) cap is full. A `y` outside `[min_y, max_y]` removes `owner_slot`'s
+/// override for `dim` and returns `true`.
+pub fn sim_set_map_scan_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    dim: i32,
+    y: i32,
+) -> bool {
+    let .Some((min_y, max_y)) = sim_map_scan_bounds(st, dim) else {
+        return false
+    }
+    let clear: bool = y < min_y || y > max_y
+    let i: u64 = 0u64
+    while i < st.block_policy.map_scans.len() {
+        let cur: SimMapScan = st.block_policy.map_scans[i]
+        if cur.owner_slot == owner_slot && cur.dim == dim {
+            if clear {
+                let _rm = st.block_policy.map_scans.swap_remove(i)
+                    ?? SimMapScan { owner_slot: 0u32, dim: 0i32, y: 0i32, seq: 0u64 }
+            } else {
+                st.block_policy.map_scan_seq += 1u64
+                st.block_policy.map_scans[i] = SimMapScan {
+                    owner_slot, dim, y, seq: st.block_policy.map_scan_seq,
+                }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if clear {
+        return true
+    }
+    if st.block_policy.map_scans.len() >= MAP_SCAN_MAX_ENTRIES {
+        return false
+    }
+    st.block_policy.map_scan_seq += 1u64
+    st.block_policy.map_scans.push(SimMapScan {
+        owner_slot, dim, y, seq: st.block_policy.map_scan_seq,
+    })
+    true
+}
+
+/// Returns the effective (last-writer-wins) `WorldWrite.set_map_scan` Y coordinate for `dim` on
+/// `SimHost`, or `.None` when no slot holds an override.
+pub fn sim_map_scan(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+) -> Option<i32> {
+    std.sync.Shared.with_mutex<SimState, Option<i32>>(s, |mut st: SimState| -> Option<i32> {
+        let best_seq: u64 = 0u64
+        let best_y: Option<i32> = .None
+        let i: u64 = 0u64
+        while i < st.block_policy.map_scans.len() {
+            let cur: SimMapScan = st.block_policy.map_scans[i]
+            if cur.dim == dim && (best_y is .None || cur.seq > best_seq) {
+                best_seq = cur.seq
+                best_y = .Some(cur.y)
+            }
+            i += 1u64
+        }
+        best_y
     })
 }

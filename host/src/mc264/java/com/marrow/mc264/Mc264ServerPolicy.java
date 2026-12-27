@@ -11,6 +11,13 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
@@ -36,6 +43,177 @@ public final class Mc264ServerPolicy {
     private static final Map<AuditKey, Long> MOVE_AUDIT_LAST_NS = new HashMap<>();
     private static volatile Set<UUID> moveDisabledSnapshot = Set.of();
     private static volatile boolean hasAnyMovementCheckDisabled;
+
+    private record MapScanKey(int ownerSlot, int dim) {}
+    private record MapScanEntry(int y, long seq) {}
+    private record MapScanSnapshot(int[] dims, int[] ys) {}
+    private static final MapScanSnapshot EMPTY_MAP_SCAN = new MapScanSnapshot(new int[0], new int[0]);
+    private static final Object MAP_SCAN_LOCK = new Object();
+    private static final Map<MapScanKey, MapScanEntry> MAP_SCAN_ENTRIES = new HashMap<>();
+    private static final ConcurrentHashMap<ResourceKey<Level>, Integer> MAP_SCAN_CUSTOM_DIMS = new ConcurrentHashMap<>();
+    private static long mapScanSeq;
+    private static volatile MapScanSnapshot mapScanSnapshot = EMPTY_MAP_SCAN;
+    private static volatile boolean hasAnyMapScan;
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code DimensionType.hasCeiling()} inside
+     * {@code MapItem.update}. Returns {@code false} on server levels when {@code level}'s dimension
+     * has an active {@code WorldWrite.set_map_scan} override.
+     */
+    public static boolean mapHasCeiling(DimensionType dimType, Level level) {
+        if (!hasAnyMapScan || level == null || level.isClientSide()) {
+            return dimType.hasCeiling();
+        }
+        if (lookupMapScan(fastDimId(level)) != 0L) {
+            return false;
+        }
+        return dimType.hasCeiling();
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code LevelChunk.getHeight(Heightmap$Types, int, int)}
+     * inside {@code MapItem.update}. Returns the active {@code WorldWrite.set_map_scan} Y clamped
+     * to {@code [level.getMinY(), level.getMaxY()]} on server levels; {@code MapItem.update} adds
+     * {@code 1} and decrements before the first {@code getBlockState}, so scanning begins at the
+     * exact returned Y and steps down cleanly to {@code minY}.
+     */
+    public static int mapScanHeight(LevelChunk chunk, Heightmap.Types type, int x, int z, Level level) {
+        if (!hasAnyMapScan || level == null || level.isClientSide()) {
+            return chunk.getHeight(type, x, z);
+        }
+        long hit = lookupMapScan(fastDimId(level));
+        if (hit == 0L) {
+            return chunk.getHeight(type, x, z);
+        }
+        int y = (int) hit;
+        int minY = level.getMinY();
+        int maxY = level.getMaxY();
+        return minY <= maxY ? Math.clamp(y, minY, maxY) : minY;
+    }
+
+    /** Returns {@code true} when at least one dimension currently has a map-scan override. */
+    static boolean hasAnyMapScan() {
+        return hasAnyMapScan;
+    }
+
+    /** Returns the number of active {@code (ownerSlot, dim)} map-scan entries. */
+    static int mapScanEntryCount() {
+        synchronized (MAP_SCAN_LOCK) {
+            return MAP_SCAN_ENTRIES.size();
+        }
+    }
+
+    /** Returns {@code (1L << 32) | (y & 0xFFFF_FFFFL)} when {@code dim} has an active override, else {@code 0L}. */
+    static long lookupMapScan(int dim) {
+        if (!hasAnyMapScan) {
+            return 0L;
+        }
+        MapScanSnapshot snap = mapScanSnapshot;
+        int[] dims = snap.dims;
+        for (int i = 0; i < dims.length; i++) {
+            if (dims[i] == dim) {
+                return (1L << 32) | (snap.ys[i] & 0xFFFF_FFFFL);
+            }
+        }
+        return 0L;
+    }
+
+    private static int fastDimId(Level level) {
+        ResourceKey<Level> key = level.dimension();
+        if (key == null || Level.OVERWORLD.equals(key)) return 0;
+        if (Level.NETHER.equals(key)) return -1;
+        if (Level.END.equals(key)) return 1;
+        Integer cached = MAP_SCAN_CUSTOM_DIMS.get(key);
+        if (cached != null) return cached.intValue();
+        int id = Mc264WorldIdentity.dimensionId(key);
+        MAP_SCAN_CUSTOM_DIMS.putIfAbsent(key, Integer.valueOf(id));
+        return id;
+    }
+
+    private static int hcSetMapScan(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.MAP_SCAN_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.MAP_SCAN_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int dim = HostCallCodec.getLe32(in, 4);
+        int y = HostCallCodec.getLe32(in, 8);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.MAP_SCAN_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return ServerPolicyCodec.MAP_SCAN_RESP_BYTES;
+        }
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null) {
+            return ServerPolicyCodec.MAP_SCAN_RESP_BYTES;
+        }
+        boolean ok = setMapScan(ownerSlot, dim, y, lvl.getMinY(), lvl.getMaxY());
+        out[0] = (byte) (ok ? 1 : 0);
+        return ServerPolicyCodec.MAP_SCAN_RESP_BYTES;
+    }
+
+    /**
+     * Sets or clears (when {@code y < minY || y > maxY}) {@code ownerSlot}'s map-scan start Y for
+     * {@code dim}. Last writer wins when multiple slots target the same dimension.
+     */
+    static boolean setMapScan(int ownerSlot, int dim, int y, int minY, int maxY) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return false;
+        }
+        MapScanKey key = new MapScanKey(ownerSlot, dim);
+        boolean clear = y < minY || y > maxY;
+        synchronized (MAP_SCAN_LOCK) {
+            if (clear) {
+                if (MAP_SCAN_ENTRIES.remove(key) != null) {
+                    publishMapScanSnapshotLocked();
+                }
+                return true;
+            }
+            if (!MAP_SCAN_ENTRIES.containsKey(key)
+                && MAP_SCAN_ENTRIES.size() >= ServerPolicyCodec.MAP_SCAN_MAX_ENTRIES) {
+                return false;
+            }
+            MAP_SCAN_ENTRIES.put(key, new MapScanEntry(y, ++mapScanSeq));
+            publishMapScanSnapshotLocked();
+            return true;
+        }
+    }
+
+    private static void publishMapScanSnapshotLocked() {
+        if (MAP_SCAN_ENTRIES.isEmpty()) {
+            hasAnyMapScan = false;
+            mapScanSnapshot = EMPTY_MAP_SCAN;
+            return;
+        }
+        HashMap<Integer, MapScanEntry> best = new HashMap<>();
+        for (Map.Entry<MapScanKey, MapScanEntry> e : MAP_SCAN_ENTRIES.entrySet()) {
+            Integer dk = Integer.valueOf(e.getKey().dim());
+            MapScanEntry cur = e.getValue();
+            MapScanEntry prev = best.get(dk);
+            if (prev == null || cur.seq() > prev.seq()) {
+                best.put(dk, cur);
+            }
+        }
+        int n = best.size();
+        int[] dims = new int[n];
+        int[] ys = new int[n];
+        int i = 0;
+        for (Map.Entry<Integer, MapScanEntry> e : best.entrySet()) {
+            dims[i] = e.getKey().intValue();
+            ys[i] = e.getValue().y();
+            i++;
+        }
+        mapScanSnapshot = new MapScanSnapshot(dims, ys);
+        hasAnyMapScan = true;
+    }
 
     /** Key for one mod slot's item-merge rule ({@code tagHash == 0L} is the all-items rule). */
     record MergeRuleKey(int ownerSlot, long tagHash) {}
@@ -73,6 +251,8 @@ public final class Mc264ServerPolicy {
         return switch (op) {
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK ->
                 hcPlayerSetMovementCheck(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN ->
+                hcSetMapScan(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE ->
                 hcSetItemMergeRule(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RECIPE_FILTER ->
@@ -469,6 +649,12 @@ public final class Mc264ServerPolicy {
                 publishMoveSnapshotLocked();
             }
         }
+        synchronized (MAP_SCAN_LOCK) {
+            if (!MAP_SCAN_ENTRIES.isEmpty()
+                && MAP_SCAN_ENTRIES.keySet().removeIf(k -> k.ownerSlot() == slot)) {
+                publishMapScanSnapshotLocked();
+            }
+        }
         synchronized (MERGE_LOCK) {
             if (ITEM_MERGE_RULES.keySet().removeIf(k -> k.ownerSlot() == slot)) {
                 publishMergeSnapshotLocked();
@@ -505,6 +691,13 @@ public final class Mc264ServerPolicy {
             hasAnyMovementCheckDisabled = false;
             moveDisabledSnapshot = Set.of();
         }
+        synchronized (MAP_SCAN_LOCK) {
+            MAP_SCAN_ENTRIES.clear();
+            mapScanSeq = 0L;
+            hasAnyMapScan = false;
+            mapScanSnapshot = EMPTY_MAP_SCAN;
+        }
+        MAP_SCAN_CUSTOM_DIMS.clear();
         synchronized (MERGE_LOCK) {
             ITEM_MERGE_RULES.clear();
             hasAnyItemMergeRule = false;

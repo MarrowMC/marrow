@@ -563,6 +563,83 @@ public final class Mc264PillarOPr1Test {
         return buf;
     }
 
+    private static void testIssue1401MapScanUnit() {
+        Mc264ServerPolicy.reset();
+        try {
+            byte[] req = new byte[12];
+            byte[] out = new byte[1];
+            HostCallCodec.putLe32(req, 0, 1);
+            HostCallCodec.putLe32(req, 4, -1);
+            HostCallCodec.putLe32(req, 8, 64);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN, null, 12, out, 1), "i1401: null in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN, req, 11, out, 1), "i1401: short in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN, new byte[13], 13, out, 1), "i1401: long in");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN, req, 12, out, 0), "i1401: small out");
+            HostCallCodec.putLe32(req, 0, -1);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN, req, 12, out, 1), "i1401: neg slot");
+            HostCallCodec.putLe32(req, 0, 1024);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN, req, 12, out, 1), "i1401: slot>=1024");
+            HostCallCodec.putLe32(req, 0, 1);
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN, req, 12, out, 1), "i1401: null ad returns 1");
+            checkEq(0, out[0], "i1401: null ad ok=0");
+
+            check(!Mc264ServerPolicy.hasAnyMapScan(), "i1401: initially empty");
+            checkEq(0L, Mc264ServerPolicy.lookupMapScan(-1), "i1401: lookup empty");
+
+            // Per-slot ownership + last-writer-wins + out-of-bounds clear (including MIN_VALUE/MAX_VALUE).
+            check(Mc264ServerPolicy.setMapScan(1, -1, 64, 0, 255), "i1401: slot 1 set 64");
+            check(Mc264ServerPolicy.hasAnyMapScan(), "i1401: active");
+            checkEq(64, (int) Mc264ServerPolicy.lookupMapScan(-1), "i1401: nether=64");
+            check(Mc264ServerPolicy.setMapScan(2, -1, 48, 0, 255), "i1401: slot 2 set 48");
+            checkEq(48, (int) Mc264ServerPolicy.lookupMapScan(-1), "i1401: last writer slot 2 wins");
+            // Slot 1 updating moves it to latest writer.
+            check(Mc264ServerPolicy.setMapScan(1, -1, 80, 0, 255), "i1401: slot 1 update 80");
+            checkEq(80, (int) Mc264ServerPolicy.lookupMapScan(-1), "i1401: slot 1 now latest");
+            // Slot 1 clears with -1 (below minY=0) -> falls back to slot 2's 48.
+            check(Mc264ServerPolicy.setMapScan(1, -1, -1, 0, 255), "i1401: slot 1 clear -1");
+            checkEq(48, (int) Mc264ServerPolicy.lookupMapScan(-1), "i1401: falls back to slot 2");
+            // Slot 1 clearing again is idempotent and does not remove slot 2.
+            check(Mc264ServerPolicy.setMapScan(1, -1, Integer.MIN_VALUE, 0, 255), "i1401: idempotent clear");
+            checkEq(48, (int) Mc264ServerPolicy.lookupMapScan(-1), "i1401: slot 2 preserved");
+            // Slot 2 clears with 256 (above maxY=255).
+            check(Mc264ServerPolicy.setMapScan(2, -1, 256, 0, 255), "i1401: slot 2 clear 256");
+            check(!Mc264ServerPolicy.hasAnyMapScan(), "i1401: empty after clear");
+
+            // Negative Y in Overworld [-64, 319] preserves exact sign bit in packed long.
+            check(Mc264ServerPolicy.setMapScan(0, 0, -64, -64, 319), "i1401: overworld -64");
+            long owHit = Mc264ServerPolicy.lookupMapScan(0);
+            check(owHit != 0L && (int) owHit == -64, "i1401: lookup -64 exact");
+            check(Mc264ServerPolicy.setMapScan(0, 0, 0, -64, 319), "i1401: overworld 0");
+            long owZero = Mc264ServerPolicy.lookupMapScan(0);
+            check(owZero != 0L && (int) owZero == 0, "i1401: lookup 0 distinct from absent");
+            Mc264ServerPolicy.clearSlot(0);
+            check(!Mc264ServerPolicy.hasAnyMapScan(), "i1401: clearSlot empties");
+
+            // 256-entry cap + update-at-cap + clearSlot + reset.
+            for (int i = 0; i < 256; i++) {
+                check(Mc264ServerPolicy.setMapScan(i, -1, 32 + (i & 63), 0, 255), "i1401: fill " + i);
+            }
+            checkEq(256, Mc264ServerPolicy.mapScanEntryCount(), "i1401: at cap 256");
+            check(!Mc264ServerPolicy.setMapScan(256, -1, 50, 0, 255), "i1401: rejects 257th entry");
+            check(Mc264ServerPolicy.setMapScan(0, -1, 99, 0, 255), "i1401: update existing at cap succeeds");
+            checkEq(99, (int) Mc264ServerPolicy.lookupMapScan(-1), "i1401: updated entry wins");
+            Mc264ServerPolicy.clearSlot(0);
+            checkEq(255, Mc264ServerPolicy.mapScanEntryCount(), "i1401: 255 after clearSlot(0)");
+            check(Mc264ServerPolicy.setMapScan(256, -1, 50, 0, 255), "i1401: insert after clearSlot succeeds");
+            Mc264ServerPolicy.reset();
+            checkEq(0, Mc264ServerPolicy.mapScanEntryCount(), "i1401: 0 after reset");
+            check(!Mc264ServerPolicy.hasAnyMapScan(), "i1401: inactive after reset");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1373PlayerMovementCheck() throws Exception {
         Mc264ServerPolicy.reset();
         try {
@@ -829,6 +906,149 @@ public final class Mc264PillarOPr1Test {
             java.lang.reflect.Field f = cls.getDeclaredField(name);
             f.setAccessible(true);
             f.set(obj, val);
+        }
+
+        private static void testIssue1401MapScanBootstrap(
+            Object unsafe, ClassLoader cl, ClassHierarchyResolver resolver
+        ) throws Exception {
+            Mc264ServerPolicy.reset();
+            var alloc = Class.forName("sun.misc.Unsafe").getMethod("allocateInstance", Class.class);
+            try {
+                net.minecraft.world.level.dimension.DimensionType ceilingType =
+                    new net.minecraft.world.level.dimension.DimensionType(
+                        true, false, true, false, 8.0, 0, 256, 128,
+                        null, 0.1f, null, null, null, null, null, java.util.Optional.empty());
+                check(ceilingType.hasCeiling(), "i1401: ceilingType.hasCeiling");
+
+                StubLevel nether = makeLevel(unsafe, Level.NETHER, false);
+                nether.blocks.clear();
+                nether.minY = 0;
+                nether.height = 256;
+                nether.dimType = ceilingType;
+                StubLevelChunk chunk = (StubLevelChunk) alloc.invoke(unsafe, StubLevelChunk.class);
+                chunk.owner = nether;
+                chunk.cpos = new net.minecraft.world.level.ChunkPos(0, 0);
+                nether.mapChunk = chunk;
+
+                StubLevel cliNether = makeLevel(unsafe, Level.NETHER, true);
+                cliNether.minY = 0;
+                cliNether.height = 256;
+                cliNether.dimType = ceilingType;
+
+                // Map center (0,0), scale 0: step 0->1 scans mapX=65 (worldX=1).
+                // (1, *, 0): bedrock roof at 127, air 64..33, netherrack at 32.
+                // (1, *, 1): bedrock roof at 127, solid gold_block at 64, netherrack at 32.
+                // (1, *, 2): bedrock roof at 127, air 64..32, lava at 31, netherrack at 30.
+                // (1, *, 3): bedrock roof at 127, all air 64..0 (must terminate cleanly with MapColor.NONE).
+                // (1, *, 4): diamond_block at 0 (minY) and emerald_block at 255 (maxY).
+                for (int z = 0; z <= 4; z++) {
+                    nether.put(new BlockPos(1, 127, z), Blocks.BEDROCK.defaultBlockState());
+                }
+                nether.put(new BlockPos(1, 32, 0), Blocks.NETHERRACK.defaultBlockState());
+                nether.put(new BlockPos(1, 64, 1), Blocks.GOLD_BLOCK.defaultBlockState());
+                nether.put(new BlockPos(1, 32, 1), Blocks.NETHERRACK.defaultBlockState());
+                nether.put(new BlockPos(1, 31, 2), Blocks.LAVA.defaultBlockState());
+                nether.put(new BlockPos(1, 30, 2), Blocks.NETHERRACK.defaultBlockState());
+                nether.put(new BlockPos(1, 0, 4), Blocks.DIAMOND_BLOCK.defaultBlockState());
+                nether.put(new BlockPos(1, 255, 4), Blocks.EMERALD_BLOCK.defaultBlockState());
+
+                net.minecraft.server.level.ServerPlayer player =
+                    (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+                setPrivField(player, net.minecraft.world.entity.Entity.class, "id", 1401);
+                Field fPos = net.minecraft.world.entity.Entity.class.getDeclaredField("position");
+                fPos.setAccessible(true);
+                fPos.set(player, new net.minecraft.world.phys.Vec3(0.0, 64.0, 0.0));
+
+                byte[] rawMap;
+                try (InputStream in = cl.getResourceAsStream(Mc264Hooks.CLS_MAP_ITEM + ".class")) {
+                    check(in != null, "i1401: MapItem.class present");
+                    rawMap = in.readAllBytes();
+                }
+                byte[] patched = Mc264Hooks.patchClass(Mc264Hooks.CLS_MAP_ITEM, rawMap, true, resolver);
+                check(patched != null && ClassFileHooker.verify(patched, resolver).isEmpty(),
+                    "i1401: server-patched MapItem verifies cleanly");
+                String bin = Mc264Hooks.CLS_MAP_ITEM.replace('/', '.');
+                Class<?> mapCls = new SingleClassLoader(cl, bin, patched).loadClass(bin);
+                Object mapItem = alloc.invoke(unsafe, mapCls);
+                var mUpdate = mapCls.getMethod("update",
+                    Level.class, net.minecraft.world.entity.Entity.class,
+                    net.minecraft.world.level.saveddata.maps.MapItemSavedData.class);
+
+                // Baseline (no override): ceiling noise is strictly DIRT or STONE.
+                var dataNoise = net.minecraft.world.level.saveddata.maps.MapItemSavedData.createFresh(
+                    0.0, 0.0, (byte) 0, false, false, Level.NETHER);
+                mUpdate.invoke(mapItem, nether, player, dataNoise);
+                int noiseColorId = (dataNoise.colors[65 + 64 * 128] & 0xFF) >> 2;
+                int dirtId = Blocks.DIRT.defaultBlockState().getMapColor(nether, BlockPos.ZERO).id;
+                int stoneId = Blocks.STONE.defaultBlockState().getMapColor(nether, BlockPos.ZERO).id;
+                check(noiseColorId == dirtId || noiseColorId == stoneId,
+                    "i1401: baseline nether map draws dirt/stone noise, got " + noiseColorId);
+
+                // Override dim=-1 to y=64: client level still sees hasCeiling=true and height=127.
+                check(Mc264ServerPolicy.setMapScan(1, -1, 64, nether.getMinY(), nether.getMaxY()),
+                    "i1401: set nether scan y=64");
+                check(!Mc264ServerPolicy.mapHasCeiling(ceilingType, nether), "i1401: server hasCeiling=false");
+                check(Mc264ServerPolicy.mapHasCeiling(ceilingType, cliNether), "i1401: client ignored");
+                checkEq(64, Mc264ServerPolicy.mapScanHeight(
+                    chunk, net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 1, 0, nether),
+                    "i1401: server mapScanHeight=64");
+                checkEq(127, Mc264ServerPolicy.mapScanHeight(
+                    chunk, net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 1, 0, cliNether),
+                    "i1401: client mapScanHeight stays 127");
+
+                var data64 = net.minecraft.world.level.saveddata.maps.MapItemSavedData.createFresh(
+                    0.0, 0.0, (byte) 0, false, false, Level.NETHER);
+                mUpdate.invoke(mapItem, nether, player, data64);
+                int c0 = (data64.colors[65 + 64 * 128] & 0xFF) >> 2;
+                int c1 = (data64.colors[65 + 65 * 128] & 0xFF) >> 2;
+                int c2 = (data64.colors[65 + 66 * 128] & 0xFF) >> 2;
+                int c3 = (data64.colors[65 + 67 * 128] & 0xFF) >> 2;
+                checkEq(Blocks.NETHERRACK.defaultBlockState().getMapColor(nether, BlockPos.ZERO).id, c0,
+                    "i1401: (1,0) scans through air to netherrack at 32");
+                checkEq(Blocks.GOLD_BLOCK.defaultBlockState().getMapColor(nether, BlockPos.ZERO).id, c1,
+                    "i1401: (1,1) stops immediately on solid gold_block at 64");
+                checkEq(Blocks.LAVA.defaultBlockState().getMapColor(nether, BlockPos.ZERO).id, c2,
+                    "i1401: (1,2) scans to lava at 31");
+                checkEq(net.minecraft.world.level.material.MapColor.NONE.id, c3,
+                    "i1401: (1,3) all-air column terminates cleanly at MapColor.NONE");
+
+                // Boundary y = minY (0) and y = maxY (255).
+                check(Mc264ServerPolicy.setMapScan(1, -1, 0, 0, 255), "i1401: set y=minY=0");
+                var data0 = net.minecraft.world.level.saveddata.maps.MapItemSavedData.createFresh(
+                    0.0, 0.0, (byte) 0, false, false, Level.NETHER);
+                mUpdate.invoke(mapItem, nether, player, data0);
+                checkEq(Blocks.DIAMOND_BLOCK.defaultBlockState().getMapColor(nether, BlockPos.ZERO).id,
+                    (data0.colors[65 + 68 * 128] & 0xFF) >> 2, "i1401: y=0 reads diamond_block at minY");
+
+                check(Mc264ServerPolicy.setMapScan(1, -1, 255, 0, 255), "i1401: set y=maxY=255");
+                var data255 = net.minecraft.world.level.saveddata.maps.MapItemSavedData.createFresh(
+                    0.0, 0.0, (byte) 0, false, false, Level.NETHER);
+                mUpdate.invoke(mapItem, nether, player, data255);
+                checkEq(Blocks.EMERALD_BLOCK.defaultBlockState().getMapColor(nether, BlockPos.ZERO).id,
+                    (data255.colors[65 + 68 * 128] & 0xFF) >> 2, "i1401: y=255 reads emerald_block at maxY");
+
+                // Custom dimension isolation + caching.
+                ResourceKey<Level> customKey = ResourceKey.create(
+                    net.minecraft.core.registries.Registries.DIMENSION,
+                    net.minecraft.resources.Identifier.parse("map_test:cavern"));
+                int customId = Mc264WorldIdentity.dimensionId(customKey);
+                StubLevel custom = makeLevel(unsafe, customKey, false);
+                custom.minY = -32;
+                custom.height = 128; // maxY = 95
+                custom.dimType = ceilingType;
+                check(Mc264ServerPolicy.mapHasCeiling(ceilingType, custom), "i1401: custom dim unaffected");
+                check(Mc264ServerPolicy.setMapScan(1, customId, 50, -32, 95), "i1401: set custom dim 50");
+                check(!Mc264ServerPolicy.mapHasCeiling(ceilingType, custom), "i1401: custom dim hasCeiling=false");
+                checkEq(50, Mc264ServerPolicy.mapScanHeight(
+                    chunk, net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, 0, 0, custom),
+                    "i1401: custom dim height 50");
+
+                // Removing override restores ceiling noise.
+                check(Mc264ServerPolicy.setMapScan(1, -1, Integer.MIN_VALUE, 0, 255), "i1401: clear nether");
+                check(Mc264ServerPolicy.mapHasCeiling(ceilingType, nether), "i1401: nether ceiling restored");
+            } finally {
+                Mc264ServerPolicy.reset();
+            }
         }
 
         private static void testIssue1373MovementCheckBootstrap(
@@ -1112,6 +1332,16 @@ public final class Mc264PillarOPr1Test {
             public BlockState getBlockState(BlockPos pos) {
                 return owner.getBlockState(pos);
             }
+
+            @Override
+            public boolean isEmpty() {
+                return false;
+            }
+
+            @Override
+            public int getHeight(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z) {
+                return 127;
+            }
         }
 
         private static final class StubCollisionContext extends net.minecraft.world.phys.shapes.EntityCollisionContext {
@@ -1214,6 +1444,10 @@ public final class Mc264PillarOPr1Test {
             private ResourceKey<Level> dimKey;
             private boolean clientSide;
             private StubChunkCache chunkCache;
+            private net.minecraft.world.level.dimension.DimensionType dimType;
+            private StubLevelChunk mapChunk;
+            private int minY;
+            private int height;
 
             StubLevel() {
                 super(null, null, null, null, null, null, null, false);
@@ -1256,12 +1490,22 @@ public final class Mc264PillarOPr1Test {
 
             @Override
             public int getMinY() {
-                return -64;
+                return height > 0 ? minY : -64;
             }
 
             @Override
             public int getHeight() {
-                return 384;
+                return height > 0 ? height : 384;
+            }
+
+            @Override
+            public net.minecraft.world.level.dimension.DimensionType dimensionType() {
+                return dimType;
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunk(int cx, int cz) {
+                return mapChunk;
             }
 
             @Override
@@ -2564,6 +2808,7 @@ public final class Mc264PillarOPr1Test {
                 // --- Issue #1372: vanilla block-type collision policies, no suffocation, COLL_MATCH_VEHICLE ---
                 testIssue1372VanillaCollisionPolicy(unsafe, adapter, facade, gratePane);
                 testIssue1373MovementCheckBootstrap(unsafe, adapter, rt);
+                testIssue1401MapScanBootstrap(unsafe, cl, resolver);
                 testIssue1374ItemMergeRuleBootstrap(unsafe, adapter, serverLevel, clientLevel);
             } finally {
                 Mc264BlockOps.setClientLookup(null);
@@ -2585,6 +2830,7 @@ public final class Mc264PillarOPr1Test {
         testIssue910TagMatchersAndBlockTypePolicy();
         testBlockTintBatch();
         testIssue1373PlayerMovementCheck();
+        testIssue1401MapScanUnit();
         testIssue1374ItemMergeRule();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();

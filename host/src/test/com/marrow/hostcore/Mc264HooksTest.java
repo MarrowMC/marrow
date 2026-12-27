@@ -10002,7 +10002,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 173, "expected 173 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 174, "expected 174 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, true), "server targets FarmlandBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, false, false, false), "base client targets FarmlandBlock");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FARMLAND_BLOCK, true).size() == 1, "FarmlandBlock has exactly 1 hook");
@@ -10051,13 +10051,16 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 288,
-            "expected 288 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 289,
+            "expected 289 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 289,
-            "expected 289 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 290,
+            "expected 290 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 290, "expected 290 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 291, "expected 291 client target classes, got " + clientTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, false, false, false), "base client targets MapItem");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM, true).size() == 2, "MapItem has 2 common hooks");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BEACON_SCREEN, false, false, false), "base client targets BeaconScreen");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BEACON_SCREEN, true), "dedicated server skips BeaconScreen");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BEACON_BLOCK_ENTITY, true), "server targets BeaconBlockEntity");
@@ -11200,8 +11203,23 @@ public final class Mc264HooksTest {
         Path jarPath = findMc264Jar();
         int verified = 0;
         if (jarPath != null) {
+            List<JarFile> extraCpJars = new ArrayList<>();
+            String mcCpEnv = System.getenv("MARROW_MC264_CP");
+            if (mcCpEnv != null && !mcCpEnv.isBlank()) {
+                for (String cpEntry : mcCpEnv.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+                    if (cpEntry.isBlank()) continue;
+                    Path cpPath = Path.of(cpEntry.trim());
+                    if (Files.isRegularFile(cpPath) && !cpPath.toAbsolutePath().normalize().equals(jarPath.toAbsolutePath().normalize())) {
+                        extraCpJars.add(new JarFile(cpPath.toFile()));
+                    }
+                }
+            }
             try (JarFile jar = new JarFile(jarPath.toFile())) {
-                ClassHierarchyResolver resolver = ClassFileHooker.offlineResolver(ClassFileHooker.resolverForJar(jar));
+                ClassHierarchyResolver primary = ClassFileHooker.resolverForJar(jar);
+                for (JarFile extraJar : extraCpJars) {
+                    primary = primary.orElse(ClassFileHooker.resolverForJar(extraJar));
+                }
+                ClassHierarchyResolver resolver = ClassFileHooker.offlineResolver(primary);
                 for (String internal : clientTargets) {
                     JarEntry entry = jar.getJarEntry(internal + ".class");
                     check(entry != null, "26.4.1 JAR contains " + internal);
@@ -11564,6 +11582,15 @@ public final class Mc264HooksTest {
                         check(bInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionAt")
                                 && !bInv.contains("net/minecraft/world/level/block/Block.getFriction"),
                             "patched 26.4.1 AbstractBoat.getGroundFriction redirects Block.getFriction: " + bInv);
+                    } else if (Mc264Hooks.CLS_MAP_ITEM.equals(internal)) {
+                        Set<String> mInv = methodInvokes(patched, "update",
+                            "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V");
+                        check(mInv.contains(Mc264Hooks.SERVER_POLICY + ".mapHasCeiling")
+                                && !mInv.contains("net/minecraft/world/level/dimension/DimensionType.hasCeiling"),
+                            "patched 26.4.1 MapItem.update redirects both DimensionType.hasCeiling calls: " + mInv);
+                        check(mInv.contains(Mc264Hooks.SERVER_POLICY + ".mapScanHeight")
+                                && !mInv.contains("net/minecraft/world/level/chunk/LevelChunk.getHeight"),
+                            "patched 26.4.1 MapItem.update redirects LevelChunk.getHeight: " + mInv);
                     } else if (Mc264Hooks.CLS_LEASHABLE.equals(internal)) {
                         Set<String> lInv = methodInvokes(patched, "angularFriction", "(Lnet/minecraft/world/entity/Entity;)F");
                         check(lInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionBelow")
@@ -14462,6 +14489,7 @@ public final class Mc264HooksTest {
                         || Mc264Hooks.CLS_BLOCK_GETTER.equals(internal)
                         || Mc264Hooks.CLS_ABSTRACT_BOAT.equals(internal)
                         || Mc264Hooks.CLS_LEASHABLE.equals(internal)
+                        || Mc264Hooks.CLS_MAP_ITEM.equals(internal)
                         || Mc264Hooks.CLS_EXPERIENCE_ORB.equals(internal)
                         || Mc264Hooks.CLS_NODE_EVALUATOR.equals(internal)
                         || Mc264Hooks.CLS_ABSTRACT_THROWN_POTION.equals(internal)
@@ -14500,6 +14528,10 @@ public final class Mc264HooksTest {
                         }
                     }
                     verified++;
+                }
+            } finally {
+                for (JarFile extraJar : extraCpJars) {
+                    try { extraJar.close(); } catch (java.io.IOException ignored) {}
                 }
             }
         }

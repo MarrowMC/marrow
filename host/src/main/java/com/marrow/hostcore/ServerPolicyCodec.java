@@ -57,6 +57,22 @@ public final class ServerPolicyCodec {
     /** Maximum total active {@code (owner_slot, item_tag_hash)} item-merge rules across all mod slots. */
     public static final int ITEM_MERGE_MAX_RULES = 256;
 
+    /**
+     * {@code WorldWrite.set_map_scan(dim, y) -> bool}.
+     * Host-call request: {@code owner_slot:u32@0, dim:i32@4, y:i32@8} (12 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_SET_MAP_SCAN = 903;
+
+    /** SDK vtable request byte size for {@code OP_WW_SET_MAP_SCAN} ({@code dim:i32, y:i32}). */
+    public static final int MAP_SCAN_SDK_REQ_BYTES = 8;
+    /** Host-call request byte size for {@link #SYNC_OP_SET_MAP_SCAN}. */
+    public static final int MAP_SCAN_HC_REQ_BYTES = 12;
+    /** Response byte size for {@link #SYNC_OP_SET_MAP_SCAN}. */
+    public static final int MAP_SCAN_RESP_BYTES = 1;
+    /** Maximum total active {@code (owner_slot, dim)} map-scan overrides across all mod slots. */
+    public static final int MAP_SCAN_MAX_ENTRIES = 256;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */
