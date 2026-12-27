@@ -1,6 +1,8 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.HostCallCodec;
+import com.marrow.hostcore.ServerPolicyCodec;
 import com.marrow.hostcore.HostQueryCodec;
 import com.marrow.hostcore.MenuScreenCodec;
 import com.marrow.hostcore.PlayerOpsCodec;
@@ -16,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
+import java.util.function.ToIntFunction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
@@ -416,6 +419,105 @@ public final class Mc264ServerMenu {
             return 4;
         }
         return encodeMenuData(ad.serverMenuDataSlotsFor(menu), want, out, outCap);
+    }
+
+    /**
+     * Pure gate for {@link ServerPolicyCodec#SYNC_OP_PLAYER_MENU_SLOT_GET}: matches
+     * {@link #canReadPlayerMenuData} except {@code requestedContainerId == -1} selects the
+     * currently open {@code player.containerMenu} (including {@code inventoryMenu} when
+     * {@code containerId == 0}); values {@code < -1} are rejected.
+     */
+    static boolean canReadPlayerMenuSlot(
+        boolean hasServer,
+        boolean onServerThread,
+        boolean serverStopping,
+        boolean serverRunning,
+        int playerId,
+        boolean playerEligible,
+        boolean hasActiveMenu,
+        int activeContainerId,
+        int requestedContainerId
+    ) {
+        return hasServer
+            && onServerThread
+            && !serverStopping
+            && serverRunning
+            && playerId != 0
+            && playerEligible
+            && hasActiveMenu
+            && requestedContainerId >= -1
+            && (requestedContainerId == -1 || activeContainerId == requestedContainerId);
+    }
+
+    /**
+     * Encodes one slot of {@code menu} as a 24-byte {@code StackHandle}, invoking {@code interner}
+     * only for the single requested slot when its {@code DataComponentPatch} is non-empty.
+     */
+    static int encodeMenuSlotHandle(
+        AbstractContainerMenu menu,
+        long slotUnsigned,
+        ToIntFunction<ItemStack> interner,
+        byte[] out
+    ) {
+        HostCallCodec.putLe64(out, 0, 0L);
+        HostCallCodec.putLe64(out, 8, 0L);
+        HostCallCodec.putLe64(out, 16, 0L);
+        if (menu == null || menu.slots == null || slotUnsigned < 0L || slotUnsigned >= menu.slots.size()) {
+            return ServerPolicyCodec.PLAYER_MENU_SLOT_GET_RESP_BYTES;
+        }
+        Slot slot = menu.slots.get((int) slotUnsigned);
+        ItemStack stack = slot != null ? slot.getItem() : null;
+        if (stack == null || stack.isEmpty()) {
+            return ServerPolicyCodec.PLAYER_MENU_SLOT_GET_RESP_BYTES;
+        }
+        long hash = Mc264PortBeOps.itemHashOf(stack.getItem());
+        if (hash == 0L) {
+            return ServerPolicyCodec.PLAYER_MENU_SLOT_GET_RESP_BYTES;
+        }
+        int metaId = (stack.getComponentsPatch().isEmpty() || interner == null)
+            ? ComponentInternBridge.META_ID_EMPTY
+            : interner.applyAsInt(stack);
+        HostCallCodec.putLe64(out, 0, hash);
+        HostCallCodec.putLe64(out, 8, stack.getCount());
+        HostCallCodec.putLe64(out, 16, Integer.toUnsignedLong(metaId));
+        return ServerPolicyCodec.PLAYER_MENU_SLOT_GET_RESP_BYTES;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_PLAYER_MENU_SLOT_GET}
+     * ({@code WorldRead.player_menu_slot_get}).
+     */
+    static int hcPlayerMenuSlotGet(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_MENU_SLOT_GET_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null
+            || outCap < ServerPolicyCodec.PLAYER_MENU_SLOT_GET_RESP_BYTES
+            || out.length < ServerPolicyCodec.PLAYER_MENU_SLOT_GET_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        HostCallCodec.putLe64(out, 0, 0L);
+        HostCallCodec.putLe64(out, 8, 0L);
+        HostCallCodec.putLe64(out, 16, 0L);
+        int playerId = le32(in, 0);
+        int containerId = le32(in, 4);
+        long slotU = Integer.toUnsignedLong(le32(in, 8));
+        MinecraftServer srv = ad != null ? ad.server() : null;
+        boolean onThread = srv != null && srv.isSameThread();
+        boolean stopping = ad == null || ad.isServerStoppingOrStopped() || (srv != null && srv.isStopped());
+        boolean running = srv != null && srv.isRunning();
+        if (!canReadPlayerMenuSlot(srv != null, onThread, stopping, running, playerId, true, true,
+            containerId == -1 ? 0 : containerId, containerId)) {
+            return ServerPolicyCodec.PLAYER_MENU_SLOT_GET_RESP_BYTES;
+        }
+        ServerPlayer sp = ad.findServerPlayerOnThread(playerId);
+        boolean eligible = isEligibleMenuDataPlayer(sp);
+        AbstractContainerMenu menu = eligible ? sp.containerMenu : null;
+        int activeCid = menu != null ? menu.containerId : -1;
+        if (!canReadPlayerMenuSlot(true, true, false, true, playerId, eligible, menu != null, activeCid, containerId)) {
+            return ServerPolicyCodec.PLAYER_MENU_SLOT_GET_RESP_BYTES;
+        }
+        return encodeMenuSlotHandle(menu, slotU, ad::internItemStackMeta, out);
     }
 
     static AbstractContainerMenu resolveMenu(Player player, int containerId, boolean allowActiveWildcard) {

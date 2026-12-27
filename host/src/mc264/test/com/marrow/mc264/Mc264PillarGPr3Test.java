@@ -932,6 +932,35 @@ public final class Mc264PillarGPr3Test {
         checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
             Mc264ServerMenu.encodeMenuData(null, 8, out, 3), "pmd: encode outCap < 4");
 
+        // --- #1481: WorldRead.player_menu_slot_get gate & framing ---
+        checkEq(905, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_PLAYER_MENU_SLOT_GET, "pmsg: op == 904");
+        checkEq(12, com.marrow.hostcore.ServerPolicyCodec.PLAYER_MENU_SLOT_GET_REQ_BYTES, "pmsg: req == 12");
+        checkEq(24, com.marrow.hostcore.ServerPolicyCodec.PLAYER_MENU_SLOT_GET_RESP_BYTES, "pmsg: resp == 24");
+        check(Mc264ServerMenu.canReadPlayerMenuSlot(true, true, false, true, 7, true, true, 0, -1), "pmsg: -1 selects invMenu 0");
+        check(Mc264ServerMenu.canReadPlayerMenuSlot(true, true, false, true, 7, true, true, 4, -1), "pmsg: -1 selects open 4");
+        check(Mc264ServerMenu.canReadPlayerMenuSlot(true, true, false, true, 7, true, true, 0, 0), "pmsg: exact 0");
+        check(Mc264ServerMenu.canReadPlayerMenuSlot(true, true, false, true, 7, true, true, 4, 4), "pmsg: exact 4");
+        check(!Mc264ServerMenu.canReadPlayerMenuSlot(true, true, false, true, 7, true, true, 4, 0), "pmsg: mismatch 0 vs 4");
+        check(!Mc264ServerMenu.canReadPlayerMenuSlot(true, true, false, true, 7, true, true, 4, -2), "pmsg: reject -2");
+        check(!Mc264ServerMenu.canReadPlayerMenuSlot(true, true, false, true, 0, true, true, 4, -1), "pmsg: reject pid 0");
+        check(!Mc264ServerMenu.canReadPlayerMenuSlot(true, false, false, true, 7, true, true, 4, -1), "pmsg: reject off-thread");
+        check(!Mc264ServerMenu.canReadPlayerMenuSlot(true, true, true, true, 7, true, true, 4, -1), "pmsg: reject stopping");
+        check(!Mc264ServerMenu.canReadPlayerMenuSlot(true, true, false, true, 7, false, true, 4, -1), "pmsg: reject ineligible");
+        byte[] out24 = new byte[24];
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerMenu.hcPlayerMenuSlotGet(null, null, 12, out24, 24), "pmsg: null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerMenu.hcPlayerMenuSlotGet(null, req, 11, out24, 24), "pmsg: short in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerMenu.hcPlayerMenuSlotGet(null, req, 12, out24, 23), "pmsg: outCap 23");
+        checkEq(24, Mc264ServerPolicy.handleSyncCall(
+            null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_PLAYER_MENU_SLOT_GET, req, 12, out24, 24),
+            "pmsg: null adapter -> 24B empty");
+        checkEq(0L, com.marrow.hostcore.HostCallCodec.getLe64(out24, 0), "pmsg: empty key");
+        checkEq(0L, com.marrow.hostcore.HostCallCodec.getLe64(out24, 8), "pmsg: empty amount");
+        checkEq(0L, com.marrow.hostcore.HostCallCodec.getLe64(out24, 16), "pmsg: empty aux");
+        checkEq(24, Mc264ServerMenu.encodeMenuSlotHandle(null, 0L, s -> 99, out24), "pmsg: null menu empty");
+
         // Bytecode audit: Mc264ServerMenu has zero reflection and zero client imports; Mc264BlockOps routes 199.
         try (java.io.InputStream is = Mc264PillarGPr3Test.class.getResourceAsStream("Mc264ServerMenu.class")) {
             check(is != null, "pmd: readable Mc264ServerMenu.class");

@@ -8122,6 +8122,8 @@ priv fn svc_dispatch_world_read(
         svc_wr_menu_ex(bh, op, in_bytes, out_ptr, out_cap)
     } else if op == marrow.OP_WR_PLAYER_MENU_DATA {
         svc_wr_player_menu_data(bh, in_bytes, out_ptr, out_cap)
+    } else if op == marrow.OP_WR_PLAYER_MENU_SLOT_GET {
+        svc_wr_player_menu_slot_get(bh, in_bytes, out_ptr, out_cap)
     } else if op == marrow.OP_WR_PLAYER_OPEN_MENU {
         svc_wr_player_open_menu(bh, in_bytes, out_ptr, out_cap)
     } else if (op >= marrow.OP_WR_DEATH_EVENT_TEXT && op <= marrow.OP_WR_PLAYER_ITEM_COOLDOWN)

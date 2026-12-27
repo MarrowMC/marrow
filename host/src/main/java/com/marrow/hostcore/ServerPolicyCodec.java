@@ -113,6 +113,18 @@ public final class ServerPolicyCodec {
         return side * side;
     }
 
+    /**
+     * {@code WorldRead.player_menu_slot_get(player_id, container_id, slot) -> StackHandle} (read-only, server-only).
+     * Request: {@code player_id:u32@0, container_id:i32@4, slot:u32@8} (12 B; {@code -1} selects active menu).
+     * Response: {@code key:u64@0, amount:i64@8, aux_val:u64@16} (24 B; interned {@code meta_id} in low 32 bits).
+     */
+    public static final int SYNC_OP_PLAYER_MENU_SLOT_GET = 905;
+
+    /** Request byte size for {@link #SYNC_OP_PLAYER_MENU_SLOT_GET}. */
+    public static final int PLAYER_MENU_SLOT_GET_REQ_BYTES = 12;
+    /** Response byte size for {@link #SYNC_OP_PLAYER_MENU_SLOT_GET} ({@code StackHandle}). */
+    public static final int PLAYER_MENU_SLOT_GET_RESP_BYTES = 24;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

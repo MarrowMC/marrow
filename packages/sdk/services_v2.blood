@@ -5074,6 +5074,17 @@ pub shareable service WorldRead {
     /// `player_id == 0`, `container_id < 0` or mismatched, the player is missing, removed,
     /// disconnected, or synthetic, the server is stopping, or the call is off the server thread.
     fn player_menu_data(player_id: u32, container_id: i32, mut out: [i32]) -> u32
+    /// Reads the full `StackHandle` (with interned component `meta_id` in `aux_val` low 32 bits,
+    /// `0` when plain) for a single slot of `player_id`'s currently open server-side
+    /// `containerMenu` (including ender chests, crafting grids, result slots, anvils, and
+    /// `inventoryMenu` when `containerId == 0`). Pass `container_id = -1` to select the currently
+    /// open menu; otherwise `container_id` must equal `player.containerMenu.containerId`
+    /// (values `< -1` return an empty handle). Interns components only for the single requested
+    /// slot. Returns `stack_handle_empty()` for `player_id == 0`, missing/removed/disconnected/
+    /// synthetic players, mismatched `container_id`, out-of-bounds `slot`, empty stack, or
+    /// off-thread/stopping servers. Server-only, read-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn player_menu_slot_get(player_id: u32, container_id: i32, slot: u32) -> StackHandle
     /// Reads UTF-8 text for the active `.PlayerDeath` or `HOOK_LIVING_DEATH` (`TOTEM_CHECK`/`DEATH`) event:
     /// `DEATH_TEXT_PLAIN` (`0`), `DEATH_TEXT_JSON` (`1`), or `DEATH_TEXT_MSG_ID` (`2`).
     /// Returns full byte length (capped at `DEATH_TEXT_MAX_BYTES`; empty `out` probes size), `-1` when no

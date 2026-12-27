@@ -34,6 +34,8 @@ pub const HQ_MENU_SELECTABLE_RECIPES: u32 = 42u32
 pub const HQ_MENU_SELECTED_OFFER: u32 = 51u32
 /// Synchronous host-call opcode (`HostCallCodec.HC_PLAYER_MENU_DATA = 199`): read `DataSlot` values from a player's active server-side `containerMenu` (read-only, Server).
 pub const HC_PLAYER_MENU_DATA: u32 = 199u32
+/// Synchronous host-call opcode (`ServerPolicyCodec.SYNC_OP_PLAYER_MENU_SLOT_GET = 905`): read and intern one slot of a player's active server-side `containerMenu` (read-only, Server).
+pub const SYNC_OP_PLAYER_MENU_SLOT_GET: u32 = 905u32
 
 priv fn rt_mex_client_state(bh: u64) -> (bool, bool) needs { sys.SysC } {
     let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
@@ -869,4 +871,89 @@ priv fn rtw_player_menu_move(h: u64, player_id: u32, container_id: i32, src_slot
     defer rt_box_put<HostBridge>(h, move b_bx)
     let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
     marrow.sim_server_menu_move(mut b_sl[0u64].sim.menu_ex, player_id, container_id, src_slots, dst_slots, flags, validate_threshold)
+}
+
+/// Dispatches server-only, read-only `OP_WR_PLAYER_MENU_SLOT_GET` (`WorldRead.player_menu_slot_get`).
+priv fn svc_wr_player_menu_slot_get(
+    bh: u64,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let uses_live: bool = rt_bridge_uses_live_world(b_sl0[0u64]) || b_sl0[0u64].host_sync_call_fn != 0u64
+    let denied: bool = rt_mex_player_menu_data_denied(b_sl0[0u64], uses_live)
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl0[0u64])
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if denied {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let .Some((pid, cid, slot)) = marrow.decode_player_menu_slot_get_req(in_bytes) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 24u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let resp: [u8; 24] = [0u8; 24]
+    if pid == 0u32 || cid < -1i32 {
+        return svc_reply_bytes(out_ptr, out_cap, resp)
+    }
+    if uses_live {
+        if sync_ctx.fn_addr == 0u64 {
+            return svc_reply_bytes(out_ptr, out_cap, resp)
+        }
+        let req: [u8; 12] = [0u8; 12]
+        let _enc: bool = marrow.encode_player_menu_slot_get_req(pid, cid, slot, mut req)
+        let rc: i32 = rt_host_sync_call_read_ctx(sync_ctx, SYNC_OP_PLAYER_MENU_SLOT_GET, req, mut resp)
+        if rc < 24i32 {
+            let empty: [u8; 24] = [0u8; 24]
+            return svc_reply_bytes(out_ptr, out_cap, empty)
+        }
+        return svc_reply_bytes(out_ptr, out_cap, resp)
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let sh: marrow.StackHandle = marrow.sim_player_menu_slot_get(b_sl[0u64].sim.menu_ex, pid, cid, slot)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let _ok: bool = marrow.encode_stack_handle(mut resp, sh)
+    svc_reply_bytes(out_ptr, out_cap, resp)
+}
+
+priv fn rtw_player_menu_slot_get(h: u64, player_id: u32, container_id: i32, slot: u32) -> marrow.StackHandle needs { sys.SysC } {
+    if h == 0u64 || player_id == 0u32 || container_id < -1i32 {
+        return marrow.stack_handle_empty()
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let uses_live: bool = rt_bridge_uses_live_world(b_sl0[0u64]) || b_sl0[0u64].host_sync_call_fn != 0u64
+    let denied: bool = rt_mex_player_menu_data_denied(b_sl0[0u64], uses_live)
+    if denied {
+        rt_box_put<HostBridge>(h, move b_bx0)
+        return marrow.stack_handle_empty()
+    }
+    if !uses_live {
+        let sh: marrow.StackHandle = marrow.sim_player_menu_slot_get(b_sl0[0u64].sim.menu_ex, player_id, container_id, slot)
+        rt_box_put<HostBridge>(h, move b_bx0)
+        return sh
+    }
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl0[0u64])
+    rt_box_put<HostBridge>(h, move b_bx0)
+    if sync_ctx.fn_addr == 0u64 {
+        return marrow.stack_handle_empty()
+    }
+    let req: [u8; 12] = [0u8; 12]
+    let _enc: bool = marrow.encode_player_menu_slot_get_req(player_id, container_id, slot, mut req)
+    let resp: [u8; 24] = [0u8; 24]
+    let rc: i32 = rt_host_sync_call_read_ctx(sync_ctx, SYNC_OP_PLAYER_MENU_SLOT_GET, req, mut resp)
+    if rc < 24i32 {
+        return marrow.stack_handle_empty()
+    }
+    marrow.decode_stack_handle(resp) ?? marrow.stack_handle_empty()
 }

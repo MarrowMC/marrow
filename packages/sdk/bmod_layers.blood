@@ -8663,6 +8663,16 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         }
         total
     }
+    fn player_menu_slot_get(player_id: u32, container_id: i32, slot: u32) -> StackHandle {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || player_id == 0u32 || container_id < -1i32 {
+            return stack_handle_empty()
+        }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_player_menu_slot_get_req(player_id, container_id, slot, mut req) {
+            return stack_handle_empty()
+        }
+        bmod_call_stack_handle(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_MENU_SLOT_GET, req)
+    }
     fn player_menu_data(player_id: u32, container_id: i32, mut out: [i32]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0u32 }
         if player_id == 0u32 || container_id < 0i32 || out.len() == 0u64 { return 0u32 }

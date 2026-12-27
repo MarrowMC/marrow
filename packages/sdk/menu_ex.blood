@@ -490,6 +490,49 @@ pub struct SimServerMenu {
     pub may_place_deny: Vec<(u16, u16)>
 }
 
+/// Wire byte size of a `WorldRead.player_menu_slot_get` request (`player_id: u32, container_id: i32, slot: u32`).
+pub const PLAYER_MENU_SLOT_GET_REQ_WIRE_BYTES: u64 = 12u64
+/// Wire byte size of a `WorldRead.player_menu_slot_get` response (`StackHandle`, 24 bytes).
+pub const PLAYER_MENU_SLOT_GET_RESP_WIRE_BYTES: u64 = 24u64
+
+/// Encodes a 12-byte little-endian `WorldRead.player_menu_slot_get` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_menu_slot_get_req(player_id: u32, container_id: i32, slot: u32, mut out: [u8]) -> bool {
+    if out.len() < PLAYER_MENU_SLOT_GET_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_i32_le(mut out, 4u64, container_id)
+    wire.put_u32_le(mut out, 8u64, slot)
+    true
+}
+
+/// Decodes a 12-byte little-endian `WorldRead.player_menu_slot_get` request into `(player_id, container_id, slot)`.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_menu_slot_get_req(src: [u8]) -> Option<(u32, i32, u32)> {
+    if src.len() != PLAYER_MENU_SLOT_GET_REQ_WIRE_BYTES {
+        return .None
+    }
+    .Some((
+        wire.get_u32_le(src, 0u64),
+        wire.get_i32_le(src, 4u64),
+        wire.get_u32_le(src, 8u64),
+    ))
+}
+
+/// Simulated full `StackHandle` (with interned `meta_id` in `aux_val`) for one server menu slot.
+@derive(Copy, Eq)
+pub struct SimServerMenuSlotStack {
+    /// Owning player entity ID (non-zero).
+    pub player_id: u32
+    /// Menu `containerId` (`>= 0`, `0` for `inventoryMenu`).
+    pub container_id: i32
+    /// Zero-based menu slot index.
+    pub slot: u32
+    /// Full stack handle (empty clears/returns empty).
+    pub stack: StackHandle
+}
+
 /// Simulated active-menu `DataSlot` values for one server player in `SimMenuExState.server_menu_data`.
 pub struct SimServerMenuData {
     /// Owning player entity ID (non-zero).
@@ -518,6 +561,8 @@ pub struct SimMenuExState {
     pub server_menus: Vec<SimServerMenu>
     /// Simulated active server-side menu `DataSlot` values keyed by `player_id`.
     pub server_menu_data: Vec<SimServerMenuData>
+    /// Simulated full `StackHandle` overrides for `WorldRead.player_menu_slot_get`.
+    pub server_menu_slot_stacks: Vec<SimServerMenuSlotStack>
     /// Simulated ordered `Ui.creative_tab_stacks` snapshot.
     pub creative_tab_stacks: Vec<CreativeTabEntry>
     /// Simulated ordered `Ui.menu_selectable_recipes` snapshot.
@@ -535,6 +580,7 @@ pub fn SimMenuExState.new() -> SimMenuExState {
         creative_applied: Vec.new<CreativeSlotOp>()
         server_menus: Vec.new<SimServerMenu>()
         server_menu_data: Vec.new<SimServerMenuData>()
+        server_menu_slot_stacks: Vec.new<SimServerMenuSlotStack>()
         creative_tab_stacks: Vec.new<CreativeTabEntry>()
         selectable_recipes: Vec.new<SelectableRecipeEntry>()
     }
@@ -734,6 +780,82 @@ pub fn sim_player_menu_data_read(ex: SimMenuExState, player_id: u32, container_i
         i += 1u64
     }
     0u32
+}
+
+/// Sets a simulated full `StackHandle` (including interned `meta_id` in `aux_val`) for
+/// `(player_id, container_id, slot)` returned by `WorldRead.player_menu_slot_get`.
+/// Ignores `player_id == 0` or `container_id < 0`.
+pub fn sim_set_server_menu_slot_stack(
+    mut st: SimState,
+    player_id: u32,
+    container_id: i32,
+    slot: u32,
+    stack: StackHandle,
+) {
+    if player_id == 0u32 || container_id < 0i32 {
+        return
+    }
+    let entry: SimServerMenuSlotStack = SimServerMenuSlotStack { player_id, container_id, slot, stack }
+    let i: u64 = 0u64
+    while i < st.menu_ex.server_menu_slot_stacks.len() {
+        let cur: SimServerMenuSlotStack = st.menu_ex.server_menu_slot_stacks[i]
+        if cur.player_id == player_id && cur.container_id == container_id && cur.slot == slot {
+            st.menu_ex.server_menu_slot_stacks[i] = entry
+            return
+        }
+        i += 1u64
+    }
+    st.menu_ex.server_menu_slot_stacks.push(entry)
+}
+
+/// Reads the simulated `StackHandle` for `WorldRead.player_menu_slot_get`.
+/// `container_id == -1` selects the player's currently open menu (preferring a non-inventory
+/// `SimServerMenu` when registered, else `inventoryMenu`); otherwise requires an exact match
+/// against the active menu's `container_id` (rejecting `< -1`).
+@budget(max_heap_allocs: 0)
+pub fn sim_player_menu_slot_get(ex: SimMenuExState, player_id: u32, container_id: i32, slot: u32) -> StackHandle {
+    if player_id == 0u32 || container_id < -1i32 {
+        return stack_handle_empty()
+    }
+    if sim_find_server_menu(ex, player_id, -1i32, true) is .Some(mi) {
+        let active_cid: i32 = ex.server_menus[mi].info.container_id
+        if container_id != -1i32 && active_cid != container_id {
+            return stack_handle_empty()
+        }
+        let su: u64 = slot.to_u64()
+        if su >= ex.server_menus[mi].slots.len() {
+            return stack_handle_empty()
+        }
+        let i: u64 = 0u64
+        while i < ex.server_menu_slot_stacks.len() {
+            let cur: SimServerMenuSlotStack = ex.server_menu_slot_stacks[i]
+            if cur.player_id == player_id && cur.container_id == active_cid && cur.slot == slot {
+                return if stack_handle_is_empty(cur.stack) { stack_handle_empty() } else { cur.stack }
+            }
+            i += 1u64
+        }
+        let ms: ServerMenuSlot = ex.server_menus[mi].slots[su]
+        if ms.item_hash == 0u64 || ms.count == 0u32 {
+            return stack_handle_empty()
+        }
+        return StackHandle {
+            key: resource.key_from_bits(ms.item_hash),
+            amount: ms.count.to_i64(),
+            aux_val: 0u64,
+        }
+    }
+    let j: u64 = 0u64
+    while j < ex.server_menu_slot_stacks.len() {
+        let cur: SimServerMenuSlotStack = ex.server_menu_slot_stacks[j]
+        if cur.player_id == player_id
+            && (container_id == -1i32 || cur.container_id == container_id)
+            && cur.slot == slot
+        {
+            return if stack_handle_is_empty(cur.stack) { stack_handle_empty() } else { cur.stack }
+        }
+        j += 1u64
+    }
+    stack_handle_empty()
 }
 
 /// Finds a simulated server menu index for `(player_id, container_id)`; `container_id == -1` picks the first non-inv (or first) menu when `allow_wildcard`.

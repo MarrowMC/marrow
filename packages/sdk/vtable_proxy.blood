@@ -7087,6 +7087,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         while i < copied.len() { out[i] = copied[i]; i += 1u64 }
         total
     }
+    fn player_menu_slot_get(player_id: u32, container_id: i32, slot: u32) -> StackHandle {
+        if player_id == 0u32 || container_id < -1i32 {
+            return stack_handle_empty()
+        }
+        std.sync.Shared.with_mutex<SimState, StackHandle>(s, |mut st: SimState| -> StackHandle {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 {
+                return stack_handle_empty()
+            }
+            sim_player_menu_slot_get(st.menu_ex, player_id, container_id, slot)
+        })
+    }
     fn player_menu_data(player_id: u32, container_id: i32, mut out: [i32]) -> u32 {
         if player_id == 0u32 || container_id < 0i32 || out.len() == 0u64 {
             return 0u32

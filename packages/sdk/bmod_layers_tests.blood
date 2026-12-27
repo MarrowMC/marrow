@@ -1716,6 +1716,17 @@ priv fn mock_dispatch(
             if n == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
             mock_finish(lm, n)
         },
+        0x07D4u32 => {
+            let .Some((pid, cid, slot)) = decode_player_menu_slot_get_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 24u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let sh: StackHandle = if pid == 7u32 && (cid == -1i32 || cid == 4i32) && slot == 2u32 {
+                StackHandle { key: resource.key_from_bits(0xABCDu64), amount: 1i64, aux_val: 0x8000_0007u64 }
+            } else {
+                stack_handle_empty()
+            }
+            let _ = encode_stack_handle(mut out, sh)
+            mock_finish(lm, 24u64)
+        },
         0x07D0u32 => {
             let .Some((pid, cid, want)) = decode_player_menu_data_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
