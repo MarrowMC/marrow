@@ -88,6 +88,19 @@ final class BloodstreamPipelines implements AutoCloseable {
         new CreateInfo.AttribBinding(0, 1, 12, GpuFormat.R32_FLOAT),
         new CreateInfo.AttribBinding(0, 2, 16, GpuFormat.RG32_SINT));
 
+    // Matches Mc264PosedBlockScene's 104-byte VB0 (stepRate = 1); zero extra descriptor bindings.
+    private static final List<CreateInfo.VertexBuffer> POSED_VBS = List.of(
+        new CreateInfo.VertexBuffer(0, com.marrow.mc264.Mc264PosedBlockScene.INSTANCE_STRIDE, 1));
+    private static final List<CreateInfo.AttribBinding> POSED_ATTRIBS = List.of(
+        new CreateInfo.AttribBinding(0, 0, 0, GpuFormat.RGB32_SINT),
+        new CreateInfo.AttribBinding(0, 1, 12, GpuFormat.R32_FLOAT),
+        new CreateInfo.AttribBinding(0, 2, 16, GpuFormat.RG32_SINT),
+        new CreateInfo.AttribBinding(0, 3, 24, GpuFormat.RGBA32_FLOAT),
+        new CreateInfo.AttribBinding(0, 4, 40, GpuFormat.RGBA32_FLOAT),
+        new CreateInfo.AttribBinding(0, 5, 56, GpuFormat.RGBA32_FLOAT),
+        new CreateInfo.AttribBinding(0, 6, 72, GpuFormat.RGBA32_UINT),
+        new CreateInfo.AttribBinding(0, 7, 88, GpuFormat.RGBA32_UINT));
+
     private static final List<CreateInfo.Uniform> VANILLA_ENTITY_UNIFORMS = List.of(
         ubo("Projection", 0),
         ubo("DynamicTransforms", 1),
@@ -112,6 +125,29 @@ final class BloodstreamPipelines implements AutoCloseable {
     private CompiledRenderPipeline hookedTerrainGbufCutout;
     private long appliedTerrainHookGen;
     private TerrainShaderHooks.Plan appliedTerrainHookPlan = TerrainShaderHooks.Plan.EMPTY;
+    private byte[] lastHookedGbufSolidFragSpv;
+    private byte[] lastHookedGbufCutoutFragSpv;
+    private byte[] lastHookedShadowCutoutFragSpv;
+
+    // Lazily compiled posed block-scene pipelines (never compiled on frames with zero posed scenes).
+    CompiledRenderPipeline posedShadowTerrainSolid;
+    CompiledRenderPipeline posedShadowTerrainCutout;
+    CompiledRenderPipeline posedShadowColor;
+    CompiledRenderPipeline posedTerrainGbufSolid;
+    CompiledRenderPipeline posedTerrainGbufCutout;
+    CompiledRenderPipeline posedWater;
+    CompiledRenderPipeline posedWaterDepthOnly;
+    private CompiledRenderPipeline basePosedShadowTerrainSolid;
+    private CompiledRenderPipeline basePosedShadowTerrainCutout;
+    private CompiledRenderPipeline basePosedTerrainGbufSolid;
+    private CompiledRenderPipeline basePosedTerrainGbufCutout;
+    private CompiledRenderPipeline hookedPosedShadowTerrainSolid;
+    private CompiledRenderPipeline hookedPosedShadowTerrainCutout;
+    private CompiledRenderPipeline hookedPosedTerrainGbufSolid;
+    private CompiledRenderPipeline hookedPosedTerrainGbufCutout;
+    private boolean posedCompiled;
+    private volatile boolean posedCompileFailed;
+    private long appliedPosedHookGen;
     CompiledRenderPipeline skyLut;
     CompiledRenderPipeline gi;
     CompiledRenderPipeline volumetrics;
@@ -899,6 +935,7 @@ final class BloodstreamPipelines implements AutoCloseable {
         }
         ownedRedirects.clear();
         loggedUnmapped.clear();
+        posedCompileFailed = false;
     }
 
     /** Returns the terrain-hook plan currently bound to the active G-buffer/shadow terrain pipelines. */
@@ -1011,7 +1048,221 @@ final class BloodstreamPipelines implements AutoCloseable {
         terrainGbufCutout = newGbufCutout;
         shadowTerrainSolid = newShadowSolid != null ? newShadowSolid : baseShadowTerrainSolid;
         shadowTerrainCutout = newShadowCutout != null ? newShadowCutout : baseShadowTerrainCutout;
+        lastHookedGbufSolidFragSpv = bc.gbufSolidFragSpv();
+        lastHookedGbufCutoutFragSpv = bc.gbufCutoutFragSpv();
+        lastHookedShadowCutoutFragSpv = bc.shadowCutoutFragSpv();
         appliedTerrainHookPlan = eff;
+    }
+
+    boolean isPosedCompileFailed() {
+        return posedCompileFailed;
+    }
+
+    /**
+     * Lazily compiles Bloodstream v2's posed block-scene pipelines (and syncs active {@code #641}
+     * terrain-hook overrides) only when a frame actually contains posed block scenes.
+     */
+    boolean ensurePosedPipelines(GpuDevice device, BloodstreamTargets targets, HostCoreRuntime runtime) {
+        if (!compiled || compileFailed || posedCompileFailed) {
+            return false;
+        }
+        if (!posedCompiled) {
+            try {
+                byte[] shVert = BloodstreamSpirv.shadowTerrainPosedVert();
+                byte[] gbufVert = BloodstreamSpirv.terrainGbufPosedVert();
+                byte[] wVert = BloodstreamSpirv.waterPosedVert();
+                List<CreateInfo.Uniform> gbufUnis = List.of(
+                    ubo("u0", 0), texel("u1", 1), tex("u2", 2), tex("u3", 3));
+                basePosedShadowTerrainSolid = compile(
+                    device, "bs:shadow_terrain_solid_posed",
+                    BloodstreamSpirv.shadowTerrainSolidPosedVert(), spvShadowSolidFrag,
+                    POSED_VBS, POSED_ATTRIBS,
+                    List.of(ubo("u0", 0), texel("u1", 1)),
+                    SHADOW_PC_BYTES, DS_SHADOW, true, CT_EMPTY,
+                    PrimitiveTopology.QUADS, targets.shadowSubpass);
+                basePosedShadowTerrainCutout = compile(
+                    device, "bs:shadow_terrain_cutout_posed",
+                    shVert, BloodstreamSpirv.shadowCutoutFrag(),
+                    POSED_VBS, POSED_ATTRIBS, gbufUnis,
+                    SHADOW_PC_BYTES, DS_SHADOW, true, CT_EMPTY,
+                    PrimitiveTopology.QUADS, targets.shadowSubpass);
+                posedShadowColor = compile(
+                    device, "bs:shadow_color_posed",
+                    shVert, BloodstreamSpirv.shadowColorFrag(),
+                    POSED_VBS, POSED_ATTRIBS, gbufUnis,
+                    SHADOW_PC_BYTES, DS_COLOR_SHADOW, true, CT_1_OPAQUE,
+                    PrimitiveTopology.QUADS, targets.colorShadowLayout.subpass(0));
+                basePosedTerrainGbufSolid = compile(
+                    device, "bs:terrain_gbuf_solid_posed",
+                    gbufVert, BloodstreamSpirv.terrainGbufSolidFrag(),
+                    POSED_VBS, POSED_ATTRIBS, gbufUnis,
+                    0, DS_OPAQUE, true, CT_4_OPAQUE,
+                    PrimitiveTopology.QUADS, targets.gbufferSubpass);
+                basePosedTerrainGbufCutout = compile(
+                    device, "bs:terrain_gbuf_cutout_posed",
+                    gbufVert, BloodstreamSpirv.terrainGbufCutoutFrag(),
+                    POSED_VBS, POSED_ATTRIBS, gbufUnis,
+                    0, DS_OPAQUE, true, CT_4_OPAQUE,
+                    PrimitiveTopology.QUADS, targets.gbufferSubpass);
+                List<CreateInfo.Uniform> posedWaterUnis = new ArrayList<>(15);
+                posedWaterUnis.add(ubo("u0", 0));
+                posedWaterUnis.add(ubo("u1", 1));
+                posedWaterUnis.add(texel("u2", 2));
+                for (int b = 3; b <= 14; b++) {
+                    posedWaterUnis.add(tex("u" + b, b));
+                }
+                posedWater = compile(
+                    device, "bs:water_posed",
+                    wVert, BloodstreamSpirv.waterPosedFrag(),
+                    POSED_VBS, POSED_ATTRIBS, posedWaterUnis,
+                    WATER_PC_BYTES, DS_OPAQUE, true, CT_1_TRANSLUCENT,
+                    PrimitiveTopology.QUADS, targets.hdrTranslucentSubpass);
+                posedWaterDepthOnly = compile(
+                    device, "bs:water_depth_posed",
+                    wVert, BloodstreamSpirv.waterDepthFrag(),
+                    POSED_VBS, POSED_ATTRIBS,
+                    List.of(ubo("u0", 0), texel("u2", 2), tex("u3", 3), tex("u13", 13)),
+                    WATER_PC_BYTES, DS_OPAQUE, true, CT_EMPTY,
+                    PrimitiveTopology.QUADS, targets.waterDepthSubpass);
+                posedShadowTerrainSolid = basePosedShadowTerrainSolid;
+                posedShadowTerrainCutout = basePosedShadowTerrainCutout;
+                posedTerrainGbufSolid = basePosedTerrainGbufSolid;
+                posedTerrainGbufCutout = basePosedTerrainGbufCutout;
+                appliedPosedHookGen = 0L;
+                posedCompiled = true;
+            } catch (ShaderCompileException | RuntimeException ex) {
+                posedCompileFailed = true;
+                closePosedPipelines();
+                String msg = ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                System.err.println("[bloodstream] WARN BS_POSED_PIPELINE_FAIL: " + msg);
+                if (runtime != null) {
+                    runtime.diagnostics().warn("BS_POSED_PIPELINE_FAIL", msg);
+                }
+                return false;
+            }
+        }
+        syncPosedTerrainHookPipelines(device, targets, runtime);
+        return true;
+    }
+
+    private void syncPosedTerrainHookPipelines(GpuDevice device, BloodstreamTargets targets, HostCoreRuntime runtime) {
+        TerrainShaderHooks.Plan eff = appliedTerrainHookPlan;
+        long desiredGen = eff.isEmpty() ? 0L : eff.generation();
+        if (desiredGen == appliedPosedHookGen) {
+            return;
+        }
+        appliedPosedHookGen = desiredGen;
+        if (eff.isEmpty()) {
+            restoreBasePosedPipelines();
+            return;
+        }
+        java.nio.file.Path cacheDir = (runtime != null && runtime.gameDir() != null)
+            ? runtime.gameDir().resolve(".marrow").resolve("shader-cache").resolve("terrain-hooks")
+            : null;
+        CompiledRenderPipeline newGs = null;
+        CompiledRenderPipeline newGc = null;
+        CompiledRenderPipeline newSs = null;
+        CompiledRenderPipeline newSc = null;
+        try {
+            TerrainShaderHooks.BloodstreamPosedCompiled pc =
+                TerrainShaderHooks.compileBloodstreamPosedShaders(eff, cacheDir);
+            if (pc.gbufVertSpv() == null) {
+                restoreBasePosedPipelines();
+                return;
+            }
+            List<CreateInfo.Uniform> extra = eff.bloodstreamUniforms();
+            List<CreateInfo.Uniform> gbufUnis = withExtraUniforms(
+                List.of(ubo("u0", 0), texel("u1", 1), tex("u2", 2), tex("u3", 3)), extra);
+            List<CreateInfo.Uniform> shadowSolidUnis = withExtraUniforms(
+                List.of(ubo("u0", 0), texel("u1", 1)), extra);
+            byte[] solidFrag = lastHookedGbufSolidFragSpv != null
+                ? lastHookedGbufSolidFragSpv : BloodstreamSpirv.terrainGbufSolidFrag();
+            byte[] cutoutFrag = lastHookedGbufCutoutFragSpv != null
+                ? lastHookedGbufCutoutFragSpv : BloodstreamSpirv.terrainGbufCutoutFrag();
+            newGs = compile(
+                device, "bs:terrain_gbuf_solid_posed",
+                pc.gbufVertSpv(), solidFrag,
+                POSED_VBS, POSED_ATTRIBS, gbufUnis,
+                0, DS_OPAQUE, true, CT_4_OPAQUE,
+                PrimitiveTopology.QUADS, targets.gbufferSubpass);
+            newGc = compile(
+                device, "bs:terrain_gbuf_cutout_posed",
+                pc.gbufVertSpv(), cutoutFrag,
+                POSED_VBS, POSED_ATTRIBS, gbufUnis,
+                0, DS_OPAQUE, true, CT_4_OPAQUE,
+                PrimitiveTopology.QUADS, targets.gbufferSubpass);
+            if (pc.shadowSolidVertSpv() != null) {
+                newSs = compile(
+                    device, "bs:shadow_terrain_solid_posed",
+                    pc.shadowSolidVertSpv(), spvShadowSolidFrag,
+                    POSED_VBS, POSED_ATTRIBS, shadowSolidUnis,
+                    SHADOW_PC_BYTES, DS_SHADOW, true, CT_EMPTY,
+                    PrimitiveTopology.QUADS, targets.shadowSubpass);
+            }
+            if (pc.shadowCutoutVertSpv() != null) {
+                byte[] scFrag = lastHookedShadowCutoutFragSpv != null
+                    ? lastHookedShadowCutoutFragSpv : BloodstreamSpirv.shadowCutoutFrag();
+                newSc = compile(
+                    device, "bs:shadow_terrain_cutout_posed",
+                    pc.shadowCutoutVertSpv(), scFrag,
+                    POSED_VBS, POSED_ATTRIBS, gbufUnis,
+                    SHADOW_PC_BYTES, DS_SHADOW, true, CT_EMPTY,
+                    PrimitiveTopology.QUADS, targets.shadowSubpass);
+            }
+        } catch (java.io.IOException | ShaderCompileException | RuntimeException | LinkageError ex) {
+            closePipe(newGs);
+            closePipe(newGc);
+            closePipe(newSs);
+            closePipe(newSc);
+            String msg = String.join(",", eff.modIds()) + ": " + ex.getMessage();
+            System.err.println("[bloodstream] WARN BS_POSED_TERRAIN_HOOK_FALLBACK: " + msg);
+            if (runtime != null) {
+                runtime.diagnostics().warn("BS_POSED_TERRAIN_HOOK_FALLBACK", msg);
+            }
+            restoreBasePosedPipelines();
+            return;
+        }
+        closeHookedPosedPipelines();
+        hookedPosedTerrainGbufSolid = newGs;
+        hookedPosedTerrainGbufCutout = newGc;
+        hookedPosedShadowTerrainSolid = newSs;
+        hookedPosedShadowTerrainCutout = newSc;
+        posedTerrainGbufSolid = newGs;
+        posedTerrainGbufCutout = newGc;
+        posedShadowTerrainSolid = newSs != null ? newSs : basePosedShadowTerrainSolid;
+        posedShadowTerrainCutout = newSc != null ? newSc : basePosedShadowTerrainCutout;
+    }
+
+    private void restoreBasePosedPipelines() {
+        closeHookedPosedPipelines();
+        posedShadowTerrainSolid = basePosedShadowTerrainSolid;
+        posedShadowTerrainCutout = basePosedShadowTerrainCutout;
+        posedTerrainGbufSolid = basePosedTerrainGbufSolid;
+        posedTerrainGbufCutout = basePosedTerrainGbufCutout;
+    }
+
+    private void closeHookedPosedPipelines() {
+        hookedPosedShadowTerrainSolid = closePipe(hookedPosedShadowTerrainSolid);
+        hookedPosedShadowTerrainCutout = closePipe(hookedPosedShadowTerrainCutout);
+        hookedPosedTerrainGbufSolid = closePipe(hookedPosedTerrainGbufSolid);
+        hookedPosedTerrainGbufCutout = closePipe(hookedPosedTerrainGbufCutout);
+    }
+
+    private void closePosedPipelines() {
+        closeHookedPosedPipelines();
+        basePosedShadowTerrainSolid = closePipe(basePosedShadowTerrainSolid);
+        basePosedShadowTerrainCutout = closePipe(basePosedShadowTerrainCutout);
+        basePosedTerrainGbufSolid = closePipe(basePosedTerrainGbufSolid);
+        basePosedTerrainGbufCutout = closePipe(basePosedTerrainGbufCutout);
+        posedShadowTerrainSolid = null;
+        posedShadowTerrainCutout = null;
+        posedTerrainGbufSolid = null;
+        posedTerrainGbufCutout = null;
+        posedShadowColor = closePipe(posedShadowColor);
+        posedWater = closePipe(posedWater);
+        posedWaterDepthOnly = closePipe(posedWaterDepthOnly);
+        appliedPosedHookGen = 0L;
+        posedCompiled = false;
     }
 
     private static List<CreateInfo.Uniform> withExtraUniforms(
@@ -1030,6 +1281,9 @@ final class BloodstreamPipelines implements AutoCloseable {
         shadowTerrainCutout = baseShadowTerrainCutout;
         terrainGbufSolid = baseTerrainGbufSolid;
         terrainGbufCutout = baseTerrainGbufCutout;
+        lastHookedGbufSolidFragSpv = null;
+        lastHookedGbufCutoutFragSpv = null;
+        lastHookedShadowCutoutFragSpv = null;
         appliedTerrainHookPlan = TerrainShaderHooks.Plan.EMPTY;
     }
 
@@ -1041,6 +1295,7 @@ final class BloodstreamPipelines implements AutoCloseable {
     }
 
     private void closeCorePipelines() {
+        closePosedPipelines();
         closeHookedTerrainPipelines();
         baseShadowTerrainSolid = closePipe(baseShadowTerrainSolid);
         baseShadowTerrainCutout = closePipe(baseShadowTerrainCutout);
@@ -1080,6 +1335,7 @@ final class BloodstreamPipelines implements AutoCloseable {
         activeDevice = null;
         activeRuntime = null;
         compileFailed = false;
+        posedCompileFailed = false;
         lastError = null;
     }
 

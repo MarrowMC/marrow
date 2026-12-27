@@ -33,6 +33,9 @@ layout(location = 3) in vec3 vWorldRel;
 layout(location = 4) flat in vec3 vGeoNormal;
 layout(location = 5) flat in uint vMatId;
 layout(location = 6) flat in uint vPassMode;
+#ifdef MARROW_POSED
+layout(location = 7) flat in float vPoseAlpha;
+#endif
 
 layout(location = 0) out vec4 outColor;
 
@@ -193,7 +196,11 @@ void main() {
         vec3 pTex = srgbToLinear(tex.rgb * vTint);
         vec3 glow = mix(vec3(0.45, 0.04, 1.15), vec3(1.45, 0.22, 1.85), smoothstep(0.25, 0.82, sw * 0.6 + sw2 * 0.5));
         vec3 pCol = bg * vec3(0.32, 0.10, 0.45) + (pTex * 2.2 + glow * 2.4) * max(spEmissiveBoost(), 0.85);
+        #ifdef MARROW_POSED
+        outColor = vec4(sanitizeHdr(pCol, 64.0), 0.92 * vPoseAlpha);
+        #else
         outColor = vec4(sanitizeHdr(pCol, 64.0), 0.92);
+        #endif
         return;
     }
 
@@ -586,5 +593,8 @@ void main() {
         }
     }
 
+    #ifdef MARROW_POSED
+    outAlpha *= vPoseAlpha;
+    #endif
     outColor = vec4(sanitizeHdr(col, 64.0), outAlpha);
 }

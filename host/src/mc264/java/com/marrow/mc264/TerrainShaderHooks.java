@@ -2151,6 +2151,55 @@ public final class TerrainShaderHooks {
             shadowSolidVert, shadowCutoutVert, shadowCutoutFrag, diags);
     }
 
+    /** Compiled {@code MARROW_POSED} Bloodstream v2 vertex-shader overrides for an active {@link Plan}. */
+    public record BloodstreamPosedCompiled(
+        byte[] gbufVertSpv,
+        byte[] shadowSolidVertSpv,
+        byte[] shadowCutoutVertSpv
+    ) {}
+
+    /**
+     * Lazily compiles {@code MARROW_POSED} Bloodstream v2 vertex shaders for an already-validated
+     * {@code plan} using bundled GLSL sources and {@link BloodstreamShaderc}.
+     */
+    public static BloodstreamPosedCompiled compileBloodstreamPosedShaders(Plan plan, Path cacheDir)
+        throws IOException, ShaderCompileException {
+        if (plan == null || plan.isEmpty()) {
+            return new BloodstreamPosedCompiled(null, null, null);
+        }
+        Map<String, String> sources = loadBundledBloodstreamSources();
+        Glsl450Compiler compiler = (label, stage, glsl) ->
+            BloodstreamShaderc.compileSingle(label, stage, glsl, cacheDir, BloodstreamShaderc.TargetEnv.VULKAN_1_0);
+        return compileBloodstreamPosedShaders(plan, sources, compiler);
+    }
+
+    /** Compiles {@code MARROW_POSED} Bloodstream v2 vertex shaders with explicit {@code sources} and {@code compiler}. */
+    public static BloodstreamPosedCompiled compileBloodstreamPosedShaders(
+        Plan plan,
+        Map<String, String> sources,
+        Glsl450Compiler compiler
+    ) throws ShaderCompileException {
+        if (plan == null || plan.isEmpty()) {
+            return new BloodstreamPosedCompiled(null, null, null);
+        }
+        String gbufGlsl = Mc264PosedBlockScene.rewriteBloodstreamPosedVertex(
+            composeBloodstreamGbufVertex(sources, plan), Mc264PosedBlockScene.BsPosedKind.GBUF);
+        byte[] gbufVert = compiler.compile("bs:terrain_gbuf_posed_hooked.vert", ShaderType.VERTEX, gbufGlsl);
+        byte[] shadowSolidVert = null;
+        byte[] shadowCutoutVert = null;
+        if (plan.hasVertexHooks()) {
+            String ssGlsl = Mc264PosedBlockScene.rewriteBloodstreamPosedVertex(
+                composeBloodstreamShadowSolidVertex(sources, plan), Mc264PosedBlockScene.BsPosedKind.SHADOW_SOLID);
+            shadowSolidVert = compiler.compile("bs:shadow_terrain_solid_posed_hooked.vert", ShaderType.VERTEX, ssGlsl);
+        }
+        if (plan.hasVertexHooks() || plan.hasUvHooks()) {
+            String scGlsl = Mc264PosedBlockScene.rewriteBloodstreamPosedVertex(
+                composeBloodstreamShadowCutoutVertex(sources, plan), Mc264PosedBlockScene.BsPosedKind.SHADOW_CUTOUT);
+            shadowCutoutVert = compiler.compile("bs:shadow_terrain_posed_hooked.vert", ShaderType.VERTEX, scGlsl);
+        }
+        return new BloodstreamPosedCompiled(gbufVert, shadowSolidVert, shadowCutoutVert);
+    }
+
     private static void appendHookDecls(StringBuilder sb, List<ResolvedSnippet> hooks, boolean bloodstream) {
         for (ResolvedSnippet s : hooks) {
             sb.append("// --- marrow terrain hook: ").append(s.modId()).append(" ---\n");

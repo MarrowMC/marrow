@@ -82,13 +82,22 @@ import net.minecraft.world.level.ColorResolver;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FrostedIceBlock;
+import net.minecraft.world.level.block.HoneyBlock;
+import net.minecraft.world.level.block.IceBlock;
+import net.minecraft.world.level.block.NetherPortalBlock;
 import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.SlimeBlock;
+import net.minecraft.world.level.block.StainedGlassBlock;
+import net.minecraft.world.level.block.StainedGlassPaneBlock;
+import net.minecraft.world.level.block.TintedGlassBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.level.material.WaterFluid;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -110,7 +119,11 @@ public final class Mc264PosedBlockScene {
     public static final String POSED_DEFINE = "MARROW_POSED";
 
     /** Per-instance vertex stride in bytes (24 B vanilla chunk info + 80 B pose/light/meta). */
-    static final int INSTANCE_STRIDE = 104;
+    public static final int INSTANCE_STRIDE = 104;
+    /** Minimum {@code tint_rgba} alpha (0..255) for a posed scene to cast Look shadows. */
+    public static final int SHADOW_MIN_ALPHA = 128;
+    /** Maximum camera-to-section distance (blocks) collected for Bloodstream v2 shadow cascades. */
+    private static final double MAX_SHADOW_COLLECT_DIST = 320.0;
     /** Bytes per {@code RGBA32_UINT} texel in {@code TerrainVertexBuffer}. */
     static final int TEXEL_BYTES = 16;
     /** Initial shared {@code TerrainVertexBuffer} capacity (1 MiB = 65,536 texels). */
@@ -144,10 +157,10 @@ public final class Mc264PosedBlockScene {
     /** Exponential easing rate (1/s) for sampled world light per instance. */
     private static final double LIGHT_EASE_RATE = 12.0;
 
-    static final int LAYER_SOLID = 0;
-    static final int LAYER_CUTOUT = 1;
-    static final int LAYER_TRANSLUCENT = 2;
-    static final int LAYER_COUNT = 3;
+    public static final int LAYER_SOLID = 0;
+    public static final int LAYER_CUTOUT = 1;
+    public static final int LAYER_TRANSLUCENT = 2;
+    public static final int LAYER_COUNT = 3;
 
     private static final String ATTR_ANCHOR = "layout(location = 2) in ivec2 BufferStartOffsets;";
     private static final String DECODE_ANCHOR =
@@ -279,6 +292,9 @@ public final class Mc264PosedBlockScene {
     private static final Object STATE_LOCK = new Object();
     private static final ArrayList<PoseCmd> QUEUED_POSES = new ArrayList<>();
     private static final ArrayList<ResolvedPose> RESOLVED_POSES = new ArrayList<>();
+    private static final ArrayList<ShadowSection> SHADOW_SECTIONS = new ArrayList<>();
+    private static boolean preparedHasTransWater;
+    private static boolean preparedHasTransNonWater;
     private static final Long2ObjectOpenHashMap<PosedSceneState> SCENE_STATES = new Long2ObjectOpenHashMap<>();
     private static final ConcurrentLinkedQueue<CompiledSectionResult> COMPLETED_BUILDS = new ConcurrentLinkedQueue<>();
     private static final ConcurrentLinkedQueue<GpuBuffer> PENDING_CLOSE = new ConcurrentLinkedQueue<>();
@@ -347,6 +363,127 @@ public final class Mc264PosedBlockScene {
         double qx, double qy, double qz, double qw,
         float scale, int tintRgba, int instance
     ) {}
+
+    /**
+     * One shadow-eligible posed {@code 16x16x16} section for the current frame (not culled against
+     * the camera frustum so behind-camera moving pieces still cast shadows into view).
+     */
+    public record ShadowSection(
+        long identityKey,
+        long revision,
+        double worldCx, double worldCy, double worldCz,
+        double radius,
+        int ox, int oy, int oz,
+        float[] mat12,
+        double qx, double qy, double qz, double qw,
+        int tintRgba, int sceneId, int instanceId,
+        int solidOff, int solidBaked, int solidIdxCount,
+        int cutoutOff, int cutoutBaked, int cutoutIdxCount,
+        int transOff, int transBaked, int transIdxCount,
+        boolean hasColorShadowCaster
+    ) {}
+
+    /** Bloodstream v2 vertex-shader stage rewritten by {@link #rewriteBloodstreamPosedVertex}. */
+    public enum BsPosedKind {
+        GBUF,
+        SHADOW_CUTOUT,
+        SHADOW_SOLID
+    }
+
+    /**
+     * Pure per-cascade posed-scene shadow-cache tracker (zero Minecraft dependencies, unit-tested).
+     *
+     * <p>Invalidates a cached cascade only when a touching posed section arrives, leaves, changes
+     * revision/index counts, or moves/rotates/scales by more than {@code 1} shadow texel, while
+     * throttling posed-only rebuilds on far cascades ({@code c == 2} every 2nd frame, {@code c == 3}
+     * every 4th frame).
+     */
+    public static final class PosedShadowCache {
+        private record Entry(
+            long revision, int solidIdx, int cutoutIdx,
+            double cx, double cy, double cz, double radius,
+            double qx, double qy, double qz, double qw
+        ) {}
+
+        private final Long2ObjectOpenHashMap<Entry> entries = new Long2ObjectOpenHashMap<>();
+        private int lastRebuildFrame = Integer.MIN_VALUE / 2;
+
+        public boolean hadEntries() {
+            return !entries.isEmpty();
+        }
+
+        public void clear() {
+            entries.clear();
+            lastRebuildFrame = Integer.MIN_VALUE / 2;
+        }
+
+        /** Returns the minimum frame interval between posed-only invalidations for cascade {@code c}. */
+        public static int minRebuildPeriod(int cascadeIndex) {
+            if (cascadeIndex >= 3) return 4;
+            if (cascadeIndex == 2) return 2;
+            return 1;
+        }
+
+        /**
+         * Returns the conservative worst-case vertex displacement (blocks) between two poses of a
+         * section of bounding radius {@code r0 -> r1}.
+         */
+        public static double maxDisplacement(
+            double x0, double y0, double z0, double r0, double qx0, double qy0, double qz0, double qw0,
+            double x1, double y1, double z1, double r1, double qx1, double qy1, double qz1, double qw1
+        ) {
+            double dx = x1 - x0;
+            double dy = y1 - y0;
+            double dz = z1 - z0;
+            double dPos = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            double dot = Math.min(1.0, Math.abs(qx0 * qx1 + qy0 * qy1 + qz0 * qz1 + qw0 * qw1));
+            double sinHalf = Math.sqrt(Math.max(0.0, 1.0 - dot * dot));
+            double dRot = 2.0 * Math.max(r0, r1) * sinHalf;
+            double dScale = Math.abs(r1 - r0);
+            return dPos + dRot + dScale;
+        }
+
+        /** Returns {@code true} if {@code touching} differs from the cached snapshot by more than {@code texelSize}. */
+        public boolean hasChanged(List<ShadowSection> touching, double texelSize) {
+            if (touching.size() != entries.size()) return true;
+            if (touching.isEmpty()) return false;
+            for (int i = 0, n = touching.size(); i < n; i++) {
+                ShadowSection s = touching.get(i);
+                Entry prev = entries.get(s.identityKey());
+                if (prev == null) return true;
+                if (prev.revision() != s.revision()
+                    || prev.solidIdx() != s.solidIdxCount()
+                    || prev.cutoutIdx() != s.cutoutIdxCount()) {
+                    return true;
+                }
+                double disp = maxDisplacement(
+                    prev.cx(), prev.cy(), prev.cz(), prev.radius(), prev.qx(), prev.qy(), prev.qz(), prev.qw(),
+                    s.worldCx(), s.worldCy(), s.worldCz(), s.radius(), s.qx(), s.qy(), s.qz(), s.qw());
+                if (disp > texelSize) return true;
+            }
+            return false;
+        }
+
+        /** Returns {@code true} when a cached cascade should be rebuilt this frame due to posed scenes. */
+        public boolean shouldInvalidate(List<ShadowSection> touching, double texelSize, int cascadeIndex, int frame) {
+            if (!hasChanged(touching, texelSize)) return false;
+            int period = minRebuildPeriod(cascadeIndex);
+            return period <= 1 || (frame - lastRebuildFrame) >= period;
+        }
+
+        /** Records {@code touching} as the snapshot baked into the cascade on {@code frame}. */
+        public void commit(List<ShadowSection> touching, int frame) {
+            entries.clear();
+            for (int i = 0, n = touching.size(); i < n; i++) {
+                ShadowSection s = touching.get(i);
+                entries.put(s.identityKey(), new Entry(
+                    s.revision(), s.solidIdxCount(), s.cutoutIdxCount(),
+                    s.worldCx(), s.worldCy(), s.worldCz(), s.radius(),
+                    s.qx(), s.qy(), s.qz(), s.qw()));
+            }
+            lastRebuildFrame = frame;
+        }
+    }
 
     private record RetiredBuffer(GpuBuffer buffer, long retireFrame) {}
     private record RetiredRange(int offsetTexels, int lengthTexels, long retireFrame) {}
@@ -681,12 +818,147 @@ public final class Mc264PosedBlockScene {
         return sb.toString();
     }
 
-    /** Returns {@code true} when posed terrain rendering is supported right now. */
+    private static final String BS_POSED_DECLS = """
+        #ifndef MARROW_POSED
+        #define MARROW_POSED 1
+        #endif
+        layout(location = 3) in vec4 MarrowPoseRow0;
+        layout(location = 4) in vec4 MarrowPoseRow1;
+        layout(location = 5) in vec4 MarrowPoseRow2;
+        layout(location = 6) in uvec4 MarrowPoseLight;
+        layout(location = 7) in uvec4 MarrowPoseMeta;
+
+        uint marrow_posed_scene_id() { return MarrowPoseMeta.z; }
+        uint marrow_posed_instance_id() { return MarrowPoseMeta.w; }
+        mat3 marrow_posed_basis() {
+            return transpose(mat3(MarrowPoseRow0.xyz, MarrowPoseRow1.xyz, MarrowPoseRow2.xyz));
+        }
+        vec3 marrow_posed_to_camera(vec3 localPos) {
+            return vec3(
+                dot(MarrowPoseRow0.xyz, localPos) + MarrowPoseRow0.w,
+                dot(MarrowPoseRow1.xyz, localPos) + MarrowPoseRow1.w,
+                dot(MarrowPoseRow2.xyz, localPos) + MarrowPoseRow2.w
+            );
+        }
+        vec4 marrow_posed_tint() {
+            uint t = MarrowPoseMeta.x;
+            return vec4(
+                float((t >> 24u) & 0xFFu),
+                float((t >> 16u) & 0xFFu),
+                float((t >> 8u) & 0xFFu),
+                float(t & 0xFFu)
+            ) * (1.0 / 255.0);
+        }
+        vec2 marrowPosedUnpackCorner01(uint packed16) {
+            return clamp(vec2(float(packed16 & 0xFFu), float((packed16 >> 8u) & 0xFFu)) * (1.0 / 240.0), vec2(0.0), vec2(1.0));
+        }
+        vec2 marrowPosedBlendLight01(vec3 localPos, vec2 bakedLight01) {
+            uint lb = MarrowPoseMeta.y;
+            vec3 bMin = vec3(float(lb & 31u), float((lb >> 5u) & 31u), float((lb >> 10u) & 31u));
+            vec3 bMax = vec3(float((lb >> 15u) & 31u), float((lb >> 20u) & 31u), float((lb >> 25u) & 31u));
+            vec3 t = clamp((localPos - bMin) / max(bMax - bMin, vec3(0.001)), vec3(0.0), vec3(1.0));
+            vec2 c000 = marrowPosedUnpackCorner01(MarrowPoseLight.x & 0xFFFFu);
+            vec2 c100 = marrowPosedUnpackCorner01(MarrowPoseLight.x >> 16u);
+            vec2 c010 = marrowPosedUnpackCorner01(MarrowPoseLight.y & 0xFFFFu);
+            vec2 c110 = marrowPosedUnpackCorner01(MarrowPoseLight.y >> 16u);
+            vec2 c001 = marrowPosedUnpackCorner01(MarrowPoseLight.z & 0xFFFFu);
+            vec2 c101 = marrowPosedUnpackCorner01(MarrowPoseLight.z >> 16u);
+            vec2 c011 = marrowPosedUnpackCorner01(MarrowPoseLight.w & 0xFFFFu);
+            vec2 c111 = marrowPosedUnpackCorner01(MarrowPoseLight.w >> 16u);
+            vec2 c00 = mix(c000, c100, t.x);
+            vec2 c10 = mix(c010, c110, t.x);
+            vec2 c01 = mix(c001, c101, t.x);
+            vec2 c11 = mix(c011, c111, t.x);
+            vec2 w = mix(mix(c00, c10, t.y), mix(c01, c11, t.y), t.z);
+            return vec2(max(bakedLight01.x, w.x), min(bakedLight01.y, w.y));
+        }
+        """;
+
+    /**
+     * Pure GLSL 450 rewrite converting a (possibly {@link TerrainShaderHooks}-composed) Bloodstream v2
+     * terrain vertex shader into its {@code MARROW_POSED} variant with zero extra descriptor bindings.
+     */
+    public static String rewriteBloodstreamPosedVertex(String source, BsPosedKind kind) {
+        if (source == null || kind == null) return source;
+        String out = source.indexOf('\r') >= 0 ? source.replace("\r\n", "\n") : source;
+        if (out.contains("MarrowPoseRow0")) return out;
+        if (!out.contains(ATTR_ANCHOR)) {
+            throw new IllegalArgumentException("Missing BufferStartOffsets anchor in Bloodstream " + kind);
+        }
+        out = out.replace(ATTR_ANCHOR, ATTR_ANCHOR + "\n" + BS_POSED_DECLS);
+
+        String tvDec = "BsTerrainVertex tv = bsDecodeTerrainFull(u1, BufferStartOffsets, gl_VertexIndex);";
+        if (out.contains(tvDec)) {
+            out = out.replace(tvDec, tvDec + "\n    tv.light = marrowPosedBlendLight01(tv.localPos, tv.light);");
+        }
+        String thTvDec = "BsTerrainVertex marrowThTv = bsDecodeTerrainFull(u1, BufferStartOffsets, gl_VertexIndex);";
+        if (out.contains(thTvDec)) {
+            out = out.replace(thTvDec, thTvDec + "\n    marrowThTv.light = marrowPosedBlendLight01(marrowThTv.localPos, marrowThTv.light);");
+        }
+
+        String waveLine = "worldRel += bsEvalTerrainWave(matId, ChunkPosition, tv.blockBase, tv.bakedPos, tv.geoNormal, length(worldRel));";
+        String suffix = " + vec3(ChunkPosition - bs.camBlockPos.xyz) + bs.camOffset.xyz;";
+        String[] localVars = { "marrowThLocal", "marrowThV.localPos", "tv.localPos", "localPos" };
+        boolean replacedPos = false;
+        for (String lv : localVars) {
+            String target = "vec3 worldRel = " + lv + suffix;
+            if (out.contains(target)) {
+                out = out.replace(target, "vec3 marrowPosedBase = " + lv + ";\n    vec3 worldRel = marrow_posed_to_camera(marrowPosedBase);");
+                replacedPos = true;
+                break;
+            }
+        }
+        if (!replacedPos) {
+            throw new IllegalArgumentException("Missing worldRel anchor in Bloodstream " + kind);
+        }
+        if (out.contains(waveLine)) {
+            out = out.replace(waveLine,
+                "worldRel = marrow_posed_to_camera(marrowPosedBase + bsEvalTerrainWave(matId, ChunkPosition, tv.blockBase, tv.bakedPos, tv.geoNormal, length(worldRel)));");
+        }
+        if (kind == BsPosedKind.GBUF) {
+            out = out.replace("vTintAo = vec4(tv.tint, vanillaAo);",
+                "vTintAo = vec4(tv.tint * marrow_posed_tint().rgb, vanillaAo);");
+            out = out.replace("vGeoNormal = tv.geoNormal;",
+                "vGeoNormal = safeNormalize(marrow_posed_basis() * tv.geoNormal, vec3(0.0, 1.0, 0.0));");
+            out = out.replace("vTangent = tv.tangent;",
+                "vTangent = vec4(safeNormalize(marrow_posed_basis() * tv.tangent.xyz, vec3(1.0, 0.0, 0.0)), tv.tangent.w);");
+        } else if (kind == BsPosedKind.SHADOW_CUTOUT) {
+            out = out.replace("vTint = tv.tint;", "vTint = tv.tint * marrow_posed_tint().rgb;");
+        }
+        return out;
+    }
+
+    /** Pure availability predicate (unit-tested without a live {@link Minecraft} instance). */
+    static boolean isAvailableForState(
+        boolean vshOverridden,
+        boolean vanillaPipeFailed,
+        boolean bsZipActive,
+        boolean bsNativeActive,
+        boolean bsPosedFailed,
+        boolean shaderpackOrGbuffer
+    ) {
+        if (vshOverridden || bsZipActive) return false;
+        if (bsNativeActive) return !bsPosedFailed;
+        return !vanillaPipeFailed && !shaderpackOrGbuffer;
+    }
+
+    /** Returns {@code true} when a pose with {@code flags} and {@code tintRgba} may cast Look shadows. */
+    public static boolean isShadowEligible(int flags, int tintRgba) {
+        return (flags & (ClientVfxCodec.SCENE_POSE_PREPARE | ClientVfxCodec.SCENE_POSE_NO_SHADOW)) == 0
+            && (tintRgba & 0xFF) >= SHADOW_MIN_ALPHA;
+    }
+
+    /** Returns {@code true} when posed terrain rendering is supported right now (vanilla or native Bloodstream v2). */
     static boolean isAvailable(Minecraft mc) {
         if (mc == null || mc.level == null) return false;
-        if (terrainVshOverridden || pipelineCompileFailed) return false;
-        if (TerrainShaderAccel.isShaderpackOrGbufferActive()) return false;
-        return !Mc264Adapter.isBloodstreamActive();
+        return isAvailableForState(
+            terrainVshOverridden,
+            pipelineCompileFailed,
+            Mc264Adapter.isBloodstreamZipActive(),
+            Mc264Adapter.isBloodstreamNativeActive(),
+            Mc264Adapter.isBloodstreamPosedFailed(),
+            TerrainShaderAccel.isShaderpackOrGbufferActive()
+        );
     }
 
     static void setTerrainVshOverriddenForTest(boolean overridden) {
@@ -697,7 +969,7 @@ public final class Mc264PosedBlockScene {
         return terrainVshOverridden;
     }
 
-    // ---- Sync-call entry points (433, 434) ----
+    // ---- Sync-call entry points (435, 436) ----
 
     // in: slot:u32@0, count:u32@4, poses[count]*80@8 -> out: readyCount:u32@0
     static int syncDrawPosed(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
@@ -1051,6 +1323,8 @@ public final class Mc264PosedBlockScene {
     private static final class SceneSnapshot {
         final Long2ObjectOpenHashMap<BlockState> blocks;
         final LongOpenHashSet occupiedSections;
+        final LongOpenHashSet waterSections;
+        final LongOpenHashSet colorShadowSections;
         final long[] emissiveKeys;
         final byte[] emissiveLevels;
         final long emissiveHash;
@@ -1071,6 +1345,8 @@ public final class Mc264PosedBlockScene {
         private SceneSnapshot(
             Long2ObjectOpenHashMap<BlockState> blocks,
             LongOpenHashSet occupiedSections,
+            LongOpenHashSet waterSections,
+            LongOpenHashSet colorShadowSections,
             long[] emissiveKeys,
             byte[] emissiveLevels,
             long emissiveHash,
@@ -1083,6 +1359,8 @@ public final class Mc264PosedBlockScene {
         ) {
             this.blocks = blocks;
             this.occupiedSections = occupiedSections;
+            this.waterSections = waterSections;
+            this.colorShadowSections = colorShadowSections;
             this.emissiveKeys = emissiveKeys;
             this.emissiveLevels = emissiveLevels;
             this.emissiveHash = emissiveHash;
@@ -1107,6 +1385,8 @@ public final class Mc264PosedBlockScene {
             boolean biomeTint = (d.flags() & ClientVfxCodec.SCENE_BIOME_TINT) != 0;
             Long2ObjectOpenHashMap<BlockState> map = new Long2ObjectOpenHashMap<>(Math.max(16, n));
             LongOpenHashSet occ = new LongOpenHashSet();
+            LongOpenHashSet waterSecs = new LongOpenHashSet();
+            LongOpenHashSet colorSecs = new LongOpenHashSet();
             for (int i = 0; i < n; i++) {
                 int sid = d.stateIds()[i];
                 if (sid <= 0 || (d.tints()[i] & 0xFF) == 0) continue;
@@ -1121,8 +1401,15 @@ public final class Mc264PosedBlockScene {
                 int x = d.xs()[i];
                 int y = d.ys()[i];
                 int z = d.zs()[i];
+                long sk = Mc264BlockScene.packSectionKey(x >> 4, y >> 4, z >> 4);
                 map.put(Mc264BlockScene.packLocalPos(x, y, z), st);
-                occ.add(Mc264BlockScene.packSectionKey(x >> 4, y >> 4, z >> 4));
+                occ.add(sk);
+                if ((!noFluid && st.getFluidState().getType() instanceof WaterFluid) || st.getBlock() == Blocks.WATER_CAULDRON) {
+                    waterSecs.add(sk);
+                }
+                if (isColorShadowCasterBlock(st.getBlock())) {
+                    colorSecs.add(sk);
+                }
             }
             long[] eKeys = new long[0];
             byte[] eLvls = new byte[0];
@@ -1150,7 +1437,7 @@ public final class Mc264PosedBlockScene {
                 eLvls = Arrays.copyOf(eLvls, eCount);
             }
             return new SceneSnapshot(
-                map, occ, eKeys, eLvls, eHash, noFluid, biomeTint,
+                map, occ, waterSecs, colorSecs, eKeys, eLvls, eHash, noFluid, biomeTint,
                 d.hasHome(), d.homeX(), d.homeY(), d.homeZ(),
                 d.minX(), d.minY(), d.minZ(), d.maxX(), d.maxY(), d.maxZ(), d.hasBounds()
             );
@@ -1453,7 +1740,10 @@ public final class Mc264PosedBlockScene {
         }
         preparedThisFrame = true;
         hasPreparedDraws = false;
+        preparedHasTransWater = false;
+        preparedHasTransNonWater = false;
         RESOLVED_POSES.clear();
+        SHADOW_SECTIONS.clear();
         TRANSLUCENT_CLASSIC_RUNS.clear();
         DIRECT_SOLID.clear();
         DIRECT_CUTOUT.clear();
@@ -1488,6 +1778,7 @@ public final class Mc264PosedBlockScene {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         float partialTick = mc.getDeltaTracker() != null ? mc.getDeltaTracker().getGameTimeDeltaPartialTick(false) : 0.0f;
         double maxRenderDist = (mc.options != null ? mc.options.getEffectiveRenderDistance() : 12) * 16.0 + 32.0;
+        boolean collectShadows = Mc264Adapter.isBloodstreamNativeActive();
 
         ArrayList<PoseCmd> poses;
         synchronized (STATE_LOCK) {
@@ -1576,33 +1867,41 @@ public final class Mc264PosedBlockScene {
                 double cdy = wscy - camPos.y;
                 double cdz = wscz - camPos.z;
                 double maxD = maxRenderDist + sceneRadius;
-                if (cdx * cdx + cdz * cdz > maxD * maxD && cdx * cdx + cdy * cdy + cdz * cdz > maxD * maxD) {
-                    continue;
-                }
-                if (frustum != null && !frustum.isVisible(new AABB(
-                    wscx - sceneRadius, wscy - sceneRadius, wscz - sceneRadius,
-                    wscx + sceneRadius, wscy + sceneRadius, wscz + sceneRadius))) {
+                double sceneDistSq = cdx * cdx + cdy * cdy + cdz * cdz;
+                boolean sceneInCam = (cdx * cdx + cdz * cdz <= maxD * maxD || sceneDistSq <= maxD * maxD)
+                    && (frustum == null || frustum.isVisible(new AABB(
+                        wscx - sceneRadius, wscy - sceneRadius, wscz - sceneRadius,
+                        wscx + sceneRadius, wscy + sceneRadius, wscz + sceneRadius)));
+                double shMaxD = MAX_SHADOW_COLLECT_DIST + sceneRadius;
+                boolean wantShadow = collectShadows && isShadowEligible(cmd.flags(), cmd.tintRgba())
+                    && sceneDistSq <= shMaxD * shMaxD;
+                if (!sceneInCam && !wantShadow) {
                     continue;
                 }
 
-                RESOLVED_POSES.add(new ResolvedPose(
-                    cmd.slot(), cmd.sceneId(), cmd.flags(),
-                    pos3[0], pos3[1], pos3[2],
-                    cmd.pivotX(), cmd.pivotY(), cmd.pivotZ(),
-                    qx, qy, qz, qw,
-                    cmd.scale(), cmd.tintRgba(), cmd.instance()
-                ));
+                if (sceneInCam) {
+                    RESOLVED_POSES.add(new ResolvedPose(
+                        cmd.slot(), cmd.sceneId(), cmd.flags(),
+                        pos3[0], pos3[1], pos3[2],
+                        cmd.pivotX(), cmd.pivotY(), cmd.pivotZ(),
+                        qx, qy, qz, qw,
+                        cmd.scale(), cmd.tintRgba(), cmd.instance()
+                    ));
+                }
 
                 boolean fading = tintAlpha < 255;
                 double secRadius = SECTION_BOUND_RADIUS * sc;
                 double secMaxD = maxRenderDist + secRadius;
                 double secMaxDSq = secMaxD * secMaxD;
+                double secShMaxD = MAX_SHADOW_COLLECT_DIST + secRadius;
+                double secShMaxDSq = secShMaxD * secShMaxD;
 
                 ObjectIterator<Long2ObjectMap.Entry<SectionGpuMesh>> sit = st.readySections.long2ObjectEntrySet().fastIterator();
-                while (sit.hasNext() && instCount < MAX_SECTION_DRAWS_PER_FRAME) {
+                while (sit.hasNext() && (instCount < MAX_SECTION_DRAWS_PER_FRAME || wantShadow)) {
                     Long2ObjectMap.Entry<SectionGpuMesh> se = sit.next();
                     SectionGpuMesh mesh = se.getValue();
                     if (mesh == null || mesh.isEmpty()) continue;
+                    long secKey = se.getLongKey();
                     int ox = mesh.sx << 4;
                     int oy = mesh.sy << 4;
                     int oz = mesh.sz << 4;
@@ -1617,12 +1916,14 @@ public final class Mc264PosedBlockScene {
                     double sdy = wcy - camPos.y;
                     double sdz = wcz - camPos.z;
                     double distSq = sdx * sdx + sdy * sdy + sdz * sdz;
-                    if (distSq > secMaxDSq) continue;
-                    if (frustum != null && !frustum.isVisible(new AABB(
-                        wcx - secRadius, wcy - secRadius, wcz - secRadius,
-                        wcx + secRadius, wcy + secRadius, wcz + secRadius))) {
-                        continue;
-                    }
+                    boolean secInCam = sceneInCam && instCount < MAX_SECTION_DRAWS_PER_FRAME
+                        && distSq <= secMaxDSq
+                        && (frustum == null || frustum.isVisible(new AABB(
+                            wcx - secRadius, wcy - secRadius, wcz - secRadius,
+                            wcx + secRadius, wcy + secRadius, wcz + secRadius)));
+                    boolean secInShadow = wantShadow && distSq <= secShMaxDSq
+                        && SHADOW_SECTIONS.size() < MAX_SECTION_DRAWS_PER_FRAME;
+                    if (!secInCam && !secInShadow) continue;
 
                     computePoseMatrix(
                         pos3[0], pos3[1], pos3[2],
@@ -1631,6 +1932,25 @@ public final class Mc264PosedBlockScene {
                         qx, qy, qz, qw, sc,
                         ox, oy, oz, mat12
                     );
+
+                    if (secInShadow) {
+                        LayerGpuSlice s0 = mesh.layers[LAYER_SOLID];
+                        LayerGpuSlice s1 = mesh.layers[LAYER_CUTOUT];
+                        LayerGpuSlice s2 = mesh.layers[LAYER_TRANSLUCENT];
+                        SHADOW_SECTIONS.add(new ShadowSection(
+                            mixShadowIdentity(cmd.slot(), cmd.sceneId(), cmd.instance(), secKey),
+                            st.syncedRevision,
+                            wcx, wcy, wcz, secRadius,
+                            ox, oy, oz, mat12.clone(),
+                            qx, qy, qz, qw,
+                            cmd.tintRgba(), cmd.sceneId(), cmd.instance(),
+                            s0 != null ? s0.offsetTexels : 0, s0 != null ? s0.bakedTexelOffset : 0, s0 != null ? s0.indexCount : 0,
+                            s1 != null ? s1.offsetTexels : 0, s1 != null ? s1.bakedTexelOffset : 0, s1 != null ? s1.indexCount : 0,
+                            s2 != null ? s2.offsetTexels : 0, s2 != null ? s2.bakedTexelOffset : 0, s2 != null ? s2.indexCount : 0,
+                            s2 != null && s2.indexCount > 0 && snap.colorShadowSections.contains(secKey)
+                        ));
+                    }
+                    if (!secInCam) continue;
 
                     // Intersect section [0,16]^3 with scene AABB for seam-free 2x2x2 world light sampling.
                     int bx0 = Math.clamp(snap.minX - ox, 0, 16);
@@ -1670,6 +1990,13 @@ public final class Mc264PosedBlockScene {
                             idx, slice.indexCount, slice.faceCount, slice.centroids, distSq, camLx, camLy, camLz);
                         if (fading || li == LAYER_TRANSLUCENT) {
                             transDraws.add(pd);
+                            if (li == LAYER_TRANSLUCENT && snap.waterSections.contains(secKey)) {
+                                preparedHasTransWater = true;
+                            }
+                            if (fading || li != LAYER_TRANSLUCENT || !snap.waterSections.contains(secKey)
+                                || snap.colorShadowSections.contains(secKey)) {
+                                preparedHasTransNonWater = true;
+                            }
                         } else if (li == LAYER_CUTOUT) {
                             cutoutDraws.add(pd);
                         } else {
@@ -1802,7 +2129,8 @@ public final class Mc264PosedBlockScene {
         hasPreparedDraws = true;
     }
 
-    private static void writeInstance(
+    /** Writes one 104-byte posed-instance record at byte offset {@code o} in {@code buf}. */
+    public static void writeInstance(
         ByteBuffer buf, int o,
         int ox, int oy, int oz, int faceTexelOff, int bakedTexelOff,
         float[] mat12, int[] light4, int tintRgba, int packedBox, int sceneId, int instanceId
@@ -2008,18 +2336,10 @@ public final class Mc264PosedBlockScene {
         boolean wireframe
     ) {
         if (!hasPreparedDraws || pipelineCompileFailed || layer == null || pass == null) return;
-        if (arenaBuffer == null || arenaBuffer.isClosed() || activeInstBuf == null || activeInstBuf.isClosed()) return;
+        if (Mc264Adapter.isBloodstreamNativeActive()) return;
         int li = layerIndex(layer);
-        boolean isTrans = (li == LAYER_TRANSLUCENT);
         boolean isOit = (oitStage != null);
-        if (activeUseIndirect) {
-            if (activeIndBuf == null || activeIndBuf.isClosed()) return;
-            if (!isTrans && LAYER_CMD_COUNT[li] <= 0) return;
-            if (isTrans && (isOit ? translucentOitCmdCount <= 0 : TRANSLUCENT_CLASSIC_RUNS.isEmpty())) return;
-        } else {
-            List<DirectCmd> list = directListFor(li, isOit);
-            if (list.isEmpty()) return;
-        }
+        if (!hasPreparedLayer(li)) return;
 
         RenderPipeline base = layer.pipeline(true, improvedFog, cloudsInFog, checkWaterMask, oitStage, wireframe);
         RenderPipeline posed = getOrCreatePosedPipeline(base);
@@ -2042,17 +2362,55 @@ public final class Mc264PosedBlockScene {
         if (seqBuf == null || seqType == null) return;
 
         pass.setPipeline(compiled);
-        pass.setUniform("TerrainVertexBuffer", arenaBuffer.slice());
+        int maxIndirect = RenderSystem.getDevice().getDeviceInfo().limits().maxDrawIndirectDrawCount();
+        drawPreparedLayer(pass, "TerrainVertexBuffer", li, !isOit, seqBuf, seqType, maxIndirect);
+    }
 
+    /** Returns {@code true} when {@link #prepareFrame} prepared at least one draw for {@code layer}. */
+    public static boolean hasPreparedLayer(int layer) {
+        if (!hasPreparedDraws || layer < 0 || layer >= LAYER_COUNT) return false;
+        if (arenaBuffer == null || arenaBuffer.isClosed() || activeInstBuf == null || activeInstBuf.isClosed()) return false;
+        boolean isTrans = (layer == LAYER_TRANSLUCENT);
         if (activeUseIndirect) {
-            int maxBatch = Math.max(1, RenderSystem.getDevice().getDeviceInfo().limits().maxDrawIndirectDrawCount());
+            if (activeIndBuf == null || activeIndBuf.isClosed()) return false;
+            return isTrans ? (translucentOitCmdCount > 0 || !TRANSLUCENT_CLASSIC_RUNS.isEmpty()) : LAYER_CMD_COUNT[layer] > 0;
+        }
+        return !directListFor(layer, false).isEmpty();
+    }
+
+    public static boolean hasPreparedTranslucentWater() { return hasPreparedDraws && preparedHasTransWater; }
+    public static boolean hasPreparedTranslucentNonWater() { return hasPreparedDraws && preparedHasTransNonWater; }
+    public static int preparedMaxSequentialIndices() { return hasPreparedDraws ? activeMaxSeqIndices : 0; }
+
+    /**
+     * Records the current frame's prepared posed draws for {@code layer} onto {@code pass}.
+     * Caller must already have bound the target posed pipeline, push constants, and non-VB uniforms.
+     */
+    public static int drawPreparedLayer(
+        RenderPass pass,
+        String terrainVbUniformName,
+        int layer,
+        boolean useSortedTranslucent,
+        GpuBuffer seqBuf,
+        IndexType seqType,
+        int maxIndirect
+    ) {
+        if (!hasPreparedLayer(layer) || pass == null || seqBuf == null || seqType == null || seqBuf.isClosed()) {
+            return 0;
+        }
+        boolean isTrans = (layer == LAYER_TRANSLUCENT);
+        boolean isOit = isTrans && !useSortedTranslucent;
+        pass.setUniform(terrainVbUniformName, arenaBuffer.slice());
+        int draws = 0;
+        if (activeUseIndirect) {
+            int maxBatch = Math.max(1, maxIndirect);
             pass.setVertexBuffer(0, activeInstBuf.slice());
             if (!isTrans) {
                 pass.setIndexBuffer(seqBuf, seqType);
-                issueIndirect(pass, activeIndBuf, LAYER_CMD_OFFSET[li], LAYER_CMD_COUNT[li], maxBatch);
+                draws += issueIndirect(pass, activeIndBuf, LAYER_CMD_OFFSET[layer], LAYER_CMD_COUNT[layer], maxBatch);
             } else if (isOit) {
                 pass.setIndexBuffer(seqBuf, seqType);
-                issueIndirect(pass, activeIndBuf, translucentOitCmdOffset, translucentOitCmdCount, maxBatch);
+                draws += issueIndirect(pass, activeIndBuf, translucentOitCmdOffset, translucentOitCmdCount, maxBatch);
             } else {
                 for (DrawRun run : TRANSLUCENT_CLASSIC_RUNS) {
                     if (run.sortedIndex() && activeTidxBuf != null) {
@@ -2060,11 +2418,11 @@ public final class Mc264PosedBlockScene {
                     } else {
                         pass.setIndexBuffer(seqBuf, seqType);
                     }
-                    issueIndirect(pass, activeIndBuf, run.cmdOffset(), run.cmdCount(), maxBatch);
+                    draws += issueIndirect(pass, activeIndBuf, run.cmdOffset(), run.cmdCount(), maxBatch);
                 }
             }
         } else {
-            List<DirectCmd> list = directListFor(li, isOit);
+            List<DirectCmd> list = directListFor(layer, isOit);
             boolean boundSorted = false;
             pass.setIndexBuffer(seqBuf, seqType);
             for (DirectCmd cmd : list) {
@@ -2076,8 +2434,10 @@ public final class Mc264PosedBlockScene {
                 GpuBufferSlice instSlice = activeInstBuf.slice((long) cmd.instanceIndex() * INSTANCE_STRIDE, INSTANCE_STRIDE);
                 pass.setVertexBuffer(0, instSlice);
                 pass.drawIndexed(cmd.indexCount(), 1, cmd.firstIndex(), 0, 0);
+                draws++;
             }
         }
+        return draws;
     }
 
     private static List<DirectCmd> directListFor(int li, boolean isOit) {
@@ -2086,16 +2446,37 @@ public final class Mc264PosedBlockScene {
         return isOit ? DIRECT_TRANSLUCENT_OIT : DIRECT_TRANSLUCENT_CLASSIC;
     }
 
-    private static void issueIndirect(RenderPass pass, GpuBuffer indBuf, int cmdOffset, int count, int maxBatch) {
+    private static int issueIndirect(RenderPass pass, GpuBuffer indBuf, int cmdOffset, int count, int maxBatch) {
         long byteOff = (long) cmdOffset * RenderPass.INDIRECT_INDEXED_DRAW_SIZE;
         int rem = count;
+        int draws = 0;
         while (rem > 0) {
             int n = Math.min(rem, maxBatch);
             long len = (long) n * RenderPass.INDIRECT_INDEXED_DRAW_SIZE;
             pass.drawIndexedIndirect(indBuf.slice(byteOff, len), n);
+            draws++;
             rem -= n;
             byteOff += len;
         }
+        return draws;
+    }
+
+    private static boolean isColorShadowCasterBlock(Block b) {
+        return b instanceof StainedGlassBlock
+            || b instanceof StainedGlassPaneBlock
+            || b instanceof TintedGlassBlock
+            || b instanceof IceBlock
+            || b instanceof FrostedIceBlock
+            || b instanceof SlimeBlock
+            || b instanceof HoneyBlock
+            || b instanceof NetherPortalBlock;
+    }
+
+    private static long mixShadowIdentity(int slot, int sceneId, int instance, long secKey) {
+        long h = (((long) slot) << 32) ^ (sceneId & 0xFFFF_FFFFL);
+        h = (h ^ (instance * 0x9E37_79B9_7F4A_7C15L)) * 0xBF58_476D_1CE4_E5B9L;
+        h ^= Long.rotateLeft(secKey * 0x94D0_49BB_1331_11EBL, 27);
+        return h;
     }
 
     private static RenderPipeline getOrCreatePosedPipeline(RenderPipeline base) {
@@ -2128,8 +2509,13 @@ public final class Mc264PosedBlockScene {
         return Collections.unmodifiableList(RESOLVED_POSES);
     }
 
+    /** Returns an unmodifiable view of this frame's shadow-eligible posed sections (populated when a native Look is active). */
+    public static List<ShadowSection> currentShadowSections() {
+        return Collections.unmodifiableList(SHADOW_SECTIONS);
+    }
+
     /** Returns the shared {@code TerrainVertexBuffer} arena (or {@code null} if not yet allocated). */
-    static GpuBuffer sharedVertexBuffer() {
+    public static GpuBuffer sharedVertexBuffer() {
         return arenaBuffer;
     }
 
@@ -2178,6 +2564,9 @@ public final class Mc264PosedBlockScene {
         synchronized (STATE_LOCK) {
             QUEUED_POSES.clear();
             RESOLVED_POSES.clear();
+            SHADOW_SECTIONS.clear();
+            preparedHasTransWater = false;
+            preparedHasTransNonWater = false;
             EASED_LIGHT.clear();
             hasActivePoses = false;
             hasPreparedDraws = false;
@@ -2193,6 +2582,9 @@ public final class Mc264PosedBlockScene {
         synchronized (STATE_LOCK) {
             QUEUED_POSES.clear();
             RESOLVED_POSES.clear();
+            SHADOW_SECTIONS.clear();
+            preparedHasTransWater = false;
+            preparedHasTransNonWater = false;
             hasActivePoses = false;
             hasPreparedDraws = false;
             preparedThisFrame = false;
@@ -2214,6 +2606,9 @@ public final class Mc264PosedBlockScene {
         synchronized (STATE_LOCK) {
             QUEUED_POSES.clear();
             RESOLVED_POSES.clear();
+            SHADOW_SECTIONS.clear();
+            preparedHasTransWater = false;
+            preparedHasTransNonWater = false;
             SCENE_STATES.clear();
             EASED_LIGHT.clear();
             RETIRED_RANGES.clear();

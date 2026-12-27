@@ -3804,11 +3804,16 @@ pub shareable service Gpu {
     /// `0.0..=256.0`, or a quaternion with `|len_sq - 1.0| > 0.01`. Each `16x16x16` section is baked
     /// asynchronously with `SectionCompiler` (rebuilding only dirty sections after `SCENE_PATCH` while
     /// keeping the previous mesh visible). Returns how many accepted entries have their entire scene
-    /// mesh ready. Returns `0` on a server, when a resource pack overrides `core/terrain.vsh`, or while
-    /// a Look / external shaderpack is active. Vertex terrain hooks run in scene-local space before the
-    /// pose transform (with world light already blended into `v.uv2`) and may inspect `#ifdef MARROW_POSED`
-    /// with `marrow_posed_to_camera`, `marrow_posed_basis`, `marrow_posed_scene_id`, and
-    /// `marrow_posed_instance_id`. Client-only.
+    /// mesh ready. Supported on vanilla terrain and native Bloodstream v2 Looks (G-buffer solid/cutout,
+    /// translucent glass/water including the water depth pre-pass, sun shadow cascades with >1-texel
+    /// cache invalidation and far-cascade throttling, and colored translucent shadows; entries with
+    /// `SCENE_POSE_NO_SHADOW` or `tint_rgba` alpha `< 128` skip shadow maps). Returns `0` on a server,
+    /// when a resource pack overrides `core/terrain.vsh`, or while an external shaderpack is active.
+    /// Open Look limits: no per-object TAA motion vectors yet (fast-moving pieces may soften slightly),
+    /// and colored block light contributes brightness only rather than hue. Vertex terrain hooks run in
+    /// scene-local space before the pose transform (including in Look shadow passes, with world light
+    /// already blended into `v.uv2`) and may inspect `#ifdef MARROW_POSED` with `marrow_posed_to_camera`,
+    /// `marrow_posed_basis`, `marrow_posed_scene_id`, and `marrow_posed_instance_id`. Client-only.
     fn block_scene_draw_posed(draws: [BlockScenePose]) -> u32
     /// Sets the world-space origin that scene-local `(0, 0, 0)` came from, rounded down to a multiple
     /// of `16` on each axis.

@@ -11196,10 +11196,22 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
-    static boolean isBloodstreamActive() {
+    static boolean isBloodstreamNativeActive() {
         Mc264Adapter ad = active;
         com.marrow.mc264.bloodstream.BloodstreamEngine bs = ad != null ? ad.bloodstream : null;
-        return bs != null && bs.isActive();
+        return bs != null && bs.isNativeActive();
+    }
+
+    static boolean isBloodstreamZipActive() {
+        Mc264Adapter ad = active;
+        com.marrow.mc264.bloodstream.BloodstreamEngine bs = ad != null ? ad.bloodstream : null;
+        return bs != null && bs.isZipActive();
+    }
+
+    static boolean isBloodstreamPosedFailed() {
+        Mc264Adapter ad = active;
+        com.marrow.mc264.bloodstream.BloodstreamEngine bs = ad != null ? ad.bloodstream : null;
+        return bs != null && bs.isPosedCompileFailed();
     }
 
     public static boolean shouldSkipVanillaOit() {

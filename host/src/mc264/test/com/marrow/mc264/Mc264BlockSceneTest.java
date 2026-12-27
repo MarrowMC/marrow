@@ -28,6 +28,7 @@ public final class Mc264BlockSceneTest {
             testChunkedUpsertAndSlotIsolation();
             testScenePatchAndDirtySections();
             testPosedScenesHomeMathAndShaderRewrite();
+            testBloodstreamPosedLooksAndShadowCache();
             testWorldBlockAndUiQueueValidation();
         } finally {
             Mc264BlockScene.reset();
@@ -575,6 +576,159 @@ public final class Mc264BlockSceneTest {
             }
         } finally {
             Mc264PosedBlockScene.setTerrainVshOverriddenForTest(false);
+        }
+    }
+
+    private static Mc264PosedBlockScene.ShadowSection makeShadowSec(
+        long id, long rev, double x, double y, double z, double r,
+        double qx, double qy, double qz, double qw, int solidIdx
+    ) {
+        return new Mc264PosedBlockScene.ShadowSection(
+            id, rev, x, y, z, r, 0, 0, 0, new float[12],
+            qx, qy, qz, qw, 0xFFFFFFFF, 1, 1,
+            0, 0, solidIdx, 0, 0, 0, 0, 0, 0, false
+        );
+    }
+
+    private static void checkSpvMagic(byte[] spv, String label) {
+        check(spv != null && spv.length >= 20 && (spv.length & 3) == 0, label + " non-empty aligned SPIR-V");
+        if (spv != null && spv.length >= 4) {
+            int magic = (spv[0] & 0xFF) | ((spv[1] & 0xFF) << 8) | ((spv[2] & 0xFF) << 16) | ((spv[3] & 0xFF) << 24);
+            check(magic == 0x0723_0203, label + " SPIR-V magic");
+        }
+    }
+
+    private static void testBloodstreamPosedLooksAndShadowCache() {
+        // 1. Availability gate: vanilla & native Bloodstream v2 allowed; external BSZP & overridden terrain.vsh rejected.
+        check(Mc264PosedBlockScene.isAvailableForState(false, false, false, false, false, false), "vanilla ok");
+        check(Mc264PosedBlockScene.isAvailableForState(false, false, false, true, false, true),
+            "native Look ok even when HOOK_WORLD_GBUFFER is set");
+        check(Mc264PosedBlockScene.isAvailableForState(false, true, false, true, false, false),
+            "native Look ignores vanilla pipeline fail");
+        check(!Mc264PosedBlockScene.isAvailableForState(false, false, false, true, true, false),
+            "native Look returns false when posed BS pipeline failed");
+        check(!Mc264PosedBlockScene.isAvailableForState(false, false, true, false, false, false),
+            "external BSZP shaderpack returns false");
+        check(!Mc264PosedBlockScene.isAvailableForState(false, false, true, true, false, false),
+            "BSZP overrides native Look");
+        check(!Mc264PosedBlockScene.isAvailableForState(true, false, false, true, false, false),
+            "overridden core/terrain.vsh returns false under Look");
+        check(!Mc264PosedBlockScene.isAvailableForState(false, false, false, false, false, true),
+            "external shaderpack/gbuffer without native Look returns false");
+
+        // 2. Shadow eligibility: NO_SHADOW, PREPARE, and alpha < 128 skipped; alpha == 128 included.
+        check(Mc264PosedBlockScene.isShadowEligible(0, 0xFFFFFFFF), "opaque casts shadow");
+        check(Mc264PosedBlockScene.isShadowEligible(0, 0xFFFFFF80), "alpha 128 casts shadow");
+        check(!Mc264PosedBlockScene.isShadowEligible(0, 0xFFFFFF7F), "alpha 127 skips shadow");
+        check(!Mc264PosedBlockScene.isShadowEligible(ClientVfxCodec.SCENE_POSE_NO_SHADOW, 0xFFFFFFFF), "NO_SHADOW skips");
+        check(!Mc264PosedBlockScene.isShadowEligible(ClientVfxCodec.SCENE_POSE_PREPARE, 0xFFFFFFFF), "PREPARE skips");
+
+        // 3. PosedShadowCache: idle, arrival, sub-texel, >1 texel translate/rotate/scale, revision, departure, throttling.
+        Mc264PosedBlockScene.PosedShadowCache cache = new Mc264PosedBlockScene.PosedShadowCache();
+        double texel = 0.25;
+        check(!cache.hadEntries(), "initially empty");
+        check(!cache.shouldInvalidate(java.util.List.of(), texel, 1, 10), "idle stays cached");
+
+        var s0 = makeShadowSec(1L, 1L, 10.0, 64.0, 10.0, 10.0, 0, 0, 0, 1, 36);
+        check(cache.shouldInvalidate(java.util.List.of(s0), texel, 1, 10), "arrival invalidates");
+        cache.commit(java.util.List.of(s0), 10);
+        check(cache.hadEntries(), "hadEntries after commit");
+
+        var sSub = makeShadowSec(1L, 1L, 10.1, 64.0, 10.0, 10.0, 0, 0, 0, 1, 36);
+        check(!cache.shouldInvalidate(java.util.List.of(sSub), texel, 1, 11), "sub-texel move stays cached");
+
+        var sMove = makeShadowSec(1L, 1L, 10.3, 64.0, 10.0, 10.0, 0, 0, 0, 1, 36);
+        check(cache.shouldInvalidate(java.util.List.of(sMove), texel, 1, 11), ">1 texel move invalidates c1");
+
+        // Rotate by ~2.3 deg around Y: chord at r=10 is 2*10*sin(0.02) ~= 0.40 > 0.25.
+        double sh = Math.sin(0.02), ch = Math.cos(0.02);
+        var sRot = makeShadowSec(1L, 1L, 10.0, 64.0, 10.0, 10.0, 0, sh, 0, ch, 36);
+        check(cache.shouldInvalidate(java.util.List.of(sRot), texel, 1, 11), ">1 texel rotation invalidates");
+
+        var sScale = makeShadowSec(1L, 1L, 10.0, 64.0, 10.0, 10.5, 0, 0, 0, 1, 36);
+        check(cache.shouldInvalidate(java.util.List.of(sScale), texel, 1, 11), ">1 texel scale invalidates");
+
+        var sRev = makeShadowSec(1L, 2L, 10.0, 64.0, 10.0, 10.0, 0, 0, 0, 1, 36);
+        check(cache.shouldInvalidate(java.util.List.of(sRev), texel, 1, 11), "revision change invalidates");
+
+        // Far-cascade throttling: c2 every 2nd frame, c3 every 4th frame; pending change is retained.
+        check(!cache.shouldInvalidate(java.util.List.of(sMove), texel, 2, 11), "c2 throttled at +1");
+        check(cache.shouldInvalidate(java.util.List.of(sMove), texel, 2, 12), "c2 allowed at +2");
+        check(!cache.shouldInvalidate(java.util.List.of(sMove), texel, 3, 11), "c3 throttled at +1");
+        check(!cache.shouldInvalidate(java.util.List.of(sMove), texel, 3, 13), "c3 throttled at +3");
+        check(cache.shouldInvalidate(java.util.List.of(sMove), texel, 3, 14), "c3 allowed at +4");
+
+        // Departure clears ghost shadow once, then returns to idle.
+        check(cache.shouldInvalidate(java.util.List.of(), texel, 1, 15), "departure invalidates");
+        cache.commit(java.util.List.of(), 15);
+        check(!cache.hadEntries() && !cache.shouldInvalidate(java.util.List.of(), texel, 1, 16), "idle again after departure");
+
+        // 4. All 5 precompiled Bloodstream v2 posed SPIR-V modules have valid headers.
+        checkSpvMagic(com.marrow.mc264.bloodstream.BloodstreamSpirv.shadowTerrainSolidPosedVert(), "shadowTerrainSolidPosedVert");
+        checkSpvMagic(com.marrow.mc264.bloodstream.BloodstreamSpirv.shadowTerrainPosedVert(), "shadowTerrainPosedVert");
+        checkSpvMagic(com.marrow.mc264.bloodstream.BloodstreamSpirv.terrainGbufPosedVert(), "terrainGbufPosedVert");
+        checkSpvMagic(com.marrow.mc264.bloodstream.BloodstreamSpirv.waterPosedVert(), "waterPosedVert");
+        checkSpvMagic(com.marrow.mc264.bloodstream.BloodstreamSpirv.waterPosedFrag(), "waterPosedFrag");
+
+        // 5. Hooked Bloodstream v2 posed GLSL 450 rewrite (GBUF, SHADOW_CUTOUT, SHADOW_SOLID) + optional native shaderc compile.
+        try {
+            java.util.Map<String, String> bsSrc = TerrainShaderHooks.loadBundledBloodstreamSources();
+            String hookVsh = """
+                void marrow_terrain_vertex(inout MarrowTerrainVertex v) {
+                    #ifdef MARROW_POSED
+                    if (marrow_posed_scene_id() != 0u) {
+                        vec3 camP = marrow_posed_to_camera(v.localPos);
+                        v.localPos.x += sin(v.gameTime + camP.y) * 0.05;
+                    }
+                    #endif
+                }
+                """;
+            TerrainShaderHooks.Plan plan = TerrainShaderHooks.buildPlan(
+                java.util.List.of(new TerrainShaderHooks.RawHook("windtest", hookVsh, null)),
+                java.util.List.of("windtest"), 8, null, null);
+            check(plan.hasVertexHooks(), "hook plan built");
+
+            String gbuf = Mc264PosedBlockScene.rewriteBloodstreamPosedVertex(
+                TerrainShaderHooks.composeBloodstreamGbufVertex(bsSrc, plan),
+                Mc264PosedBlockScene.BsPosedKind.GBUF);
+            String shCut = Mc264PosedBlockScene.rewriteBloodstreamPosedVertex(
+                TerrainShaderHooks.composeBloodstreamShadowCutoutVertex(bsSrc, plan),
+                Mc264PosedBlockScene.BsPosedKind.SHADOW_CUTOUT);
+            String shSol = Mc264PosedBlockScene.rewriteBloodstreamPosedVertex(
+                TerrainShaderHooks.composeBloodstreamShadowSolidVertex(bsSrc, plan),
+                Mc264PosedBlockScene.BsPosedKind.SHADOW_SOLID);
+
+            check(gbuf.indexOf("marrowPosedBlendLight01(tv.localPos") < gbuf.indexOf("marrow_run_terrain_vertex(marrowThV)"),
+                "BS gbuf blends light before vertex hook");
+            check(gbuf.indexOf("bsUnbakeCardinalAo(") < gbuf.indexOf("marrow_posed_basis() * tv.geoNormal"),
+                "BS gbuf unbakes cardinal AO before rotating normal");
+            check(gbuf.contains("marrow_posed_tint().rgb") && gbuf.contains("marrow_posed_basis() * tv.tangent.xyz"),
+                "BS gbuf tints and rotates tangent");
+            check(shCut.contains("marrow_posed_to_camera(marrowPosedBase)") && shCut.contains("marrow_posed_tint().rgb"),
+                "BS shadow cutout transforms and tints");
+            check(shSol.contains("marrowPosedBlendLight01(marrowThTv.localPos")
+                && shSol.contains("marrow_posed_to_camera(marrowPosedBase)"),
+                "BS shadow solid blends light for hook and transforms");
+
+            // Compile with real shaderc when native library is on the classpath (full-runtime CP).
+            try {
+                var compiled = TerrainShaderHooks.compileBloodstreamPosedShaders(plan, null);
+                checkSpvMagic(compiled.gbufVertSpv(), "hooked bs:terrain_gbuf_posed");
+                checkSpvMagic(compiled.shadowSolidVertSpv(), "hooked bs:shadow_terrain_solid_posed");
+                checkSpvMagic(compiled.shadowCutoutVertSpv(), "hooked bs:shadow_terrain_posed");
+                System.out.println("[Mc264BlockSceneTest] shaderc compiled 3/3 hooked Bloodstream posed vertex shaders");
+            } catch (UnsatisfiedLinkError | NoClassDefFoundError skip) {
+                System.out.println("[Mc264BlockSceneTest] SKIP hooked BS shaderc compile (compile-only CP)");
+            } catch (com.mojang.renderpearl.util.ShaderCompileException sce) {
+                String msg = String.valueOf(sce.getMessage());
+                if (msg.contains("UnsatisfiedLinkError") || msg.contains("NoClassDefFoundError")) {
+                    System.out.println("[Mc264BlockSceneTest] SKIP hooked BS shaderc compile (compile-only CP)");
+                } else {
+                    throw sce;
+                }
+            }
+        } catch (Exception ex) {
+            throw new AssertionError("FAIL Bloodstream posed hook rewrite/compile", ex);
         }
     }
 
