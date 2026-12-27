@@ -239,6 +239,284 @@ pub fn PerlinNoise.sample3(p: PerlinNoise, x: f64, y: f64, z: f64) -> f64 {
     math.lerp_f64(l0, l1, w)
 }
 
+priv const HALF_WRAP_PERIOD: f64 = 16777216.0f64
+priv const SAFE_ROW_SCALE_MAX: f64 = 1.0e290f64
+
+priv const GRAD3_X: [f64; 16] = [
+    1.0f64, -1.0f64, 1.0f64, -1.0f64,
+    1.0f64, -1.0f64, 1.0f64, -1.0f64,
+    0.0f64, 0.0f64, 0.0f64, 0.0f64,
+    1.0f64, -1.0f64, 0.0f64, 0.0f64,
+]
+priv const GRAD3_Y: [f64; 16] = [
+    1.0f64, 1.0f64, -1.0f64, -1.0f64,
+    0.0f64, 0.0f64, 0.0f64, 0.0f64,
+    1.0f64, -1.0f64, 1.0f64, -1.0f64,
+    1.0f64, 1.0f64, -1.0f64, -1.0f64,
+]
+priv const GRAD3_Z: [f64; 16] = [
+    0.0f64, 0.0f64, 0.0f64, 0.0f64,
+    1.0f64, 1.0f64, -1.0f64, -1.0f64,
+    1.0f64, 1.0f64, -1.0f64, -1.0f64,
+    0.0f64, 0.0f64, 1.0f64, -1.0f64,
+]
+
+priv fn zero_row_f64(mut out: [f64]) {
+    let i: u64 = 0u64
+    let n: u64 = out.len()
+    while i < n {
+        out[i] = 0.0f64
+        i += 1u64
+    }
+}
+
+// Folds the four (y, z) corner gradients on a single lattice X plane `xi` into
+// `(intercept, slope)` so the plane value at local X offset `tx` is `intercept + slope * tx`.
+priv fn perlin_plane_yz(
+    p: PerlinNoise,
+    xi: u64,
+    yi0: u64,
+    yi1: u64,
+    zi0: u64,
+    zi1: u64,
+    ry: f64,
+    ry1: f64,
+    rz: f64,
+    rz1: f64,
+    v: f64,
+    w: f64,
+) -> (f64, f64) {
+    let a: u64 = p.perm[xi].to_u64()
+    let aa: u64 = p.perm[(a + yi0) & 255u64].to_u64()
+    let ab: u64 = p.perm[(a + yi1) & 255u64].to_u64()
+    let h00: u64 = (p.perm[(aa + zi0) & 255u64] & 15u8).to_u64()
+    let h10: u64 = (p.perm[(ab + zi0) & 255u64] & 15u8).to_u64()
+    let h01: u64 = (p.perm[(aa + zi1) & 255u64] & 15u8).to_u64()
+    let h11: u64 = (p.perm[(ab + zi1) & 255u64] & 15u8).to_u64()
+
+    let c00: f64 = GRAD3_Y[h00] * ry + GRAD3_Z[h00] * rz
+    let c10: f64 = GRAD3_Y[h10] * ry1 + GRAD3_Z[h10] * rz
+    let c01: f64 = GRAD3_Y[h01] * ry + GRAD3_Z[h01] * rz1
+    let c11: f64 = GRAD3_Y[h11] * ry1 + GRAD3_Z[h11] * rz1
+    let c0: f64 = c00 + (c10 - c00) * v
+    let c1: f64 = c01 + (c11 - c01) * v
+    let c: f64 = c0 + (c1 - c0) * w
+
+    let s00: f64 = GRAD3_X[h00]
+    let s10: f64 = GRAD3_X[h10]
+    let s01: f64 = GRAD3_X[h01]
+    let s11: f64 = GRAD3_X[h11]
+    let s0: f64 = s00 + (s10 - s00) * v
+    let s1: f64 = s01 + (s11 - s01) * v
+    let s: f64 = s0 + (s1 - s0) * w
+    (c, s)
+}
+
+// Shared zero-allocation row accumulator for `PerlinNoise`, `OctaveNoise`, and `NormalNoise`.
+// Evaluates `p` at `(((x + i * step_x) * pre_mul) * freq, y, z)` (with optional `wrap_noise_coord`
+// when `octave_wrap` is true) and adds `w_amp * sample * amp` (or `sample * scale` on the fast path).
+priv fn perlin_add_row3_impl(
+    p: PerlinNoise,
+    x: f64,
+    y: f64,
+    z: f64,
+    step_x: f64,
+    pre_mul: f64,
+    freq: f64,
+    octave_wrap: bool,
+    w_amp: f64,
+    amp: f64,
+    mut out: [f64],
+) {
+    let n: u64 = out.len()
+    if n == 0u64 {
+        return
+    }
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z)
+        || !std.f64.is_finite(step_x) || !std.f64.is_finite(p.xo)
+        || !std.f64.is_finite(p.yo) || !std.f64.is_finite(p.zo)
+    {
+        return
+    }
+    let scale: f64 = w_amp * amp
+    if scale == 0.0f64 {
+        return
+    }
+    let fast_scale: bool = std.f64.is_finite(scale) && std.f64.abs(scale) <= SAFE_ROW_SCALE_MAX
+
+    let wo: f64 = if std.f64.abs(p.xo) >= WRAP_PERIOD { wrap_noise_coord(p.xo) } else { p.xo }
+    let dy: f64 = safe_perlin_coord(y, p.yo)
+    let dz: f64 = safe_perlin_coord(z, p.zo)
+    let fy: f64 = std.f64.floor(dy)
+    let fz: f64 = std.f64.floor(dz)
+    let yi0: u64 = (fy.to_i64() & 255i64).to_u64()
+    let zi0: u64 = (fz.to_i64() & 255i64).to_u64()
+    let yi1: u64 = (yi0 + 1u64) & 255u64
+    let zi1: u64 = (zi0 + 1u64) & 255u64
+    let ry: f64 = dy - fy
+    let rz: f64 = dz - fz
+    let ry1: f64 = ry - 1.0f64
+    let rz1: f64 = rz - 1.0f64
+    let v: f64 = fade_f64(ry)
+    let w: f64 = fade_f64(rz)
+
+    let x_end: f64 = x + (n - 1u64).to_f64() * step_x
+    let px0: f64 = x * pre_mul
+    let px1: f64 = x_end * pre_mul
+    let sx0: f64 = px0 * freq
+    let sx1: f64 = px1 * freq
+    let bound: f64 = if octave_wrap { HALF_WRAP_PERIOD } else { WRAP_PERIOD }
+    let fast_x: bool = std.f64.is_finite(x_end)
+        && std.f64.is_finite(px0) && std.f64.is_finite(px1)
+        && std.f64.is_finite(sx0) && std.f64.is_finite(sx1)
+        && std.f64.abs(sx0) < bound && std.f64.abs(sx1) < bound
+
+    let has_cell: bool = false
+    let prev_xi0: u64 = 256u64
+    let cell_lo: f64 = 0.0f64
+    let cell_hi: f64 = 0.0f64
+    let c0: f64 = 0.0f64
+    let s0: f64 = 0.0f64
+    let c1: f64 = 0.0f64
+    let s1: f64 = 0.0f64
+    let a1: f64 = 0.0f64
+
+    if fast_x && fast_scale {
+        let i: u64 = 0u64
+        while i < n {
+            let dx: f64 = ((x + i.to_f64() * step_x) * pre_mul) * freq + wo
+            if !has_cell || dx < cell_lo || dx >= cell_hi {
+                let fx: f64 = std.f64.floor(dx)
+                let xi0: u64 = (fx.to_i64() & 255i64).to_u64()
+                let xi1: u64 = (xi0 + 1u64) & 255u64
+                if has_cell && xi0 == ((prev_xi0 + 1u64) & 255u64) {
+                    c0 = c1
+                    s0 = s1
+                    let (nc1, ns1): (f64, f64) = perlin_plane_yz(p, xi1, yi0, yi1, zi0, zi1, ry, ry1, rz, rz1, v, w)
+                    c1 = nc1
+                    s1 = ns1
+                } else if has_cell && xi1 == prev_xi0 {
+                    c1 = c0
+                    s1 = s0
+                    let (nc0, ns0): (f64, f64) = perlin_plane_yz(p, xi0, yi0, yi1, zi0, zi1, ry, ry1, rz, rz1, v, w)
+                    c0 = nc0
+                    s0 = ns0
+                } else if !has_cell || xi0 != prev_xi0 {
+                    let (nc0, ns0): (f64, f64) = perlin_plane_yz(p, xi0, yi0, yi1, zi0, zi1, ry, ry1, rz, rz1, v, w)
+                    let (nc1, ns1): (f64, f64) = perlin_plane_yz(p, xi1, yi0, yi1, zi0, zi1, ry, ry1, rz, rz1, v, w)
+                    c0 = nc0
+                    s0 = ns0
+                    c1 = nc1
+                    s1 = ns1
+                }
+                a1 = c1 - s1
+                prev_xi0 = xi0
+                cell_lo = fx
+                cell_hi = fx + 1.0f64
+                has_cell = true
+            }
+            let rx: f64 = dx - cell_lo
+            let u: f64 = rx * rx * rx * (rx * (rx * 6.0f64 - 15.0f64) + 10.0f64)
+            let left: f64 = c0 + s0 * rx
+            let right: f64 = a1 + s1 * rx
+            let val: f64 = left + (right - left) * u
+            out[i] += val * scale
+            i += 1u64
+        }
+        return
+    }
+
+    let i: u64 = 0u64
+    while i < n {
+        let xi_raw: f64 = x + i.to_f64() * step_x
+        let pxi: f64 = xi_raw * pre_mul
+        if std.f64.is_finite(xi_raw) && std.f64.is_finite(pxi) {
+            let sxi: f64 = if octave_wrap { wrap_noise_coord(pxi * freq) } else { pxi * freq }
+            if std.f64.is_finite(sxi) {
+                let dx: f64 = safe_perlin_coord(sxi, wo)
+                if !has_cell || dx < cell_lo || dx >= cell_hi {
+                    let fx: f64 = std.f64.floor(dx)
+                    let xi0: u64 = (fx.to_i64() & 255i64).to_u64()
+                    let xi1: u64 = (xi0 + 1u64) & 255u64
+                    if has_cell && xi0 == ((prev_xi0 + 1u64) & 255u64) {
+                        c0 = c1
+                        s0 = s1
+                        let (nc1, ns1): (f64, f64) = perlin_plane_yz(p, xi1, yi0, yi1, zi0, zi1, ry, ry1, rz, rz1, v, w)
+                        c1 = nc1
+                        s1 = ns1
+                    } else if has_cell && xi1 == prev_xi0 {
+                        c1 = c0
+                        s1 = s0
+                        let (nc0, ns0): (f64, f64) = perlin_plane_yz(p, xi0, yi0, yi1, zi0, zi1, ry, ry1, rz, rz1, v, w)
+                        c0 = nc0
+                        s0 = ns0
+                    } else if !has_cell || xi0 != prev_xi0 {
+                        let (nc0, ns0): (f64, f64) = perlin_plane_yz(p, xi0, yi0, yi1, zi0, zi1, ry, ry1, rz, rz1, v, w)
+                        let (nc1, ns1): (f64, f64) = perlin_plane_yz(p, xi1, yi0, yi1, zi0, zi1, ry, ry1, rz, rz1, v, w)
+                        c0 = nc0
+                        s0 = ns0
+                        c1 = nc1
+                        s1 = ns1
+                    }
+                    a1 = c1 - s1
+                    prev_xi0 = xi0
+                    cell_lo = fx
+                    cell_hi = fx + 1.0f64
+                    has_cell = true
+                }
+                let rx: f64 = dx - cell_lo
+                let u: f64 = rx * rx * rx * (rx * (rx * 6.0f64 - 15.0f64) + 10.0f64)
+                let left: f64 = c0 + s0 * rx
+                let right: f64 = a1 + s1 * rx
+                let val: f64 = left + (right - left) * u
+                let term: f64 = w_amp * val * amp
+                if std.f64.is_finite(term) {
+                    let next_v: f64 = out[i] + term
+                    if std.f64.is_finite(next_v) {
+                        out[i] = next_v
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Adds `scale * p.sample3(x + i * step_x, y, z)` into `out[i]` for `0 <= i < out.len()`
+/// with zero heap allocations, hoisting `y`/`z` work and reusing folded corner gradients per X cell.
+/// Non-finite coordinates or non-finite terms leave the affected element unchanged.
+@budget(max_heap_allocs: 0)
+pub fn PerlinNoise.add_row3(
+    p: PerlinNoise,
+    x: f64,
+    y: f64,
+    z: f64,
+    step_x: f64,
+    scale: f64,
+    mut out: [f64],
+) {
+    perlin_add_row3_impl(p, x, y, z, step_x, 1.0f64, 1.0f64, false, scale, 1.0f64, mut out)
+}
+
+/// Fills `out[i]` with 3D improved Perlin noise at `(x + i * step_x, y, z)` for `0 <= i < out.len()`
+/// with zero heap allocations, hoisting `y`/`z` work and reusing folded corner gradients per X cell.
+/// Writes `0.0` for non-finite coordinates.
+@budget(max_heap_allocs: 0)
+pub fn PerlinNoise.fill_row3(
+    p: PerlinNoise,
+    x: f64,
+    y: f64,
+    z: f64,
+    step_x: f64,
+    mut out: [f64],
+) {
+    if out.is_empty() {
+        return
+    }
+    zero_row_f64(mut out)
+    perlin_add_row3_impl(p, x, y, z, step_x, 1.0f64, 1.0f64, false, 1.0f64, 1.0f64, mut out)
+}
+
 /// 2D Simplex gradient noise with a 256-entry permutation table and origin offsets.
 pub struct Simplex2D {
     /// Shuffled 256-entry permutation table.
@@ -597,6 +875,57 @@ pub fn OctaveNoise.sample3(o: OctaveNoise, x: f64, y: f64, z: f64) -> f64 {
     if std.f64.is_finite(total) { total } else { 0.0f64 }
 }
 
+priv fn octave_add_row3(
+    o: OctaveNoise,
+    x: f64,
+    y: f64,
+    z: f64,
+    step_x: f64,
+    pre_mul: f64,
+    mut out: [f64],
+) {
+    let limit_cap: u64 = if o.count < MAX_OCTAVES { o.count } else { MAX_OCTAVES }
+    let limit: u64 = if limit_cap < o.octaves.len() { limit_cap } else { o.octaves.len() }
+    if limit == 0u64 || out.is_empty()
+        || !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z)
+        || !std.f64.is_finite(step_x)
+    {
+        return
+    }
+    let freq: f64 = o.lowest_freq_input_factor
+    let amp: f64 = o.lowest_freq_value_factor
+    let i: u64 = 0u64
+    while i < limit {
+        let w: f64 = o.amplitudes[i]
+        if w != 0.0f64 {
+            let sy: f64 = wrap_noise_coord(y * freq)
+            let sz: f64 = wrap_noise_coord(z * freq)
+            perlin_add_row3_impl(o.octaves[i], x, sy, sz, step_x, pre_mul, freq, true, w, amp, mut out)
+        }
+        freq *= o.lacunarity
+        amp *= o.persistence
+        i += 1u64
+    }
+}
+
+/// Fills `out[i]` with 3D multi-octave Perlin noise at `(x + i * step_x, y, z)` for
+/// `0 <= i < out.len()` with zero heap allocations. Writes `0.0` for non-finite coordinates.
+@budget(max_heap_allocs: 0)
+pub fn OctaveNoise.fill_row3(
+    o: OctaveNoise,
+    x: f64,
+    y: f64,
+    z: f64,
+    step_x: f64,
+    mut out: [f64],
+) {
+    if out.is_empty() {
+        return
+    }
+    zero_row_f64(mut out)
+    octave_add_row3(o, x, y, z, step_x, 1.0f64, mut out)
+}
+
 /// Double-Perlin noise blending two independent `OctaveNoise` fields scaled by
 /// `NORMAL_NOISE_FACTOR` (`1.0181268882175227`), matching Minecraft's `NormalNoise`.
 pub struct NormalNoise {
@@ -675,4 +1004,39 @@ pub fn NormalNoise.sample3(n: NormalNoise, x: f64, y: f64, z: f64) -> f64 {
     let sz: f64 = z * NORMAL_NOISE_FACTOR
     let out: f64 = (n.first.sample3(x, y, z) + n.second.sample3(sx, sy, sz)) * n.value_factor
     if std.f64.is_finite(out) { out } else { 0.0f64 }
+}
+
+/// Fills `out[i]` with 3D double-Perlin `NormalNoise` at `(x + i * step_x, y, z)` for
+/// `0 <= i < out.len()` with zero heap allocations. Writes `0.0` for non-finite coordinates.
+@budget(max_heap_allocs: 0)
+pub fn NormalNoise.fill_row3(
+    n: NormalNoise,
+    x: f64,
+    y: f64,
+    z: f64,
+    step_x: f64,
+    mut out: [f64],
+) {
+    let len: u64 = out.len()
+    if len == 0u64 {
+        return
+    }
+    zero_row_f64(mut out)
+    if n.value_factor == 0.0f64 || !std.f64.is_finite(n.value_factor)
+        || !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z)
+        || !std.f64.is_finite(step_x)
+    {
+        return
+    }
+    octave_add_row3(n.first, x, y, z, step_x, 1.0f64, mut out)
+    let sy: f64 = y * NORMAL_NOISE_FACTOR
+    let sz: f64 = z * NORMAL_NOISE_FACTOR
+    octave_add_row3(n.second, x, sy, sz, step_x, NORMAL_NOISE_FACTOR, mut out)
+    let vf: f64 = n.value_factor
+    let i: u64 = 0u64
+    while i < len {
+        let v: f64 = out[i] * vf
+        out[i] = if std.f64.is_finite(v) { v } else { 0.0f64 }
+        i += 1u64
+    }
 }

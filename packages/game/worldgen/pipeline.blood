@@ -754,15 +754,12 @@ pub fn stage_surface(mut work: ChunkWork, cfg: GenConfig) {
 
 priv fn eval_cave_slab(cfg: GenConfig, wx0: i64, wz0: i64, wy: f64, mut slab: [f64; 25]) {
     let sy: f64 = wy * 1.35f64
+    let wx_start: f64 = wx0.to_f64()
     let cz: i64 = 0i64
     while cz < 5i64 {
         let wz: f64 = (wz0 + cz * 4i64).to_f64()
-        let cx: i64 = 0i64
-        while cx < 5i64 {
-            let wx: f64 = (wx0 + cx * 4i64).to_f64()
-            slab[cz.to_u64() * 5u64 + cx.to_u64()] = cfg.cave_noise.sample3(wx, sy, wz)
-            cx += 1i64
-        }
+        let row_off: u64 = cz.to_u64() * 5u64
+        cfg.cave_noise.fill_row3(wx_start, sy, wz, 4.0f64, mut slab[row_off..(row_off + 5u64)])
         cz += 1i64
     }
 }

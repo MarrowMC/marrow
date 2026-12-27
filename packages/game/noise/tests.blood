@@ -1451,3 +1451,109 @@ test "worley2d_sample2_matches_exact_5x5_neighbors" {
     let (bnf1, bne): (f64, f64) = worley2d_brute_7x7(w_ref, -1.0e-17f64, 0.0f64)
     assert nf1.to_bits() == bnf1.to_bits() && ne.to_bits() == bne.to_bits()
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1539_fill_all_zero_alloc(
+    p: PerlinNoise,
+    o: OctaveNoise,
+    n: NormalNoise,
+    x: f64,
+    y: f64,
+    z: f64,
+    step_x: f64,
+    mut bp: [f64],
+    mut bo: [f64],
+    mut bn: [f64],
+) {
+    p.fill_row3(x, y, z, step_x, mut bp)
+    o.fill_row3(x, y, z, step_x, mut bo)
+    NormalNoise.fill_row3(n, x, y, z, step_x, mut bn)
+}
+
+test "issue_1539_fill_row3_matches_sample3_and_zero_alloc" {
+    let p: PerlinNoise = PerlinNoise.from_seed(0x1539_CAFEu64)
+    let amps1: [f64; 1] = [1.0f64]
+    let amps4: [f64; 4] = [1.0f64, 0.5f64, 0.0f64, 1.25f64]
+    let amps8: [f64; 8] = [1.0f64, 1.0f64, 1.0f64, 1.0f64, 1.0f64, 1.0f64, 1.0f64, 1.0f64]
+    let o4: OctaveNoise = OctaveNoise.from_seed(0x1539_0004u64, -7i32, amps4)
+    let n1: NormalNoise = NormalNoise.from_seed(0x1539_0001u64, -4i32, amps1)
+    let n8: NormalNoise = NormalNoise.from_seed(0x1539_0008u64, -8i32, amps8)
+    let empty_amps: [f64; 0] = []
+    let n0: NormalNoise = NormalNoise.from_seed(1u64, 0i32, empty_amps)
+
+    // Empty output slice is a no-op.
+    let empty: [f64; 0] = []
+    p.fill_row3(0.0f64, 0.0f64, 0.0f64, 1.0f64, mut empty)
+    o4.fill_row3(0.0f64, 0.0f64, 0.0f64, 1.0f64, mut empty)
+    n8.fill_row3(0.0f64, 0.0f64, 0.0f64, 1.0f64, mut empty)
+
+    // Edge cases: positive, negative, zero step, negative step, multi-cell step, and wrap boundaries.
+    let xs: [f64; 10] = [
+        0.0f64, -17.375f64, 123.456f64, -0.5f64, 255.25f64,
+        16777210.25f64, -16777220.75f64, 33554428.5f64, -33554436.25f64, 1.0e9f64,
+    ]
+    let steps: [f64; 7] = [0.0f64, 0.0625f64, 1.0f64, -0.25f64, -1.0f64, 3.7f64, -5.3f64]
+    let bp: [f64; 32] = [0.0f64; 32]
+    let bo: [f64; 32] = [0.0f64; 32]
+    let bn: [f64; 32] = [0.0f64; 32]
+    let eps: f64 = 1.0e-12f64
+
+    let xi: u64 = 0u64
+    while xi < xs.len() {
+        let si: u64 = 0u64
+        while si < steps.len() {
+            let x0: f64 = xs[xi]
+            let st: f64 = steps[si]
+            let y: f64 = -42.125f64 + xi.to_f64() * 19.3f64
+            let z: f64 = 77.625f64 - si.to_f64() * 11.7f64
+            i1539_fill_all_zero_alloc(p, o4, n8, x0, y, z, st, mut bp, mut bo, mut bn)
+            let i: u64 = 0u64
+            while i < 32u64 {
+                let cx: f64 = x0 + i.to_f64() * st
+                assert std.f64.abs(bp[i] - p.sample3(cx, y, z)) < eps
+                assert std.f64.abs(bo[i] - o4.sample3(cx, y, z)) < eps
+                assert std.f64.abs(bn[i] - n8.sample3(cx, y, z)) < eps
+                i += 1u64
+            }
+            si += 1u64
+        }
+        xi += 1u64
+    }
+
+    // Randomized property sweep across seeds, coordinates, and steps (including wrap-scale coords).
+    let rng: Xoroshiro128pp = Xoroshiro128pp.from_seed(0xDEAD_1539u64)
+    let row: [f64; 16] = [0.0f64; 16]
+    let t: u64 = 0u64
+    while t < 64u64 {
+        let x0: f64 = (rng.next_f64() - 0.5f64) * 200000.0f64
+        let y: f64 = (rng.next_f64() - 0.5f64) * 512.0f64
+        let z: f64 = (rng.next_f64() - 0.5f64) * 200000.0f64
+        let st: f64 = (rng.next_f64() - 0.5f64) * 8.0f64
+        n1.fill_row3(x0, y, z, st, mut row)
+        let i: u64 = 0u64
+        while i < 16u64 {
+            assert std.f64.abs(row[i] - n1.sample3(x0 + i.to_f64() * st, y, z)) < eps
+            i += 1u64
+        }
+        t += 1u64
+    }
+
+    // PerlinNoise.add_row3 accumulates with scale; empty NormalNoise and non-finite inputs zero `out`.
+    let acc: [f64; 8] = [2.0f64; 8]
+    p.add_row3(1.25f64, 3.5f64, -2.75f64, 0.5f64, -0.75f64, mut acc)
+    let k: u64 = 0u64
+    while k < 8u64 {
+        let expected: f64 = 2.0f64 + (-0.75f64) * p.sample3(1.25f64 + k.to_f64() * 0.5f64, 3.5f64, -2.75f64)
+        assert std.f64.abs(acc[k] - expected) < eps
+        k += 1u64
+    }
+    n0.fill_row3(0.0f64, 0.0f64, 0.0f64, 1.0f64, mut acc)
+    assert acc[0u64] == 0.0f64 && acc[7u64] == 0.0f64
+    let nan: f64 = 0.0f64 / 0.0f64
+    acc[0u64] = 9.0f64
+    n8.fill_row3(nan, 0.0f64, 0.0f64, 1.0f64, mut acc)
+    assert acc[0u64] == 0.0f64
+    acc[0u64] = 9.0f64
+    n8.fill_row3(0.0f64, 0.0f64, 0.0f64, nan, mut acc)
+    assert acc[0u64] == 0.0f64
+}
