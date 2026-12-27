@@ -54,6 +54,8 @@ pub const SYNC_OP_SET_HURT_TILT: u32 = 430u32
 pub const SYNC_OP_ENTITY_HITBOXES: u32 = 431u32
 /// Host sync opcode: set or clear one mod slot's post-placement vanilla tooltip offset.
 pub const SYNC_OP_TOOLTIP_SET_OFFSET: u32 = 432u32
+/// Host sync opcode: hide or show placed blocks on this client (`Gpu.set_blocks_hidden`, mutating, client-only).
+pub const SYNC_OP_SET_BLOCKS_HIDDEN: u32 = 437u32
 
 priv const CVFX_SLOT_WORDS: u64 = 16u64
 priv const CVFX_MAX_SLOTS: u32 = 1024u32
@@ -74,6 +76,8 @@ pub struct ClientVfxBridgeState {
     pub active_entity_glow: [u64; 16]
     /// 1024-bit mask of mod slots with active client-side entity hidden overrides.
     pub active_entity_hidden: [u64; 16]
+    /// 1024-bit mask of mod slots with active client-side hidden placed blocks.
+    pub active_blocks_hidden: [u64; 16]
     /// 1024-bit mask of mod slots with active client-side force-invisible entity overrides.
     pub active_entity_invisible: [u64; 16]
     /// 1024-bit mask of mod slots with active client-side force-visible entity overrides.
@@ -100,6 +104,7 @@ pub fn client_vfx_bridge_state_new() -> ClientVfxBridgeState {
         active_block_tints: [0u64; 16],
         active_entity_glow: [0u64; 16],
         active_entity_hidden: [0u64; 16],
+        active_blocks_hidden: [0u64; 16],
         active_entity_invisible: [0u64; 16],
         active_entity_visible: [0u64; 16],
         active_hurt_tilt: [0u64; 16],
@@ -123,7 +128,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_tooltip_offset_slot_locked(mut b.sim, slot)
     let w: u64 = (slot / 64u32).to_u64()
     let bit: u64 = 1u64 << (slot % 64u32).to_u64()
-    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w] | b.client_vfx.active_name_tag_hidden[w]) & bit) != 0u64 {
+    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w] | b.client_vfx.active_name_tag_hidden[w] | b.client_vfx.active_blocks_hidden[w]) & bit) != 0u64 {
         b.client_vfx.active_filters[w] = b.client_vfx.active_filters[w] & (~bit)
         b.client_vfx.active_weather[w] = b.client_vfx.active_weather[w] & (~bit)
         b.client_vfx.active_scenes[w] = b.client_vfx.active_scenes[w] & (~bit)
@@ -136,6 +141,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
         b.client_vfx.active_entity_hitboxes[w] = b.client_vfx.active_entity_hitboxes[w] & (~bit)
         b.client_vfx.active_tooltip_offset[w] = b.client_vfx.active_tooltip_offset[w] & (~bit)
         b.client_vfx.active_name_tag_hidden[w] = b.client_vfx.active_name_tag_hidden[w] & (~bit)
+        b.client_vfx.active_blocks_hidden[w] = b.client_vfx.active_blocks_hidden[w] & (~bit)
         b.client_vfx.pending_clear_filters[w] = b.client_vfx.pending_clear_filters[w] | bit
     }
     let _cleared_scenes: u32 = marrow.sim_block_scene_clear_slot_locked(mut b.sim.block_scene, slot)
@@ -145,6 +151,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_entity_hidden_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_entity_invisible_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_entity_name_tag_hidden_slot_locked(mut b.sim.expl_animal, slot)
+    marrow.sim_clear_blocks_hidden_slot_locked(mut b.sim.client_vfx, slot)
 }
 
 /// Flushes pending quarantined/unloaded particle-filter clears (host handler is thread-safe).
@@ -1373,4 +1380,98 @@ test "client_vfx_bridge slot cleanup bitmask and sync op predicates" {
     rt_client_vfx_clear_slot(mut b, 8u32)
     assert b.client_vfx.active_name_tag_hidden[0u64] == 0u64
     assert (b.client_vfx.pending_clear_filters[0u64] & (1u64 << 8u64)) != 0u64
+}
+
+/// Raw-pointer dispatcher for client-only `OP_GPU_SET_BLOCKS_HIDDEN` (`SYNC_OP_SET_BLOCKS_HIDDEN = 437`).
+///
+/// Request: `dim: i32, count: u32, hidden: u8 (0|1), reserved: u8[3] (0), coords: i32[count * 3]` LE.
+/// Max payload is `16 + 16_384 * 12 = 196_624` bytes, inside the 1 MiB `CFG_HOST_SYNC_CALL` limit.
+/// Response: `ready_count: u32` (4 B LE).
+pub fn rt_dispatch_gpu_blocks_hidden_raw(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if mod_slot >= MAX_MOD_SLOTS || mod_slot >= CVFX_MAX_SLOTS { return abi_vtable.SVC_ERR_BAD_ARG }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let il: u64 = in_len.to_u64()
+    if il < marrow.BLOCKS_HIDDEN_REQ_HDR_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let hdr: [u8; 12] = [0u8; 12]
+    sys.SysC.msys_mem_copy(in_ptr, mut hdr)
+    let dim: i32 = wire.get_i32_le(hdr, 0u64)
+    let count: u64 = wire.get_u32_le(hdr, 4u64).to_u64()
+    let hidden_b: u8 = hdr[8u64]
+    if (hidden_b != 0u8 && hidden_b != 1u8)
+        || hdr[9u64] != 0u8 || hdr[10u64] != 0u8 || hdr[11u64] != 0u8
+        || count > marrow.BLOCKS_HIDDEN_MAX_PER_CALL
+    {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let body_len: u64 = count * 12u64
+    if il != marrow.BLOCKS_HIDDEN_REQ_HDR_BYTES + body_len {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let hidden: bool = hidden_b == 1u8
+    if count == 0u64 && hidden {
+        return svc_reply_u32(out_ptr, out_cap, 0u32)
+    }
+    let w: u64 = (mod_slot / 64u32).to_u64()
+    let bit: u64 = 1u64 << (mod_slot % 64u32).to_u64()
+    if b_sl[0u64].host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b_sl[0u64]) {
+            return svc_reply_u32(out_ptr, out_cap, 0u32)
+        }
+        let coords: Vec<i32> = Vec.with_capacity<i32>(count * 3u64)
+        if body_len > 0u64 {
+            let raw: Vec<u8> = Vec.filled<u8>(body_len, 0u8)
+            let rm: [u8] = raw.view_of_mut()
+            sys.SysC.msys_mem_copy(in_ptr + marrow.BLOCKS_HIDDEN_REQ_HDR_BYTES, mut rm)
+            let rv: [u8] = raw.view_of()
+            let i: u64 = 0u64
+            while i < count * 3u64 {
+                coords.push(wire.get_i32_le(rv, i * 4u64))
+                i += 1u64
+            }
+        }
+        let ready: u32 = marrow.sim_set_blocks_hidden_locked(mut b_sl[0u64].sim.client_vfx, mod_slot, dim, coords.view_of(), hidden)
+        if hidden && count > 0u64 {
+            b_sl[0u64].client_vfx.active_blocks_hidden[w] = b_sl[0u64].client_vfx.active_blocks_hidden[w] | bit
+        }
+        return svc_reply_u32(out_ptr, out_cap, ready)
+    }
+    if !rt_host_sync_mut_allowed(b_sl[0u64]) {
+        return svc_reply_u32(out_ptr, out_cap, 0u32)
+    }
+    let total_len: u64 = marrow.BLOCKS_HIDDEN_SYNC_HDR_BYTES + body_len
+    let req: Vec<u8> = Vec.filled<u8>(total_len, 0u8)
+    let rm: [u8] = req.view_of_mut()
+    wire.put_u32_le(mut rm, 0u64, mod_slot)
+    wire.put_i32_le(mut rm, 4u64, dim)
+    wire.put_u32_le(mut rm, 8u64, count.to_u32())
+    rm[12u64] = hidden_b
+    if body_len > 0u64 {
+        sys.SysC.msys_mem_copy(in_ptr + marrow.BLOCKS_HIDDEN_REQ_HDR_BYTES, mut rm[16u64..total_len])
+    }
+    let out: [u8; 4] = [0u8; 4]
+    let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_SET_BLOCKS_HIDDEN, req.view_of(), mut out)
+    if rc != 4i32 {
+        return svc_reply_u32(out_ptr, out_cap, 0u32)
+    }
+    if hidden && count > 0u64 {
+        b_sl[0u64].client_vfx.active_blocks_hidden[w] = b_sl[0u64].client_vfx.active_blocks_hidden[w] | bit
+    }
+    svc_reply_u32(out_ptr, out_cap, wire.get_u32_le(out, 0u64))
 }

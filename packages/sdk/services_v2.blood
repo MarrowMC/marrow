@@ -3964,6 +3964,27 @@ pub shareable service Gpu {
     /// Auto-cleared on disable, reload, quarantine, trap, unload, world swap, disconnect, and
     /// shutdown. Client-only (denied with `SVC_ERR_DENIED` on server hooks and dedicated servers).
     fn set_entity_hidden_overrides(entities: [ai.EntityId]) -> bool
+    /// Leaves placed blocks out of the drawn world on this client (`hidden == true`), or shows
+    /// them again (`hidden == false`), without changing the world.
+    ///
+    /// `coords` holds flat `(x, y, z)` triples, up to `BLOCKS_HIDDEN_MAX_PER_CALL = 16_384` per
+    /// call and `BLOCKS_HIDDEN_MAX_GLOBAL = 262_144` distinct `(dim, pos)` entries across all mod
+    /// slots. Lengths not divisible by 3 or above `16_384` triples are rejected with `0` without
+    /// mutating state. Empty `coords` with `hidden == false` clears everything the calling slot
+    /// hid in `dim`; empty `coords` with `hidden == true` is a no-op returning `0`. When multiple
+    /// slots hide the same block, it stays hidden until the last slot releases it.
+    ///
+    /// Hidden blocks are replaced with `state.getFluidState().createLegacyBlock()` when chunk
+    /// sections are copied for meshing (waterlogged blocks keep their water; dry blocks become
+    /// air), so neighboring blocks draw newly exposed faces and boundary neighbor sections are
+    /// marked dirty. Block entities at hidden positions are skipped. Collision, selection outline,
+    /// crack overlay, and lighting stay untouched.
+    ///
+    /// Returns how many of the listed triples are already in the requested drawn or hidden state
+    /// in the currently published chunk section mesh (poll with the same list for a flicker-free
+    /// handoff). Cleared on slot disable, reload, unload, quarantine, pack swap, world change,
+    /// disconnect, client close, and uninstall. Client-only (`0` / `SVC_ERR_DENIED` on server).
+    fn set_blocks_hidden(dim: i32, coords: [i32], hidden: bool) -> u32
     /// Replaces the calling mod slot's client-side force-invisible (`invisible == true`) or
     /// force-visible (`invisible == false`) entity render override set (max
     /// `ENTITY_INVISIBLE_MAX_PER_SLOT = 256` IDs per set; empty slice clears that set; null IDs

@@ -112,6 +112,16 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_BLOCK_SCENE_DRAW_POSED = 435;
     /** Set a retained {@code BlockState} scene's world-space baking home ({@code Gpu.block_scene_home}). */
     public static final int SYNC_OP_BLOCK_SCENE_HOME = 436;
+    /** Hide or show placed blocks on this client without changing the world ({@code Gpu.set_blocks_hidden}). */
+    public static final int SYNC_OP_SET_BLOCKS_HIDDEN = 437;
+    /** Fixed header byte size of a {@link #SYNC_OP_SET_BLOCKS_HIDDEN} request ({@code slot: u32, dim: i32, count: u32, hidden: u8, reserved: u8[3]}). */
+    public static final int BLOCKS_HIDDEN_SYNC_HEADER_BYTES = 16;
+    /** Maximum {@code (x, y, z)} triples per {@link #SYNC_OP_SET_BLOCKS_HIDDEN} call. */
+    public static final int BLOCKS_HIDDEN_MAX_PER_CALL = 16_384;
+    /** Maximum distinct hidden {@code (dim, pos)} entries across all mod slots. */
+    public static final int BLOCKS_HIDDEN_MAX_GLOBAL = 262_144;
+    /** Maximum valid mod slot count (exclusive) for {@link #SYNC_OP_SET_BLOCKS_HIDDEN}. */
+    public static final int BLOCKS_HIDDEN_MAX_MOD_SLOTS = 1024;
     /** Fixed byte size of a {@link #SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN} request ({@code entity: u64, slot: u32, hidden: u8, reserved: u8[3]}). */
     public static final int ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES = 16;
     /** Maximum hidden name-tag entries per mod slot in {@link #SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN}. */
@@ -169,7 +179,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_BLOCK_SCENE_HOME);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_BLOCKS_HIDDEN);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

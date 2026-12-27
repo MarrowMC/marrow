@@ -5849,6 +5849,25 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_ENTITY_HIDDEN_OVERRIDES, req[0u64..(entities.len() * 8u64)])
     }
+    fn set_blocks_hidden(dim: i32, coords: [i32], hidden: bool) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || (coords.len() % 3u64) != 0u64 { return 0u32 }
+        let count: u64 = coords.len() / 3u64
+        if count > BLOCKS_HIDDEN_MAX_PER_CALL { return 0u32 }
+        if count == 0u64 && hidden { return 0u32 }
+        let buf: Vec<u8> = Vec.filled<u8>(BLOCKS_HIDDEN_REQ_HDR_BYTES + count * 12u64, 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        wire.put_i32_le(mut bm, 0u64, dim)
+        wire.put_u32_le(mut bm, 4u64, count.to_u32())
+        bm[8u64] = if hidden { 1u8 } else { 0u8 }
+        let i: u64 = 0u64
+        while i < coords.len() {
+            wire.put_i32_le(mut bm, BLOCKS_HIDDEN_REQ_HDR_BYTES + i * 4u64, coords[i])
+            i += 1u64
+        }
+        let out: [u8; 4] = [0u8; 4]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_BLOCKS_HIDDEN, buf.view_of(), mut out)
+        if rc < 4i32 { 0u32 } else { wire.get_u32_le(out, 0u64) }
+    }
     fn set_entity_invisible_overrides(entities: [ai.EntityId], invisible: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || entities.len() > ENTITY_INVISIBLE_MAX_PER_SLOT { return false }
         let req: [u8; 2056] = [0u8; 2056]

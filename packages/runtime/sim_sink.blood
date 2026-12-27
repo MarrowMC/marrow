@@ -1461,7 +1461,6 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
 /// by `SyncOpRegistryTest`.
 @budget(max_heap_allocs: 0)
 priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
-    // 1..49: PlayerOpsCodec (20 mutating)
     if op == SYNC_OP_DAMAGE_PLAYER_ITEM
         || op == SYNC_OP_XP_ORB_SET
         || op == SYNC_OP_ENTITY_DATA_SET
@@ -1482,19 +1481,15 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_PLAYER_USE_BLOCK
         || op == SYNC_OP_PLAYER_SAVE
         || op == SYNC_OP_PLAYER_PLACE_FROM_SLOT
-        // 50..99: PublishedSlotTable (5 mutating)
         || op == SYNC_OP_CONTAINER_PUBLISH_SLOT
         || op == SYNC_OP_CONTAINER_UNPUBLISH
         || op == SYNC_OP_CONTAINER_DRAIN_DELTAS
         || op == SYNC_OP_CONTAINER_UNLOAD_OWNER
         || op == SYNC_OP_CONTAINER_UNLOAD_ALL
-        // 55..58: DetachedContainerCodec (3 mutating)
         || op == SYNC_OP_DETACHED_CONTAINER_OPEN
         || op == SYNC_OP_DETACHED_CONTAINER_POLL
         || op == SYNC_OP_DETACHED_CONTAINER_CLOSE
-    { return true }
-    // 100..199: HostCallCodec
-    if op == HC_PLACE_BLOCK_AS
+        || op == HC_PLACE_BLOCK_AS
         || op == HC_STORAGE_TRANSFER_EX
         || op == HC_REDSTONE_SET_SIDED
         || op == HC_MOD_ITEM_PORT_MARK
@@ -1516,7 +1511,10 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == HC_PLAYER_ENDER_CHEST_TRANSFER
         || op == HC_BLOCK_SPAWN_AFTER_BREAK
         || op == HC_ENTITY_TELEPORT
-        || op == HC_FLUID_PICKUP_BLOCK
+    {
+        return true
+    }
+    if op == HC_FLUID_PICKUP_BLOCK
         || op == HC_FLUID_PLACE_BLOCK
         || op == HC_SET_BLOCK_FLAG_OVERRIDE
         || op == HC_RANDOM_TICK_BLOCK
@@ -1540,9 +1538,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == HC_ENCHANTMENT_ALLOW_PAIR
         || op == HC_FURNACE_AWARD_EXPERIENCE
         || op == HC_ANGER_PIGLINS
-    { return true }
-    // 200..299: DebugScreenCodec
-    if op == SYNC_OP_DEBUG_OVERLAY_CONTROL
+        || op == SYNC_OP_DEBUG_OVERLAY_CONTROL
         || op == SYNC_OP_DEBUG_REGISTER_ENTRY
         || op == SYNC_OP_DEBUG_SET_FACT
         || op == SYNC_OP_DEBUG_CLEAR_ENTRY
@@ -1551,7 +1547,6 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_CLIPBOARD_SET
         || op == SYNC_OP_CHAT_INPUT_SET
         || op == SYNC_OP_DEBUG_HIDE_LINES
-        // 300..399: WearablesCodec (11 mutating)
         || op == SYNC_OP_ATTACHMENTS_SET
         || op == SYNC_OP_EQUIP_OVERRIDE
         || op == SYNC_OP_ATTACHMENTS_CLEAR
@@ -1569,7 +1564,10 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_PLAYER_START_USING_ITEM
         || op == SYNC_OP_ANVIL_SET_RESULT
         || op == SYNC_OP_ANVIL_ADJUST
-        || op == SYNC_OP_TRADE_SET_PRICE_DIFF
+    {
+        return true
+    }
+    if op == SYNC_OP_TRADE_SET_PRICE_DIFF
         || op == SYNC_OP_VILLAGER_ROLL_OFFERS
         || op == SYNC_OP_VILLAGER_SET_OFFERS
         || op == SYNC_OP_TICK_BLOCK_ENTITY
@@ -1593,9 +1591,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_TRIGGER_CRITERION
         || op == SYNC_OP_ATTRS_CLEAR_SLOT
         || op == SYNC_OP_DISPENSE_SET_RESULT
-    { return true }
-    // 400..499: ClientVfxCodec (poll_intercepted drains the host queue)
-    if op == SYNC_OP_SPAWN_CLIENT_PARTICLE
+        || op == SYNC_OP_SPAWN_CLIENT_PARTICLE
         || op == SYNC_OP_SET_PARTICLE_FILTER
         || op == SYNC_OP_POLL_INTERCEPTED_PARTICLES
         || op == SYNC_OP_PARTICLE_FILTER_CLEAR_SLOT
@@ -1621,10 +1617,11 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_BLOCK_SCENE_HOME
         || op == SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES
         || op == SYNC_OP_ENTITY_USE_ITEM_SHOW
-        || op == SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN
-    { return true }
-    // 600..699: ClientMediaCodec (capture_world_poll consumes completed captures)
-    op == SYNC_OP_CREATIVE_TAB_SET_STACKS
+    {
+        return true
+    }
+    if op == SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN
+        || op == SYNC_OP_CREATIVE_TAB_SET_STACKS
         || op == SYNC_OP_CLIENT_SOUND_VOICE
         || op == SYNC_OP_LOCAL_PLAYER_SET_VELOCITY
         || op == SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT
@@ -1644,7 +1641,6 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SOUND_WATCH
         || op == SYNC_OP_SET_MUSIC_DELAY
         || op == SYNC_OP_LECTERN_SET
-        // 700..799: WorldGenCodec (6 mutating)
         || op == SYNC_OP_WRITE_CHUNK_SECTION
         || op == SYNC_OP_SET_WORLD_SPAWN
         || op == SYNC_OP_STAGED_SET_LOOT_TABLE
@@ -1652,7 +1648,6 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_BIOME
         || op == SYNC_OP_SET_SIGN_TEXT
         || op == SYNC_OP_SET_STRUCTURE_SPACING
-        // 800..899: CommandResults (5 mutating; take consumes and clears mutate host table)
         || op == SYNC_OP_EXEC_CMD_RESERVE
         || op == SYNC_OP_EXEC_CMD_RELEASE
         || op == SYNC_OP_EXEC_CMD_TAKE
@@ -1662,11 +1657,15 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_CMD_SUGGEST_CLEAR_SLOT
         || op == SYNC_OP_CMD_SUGGEST_CLEAR_ALL
         || op == SYNC_OP_CMD_SUGGEST_CLEAR_SERVER
-        // 900..999: ServerPolicyCodec (4 mutating)
         || op == SYNC_OP_PLAYER_SET_MOVEMENT_CHECK
         || op == SYNC_OP_SET_MAP_SCAN
         || op == SYNC_OP_SET_ITEM_MERGE_RULE
         || op == SYNC_OP_RECIPE_FILTER
+        || op == SYNC_OP_SET_BLOCKS_HIDDEN
+    {
+        return true
+    }
+    false
 }
 
 /// Returns `true` when `b` has a bound sync-call target and is in `SIM_CMD_LIVE`.

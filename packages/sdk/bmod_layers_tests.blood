@@ -2049,6 +2049,17 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x0665u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            if in_bytes.len() < BLOCKS_HIDDEN_REQ_HDR_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let cnt: u32 = wire.get_u32_le(in_bytes, 4u64)
+            let hb: u8 = in_bytes[8u64]
+            if (hb != 0u8 && hb != 1u8) || in_bytes.len() != BLOCKS_HIDDEN_REQ_HDR_BYTES + cnt.to_u64() * 12u64 {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            wire.put_u32_le(mut out, 0u64, cnt)
+            mock_finish(lm, 4u64)
+        },
         0x08BCu32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -11568,5 +11579,45 @@ test "issue_1406_bmod_open_player_inventory_wire_and_gates" {
             assert !WorldWrite.open_player_inventory(10u32, 20u32, PLAYER_INV_FLAG_NONE)
         }
         assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1439_bmod_set_blocks_hidden_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_gpu: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let coords: [i32; 6] = [-16i32, 64i32, 15i32, 3i32, -60i32, 9i32]
+    let bad: [i32; 2] = [1i32, 2i32]
+    let empty: [i32; 0] = []
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx_gpu) } {
+            assert Gpu.set_blocks_hidden(-1i32, coords, true) == 2u32
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_SET_BLOCKS_HIDDEN)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 36u64
+            assert wire.get_i32_le(req.view_of(), 0u64) == -1i32
+            assert wire.get_u32_le(req.view_of(), 4u64) == 2u32
+            assert req[8u64] == 1u8
+            assert wire.get_i32_le(req.view_of(), 12u64) == -16i32
+            assert wire.get_i32_le(req.view_of(), 32u64) == 9i32
+
+            let b0: u64 = mock_call_count(s)
+            assert Gpu.set_blocks_hidden(-1i32, empty, false) == 0u32
+            assert mock_call_count(s) == b0 + 1u64
+            assert mock_last_req(s).len() == 12u64
+
+            let b1: u64 = mock_call_count(s)
+            assert Gpu.set_blocks_hidden(0i32, empty, true) == 0u32
+            assert Gpu.set_blocks_hidden(0i32, bad, true) == 0u32
+            let too_big: Vec<i32> = Vec.filled<i32>((BLOCKS_HIDDEN_MAX_PER_CALL + 1u64) * 3u64, 0i32)
+            assert Gpu.set_blocks_hidden(0i32, too_big.view_of(), true) == 0u32
+            assert mock_call_count(s) == b1
+        }
+        let b2: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } {
+            assert Gpu.set_blocks_hidden(0i32, coords, true) == 0u32
+        }
+        assert mock_call_count(s) == b2
     }
 }

@@ -416,3 +416,71 @@ test "issue_1070_entity_age_ticks_and_lifetime_constants_sim_host" {
         assert WorldRead.entity_age_ticks(item) is .None
     }
 }
+
+test "issue_1439_sim_set_blocks_hidden_parity" {
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let c2: [i32; 6] = [0i32, 64i32, 0i32, 1i32, 64i32, 0i32]
+    let c1: [i32; 3] = [0i32, 64i32, 0i32]
+    let bad: [i32; 4] = [1i32, 2i32, 3i32, 4i32]
+    let empty: [i32; 0] = []
+
+    provide { SimHost(s) } {
+        // Bad length rejected without mutating state; empty + true is a no-op.
+        assert Gpu.set_blocks_hidden(0i32, bad, true) == 0u32
+        assert Gpu.set_blocks_hidden(0i32, empty, true) == 0u32
+        assert !sim_is_block_hidden(s, 0i32, 1i32, 2i32, 3i32)
+
+        // Immediate mode: hide 2 blocks on slot 0.
+        assert Gpu.set_blocks_hidden(0i32, c2, true) == 2u32
+        assert sim_is_block_hidden(s, 0i32, 0i32, 64i32, 0i32)
+        assert sim_is_block_hidden_by_slot(s, 0u32, 0i32, 0i32, 64i32, 0i32)
+        assert !sim_is_block_hidden_by_slot(s, 1u32, 0i32, 0i32, 64i32, 0i32)
+    }
+
+    // Slot 1 also hides (0, 64, 0); releasing slot 0 keeps it hidden until slot 1 releases it.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert Gpu.set_blocks_hidden(0i32, c1, true) == 1u32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(s) } {
+        // (0,64,0) is still hidden by slot 1 -> only (1,64,0) is ready as visible.
+        assert Gpu.set_blocks_hidden(0i32, c2, false) == 1u32
+        assert sim_is_block_hidden(s, 0i32, 0i32, 64i32, 0i32)
+        assert !sim_is_block_hidden(s, 0i32, 1i32, 64i32, 0i32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        // Empty + false clears slot 1 in dim 0 only.
+        assert Gpu.set_blocks_hidden(-1i32, c1, true) == 1u32
+        assert Gpu.set_blocks_hidden(0i32, empty, false) == 0u32
+        assert !sim_is_block_hidden(s, 0i32, 0i32, 64i32, 0i32)
+        assert sim_is_block_hidden(s, -1i32, 0i32, 64i32, 0i32)
+    }
+
+    // Deferred readiness mode models async section mesh publishing.
+    sim_set_blocks_hidden_defer_ready(s, true)
+    provide { SimHost(s) } {
+        assert Gpu.set_blocks_hidden(0i32, c2, true) == 0u32
+        assert Gpu.set_blocks_hidden(0i32, c2, true) == 0u32
+    }
+    sim_publish_hidden_blocks(s)
+    provide { SimHost(s) } {
+        assert Gpu.set_blocks_hidden(0i32, c2, true) == 2u32
+        assert Gpu.set_blocks_hidden(0i32, c2, false) == 0u32
+    }
+    sim_publish_hidden_blocks(s)
+    provide { SimHost(s) } {
+        assert Gpu.set_blocks_hidden(0i32, c2, false) == 2u32
+    }
+
+    // Dedicated server (no SVC_BIT_GPU) returns 0 without mutating.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+    })
+    provide { SimHost(s) } {
+        assert Gpu.set_blocks_hidden(0i32, c1, true) == 0u32
+        assert !sim_is_block_hidden(s, 0i32, 0i32, 64i32, 0i32)
+    }
+}

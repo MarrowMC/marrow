@@ -10084,13 +10084,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 289,
-            "expected 289 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 292,
+            "expected 292 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 290,
-            "expected 290 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 293,
+            "expected 293 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 291, "expected 291 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 294, "expected 294 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, false, false, false), "base client targets MapItem");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM, true).size() == 2, "MapItem has 2 common hooks");
@@ -13312,8 +13312,34 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 SectionCompiler.compile redirects tesselateBlock -> onTesselateBlock: " + scInv);
                         check(scInv.contains(Mc264Hooks.FLUIDS_CLIENT + ".onTesselateFluid"),
                             "patched 26.4.1 SectionCompiler.compile redirects FluidRenderer.tesselate -> onTesselateFluid: " + scInv);
+                        check(scInv.contains(Mc264Hooks.HIDDEN_BLOCKS + ".onSectionCompileHead"),
+                            "patched 26.4.1 SectionCompiler.compile calls onSectionCompileHead: " + scInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 SectionCompiler");
+                    } else if (Mc264Hooks.CLS_SECTION_COPY.equals(internal)) {
+                        var scInv = methodInvokes(patched, "<init>", "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V");
+                        check(scInv.contains(Mc264Hooks.HIDDEN_BLOCKS + ".copySectionStates"),
+                            "patched 26.4.1 SectionCopy.<init> redirects PalettedContainer.copy -> copySectionStates: " + scInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 SectionCopy");
+                    } else if (Mc264Hooks.CLS_RENDER_SECTION.equals(internal)) {
+                        check(methodInvokes(patched, "createCompileTask",
+                                "(Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection$SectionTask;")
+                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onCreateCompileTask"),
+                            "patched 26.4.1 RenderSection.createCompileTask calls onCreateCompileTask");
+                        check(methodInvokes(patched, "setSectionMesh",
+                                "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;")
+                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onSectionMeshInstalled"),
+                            "patched 26.4.1 RenderSection.setSectionMesh calls onSectionMeshInstalled");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 RenderSection");
+                    } else if (Mc264Hooks.CLS_COMPILED_SECTION_MESH.equals(internal)) {
+                        check(methodInvokes(patched, "<init>",
+                                "(Lnet/minecraft/client/renderer/chunk/TranslucencyPointOfView;Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;J)V")
+                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onCompiledSectionMeshInit"),
+                            "patched 26.4.1 CompiledSectionMesh.<init> calls onCompiledSectionMeshInit");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 CompiledSectionMesh");
                     } else if (Mc264Hooks.CLS_LOCAL_PLAYER.equals(internal)) {
                         check(methodInvokes(patched, "itemUseSpeedMultiplier", "()F")
                                 .contains(Mc264Hooks.ENTITY_TRAITS_CLIENT + ".filterItemUseSpeedMultiplier"),
@@ -14119,6 +14145,10 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 BlockEntityRenderDispatcher.submit redirects BlockEntityRenderer.submit: " + subInv);
                         check(subInv.contains("net/minecraft/CrashReport.forThrowable"),
                             "patched 26.4.1 BlockEntityRenderDispatcher.submit preserves CrashReport handler");
+                        check(methodInvokes(patched, "tryExtractRenderState",
+                                "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;Z)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;")
+                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".shouldSkipBlockEntity"),
+                            "patched 26.4.1 BlockEntityRenderDispatcher.tryExtractRenderState calls shouldSkipBlockEntity");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 BlockEntityRenderDispatcher");
                     } else if (Mc264Hooks.CLS_SLOT_WIDGET.equals(internal)) {

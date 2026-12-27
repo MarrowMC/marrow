@@ -67,6 +67,7 @@ public final class Mc264Hooks {
     public static final String WORLD_IDENTITY_CLIENT = "com/marrow/mc264/Mc264WorldIdentityClient";
     public static final String BLOCK_APPEARANCE = "com/marrow/mc264/Mc264BlockAppearance";
     public static final String MIMIC_MODELS = "com/marrow/mc264/Mc264MimicModels";
+    public static final String HIDDEN_BLOCKS = "com/marrow/mc264/Mc264HiddenBlocks";
     public static final String ENTITY_ITEM_RENDERER = "com/marrow/mc264/Mc264EntityItemRenderer";
     public static final String PATTERNED_RENDERER = "com/marrow/mc264/Mc264PatternedRenderer";
     public static final String COMPONENT_NBT_PROPERTY = "com/marrow/mc264/Mc264ComponentNbtProperty";
@@ -209,6 +210,9 @@ public final class Mc264Hooks {
     public static final String CLS_SPRITE_CONTENTS = "net/minecraft/client/renderer/texture/SpriteContents";
     public static final String CLS_MODEL_MANAGER = "net/minecraft/client/resources/model/ModelManager";
     public static final String CLS_SECTION_COMPILER = "net/minecraft/client/renderer/chunk/SectionCompiler";
+    public static final String CLS_SECTION_COPY = "net/minecraft/client/renderer/chunk/SectionCopy";
+    public static final String CLS_RENDER_SECTION = "net/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection";
+    public static final String CLS_COMPILED_SECTION_MESH = "net/minecraft/client/renderer/chunk/CompiledSectionMesh";
     public static final String CLS_MODEL_BLOCK_RENDERER = "net/minecraft/client/renderer/block/ModelBlockRenderer";
     public static final String CLS_SECTION_BUFFER_BUILDER = "com/mojang/blaze3d/vertex/SectionBufferBuilder";
     public static final String CLS_ITEM_MODELS = "net/minecraft/client/renderer/item/ItemModels";
@@ -4094,6 +4098,12 @@ public final class Mc264Hooks {
                 Arg.aload(1))
         )),
         Map.entry(CLS_BLOCK_ENTITY_RENDER_DISPATCHER, List.of(
+            Hook.headVeto(
+                "tryExtractRenderState",
+                "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;Z)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;",
+                HIDDEN_BLOCKS, "shouldSkipBlockEntity",
+                "(Lnet/minecraft/world/level/block/entity/BlockEntity;)Z",
+                Arg.aload(1)),
             Hook.redirectInvoke(
                 "submit",
                 "(Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V",
@@ -4148,7 +4158,47 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/resources/model/ModelManager;)V",
                 Arg.THIS)
         )),
+        Map.entry(CLS_SECTION_COPY, List.of(
+            Hook.redirectInvoke(
+                "<init>",
+                "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/chunk/PalettedContainer",
+                    "copy",
+                    "()Lnet/minecraft/world/level/chunk/PalettedContainer;"),
+                HIDDEN_BLOCKS, "copySectionStates",
+                "(Lnet/minecraft/world/level/chunk/PalettedContainer;Lnet/minecraft/world/level/chunk/LevelChunk;I)Lnet/minecraft/world/level/chunk/PalettedContainer;",
+                Arg.aload(1), Arg.iload(2))
+        )),
+        Map.entry(CLS_RENDER_SECTION, List.of(
+            Hook.head(
+                "createCompileTask",
+                "(Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection$SectionTask;",
+                HIDDEN_BLOCKS, "onCreateCompileTask",
+                "(Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;)V",
+                Arg.THIS, Arg.aload(1)),
+            Hook.tail(
+                "setSectionMesh",
+                "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;",
+                HIDDEN_BLOCKS, "onSectionMeshInstalled",
+                "(Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;Lnet/minecraft/client/renderer/chunk/SectionMesh;)V",
+                Arg.THIS, Arg.aload(1))
+        )),
+        Map.entry(CLS_COMPILED_SECTION_MESH, List.of(
+            Hook.tail(
+                "<init>",
+                "(Lnet/minecraft/client/renderer/chunk/TranslucencyPointOfView;Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;J)V",
+                HIDDEN_BLOCKS, "onCompiledSectionMeshInit",
+                "(Lnet/minecraft/client/renderer/chunk/CompiledSectionMesh;)V",
+                Arg.THIS)
+        )),
         Map.entry(CLS_SECTION_COMPILER, List.of(
+            Hook.head(
+                "compile",
+                "(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;",
+                HIDDEN_BLOCKS, "onSectionCompileHead",
+                "(Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;)V",
+                Arg.aload(2)),
             Hook.redirectInvoke(
                 "compile",
                 "(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;",

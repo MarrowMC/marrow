@@ -119,6 +119,7 @@ public final class DedicatedServerTest {
         "Mc264LodRenderer",
         "Mc264PackLoadHost",
         "Mc264PackSyncClient",
+        "Mc264HiddenBlocks",
         "Mc264MimicModels",
         "Mc264LayeredItemModel",
         "Mc264ArmorLayers",
