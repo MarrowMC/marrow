@@ -419,6 +419,9 @@ pub fn sim_entity_effect_ex_locked(
     } else {
         false
     }
+    let ei_changed: bool = sim_apply_ei_effect_locked(
+        mut st, eid, effect_hash, duration_ticks, amplifier, flags, replace_shorter,
+    )
     let i: u64 = 0u64
     while i < st.entity_combat.entity_effects_ex.len() {
         let cur: SimEntityEffectEx = st.entity_combat.entity_effects_ex[i]
@@ -440,10 +443,155 @@ pub fn sim_entity_effect_ex_locked(
         i += 1u64
     }
     if duration_ticks <= 0i32 {
-        return active_changed
+        return active_changed || ei_changed
     }
     st.entity_combat.entity_effects_ex.push(SimEntityEffectEx { entity_id: eid, effect_hash, duration_ticks, amplifier, flags })
     true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_effect_apply_vis_flags(flags: u8) -> u32 {
+    let out: u32 = 0u32
+    if (flags & EFFECT_APPLY_AMBIENT) != 0u8 {
+        out = out | ENTITY_EFFECT_FLAG_AMBIENT
+    }
+    if (flags & EFFECT_APPLY_SHOW_PARTICLES) != 0u8 {
+        out = out | ENTITY_EFFECT_FLAG_VISIBLE
+    }
+    if (flags & EFFECT_APPLY_SHOW_ICON) != 0u8 {
+        out = out | ENTITY_EFFECT_FLAG_SHOW_ICON
+    }
+    out
+}
+
+// Mirrors `WorldWrite.entity_effect_ex` into `st.ei.effects_ex` and `st.ei.effects` so
+// `WorldRead.entity_effects_ex` and `WorldRead.entity_effects` immediately reflect applied,
+// updated, and removed (`duration_ticks <= 0`) effects, matching `Mc264EntityCombat.applyEffectSync`.
+priv fn sim_apply_ei_effect_locked(
+    mut st: SimState,
+    eid: u64,
+    effect_hash: u64,
+    duration_ticks: i32,
+    amplifier: u8,
+    flags: u8,
+    replace_shorter: bool,
+) -> bool {
+    let amp: i32 = amplifier.to_i32()
+    let vis: u32 = sim_effect_apply_vis_flags(flags)
+    let max_e: u64 = ENTITY_MAX_EFFECTS.to_u64()
+
+    // 1. Update st.ei.effects_ex (seeding from st.ei.effects only when no explicit effects_ex entry exists).
+    let ex_list: Vec<EntityEffectEx> = Vec.new<EntityEffectEx>()
+    let had_ex: bool = false
+    if st.ei.effects_ex.get_view(eid) is .Some(cur_ex) {
+        had_ex = true
+        let ci: u64 = 0u64
+        while ci < cur_ex.len() {
+            ex_list.push(cur_ex[ci])
+            ci += 1u64
+        }
+    } else if st.ei.effects.get_view(eid) is .Some(cur_base) {
+        let ci: u64 = 0u64
+        while ci < cur_base.len() {
+            let e: EntityEffect = cur_base[ci]
+            let cat: u8 = entity_effect_category_from_flags(e.flags) ?? EFFECT_CAT_NEUTRAL
+            ex_list.push(entity_effect_ex_new(
+                e.effect_hash, e.amplifier, e.duration_ticks, cat, e.flags,
+                ENTITY_EFFECT_ELAPSED_UNKNOWN, ENTITY_EFFECT_ELAPSED_UNKNOWN,
+            ))
+            ci += 1u64
+        }
+    }
+    let ex_changed: bool = false
+    let ex_found: bool = false
+    let i: u64 = 0u64
+    while i < ex_list.len() {
+        let cur: EntityEffectEx = ex_list[i]
+        if cur.effect_hash == effect_hash {
+            ex_found = true
+            if duration_ticks <= 0i32 {
+                let j: u64 = i
+                let last: u64 = ex_list.len() - 1u64
+                while j < last {
+                    ex_list[j] = ex_list[j + 1u64]
+                    j += 1u64
+                }
+                let _: Option<EntityEffectEx> = try { .Some(ex_list.pop()?) } catch { std.NotFound { .. } => .None }
+                ex_changed = true
+            } else {
+                let cur_inf: bool = cur.duration_ticks == ENTITY_EFFECT_INFINITE_DURATION
+                let cur_longer: bool = cur_inf || cur.duration_ticks > duration_ticks
+                if replace_shorter && cur_longer {
+                    ex_list[i] = entity_effect_ex_new(effect_hash, amp, duration_ticks, cur.category, vis, 0u64, 0u64)
+                    ex_changed = true
+                } else if amp > cur.amplifier || (amp == cur.amplifier && !cur_inf && duration_ticks >= cur.duration_ticks) {
+                    ex_list[i] = entity_effect_ex_new(
+                        effect_hash, amp, duration_ticks, cur.category, vis, cur.applied_elapsed_ms, 0u64,
+                    )
+                    ex_changed = true
+                }
+            }
+            break
+        }
+        i += 1u64
+    }
+    if !ex_found && duration_ticks > 0i32 && ex_list.len() < max_e {
+        ex_list.push(entity_effect_ex_new(effect_hash, amp, duration_ticks, EFFECT_CAT_NEUTRAL, vis, 0u64, 0u64))
+        ex_changed = true
+    }
+    if ex_changed || (had_ex && ex_found && duration_ticks <= 0i32) {
+        st.ei.effects_ex.insert(eid, move ex_list)
+    }
+
+    // 2. Keep st.ei.effects (WorldRead.entity_effects) consistent.
+    let base_list: Vec<EntityEffect> = Vec.new<EntityEffect>()
+    if st.ei.effects.get_view(eid) is .Some(cur_b) {
+        let ci: u64 = 0u64
+        while ci < cur_b.len() {
+            base_list.push(cur_b[ci])
+            ci += 1u64
+        }
+    }
+    let base_changed: bool = false
+    let base_found: bool = false
+    i = 0u64
+    while i < base_list.len() {
+        let cur: EntityEffect = base_list[i]
+        if cur.effect_hash == effect_hash {
+            base_found = true
+            if duration_ticks <= 0i32 {
+                let j: u64 = i
+                let last: u64 = base_list.len() - 1u64
+                while j < last {
+                    base_list[j] = base_list[j + 1u64]
+                    j += 1u64
+                }
+                let _: Option<EntityEffect> = try { .Some(base_list.pop()?) } catch { std.NotFound { .. } => .None }
+                base_changed = true
+            } else {
+                let cur_inf: bool = cur.duration_ticks == ENTITY_EFFECT_INFINITE_DURATION
+                let cur_longer: bool = cur_inf || cur.duration_ticks > duration_ticks
+                if (replace_shorter && cur_longer) || amp > cur.amplifier
+                    || (amp == cur.amplifier && !cur_inf && duration_ticks >= cur.duration_ticks)
+                {
+                    let cat_bit: u32 = cur.flags & ENTITY_EFFECT_FLAG_CATEGORY_MASK
+                    let eff_cat: u32 = if cat_bit != 0u32 { cat_bit } else { ENTITY_EFFECT_FLAG_NEUTRAL }
+                    base_list[i] = EntityEffect { effect_hash, amplifier: amp, duration_ticks, flags: vis | eff_cat }
+                    base_changed = true
+                }
+            }
+            break
+        }
+        i += 1u64
+    }
+    if !base_found && duration_ticks > 0i32 && base_list.len() < max_e {
+        base_list.push(EntityEffect { effect_hash, amplifier: amp, duration_ticks, flags: vis | ENTITY_EFFECT_FLAG_NEUTRAL })
+        base_changed = true
+    }
+    if base_changed {
+        st.ei.effects.insert(eid, move base_list)
+    }
+    ex_changed || base_changed
 }
 
 /// Locked `SimHost` handler for `WorldWrite.set_container_loot_table`.

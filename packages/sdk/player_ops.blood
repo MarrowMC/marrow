@@ -1666,6 +1666,8 @@ pub fn sim_player_clear_effects_locked(mut st: SimState, player_id: u32) -> bool
             j += 1u64
         }
         st.entity_combat.entity_effects_ex = move kept_ex
+        let _ = st.ei.effects.remove(backing_bits)
+        let _ = st.ei.effects_ex.remove(backing_bits)
     }
     true
 }

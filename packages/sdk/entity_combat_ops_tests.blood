@@ -933,3 +933,103 @@ test "issue_1381_sim_loot_entities_and_fishing_owner" {
     raw[0u64] = 2u8
     assert decode_loot_entities(raw) is .None
 }
+
+test "issue_1449_sim_host_entity_effects_ex_reads_back_entity_effect_ex" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let e: ai.EntityId = sim_add_entity(s, "minecraft:zombie", 0i32, pos, 0.3f32, 1.95f32, 20.0f32)
+    let other: ai.EntityId = sim_add_entity(s, "minecraft:skeleton", 0i32, pos, 0.3f32, 1.99f32, 20.0f32)
+    let p1: ai.EntityId = sim_add_player(s, 1u32, 0i32, pos)
+
+    let poison: u64 = std.hash.xxh64("minecraft:poison", 0u64)
+    let speed: u64 = std.hash.xxh64("minecraft:speed", 0u64)
+    let regen: u64 = std.hash.xxh64("minecraft:regeneration", 0u64)
+    let out: [EntityEffectEx; 8] = [entity_effect_ex_empty(); 8]
+    let out_base: [EntityEffect; 8] = [entity_effect_empty(); 8]
+    let out1: [EntityEffectEx; 1] = [entity_effect_ex_empty(); 1]
+    let out70: [EntityEffectEx; 70] = [entity_effect_ex_empty(); 70]
+
+    provide { SimHost(s) } {
+        // 1. Exact #1449 repro: apply poison (600 ticks, amp 0, flags 0) and read back via entity_effects_ex.
+        assert WorldWrite.entity_effect_ex(e.bits, poison, 600i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(e, mut out) == 1u32
+        assert out[0u64].effect_hash == poison
+        assert out[0u64].duration_ticks == 600i32
+        assert out[0u64].amplifier == 0i32
+        assert out[0u64].category == EFFECT_CAT_NEUTRAL
+        assert (out[0u64].flags & (ENTITY_EFFECT_FLAG_AMBIENT | ENTITY_EFFECT_FLAG_VISIBLE | ENTITY_EFFECT_FLAG_SHOW_ICON)) == 0u32
+        assert WorldRead.entity_effects(e, mut out_base) == 1u32
+        assert out_base[0u64].effect_hash == poison && out_base[0u64].duration_ticks == 600i32
+        assert WorldRead.entity_effects_ex(other, mut out) == 0u32
+
+        // 2. Update rules + independent visibility flags (ambient/visible/show_icon).
+        assert WorldWrite.entity_effect_ex(e.bits, poison, 200i32, 0u8, EFFECT_APPLY_AMBIENT)
+        assert WorldRead.entity_effects_ex(e, mut out) == 1u32
+        assert out[0u64].duration_ticks == 600i32
+        assert WorldWrite.entity_effect_ex(e.bits, poison, 200i32, 0u8, EFFECT_APPLY_REPLACE_SHORTER | EFFECT_APPLY_AMBIENT | EFFECT_APPLY_SHOW_ICON)
+        assert WorldRead.entity_effects_ex(e, mut out) == 1u32
+        assert out[0u64].duration_ticks == 200i32
+        assert (out[0u64].flags & ENTITY_EFFECT_FLAG_AMBIENT) != 0u32
+        assert (out[0u64].flags & ENTITY_EFFECT_FLAG_SHOW_ICON) != 0u32
+        assert (out[0u64].flags & ENTITY_EFFECT_FLAG_VISIBLE) == 0u32
+        assert WorldWrite.entity_effect_ex(e.bits, poison, 120i32, 2u8, EFFECT_APPLY_SHOW_PARTICLES)
+        assert WorldRead.entity_effects_ex(e, mut out) == 1u32
+        assert out[0u64].amplifier == 2i32 && out[0u64].duration_ticks == 120i32
+        assert (out[0u64].flags & ENTITY_EFFECT_FLAG_VISIBLE) != 0u32
+
+        // 3. Multiple effects + caller buffer cap.
+        assert WorldWrite.entity_effect_ex(e.bits, speed, 400i32, 1u8, EFFECT_APPLY_SHOW_ICON)
+        assert WorldWrite.entity_effect_ex(e.bits, regen, 300i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(e, mut out) == 3u32
+        assert WorldRead.entity_effects_ex(e, mut out1) == 1u32
+        assert out1[0u64].effect_hash == poison
+
+        // 4. Remove with duration == 0 (and duration < 0 matching live Mc264EntityCombat.applyEffectSync).
+        assert WorldWrite.entity_effect_ex(e.bits, poison, 0i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(e, mut out) == 2u32
+        assert out[0u64].effect_hash == speed && out[1u64].effect_hash == regen
+        assert WorldWrite.entity_effect_ex(e.bits, speed, -1i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(e, mut out) == 1u32
+        assert out[0u64].effect_hash == regen
+        assert !WorldWrite.entity_effect_ex(e.bits, poison, 0i32, 0u8, 0u8)
+
+        // 5. player_clear_effects also clears entity_effects_ex for the player's backing entity.
+        assert WorldWrite.entity_effect_ex(player_entity(1u32).bits, speed, 200i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(p1, mut out) == 1u32
+        assert WorldWrite.player_clear_effects(1u32)
+        assert WorldRead.entity_effects_ex(p1, mut out) == 0u32
+
+        // 6. ENTITY_MAX_EFFECTS (64) cap.
+        let k: u64 = 1u64
+        while k <= 70u64 {
+            assert WorldWrite.entity_effect_ex(other.bits, 0x1000u64 + k, 100i32, 0u8, 0u8)
+            k += 1u64
+        }
+        assert WorldRead.entity_effects_ex(other, mut out70) == ENTITY_MAX_EFFECTS
+    }
+
+    // 7. Recorded st.entity_combat.entity_effects_ex stays populated for existing callers,
+    //    and pre-existing sim_set_entity_effects_ex category is preserved on update / removed on 0.
+    let kept_e: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        let c: u64 = 0u64
+        let i: u64 = 0u64
+        while i < st.entity_combat.entity_effects_ex.len() {
+            if st.entity_combat.entity_effects_ex[i].entity_id == e.bits { c += 1u64 }
+            i += 1u64
+        }
+        c
+    })
+    assert kept_e == 1u64
+
+    sim_set_entity_effects_ex(s, e, [
+        entity_effect_ex_new(poison, 0i32, 100i32, EFFECT_CAT_HARMFUL, 0u32, 50u64, 50u64),
+    ])
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_effect_ex(e.bits, poison, 250i32, 0u8, EFFECT_APPLY_SHOW_ICON)
+        assert WorldRead.entity_effects_ex(e, mut out) == 1u32
+        assert out[0u64].category == EFFECT_CAT_HARMFUL && out[0u64].duration_ticks == 250i32
+        assert WorldWrite.entity_effect_ex(e.bits, poison, 0i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(e, mut out) == 0u32
+    }
+}
