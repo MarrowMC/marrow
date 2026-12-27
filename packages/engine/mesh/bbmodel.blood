@@ -584,7 +584,7 @@ pub fn parse_bbmodel(src: str) -> BbModel fails { MeshError } {
         let bone: u8 = bb_find_elem_bone(links, e.uuid)
         if e.is_locator {
             locators.push(BbLocator {
-                name: e.name,
+                name: e.name.clone(),
                 bone: bone,
                 pos: [e.from[0u64] * s, e.from[1u64] * s, e.from[2u64] * s],
             })

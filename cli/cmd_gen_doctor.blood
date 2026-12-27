@@ -714,16 +714,16 @@ pub fn check_blood_version_support(ver_line: str) -> (str, str) {
     match parse_blood_semver(ver_line) {
         .Some((major, minor, patch)) => {
             if major == 0u32 && minor == 0u32 {
-                if patch >= 23u32 {
+                if patch >= 24u32 {
                     ("ok", "")
                 } else {
-                    ("fail", "upgrade Blood to >= 0.0.23 (run 'blood update')")
+                    ("fail", "upgrade Blood to >= 0.0.24 (run 'blood update')")
                 }
             } else {
-                ("warn", "untested Blood minor/major release (tested with 0.0.23+)")
+                ("warn", "untested Blood minor/major release (tested with 0.0.24+)")
             }
         },
-        .None => ("warn", "untested Blood minor/major release (tested with 0.0.23+)"),
+        .None => ("warn", "untested Blood minor/major release (tested with 0.0.24+)"),
     }
 }
 
@@ -2105,23 +2105,32 @@ test "cmd_doctor_blood_version_support" {
 
     let (s18, f18): (str, str) = check_blood_version_support("blood 0.0.18")
     assert s18 == "fail"
-    assert f18 == "upgrade Blood to >= 0.0.23 (run 'blood update')"
-
-    let (s22, f22): (str, str) = check_blood_version_support("blood 0.0.22 (#bf91a928)")
-    assert s22 == "fail"
-    assert f22 == "upgrade Blood to >= 0.0.23 (run 'blood update')"
+    assert f18 == "upgrade Blood to >= 0.0.24 (run 'blood update')"
 
     let (s23, f23): (str, str) = check_blood_version_support("blood 0.0.23 (#5451f8f8, store vintage #ce5d0f30)")
-    assert s23 == "ok"
-    assert f23 == ""
+    assert s23 == "fail"
+    assert f23 == "upgrade Blood to >= 0.0.24 (run 'blood update')"
+
+    let (s24, f24): (str, str) = check_blood_version_support("blood 0.0.24 (#2f887fb2, store vintage #e480e909)")
+    assert s24 == "ok"
+    assert f24 == ""
+
+    // Stage-1 linux-x86_64 and macos-arm64 0.0.24 archives omit (#hash) in --version.
+    let (s24_nh, f24_nh): (str, str) = check_blood_version_support("blood 0.0.24 (store vintage #e480e909)")
+    assert s24_nh == "ok"
+    assert f24_nh == ""
+
+    let (s24_bare, f24_bare): (str, str) = check_blood_version_support("blood 0.0.24")
+    assert s24_bare == "ok"
+    assert f24_bare == ""
 
     let (s010, f010): (str, str) = check_blood_version_support("blood 0.1.0")
     assert s010 == "warn"
-    assert f010 == "untested Blood minor/major release (tested with 0.0.23+)"
+    assert f010 == "untested Blood minor/major release (tested with 0.0.24+)"
 
     let (sbad, fbad): (str, str) = check_blood_version_support("garbage")
     assert sbad == "warn"
-    assert fbad == "untested Blood minor/major release (tested with 0.0.23+)"
+    assert fbad == "untested Blood minor/major release (tested with 0.0.24+)"
 }
 
 priv layer DoctorJavaTestEnv(jdk25_home: str, java_home: str): std.sys.Env {

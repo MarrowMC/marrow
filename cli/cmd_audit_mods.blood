@@ -803,7 +803,7 @@ priv fn am_zip_err_tag(err: zip.ZipError) -> str {
 priv fn am_io_err_tag(kind: std.sys.IoKind) -> str {
     match kind {
         .NotFound => "not_found",
-        .Denied => "denied",
+        .Denied | .NotPermitted => "denied",
         .IsDir => "is_dir",
         .NotDir => "not_dir",
         .Invalid => "too_large_or_invalid",
