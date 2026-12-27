@@ -2657,6 +2657,106 @@ test "issue_123_sim_host_merchant_offers_and_select_trade" {
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn v2_mso_codec_zero_alloc(offer: Option<u32>) -> Option<u32> {
+    let buf: [u8; 5] = [0u8; 5]
+    let n: u64 = encode_menu_selected_offer_resp(offer, mut buf)
+    if n == 0u64 { return .None }
+    decode_menu_selected_offer_resp(buf[0u64..n])
+}
+
+test "issue_1241_menu_selected_offer_codec_and_sim_host" {
+    assert MENU_SELECTED_OFFER_REQ_WIRE_BYTES == 0u64
+    assert MENU_SELECTED_OFFER_RESP_WIRE_BYTES == 5u64
+    assert v2_mso_codec_zero_alloc(.None) is .None
+    assert v2_mso_codec_zero_alloc(.Some(0u32)) == .Some(0u32)
+    assert v2_mso_codec_zero_alloc(.Some(7u32)) == .Some(7u32)
+    assert v2_mso_codec_zero_alloc(.Some(0x7FFF_FFFFu32)) == .Some(0x7FFF_FFFFu32)
+    assert v2_mso_codec_zero_alloc(.Some(0x8000_0000u32)) is .None
+
+    let empty_buf: [u8; 0] = []
+    let short_buf: [u8; 4] = [1u8; 4]
+    let long_buf: [u8; 6] = [1u8; 6]
+    assert encode_menu_selected_offer_resp(.None, mut empty_buf) == 0u64
+    assert encode_menu_selected_offer_resp(.Some(1u32), mut short_buf) == 0u64
+    assert decode_menu_selected_offer_resp([0u8]) is .None
+    assert decode_menu_selected_offer_resp(short_buf) is .None
+    assert decode_menu_selected_offer_resp(long_buf) is .None
+    let raw: [u8; 5] = [2u8, 0u8, 0u8, 0u8, 0u8]
+    assert decode_menu_selected_offer_resp(raw) is .None
+    raw[0u64] = 1u8
+    wire.put_u32_le(mut raw, 1u64, 0x8000_0000u32)
+    assert decode_menu_selected_offer_resp(raw) is .None
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let no_slots: [StackHandle; 0] = []
+    let no_data: [i32; 0] = []
+    let merch_hash: u64 = std.hash.xxh64("minecraft:merchant", 0u64)
+
+    // Closed menu -> .None; setting while closed is ignored.
+    sim_set_menu_selected_offer(s, .Some(0u32))
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
+
+    // Open merchant menu with 3 offers: initially unselected (.None).
+    sim_set_menu(s, merch_hash, 12i32, 1i32, 0u32, no_slots, stack_handle_empty(), no_data)
+    let o: MenuOffer = menu_offer_empty()
+    sim_set_menu_offers(s, [o, o, o])
+    provide { SimHost(s) } {
+        assert Ui.menu_selected_offer() is .None
+        // menu_select_trade updates menu_selected_offer on success, not on failure.
+        assert MenuWrite.menu_select_trade(12i32, 2u32)
+        assert Ui.menu_selected_offer() == .Some(2u32)
+        assert !MenuWrite.menu_select_trade(12i32, 3u32)
+        assert Ui.menu_selected_offer() == .Some(2u32)
+        assert !MenuWrite.menu_select_trade(99i32, 0u32)
+        assert Ui.menu_selected_offer() == .Some(2u32)
+    }
+
+    // Shrinking offers below selected index resets to 0 (matching 26.4.1 MerchantScreen.tradesChanged).
+    sim_set_menu_offers(s, [o, o])
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() == .Some(0u32) }
+
+    // Emptying offers clears to .None.
+    let no_offers: [MenuOffer; 0] = []
+    sim_set_menu_offers(s, no_offers)
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
+
+    // Explicit fixture set, out-of-range -> .None, clear, close_local_screen, sim_close_menu, sim_clear_client_hud.
+    sim_set_menu_offers(s, [o, o])
+    sim_set_menu_selected_offer(s, .Some(1u32))
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() == .Some(1u32) }
+    sim_set_menu_selected_offer(s, .Some(2u32))
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
+    sim_set_menu_selected_offer(s, .Some(0u32))
+    sim_clear_menu_selected_offer(s)
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
+
+    sim_set_menu_selected_offer(s, .Some(1u32))
+    provide { SimHost(s) } {
+        assert Ui.close_local_screen()
+        assert Ui.menu_selected_offer() is .None
+    }
+
+    sim_set_menu(s, merch_hash, 13i32, 1i32, 0u32, no_slots, stack_handle_empty(), no_data)
+    sim_set_menu_offers(s, [o, o])
+    sim_set_menu_selected_offer(s, .Some(1u32))
+    sim_close_menu(s)
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
+
+    sim_set_menu(s, merch_hash, 14i32, 1i32, 0u32, no_slots, stack_handle_empty(), no_data)
+    sim_set_menu_offers(s, [o, o])
+    sim_set_menu_selected_offer(s, .Some(1u32))
+    sim_clear_client_hud(s)
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
+
+    // Re-opening via sim_set_menu clears previous selection.
+    sim_set_menu_selected_offer(s, .Some(1u32))
+    sim_set_menu(s, merch_hash, 15i32, 1i32, 0u32, no_slots, stack_handle_empty(), no_data)
+    sim_set_menu_offers(s, [o, o])
+    provide { SimHost(s) } { assert Ui.menu_selected_offer() is .None }
+}
+
 test "open_local_screen opens one screen at a time in SimHost" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     provide { SimHost(s) } {
@@ -4784,7 +4884,8 @@ test "issue_351_sim_host_block_acks_and_codec" {
     }
 
     assert OP_WR_BLOCK_ACKS == 0x072Bu32
-    assert SDK_OP_COUNT == 791u32
+    assert SDK_OP_COUNT == 792u32
+    assert is_compatible_sdk_schema_hash(0x65B78897CF717487u64)
     assert is_compatible_sdk_schema_hash(0xDB7D9784D657825Au64)
     assert is_compatible_sdk_schema_hash(0xEC7CF56B61E84BB6u64)
     assert is_compatible_sdk_schema_hash(0x3C400BD4764160F8u64)

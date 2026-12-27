@@ -1130,6 +1130,26 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, seq == 7u64)
             mock_finish(lm, 1u64)
         },
+        0x058Fu32 => {
+            if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 5u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let slot: u32 = ctx.mod_slot
+            if slot == 101u32 {
+                let n: u64 = encode_menu_selected_offer_resp(.Some(0u32), mut out)
+                return mock_finish(lm, n)
+            }
+            if slot == 102u32 { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
+            if slot == 103u32 { out[0u64] = 1u8; return mock_finish(lm, 4u64) }
+            if slot == 104u32 { out[0u64] = 2u8; return mock_finish(lm, 5u64) }
+            if slot == 105u32 {
+                out[0u64] = 1u8
+                wire.put_u32_le(mut out, 1u64, 0x8000_0000u32)
+                return mock_finish(lm, 5u64)
+            }
+            if slot == 106u32 { return abi_vtable.SVC_ERR_DENIED }
+            let n: u64 = encode_menu_selected_offer_resp(.Some(2u32), mut out)
+            mock_finish(lm, n)
+        },
         0x058Eu32 => {
             if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 17u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -8672,6 +8692,42 @@ test "issue_1222_bmod_debug_inspect_and_pending_loot_wire_and_gates" {
             assert WorldRead.command_block_preview(30u32, 0i32, 1i32, 64i32, 0i32) is .None
             assert WorldRead.entity_has_pending_loot(e1) is .None
         }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1241_bmod_menu_selected_offer_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let base: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(base) } {
+            assert Ui.menu_selected_offer() == .Some(2u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_MENU_SELECTED_OFFER)
+            assert mock_last_req(s).len() == 0u64
+        }
+        let c101: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 101u32, granted_caps: base.granted_caps }
+        let c102: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 102u32, granted_caps: base.granted_caps }
+        let c103: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 103u32, granted_caps: base.granted_caps }
+        let c104: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 104u32, granted_caps: base.granted_caps }
+        let c105: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 105u32, granted_caps: base.granted_caps }
+        let c106: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 106u32, granted_caps: base.granted_caps }
+        provide { marrow.Ui = BmodUiLayer(c101) } { assert Ui.menu_selected_offer() == .Some(0u32) }
+        provide { marrow.Ui = BmodUiLayer(c102) } { assert Ui.menu_selected_offer() is .None }
+        provide { marrow.Ui = BmodUiLayer(c103) } { assert Ui.menu_selected_offer() is .None }
+        provide { marrow.Ui = BmodUiLayer(c104) } { assert Ui.menu_selected_offer() is .None }
+        provide { marrow.Ui = BmodUiLayer(c105) } { assert Ui.menu_selected_offer() is .None }
+        provide { marrow.Ui = BmodUiLayer(c106) } { assert Ui.menu_selected_offer() is .None }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_UI_MENU_SELECTED_OFFER && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert Ui.menu_selected_offer() is .None }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert Ui.menu_selected_offer() is .None }
         assert mock_call_count(s) == before_no
     }
 }

@@ -9601,13 +9601,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 267,
-            "expected 267 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 268,
+            "expected 268 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 268,
-            "expected 268 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 269,
+            "expected 269 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 269, "expected 269 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 270, "expected 270 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -9955,6 +9955,7 @@ public final class Mc264HooksTest {
             Mc264Hooks.CLS_FLUID_STATE_MODEL_SET,
             Mc264Hooks.CLS_ABSTRACT_MOUNT_INVENTORY_SCREEN,
             Mc264Hooks.CLS_CHAT_SCREEN,
+            Mc264Hooks.CLS_MERCHANT_SCREEN,
             Mc264Hooks.CLS_MODEL_FEATURE_RENDERER,
             Mc264Hooks.CLS_BANNER_RENDERER,
             Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_DISPATCHER,
@@ -11140,6 +11141,64 @@ public final class Mc264HooksTest {
                     } else if (Mc264Hooks.CLS_ANVIL_SCREEN.equals(internal)) {
                         check(ClassFile.of().parse(patched).interfaces().stream().anyMatch(ie -> Mc264Hooks.ANVIL_SCREEN_ACCESS.equals(ie.asInternalName())),
                             "patched 26.4.1 AnvilScreen implements AnvilScreenAccess");
+                    } else if (Mc264Hooks.CLS_MERCHANT_SCREEN.equals(internal)) {
+                        var msModel = ClassFile.of().parse(patched);
+                        check(msModel.interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.MERCHANT_SCREEN_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 MerchantScreen implements MerchantScreenAccess");
+                        check(msModel.methods().stream().anyMatch(mm ->
+                                "marrow$getSelectedOfferIndex".equals(mm.methodName().stringValue())
+                                    && "()I".equals(mm.methodType().stringValue())
+                                    && mm.code().isPresent()
+                                    && mm.code().get().elementStream().anyMatch(ce ->
+                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                            && "selectedOfferIndex".equals(fi.name().stringValue())
+                                            && "I".equals(fi.type().stringValue()))),
+                            "patched 26.4.1 MerchantScreen exposes marrow$getSelectedOfferIndex()I");
+                        check(msModel.methods().stream().anyMatch(mm ->
+                                "marrow$setSelectedOfferIndex".equals(mm.methodName().stringValue())
+                                    && "(I)V".equals(mm.methodType().stringValue())
+                                    && mm.code().isPresent()
+                                    && mm.code().get().elementStream().anyMatch(ce ->
+                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                            && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                                            && "selectedOfferIndex".equals(fi.name().stringValue())
+                                            && "I".equals(fi.type().stringValue()))),
+                            "patched 26.4.1 MerchantScreen exposes marrow$setSelectedOfferIndex(I)V");
+                        check(msModel.methods().stream().anyMatch(mm ->
+                                "marrow$getHasSelectedTrade".equals(mm.methodName().stringValue())
+                                    && "()Z".equals(mm.methodType().stringValue())
+                                    && mm.code().isPresent()
+                                    && mm.code().get().elementStream().anyMatch(ce ->
+                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                            && "hasSelectedTrade".equals(fi.name().stringValue())
+                                            && "Z".equals(fi.type().stringValue()))),
+                            "patched 26.4.1 MerchantScreen exposes marrow$getHasSelectedTrade()Z");
+                        check(msModel.methods().stream().anyMatch(mm ->
+                                "marrow$setHasSelectedTrade".equals(mm.methodName().stringValue())
+                                    && "(Z)V".equals(mm.methodType().stringValue())
+                                    && mm.code().isPresent()
+                                    && mm.code().get().elementStream().anyMatch(ce ->
+                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                            && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                                            && "hasSelectedTrade".equals(fi.name().stringValue())
+                                            && "Z".equals(fi.type().stringValue()))),
+                            "patched 26.4.1 MerchantScreen exposes marrow$setHasSelectedTrade(Z)V");
+                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                            "MerchantScreenAccess accessor injection is idempotent");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips MerchantScreen");
+                        Set<String> msBaseline = new java.util.HashSet<>();
+                        for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+                            msBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
+                        }
+                        List<VerifyError> msErrs = ClassFileHooker.verify(patched, resolver).stream()
+                            .filter(e -> !msBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+                            .toList();
+                        check(msErrs.isEmpty(),
+                            "patched 26.4.1 MerchantScreen introduces no ClassFile.verify errors: " + msErrs);
                     } else if (Mc264Hooks.CLS_CHAT_SCREEN.equals(internal)) {
                         var chatModel = ClassFile.of().parse(patched);
                         check(chatModel.interfaces().stream().anyMatch(ie -> Mc264Hooks.CHAT_SCREEN_ACCESS.equals(ie.asInternalName())),

@@ -143,6 +143,13 @@ public final class HostQueryCodec {
     public static final int OP_HIDE_SIDEBAR_CHARS = 49;
     /** Client: read the active GUI/HUD frame {@code DeltaTracker} snapshot (0-byte req, 16-byte 4x f32 LE resp). */
     public static final int OP_DELTA_TRACKER = 50;
+    /** Client: read the selected trade offer index on the open {@code MerchantScreen} (0-byte req, 4-byte u32 LE resp or {@link #ERR_NOT_FOUND}). */
+    public static final int OP_MENU_SELECTED_OFFER = 51;
+
+    /** Request byte size for {@link #OP_MENU_SELECTED_OFFER} (empty). */
+    public static final int MENU_SELECTED_OFFER_REQ_BYTES = 0;
+    /** Reply byte size for {@link #OP_MENU_SELECTED_OFFER}: one little-endian {@code u32} offer index. */
+    public static final int MENU_SELECTED_OFFER_REPLY_BYTES = 4;
 
     /** Request byte size for {@link #OP_DELTA_TRACKER} (empty). */
     public static final int DELTA_TRACKER_REQ_BYTES = 0;

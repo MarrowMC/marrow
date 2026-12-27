@@ -30,6 +30,40 @@ pub const SELECTABLE_RECIPE_WIRE_BYTES: u64 = 16u64
 pub const SELECTABLE_RECIPES_MAX: u64 = 4096u64
 /// `SelectableRecipeEntry.flags` bit 0: entry matches `StonecutterMenu.getSelectedRecipeIndex()`.
 pub const SELECTABLE_RECIPE_FLAG_SELECTED: u32 = 1u32 << 0u32
+/// Fixed wire size in bytes of an `OP_UI_MENU_SELECTED_OFFER` request (`0` bytes).
+pub const MENU_SELECTED_OFFER_REQ_WIRE_BYTES: u64 = 0u64
+/// Fixed wire size in bytes of a present `OP_UI_MENU_SELECTED_OFFER` response (`5` bytes: `present: u8 = 1, offer_index: u32` LE).
+pub const MENU_SELECTED_OFFER_RESP_WIRE_BYTES: u64 = 5u64
+
+/// Encodes an `OP_UI_MENU_SELECTED_OFFER` response into `dst` (`1` byte `[0]` for `.None`, or
+/// `5` bytes `[1, offer_index: u32 LE]` for `.Some(offer_index)` with `offer_index < 0x8000_0000`).
+/// Returns the number of bytes written, or `0` when `dst` is too short.
+@budget(max_heap_allocs: 0)
+pub fn encode_menu_selected_offer_resp(offer: Option<u32>, mut dst: [u8]) -> u64 {
+    match offer {
+        .Some(idx) if idx < 0x8000_0000u32 => {
+            if dst.len() < MENU_SELECTED_OFFER_RESP_WIRE_BYTES { return 0u64 }
+            dst[0u64] = 1u8
+            wire.put_u32_le(mut dst, 1u64, idx)
+            MENU_SELECTED_OFFER_RESP_WIRE_BYTES
+        },
+        _ => {
+            if dst.len() < 1u64 { return 0u64 }
+            dst[0u64] = 0u8
+            1u64
+        },
+    }
+}
+
+/// Decodes a present 5-byte little-endian `OP_UI_MENU_SELECTED_OFFER` response.
+/// Returns `.None` for absent (`[0]`), wrong-length, invalid-tag, or `>= 0x8000_0000` values.
+@budget(max_heap_allocs: 0)
+pub fn decode_menu_selected_offer_resp(src: [u8]) -> Option<u32> {
+    if src.len() != MENU_SELECTED_OFFER_RESP_WIRE_BYTES || src[0u64] != 1u8 { return .None }
+    let idx: u32 = wire.get_u32_le(src, 1u64)
+    if idx >= 0x8000_0000u32 { return .None }
+    .Some(idx)
+}
 
 /// `MenuSlotMetaEx.flags_ex` / `ServerMenuSlot.flags_ex` bit 0: `slot.container instanceof ContainerSingleItem`.
 pub const MENU_SLOT_EX_SINGLE_ITEM: u16 = 1u16 << 0u16

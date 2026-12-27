@@ -266,6 +266,7 @@ pub fn rt_menu_close_local(mut b: HostBridge) {
     b.menu.slots.clear()
     b.menu.data.clear()
     b.menu.offers.clear()
+    b.sim.menu_selected_offer = .None
     rt_menu_clear_screen_meta(mut b.menu)
     world_mirror.item_details_clear_all(mut b.menu.item_details)
     b.menu.pending.clear()

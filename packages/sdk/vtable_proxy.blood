@@ -8374,6 +8374,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.menu_carried = stack_handle_empty()
             st.menu_data.clear()
             st.menu_offers.clear()
+            st.menu_selected_offer = .None
             st.menu_item_details.clear()
             st.menu_actions.clear()
             st.menu_screen_info = .None
@@ -8580,6 +8581,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             i += 1u64
         }
         n.to_u32()
+    }
+    fn menu_selected_offer() -> Option<u32> {
+        std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
+            sim_menu_selected_offer_locked(st)
+        })
     }
     fn menu_offers(mut out: [MenuOffer]) -> u32 {
         let cap: u64 = out.len()
@@ -12103,6 +12109,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 use_max_items: false
                 offer_index
             })
+            st.menu_selected_offer = .Some(offer_index)
             true
         })
     }
@@ -13407,6 +13414,7 @@ pub fn sim_set_menu(
         st.menu_carried = carried
         st.menu_data = move d_copy
         st.menu_offers.clear()
+        st.menu_selected_offer = .None
         st.menu_item_details.clear()
         st.gui_screen_open = true
     })
@@ -13437,7 +13445,53 @@ pub fn sim_set_menu_offers(
                 offer_count: oc.to_u32()
             })
             st.menu_offers = move o_copy
+            if oc == 0u64 {
+                st.menu_selected_offer = .None
+            } else if st.menu_selected_offer is .Some(sel) {
+                if sel >= oc.to_u32() {
+                    st.menu_selected_offer = .Some(0u32)
+                }
+            }
         }
+    })
+}
+
+/// Evaluates `Ui.menu_selected_offer` against a locked `SimState`.
+/// Returns `.None` when `.Hud` is absent, no menu is open, no trade is selected, or the stored
+/// index is outside `0..info.offer_count`.
+@budget(max_heap_allocs: 0)
+pub fn sim_menu_selected_offer_locked(st: SimState) -> Option<u32> {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+        return .None
+    }
+    let .Some(info) = st.menu_info else { return .None }
+    let .Some(idx) = st.menu_selected_offer else { return .None }
+    if info.offer_count == 0u32 || idx >= info.offer_count || idx >= 0x8000_0000u32 {
+        return .None
+    }
+    .Some(idx)
+}
+
+/// Sets or clears the simulated selected merchant trade offer index returned by
+/// `Ui.menu_selected_offer()` on `SimHost`. Stores `.None` when no menu is open, when `offer` is
+/// `.None`, or when the index is `>= info.offer_count`.
+pub fn sim_set_menu_selected_offer(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    offer: Option<u32>,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let next: Option<u32> = match (st.menu_info, offer) {
+            (.Some(info), .Some(idx)) if idx < info.offer_count && idx < 0x8000_0000u32 => .Some(idx),
+            _ => .None,
+        }
+        st.menu_selected_offer = next
+    })
+}
+
+/// Clears the simulated selected merchant trade offer index so `Ui.menu_selected_offer()` returns `.None`.
+pub fn sim_clear_menu_selected_offer(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.menu_selected_offer = .None
     })
 }
 
@@ -13671,6 +13725,7 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.hidden_messages.clear()
         st.hidden_sidebar_chars.clear()
         st.delta_tracker = .None
+        st.menu_selected_offer = .None
         let i: u64 = 0u64
         while i < st.client_texts.len() {
             if st.client_texts[i].source >= SIM_TEXT_SCOREBOARD { st.client_texts[i].runs.clear() }
@@ -13943,6 +13998,7 @@ pub fn sim_close_menu(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.menu_carried = stack_handle_empty()
         st.menu_data.clear()
         st.menu_offers.clear()
+        st.menu_selected_offer = .None
         st.menu_item_details.clear()
         st.menu_actions.clear()
         st.menu_renamed = .None

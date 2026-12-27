@@ -12067,6 +12067,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_DELTA_TRACKER {
         return rt_dispatch_ui_delta_tracker(bh, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_MENU_SELECTED_OFFER {
+        return rt_dispatch_ui_menu_selected_offer(bh, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_PLAYER_SKIN {
         return rt_dispatch_ui_player_skin(bh, in_ptr, in_len, out_ptr, out_cap)
     }

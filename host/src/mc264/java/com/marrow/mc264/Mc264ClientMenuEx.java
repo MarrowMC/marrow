@@ -17,6 +17,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
+import net.minecraft.client.gui.screens.inventory.MerchantScreen;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.HolderLookup;
@@ -26,6 +27,7 @@ import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.CreativeModeTabs;
@@ -33,6 +35,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.DyedItemColor;
+import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.ticks.ContainerSingleItem;
 
 /**
@@ -108,6 +111,7 @@ public final class Mc264ClientMenuEx implements HostQueryCodec.Handler {
             case HostQueryCodec.OP_CREATIVE_TAB_STACKS -> Mc264EmiMenu.handleCreativeTabStacks(in, out);
             case HostQueryCodec.OP_COMPONENT_INTERN_SNBT_CLIENT -> Mc264EmiMenu.handleComponentInternSnbtClient(in, out);
             case HostQueryCodec.OP_MENU_SELECTABLE_RECIPES -> Mc264EmiMenu.handleMenuSelectableRecipes(in, out);
+            case HostQueryCodec.OP_MENU_SELECTED_OFFER -> handleMenuSelectedOffer(in, out);
             default -> HostQueryCodec.ERR_NOT_FOUND;
         };
     }
@@ -118,6 +122,82 @@ public final class Mc264ClientMenuEx implements HostQueryCodec.Handler {
         }
         Screen s = mc.gui.screen();
         return s instanceof AbstractContainerScreen<?> acs ? acs : null;
+    }
+
+    /**
+     * Handles {@link HostQueryCodec#OP_MENU_SELECTED_OFFER} ({@code Ui.menu_selected_offer}).
+     * Reads the active {@link MerchantScreen}'s selected offer index on the client render thread
+     * via {@link MerchantScreenAccess} with zero reflection.
+     */
+    static long handleMenuSelectedOffer(byte[] in, byte[] out) {
+        if (in == null || out == null
+            || in.length != HostQueryCodec.MENU_SELECTED_OFFER_REQ_BYTES
+            || out.length < HostQueryCodec.MENU_SELECTED_OFFER_REPLY_BYTES) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null || mc.player == null) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        AbstractContainerScreen<?> acs = openScreenOnRenderThread(mc);
+        int idx = readSelectedOffer(acs);
+        if (idx < 0) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        PlayerOpsCodec.putLe32(out, 0, idx);
+        return HostQueryCodec.MENU_SELECTED_OFFER_REPLY_BYTES;
+    }
+
+    /**
+     * Returns the selected offer index on {@code screen} when it is a patched
+     * {@link MerchantScreen} with {@code hasSelectedTrade == true} and
+     * {@code 0 <= selectedOfferIndex < offers.size()}, or {@code -1} otherwise.
+     */
+    static int readSelectedOffer(Screen screen) {
+        if (!(screen instanceof MerchantScreen ms) || !(ms instanceof MerchantScreenAccess acc)) {
+            return -1;
+        }
+        if (!acc.marrow$getHasSelectedTrade()) {
+            return -1;
+        }
+        MerchantMenu menu = ms.getMenu();
+        if (menu == null) {
+            return -1;
+        }
+        MerchantOffers offers = menu.getOffers();
+        if (offers == null || offers.isEmpty()) {
+            return -1;
+        }
+        int idx = acc.marrow$getSelectedOfferIndex();
+        if (idx < 0 || idx >= offers.size()) {
+            return -1;
+        }
+        return idx;
+    }
+
+    /**
+     * Keeps an open {@link MerchantScreen}'s {@code selectedOfferIndex} and
+     * {@code hasSelectedTrade} in sync when {@code MenuWrite.menu_select_trade} selects a trade
+     * on the matching {@link MerchantMenu}, matching vanilla {@code MerchantScreen.selectTrade}.
+     */
+    static boolean syncSelectedOffer(Minecraft mc, MerchantMenu menu, int offerIndex) {
+        return syncSelectedOfferOnScreen(openScreenOnRenderThread(mc), menu, offerIndex);
+    }
+
+    static boolean syncSelectedOfferOnScreen(Screen screen, MerchantMenu menu, int offerIndex) {
+        if (!(screen instanceof MerchantScreen ms) || !(ms instanceof MerchantScreenAccess acc)) {
+            return false;
+        }
+        if (menu == null || ms.getMenu() != menu || offerIndex < 0) {
+            return false;
+        }
+        MerchantOffers offers = menu.getOffers();
+        if (offers == null || offerIndex >= offers.size()) {
+            return false;
+        }
+        acc.marrow$setSelectedOfferIndex(offerIndex);
+        acc.marrow$setHasSelectedTrade(true);
+        return true;
     }
 
     private static long handleSlotMetaEx(byte[] in, byte[] out) {

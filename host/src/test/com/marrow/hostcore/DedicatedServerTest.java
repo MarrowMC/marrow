@@ -81,6 +81,7 @@ public final class DedicatedServerTest {
         "Mc264BlockEntityPose",
         "Mc264ClientParticles",
         "AnvilScreenAccess",
+        "MerchantScreenAccess",
         "ChatScreenAccess",
         "GuiGraphicsBlitAccess",
         "Mc264HeldCanvas",

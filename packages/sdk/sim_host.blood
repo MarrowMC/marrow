@@ -2146,6 +2146,8 @@ pub struct SimState {
     pub menu_data: Vec<i32>
     /// Merchant trade offers of the currently open simulated client container menu.
     pub menu_offers: Vec<MenuOffer>
+    /// Simulated selected merchant trade offer index returned by `Ui.menu_selected_offer()`.
+    pub menu_selected_offer: Option<u32>
     /// Simulated per-slot item details for the currently open client container menu (keyed by slot index).
     pub menu_item_details: Map<u32, SimItemDetails>
     /// Simulated per-player per-slot item details (keyed by `(player_id << 16) | slot`).
@@ -2937,6 +2939,7 @@ pub fn SimState.new() -> SimState {
         menu_carried: stack_handle_empty()
         menu_data: Vec.new<i32>()
         menu_offers: Vec.new<MenuOffer>()
+        menu_selected_offer: .None
         menu_item_details: Map.new<u32, SimItemDetails>()
         player_item_details: Map.new<u64, SimItemDetails>()
         menu_actions: Vec.new<SimMenuAction>()

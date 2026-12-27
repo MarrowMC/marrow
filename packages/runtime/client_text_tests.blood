@@ -683,3 +683,96 @@ test "delta_tracker_dispatch_replies_normalizes_and_gates" {
         assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DELTA_TRACKER, 0u64, 0u32, out_addr, 17u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "menu_selected_offer_dispatch_replies_and_gates" {
+    assert HQ_MENU_SELECTED_OFFER == 51u32
+    provide { sys.SysC, RtC } {
+        let ui: u64 = abi_vtable.SVC_BIT_UI
+        let in_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(HostBridge.new()))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+
+        let out: [u8; 5] = [0xFFu8; 5]
+        // Absent initially -> 1-byte [0].
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, out_addr, 5u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+
+        // Stored index without open menu_info -> absent [0].
+        let bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx0)
+        sl0[0u64].sim.menu_selected_offer = .Some(0u32)
+        rt_box_put<HostBridge>(bh, move bx0)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, out_addr, 5u32, 0u64, bh) == 1i32
+
+        // Open merchant menu with 3 offers: index 0 and 2 -> 5-byte [1, idx].
+        let bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx1)
+        sl1[0u64].sim.menu_info = .Some(marrow.MenuInfo {
+            menu_type_hash: std.hash.xxh64("minecraft:merchant", 0u64),
+            container_id: 7i32,
+            state_id: 1i32,
+            slot_count: 39u32,
+            player_slot_count: 36u32,
+            data_count: 0u32,
+            offer_count: 3u32,
+        })
+        sl1[0u64].sim.menu_selected_offer = .Some(0u32)
+        rt_box_put<HostBridge>(bh, move bx1)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, out_addr, 5u32, 0u64, bh) == 5i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert marrow.decode_menu_selected_offer_resp(out) == .Some(0u32)
+
+        let bx2: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl2: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx2)
+        sl2[0u64].sim.menu_selected_offer = .Some(2u32)
+        rt_box_put<HostBridge>(bh, move bx2)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, out_addr, 5u32, 0u64, bh) == 5i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert marrow.decode_menu_selected_offer_resp(out) == .Some(2u32)
+
+        // Out-of-range index -> absent [0]; rt_menu_close_local and rt_hud_clear_local clear it.
+        let bx3: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl3: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx3)
+        sl3[0u64].sim.menu_selected_offer = .Some(3u32)
+        rt_box_put<HostBridge>(bh, move bx3)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, out_addr, 5u32, 0u64, bh) == 1i32
+
+        let bx4: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl4: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx4)
+        sl4[0u64].sim.menu_selected_offer = .Some(1u32)
+        rt_menu_close_local(mut sl4[0u64])
+        assert sl4[0u64].sim.menu_selected_offer is .None
+        sl4[0u64].sim.menu_selected_offer = .Some(1u32)
+        rt_hud_clear_local(mut sl4[0u64])
+        assert sl4[0u64].sim.menu_selected_offer is .None
+        rt_box_put<HostBridge>(bh, move bx4)
+
+        // Validation: in_len != 0, out_cap < 5 (before out_ptr == 0), null out_ptr, null bh, missing .Hud.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, in_addr, 1u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, 0u64, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, out_addr, 5u32, 0u64, 0u64) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        // Denied on .Server hooks and dedicated servers.
+        let bxs: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sls: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bxs)
+        sls[0u64].is_server_hook = true
+        rt_box_put<HostBridge>(bh, move bxs)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        let bxd: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sld: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bxd)
+        sld[0u64].is_server_hook = false
+        sld[0u64].host_flags = sld[0u64].host_flags | wire.HOST_FLAG_SERVER
+        rt_box_put<HostBridge>(bh, move bxd)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_MENU_SELECTED_OFFER, 0u64, 0u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

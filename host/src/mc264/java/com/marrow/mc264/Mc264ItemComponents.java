@@ -282,7 +282,8 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
                  HostQueryCodec.OP_MENU_CREATIVE_APPLY,
                  HostQueryCodec.OP_CREATIVE_TAB_STACKS,
                  HostQueryCodec.OP_COMPONENT_INTERN_SNBT_CLIENT,
-                 HostQueryCodec.OP_MENU_SELECTABLE_RECIPES -> {
+                 HostQueryCodec.OP_MENU_SELECTABLE_RECIPES,
+                 HostQueryCodec.OP_MENU_SELECTED_OFFER -> {
                 HostQueryCodec.Handler h = this.clientMenuHandler;
                 yield h != null ? h.handle(op, in, out) : HostQueryCodec.ERR_NOT_FOUND;
             }

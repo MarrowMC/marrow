@@ -1413,6 +1413,20 @@ pub shareable service Ui {
     /// into `out` and returns the number of offers written (`0` when no menu is open, when
     /// the open menu is not a merchant menu, or when `out` is empty).
     fn menu_offers(mut out: [MenuOffer]) -> u32
+    /// Returns the 0-based index of the trade currently selected in the open client
+    /// `MerchantScreen` (matching `MenuWrite.menu_select_trade`), or `.None` when no
+    /// `MerchantScreen` is open, no trade has been selected yet, the offer list is empty, the
+    /// index is out of range, or the call is off-thread or after disconnect.
+    ///
+    /// On Minecraft `26.4.1`, `MerchantScreen` tracks `selectedOfferIndex` and `hasSelectedTrade`
+    /// (initially `false` until the player activates a trade by mouse or keyboard, or a mod calls
+    /// `MenuWrite.menu_select_trade`, which also updates the open `MerchantScreen`). When offers
+    /// shrink below `selectedOfferIndex`, vanilla resets `selectedOfferIndex` to `0` (while keeping
+    /// `hasSelectedTrade` if already selected; an empty list returns `.None`). Kept separate from
+    /// `MenuInfo` so existing 32-byte `MenuInfo` ABI v4 callers stay compatible. Denied on
+    /// `.Server` hooks and dedicated servers with `SVC_ERR_DENIED`. In `SimHost`, configure with
+    /// `sim_set_menu_selected_offer` / `sim_clear_menu_selected_offer` or `MenuWrite.menu_select_trade`.
+    fn menu_selected_offer() -> Option<u32>
     /// Opens a mod screen on this client only, without a server or `.WorldWrite`: the cursor is freed
     /// and world input stops until the player presses Escape or a mod calls `close_local_screen`.
     /// `gui_screen_id` then returns `screen_id` to the calling mod (and `0` to other mods); draw the screen from `.Hud2d` while it does.

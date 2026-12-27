@@ -154,6 +154,8 @@ public final class Mc264PillarGPr3Test {
         checkEq(2047, Mc264ServerMenu.le32(big, 0), "UTF-8 clamp avoids split 2-byte char");
         checkEq(4 + 2047, brc, "UTF-8 clamp bytes written");
 
+        testMenuSelectedOfferPure();
+
         // Bootstrap-gated real 26.4.1 tests.
         try {
             Class.forName("org.slf4j.LoggerFactory");
@@ -176,6 +178,7 @@ public final class Mc264PillarGPr3Test {
         testCreativeOrderIndex();
         testServerMenuPermuteAndMove();
         testCreativeOpPlanning();
+        MerchantSelectedOfferBootstrapChecks.run();
         System.out.println("[Mc264PillarGPr3Test] PASS (" + passed + " checks)");
     }
 
@@ -397,5 +400,293 @@ public final class Mc264PillarGPr3Test {
         check(Mc264ClientMenuEx.planCreativeOps(m, ops, 0, 2) == null, "reject dup dst");
         bb.putShort(2, (short) 2).putShort(4, (short) 65);
         check(Mc264ClientMenuEx.planCreativeOps(m, ops, 0, 1) == null, "reject qty > maxStack");
+    }
+
+    private static void testMenuSelectedOfferPure() {
+        checkEq(51, HostQueryCodec.OP_MENU_SELECTED_OFFER, "mso: OP_MENU_SELECTED_OFFER == 51");
+        checkEq(0, HostQueryCodec.MENU_SELECTED_OFFER_REQ_BYTES, "mso: req == 0");
+        checkEq(4, HostQueryCodec.MENU_SELECTED_OFFER_REPLY_BYTES, "mso: reply == 4");
+
+        byte[] empty = new byte[0];
+        byte[] out = new byte[4];
+        Mc264ClientMenuEx handler = new Mc264ClientMenuEx();
+        checkEq(HostQueryCodec.ERR_NOT_FOUND, handler.handle(HostQueryCodec.OP_MENU_SELECTED_OFFER, null, out), "mso: null in");
+        checkEq(HostQueryCodec.ERR_NOT_FOUND, handler.handle(HostQueryCodec.OP_MENU_SELECTED_OFFER, empty, null), "mso: null out");
+        checkEq(HostQueryCodec.ERR_NOT_FOUND, handler.handle(HostQueryCodec.OP_MENU_SELECTED_OFFER, new byte[1], out), "mso: inLen 1");
+        checkEq(HostQueryCodec.ERR_NOT_FOUND, handler.handle(HostQueryCodec.OP_MENU_SELECTED_OFFER, empty, new byte[3]), "mso: short out");
+        checkEq(-1, Mc264ClientMenuEx.readSelectedOffer(null), "mso: null screen");
+        check(!Mc264ClientMenuEx.syncSelectedOfferOnScreen(null, null, 0), "mso: sync null screen");
+
+        // Bytecode audit: Mc264ClientMenuEx dispatches handleMenuSelectedOffer with zero reflection,
+        // Mc264ItemComponents routes case 51, and Mc264Adapter calls syncSelectedOffer before setSelectionHint.
+        try (java.io.InputStream is = Mc264PillarGPr3Test.class.getResourceAsStream("Mc264ClientMenuEx.class")) {
+            check(is != null, "mso: readable Mc264ClientMenuEx.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean dispatches = false;
+            boolean readsIdx = false;
+            boolean readsHas = false;
+            boolean writesIdx = false;
+            boolean writesHas = false;
+            boolean callsReflect = false;
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                boolean inMso = mn.equals("handleMenuSelectedOffer")
+                    || mn.equals("readSelectedOffer")
+                    || mn.equals("syncSelectedOffer")
+                    || mn.equals("syncSelectedOfferOnScreen");
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (mn.equals("handle") && name.equals("handleMenuSelectedOffer")) dispatches = true;
+                        if (inMso) {
+                            if (name.equals("marrow$getSelectedOfferIndex")) readsIdx = true;
+                            if (name.equals("marrow$getHasSelectedTrade")) readsHas = true;
+                            if (name.equals("marrow$setSelectedOfferIndex")) writesIdx = true;
+                            if (name.equals("marrow$setHasSelectedTrade")) writesHas = true;
+                            if (owner.startsWith("java/lang/reflect/") || owner.equals("java/lang/Class")) {
+                                callsReflect = true;
+                            }
+                        }
+                    }
+                }
+            }
+            check(dispatches, "mso: handle dispatches handleMenuSelectedOffer");
+            check(readsIdx && readsHas, "mso: reads MerchantScreenAccess getters");
+            check(writesIdx && writesHas, "mso: sync writes MerchantScreenAccess setters");
+            check(!callsReflect, "mso: zero reflection");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("mso: failed reading Mc264ClientMenuEx.class", ioe);
+        }
+
+        try (java.io.InputStream is = Mc264PillarGPr3Test.class.getResourceAsStream("Mc264ItemComponents.class")) {
+            check(is != null, "mso: readable Mc264ItemComponents.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean hasCase51 = false;
+            for (var mm : cm.methods()) {
+                if (!mm.methodName().stringValue().equals("handle") || mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.TableSwitchInstruction ts) {
+                        for (var c : ts.cases()) {
+                            if (c.caseValue() == HostQueryCodec.OP_MENU_SELECTED_OFFER) hasCase51 = true;
+                        }
+                    } else if (ce instanceof java.lang.classfile.instruction.LookupSwitchInstruction ls) {
+                        for (var c : ls.cases()) {
+                            if (c.caseValue() == HostQueryCodec.OP_MENU_SELECTED_OFFER) hasCase51 = true;
+                        }
+                    }
+                }
+            }
+            check(hasCase51, "mso: Mc264ItemComponents.handle switches on OP_MENU_SELECTED_OFFER (51)");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("mso: failed reading Mc264ItemComponents.class", ioe);
+        }
+
+        try (java.io.InputStream is = Mc264PillarGPr3Test.class.getResourceAsStream("Mc264Adapter.class")) {
+            check(is != null, "mso: readable Mc264Adapter.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean syncBeforeHint = false;
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                boolean sawSync = false;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String name = inv.name().stringValue();
+                        if (name.equals("syncSelectedOffer")
+                            && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264ClientMenuEx")) {
+                            sawSync = true;
+                        } else if (sawSync && name.equals("setSelectionHint")) {
+                            syncBeforeHint = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            check(syncBeforeHint, "mso: Mc264Adapter calls syncSelectedOffer before setSelectionHint");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("mso: failed reading Mc264Adapter.class", ioe);
+        }
+    }
+
+    /** Isolated so compile-only MARROW_MC264_CP never loads MerchantScreen or MerchantMenu. */
+    private static final class MerchantSelectedOfferBootstrapChecks {
+        private MerchantSelectedOfferBootstrapChecks() {}
+
+        private static final class SingleClassLoader extends ClassLoader {
+            SingleClassLoader(ClassLoader parent) {
+                super(parent);
+            }
+
+            Class<?> define(String binaryName, byte[] bytes) {
+                return defineClass(binaryName, bytes, 0, bytes.length);
+            }
+        }
+
+        private static final class StubMerchantMenu extends net.minecraft.world.inventory.MerchantMenu {
+            net.minecraft.world.item.trading.MerchantOffers offers;
+
+            StubMerchantMenu() {
+                super(0, null);
+            }
+
+            @Override
+            public net.minecraft.world.item.trading.MerchantOffers getOffers() {
+                return offers;
+            }
+        }
+
+        private static final class StubMerchantScreen
+            extends net.minecraft.client.gui.screens.inventory.MerchantScreen
+            implements MerchantScreenAccess {
+            int idx;
+            boolean has;
+
+            StubMerchantScreen() {
+                super(null, null, null);
+            }
+
+            @Override public int marrow$getSelectedOfferIndex() { return idx; }
+            @Override public void marrow$setSelectedOfferIndex(int index) { this.idx = index; }
+            @Override public boolean marrow$getHasSelectedTrade() { return has; }
+            @Override public void marrow$setHasSelectedTrade(boolean selected) { this.has = selected; }
+        }
+
+        private static Object getUnsafe() throws Exception {
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field f = uc.getDeclaredField("theUnsafe");
+            f.setAccessible(true);
+            return f.get(null);
+        }
+
+        private static <T> T alloc(Object unsafe, Class<T> cls) throws Exception {
+            java.lang.reflect.Method m = unsafe.getClass().getMethod("allocateInstance", Class.class);
+            return cls.cast(m.invoke(unsafe, cls));
+        }
+
+        private static void setField(Object target, Class<?> owner, String name, Object val) throws Exception {
+            java.lang.reflect.Field f = owner.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(target, val);
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("MerchantSelectedOfferBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            Object unsafe = getUnsafe();
+
+            // 1. Patch real 26.4.1 MerchantScreen.class and verify field accessors + ClassFile.verify.
+            ClassLoader baseCl = net.minecraft.client.gui.screens.inventory.MerchantScreen.class.getClassLoader();
+            byte[] raw;
+            try (java.io.InputStream in = baseCl.getResourceAsStream(
+                com.marrow.hostcore.Mc264Hooks.CLS_MERCHANT_SCREEN + ".class")) {
+                check(in != null, "mso: MerchantScreen.class resource present");
+                raw = in.readAllBytes();
+            }
+            var resolver = com.marrow.hostcore.ClassFileHooker.resolverFor(baseCl);
+            byte[] patched = com.marrow.hostcore.Mc264Hooks.patchClass(
+                com.marrow.hostcore.Mc264Hooks.CLS_MERCHANT_SCREEN, raw, false, resolver);
+            check(patched != null, "mso: Mc264Hooks patches real MerchantScreen");
+            List<VerifyError> vErrs = com.marrow.hostcore.ClassFileHooker.verify(patched, resolver);
+            check(vErrs.isEmpty(), "mso: patched MerchantScreen passes ClassFile.verify: " + vErrs);
+
+            Class<?> patchedCls = new SingleClassLoader(baseCl)
+                .define("net.minecraft.client.gui.screens.inventory.MerchantScreen", patched);
+            Object patchedInst = alloc(unsafe, patchedCls);
+            check(patchedInst instanceof MerchantScreenAccess, "mso: patched instance implements MerchantScreenAccess");
+            MerchantScreenAccess acc = (MerchantScreenAccess) patchedInst;
+            checkEq(0, acc.marrow$getSelectedOfferIndex(), "mso: initial selectedOfferIndex == 0");
+            check(!acc.marrow$getHasSelectedTrade(), "mso: initial hasSelectedTrade == false");
+
+            acc.marrow$setSelectedOfferIndex(4);
+            acc.marrow$setHasSelectedTrade(true);
+            java.lang.reflect.Field fIdx = patchedCls.getDeclaredField("selectedOfferIndex");
+            java.lang.reflect.Field fHas = patchedCls.getDeclaredField("hasSelectedTrade");
+            fIdx.setAccessible(true);
+            fHas.setAccessible(true);
+            checkEq(4, fIdx.getInt(patchedInst), "mso: setter writes selectedOfferIndex");
+            check(fHas.getBoolean(patchedInst), "mso: setter writes hasSelectedTrade");
+
+            fIdx.setInt(patchedInst, 2);
+            fHas.setBoolean(patchedInst, false);
+            checkEq(2, acc.marrow$getSelectedOfferIndex(), "mso: getter reads selectedOfferIndex");
+            check(!acc.marrow$getHasSelectedTrade(), "mso: getter reads hasSelectedTrade");
+
+            // 2. readSelectedOffer & syncSelectedOfferOnScreen edge cases.
+            var offers = new net.minecraft.world.item.trading.MerchantOffers();
+            offers.add(new net.minecraft.world.item.trading.MerchantOffer(
+                new net.minecraft.world.item.trading.ItemCost(Items.EMERALD, 1), new ItemStack(Items.BREAD, 6), 16, 2, 0.05f));
+            offers.add(new net.minecraft.world.item.trading.MerchantOffer(
+                new net.minecraft.world.item.trading.ItemCost(Items.EMERALD, 2), new ItemStack(Items.APPLE, 4), 16, 2, 0.05f));
+            offers.add(new net.minecraft.world.item.trading.MerchantOffer(
+                new net.minecraft.world.item.trading.ItemCost(Items.EMERALD, 3), new ItemStack(Items.COOKIE, 8), 16, 2, 0.05f));
+
+            StubMerchantMenu menu = alloc(unsafe, StubMerchantMenu.class);
+            menu.offers = offers;
+            StubMerchantMenu otherMenu = alloc(unsafe, StubMerchantMenu.class);
+            otherMenu.offers = offers;
+
+            StubMerchantScreen screen = alloc(unsafe, StubMerchantScreen.class);
+            setField(screen, net.minecraft.client.gui.screens.inventory.AbstractContainerScreen.class, "menu", menu);
+
+            // Unpatched MerchantScreen fails closed.
+            var unpatched = alloc(unsafe, net.minecraft.client.gui.screens.inventory.MerchantScreen.class);
+            setField(unpatched, net.minecraft.client.gui.screens.inventory.AbstractContainerScreen.class, "menu", menu);
+            if (!(unpatched instanceof MerchantScreenAccess)) {
+                checkEq(-1, Mc264ClientMenuEx.readSelectedOffer(unpatched), "mso: unpatched returns -1");
+                check(!Mc264ClientMenuEx.syncSelectedOfferOnScreen(unpatched, menu, 0), "mso: unpatched sync false");
+            }
+
+            // Initially unselected (hasSelectedTrade == false, idx == 0) -> -1.
+            checkEq(-1, Mc264ClientMenuEx.readSelectedOffer(screen), "mso: unselected returns -1");
+
+            // Selected 0 and 2 -> 0 and 2; negative / >= size -> -1.
+            screen.has = true;
+            screen.idx = 0;
+            checkEq(0, Mc264ClientMenuEx.readSelectedOffer(screen), "mso: selected 0");
+            screen.idx = 2;
+            checkEq(2, Mc264ClientMenuEx.readSelectedOffer(screen), "mso: selected 2");
+            screen.idx = -1;
+            checkEq(-1, Mc264ClientMenuEx.readSelectedOffer(screen), "mso: negative idx -> -1");
+            screen.idx = 3;
+            checkEq(-1, Mc264ClientMenuEx.readSelectedOffer(screen), "mso: idx == size -> -1");
+
+            // Empty / null offers and null menu -> -1.
+            screen.idx = 0;
+            menu.offers = new net.minecraft.world.item.trading.MerchantOffers();
+            checkEq(-1, Mc264ClientMenuEx.readSelectedOffer(screen), "mso: empty offers -> -1");
+            menu.offers = null;
+            checkEq(-1, Mc264ClientMenuEx.readSelectedOffer(screen), "mso: null offers -> -1");
+            menu.offers = offers;
+            setField(screen, net.minecraft.client.gui.screens.inventory.AbstractContainerScreen.class, "menu", null);
+            checkEq(-1, Mc264ClientMenuEx.readSelectedOffer(screen), "mso: null menu -> -1");
+            setField(screen, net.minecraft.client.gui.screens.inventory.AbstractContainerScreen.class, "menu", menu);
+
+            // syncSelectedOfferOnScreen updates matching screen and rejects bad inputs without clobbering.
+            screen.has = false;
+            screen.idx = 0;
+            check(Mc264ClientMenuEx.syncSelectedOfferOnScreen(screen, menu, 1), "mso: sync 1 ok");
+            check(screen.has && screen.idx == 1, "mso: sync sets has=true idx=1");
+            checkEq(1, Mc264ClientMenuEx.readSelectedOffer(screen), "mso: read after sync 1");
+            check(!Mc264ClientMenuEx.syncSelectedOfferOnScreen(screen, otherMenu, 2), "mso: sync otherMenu rejected");
+            check(!Mc264ClientMenuEx.syncSelectedOfferOnScreen(screen, null, 2), "mso: sync null menu rejected");
+            check(!Mc264ClientMenuEx.syncSelectedOfferOnScreen(screen, menu, -1), "mso: sync -1 rejected");
+            check(!Mc264ClientMenuEx.syncSelectedOfferOnScreen(screen, menu, 3), "mso: sync 3 rejected");
+            checkEq(1, Mc264ClientMenuEx.readSelectedOffer(screen), "mso: rejected sync keeps 1");
+
+            // No live Minecraft instance -> ERR_NOT_FOUND.
+            if (net.minecraft.client.Minecraft.getInstance() == null) {
+                byte[] out = new byte[4];
+                checkEq(HostQueryCodec.ERR_NOT_FOUND,
+                    new Mc264ClientMenuEx().handle(HostQueryCodec.OP_MENU_SELECTED_OFFER, new byte[0], out),
+                    "mso: null Minecraft -> ERR_NOT_FOUND");
+            }
+        }
     }
 }

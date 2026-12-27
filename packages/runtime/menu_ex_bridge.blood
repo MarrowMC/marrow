@@ -30,6 +30,8 @@ pub const HQ_CREATIVE_TAB_STACKS: u32 = 40u32
 pub const HQ_COMPONENT_INTERN_SNBT_CLIENT: u32 = 41u32
 /// `HostQueryCodec.OP_MENU_SELECTABLE_RECIPES = 42`.
 pub const HQ_MENU_SELECTABLE_RECIPES: u32 = 42u32
+/// `HostQueryCodec.OP_MENU_SELECTED_OFFER = 51`.
+pub const HQ_MENU_SELECTED_OFFER: u32 = 51u32
 
 priv fn rt_mex_client_state(bh: u64) -> (bool, bool) needs { sys.SysC } {
     let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
@@ -48,6 +50,35 @@ priv fn rt_mex_server_state(bh: u64) -> (bool, bool) needs { sys.SysC } {
     let live: bool = uses_live && sys.SysC.msys_host_query_get_fn() != 0u64
     rt_box_put<HostBridge>(bh, move b_bx)
     (denied, live)
+}
+
+/// Dispatches `OP_UI_MENU_SELECTED_OFFER` directly from `svc_dispatch_with_handles_aux_raw`.
+priv fn rt_dispatch_ui_menu_selected_offer(bh: u64, in_len: u32, out_ptr: u64, out_cap: u32) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let (denied, live): (bool, bool) = rt_mex_client_state(bh)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    if in_len != 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < marrow.MENU_SELECTED_OFFER_RESP_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let resp: [u8; 5] = [0u8; 5]
+    if live {
+        let raw: [u8; 4] = [0u8; 4]
+        let rc: i64 = sys.SysC.msys_host_query_call(HQ_MENU_SELECTED_OFFER, "", mut raw)
+        let got: Option<u32> = if rc == 4i64 {
+            let idx: u32 = wire.get_u32_le(raw, 0u64)
+            if idx < 0x8000_0000u32 { .Some(idx) } else { .None }
+        } else {
+            .None
+        }
+        let n: u64 = marrow.encode_menu_selected_offer_resp(got, mut resp)
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..n])
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let cur: Option<u32> = marrow.sim_menu_selected_offer_locked(b_sl[0u64].sim)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let n: u64 = marrow.encode_menu_selected_offer_resp(cur, mut resp)
+    svc_reply_bytes(out_ptr, out_cap, resp[0u64..n])
 }
 
 priv fn rt_mex_reply_zero_total(out_ptr: u64, out_cap: u32) -> i32 needs { sys.SysC } {

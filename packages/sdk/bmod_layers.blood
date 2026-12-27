@@ -3539,6 +3539,19 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
     fn menu_offers(mut out: [MenuOffer]) -> u32 {
         bmod_call_menu_offer_list(ctx, abi_vtable.SVC_UI, OP_UI_MENU_OFFERS, mut out)
     }
+    fn menu_selected_offer() -> Option<u32> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+            return .None
+        }
+        let out: [u8; 5] = [0u8; 5]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_MENU_SELECTED_OFFER, "", mut out) else {
+            return .None
+        }
+        if n != MENU_SELECTED_OFFER_RESP_WIRE_BYTES {
+            return .None
+        }
+        decode_menu_selected_offer_resp(out)
+    }
     fn client_message_next(after_seq: u64, mut text: [u8]) -> Option<ClientMessage> {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return .None

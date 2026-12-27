@@ -10271,6 +10271,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         runtime.diagnostics().warn("MENU_ACTION_BAD", "Dropped menu_select_trade with no active connection");
                         continue;
                     }
+                    Mc264ClientMenuEx.syncSelectedOffer(mc, merchantMenu, arg2);
                     merchantMenu.setSelectionHint(arg2);
                     merchantMenu.tryMoveItems(arg2);
                     conn.send(new ServerboundSelectTradePacket(arg2));

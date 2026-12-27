@@ -138,6 +138,7 @@ public final class Mc264Hooks {
     public static final String SERVER_GAME_NET_ACCESS = "com/marrow/mc264/ServerGameNetAccess";
     public static final String HELD_CANVAS = "com/marrow/mc264/Mc264HeldCanvas";
     public static final String ANVIL_SCREEN_ACCESS = "com/marrow/mc264/AnvilScreenAccess";
+    public static final String MERCHANT_SCREEN_ACCESS = "com/marrow/mc264/MerchantScreenAccess";
     public static final String CHAT_SCREEN_ACCESS = "com/marrow/mc264/ChatScreenAccess";
     public static final String ENTITY_INSPECT = "com/marrow/mc264/Mc264EntityInspect";
     public static final String CRAFT_BLOCK_OPS = "com/marrow/mc264/Mc264CraftBlockOps";
@@ -520,6 +521,8 @@ public final class Mc264Hooks {
         "net/minecraft/client/renderer/entity/ItemFrameRenderer";
     public static final String CLS_ANVIL_SCREEN =
         "net/minecraft/client/gui/screens/inventory/AnvilScreen";
+    public static final String CLS_MERCHANT_SCREEN =
+        "net/minecraft/client/gui/screens/inventory/MerchantScreen";
     public static final String CLS_CHAT_SCREEN =
         "net/minecraft/client/gui/screens/ChatScreen";
     public static final String CLS_GUI_RENDER_STATE =
@@ -4636,6 +4639,7 @@ public final class Mc264Hooks {
         cli.add(CLS_OPTIONS_SUB_SCREEN);
         cli.add(CLS_ABSTRACT_MOUNT_INVENTORY_SCREEN);
         cli.add(CLS_CHAT_SCREEN);
+        cli.add(CLS_MERCHANT_SCREEN);
         cli.add(CLS_MODEL_BLOCK_RENDERER);
         cli.add(CLS_SECTION_BUFFER_BUILDER);
         cli.add(CLS_EQUIPMENT_LAYER_RENDERER);
@@ -4849,6 +4853,19 @@ public final class Mc264Hooks {
         }
         if (!dedicatedServer && CLS_SHADER_MANAGER.equals(internalName)) {
             return patchShaderManager(classBytes, resolver);
+        }
+        if (!dedicatedServer && CLS_MERCHANT_SCREEN.equals(internalName)) {
+            return ClassFileHooker.implementFieldAccessors(
+                classBytes,
+                MERCHANT_SCREEN_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor(
+                        "selectedOfferIndex", "I", "marrow$getSelectedOfferIndex", "marrow$setSelectedOfferIndex"),
+                    new ClassFileHooker.FieldAccessor(
+                        "hasSelectedTrade", "Z", "marrow$getHasSelectedTrade", "marrow$setHasSelectedTrade")
+                ),
+                resolver
+            );
         }
         if (!dedicatedServer && CLS_CHAT_SCREEN.equals(internalName)) {
             return ClassFileHooker.implementFieldAccessors(
