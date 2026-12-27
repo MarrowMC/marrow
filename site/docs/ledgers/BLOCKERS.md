@@ -2,7 +2,7 @@
 
 Long-running mod builders (`Mekanism`, `Ender IO`, `Refined Storage`, `JEI`, `Bloodstream`, etc.) **stop and log here** whenever they hit a missing Marrow SDK/host/E2E primitive, runtime crash, snapshot gap, or API friction instead of hacking around it with fragile Java/Mixin glue or workarounds.
 
-> **For Blood language/compiler/stdlib issues** (anything we can fix in Blood itself rather than Marrow), log in `site/docs/ledgers/BLOOD_FEEDBACK.md` instead.
+> **For Blood language/compiler/stdlib issues** (anything to fix in Blood itself rather than Marrow), do not append to `site/docs/ledgers/BLOOD_FEEDBACK.md` (retired). Search for duplicates and file directly on [`anomalyco/blood`](https://github.com/anomalyco/blood/issues), then continue.
 
 ## How to Log a Blocker
 1. Append the next sequential row (`BLK-001`, `BLK-002`, ...) to **Open Blockers** and add a short detail section below with exact repro steps and the minimal primitive you wish existed.

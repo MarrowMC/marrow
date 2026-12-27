@@ -103,7 +103,7 @@ Every rule below comes directly from real `26.4.1` defects fixed across `Ender I
     - Put `///` doc comments directly above every `pub` item with no blank line between them.
     - Guard hot tick and render paths with `@budget(max_heap_allocs: 0)`.
     - Snap all UI to the integer `gui_scale` pixel grid (`0px` radius, stepped 9-slice bevels, recessed inset wells, chunky pixel font with hard 1px shadow, zero rounded pills or web-style cards).
-    - Log any Blood compiler/stdlib bug or gap in `site/docs/ledgers/BLOOD_FEEDBACK.md`.
+    - Search for duplicates and file any Blood compiler/stdlib bug or gap directly on [`anomalyco/blood`](https://github.com/anomalyco/blood/issues) (minimal standalone repro; do not append to the retired `site/docs/ledgers/BLOOD_FEEDBACK.md`), then continue.
 
 ## Phase 4: Anti-Exploit, Dupe, and Security Gate
 
