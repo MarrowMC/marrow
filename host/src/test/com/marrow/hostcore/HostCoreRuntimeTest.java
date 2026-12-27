@@ -19766,7 +19766,7 @@ public final class HostCoreRuntimeTest {
                     e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
                     e.skulls(), e.smithingTemplates(), e.blockTints(), tooMany, e.blockTintProcs(),
                     e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
-                    e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges()));
+                    e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges(), e.raiders()));
             } catch (IllegalArgumentException expected) {
                 threwCap = true;
             }
@@ -19781,7 +19781,7 @@ public final class HostCoreRuntimeTest {
                 e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
                 e.skulls(), e.smithingTemplates(), e.blockTints(), single, e.blockTintProcs(),
                 e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
-                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges()));
+                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges(), e.raiders()));
             checkEq(1, rt.blockAnimParticles(hTorch).size(), "i1260: merge replaces block group");
             checkEq(pFlame, rt.blockAnimParticle(hTorch).particleHash(), "i1260: replaced with flame");
 
@@ -19818,7 +19818,7 @@ public final class HostCoreRuntimeTest {
                 e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
                 e.skulls(), e.smithingTemplates(), e.blockTints(), legacyExtra, e.blockTintProcs(),
                 e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
-                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges()), uniq);
+                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges(), e.raiders()), uniq);
             check("a_mod.particles".equals(rt.blockAnimParticle(hExtra).cfgKey()), "i1276: merged def uses a_mod.particles");
             check(!rt.isBlockAnimParticleEnabled(hExtra), "i1276: gated off by a_mod.particles=false");
             checkEq(0, rt.setConfig("a_mod.particles", "true"), "i1276: setConfig a_mod.particles=true");
@@ -20241,7 +20241,12 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-894.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0D1E06016D64B702L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1602: prior 894-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 250, "i1602: at least 250 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-895.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5124F10C1FE61A83L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1588: prior 895-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 251, "i1588: at least 251 compatible ABI v4 hashes");
+        checkEq(922, ServerPolicyCodec.SYNC_OP_GAME_EVENT_LISTEN, "i1588: listen");
+        checkEq(923, ServerPolicyCodec.SYNC_OP_GAME_EVENTS, "i1588: poll");
         checkEq(546, CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH, "i1602: SYNC_OP_ENTITY_MAX_HEALTH == 546");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH), "i1602: 546 in range");
         checkEq(918, ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET, "i1585: set");

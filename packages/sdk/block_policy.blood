@@ -304,6 +304,10 @@ pub struct SimBlockPolicyState {
     pub item_merge_rules: Vec<SimItemMergeRule>
     /// Active per-slot `WorldWrite.boss_bar_set` server boss bars.
     pub boss_bars: Vec<SimServerBossBar>
+    /// Active per-slot `WorldRead.game_event_listen` listeners.
+    pub game_event_listeners: Vec<SimGameEventListener>
+    /// Per-slot bounded `WorldRead.game_events` rings.
+    pub game_event_rings: Vec<SimGameEventRing>
     /// Active per-slot `WorldWrite.set_random_tick_rate` entries (`rate < 1.0`).
     pub random_tick_rates: Vec<SimRandomTickRate>
     /// Active per-slot `WorldWrite.random_tick_watch` entries.
@@ -609,6 +613,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         map_scan_seq: 0u64,
         item_merge_rules: Vec.new<SimItemMergeRule>(),
         boss_bars: Vec.new<SimServerBossBar>(),
+        game_event_listeners: Vec.new<SimGameEventListener>(),
+        game_event_rings: Vec.new<SimGameEventRing>(),
         random_tick_rates: Vec.new<SimRandomTickRate>(),
         random_tick_watches: Vec.new<SimRandomTickWatch>(),
         structure_spacing_rules: Vec.new<SimStructureSpacingRule>(),
@@ -1077,6 +1083,23 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
         if st.boss_bars[i].owner_slot == slot {
             try { let _rm = st.boss_bars.swap_remove(i)? } catch { std.NotFound { .. } => {} }
             removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.game_event_listeners.len() {
+        if st.game_event_listeners[i].owner_slot == slot {
+            try { let _rm = st.game_event_listeners.swap_remove(i)? } catch { std.NotFound { .. } => {} }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.game_event_rings.len() {
+        if st.game_event_rings[i].owner_slot == slot {
+            try { let _rm = st.game_event_rings.swap_remove(i)? } catch { std.NotFound { .. } => {} }
         } else {
             i += 1u64
         }
@@ -3308,5 +3331,346 @@ pub fn sim_boss_bar_progress(
             i += 1u64
         }
         .None
+    })
+}
+
+/// `WorldRead.game_event_listen` flag bit 0: test vanilla wool/vibration occlusion (`BlockTags.OCCLUDES_VIBRATION_SIGNALS`).
+pub const GAME_EVENT_LISTEN_CHECK_OCCLUSION: u32 = 1u32 << 0u32
+/// Bitmask of all valid `GAME_EVENT_LISTEN_*` flags (`0x1`).
+pub const GAME_EVENT_LISTEN_FLAGS_MASK: u32 = GAME_EVENT_LISTEN_CHECK_OCCLUSION
+/// Maximum listening radius in blocks for `WorldRead.game_event_listen` (`64.0`; `<= 0.0` removes `(slot, key)`).
+pub const GAME_EVENT_LISTEN_MAX_RADIUS: f32 = 64.0f32
+/// Maximum active game-event listeners per mod slot (`64`).
+pub const GAME_EVENT_LISTEN_MAX_PER_SLOT: u64 = 64u64
+/// Maximum active game-event listeners across all mod slots (`512`).
+pub const GAME_EVENT_LISTEN_MAX_GLOBAL: u64 = 512u64
+/// Per-slot bounded ring capacity for `WorldRead.game_events` (`128`).
+pub const GAME_EVENT_RING_CAP: u64 = 128u64
+/// Maximum entries returned by one `WorldRead.game_events` call (`128`).
+pub const GAME_EVENT_POLL_MAX: u64 = 128u64
+/// Fixed SDK request size for `WorldRead.game_event_listen` (`44` bytes).
+pub const GAME_EVENT_LISTEN_REQ_BYTES: u64 = 44u64
+/// Fixed SDK request size for `WorldRead.game_events` (`12` bytes: `after_seq:u64, max_count:u32`).
+pub const GAME_EVENT_POLL_REQ_BYTES: u64 = 12u64
+/// Fixed little-endian wire size of one `GameEventInfo` record (`64` bytes).
+pub const GAME_EVENT_INFO_WIRE_BYTES: u64 = 64u64
+
+/// One server-side game event captured by `WorldRead.game_events` (at most one entry per slot per event).
+@derive(Copy)
+pub struct GameEventInfo {
+    /// Per-slot monotonic sequence number starting at `1`.
+    pub seq: u64
+    /// Lowest-key matching listener registered by the calling mod slot.
+    pub listener_key: u64
+    /// `xxh64("ns:path", 0)` of the `GameEvent` registry ID (for example `minecraft:step`).
+    pub event_hash: u64
+    /// Dimension ID where the event fired.
+    pub dim: i32
+    /// World-space event origin.
+    pub pos: Vec3d
+    /// Source entity handle, or `ai.ENTITY_NULL` when absent or without a positive entity ID.
+    pub source_entity: ai.EntityId
+    /// Global `BlockState` ID of `GameEvent.Context.affectedState`, or `0` when absent.
+    pub block_state: u32
+}
+
+/// Returns a zeroed `GameEventInfo` for pre-allocating `WorldRead.game_events` output buffers.
+@budget(max_heap_allocs: 0)
+pub fn game_event_info_empty() -> GameEventInfo {
+    GameEventInfo {
+        seq: 0u64,
+        listener_key: 0u64,
+        event_hash: 0u64,
+        dim: 0i32,
+        pos: Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 },
+        source_entity: ai.ENTITY_NULL,
+        block_state: 0u32,
+    }
+}
+
+/// Recorded per-slot `WorldRead.game_event_listen` entry in `SimHost`.
+@derive(Copy)
+pub struct SimGameEventListener {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Mod-local listener key.
+    pub key: u64
+    /// Target dimension ID.
+    pub dim: i32
+    /// Listener center in world coordinates.
+    pub pos: Vec3d
+    /// Listening radius in blocks (`0.0 < radius <= 64.0`).
+    pub radius: f32
+    /// Subset of `GAME_EVENT_LISTEN_FLAGS_MASK`.
+    pub flags: u32
+}
+
+/// Per-slot simulated game-event ring in `SimHost`.
+pub struct SimGameEventRing {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Next sequence number to assign (starts at `1`).
+    pub next_seq: u64
+    /// Oldest-first retained entries (at most `GAME_EVENT_RING_CAP`).
+    pub entries: Vec<GameEventInfo>
+}
+
+/// Returns `true` when `(pos, radius, flags)` satisfies `WorldRead.game_event_listen` bounds.
+@budget(max_heap_allocs: 0)
+pub fn game_event_listen_args_valid(pos: Vec3d, radius: f32, flags: u32) -> bool {
+    std.f64.is_finite(pos.x)
+        && std.f64.is_finite(pos.y)
+        && std.f64.is_finite(pos.z)
+        && std.f32.is_finite(radius)
+        && radius <= GAME_EVENT_LISTEN_MAX_RADIUS
+        && (flags & (~GAME_EVENT_LISTEN_FLAGS_MASK)) == 0u32
+}
+
+/// Encodes a 44-byte `WorldRead.game_event_listen` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_game_event_listen_req(mut out: [u8], key: u64, dim: i32, pos: Vec3d, radius: f32, flags: u32) -> bool {
+    if out.len() < GAME_EVENT_LISTEN_REQ_BYTES || !game_event_listen_args_valid(pos, radius, flags) {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, key)
+    wire.put_i32_le(mut out, 8u64, dim)
+    wire.put_u64_le(mut out, 12u64, pos.x.to_bits())
+    wire.put_u64_le(mut out, 20u64, pos.y.to_bits())
+    wire.put_u64_le(mut out, 28u64, pos.z.to_bits())
+    wire.put_u32_le(mut out, 36u64, radius.to_bits())
+    wire.put_u32_le(mut out, 40u64, flags)
+    true
+}
+
+/// Decodes and validates an exact 44-byte `WorldRead.game_event_listen` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_game_event_listen_req(src: [u8]) -> Option<(u64, i32, Vec3d, f32, u32)> {
+    if src.len() != GAME_EVENT_LISTEN_REQ_BYTES {
+        return .None
+    }
+    let key: u64 = wire.get_u64_le(src, 0u64)
+    let dim: i32 = wire.get_i32_le(src, 8u64)
+    let pos: Vec3d = Vec3d {
+        x: f64.from_bits(wire.get_u64_le(src, 12u64)),
+        y: f64.from_bits(wire.get_u64_le(src, 20u64)),
+        z: f64.from_bits(wire.get_u64_le(src, 28u64)),
+    }
+    let radius: f32 = f32.from_bits(wire.get_u32_le(src, 36u64))
+    let flags: u32 = wire.get_u32_le(src, 40u64)
+    if !game_event_listen_args_valid(pos, radius, flags) {
+        return .None
+    }
+    .Some((key, dim, pos, radius, flags))
+}
+
+/// Encodes one 64-byte `GameEventInfo` record into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_game_event_info(mut out: [u8], ev: GameEventInfo) -> bool {
+    if out.len() < GAME_EVENT_INFO_WIRE_BYTES {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, ev.seq)
+    wire.put_u64_le(mut out, 8u64, ev.listener_key)
+    wire.put_u64_le(mut out, 16u64, ev.event_hash)
+    wire.put_i32_le(mut out, 24u64, ev.dim)
+    wire.put_u32_le(mut out, 28u64, ev.block_state)
+    wire.put_u64_le(mut out, 32u64, ev.pos.x.to_bits())
+    wire.put_u64_le(mut out, 40u64, ev.pos.y.to_bits())
+    wire.put_u64_le(mut out, 48u64, ev.pos.z.to_bits())
+    wire.put_u64_le(mut out, 56u64, ev.source_entity.bits)
+    true
+}
+
+/// Decodes one exact 64-byte `GameEventInfo` record from `src`.
+@budget(max_heap_allocs: 0)
+pub fn decode_game_event_info(src: [u8]) -> Option<GameEventInfo> {
+    if src.len() != GAME_EVENT_INFO_WIRE_BYTES {
+        return .None
+    }
+    .Some(GameEventInfo {
+        seq: wire.get_u64_le(src, 0u64),
+        listener_key: wire.get_u64_le(src, 8u64),
+        event_hash: wire.get_u64_le(src, 16u64),
+        dim: wire.get_i32_le(src, 24u64),
+        block_state: wire.get_u32_le(src, 28u64),
+        pos: Vec3d {
+            x: f64.from_bits(wire.get_u64_le(src, 32u64)),
+            y: f64.from_bits(wire.get_u64_le(src, 40u64)),
+            z: f64.from_bits(wire.get_u64_le(src, 48u64)),
+        },
+        source_entity: ai.EntityId { bits: wire.get_u64_le(src, 56u64) },
+    })
+}
+
+/// Applies `WorldRead.game_event_listen` for `owner_slot` against `SimBlockPolicyState`.
+pub fn sim_game_event_listen_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    key: u64,
+    dim: i32,
+    pos: Vec3d,
+    radius: f32,
+    flags: u32,
+) -> bool {
+    if !game_event_listen_args_valid(pos, radius, flags) {
+        return false
+    }
+    let slot_cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.game_event_listeners.len() {
+        let cur: SimGameEventListener = st.game_event_listeners[i]
+        if cur.owner_slot == owner_slot {
+            if cur.key == key {
+                if radius <= 0.0f32 {
+                    let _rm = st.game_event_listeners.swap_remove(i) ?? cur
+                } else {
+                    st.game_event_listeners[i] = SimGameEventListener { owner_slot, key, dim, pos, radius, flags }
+                }
+                return true
+            }
+            slot_cnt += 1u64
+        }
+        i += 1u64
+    }
+    if radius <= 0.0f32 {
+        return true
+    }
+    if slot_cnt >= GAME_EVENT_LISTEN_MAX_PER_SLOT || st.game_event_listeners.len() >= GAME_EVENT_LISTEN_MAX_GLOBAL {
+        return false
+    }
+    st.game_event_listeners.push(SimGameEventListener { owner_slot, key, dim, pos, radius, flags })
+    true
+}
+
+/// Polls up to `min(out.len(), GAME_EVENT_POLL_MAX)` simulated game events for `owner_slot` with `seq > after_seq`.
+@budget(max_heap_allocs: 0)
+pub fn sim_game_events_locked(
+    st: SimBlockPolicyState,
+    owner_slot: u32,
+    after_seq: u64,
+    mut out: [GameEventInfo],
+) -> u32 {
+    let want: u64 = if out.len() < GAME_EVENT_POLL_MAX { out.len() } else { GAME_EVENT_POLL_MAX }
+    if want == 0u64 {
+        return 0u32
+    }
+    let ri: u64 = 0u64
+    while ri < st.game_event_rings.len() {
+        if st.game_event_rings[ri].owner_slot == owner_slot {
+            let n: u64 = 0u64
+            let ei: u64 = 0u64
+            while ei < st.game_event_rings[ri].entries.len() && n < want {
+                let ev: GameEventInfo = st.game_event_rings[ri].entries[ei]
+                if ev.seq > after_seq {
+                    out[n] = ev
+                    n += 1u64
+                }
+                ei += 1u64
+            }
+            return n.to_u32()
+        }
+        ri += 1u64
+    }
+    0u32
+}
+
+/// Pushes a simulated game event into every matching slot's ring on `SimHost` (at most once per slot,
+/// choosing the lowest-key matching listener). `occluded` simulates wool blocking listeners with
+/// `GAME_EVENT_LISTEN_CHECK_OCCLUSION`.
+pub fn sim_emit_game_event_ex(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    event_hash: u64,
+    dim: i32,
+    pos: Vec3d,
+    source_entity: ai.EntityId,
+    block_state: u32,
+    occluded: bool,
+) -> u32 {
+    if event_hash == 0u64 || !std.f64.is_finite(pos.x) || !std.f64.is_finite(pos.y) || !std.f64.is_finite(pos.z) {
+        return 0u32
+    }
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        let matched_slots: Vec<u32> = Vec.new<u32>()
+        let matched_keys: Vec<u64> = Vec.new<u64>()
+        let i: u64 = 0u64
+        while i < st.block_policy.game_event_listeners.len() {
+            let l: SimGameEventListener = st.block_policy.game_event_listeners[i]
+            if l.dim == dim && (!occluded || (l.flags & GAME_EVENT_LISTEN_CHECK_OCCLUSION) == 0u32) {
+                let dx: f64 = pos.x - l.pos.x
+                let dy: f64 = pos.y - l.pos.y
+                let dz: f64 = pos.z - l.pos.z
+                let rd: f64 = l.radius.to_f64()
+                if dx * dx + dy * dy + dz * dz <= rd * rd {
+                    let found: bool = false
+                    let j: u64 = 0u64
+                    while j < matched_slots.len() {
+                        if matched_slots[j] == l.owner_slot {
+                            if l.key < matched_keys[j] { matched_keys[j] = l.key }
+                            found = true
+                            break
+                        }
+                        j += 1u64
+                    }
+                    if !found {
+                        matched_slots.push(l.owner_slot)
+                        matched_keys.push(l.key)
+                    }
+                }
+            }
+            i += 1u64
+        }
+        let m: u64 = 0u64
+        while m < matched_slots.len() {
+            let sl: u32 = matched_slots[m]
+            let lk: u64 = matched_keys[m]
+            let r_idx: Option<u64> = .None
+            let ri: u64 = 0u64
+            while ri < st.block_policy.game_event_rings.len() {
+                if st.block_policy.game_event_rings[ri].owner_slot == sl {
+                    r_idx = .Some(ri)
+                    break
+                }
+                ri += 1u64
+            }
+            let idx: u64 = match r_idx {
+                .Some(k) => k,
+                .None => {
+                    let k: u64 = st.block_policy.game_event_rings.len()
+                    st.block_policy.game_event_rings.push(SimGameEventRing {
+                        owner_slot: sl, next_seq: 1u64, entries: Vec.new<GameEventInfo>(),
+                    })
+                    k
+                },
+            }
+            let seq: u64 = st.block_policy.game_event_rings[idx].next_seq
+            st.block_policy.game_event_rings[idx].next_seq = seq + 1u64
+            if st.block_policy.game_event_rings[idx].entries.len() >= GAME_EVENT_RING_CAP {
+                try { let _ = st.block_policy.game_event_rings[idx].entries.remove(0u64)? } catch { std.NotFound { .. } => {} }
+            }
+            st.block_policy.game_event_rings[idx].entries.push(GameEventInfo {
+                seq, listener_key: lk, event_hash, dim, pos, source_entity, block_state,
+            })
+            m += 1u64
+        }
+        matched_slots.len().to_u32()
+    })
+}
+
+/// Pushes an unoccluded simulated game event into matching slots' rings on `SimHost`.
+pub fn sim_emit_game_event(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    event_hash: u64,
+    dim: i32,
+    pos: Vec3d,
+    source_entity: ai.EntityId,
+    block_state: u32,
+) -> u32 {
+    sim_emit_game_event_ex(s, event_hash, dim, pos, source_entity, block_state, false)
+}
+
+/// Returns the total number of active simulated game-event listeners on `SimHost`.
+pub fn sim_game_event_listener_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.block_policy.game_event_listeners.len()
     })
 }

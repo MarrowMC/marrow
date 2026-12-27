@@ -12452,6 +12452,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_GPU && rt_is_gpu_block_tint_op(op) {
         return rt_dispatch_gpu_block_tint_op_raw(bh, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_WORLD_READ && (op == marrow.OP_WR_GAME_EVENT_LISTEN || op == marrow.OP_WR_GAME_EVENTS) {
+        return rt_dispatch_wr_game_event_raw(bh, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_WORLD_WRITE && rt_is_ww_block_policy_op(op) {
         return rt_dispatch_ww_block_policy_raw(bh, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
     }

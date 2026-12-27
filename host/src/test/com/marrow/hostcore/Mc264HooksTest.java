@@ -10444,6 +10444,10 @@ public final class Mc264HooksTest {
             check(Mc264Hooks.isTargetClass(swapCls, false, false, false), "base client targets " + swapCls);
         }
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FOOD_DATA, true), "server targets FoodData");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_LEVEL, true).stream().anyMatch(h ->
+            "gameEvent".equals(h.methodName()) && h.point() == ClassFileHooker.Point.HEAD
+                && Mc264Hooks.SERVER_POLICY.equals(h.targetOwner()) && "onServerGameEvent".equals(h.targetName())),
+            "i1588: ServerLevel.gameEvent HEAD hooks onServerGameEvent");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FOOD_DATA, false, false, false), "i1485: client targets FoodData");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FOOD_DATA, true).stream().anyMatch(h -> "clampFoodAdd".equals(h.targetName())),
             "i1485: FoodData.add hooks clampFoodAdd");

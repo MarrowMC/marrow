@@ -6907,6 +6907,22 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_world_spawn(b_sl[0u64])
     }
+    fn game_event_listen(key: u64, dim: i32, pos: marrow.Vec3d, radius: f32, flags: u32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_game_event_listen(mut b_sl[0u64], slot, key, dim, pos, radius, flags)
+    }
+    fn game_events(after_seq: u64, mut out: [marrow.GameEventInfo]) -> u32 {
+        if h == 0u64 || out.is_empty() { return 0u32 }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_game_events(mut b_sl[0u64], slot, after_seq, mut out)
+    }
     fn player_respawn(player_id: u32) -> Option<marrow.PlayerRespawn> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

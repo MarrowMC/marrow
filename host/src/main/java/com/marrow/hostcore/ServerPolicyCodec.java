@@ -415,6 +415,37 @@ public final class ServerPolicyCodec {
     /** Maximum active server boss bars across all mod slots. */
     public static final int BOSS_BAR_MAX_GLOBAL = 256;
 
+    /** {@code WorldRead.game_event_listen}: {@code slot:u32@0, key:u64@4, dim:i32@12, x:f64@16, y:f64@24, z:f64@32, radius:f32@40, flags:u32@44 -> ok:u8}. */
+    public static final int SYNC_OP_GAME_EVENT_LISTEN = 922;
+    /** {@code WorldRead.game_events}: {@code slot:u32@0, after_seq:u64@4, max_count:u32@12 -> count:u32, GameEventInfo[count]}. */
+    public static final int SYNC_OP_GAME_EVENTS = 923;
+    /** Host-call request byte size for {@link #SYNC_OP_GAME_EVENT_LISTEN}. */
+    public static final int GAME_EVENT_LISTEN_HC_REQ_BYTES = 48;
+    /** Host-call request byte size for {@link #SYNC_OP_GAME_EVENTS}. */
+    public static final int GAME_EVENTS_HC_REQ_BYTES = 16;
+    /** Fixed wire byte size of one {@code GameEventInfo} record. */
+    public static final int GAME_EVENT_INFO_WIRE_BYTES = 64;
+    /** Flag bit 0: check vanilla wool/vibration occlusion ({@code BlockTags.OCCLUDES_VIBRATION_SIGNALS}). */
+    public static final int GAME_EVENT_LISTEN_CHECK_OCCLUSION = 1 << 0;
+    /** Bitmask of all valid {@code GAME_EVENT_LISTEN_*} flags. */
+    public static final int GAME_EVENT_LISTEN_FLAGS_MASK = GAME_EVENT_LISTEN_CHECK_OCCLUSION;
+    /** Maximum listening radius in blocks ({@code <= 0.0} removes). */
+    public static final float GAME_EVENT_LISTEN_MAX_RADIUS = 64.0f;
+    /** Maximum active game-event listeners per mod slot. */
+    public static final int GAME_EVENT_LISTEN_MAX_PER_SLOT = 64;
+    /** Maximum active game-event listeners across all mod slots. */
+    public static final int GAME_EVENT_LISTEN_MAX_GLOBAL = 512;
+    /** Per-slot bounded game-event ring capacity. */
+    public static final int GAME_EVENT_RING_CAP = 128;
+    /** Maximum entries returned by one {@link #SYNC_OP_GAME_EVENTS} call. */
+    public static final int GAME_EVENT_POLL_MAX = 128;
+    /** Returns {@code true} when {@code (x, y, z, radius, flags)} satisfies {@link #SYNC_OP_GAME_EVENT_LISTEN} bounds. */
+    public static boolean isValidGameEventListenArgs(double x, double y, double z, float radius, int flags) {
+        return Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z)
+            && Float.isFinite(radius) && radius <= GAME_EVENT_LISTEN_MAX_RADIUS
+            && (flags & ~GAME_EVENT_LISTEN_FLAGS_MASK) == 0;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

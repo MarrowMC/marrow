@@ -297,6 +297,10 @@ public final class Mc264ServerPolicy {
                     ad != null ? ad.server() : null, ad, ad != null ? ad.playerOps() : null, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING ->
                 Mc264ChunkTickets.hcChunkTicketTicking(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_GAME_EVENT_LISTEN ->
+                hcGameEventListen(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_GAME_EVENTS ->
+                hcGameEvents(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET ->
                 hcBossBarSet(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET_PLAYER ->
@@ -1491,8 +1495,363 @@ public final class Mc264ServerPolicy {
         }
     }
 
+    // =========================================================================
+    // #1588: server-side per-slot game-event listeners and bounded rings
+    // =========================================================================
+
+    record GameEventListenerKey(int ownerSlot, long key) {}
+
+    record GameEventListenerEntry(
+        int ownerSlot, long key, int dim, double x, double y, double z, double radiusSq, int flags
+    ) {}
+
+    /** Fixed-capacity circular buffer of {@link ServerPolicyCodec#GAME_EVENT_RING_CAP} 64-byte game events for one slot. */
+    static final class GameEventRing {
+        private static final int CAP = ServerPolicyCodec.GAME_EVENT_RING_CAP;
+        private final long[] seq = new long[CAP];
+        private final long[] listenerKey = new long[CAP];
+        private final long[] eventHash = new long[CAP];
+        private final int[] dim = new int[CAP];
+        private final int[] blockState = new int[CAP];
+        private final double[] x = new double[CAP];
+        private final double[] y = new double[CAP];
+        private final double[] z = new double[CAP];
+        private final long[] sourceEntity = new long[CAP];
+        private int head;
+        private int size;
+        private long nextSeq = 1L;
+
+        synchronized long push(
+            long lKey, long evHash, int d, double px, double py, double pz, long srcEnt, int bState
+        ) {
+            int idx = (head + size) % CAP;
+            if (size == CAP) {
+                head = (head + 1) % CAP;
+            } else {
+                size++;
+            }
+            long s = nextSeq++;
+            seq[idx] = s;
+            listenerKey[idx] = lKey;
+            eventHash[idx] = evHash;
+            dim[idx] = d;
+            blockState[idx] = bState;
+            x[idx] = px;
+            y[idx] = py;
+            z[idx] = pz;
+            sourceEntity[idx] = srcEnt;
+            return s;
+        }
+
+        synchronized int encodeAfter(long afterSeq, int maxCount, byte[] out, int outOff) {
+            int written = 0;
+            int at = outOff;
+            for (int i = 0; i < size && written < maxCount; i++) {
+                int idx = (head + i) % CAP;
+                if (Long.compareUnsigned(seq[idx], afterSeq) <= 0) {
+                    continue;
+                }
+                HostCallCodec.putLe64(out, at, seq[idx]);
+                HostCallCodec.putLe64(out, at + 8, listenerKey[idx]);
+                HostCallCodec.putLe64(out, at + 16, eventHash[idx]);
+                HostCallCodec.putLe32(out, at + 24, dim[idx]);
+                HostCallCodec.putLe32(out, at + 28, blockState[idx]);
+                HostCallCodec.putLe64(out, at + 32, Double.doubleToRawLongBits(x[idx]));
+                HostCallCodec.putLe64(out, at + 40, Double.doubleToRawLongBits(y[idx]));
+                HostCallCodec.putLe64(out, at + 48, Double.doubleToRawLongBits(z[idx]));
+                HostCallCodec.putLe64(out, at + 56, sourceEntity[idx]);
+                at += ServerPolicyCodec.GAME_EVENT_INFO_WIRE_BYTES;
+                written++;
+            }
+            return written;
+        }
+    }
+
+    private static final Object GE_LOCK = new Object();
+    private static final Map<GameEventListenerKey, GameEventListenerEntry> GE_LISTENERS = new HashMap<>();
+    private static final Map<Integer, Integer> GE_SLOT_COUNTS = new HashMap<>();
+    private static final ConcurrentHashMap<Integer, GameEventRing> GE_RINGS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<ResourceKey<net.minecraft.world.level.gameevent.GameEvent>, Long> GE_HASH_CACHE =
+        new ConcurrentHashMap<>();
+    private static final GameEventListenerEntry[] EMPTY_GE_LISTENERS = new GameEventListenerEntry[0];
+    private static volatile GameEventListenerEntry[] geListenersSnapshot = EMPTY_GE_LISTENERS;
+    private static volatile boolean hasAnyGameEventListener;
+
+    static boolean hasAnyGameEventListener() {
+        return hasAnyGameEventListener;
+    }
+
+    static int gameEventListenerCount() {
+        synchronized (GE_LOCK) {
+            return GE_LISTENERS.size();
+        }
+    }
+
+    /**
+     * {@code HEAD} hook on {@code ServerLevel.gameEvent(Holder, Vec3, GameEvent$Context)}.
+     * Single volatile read and zero allocation when no mod has registered a listener.
+     */
+    public static void onServerGameEvent(
+        ServerLevel level,
+        net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> event,
+        net.minecraft.world.phys.Vec3 pos,
+        net.minecraft.world.level.gameevent.GameEvent.Context ctx
+    ) {
+        if (!hasAnyGameEventListener || level == null || event == null || pos == null) {
+            return;
+        }
+        if (!Double.isFinite(pos.x) || !Double.isFinite(pos.y) || !Double.isFinite(pos.z)) {
+            return;
+        }
+        GameEventListenerEntry[] snap = geListenersSnapshot;
+        if (snap.length == 0) {
+            return;
+        }
+        int dim = fastDimId(level);
+        int lastMatchedSlot = -1;
+        boolean resolved = false;
+        long evHash = 0L;
+        long srcEnt = 0L;
+        int bState = 0;
+        for (int i = 0; i < snap.length; i++) {
+            GameEventListenerEntry l = snap[i];
+            if (l.ownerSlot() == lastMatchedSlot || l.dim() != dim) {
+                continue;
+            }
+            double dx = pos.x - l.x();
+            double dy = pos.y - l.y();
+            double dz = pos.z - l.z();
+            if (dx * dx + dy * dy + dz * dz > l.radiusSq()) {
+                continue;
+            }
+            if ((l.flags() & ServerPolicyCodec.GAME_EVENT_LISTEN_CHECK_OCCLUSION) != 0
+                && isVibrationOccluded(level, pos, l.x(), l.y(), l.z())) {
+                continue;
+            }
+            if (!resolved) {
+                evHash = resolveGameEventHash(event);
+                if (evHash == 0L) {
+                    return;
+                }
+                if (ctx != null) {
+                    net.minecraft.world.entity.Entity se = ctx.sourceEntity();
+                    if (se != null) {
+                        int rawId = se.getId();
+                        if (rawId > 0) {
+                            srcEnt = Mc264Adapter.liveEntityId(rawId);
+                        }
+                    }
+                    net.minecraft.world.level.block.state.BlockState as = ctx.affectedState();
+                    if (as != null) {
+                        bState = net.minecraft.world.level.block.Block.getId(as);
+                    }
+                }
+                resolved = true;
+            }
+            GameEventRing ring = GE_RINGS.computeIfAbsent(Integer.valueOf(l.ownerSlot()), k -> new GameEventRing());
+            ring.push(l.key(), evHash, dim, pos.x, pos.y, pos.z, srcEnt, bState);
+            lastMatchedSlot = l.ownerSlot();
+        }
+    }
+
+    /** Records a pre-resolved game event against active listeners (for 18-JAR unit tests without a live {@code ServerLevel}). */
+    static int recordGameEventForTest(
+        long evHash, int dim, double px, double py, double pz, long srcEnt, int bState, boolean occluded
+    ) {
+        if (!hasAnyGameEventListener || evHash == 0L) {
+            return 0;
+        }
+        GameEventListenerEntry[] snap = geListenersSnapshot;
+        int lastMatchedSlot = -1;
+        int hits = 0;
+        for (GameEventListenerEntry l : snap) {
+            if (l.ownerSlot() == lastMatchedSlot || l.dim() != dim) continue;
+            double dx = px - l.x(), dy = py - l.y(), dz = pz - l.z();
+            if (dx * dx + dy * dy + dz * dz > l.radiusSq()) continue;
+            if ((l.flags() & ServerPolicyCodec.GAME_EVENT_LISTEN_CHECK_OCCLUSION) != 0 && occluded) continue;
+            GE_RINGS.computeIfAbsent(Integer.valueOf(l.ownerSlot()), k -> new GameEventRing())
+                .push(l.key(), evHash, dim, px, py, pz, srcEnt, bState);
+            lastMatchedSlot = l.ownerSlot();
+            hits++;
+        }
+        return hits;
+    }
+
+    /**
+     * Exact equivalent of {@code 26.4.1}'s {@code private static VibrationSystem.Listener.isOccluded}
+     * using public vanilla APIs (zero reflection, no extra hook target class).
+     */
+    static boolean isVibrationOccluded(Level level, net.minecraft.world.phys.Vec3 origin, double lx, double ly, double lz) {
+        net.minecraft.world.phys.Vec3 from = new net.minecraft.world.phys.Vec3(
+            net.minecraft.util.Mth.floor(origin.x) + 0.5d,
+            net.minecraft.util.Mth.floor(origin.y) + 0.5d,
+            net.minecraft.util.Mth.floor(origin.z) + 0.5d);
+        net.minecraft.world.phys.Vec3 to = new net.minecraft.world.phys.Vec3(
+            net.minecraft.util.Mth.floor(lx) + 0.5d,
+            net.minecraft.util.Mth.floor(ly) + 0.5d,
+            net.minecraft.util.Mth.floor(lz) + 0.5d);
+        for (net.minecraft.core.Direction dir : net.minecraft.core.Direction.values()) {
+            net.minecraft.world.phys.Vec3 shifted = from.relative(dir, 1.0E-5F);
+            net.minecraft.world.level.ClipBlockStateContext clip =
+                new net.minecraft.world.level.ClipBlockStateContext(
+                    shifted, to, s -> s.is(net.minecraft.tags.BlockTags.OCCLUDES_VIBRATION_SIGNALS));
+            if (level.isBlockInLine(clip).getType() != net.minecraft.world.phys.HitResult.Type.BLOCK) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static long resolveGameEventHash(
+        net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> holder
+    ) {
+        var keyOpt = holder.unwrapKey();
+        if (keyOpt.isPresent()) {
+            var rk = keyOpt.get();
+            Long cached = GE_HASH_CACHE.get(rk);
+            if (cached != null) {
+                return cached.longValue();
+            }
+            long h = com.marrow.hostcore.Xxh64.hash(rk.identifier().toString());
+            GE_HASH_CACHE.putIfAbsent(rk, Long.valueOf(h));
+            return h;
+        }
+        if (holder.isBound()) {
+            var id = net.minecraft.core.registries.BuiltInRegistries.GAME_EVENT.getKey(holder.value());
+            if (id != null) {
+                return com.marrow.hostcore.Xxh64.hash(id.toString());
+            }
+        }
+        return 0L;
+    }
+
+    private static int hcGameEventListen(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null || inLen != ServerPolicyCodec.GAME_EVENT_LISTEN_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long key = HostCallCodec.getLe64(in, 4);
+        int dim = HostCallCodec.getLe32(in, 12);
+        double x = Double.longBitsToDouble(HostCallCodec.getLe64(in, 16));
+        double y = Double.longBitsToDouble(HostCallCodec.getLe64(in, 24));
+        double z = Double.longBitsToDouble(HostCallCodec.getLe64(in, 32));
+        float radius = Float.intBitsToFloat(HostCallCodec.getLe32(in, 40));
+        int flags = HostCallCodec.getLe32(in, 44);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidGameEventListenArgs(x, y, z, radius, flags)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return 1;
+        }
+        out[0] = setGameEventListener(ownerSlot, key, dim, x, y, z, radius, flags) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    static boolean setGameEventListener(
+        int ownerSlot, long key, int dim, double x, double y, double z, float radius, int flags
+    ) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidGameEventListenArgs(x, y, z, radius, flags)) {
+            return false;
+        }
+        GameEventListenerKey lk = new GameEventListenerKey(ownerSlot, key);
+        Integer slotKey = Integer.valueOf(ownerSlot);
+        synchronized (GE_LOCK) {
+            if (radius <= 0.0f) {
+                if (GE_LISTENERS.remove(lk) != null) {
+                    int next = GE_SLOT_COUNTS.getOrDefault(slotKey, 1) - 1;
+                    if (next <= 0) GE_SLOT_COUNTS.remove(slotKey);
+                    else GE_SLOT_COUNTS.put(slotKey, Integer.valueOf(next));
+                    publishGameEventListenersLocked();
+                }
+                return true;
+            }
+            boolean exists = GE_LISTENERS.containsKey(lk);
+            if (!exists) {
+                int cnt = GE_SLOT_COUNTS.getOrDefault(slotKey, 0);
+                if (cnt >= ServerPolicyCodec.GAME_EVENT_LISTEN_MAX_PER_SLOT
+                    || GE_LISTENERS.size() >= ServerPolicyCodec.GAME_EVENT_LISTEN_MAX_GLOBAL) {
+                    return false;
+                }
+                GE_SLOT_COUNTS.put(slotKey, Integer.valueOf(cnt + 1));
+            }
+            double rd = radius;
+            GE_LISTENERS.put(lk, new GameEventListenerEntry(ownerSlot, key, dim, x, y, z, rd * rd, flags));
+            publishGameEventListenersLocked();
+            return true;
+        }
+    }
+
+    private static int hcGameEvents(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 4 || out.length < 4) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null || inLen != ServerPolicyCodec.GAME_EVENTS_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long afterSeq = HostCallCodec.getLe64(in, 4);
+        long reqMax = Integer.toUnsignedLong(HostCallCodec.getLe32(in, 12));
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        HostCallCodec.putLe32(out, 0, 0);
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return 4;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return 4;
+        }
+        return pollGameEvents(ownerSlot, afterSeq, (int) Math.min(reqMax, ServerPolicyCodec.GAME_EVENT_POLL_MAX), out, Math.min(outCap, out.length));
+    }
+
+    static int pollGameEvents(int ownerSlot, long afterSeq, int maxCount, byte[] out, int outCap) {
+        int fit = (outCap - 4) / ServerPolicyCodec.GAME_EVENT_INFO_WIRE_BYTES;
+        int want = Math.min(Math.max(0, maxCount), Math.min(fit, ServerPolicyCodec.GAME_EVENT_POLL_MAX));
+        GameEventRing ring = want > 0 ? GE_RINGS.get(Integer.valueOf(ownerSlot)) : null;
+        int n = ring != null ? ring.encodeAfter(afterSeq, want, out, 4) : 0;
+        HostCallCodec.putLe32(out, 0, n);
+        return 4 + n * ServerPolicyCodec.GAME_EVENT_INFO_WIRE_BYTES;
+    }
+
+    private static void publishGameEventListenersLocked() {
+        if (GE_LISTENERS.isEmpty()) {
+            hasAnyGameEventListener = false;
+            geListenersSnapshot = EMPTY_GE_LISTENERS;
+            return;
+        }
+        GameEventListenerEntry[] arr = GE_LISTENERS.values().toArray(new GameEventListenerEntry[0]);
+        java.util.Arrays.sort(arr, (a, b) -> {
+            int c = Integer.compare(a.ownerSlot(), b.ownerSlot());
+            return c != 0 ? c : Long.compareUnsigned(a.key(), b.key());
+        });
+        geListenersSnapshot = arr;
+        hasAnyGameEventListener = true;
+    }
+
+    private static void clearAllGameEvents() {
+        synchronized (GE_LOCK) {
+            GE_LISTENERS.clear();
+            GE_SLOT_COUNTS.clear();
+            hasAnyGameEventListener = false;
+            geListenersSnapshot = EMPTY_GE_LISTENERS;
+        }
+        GE_RINGS.clear();
+    }
+
     /** Clamps online players back to vanilla {@code 20} and clears food/hunger overrides before server stop saves. */
     static void onBeforeServerStop(Mc264Adapter ad, MinecraftServer srv) {
+        clearAllGameEvents();
         clearBossBarsOnStop(srv);
         if (!hasAnyFoodMax && !hasAnyHungerRulesOff) {
             return;
@@ -1563,6 +1922,13 @@ public final class Mc264ServerPolicy {
                 publishMergeSnapshotLocked();
             }
         }
+        synchronized (GE_LOCK) {
+            if (GE_SLOT_COUNTS.remove(Integer.valueOf(slot)) != null) {
+                GE_LISTENERS.keySet().removeIf(k -> k.ownerSlot() == slot);
+                publishGameEventListenersLocked();
+            }
+        }
+        GE_RINGS.remove(Integer.valueOf(slot));
         java.util.List<net.minecraft.server.level.ServerBossEvent> removedBars = null;
         if (hasAnyBossBar) {
             synchronized (BOSS_BAR_LOCK) {
@@ -1720,6 +2086,7 @@ public final class Mc264ServerPolicy {
             BOSS_BAR_SLOT_COUNTS.clear();
             hasAnyBossBar = false;
         }
+        clearAllGameEvents();
         synchronized (FOOD_LOCK) {
             FOOD_MAX_BY_PLAYER.clear();
             HUNGER_RULES_BY_PLAYER.clear();

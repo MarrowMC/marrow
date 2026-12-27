@@ -980,6 +980,90 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    private static byte[] encodeGeListenHc(int slot, long key, int dim, double x, double y, double z, float r, int flags) {
+        byte[] b = new byte[48];
+        HostCallCodec.putLe32(b, 0, slot);
+        HostCallCodec.putLe64(b, 4, key);
+        HostCallCodec.putLe32(b, 12, dim);
+        HostCallCodec.putLe64(b, 16, Double.doubleToRawLongBits(x));
+        HostCallCodec.putLe64(b, 24, Double.doubleToRawLongBits(y));
+        HostCallCodec.putLe64(b, 32, Double.doubleToRawLongBits(z));
+        HostCallCodec.putLe32(b, 40, Float.floatToRawIntBits(r));
+        HostCallCodec.putLe32(b, 44, flags);
+        return b;
+    }
+
+    private static void testIssue1588GameEvents() {
+        Mc264ServerPolicy.reset();
+        try {
+            final int opL = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_GAME_EVENT_LISTEN;
+            final int opP = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_GAME_EVENTS;
+            byte[] out = new byte[1];
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, Mc264ServerPolicy.handleSyncCall(null, opL, new byte[48], 48, out, 0), "i1588: small out");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opL, new byte[47], 47, out, 1), "i1588: short in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opL, encodeGeListenHc(1, 1L, 0, Double.NaN, 0, 0, 8f, 0), 48, out, 1), "i1588: NaN x");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opL, encodeGeListenHc(1, 1L, 0, 0, 0, 0, 64.1f, 0), 48, out, 1), "i1588: r>64");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opL, encodeGeListenHc(1, 1L, 0, 0, 0, 0, 8f, 2), 48, out, 1), "i1588: bad flag");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, Mc264ServerPolicy.handleSyncCall(null, opP, new byte[16], 16, new byte[3], 3), "i1588: poll small out");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opP, new byte[15], 15, new byte[4], 4), "i1588: poll short in");
+            check(!Mc264ServerPolicy.hasAnyGameEventListener(), "i1588: idle");
+
+            // Deduplication per slot (lowest key wins), occlusion flag, and 128-entry ring wrap.
+            check(Mc264ServerPolicy.setGameEventListener(1, 20L, 0, 0, 64, 0, 12f, 0), "i1588: s1 k20");
+            check(Mc264ServerPolicy.setGameEventListener(1, 10L, 0, 0, 64, 0, 12f, 1), "i1588: s1 k10 occ");
+            check(Mc264ServerPolicy.setGameEventListener(2, 5L, 0, 0, 64, 0, 12f, 1), "i1588: s2 k5 occ");
+            // Unoccluded: hits s1 (k10) and s2 (k5).
+            checkEq(2, Mc264ServerPolicy.recordGameEventForTest(0xAA, 0, 3, 64, 4, 77L, 9, false), "i1588: 2 slots hit");
+            // Occluded: s1 k10 blocked so falls through to s1 k20 (no occ); s2 k5 blocked!
+            checkEq(1, Mc264ServerPolicy.recordGameEventForTest(0xBB, 0, 3, 64, 4, 0L, 0, true), "i1588: occ filters s2");
+            // Out of range / wrong dim: 0 hits.
+            checkEq(0, Mc264ServerPolicy.recordGameEventForTest(0xCC, 0, 20, 64, 0, 0L, 0, false), "i1588: oor");
+            checkEq(0, Mc264ServerPolicy.recordGameEventForTest(0xCC, -1, 0, 64, 0, 0L, 0, false), "i1588: wrong dim");
+
+            byte[] pBuf = new byte[4 + 128 * 64];
+            int nb = Mc264ServerPolicy.pollGameEvents(1, 0L, 16, pBuf, pBuf.length);
+            checkEq(4 + 2 * 64, nb, "i1588: s1 2 events");
+            checkEq(2, HostCallCodec.getLe32(pBuf, 0), "i1588: cnt 2");
+            check(HostCallCodec.getLe64(pBuf, 4) == 1L && HostCallCodec.getLe64(pBuf, 12) == 10L
+                && HostCallCodec.getLe64(pBuf, 20) == 0xAAL && HostCallCodec.getLe64(pBuf, 60) == 77L
+                && HostCallCodec.getLe32(pBuf, 32) == 9, "i1588: ev1 exact");
+            check(HostCallCodec.getLe64(pBuf, 68) == 2L && HostCallCodec.getLe64(pBuf, 76) == 20L
+                && HostCallCodec.getLe64(pBuf, 84) == 0xBBL, "i1588: ev2 exact");
+            // Cursor after_seq = 1 returns only seq 2.
+            checkEq(4 + 64, Mc264ServerPolicy.pollGameEvents(1, 1L, 16, pBuf, pBuf.length), "i1588: cursor");
+            check(HostCallCodec.getLe64(pBuf, 4) == 2L, "i1588: cursor seq 2");
+
+            // Overflow 128-entry ring -> oldest dropped, newest 128 kept oldest-first.
+            for (int i = 0; i < 140; i++) {
+                Mc264ServerPolicy.recordGameEventForTest(0x1000L + i, 0, 0, 64, 0, 0L, 0, false);
+            }
+            int nbFull = Mc264ServerPolicy.pollGameEvents(1, 0L, 128, pBuf, pBuf.length);
+            checkEq(4 + 128 * 64, nbFull, "i1588: ring capped at 128");
+            check(HostCallCodec.getLe64(pBuf, 4) == 15L && HostCallCodec.getLe64(pBuf, 4 + 127 * 64) == 142L,
+                "i1588: ring oldest=15 newest=142");
+
+            // radius <= 0 removes; clearSlot clears listeners + ring.
+            check(Mc264ServerPolicy.setGameEventListener(1, 10L, 0, 0, 0, 0, 0.0f, 0), "i1588: rm k10");
+            checkEq(2, Mc264ServerPolicy.gameEventListenerCount(), "i1588: 2 left");
+            Mc264CollisionPolicy.clearSlot(null, 1);
+            checkEq(1, Mc264ServerPolicy.gameEventListenerCount(), "i1588: 1 left after clearSlot");
+            checkEq(4, Mc264ServerPolicy.pollGameEvents(1, 0L, 16, pBuf, pBuf.length), "i1588: ring cleared");
+            Mc264ServerPolicy.reset();
+            // Caps: 64/slot, 512 global (8 * 64).
+            for (int s = 0; s < 8; s++) {
+                for (int i = 0; i < 64; i++) {
+                    check(Mc264ServerPolicy.setGameEventListener(s, i, 0, 0, 0, 0, 1f, 0), "i1588: fill");
+                }
+                check(!Mc264ServerPolicy.setGameEventListener(s, 999L, 0, 0, 0, 0, 1f, 0), "i1588: 65th rejected");
+            }
+            check(!Mc264ServerPolicy.setGameEventListener(9, 0L, 0, 0, 0, 0, 1f, 0), "i1588: 513th rejected");
+            Mc264ServerPolicy.onBeforeServerStop(null, null);
+            check(!Mc264ServerPolicy.hasAnyGameEventListener(), "i1588: stop clears all");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static final String[] REQUIRED_RUNTIME_RESOURCES = {
         "org/slf4j/LoggerFactory.class",
         "com/mojang/logging/LogUtils.class",
@@ -3131,6 +3215,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1448RandomTickPolicy();
         testIssue1485PlayerFoodMaxAndHungerRules();
         testIssue1585BossBars();
+        testIssue1588GameEvents();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

@@ -7007,6 +7007,30 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             },
         )
     }
+    fn game_event_listen(key: u64, dim: i32, pos: Vec3d, radius: f32, flags: u32) -> bool {
+        if !game_event_listen_args_valid(pos, radius, flags) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return false }
+            sim_game_event_listen_locked(mut st.block_policy, st.active_mod_slot.to_u32(), key, dim, pos, radius, flags)
+        })
+    }
+    fn game_events(after_seq: u64, mut out: [GameEventInfo]) -> u32 {
+        let want: u64 = if out.len() < GAME_EVENT_POLL_MAX { out.len() } else { GAME_EVENT_POLL_MAX }
+        if want == 0u64 { return 0u32 }
+        let (cnt, got): (u32, Vec<GameEventInfo>) = std.sync.Shared.with_mutex<SimState, (u32, Vec<GameEventInfo>)>(s, |mut st: SimState| -> (u32, Vec<GameEventInfo>) {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return (0u32, Vec.new<GameEventInfo>()) }
+            let tmp: Vec<GameEventInfo> = Vec.filled<GameEventInfo>(want, game_event_info_empty())
+            let tm: [GameEventInfo] = tmp.view_of_mut()
+            let n: u32 = sim_game_events_locked(st.block_policy, st.active_mod_slot.to_u32(), after_seq, mut tm)
+            (n, tmp)
+        })
+        let i: u64 = 0u64
+        while i < cnt.to_u64() {
+            out[i] = got[i]
+            i += 1u64
+        }
+        cnt
+    }
     fn player_respawn(player_id: u32) -> Option<PlayerRespawn> {
         std.sync.Shared.with_mutex<SimState, Option<PlayerRespawn>>(
             s,

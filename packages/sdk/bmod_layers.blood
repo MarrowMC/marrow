@@ -9257,6 +9257,35 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
             .None => .None,
         }
     }
+    fn game_event_listen(key: u64, dim: i32, pos: Vec3d, radius: f32, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return false }
+        let req: [u8; 44] = [0u8; 44]
+        if !encode_game_event_listen_req(mut req, key, dim, pos, radius, flags) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_GAME_EVENT_LISTEN, req)
+    }
+    fn game_events(after_seq: u64, mut out: [GameEventInfo]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || out.is_empty() { return 0u32 }
+        let want: u64 = if out.len() < GAME_EVENT_POLL_MAX { out.len() } else { GAME_EVENT_POLL_MAX }
+        let req: [u8; 12] = [0u8; 12]
+        wire.put_u64_le(mut req, 0u64, after_seq)
+        wire.put_u32_le(mut req, 8u64, want.to_u32())
+        let resp: Vec<u8> = Vec.filled<u8>(4u64 + want * GAME_EVENT_INFO_WIRE_BYTES, 0u8)
+        let rm: [u8] = resp.view_of_mut()
+        let .Some(nbytes) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_GAME_EVENTS, req, mut rm) else { return 0u32 }
+        if nbytes < 4u64 { return 0u32 }
+        let rv: [u8] = resp.view_of()
+        let cnt: u64 = wire.get_u32_le(rv, 0u64).to_u64()
+        let avail: u64 = (nbytes - 4u64) / GAME_EVENT_INFO_WIRE_BYTES
+        let n0: u64 = if cnt < avail { cnt } else { avail }
+        let n: u64 = if n0 < want { n0 } else { want }
+        let i: u64 = 0u64
+        while i < n {
+            let off: u64 = 4u64 + i * GAME_EVENT_INFO_WIRE_BYTES
+            if decode_game_event_info(rv[off..(off + GAME_EVENT_INFO_WIRE_BYTES)]) is .Some(ev) { out[i] = ev }
+            i += 1u64
+        }
+        n.to_u32()
+    }
     fn player_respawn(player_id: u32) -> Option<PlayerRespawn> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let req: [u8; 4] = [0u8; 4]

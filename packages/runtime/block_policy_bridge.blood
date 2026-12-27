@@ -58,6 +58,10 @@ pub const SYNC_OP_BOSS_BAR_SET: u32 = 918u32
 pub const SYNC_OP_BOSS_BAR_SET_PLAYER: u32 = 919u32
 /// Host sync opcode: remove a per-slot server boss bar.
 pub const SYNC_OP_BOSS_BAR_REMOVE: u32 = 920u32
+/// Host sync opcode: register, update, or remove a per-slot server game-event listener (mutating).
+pub const SYNC_OP_GAME_EVENT_LISTEN: u32 = 922u32
+/// Host sync opcode: poll a per-slot bounded server game-event ring (read-only).
+pub const SYNC_OP_GAME_EVENTS: u32 = 923u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
@@ -476,6 +480,8 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     marrow.sim_block_collider_clear_all_locked(mut b.sim.block_collider)
     b.sim.block_policy.item_merge_rules.clear()
     b.sim.block_policy.boss_bars.clear()
+    b.sim.block_policy.game_event_listeners.clear()
+    b.sim.block_policy.game_event_rings.clear()
     b.sim.block_policy.ticking_chunk_tickets.clear()
     b.sim.block_policy.food_max_overrides.clear()
     b.sim.block_policy.hunger_rules_off.clear()
@@ -938,6 +944,173 @@ pub fn rtw_boss_bar_remove(mut b: HostBridge, mod_slot: u32, key: u64) -> bool n
     let out: [u8; 1] = [0u8; 1]
     let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_BOSS_BAR_REMOVE, raw, mut out)
     rc == 1i32 && out[0u64] == 1u8
+}
+
+/// Applies `WorldRead.game_event_listen` for `mod_slot` against `b`.
+pub fn rtw_game_event_listen(
+    mut b: HostBridge,
+    mod_slot: u32,
+    key: u64,
+    dim: i32,
+    pos: marrow.Vec3d,
+    radius: f32,
+    flags: u32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || !marrow.game_event_listen_args_valid(pos, radius, flags)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_game_event_listen_locked(mut b.sim.block_policy, mod_slot, key, dim, pos, radius, flags)
+        if ok && radius > 0.0f32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 48] = [0u8; 48]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_game_event_listen_req(mut raw[4u64..48u64], key, dim, pos, radius, flags) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_GAME_EVENT_LISTEN, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && radius > 0.0f32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
+/// Polls `WorldRead.game_events` for `mod_slot` against `b`.
+pub fn rtw_game_events(
+    mut b: HostBridge,
+    mod_slot: u32,
+    after_seq: u64,
+    mut out: [marrow.GameEventInfo],
+) -> u32 needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS || out.is_empty() {
+        return 0u32
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return 0u32 }
+        return marrow.sim_game_events_locked(b.sim.block_policy, mod_slot, after_seq, mut out)
+    }
+    if !b.is_server_hook { return 0u32 }
+    let want: u64 = if out.len() < marrow.GAME_EVENT_POLL_MAX { out.len() } else { marrow.GAME_EVENT_POLL_MAX }
+    let req: [u8; 16] = [0u8; 16]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    wire.put_u64_le(mut req, 4u64, after_seq)
+    wire.put_u32_le(mut req, 12u64, want.to_u32())
+    let resp: Vec<u8> = Vec.filled<u8>(4u64 + want * marrow.GAME_EVENT_INFO_WIRE_BYTES, 0u8)
+    let rm: [u8] = resp.view_of_mut()
+    let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_GAME_EVENTS, req, mut rm)
+    if rc < 4i32 { return 0u32 }
+    let nbytes: u64 = rc.to_u64()
+    let rv: [u8] = resp.view_of()
+    let cnt: u64 = wire.get_u32_le(rv, 0u64).to_u64()
+    let avail: u64 = (nbytes - 4u64) / marrow.GAME_EVENT_INFO_WIRE_BYTES
+    let n0: u64 = if cnt < avail { cnt } else { avail }
+    let n: u64 = if n0 < want { n0 } else { want }
+    let i: u64 = 0u64
+    while i < n {
+        let off: u64 = 4u64 + i * marrow.GAME_EVENT_INFO_WIRE_BYTES
+        if marrow.decode_game_event_info(rv[off..(off + marrow.GAME_EVENT_INFO_WIRE_BYTES)]) is .Some(ev) {
+            out[i] = ev
+        }
+        i += 1u64
+    }
+    n.to_u32()
+}
+
+/// Dispatches `OP_WR_GAME_EVENT_LISTEN` and `OP_WR_GAME_EVENTS` (server-only `WorldRead`, slot-scoped).
+pub fn rt_dispatch_wr_game_event_raw(
+    bh: u64,
+    mod_slot: u32,
+    op: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS { return abi_vtable.SVC_ERR_BAD_ARG }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].mod_cfg.remote_session
+        || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+    {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let il: u64 = in_len.to_u64()
+    if op == marrow.OP_WR_GAME_EVENT_LISTEN {
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_ptr == 0u64 || il != marrow.GAME_EVENT_LISTEN_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 44] = [0u8; 44]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some(d) = marrow.decode_game_event_listen_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_game_event_listen(mut b_sl[0u64], mod_slot, d.0, d.1, d.2, d.3, d.4)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WR_GAME_EVENTS {
+        if out_cap < 4u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_ptr == 0u64 || il != marrow.GAME_EVENT_POLL_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 12] = [0u8; 12]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let after_seq: u64 = wire.get_u64_le(req, 0u64)
+        let req_max: u64 = wire.get_u32_le(req, 8u64).to_u64()
+        let fit: u64 = (out_cap.to_u64() - 4u64) / marrow.GAME_EVENT_INFO_WIRE_BYTES
+        let w0: u64 = if req_max < marrow.GAME_EVENT_POLL_MAX { req_max } else { marrow.GAME_EVENT_POLL_MAX }
+        let want: u64 = if w0 < fit { w0 } else { fit }
+        if want == 0u64 {
+            let z: [u8; 4] = [0u8; 4]
+            sys.SysC.msys_mem_write(out_ptr, z)
+            return 4i32
+        }
+        if b_sl[0u64].host_sync_call_fn != 0u64 {
+            let hreq: [u8; 16] = [0u8; 16]
+            wire.put_u32_le(mut hreq, 0u64, mod_slot)
+            wire.put_u64_le(mut hreq, 4u64, after_seq)
+            wire.put_u32_le(mut hreq, 12u64, want.to_u32())
+            let resp: Vec<u8> = Vec.filled<u8>(4u64 + want * marrow.GAME_EVENT_INFO_WIRE_BYTES, 0u8)
+            let rm: [u8] = resp.view_of_mut()
+            let rc: i32 = rt_host_sync_call_read(b_sl[0u64], SYNC_OP_GAME_EVENTS, hreq, mut rm)
+            if rc < 4i32 {
+                let z: [u8; 4] = [0u8; 4]
+                sys.SysC.msys_mem_write(out_ptr, z)
+                return 4i32
+            }
+            let nb: u64 = if rc.to_u64() <= resp.len() { rc.to_u64() } else { resp.len() }
+            sys.SysC.msys_mem_write(out_ptr, resp.view_of()[0u64..nb])
+            return nb.to_i32()
+        }
+        if rt_bridge_uses_live_world(b_sl[0u64]) {
+            let z: [u8; 4] = [0u8; 4]
+            sys.SysC.msys_mem_write(out_ptr, z)
+            return 4i32
+        }
+        let evs: Vec<marrow.GameEventInfo> = Vec.filled<marrow.GameEventInfo>(want, marrow.game_event_info_empty())
+        let em: [marrow.GameEventInfo] = evs.view_of_mut()
+        let cnt: u32 = marrow.sim_game_events_locked(b_sl[0u64].sim.block_policy, mod_slot, after_seq, mut em)
+        let cn: u64 = cnt.to_u64()
+        let total: u64 = 4u64 + cn * marrow.GAME_EVENT_INFO_WIRE_BYTES
+        let resp: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        let rm: [u8] = resp.view_of_mut()
+        wire.put_u32_le(mut rm, 0u64, cnt)
+        let i: u64 = 0u64
+        while i < cn {
+            let off: u64 = 4u64 + i * marrow.GAME_EVENT_INFO_WIRE_BYTES
+            let _ = marrow.encode_game_event_info(mut rm[off..(off + marrow.GAME_EVENT_INFO_WIRE_BYTES)], evs[i])
+            i += 1u64
+        }
+        sys.SysC.msys_mem_write(out_ptr, resp.view_of())
+        return total.to_i32()
+    }
+    abi_vtable.SVC_ERR_UNKNOWN_OP
 }
 
 /// Returns `true` when `op` is a `WorldWrite` block-policy, blast-resistance, or slot-owned world opcode.

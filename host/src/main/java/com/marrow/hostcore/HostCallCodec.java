@@ -30,7 +30,7 @@ public final class HostCallCodec {
     //   600..699 ClientMediaCodec   (600..620 client media/capture/canvas/potion tint/narrate/drop-held/movement-held/sprite-require/use-block/item-marks/show-toast/sound-watch/music-delay/music-state/keep-break-progress; 650..651 lectern get/set; rest reserved)
     //   700..799 WorldGenCodec      (700..706 staged chunk-gen, column sampling, structure refs, world spawn, staged reads/loot/spawner, 707 set biome, 708 set sign text, 709 structures at, 710 world spawn, 711 set structure spacing; 712..799 reserved)
     //   800..899 Command ops        (CommandResults 800..804 exec_cmd_req reserve/release/take/clear-slot/clear-all, CommandSuggestions 805..808 set/clear-slot/clear-all/clear-server; 809..899 reserved)
-    //   900..999 ServerPolicyCodec  (900..917 assigned, 918..920 boss bar set/set_player/remove; 921 open vanilla menu at; 922..999 reserved)
+    //   900..999 ServerPolicyCodec  (900..921 assigned, 922 game event listen, 923 game events; 924..999 reserved)
     //   1000+    Unassigned (allocate a new 100-wide block here before adding constants)
     public static final int HC_BLOCK_OPS_BASE = 100;
     public static final int HC_BLOCK_OPS_END = 199;

@@ -1396,6 +1396,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_PLAYER_ATTACK_STRENGTH
         || op == SYNC_OP_LOCAL_PLAYER_USE_STATE
         || op == SYNC_OP_PLAYER_USE_STATE
+        || op == SYNC_OP_GAME_EVENTS
         || op == SYNC_OP_POTION_LIST
         || op == SYNC_OP_POTION_ID
         || op == SYNC_OP_ENTITY_SAVE_NBT
@@ -1687,6 +1688,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_BOSS_BAR_SET
         || op == SYNC_OP_BOSS_BAR_SET_PLAYER
         || op == SYNC_OP_BOSS_BAR_REMOVE
+        || op == SYNC_OP_GAME_EVENT_LISTEN
         || op == SYNC_OP_RECIPE_FILTER
         || op == SYNC_OP_CHUNK_TICKET_TICKING
         || op == SYNC_OP_PLAYER_SET_FOOD_MAX

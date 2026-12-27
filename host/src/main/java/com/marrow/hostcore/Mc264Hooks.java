@@ -2009,6 +2009,12 @@ public final class Mc264Hooks {
                     + "Lnet/minecraft/world/level/block/state/BlockState;I)Z")
         )),
         Map.entry(CLS_SERVER_LEVEL, List.of(
+            Hook.head(
+                "gameEvent",
+                "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/level/gameevent/GameEvent$Context;)V",
+                SERVER_POLICY, "onServerGameEvent",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/Holder;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/level/gameevent/GameEvent$Context;)V",
+                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.aload(3)),
             Hook.headVeto(
                 "addFreshEntity",
                 "(Lnet/minecraft/world/entity/Entity;)Z",

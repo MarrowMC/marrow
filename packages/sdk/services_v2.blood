@@ -4978,6 +4978,18 @@ pub shareable service WorldRead {
     /// Never loads chunks: this returns the stored bed, respawn anchor, or `/spawnpoint` block
     /// config, not the chunk-loading stand-up position from `findRespawnPositionAndUseSpawnBlock`.
     fn player_respawn(player_id: u32) -> Option<PlayerRespawn>
+    /// Registers, updates, or removes (`radius <= 0.0`) a per-slot server-side `GameEvent` listener
+    /// at `(dim, pos)` with `radius` up to `GAME_EVENT_LISTEN_MAX_RADIUS` (`64.0` blocks). Pass
+    /// `GAME_EVENT_LISTEN_CHECK_OCCLUSION` (`1 << 0`) to test vanilla wool/vibration occlusion
+    /// (`BlockTags.OCCLUDES_VIBRATION_SIGNALS`, matching `VibrationSystem.Listener.isOccluded`).
+    /// Capped at `64`/slot, `512` global; cleared on slot disable/quarantine/unload, pack swap,
+    /// world load, server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client/`remote_session`).
+    fn game_event_listen(key: u64, dim: i32, pos: Vec3d, radius: f32, flags: u32) -> bool
+    /// Reads up to `min(out.len(), GAME_EVENT_POLL_MAX)` (`128`) game events captured for this mod
+    /// slot with `seq > after_seq`, oldest-first (non-destructive, monotonic `seq` starting at `1`,
+    /// deduplicated to at most one entry per slot per event using the lowest matching `listener_key`).
+    /// Server-only (`SVC_ERR_DENIED` on client/`remote_session`).
+    fn game_events(after_seq: u64, mut out: [GameEventInfo]) -> u32
     /// Returns the server's effective global world spawn (`MinecraftServer.getRespawnData()`), matching
     /// the spawn written by `WorldWrite.set_world_spawn`, `/setworldspawn`, or world creation, or
     /// `.None` when the server is missing, stopping, or stopped, when the respawn data is absent,

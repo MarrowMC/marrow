@@ -1887,6 +1887,18 @@ priv fn mock_dispatch(
         },
         0x081Fu32 => { out[0u64] = act_reply_id(.Full); mock_finish(lm, 1u64) },
 
+        0x07D9u32 => {
+            if decode_game_event_listen_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+        0x07DAu32 => {
+            if in_bytes.len() != 12u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            wire.put_u32_le(mut out, 0u64, 1u32)
+            let ev: GameEventInfo = GameEventInfo { seq: 7u64, listener_key: 3u64, event_hash: 0xBEEFu64, dim: 0i32, pos: Vec3d { x: 1.0f64, y: 2.0f64, z: 3.0f64 }, source_entity: ai.ENTITY_NULL, block_state: 0u32 }
+            let _ = encode_game_event_info(mut out[4u64..68u64], ev)
+            mock_finish(lm, 68u64)
+        },
         0x07D8u32 => {
             if in_bytes.len() != ENTITY_MAX_HEALTH_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             out[0u64] = 1u8
@@ -12453,5 +12465,28 @@ test "issue_1598_bmod_villager_release_pois_wire_and_gates" {
             assert !WorldWrite.villager_release_pois(eid)
         }
         assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1588_bmod_game_events_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_CORE)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            assert WorldRead.game_event_listen(3u64, 0i32, Vec3d { x: 1.0f64, y: 2.0f64, z: 3.0f64 }, 16.0f32, 1u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_GAME_EVENT_LISTEN)
+            assert mock_last_req(s).len() == 44u64
+            let out: [GameEventInfo; 4] = [game_event_info_empty(); 4]
+            assert WorldRead.game_events(0u64, mut out) == 1u32
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_GAME_EVENTS)
+            assert out[0u64].seq == 7u64 && out[0u64].listener_key == 3u64 && out[0u64].event_hash == 0xBEEFu64
+        }
+        let before: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert !WorldRead.game_event_listen(3u64, 0i32, Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 8.0f32, 0u32)
+        }
+        assert mock_call_count(s) == before
     }
 }

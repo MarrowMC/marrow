@@ -754,3 +754,40 @@ test "issue_1585_boss_bar_codec_and_simhost" {
     })
     assert sim_boss_bar_count(s) == 0u64
 }
+
+test "issue_1588_game_events_codec_and_simhost" {
+    assert GAME_EVENT_LISTEN_CHECK_OCCLUSION == 1u32 && GAME_EVENT_LISTEN_FLAGS_MASK == 1u32
+    assert GAME_EVENT_LISTEN_MAX_RADIUS == 64.0f32 && GAME_EVENT_RING_CAP == 128u64 && GAME_EVENT_INFO_WIRE_BYTES == 64u64
+    let req: [u8; 44] = [0u8; 44]
+    let p: Vec3d = Vec3d { x: 1.5f64, y: 64.0f64, z: -2.5f64 }
+    assert encode_game_event_listen_req(mut req, 9u64, -1i32, p, 12.0f32, GAME_EVENT_LISTEN_CHECK_OCCLUSION)
+    assert decode_game_event_listen_req(req) is .Some(d) && d.0 == 9u64 && d.1 == -1i32 && d.3 == 12.0f32 && d.4 == 1u32
+    assert !encode_game_event_listen_req(mut req, 9u64, 0i32, p, 65.0f32, 0u32)
+    assert !encode_game_event_listen_req(mut req, 9u64, 0i32, p, 10.0f32, 2u32)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let step_h: u64 = std.hash.xxh64("minecraft:step", 0u64)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert WorldRead.game_event_listen(2u64, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 12.0f32, GAME_EVENT_LISTEN_CHECK_OCCLUSION)
+        assert WorldRead.game_event_listen(5u64, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 12.0f32, 0u32)
+    }
+    assert sim_game_event_listener_count(s) == 2u64
+    assert sim_emit_game_event(s, step_h, 0i32, Vec3d { x: 3.0f64, y: 64.0f64, z: 4.0f64 }, ai.EntityId { bits: 42u64 }, 7u32) == 1u32
+    assert sim_emit_game_event_ex(s, step_h, 0i32, Vec3d { x: 1.0f64, y: 64.0f64, z: 1.0f64 }, ai.ENTITY_NULL, 0u32, true) == 1u32
+    let out: [GameEventInfo; 8] = [game_event_info_empty(); 8]
+    provide { SimHost(s) } {
+        assert WorldRead.game_events(0u64, mut out) == 2u32
+        assert out[0u64].seq == 1u64 && out[0u64].listener_key == 2u64 && out[0u64].event_hash == step_h && out[0u64].source_entity.bits == 42u64 && out[0u64].block_state == 7u32
+        assert out[1u64].seq == 2u64 && out[1u64].listener_key == 5u64
+        assert WorldRead.game_events(1u64, mut out) == 1u32
+        assert out[0u64].seq == 2u64
+        assert WorldRead.game_event_listen(2u64, 0i32, Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 0.0f32, 0u32)
+    }
+    assert sim_game_event_listener_count(s) == 1u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let _ = sim_block_policy_clear_slot_locked(mut st.block_policy, 1u32)
+    })
+    assert sim_game_event_listener_count(s) == 0u64
+}
