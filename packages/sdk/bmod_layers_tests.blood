@@ -1890,6 +1890,13 @@ priv fn mock_dispatch(
             }
             mock_finish(lm, 20u64)
         },
+        0x07E0u32 => {
+            if in_bytes.len() != 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            let dim: i32 = wire.get_i32_le(in_bytes, 0u64)
+            let fl: u32 = if dim == -1i32 { DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING } else { 0u32 }
+            let _ = encode_u32_resp(mut out, fl)
+            mock_finish(lm, 4u64)
+        },
         0x07DDu32 => {
             if in_bytes.len() != 16u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -2148,6 +2155,11 @@ priv fn mock_dispatch(
             let dim: i32 = wire.get_i32_le(in_bytes, 0u64)
             let _ = encode_i32_resp(mut out, if dim == 999i32 { -1i32 } else { 0i32 })
             mock_finish(lm, 4u64)
+        },
+        0x08EBu32 => {
+            let .Some((_mid, _y)) = decode_map_scan_for_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
         },
         0x08C4u32 => {
             if ctx.mod_slot == 219u32 { return abi_vtable.SVC_ERR_DENIED }
@@ -13219,4 +13231,37 @@ test "issue_1655_bmod_structure_enabled_and_salt_codec_and_sim_host" {
     assert !sim_eval_structure_enabled(sh, villages)
     assert sim_eval_structure_enabled(sh, strongholds)
     assert sim_eval_structure_salt(sh, strongholds) == .Some(42i32)
+}
+
+test "issue_1654_bmod_set_map_scan_for_and_dimension_flags" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_ww: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_ww) } {
+            assert WorldWrite.set_map_scan_for(9i32, 72i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_MAP_SCAN_FOR)
+            assert decode_map_scan_for_req(mock_last_req(s).view_of()) == .Some((9i32, 72i32))
+            let b: u64 = mock_call_count(s)
+            assert !WorldWrite.set_map_scan_for(-1i32, 72i32)
+            assert mock_call_count(s) == b
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_wr) } {
+            assert WorldRead.dimension_flags(-1i32) == (DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_DIMENSION_FLAGS)
+            assert WorldRead.dimension_flags(999i32) == 0u32
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_wr) } {
+            assert !WorldWrite.set_map_scan_for(9i32, 72i32)
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
+            assert WorldRead.dimension_flags(0i32) == 0u32
+        }
+        assert mock_call_count(s) == before_no
+    }
 }

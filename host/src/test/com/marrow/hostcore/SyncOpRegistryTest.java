@@ -420,6 +420,8 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION), "set_boat_friction routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
             "set_map_scan routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN_FOR), "set_map_scan_for routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DIMENSION_FLAGS), "dimension_flags routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE),
             "map_create_image routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER),
@@ -633,6 +635,8 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_SERVER"), "cmd_suggest_clear_server must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_MOVEMENT_CHECK"), "player_set_movement_check must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_SCAN"), "set_map_scan must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_MAP_SCAN_FOR"), "set_map_scan_for must be mutating");
+        check(readOnlyOps.contains("SYNC_OP_DIMENSION_FLAGS"), "dimension_flags must be read-only");
         check(mutatingOps.contains("SYNC_OP_MAP_CREATE_IMAGE"), "map_create_image must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_OFF_MAP_MARKER"), "set_map_off_map_marker must be mutating");
         check(mutatingOps.contains("SYNC_OP_CHUNK_TICKET_TICKING"), "chunk_ticket_ticking must be mutating");

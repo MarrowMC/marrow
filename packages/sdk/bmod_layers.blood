@@ -9370,6 +9370,12 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let pct: f32 = f32.from_bits(bits)
         if !std.f32.is_finite(pct) || pct < 0.0f32 { 0.0f32 } else if pct > 1.0f32 { 1.0f32 } else { pct }
     }
+    fn dimension_flags(dim: i32) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0u32 }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_i32_le(mut req, 0u64, dim)
+        bmod_call_u32(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_DIMENSION_FLAGS, req)
+    }
     fn world_spawn() -> Option<WorldSpawn> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let resp: [u8; 25] = [0u8; 25]
@@ -13098,6 +13104,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
             return false
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_MAP_SCAN, req)
+    }
+    fn set_map_scan_for(map_id: i32, y: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || map_id < 0i32 {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_map_scan_for_req(mut req, map_id, y) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_MAP_SCAN_FOR, req)
     }
     fn map_create_image(dim: i32, colors: [u8]) -> i32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || colors.len() != MAP_IMAGE_BYTES {

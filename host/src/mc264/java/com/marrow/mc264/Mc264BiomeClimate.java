@@ -455,6 +455,18 @@ public final class Mc264BiomeClimate {
         return chunk.getHeight(type, x & 15, z & 15) + 1;
     }
 
+    /** Resolves {@code dim} on the calling server or client thread without referencing client classes. */
+    static Level resolveLevelForDim(MinecraftServer srv, Mc264Adapter ad, int dim) {
+        if (srv != null && srv.isSameThread() && ad != null) {
+            return ad.levelForDim(dim);
+        }
+        ClientLookup cl = clientLookup;
+        if (cl != null && cl.isClientThread()) {
+            return cl.clientLevelForDim(dim);
+        }
+        return null;
+    }
+
     private static Level resolveLevelForCaller(MinecraftServer srv, Mc264Adapter ad, int dim, boolean[] isClientOut) {
         if (srv != null && srv.isSameThread() && ad != null) {
             isClientOut[0] = false;

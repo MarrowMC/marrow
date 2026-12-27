@@ -548,6 +548,36 @@ public final class ServerPolicyCodec {
         return blockHash != 0L && Float.isFinite(friction) && friction <= BOAT_FRICTION_MAX;
     }
 
+    /** {@code WorldWrite.set_map_scan_for(map_id, y) -> bool} (12 B: {@code slot:u32, map_id:i32, y:i32} -> 1 B {@code ok:u8}). */
+    public static final int SYNC_OP_SET_MAP_SCAN_FOR = 930;
+    /** SDK vtable request byte size for {@code OP_WW_SET_MAP_SCAN_FOR}. */
+    public static final int MAP_SCAN_FOR_SDK_REQ_BYTES = 8;
+    /** Host-call request byte size for {@link #SYNC_OP_SET_MAP_SCAN_FOR}. */
+    public static final int MAP_SCAN_FOR_HC_REQ_BYTES = 12;
+    /** Response byte size for {@link #SYNC_OP_SET_MAP_SCAN_FOR}. */
+    public static final int MAP_SCAN_FOR_RESP_BYTES = 1;
+    /** Minimum inclusive {@code y} for {@link #SYNC_OP_SET_MAP_SCAN_FOR} (outside removes). */
+    public static final int MAP_SCAN_FOR_MIN_Y = -2048;
+    /** Maximum inclusive {@code y} for {@link #SYNC_OP_SET_MAP_SCAN_FOR} (outside removes). */
+    public static final int MAP_SCAN_FOR_MAX_Y = 2031;
+    /** Maximum active per-map scan rules per mod slot ({@code 1024}). */
+    public static final int MAP_SCAN_FOR_MAX_PER_SLOT = 1024;
+    /** Maximum active per-map scan rules across all mod slots ({@code 4096}). */
+    public static final int MAP_SCAN_FOR_MAX_ENTRIES = 4096;
+
+    /** {@code WorldRead.dimension_flags(dim) -> u32} (common, read-only; 4 B {@code dim:i32} -> 4 B {@code flags:u32}). */
+    public static final int SYNC_OP_DIMENSION_FLAGS = 931;
+    /** Request byte size for {@link #SYNC_OP_DIMENSION_FLAGS}. */
+    public static final int DIMENSION_FLAGS_REQ_BYTES = 4;
+    /** Response byte size for {@link #SYNC_OP_DIMENSION_FLAGS}. */
+    public static final int DIMENSION_FLAGS_RESP_BYTES = 4;
+    /** {@link #SYNC_OP_DIMENSION_FLAGS} bit 0: dimension is loaded on the calling side. */
+    public static final int DIM_FLAG_LOADED = 1 << 0;
+    /** {@link #SYNC_OP_DIMENSION_FLAGS} bit 1: {@code DimensionType.hasCeiling()}. */
+    public static final int DIM_FLAG_HAS_CEILING = 1 << 1;
+    /** {@link #SYNC_OP_DIMENSION_FLAGS} bit 2: {@code DimensionType.hasSkyLight()}. */
+    public static final int DIM_FLAG_HAS_SKY_LIGHT = 1 << 2;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

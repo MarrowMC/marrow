@@ -20479,7 +20479,19 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-919.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9EE8C8891396F8CFL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1658: prior 919-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 273, "i1658: at least 273 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-923.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0682198F9030688CL, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1654: prior 923-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 274, "i1654: at least 274 compatible ABI v4 hashes");
+        checkEq(930, ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN_FOR, "i1654: SYNC_OP_SET_MAP_SCAN_FOR == 930");
+        checkEq(931, ServerPolicyCodec.SYNC_OP_DIMENSION_FLAGS, "i1654: SYNC_OP_DIMENSION_FLAGS == 931");
+        checkEq(-2048, ServerPolicyCodec.MAP_SCAN_FOR_MIN_Y, "i1654: min y");
+        checkEq(2031, ServerPolicyCodec.MAP_SCAN_FOR_MAX_Y, "i1654: max y");
+        checkEq(1024, ServerPolicyCodec.MAP_SCAN_FOR_MAX_PER_SLOT, "i1654: max/slot");
+        checkEq(4096, ServerPolicyCodec.MAP_SCAN_FOR_MAX_ENTRIES, "i1654: max global");
+        checkEq(1, ServerPolicyCodec.DIM_FLAG_LOADED, "i1654: loaded bit");
+        checkEq(2, ServerPolicyCodec.DIM_FLAG_HAS_CEILING, "i1654: ceiling bit");
+        checkEq(4, ServerPolicyCodec.DIM_FLAG_HAS_SKY_LIGHT, "i1654: sky light bit");
         checkEq(551, CombatEntityCodec.SYNC_OP_ENTITY_RIDING_POSITION, "i1658: SYNC_OP_ENTITY_RIDING_POSITION == 551");
         checkEq(552, CombatEntityCodec.SYNC_OP_ENTITY_PARTS, "i1658: SYNC_OP_ENTITY_PARTS == 552");
         checkEq(924, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, "i1630: sync op");

@@ -50,6 +50,10 @@ pub const SYNC_OP_SET_BLOCK_TINT_BATCH: u32 = 421u32
 pub const SYNC_OP_PLAYER_SET_MOVEMENT_CHECK: u32 = 900u32
 /// Host sync opcode: set or clear a per-dimension `MapItem.update` column-scan start Y (per-slot owned).
 pub const SYNC_OP_SET_MAP_SCAN: u32 = 903u32
+/// Host sync opcode: set or clear a per-map `MapItem.update` column-scan start Y (per-slot owned).
+pub const SYNC_OP_SET_MAP_SCAN_FOR: u32 = 930u32
+/// Host sync opcode: read `DIM_FLAG_*` bits for a dimension (common, read-only).
+pub const SYNC_OP_DIMENSION_FLAGS: u32 = 931u32
 /// Host sync opcode: create a new locked 128x128 filled map from packed map color bytes.
 pub const SYNC_OP_MAP_CREATE_IMAGE: u32 = 926u32
 /// Host sync opcode: keep the directional player marker on the edge of maps when outside bounds (per-slot OR).
@@ -530,6 +534,7 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     }
     b.sim.block_policy.movement_check_disables.clear()
     b.sim.block_policy.map_scans.clear()
+    b.sim.block_policy.map_scans_for.clear()
     b.sim.block_policy.map_off_map_marker_slots.clear()
     marrow.sim_block_collider_clear_all_locked(mut b.sim.block_collider)
     b.sim.block_policy.item_merge_rules.clear()
@@ -691,6 +696,80 @@ pub fn rtw_map_create_image(
     let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_MAP_CREATE_IMAGE, raw.view_of(), mut out)
     if rc != 4i32 { return -1i32 }
     wire.get_i32_le(out, 0u64)
+}
+
+/// Applies `WorldWrite.set_map_scan_for` for `mod_slot` against `b`.
+pub fn rtw_set_map_scan_for(
+    mut b: HostBridge,
+    mod_slot: u32,
+    map_id: i32,
+    y: i32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS || map_id < 0i32 {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_set_map_scan_for_locked(mut b.sim, mod_slot, map_id, y)
+        if ok && y >= marrow.MAP_SCAN_FOR_MIN_Y && y <= marrow.MAP_SCAN_FOR_MAX_Y {
+            rt_block_policy_mark_slot(mut b, mod_slot)
+        }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 12] = [0u8; 12]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    wire.put_i32_le(mut raw, 4u64, map_id)
+    wire.put_i32_le(mut raw, 8u64, y)
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_MAP_SCAN_FOR, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && y >= marrow.MAP_SCAN_FOR_MIN_Y && y <= marrow.MAP_SCAN_FOR_MAX_Y {
+        rt_block_policy_mark_slot(mut b, mod_slot)
+    }
+    ok
+}
+
+/// Reads `WorldRead.dimension_flags` for `dim` (common, read-only).
+pub fn rtw_dimension_flags(b: HostBridge, dim: i32) -> u32 needs { sys.SysC } {
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return 0u32 }
+        return marrow.sim_dimension_flags_locked(b.sim, dim)
+    }
+    let raw: [u8; 4] = [0u8; 4]
+    wire.put_i32_le(mut raw, 0u64, dim)
+    let out: [u8; 4] = [0u8; 4]
+    let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_DIMENSION_FLAGS, raw, mut out)
+    if rc != 4i32 { return 0u32 }
+    wire.get_u32_le(out, 0u64)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_DIMENSION_FLAGS` (common, read-only `WorldRead`).
+pub fn rt_dispatch_wr_dimension_flags_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if out_cap < 4u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if in_len.to_u64() != marrow.DIMENSION_FLAGS_REQ_WIRE_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let req: [u8; 4] = [0u8; 4]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let dim: i32 = wire.get_i32_le(req, 0u64)
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let flags: u32 = rtw_dimension_flags(b_sl[0u64], dim)
+    bp_reply_u32(out_ptr, out_cap, flags)
 }
 
 /// Applies `WorldWrite.set_map_scan` for `mod_slot` against `b`.
@@ -1359,6 +1438,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
         || op == marrow.OP_WW_SET_BOAT_FRICTION
         || op == marrow.OP_WW_SET_MAP_SCAN
+        || op == marrow.OP_WW_SET_MAP_SCAN_FOR
         || op == marrow.OP_WW_MAP_CREATE_IMAGE
         || op == marrow.OP_WW_SET_MAP_OFF_MAP_MARKER
         || op == marrow.OP_WW_BLOCK_COLLIDER_UPSERT
@@ -2415,6 +2495,22 @@ pub fn rt_dispatch_ww_block_policy_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_set_map_scan(mut b_sl[0u64], mod_slot, dim, y)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_SET_MAP_SCAN_FOR {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.MAP_SCAN_FOR_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 8] = [0u8; 8]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((map_id, y)) = marrow.decode_map_scan_for_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_set_map_scan_for(mut b_sl[0u64], mod_slot, map_id, y)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_MAP_CREATE_IMAGE {

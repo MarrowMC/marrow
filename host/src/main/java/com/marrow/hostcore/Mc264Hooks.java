@@ -3657,6 +3657,14 @@ public final class Mc264Hooks {
         // WorldWrite.set_map_scan: let maps render terrain in ceiling dimensions from a chosen Y.
         Map.entry(CLS_MAP_ITEM, List.of(
             Hook.redirectInvoke(
+                "inventoryTick",
+                "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/EquipmentSlot;)V",
+                InvokeMatch.first(CLS_MAP_ITEM, "update",
+                    "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V"),
+                SERVER_POLICY, "mapInventoryTickUpdate",
+                "(Lnet/minecraft/world/item/MapItem;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;Lnet/minecraft/world/item/ItemStack;)V",
+                Arg.aload(1)),
+            Hook.redirectInvoke(
                 "update",
                 "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V",
                 InvokeMatch.all("net/minecraft/world/level/dimension/DimensionType", "hasCeiling", "()Z"),

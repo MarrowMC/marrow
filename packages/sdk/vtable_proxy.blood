@@ -7086,6 +7086,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         total
     }
+    fn dimension_flags(dim: i32) -> u32 {
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return 0u32 }
+            sim_dimension_flags_locked(st, dim)
+        })
+    }
     fn world_spawn() -> Option<WorldSpawn> {
         std.sync.Shared.with_mutex<SimState, Option<WorldSpawn>>(
             s,
@@ -12366,6 +12372,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_map_scan_locked(mut st, slot, dim, y)
+        })
+    }
+    fn set_map_scan_for(map_id: i32, y: i32) -> bool {
+        if map_id < 0i32 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_map_scan_for_locked(mut st, slot, map_id, y)
         })
     }
     fn map_create_image(dim: i32, colors: [u8]) -> i32 {

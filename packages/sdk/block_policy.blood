@@ -310,6 +310,10 @@ pub struct SimBlockPolicyState {
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
     pub map_scan_seq: u64
+    /// Active per-slot `WorldWrite.set_map_scan_for` rules.
+    pub map_scans_for: Vec<SimMapScanFor>
+    /// Explicit `WorldRead.dimension_flags` overrides for `SimHost`.
+    pub dim_flags: Vec<SimDimFlags>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -644,6 +648,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         boat_frictions: Vec.new<SimBoatFriction>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
+        map_scans_for: Vec.new<SimMapScanFor>(),
+        dim_flags: Vec.new<SimDimFlags>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -1134,6 +1140,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.map_scans.len() {
         if st.map_scans[i].owner_slot == slot {
             let _rm = st.map_scans.swap_remove(i) ?? SimMapScan { owner_slot: 0u32, dim: 0i32, y: 0i32, seq: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.map_scans_for.len() {
+        if st.map_scans_for[i].owner_slot == slot {
+            let _rm = st.map_scans_for.swap_remove(i) ?? SimMapScanFor { owner_slot: 0u32, map_id: 0i32, y: 0i32, seq: 0u64 }
             removed += 1u32
         } else {
             i += 1u64
@@ -4939,4 +4954,168 @@ pub fn sim_eval_structure_salt(s: std.sync.Shared<std.sync.Mutex<SimState>>, set
     std.sync.Shared.with_mutex<SimState, Option<i32>>(s, |mut st: SimState| -> Option<i32> {
         sim_eval_structure_salt_locked(st.block_policy, set_hash)
     })
+}
+
+/// Minimum inclusive `y` accepted by `WorldWrite.set_map_scan_for` (`-2048`); outside clears.
+pub const MAP_SCAN_FOR_MIN_Y: i32 = -2048i32
+/// Maximum inclusive `y` accepted by `WorldWrite.set_map_scan_for` (`2031`); outside clears.
+pub const MAP_SCAN_FOR_MAX_Y: i32 = 2031i32
+/// Maximum active `WorldWrite.set_map_scan_for` rules per mod slot (`1024`).
+pub const MAP_SCAN_FOR_MAX_PER_SLOT: u64 = 1024u64
+/// Maximum active `WorldWrite.set_map_scan_for` rules across all mod slots (`4096`).
+pub const MAP_SCAN_FOR_MAX_ENTRIES: u64 = 4096u64
+/// Fixed little-endian request size for `WorldWrite.set_map_scan_for` (`8` bytes: `map_id:i32, y:i32`).
+pub const MAP_SCAN_FOR_REQ_WIRE_BYTES: u64 = 8u64
+
+/// `WorldRead.dimension_flags` bit 0: dimension is currently loaded on the calling side.
+pub const DIM_FLAG_LOADED: u32 = 1u32
+/// `WorldRead.dimension_flags` bit 1: `DimensionType.hasCeiling()` is `true`.
+pub const DIM_FLAG_HAS_CEILING: u32 = 2u32
+/// `WorldRead.dimension_flags` bit 2: `DimensionType.hasSkyLight()` is `true`.
+pub const DIM_FLAG_HAS_SKY_LIGHT: u32 = 4u32
+/// Fixed little-endian request size for `WorldRead.dimension_flags` (`4` bytes: `dim:i32`).
+pub const DIMENSION_FLAGS_REQ_WIRE_BYTES: u64 = 4u64
+
+/// Recorded per-slot `WorldWrite.set_map_scan_for` rule in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimMapScanFor {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Target filled-map ID (`>= 0`).
+    pub map_id: i32
+    /// Starting column-scan Y coordinate in `-2048..=2031`.
+    pub y: i32
+    /// Monotonic write sequence (highest wins across slots).
+    pub seq: u64
+}
+
+/// Explicit simulated `WorldRead.dimension_flags` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimDimFlags {
+    /// Dimension ID.
+    pub dim: i32
+    /// `DIM_FLAG_*` bitmask.
+    pub flags: u32
+}
+
+/// Encodes an 8-byte `WorldWrite.set_map_scan_for` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_map_scan_for_req(mut out: [u8], map_id: i32, y: i32) -> bool {
+    if map_id < 0i32 || out.len() < MAP_SCAN_FOR_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, map_id)
+    wire.put_i32_le(mut out, 4u64, y)
+    true
+}
+
+/// Decodes and validates an exact 8-byte `WorldWrite.set_map_scan_for` request (`map_id >= 0`).
+@budget(max_heap_allocs: 0)
+pub fn decode_map_scan_for_req(raw: [u8]) -> Option<(i32, i32)> {
+    if raw.len() != MAP_SCAN_FOR_REQ_WIRE_BYTES {
+        return .None
+    }
+    let map_id: i32 = wire.get_i32_le(raw, 0u64)
+    if map_id < 0i32 {
+        return .None
+    }
+    .Some((map_id, wire.get_i32_le(raw, 4u64)))
+}
+
+/// Applies `WorldWrite.set_map_scan_for` for `owner_slot` against `SimState`.
+pub fn sim_set_map_scan_for_locked(mut st: SimState, owner_slot: u32, map_id: i32, y: i32) -> bool {
+    if map_id < 0i32 {
+        return false
+    }
+    let clear: bool = y < MAP_SCAN_FOR_MIN_Y || y > MAP_SCAN_FOR_MAX_Y
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.block_policy.map_scans_for.len() {
+        let cur: SimMapScanFor = st.block_policy.map_scans_for[i]
+        if cur.owner_slot == owner_slot {
+            if cur.map_id == map_id {
+                if clear {
+                    let _rm = st.block_policy.map_scans_for.swap_remove(i)
+                        ?? SimMapScanFor { owner_slot: 0u32, map_id: 0i32, y: 0i32, seq: 0u64 }
+                } else {
+                    st.block_policy.map_scan_seq += 1u64
+                    st.block_policy.map_scans_for[i] = SimMapScanFor {
+                        owner_slot, map_id, y, seq: st.block_policy.map_scan_seq,
+                    }
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if clear {
+        return true
+    }
+    if slot_count >= MAP_SCAN_FOR_MAX_PER_SLOT || st.block_policy.map_scans_for.len() >= MAP_SCAN_FOR_MAX_ENTRIES {
+        return false
+    }
+    st.block_policy.map_scan_seq += 1u64
+    st.block_policy.map_scans_for.push(SimMapScanFor {
+        owner_slot, map_id, y, seq: st.block_policy.map_scan_seq,
+    })
+    true
+}
+
+/// Returns the effective (last-writer-wins) `WorldWrite.set_map_scan_for` Y for `map_id` on `SimHost`.
+pub fn sim_map_scan_for(s: std.sync.Shared<std.sync.Mutex<SimState>>, map_id: i32) -> Option<i32> {
+    if map_id < 0i32 { return .None }
+    std.sync.Shared.with_mutex<SimState, Option<i32>>(s, |mut st: SimState| -> Option<i32> {
+        let best_seq: u64 = 0u64
+        let best_y: Option<i32> = .None
+        let i: u64 = 0u64
+        while i < st.block_policy.map_scans_for.len() {
+            let cur: SimMapScanFor = st.block_policy.map_scans_for[i]
+            if cur.map_id == map_id && (best_y is .None || cur.seq > best_seq) {
+                best_seq = cur.seq
+                best_y = .Some(cur.y)
+            }
+            i += 1u64
+        }
+        best_y
+    })
+}
+
+/// Sets explicit `WorldRead.dimension_flags` bits for `dim` on `SimHost` (pass `0` to simulate unloaded).
+pub fn sim_set_dimension_flags(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, flags: u32) {
+    let masked: u32 = flags & (DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING | DIM_FLAG_HAS_SKY_LIGHT)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.block_policy.dim_flags.len() {
+            if st.block_policy.dim_flags[i].dim == dim {
+                st.block_policy.dim_flags[i].flags = masked
+                return
+            }
+            i += 1u64
+        }
+        st.block_policy.dim_flags.push(SimDimFlags { dim, flags: masked })
+    })
+}
+
+/// Reads `WorldRead.dimension_flags` for `dim` from an already-locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_dimension_flags_locked(st: SimState, dim: i32) -> u32 {
+    let i: u64 = 0u64
+    while i < st.block_policy.dim_flags.len() {
+        if st.block_policy.dim_flags[i].dim == dim {
+            return st.block_policy.dim_flags[i].flags
+        }
+        i += 1u64
+    }
+    if dim == 0i32 {
+        DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT
+    } else if dim == -1i32 {
+        DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING
+    } else if dim == 1i32 {
+        DIM_FLAG_LOADED
+    } else if sim_world_info_locked(st, dim) is .Some(_) {
+        DIM_FLAG_LOADED
+    } else {
+        0u32
+    }
 }

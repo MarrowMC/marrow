@@ -10135,7 +10135,7 @@ public final class Mc264HooksTest {
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, false, false, false), "base client targets MapItem");
-        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM, true).size() == 2, "MapItem has 2 common hooks");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM, true).size() == 3, "MapItem has 3 common hooks");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA, true), "server targets MapItemSavedData");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA, false, false, false), "base client targets MapItemSavedData");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA, true).size() == 1, "MapItemSavedData has 1 common hook");
@@ -11784,6 +11784,11 @@ public final class Mc264HooksTest {
                         check(mInv.contains(Mc264Hooks.SERVER_POLICY + ".mapScanHeight")
                                 && !mInv.contains("net/minecraft/world/level/chunk/LevelChunk.getHeight"),
                             "patched 26.4.1 MapItem.update redirects LevelChunk.getHeight: " + mInv);
+                        Set<String> itInv = methodInvokes(patched, "inventoryTick",
+                            "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/EquipmentSlot;)V");
+                        check(itInv.contains(Mc264Hooks.SERVER_POLICY + ".mapInventoryTickUpdate")
+                                && !itInv.contains(Mc264Hooks.CLS_MAP_ITEM + ".update"),
+                            "patched 26.4.1 MapItem.inventoryTick redirects MapItem.update: " + itInv);
                     } else if (Mc264Hooks.CLS_LEASHABLE.equals(internal)) {
                         Set<String> lInv = methodInvokes(patched, "angularFriction", "(Lnet/minecraft/world/entity/Entity;)F");
                         check(lInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionBelow")

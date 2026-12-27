@@ -670,6 +670,67 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    private static void testIssue1654MapScanForAndDimFlagsUnit() {
+        Mc264ServerPolicy.reset();
+        try {
+            int opFor = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN_FOR;
+            int opDim = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DIMENSION_FLAGS;
+            byte[] req = new byte[12];
+            byte[] out1 = new byte[1];
+            byte[] out4 = new byte[4];
+            HostCallCodec.putLe32(req, 0, 0);
+            HostCallCodec.putLe32(req, 4, -1);
+            HostCallCodec.putLe32(req, 8, 40);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opFor, req, 12, out1, 1), "i1654: neg mapId rejected");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opFor, req, 11, out1, 1), "i1654: short req");
+            HostCallCodec.putLe32(req, 4, 7);
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opFor, req, 12, out1, 0), "i1654: small out");
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opFor, req, 12, out1, 1), "i1654: null ad rc=1");
+            checkEq(0, out1[0], "i1654: null ad ok=0");
+
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opDim, new byte[3], 3, out4, 4), "i1654: dim short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opDim, new byte[4], 4, out4, 3), "i1654: dim small out");
+            checkEq(4, Mc264ServerPolicy.handleSyncCall(null, opDim, new byte[4], 4, out4, 4), "i1654: dim null ad rc=4");
+            checkEq(0, HostCallCodec.getLe32(out4, 0), "i1654: dim null ad -> 0");
+
+            // Last-writer-wins and [-2048, 2031] bounds.
+            check(!Mc264ServerPolicy.setMapScanFor(0, -1, 40), "i1654: neg mapId");
+            check(Mc264ServerPolicy.setMapScanFor(0, 7, -2048), "i1654: min -2048");
+            checkEq(-2048, (int) Mc264ServerPolicy.lookupMapScanFor(7), "i1654: lookup -2048");
+            check(Mc264ServerPolicy.setMapScanFor(1, 7, 2031), "i1654: max 2031");
+            checkEq(2031, (int) Mc264ServerPolicy.lookupMapScanFor(7), "i1654: slot 1 wins");
+            check(Mc264ServerPolicy.setMapScanFor(1, 7, 2032), "i1654: clear 2032");
+            checkEq(-2048, (int) Mc264ServerPolicy.lookupMapScanFor(7), "i1654: fallback slot 0");
+            check(Mc264ServerPolicy.setMapScanFor(0, 7, -2049), "i1654: clear -2049");
+            check(!Mc264ServerPolicy.hasAnyMapScanFor(), "i1654: empty");
+
+            // 1024/slot and 4096 global caps.
+            for (int slot = 0; slot < 4; slot++) {
+                for (int i = 0; i < 1024; i++) {
+                    check(Mc264ServerPolicy.setMapScanFor(slot, slot * 2000 + i, 50), "i1654: fill " + slot + ":" + i);
+                }
+                check(!Mc264ServerPolicy.setMapScanFor(slot, slot * 2000 + 1500, 50), "i1654: per-slot cap 1024");
+            }
+            checkEq(4096, Mc264ServerPolicy.mapScanForEntryCount(), "i1654: global 4096");
+            check(!Mc264ServerPolicy.setMapScanFor(4, 99999, 50), "i1654: global cap 4096");
+            check(Mc264ServerPolicy.setMapScanFor(0, 0, 77), "i1654: update at cap succeeds");
+            checkEq(77, (int) Mc264ServerPolicy.lookupMapScanFor(0), "i1654: updated value");
+            Mc264ServerPolicy.clearSlot(0);
+            checkEq(3072, Mc264ServerPolicy.mapScanForEntryCount(), "i1654: 3072 after clearSlot(0)");
+            check(Mc264ServerPolicy.setMapScanFor(4, 99999, 50), "i1654: insert after clearSlot");
+            Mc264ServerPolicy.reset();
+            checkEq(0, Mc264ServerPolicy.mapScanForEntryCount(), "i1654: 0 after reset");
+            check(!Mc264ServerPolicy.hasAnyMapScanFor(), "i1654: inactive after reset");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1401MapScanUnit() {
         Mc264ServerPolicy.reset();
         try {
@@ -1654,6 +1715,59 @@ public final class Mc264PillarOPr1Test {
                 checkEq(0, data.colors[10 * 128 + 5] & 0xFF, "i1640: (5,10) sanitized 255 -> 0");
                 checkEq(4, data.colors[127 * 128 + 127] & 0xFF, "i1640: (127,127) == 4");
                 checkEq(-1, Mc264ServerPolicy.createMapImage(null, pixels, 4, 1), "i1640: null level -> -1");
+            } finally {
+                Mc264ServerPolicy.reset();
+            }
+        }
+
+        private static void testIssue1654MapScanForAndDimFlagsBootstrap(Object unsafe) throws Exception {
+            Mc264ServerPolicy.reset();
+            try {
+                var alloc = Class.forName("sun.misc.Unsafe").getMethod("allocateInstance", Class.class);
+                net.minecraft.world.level.dimension.DimensionType netherDt =
+                    new net.minecraft.world.level.dimension.DimensionType(
+                        true, false, true, false, 8.0, 0, 256, 128,
+                        null, 0.1f, null, null, null, null, null, java.util.Optional.empty());
+                net.minecraft.world.level.dimension.DimensionType overworldDt =
+                    new net.minecraft.world.level.dimension.DimensionType(
+                        false, true, false, false, 1.0, -64, 384, 384,
+                        null, 0.0f, null, null, null, null, null, java.util.Optional.empty());
+
+                StubLevel nether = makeLevel(unsafe, Level.NETHER, false);
+                nether.minY = 0; nether.height = 256; nether.dimType = netherDt;
+                StubLevel overworld = makeLevel(unsafe, Level.OVERWORLD, false);
+                overworld.minY = -64; overworld.height = 384; overworld.dimType = overworldDt;
+                StubLevelChunk chunk = (StubLevelChunk) alloc.invoke(unsafe, StubLevelChunk.class);
+                chunk.owner = nether;
+
+                checkEq(0, Mc264ServerPolicy.dimensionFlagsOf(null), "i1654: null -> 0");
+                checkEq(com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_LOADED
+                    | com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_HAS_CEILING,
+                    Mc264ServerPolicy.dimensionFlagsOf(nether), "i1654: nether flags");
+                checkEq(com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_LOADED
+                    | com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_HAS_SKY_LIGHT,
+                    Mc264ServerPolicy.dimensionFlagsOf(overworld), "i1654: overworld flags");
+
+                // Per-map rule wins over per-dimension rule, and clamps to [minY, maxY].
+                check(Mc264ServerPolicy.setMapScan(0, -1, 64, 0, 255), "i1654: dim rule 64");
+                check(Mc264ServerPolicy.setMapScanFor(0, 42, 90), "i1654: map 42 rule 90");
+                check(Mc264ServerPolicy.setMapScanFor(0, 43, 500), "i1654: map 43 rule 500");
+                var ws = net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE;
+                checkEq(64, Mc264ServerPolicy.mapScanHeight(chunk, ws, 0, 0, nether), "i1654: default dim 64");
+                Mc264ServerPolicy.withActiveMapScanFor(42, () -> {
+                    check(!Mc264ServerPolicy.mapHasCeiling(netherDt, nether), "i1654: map 42 no ceiling");
+                    checkEq(90, Mc264ServerPolicy.mapScanHeight(chunk, ws, 0, 0, nether), "i1654: map 42 wins (90)");
+                });
+                Mc264ServerPolicy.withActiveMapScanFor(43, () ->
+                    checkEq(255, Mc264ServerPolicy.mapScanHeight(chunk, ws, 0, 0, nether), "i1654: map 43 clamped to 255"));
+                Mc264ServerPolicy.withActiveMapScanFor(99, () ->
+                    checkEq(64, Mc264ServerPolicy.mapScanHeight(chunk, ws, 0, 0, nether), "i1654: map 99 falls back to dim 64"));
+                // Per-map rule alone (no dim rule) also suppresses ceiling.
+                check(Mc264ServerPolicy.setMapScan(0, -1, -1, 0, 255), "i1654: clear dim rule");
+                check(Mc264ServerPolicy.mapHasCeiling(netherDt, nether), "i1654: no active map -> ceiling");
+                Mc264ServerPolicy.withActiveMapScanFor(42, () ->
+                    check(!Mc264ServerPolicy.mapHasCeiling(netherDt, nether), "i1654: map 42 alone suppresses ceiling"));
+                check(Mc264ServerPolicy.mapHasCeiling(netherDt, nether), "i1654: restored after scope");
             } finally {
                 Mc264ServerPolicy.reset();
             }
@@ -3679,6 +3793,7 @@ public final class Mc264PillarOPr1Test {
                 testIssue1372VanillaCollisionPolicy(unsafe, adapter, facade, gratePane);
                 testIssue1373MovementCheckBootstrap(unsafe, adapter, rt);
                 testIssue1401MapScanBootstrap(unsafe, cl, resolver);
+                testIssue1654MapScanForAndDimFlagsBootstrap(unsafe);
                 testIssue1640MapCreateImageBootstrap();
                 testIssue1636MapOffMapMarkerBootstrap(unsafe, cl, resolver);
                 testIssue1374ItemMergeRuleBootstrap(unsafe, adapter, serverLevel, clientLevel);
@@ -3813,6 +3928,7 @@ public final class Mc264PillarOPr1Test {
         testBlockTintBatch();
         testIssue1373PlayerMovementCheck();
         testIssue1401MapScanUnit();
+        testIssue1654MapScanForAndDimFlagsUnit();
         testIssue1640MapCreateImageUnit();
         testIssue1636MapOffMapMarkerUnit();
         testIssue1374ItemMergeRule();
