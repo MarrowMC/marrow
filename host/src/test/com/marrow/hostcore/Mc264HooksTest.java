@@ -6217,8 +6217,8 @@ public final class Mc264HooksTest {
             "Hud.extractCrosshair redirects first blitSprite to blitCrosshairSprite");
         check(hasHudHook(hudHooks, "extractCrosshair", ClassFileHooker.Point.REDIRECT_INVOKE, "getHudAttackIndicator"),
             "Hud.extractCrosshair redirects attackIndicator OptionInstance.get");
-        check(hasHudHook(hudHooks, "extractItemHotbar", ClassFileHooker.Point.HEAD, "onHotbarHead"),
-            "Hud.extractItemHotbar keeps onHotbarHead");
+        check(hasHudHook(hudHooks, "extractItemHotbar", ClassFileHooker.Point.HEAD_VETO, "onHotbarHead"),
+            "Hud.extractItemHotbar HEAD_VETO onHotbarHead");
         check(hasHudHook(hudHooks, "extractItemHotbar", ClassFileHooker.Point.TAIL, "onHotbarTail"),
             "Hud.extractItemHotbar keeps onHotbarTail");
         check(hasHudHook(hudHooks, "extractItemHotbar", ClassFileHooker.Point.REDIRECT_INVOKE, "getHudAttackIndicator"),
@@ -6254,6 +6254,8 @@ public final class Mc264HooksTest {
         String dFoodTail = "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;II)V";
         String dAirHead = "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;III)Z";
         String dAirTail = "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;III)V";
+        String dHotbarHead = "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)Z";
+        String dHotbarTail = "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V";
 
         int pub = ClassFile.ACC_PUBLIC;
         int pubStatic = ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC;
@@ -6282,6 +6284,7 @@ public final class Mc264HooksTest {
                 { "onHeartsHead", dHeartsHead },
                 { "onFoodHead", dFoodHead },
                 { "onAirHead", dAirHead },
+                { "onHotbarHead", dHotbarHead },
             };
             for (String[] h : heads) {
                 cb.withMethodBody(h[0], MethodTypeDesc.ofDescriptor(h[1]), pubStatic, code -> {
@@ -6300,6 +6303,7 @@ public final class Mc264HooksTest {
                 { "onHeartsTail", dHeartsTail },
                 { "onFoodTail", dFoodTail },
                 { "onAirTail", dAirTail },
+                { "onHotbarTail", dHotbarTail },
             };
             for (String[] t : tails) {
                 cb.withMethodBody(t[0], MethodTypeDesc.ofDescriptor(t[1]), pubStatic, code -> code
@@ -6326,13 +6330,16 @@ public final class Mc264HooksTest {
                 .loadConstant("body").invokestatic(cdPhases, "rec", mtdRec).return_());
             cb.withMethodBody("extractVehicleHealth", MethodTypeDesc.ofDescriptor(dVeh), pub, code -> code
                 .loadConstant("body").invokestatic(cdPhases, "rec", mtdRec).return_());
+            cb.withMethodBody("extractItemHotbar", MethodTypeDesc.ofDescriptor(dVeh), pub, code -> code
+                .loadConstant("body").invokestatic(cdPhases, "rec", mtdRec).return_());
         });
         map.put("net.minecraft.client.gui.Hud", rawHud);
 
         Set<String> barMethods = Set.of(
-            "extractArmor", "extractHearts", "extractFood", "extractAirBubbles", "extractVehicleHealth");
+            "extractArmor", "extractHearts", "extractFood", "extractAirBubbles", "extractVehicleHealth",
+            "extractItemHotbar");
         List<ClassFileHooker.Hook> barHooks = hudHooks.stream()
-            .filter(h -> barMethods.contains(h.methodName()))
+            .filter(h -> barMethods.contains(h.methodName()) && h.point() != ClassFileHooker.Point.REDIRECT_INVOKE)
             .toList();
         ClassHierarchyResolver resolver = resolverForByteMap(map);
         byte[] patchedHud = ClassFileHooker.apply(rawHud, barHooks, List.of(), resolver);
@@ -6356,6 +6363,7 @@ public final class Mc264HooksTest {
         Method mFood = hudCls.getMethod("extractFood", gfxCls, playerCls, int.class, int.class);
         Method mAir = hudCls.getMethod("extractAirBubbles", gfxCls, playerCls, int.class, int.class, int.class);
         Method mVeh = hudCls.getMethod("extractVehicleHealth", gfxCls);
+        Method mHotbar = hudCls.getMethod("extractItemHotbar", gfxCls);
 
         for (boolean sup : new boolean[] { false, true }) {
             supField.setBoolean(null, sup);
@@ -6370,6 +6378,9 @@ public final class Mc264HooksTest {
             log.clear();
             mFood.invoke(hud, null, null, 100, 200);
             check(wantPhased.equals(log), "extractFood suppress=" + sup + " got " + log);
+            log.clear();
+            mHotbar.invoke(hud, new Object[] { null });
+            check(wantPhased.equals(log), "extractItemHotbar suppress=" + sup + " got " + log);
             log.clear();
             mAir.invoke(hud, null, null, 0, 90, 200);
             check(wantPhased.equals(log), "extractAirBubbles suppress=" + sup + " got " + log);
@@ -6525,8 +6536,10 @@ public final class Mc264HooksTest {
         verifyCrosshairBlitRedirect(raw, patched);
 
         Set<String> hotbarInv = methodInvokes(patched, "extractItemHotbar", dExt);
-        check(hotbarInv.contains(hp + ".onHotbarHead") && hotbarInv.contains(hp + ".onHotbarTail"),
-            "patched 26.4.1 Hud.extractItemHotbar keeps onHotbarHead and onHotbarTail");
+        check(invokesBefore(patched, "extractItemHotbar", dExt,
+                hp + ".onHotbarHead", Mc264Hooks.CLS_HUD + ".getCameraPlayer")
+                && hotbarInv.contains(hp + ".onHotbarTail"),
+            "patched 26.4.1 Hud.extractItemHotbar runs onHotbarHead before body and keeps onHotbarTail");
         check(hotbarInv.contains(hp + ".getHudAttackIndicator") && !hotbarInv.contains(optGet),
             "patched 26.4.1 Hud.extractItemHotbar redirects OptionInstance.get to getHudAttackIndicator");
         String dHudSlot = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IILnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;I)V";
@@ -6636,6 +6649,9 @@ public final class Mc264HooksTest {
             { "onAirHead",
               "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;III)Z",
               "onAirPre", "shouldSuppressAir", "onAirTail" },
+            { "onHotbarHead",
+              "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)Z",
+              "dispatchSimpleHotbarPhase", "shouldSuppressHotbarSlots", "onHotbarTail" },
         };
         for (String[] spec : barHeads) {
             check(invokesBefore(bytes, spec[0], spec[1], hp + "." + spec[2], hp + "." + spec[3]),

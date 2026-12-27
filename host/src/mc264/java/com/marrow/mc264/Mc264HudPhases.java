@@ -771,6 +771,11 @@ public final class Mc264HudPhases {
         return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_INVENTORY_EFFECTS) != 0;
     }
 
+    /** Returns {@code true} when {@link HudPhaseCodec#SUPPRESS_HOTBAR_SLOTS} is active. */
+    public static boolean shouldSuppressHotbarSlots() {
+        return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_HOTBAR_SLOTS) != 0;
+    }
+
     /** Returns {@code true} when {@link HudPhaseCodec#SUPPRESS_HEALTH} is active. */
     public static boolean shouldSuppressHealth() {
         return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_HEALTH) != 0;
@@ -1168,9 +1173,20 @@ public final class Mc264HudPhases {
             0, 0, 0, -1, 0, 0, 0, vehicleMaxHearts(cameraPlayer(mc)), 0.0f, false);
     }
 
-    /** {@code HEAD} on {@code Hud.extractItemHotbar(GuiGraphicsExtractor)}. */
-    public static void onHotbarHead(Hud hud, GuiGraphicsExtractor graphics) {
+    /**
+     * {@code HEAD_VETO} on {@code Hud.extractItemHotbar(GuiGraphicsExtractor)}. Always runs
+     * {@link HudPhaseCodec#PHASE_PRE_HOTBAR}; when {@link HudPhaseCodec#SUPPRESS_HOTBAR_SLOTS} is
+     * active, also runs {@link #onHotbarTail} ({@link HudPhaseCodec#PHASE_POST_HOTBAR}) and returns
+     * {@code true} to skip only the item hotbar (frame, selection, offhand frame, items/counts, and
+     * hotbar-style attack indicator) while leaving status bars, XP, and the locator bar intact.
+     */
+    public static boolean onHotbarHead(Hud hud, GuiGraphicsExtractor graphics) {
         dispatchSimpleHotbarPhase(hud, graphics, HudPhaseCodec.PHASE_PRE_HOTBAR);
+        if (shouldSuppressHotbarSlots()) {
+            onHotbarTail(hud, graphics);
+            return true;
+        }
+        return false;
     }
 
     /** {@code TAIL} on {@code Hud.extractItemHotbar(GuiGraphicsExtractor)}. */
