@@ -1453,6 +1453,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264VanillaBlockLight.reset();
         Mc264BeaconEffects.reset();
         Mc264StackClicks.reset();
+        Mc264ItemUses.reset();
         Mc264ToolChanges.reset();
         pendingItemActivation.set(null);
         runtime.setServerCommandListener(null);
@@ -8304,6 +8305,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         registered += Mc264Potions.registerPotions(runtime.potionDefs(), runtime.diagnostics());
         Mc264BeaconEffects.apply(runtime.beaconEffectDefs(), runtime.diagnostics());
         Mc264StackClicks.apply(runtime.stackClickDefs());
+        Mc264ItemUses.apply(runtime.itemUseDefs());
         Mc264ToolChanges.apply(runtime.toolChangeDefs(), runtime.diagnostics());
         McntDefs.ParticleDef[] particles = runtime.particleDefs();
         nextParticleDefId = Math.max(nextParticleDefId, particles.length);
@@ -11097,6 +11099,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (Mc264StackClicks.isSuppressedForRemoteVanilla()) {
                 Mc264StackClicks.clearRemoteVanillaSuppression(ad.runtime.stackClickDefs());
             }
+            if (Mc264ItemUses.isSuppressedForRemoteVanilla()) {
+                Mc264ItemUses.clearRemoteVanillaSuppression(ad.runtime.itemUseDefs());
+            }
             if (Mc264ToolChanges.isSuppressedForRemoteVanilla()) {
                 Mc264ToolChanges.clearRemoteVanillaSuppression(
                     ad.runtime.toolChangeDefs(), ad.runtime.diagnostics());
@@ -11224,6 +11229,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264VanillaBlockLight.reset();
         Mc264BeaconEffects.reset();
         Mc264StackClicks.reset();
+        Mc264ItemUses.reset();
         Mc264ToolChanges.reset();
         Mc264WorldOps.resetRemoteItemDefaults();
         Mc264ServerPolicy.resetRemoteClient();
@@ -12416,6 +12422,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             if (Mc264StackClicks.isSuppressedForRemoteVanilla()) {
                 Mc264StackClicks.clearRemoteVanillaSuppression(ad.runtime.stackClickDefs());
+            }
+            if (Mc264ItemUses.isSuppressedForRemoteVanilla()) {
+                Mc264ItemUses.clearRemoteVanillaSuppression(ad.runtime.itemUseDefs());
             }
             if (Mc264ToolChanges.isSuppressedForRemoteVanilla()) {
                 Mc264ToolChanges.clearRemoteVanillaSuppression(
@@ -13761,6 +13770,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 }
                 Mc264BeaconEffects.suppressForRemoteVanilla();
                 Mc264StackClicks.suppressForRemoteVanilla();
+                Mc264ItemUses.suppressForRemoteVanilla();
                 Mc264ToolChanges.suppressForRemoteVanilla();
             }
             if (!mc.isLocalServer() && !mc.hasSingleplayerServer() && ad.server == null
@@ -15690,6 +15700,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264VanillaBlockLight.reset();
                 Mc264BeaconEffects.reset();
                 Mc264StackClicks.reset();
+        Mc264ItemUses.reset();
                 Mc264ToolChanges.reset();
             }
             ad.lastServerResourceManager = null;
@@ -17363,10 +17374,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad.runtime.consumeHandledItemUseOn(player.getId(), hand.ordinal(), gameTime)) {
             return InteractionResult.PASS;
         }
-        if ((ad.runtime.activeHooksMask() & HostAbi.HOOK_ITEM_ACTION) != 0L
+        if (Mc264ItemUses.isActive()
+            && (ad.runtime.activeHooksMask() & HostAbi.HOOK_ITEM_ACTION) != 0L
             && stack != null && !stack.isEmpty()
-            && !(stack.getItem() instanceof MarrowItem)
-            && !(stack.getItem() instanceof MarrowBlockItem)
+            && Mc264ItemUses.matches(stack.getItem())
             && !player.isSpectator()
             && !player.getCooldowns().isOnCooldown(stack)) {
             Identifier itemId = BuiltInRegistries.ITEM.getKey(stack.getItem());
@@ -17389,7 +17400,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     if (hand == InteractionHand.MAIN_HAND) {
                         ad.runtime.recordSuppressedOffhandUse(player.getId(), gameTime);
                     }
-                    player.inventoryMenu.sendAllDataToRemote();
+                    if (player.inventoryMenu != null) {
+                        player.inventoryMenu.sendAllDataToRemote();
+                    }
                     return InteractionResult.SUCCESS_SERVER;
                 }
             }

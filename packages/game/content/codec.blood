@@ -246,6 +246,7 @@ pub struct ContentPackBuilder {
     priv tool_changes: Vec<ToolChangeEntry>
     priv raiders: Vec<RaiderEntry>
     priv villager_threats: Vec<VillagerThreatEntry>
+    priv item_uses: Vec<ItemUseEntry>
 }
 
 /// Validated zero-allocation header and directory view over an `MCNT` v1 blob.
@@ -308,6 +309,7 @@ pub struct ContentPackView {
     priv tool_changes: TableSpan
     priv raiders: TableSpan
     priv villager_threats: TableSpan
+    priv item_uses: TableSpan
 }
 
 // ---------------------------------------------------------------------------
@@ -559,6 +561,7 @@ pub fn ContentPackBuilder.new() -> ContentPackBuilder {
         tool_changes: Vec.new<ToolChangeEntry>()
         raiders: Vec.new<RaiderEntry>()
         villager_threats: Vec.new<VillagerThreatEntry>()
+        item_uses: Vec.new<ItemUseEntry>()
     }
 }
 
@@ -5446,6 +5449,7 @@ priv fn populate_view(raw: [u8], trailing: TrailingSpans) -> ContentPackView {
         tool_changes: trailing.mext.mbtc
         raiders: trailing.mext.mrad
         villager_threats: trailing.mext.mvth
+        item_uses: trailing.mext.mius
     }
 }
 

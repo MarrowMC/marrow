@@ -60,7 +60,7 @@ const MCNT_KNOWN_MEXT_TAGS = new Set<number>([
   0x544d534d, 0x4e54424d, 0x5041424d, 0x5054424d, 0x544f504d, 0x584e454d,
   0x4e50534d, 0x424d5a4d, 0x3258424d, 0x494f504d, 0x5250564d, 0x4c42564d,
   0x4f53424d, 0x4943424d, 0x4645424d, 0x444d424d, 0x4b43534d, 0x4354424d,
-  0x4441524d, 0x4854564d,
+  0x4441524d, 0x4854564d, 0x5355494d,
 ]);
 const CONTENT_MCNT_SUBMOD_RE = /^mods\/([^/\\.][^/\\]*)\/content\.mcnt$/;
 
@@ -908,11 +908,11 @@ function isValidStackClickEntry(entry: string): boolean {
   return true;
 }
 
-function parseStackClicks(cur: Cursor, fieldLine: number): string[] {
+function parseStackClicks(cur: Cursor, fieldLine: number, fieldName = "stack_clicks"): string[] {
   const raw = parseStrList(cur);
   if (raw.length > MAX_STACK_CLICKS_PER_MOD) {
     throw new ParseError(
-      `stack_clicks exceeds maximum of ${MAX_STACK_CLICKS_PER_MOD} entries at line ${fieldLine}`,
+      `${fieldName} exceeds maximum of ${MAX_STACK_CLICKS_PER_MOD} entries at line ${fieldLine}`,
       fieldLine
     );
   }
@@ -920,12 +920,12 @@ function parseStackClicks(cur: Cursor, fieldLine: number): string[] {
   for (const entry of raw) {
     if (!isValidStackClickEntry(entry)) {
       throw new ParseError(
-        `invalid stack_clicks entry '${entry}' at line ${fieldLine} (expected lowercase 'ns:path' item ID other than 'minecraft:air', or '#ns:path' item tag ID, 3..=256 bytes, no whitespace, '..', or '//')`,
+        `invalid ${fieldName} entry '${entry}' at line ${fieldLine} (expected lowercase 'ns:path' item ID other than 'minecraft:air', or '#ns:path' item tag ID, 3..=256 bytes, no whitespace, '..', or '//')`,
         fieldLine
       );
     }
     if (seen.has(entry)) {
-      throw new ParseError(`duplicate stack_clicks entry '${entry}' at line ${fieldLine}`, fieldLine);
+      throw new ParseError(`duplicate ${fieldName} entry '${entry}' at line ${fieldLine}`, fieldLine);
     }
     seen.add(entry);
   }
@@ -1870,6 +1870,7 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
     let keybindCount = 0;
     let dataPacks: string[] = [];
     let stackClicks: string[] = [];
+    let itemUses: string[] = [];
 
     const seen = new Set<string>();
     let idLine = startLine;
@@ -1881,6 +1882,7 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
     let keybindsLine = startLine;
     let dataPacksLine = startLine;
     let stackClicksLine = startLine;
+    let itemUsesLine = startLine;
 
     while (true) {
       cur.skipTrivia();
@@ -2058,6 +2060,10 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
           stackClicks = parseStackClicks(cur, fieldLine);
           stackClicksLine = fieldLine;
           break;
+        case "item_uses":
+          itemUses = parseStackClicks(cur, fieldLine, "item_uses");
+          itemUsesLine = fieldLine;
+          break;
         case "fuzz_sinks":
           parseFuzzSinks(cur, fieldLine);
           break;
@@ -2151,6 +2157,12 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
       throw new ParseError(
         `stack_clicks cannot be declared on side: .Client at line ${stackClicksLine}`,
         stackClicksLine
+      );
+    }
+    if (itemUses.length > 0 && side === "client") {
+      throw new ParseError(
+        `item_uses cannot be declared on side: .Client at line ${itemUsesLine}`,
+        itemUsesLine
       );
     }
     if (dataPacks.length > 0) {

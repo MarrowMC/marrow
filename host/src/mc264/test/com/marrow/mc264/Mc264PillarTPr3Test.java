@@ -417,6 +417,21 @@ public final class Mc264PillarTPr3Test {
 
     private static void testStackClicksContract() throws IOException {
         check(!Mc264StackClicks.isActive(), "i1484: inactive by default");
+        check(!Mc264ItemUses.isActive(), "i1645: inactive by default");
+        try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264ItemUses.class")) {
+            check(is != null, "i1645: Mc264ItemUses.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1645: no reflection in " + mm.methodName());
+                        check(!owner.startsWith("net/minecraft/client/"), "i1645: no client ref in " + mm.methodName());
+                    }
+                }
+            }
+        }
         for (boolean dedi : new boolean[] { true, false }) {
             var hs = Mc264Hooks.hooksFor(Mc264Hooks.CLS_ITEM_STACK, dedi);
             check(hs.stream().anyMatch(h -> "overrideStackedOnOther".equals(h.methodName()) && "onOverrideStackedOnOther".equals(h.targetName())),
@@ -1379,6 +1394,34 @@ public final class Mc264PillarTPr3Test {
                                 check(!Mc264StackClicks.isActive(), "i1484/bs: cleared on revertToVanilla");
                             } finally {
                                 Mc264StackClicks.reset();
+                            }
+                            // Issue #1645: Mc264ItemUses snapshot, suppression, tag reload, and self-dispatch skip.
+                            try {
+                                Mc264ItemUses.reset();
+                                var iuDefs = new com.marrow.hostcore.McntExtDir.ItemUseDef[] {
+                                    new com.marrow.hostcore.McntExtDir.ItemUseDef(
+                                        com.marrow.hostcore.Xxh64.hash("minecraft:bowl"), "minecraft:bowl", false),
+                                    new com.marrow.hostcore.McntExtDir.ItemUseDef(
+                                        com.marrow.hostcore.Xxh64.hash("minecraft:flint_and_steel"), "minecraft:flint_and_steel", false)
+                                };
+                                Mc264ItemUses.apply(iuDefs);
+                                check(Mc264ItemUses.isActive(), "i1645/bs: active after apply");
+                                check(Mc264ItemUses.matches(net.minecraft.world.item.Items.BOWL), "i1645/bs: matches bowl");
+                                check(Mc264ItemUses.matches(net.minecraft.world.item.Items.FLINT_AND_STEEL), "i1645/bs: matches flint_and_steel");
+                                check(!Mc264ItemUses.matches(net.minecraft.world.item.Items.SNOWBALL), "i1645/bs: skips unlisted snowball");
+                                check(!Mc264ItemUses.matches(net.minecraft.world.item.Items.AIR), "i1645/bs: skips air");
+                                Mc264ItemUses.onTagsUpdated();
+                                check(Mc264ItemUses.matches(net.minecraft.world.item.Items.BOWL), "i1645/bs: survives tag reload");
+                                MarrowItem miStub2 = (MarrowItem) alloc.invoke(unsafe, MarrowItem.class);
+                                check(!Mc264ItemUses.matches(miStub2), "i1645/bs: skips MarrowItem");
+                                Mc264ItemUses.suppressForRemoteVanilla();
+                                check(!Mc264ItemUses.isActive() && Mc264ItemUses.isSuppressedForRemoteVanilla(), "i1645/bs: suppressed");
+                                Mc264ItemUses.clearRemoteVanillaSuppression(iuDefs);
+                                check(Mc264ItemUses.isActive() && Mc264ItemUses.matches(net.minecraft.world.item.Items.BOWL), "i1645/bs: restored");
+                                Mc264ItemUses.revertToVanilla();
+                                check(!Mc264ItemUses.isActive(), "i1645/bs: reverted");
+                            } finally {
+                                Mc264ItemUses.reset();
                             }
                         } finally {
                             ad.uninstall();

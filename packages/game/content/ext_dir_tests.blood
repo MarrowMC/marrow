@@ -2427,3 +2427,31 @@ test "mext_mvth_villager_threats_roundtrip_merge_and_validation" {
     assert vm.find_villager_threat(merged.view_of(), id_hash("ii", "basher")).is_some()
     assert vm.find_villager_threat(merged.view_of(), id_hash("ii", "alchemist")).is_some()
 }
+
+test "mext_mius_item_uses_roundtrip_and_dedup_merge" {
+    assert ITEM_USES_MAGIC == 0x5355_494Du32
+    assert ITEM_USES_VERSION == 1u32
+    assert STRIDE_ITEM_USE == 24u32
+    assert ITEM_USES_MAX_COUNT == 4096u64
+    assert ITEM_USE_FLAG_TAG == 1u8
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert b1.add_item_use("minecraft:bowl")
+    assert b1.add_item_use("#c:tools/igniter")
+    assert !b1.add_item_use("minecraft:bowl")
+    assert !b1.add_item_use("minecraft:air")
+    assert !b1.add_item_use("minecraft:../bad")
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.item_uses_count() == 2u32
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    assert b2.add_item_use("minecraft:bowl")
+    assert b2.add_item_use("minecraft:flint_and_steel")
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+
+    // Strict merge deduplicates identical item_uses selectors across mods.
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.item_uses_count() == 3u32
+}

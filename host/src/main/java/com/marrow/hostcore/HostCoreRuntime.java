@@ -2385,6 +2385,7 @@ public final class HostCoreRuntime {
     private volatile int blockCloneItemCount;
     private volatile McntExtDir.BeaconEffectDef[] beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
     private volatile McntExtDir.StackClickDef[] stackClickDefs = new McntExtDir.StackClickDef[0];
+    private volatile McntExtDir.ItemUseDef[] itemUseDefs = new McntExtDir.ItemUseDef[0];
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private volatile McntExtDir.ToolChangeDef[] toolChangeDefs = new McntExtDir.ToolChangeDef[0];
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
@@ -6482,6 +6483,7 @@ public final class HostCoreRuntime {
         this.blockCloneItemCount = 0;
         this.beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
         this.stackClickDefs = new McntExtDir.StackClickDef[0];
+        this.itemUseDefs = new McntExtDir.ItemUseDef[0];
         this.blockModelsByHash = Collections.emptyMap();
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
@@ -6792,6 +6794,7 @@ public final class HostCoreRuntime {
         this.blockCloneItemCount = 0;
         this.beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
         this.stackClickDefs = new McntExtDir.StackClickDef[0];
+        this.itemUseDefs = new McntExtDir.ItemUseDef[0];
         this.blockModelsByHash = Collections.emptyMap();
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
@@ -17969,6 +17972,8 @@ public final class HostCoreRuntime {
     public McntExtDir.BeaconEffectDef[] beaconEffectDefs() { return beaconEffectDefs.clone(); }
     /** Returns the merged {@code MEXT}/{@code MSCK} declarative {@code stack_clicks} selectors (sorted by unsigned {@code entryHash}). */
     public McntExtDir.StackClickDef[] stackClickDefs() { return stackClickDefs.clone(); }
+    /** Returns the merged {@code MEXT}/{@code MIUS} declarative {@code item_uses} selectors (sorted by unsigned {@code entryHash}). */
+    public McntExtDir.ItemUseDef[] itemUseDefs() { return itemUseDefs.clone(); }
     /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the merged {@code MEXT}/{@code MBTC} tool-change definitions (sorted by unsigned {@code fromHash}, then {@code tool}). */
@@ -18632,6 +18637,27 @@ public final class HostCoreRuntime {
                 byHash.put(key, d);
             }
             this.stackClickDefs = byHash.values().toArray(new McntExtDir.StackClickDef[0]);
+        }
+        McntExtDir.ItemUseDef[] addMius = ext.itemUses();
+        if (addMius != null && addMius.length > 0) {
+            java.util.TreeMap<Long, McntExtDir.ItemUseDef> byHash =
+                new java.util.TreeMap<>(Long::compareUnsigned);
+            for (McntExtDir.ItemUseDef cur : this.itemUseDefs) {
+                if (cur != null) byHash.put(Long.valueOf(cur.entryHash()), cur);
+            }
+            for (McntExtDir.ItemUseDef d : addMius) {
+                if (d == null || d.entryHash() == 0L || !McntExtDir.isValidStackClickEntry(d.entry())) continue;
+                Long key = Long.valueOf(d.entryHash());
+                if (byHash.containsKey(key)) continue;
+                if (byHash.size() >= McntExtDir.ITEM_USES_MAX_COUNT) {
+                    diagRing.warn("MIUS_LIMIT",
+                        "Ignoring item_uses entry '" + d.entry()
+                            + "': exceeds cap of " + McntExtDir.ITEM_USES_MAX_COUNT);
+                    continue;
+                }
+                byHash.put(key, d);
+            }
+            this.itemUseDefs = byHash.values().toArray(new McntExtDir.ItemUseDef[0]);
         }
         McntExtDir.BlockModelDef[] addMbmd = ext.blockModels();
         if (addMbmd.length > 0) {

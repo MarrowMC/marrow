@@ -76,6 +76,7 @@ public final class McntExtensionsTest {
         testMbtcToolChanges();
         testMradRaiders();
         testMvthVillagerThreats();
+        testMiusItemUses();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3332,6 +3333,68 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static void testMiusItemUses() {
+        check(McntExtDir.MIUS_MAGIC == 0x5355_494D && McntExtDir.MIUS_VERSION == 1
+            && McntExtDir.STRIDE_ITEM_USE == 24 && McntExtDir.ITEM_USES_MAX_COUNT == 4096
+            && McntExtDir.ITEM_USES_MAX_ENTRY_BYTES == 257 && McntExtDir.ITEM_USE_FLAG_TAG == 1,
+            "MIUS constants");
+        String s1 = "#c:tools/igniter";
+        String s2 = "minecraft:bowl";
+        long h1 = Xxh64.hash(s1), h2 = Xxh64.hash(s2);
+        String[] entries = Long.compareUnsigned(h1, h2) < 0 ? new String[] { s1, s2 } : new String[] { s2, s1 };
+        byte[] p0 = entries[0].getBytes(StandardCharsets.UTF_8);
+        byte[] p1 = entries[1].getBytes(StandardCharsets.UTF_8);
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int poolLen = p0.length + p1.length;
+        int miusOff = (poolOff + poolLen + 7) & ~7;
+        int miusLen = 16 + 2 * McntExtDir.STRIDE_ITEM_USE;
+        int mextOff = (miusOff + miusLen + 7) & ~7;
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolLen);
+        System.arraycopy(p0, 0, raw, poolOff, p0.length);
+        System.arraycopy(p1, 0, raw, poolOff + p0.length, p1.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(miusOff, McntExtDir.MIUS_MAGIC);
+        bb.putInt(miusOff + 4, 2);
+        bb.putInt(miusOff + 8, McntExtDir.STRIDE_ITEM_USE);
+        bb.putInt(miusOff + 12, McntExtDir.MIUS_VERSION);
+        int[] offs = { 0, p0.length };
+        int[] lens = { p0.length, p1.length };
+        for (int i = 0; i < 2; i++) {
+            int at = miusOff + 16 + i * McntExtDir.STRIDE_ITEM_USE;
+            bb.putLong(at, Xxh64.hash(entries[i]));
+            bb.putInt(at + 8, offs[i]);
+            bb.putInt(at + 12, lens[i]);
+            raw[at + 16] = (byte) (entries[i].startsWith("#") ? 1 : 0);
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MIUS_MAGIC);
+        bb.putInt(mextOff + 20, miusOff);
+        bb.putInt(mextOff + 24, miusLen);
+        bb.putShort(mextOff + 28, (short) 1);
+        McntExtDir.Parsed p = McntExtDir.parse(raw);
+        check(p.itemUses().length == 2 && p.itemUses()[0].entry().equals(entries[0]) && p.itemUses()[1].entry().equals(entries[1]), "MIUS roundtrip");
+        byte[] badFlag = raw.clone();
+        badFlag[miusOff + 16 + 16] ^= 1;
+        checkThrows(() -> McntExtDir.parse(badFlag), "MIUS tag flag mismatch");
+        byte[] badRsv = raw.clone();
+        badRsv[miusOff + 16 + 17] = 1;
+        checkThrows(() -> McntExtDir.parse(badRsv), "MIUS reserved0 != 0");
+        byte[] badVer = raw.clone();
+        ByteBuffer.wrap(badVer).order(ByteOrder.LITTLE_ENDIAN).putShort(mextOff + 28, (short) 2);
+        checkThrows(() -> McntExtDir.parse(badVer), "MIUS bad dirVer");
     }
 
     private static void testMsckStackClicks() {

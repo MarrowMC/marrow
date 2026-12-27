@@ -143,6 +143,8 @@ priv struct MextSpans {
     pub mrad: TableSpan
     pub has_mvth: bool
     pub mvth: TableSpan
+    pub has_mius: bool
+    pub mius: TableSpan
 }
 
 priv fn empty_mext_spans() -> MextSpans {
@@ -203,6 +205,8 @@ priv fn empty_mext_spans() -> MextSpans {
         mrad: empty_span()
         has_mvth: false
         mvth: empty_span()
+        has_mius: false
+        mius: empty_span()
     }
 }
 
@@ -520,6 +524,10 @@ priv fn append_mext_tables(
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
     match append_mvth_subtable(mut b, mut out) {
+        .Err { error } => return .Err(error),
+        .Ok { value } => { if value is .Some(r) { recs.push(r) } },
+    }
+    match append_mius_subtable(mut b, spans, pool_view, mut out) {
         .Err { error } => return .Err(error),
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
@@ -876,6 +884,12 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                     .Err { error } => return .Err(error),
                     .Ok { value } => { spans.has_mvth = true; spans.mvth = value },
                 }
+            } else if tag == ITEM_USES_MAGIC {
+                if e_ver.to_u32() != ITEM_USES_VERSION { return .Err(.BadVersion) }
+                match validate_fixed_subtable_header(raw, e_off, e_len, ITEM_USES_MAGIC, STRIDE_ITEM_USE, ITEM_USES_VERSION, ITEM_USES_MAX_COUNT) {
+                    .Err { error } => return .Err(error),
+                    .Ok { value } => { spans.has_mius = true; spans.mius = value },
+                }
             } else if (e_flags & MEXT_ENTRY_FLAG_REQUIRED) != 0u16 {
                 return .Err(.BadVersion)
             }
@@ -966,7 +980,8 @@ priv fn validate_mext_body(raw: [u8], layout: DirLayout, spans: MextSpans) -> Re
     if validate_mext_stack_clicks_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_tool_changes_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_raiders_body(raw, spans) is .Err(e) { return .Err(e) }
-    validate_mext_villager_threats_body(raw, spans)
+    if validate_mext_villager_threats_body(raw, spans) is .Err(e) { return .Err(e) }
+    validate_mext_item_uses_body(raw, po, pl, spans)
 }
 
 /// Returns the number of custom `GameEvent` definitions in this view's `MEXT`/`MGEV` table.

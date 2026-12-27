@@ -5023,3 +5023,32 @@ test "manifest fuzz_sinks parse, clone, format, MFZS v1 round-trip, and strict b
     merge_mfzs_into(mut merged, ["numismatic-overhaul:gold_coin", "numismatic-overhaul:bronze_coin"])
     assert merged.len() == 2u64 && merged[1u64] == "numismatic-overhaul:bronze_coin"
 }
+
+test "manifest item_uses parse, clone, format round-trip, and enforce strict bounds" {
+    assert explain_of("Mod { id: \"x\", version: \"1.0.0\", bogus: 1 }").contains("item_uses")
+    let src: str = "Mod {\n  id: \"ezbowls\"\n  version: \"1.0.0\"\n  side: .Both\n  item_uses: [\"minecraft:bowl\", \"minecraft:flint_and_steel\", \"#c:tools/igniter\"]\n}\n"
+    let m: ModManifest = parse_manifest(src)?
+    assert m.item_uses.len() == 3u64
+    assert m.item_uses[0u64] == "minecraft:bowl"
+    let mc: ModManifest = clone_manifest(m)
+    assert mc.item_uses.len() == 3u64 && mc.item_uses[2u64] == "#c:tools/igniter"
+    let fmt: str = format_manifest(mc)
+    assert fmt.contains("item_uses: [\"minecraft:bowl\", \"minecraft:flint_and_steel\", \"#c:tools/igniter\"]")
+    let m2: ModManifest = parse_manifest(fmt)?
+    assert m2.item_uses.len() == 3u64
+    let m_cli_empty: ModManifest = parse_manifest("Mod { id: \"c\", version: \"1.0.0\", side: .Client, item_uses: [] }")?
+    assert m_cli_empty.item_uses.is_empty()
+    let m_srv: ModManifest = parse_manifest("Mod { id: \"s\", version: \"1.0.0\", side: .Server, item_uses: [\"minecraft:bowl\"] }")?
+    assert m_srv.item_uses.len() == 1u64
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_uses: [\"\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_uses: [\"bowl\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_uses: [\"minecraft:air\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_uses: [\"##minecraft:logs\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_uses: [\"minecraft:Bad\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_uses: [\"minecraft:a b\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_uses: [\"minecraft:../x\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_uses: [\"minecraft:a//b\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_uses: [\"minecraft:bowl\", \"minecraft:bowl\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_uses: [], item_uses: [] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", side: .Client, item_uses: [\"minecraft:bowl\"] }").is_some()
+}

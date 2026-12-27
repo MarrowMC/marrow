@@ -688,6 +688,19 @@ pub const STACK_CLICKS_MAX_ENTRY_BYTES: u64 = 257u64
 /// `MSCK` record flag bit 0: entry is an item tag (`"#ns:path"`) rather than an item ID (`"ns:path"`).
 pub const STACK_CLICK_FLAG_TAG: u8 = 1u8
 
+/// Little-endian 4-byte magic word (`"MIUS"`, `0x5355494D`) for the `MEXT` declarative `item_uses` sub-table.
+pub const ITEM_USES_MAGIC: u32 = 0x5355_494Du32
+/// Binary format version of the `MIUS` sub-table (`1`).
+pub const ITEM_USES_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MIUS` record (`24` bytes).
+pub const STRIDE_ITEM_USE: u32 = 24u32
+/// Maximum total deduplicated `MIUS` records in one sub-table (`4096`).
+pub const ITEM_USES_MAX_COUNT: u64 = 4096u64
+/// Maximum UTF-8 byte length of one `MIUS` entry (`"ns:path"` or `"#ns:path"`, `257`).
+pub const ITEM_USES_MAX_ENTRY_BYTES: u64 = 257u64
+/// `MIUS` record flag bit 0: entry is an item tag (`"#ns:path"`) rather than an item ID (`"ns:path"`).
+pub const ITEM_USE_FLAG_TAG: u8 = 1u8
+
 /// Little-endian 4-byte magic word (`"MBMD"`, `0x444D424D`) for the `MEXT` declarative block-models sub-table.
 pub const BLOCK_MODELS_MAGIC: u32 = 0x444D_424Du32
 /// Binary format version of the `MBMD` sub-table (`1`).

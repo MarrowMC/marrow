@@ -1438,6 +1438,10 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
         .Ok { .. } => (),
         .Err { error } => return empty_fuse_run_err(error),
     }
+    match fuse_stage_apply_manifest_item_uses(mut stage, mods.view_of(), solved.order.view_of()) {
+        .Ok { .. } => (),
+        .Err { error } => return empty_fuse_run_err(error),
+    }
 
     let c_tag_count: u64 = 0u64
     if want_c_tags || stage.saw_c_tag_ref {
@@ -6776,6 +6780,59 @@ priv fn fuse_stage_apply_manifest_stack_clicks(
     fuse_stage_add_mcnt(mut st, "marrow.blood (stack_clicks)", mcnt.view_of(), "MSCK")
 }
 
+/// Statically compiles validated `marrow.blood` `item_uses` selectors into an `MCNT`
+/// `MEXT`/`MIUS`-only blob and appends it to `st.mcnts` without executing any mod code.
+/// Deduplicates identical selectors across mods while enforcing per-mod (`256`) and pack-wide
+/// (`4096`) bounds and rejecting `side: .Client`.
+priv fn fuse_stage_apply_manifest_item_uses(
+    mut st: FuseAssetStage,
+    mods: [manifest.ModManifest],
+    order: [u32],
+) -> Result<(), str> {
+    let seen: Set<str> = Set.new<str>()
+    let builder: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    let added: u64 = 0u64
+    let ci: u64 = 0u64
+    while ci < order.len() {
+        let oi: u64 = order[ci].to_u64()
+        if oi < mods.len() && mods[oi].item_uses.len() > 0u64 {
+            let mid: str = mods[oi].id
+            if mods[oi].side is manifest.Side.Client {
+                return .Err("mod '${mid}': item_uses cannot be declared on side: .Client")
+            }
+            if mods[oi].item_uses.len() > manifest.MAX_ITEM_USES_PER_MOD {
+                return .Err("mod '${mid}': item_uses exceeds maximum of ${manifest.MAX_ITEM_USES_PER_MOD} entries")
+            }
+            let k: u64 = 0u64
+            while k < mods[oi].item_uses.len() {
+                let entry: str = mods[oi].item_uses[k]
+                if !manifest.is_valid_item_use_entry(entry) {
+                    return .Err("mod '${mid}': invalid item_uses entry '${entry}'")
+                }
+                if seen.insert(entry.clone()) {
+                    if added >= content.ITEM_USES_MAX_COUNT {
+                        return .Err("declarative item_uses exceed maximum of ${content.ITEM_USES_MAX_COUNT} distinct entries across fused pack")
+                    }
+                    if !content.ContentPackBuilder.add_item_use(mut builder, entry) {
+                        return .Err("mod '${mid}': failed to add item_uses entry '${entry}'")
+                    }
+                    added += 1u64
+                }
+                k += 1u64
+            }
+        }
+        ci += 1u64
+    }
+    if added == 0u64 {
+        return .Ok(())
+    }
+    let mcnt: Vec<u8> = match content.ContentPackBuilder.finish_checked(move builder) {
+        .Ok { value } => move value,
+        .Err { .. } => return .Err("failed to encode declarative manifest item_uses into MCNT"),
+    }
+    fuse_stage_add_mcnt(mut st, "marrow.blood (item_uses)", mcnt.view_of(), "MIUS")
+}
+
 priv fn fuse_union_extra_hooks(mods: [manifest.ModManifest], order: [u32]) -> (u64, bool) {
     let ext_mask: u64 = 0u64
     let audio_tick: bool = false
@@ -10027,6 +10084,10 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
         .Err { error } => return .Err(move error),
     }
     match fuse_stage_apply_manifest_stack_clicks(mut stage, mods.view_of(), solved.order.view_of()) {
+        .Ok { .. } => (),
+        .Err { error } => return .Err(move error),
+    }
+    match fuse_stage_apply_manifest_item_uses(mut stage, mods.view_of(), solved.order.view_of()) {
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
