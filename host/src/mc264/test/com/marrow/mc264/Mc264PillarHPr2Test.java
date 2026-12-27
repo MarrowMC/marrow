@@ -57,6 +57,7 @@ public final class Mc264PillarHPr2Test {
         testWearablesTableAndDecode();
         testHeldItemTintTableAndRendering();
         testHeldItemTextureTableAndLifecycle();
+        testFirstPersonItemOffset();
         testSlotTintTableAndMapping();
         testTraitsMergeAndCleanup();
 
@@ -95,7 +96,7 @@ public final class Mc264PillarHPr2Test {
             check(!PublishedSlotTable.isContainerSyncOp(op), "PlayerOps op " + op + " must not collide with container");
             check(!WearablesCodec.isClientSyncOp(op) && !WearablesCodec.isAttrSyncOp(op), "PlayerOps op " + op + " disjoint from wearables");
         }
-        for (int op = WearablesCodec.SYNC_OP_CLIENT_BASE; op <= WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET; op++) {
+        for (int op = WearablesCodec.SYNC_OP_CLIENT_BASE; op <= WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET; op++) {
             check(!DebugScreenCodec.isDebugSyncOp(op), "Wearables op " + op + " disjoint from debug");
             check(!PublishedSlotTable.isContainerSyncOp(op), "Wearables op " + op + " disjoint from container");
             check(op > HostCallCodec.HC_MOD_ITEM_PORT_MARK, "Wearables op " + op + " above HostCallCodec");
@@ -783,6 +784,87 @@ public final class Mc264PillarHPr2Test {
         check(recTex.modelRenderTypes.get(3) == origRt, "htex rt: other model untouched");
     }
 
+    private static byte[] fpOffsetReq(int slot, int hand, float px, float py, float pz, float rx, float ry, float rz, float scale) {
+        return java.nio.ByteBuffer.allocate(WearablesCodec.FIRST_PERSON_ITEM_OFFSET_REQ_BYTES)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(slot).put((byte) hand).put((byte) 0).put((byte) 0).put((byte) 0)
+            .putFloat(px).putFloat(py).putFloat(pz)
+            .putFloat(rx).putFloat(ry).putFloat(rz)
+            .putFloat(scale)
+            .array();
+    }
+
+    private static void testFirstPersonItemOffset() {
+        Mc264HeldItemTint.resetFirstPersonOffsets();
+        try {
+            check(!Mc264HeldItemTint.hasAnyFirstPersonOffset(), "fp initially inactive");
+            check(Mc264HeldItemTint.lookupFirstPersonOffset(0) == null, "fp main null");
+            byte[] out = new byte[1];
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET, new byte[35], 35, out, 1) == -1, "fp reject short");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET, new byte[37], 37, out, 1) == -1, "fp reject long");
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET, fpOffsetReq(0, 0, 0, 0, 0, 0, 0, 0, 1), 36, out, 0) == -1, "fp reject 0 outCap");
+            byte[] badPad = fpOffsetReq(0, 0, 0, 0, 0, 0, 0, 0, 1);
+            badPad[6] = 1;
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET, badPad, 36, out, 1) == 1 && out[0] == 0, "fp reject pad");
+            check(!Mc264HeldItemTint.setFirstPersonOffset(0, 2, 0, 0, 0, 0, 0, 0, 1), "fp reject hand 2");
+            check(!Mc264HeldItemTint.setFirstPersonOffset(0, 0, 16.1f, 0, 0, 0, 0, 0, 1), "fp reject pos > 16");
+            check(!Mc264HeldItemTint.setFirstPersonOffset(0, 0, Float.NaN, 0, 0, 0, 0, 0, 1), "fp reject NaN");
+            check(!Mc264HeldItemTint.setFirstPersonOffset(0, 0, 0, 0, 0, -64.1f, 0, 0, 1), "fp reject rot < -64");
+            check(!Mc264HeldItemTint.setFirstPersonOffset(0, 0, 0, 0, 0, 0, 0, 0, 0f), "fp reject scale 0");
+            check(!Mc264HeldItemTint.setFirstPersonOffset(0, 0, 0, 0, 0, 0, 0, 0, 16.1f), "fp reject scale > 16");
+
+            // Set + last-writer-wins + identity clear restores prior slot.
+            check(Mc264Wearables.handleSyncCall(null, WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET,
+                fpOffsetReq(1, 1, 0f, -0.3f, -0.0f, 0.25f, 0f, 0f, 0.7f), 36, out, 1) == 1 && out[0] == 1, "fp s1 set");
+            check(Mc264HeldItemTint.hasAnyFirstPersonOffset() && !Mc264HeldItemTint.hasAny(), "fp active, tint inactive");
+            check(Float.floatToRawIntBits(Mc264HeldItemTint.lookupFirstPersonOffset(1).pz()) == 0, "fp -0.0 folded");
+            check(Mc264HeldItemTint.setFirstPersonOffset(2, 1, 0f, -0.5f, 0f, 0f, 0f, 0f, 0.5f), "fp s2 set");
+            check(Mc264HeldItemTint.lookupFirstPersonOffset(1).scale() == 0.5f, "fp s2 wins");
+            check(Mc264HeldItemTint.setFirstPersonOffset(2, 1, 0f, 0f, 0f, 0f, 0f, 0f, 1f), "fp s2 identity clear");
+            check(Mc264HeldItemTint.lookupFirstPersonOffset(1).scale() == 0.7f, "fp s1 restored");
+
+            // .Init-safe: survives Mc264Wearables.reset() (world swap / doWorldLoad), cleared by slot clear & resetFirstPersonOffsets.
+            Mc264Wearables.reset();
+            check(Mc264HeldItemTint.hasAnyFirstPersonOffset() && Mc264HeldItemTint.lookupFirstPersonOffset(1).scale() == 0.7f, "fp survives world reset");
+
+            // PoseStack push/pop balance and transform application (including exception safety).
+            var ps = new com.mojang.blaze3d.vertex.PoseStack();
+            var before = new org.joml.Matrix4f(ps.last().pose());
+            if (Mc264PillarHPr2Test.class.getClassLoader().getResource("org/apache/commons/lang3/StringEscapeUtils.class") != null) {
+                var isrs = new net.minecraft.client.renderer.item.ItemStackRenderState();
+                Mc264HeldItemTint.submitFirstPersonItem(isrs, ps, new RecordingCollector(), 15, 0, 0, null, net.minecraft.world.InteractionHand.OFF_HAND);
+                check(ps.last().pose().equals(before, 1e-6f), "fp PoseStack balanced after submit");
+                var boom = new net.minecraft.client.renderer.item.ItemStackRenderState() {
+                    @Override public void submit(com.mojang.blaze3d.vertex.PoseStack p, net.minecraft.client.renderer.SubmitNodeCollector c, int l, int o, int oc) {
+                        throw new IllegalStateException("boom");
+                    }
+                };
+                boolean threw = false;
+                try {
+                    Mc264HeldItemTint.submitFirstPersonItem(boom, ps, new RecordingCollector(), 15, 0, 0, null, net.minecraft.world.InteractionHand.OFF_HAND);
+                } catch (IllegalStateException expected) {
+                    threw = true;
+                }
+                check(threw && ps.last().pose().equals(before, 1e-6f), "fp PoseStack balanced on exception");
+            }
+            ps.pushPose();
+            Mc264HeldItemTint.applyFirstPersonOffset(ps, new Mc264HeldItemTint.FirstPersonOffset(1f, -2f, 3f, 0f, 0f, 0f, 0.5f));
+            check(Math.abs(ps.last().pose().m30() - 1f) < 1e-6f && Math.abs(ps.last().pose().m31() + 2f) < 1e-6f
+                && Math.abs(ps.last().pose().m32() - 3f) < 1e-6f && Math.abs(ps.last().pose().m00() - 0.5f) < 1e-6f, "fp matrix translate+scale");
+            ps.popPose();
+
+            Mc264ClientParticles.clearSlot(1);
+            check(!Mc264HeldItemTint.hasAnyFirstPersonOffset(), "fp cleared by slot clear 403");
+            check(Mc264HeldItemTint.setFirstPersonOffset(3, 0, 0.1f, 0f, 0f, 0f, 0f, 0f, 1f), "fp s3 main");
+            Mc264Wearables.clearSlot(3);
+            check(!Mc264HeldItemTint.hasAnyFirstPersonOffset(), "fp cleared by wearables clearSlot 303");
+            check(Mc264HeldItemTint.setFirstPersonOffset(3, 0, 0.1f, 0f, 0f, 0f, 0f, 0f, 1f), "fp s3 again");
+            Mc264HeldItemTint.resetFirstPersonOffsets();
+            check(!Mc264HeldItemTint.hasAnyFirstPersonOffset(), "fp cleared by resetFirstPersonOffsets");
+        } finally {
+            Mc264HeldItemTint.resetFirstPersonOffsets();
+        }
+    }
     private static void testHeldItemTextureTableAndLifecycle() {
         Mc264HeldItemTint.reset();
         try {

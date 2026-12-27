@@ -651,6 +651,10 @@ pub struct SimWearablesState {
     pub held_item_texture_seq: u64
     /// `(entity_bits, hand)` pairs explicitly marked as holding an unsupported item in `SimHost`.
     pub held_item_texture_unsupported: Vec<(u64, u8)>
+    /// Retained per-`(slot, hand)` first-person held-item transform offsets.
+    pub fp_item_offsets: Vec<SimFirstPersonItemOffset>
+    /// Monotonic write counter for `fp_item_offsets` last-writer-wins precedence.
+    pub fp_item_offset_seq: u64
     /// Retained per-mod-slot multiplicative local-player inventory slot tint overrides.
     pub slot_tints: Vec<SimSlotTint>
     /// Monotonic write counter for `slot_tints` last-writer-wins precedence.
@@ -685,6 +689,8 @@ pub fn sim_wearables_state_new() -> SimWearablesState {
         held_item_textures: Vec.new<SimHeldItemTexture>()
         held_item_texture_seq: 0u64
         held_item_texture_unsupported: Vec.new<(u64, u8)>()
+        fp_item_offsets: Vec.new<SimFirstPersonItemOffset>()
+        fp_item_offset_seq: 0u64
         slot_tints: Vec.new<SimSlotTint>()
         slot_tint_seq: 0u64
         attr_bases: Vec.new<(u64, u64, f64)>()
@@ -936,6 +942,202 @@ pub fn sim_set_held_item_texture_supported(
     })
 }
 
+
+/// Exact little-endian wire size of `OP_GPU_FIRST_PERSON_ITEM_OFFSET`
+/// (`hand: u8, pad: [u8; 3], pos: [f32; 3], rot_rad: [f32; 3], scale: f32`).
+pub const FIRST_PERSON_ITEM_OFFSET_REQ_BYTES: u64 = 32u64
+/// Maximum absolute translation component (in blocks) for `Gpu.first_person_item_offset`.
+pub const FIRST_PERSON_ITEM_OFFSET_MAX_POS: f32 = 16.0f32
+/// Maximum absolute rotation component (in radians) for `Gpu.first_person_item_offset`.
+pub const FIRST_PERSON_ITEM_OFFSET_MAX_ROT_RAD: f32 = 64.0f32
+/// Maximum uniform scale factor for `Gpu.first_person_item_offset` (must also be `> 0.0`).
+pub const FIRST_PERSON_ITEM_OFFSET_MAX_SCALE: f32 = 16.0f32
+
+/// Simulated `Gpu.first_person_item_offset` record in `SimHost`.
+@derive(Copy)
+pub struct SimFirstPersonItemOffset {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Hand discriminant (`HAND_MAIN = 0` or `HAND_OFF = 1`).
+    pub hand: u8
+    /// Translation offset `[x, y, z]` in blocks (`-0.0` folded to `+0.0`).
+    pub pos: [f32; 3]
+    /// Euler rotation offset `[rx, ry, rz]` in radians, applied X then Y then Z (`-0.0` folded to `+0.0`).
+    pub rot_rad: [f32; 3]
+    /// Uniform scale factor (`(0.0, 16.0]`).
+    pub scale: f32
+    /// Monotonic write sequence for last-writer-wins ordering across slots.
+    pub seq: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fp_clean_f32(v: f32) -> f32 {
+    if v == 0.0f32 { 0.0f32 } else { v }
+}
+
+/// Validates arguments to `Gpu.first_person_item_offset`.
+@budget(max_heap_allocs: 0)
+pub fn first_person_item_offset_args_ok(hand: u8, pos: [f32; 3], rot_rad: [f32; 3], scale: f32) -> bool {
+    if hand != HAND_MAIN && hand != HAND_OFF { return false }
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let p: f32 = pos[i]
+        let r: f32 = rot_rad[i]
+        if !std.f32.is_finite(p) || p < -FIRST_PERSON_ITEM_OFFSET_MAX_POS || p > FIRST_PERSON_ITEM_OFFSET_MAX_POS {
+            return false
+        }
+        if !std.f32.is_finite(r) || r < -FIRST_PERSON_ITEM_OFFSET_MAX_ROT_RAD || r > FIRST_PERSON_ITEM_OFFSET_MAX_ROT_RAD {
+            return false
+        }
+        i += 1u64
+    }
+    std.f32.is_finite(scale) && scale > 0.0f32 && scale <= FIRST_PERSON_ITEM_OFFSET_MAX_SCALE
+}
+
+/// Returns `true` when `(pos, rot_rad, scale)` is the identity transform `([0,0,0], [0,0,0], 1.0)`.
+@budget(max_heap_allocs: 0)
+pub fn first_person_item_offset_is_identity(pos: [f32; 3], rot_rad: [f32; 3], scale: f32) -> bool {
+    pos[0u64] == 0.0f32 && pos[1u64] == 0.0f32 && pos[2u64] == 0.0f32
+        && rot_rad[0u64] == 0.0f32 && rot_rad[1u64] == 0.0f32 && rot_rad[2u64] == 0.0f32
+        && scale == 1.0f32
+}
+
+/// Encodes a 32-byte little-endian `OP_GPU_FIRST_PERSON_ITEM_OFFSET` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_first_person_item_offset_req(
+    mut dst: [u8],
+    hand: u8,
+    pos: [f32; 3],
+    rot_rad: [f32; 3],
+    scale: f32,
+) -> bool {
+    if dst.len() < FIRST_PERSON_ITEM_OFFSET_REQ_BYTES || !first_person_item_offset_args_ok(hand, pos, rot_rad, scale) {
+        return false
+    }
+    dst[0u64] = hand
+    dst[1u64] = 0u8
+    dst[2u64] = 0u8
+    dst[3u64] = 0u8
+    wire.put_u32_le(mut dst, 4u64, fp_clean_f32(pos[0u64]).to_bits())
+    wire.put_u32_le(mut dst, 8u64, fp_clean_f32(pos[1u64]).to_bits())
+    wire.put_u32_le(mut dst, 12u64, fp_clean_f32(pos[2u64]).to_bits())
+    wire.put_u32_le(mut dst, 16u64, fp_clean_f32(rot_rad[0u64]).to_bits())
+    wire.put_u32_le(mut dst, 20u64, fp_clean_f32(rot_rad[1u64]).to_bits())
+    wire.put_u32_le(mut dst, 24u64, fp_clean_f32(rot_rad[2u64]).to_bits())
+    wire.put_u32_le(mut dst, 28u64, scale.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 32-byte `OP_GPU_FIRST_PERSON_ITEM_OFFSET` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_first_person_item_offset_req(src: [u8]) -> Option<(u8, [f32; 3], [f32; 3], f32)> {
+    if src.len() != FIRST_PERSON_ITEM_OFFSET_REQ_BYTES { return .None }
+    if src[1u64] != 0u8 || src[2u64] != 0u8 || src[3u64] != 0u8 { return .None }
+    let hand: u8 = src[0u64]
+    let pos: [f32; 3] = [
+        f32.from_bits(wire.get_u32_le(src, 4u64)),
+        f32.from_bits(wire.get_u32_le(src, 8u64)),
+        f32.from_bits(wire.get_u32_le(src, 12u64)),
+    ]
+    let rot_rad: [f32; 3] = [
+        f32.from_bits(wire.get_u32_le(src, 16u64)),
+        f32.from_bits(wire.get_u32_le(src, 20u64)),
+        f32.from_bits(wire.get_u32_le(src, 24u64)),
+    ]
+    let scale: f32 = f32.from_bits(wire.get_u32_le(src, 28u64))
+    if !first_person_item_offset_args_ok(hand, pos, rot_rad, scale) { return .None }
+    .Some((hand, pos, rot_rad, scale))
+}
+
+/// Applies `Gpu.first_person_item_offset` for `owner_slot` against locked `SimState` (last writer wins).
+pub fn sim_first_person_item_offset_set_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    hand: u8,
+    pos: [f32; 3],
+    rot_rad: [f32; 3],
+    scale: f32,
+) -> bool {
+    if owner_slot >= abi_vtable.BMOD_MAX_MOD_SLOTS || !first_person_item_offset_args_ok(hand, pos, rot_rad, scale) {
+        return false
+    }
+    let found: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < st.wearables.fp_item_offsets.len() {
+        if st.wearables.fp_item_offsets[i].owner_slot == owner_slot && st.wearables.fp_item_offsets[i].hand == hand {
+            found = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    if first_person_item_offset_is_identity(pos, rot_rad, scale) {
+        if found is .Some(idx) {
+            let _rm: SimFirstPersonItemOffset = st.wearables.fp_item_offsets.swap_remove(idx)
+                ?? SimFirstPersonItemOffset { owner_slot: 0u32, hand: 0u8, pos: [0.0f32; 3], rot_rad: [0.0f32; 3], scale: 1.0f32, seq: 0u64 }
+        }
+        return true
+    }
+    st.wearables.fp_item_offset_seq += 1u64
+    let rec: SimFirstPersonItemOffset = SimFirstPersonItemOffset {
+        owner_slot,
+        hand,
+        pos: [fp_clean_f32(pos[0u64]), fp_clean_f32(pos[1u64]), fp_clean_f32(pos[2u64])],
+        rot_rad: [fp_clean_f32(rot_rad[0u64]), fp_clean_f32(rot_rad[1u64]), fp_clean_f32(rot_rad[2u64])],
+        scale,
+        seq: st.wearables.fp_item_offset_seq,
+    }
+    if found is .Some(idx) {
+        st.wearables.fp_item_offsets[idx] = rec
+    } else {
+        st.wearables.fp_item_offsets.push(rec)
+    }
+    true
+}
+
+/// Returns the winning `SimFirstPersonItemOffset` for `hand` from locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_first_person_item_offset_get_locked(st: SimState, hand: u8) -> Option<SimFirstPersonItemOffset> {
+    if hand != HAND_MAIN && hand != HAND_OFF { return .None }
+    let best: Option<SimFirstPersonItemOffset> = .None
+    let best_seq: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.wearables.fp_item_offsets.len() {
+        let e: SimFirstPersonItemOffset = st.wearables.fp_item_offsets[i]
+        if e.hand == hand && (best.is_none() || e.seq >= best_seq) {
+            best_seq = e.seq
+            best = .Some(e)
+        }
+        i += 1u64
+    }
+    best
+}
+
+/// Returns the winning `SimFirstPersonItemOffset` for `hand` on `SimHost`.
+pub fn sim_first_person_item_offset_get(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    hand: u8,
+) -> Option<SimFirstPersonItemOffset> {
+    std.sync.Shared.with_mutex<SimState, Option<SimFirstPersonItemOffset>>(s, |mut st: SimState| -> Option<SimFirstPersonItemOffset> {
+        sim_first_person_item_offset_get_locked(st, hand)
+    })
+}
+
+/// Removes all simulated first-person item offsets owned by `owner_slot`.
+@budget(max_heap_allocs: 0)
+pub fn sim_first_person_item_offset_clear_slot_locked(mut ws: SimWearablesState, owner_slot: u32) -> u32 {
+    let removed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < ws.fp_item_offsets.len() {
+        if ws.fp_item_offsets[i].owner_slot == owner_slot {
+            let _rm: SimFirstPersonItemOffset = ws.fp_item_offsets.swap_remove(i)
+                ?? SimFirstPersonItemOffset { owner_slot: 0u32, hand: 0u8, pos: [0.0f32; 3], rot_rad: [0.0f32; 3], scale: 1.0f32, seq: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    removed
+}
 /// Returns `true` when `texture_id` is a live custom mod texture owned by `caller_slot`.
 @budget(max_heap_allocs: 0)
 pub fn sim_held_item_texture_owned_by(st: SimState, caller_slot: u32, texture_id: u32) -> bool {

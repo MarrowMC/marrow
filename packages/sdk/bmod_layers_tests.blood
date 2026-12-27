@@ -570,6 +570,12 @@ priv fn mock_dispatch(
             mock_finish(lm, 1u64)
         },
 
+        0x066Du32 => {
+            if decode_first_person_item_offset_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+
         // 7: WorldRead
         0x0701u32 => { let _ = encode_u32_resp(mut out, 17u32); mock_finish(lm, 4u64) },
         0x0702u32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
@@ -8800,6 +8806,30 @@ test "issue_1603_bmod_client_damage_source_pos_wire_and_gates" {
         let b1: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_gpu) } {
             assert WorldRead.client_damage_source_pos(7u64) is .None
+        }
+        assert mock_call_count(s) == b1
+    }
+}
+test "issue_1635_bmod_first_person_item_offset_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_gpu: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let z: [f32; 3] = [0.0f32; 3]
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx_gpu) } {
+            assert Gpu.first_person_item_offset(HAND_OFF, [0.1f32, -0.25f32, 0.0f32], [0.0f32, 0.5f32, -0.2f32], 0.75f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_FIRST_PERSON_ITEM_OFFSET)
+            let .Some((h, p, r, sc)) = decode_first_person_item_offset_req(mock_last_req(s).view_of()) else { assert false; return }
+            assert h == HAND_OFF && p[1u64] == -0.25f32 && r[1u64] == 0.5f32 && sc == 0.75f32
+            let b0: u64 = mock_call_count(s)
+            assert !Gpu.first_person_item_offset(2u8, z, z, 1.0f32)
+            assert !Gpu.first_person_item_offset(HAND_MAIN, z, z, 0.0f32)
+            assert mock_call_count(s) == b0
+        }
+        let b1: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } {
+            assert !Gpu.first_person_item_offset(HAND_OFF, z, z, 0.5f32)
         }
         assert mock_call_count(s) == b1
     }

@@ -6,6 +6,7 @@ import com.marrow.hostcore.HostQueryCodec;
 import com.marrow.hostcore.LayeredModelCodec;
 import com.marrow.hostcore.WearablesCodec;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -101,6 +102,13 @@ public final class Mc264HeldItemTint {
     private static volatile boolean hasAnyTexture;
     /** Combined single {@code volatile boolean} fast path ({@code hasAny || hasAnyTexture}) for render hooks. */
     private static volatile boolean hasAnyOverride;
+    private static final LinkedHashMap<Integer, FirstPersonOffset> FP_MAIN_BY_SLOT = new LinkedHashMap<>();
+    private static final LinkedHashMap<Integer, FirstPersonOffset> FP_OFF_BY_SLOT = new LinkedHashMap<>();
+    private static volatile FirstPersonOffset fpMainOffset;
+    private static volatile FirstPersonOffset fpOffOffset;
+    private static volatile boolean hasAnyFpOffset;
+    /** Single {@code volatile boolean} fast path ({@code hasAnyOverride || hasAnyFpOffset}) for {@link #submitFirstPersonItem}. */
+    private static volatile boolean hasAnyFpHook;
     private static int pruneTickCounter;
 
     private static final Object QUAD_CACHE_LOCK = new Object();
@@ -151,6 +159,165 @@ public final class Mc264HeldItemTint {
         return idx >= 0 ? s.argb[idx] : NO_TINT_ARGB;
     }
 
+    /** Immutable first-person held-item transform offset ({@code Gpu.first_person_item_offset}). */
+    record FirstPersonOffset(float px, float py, float pz, float rx, float ry, float rz, float scale) {}
+
+    /** Returns {@code true} when at least one first-person held-item offset is active. */
+    static boolean hasAnyFirstPersonOffset() {
+        return hasAnyFpOffset;
+    }
+
+    /** Lock-free lookup of the winning first-person offset for {@code hand} ({@code 0} main, {@code 1} off), or {@code null}. */
+    static FirstPersonOffset lookupFirstPersonOffset(int hand) {
+        if (!hasAnyFpOffset) {
+            return null;
+        }
+        if (hand == WearablesCodec.HELD_ITEM_TINT_HAND_MAIN) {
+            return fpMainOffset;
+        }
+        if (hand == WearablesCodec.HELD_ITEM_TINT_HAND_OFF) {
+            return fpOffOffset;
+        }
+        return null;
+    }
+
+    /**
+     * Handles {@link WearablesCodec#SYNC_OP_FIRST_PERSON_ITEM_OFFSET} (36-byte LE request, 1-byte bool reply).
+     * Layout: {@code modSlot(4) + hand(1) + pad(3) + pos(3*f32) + rotRad(3*f32) + scale(f32)}.
+     * Safe to call during {@code .Init} (does not require an active world or player).
+     */
+    static int handleSyncSetFirstPersonOffset(Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != WearablesCodec.FIRST_PERSON_ITEM_OFFSET_REQ_BYTES
+            || in.length < WearablesCodec.FIRST_PERSON_ITEM_OFFSET_REQ_BYTES
+            || out == null || outCap < 1) {
+            return -1;
+        }
+        if (adapter != null) {
+            Minecraft mc = adapter.clientInstance();
+            if (mc != null && !mc.isSameThread()) {
+                out[0] = 0;
+                return 1;
+            }
+        }
+        int modSlot = WearablesCodec.le32(in, 0);
+        int hand = in[4] & 0xFF;
+        if (in[5] != 0 || in[6] != 0 || in[7] != 0) {
+            out[0] = 0;
+            return 1;
+        }
+        float px = Float.intBitsToFloat(WearablesCodec.le32(in, 8));
+        float py = Float.intBitsToFloat(WearablesCodec.le32(in, 12));
+        float pz = Float.intBitsToFloat(WearablesCodec.le32(in, 16));
+        float rx = Float.intBitsToFloat(WearablesCodec.le32(in, 20));
+        float ry = Float.intBitsToFloat(WearablesCodec.le32(in, 24));
+        float rz = Float.intBitsToFloat(WearablesCodec.le32(in, 28));
+        float scale = Float.intBitsToFloat(WearablesCodec.le32(in, 32));
+        out[0] = (byte) (setFirstPersonOffset(modSlot, hand, px, py, pz, rx, ry, rz, scale) ? 1 : 0);
+        return 1;
+    }
+
+    /**
+     * Sets or clears (on identity {@code ([0,0,0], [0,0,0], 1.0)}) one mod slot's first-person
+     * held-item offset for {@code hand}. Last writer wins across slots.
+     */
+    static boolean setFirstPersonOffset(
+        int modSlot, int hand,
+        float px, float py, float pz,
+        float rx, float ry, float rz,
+        float scale
+    ) {
+        if (modSlot < 0 || modSlot >= WearablesCodec.MAX_MOD_SLOTS
+            || !WearablesCodec.isValidFirstPersonItemOffset(hand, px, py, pz, rx, ry, rz, scale)) {
+            return false;
+        }
+        boolean identity = px == 0.0f && py == 0.0f && pz == 0.0f
+            && rx == 0.0f && ry == 0.0f && rz == 0.0f && scale == 1.0f;
+        Integer slotObj = Integer.valueOf(modSlot);
+        synchronized (LOCK) {
+            LinkedHashMap<Integer, FirstPersonOffset> map =
+                hand == WearablesCodec.HELD_ITEM_TINT_HAND_OFF ? FP_OFF_BY_SLOT : FP_MAIN_BY_SLOT;
+            if (identity) {
+                if (map.remove(slotObj) != null) {
+                    rebuildFpLocked();
+                }
+                return true;
+            }
+            map.remove(slotObj);
+            map.put(slotObj, new FirstPersonOffset(
+                cleanZero(px), cleanZero(py), cleanZero(pz),
+                cleanZero(rx), cleanZero(ry), cleanZero(rz),
+                scale));
+            rebuildFpLocked();
+            return true;
+        }
+    }
+
+    private static float cleanZero(float v) {
+        return v == 0.0f ? 0.0f : v;
+    }
+
+    /** Clears one mod slot's first-person held-item offsets (also called from slot clear {@code 403}). */
+    static void clearFirstPersonOffsetSlot(int modSlot) {
+        if (!hasAnyFpOffset) {
+            return;
+        }
+        Integer slotObj = Integer.valueOf(modSlot);
+        synchronized (LOCK) {
+            clearFirstPersonOffsetSlotLocked(slotObj);
+        }
+    }
+
+    private static void clearFirstPersonOffsetSlotLocked(Integer slotObj) {
+        boolean changed = FP_MAIN_BY_SLOT.remove(slotObj) != null;
+        changed |= FP_OFF_BY_SLOT.remove(slotObj) != null;
+        if (changed) {
+            rebuildFpLocked();
+        }
+    }
+
+    /**
+     * Clears all first-person held-item offsets (pack swap, client close, {@code uninstall()}).
+     * Intentionally separate from {@link #reset()} so offsets set during {@code .Init} survive
+     * world loads and world swaps.
+     */
+    static void resetFirstPersonOffsets() {
+        if (!hasAnyFpOffset) {
+            return;
+        }
+        synchronized (LOCK) {
+            FP_MAIN_BY_SLOT.clear();
+            FP_OFF_BY_SLOT.clear();
+            rebuildFpLocked();
+        }
+    }
+
+    private static void rebuildFpLocked() {
+        Map.Entry<Integer, FirstPersonOffset> m = FP_MAIN_BY_SLOT.lastEntry();
+        Map.Entry<Integer, FirstPersonOffset> o = FP_OFF_BY_SLOT.lastEntry();
+        fpMainOffset = m != null ? m.getValue() : null;
+        fpOffOffset = o != null ? o.getValue() : null;
+        hasAnyFpOffset = fpMainOffset != null || fpOffOffset != null;
+        hasAnyFpHook = hasAnyOverride || hasAnyFpOffset;
+    }
+
+    /** Applies {@code off} to {@code poseStack}: translate, rotate X/Y/Z (radians), then uniform scale. */
+    static void applyFirstPersonOffset(PoseStack poseStack, FirstPersonOffset off) {
+        if (off.px != 0.0f || off.py != 0.0f || off.pz != 0.0f) {
+            poseStack.translate(off.px, off.py, off.pz);
+        }
+        if (off.rx != 0.0f) {
+            poseStack.rotate(Axis.XP, off.rx);
+        }
+        if (off.ry != 0.0f) {
+            poseStack.rotate(Axis.YP, off.ry);
+        }
+        if (off.rz != 0.0f) {
+            poseStack.rotate(Axis.ZP, off.rz);
+        }
+        if (off.scale != 1.0f) {
+            poseStack.scale(off.scale, off.scale, off.scale);
+        }
+    }
     /** Returns {@code true} when at least one held-item texture override is currently active. */
     static boolean hasAnyTexture() {
         return hasAnyTexture;
@@ -388,6 +555,7 @@ public final class Mc264HeldItemTint {
             texSnapshot = EMPTY_SNAPSHOT;
             hasAnyTexture = false;
             hasAnyOverride = hasAny;
+            hasAnyFpHook = hasAnyOverride || hasAnyFpOffset;
             return;
         }
         long[] keys = new long[n];
@@ -405,6 +573,7 @@ public final class Mc264HeldItemTint {
         texSnapshot = new Snapshot(keys, vals);
         hasAnyTexture = true;
         hasAnyOverride = true;
+        hasAnyFpHook = true;
     }
 
     private static boolean isSolidGlintRenderType(RenderType rt) {
@@ -519,11 +688,12 @@ public final class Mc264HeldItemTint {
 
     /** Thread-safely clears every held-item tint owned by {@code modSlot}. */
     static void clearSlot(int modSlot) {
-        if (!hasAnyOverride) {
+        if (!hasAnyFpHook) {
             return;
         }
         Integer slotObj = Integer.valueOf(modSlot);
         synchronized (LOCK) {
+            clearFirstPersonOffsetSlotLocked(slotObj);
             clearTextureSlotLocked(slotObj);
             if (!COUNT_BY_SLOT.containsKey(slotObj)) {
                 return;
@@ -565,6 +735,7 @@ public final class Mc264HeldItemTint {
                 hasAnyTexture = false;
             }
             hasAnyOverride = false;
+            hasAnyFpHook = hasAnyFpOffset;
             pruneTickCounter = 0;
         }
         clearQuadCache();
@@ -711,6 +882,7 @@ public final class Mc264HeldItemTint {
             snapshot = EMPTY_SNAPSHOT;
             hasAny = false;
             hasAnyOverride = hasAnyTexture;
+            hasAnyFpHook = hasAnyOverride || hasAnyFpOffset;
             return;
         }
         long[] keys = new long[n];
@@ -728,6 +900,7 @@ public final class Mc264HeldItemTint {
         snapshot = new Snapshot(keys, vals);
         hasAny = true;
         hasAnyOverride = true;
+        hasAnyFpHook = true;
     }
 
     // -----------------------------------------------------------------------
@@ -748,34 +921,50 @@ public final class Mc264HeldItemTint {
         PlayerRenderState playerState,
         InteractionHand hand
     ) {
-        if (!hasAnyOverride || itemState == null || collector == null || hand == null) {
+        if (!hasAnyFpHook || itemState == null || collector == null || hand == null) {
             if (itemState != null) {
                 itemState.submit(poseStack, collector, lightCoords, overlayCoords, outlineColor);
             }
             return;
         }
-        int eid = 0;
-        if (playerState != null && playerState.avatarRenderState != null) {
-            AvatarRenderState ars = playerState.avatarRenderState;
-            if (ars instanceof EntityRenderStateAccess acc) {
-                eid = acc.marrow$entityId();
-            }
-            if (eid == 0) {
-                eid = ars.id;
-            }
-        }
-        if (eid == 0) {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc != null && mc.player != null) {
-                eid = mc.player.getId();
-            }
-        }
         int handIdx = hand == InteractionHand.OFF_HAND
             ? WearablesCodec.HELD_ITEM_TINT_HAND_OFF
             : WearablesCodec.HELD_ITEM_TINT_HAND_MAIN;
-        int tintArgb = hasAny ? lookupTintArgb(eid, handIdx) : NO_TINT_ARGB;
-        int texId = hasAnyTexture ? lookupTextureId(eid, handIdx) : 0;
-        Identifier overrideTex = texId != 0 ? Mc264HeldCanvas.bindPooledTexture(texId, false) : null;
+        int tintArgb = NO_TINT_ARGB;
+        Identifier overrideTex = null;
+        if (hasAnyOverride) {
+            int eid = 0;
+            if (playerState != null && playerState.avatarRenderState != null) {
+                AvatarRenderState ars = playerState.avatarRenderState;
+                if (ars instanceof EntityRenderStateAccess acc) {
+                    eid = acc.marrow$entityId();
+                }
+                if (eid == 0) {
+                    eid = ars.id;
+                }
+            }
+            if (eid == 0) {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc != null && mc.player != null) {
+                    eid = mc.player.getId();
+                }
+            }
+            tintArgb = hasAny ? lookupTintArgb(eid, handIdx) : NO_TINT_ARGB;
+            int texId = hasAnyTexture ? lookupTextureId(eid, handIdx) : 0;
+            overrideTex = texId != 0 ? Mc264HeldCanvas.bindPooledTexture(texId, false) : null;
+        }
+        FirstPersonOffset fpOff = hasAnyFpOffset ? lookupFirstPersonOffset(handIdx) : null;
+        if (fpOff != null && poseStack != null) {
+            poseStack.pushPose();
+            try {
+                applyFirstPersonOffset(poseStack, fpOff);
+                submitWithOverrides(itemState, poseStack, collector, lightCoords, overlayCoords, outlineColor,
+                    tintArgb, overrideTex);
+            } finally {
+                poseStack.popPose();
+            }
+            return;
+        }
         submitWithOverrides(itemState, poseStack, collector, lightCoords, overlayCoords, outlineColor,
             tintArgb, overrideTex);
     }

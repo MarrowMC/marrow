@@ -360,6 +360,7 @@ public final class Mc264ClientParticles {
         Mc264HiddenBlocks.clearSlot(slot);
         Mc264EntityTextures.clearSlot(slot);
         Mc264HeldItemTint.clearTextureSlot(slot);
+        Mc264HeldItemTint.clearFirstPersonOffsetSlot(slot);
         Mc264CameraOps.clearHurtTiltSlot(slot);
         Mc264TooltipBridge.OffsetState.clearSlot(slot);
         Mc264TooltipBridge.MaxWidthState.clearSlot(slot);

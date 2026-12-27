@@ -4429,6 +4429,22 @@ pub shareable service Gpu {
     /// Client-only (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks and dedicated
     /// servers; suppressed outside `SIM_CMD_LIVE`).
     fn held_item_texture_set(entity: ai.EntityId, hand: u8, texture_id: u32) -> bool
+    /// Sets or clears a retained first-person held-item transform offset for `hand`
+    /// (`HAND_MAIN = 0`, `HAND_OFF = 1`), applied on top of vanilla's swing, equip, and use
+    /// animations in `FirstPersonHandsAndItemsRenderer.submitArmWithItem` (translate `pos`, then
+    /// rotate X/Y/Z by `rot_rad` in radians, then uniform `scale`, inside an exception-safe
+    /// `PoseStack` push/pop). Applies to held items submitted via `ItemStackRenderState.submit`
+    /// (including shields, tridents, and crossbows); empty hands and filled maps are unaffected.
+    ///
+    /// Rejects invalid `hand`, non-finite values, `|pos[i]| > 16.0`, `|rot_rad[i]| > 64.0`, and
+    /// `scale <= 0.0 || scale > 16.0` (returning `false`). Passing the identity
+    /// `([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0)` removes the calling slot's entry. Owned per
+    /// `(slot, hand)` with last-writer-wins precedence across slots (clearing or unloading restores
+    /// the previous slot's offset). `.Init`-safe (survives world loads and swaps); cleared on slot
+    /// clear, pack swap, client close, and shutdown. Client-only (requires `.Render`; denied with
+    /// `SVC_ERR_DENIED` on `.Server` hooks and dedicated servers; suppressed outside
+    /// `SIM_CMD_LIVE`).
+    fn first_person_item_offset(hand: u8, pos: [f32; 3], rot_rad: [f32; 3], scale: f32) -> bool
     /// Sets or clears a retained client-side multiplicative color tint on the item icon drawn for
     /// one slot of the local player's inventory (`0..=40`: hotbar `0..=8`, main inventory
     /// `9..=35`, armor `36..=39` feet/legs/chest/head, and offhand `40` / `SLOT_TINT_OFFHAND`).

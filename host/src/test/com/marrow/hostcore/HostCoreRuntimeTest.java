@@ -18195,7 +18195,7 @@ public final class HostCoreRuntimeTest {
         check(WearablesCodec.isAttrSyncOp(316) && !WearablesCodec.isClientSyncOp(316), "i1145: 316 is attr (non-client-only) wearables sync op");
         checkEq(317, WearablesCodec.SYNC_OP_SLOT_TINT_SET, "i1339: SYNC_OP_SLOT_TINT_SET == 317");
         check(WearablesCodec.isClientSyncOp(317) && !WearablesCodec.isAttrSyncOp(317), "i1339: 317 is client-only wearables sync op");
-        check(!WearablesCodec.isClientSyncOp(319) && !WearablesCodec.isAttrSyncOp(319), "i1497: 319 is unassigned");
+        check(!WearablesCodec.isClientSyncOp(320) && !WearablesCodec.isAttrSyncOp(320), "i1635: 320 is unassigned");
         checkEq(12, WearablesCodec.SLOT_TINT_REQ_BYTES, "i1339: SLOT_TINT_REQ_BYTES == 12");
         check(WearablesCodec.isSlotTintClear(0) && WearablesCodec.isSlotTintClear(0xFFFF_FFFF), "i1339: 0 and 0xFFFFFFFF clear");
         check(!WearablesCodec.isSlotTintClear(0xFF00_00FF) && !WearablesCodec.isSlotTintClear(0xFF00_0000), "i1339: active slot tints do not clear");
@@ -20377,7 +20377,12 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-895.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5124F10C1FE61A83L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1597: prior 895-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 251, "i1597: at least 251 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-903.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x717EA70FCB7AE772L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1635: prior 903-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 257, "i1635: at least 257 compatible ABI v4 hashes");
+        checkEq(319, WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET, "i1635: SYNC_OP_FIRST_PERSON_ITEM_OFFSET == 319");
+        check(WearablesCodec.isClientSyncOp(319) && !WearablesCodec.isAttrSyncOp(319), "i1635: 319 client-only wearables");
         check(VersionPolicy.checkClotCompat("prev-898.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xA66DE2AAA79562FDL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1597: prior 898-op SDK_SCHEMA_HASH stays compatible");

@@ -51,6 +51,8 @@ public final class WearablesCodec {
     public static final int SYNC_OP_SLOT_TINT_SET = 317;
     /** Set or clear a mod slot's client-side held shield/trident mod texture ({@code Gpu.held_item_texture_set}). */
     public static final int SYNC_OP_HELD_ITEM_TEXTURE_SET = 318;
+    /** Set or clear a mod slot's client-side first-person held-item transform offset ({@code Gpu.first_person_item_offset}). */
+    public static final int SYNC_OP_FIRST_PERSON_ITEM_OFFSET = 319;
 
     /** Reserved S2C-only host channel replicating merged entity traits and movement/use scalars to remote clients. */
     public static final String CHANNEL_TRAITS = "marrow:traits";
@@ -73,7 +75,8 @@ public final class WearablesCodec {
         return (op >= SYNC_OP_CLIENT_BASE && op <= SYNC_OP_CLIENT_END)
             || op == SYNC_OP_HELD_ITEM_TINT_SET
             || op == SYNC_OP_SLOT_TINT_SET
-            || op == SYNC_OP_HELD_ITEM_TEXTURE_SET;
+            || op == SYNC_OP_HELD_ITEM_TEXTURE_SET
+            || op == SYNC_OP_FIRST_PERSON_ITEM_OFFSET;
     }
 
     public static boolean isAttrSyncOp(int op) {
@@ -151,6 +154,30 @@ public final class WearablesCodec {
     public static final int HELD_ITEM_TEXTURE_MAX_PER_SLOT = 512;
     /** Maximum total {@code (modSlot, entity, hand)} held-item texture overrides across all mod slots. */
     public static final int HELD_ITEM_TEXTURE_MAX_GLOBAL = 4096;
+
+    // --- First-person held-item offsets (Gpu.first_person_item_offset, SYNC_OP_FIRST_PERSON_ITEM_OFFSET = 319) ---
+    /** Exact LE byte size of {@link #SYNC_OP_FIRST_PERSON_ITEM_OFFSET}: {@code modSlot(4) + hand(1) + pad(3) + pos(12) + rotRad(12) + scale(4)}. */
+    public static final int FIRST_PERSON_ITEM_OFFSET_REQ_BYTES = 36;
+    /** Maximum absolute translation component (blocks). */
+    public static final float FIRST_PERSON_ITEM_OFFSET_MAX_POS = 16.0f;
+    /** Maximum absolute Euler rotation component (radians). */
+    public static final float FIRST_PERSON_ITEM_OFFSET_MAX_ROT_RAD = 64.0f;
+    /** Maximum uniform scale factor (must also be {@code > 0.0f}). */
+    public static final float FIRST_PERSON_ITEM_OFFSET_MAX_SCALE = 16.0f;
+
+    /** Validates {@code Gpu.first_person_item_offset} arguments. */
+    public static boolean isValidFirstPersonItemOffset(
+        int hand, float px, float py, float pz, float rx, float ry, float rz, float scale
+    ) {
+        if (hand != HELD_ITEM_TINT_HAND_MAIN && hand != HELD_ITEM_TINT_HAND_OFF) return false;
+        return Float.isFinite(px) && Math.abs(px) <= FIRST_PERSON_ITEM_OFFSET_MAX_POS
+            && Float.isFinite(py) && Math.abs(py) <= FIRST_PERSON_ITEM_OFFSET_MAX_POS
+            && Float.isFinite(pz) && Math.abs(pz) <= FIRST_PERSON_ITEM_OFFSET_MAX_POS
+            && Float.isFinite(rx) && Math.abs(rx) <= FIRST_PERSON_ITEM_OFFSET_MAX_ROT_RAD
+            && Float.isFinite(ry) && Math.abs(ry) <= FIRST_PERSON_ITEM_OFFSET_MAX_ROT_RAD
+            && Float.isFinite(rz) && Math.abs(rz) <= FIRST_PERSON_ITEM_OFFSET_MAX_ROT_RAD
+            && Float.isFinite(scale) && scale > 0.0f && scale <= FIRST_PERSON_ITEM_OFFSET_MAX_SCALE;
+    }
 
     /** Returns {@code true} when {@code rgba} clears the calling slot's held-item tint ({@code 0} or {@code 0xFFFFFFFF}). */
     public static boolean isHeldItemTintClear(int rgba) {

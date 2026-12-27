@@ -2366,6 +2366,7 @@ public final class Mc264PackSyncClient {
         Mc264WeatherControl.clearWeatherLean();
         Mc264WeatherControl.clearSkyOverride(adapter.clientInstance());
         Mc264HeldItemTint.reset();
+        Mc264HeldItemTint.resetFirstPersonOffsets();
         Mc264SlotTint.reset();
         Mc264CameraOps.resetHurtTilt();
         Mc264EntityGlow.resetEntityHitboxes();

@@ -1506,6 +1506,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264ScreenshotClipboard.reset();
             Mc264ClientVoices.reset();
             Mc264ClientVoices.clearAllSoundWatches();
+        Mc264HeldItemTint.resetFirstPersonOffsets();
             Mc264ClientParticles.clearAllAnimatedBlockWatches();
             Mc264ClientVoices.resetMusicDelays();
         }
@@ -11215,6 +11216,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ClientParticles.reset();
         Mc264ClientVoices.reset();
         Mc264ClientVoices.clearAllSoundWatches();
+        Mc264HeldItemTint.resetFirstPersonOffsets();
         Mc264ClientParticles.clearAllAnimatedBlockWatches();
         Mc264ClientVoices.resetMusicDelays();
         ad.clientHadSession = false;
