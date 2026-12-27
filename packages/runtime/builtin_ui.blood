@@ -383,7 +383,10 @@ priv fn rt_builtin_ui_tick(mut core: RuntimeCore, frame_addr: u64) -> u32 needs 
         return cl_flags
     }
     let shown: u32 = wire.get_u32_le(core.frame.bytes, wire.HF_MC_SCREEN_OPEN)
-    if shown != 0u32 {
+    // An open vanilla menu screen (title or pause) can hold the screen: the built-in screen
+    // opens over it with ALLOW_OVER_MENU | PAUSE | MENU_BG, the way the mod settings modal does.
+    let over_menu_ok: bool = rt_mc_screen_is_eligible_over_menu(shown)
+    if shown != 0u32 && !over_menu_ok {
         return 0u32
     }
     let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)

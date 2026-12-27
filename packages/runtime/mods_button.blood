@@ -1,0 +1,86 @@
+namespace runtime
+
+// Built-in loader-owned "Mods" menu buttons, both opening the built-in Mod Workbench
+// (`SCREEN_WORKBENCH = 0xFF01`):
+// - title screen: a 20x20 "Mods" icon button in the icon row (language, accessibility, ...)
+// - pause menu: a full-width "Mods" row directly under the icon row
+//
+// The runtime registers two `MenuButtonSpec` records under
+// `BUILTIN_MENU_BUTTON_OWNER` (`NO_ACTIVE_MOD_SLOT`, never a mod slot) through the
+// same `MSA1_SET_MENU_BUTTON` channel mods use for `Ui.set_menu_button`. The host
+// draws them with vanilla widgets and, on press, routes a builtin open through
+// `marrow.ctl.ui.open_builtin`, the same control key `/mod` uses.
+//
+// Safety invariants:
+// - Registration is idempotent and only ever adds the two fixed records; it runs
+//   at `rt_init` and again after a pack reset clears the host menu.
+// - Server hooks and dedicated servers never register or keep menu buttons.
+
+/// Owner slot recorded on the built-in menu button records. Mod slots never reach it.
+pub const BUILTIN_MENU_BUTTON_OWNER: u32 = NO_ACTIVE_MOD_SLOT
+
+/// Hover descriptor on the title screen icon button.
+pub const BUILTIN_MODS_TITLE_TOOLTIP: str = "Mods: open the Mod Workbench"
+
+/// Hover descriptor on the pause menu row.
+pub const BUILTIN_MODS_PAUSE_TOOLTIP: str = "Mods: open the Mod Workbench"
+
+/// Enqueues one loader-owned `MSA1_SET_MENU_BUTTON` record and retains its spec.
+/// Does nothing when the same button key is already retained.
+priv fn rt_builtin_mods_button_add(
+    mut b: HostBridge,
+    target: u8,
+    placement: u8,
+    tooltip: str,
+) {
+    let id_hash: u64 = if target == marrow.MENU_TARGET_TITLE {
+        prim.id_hash_full("marrow:mods:title")
+    } else {
+        prim.id_hash_full("marrow:mods:pause")
+    }
+    let i: u64 = 0u64
+    while i < b.screen_meta.menu_buttons.len() {
+        if b.screen_meta.menu_buttons[i].owner_slot == BUILTIN_MENU_BUTTON_OWNER
+            && b.screen_meta.menu_buttons[i].spec.id_hash == id_hash
+        {
+            return
+        }
+        i += 1u64
+    }
+    if b.screen_meta.menu_buttons.len() >= MAX_RETAINED_MENU_BUTTONS {
+        return
+    }
+    let spec: marrow.MenuButtonSpec = marrow.MenuButtonSpec {
+        id_hash: id_hash,
+        target: target,
+        placement: placement,
+        show_badge: false,
+        open_screen_id: SCREEN_WORKBENCH,
+        action_id: 0u32,
+        anchor_key: "",
+        label: "Mods",
+        tooltip: tooltip.clone(),
+        sprite_enabled: "",
+        sprite_disabled: "",
+        sprite_focused: "",
+    }
+    let rec: Vec<u8> = rt_msa_encode_set_button(BUILTIN_MENU_BUTTON_OWNER, spec)
+    if !rt_msa_enqueue(mut b.screen_meta, move rec) {
+        return
+    }
+    b.screen_meta.menu_buttons.push(RetainedMenuButton {
+        owner_slot: BUILTIN_MENU_BUTTON_OWNER,
+        spec: move spec,
+    })
+}
+
+/// Registers the built-in "Mods" buttons: a `Mods` icon in the title screen icon row and a
+/// full-width `Mods` row under the pause screen icon row. Both open the Mod Workbench
+/// (`SCREEN_WORKBENCH`). No-op on a server hook or dedicated server.
+pub fn rt_builtin_mods_menu_buttons_register(mut b: HostBridge) {
+    if b.is_server_hook || (b.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return
+    }
+    rt_builtin_mods_button_add(mut b, marrow.MENU_TARGET_TITLE, marrow.MENU_PLACE_ICON_ROW, BUILTIN_MODS_TITLE_TOOLTIP)
+    rt_builtin_mods_button_add(mut b, marrow.MENU_TARGET_PAUSE, marrow.MENU_PLACE_FULL_ROW_AFTER_ICONS, BUILTIN_MODS_PAUSE_TOOLTIP)
+}

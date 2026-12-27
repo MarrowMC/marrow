@@ -5249,16 +5249,30 @@ priv fn rtw_open_local_screen_unchecked(mut b: HostBridge, screen_id: u16) -> bo
 }
 
 priv fn rtw_open_local_screen_unchecked_for(mut b: HostBridge, owner_slot: u32, screen_id: u16) -> bool needs { sys.SysC } {
-    if screen_id == 0u16 || b.screen_open || rt_bridge_has_marrow_screen(b) {
+    if screen_id == 0u16 {
         return false
     }
-    if b.frame_addr != 0u64 && raw_read_u32(b.frame_addr + wire.HF_MC_SCREEN_OPEN) != 0u32 {
+    let shown: u32 = if b.frame_addr != 0u64 {
+        raw_read_u32(b.frame_addr + wire.HF_MC_SCREEN_OPEN)
+    } else {
+        0u32
+    }
+    // An eligible open vanilla menu (title or pause) can hold the screen: the local screen then
+    // opens over it with ALLOW_OVER_MENU | PAUSE | MENU_BG, like the mod config modal.
+    let occupied: bool = shown != 0u32 || b.screen_open || rt_bridge_has_marrow_screen(b)
+    let over_vanilla_menu: bool = occupied && rt_mc_screen_is_eligible_over_menu(shown)
+    if occupied && !over_vanilla_menu {
         return false
     }
     if rt_bridge_has_cmd_ring(b) {
         let payload: [u8; 16] = [0u8; 16]
         wire.put_u16_le(mut payload, 2u64, screen_id)
-        if !rt_bridge_cmd_push(b, wire.CMD_OPEN_SCREEN, 1u16, payload) {
+        let cmd_flags: u16 = if over_vanilla_menu {
+            1u16 | RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU | RT_OPEN_SCREEN_FLAG_PAUSE | RT_OPEN_SCREEN_FLAG_MENU_BG
+        } else {
+            1u16
+        }
+        if !rt_bridge_cmd_push(b, wire.CMD_OPEN_SCREEN, cmd_flags, payload) {
             return false
         }
     }
@@ -5280,8 +5294,15 @@ priv fn rtw_open_local_screen_unchecked_for(mut b: HostBridge, owner_slot: u32, 
     b.screen_meta.active_screen_owner_hash = owner_hash
     b.screen_meta.active_screen_from_server = false
     b.screen_meta.active_screen_orphaned = false
-    b.screen_meta.active_screen_flags = 0u16
-    b.screen_meta.has_vanilla_parent = false
+    b.screen_meta.active_screen_flags = if over_vanilla_menu {
+        (marrow.SCREEN_FLAG_NO_OVERLAYS
+            | marrow.SCREEN_FLAG_ALLOW_OVER_MENU
+            | marrow.SCREEN_FLAG_PAUSE
+            | marrow.SCREEN_FLAG_MENU_BG).to_u16()
+    } else {
+        0u16
+    }
+    b.screen_meta.has_vanilla_parent = over_vanilla_menu
     b.screen_meta.suspended_for_vanilla_child = false
     b.screen_meta.pop_suspend_pending = false
     b.screen_meta.accept_mod_drop = false

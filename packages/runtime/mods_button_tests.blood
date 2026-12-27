@@ -1,0 +1,181 @@
+namespace runtime
+
+// Tests for the built-in loader-owned "Mods" menu buttons (TitleScreen + PauseScreen)
+// that open the built-in Mod Workbench (SCREEN_WORKBENCH = 0xFF01).
+
+test "builtin mods menu buttons register on title and pause and open the workbench over a menu" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+
+        uit_init_dual_frame(f_addr, ce, se, cc, sc, dg)
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+
+        // 1. Registration: rt_init queues one SET_MENU_BUTTON record per menu target, owned by
+        //    the runtime (NO_ACTIVE_MOD_SLOT), and both open SCREEN_WORKBENCH.
+        {
+            let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert c0.builtin_screen == 0u16 && c0.pending_builtin_screen == 0u16
+            assert b0.screen_meta.menu_buttons.len() == 2u64
+            assert b0.screen_meta.pending_actions.len() == 2u64
+
+            let rec_t: [u8] = b0.screen_meta.pending_actions[0u64].view_of()
+            assert wire.get_u32_le(rec_t, 0u64) == MSA1_MAGIC
+            assert wire.get_u16_le(rec_t, 4u64) == MSA1_VERSION
+            assert wire.get_u16_le(rec_t, 6u64) == MSA1_SET_MENU_BUTTON
+            assert wire.get_u32_le(rec_t, 8u64) == BUILTIN_MENU_BUTTON_OWNER
+            assert wire.get_u64_le(rec_t, 12u64) == prim.id_hash_full("marrow:mods:title")
+            assert rec_t[20u64] == marrow.MENU_TARGET_TITLE
+            assert rec_t[21u64] == marrow.MENU_PLACE_ICON_ROW
+            assert rec_t[22u64] == 0u8
+            assert wire.get_u16_le(rec_t, 24u64) == SCREEN_WORKBENCH
+            assert wire.get_u32_le(rec_t, 28u64) == 0u32
+
+            let rec_p: [u8] = b0.screen_meta.pending_actions[1u64].view_of()
+            assert wire.get_u16_le(rec_p, 6u64) == MSA1_SET_MENU_BUTTON
+            assert wire.get_u32_le(rec_p, 8u64) == BUILTIN_MENU_BUTTON_OWNER
+            assert wire.get_u64_le(rec_p, 12u64) == prim.id_hash_full("marrow:mods:pause")
+            assert rec_p[20u64] == marrow.MENU_TARGET_PAUSE
+            assert rec_p[21u64] == marrow.MENU_PLACE_FULL_ROW_AFTER_ICONS
+            assert wire.get_u16_le(rec_p, 24u64) == SCREEN_WORKBENCH
+
+            assert b0.screen_meta.menu_buttons[0u64].owner_slot == BUILTIN_MENU_BUTTON_OWNER
+            assert b0.screen_meta.menu_buttons[0u64].spec.label == "Mods"
+            assert b0.screen_meta.menu_buttons[0u64].spec.anchor_key == ""
+            assert b0.screen_meta.menu_buttons[0u64].spec.tooltip == BUILTIN_MODS_TITLE_TOOLTIP
+            assert b0.screen_meta.menu_buttons[1u64].owner_slot == BUILTIN_MENU_BUTTON_OWNER
+            assert b0.screen_meta.menu_buttons[1u64].spec.label == "Mods"
+            assert b0.screen_meta.menu_buttons[1u64].spec.tooltip == BUILTIN_MODS_PAUSE_TOOLTIP
+            rt_slot_put<HostBridge>(bh, move b0)
+            rt_slot_put<RuntimeCore>(ch, move c0)
+        }
+
+        // 2. Registering again is idempotent, and a pack reset that clears the host menu
+        //    queues both buttons again behind CLEAR_ALL_MENU.
+        {
+            let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_builtin_mods_menu_buttons_register(mut b1)
+            assert b1.screen_meta.menu_buttons.len() == 2u64
+            assert b1.screen_meta.pending_actions.len() == 2u64
+            rt_screen_meta_clear_all_pack(mut b1)
+            assert b1.screen_meta.menu_buttons.len() == 2u64
+            assert b1.screen_meta.pending_actions.len() == 3u64
+            assert wire.get_u16_le(b1.screen_meta.pending_actions[0u64].view_of(), 6u64) == MSA1_CLEAR_ALL_MENU
+            assert wire.get_u16_le(b1.screen_meta.pending_actions[1u64].view_of(), 6u64) == MSA1_SET_MENU_BUTTON
+            assert wire.get_u16_le(b1.screen_meta.pending_actions[2u64].view_of(), 6u64) == MSA1_SET_MENU_BUTTON
+            b1.screen_meta.pending_actions.clear()
+            rt_slot_put<HostBridge>(bh, move b1)
+        }
+
+        // 3. A press asks for the builtin open (the control key `/mod` uses). A plain screen
+        //    without the over-menu bit (for example ChatScreen) holds the request.
+        raw_write_u32(f_addr + wire.HF_MC_SCREEN_OPEN, 1u32)
+        assert sp_call_c_set_config(0u64, "marrow.ctl.ui.open_builtin", "0xFF01") == CTL_OK
+        let pop_buf: [u8; 64] = [0u8; 64]
+        let _t_hold: u32 = provide { LiveLoaderDyn } { rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK) }
+        assert dual_ring_cmd_pop(cc, mut pop_buf).is_none()
+        {
+            let c1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            assert c1.builtin_screen == 0u16 && c1.pending_builtin_screen == SCREEN_WORKBENCH
+            rt_slot_put<RuntimeCore>(ch, move c1)
+        }
+
+        // 4. On an eligible vanilla menu (title or pause), the workbench opens over it with
+        //    ALLOW_OVER_MENU | PAUSE | MENU_BG.
+        raw_write_u32(f_addr + wire.HF_MC_SCREEN_OPEN, 1u32 | RT_MC_SCREEN_ALLOW_OVER_MENU)
+        let t_open: u32 = provide { LiveLoaderDyn } { rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK) }
+        assert (t_open & wire.OUT_UNGRAB_CURSOR) != 0u32
+        let .Some((op, fl, len)) = dual_ring_cmd_pop(cc, mut pop_buf) else { assert false; return }
+        assert op == wire.CMD_OPEN_SCREEN && len == 16u32
+        assert fl == (1u16 | RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU | RT_OPEN_SCREEN_FLAG_PAUSE | RT_OPEN_SCREEN_FLAG_MENU_BG)
+        assert wire.get_u16_le(pop_buf, 2u64) == SCREEN_WORKBENCH
+        {
+            let c2: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert c2.builtin_screen == SCREEN_WORKBENCH && c2.pending_builtin_screen == 0u16
+            assert b2.active_screen_id == SCREEN_WORKBENCH.to_u32()
+            assert b2.screen_meta.has_vanilla_parent
+            assert (b2.screen_meta.active_screen_flags.to_u32() & marrow.SCREEN_FLAG_ALLOW_OVER_MENU) != 0u32
+            assert (b2.screen_meta.active_screen_flags.to_u32() & marrow.SCREEN_FLAG_PAUSE) != 0u32
+            assert (b2.screen_meta.active_screen_flags.to_u32() & marrow.SCREEN_FLAG_NO_OVERLAYS) != 0u32
+            rt_slot_put<HostBridge>(bh, move b2)
+            rt_slot_put<RuntimeCore>(ch, move c2)
+        }
+
+        // 5. When the host closes the workbench, the runtime drops the built-in screen and its hooks.
+        raw_write_u32(f_addr + wire.HF_MC_SCREEN_OPEN, 0u32)
+        {
+            let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+            b3.active_screen_id = 0u32
+            b3.marrow_screen_open = false
+            b3.marrow_screen_host_acked = false
+            b3.screen_open = false
+            rt_slot_put<HostBridge>(bh, move b3)
+        }
+        let _t_close: u32 = provide { LiveLoaderDyn } { rt_dispatch_inner(f_addr, wire.HOOK_CLIENT_TICK) }
+        {
+            let c3: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            assert c3.builtin_screen == 0u16 && c3.pending_builtin_screen == 0u16
+            assert rt_builtin_ui_extra_hooks(c3) == 0u64
+            rt_slot_put<RuntimeCore>(ch, move c3)
+        }
+    }
+}
+
+test "builtin mods menu button registration stays off on a server hook and dedicated server" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+
+        uit_init_dual_frame(f_addr, ce, se, cc, sc, dg)
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+
+        let bh: u64 = bridge_handle()
+        // A server hook never keeps menu buttons, and neither does a dedicated server.
+        {
+            let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+            b0.screen_meta.menu_buttons.clear()
+            b0.screen_meta.pending_actions.clear()
+            b0.is_server_hook = true
+            rt_builtin_mods_menu_buttons_register(mut b0)
+            assert b0.screen_meta.menu_buttons.len() == 0u64
+            assert b0.screen_meta.pending_actions.len() == 0u64
+            b0.is_server_hook = false
+            b0.host_flags = b0.host_flags | wire.HOST_FLAG_SERVER
+            rt_builtin_mods_menu_buttons_register(mut b0)
+            assert b0.screen_meta.menu_buttons.len() == 0u64
+            assert b0.screen_meta.pending_actions.len() == 0u64
+            rt_slot_put<HostBridge>(bh, move b0)
+        }
+    }
+}

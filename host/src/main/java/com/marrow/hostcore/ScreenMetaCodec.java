@@ -137,6 +137,10 @@ public final class ScreenMetaCodec {
     public static final int MSC1_FRAME_BYTES = 36;
     /** First screen ID reserved for built-in runtime screens (never opened by a remote server). */
     public static final int BUILTIN_SCREEN_MIN = 0xFF00;
+    /** Built-in Mod Workbench screen ID. */
+    public static final int BUILTIN_SCREEN_WORKBENCH = 0xFF01;
+    /** Built-in Timeline / Catch-Up screen ID. */
+    public static final int BUILTIN_SCREEN_TIMELINE = 0xFF02;
 
     public static final int MUP1_MAGIC = 0x3150_554D; // "MUP1"
     public static final int MUP1_VERSION = 1;
@@ -339,7 +343,7 @@ public final class ScreenMetaCodec {
                 int openScreenId = bb.getShort() & 0xFFFF;
                 bb.getShort(); // pad1
                 int actionId = bb.getInt();
-                if (idHash == 0L || badge > 1 || openScreenId >= 0xFF00) yield null;
+                if (idHash == 0L || badge > 1 || (openScreenId >= BUILTIN_SCREEN_MIN && ownerSlot != -1)) yield null;
                 if (openScreenId == 0 && actionId == 0) yield null;
                 if (!isValidTargetPlacement(target, placement)) yield null;
                 String anchor = readStr(bb, MAX_MENU_STR_BYTES);

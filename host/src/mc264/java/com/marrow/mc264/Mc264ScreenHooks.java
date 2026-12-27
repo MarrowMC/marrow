@@ -709,6 +709,11 @@ public final class Mc264ScreenHooks {
         if (ad == null) return;
         HostCoreRuntime rt = ad.runtimeInstance();
         if (rt == null || !rt.isInitialized()) return;
+        if (spec.ownerSlot() == -1 && spec.openScreenId() >= ScreenMetaCodec.BUILTIN_SCREEN_MIN) {
+            // Loader-owned button: ask the runtime to open its built-in screen, like `/mod` does.
+            rt.setControl(HostCoreRuntime.CTL_UI_OPEN_BUILTIN, String.format("0x%04X", spec.openScreenId()));
+            return;
+        }
         int screenFlags = ScreenMetaCodec.SCREEN_FLAG_ALLOW_OVER_MENU
             | ScreenMetaCodec.SCREEN_FLAG_PAUSE
             | ScreenMetaCodec.SCREEN_FLAG_MENU_BG;

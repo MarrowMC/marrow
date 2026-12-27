@@ -11561,6 +11561,9 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
     }
     apply_pending_mc_fonts(core_sl56[0u64])
     core_sl56[0u64].ui_icons_dirty = true
+    // `b_sl58` already holds the bridge for this init pass.
+    rt_builtin_mods_menu_buttons_register(mut b_sl58[0u64])
+    let _mb_f: u64 = rt_flush_pending_screen_actions(mut b_sl58[0u64])
     core_sl56[0u64].initialized = true
     rt_audio_tick_sync_desired(core_sl56[0u64])
     rt_audio_tick_reconcile()
