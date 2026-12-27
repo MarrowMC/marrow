@@ -96,9 +96,19 @@ public final class ClientMediaCodec {
     public static final int ITEM_MARK_FLAG_TARGET_TAG = 1 << 0;
     /** {@code ItemMark} flag bit 1: require {@code stack.has(type) && stack.hasNonDefault(type)} (requires non-zero {@code component_hash}). */
     public static final int ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT = 1 << 1;
-    /** Bitmask of all valid {@code ItemMark} flag bits ({@code 0x3}). */
+    /**
+     * {@code ItemMark} flag bit 2: draw vanilla's {@code 13x2} item bar at {@code (x + 2, y + 13)}
+     * for {@code minecraft:container} fullness instead of a sprite. {@code sprite_hash} carries
+     * {@code capacity_slots} in {@code [1, 256]}.
+     */
+    public static final int ITEM_MARK_FLAG_BAR_CONTAINER = 1 << 2;
+    /** Minimum inclusive {@code capacity_slots} for {@link #ITEM_MARK_FLAG_BAR_CONTAINER}. */
+    public static final int ITEM_MARK_BAR_CAPACITY_MIN = 1;
+    /** Maximum inclusive {@code capacity_slots} for {@link #ITEM_MARK_FLAG_BAR_CONTAINER}. */
+    public static final int ITEM_MARK_BAR_CAPACITY_MAX = 256;
+    /** Bitmask of all valid {@code ItemMark} flag bits ({@code 0x7}). */
     public static final int ITEM_MARK_FLAGS_MASK =
-        ITEM_MARK_FLAG_TARGET_TAG | ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT;
+        ITEM_MARK_FLAG_TARGET_TAG | ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT | ITEM_MARK_FLAG_BAR_CONTAINER;
     /** Show or update a per-mod-slot vanilla {@code SystemToast} ({@code Ui.show_toast}). */
     public static final int SYNC_OP_SHOW_TOAST = 616;
     /** Fixed header byte length of {@link #SYNC_OP_SHOW_TOAST} ({@code owner_slot: u32, id: u64, flags: u32, title_len: u16, body_len: u16}). */
@@ -414,6 +424,10 @@ public final class ClientMediaCodec {
         int flags
     ) {
         if ((flags & ~ITEM_MARK_FLAGS_MASK) != 0 || spriteHash == 0L) {
+            return false;
+        }
+        if ((flags & ITEM_MARK_FLAG_BAR_CONTAINER) != 0
+            && (spriteHash < ITEM_MARK_BAR_CAPACITY_MIN || spriteHash > ITEM_MARK_BAR_CAPACITY_MAX)) {
             return false;
         }
         if (targetHash == 0L && componentHash == 0L) {

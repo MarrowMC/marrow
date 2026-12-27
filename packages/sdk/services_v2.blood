@@ -1967,7 +1967,10 @@ pub shareable service Ui {
     /// from the same sprite index as `HOOK_HUD_PHASE` `Ui.sprite_ex` (including mod PNGs and
     /// `Ui.sprite_require`), and rules are re-resolved automatically on tag updates and resource
     /// reloads. Missing sprites, unknown items/tags/components, and zero-alpha `rgba` rules are
-    /// skipped cleanly without crashing.
+    /// skipped cleanly without crashing. When `ITEM_MARK_FLAG_BAR_CONTAINER` is set (see
+    /// `item_mark_container_bar`), the rule draws Minecraft's `13x2` `minecraft:container` fullness
+    /// bar at `(x + 2, y + 13)` instead of a sprite, using `sprite_hash` as `capacity_slots`
+    /// (`1..=256`), skipping empty containers and items whose vanilla durability bar is visible.
     ///
     /// Capped at `ITEM_MARKS_MAX_PER_SLOT` (`128`) per slot and `ITEM_MARKS_MAX_TOTAL` (`512`)
     /// globally. Invalid rules or over-cap calls return `false` (raw vtable returns

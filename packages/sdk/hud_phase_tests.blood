@@ -967,7 +967,10 @@ test "issue_1367_item_marks_codec_validation_and_sim_host" {
     assert ITEM_MARK_FLAG_NONE == 0u32
     assert ITEM_MARK_FLAG_TARGET_TAG == 1u32
     assert ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT == 2u32
-    assert ITEM_MARK_FLAGS_MASK == 3u32
+    assert ITEM_MARK_FLAG_BAR_CONTAINER == 4u32
+    assert ITEM_MARK_BAR_CAPACITY_MIN == 1u64
+    assert ITEM_MARK_BAR_CAPACITY_MAX == 256u64
+    assert ITEM_MARK_FLAGS_MASK == 7u32
     assert ITEM_MARK_WIRE_BYTES == 40u64
     assert ITEM_MARKS_MAX_WIRE_BYTES == 5120u64
 
@@ -1042,7 +1045,16 @@ test "issue_1367_item_marks_codec_validation_and_sim_host" {
     bad = m_item; bad.width = 33u16; assert !item_mark_valid(bad)
     bad = m_item; bad.height = 0u16; assert !item_mark_valid(bad)
     bad = m_item; bad.height = 33u16; assert !item_mark_valid(bad)
-    bad = m_item; bad.flags = 4u32; assert !item_mark_valid(bad)
+    let m_bar: ItemMark = item_mark_container_bar(item_h, 0u64, 27u16, 0x44AA_FFCCu32, ITEM_MARK_FLAG_NONE)
+    assert m_bar.sprite_hash == 27u64 && m_bar.flags == ITEM_MARK_FLAG_BAR_CONTAINER
+    assert m_bar.offset_x == 2i16 && m_bar.offset_y == 13i16 && m_bar.width == 13u16 && m_bar.height == 2u16
+    assert hp_item_mark_roundtrip_zero_alloc(m_bar)
+    assert item_mark_valid(item_mark_container_bar(tag_h, 0u64, 1u16, 0xFFFF_FFFFu32, ITEM_MARK_FLAG_TARGET_TAG))
+    assert item_mark_valid(item_mark_container_bar(item_h, 0u64, 256u16, 0xFFFF_FFFFu32, ITEM_MARK_FLAG_NONE))
+    assert !item_mark_valid(item_mark_container_bar(item_h, 0u64, 0u16, 0xFFFF_FFFFu32, ITEM_MARK_FLAG_NONE))
+    assert !item_mark_valid(item_mark_container_bar(item_h, 0u64, 257u16, 0xFFFF_FFFFu32, ITEM_MARK_FLAG_NONE))
+    bad = m_item; bad.flags = 4u32; assert !item_mark_valid(bad) // spr_h > 256
+    bad = m_item; bad.flags = 8u32; assert !item_mark_valid(bad)
     bad = m_item; bad.flags = 0x8000_0000u32; assert !item_mark_valid(bad)
     assert !hp_item_mark_roundtrip_zero_alloc(bad)
 

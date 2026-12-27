@@ -950,8 +950,19 @@ pub const ITEM_MARK_FLAG_TARGET_TAG: u32 = 1u32 << 0u32
 /// `minecraft:enchantments` (defaults to empty on every item), `minecraft:stored_enchantments`,
 /// `minecraft:lore`, `minecraft:damage`, `minecraft:repair_cost`, and `minecraft:attribute_modifiers`.
 pub const ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT: u32 = 1u32 << 1u32
-/// Bitmask of all valid `ItemMark.flags` bits (`0x3`).
-pub const ITEM_MARK_FLAGS_MASK: u32 = ITEM_MARK_FLAG_TARGET_TAG | ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT
+/// `ItemMark.flags` bit 2: draw Minecraft's `13x2` item fullness bar at `(x + 2, y + 13)` from
+/// `minecraft:container` instead of a sprite. `sprite_hash` carries `capacity_slots`
+/// (`1..=256`, e.g. `27` for a shulker box or `1` for bundle-style counting), and `rgba` is the
+/// bar color (`0xRRGGBBAA`). Empty containers draw nothing, and damaged items with a visible
+/// vanilla durability bar (`ItemStack.isBarVisible()`) are skipped so vanilla's bar wins.
+/// Prefer `item_mark_container_bar` to construct rules with this flag.
+pub const ITEM_MARK_FLAG_BAR_CONTAINER: u32 = 1u32 << 2u32
+/// Minimum inclusive `capacity_slots` stored in `ItemMark.sprite_hash` when `ITEM_MARK_FLAG_BAR_CONTAINER` is set.
+pub const ITEM_MARK_BAR_CAPACITY_MIN: u64 = 1u64
+/// Maximum inclusive `capacity_slots` stored in `ItemMark.sprite_hash` when `ITEM_MARK_FLAG_BAR_CONTAINER` is set.
+pub const ITEM_MARK_BAR_CAPACITY_MAX: u64 = 256u64
+/// Bitmask of all valid `ItemMark.flags` bits (`0x7`).
+pub const ITEM_MARK_FLAGS_MASK: u32 = ITEM_MARK_FLAG_TARGET_TAG | ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT | ITEM_MARK_FLAG_BAR_CONTAINER
 /// Fixed little-endian wire byte length of one encoded `ItemMark` record.
 pub const ITEM_MARK_WIRE_BYTES: u64 = 40u64
 /// Maximum request payload byte length for `OP_UI_SET_ITEM_MARKS` (`128 * 40` = `5120` bytes).
@@ -970,7 +981,8 @@ pub struct ItemMark {
     /// `ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT` is set.
     pub component_hash: u64
     /// Non-zero `xxh64` sprite key resolved from the host GUI sprite index (including mod PNGs and
-    /// textures registered via `Ui.sprite_require`). Missing sprites are skipped cleanly.
+    /// textures registered via `Ui.sprite_require`), or `capacity_slots` (`1..=256`) when
+    /// `ITEM_MARK_FLAG_BAR_CONTAINER` is set. Missing sprites are skipped cleanly.
     pub sprite_hash: u64
     /// Horizontal offset in GUI pixels relative to the `16x16` item origin `x` (`-16..=32`).
     pub offset_x: i16
@@ -986,6 +998,32 @@ pub struct ItemMark {
     pub flags: u32
 }
 
+/// Builds an `ItemMark` that draws Minecraft's `13x2` `minecraft:container` fullness bar at
+/// `(x + 2, y + 13)` in `rgba` (`0xRRGGBBAA`). `capacity_slots` must be in `1..=256` (stored in
+/// `sprite_hash` so `ItemMark` keeps its 40-byte wire layout). Pass `ITEM_MARK_FLAG_TARGET_TAG` or
+/// `ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT` in `flags` as needed; `ITEM_MARK_FLAG_BAR_CONTAINER` is
+/// set automatically.
+@budget(max_heap_allocs: 0)
+pub fn item_mark_container_bar(
+    target_hash: u64,
+    component_hash: u64,
+    capacity_slots: u16,
+    rgba: u32,
+    flags: u32,
+) -> ItemMark {
+    ItemMark {
+        target_hash: target_hash,
+        component_hash: component_hash,
+        sprite_hash: capacity_slots.to_u64(),
+        offset_x: 2i16,
+        offset_y: 13i16,
+        width: 13u16,
+        height: 2u16,
+        rgba: rgba,
+        flags: flags | ITEM_MARK_FLAG_BAR_CONTAINER,
+    }
+}
+
 /// Returns `true` when `m` satisfies all `Ui.set_item_marks` field, flag, and bound invariants.
 @budget(max_heap_allocs: 0)
 pub fn item_mark_valid(m: ItemMark) -> bool {
@@ -993,6 +1031,11 @@ pub fn item_mark_valid(m: ItemMark) -> bool {
         return false
     }
     if m.sprite_hash == 0u64 {
+        return false
+    }
+    if (m.flags & ITEM_MARK_FLAG_BAR_CONTAINER) != 0u32
+        && (m.sprite_hash < ITEM_MARK_BAR_CAPACITY_MIN || m.sprite_hash > ITEM_MARK_BAR_CAPACITY_MAX)
+    {
         return false
     }
     if m.target_hash == 0u64 && m.component_hash == 0u64 {

@@ -534,7 +534,18 @@ public final class Mc264PillarHPr3Test {
             check(Mc264ItemMarks.handleSyncSetItemMarks(badReqFlag, badReqFlag.length, out, 1) == -1, "bad reqFlags rejected");
             byte[] badPad = encodeItemMarksReq(2, 0, 1, m1);
             check(Mc264ItemMarks.handleSyncSetItemMarks(badPad, badPad.length, out, 1) == -1, "nonzero pad rejected");
-            var badFlagMark = new Mc264ItemMarks.RawMark(0x11L, 0L, 0x33L, (short) 0, (short) 0, 4, 4, -1, 4);
+            var badFlagMark = new Mc264ItemMarks.RawMark(0x11L, 0L, 0x33L, (short) 0, (short) 0, 4, 4, -1, 8);
+            var badBarCap = new Mc264ItemMarks.RawMark(0x11L, 0L, 257L, (short) 2, (short) 13, 13, 2, -1,
+                com.marrow.hostcore.ClientMediaCodec.ITEM_MARK_FLAG_BAR_CONTAINER);
+            byte[] badBarCapReq = encodeItemMarksReq(2, 0, 0, badBarCap);
+            check(Mc264ItemMarks.handleSyncSetItemMarks(badBarCapReq, badBarCapReq.length, out, 1) == -1,
+                "bar capacity 257 rejected");
+            check(Mc264ItemMarks.computeContainerBarWidth(0.0, 27) == 0, "bar width 0 when empty");
+            check(Mc264ItemMarks.computeContainerBarWidth(Double.NaN, 27) == 0, "bar width 0 on NaN");
+            check(Mc264ItemMarks.computeContainerBarWidth(1.0 / 64.0, 27) == 1, "non-empty bar width >= 1");
+            check(Mc264ItemMarks.computeContainerBarWidth(13.0, 27) == 6, "13/27 -> 6 px");
+            check(Mc264ItemMarks.computeContainerBarWidth(27.0, 27) == 13, "27/27 -> 13 px");
+            check(Mc264ItemMarks.computeContainerBarWidth(50.0, 27) == 13, "overfull clamped to 13 px");
             byte[] badMarkReq = encodeItemMarksReq(2, 0, 0, badFlagMark);
             check(Mc264ItemMarks.handleSyncSetItemMarks(badMarkReq, badMarkReq.length, out, 1) == -1, "unknown mark flag rejected");
             var badEmptyTarget = new Mc264ItemMarks.RawMark(0L, 0L, 0x33L, (short) 0, (short) 0, 4, 4, -1, 0);
@@ -1219,6 +1230,86 @@ public final class Mc264PillarHPr3Test {
                 threw = true;
             }
             check(threw && !Mc264ItemMarks.isDrawing(), "drawWithGuard clears guard on throw");
+
+            // #1723: ITEM_MARK_FLAG_BAR_CONTAINER compilation, fullness math, durability precedence, and cache.
+            int fBar = com.marrow.hostcore.ClientMediaCodec.ITEM_MARK_FLAG_BAR_CONTAINER;
+            long hShulker = Xxh64.hash("minecraft:shulker_box");
+            itemsByHash.put(hShulker, net.minecraft.world.item.Items.SHULKER_BOX);
+            long hContainer = Xxh64.hash("minecraft:container");
+            Mc264ItemMarks.RawMark[] barRaw = new Mc264ItemMarks.RawMark[] {
+                new Mc264ItemMarks.RawMark(hShulker, 0L, 27L, (short) 2, (short) 13, 13, 2, 0x44AAFFCC, fBar),
+                new Mc264ItemMarks.RawMark(hChest, hContainer, 1L, (short) 2, (short) 13, 13, 2, 0xFF8800FF, fBar),
+                new Mc264ItemMarks.RawMark(hShulker, 0L, 27L, (short) 2, (short) 13, 13, 2, 0x44AAFF00, fBar),
+                new Mc264ItemMarks.RawMark(hShulker, 0L, 0L, (short) 2, (short) 13, 13, 2, 0x44AAFFFF, fBar),
+                new Mc264ItemMarks.RawMark(hShulker, 0L, 257L, (short) 2, (short) 13, 13, 2, 0x44AAFFFF, fBar),
+            };
+            Mc264ItemMarks.CompiledMark[] barCompiled = Mc264ItemMarks.compileMarks(
+                barRaw, itemsByHash::get, Mc264CollisionPolicy::resolveItemTag,
+                Mc264TooltipBridge::resolveComponentType, h -> { throw new AssertionError("bar must not resolve sprite"); });
+            check(barCompiled.length == 2, "bar rules compile without sprite lookup; zero-alpha/bad-cap skipped");
+
+            ArrayList<String> fills = new ArrayList<>();
+            Mc264ItemMarks.MarkDrawSink fillSink = new Mc264ItemMarks.MarkDrawSink() {
+                @Override
+                public void blit(net.minecraft.client.gui.GuiPipeline p, Identifier t,
+                    int x, int y, int w, int h, int tw, int th, int argb) {
+                    fills.add("BLIT");
+                }
+                @Override
+                public void fill(net.minecraft.client.gui.GuiPipeline p, int x0, int y0, int x1, int y1, int argb) {
+                    check(p == net.minecraft.client.gui.GuiPipeline.DEFAULT, "bar uses GuiPipeline.DEFAULT");
+                    fills.add(x0 + "," + y0 + "->" + x1 + "," + y1 + "#" + Integer.toHexString(argb));
+                }
+            };
+
+            // Empty shulker box draws nothing.
+            var emptyBox = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHULKER_BOX);
+            check(Mc264ItemMarks.drawWithGuard(fillSink, emptyBox, 10, 20, barCompiled) == 0 && fills.isEmpty(),
+                "empty shulker box draws nothing");
+
+            // 13 full stacks of 64 apples out of 27 slots -> round(13/27 * 13) = 6 px.
+            ArrayList<net.minecraft.world.item.ItemStack> slots13 = new ArrayList<>();
+            for (int i = 0; i < 13; i++) {
+                slots13.add(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.APPLE, 64));
+            }
+            var halfBox = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHULKER_BOX);
+            halfBox.set(net.minecraft.core.component.DataComponents.CONTAINER,
+                net.minecraft.world.item.component.ItemContainerContents.fromItems(slots13));
+            check(Mc264ItemMarks.drawWithGuard(fillSink, halfBox, 10, 20, barCompiled) == 1, "half shulker draws 1 bar");
+            check(fills.equals(List.of("12,33->25,35#ff000000", "12,33->18,34#cc44aaff")),
+                "exact 13x2 backing + 6x1 ARGB bar, got " + fills);
+            check(Mc264ItemMarks.containerCacheSize() == 1, "container sum cached");
+
+            // 1 apple out of 27 slots -> minimum 1 px bar.
+            fills.clear();
+            var tinyBox = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHULKER_BOX);
+            tinyBox.set(net.minecraft.core.component.DataComponents.CONTAINER,
+                net.minecraft.world.item.component.ItemContainerContents.fromItems(
+                    List.of(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.APPLE, 1))));
+            check(Mc264ItemMarks.drawWithGuard(fillSink, tinyBox, 0, 0, barCompiled) == 1, "1-item shulker draws 1 bar");
+            check(fills.equals(List.of("2,13->15,15#ff000000", "2,13->3,14#cc44aaff")),
+                "1-item shulker shows 1 px bar, got " + fills);
+
+            // Damaged chestplate with container: vanilla durability bar wins (skipped).
+            fills.clear();
+            var pocketChest = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_CHESTPLATE);
+            pocketChest.set(net.minecraft.core.component.DataComponents.CONTAINER,
+                net.minecraft.world.item.component.ItemContainerContents.fromItems(
+                    List.of(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.APPLE, 32))));
+            check(Mc264ItemMarks.drawWithGuard(fillSink, pocketChest, 0, 0, barCompiled) == 1,
+                "undamaged chestplate with container draws bar");
+            check(fills.equals(List.of("2,13->15,15#ff000000", "2,13->9,14#ffff8800")),
+                "32/64 of cap 1 -> 7 px bar, got " + fills);
+            fills.clear();
+            pocketChest.setDamageValue(10);
+            check(pocketChest.isBarVisible(), "damaged chestplate has vanilla bar visible");
+            check(Mc264ItemMarks.drawWithGuard(fillSink, pocketChest, 0, 0, barCompiled) == 0 && fills.isEmpty(),
+                "damaged chestplate skips container bar so vanilla durability bar wins");
+
+            // Cache clears on clearRemote() (disconnect) and resetAll().
+            check(Mc264ItemMarks.containerCacheSize() >= 2, "cache populated before clearRemote");
+            Mc264ItemMarks.clearRemote();
+            check(Mc264ItemMarks.containerCacheSize() == 0, "clearRemote clears container cache");
         } finally {
             itemReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
                 net.minecraft.core.registries.Registries.ITEM, Map.of())).apply();

@@ -18191,7 +18191,10 @@ public final class HostCoreRuntimeTest {
         checkEq(128, ClientMediaCodec.ITEM_MARKS_MAX_PER_SLOT, "i1367: ITEM_MARKS_MAX_PER_SLOT == 128");
         checkEq(512, ClientMediaCodec.ITEM_MARKS_MAX_TOTAL, "i1367: ITEM_MARKS_MAX_TOTAL == 512");
         checkEq(5128, ClientMediaCodec.ITEM_MARKS_MAX_REQ_BYTES, "i1367: ITEM_MARKS_MAX_REQ_BYTES == 5128");
-        checkEq(0x3, ClientMediaCodec.ITEM_MARK_FLAGS_MASK, "i1367: ITEM_MARK_FLAGS_MASK == 0x3");
+        checkEq(0x7, ClientMediaCodec.ITEM_MARK_FLAGS_MASK, "i1723: ITEM_MARK_FLAGS_MASK == 0x7");
+        checkEq(4, ClientMediaCodec.ITEM_MARK_FLAG_BAR_CONTAINER, "i1723: ITEM_MARK_FLAG_BAR_CONTAINER == 4");
+        checkEq(1, ClientMediaCodec.ITEM_MARK_BAR_CAPACITY_MIN, "i1723: BAR_CAPACITY_MIN == 1");
+        checkEq(256, ClientMediaCodec.ITEM_MARK_BAR_CAPACITY_MAX, "i1723: BAR_CAPACITY_MAX == 256");
         check(ClientMediaCodec.isValidItemMark(1L, 0L, 2L, -16, 32, 1, 32, 0), "i1367: valid item mark bounds");
         check(ClientMediaCodec.isValidItemMark(0L, 3L, 2L, 0, 0, 4, 4, ClientMediaCodec.ITEM_MARK_FLAG_COMPONENT_NON_DEFAULT), "i1367: valid wildcard component mark");
         check(ClientMediaCodec.isValidItemMark(1L, 3L, 2L, 10, -1, 5, 5, ClientMediaCodec.ITEM_MARK_FLAGS_MASK), "i1367: valid tag+non-default mark");
@@ -18207,7 +18210,13 @@ public final class HostCoreRuntimeTest {
         check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 33, 4, 0), "i1367: reject width 33");
         check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 4, 0, 0), "i1367: reject height 0");
         check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 4, 33, 0), "i1367: reject height 33");
-        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 4, 4, 4), "i1367: reject unknown flag bit");
+        check(ClientMediaCodec.isValidItemMark(1L, 0L, 1L, 2, 13, 13, 2, ClientMediaCodec.ITEM_MARK_FLAG_BAR_CONTAINER), "i1723: valid bar cap 1");
+        check(ClientMediaCodec.isValidItemMark(1L, 0L, 27L, 2, 13, 13, 2, ClientMediaCodec.ITEM_MARK_FLAG_BAR_CONTAINER), "i1723: valid bar cap 27");
+        check(ClientMediaCodec.isValidItemMark(1L, 0L, 256L, 2, 13, 13, 2, ClientMediaCodec.ITEM_MARK_FLAG_BAR_CONTAINER), "i1723: valid bar cap 256");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 0L, 2, 13, 13, 2, ClientMediaCodec.ITEM_MARK_FLAG_BAR_CONTAINER), "i1723: reject bar cap 0");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 257L, 2, 13, 13, 2, ClientMediaCodec.ITEM_MARK_FLAG_BAR_CONTAINER), "i1723: reject bar cap 257");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, -1L, 2, 13, 13, 2, ClientMediaCodec.ITEM_MARK_FLAG_BAR_CONTAINER), "i1723: reject bar cap u64 max");
+        check(!ClientMediaCodec.isValidItemMark(1L, 0L, 2L, 0, 0, 4, 4, 8), "i1723: reject unknown flag bit 8");
         checkEq(315, WearablesCodec.SYNC_OP_HELD_ITEM_TINT_SET, "i1077: SYNC_OP_HELD_ITEM_TINT_SET == 315");
         check(WearablesCodec.isClientSyncOp(315) && !WearablesCodec.isAttrSyncOp(315), "i1077: 315 is client-only wearables sync op");
         checkEq(316, WearablesCodec.SYNC_OP_ATTR_BASE_VALUE, "i1145: SYNC_OP_ATTR_BASE_VALUE == 316");

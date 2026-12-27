@@ -6,6 +6,7 @@ import com.marrow.hostcore.HudPhaseCodec;
 import com.marrow.hostcore.PlayerOpsCodec;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.LongFunction;
@@ -13,12 +14,15 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.ItemContainerContents;
 
 /**
  * Client-only, per-mod-slot declarative item-decoration mark table for {@code Ui.set_item_marks}
@@ -66,7 +70,8 @@ public final class Mc264ItemMarks {
         int offsetY,
         int width,
         int height,
-        int argb
+        int argb,
+        int barCapacitySlots
     ) {}
 
     /** Immutable render-thread snapshot of all compiled marks across slots. */
@@ -96,6 +101,8 @@ public final class Mc264ItemMarks {
             int texH,
             int argb
         );
+
+        default void fill(GuiPipeline pipeline, int x0, int y0, int x1, int y1, int argb) {}
     }
 
     private static final class GuiMarkDrawSink implements MarkDrawSink {
@@ -115,10 +122,29 @@ public final class Mc264ItemMarks {
         ) {
             g.blit(pipeline, textureId, x, y, 0.0f, 0.0f, width, height, texW, texH, texW, texH, argb);
         }
+
+        @Override
+        public void fill(GuiPipeline pipeline, int x0, int y0, int x1, int y1, int argb) {
+            g.fill(pipeline, x0, y0, x1, y1, argb);
+        }
     }
 
     private static final RawMark[] EMPTY_RAW = new RawMark[0];
     private static final GuiMarkDrawSink GUI_SINK = new GuiMarkDrawSink();
+    static final int CONTAINER_CACHE_MAX = 256;
+    private static final int BAR_OFFSET_X = 2;
+    private static final int BAR_OFFSET_Y = 13;
+    private static final int BAR_MAX_WIDTH = 13;
+    private static final int BAR_BG_HEIGHT = 2;
+    private static final int BAR_BG_ARGB = 0xFF000000;
+    /** Bounded LRU cache of {@code sum(count / maxStackSize)} keyed by immutable {@link ItemContainerContents}. */
+    private static final LinkedHashMap<ItemContainerContents, Double> CONTAINER_CACHE =
+        new LinkedHashMap<>(64, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<ItemContainerContents, Double> eldest) {
+                return size() > CONTAINER_CACHE_MAX;
+            }
+        };
 
     private static final Object LOCK = new Object();
     /** Ascending mod-slot order for deterministic multi-mod draw ordering. */
@@ -295,6 +321,7 @@ public final class Mc264ItemMarks {
      * keeping local {@code .Init}-registered marks across worlds (matching {@code Ui.sprite_require}).
      */
     static void clearRemote() {
+        clearContainerCache();
         synchronized (LOCK) {
             if (RULES_BY_SLOT.isEmpty()) {
                 return;
@@ -319,6 +346,7 @@ public final class Mc264ItemMarks {
 
     /** Clears all rules across all slots on pack swap, client close, or adapter uninstall. */
     static void resetAll() {
+        clearContainerCache();
         synchronized (LOCK) {
             RULES_BY_SLOT.clear();
             totalRuleCount = 0;
@@ -336,6 +364,7 @@ public final class Mc264ItemMarks {
             compiled = CompiledSnapshot.EMPTY;
             snapshotDirty = false;
             hasItemMarks = false;
+            clearContainerCache();
         } else {
             snapshotDirty = true;
             hasItemMarks = true;
@@ -475,10 +504,27 @@ public final class Mc264ItemMarks {
             if (r == null || (r.rgba() & 0xFF) == 0) {
                 continue;
             }
-            Mc264HudPhases.SpriteRef sprite = spriteResolver.apply(r.spriteHash());
-            if (sprite == null || sprite.textureId() == null
-                || sprite.width() <= 0 || sprite.height() <= 0) {
-                continue;
+            boolean barContainer = (r.flags() & ClientMediaCodec.ITEM_MARK_FLAG_BAR_CONTAINER) != 0;
+            Identifier texId = null;
+            int texW = 0;
+            int texH = 0;
+            int barCap = 0;
+            if (barContainer) {
+                long cap = r.spriteHash();
+                if (cap < ClientMediaCodec.ITEM_MARK_BAR_CAPACITY_MIN
+                    || cap > ClientMediaCodec.ITEM_MARK_BAR_CAPACITY_MAX) {
+                    continue;
+                }
+                barCap = (int) cap;
+            } else {
+                Mc264HudPhases.SpriteRef sprite = spriteResolver.apply(r.spriteHash());
+                if (sprite == null || sprite.textureId() == null
+                    || sprite.width() <= 0 || sprite.height() <= 0) {
+                    continue;
+                }
+                texId = sprite.textureId();
+                texW = sprite.width();
+                texH = sprite.height();
             }
             boolean targetTag = (r.flags() & ClientMediaCodec.ITEM_MARK_FLAG_TARGET_TAG) != 0;
             Item item = null;
@@ -511,14 +557,15 @@ public final class Mc264ItemMarks {
                 targetTag,
                 comp,
                 compNonDefault,
-                sprite.textureId(),
-                sprite.width(),
-                sprite.height(),
+                texId,
+                texW,
+                texH,
                 r.offsetX(),
                 r.offsetY(),
                 r.width(),
                 r.height(),
-                HudPhaseCodec.rgbaToArgb(r.rgba())
+                HudPhaseCodec.rgbaToArgb(r.rgba()),
+                barCap
             ));
         }
         return out.isEmpty() ? CompiledSnapshot.NO_MARKS : out.toArray(CompiledSnapshot.NO_MARKS);
@@ -562,6 +609,65 @@ public final class Mc264ItemMarks {
         }
     }
 
+    /** Clears the bounded {@link ItemContainerContents} fullness-sum cache. */
+    static void clearContainerCache() {
+        synchronized (CONTAINER_CACHE) {
+            CONTAINER_CACHE.clear();
+        }
+    }
+
+    /** Returns the current entry count of the bounded container fullness-sum cache (for tests). */
+    static int containerCacheSize() {
+        synchronized (CONTAINER_CACHE) {
+            return CONTAINER_CACHE.size();
+        }
+    }
+
+    /**
+     * Returns {@code sum(count / max(1, maxStackSize))} across non-empty entries in {@code contents},
+     * memoized in the bounded 256-entry LRU cache without copying {@link ItemStack} instances.
+     */
+    static double containerFillSum(ItemContainerContents contents) {
+        if (contents == null || contents == ItemContainerContents.EMPTY) {
+            return 0.0;
+        }
+        synchronized (CONTAINER_CACHE) {
+            Double cached = CONTAINER_CACHE.get(contents);
+            if (cached != null) {
+                return cached.doubleValue();
+            }
+        }
+        double sum = 0.0;
+        for (ItemStackTemplate t : contents.nonEmptyItems()) {
+            if (t == null) {
+                continue;
+            }
+            int count = t.count();
+            if (count <= 0) {
+                continue;
+            }
+            int max = Math.max(1, t.getMaxStackSize());
+            sum += count / (double) max;
+        }
+        synchronized (CONTAINER_CACHE) {
+            CONTAINER_CACHE.put(contents, Double.valueOf(sum));
+        }
+        return sum;
+    }
+
+    /**
+     * Converts a container fullness {@code sum} and {@code capacitySlots} into a vanilla bar width
+     * in {@code 1..13} pixels (or {@code 0} when empty/invalid). Non-empty containers always show at
+     * least {@code 1} pixel.
+     */
+    static int computeContainerBarWidth(double sum, int capacitySlots) {
+        if (!(sum > 0.0) || capacitySlots <= 0) {
+            return 0;
+        }
+        double fill = Math.clamp(sum / (double) capacitySlots, 0.0, 1.0);
+        return (int) Math.clamp(Math.round(fill * (double) BAR_MAX_WIDTH), 1L, (long) BAR_MAX_WIDTH);
+    }
+
     private static int drawCompiled(
         MarkDrawSink sink, ItemStack stack, int x, int y, CompiledMark[] marks
     ) {
@@ -569,6 +675,25 @@ public final class Mc264ItemMarks {
         for (int i = 0; i < marks.length; i++) {
             CompiledMark m = marks[i];
             if (!matches(m, stack)) {
+                continue;
+            }
+            if (m.barCapacitySlots() > 0) {
+                if (stack.isBarVisible() || (m.argb() >>> 24) == 0) {
+                    continue;
+                }
+                ItemContainerContents contents = stack.get(DataComponents.CONTAINER);
+                if (contents == null || contents == ItemContainerContents.EMPTY) {
+                    continue;
+                }
+                int barWidth = computeContainerBarWidth(containerFillSum(contents), m.barCapacitySlots());
+                if (barWidth <= 0) {
+                    continue;
+                }
+                int bx = x + BAR_OFFSET_X;
+                int by = y + BAR_OFFSET_Y;
+                sink.fill(GuiPipeline.DEFAULT, bx, by, bx + BAR_MAX_WIDTH, by + BAR_BG_HEIGHT, BAR_BG_ARGB);
+                sink.fill(GuiPipeline.DEFAULT, bx, by, bx + barWidth, by + 1, m.argb());
+                drawn++;
                 continue;
             }
             sink.blit(
