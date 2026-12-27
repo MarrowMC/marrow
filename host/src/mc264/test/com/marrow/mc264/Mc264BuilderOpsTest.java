@@ -130,7 +130,7 @@ public final class Mc264BuilderOpsTest {
             check(Mc264BlockEntityNbt.isEnchantDeniedForTest(0x10L, 0x42L, HostCallCodec.ENCH_DENY_PRIMARY), "denies primary 0x42");
             check(!Mc264BlockEntityNbt.isEnchantDeniedForTest(0x10L, 0x42L, HostCallCodec.ENCH_DENY_SUPPORTED), "allows supported 0x42");
             check(!Mc264BlockEntityNbt.isEnchantDeniedForTest(0x10L, 0x55L, HostCallCodec.ENCH_DENY_PRIMARY), "allows silk 0x55");
-            check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENCHANTMENT, true).size() == 6, "6 Enchantment hooks");
+            check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENCHANTMENT, true).size() == 7, "7 Enchantment hooks");
         } finally {
             Mc264BlockEntityNbt.reset();
             Mc264Clipboard.reset();
@@ -141,10 +141,12 @@ public final class Mc264BuilderOpsTest {
         testToolTierParityAndValidation();
         testToolTierExemplarBytecodeContract();
         testChatInputContract();
+        testEnchantAllowRulesContract();
         if (hasBootstrapRuntimeDeps()) {
             ToolTierBootstrapChecks.run();
             AdventurePlaceBootstrapChecks.run();
             ChatInputEditBoxChecks.run();
+            EnchantRulesBootstrapChecks.run();
         } else {
             System.out.println("[Mc264BuilderOpsTest] NOTE: skipped ToolTierBootstrapChecks and AdventurePlaceBootstrapChecks (compile-only MARROW_MC264_CP)");
         }
@@ -630,6 +632,551 @@ public final class Mc264BuilderOpsTest {
             }
             for (int bad : new int[] { -1, 6, 255 }) {
                 check(!Mc264CraftBlockOps.stackMeetsToolTier(stack, bad), label + " rejects tier=" + bad);
+            }
+        }
+    }
+
+    /**
+     * Issue #1246 compile-only-safe contract tests for {@link Mc264EnchantRules}:
+     * wire validation, per-slot ownership, item/tag namespace isolation, unsigned pair symmetry,
+     * 4096 caps, coalesced and chunked {@code MBS1} S2C sync, atomic fail-closed decoding,
+     * server/remote table separation, and dedicated-server / zero-reflection bytecode hygiene.
+     */
+    private static void testEnchantAllowRulesContract() throws IOException {
+        Mc264BlockEntityNbt.reset();
+        try {
+            // 1. Bytecode hygiene: zero net/minecraft/client/ and zero java/lang/reflect/.
+            try (InputStream is = Mc264EnchantRules.class.getResourceAsStream("Mc264EnchantRules.class")) {
+                check(is != null, "i1246: Mc264EnchantRules.class readable");
+                ClassModel cm = ClassFile.of().parse(is.readAllBytes());
+                for (var entry : cm.constantPool()) {
+                    if (entry instanceof java.lang.classfile.constantpool.Utf8Entry u) {
+                        String s = u.stringValue();
+                        check(!s.contains("net/minecraft/client/"), "i1246: no client ref in Mc264EnchantRules: " + s);
+                        check(!s.contains("java/lang/reflect/"), "i1246: no reflection in Mc264EnchantRules: " + s);
+                    }
+                }
+            }
+
+            // 2. Host-call wire validation (routed through Mc264BlockEntityNbt.handleHostCall).
+            byte[] out = new byte[4];
+            byte[] req = new byte[24];
+            HostCallCodec.putLe32(req, 0, 1);
+            HostCallCodec.putLe64(req, 4, 0x100L);
+            HostCallCodec.putLe64(req, 12, 0x200L);
+            HostCallCodec.putLe32(req, 20, HostCallCodec.ENCHANT_ALLOW_SUPPORTED);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, null, 24, out, 1),
+                "i1246: items null in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, req, 23, out, 1),
+                "i1246: items short in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, new byte[25], 25, out, 1),
+                "i1246: items long in");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, req, 24, out, 0),
+                "i1246: items short out");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, req, 24, null, 1),
+                "i1246: items null out");
+            out[0] = 9;
+            checkEq(1,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, req, 24, out, 1),
+                "i1246: items null adapter returns 1 B");
+            checkEq(0, out[0], "i1246: items null adapter returns false");
+
+            byte[] bad = req.clone();
+            HostCallCodec.putLe32(bad, 0, -1);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, bad, 24, out, 1),
+                "i1246: items neg slot");
+            HostCallCodec.putLe32(bad, 0, 1024);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, bad, 24, out, 1),
+                "i1246: items slot 1024");
+            bad = req.clone();
+            HostCallCodec.putLe32(bad, 20, 8);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, bad, 24, out, 1),
+                "i1246: items unknown flag");
+            bad = req.clone();
+            HostCallCodec.putLe64(bad, 4, 0L);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, bad, 24, out, 1),
+                "i1246: items zero ench");
+            bad = req.clone();
+            HostCallCodec.putLe64(bad, 12, 0L);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, bad, 24, out, 1),
+                "i1246: items zero target");
+
+            byte[] preq = new byte[24];
+            HostCallCodec.putLe32(preq, 0, 2);
+            HostCallCodec.putLe64(preq, 4, 0x10L);
+            HostCallCodec.putLe64(preq, 12, 0x20L);
+            preq[20] = 1;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, preq, 23, out, 1),
+                "i1246: pair short in");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, preq, 24, out, 0),
+                "i1246: pair short out");
+            out[0] = 9;
+            checkEq(1,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, preq, 24, out, 1),
+                "i1246: pair null adapter returns 1 B");
+            checkEq(0, out[0], "i1246: pair null adapter returns false");
+            bad = preq.clone();
+            bad[20] = 2;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, bad, 24, out, 1),
+                "i1246: pair allow=2");
+            bad = preq.clone();
+            bad[22] = 1;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, bad, 24, out, 1),
+                "i1246: pair nonzero pad");
+            bad = preq.clone();
+            HostCallCodec.putLe64(bad, 12, 0x10L);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, bad, 24, out, 1),
+                "i1246: pair self");
+
+            // 3. Per-slot ownership, OR-merging, item vs tag isolation, and coalesced sync.
+            check(!Mc264EnchantRules.hasAnyItemRules() && !Mc264EnchantRules.hasAnyPairRules(), "i1246: initially empty");
+            long looting = 0xAA01L;
+            long axe = 0xBB01L;
+            long shared = 0xCC01L;
+            check(Mc264EnchantRules.setItemRuleServer(1, looting, axe, HostCallCodec.ENCHANT_ALLOW_SUPPORTED), "i1246: s1 sup");
+            check(Mc264EnchantRules.setItemRuleServer(2, looting, axe, HostCallCodec.ENCHANT_ALLOW_PRIMARY), "i1246: s2 pri");
+            checkEq(HostCallCodec.ENCHANT_ALLOW_MODE_MASK,
+                Mc264EnchantRules.mergedItemModeForTest(looting, axe, false, false), "i1246: merged sup|pri");
+            checkEq(2, Mc264EnchantRules.serverItemRuleCount(), "i1246: 2 slot entries");
+            checkEq(1, Mc264EnchantRules.serverMergedItemRuleCount(), "i1246: 1 merged entry");
+
+            // Coalesced into a single 1-record frame (12 + 20 = 32 B).
+            List<byte[]> delta1 = Mc264EnchantRules.drainPendingSyncFrames();
+            checkEq(1, delta1.size(), "i1246: coalesced 1 frame");
+            checkEq(32, delta1.get(0).length, "i1246: coalesced 1 record");
+            check(!Mc264EnchantRules.isSyncDirtyForTest(), "i1246: clean after drain");
+
+            // Duplicate rule from slot 3 does not change merged mode -> no sync dirty!
+            check(Mc264EnchantRules.setItemRuleServer(3, looting, axe, HostCallCodec.ENCHANT_ALLOW_SUPPORTED), "i1246: s3 dup sup");
+            check(!Mc264EnchantRules.isSyncDirtyForTest(), "i1246: redundant slot rule not dirty");
+            // Removing slot 1 keeps SUPPORTED (from slot 3) and PRIMARY (from slot 2) -> still not dirty!
+            check(Mc264EnchantRules.setItemRuleServer(1, looting, axe, HostCallCodec.ENCHANT_ALLOW_NONE), "i1246: s1 clear");
+            check(!Mc264EnchantRules.isSyncDirtyForTest(), "i1246: still merged sup|pri");
+            // Removing slot 3 drops SUPPORTED, leaving PRIMARY -> dirty!
+            check(Mc264EnchantRules.setItemRuleServer(3, looting, axe, HostCallCodec.ENCHANT_ALLOW_NONE), "i1246: s3 clear");
+            checkEq(HostCallCodec.ENCHANT_ALLOW_PRIMARY,
+                Mc264EnchantRules.mergedItemModeForTest(looting, axe, false, false), "i1246: only pri remains");
+            check(Mc264EnchantRules.isSyncDirtyForTest(), "i1246: merged drop marks dirty");
+
+            // Item vs tag same-hash namespace isolation.
+            check(Mc264EnchantRules.setItemRuleServer(2, looting, shared, HostCallCodec.ENCHANT_ALLOW_SUPPORTED), "i1246: shared item");
+            check(Mc264EnchantRules.setItemRuleServer(2, looting, shared,
+                HostCallCodec.ENCHANT_ALLOW_PRIMARY | HostCallCodec.ENCHANT_ALLOW_TARGET_TAG), "i1246: shared tag");
+            check(Mc264EnchantRules.setItemRuleServer(2, looting, shared, HostCallCodec.ENCHANT_ALLOW_NONE), "i1246: clear shared item");
+            checkEq(0, Mc264EnchantRules.mergedItemModeForTest(looting, shared, false, false), "i1246: item cleared");
+            checkEq(HostCallCodec.ENCHANT_ALLOW_PRIMARY,
+                Mc264EnchantRules.mergedItemModeForTest(looting, shared, true, false), "i1246: tag preserved");
+            check(Mc264EnchantRules.setItemRuleServer(2, looting, shared, HostCallCodec.ENCHANT_ALLOW_TARGET_TAG), "i1246: clear shared tag");
+            checkEq(0, Mc264EnchantRules.mergedItemModeForTest(looting, shared, true, false), "i1246: tag cleared");
+
+            // 4. Symmetric unsigned pair canonicalization and refcounting.
+            long hi = 0xFFFF_FFFF_FFFF_0001L;
+            long lo = 0x0000_0000_0000_0002L;
+            Mc264EnchantRules.PairKey pk = Mc264EnchantRules.PairKey.of(hi, lo);
+            check(pk.lo() == lo && pk.hi() == hi, "i1246: unsigned canonical (lo, hi)");
+            check(!Mc264EnchantRules.setPairRuleServer(1, hi, hi, true), "i1246: reject self pair");
+            check(!Mc264EnchantRules.setPairRuleServer(1, 0L, lo, true), "i1246: reject zero pair");
+            check(Mc264EnchantRules.setPairRuleServer(1, hi, lo, true), "i1246: s1 pair");
+            check(Mc264EnchantRules.setPairRuleServer(2, lo, hi, true), "i1246: s2 pair rev");
+            check(Mc264EnchantRules.isPairAllowedForTest(hi, lo, false), "i1246: pair (hi, lo)");
+            check(Mc264EnchantRules.isPairAllowedForTest(lo, hi, false), "i1246: pair (lo, hi)");
+            check(!Mc264EnchantRules.isPairAllowedForTest(hi, hi, false), "i1246: self never allowed");
+            checkEq(2, Mc264EnchantRules.serverPairRuleCount(), "i1246: 2 slot pairs");
+            checkEq(1, Mc264EnchantRules.serverMergedPairRuleCount(), "i1246: 1 merged pair");
+
+            // 5. S2C round-trip into REMOTE without touching SERVER + clearSlot isolation.
+            for (byte[] f : Mc264EnchantRules.encodeFullSnapshotFrames()) {
+                check(Mc264CollisionPolicy.onClientPayload(null, f), "i1246: apply snapshot frame");
+            }
+            checkEq(HostCallCodec.ENCHANT_ALLOW_PRIMARY,
+                Mc264EnchantRules.mergedItemModeForTest(looting, axe, false, true), "i1246: remote item synced");
+            check(Mc264EnchantRules.isPairAllowedForTest(hi, lo, true), "i1246: remote pair synced");
+
+            Mc264EnchantRules.drainPendingSyncFrames();
+            Mc264CollisionPolicy.clearSlot(null, 2);
+            checkEq(0, Mc264EnchantRules.mergedItemModeForTest(looting, axe, false, false), "i1246: s2 item cleared");
+            check(Mc264EnchantRules.isPairAllowedForTest(hi, lo, false), "i1246: s1 pair survives s2 clear");
+            for (byte[] f : Mc264EnchantRules.drainPendingSyncFrames()) {
+                check(Mc264CollisionPolicy.onClientPayload(null, f), "i1246: apply clearSlot delta");
+            }
+            checkEq(0, Mc264EnchantRules.mergedItemModeForTest(looting, axe, false, true), "i1246: remote item cleared by delta");
+            check(Mc264EnchantRules.isPairAllowedForTest(hi, lo, true), "i1246: remote pair survives s2 clear");
+
+            // 6. Malformed MBS1 frames rejected atomically (no partial mutation).
+            byte[] twoRec = Mc264EnchantRules.encodeItemsFrame(
+                new Mc264EnchantRules.ItemRuleKey[] {
+                    new Mc264EnchantRules.ItemRuleKey(0x501L, 0x601L, false),
+                    new Mc264EnchantRules.ItemRuleKey(0x502L, 0x602L, false),
+                },
+                new int[] { HostCallCodec.ENCHANT_ALLOW_SUPPORTED, 0x10 }, // 2nd record invalid flag
+                0, 2, false);
+            check(!Mc264CollisionPolicy.onClientPayload(null, twoRec), "i1246: reject bad 2nd item rec");
+            checkEq(0, Mc264EnchantRules.remoteItemRuleCount(), "i1246: atomic reject left remote items empty");
+
+            byte[] emptyNoReset = Mc264EnchantRules.encodeItemsFrame(
+                new Mc264EnchantRules.ItemRuleKey[0], new int[0], 0, 0, false);
+            check(!Mc264CollisionPolicy.onClientPayload(null, emptyNoReset), "i1246: reject empty without RESET_FIRST");
+            byte[] badFrameFlag = Mc264EnchantRules.encodeItemsFrame(
+                new Mc264EnchantRules.ItemRuleKey[0], new int[0], 0, 0, true);
+            HostCallCodec.putLe16(badFrameFlag, 10, 2);
+            check(!Mc264CollisionPolicy.onClientPayload(null, badFrameFlag), "i1246: reject bad frameFlags");
+
+            byte[] badPair = Mc264EnchantRules.encodePairsFrame(
+                new Mc264EnchantRules.PairKey[] {
+                    new Mc264EnchantRules.PairKey(0x701L, 0x702L),
+                    new Mc264EnchantRules.PairKey(0x703L, 0x703L),
+                },
+                new boolean[] { true, true }, 0, 2, false);
+            check(!Mc264CollisionPolicy.onClientPayload(null, badPair), "i1246: reject self pair frame");
+            checkEq(1, Mc264EnchantRules.remotePairRuleCount(), "i1246: atomic reject preserved remote pairs");
+            byte[] badPairPad = Mc264EnchantRules.encodePairsFrame(
+                new Mc264EnchantRules.PairKey[] { new Mc264EnchantRules.PairKey(0x701L, 0x702L) },
+                new boolean[] { true }, 0, 1, false);
+            badPairPad[12 + 17] = 1;
+            check(!Mc264CollisionPolicy.onClientPayload(null, badPairPad), "i1246: reject pair nonzero pad");
+            badPairPad[12 + 17] = 0;
+            badPairPad[12 + 16] = 2;
+            check(!Mc264CollisionPolicy.onClientPayload(null, badPairPad), "i1246: reject pair allow=2");
+
+            // MBS1_RESET_ALL and resetRemoteClient clear REMOTE only, never SERVER.
+            check(Mc264CollisionPolicy.onClientPayload(null, Mc264CollisionPolicy.encodeResetAll()), "i1246: MBS1_RESET_ALL");
+            checkEq(0, Mc264EnchantRules.remotePairRuleCount(), "i1246: remote cleared on RESET_ALL");
+            check(Mc264EnchantRules.isPairAllowedForTest(hi, lo, false), "i1246: server untouched by RESET_ALL");
+
+            // 7. 4096 caps, chunking (4 x 1024), remote cap, and dirty-overflow RESET_FIRST resync.
+            Mc264EnchantRules.reset();
+            for (int i = 1; i <= HostCallCodec.ENCHANT_ALLOW_MAX_ITEM_RULES; i++) {
+                check(Mc264EnchantRules.setItemRuleServer(0, 1L, i, HostCallCodec.ENCHANT_ALLOW_SUPPORTED),
+                    "i1246: fill item " + i);
+                check(Mc264EnchantRules.setPairRuleServer(0, 1L, i + 1L, true),
+                    "i1246: fill pair " + i);
+            }
+            check(!Mc264EnchantRules.setItemRuleServer(0, 1L, 99_999L, HostCallCodec.ENCHANT_ALLOW_SUPPORTED),
+                "i1246: item cap 4096");
+            check(!Mc264EnchantRules.setPairRuleServer(0, 1L, 99_999L, true),
+                "i1246: pair cap 4096");
+            // Updating existing key at cap succeeds.
+            check(Mc264EnchantRules.setItemRuleServer(0, 1L, 1L, HostCallCodec.ENCHANT_ALLOW_PRIMARY),
+                "i1246: update item at cap");
+
+            List<byte[]> snapFrames = Mc264EnchantRules.encodeFullSnapshotFrames();
+            checkEq(8, snapFrames.size(), "i1246: 4 item chunks + 4 pair chunks");
+            for (byte[] f : snapFrames) {
+                check(f.length <= 12 + 1024 * 20 && f.length < MarrowPayload.MAX_PAYLOAD_BYTES,
+                    "i1246: frame bounded " + f.length);
+                check(Mc264CollisionPolicy.onClientPayload(null, f), "i1246: apply full chunk");
+            }
+            checkEq(4096, Mc264EnchantRules.remoteItemRuleCount(), "i1246: remote 4096 items");
+            checkEq(4096, Mc264EnchantRules.remotePairRuleCount(), "i1246: remote 4096 pairs");
+
+            // Remote 4097th rejected atomically; update/remove at 4096 succeeds.
+            byte[] overflowItem = Mc264EnchantRules.encodeItemsFrame(
+                new Mc264EnchantRules.ItemRuleKey[] { new Mc264EnchantRules.ItemRuleKey(1L, 88_888L, false) },
+                new int[] { HostCallCodec.ENCHANT_ALLOW_SUPPORTED }, 0, 1, false);
+            check(!Mc264CollisionPolicy.onClientPayload(null, overflowItem), "i1246: remote item cap 4096");
+            checkEq(4096, Mc264EnchantRules.remoteItemRuleCount(), "i1246: remote still 4096");
+            byte[] overflowPair = Mc264EnchantRules.encodePairsFrame(
+                new Mc264EnchantRules.PairKey[] { new Mc264EnchantRules.PairKey(1L, 88_888L) },
+                new boolean[] { true }, 0, 1, false);
+            check(!Mc264CollisionPolicy.onClientPayload(null, overflowPair), "i1246: remote pair cap 4096");
+            checkEq(4096, Mc264EnchantRules.remotePairRuleCount(), "i1246: remote pairs still 4096");
+
+            // Trigger dirty-queue overflow (>4096 distinct keys in one tick) then clear all -> RESET_FIRST empty frame.
+            check(Mc264EnchantRules.setItemRuleServer(0, 1L, 1L, HostCallCodec.ENCHANT_ALLOW_NONE), "i1246: rm 1");
+            check(Mc264EnchantRules.setItemRuleServer(0, 1L, 77_777L, HostCallCodec.ENCHANT_ALLOW_SUPPORTED), "i1246: add 77777");
+            check(Mc264EnchantRules.setPairRuleServer(0, 1L, 2L, false), "i1246: rm p2");
+            check(Mc264EnchantRules.setPairRuleServer(0, 1L, 77_777L, true), "i1246: add p77777");
+            Mc264EnchantRules.clearSlot(0);
+            List<byte[]> resync = Mc264EnchantRules.drainPendingSyncFrames();
+            checkEq(2, resync.size(), "i1246: 2 empty RESET_FIRST frames");
+            for (byte[] f : resync) {
+                checkEq(12, f.length, "i1246: empty RESET_FIRST is 12 B");
+                checkEq(HostCallCodec.MBS1_ENCHANT_FRAME_RESET_FIRST, HostCallCodec.getLe16(f, 10), "i1246: RESET_FIRST set");
+                check(Mc264CollisionPolicy.onClientPayload(null, f), "i1246: apply RESET_FIRST empty");
+            }
+            checkEq(0, Mc264EnchantRules.remoteItemRuleCount(), "i1246: remote items cleared by RESET_FIRST");
+            checkEq(0, Mc264EnchantRules.remotePairRuleCount(), "i1246: remote pairs cleared by RESET_FIRST");
+            check(!Mc264EnchantRules.hasAnyItemRules() && !Mc264EnchantRules.hasAnyPairRules(), "i1246: fast-path flags false");
+        } finally {
+            Mc264BlockEntityNbt.reset();
+        }
+    }
+
+    /**
+     * Real bootstrapped Minecraft 26.4.1 checks for {@link Mc264EnchantRules} and
+     * {@link Mc264BlockEntityNbt} enchantment hooks (isolated from compile-only CP).
+     */
+    private static final class EnchantRulesBootstrapChecks {
+        private EnchantRulesBootstrapChecks() {}
+
+        static void run() {
+            Mc264BlockEntityNbt.reset();
+            Mc264CollisionPolicy.onTagsUpdated();
+            try {
+                var itemReg = net.minecraft.core.registries.BuiltInRegistries.ITEM;
+                var swordStack = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.IRON_SWORD);
+                var axeStack = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.IRON_AXE);
+                var dAxeStack = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_AXE);
+                var bowStack = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BOW);
+                var emptyStack = net.minecraft.world.item.ItemStack.EMPTY;
+
+                var swordOnly = net.minecraft.core.HolderSet.direct(swordStack.typeHolder());
+                var swordAndAxe = net.minecraft.core.HolderSet.direct(swordStack.typeHolder(), axeStack.typeHolder());
+                var bowOnly = net.minecraft.core.HolderSet.direct(bowStack.typeHolder());
+                var cost = net.minecraft.world.item.enchantment.Enchantment.constantCost(1);
+
+                var enchReg = new net.minecraft.core.MappedRegistry<>(
+                    net.minecraft.core.registries.Registries.ENCHANTMENT,
+                    com.mojang.serialization.Lifecycle.stable());
+                var kLooting = net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.ENCHANTMENT,
+                    net.minecraft.resources.Identifier.parse("minecraft:looting"));
+                var kSharp = net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.ENCHANTMENT,
+                    net.minecraft.resources.Identifier.parse("minecraft:sharpness"));
+                var kMending = net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.ENCHANTMENT,
+                    net.minecraft.resources.Identifier.parse("minecraft:mending"));
+                var kInfinity = net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.ENCHANTMENT,
+                    net.minecraft.resources.Identifier.parse("minecraft:infinity"));
+
+                // Looting omits primary_items (Optional.empty()), matching vanilla 26.4.1 looting.json.
+                var looting = new net.minecraft.world.item.enchantment.Enchantment(
+                    net.minecraft.network.chat.Component.literal("Looting"),
+                    net.minecraft.world.item.enchantment.Enchantment.definition(
+                        swordOnly, 2, 3, cost, cost, 4, net.minecraft.world.entity.EquipmentSlotGroup.MAINHAND),
+                    net.minecraft.core.HolderSet.empty(),
+                    net.minecraft.core.component.DataComponentMap.EMPTY);
+                // Sharpness has supported = sword+axe, primary = sword, matching vanilla sharpness.json.
+                var sharpness = new net.minecraft.world.item.enchantment.Enchantment(
+                    net.minecraft.network.chat.Component.literal("Sharpness"),
+                    net.minecraft.world.item.enchantment.Enchantment.definition(
+                        swordAndAxe, swordOnly, 10, 5, cost, cost, 1, net.minecraft.world.entity.EquipmentSlotGroup.MAINHAND),
+                    net.minecraft.core.HolderSet.empty(),
+                    net.minecraft.core.component.DataComponentMap.EMPTY);
+                var mending = new net.minecraft.world.item.enchantment.Enchantment(
+                    net.minecraft.network.chat.Component.literal("Mending"),
+                    net.minecraft.world.item.enchantment.Enchantment.definition(
+                        bowOnly, 2, 1, cost, cost, 4, net.minecraft.world.entity.EquipmentSlotGroup.ANY),
+                    net.minecraft.core.HolderSet.empty(),
+                    net.minecraft.core.component.DataComponentMap.EMPTY);
+                var hLooting = enchReg.register(kLooting, looting, net.minecraft.core.RegistrationInfo.BUILT_IN);
+                var hSharp = enchReg.register(kSharp, sharpness, net.minecraft.core.RegistrationInfo.BUILT_IN);
+                var hMending = enchReg.register(kMending, mending, net.minecraft.core.RegistrationInfo.BUILT_IN);
+                var infinity = new net.minecraft.world.item.enchantment.Enchantment(
+                    net.minecraft.network.chat.Component.literal("Infinity"),
+                    net.minecraft.world.item.enchantment.Enchantment.definition(
+                        bowOnly, 1, 1, cost, cost, 8, net.minecraft.world.entity.EquipmentSlotGroup.MAINHAND),
+                    net.minecraft.core.HolderSet.direct(hMending),
+                    net.minecraft.core.component.DataComponentMap.EMPTY);
+                var hInfinity = enchReg.register(kInfinity, infinity, net.minecraft.core.RegistrationInfo.BUILT_IN);
+                enchReg.freeze();
+                check(hLooting != null && hSharp != null, "i1246: registered test enchantments");
+
+                long lootingH = com.marrow.hostcore.Xxh64.hash("minecraft:looting");
+                long sharpH = com.marrow.hostcore.Xxh64.hash("minecraft:sharpness");
+                long mendingH = com.marrow.hostcore.Xxh64.hash("minecraft:mending");
+                long infinityH = com.marrow.hostcore.Xxh64.hash("minecraft:infinity");
+                long axeH = com.marrow.hostcore.Xxh64.hash("minecraft:iron_axe");
+                long tagH = com.marrow.hostcore.Xxh64.hash("example:i1246_axes");
+
+                java.util.IdentityHashMap<net.minecraft.world.item.enchantment.Enchantment, Long> idx =
+                    new java.util.IdentityHashMap<>();
+                idx.put(looting, Long.valueOf(lootingH));
+                idx.put(sharpness, Long.valueOf(sharpH));
+                idx.put(mending, Long.valueOf(mendingH));
+                idx.put(infinity, Long.valueOf(infinityH));
+                Mc264BlockEntityNbt.setEnchantIndexForTest(enchReg, idx);
+
+                // Baseline before any rules.
+                check(!Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, axeStack), "i1246: base looting axe sup false");
+                check(!Mc264BlockEntityNbt.filterAllowPrimaryEnchant(false, looting, axeStack), "i1246: base looting axe pri false");
+                check(!Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending), "i1246: base inf+mend false");
+                check(!net.minecraft.world.item.enchantment.Enchantment.areCompatible(hInfinity, hMending),
+                    "i1246: vanilla inf+mend incompatible");
+
+                // SUPPORTED-only on Looting (empty primaryItems): must NOT leak into isPrimaryItem!
+                check(Mc264EnchantRules.setItemRuleServer(0, lootingH, axeH, HostCallCodec.ENCHANT_ALLOW_SUPPORTED),
+                    "i1246: allow looting axe SUPPORTED");
+                check(Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, axeStack), "i1246: looting axe sup true");
+                check(!Mc264BlockEntityNbt.filterAllowPrimaryEnchant(true, looting, axeStack),
+                    "i1246: SUPPORTED-only does not leak into isPrimaryItem when primaryItems empty");
+                check(Mc264BlockEntityNbt.filterAllowPrimaryEnchant(true, looting, swordStack),
+                    "i1246: vanilla-supported sword stays primary");
+                check(!Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, emptyStack),
+                    "i1246: empty stack never allowed");
+
+                // PRIMARY-only on Looting + Sharpness (independent of SUPPORTED).
+                check(Mc264EnchantRules.setItemRuleServer(0, lootingH, axeH, HostCallCodec.ENCHANT_ALLOW_PRIMARY),
+                    "i1246: allow looting axe PRIMARY only");
+                check(!Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, axeStack),
+                    "i1246: PRIMARY-only does not imply SUPPORTED");
+                check(Mc264BlockEntityNbt.filterAllowPrimaryEnchant(false, looting, axeStack),
+                    "i1246: PRIMARY-only allows isPrimaryItem");
+                check(Mc264EnchantRules.setItemRuleServer(0, sharpH, axeH, HostCallCodec.ENCHANT_ALLOW_PRIMARY),
+                    "i1246: allow sharpness axe PRIMARY");
+                check(Mc264BlockEntityNbt.filterAllowPrimaryEnchant(false, sharpness, axeStack),
+                    "i1246: sharpness axe primary true");
+
+                // SUPPORTED | PRIMARY on Looting + Iron Axe.
+                check(Mc264EnchantRules.setItemRuleServer(0, lootingH, axeH,
+                    HostCallCodec.ENCHANT_ALLOW_SUPPORTED | HostCallCodec.ENCHANT_ALLOW_PRIMARY),
+                    "i1246: allow looting axe both");
+                check(Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, axeStack), "i1246: both sup");
+                check(Mc264BlockEntityNbt.filterAllowPrimaryEnchant(true, looting, axeStack), "i1246: both pri");
+
+                // Tag rule + reload invalidation via onTagsUpdated().
+                var axesTag = net.minecraft.tags.TagKey.create(
+                    net.minecraft.core.registries.Registries.ITEM,
+                    net.minecraft.resources.Identifier.parse("example:i1246_axes"));
+                check(Mc264EnchantRules.setItemRuleServer(1, lootingH, tagH,
+                    HostCallCodec.ENCHANT_ALLOW_SUPPORTED | HostCallCodec.ENCHANT_ALLOW_TARGET_TAG),
+                    "i1246: allow looting tag");
+                check(!Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, dAxeStack),
+                    "i1246: unbound tag fails closed");
+                itemReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                    net.minecraft.core.registries.Registries.ITEM,
+                    Map.of(axesTag, List.of(dAxeStack.typeHolder())))).apply();
+                Mc264CollisionPolicy.onTagsUpdated();
+                check(Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, dAxeStack),
+                    "i1246: diamond axe matches bound tag");
+                check(!Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, bowStack),
+                    "i1246: bow does not match tag");
+                itemReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                    net.minecraft.core.registries.Registries.ITEM,
+                    Map.of(axesTag, List.of(bowStack.typeHolder())))).apply();
+                Mc264CollisionPolicy.onTagsUpdated();
+                check(!Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, dAxeStack),
+                    "i1246: diamond axe dropped after tag reload");
+                check(Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, bowStack),
+                    "i1246: bow matches after tag reload");
+
+                // Explicit item_set_enchant_filter deny wins over enchantment_allow_items on MarrowItem.
+                long modItemH = com.marrow.hostcore.Xxh64.hash("example:i1246_blade");
+                var modKey = net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.ITEM,
+                    net.minecraft.resources.Identifier.parse("example:i1246_blade"));
+                MarrowItem modItem;
+                try {
+                    java.lang.reflect.Field fr = net.minecraft.core.MappedRegistry.class.getDeclaredField("frozen");
+                    fr.setAccessible(true);
+                    fr.setBoolean(itemReg, false);
+                    java.lang.reflect.Field ih = net.minecraft.core.MappedRegistry.class.getDeclaredField("unregisteredIntrusiveHolders");
+                    ih.setAccessible(true);
+                    ih.set(itemReg, new java.util.IdentityHashMap<>());
+                    modItem = new MarrowItem(77, new net.minecraft.world.item.Item.Properties().setId(modKey), null);
+                    net.minecraft.core.Registry.register(itemReg, modKey, modItem);
+                    ih.set(itemReg, null);
+                    fr.setBoolean(itemReg, true);
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError("i1246: failed to register test MarrowItem", e);
+                }
+                var modStack = new net.minecraft.world.item.ItemStack(
+                    net.minecraft.core.Holder.direct(modItem, net.minecraft.core.component.DataComponentMap.EMPTY));
+                check(Mc264EnchantRules.setItemRuleServer(0, lootingH, modItemH,
+                    HostCallCodec.ENCHANT_ALLOW_SUPPORTED | HostCallCodec.ENCHANT_ALLOW_PRIMARY),
+                    "i1246: allow looting modItem");
+                check(Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, modStack), "i1246: modItem allowed before deny");
+                Mc264BlockEntityNbt.setEnchantFilterForTest(modItemH,
+                    HostCallCodec.ENCH_DENY_SUPPORTED | HostCallCodec.ENCH_DENY_PRIMARY, new long[] { lootingH });
+                check(Mc264BlockEntityNbt.shouldDenySupportedEnchant(looting, modStack), "i1246: deny head veto sup");
+                check(Mc264BlockEntityNbt.shouldDenyPrimaryEnchant(looting, modStack), "i1246: deny head veto pri");
+                check(!Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, modStack), "i1246: deny beats allow sup");
+                check(!Mc264BlockEntityNbt.filterAllowPrimaryEnchant(false, looting, modStack), "i1246: deny beats allow pri");
+
+                // Pair compatibility (Holder.Reference and Holder.Direct, both orders, self rejected).
+                check(Mc264EnchantRules.setPairRuleServer(0, infinityH, mendingH, true), "i1246: allow inf+mend");
+                check(Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending), "i1246: inf+mend true");
+                check(Mc264BlockEntityNbt.filterAreCompatible(false, hMending, hInfinity), "i1246: mend+inf true");
+                check(!Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hInfinity), "i1246: inf+inf false");
+                check(!Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, null), "i1246: null false");
+                check(Mc264BlockEntityNbt.filterAreCompatible(false,
+                    net.minecraft.core.Holder.direct(infinity), net.minecraft.core.Holder.direct(mending)),
+                    "i1246: direct holders resolved via identity index");
+
+                // Server vs remote-client parity after MBS1 sync.
+                Mc264EnchantRules.setTestSideOverride(2);
+                check(!Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, axeStack),
+                    "i1246: remote empty before sync");
+                check(!Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending),
+                    "i1246: remote pair empty before sync");
+                for (byte[] f : Mc264EnchantRules.drainPendingSyncFrames()) {
+                    check(Mc264CollisionPolicy.onClientPayload(null, f), "i1246: sync to remote");
+                }
+                check(Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, axeStack),
+                    "i1246: remote looting axe sup parity");
+                check(Mc264BlockEntityNbt.filterAllowPrimaryEnchant(false, sharpness, axeStack),
+                    "i1246: remote sharpness axe pri parity");
+                check(Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, bowStack),
+                    "i1246: remote tag rule parity");
+                check(Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending),
+                    "i1246: remote inf+mend parity");
+
+                // When launched with patched Enchantment.class prepended, verify live hooked methods too.
+                if (Boolean.getBoolean("marrow.test.patchedEnchantment")) {
+                    // Server side (1) and remote client side (2) match identically on real Enchantment + EnchantmentHelper.
+                    for (int side : new int[] { 1, 2 }) {
+                        Mc264EnchantRules.setTestSideOverride(side);
+                        check(looting.canEnchant(axeStack), "i1246 patched side=" + side + ": looting.canEnchant(axe)");
+                        check(looting.isSupportedItem(axeStack), "i1246 patched side=" + side + ": looting.isSupportedItem(axe)");
+                        check(looting.isPrimaryItem(axeStack), "i1246 patched side=" + side + ": looting.isPrimaryItem(axe)");
+                        check(sharpness.isPrimaryItem(axeStack), "i1246 patched side=" + side + ": sharpness.isPrimaryItem(axe)");
+                        check(net.minecraft.world.item.enchantment.Enchantment.areCompatible(hInfinity, hMending),
+                            "i1246 patched side=" + side + ": areCompatible(inf, mend)");
+                        check(!net.minecraft.world.item.enchantment.Enchantment.areCompatible(hInfinity, hInfinity),
+                            "i1246 patched side=" + side + ": !areCompatible(inf, inf)");
+                        check(net.minecraft.world.item.enchantment.EnchantmentHelper.isEnchantmentCompatible(
+                            List.of(hInfinity), hMending),
+                            "i1246 patched side=" + side + ": isEnchantmentCompatible");
+                        var avail = net.minecraft.world.item.enchantment.EnchantmentHelper.getAvailableEnchantmentResults(
+                            1, axeStack, Stream.of(hLooting, hSharp));
+                        checkEq(2, avail.size(), "i1246 patched side=" + side + ": table offers looting+sharpness");
+                        check(!looting.canEnchant(modStack), "i1246 patched side=" + side + ": deny beats allow canEnchant");
+                        check(!looting.isPrimaryItem(modStack), "i1246 patched side=" + side + ": deny beats allow isPrimaryItem");
+                    }
+                    // Verify SUPPORTED-only does NOT appear in getAvailableEnchantmentResults for Looting!
+                    Mc264EnchantRules.setTestSideOverride(1);
+                    check(Mc264EnchantRules.setItemRuleServer(0, lootingH, axeH, HostCallCodec.ENCHANT_ALLOW_SUPPORTED),
+                        "i1246 patched: downgrade looting axe to SUPPORTED-only");
+                    check(looting.canEnchant(axeStack), "i1246 patched: SUPPORTED-only canEnchant true");
+                    check(looting.isSupportedItem(axeStack), "i1246 patched: SUPPORTED-only isSupportedItem true");
+                    check(!looting.isPrimaryItem(axeStack), "i1246 patched: SUPPORTED-only isPrimaryItem false");
+                    var availSupOnly = net.minecraft.world.item.enchantment.EnchantmentHelper.getAvailableEnchantmentResults(
+                        1, axeStack, Stream.of(hLooting));
+                    checkEq(0, availSupOnly.size(), "i1246 patched: SUPPORTED-only excluded from table");
+                    System.out.println("[Mc264BuilderOpsTest] patched Enchantment.class live checks OK");
+                }
+
+                // Disconnect clears remote rules while server stays intact.
+                Mc264CollisionPolicy.resetRemoteClient();
+                Mc264EnchantRules.setTestSideOverride(2);
+                check(!Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, axeStack),
+                    "i1246: remote cleared on disconnect");
+                Mc264EnchantRules.setTestSideOverride(1);
+                check(Mc264BlockEntityNbt.filterAllowSupportedEnchant(false, looting, axeStack),
+                    "i1246: server intact after remote disconnect");
+            } finally {
+                net.minecraft.core.registries.BuiltInRegistries.ITEM.prepareTagReload(
+                    new net.minecraft.tags.TagLoader.LoadResult<>(
+                        net.minecraft.core.registries.Registries.ITEM, Map.of())).apply();
+                Mc264CollisionPolicy.onTagsUpdated();
+                Mc264BlockEntityNbt.reset();
             }
         }
     }

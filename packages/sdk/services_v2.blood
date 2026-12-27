@@ -6692,6 +6692,36 @@ pub shareable service WorldWrite {
     /// `ENCH_FILTER_MAX_HASHES = 64`) on a Marrow-registered item using `ENCH_DENY_PRIMARY` and/or
     /// `ENCH_DENY_SUPPORTED`. Cleared automatically on server stop. Server-only.
     fn item_set_enchant_filter(item_hash: u64, denied_enchant_hashes: [u64], flags: u32) -> bool
+    /// Sets or clears this mod slot's runtime rule allowing enchantment `ench_hash` (`xxh64("ns:path", 0)`)
+    /// on a vanilla or Marrow item or item tag `target_hash` (`xxh64("ns:path", 0)`, no leading `#`).
+    ///
+    /// Pass `ENCHANT_ALLOW_SUPPORTED` for `Enchantment.isSupportedItem` and `canEnchant` (anvil and
+    /// `/enchant`), `ENCHANT_ALLOW_PRIMARY` for `Enchantment.isPrimaryItem` (enchanting table), or
+    /// `ENCHANT_ALLOW_SUPPORTED | ENCHANT_ALLOW_PRIMARY` for both. The two mode bits are independent:
+    /// `ENCHANT_ALLOW_SUPPORTED` alone does not add an item to `isPrimaryItem` even when the
+    /// enchantment omits `primary_items` (such as `minecraft:looting`), and `ENCHANT_ALLOW_PRIMARY`
+    /// alone does not imply `ENCHANT_ALLOW_SUPPORTED`. Add `ENCHANT_ALLOW_TARGET_TAG` to interpret
+    /// `target_hash` as an item tag (kept in a separate namespace from item IDs). Pass
+    /// `ENCHANT_ALLOW_NONE` (`0`) to remove this mod slot's item rule, or `ENCHANT_ALLOW_TARGET_TAG`
+    /// alone to remove its tag rule.
+    ///
+    /// Rules are owned per mod slot and OR-merged across mods, so clearing or unloading one mod
+    /// never wipes another mod's rule. Explicit denies from `item_set_enchant_filter` still win.
+    /// Capped at `ENCHANT_ALLOW_MAX_ITEM_RULES` (`4096`) total per-slot entries, synced to remote
+    /// Marrow clients for anvil parity, and cleared on mod disable/quarantine/unload, server stop,
+    /// and client disconnect. Rejects `0` hashes and unknown flag bits. Server-only, server thread.
+    fn enchantment_allow_items(ench_hash: u64, target_hash: u64, flags: u32) -> bool
+    /// Sets or clears this mod slot's symmetric runtime rule allowing two distinct enchantments
+    /// `ench_a` and `ench_b` (`xxh64("ns:path", 0)`) to be combined (`Enchantment.areCompatible`
+    /// returns `true` for anvil, `/enchant`, enchanting table, and `WorldRead.enchantment_check`).
+    ///
+    /// Pairs are canonicalized as unsigned `(min, max)`, so `(a, b)` and `(b, a)` refer to the same
+    /// rule. Rejects `0` hashes and `ench_a == ench_b` (identical enchantments remain incompatible).
+    /// Rules are owned per mod slot (refcounted across mods), capped at
+    /// `ENCHANT_ALLOW_MAX_PAIR_RULES` (`4096`) total per-slot entries, synced to remote Marrow
+    /// clients for anvil parity, and cleared on mod disable/quarantine/unload, server stop, and
+    /// client disconnect. Server-only, server thread.
+    fn enchantment_allow_pair(ench_a: u64, ench_b: u64, allow: bool) -> bool
     /// Sets (or clears when equal to `trait_stat_default(stat)`) this mod slot's per-entity wearable
     /// stat scalar (`TRAIT_STAT_*`). Merged across mods, synced S2C to remote clients, and auto-cleared
     /// on mod disable, quarantine, unload, entity removal, disconnect, and shutdown.

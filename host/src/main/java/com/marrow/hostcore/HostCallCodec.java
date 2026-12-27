@@ -22,7 +22,7 @@ public final class HostCallCodec {
     // Enforced across Java and Blood by SyncOpRegistryTest; keep ranges strictly disjoint:
     //   1..49    PlayerOpsCodec     (1..2 player ops, 3..6 XP orb/entity data, 7..12 entity inspect, 13..19 bee/nav/anger, 20..30 world/SNBT/item/shape/menu/container/team ops, 31 open menu, 32 spawn entity NBT, 33 player set game mode, 34 entity eye height, 35 player use block, 36 player respawn, 37 villager info, 38 villager restock, 39 entity effects ex, 40 entity drop timer, 41 entity block state, 42 zombie villager converting, 43 zombie villager conversion ticks, 44 entity pose info, 45 copper golem weather state, 46 copper golem is waxed, 47 mannequin description, 48 player save; 49 reserved)
     //   50..99   PublishedSlotTable (50..54 published container slots; 55..99 reserved)
-    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip, 183 comparator output signal, 184 block properties, 185 client pick info, 186 client block render stack, 187 player debug permissions, 188 block loot table, 189 entity loot table, 190 command block preview, 191 entity has pending loot, 192 player inventory transfer, 193 player give; 194..199 reserved)
+    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip, 183 comparator output signal, 184 block properties, 185 client pick info, 186 client block render stack, 187 player debug permissions, 188 block loot table, 189 entity loot table, 190 command block preview, 191 entity has pending loot, 192 player inventory transfer, 193 player give, 194 enchantment allow items, 195 enchantment allow pair; 196..199 reserved)
     //   200..299 DebugScreenCodec   (200..210 client-only F3 debug screen & options, 211..212 clipboard, 213..214 chat input; 215..299 reserved)
     //   300..399 WearablesCodec     (300..304 client wearables/mount, 305..314 attrs/traits/equip/trigger/dispense/trait-scalar, 315 client held-item tint, 316 attr base value; 317..399 reserved)
     //   400..499 ClientVfxCodec     (400..409 client particles/filter/tint/events/weather/wind, 410..413 heightmap/climate/visual/item-attr, 414..418 client world-block/block-scene, 419 client particle wind field, 420 client weather lean, 421 block tint batch, 422 world entity draw, 423 entity glow overrides, 424 client entity events, 425 client sound events, 426 entity age ticks, 427 entity hidden overrides, 428 sky override; 429..499 reserved)
@@ -905,6 +905,21 @@ public final class HostCallCodec {
         return count <= (long) clamped * PLAYER_GIVE_MAX_STACKS;
     }
 
+    /**
+     * Server-only, mutating: set or clear one mod slot's runtime rule allowing an enchantment on
+     * an item or item tag ({@code 24 B -> 1 B}).
+     */
+    public static final int HC_ENCHANTMENT_ALLOW_ITEMS = 194;
+    /** Exact host-call request byte length for {@link #HC_ENCHANTMENT_ALLOW_ITEMS} ({@code slot:u32, ench:u64, target:u64, flags:u32}). */
+    public static final int ENCHANT_ALLOW_ITEMS_HC_REQ_BYTES = 24;
+    /**
+     * Server-only, mutating: set or clear one mod slot's symmetric runtime rule allowing two
+     * distinct enchantments to be combined ({@code 24 B -> 1 B}).
+     */
+    public static final int HC_ENCHANTMENT_ALLOW_PAIR = 195;
+    /** Exact host-call request byte length for {@link #HC_ENCHANTMENT_ALLOW_PAIR} ({@code slot:u32, ench_a:u64, ench_b:u64, allow:u8, pad[3]}). */
+    public static final int ENCHANT_ALLOW_PAIR_HC_REQ_BYTES = 24;
+
     /** Exact request byte length for {@link #HC_CHUNK_TICKET} ({@code slot: u32} + 20 B SDK payload). */
     public static final int CHUNK_TICKET_REQ_WIRE_BYTES = 24;
     /** Maximum Chebyshev chunk radius accepted by {@link #HC_CHUNK_TICKET} ({@code 0..=4}). */
@@ -1100,6 +1115,16 @@ public final class HostCallCodec {
     public static final int MBS1_CARRIER_SET = 8;
     public static final int MBS1_CARRIER_FRAME_BYTES = 84;
     public static final int MBS1_BLOCK_TYPE_POLICY_SET = 9;
+    /** Batched S2C merged enchantment item/tag allow rules ({@code 12 B} header + {@code count * 20 B}). */
+    public static final int MBS1_ENCHANT_ITEMS_SET = 10;
+    /** Batched S2C merged enchantment pair compatibility rules ({@code 12 B} header + {@code count * 20 B}). */
+    public static final int MBS1_ENCHANT_PAIRS_SET = 11;
+    /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
+    public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
+    /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */
+    public static final int MBS1_ENCHANT_FRAME_RESET_FIRST = 1 << 0;
+    /** Bitmask of valid {@code MBS1_ENCHANT_*_SET} frame flags. */
+    public static final int MBS1_ENCHANT_FRAME_FLAGS_MASK = MBS1_ENCHANT_FRAME_RESET_FIRST;
 
     /** Returns {@code true} when {@code channel} is the reserved {@link #CHANNEL_BLOCK_SYNC} channel. */
     public static boolean isReservedChannel(String channel) {
@@ -1131,6 +1156,32 @@ public final class HostCallCodec {
     public static final int ENCH_DENY_SUPPORTED = 1 << 1;
     public static final int ENCH_DENY_FLAGS_MASK = ENCH_DENY_PRIMARY | ENCH_DENY_SUPPORTED;
     public static final int ENCH_FILTER_MAX_HASHES = 64;
+    /** {@link #HC_ENCHANTMENT_ALLOW_ITEMS} flag: clear the calling mod slot's rule for the target. */
+    public static final int ENCHANT_ALLOW_NONE = 0;
+    /** {@link #HC_ENCHANTMENT_ALLOW_ITEMS} flag: allow in {@code isSupportedItem} and {@code canEnchant} (anvil / {@code /enchant}). */
+    public static final int ENCHANT_ALLOW_SUPPORTED = 1 << 0;
+    /** {@link #HC_ENCHANTMENT_ALLOW_ITEMS} flag: allow in {@code isPrimaryItem} (enchanting table). */
+    public static final int ENCHANT_ALLOW_PRIMARY = 1 << 1;
+    /** {@link #HC_ENCHANTMENT_ALLOW_ITEMS} flag: treat {@code target_hash} as an item tag {@code xxh64("ns:path", 0)} (no leading {@code #}). */
+    public static final int ENCHANT_ALLOW_TARGET_TAG = 1 << 2;
+    /** Bitmask of mode bits ({@link #ENCHANT_ALLOW_SUPPORTED} | {@link #ENCHANT_ALLOW_PRIMARY}). */
+    public static final int ENCHANT_ALLOW_MODE_MASK = ENCHANT_ALLOW_SUPPORTED | ENCHANT_ALLOW_PRIMARY;
+    /** Bitmask of all valid {@code ENCHANT_ALLOW_*} flags. */
+    public static final int ENCHANT_ALLOW_FLAGS_MASK = ENCHANT_ALLOW_MODE_MASK | ENCHANT_ALLOW_TARGET_TAG;
+    /** Maximum total active per-slot item/tag allow rules (and remote merged rules). */
+    public static final int ENCHANT_ALLOW_MAX_ITEM_RULES = 4096;
+    /** Maximum total active per-slot pair compatibility rules (and remote merged rules). */
+    public static final int ENCHANT_ALLOW_MAX_PAIR_RULES = 4096;
+
+    /** Returns {@code true} when {@link #HC_ENCHANTMENT_ALLOW_ITEMS} arguments are valid. */
+    public static boolean isValidEnchantAllowItemsArgs(long enchHash, long targetHash, int flags) {
+        return enchHash != 0L && targetHash != 0L && (flags & ~ENCHANT_ALLOW_FLAGS_MASK) == 0;
+    }
+
+    /** Returns {@code true} when {@link #HC_ENCHANTMENT_ALLOW_PAIR} arguments are valid. */
+    public static boolean isValidEnchantAllowPairArgs(long enchA, long enchB) {
+        return enchA != 0L && enchB != 0L && enchA != enchB;
+    }
 
     // --- RWE1 v1 shared 256 KiB off-heap buffer (.RedstoneWire, EXT_HOOK_ID_REDSTONE_WIRE = 10) ---
     /** Little-endian {@code "RWE1"} magic for the shared 256 KiB redstone wire buffer. */

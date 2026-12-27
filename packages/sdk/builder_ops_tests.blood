@@ -122,3 +122,172 @@ test "builder_ops validators and SimHost round-trips (BG2 + ED)" {
         assert Ui.get_clipboard(0u32, mut cbuf) == CLIPBOARD_ERR_DENIED
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn enchant_allow_zero_alloc_checks() {
+    assert ENCHANT_ALLOW_NONE == 0u32
+    assert ENCHANT_ALLOW_SUPPORTED == 1u32
+    assert ENCHANT_ALLOW_PRIMARY == 2u32
+    assert ENCHANT_ALLOW_TARGET_TAG == 4u32
+    assert ENCHANT_ALLOW_MODE_MASK == 3u32
+    assert ENCHANT_ALLOW_FLAGS_MASK == 7u32
+    assert ENCHANT_ALLOW_MAX_ITEM_RULES == 4096u64
+    assert ENCHANT_ALLOW_MAX_PAIR_RULES == 4096u64
+    assert ENCHANT_ALLOW_ITEMS_REQ_WIRE_BYTES == 20u64
+    assert ENCHANT_ALLOW_PAIR_REQ_WIRE_BYTES == 20u64
+
+    assert enchantment_allow_items_args_ok(1u64, 2u64, ENCHANT_ALLOW_NONE)
+    assert enchantment_allow_items_args_ok(1u64, 2u64, ENCHANT_ALLOW_TARGET_TAG)
+    assert enchantment_allow_items_args_ok(1u64, 2u64, ENCHANT_ALLOW_FLAGS_MASK)
+    assert !enchantment_allow_items_args_ok(0u64, 2u64, ENCHANT_ALLOW_SUPPORTED)
+    assert !enchantment_allow_items_args_ok(1u64, 0u64, ENCHANT_ALLOW_SUPPORTED)
+    assert !enchantment_allow_items_args_ok(1u64, 2u64, 8u32)
+    assert !enchantment_allow_items_args_ok(1u64, 2u64, 0x8000_0000u32)
+
+    assert enchantment_allow_pair_args_ok(1u64, 2u64)
+    assert !enchantment_allow_pair_args_ok(0u64, 2u64)
+    assert !enchantment_allow_pair_args_ok(1u64, 0u64)
+    assert !enchantment_allow_pair_args_ok(9u64, 9u64)
+    // Unsigned canonicalization (high-bit-set hash sorts after small hash).
+    let hi: u64 = 0xFFFF_FFFF_FFFF_0001u64
+    let lo: u64 = 2u64
+    assert enchantment_pair_canonical(hi, lo) == (lo, hi)
+    assert enchantment_pair_canonical(lo, hi) == (lo, hi)
+
+    let buf: [u8; 20] = [0u8; 20]
+    let short: [u8; 19] = [0u8; 19]
+    assert !encode_enchantment_allow_items_req(mut short, 1u64, 2u64, ENCHANT_ALLOW_SUPPORTED)
+    assert !encode_enchantment_allow_items_req(mut buf, 1u64, 2u64, 8u32)
+    assert encode_enchantment_allow_items_req(mut buf, hi, lo, ENCHANT_ALLOW_SUPPORTED | ENCHANT_ALLOW_TARGET_TAG)
+    assert decode_enchantment_allow_items_req(buf) == .Some((hi, lo, ENCHANT_ALLOW_SUPPORTED | ENCHANT_ALLOW_TARGET_TAG))
+    assert decode_enchantment_allow_items_req(short) is .None
+    let bad_i: [u8; 20] = buf
+    wire.put_u32_le(mut bad_i, 16u64, 16u32)
+    assert decode_enchantment_allow_items_req(bad_i) is .None
+
+    assert !encode_enchantment_allow_pair_req(mut short, hi, lo, true)
+    assert !encode_enchantment_allow_pair_req(mut buf, hi, hi, true)
+    assert encode_enchantment_allow_pair_req(mut buf, hi, lo, true)
+    assert decode_enchantment_allow_pair_req(buf) == .Some((lo, hi, true))
+    assert decode_enchantment_allow_pair_req(short) is .None
+    let bad_allow: [u8; 20] = buf
+    bad_allow[16u64] = 2u8
+    assert decode_enchantment_allow_pair_req(bad_allow) is .None
+    let bad_pad: [u8; 20] = buf
+    bad_pad[19u64] = 1u8
+    assert decode_enchantment_allow_pair_req(bad_pad) is .None
+    let bad_eq: [u8; 20] = buf
+    wire.put_u64_le(mut bad_eq, 8u64, lo)
+    assert decode_enchantment_allow_pair_req(bad_eq) is .None
+}
+
+test "issue_1246_enchantment_allow_codecs_and_simhost_parity" {
+    enchant_allow_zero_alloc_checks()
+    let s = sim_new()
+    defer sim_close(move s)
+
+    let looting: u64 = std.hash.xxh64("minecraft:looting", 0u64)
+    let infinity: u64 = std.hash.xxh64("minecraft:infinity", 0u64)
+    let mending: u64 = std.hash.xxh64("minecraft:mending", 0u64)
+    let iron_axe: u64 = std.hash.xxh64("minecraft:iron_axe", 0u64)
+    let diamond_axe: u64 = std.hash.xxh64("minecraft:diamond_axe", 0u64)
+    let axes_tag: u64 = std.hash.xxh64("minecraft:axes", 0u64)
+    let anvil_h: u64 = std.hash.xxh64("minecraft:anvil", 0u64)
+    let chipped_anvil: u64 = std.hash.xxh64("minecraft:chipped_anvil", 0u64)
+    let mod_axe: u64 = std.hash.xxh64("example:mod_axe", 0u64)
+
+    sim_add_named_tag(s, TAG_KIND_ITEM, "minecraft:axes", [iron_axe, diamond_axe])
+    sim_add_named_tag(s, TAG_KIND_ITEM, "minecraft:anvil", [chipped_anvil])
+    sim_set_enchantment_check(s, iron_axe, 0u32, looting, EnchantCheck {
+        can_enchant: false, compatible: true, max_level: 3u8, current_level: 0u8,
+    })
+    sim_set_enchantment_check(s, mod_axe, 0u32, looting, EnchantCheck {
+        can_enchant: false, compatible: true, max_level: 3u8, current_level: 0u8,
+    })
+
+    // Invalid args rejected; SUPPORTED and PRIMARY stay independent; per-slot ownership merges.
+    provide { SimHost(s) } {
+        assert !WorldWrite.enchantment_allow_items(0u64, iron_axe, ENCHANT_ALLOW_SUPPORTED)
+        assert !WorldWrite.enchantment_allow_items(looting, 0u64, ENCHANT_ALLOW_SUPPORTED)
+        assert !WorldWrite.enchantment_allow_items(looting, iron_axe, 8u32)
+        assert !WorldWrite.enchantment_allow_pair(0u64, mending, true)
+        assert !WorldWrite.enchantment_allow_pair(infinity, 0u64, true)
+        assert !WorldWrite.enchantment_allow_pair(infinity, infinity, true)
+
+        assert WorldWrite.enchantment_allow_items(looting, iron_axe, ENCHANT_ALLOW_SUPPORTED)
+        assert WorldWrite.enchantment_allow_pair(infinity, mending, true)
+        let .Some(chk) = WorldRead.enchantment_check(iron_axe, 0u32, looting) else { assert false; return }
+        assert chk.can_enchant
+    }
+    assert sim_enchantment_item_allowed(s, looting, iron_axe, ENCHANT_ALLOW_SUPPORTED)
+    assert !sim_enchantment_item_allowed(s, looting, iron_axe, ENCHANT_ALLOW_PRIMARY)
+    assert sim_enchantment_pair_allowed(s, infinity, mending)
+    assert sim_enchantment_pair_allowed(s, mending, infinity)
+    assert !sim_enchantment_pair_allowed(s, infinity, infinity)
+
+    // Slot 1 adds PRIMARY via tag and also allows (mending, infinity).
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.enchantment_allow_items(looting, axes_tag, ENCHANT_ALLOW_PRIMARY | ENCHANT_ALLOW_TARGET_TAG)
+        assert WorldWrite.enchantment_allow_pair(mending, infinity, true)
+        // Item vs tag namespace isolation on identical hash ("minecraft:anvil").
+        assert WorldWrite.enchantment_allow_items(looting, anvil_h, ENCHANT_ALLOW_SUPPORTED)
+        assert WorldWrite.enchantment_allow_items(looting, anvil_h, ENCHANT_ALLOW_PRIMARY | ENCHANT_ALLOW_TARGET_TAG)
+        assert WorldWrite.enchantment_allow_items(looting, anvil_h, ENCHANT_ALLOW_NONE)
+    }
+    assert sim_enchantment_item_allowed(s, looting, iron_axe, ENCHANT_ALLOW_SUPPORTED)
+    assert sim_enchantment_item_allowed(s, looting, iron_axe, ENCHANT_ALLOW_PRIMARY)
+    assert sim_enchantment_item_allowed(s, looting, diamond_axe, ENCHANT_ALLOW_PRIMARY)
+    assert !sim_enchantment_item_allowed(s, looting, diamond_axe, ENCHANT_ALLOW_SUPPORTED)
+    assert !sim_enchantment_item_allowed(s, looting, anvil_h, ENCHANT_ALLOW_SUPPORTED)
+    assert sim_enchantment_item_allowed(s, looting, chipped_anvil, ENCHANT_ALLOW_PRIMARY)
+
+    // Clearing slot 0 leaves slot 1's tag rule and pair rule alive.
+    assert sim_enchant_allow_clear_slot(s, 0u32) == 2u32
+    assert !sim_enchantment_item_allowed(s, looting, iron_axe, ENCHANT_ALLOW_SUPPORTED)
+    assert sim_enchantment_item_allowed(s, looting, iron_axe, ENCHANT_ALLOW_PRIMARY)
+    assert sim_enchantment_pair_allowed(s, infinity, mending)
+
+    // Clearing tag rule with ENCHANT_ALLOW_TARGET_TAG alone and pair with allow=false.
+    provide { SimHost(s) } {
+        assert WorldWrite.enchantment_allow_items(looting, anvil_h, ENCHANT_ALLOW_TARGET_TAG)
+        assert WorldWrite.enchantment_allow_pair(infinity, mending, false)
+        // Explicit item_set_enchant_filter deny beats allow.
+        assert WorldWrite.enchantment_allow_items(looting, mod_axe, ENCHANT_ALLOW_SUPPORTED | ENCHANT_ALLOW_PRIMARY)
+        assert WorldWrite.item_set_enchant_filter(mod_axe, [looting], ENCH_DENY_SUPPORTED)
+        let .Some(mchk) = WorldRead.enchantment_check(mod_axe, 0u32, looting) else { assert false; return }
+        assert !mchk.can_enchant
+    }
+    assert !sim_enchantment_item_allowed(s, looting, chipped_anvil, ENCHANT_ALLOW_PRIMARY)
+    assert !sim_enchantment_pair_allowed(s, infinity, mending)
+    assert !sim_enchantment_item_allowed(s, looting, mod_axe, ENCHANT_ALLOW_SUPPORTED)
+    assert sim_enchantment_item_allowed(s, looting, mod_axe, ENCHANT_ALLOW_PRIMARY)
+
+    // Missing .WorldWrite capability in SimHost fails closed.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.enchantment_allow_items(looting, iron_axe, ENCHANT_ALLOW_SUPPORTED)
+        assert !WorldWrite.enchantment_allow_pair(infinity, mending, true)
+    }
+
+    // 4096 caps enforced (updating/removing at cap succeeds).
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_enchant_allow_clear_all_locked(mut st.builder_ops)
+        let k: u64 = 1u64
+        while k <= ENCHANT_ALLOW_MAX_ITEM_RULES {
+            assert sim_enchantment_allow_items_locked(mut st.builder_ops, 0u32, 1u64, k, ENCHANT_ALLOW_SUPPORTED)
+            assert sim_enchantment_allow_pair_locked(mut st.builder_ops, 0u32, 1u64, k + 1u64, true)
+            k += 1u64
+        }
+        assert !sim_enchantment_allow_items_locked(mut st.builder_ops, 0u32, 1u64, 99999u64, ENCHANT_ALLOW_SUPPORTED)
+        assert !sim_enchantment_allow_pair_locked(mut st.builder_ops, 0u32, 1u64, 99999u64, true)
+        assert sim_enchantment_allow_items_locked(mut st.builder_ops, 0u32, 1u64, 1u64, ENCHANT_ALLOW_PRIMARY)
+        assert sim_enchantment_allow_items_locked(mut st.builder_ops, 0u32, 1u64, 1u64, ENCHANT_ALLOW_NONE)
+        assert sim_enchantment_allow_items_locked(mut st.builder_ops, 0u32, 1u64, 99999u64, ENCHANT_ALLOW_SUPPORTED)
+        assert sim_enchantment_allow_pair_locked(mut st.builder_ops, 0u32, 1u64, 2u64, false)
+        assert sim_enchantment_allow_pair_locked(mut st.builder_ops, 0u32, 1u64, 99999u64, true)
+    })
+    assert sim_enchant_allow_counts(s) == (ENCHANT_ALLOW_MAX_ITEM_RULES, ENCHANT_ALLOW_MAX_PAIR_RULES)
+}

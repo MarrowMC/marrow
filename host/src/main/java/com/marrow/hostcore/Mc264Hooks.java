@@ -2550,7 +2550,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/item/ItemStack;)Z",
                 BLOCK_ENTITY_NBT, "filterAllowSupportedEnchant",
                 "(ZLnet/minecraft/world/item/enchantment/Enchantment;Lnet/minecraft/world/item/ItemStack;)Z",
-                Arg.THIS, Arg.aload(1))
+                Arg.THIS, Arg.aload(1)),
+            Hook.tailFilterReturn(
+                "areCompatible",
+                "(Lnet/minecraft/core/Holder;Lnet/minecraft/core/Holder;)Z",
+                BLOCK_ENTITY_NBT, "filterAreCompatible",
+                "(ZLnet/minecraft/core/Holder;Lnet/minecraft/core/Holder;)Z",
+                Arg.aload(0), Arg.aload(1))
         )),
         Map.entry(CLS_ABSTRACT_SKELETON, List.of(
             Hook.redirectInvoke(

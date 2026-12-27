@@ -172,6 +172,7 @@ public final class Mc264CollisionPolicy {
         Mc264DynamicShapes.reset();
         Mc264EntityCarrier.reset();
         Mc264ChunkTickets.reset();
+        Mc264EnchantRules.reset();
         resetRemoteClient();
     }
 
@@ -187,6 +188,7 @@ public final class Mc264CollisionPolicy {
         Mc264BlockLifecycle.resetRemoteClient();
         Mc264DynamicShapes.resetRemoteClient();
         Mc264EntityCarrier.resetRemoteClient();
+        Mc264BlockEntityNbt.resetRemoteClient();
     }
 
     static int handleHostCall(Mc264Adapter ad, int op, byte[] in, int inLen, byte[] out, int outCap) {
@@ -572,6 +574,7 @@ public final class Mc264CollisionPolicy {
         }
         Mc264VirtualRedstone.clearSlot(ad, slot);
         Mc264ChunkTickets.clearSlot(ad, slot);
+        Mc264EnchantRules.clearSlot(slot);
         if (changed && ad != null) {
             MinecraftServer srv = ad.server();
             if (srv != null) {
@@ -997,6 +1000,7 @@ public final class Mc264CollisionPolicy {
             sendOne(player, frame);
         }
         Mc264DynamicShapes.syncAllToPlayer(player);
+        Mc264EnchantRules.syncAllToPlayer(player);
         List<Mc264BlockLifecycle.FlagOverrideSnapshot> fos = Mc264BlockLifecycle.snapshotFlagOverrides();
         for (int i = 0; i < fos.size(); i++) {
             Mc264BlockLifecycle.FlagOverrideSnapshot f = fos.get(i);
@@ -1234,6 +1238,12 @@ public final class Mc264CollisionPolicy {
             }
             case HostCallCodec.MBS1_CARRIER_SET -> {
                 return Mc264EntityCarrier.applyRemotePayload(data);
+            }
+            case HostCallCodec.MBS1_ENCHANT_ITEMS_SET -> {
+                return Mc264EnchantRules.applyRemoteItemsFrame(ad, data);
+            }
+            case HostCallCodec.MBS1_ENCHANT_PAIRS_SET -> {
+                return Mc264EnchantRules.applyRemotePairsFrame(ad, data);
             }
             default -> {
                 return false;

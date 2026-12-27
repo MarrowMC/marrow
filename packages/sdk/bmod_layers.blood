@@ -11606,6 +11606,26 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         let rlen: u64 = 16u64 + denied_enchant_hashes.len() * 8u64
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ITEM_SET_ENCHANT_FILTER, req[0u64..rlen])
     }
+    fn enchantment_allow_items(ench_hash: u64, target_hash: u64, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !enchantment_allow_items_args_ok(ench_hash, target_hash, flags) {
+            return false
+        }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_enchantment_allow_items_req(mut req, ench_hash, target_hash, flags) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENCHANTMENT_ALLOW_ITEMS, req)
+    }
+    fn enchantment_allow_pair(ench_a: u64, ench_b: u64, allow: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !enchantment_allow_pair_args_ok(ench_a, ench_b) {
+            return false
+        }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_enchantment_allow_pair_req(mut req, ench_a, ench_b, allow) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENCHANTMENT_ALLOW_PAIR, req)
+    }
     fn entity_set_trait_scalar(entity: ai.EntityId, stat: u16, value: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !trait_scalar_args_ok(entity, stat, value) {
             return false

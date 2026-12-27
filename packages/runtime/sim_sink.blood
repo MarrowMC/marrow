@@ -1521,6 +1521,8 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == HC_BLOCK_LID_SET
         || op == HC_PLAYER_INVENTORY_TRANSFER
         || op == HC_PLAYER_GIVE
+        || op == HC_ENCHANTMENT_ALLOW_ITEMS
+        || op == HC_ENCHANTMENT_ALLOW_PAIR
         // 200..299: DebugScreenCodec (6 mutating)
         || op == SYNC_OP_DEBUG_OVERLAY_CONTROL
         || op == SYNC_OP_DEBUG_REGISTER_ENTRY

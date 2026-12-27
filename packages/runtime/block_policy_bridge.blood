@@ -28,6 +28,10 @@ pub const HC_ENTITY_BIND_HOME: u32 = 170u32
 pub const HC_SET_BLOCK_TYPE_COLLISION_POLICY: u32 = 171u32
 /// Host sync opcode: acquire, extend, or release a temporary non-persistent chunk loading ticket.
 pub const HC_CHUNK_TICKET: u32 = 173u32
+/// Host sync opcode: set or clear one mod slot's runtime enchantment item/tag allow rule.
+pub const HC_ENCHANTMENT_ALLOW_ITEMS: u32 = 194u32
+/// Host sync opcode: set or clear one mod slot's symmetric runtime enchantment-pair allow rule.
+pub const HC_ENCHANTMENT_ALLOW_PAIR: u32 = 195u32
 /// Host sync opcode: set or clear batched client-side per-position `0xRRGGBBAA` block tints.
 pub const SYNC_OP_SET_BLOCK_TINT_BATCH: u32 = 421u32
 
@@ -77,6 +81,7 @@ pub fn rt_block_policy_clear_slot(mut b: HostBridge, slot: u32) {
     }
     let _removed: u32 = marrow.sim_block_policy_clear_slot_locked(mut b.sim.block_policy, slot)
     let _car_removed: u32 = marrow.sim_carrier_clear_slot_locked(mut b.sim.automation, slot)
+    let _ench_removed: u32 = marrow.sim_enchant_allow_clear_slot_locked(mut b.sim.builder_ops, slot)
 }
 
 /// Flushes pending `HC_BLOCK_POLICY_CLEAR_SLOT` notifications (the host handler is thread-safe and
@@ -180,6 +185,75 @@ pub fn rtw_chunk_ticket(
     ok
 }
 
+/// Applies `WorldWrite.enchantment_allow_items` for `mod_slot` against `b`.
+pub fn rtw_enchantment_allow_items(
+    mut b: HostBridge,
+    mod_slot: u32,
+    ench_hash: u64,
+    target_hash: u64,
+    flags: u32,
+) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS || b.mod_cfg.remote_session {
+        return false
+    }
+    if !marrow.enchantment_allow_items_args_ok(ench_hash, target_hash, flags) {
+        return false
+    }
+    let has_mode: bool = (flags & marrow.ENCHANT_ALLOW_MODE_MASK) != 0u32
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) || b.sim_cmd_mode != SIM_CMD_LIVE { return false }
+        let ok: bool = marrow.sim_enchantment_allow_items_locked(mut b.sim.builder_ops, mod_slot, ench_hash, target_hash, flags)
+        if ok && has_mode { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 24] = [0u8; 24]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_enchantment_allow_items_req(mut raw[4u64..24u64], ench_hash, target_hash, flags) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, HC_ENCHANTMENT_ALLOW_ITEMS, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && has_mode { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
+/// Applies `WorldWrite.enchantment_allow_pair` for `mod_slot` against `b`.
+pub fn rtw_enchantment_allow_pair(
+    mut b: HostBridge,
+    mod_slot: u32,
+    ench_a: u64,
+    ench_b: u64,
+    allow: bool,
+) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS || b.mod_cfg.remote_session {
+        return false
+    }
+    if !marrow.enchantment_allow_pair_args_ok(ench_a, ench_b) {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) || b.sim_cmd_mode != SIM_CMD_LIVE { return false }
+        let ok: bool = marrow.sim_enchantment_allow_pair_locked(mut b.sim.builder_ops, mod_slot, ench_a, ench_b, allow)
+        if ok && allow { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 24] = [0u8; 24]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_enchantment_allow_pair_req(mut raw[4u64..24u64], ench_a, ench_b, allow) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, HC_ENCHANTMENT_ALLOW_PAIR, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && allow { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
 /// Returns `true` when `op` is a `WorldWrite` block-policy, blast-resistance, or slot-owned world opcode.
 @budget(max_heap_allocs: 0)
 pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
@@ -190,6 +264,8 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_ENTITY_BIND_HOME
         || op == marrow.OP_WW_SET_BLOCK_TYPE_COLLISION_POLICY
         || op == marrow.OP_WW_CHUNK_TICKET
+        || op == marrow.OP_WW_ENCHANTMENT_ALLOW_ITEMS
+        || op == marrow.OP_WW_ENCHANTMENT_ALLOW_PAIR
 }
 
 /// Returns `true` when `op` is `OP_GPU_SET_BLOCK_TINT_BATCH` or `OP_GPU_SET_BLOCK_TINT_LAYER_BATCH`.
@@ -679,6 +755,38 @@ pub fn rt_dispatch_ww_block_policy_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_chunk_ticket(mut b_sl[0u64], mod_slot, dec.0, dec.1, dec.2, dec.3, dec.4)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_ENCHANTMENT_ALLOW_ITEMS {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.ENCHANT_ALLOW_ITEMS_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 20] = [0u8; 20]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some(dec) = marrow.decode_enchantment_allow_items_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_enchantment_allow_items(mut b_sl[0u64], mod_slot, dec.0, dec.1, dec.2)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_ENCHANTMENT_ALLOW_PAIR {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.ENCHANT_ALLOW_PAIR_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 20] = [0u8; 20]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some(dec) = marrow.decode_enchantment_allow_pair_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_enchantment_allow_pair(mut b_sl[0u64], mod_slot, dec.0, dec.1, dec.2)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     // OP_WW_SET_BLOCK_BLAST_RESISTANCE

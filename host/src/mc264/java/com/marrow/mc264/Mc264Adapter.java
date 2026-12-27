@@ -14934,6 +14934,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.drainRedstoneActions();
             }
             Mc264EntityCarrier.onServerTick(ad, srv);
+            Mc264EnchantRules.onServerTickAfter(ad, srv);
             ad.publishedContainers.onServerTickAfter();
             ad.bulkNet.onServerTickAfter(srv);
             ad.lossyNet.onServerTickAfter(srv);

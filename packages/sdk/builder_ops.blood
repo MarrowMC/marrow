@@ -76,6 +76,27 @@ pub const ENCH_DENY_FLAGS_MASK: u32 = ENCH_DENY_PRIMARY | ENCH_DENY_SUPPORTED
 /// Maximum denied enchantment hashes per `WorldWrite.item_set_enchant_filter` call.
 pub const ENCH_FILTER_MAX_HASHES: u64 = 64u64
 
+/// `WorldWrite.enchantment_allow_items` flag: remove this mod slot's item rule (combine with `ENCHANT_ALLOW_TARGET_TAG` to remove a tag rule).
+pub const ENCHANT_ALLOW_NONE: u32 = 0u32
+/// `WorldWrite.enchantment_allow_items` flag: allow in `Enchantment.isSupportedItem` and `canEnchant` (anvil and `/enchant`).
+pub const ENCHANT_ALLOW_SUPPORTED: u32 = 1u32 << 0u32
+/// `WorldWrite.enchantment_allow_items` flag: allow in `Enchantment.isPrimaryItem` (enchanting table). Independent of `ENCHANT_ALLOW_SUPPORTED`.
+pub const ENCHANT_ALLOW_PRIMARY: u32 = 1u32 << 1u32
+/// `WorldWrite.enchantment_allow_items` flag: treat `target_hash` as an item tag `xxh64("ns:path", 0)` (no leading `#`) instead of an item ID hash.
+pub const ENCHANT_ALLOW_TARGET_TAG: u32 = 1u32 << 2u32
+/// Bitmask of `WorldWrite.enchantment_allow_items` mode bits (`ENCHANT_ALLOW_SUPPORTED | ENCHANT_ALLOW_PRIMARY`).
+pub const ENCHANT_ALLOW_MODE_MASK: u32 = ENCHANT_ALLOW_SUPPORTED | ENCHANT_ALLOW_PRIMARY
+/// Bitmask of all valid `ENCHANT_ALLOW_*` flags.
+pub const ENCHANT_ALLOW_FLAGS_MASK: u32 = ENCHANT_ALLOW_MODE_MASK | ENCHANT_ALLOW_TARGET_TAG
+/// Maximum total active per-slot item/tag allow rules across all mods.
+pub const ENCHANT_ALLOW_MAX_ITEM_RULES: u64 = 4096u64
+/// Maximum total active per-slot enchantment-pair allow rules across all mods.
+pub const ENCHANT_ALLOW_MAX_PAIR_RULES: u64 = 4096u64
+/// Exact vtable request byte length for `OP_WW_ENCHANTMENT_ALLOW_ITEMS` (`ench_hash:u64, target_hash:u64, flags:u32`).
+pub const ENCHANT_ALLOW_ITEMS_REQ_WIRE_BYTES: u64 = 20u64
+/// Exact vtable request byte length for `OP_WW_ENCHANTMENT_ALLOW_PAIR` (`ench_a:u64, ench_b:u64, allow:u8, pad[3]=0`).
+pub const ENCHANT_ALLOW_PAIR_REQ_WIRE_BYTES: u64 = 20u64
+
 /// Returns `true` when `mask` returned by `WorldRead.block_can_survive` has `BLOCK_CHECK_CAN_SURVIVE` set.
 @budget(max_heap_allocs: 0)
 pub fn block_check_can_survive(mask: u32) -> bool {
@@ -118,6 +139,78 @@ pub fn item_enchant_filter_args_ok(item_hash: u64, denied: [u64], flags: u32) ->
         i += 1u64
     }
     true
+}
+
+/// Returns `true` when arguments to `WorldWrite.enchantment_allow_items` are valid.
+@budget(max_heap_allocs: 0)
+pub fn enchantment_allow_items_args_ok(ench_hash: u64, target_hash: u64, flags: u32) -> bool {
+    ench_hash != 0u64 && target_hash != 0u64 && (flags & (~ENCHANT_ALLOW_FLAGS_MASK)) == 0u32
+}
+
+/// Returns `true` when arguments to `WorldWrite.enchantment_allow_pair` are valid (non-zero and distinct).
+@budget(max_heap_allocs: 0)
+pub fn enchantment_allow_pair_args_ok(ench_a: u64, ench_b: u64) -> bool {
+    ench_a != 0u64 && ench_b != 0u64 && ench_a != ench_b
+}
+
+/// Canonicalizes an enchantment-hash pair as unsigned `(min, max)`.
+@budget(max_heap_allocs: 0)
+pub fn enchantment_pair_canonical(ench_a: u64, ench_b: u64) -> (u64, u64) {
+    if ench_a <= ench_b { (ench_a, ench_b) } else { (ench_b, ench_a) }
+}
+
+/// Encodes a 20-byte `OP_WW_ENCHANTMENT_ALLOW_ITEMS` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_enchantment_allow_items_req(mut out: [u8], ench_hash: u64, target_hash: u64, flags: u32) -> bool {
+    if out.len() < ENCHANT_ALLOW_ITEMS_REQ_WIRE_BYTES || !enchantment_allow_items_args_ok(ench_hash, target_hash, flags) {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, ench_hash)
+    wire.put_u64_le(mut out, 8u64, target_hash)
+    wire.put_u32_le(mut out, 16u64, flags)
+    true
+}
+
+/// Decodes and validates an exact 20-byte `OP_WW_ENCHANTMENT_ALLOW_ITEMS` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_enchantment_allow_items_req(buf: [u8]) -> Option<(u64, u64, u32)> {
+    if buf.len() != ENCHANT_ALLOW_ITEMS_REQ_WIRE_BYTES { return .None }
+    let ench_hash: u64 = wire.get_u64_le(buf, 0u64)
+    let target_hash: u64 = wire.get_u64_le(buf, 8u64)
+    let flags: u32 = wire.get_u32_le(buf, 16u64)
+    if !enchantment_allow_items_args_ok(ench_hash, target_hash, flags) { return .None }
+    .Some((ench_hash, target_hash, flags))
+}
+
+/// Encodes a 20-byte `OP_WW_ENCHANTMENT_ALLOW_PAIR` request into `out` (with zeroed 3-byte pad).
+@budget(max_heap_allocs: 0)
+pub fn encode_enchantment_allow_pair_req(mut out: [u8], ench_a: u64, ench_b: u64, allow: bool) -> bool {
+    if out.len() < ENCHANT_ALLOW_PAIR_REQ_WIRE_BYTES || !enchantment_allow_pair_args_ok(ench_a, ench_b) {
+        return false
+    }
+    let (lo, hi): (u64, u64) = enchantment_pair_canonical(ench_a, ench_b)
+    wire.put_u64_le(mut out, 0u64, lo)
+    wire.put_u64_le(mut out, 8u64, hi)
+    out[16u64] = if allow { 1u8 } else { 0u8 }
+    out[17u64] = 0u8
+    out[18u64] = 0u8
+    out[19u64] = 0u8
+    true
+}
+
+/// Decodes and validates an exact 20-byte `OP_WW_ENCHANTMENT_ALLOW_PAIR` request, rejecting `allow > 1` and non-zero pad bytes.
+@budget(max_heap_allocs: 0)
+pub fn decode_enchantment_allow_pair_req(buf: [u8]) -> Option<(u64, u64, bool)> {
+    if buf.len() != ENCHANT_ALLOW_PAIR_REQ_WIRE_BYTES { return .None }
+    let ench_a: u64 = wire.get_u64_le(buf, 0u64)
+    let ench_b: u64 = wire.get_u64_le(buf, 8u64)
+    let allow_b: u8 = buf[16u64]
+    if allow_b > 1u8 || buf[17u64] != 0u8 || buf[18u64] != 0u8 || buf[19u64] != 0u8 {
+        return .None
+    }
+    if !enchantment_allow_pair_args_ok(ench_a, ench_b) { return .None }
+    let (lo, hi): (u64, u64) = enchantment_pair_canonical(ench_a, ench_b)
+    .Some((lo, hi, allow_b == 1u8))
 }
 
 /// One simulated `BlockEntity` NBT entry stored in `SimBuilderOpsState`.
@@ -176,6 +269,32 @@ pub struct SimEnchantFilter {
     pub denied: Vec<u64>
 }
 
+/// One simulated per-mod-slot `WorldWrite.enchantment_allow_items` rule.
+@derive(Copy, Eq)
+pub struct SimEnchantAllowItem {
+    /// Owning mod slot index (`0..1024`).
+    pub owner_slot: u32
+    /// Enchantment ID hash (`xxh64("ns:path", 0)`).
+    pub ench_hash: u64
+    /// Target item or item-tag hash (`xxh64("ns:path", 0)`, no leading `#`).
+    pub target_hash: u64
+    /// `true` when `target_hash` names an item tag instead of an item ID.
+    pub is_tag: bool
+    /// Active `ENCHANT_ALLOW_MODE_MASK` bits (`SUPPORTED` and/or `PRIMARY`).
+    pub mode: u32
+}
+
+/// One simulated per-mod-slot `WorldWrite.enchantment_allow_pair` rule (unsigned `lo < hi`).
+@derive(Copy, Eq)
+pub struct SimEnchantAllowPair {
+    /// Owning mod slot index (`0..1024`).
+    pub owner_slot: u32
+    /// Canonical unsigned-smaller enchantment ID hash.
+    pub lo: u64
+    /// Canonical unsigned-larger enchantment ID hash.
+    pub hi: u64
+}
+
 /// Deterministic in-memory state backing Pillar L PR 2 `SimHost` operations.
 pub struct SimBuilderOpsState {
     /// Simulated `BlockEntity` NBT blobs.
@@ -190,6 +309,10 @@ pub struct SimBuilderOpsState {
     pub loot_tables: Vec<SimRollLootEntry>
     /// Simulated per-item enchantment exclusion filters keyed by `item_hash`.
     pub enchant_filters: Map<u64, SimEnchantFilter>
+    /// Simulated per-slot runtime enchantment item/tag allow rules.
+    pub enchant_allow_items: Vec<SimEnchantAllowItem>
+    /// Simulated per-slot runtime enchantment pair compatibility rules.
+    pub enchant_allow_pairs: Vec<SimEnchantAllowPair>
     /// When `true`, `SimHost` allows `Ui.get_clipboard` even without an open screen (default `true` for unit tests; set `false` to test denial).
     pub allow_clipboard_read: bool
 }
@@ -203,6 +326,8 @@ pub fn sim_builder_ops_state_new() -> SimBuilderOpsState {
         shape_updates: Map.new<u32, u32>(),
         loot_tables: Vec.new<SimRollLootEntry>(),
         enchant_filters: Map.new<u64, SimEnchantFilter>(),
+        enchant_allow_items: Vec.new<SimEnchantAllowItem>(),
+        enchant_allow_pairs: Vec.new<SimEnchantAllowPair>(),
         allow_clipboard_read: true,
     }
 }
@@ -378,4 +503,206 @@ pub fn sim_item_set_enchant_filter_locked(mut st: SimBuilderOpsState, item_hash:
     while i < denied.len() { cp.push(denied[i]); i += 1u64 }
     st.enchant_filters.insert(item_hash, SimEnchantFilter { flags, denied: move cp })
     true
+}
+
+priv fn empty_sim_enchant_allow_item() -> SimEnchantAllowItem {
+    SimEnchantAllowItem { owner_slot: 0u32, ench_hash: 0u64, target_hash: 0u64, is_tag: false, mode: 0u32 }
+}
+
+priv fn empty_sim_enchant_allow_pair() -> SimEnchantAllowPair {
+    SimEnchantAllowPair { owner_slot: 0u32, lo: 0u64, hi: 0u64 }
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.enchantment_allow_items` scoped to `slot`.
+pub fn sim_enchantment_allow_items_locked(
+    mut st: SimBuilderOpsState,
+    slot: u32,
+    ench_hash: u64,
+    target_hash: u64,
+    flags: u32,
+) -> bool {
+    if slot >= 1024u32 || !enchantment_allow_items_args_ok(ench_hash, target_hash, flags) {
+        return false
+    }
+    let is_tag: bool = (flags & ENCHANT_ALLOW_TARGET_TAG) != 0u32
+    let mode: u32 = flags & ENCHANT_ALLOW_MODE_MASK
+    let i: u64 = 0u64
+    while i < st.enchant_allow_items.len() {
+        let r: SimEnchantAllowItem = st.enchant_allow_items[i]
+        if r.owner_slot == slot && r.ench_hash == ench_hash && r.target_hash == target_hash && r.is_tag == is_tag {
+            if mode == 0u32 {
+                let _rm: SimEnchantAllowItem = st.enchant_allow_items.swap_remove(i) ?? empty_sim_enchant_allow_item()
+            } else {
+                st.enchant_allow_items[i].mode = mode
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if mode == 0u32 {
+        return true
+    }
+    if st.enchant_allow_items.len() >= ENCHANT_ALLOW_MAX_ITEM_RULES {
+        return false
+    }
+    st.enchant_allow_items.push(SimEnchantAllowItem {
+        owner_slot: slot,
+        ench_hash,
+        target_hash,
+        is_tag,
+        mode,
+    })
+    true
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.enchantment_allow_pair` scoped to `slot`.
+pub fn sim_enchantment_allow_pair_locked(
+    mut st: SimBuilderOpsState,
+    slot: u32,
+    ench_a: u64,
+    ench_b: u64,
+    allow: bool,
+) -> bool {
+    if slot >= 1024u32 || !enchantment_allow_pair_args_ok(ench_a, ench_b) {
+        return false
+    }
+    let (lo, hi): (u64, u64) = enchantment_pair_canonical(ench_a, ench_b)
+    let i: u64 = 0u64
+    while i < st.enchant_allow_pairs.len() {
+        let r: SimEnchantAllowPair = st.enchant_allow_pairs[i]
+        if r.owner_slot == slot && r.lo == lo && r.hi == hi {
+            if !allow {
+                let _rm: SimEnchantAllowPair = st.enchant_allow_pairs.swap_remove(i) ?? empty_sim_enchant_allow_pair()
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if !allow {
+        return true
+    }
+    if st.enchant_allow_pairs.len() >= ENCHANT_ALLOW_MAX_PAIR_RULES {
+        return false
+    }
+    st.enchant_allow_pairs.push(SimEnchantAllowPair { owner_slot: slot, lo, hi })
+    true
+}
+
+/// Removes all simulated enchantment allow rules owned by `slot`, returning the count removed.
+pub fn sim_enchant_allow_clear_slot_locked(mut st: SimBuilderOpsState, slot: u32) -> u32 {
+    let removed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.enchant_allow_items.len() {
+        if st.enchant_allow_items[i].owner_slot == slot {
+            let _rm: SimEnchantAllowItem = st.enchant_allow_items.swap_remove(i) ?? empty_sim_enchant_allow_item()
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    let j: u64 = 0u64
+    while j < st.enchant_allow_pairs.len() {
+        if st.enchant_allow_pairs[j].owner_slot == slot {
+            let _rm: SimEnchantAllowPair = st.enchant_allow_pairs.swap_remove(j) ?? empty_sim_enchant_allow_pair()
+            removed += 1u32
+        } else {
+            j += 1u64
+        }
+    }
+    removed
+}
+
+/// Clears all simulated enchantment allow rules across every mod slot.
+pub fn sim_enchant_allow_clear_all_locked(mut st: SimBuilderOpsState) {
+    st.enchant_allow_items.clear()
+    st.enchant_allow_pairs.clear()
+}
+
+/// Returns `true` when `st.builder_ops.enchant_filters` explicitly denies `(item_hash, ench_hash)` for `deny_bit`.
+pub fn sim_enchant_filter_denies_locked(st: SimBuilderOpsState, item_hash: u64, ench_hash: u64, deny_bit: u32) -> bool {
+    if item_hash == 0u64 || ench_hash == 0u64 || deny_bit == 0u32 { return false }
+    if st.enchant_filters.get_view(item_hash) is .Some(f) {
+        return (f.flags & deny_bit) != 0u32 && f.denied.contains(ench_hash)
+    }
+    false
+}
+
+/// Locked `SimHost` check for whether an active `enchantment_allow_items` rule grants `mode_bit`
+/// (`ENCHANT_ALLOW_SUPPORTED` or `ENCHANT_ALLOW_PRIMARY`) for `(ench_hash, item_hash)`, with
+/// explicit `item_set_enchant_filter` denies taking precedence.
+pub fn sim_enchantment_item_allowed_locked(st: SimState, ench_hash: u64, item_hash: u64, mode_bit: u32) -> bool {
+    if ench_hash == 0u64 || item_hash == 0u64 { return false }
+    let bit: u32 = mode_bit & ENCHANT_ALLOW_MODE_MASK
+    if bit == 0u32 { return false }
+    if (bit & ENCHANT_ALLOW_PRIMARY) != 0u32 && sim_enchant_filter_denies_locked(st.builder_ops, item_hash, ench_hash, ENCH_DENY_PRIMARY) {
+        return false
+    }
+    if (bit & ENCHANT_ALLOW_SUPPORTED) != 0u32 && sim_enchant_filter_denies_locked(st.builder_ops, item_hash, ench_hash, ENCH_DENY_SUPPORTED) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.builder_ops.enchant_allow_items.len() {
+        let r: SimEnchantAllowItem = st.builder_ops.enchant_allow_items[i]
+        if r.ench_hash == ench_hash && (r.mode & bit) != 0u32 {
+            if !r.is_tag {
+                if r.target_hash == item_hash { return true }
+            } else if sim_coll_tag_contains_locked(st, TAG_KIND_ITEM, r.target_hash, item_hash) {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Locked `SimHost` check for whether an active `enchantment_allow_pair` rule allows `(ench_a, ench_b)`.
+@budget(max_heap_allocs: 0)
+pub fn sim_enchantment_pair_allowed_locked(st: SimBuilderOpsState, ench_a: u64, ench_b: u64) -> bool {
+    if !enchantment_allow_pair_args_ok(ench_a, ench_b) { return false }
+    let (lo, hi): (u64, u64) = enchantment_pair_canonical(ench_a, ench_b)
+    let i: u64 = 0u64
+    while i < st.enchant_allow_pairs.len() {
+        let r: SimEnchantAllowPair = st.enchant_allow_pairs[i]
+        if r.lo == lo && r.hi == hi { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Evaluates whether `SimHost` currently allows `ench_hash` on `item_hash` for `mode_bit`
+/// (`ENCHANT_ALLOW_SUPPORTED` or `ENCHANT_ALLOW_PRIMARY`), respecting `item_set_enchant_filter` denies.
+pub fn sim_enchantment_item_allowed(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ench_hash: u64,
+    item_hash: u64,
+    mode_bit: u32,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_enchantment_item_allowed_locked(st, ench_hash, item_hash, mode_bit)
+    })
+}
+
+/// Evaluates whether `SimHost` currently allows combining `ench_a` and `ench_b`.
+pub fn sim_enchantment_pair_allowed(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ench_a: u64,
+    ench_b: u64,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_enchantment_pair_allowed_locked(st.builder_ops, ench_a, ench_b)
+    })
+}
+
+/// Removes all simulated enchantment allow rules owned by `slot`, returning the count removed.
+pub fn sim_enchant_allow_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        sim_enchant_allow_clear_slot_locked(mut st.builder_ops, slot)
+    })
+}
+
+/// Returns `(item_rule_count, pair_rule_count)` currently stored in `SimHost`.
+pub fn sim_enchant_allow_counts(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (u64, u64) {
+    std.sync.Shared.with_mutex<SimState, (u64, u64)>(s, |mut st: SimState| -> (u64, u64) {
+        (st.builder_ops.enchant_allow_items.len(), st.builder_ops.enchant_allow_pairs.len())
+    })
 }

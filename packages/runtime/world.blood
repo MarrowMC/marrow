@@ -8716,6 +8716,34 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_item_set_enchant_filter(mut b_sl[0u64], item_hash, denied_enchant_hashes, flags)
     }
+    fn enchantment_allow_items(ench_hash: u64, target_hash: u64, flags: u32) -> bool {
+        if h == 0u64 || !marrow.enchantment_allow_items_args_ok(ench_hash, target_hash, flags) {
+            return false
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS {
+            b_sl[0u64].active_mod_slot
+        } else {
+            rt_resolve_active_mod_slot(b_sl[0u64]) ?? NO_ACTIVE_MOD_SLOT
+        }
+        rtw_enchantment_allow_items(mut b_sl[0u64], slot, ench_hash, target_hash, flags)
+    }
+    fn enchantment_allow_pair(ench_a: u64, ench_b: u64, allow: bool) -> bool {
+        if h == 0u64 || !marrow.enchantment_allow_pair_args_ok(ench_a, ench_b) {
+            return false
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS {
+            b_sl[0u64].active_mod_slot
+        } else {
+            rt_resolve_active_mod_slot(b_sl[0u64]) ?? NO_ACTIVE_MOD_SLOT
+        }
+        rtw_enchantment_allow_pair(mut b_sl[0u64], slot, ench_a, ench_b, allow)
+    }
     fn entity_set_trait_scalar(entity: ai.EntityId, stat: u16, value: f32) -> bool {
         if !marrow.trait_scalar_args_ok(entity, stat, value) { return false }
         let ctx: HostSyncCtx = rt_host_sync_ctx_take(h)

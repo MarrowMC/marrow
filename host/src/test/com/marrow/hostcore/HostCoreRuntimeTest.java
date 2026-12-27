@@ -17408,7 +17408,32 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-801.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xBF0BDD19353BD848L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1258: prior 801-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 178, "i1258: at least 178 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-802.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x7AEF8A02594FF659L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1246: prior 802-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 179, "i1246: at least 179 compatible ABI v4 hashes");
+        checkEq(194, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, "i1246: HC_ENCHANTMENT_ALLOW_ITEMS == 194");
+        checkEq(195, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, "i1246: HC_ENCHANTMENT_ALLOW_PAIR == 195");
+        checkEq(24, HostCallCodec.ENCHANT_ALLOW_ITEMS_HC_REQ_BYTES, "i1246: items hc req == 24");
+        checkEq(24, HostCallCodec.ENCHANT_ALLOW_PAIR_HC_REQ_BYTES, "i1246: pair hc req == 24");
+        checkEq(0, HostCallCodec.ENCHANT_ALLOW_NONE, "i1246: NONE == 0");
+        checkEq(1, HostCallCodec.ENCHANT_ALLOW_SUPPORTED, "i1246: SUPPORTED == 1");
+        checkEq(2, HostCallCodec.ENCHANT_ALLOW_PRIMARY, "i1246: PRIMARY == 2");
+        checkEq(4, HostCallCodec.ENCHANT_ALLOW_TARGET_TAG, "i1246: TARGET_TAG == 4");
+        checkEq(7, HostCallCodec.ENCHANT_ALLOW_FLAGS_MASK, "i1246: FLAGS_MASK == 7");
+        checkEq(4096, HostCallCodec.ENCHANT_ALLOW_MAX_ITEM_RULES, "i1246: max item rules == 4096");
+        checkEq(4096, HostCallCodec.ENCHANT_ALLOW_MAX_PAIR_RULES, "i1246: max pair rules == 4096");
+        checkEq(10, HostCallCodec.MBS1_ENCHANT_ITEMS_SET, "i1246: MBS1_ENCHANT_ITEMS_SET == 10");
+        checkEq(11, HostCallCodec.MBS1_ENCHANT_PAIRS_SET, "i1246: MBS1_ENCHANT_PAIRS_SET == 11");
+        check(HostCallCodec.isValidEnchantAllowItemsArgs(1L, 2L, 0), "i1246: valid clear item");
+        check(HostCallCodec.isValidEnchantAllowItemsArgs(1L, 2L, 7), "i1246: valid all flags");
+        check(!HostCallCodec.isValidEnchantAllowItemsArgs(0L, 2L, 1), "i1246: reject zero ench");
+        check(!HostCallCodec.isValidEnchantAllowItemsArgs(1L, 0L, 1), "i1246: reject zero target");
+        check(!HostCallCodec.isValidEnchantAllowItemsArgs(1L, 2L, 8), "i1246: reject unknown flag");
+        check(HostCallCodec.isValidEnchantAllowPairArgs(1L, 2L), "i1246: valid pair");
+        check(!HostCallCodec.isValidEnchantAllowPairArgs(0L, 2L), "i1246: reject zero a");
+        check(!HostCallCodec.isValidEnchantAllowPairArgs(1L, 0L), "i1246: reject zero b");
+        check(!HostCallCodec.isValidEnchantAllowPairArgs(5L, 5L), "i1246: reject self pair");
         checkEq(48, PlayerOpsCodec.SYNC_OP_PLAYER_SAVE, "i1258: SYNC_OP_PLAYER_SAVE == 48");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_SAVE), "i1258: 48 in playerOps range");
         checkEq(4, PlayerOpsCodec.PLAYER_SAVE_REQ_BYTES, "i1258: req == 4");

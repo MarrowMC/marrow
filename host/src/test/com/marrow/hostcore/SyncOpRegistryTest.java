@@ -348,6 +348,8 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ENTITY_HAS_PENDING_LOOT), "entity_has_pending_loot routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER), "player_inventory_transfer routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_GIVE), "player_give routed to hostCall");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS), "enchantment_allow_items routed to hostCall");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR), "enchantment_allow_pair routed to hostCall");
         check(!HostCallCodec.isHostCallOp(300), "op 300 not swallowed by hostCall range");
 
         // 3. Sibling internal opcode namespaces stay collision-free.
@@ -445,6 +447,8 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("HC_BLOCK_LID_SET"), "block_lid_set must be mutating");
         check(mutatingOps.contains("HC_PLAYER_INVENTORY_TRANSFER"), "player_inventory_transfer must be mutating");
         check(mutatingOps.contains("HC_PLAYER_GIVE"), "player_give must be mutating");
+        check(mutatingOps.contains("HC_ENCHANTMENT_ALLOW_ITEMS"), "enchantment_allow_items must be mutating");
+        check(mutatingOps.contains("HC_ENCHANTMENT_ALLOW_PAIR"), "enchantment_allow_pair must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RESERVE"), "exec_cmd_reserve must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RELEASE"), "exec_cmd_release must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_TAKE"), "exec_cmd_take must be mutating");

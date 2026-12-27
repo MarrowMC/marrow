@@ -7638,7 +7638,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn enchantment_check(item_hash: u64, meta_id: u32, ench_hash: u64) -> Option<EnchantCheck> {
         std.sync.Shared.with_mutex<SimState, Option<EnchantCheck>>(s, |mut st: SimState| -> Option<EnchantCheck> {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }
-            sim_enchantment_check_locked(st.crop_query, item_hash, meta_id, ench_hash)
+            let .Some(chk) = sim_enchantment_check_locked(st.crop_query, item_hash, meta_id, ench_hash) else {
+                return .None
+            }
+            let out: EnchantCheck = chk
+            if sim_enchant_filter_denies_locked(st.builder_ops, item_hash, ench_hash, ENCH_DENY_SUPPORTED) {
+                out.can_enchant = false
+            } else if !out.can_enchant && sim_enchantment_item_allowed_locked(st, ench_hash, item_hash, ENCHANT_ALLOW_SUPPORTED) {
+                out.can_enchant = true
+            }
+            .Some(out)
         })
     }
     fn item_craft_props(item_hash: u64, meta_id: u32, mut repair_out: [u64]) -> Option<ItemCraftProps> {
@@ -10993,6 +11002,30 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn item_set_enchant_filter(item_hash: u64, denied_enchant_hashes: [u64], flags: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             sim_item_set_enchant_filter_locked(mut st.builder_ops, item_hash, denied_enchant_hashes, flags)
+        })
+    }
+    fn enchantment_allow_items(ench_hash: u64, target_hash: u64, flags: u32) -> bool {
+        if !enchantment_allow_items_args_ok(ench_hash, target_hash, flags) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return false
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_enchantment_allow_items_locked(mut st.builder_ops, slot, ench_hash, target_hash, flags)
+        })
+    }
+    fn enchantment_allow_pair(ench_a: u64, ench_b: u64, allow: bool) -> bool {
+        if !enchantment_allow_pair_args_ok(ench_a, ench_b) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return false
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_enchantment_allow_pair_locked(mut st.builder_ops, slot, ench_a, ench_b, allow)
         })
     }
     fn entity_set_trait_scalar(entity: ai.EntityId, stat: u16, value: f32) -> bool {

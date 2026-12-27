@@ -23,6 +23,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -100,7 +101,11 @@ public final class Mc264BlockEntityNbt {
         return ee != null && (!requirePrimary || ee.primary()) && ee.contains(enchHash);
     }
     private static volatile int enchantFilterCount;
-    private static volatile EnchantIndex cachedEnchantIndex;
+    private static volatile EnchantIndex cachedServerEnchantIndex;
+    private static volatile EnchantIndex cachedClientEnchantIndex;
+    private static final ConcurrentHashMap<ResourceKey<Enchantment>, Long> ENCHANT_KEY_HASH_CACHE =
+        new ConcurrentHashMap<>();
+    private static final int MAX_ENCHANT_KEY_HASH_CACHE = 16_384;
 
     // Server-thread-only chunked BE NBT read snapshot and write accumulator.
     private static long readSnapGen;
@@ -158,10 +163,25 @@ public final class Mc264BlockEntityNbt {
     public static void reset() {
         ENCHANT_FILTERS.clear();
         enchantFilterCount = 0;
-        cachedEnchantIndex = null;
+        cachedServerEnchantIndex = null;
+        cachedClientEnchantIndex = null;
+        ENCHANT_KEY_HASH_CACHE.clear();
+        Mc264EnchantRules.reset();
         readSnapBytes = null;
         readSnapGen++;
         clearWriteBuf();
+    }
+
+    /** Clears cached client-side enchantment registry lookups on disconnect or world leave. */
+    static void resetRemoteClient() {
+        cachedClientEnchantIndex = null;
+        ENCHANT_KEY_HASH_CACHE.clear();
+        Mc264EnchantRules.resetRemoteClient();
+    }
+
+    /** Package-private test helper to seed the enchantment identity index without a live adapter. */
+    static void setEnchantIndexForTest(Registry<Enchantment> reg, IdentityHashMap<Enchantment, Long> byInstance) {
+        cachedServerEnchantIndex = byInstance != null ? new EnchantIndex(reg, byInstance) : null;
     }
 
     private static void clearWriteBuf() {
@@ -203,6 +223,8 @@ public final class Mc264BlockEntityNbt {
             case HostCallCodec.HC_BLOCK_UPDATE_SHAPE -> hcBlockUpdateShape(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_ROLL_BLOCK_LOOT -> hcRollBlockLoot(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_ITEM_SET_ENCHANT_FILTER -> hcItemSetEnchantFilter(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS -> Mc264EnchantRules.hcEnchantmentAllowItems(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR -> Mc264EnchantRules.hcEnchantmentAllowPair(ad, in, inLen, out, outCap);
             default -> Mc264CollisionPolicy.handleHostCall(ad, op, in, inLen, out, outCap);
         };
     }
@@ -647,16 +669,67 @@ public final class Mc264BlockEntityNbt {
         return shouldDenyEnchant(ench, stack, HostCallCodec.ENCH_DENY_SUPPORTED);
     }
 
-    /** {@code TAIL_FILTER_RETURN} on {@code Enchantment.isPrimaryItem(ItemStack)} for {@code MIT2} extra enchants. */
+    /**
+     * {@code TAIL_FILTER_RETURN} on {@code Enchantment.isPrimaryItem(ItemStack)} for {@code MIT2}
+     * extra enchants and runtime {@code WorldWrite.enchantment_allow_items} rules.
+     * Explicit {@code item_set_enchant_filter} denies always win.
+     */
     public static boolean filterAllowPrimaryEnchant(boolean orig, Enchantment ench, ItemStack stack) {
-        if (orig || extraEnchantCount == 0) return orig;
-        return isExtraEnchantAllowed(ench, stack, true) && !shouldDenyEnchant(ench, stack, HostCallCodec.ENCH_DENY_PRIMARY);
+        boolean hasRuntime = Mc264EnchantRules.hasAnyItemRules();
+        if (!hasRuntime && extraEnchantCount == 0) return orig;
+        if (ench == null || stack == null || stack.isEmpty()) return orig;
+        if (orig) {
+            // Vanilla isPrimaryItem calls the hooked isSupportedItem and treats an empty
+            // definition.primaryItems as equal to supportedItems (for example minecraft:looting).
+            // Do not leak a runtime SUPPORTED-only rule into isPrimaryItem when vanilla did not
+            // already support the stack.
+            if (!hasRuntime || stack.is(ench.getSupportedItems())) {
+                return true;
+            }
+            if (shouldDenyEnchant(ench, stack, HostCallCodec.ENCH_DENY_PRIMARY)) {
+                return false;
+            }
+            if (extraEnchantCount != 0 && isExtraEnchantAllowed(ench, stack, true)) {
+                return true;
+            }
+            if (Mc264EnchantRules.isItemAllowed(ench, stack, HostCallCodec.ENCHANT_ALLOW_PRIMARY)) {
+                return true;
+            }
+            return extraEnchantCount != 0 && isExtraEnchantAllowed(ench, stack, false)
+                && !Mc264EnchantRules.isItemAllowed(ench, stack, HostCallCodec.ENCHANT_ALLOW_SUPPORTED);
+        }
+        if (shouldDenyEnchant(ench, stack, HostCallCodec.ENCH_DENY_PRIMARY)) return false;
+        return (extraEnchantCount != 0 && isExtraEnchantAllowed(ench, stack, true))
+            || (hasRuntime && Mc264EnchantRules.isItemAllowed(ench, stack, HostCallCodec.ENCHANT_ALLOW_PRIMARY));
     }
 
-    /** {@code TAIL_FILTER_RETURN} on {@code Enchantment.isSupportedItem} and {@code canEnchant} for {@code MIT2} extra enchants. */
+    /**
+     * {@code TAIL_FILTER_RETURN} on {@code Enchantment.isSupportedItem} and {@code canEnchant} for
+     * {@code MIT2} extra enchants and runtime {@code WorldWrite.enchantment_allow_items} rules.
+     * Explicit {@code item_set_enchant_filter} denies always win.
+     */
     public static boolean filterAllowSupportedEnchant(boolean orig, Enchantment ench, ItemStack stack) {
-        if (orig || extraEnchantCount == 0) return orig;
-        return isExtraEnchantAllowed(ench, stack, false) && !shouldDenyEnchant(ench, stack, HostCallCodec.ENCH_DENY_SUPPORTED);
+        if (orig) return true;
+        boolean hasRuntime = Mc264EnchantRules.hasAnyItemRules();
+        if (!hasRuntime && extraEnchantCount == 0) return false;
+        if (ench == null || stack == null || stack.isEmpty()) return false;
+        if (shouldDenyEnchant(ench, stack, HostCallCodec.ENCH_DENY_SUPPORTED)) return false;
+        return (extraEnchantCount != 0 && isExtraEnchantAllowed(ench, stack, false))
+            || (hasRuntime && Mc264EnchantRules.isItemAllowed(ench, stack, HostCallCodec.ENCHANT_ALLOW_SUPPORTED));
+    }
+
+    /**
+     * {@code TAIL_FILTER_RETURN} on {@code Enchantment.areCompatible(Holder, Holder)} for runtime
+     * {@code WorldWrite.enchantment_allow_pair} rules. Identical enchantments stay incompatible.
+     */
+    public static boolean filterAreCompatible(boolean orig, Holder<Enchantment> a, Holder<Enchantment> b) {
+        if (orig || !Mc264EnchantRules.hasAnyPairRules()) return orig;
+        if (a == null || b == null || a.equals(b)) return false;
+        long ha = resolveEnchantmentHolderHash(a);
+        if (ha == 0L) return false;
+        long hb = resolveEnchantmentHolderHash(b);
+        if (hb == 0L || ha == hb) return false;
+        return Mc264EnchantRules.isPairAllowed(ha, hb);
     }
 
     private static boolean isExtraEnchantAllowed(Enchantment ench, ItemStack stack, boolean requirePrimary) {
@@ -696,25 +769,54 @@ public final class Mc264BlockEntityNbt {
         return enchHash != 0L && filter.denies(enchHash, flagBit);
     }
 
-    private static long resolveEnchantmentHash(Enchantment ench) {
-        EnchantIndex cur = cachedEnchantIndex;
-        if (cur != null) {
-            Long hit = cur.byInstance().get(ench);
+    static long resolveEnchantmentHolderHash(Holder<Enchantment> holder) {
+        if (holder == null) return 0L;
+        Optional<ResourceKey<Enchantment>> keyOpt = holder.unwrapKey();
+        if (keyOpt.isPresent()) {
+            ResourceKey<Enchantment> key = keyOpt.get();
+            Long cached = ENCHANT_KEY_HASH_CACHE.get(key);
+            if (cached != null) return cached.longValue();
+            Identifier id = key.identifier();
+            if (id == null) return 0L;
+            long h = Xxh64.hash(id.toString());
+            if (h != 0L && ENCHANT_KEY_HASH_CACHE.size() < MAX_ENCHANT_KEY_HASH_CACHE) {
+                ENCHANT_KEY_HASH_CACHE.putIfAbsent(key, Long.valueOf(h));
+            }
+            return h;
+        }
+        return resolveEnchantmentHash(holder.value());
+    }
+
+    static long resolveEnchantmentHash(Enchantment ench) {
+        if (ench == null) return 0L;
+        EnchantIndex srvIdx = cachedServerEnchantIndex;
+        if (srvIdx != null) {
+            Long hit = srvIdx.byInstance().get(ench);
+            if (hit != null) return hit.longValue();
+        }
+        EnchantIndex cliIdx = cachedClientEnchantIndex;
+        if (cliIdx != null) {
+            Long hit = cliIdx.byInstance().get(ench);
             if (hit != null) return hit.longValue();
         }
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null) return 0L;
-        RegistryAccess ra = null;
         MinecraftServer srv = ad.server();
-        if (srv != null) {
-            ra = srv.registryAccess();
-        } else {
-            ra = Mc264BlockOps.clientRegistryAccess();
+        boolean preferClient = srv == null || (!srv.isSameThread() && Mc264BlockOps.isClientThread());
+        if (preferClient) {
+            long h = lookupAndCacheEnchant(ench, Mc264BlockOps.clientRegistryAccess(), true);
+            if (h != 0L || srv == null) return h;
+            return lookupAndCacheEnchant(ench, srv.registryAccess(), false);
         }
+        return lookupAndCacheEnchant(ench, srv.registryAccess(), false);
+    }
+
+    private static long lookupAndCacheEnchant(Enchantment ench, RegistryAccess ra, boolean clientSlot) {
         if (ra == null) return 0L;
         Optional<Registry<Enchantment>> regOpt = ra.lookup(Registries.ENCHANTMENT);
         if (regOpt.isEmpty()) return 0L;
         Registry<Enchantment> reg = regOpt.get();
+        EnchantIndex cur = clientSlot ? cachedClientEnchantIndex : cachedServerEnchantIndex;
         if (cur != null && cur.reg() == reg) {
             return 0L;
         }
@@ -724,7 +826,12 @@ public final class Mc264BlockEntityNbt {
                 map.put(ref.value(), Long.valueOf(Xxh64.hash(ref.key().identifier().toString())));
             }
         });
-        cachedEnchantIndex = new EnchantIndex(reg, map);
+        EnchantIndex next = new EnchantIndex(reg, map);
+        if (clientSlot) {
+            cachedClientEnchantIndex = next;
+        } else {
+            cachedServerEnchantIndex = next;
+        }
         Long found = map.get(ench);
         return found != null ? found.longValue() : 0L;
     }

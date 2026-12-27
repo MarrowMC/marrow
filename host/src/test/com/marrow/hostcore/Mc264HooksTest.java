@@ -9920,7 +9920,7 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_WORLD_DIMENSIONS, true).size() == 1,
             "WorldDimensions has 1 common hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENCHANTMENT, true), "server targets Enchantment");
-        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENCHANTMENT, true).size() == 6, "Enchantment has 6 common hooks");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENCHANTMENT, true).size() == 7, "Enchantment has 7 common hooks");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_REDSTONE_WIRE_BLOCK, true), "server targets RedstoneWireBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_REDSTONE_WIRE_BLOCK, false), "client targets RedstoneWireBlock");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_REDSTONE_WIRE_BLOCK, true).size() == 4,
@@ -13403,6 +13403,18 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "canEnchant", "(Lnet/minecraft/world/item/ItemStack;)Z")
                                 .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".shouldDenySupportedEnchant"),
                             "patched 26.4.1 Enchantment.canEnchant hooked");
+                        check(methodInvokes(patched, "isPrimaryItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAllowPrimaryEnchant"),
+                            "patched 26.4.1 Enchantment.isPrimaryItem tail-filtered");
+                        check(methodInvokes(patched, "isSupportedItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAllowSupportedEnchant"),
+                            "patched 26.4.1 Enchantment.isSupportedItem tail-filtered");
+                        check(methodInvokes(patched, "canEnchant", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAllowSupportedEnchant"),
+                            "patched 26.4.1 Enchantment.canEnchant tail-filtered");
+                        check(methodInvokes(patched, "areCompatible", "(Lnet/minecraft/core/Holder;Lnet/minecraft/core/Holder;)Z")
+                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAreCompatible"),
+                            "patched 26.4.1 Enchantment.areCompatible tail-filtered");
                     } else if (Mc264Hooks.CLS_SHULKER_BOX_SLOT.equals(internal)) {
                         check(methodInvokes(patched, "mayPlace", "(Lnet/minecraft/world/item/ItemStack;)Z")
                                 .contains(Mc264Hooks.ITEM_COMPONENTS + ".isBlockedFromContainer"),

@@ -1600,6 +1600,18 @@ priv fn mock_dispatch(
             mock_finish(lm, 1u64)
         },
 
+        0x08B3u32 => {
+            if ctx.mod_slot == 206u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some(v) = decode_enchantment_allow_items_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, enchantment_allow_items_args_ok(v.0, v.1, v.2))
+            mock_finish(lm, 1u64)
+        },
+        0x08B4u32 => {
+            if ctx.mod_slot == 206u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some(v) = decode_enchantment_allow_pair_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, enchantment_allow_pair_args_ok(v.0, v.1))
+            mock_finish(lm, 1u64)
+        },
         0x08B0u32 => {
             let .Some(req) = decode_player_inventory_transfer_req(in_bytes) else {
                 return abi_vtable.SVC_ERR_BAD_ARG
@@ -9151,6 +9163,59 @@ test "issue_1258_bmod_player_save_wire_and_gates" {
         }
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert !WorldWrite.player_save(42u32)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1246_bmod_enchantment_allow_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let base: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let hi: u64 = 0xFFFF_0000_0000_0005u64
+    let lo: u64 = 0x0000_0000_0000_0003u64
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(base) } {
+            assert WorldWrite.enchantment_allow_items(hi, lo, ENCHANT_ALLOW_SUPPORTED | ENCHANT_ALLOW_TARGET_TAG)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_ENCHANTMENT_ALLOW_ITEMS)
+            let req_i: Vec<u8> = mock_last_req(s)
+            assert req_i.len() == 20u64
+            assert decode_enchantment_allow_items_req(req_i.view_of()) == .Some((hi, lo, ENCHANT_ALLOW_SUPPORTED | ENCHANT_ALLOW_TARGET_TAG))
+
+            assert WorldWrite.enchantment_allow_pair(hi, lo, true)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_ENCHANTMENT_ALLOW_PAIR)
+            let req_p: Vec<u8> = mock_last_req(s)
+            assert req_p.len() == 20u64
+            assert wire.get_u64_le(req_p.view_of(), 0u64) == lo
+            assert wire.get_u64_le(req_p.view_of(), 8u64) == hi
+            assert req_p[16u64] == 1u8 && req_p[17u64] == 0u8 && req_p[18u64] == 0u8 && req_p[19u64] == 0u8
+
+            // Invalid args short-circuit without crossing the vtable.
+            let before_bad: u64 = mock_call_count(s)
+            assert !WorldWrite.enchantment_allow_items(0u64, lo, ENCHANT_ALLOW_SUPPORTED)
+            assert !WorldWrite.enchantment_allow_items(hi, 0u64, ENCHANT_ALLOW_SUPPORTED)
+            assert !WorldWrite.enchantment_allow_items(hi, lo, 8u32)
+            assert !WorldWrite.enchantment_allow_pair(0u64, lo, true)
+            assert !WorldWrite.enchantment_allow_pair(hi, hi, true)
+            assert mock_call_count(s) == before_bad
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 206u32, granted_caps: base.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert !WorldWrite.enchantment_allow_items(hi, lo, ENCHANT_ALLOW_SUPPORTED)
+            assert !WorldWrite.enchantment_allow_pair(hi, lo, true)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.enchantment_allow_items(hi, lo, ENCHANT_ALLOW_SUPPORTED)
+            assert !WorldWrite.enchantment_allow_pair(hi, lo, true)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert !WorldWrite.enchantment_allow_items(hi, lo, ENCHANT_ALLOW_SUPPORTED)
+            assert !WorldWrite.enchantment_allow_pair(hi, lo, true)
         }
         assert mock_call_count(s) == before_no
     }
