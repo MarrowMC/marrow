@@ -322,6 +322,8 @@ pub struct SimEntityCombatState {
     pub last_anvil_adjust: Option<SimAnvilAdjust>
     /// Last simulated `anvil_adjust_wear`.
     pub last_anvil_adjust_wear: Option<SimAnvilAdjustWear>
+    /// Last simulated `anvil_set_consume`.
+    pub last_anvil_consume: Option<SimAnvilConsume>
     /// Last simulated `grindstone_set_result`.
     pub last_grindstone_result: Option<SimGrindstoneResult>
     /// Monotonic counter bumped on each accepted `grindstone_set_result` (used for per-slot trap rollback).
@@ -367,7 +369,8 @@ pub fn SimEntityCombatState.new() -> SimEntityCombatState {
         last_pickup_consumed: 0u32
         last_anvil_result: .None
         last_anvil_adjust: .None
-        last_anvil_adjust_wear: .None
+        last_anvil_adjust_wear: .None,
+        last_anvil_consume: .None
         last_grindstone_result: .None
         grindstone_result_seq: 0u32
         last_crit: .None

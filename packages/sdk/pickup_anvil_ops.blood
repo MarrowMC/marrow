@@ -585,6 +585,7 @@ pub fn sim_anvil_set_result_locked(
         st.entity_combat.last_anvil_result = .Some(SimAnvilResult {
             result: stack_handle_empty(), xp_cost: 0i32, material_cost: 0i32,
         })
+        st.entity_combat.last_anvil_consume = .None
         return true
     }
     let already_vetoed: bool = match st.entity_combat.last_anvil_result {
@@ -593,6 +594,7 @@ pub fn sim_anvil_set_result_locked(
     }
     if !already_vetoed {
         st.entity_combat.last_anvil_result = .Some(SimAnvilResult { result, xp_cost, material_cost })
+        st.entity_combat.last_anvil_consume = .None
     }
     true
 }
@@ -618,6 +620,7 @@ pub fn sim_clear_anvil_result(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.entity_combat.last_anvil_result = .None
         st.entity_combat.last_anvil_adjust = .None
         st.entity_combat.last_anvil_adjust_wear = .None
+        st.entity_combat.last_anvil_consume = .None
         st.event_cancelled = false
     })
 }
@@ -1380,4 +1383,80 @@ pub fn sim_trade_set_price_diff_locked(mut st: SimState, index: u32, diff: i32) 
     let clamped: i32 = clamp_trade_price_diff(cur.base_count, cur.demand_diff, cur.max_stack_size, diff)
     st.entity_combat.trade_price_offers[i] = TradePriceOffer { special_diff: clamped, ..cur }
     true
+}
+
+/// Fixed little-endian request size for `WorldWrite.anvil_set_consume` (`8` bytes: `left:i32, right:i32`).
+pub const ANVIL_SET_CONSUME_REQ_WIRE_BYTES: u64 = 8u64
+/// Sentinel keeping default consumption for a slot in `WorldWrite.anvil_set_consume`.
+pub const ANVIL_CONSUME_DEFAULT: i32 = -1i32
+/// Maximum explicit per-slot consume count in `WorldWrite.anvil_set_consume`.
+pub const ANVIL_CONSUME_MAX: i32 = 99i32
+
+/// Recorded `WorldWrite.anvil_set_consume` override in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimAnvilConsume {
+    /// Left slot consume count (`-1` = default clear, `0` = keep, `1..=99` = shrink).
+    pub left: i32
+    /// Right slot consume count (`-1` = default `material_cost`, `0` = keep, `1..=99` = shrink).
+    pub right: i32
+}
+
+/// Returns `true` when `left` and `right` are both in `-1..=ANVIL_CONSUME_MAX` (`99`).
+@budget(max_heap_allocs: 0)
+pub fn anvil_set_consume_args_valid(left: i32, right: i32) -> bool {
+    left >= ANVIL_CONSUME_DEFAULT && left <= ANVIL_CONSUME_MAX
+        && right >= ANVIL_CONSUME_DEFAULT && right <= ANVIL_CONSUME_MAX
+}
+
+/// Encodes an 8-byte little-endian `WorldWrite.anvil_set_consume` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_anvil_set_consume_req(mut out: [u8], left: i32, right: i32) -> bool {
+    if out.len() < ANVIL_SET_CONSUME_REQ_WIRE_BYTES || !anvil_set_consume_args_valid(left, right) {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, left)
+    wire.put_i32_le(mut out, 4u64, right)
+    true
+}
+
+/// Decodes and validates an exact 8-byte `WorldWrite.anvil_set_consume` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_anvil_set_consume_req(raw: [u8]) -> Option<(i32, i32)> {
+    if raw.len() != ANVIL_SET_CONSUME_REQ_WIRE_BYTES { return .None }
+    let left: i32 = wire.get_i32_le(raw, 0u64)
+    let right: i32 = wire.get_i32_le(raw, 4u64)
+    if !anvil_set_consume_args_valid(left, right) { return .None }
+    .Some((left, right))
+}
+
+/// Applies `WorldWrite.anvil_set_consume` on a locked `SimState` (requires a prior non-veto `anvil_set_result`).
+@budget(max_heap_allocs: 0)
+pub fn sim_anvil_set_consume_locked(mut st: SimState, left: i32, right: i32) -> bool {
+    if !anvil_set_consume_args_valid(left, right) || st.event_cancelled {
+        return false
+    }
+    let has_custom: bool = match st.entity_combat.last_anvil_result {
+        .Some(r) => !sim_anvil_result_is_veto(r),
+        .None => false,
+    }
+    if !has_custom { return false }
+    if left == ANVIL_CONSUME_DEFAULT && right == ANVIL_CONSUME_DEFAULT {
+        st.entity_combat.last_anvil_consume = .None
+    } else {
+        st.entity_combat.last_anvil_consume = .Some(SimAnvilConsume { left, right })
+    }
+    true
+}
+
+/// Returns the effective simulated `WorldWrite.anvil_set_consume` for the active `.AnvilEval`, or `.None`.
+pub fn sim_last_anvil_consume(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<SimAnvilConsume> {
+    std.sync.Shared.with_mutex<SimState, Option<SimAnvilConsume>>(s, |mut st: SimState| -> Option<SimAnvilConsume> {
+        if st.event_cancelled { return .None }
+        let has_custom: bool = match st.entity_combat.last_anvil_result {
+            .Some(r) => !sim_anvil_result_is_veto(r),
+            .None => false,
+        }
+        if !has_custom { return .None }
+        st.entity_combat.last_anvil_consume
+    })
 }

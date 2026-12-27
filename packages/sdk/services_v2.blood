@@ -8997,6 +8997,16 @@ pub shareable service WorldWrite {
     /// result. Non-`-1` fields merge independently (last writer wins). Server-only
     /// (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn anvil_adjust_wear(break_chance: f32, prior_work: i32) -> bool
+    /// Inside `.AnvilEval` after a non-veto `anvil_set_result`, sets how many items `AnvilMenu.onTake`
+    /// consumes from the left (slot `0`) and right (slot `1`) inputs. `-1` (`ANVIL_CONSUME_DEFAULT`)
+    /// keeps default behavior (whole left stack cleared; right uses `material_cost`); `0` keeps the
+    /// slot untouched; `1..=99` (`ANVIL_CONSUME_MAX`) shrinks by `min(n, stack.count)`. Rejects
+    /// `< -1` or `> 99` without wiping a prior setting, and returns `false` outside `.AnvilEval` or
+    /// before `anvil_set_result`. A later `anvil_set_result` in the same `.AnvilEval` resets this
+    /// back to `(-1, -1)`. Cleared on every `createResult()`, `onTake` exit, container close, pack
+    /// swap, server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn anvil_set_consume(left: i32, right: i32) -> bool
     /// Overrides the hurt and death `SoundEvent` hashes (`xxh64("ns:path", 0)`) for a single live
     /// Marrow living entity (`MarrowEntity`, `MarrowRaiderEntity`, `MarrowSlimeEntity`,
     /// `MarrowArmorStandEntity`, or `MarrowZombieEntity`). Passing `0` for either hash reverts

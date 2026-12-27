@@ -1053,16 +1053,23 @@ public final class HostCoreRuntime {
      * during {@link #dispatchAnvilEvalOutcome}.
      */
     public record AnvilAdjustWear(float breakChance, int priorWork) {}
+    /** Custom input-slot consume counts recorded by {@code WorldWrite.anvil_set_consume} after {@code anvil_set_result}. */
+    public record AnvilConsume(int left, int right) {}
     /** Combined outcome of one server-side {@code .AnvilEval} dispatch ({@code result} always beats {@code adjust}/{@code wear}). */
-    public record AnvilEvalOutcome(AnvilEvalResult result, AnvilAdjust adjust, AnvilAdjustWear wear) {
-        /** Convenience constructor with no wear adjustment. */
+    public record AnvilEvalOutcome(AnvilEvalResult result, AnvilAdjust adjust, AnvilAdjustWear wear, AnvilConsume consume) {
+        /** Convenience constructor with no wear or consume override. */
         public AnvilEvalOutcome(AnvilEvalResult result, AnvilAdjust adjust) {
-            this(result, adjust, null);
+            this(result, adjust, null, null);
+        }
+        /** Convenience constructor with no consume override. */
+        public AnvilEvalOutcome(AnvilEvalResult result, AnvilAdjust adjust, AnvilAdjustWear wear) {
+            this(result, adjust, wear, null);
         }
     }
     private static final ThreadLocal<AnvilEvalResult[]> ACTIVE_ANVIL_RESULT = new ThreadLocal<>();
     private static final ThreadLocal<AnvilAdjust[]> ACTIVE_ANVIL_ADJUST = new ThreadLocal<>();
     private static final ThreadLocal<AnvilAdjustWear[]> ACTIVE_ANVIL_WEAR = new ThreadLocal<>();
+    private static final ThreadLocal<AnvilConsume[]> ACTIVE_ANVIL_CONSUME = new ThreadLocal<>();
     /** Custom output, XP override, and input-slot remainders recorded during {@link #dispatchGrindstoneEval}. */
     public record GrindstoneEvalResult(
         long itemHash, int metaId, int count, int xp,
@@ -12366,6 +12373,8 @@ public final class HostCoreRuntime {
         AnvilAdjust[] prevAdjBox = ACTIVE_ANVIL_ADJUST.get();
         AnvilAdjustWear[] wearBox = new AnvilAdjustWear[1];
         AnvilAdjustWear[] prevWearBox = ACTIVE_ANVIL_WEAR.get();
+        AnvilConsume[] consumeBox = new AnvilConsume[1];
+        AnvilConsume[] prevConsumeBox = ACTIVE_ANVIL_CONSUME.get();
         int out;
         synchronized (eventContextLock) {
             OffHeapRegion frame = this.hostFrame;
@@ -12377,6 +12386,7 @@ public final class HostCoreRuntime {
             ACTIVE_ANVIL_RESULT.set(box);
             ACTIVE_ANVIL_ADJUST.set(adjBox);
             ACTIVE_ANVIL_WEAR.set(wearBox);
+            ACTIVE_ANVIL_CONSUME.set(consumeBox);
             try {
                 for (int i = 0; i < 23; i++) frame.putLong(base + (long) i * 8L, 0L);
                 frame.putInt(base, ANVIL_EVAL_MAGIC);
@@ -12401,6 +12411,8 @@ public final class HostCoreRuntime {
                 else ACTIVE_ANVIL_ADJUST.remove();
                 if (prevWearBox != null) ACTIVE_ANVIL_WEAR.set(prevWearBox);
                 else ACTIVE_ANVIL_WEAR.remove();
+                if (prevConsumeBox != null) ACTIVE_ANVIL_CONSUME.set(prevConsumeBox);
+                else ACTIVE_ANVIL_CONSUME.remove();
                 for (int i = 0; i < 23; i++) frame.putLong(base + (long) i * 8L, saved[i]);
             }
         }
@@ -12412,7 +12424,7 @@ public final class HostCoreRuntime {
             return new AnvilEvalOutcome(AnvilEvalResult.VETO, null);
         }
         if (box[0] != null) {
-            return new AnvilEvalOutcome(box[0], null);
+            return new AnvilEvalOutcome(box[0], null, null, box[0].isVeto() ? null : consumeBox[0]);
         }
         if (adjBox[0] != null || wearBox[0] != null) {
             return new AnvilEvalOutcome(null, adjBox[0], wearBox[0]);
@@ -12493,12 +12505,15 @@ public final class HostCoreRuntime {
     public static boolean setActiveAnvilResult(AnvilEvalResult res) {
         AnvilEvalResult[] box = ACTIVE_ANVIL_RESULT.get();
         if (box == null || res == null) return false;
+        AnvilConsume[] consumeBox = ACTIVE_ANVIL_CONSUME.get();
         if (res.isVeto()) {
             box[0] = AnvilEvalResult.VETO;
+            if (consumeBox != null) consumeBox[0] = null;
             return true;
         }
         if (box[0] == null || !box[0].isVeto()) {
             box[0] = res;
+            if (consumeBox != null) consumeBox[0] = null;
         }
         return true;
     }
@@ -12659,6 +12674,29 @@ public final class HostCoreRuntime {
             ? priorWork
             : (prev != null ? prev.priorWork() : ServerPolicyCodec.ANVIL_ADJUST_WEAR_KEEP_PRIOR_WORK);
         wearBox[0] = new AnvilAdjustWear(effChance, effPrior);
+        return true;
+    }
+
+    /**
+     * Records a {@code WorldWrite.anvil_set_consume} override for the active {@code .AnvilEval}
+     * dispatch on the current thread. Valid only after a non-veto {@link #setActiveAnvilResult}.
+     * Passing {@code (-1, -1)} restores default consumption; invalid values return {@code false}
+     * without clearing a prior valid setting.
+     */
+    public static boolean setActiveAnvilConsume(int left, int right) {
+        if (!ServerPolicyCodec.isValidAnvilConsume(left, right)) {
+            return false;
+        }
+        AnvilConsume[] consumeBox = ACTIVE_ANVIL_CONSUME.get();
+        AnvilEvalResult[] resBox = ACTIVE_ANVIL_RESULT.get();
+        if (consumeBox == null || resBox == null || resBox[0] == null || resBox[0].isVeto()) {
+            return false;
+        }
+        if (left == ServerPolicyCodec.ANVIL_CONSUME_DEFAULT && right == ServerPolicyCodec.ANVIL_CONSUME_DEFAULT) {
+            consumeBox[0] = null;
+        } else {
+            consumeBox[0] = new AnvilConsume(left, right);
+        }
         return true;
     }
 

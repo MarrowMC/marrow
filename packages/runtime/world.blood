@@ -9283,6 +9283,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_anvil_adjust(mut b_sl[0u64], limit, rename_cost)
     }
+    fn anvil_set_consume(left: i32, right: i32) -> bool {
+        if h == 0u64 || !marrow.anvil_set_consume_args_valid(left, right) { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_anvil_set_consume(mut b_sl[0u64], left, right)
+    }
     fn anvil_adjust_wear(break_chance: f32, prior_work: i32) -> bool {
         if h == 0u64 || !marrow.anvil_adjust_wear_args_valid(break_chance, prior_work) { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

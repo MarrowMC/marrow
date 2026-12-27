@@ -70,6 +70,15 @@ public final class Mc264PickupAnvil {
     private static volatile boolean hasAnyAnvilBreakChance;
     /** Popped {@code break_chance} active during the currently executing {@code AnvilMenu.onTake}. */
     private static final ThreadLocal<Float> ACTIVE_TAKE_BREAK_CHANCE = new ThreadLocal<>();
+    /** Per-thread {@code WorldWrite.anvil_set_consume} staged for the currently executing {@code AnvilMenu.createResult()}. */
+    private static final ThreadLocal<HostCoreRuntime.AnvilConsume> PENDING_ANVIL_CONSUME = new ThreadLocal<>();
+    /** Per-menu staged {@code (left, right)} consume override from the latest custom {@code anvil_set_result}. */
+    private static final java.util.Map<net.minecraft.world.inventory.AnvilMenu, HostCoreRuntime.AnvilConsume> ANVIL_CONSUME =
+        new java.util.WeakHashMap<>();
+    private static volatile boolean hasAnyAnvilConsume;
+    /** Popped {@code AnvilConsume} active during the currently executing {@code AnvilMenu.onTake}. */
+    private static final ThreadLocal<HostCoreRuntime.AnvilConsume> ACTIVE_TAKE_CONSUME = new ThreadLocal<>();
+    private static volatile boolean hasAnyActiveTakeConsume;
 
     /**
      * Tail filter on {@code AnvilMenu.mayPickup(Player, boolean)} allowing pickup when a custom
@@ -373,6 +382,7 @@ public final class Mc264PickupAnvil {
     ) {
         PENDING_ANVIL_ADJUST.remove();
         PENDING_ANVIL_WEAR.remove();
+        PENDING_ANVIL_CONSUME.remove();
         if (cost != null) {
             ZERO_COST_ANVILS.remove(cost);
         }
@@ -415,7 +425,11 @@ public final class Mc264PickupAnvil {
             return -1;
         }
         if (outcome.result() != null) {
-            return applyAnvilEvalResult(ad, outcome.result(), resultSlots, cost);
+            int applied = applyAnvilEvalResult(ad, outcome.result(), resultSlots, cost);
+            if (applied >= 0 && !outcome.result().isVeto() && outcome.consume() != null) {
+                PENDING_ANVIL_CONSUME.set(outcome.consume());
+            }
+            return applied;
         }
         if (outcome.adjust() != null) {
             PENDING_ANVIL_ADJUST.set(outcome.adjust());
@@ -501,21 +515,46 @@ public final class Mc264PickupAnvil {
         PENDING_ANVIL_WEAR.remove();
     }
 
-    /** Clears any staged {@code break_chance} override for {@code menu}. */
+    /** Clears any staged {@code break_chance} or {@code anvil_set_consume} override for {@code menu}. */
     public static void clearAnvilBreakChance(net.minecraft.world.inventory.AnvilMenu menu) {
-        if (!hasAnyAnvilBreakChance || menu == null) {
+        if (menu == null) {
             return;
         }
-        synchronized (ANVIL_BREAK_CHANCE) {
-            if (ANVIL_BREAK_CHANCE.remove(menu) != null) {
-                hasAnyAnvilBreakChance = !ANVIL_BREAK_CHANCE.isEmpty();
+        if (hasAnyAnvilBreakChance) {
+            synchronized (ANVIL_BREAK_CHANCE) {
+                if (ANVIL_BREAK_CHANCE.remove(menu) != null) {
+                    hasAnyAnvilBreakChance = !ANVIL_BREAK_CHANCE.isEmpty();
+                }
+            }
+        }
+        if (hasAnyAnvilConsume) {
+            synchronized (ANVIL_CONSUME) {
+                if (ANVIL_CONSUME.remove(menu) != null) {
+                    hasAnyAnvilConsume = !ANVIL_CONSUME.isEmpty();
+                }
             }
         }
     }
 
-    /** Clears any staged {@code break_chance} override when a {@link ServerPlayer} closes an {@code AnvilMenu}. */
+    /** Commits any {@code PENDING_ANVIL_CONSUME} produced by {@link #onAnvilCreateResult} onto {@code menu}. */
+    public static void commitAnvilConsume(net.minecraft.world.inventory.AnvilMenu menu) {
+        HostCoreRuntime.AnvilConsume c = PENDING_ANVIL_CONSUME.get();
+        if (c == null) {
+            return;
+        }
+        PENDING_ANVIL_CONSUME.remove();
+        if (menu == null) {
+            return;
+        }
+        synchronized (ANVIL_CONSUME) {
+            ANVIL_CONSUME.put(menu, c);
+            hasAnyAnvilConsume = true;
+        }
+    }
+
+    /** Clears any staged {@code break_chance} or {@code anvil_set_consume} override when a {@link ServerPlayer} closes an {@code AnvilMenu}. */
     public static void onServerPlayerBeforeCloseContainer(ServerPlayer sp) {
-        if (!hasAnyAnvilBreakChance || sp == null) {
+        if ((!hasAnyAnvilBreakChance && !hasAnyAnvilConsume) || sp == null) {
             return;
         }
         if (sp.containerMenu instanceof net.minecraft.world.inventory.AnvilMenu am) {
@@ -592,24 +631,106 @@ public final class Mc264PickupAnvil {
      */
     public static void onAnvilTakeStart(net.minecraft.world.inventory.AnvilMenu menu) {
         ACTIVE_TAKE_BREAK_CHANCE.remove();
-        if (!hasAnyAnvilBreakChance || menu == null) {
+        ACTIVE_TAKE_CONSUME.remove();
+        hasAnyActiveTakeConsume = false;
+        if (menu == null) {
             return;
         }
-        Float ch;
-        synchronized (ANVIL_BREAK_CHANCE) {
-            ch = ANVIL_BREAK_CHANCE.remove(menu);
+        if (hasAnyAnvilBreakChance) {
+            Float ch;
+            synchronized (ANVIL_BREAK_CHANCE) {
+                ch = ANVIL_BREAK_CHANCE.remove(menu);
+                if (ch != null) {
+                    hasAnyAnvilBreakChance = !ANVIL_BREAK_CHANCE.isEmpty();
+                }
+            }
             if (ch != null) {
-                hasAnyAnvilBreakChance = !ANVIL_BREAK_CHANCE.isEmpty();
+                ACTIVE_TAKE_BREAK_CHANCE.set(ch);
             }
         }
-        if (ch != null) {
-            ACTIVE_TAKE_BREAK_CHANCE.set(ch);
+        if (hasAnyAnvilConsume) {
+            HostCoreRuntime.AnvilConsume c;
+            synchronized (ANVIL_CONSUME) {
+                c = ANVIL_CONSUME.remove(menu);
+                if (c != null) {
+                    hasAnyAnvilConsume = !ANVIL_CONSUME.isEmpty();
+                }
+            }
+            if (c != null) {
+                ACTIVE_TAKE_CONSUME.set(c);
+                hasAnyActiveTakeConsume = true;
+            }
+        }
+    }
+
+    /**
+     * Redirects {@code ItemStack.shrink(int)} on slot 1 inside {@code AnvilMenu.onTake}. Skips
+     * vanilla's in-place shrink when an explicit {@code right >= 0} consume override is active
+     * (handled in {@link #onAnvilTakeSetItem}).
+     */
+    public static void onAnvilTakeShrinkRight(ItemStack stack, int amount) {
+        if (hasAnyActiveTakeConsume) {
+            HostCoreRuntime.AnvilConsume c = ACTIVE_TAKE_CONSUME.get();
+            if (c != null && c.right() >= 0) {
+                return;
+            }
+        }
+        stack.shrink(amount);
+    }
+
+    /**
+     * Redirects {@code Container.setItem(int, ItemStack)} inside {@code AnvilMenu.onTake}. Applies
+     * the popped {@code WorldWrite.anvil_set_consume} count for slot {@code 0} (left) or {@code 1}
+     * (right). When {@code slot == 0} and {@code left == 0}, re-sets the existing stack so
+     * {@code slotsChanged} -> {@code createResult()} runs after vanilla's {@code cost.set(0)}.
+     */
+    public static void onAnvilTakeSetItem(Container inputSlots, int slot, ItemStack vanillaReplacement) {
+        if (!hasAnyActiveTakeConsume) {
+            inputSlots.setItem(slot, vanillaReplacement);
+            return;
+        }
+        HostCoreRuntime.AnvilConsume c = ACTIVE_TAKE_CONSUME.get();
+        int want = c == null ? -1 : (slot == 0 ? c.left() : (slot == 1 ? c.right() : -1));
+        if (want < 0) {
+            inputSlots.setItem(slot, vanillaReplacement);
+            return;
+        }
+        if (want == 0) {
+            if (slot == 0) {
+                inputSlots.setItem(0, inputSlots.getItem(0));
+            }
+            return;
+        }
+        ItemStack cur = inputSlots.getItem(slot);
+        if (cur == null || cur.isEmpty()) {
+            inputSlots.setItem(slot, ItemStack.EMPTY);
+            return;
+        }
+        int rem = cur.getCount() - Math.min(want, cur.getCount());
+        if (rem <= 0) {
+            inputSlots.setItem(slot, ItemStack.EMPTY);
+        } else {
+            ItemStack next = cur.copy();
+            next.setCount(rem);
+            inputSlots.setItem(slot, next);
+        }
+    }
+
+    static void setActiveTakeConsumeForTest(HostCoreRuntime.AnvilConsume c) {
+        if (c == null) {
+            ACTIVE_TAKE_CONSUME.remove();
+            hasAnyActiveTakeConsume = false;
+        } else {
+            ACTIVE_TAKE_CONSUME.set(c);
+            hasAnyActiveTakeConsume = true;
         }
     }
 
     /** Hook before every return of {@code AnvilMenu.onTake(Player, ItemStack)}. */
     public static void onAnvilTakeEnd() {
         ACTIVE_TAKE_BREAK_CHANCE.remove();
+        ACTIVE_TAKE_CONSUME.remove();
+        hasAnyActiveTakeConsume = false;
     }
 
     /**
@@ -649,6 +770,25 @@ public final class Mc264PickupAnvil {
             return 1;
         }
         out[0] = HostCoreRuntime.setActiveAnvilAdjustWear(breakChance, priorWork) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /** Handles {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_ANVIL_SET_CONSUME} (8 B -> 1 B bool). */
+    static int syncAnvilSetConsume(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != com.marrow.hostcore.ServerPolicyCodec.ANVIL_SET_CONSUME_REQ_BYTES
+            || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int left = HostCallCodec.getLe32(in, 0);
+        int right = HostCallCodec.getLe32(in, 4);
+        if (!com.marrow.hostcore.ServerPolicyCodec.isValidAnvilConsume(left, right)) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = HostCoreRuntime.setActiveAnvilConsume(left, right) ? (byte) 1 : (byte) 0;
         return 1;
     }
 
@@ -726,7 +866,16 @@ public final class Mc264PickupAnvil {
     public static void reset() {
         PENDING_ANVIL_ADJUST.remove();
         PENDING_ANVIL_WEAR.remove();
+        PENDING_ANVIL_CONSUME.remove();
         ACTIVE_TAKE_BREAK_CHANCE.remove();
+        ACTIVE_TAKE_CONSUME.remove();
+        hasAnyActiveTakeConsume = false;
+        if (hasAnyAnvilConsume) {
+            synchronized (ANVIL_CONSUME) {
+                ANVIL_CONSUME.clear();
+                hasAnyAnvilConsume = false;
+            }
+        }
         if (hasAnyAnvilBreakChance) {
             synchronized (ANVIL_BREAK_CHANCE) {
                 ANVIL_BREAK_CHANCE.clear();

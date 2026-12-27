@@ -817,6 +817,20 @@ public final class ServerPolicyCodec {
     /** Maximum active per-position {@code block_set_pick_item} overrides across all mod slots. */
     public static final int BLOCK_PICK_ITEM_MAX_GLOBAL = 16_384;
 
+    /** {@code WorldWrite.anvil_set_consume}: {@code left:i32@0, right:i32@4 -> ok:u8}. */
+    public static final int SYNC_OP_ANVIL_SET_CONSUME = 946;
+    /** Exact request byte size for {@link #SYNC_OP_ANVIL_SET_CONSUME}. */
+    public static final int ANVIL_SET_CONSUME_REQ_BYTES = 8;
+    /** Sentinel keeping vanilla/default consumption for a slot in {@link #SYNC_OP_ANVIL_SET_CONSUME}. */
+    public static final int ANVIL_CONSUME_DEFAULT = -1;
+    /** Maximum explicit per-slot consume count in {@link #SYNC_OP_ANVIL_SET_CONSUME}. */
+    public static final int ANVIL_CONSUME_MAX = 99;
+    /** Returns {@code true} when {@code left} and {@code right} are both in {@code -1..=99}. */
+    public static boolean isValidAnvilConsume(int left, int right) {
+        return left >= ANVIL_CONSUME_DEFAULT && left <= ANVIL_CONSUME_MAX
+            && right >= ANVIL_CONSUME_DEFAULT && right <= ANVIL_CONSUME_MAX;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

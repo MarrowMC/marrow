@@ -1375,3 +1375,36 @@ test "issue_1831_player_crit_codec_and_simhost" {
         assert sim_last_crit(s) is .None
     }
 }
+
+test "issue_1916_anvil_set_consume_codec_and_simhost" {
+    let buf: [u8; 8] = [0u8; 8]
+    assert !encode_anvil_set_consume_req(mut buf, -2i32, 0i32)
+    assert !encode_anvil_set_consume_req(mut buf, 0i32, 100i32)
+    assert encode_anvil_set_consume_req(mut buf, 0i32, 1i32)
+    assert decode_anvil_set_consume_req(buf) == .Some((0i32, 1i32))
+    assert decode_anvil_set_consume_req(buf[0u64..7u64]).is_none()
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let sh: StackHandle = stack_handle_empty()
+    sh.key.bits = 0x99u64; sh.amount = 1i64
+    assert sim_last_anvil_consume(s).is_none()
+    provide { SimHost(s) } {
+        assert !WorldWrite.anvil_set_consume(0i32, 1i32)
+        assert WorldWrite.anvil_set_result(sh, 3i32, 1i32)
+        assert WorldWrite.anvil_set_consume(0i32, 1i32)
+        assert !WorldWrite.anvil_set_consume(-2i32, 1i32)
+    }
+    assert sim_last_anvil_consume(s) == .Some(SimAnvilConsume { left: 0i32, right: 1i32 })
+    provide { SimHost(s) } {
+        // Later anvil_set_result resets consume to default (.None).
+        assert WorldWrite.anvil_set_result(sh, 5i32, 1i32)
+    }
+    assert sim_last_anvil_consume(s).is_none()
+    provide { SimHost(s) } {
+        assert WorldWrite.anvil_set_consume(0i32, 0i32)
+    }
+    assert sim_last_anvil_consume(s) == .Some(SimAnvilConsume { left: 0i32, right: 0i32 })
+    sim_clear_anvil_result(s)
+    assert sim_last_anvil_consume(s).is_none()
+}

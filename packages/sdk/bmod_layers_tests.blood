@@ -2422,6 +2422,11 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x08FEu32 => {
+            if decode_anvil_set_consume_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08D8u32 => {
             let .Some((pid, _mk)) = decode_player_hunger_rules_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, pid != 0u32)
@@ -14657,4 +14662,27 @@ test "issue_1896_bmod_and_sim_block_set_pick_item" {
         assert WorldWrite.block_set_pick_item(0i32, 3i32, 64i32, 4i32, 0u64, 99u32)
     }
     assert sim_block_pick_item(sim, 0i32, 3i32, 64i32, 4i32) is .None
+}
+
+test "issue_1916_bmod_anvil_set_consume_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.anvil_set_consume(0i32, 2i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_ANVIL_SET_CONSUME)
+            assert decode_anvil_set_consume_req(mock_last_req(s).view_of()) == .Some((0i32, 2i32))
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.anvil_set_consume(-2i32, 0i32)
+            assert !WorldWrite.anvil_set_consume(0i32, 100i32)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.anvil_set_consume(0i32, 1i32)
+        }
+        assert mock_call_count(s) == before_no
+    }
 }

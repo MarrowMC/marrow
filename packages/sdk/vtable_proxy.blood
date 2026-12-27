@@ -12636,6 +12636,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_anvil_adjust_locked(mut st, limit, rename_cost)
         })
     }
+    fn anvil_set_consume(left: i32, right: i32) -> bool {
+        if !anvil_set_consume_args_valid(left, right) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_anvil_set_consume_locked(mut st, left, right)
+        })
+    }
     fn anvil_adjust_wear(break_chance: f32, prior_work: i32) -> bool {
         if !anvil_adjust_wear_args_valid(break_chance, prior_work) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

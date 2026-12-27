@@ -728,6 +728,8 @@ public final class Mc264ServerPolicy {
                 hcPlaySoundToPlayer(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ANVIL_ADJUST_WEAR ->
                 Mc264PickupAnvil.syncAnvilAdjustWear(in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_ANVIL_SET_CONSUME ->
+                Mc264PickupAnvil.syncAnvilSetConsume(in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->

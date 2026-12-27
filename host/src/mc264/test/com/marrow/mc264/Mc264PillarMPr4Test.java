@@ -598,6 +598,34 @@ public final class Mc264PillarMPr4Test {
                 Mc264PickupAnvil.setActiveTakeBreakChanceForTest(Float.valueOf(1.0f));
                 check(Mc264PickupAnvil.rollAnvilBreak(rng) == 0.0f, "i1751: 1.0 always damages");
                 Mc264PickupAnvil.onAnvilTakeEnd();
+                // --- #1916: anvil_set_consume validation, requires anvil_set_result, reset on re-set, and onTake ---
+                check(com.marrow.hostcore.ServerPolicyCodec.isValidAnvilConsume(-1, -1), "i1916: -1,-1 valid");
+                check(com.marrow.hostcore.ServerPolicyCodec.isValidAnvilConsume(0, 0), "i1916: 0,0 valid");
+                check(com.marrow.hostcore.ServerPolicyCodec.isValidAnvilConsume(99, 1), "i1916: 99,1 valid");
+                check(!com.marrow.hostcore.ServerPolicyCodec.isValidAnvilConsume(-2, 0), "i1916: -2 invalid");
+                check(!com.marrow.hostcore.ServerPolicyCodec.isValidAnvilConsume(0, 100), "i1916: 100 invalid");
+                check(Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ANVIL_SET_CONSUME, wReq, 7, out, 1) == com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG, "i1916: short req");
+                check(Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ANVIL_SET_CONSUME, wReq, 8, out, 0) == com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL, "i1916: small out");
+                check(Mc264PickupAnvil.syncAnvilSetConsume(anvilAdjustReq(0, 1), 8, out, 1) == 1 && out[0] == 0, "i1916: rejected outside AnvilEval");
+                be.onDispatch = hb -> {
+                    check(Mc264PickupAnvil.syncAnvilSetConsume(anvilAdjustReq(0, 1), 8, out, 1) == 1 && out[0] == 0, "i1916: rejected before set_result");
+                    check(Mc264PickupAnvil.syncAnvilSetResult(ovReq, 24, out, 1) == 1 && out[0] == 1, "i1916: set_result");
+                    check(Mc264PickupAnvil.syncAnvilSetConsume(anvilAdjustReq(0, 1), 8, out, 1) == 1 && out[0] == 1, "i1916: set consume 0,1");
+                    check(Mc264PickupAnvil.syncAnvilSetConsume(anvilAdjustReq(-2, 1), 8, out, 1) == 1 && out[0] == 0, "i1916: invalid preserves prior");
+                    return 0;
+                };
+                HostCoreRuntime.AnvilEvalOutcome oc7 =
+                    rt.dispatchAnvilEvalOutcome(1, 1L, 0, 0xAAAL, 0, 1, 0xBBBL, 0, 1, "");
+                check(oc7 != null && oc7.consume() != null && oc7.consume().left() == 0 && oc7.consume().right() == 1, "i1916: outcome (0,1)");
+                be.onDispatch = hb -> {
+                    check(Mc264PickupAnvil.syncAnvilSetResult(ovReq, 24, out, 1) == 1 && out[0] == 1, "i1916: set_result 1");
+                    check(Mc264PickupAnvil.syncAnvilSetConsume(anvilAdjustReq(0, 0), 8, out, 1) == 1 && out[0] == 1, "i1916: set consume 0,0");
+                    check(Mc264PickupAnvil.syncAnvilSetResult(ovReq, 24, out, 1) == 1 && out[0] == 1, "i1916: set_result 2 resets consume");
+                    return 0;
+                };
+                HostCoreRuntime.AnvilEvalOutcome oc8 =
+                    rt.dispatchAnvilEvalOutcome(1, 1L, 0, 0xAAAL, 0, 1, 0xBBBL, 0, 1, "");
+                check(oc8 != null && oc8.result() != null && oc8.consume() == null, "i1916: reset on second set_result");
                 Mc264PickupAnvil.reset();
             } finally {
                 rt.shutdown();
@@ -1044,6 +1072,32 @@ public final class Mc264PillarMPr4Test {
                     return 0;
                 };
 
+                // #1916: real SimpleContainer + ItemStack keep/shrink/re-set in onTake.
+                {
+                    int[] slot0Sets = new int[1];
+                    net.minecraft.world.SimpleContainer sc = new net.minecraft.world.SimpleContainer(2) {
+                        @Override public void setItem(int idx, ItemStack st) {
+                            if (idx == 0) slot0Sets[0]++;
+                            super.setItem(idx, st);
+                        }
+                    };
+                    sc.setItem(0, new ItemStack(Items.ENCHANTED_BOOK, 1));
+                    sc.setItem(1, new ItemStack(Items.BOOK, 5));
+                    slot0Sets[0] = 0;
+                    Mc264PickupAnvil.setActiveTakeConsumeForTest(new HostCoreRuntime.AnvilConsume(0, 1));
+                    Mc264PickupAnvil.onAnvilTakeShrinkRight(sc.getItem(1), 3);
+                    check(sc.getItem(1).getCount() == 5, "i1916: vanilla shrink skipped when right>=0");
+                    Mc264PickupAnvil.onAnvilTakeSetItem(sc, 1, sc.getItem(1));
+                    check(sc.getItem(1).getCount() == 4, "i1916: right shrunk by 1 -> 4");
+                    Mc264PickupAnvil.onAnvilTakeSetItem(sc, 0, ItemStack.EMPTY);
+                    check(sc.getItem(0).getCount() == 1 && slot0Sets[0] == 1, "i1916: left kept and re-set for createResult");
+                    Mc264PickupAnvil.setActiveTakeConsumeForTest(new HostCoreRuntime.AnvilConsume(2, 0));
+                    Mc264PickupAnvil.onAnvilTakeSetItem(sc, 1, ItemStack.EMPTY);
+                    check(sc.getItem(1).getCount() == 4, "i1916: right kept at 4");
+                    Mc264PickupAnvil.onAnvilTakeSetItem(sc, 0, ItemStack.EMPTY);
+                    check(sc.getItem(0).isEmpty(), "i1916: left 1 - min(2,1) -> EMPTY");
+                    Mc264PickupAnvil.onAnvilTakeEnd();
+                }
                 // 1. Full Survival pickup (64 dirt, empty inventory).
                 ItemStack s1 = new ItemStack(Items.DIRT, 64);
                 net.minecraft.world.entity.item.ItemEntity ie1 =

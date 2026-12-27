@@ -8151,6 +8151,8 @@ public final class Mc264Hooks {
                         .iconst_0()
                         .putfield(cdSelf, "onlyRenaming", java.lang.constant.ConstantDescs.CD_boolean)
                         .aload(0)
+                        .invokestatic(cdPickupAnvil, "commitAnvilConsume", mtdAnvilMenu)
+                        .aload(0)
                         .invokevirtual(cdSelf, "broadcastChanges", mtdVoid)
                         .return_()
                         .labelBinding(passAnvil)
@@ -8257,6 +8259,10 @@ public final class Mc264Hooks {
                 "AnvilMenu.createResult adjust hook mismatch: renameHits=" + renameHits[0]
                     + " limitHits=" + limitHits[0] + " broadcastHits=" + broadcastHits[0]);
         }
+        int[] takeShrinkHits = new int[1];
+        int[] takeSetItemHits = new int[1];
+        var mtdTakeShrink = java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/item/ItemStack;I)V");
+        var mtdTakeSetItem = java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/Container;ILnet/minecraft/world/item/ItemStack;)V");
         var onTakeXform = java.lang.classfile.ClassTransform.transformingMethodBodies(
             mm -> "onTake".equals(mm.methodName().stringValue())
                 && "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V".equals(mm.methodType().stringValue()),
@@ -8267,6 +8273,22 @@ public final class Mc264Hooks {
                 }
                 @Override
                 public void accept(java.lang.classfile.CodeBuilder cb, java.lang.classfile.CodeElement ce) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        if ("net/minecraft/world/item/ItemStack".equals(inv.owner().asInternalName())
+                            && "shrink".equals(inv.name().stringValue())
+                            && "(I)V".equals(inv.typeSymbol().descriptorString())) {
+                            cb.invokestatic(cdPickupAnvil, "onAnvilTakeShrinkRight", mtdTakeShrink);
+                            takeShrinkHits[0]++;
+                            return;
+                        }
+                        if ("net/minecraft/world/Container".equals(inv.owner().asInternalName())
+                            && "setItem".equals(inv.name().stringValue())
+                            && "(ILnet/minecraft/world/item/ItemStack;)V".equals(inv.typeSymbol().descriptorString())) {
+                            cb.invokestatic(cdPickupAnvil, "onAnvilTakeSetItem", mtdTakeSetItem);
+                            takeSetItemHits[0]++;
+                            return;
+                        }
+                    }
                     if (ce instanceof java.lang.classfile.instruction.ReturnInstruction) {
                         cb.invokestatic(cdPickupAnvil, "onAnvilTakeEnd", mtdVoid);
                     }
@@ -8293,6 +8315,11 @@ public final class Mc264Hooks {
         byte[] step3 = cf.transformClass(cf.parse(step2), mayPickupXform);
         byte[] step4 = cf.transformClass(cf.parse(step3), onTakeXform);
         byte[] step5 = cf.transformClass(cf.parse(step4), onTakeLambdaXform);
+        if (takeShrinkHits[0] != 1 || takeSetItemHits[0] != 4) {
+            throw new IllegalStateException(
+                "AnvilMenu.onTake consume hook mismatch: shrinkHits=" + takeShrinkHits[0]
+                    + " setItemHits=" + takeSetItemHits[0]);
+        }
         if (breakRollHits[0] != 1) {
             throw new IllegalStateException(
                 "AnvilMenu.lambda$onTake$0 break-roll hook mismatch: breakRollHits=" + breakRollHits[0]);

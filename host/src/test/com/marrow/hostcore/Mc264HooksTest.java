@@ -12287,6 +12287,11 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "onTake", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V")
                                 .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeEnd"),
                             "i1751: patched AnvilMenu.onTake calls onAnvilTakeEnd");
+                        Set<String> onTakeInv = methodInvokes(patched, "onTake",
+                            "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V");
+                        check(onTakeInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeShrinkRight")
+                                && onTakeInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeSetItem"),
+                            "i1916: patched AnvilMenu.onTake redirects shrink and setItem: " + onTakeInv);
                         check(methodInvokes(patched, "lambda$onTake$0", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")
                                 .contains(Mc264Hooks.PICKUP_ANVIL + ".rollAnvilBreak"),
                             "i1751: patched AnvilMenu.lambda$onTake$0 calls rollAnvilBreak");
