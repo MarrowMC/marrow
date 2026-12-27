@@ -38,7 +38,54 @@ public final class Mc264PillarOPr4Test {
         check(expected == actual, msg + " (expected " + expected + ", got " + actual + ")");
     }
 
+    private static byte[] entityHitboxesReq(int slot, int repByte) {
+        byte[] req = new byte[ClientVfxCodec.ENTITY_HITBOXES_SYNC_BYTES];
+        ByteBuffer.wrap(req).order(ByteOrder.LITTLE_ENDIAN).putInt(0, slot);
+        req[4] = (byte) repByte;
+        return req;
+    }
+
+    private static void testEntityHitboxesReplaceAndLifecycle() {
+        Mc264EntityGlow.resetEntityHitboxes();
+        try {
+            check(!Mc264EntityGlow.shouldSuppressEntityHitboxes(), "hitboxes initially not suppressed");
+            byte[] out = new byte[2];
+            check(Mc264EntityGlow.syncEntityHitboxes(null, new byte[7], 7, out, 1) == -1, "reject short");
+            check(Mc264EntityGlow.syncEntityHitboxes(null, new byte[9], 9, out, 1) == -1, "reject long");
+            check(Mc264EntityGlow.syncEntityHitboxes(null, entityHitboxesReq(0, 1), 8, out, 0) == -1, "reject 0 outCap");
+            check(Mc264EntityGlow.syncEntityHitboxes(null, entityHitboxesReq(-1, 1), 8, out, 1) == 1 && out[0] == 0, "reject neg slot");
+            check(Mc264EntityGlow.syncEntityHitboxes(null, entityHitboxesReq(1024, 1), 8, out, 1) == 1 && out[0] == 0, "reject slot 1024");
+            check(Mc264EntityGlow.syncEntityHitboxes(null, entityHitboxesReq(0, 2), 8, out, 1) == 1 && out[0] == 0, "reject replace=2");
+            byte[] badPad = entityHitboxesReq(0, 1);
+            badPad[5] = 1;
+            check(Mc264EntityGlow.syncEntityHitboxes(null, badPad, 8, out, 1) == 1 && out[0] == 0, "reject non-zero pad");
+            // Null Minecraft (no client/level) returns false without mutating replace.
+            check(Mc264EntityGlow.syncEntityHitboxes(null, entityHitboxesReq(0, 1), 8, out, 1) == 1 && out[0] == 0, "null mc -> false");
+            check(!Mc264EntityGlow.shouldSuppressEntityHitboxes(), "null mc does not set replace");
+
+            // Per-slot ownership, dimension swap retention, clearSlot, and full reset.
+            check(!Mc264EntityGlow.setEntityHitboxesReplace(-1, true), "set rejects -1");
+            check(!Mc264EntityGlow.setEntityHitboxesReplace(1024, true), "set rejects 1024");
+            check(Mc264EntityGlow.setEntityHitboxesReplace(1, true), "slot 1 replace=true");
+            check(Mc264EntityGlow.shouldSuppressEntityHitboxes(), "suppressed with slot 1");
+            check(Mc264EntityGlow.setEntityHitboxesReplace(1023, true), "slot 1023 replace=true");
+            check(Mc264EntityGlow.setEntityHitboxesReplace(1, false), "slot 1 replace=false");
+            check(Mc264EntityGlow.shouldSuppressEntityHitboxes(), "still suppressed by slot 1023");
+            Mc264ClientParticles.onWorldSwap();
+            check(Mc264EntityGlow.shouldSuppressEntityHitboxes(), "retained across dimension swap");
+            Mc264ClientParticles.clearSlot(1023);
+            check(!Mc264EntityGlow.shouldSuppressEntityHitboxes(), "clearSlot(1023) releases suppression");
+
+            check(Mc264EntityGlow.setEntityHitboxesReplace(4, true), "slot 4 replace=true");
+            Mc264ClientParticles.reset();
+            check(!Mc264EntityGlow.shouldSuppressEntityHitboxes(), "reset clears suppression");
+        } finally {
+            Mc264EntityGlow.resetEntityHitboxes();
+        }
+    }
+
     public static void main(String[] args) {
+        testEntityHitboxesReplaceAndLifecycle();
         // 1. Constants & ranges.
         checkEq(165, HostCallCodec.HC_ANIMAL_CAN_BREED_WITH, "HC_ANIMAL_CAN_BREED_WITH");
         checkEq(166, HostCallCodec.HC_ANIMAL_SET_IN_LOVE, "HC_ANIMAL_SET_IN_LOVE");
@@ -64,7 +111,7 @@ public final class Mc264PillarOPr4Test {
         checkEq(429, ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES, "SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES");
         check(ClientVfxCodec.isClientSyncOp(429), "isClientSyncOp 429");
         check(!ClientVfxCodec.isCommonSyncOp(429), "!isCommonSyncOp 429");
-        check(!ClientVfxCodec.isClientSyncOp(431), "!isClientSyncOp 431");
+        check(!ClientVfxCodec.isClientSyncOp(432), "!isClientSyncOp 432");
         check(!ClientVfxCodec.isCommonSyncOp(430), "!isCommonSyncOp 430");
         checkEq(256, ClientVfxCodec.ENTITY_GLOW_MAX_PER_SLOT, "ENTITY_GLOW_MAX_PER_SLOT");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "ENTITY_HIDDEN_MAX_PER_SLOT");

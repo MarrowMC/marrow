@@ -483,3 +483,64 @@ test "issue_1386_hurt_tilt_codec_and_sim_host" {
     assert sim_hurt_tilt(s) == (1.0f32, true)
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_entity_hitboxes_codec_zero_alloc() -> bool {
+    let buf: [u8; 1] = [0u8; 1]
+    if !encode_entity_hitboxes_req(mut buf, true) { return false }
+    if decode_entity_hitboxes_req(buf) != .Some(true) { return false }
+    if !encode_entity_hitboxes_req(mut buf, false) { return false }
+    if decode_entity_hitboxes_req(buf) != .Some(false) { return false }
+    let empty: [u8; 0] = []
+    let two: [u8; 2] = [0u8; 2]
+    if encode_entity_hitboxes_req(mut empty, true) { return false }
+    if decode_entity_hitboxes_req(empty).is_some() || decode_entity_hitboxes_req(two).is_some() { return false }
+    let bad: [u8; 1] = [2u8]
+    if decode_entity_hitboxes_req(bad).is_some() { return false }
+    bad[0u64] = 255u8
+    decode_entity_hitboxes_req(bad).is_none()
+}
+
+test "issue_1387_entity_hitboxes_codec_and_sim_host" {
+    assert ENTITY_HITBOXES_REQ_WIRE_BYTES == 1u64
+    assert check_entity_hitboxes_codec_zero_alloc()
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    assert !sim_entity_hitboxes_replaced(s)
+    provide { SimHost(s) } {
+        // Default off; replace=true still registers suppression.
+        assert !Gpu.entity_hitboxes(true)
+        assert sim_entity_hitboxes_replaced(s)
+        sim_set_entity_hitboxes_shown(s, true)
+        assert Gpu.entity_hitboxes(true)
+
+        // Second slot also requests replace; clearing slot 0 keeps slot 2 active.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert Gpu.entity_hitboxes(true)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 0u16 })
+        assert Gpu.entity_hitboxes(false)
+        assert sim_entity_hitboxes_replaced(s)
+        sim_clear_entity_hitboxes_slot(s, 2u32)
+        assert !sim_entity_hitboxes_replaced(s)
+        // Shown state itself is untouched.
+        assert Gpu.entity_hitboxes(false)
+
+        // Server domain and missing .Render return false without mutating.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert !Gpu.entity_hitboxes(true)
+        assert !sim_entity_hitboxes_replaced(s)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.active_state_domain = STATE_DOMAIN_CLIENT
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+        })
+        assert !Gpu.entity_hitboxes(true)
+        assert !sim_entity_hitboxes_replaced(s)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert !sim_entity_hitboxes_locked(mut st, abi_vtable.BMOD_MAX_MOD_SLOTS, true)
+        assert sim_entity_hitboxes_locked(mut st, 1u32, true)
+    })
+    assert sim_entity_hitboxes_replaced(s)
+    sim_clear_entity_hitboxes(s)
+    assert !sim_entity_hitboxes_replaced(s)
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

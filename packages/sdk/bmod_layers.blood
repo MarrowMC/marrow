@@ -5511,6 +5511,13 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_HURT_TILT, req)
     }
+    fn entity_hitboxes(replace: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
+            return false
+        }
+        let req: [u8; 1] = [if replace { 1u8 } else { 0u8 }]
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_ENTITY_HITBOXES, req)
+    }
     fn set_particle_tint_rule(particle_hash: u64, mode: u8, rgb: u32, mix: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || !particle_tint_rule_valid(particle_hash, mode, mix) {
             return false

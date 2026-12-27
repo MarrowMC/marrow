@@ -17736,7 +17736,7 @@ public final class HostCoreRuntimeTest {
         checkEq(426, ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS, "i1070: SYNC_OP_ENTITY_AGE_TICKS == 426");
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "i1070: SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES == 427");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1070: ENTITY_HIDDEN_MAX_PER_SLOT == 256");
-        check(!ClientVfxCodec.isClientSyncOp(431) && !ClientVfxCodec.isCommonSyncOp(431), "i1070: 431 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(432) && !ClientVfxCodec.isCommonSyncOp(432), "i1070: 432 unassigned");
         checkEq(177, HostCallCodec.HC_BLOCK_LID_SET, "i1095: HC_BLOCK_LID_SET == 177");
         checkEq(17, HostCallCodec.BLOCK_LID_SET_REQ_WIRE_BYTES, "i1095: BLOCK_LID_SET_REQ_WIRE_BYTES == 17");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LID_SET), "i1095: HC_BLOCK_LID_SET in range");
@@ -18086,7 +18086,7 @@ public final class HostCoreRuntimeTest {
         checkEq(425, ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS, "i1078: SYNC_OP_CLIENT_SOUND_EVENTS == 425");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 is client sync op");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 not common sync op");
-        check(!ClientVfxCodec.isClientSyncOp(431), "i1078: 431 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(432), "i1078: 432 unassigned");
         byte[] sndRec = new byte[ClientVfxCodec.CLIENT_SND_EVENT_BYTES];
         java.util.Arrays.fill(sndRec, (byte) 0x7F);
         long shieldHash = Xxh64.hash("minecraft:item.shield.break");
@@ -18325,7 +18325,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-820.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x00184685AC4062A1L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1357: prior 820-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 196, "i1357: at least 196 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-821.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x23334274D0AD7CFFL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1387: prior 821-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 197, "i1387: at least 197 compatible ABI v4 hashes");
         checkEq(530, CombatEntityCodec.SYNC_OP_FIREWORK_BURST, "i1357: SYNC_OP_FIREWORK_BURST == 530");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "i1357: 530 in range");
         checkEq(14, HostCallCodec.MBS1_FIREWORK_BURST, "i1357: MBS1_FIREWORK_BURST == 14");
@@ -18431,7 +18434,10 @@ public final class HostCoreRuntimeTest {
         check(ClientVfxCodec.isValidHurtTiltScale(0.0f) && ClientVfxCodec.isValidHurtTiltScale(10.0f), "i1386: bounds valid");
         check(!ClientVfxCodec.isValidHurtTiltScale(Float.NaN) && !ClientVfxCodec.isValidHurtTiltScale(-0.1f) && !ClientVfxCodec.isValidHurtTiltScale(10.1f), "i1386: invalid scales rejected");
         check(ClientVfxCodec.isHurtTiltClear(1.0f, true) && !ClientVfxCodec.isHurtTiltClear(1.0f, false), "i1386: clear sentinel");
-        check(!ClientVfxCodec.isClientSyncOp(431) && !ClientVfxCodec.isCommonSyncOp(431), "i1386: 431 unassigned");
+        checkEq(431, ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES, "i1387: SYNC_OP_ENTITY_HITBOXES == 431");
+        check(ClientVfxCodec.isClientSyncOp(431) && !ClientVfxCodec.isCommonSyncOp(431), "i1387: client-only 431");
+        checkEq(8, ClientVfxCodec.ENTITY_HITBOXES_SYNC_BYTES, "i1387: ENTITY_HITBOXES_SYNC_BYTES == 8");
+        check(!ClientVfxCodec.isClientSyncOp(432) && !ClientVfxCodec.isCommonSyncOp(432), "i1387: 432 unassigned");
         checkEq(709, WorldGenCodec.SYNC_OP_STRUCTURES_AT, "i1097: SYNC_OP_STRUCTURES_AT == 709");
         checkEq(64, WorldGenCodec.STRUCTURES_AT_MAX, "i1097: STRUCTURES_AT_MAX == 64");
         checkEq(24, WorldGenCodec.STRUCTURES_AT_REQ_BYTES, "i1097: STRUCTURES_AT_REQ_BYTES == 24");

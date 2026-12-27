@@ -874,6 +874,88 @@ pub fn sim_clear_hurt_tilt(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
+/// Exact wire size of `OP_GPU_ENTITY_HITBOXES` (`replace: u8`, `0` or `1`).
+pub const ENTITY_HITBOXES_REQ_WIRE_BYTES: u64 = 1u64
+
+/// Encodes a 1-byte `OP_GPU_ENTITY_HITBOXES` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_hitboxes_req(mut dst: [u8], replace: bool) -> bool {
+    if dst.len() < ENTITY_HITBOXES_REQ_WIRE_BYTES {
+        return false
+    }
+    dst[0u64] = if replace { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes and validates an exact 1-byte `OP_GPU_ENTITY_HITBOXES` request (`0` or `1` only).
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_hitboxes_req(src: [u8]) -> Option<bool> {
+    if src.len() != ENTITY_HITBOXES_REQ_WIRE_BYTES || src[0u64] > 1u8 {
+        return .None
+    }
+    .Some(src[0u64] == 1u8)
+}
+
+/// Applies `Gpu.entity_hitboxes(replace)` for `slot` on a locked `SimState` and returns whether
+/// simulated F3+B entity hitboxes are currently shown.
+pub fn sim_entity_hitboxes_locked(mut st: SimState, slot: u32, replace: bool) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS {
+        return false
+    }
+    if replace {
+        if !st.client_vfx.entity_hitboxes_replace_slots.contains(slot) {
+            st.client_vfx.entity_hitboxes_replace_slots.push(slot)
+        }
+        st.client_vfx.entity_hitboxes_replaced = true
+    } else {
+        sim_clear_entity_hitboxes_slot_locked(mut st, slot)
+    }
+    st.client_vfx.entity_hitboxes_shown
+}
+
+/// Removes one mod slot's simulated entity-hitbox replacement request on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_entity_hitboxes_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_vfx.entity_hitboxes_replace_slots.len() {
+        if st.client_vfx.entity_hitboxes_replace_slots[i] == slot {
+            let _rm: u32 = st.client_vfx.entity_hitboxes_replace_slots.swap_remove(i) ?? 0u32
+        } else {
+            i += 1u64
+        }
+    }
+    st.client_vfx.entity_hitboxes_replaced = !st.client_vfx.entity_hitboxes_replace_slots.is_empty()
+}
+
+/// Sets whether Minecraft's F3+B entity hitboxes are shown in `SimHost`.
+pub fn sim_set_entity_hitboxes_shown(s: std.sync.Shared<std.sync.Mutex<SimState>>, shown: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_vfx.entity_hitboxes_shown = shown
+    })
+}
+
+/// Returns `true` when at least one mod slot currently holds `replace = true` in `SimHost`.
+pub fn sim_entity_hitboxes_replaced(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.client_vfx.entity_hitboxes_replaced
+    })
+}
+
+/// Clears one mod slot's simulated entity-hitbox replacement request on `SimHost`.
+pub fn sim_clear_entity_hitboxes_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_entity_hitboxes_slot_locked(mut st, slot)
+    })
+}
+
+/// Clears all simulated entity-hitbox replacement requests on `SimHost` without changing `entity_hitboxes_shown`.
+pub fn sim_clear_entity_hitboxes(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_vfx.entity_hitboxes_replace_slots.clear()
+        st.client_vfx.entity_hitboxes_replaced = false
+    })
+}
+
 /// Applies `Gpu.set_particle_tint_rule` on a locked `SimState`.
 pub fn sim_set_particle_tint_rule_locked(
     mut st: SimState,

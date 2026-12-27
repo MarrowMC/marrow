@@ -204,6 +204,7 @@ public final class Mc264EntityGlow {
             FORCE_VISIBLE.clearSlotLocked(slot);
             hasAnyInvisibleOverride = FORCE_INVISIBLE.hasAny || FORCE_VISIBLE.hasAny;
         }
+        clearEntityHitboxesSlot(slot);
     }
 
     /** Thread-safely clears all mod slots' glowing, hidden, and invisibility overrides (world swap, disconnect, shutdown). */
@@ -390,5 +391,98 @@ public final class Mc264EntityGlow {
             unionSorted = out;
             hasAny = true;
         }
+    }
+
+    // ---- Per-mod-slot F3+B entity-hitbox query & replacement (Gpu.entity_hitboxes, SYNC_OP_ENTITY_HITBOXES = 431) ----
+
+    private static final Object HITBOX_LOCK = new Object();
+    private static final java.util.BitSet HITBOX_REPLACE_SLOTS = new java.util.BitSet();
+    private static volatile boolean replaceEntityHitboxes;
+
+    /**
+     * {@code HEAD_VETO} hook on {@code EntityHitboxDebugRenderer.emitGizmos}: returns {@code true}
+     * to suppress vanilla F3+B entity-hitbox rendering while any active mod slot has requested
+     * {@code replace == true}, without modifying the player's saved debug-screen entry status.
+     */
+    public static boolean shouldSuppressEntityHitboxes() {
+        return replaceEntityHitboxes;
+    }
+
+    /** Sets or clears one mod slot's entity-hitbox replacement flag. */
+    static boolean setEntityHitboxesReplace(int slot, boolean replace) {
+        if (slot < 0 || slot >= ClientVfxCodec.ENTITY_HITBOXES_MAX_MOD_SLOTS) {
+            return false;
+        }
+        if (!replace && !replaceEntityHitboxes) {
+            return true;
+        }
+        synchronized (HITBOX_LOCK) {
+            if (replace) {
+                HITBOX_REPLACE_SLOTS.set(slot);
+                replaceEntityHitboxes = true;
+            } else {
+                HITBOX_REPLACE_SLOTS.clear(slot);
+                replaceEntityHitboxes = !HITBOX_REPLACE_SLOTS.isEmpty();
+            }
+        }
+        return true;
+    }
+
+    /** Thread-safely clears one mod slot's entity-hitbox replacement flag. */
+    static void clearEntityHitboxesSlot(int slot) {
+        if (!replaceEntityHitboxes || slot < 0 || slot >= ClientVfxCodec.ENTITY_HITBOXES_MAX_MOD_SLOTS) {
+            return;
+        }
+        synchronized (HITBOX_LOCK) {
+            HITBOX_REPLACE_SLOTS.clear(slot);
+            replaceEntityHitboxes = !HITBOX_REPLACE_SLOTS.isEmpty();
+        }
+    }
+
+    /** Clears all entity-hitbox replacement flags (disconnect, level drop, pack swap, client close, uninstall). */
+    static void resetEntityHitboxes() {
+        if (!replaceEntityHitboxes) {
+            return;
+        }
+        synchronized (HITBOX_LOCK) {
+            HITBOX_REPLACE_SLOTS.clear();
+            replaceEntityHitboxes = false;
+        }
+    }
+
+    /**
+     * Handles {@link ClientVfxCodec#SYNC_OP_ENTITY_HITBOXES} (8-byte LE request:
+     * {@code slot: u32, replace: u8, pad: u8[3]}; 1-byte bool reply reporting whether F3+B entity
+     * hitboxes are currently enabled in the active client level).
+     */
+    static int syncEntityHitboxes(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientVfxCodec.ENTITY_HITBOXES_SYNC_BYTES || out == null || outCap < 1) {
+            return -1;
+        }
+        int slot = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+        int repByte = in[4] & 0xFF;
+        if (slot < 0 || slot >= ClientVfxCodec.ENTITY_HITBOXES_MAX_MOD_SLOTS
+            || repByte > 1 || in[5] != 0 || in[6] != 0 || in[7] != 0) {
+            out[0] = 0;
+            return 1;
+        }
+        if (mc == null || !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        boolean replace = repByte == 1;
+        if (mc.level == null) {
+            if (!replace) {
+                clearEntityHitboxesSlot(slot);
+            }
+            out[0] = 0;
+            return 1;
+        }
+        setEntityHitboxesReplace(slot, replace);
+        boolean shown = mc.debugEntries != null
+            && mc.debugEntries.isCurrentlyEnabled(
+                net.minecraft.client.gui.components.debug.DebugScreenEntries.ENTITY_HITBOXES);
+        out[0] = (byte) (shown ? 1 : 0);
+        return 1;
     }
 }

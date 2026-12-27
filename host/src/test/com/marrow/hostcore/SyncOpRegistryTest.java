@@ -542,6 +542,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_HURT_TILT"), "set_hurt_tilt must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_HURT_TILT), "set_hurt_tilt routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_HURT_TILT), "set_hurt_tilt not common");
+        check(mutatingOps.contains("SYNC_OP_ENTITY_HITBOXES"), "entity_hitboxes must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES), "entity_hitboxes routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES), "entity_hitboxes not common");
         check(!typedCalls.isEmpty(), "expected typed rt_host_sync_call_{read,mut} call sites");
         for (TypedSyncCall tc : typedCalls) {
             if ("read".equals(tc.kind())) {

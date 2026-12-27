@@ -96,6 +96,12 @@ public final class ClientVfxCodec {
     public static final float HURT_TILT_MAX_SCALE = 10.0f;
     /** Neutral default {@code Gpu.set_hurt_tilt} roll multiplier. */
     public static final float HURT_TILT_DEFAULT_SCALE = 1.0f;
+    /** Query F3+B entity-hitbox state and set or clear one mod slot's replacement flag ({@code Gpu.entity_hitboxes}). */
+    public static final int SYNC_OP_ENTITY_HITBOXES = 431;
+    /** Fixed byte size of a {@link #SYNC_OP_ENTITY_HITBOXES} request ({@code slot: u32, replace: u8, pad: u8[3]}). */
+    public static final int ENTITY_HITBOXES_SYNC_BYTES = 8;
+    /** Maximum valid mod slot count (exclusive) for {@link #SYNC_OP_ENTITY_HITBOXES}. */
+    public static final int ENTITY_HITBOXES_MAX_MOD_SLOTS = 1024;
     /** Maximum entity IDs per mod slot in {@link #SYNC_OP_SET_ENTITY_GLOW_OVERRIDES}. */
     public static final int ENTITY_GLOW_MAX_PER_SLOT = 256;
     /** Maximum entity IDs per mod slot in {@link #SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES}. */
@@ -132,7 +138,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_HURT_TILT);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ENTITY_HITBOXES);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

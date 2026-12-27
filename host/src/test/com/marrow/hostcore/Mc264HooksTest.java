@@ -9908,13 +9908,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 283,
-            "expected 283 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 284,
+            "expected 284 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 284,
-            "expected 284 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 285,
+            "expected 285 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 285, "expected 285 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 286, "expected 286 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -10067,6 +10067,10 @@ public final class Mc264HooksTest {
             "base client targets PictureInPictureRenderer");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PICTURE_IN_PICTURE_RENDERER, true),
             "dedicated server skips PictureInPictureRenderer");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENTITY_HITBOX_DEBUG_RENDERER, false, false, false),
+            "base client targets EntityHitboxDebugRenderer");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENTITY_HITBOX_DEBUG_RENDERER, true),
+            "dedicated server skips EntityHitboxDebugRenderer");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MODEL_BLOCK_RENDERER, false, false, false),
             "base client targets ModelBlockRenderer");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MODEL_BLOCK_RENDERER, true),
@@ -13891,6 +13895,13 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 PictureInPictureRenderer.blitTexture redirects addBlitToCurrentLayer");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 PictureInPictureRenderer");
+                    } else if (Mc264Hooks.CLS_ENTITY_HITBOX_DEBUG_RENDERER.equals(internal)) {
+                        Set<String> hbInv = methodInvokes(patched, "emitGizmos",
+                            "(DDDLnet/minecraft/util/debug/DebugValueAccess;Lnet/minecraft/client/renderer/culling/Frustum;F)V");
+                        check(hbInv.contains(Mc264Hooks.ENTITY_GLOW + ".shouldSuppressEntityHitboxes"),
+                            "patched 26.4.1 EntityHitboxDebugRenderer.emitGizmos vetoes via shouldSuppressEntityHitboxes: " + hbInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 EntityHitboxDebugRenderer");
                     } else if (Mc264Hooks.CLS_ENCHANTMENT.equals(internal)) {
                         check(methodInvokes(patched, "isPrimaryItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
                                 .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".shouldDenyPrimaryEnchant"),

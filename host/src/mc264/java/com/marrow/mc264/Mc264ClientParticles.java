@@ -255,6 +255,7 @@ public final class Mc264ClientParticles {
         Mc264BiomeClimate.disarmClientEventRings();
         Mc264WeatherControl.reset();
         Mc264CameraOps.resetHurtTilt();
+        Mc264EntityGlow.resetEntityHitboxes();
     }
 
     private static void clearFilterOnly(int slot) {
@@ -792,6 +793,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES -> Mc264EntityGlow.syncSetEntityInvisibleOverrides(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_SKY_OVERRIDE -> Mc264WeatherControl.syncSetSkyOverride(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_HURT_TILT -> Mc264CameraOps.syncSetHurtTilt(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES -> Mc264EntityGlow.syncEntityHitboxes(mc, in, inLen, out, outCap);
             default -> -1;
         };
     }

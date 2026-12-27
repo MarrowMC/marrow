@@ -3730,6 +3730,21 @@ pub shareable service Gpu {
     /// server hooks, dedicated servers, and remote server-pushed mods for accessibility and
     /// motion-sickness safety).
     fn set_hurt_tilt(scale: f32, directional: bool) -> bool
+    /// Returns `true` when Minecraft's F3+B entity hitboxes (`DebugScreenEntries.ENTITY_HITBOXES`)
+    /// are currently enabled in the active client level, and sets whether the calling mod slot
+    /// suppresses vanilla's `EntityHitboxDebugRenderer` so the mod can draw its own hitboxes.
+    ///
+    /// While any active mod slot has `replace == true`, vanilla entity-hitbox gizmos are skipped
+    /// without changing the player's saved debug-screen setting or toggling F3+B. Passing
+    /// `replace == false` releases only the calling mod slot's suppression (vanilla resumes once
+    /// no active slot requests `replace == true`). Returns `false` when hitboxes are disabled,
+    /// when no client level is loaded, or when called off the client thread.
+    ///
+    /// Per-slot owned and auto-cleared on mod disable, reload, unload, quarantine, pack swap,
+    /// disconnect, level drop, client close, and shutdown. Single-flag fast path when no mod slot
+    /// requests replacement. Client-only (requires `.Render`; denied with `SVC_ERR_DENIED` on
+    /// server hooks and dedicated servers).
+    fn entity_hitboxes(replace: bool) -> bool
     /// Leans falling vanilla rain and snow columns by moving each column's top vertices against the
     /// wind while keeping its bottom vertices fixed (so rain still lands on splash particles and
     /// stops at roofs). Each value is blocks shifted sideways per block of fall (`0.3` is about

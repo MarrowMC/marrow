@@ -2320,6 +2320,7 @@ public final class Mc264PackSyncClient {
         Mc264HeldItemTint.reset();
         Mc264SlotTint.reset();
         Mc264CameraOps.resetHurtTilt();
+        Mc264EntityGlow.resetEntityHitboxes();
         Mc264ItemMarks.resetAll();
         Mc264MimicModels.reset();
         RenderpearlWorldBridge wb = adapter.worldBridge();
