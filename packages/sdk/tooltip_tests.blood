@@ -411,6 +411,37 @@ priv fn check_tooltip_max_width_codec_zero_alloc() -> bool {
         && !tooltip_max_width_valid(8193u32)
 }
 
+
+test "issue_1681_tooltip_set_position_codec_and_sim_host" {
+    assert OP_UI_TOOLTIP_SET_POSITION == 0x05A6u32
+    assert TOOLTIP_POSITION_REQ_WIRE_BYTES == 12u64
+    assert tooltip_position_valid(20i32, 4i32, 0u32)
+    assert tooltip_position_valid(0i32, 0i32, TOOLTIP_POS_KEEP_X | TOOLTIP_POS_CENTER_Y)
+    assert tooltip_position_valid(0i32, 0i32, TOOLTIP_POS_CLEAR)
+    assert !tooltip_position_valid(8193i32, 0i32, 0u32)
+    assert !tooltip_position_valid(0i32, -8193i32, 0u32)
+    assert !tooltip_position_valid(0i32, 0i32, 1u32 << 5u32)
+    assert !tooltip_position_valid(0i32, 0i32, TOOLTIP_POS_CLEAR | TOOLTIP_POS_CENTER_X)
+    assert !tooltip_position_valid(0i32, 0i32, TOOLTIP_POS_CENTER_X | TOOLTIP_POS_KEEP_X)
+    assert !tooltip_position_valid(0i32, 0i32, TOOLTIP_POS_CENTER_Y | TOOLTIP_POS_KEEP_Y)
+
+    let s = sim_new()
+    defer sim_close(move s)
+    assert sim_tooltip_position(s) is .None
+    provide { SimHost(s) } {
+        assert Ui.tooltip_set_position(20i32, 4i32, 0u32)
+        assert sim_tooltip_position(s) == .Some((20i32, 4i32, 0u32))
+        assert !Ui.tooltip_set_position(0i32, 0i32, TOOLTIP_POS_CENTER_X | TOOLTIP_POS_KEEP_X)
+        assert sim_tooltip_position(s) == .Some((20i32, 4i32, 0u32))
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert Ui.tooltip_set_position(0i32, 0i32, TOOLTIP_POS_KEEP_X | TOOLTIP_POS_CENTER_Y)
+        assert sim_tooltip_position(s) == .Some((0i32, 0i32, TOOLTIP_POS_KEEP_X | TOOLTIP_POS_CENTER_Y))
+        assert Ui.tooltip_set_position(0i32, 0i32, TOOLTIP_POS_CLEAR)
+        assert sim_tooltip_position(s) == .Some((20i32, 4i32, 0u32))
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert !Ui.tooltip_set_position(1i32, 1i32, 0u32)
+    }
+}
 test "issue_1584_tooltip_set_max_width_codec_and_sim_host" {
     assert TOOLTIP_MAX_WIDTH_REQ_WIRE_BYTES == 4u64
     assert check_tooltip_max_width_codec_zero_alloc()

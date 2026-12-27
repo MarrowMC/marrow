@@ -146,6 +146,8 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_UI_MAP = 448;
     /** Set or clear one mod slot's void-darkness suppression flag ({@code Gpu.set_void_darkness_suppress}). */
     public static final int SYNC_OP_SET_VOID_DARKNESS_SUPPRESS = 449;
+    /** Set or clear one mod slot's fixed/centered vanilla tooltip position ({@code Ui.tooltip_set_position}). */
+    public static final int SYNC_OP_TOOLTIP_SET_POSITION = 450;
     /** Fixed byte size of a {@link #SYNC_OP_SET_VOID_DARKNESS_SUPPRESS} request ({@code slot: u32, suppress: u8, pad: u8[3]}). */
     public static final int SET_VOID_DARKNESS_SUPPRESS_SYNC_BYTES = 8;
     /** SDK vtable request byte size for {@code OP_UI_MAP} ({@code map_id:i32, r:f32[4]}). */
@@ -203,6 +205,28 @@ public final class ClientVfxCodec {
     public static final int CLIENT_DMG_SOURCE_POS_RESP_BYTES = 25;
     /** Fixed byte size of a {@link #SYNC_OP_TOOLTIP_SET_MAX_WIDTH} request ({@code slot: u32, width: u32}). */
     public static final int TOOLTIP_SET_MAX_WIDTH_SYNC_BYTES = 8;
+    /** Fixed byte size of a {@link #SYNC_OP_TOOLTIP_SET_POSITION} request ({@code slot: u32, x: i32, y: i32, flags: u32}). */
+    public static final int TOOLTIP_SET_POSITION_SYNC_BYTES = 16;
+    /** Minimum {@code x}/{@code y} for {@link #SYNC_OP_TOOLTIP_SET_POSITION} in scaled GUI pixels. */
+    public static final int TOOLTIP_POS_MIN = -8192;
+    /** Maximum {@code x}/{@code y} for {@link #SYNC_OP_TOOLTIP_SET_POSITION} in scaled GUI pixels. */
+    public static final int TOOLTIP_POS_MAX = 8192;
+    public static final int TOOLTIP_POS_CENTER_X = 1 << 0;
+    public static final int TOOLTIP_POS_CENTER_Y = 1 << 1;
+    public static final int TOOLTIP_POS_CLEAR = 1 << 2;
+    public static final int TOOLTIP_POS_KEEP_X = 1 << 3;
+    public static final int TOOLTIP_POS_KEEP_Y = 1 << 4;
+    public static final int TOOLTIP_POS_FLAGS_MASK = 0x1F;
+
+    /** Validates {@code Ui.tooltip_set_position} coordinates and flag combinations. */
+    public static boolean isValidTooltipPosition(int x, int y, int flags) {
+        if (x < TOOLTIP_POS_MIN || x > TOOLTIP_POS_MAX || y < TOOLTIP_POS_MIN || y > TOOLTIP_POS_MAX) return false;
+        if ((flags & ~TOOLTIP_POS_FLAGS_MASK) != 0) return false;
+        if ((flags & TOOLTIP_POS_CLEAR) != 0) return flags == TOOLTIP_POS_CLEAR;
+        if ((flags & TOOLTIP_POS_CENTER_X) != 0 && (flags & TOOLTIP_POS_KEEP_X) != 0) return false;
+        if ((flags & TOOLTIP_POS_CENTER_Y) != 0 && (flags & TOOLTIP_POS_KEEP_Y) != 0) return false;
+        return true;
+    }
     /** Minimum non-zero {@code Ui.tooltip_set_max_width} limit in scaled GUI pixels. */
     public static final int TOOLTIP_MAX_WIDTH_MIN = 16;
     /** Maximum {@code Ui.tooltip_set_max_width} limit in scaled GUI pixels. */
@@ -303,7 +327,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_VOID_DARKNESS_SUPPRESS);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_TOOLTIP_SET_POSITION);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

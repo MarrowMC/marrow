@@ -778,6 +778,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_TOOLTIP_SET_MAX_WIDTH"), "tooltip_set_max_width must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_MAX_WIDTH), "tooltip_set_max_width routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_MAX_WIDTH), "tooltip_set_max_width not common");
+        check(mutatingOps.contains("SYNC_OP_TOOLTIP_SET_POSITION"), "tooltip_set_position must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_POSITION), "tooltip_set_position routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_POSITION), "tooltip_set_position not common");
         check(mutatingOps.contains("SYNC_OP_WATCH_ANIMATED_BLOCKS"), "watch_animated_blocks must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_WATCH_ANIMATED_BLOCKS), "watch_animated_blocks routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_WATCH_ANIMATED_BLOCKS), "watch_animated_blocks not common");

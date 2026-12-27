@@ -2243,6 +2243,24 @@ pub shareable service Ui {
     /// or shutdown. Client-only (requires `.Hud`; denied with `SVC_ERR_DENIED` on server hooks,
     /// dedicated servers, and remote server-pushed mods).
     fn tooltip_set_max_width(width: u32) -> bool
+    /// Sets or clears the calling mod slot's fixed or centered position (in scaled GUI pixels) for
+    /// vanilla tooltips drawn through `GuiGraphicsExtractor.tooltip`.
+    ///
+    /// `x` and `y` must be in `-8192..=8192` (`TOOLTIP_POS_MIN..=TOOLTIP_POS_MAX`). `flags` is a
+    /// combination of `TOOLTIP_POS_CENTER_X` (`(gui_w - width) / 2 + x`), `TOOLTIP_POS_CENTER_Y`
+    /// (`(gui_h - height) / 2 + y`), `TOOLTIP_POS_KEEP_X` (keep vanilla X), `TOOLTIP_POS_KEEP_Y`
+    /// (keep vanilla Y), or `TOOLTIP_POS_CLEAR` alone to remove the calling slot's override. With
+    /// `flags == 0`, places the tooltip at fixed `(x, y)`. Rejects unknown or conflicting flags
+    /// (such as `CENTER_X | KEEP_X`, `CENTER_Y | KEEP_Y`, or `CLEAR` with any other flag) without
+    /// altering the slot's prior entry.
+    ///
+    /// Applied **after** `tooltip_set_max_width` wrapping (so centering uses the final wrapped
+    /// size) and **before** `tooltip_set_offset` (so any offset is still added on top). Last writer
+    /// wins across active mod slots. Cleared on slot clear, pack swap, disconnect, client close, and
+    /// shutdown. Client-only, local-slot only (requires `.Hud`; denies `.Server` hooks, dedicated
+    /// servers, and remote server-pushed slots with `SVC_ERR_DENIED`; suppressed outside
+    /// `SIM_CMD_LIVE`).
+    fn tooltip_set_position(x: i32, y: i32, flags: u32) -> bool
     /// Queries vanilla `Screen.getTooltipFromItem` lines for `(item_hash, meta_id)` with `HOOK_ITEM_TOOLTIP`
     /// suppressed (line 0 is `getStyledHoverName()`). Writes a 4-byte header plus complete line records
     /// (decode via `decode_tooltip_lines_header` and `decode_tooltip_line_at`), setting

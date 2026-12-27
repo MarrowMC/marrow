@@ -165,8 +165,31 @@ public final class Mc264TooltipBridgeTest {
                 // Reset via Mc264ClientParticles.reset() without triggering Mc264TooltipBridge.<clinit>.
                 Mc264ClientParticles.reset();
                 check(Mc264TooltipBridge.MaxWidthState.effectiveMaxWidth == 0, "mw reset -> 0");
+
+                // #1681: PositionState pure validation, last-writer-wins, resolve math, and lifecycle.
+                check(!Mc264TooltipBridge.PositionState.hasAny, "tp initially inactive");
+                byte[] tpReq = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putInt(1).putInt(20).putInt(4).putInt(0).array();
+                check(Mc264TooltipBridge.PositionState.syncSet(null, new byte[15], 15, out, 1) == -1, "tp reject short");
+                check(Mc264TooltipBridge.PositionState.syncSet(null, tpReq, 16, out, 1) == 1 && out[0] == 1, "tp s1 set");
+                check(Mc264TooltipBridge.PositionState.hasAny, "tp active");
+                long rFix = Mc264TooltipBridge.PositionState.resolve(Mc264TooltipBridge.PositionState.effective, 100, 120, 400, 300, 80, 60);
+                check((int) (rFix >>> 32) == 20 && (int) rFix == 4, "tp fixed (20,4)");
+                check(!Mc264TooltipBridge.PositionState.set(1, 8193, 0, 0), "tp reject x>8192");
+                check(!Mc264TooltipBridge.PositionState.set(1, 0, 0, com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CENTER_X | com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_KEEP_X), "tp reject conflict X");
+                check(!Mc264TooltipBridge.PositionState.set(1, 0, 0, com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CLEAR | com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CENTER_Y), "tp reject clear+other");
+                check(Mc264TooltipBridge.PositionState.set(2, 0, -5, com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_KEEP_X | com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CENTER_Y), "tp s2 keepX+centerY");
+                long rCy = Mc264TooltipBridge.PositionState.resolve(Mc264TooltipBridge.PositionState.effective, 100, 120, 400, 300, 80, 60);
+                check((int) (rCy >>> 32) == 100 && (int) rCy == (300 - 60) / 2 - 5, "tp keepX+centerY");
+                check(Mc264TooltipBridge.PositionState.set(2, 0, 0, com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CLEAR), "tp s2 clear");
+                check(Mc264TooltipBridge.PositionState.effective.x() == 20, "tp s1 restored");
+                Mc264ClientParticles.clearSlot(1);
+                check(!Mc264TooltipBridge.PositionState.hasAny, "tp cleared on slot clear 403");
+                check(Mc264TooltipBridge.PositionState.set(3, 10, 10, com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CENTER_X | com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CENTER_Y), "tp s3");
+                Mc264ClientParticles.reset();
+                check(!Mc264TooltipBridge.PositionState.hasAny, "tp cleared on reset");
             } finally {
                 Mc264TooltipBridge.MaxWidthState.reset();
+                Mc264TooltipBridge.PositionState.reset();
             }
             return checks;
         }

@@ -1255,6 +1255,10 @@ pub struct SimTooltipState {
     pub max_widths: Vec<SimTooltipMaxWidth>
     /// Effective smallest non-zero tooltip max width across active mod slots (`0` when unset).
     pub max_width_eff: u32
+    /// Active per-mod-slot `Ui.tooltip_set_position` overrides.
+    pub positions: Vec<SimTooltipPosition>
+    /// Monotonic write sequence for `positions` last-writer-wins ordering.
+    pub position_seq: u64
     /// Most recent `Ui.tooltip_show_item` request, if any.
     pub show_req: Option<SimTooltipShowReq>
     /// Injected `Ui.item_tooltip_lines` fixtures.
@@ -1286,6 +1290,8 @@ pub fn sim_tooltip_state_new() -> SimTooltipState {
         offset_sum: (0i32, 0i32),
         max_widths: Vec.new<SimTooltipMaxWidth>(),
         max_width_eff: 0u32,
+        positions: Vec.new<SimTooltipPosition>(),
+        position_seq: 0u64,
         show_req: .None,
         fixtures: [],
         stack_click_ctx: .None,
@@ -1911,5 +1917,128 @@ pub fn sim_tooltip_max_width(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u3
 pub fn sim_clear_tooltip_max_widths(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         sim_clear_tooltip_max_widths_locked(mut st)
+    })
+}
+
+/// Exact little-endian wire size of `OP_UI_TOOLTIP_SET_POSITION` (`x: i32, y: i32, flags: u32`).
+pub const TOOLTIP_POSITION_REQ_WIRE_BYTES: u64 = 12u64
+/// Minimum `x` or `y` coordinate for `Ui.tooltip_set_position` in scaled GUI pixels (`-8192`).
+pub const TOOLTIP_POS_MIN: i32 = -8192i32
+/// Maximum `x` or `y` coordinate for `Ui.tooltip_set_position` in scaled GUI pixels (`8192`).
+pub const TOOLTIP_POS_MAX: i32 = 8192i32
+/// `Ui.tooltip_set_position` flag: center horizontally using the final wrapped width (`(gui_w - width) / 2 + x`).
+pub const TOOLTIP_POS_CENTER_X: u32 = 1u32 << 0u32
+/// `Ui.tooltip_set_position` flag: center vertically using the final wrapped height (`(gui_h - height) / 2 + y`).
+pub const TOOLTIP_POS_CENTER_Y: u32 = 1u32 << 1u32
+/// `Ui.tooltip_set_position` flag: remove the calling mod slot's position override (must not be combined with other flags).
+pub const TOOLTIP_POS_CLEAR: u32 = 1u32 << 2u32
+/// `Ui.tooltip_set_position` flag: keep vanilla's computed X coordinate (cannot combine with `TOOLTIP_POS_CENTER_X`).
+pub const TOOLTIP_POS_KEEP_X: u32 = 1u32 << 3u32
+/// `Ui.tooltip_set_position` flag: keep vanilla's computed Y coordinate (cannot combine with `TOOLTIP_POS_CENTER_Y`).
+pub const TOOLTIP_POS_KEEP_Y: u32 = 1u32 << 4u32
+/// Bitmask of all valid `TOOLTIP_POS_*` flags.
+pub const TOOLTIP_POS_FLAGS_MASK: u32 = 0x1Fu32
+
+/// Simulated per-mod-slot `Ui.tooltip_set_position` override stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimTooltipPosition {
+    /// Owning mod slot.
+    pub slot: u32
+    /// Target X (or offset from horizontal center when `TOOLTIP_POS_CENTER_X` is set).
+    pub x: i32
+    /// Target Y (or offset from vertical center when `TOOLTIP_POS_CENTER_Y` is set).
+    pub y: i32
+    /// Validated `TOOLTIP_POS_*` bitmask (never `TOOLTIP_POS_CLEAR`).
+    pub flags: u32
+    /// Monotonic write sequence for last-writer-wins ordering across slots.
+    pub seq: u64
+}
+
+/// Returns `true` when `(x, y, flags)` are valid for `Ui.tooltip_set_position`.
+@budget(max_heap_allocs: 0)
+pub fn tooltip_position_valid(x: i32, y: i32, flags: u32) -> bool {
+    if x < TOOLTIP_POS_MIN || x > TOOLTIP_POS_MAX || y < TOOLTIP_POS_MIN || y > TOOLTIP_POS_MAX {
+        return false
+    }
+    if (flags & (~TOOLTIP_POS_FLAGS_MASK)) != 0u32 { return false }
+    if (flags & TOOLTIP_POS_CLEAR) != 0u32 { return flags == TOOLTIP_POS_CLEAR }
+    if (flags & TOOLTIP_POS_CENTER_X) != 0u32 && (flags & TOOLTIP_POS_KEEP_X) != 0u32 { return false }
+    if (flags & TOOLTIP_POS_CENTER_Y) != 0u32 && (flags & TOOLTIP_POS_KEEP_Y) != 0u32 { return false }
+    true
+}
+
+/// Encodes a 12-byte little-endian `OP_UI_TOOLTIP_SET_POSITION` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_tooltip_position_req(mut dst: [u8], x: i32, y: i32, flags: u32) -> bool {
+    if dst.len() < TOOLTIP_POSITION_REQ_WIRE_BYTES { return false }
+    wire.put_i32_le(mut dst, 0u64, x)
+    wire.put_i32_le(mut dst, 4u64, y)
+    wire.put_u32_le(mut dst, 8u64, flags)
+    true
+}
+
+/// Decodes an exact 12-byte `OP_UI_TOOLTIP_SET_POSITION` request (without range/flag-filtering).
+@budget(max_heap_allocs: 0)
+pub fn decode_tooltip_position_req(src: [u8]) -> Option<(i32, i32, u32)> {
+    if src.len() != TOOLTIP_POSITION_REQ_WIRE_BYTES { return .None }
+    .Some((wire.get_i32_le(src, 0u64), wire.get_i32_le(src, 4u64), wire.get_u32_le(src, 8u64)))
+}
+
+/// Applies `Ui.tooltip_set_position(x, y, flags)` for `slot` on a locked `SimState` (last writer wins).
+pub fn sim_tooltip_set_position_locked(mut st: SimState, slot: u32, x: i32, y: i32, flags: u32) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS || !tooltip_position_valid(x, y, flags) {
+        return false
+    }
+    let is_clear: bool = flags == TOOLTIP_POS_CLEAR
+    let i: u64 = 0u64
+    while i < st.tooltip.positions.len() {
+        if st.tooltip.positions[i].slot == slot {
+            if is_clear {
+                let _rm: SimTooltipPosition = st.tooltip.positions.swap_remove(i)
+                    ?? SimTooltipPosition { slot: 0u32, x: 0i32, y: 0i32, flags: 0u32, seq: 0u64 }
+            } else {
+                st.tooltip.position_seq += 1u64
+                st.tooltip.positions[i] = SimTooltipPosition { slot, x, y, flags, seq: st.tooltip.position_seq }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if !is_clear {
+        st.tooltip.position_seq += 1u64
+        st.tooltip.positions.push(SimTooltipPosition { slot, x, y, flags, seq: st.tooltip.position_seq })
+    }
+    true
+}
+
+/// Removes one mod slot's simulated tooltip position override.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_tooltip_position_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.tooltip.positions.len() {
+        if st.tooltip.positions[i].slot == slot {
+            let _rm: SimTooltipPosition = st.tooltip.positions.swap_remove(i)
+                ?? SimTooltipPosition { slot: 0u32, x: 0i32, y: 0i32, flags: 0u32, seq: 0u64 }
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns the winning simulated tooltip position `(x, y, flags)` on `SimHost`, or `.None`.
+pub fn sim_tooltip_position(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<(i32, i32, u32)> {
+    std.sync.Shared.with_mutex<SimState, Option<(i32, i32, u32)>>(s, |mut st: SimState| -> Option<(i32, i32, u32)> {
+        let best: Option<(i32, i32, u32)> = .None
+        let best_seq: u64 = 0u64
+        let i: u64 = 0u64
+        while i < st.tooltip.positions.len() {
+            let e: SimTooltipPosition = st.tooltip.positions[i]
+            if best.is_none() || e.seq >= best_seq {
+                best_seq = e.seq
+                best = .Some((e.x, e.y, e.flags))
+            }
+            i += 1u64
+        }
+        best
     })
 }

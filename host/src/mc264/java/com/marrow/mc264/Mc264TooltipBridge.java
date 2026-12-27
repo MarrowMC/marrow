@@ -240,6 +240,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     void reset() {
         OffsetState.reset();
         MaxWidthState.reset();
+        PositionState.reset();
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.getRunningThread() != null && Thread.currentThread() != mc.getRunningThread()) {
             lockActive = false;
@@ -2334,14 +2335,139 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         long packed = OffsetState.applyForTooltip(key, sourceKey);
         int dx = OffsetState.unpackDx(packed);
         int dy = OffsetState.unpackDy(packed);
-        if ((dx == 0 && dy == 0) || base == null) {
+        if (base == null) {
+            return null;
+        }
+        int bx = base.x();
+        int by = base.y();
+        boolean moved = false;
+        if (PositionState.hasAny) {
+            PositionState.Entry pe = PositionState.effective;
+            if (pe != null) {
+                long rp = PositionState.resolve(pe, bx, by, guiW, guiH, width, height);
+                bx = (int) (rp >>> 32);
+                by = (int) rp;
+                moved = true;
+            }
+        }
+        if (!moved && dx == 0 && dy == 0) {
             return base;
         }
-        int nx = Math.clamp((long) base.x() + dx, Integer.MIN_VALUE, Integer.MAX_VALUE);
-        int ny = Math.clamp((long) base.y() + dy, Integer.MIN_VALUE, Integer.MAX_VALUE);
+        int nx = Math.clamp((long) bx + dx, Integer.MIN_VALUE, Integer.MAX_VALUE);
+        int ny = Math.clamp((long) by + dy, Integer.MIN_VALUE, Integer.MAX_VALUE);
         return new org.joml.Vector2i(nx, ny);
     }
 
+    /**
+     * Pure {@code java.base} per-mod-slot tooltip position override table for
+     * {@code Ui.tooltip_set_position}
+     * ({@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_TOOLTIP_SET_POSITION}). Kept in a static
+     * nested class so {@link Mc264ClientParticles#reset()} and
+     * {@link Mc264ClientParticles#clearSlot(int)} never trigger
+     * {@link Mc264TooltipBridge}'s class initializer on compile-only 18-JAR classpaths.
+     *
+     * <p>Last writer wins across active mod slots. Applied after {@code tooltip_set_max_width}
+     * wrapping and before {@code tooltip_set_offset}.
+     */
+    static final class PositionState {
+        record Entry(int x, int y, int flags) {}
+
+        private static final Object LOCK = new Object();
+        private static final java.util.LinkedHashMap<Integer, Entry> BY_SLOT = new java.util.LinkedHashMap<>();
+        static volatile boolean hasAny;
+        static volatile Entry effective;
+
+        private PositionState() {}
+
+        static int syncSet(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+            int reqLen = com.marrow.hostcore.ClientVfxCodec.TOOLTIP_SET_POSITION_SYNC_BYTES;
+            if (in == null || inLen != reqLen || in.length < reqLen
+                || out == null || outCap < 1 || out.length < 1) {
+                return -1;
+            }
+            if (mc != null && !mc.isSameThread()) {
+                out[0] = 0;
+                return 1;
+            }
+            int slot = com.marrow.hostcore.HostCallCodec.getLe32(in, 0);
+            int x = com.marrow.hostcore.HostCallCodec.getLe32(in, 4);
+            int y = com.marrow.hostcore.HostCallCodec.getLe32(in, 8);
+            int flags = com.marrow.hostcore.HostCallCodec.getLe32(in, 12);
+            out[0] = (byte) (set(slot, x, y, flags) ? 1 : 0);
+            return 1;
+        }
+
+        static boolean set(int slot, int x, int y, int flags) {
+            if (slot < 0 || slot >= 1024
+                || !com.marrow.hostcore.ClientVfxCodec.isValidTooltipPosition(x, y, flags)) {
+                return false;
+            }
+            Integer key = Integer.valueOf(slot);
+            synchronized (LOCK) {
+                if (flags == com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CLEAR) {
+                    if (BY_SLOT.remove(key) != null) {
+                        recomputeLocked();
+                    }
+                    return true;
+                }
+                BY_SLOT.remove(key);
+                BY_SLOT.put(key, new Entry(x, y, flags));
+                recomputeLocked();
+                return true;
+            }
+        }
+
+        static long resolve(Entry e, int baseX, int baseY, int guiW, int guiH, int width, int height) {
+            int fl = e.flags;
+            long rx;
+            if ((fl & com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_KEEP_X) != 0) {
+                rx = baseX;
+            } else if ((fl & com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CENTER_X) != 0) {
+                rx = ((long) guiW - (long) width) / 2L + e.x;
+            } else {
+                rx = e.x;
+            }
+            long ry;
+            if ((fl & com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_KEEP_Y) != 0) {
+                ry = baseY;
+            } else if ((fl & com.marrow.hostcore.ClientVfxCodec.TOOLTIP_POS_CENTER_Y) != 0) {
+                ry = ((long) guiH - (long) height) / 2L + e.y;
+            } else {
+                ry = e.y;
+            }
+            int ix = Math.clamp(rx, Integer.MIN_VALUE, Integer.MAX_VALUE);
+            int iy = Math.clamp(ry, Integer.MIN_VALUE, Integer.MAX_VALUE);
+            return (Integer.toUnsignedLong(ix) << 32) | Integer.toUnsignedLong(iy);
+        }
+
+        static void clearSlot(int slot) {
+            if (!hasAny) {
+                return;
+            }
+            synchronized (LOCK) {
+                if (BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                    recomputeLocked();
+                }
+            }
+        }
+
+        static void reset() {
+            if (!hasAny) {
+                return;
+            }
+            synchronized (LOCK) {
+                BY_SLOT.clear();
+                effective = null;
+                hasAny = false;
+            }
+        }
+
+        private static void recomputeLocked() {
+            var last = BY_SLOT.lastEntry();
+            effective = last != null ? last.getValue() : null;
+            hasAny = effective != null;
+        }
+    }
     /**
      * Pure {@code java.base} per-mod-slot tooltip max-width table for
      * {@code Ui.tooltip_set_max_width}
