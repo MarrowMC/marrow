@@ -668,6 +668,8 @@ test "cli_check_assets_unused_templates_and_atlas_sprites" {
         assert fs_write_text(pjoin(c6, "assets/demo/textures/custom/sub/ruby.png"), "PNG")
         assert fs_write_text(pjoin(c6, "assets/demo/textures/custom2/skip.png"), "PNG")
         assert fs_write_text(pjoin(c6, "assets/demo/textures/item/trim_base.png"), "PNG")
+        assert fs_write_text(pjoin(c6, "assets/demo/textures/palettes/trims/iron.png"), "PNG")
+        assert fs_write_text(pjoin(c6, "assets/demo/textures/palettes/trims/alt.png"), "PNG")
         assert fs_write_text(pjoin(c6, "assets/demo/textures/gui/sheet.png"), "PNG")
         assert fs_write_text(pjoin(c6, "assets/demo/textures/block/unused_blk.png"), "PNG")
         assert fs_write_text(pjoin(c6, "assets/minecraft/atlases/blocks.json"),
@@ -964,5 +966,105 @@ test "cli_check_assets_uncompiled_synth_models_and_marrow_pack_dir" {
         let r_packed_err: AssetRefReport = asset_ref_report_empty()
         check_mod_dir_asset_refs(mb, "mymod", "", [pack_out], mut r_packed_err)
         assert car_test_has_item(r_packed_err, true, "missing_recipe_result", "mymod:not_in_mcnt")
+    }
+}
+
+test "issue_1860_check_assets_palettes_and_unknown_atlases" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-1860-tmp")
+        fs_remove_tree_quiet(root)
+        defer fs_remove_tree_quiet(root)
+
+        // 1. Valid own-ns palettes under textures/palettes/, minecraft + dep namespaces, and all 12 26.4.1 atlases.
+        let c_ok: str = pjoin(root, "c_ok")
+        car_test_write_mod_shell(c_ok, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c_ok, "assets/demo/textures/item/egg.png"), "PNG")
+        assert fs_write_text(pjoin(c_ok, "assets/demo/textures/palettes/egg_key.png"), "PNG")
+        assert fs_write_text(pjoin(c_ok, "assets/demo/textures/palettes/egg/red.png"), "PNG")
+        assert fs_write_text(pjoin(c_ok, "assets/minecraft/atlases/items.json"),
+            "{\"sources\":[{\"type\":\"minecraft:paletted_permutations\",\"textures\":[\"demo:item/egg\"],\"palette_key\":\"demo:egg_key\",\"permutations\":{\"red\":\"demo:egg/red\",\"gold\":\"minecraft:trim/gold\",\"dep\":\"otherdep:egg/blue\"}}]}")
+        let known: [str; 11] = [
+            "banner_patterns", "blocks", "celestials", "chests", "decorated_pot",
+            "gui", "map_decorations", "paintings", "particles", "shield_patterns", "shulker_boxes",
+        ]
+        let ki: u64 = 0u64
+        while ki < known.len() {
+            assert fs_write_text(pjoin(c_ok, "assets/minecraft/atlases/${known[ki]}.json"), "{\"sources\":[]}")
+            ki += 1u64
+        }
+        assert fs_write_text(pjoin(c_ok, "assets/demo/atlases/custom.json"), "{\"sources\":[]}")
+        assert fs_write_text(pjoin(c_ok, "assets/demo/items/egg.json"),
+            "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"demo:item/egg\"}}")
+        assert fs_write_text(pjoin(c_ok, "assets/demo/models/item/egg.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/egg_red\",\"layer1\":\"demo:item/egg_gold\",\"layer2\":\"demo:item/egg_dep\"}}")
+        assert fs_write_text(pjoin(c_ok, "assets/demo/lang/en_us.json"), "{\"item.demo.egg\":\"Egg\"}")
+        let r_ok: AssetRefReport = car_test_run(c_ok)
+        assert r_ok.error_count == 0u64
+        assert r_ok.warning_count == 0u64
+        assert r_ok.unreferenced.len() == 0u64
+
+        // 2. Partial missing permutations: legacy textures/<path>.png gets the 26.4.1 hint,
+        //    absent palette errors without hint, only the valid permutation registers in atlas_sprites.
+        let c_perm: str = pjoin(root, "c_perm")
+        car_test_write_mod_shell(c_perm, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c_perm, "assets/demo/textures/item/egg.png"), "PNG")
+        assert fs_write_text(pjoin(c_perm, "assets/demo/textures/palettes/egg_key.png"), "PNG")
+        assert fs_write_text(pjoin(c_perm, "assets/demo/textures/palettes/pal/good.png"), "PNG")
+        assert fs_write_text(pjoin(c_perm, "assets/demo/textures/pal/old.png"), "PNG")
+        assert fs_write_text(pjoin(c_perm, "assets/minecraft/atlases/items.json"),
+            "{\"sources\":[{\"type\":\"paletted_permutations\",\"textures\":[\"demo:item/egg\"],\"palette_key\":\"demo:egg_key\",\"permutations\":{\"good\":\"demo:pal/good\",\"old\":\"demo:pal/old\",\"gone\":\"demo:pal/gone\"}}]}")
+        assert fs_write_text(pjoin(c_perm, "assets/demo/items/egg.json"),
+            "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"demo:item/egg\"}}")
+        assert fs_write_text(pjoin(c_perm, "assets/demo/models/item/egg.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/egg_good\",\"layer1\":\"demo:item/egg_old\",\"layer2\":\"demo:item/egg_gone\"}}")
+        assert fs_write_text(pjoin(c_perm, "assets/demo/lang/en_us.json"), "{\"item.demo.egg\":\"Egg\"}")
+        let r_perm: AssetRefReport = car_test_run(c_perm)
+        assert car_test_has_item(r_perm, true, "missing_palette", "demo:pal/old")
+        assert car_test_has_item(r_perm, true, "missing_palette", "demo:pal/gone")
+        assert !car_test_has_item(r_perm, true, "missing_palette", "demo:pal/good")
+        assert !car_test_has_item(r_perm, true, "missing_texture", "demo:item/egg_good")
+        assert car_test_has_item(r_perm, true, "missing_texture", "demo:item/egg_old")
+        assert car_test_has_item(r_perm, true, "missing_texture", "demo:item/egg_gone")
+        let saw_old_hint: bool = false
+        let saw_gone_hint: bool = false
+        let ii: u64 = 0u64
+        while ii < r_perm.items.len() {
+            if r_perm.items[ii].rule == "missing_palette" && r_perm.items[ii].target == "demo:pal/old" {
+                saw_old_hint = r_perm.items[ii].message.contains("26.4.1 reads palettes from textures/palettes/")
+            }
+            if r_perm.items[ii].rule == "missing_palette" && r_perm.items[ii].target == "demo:pal/gone" {
+                saw_gone_hint = r_perm.items[ii].message.contains("26.4.1 reads palettes from textures/palettes/")
+            }
+            ii += 1u64
+        }
+        assert saw_old_hint && !saw_gone_hint
+
+        // 3. Missing palette_key (at legacy path) suppresses ALL generated sprites from that source.
+        let c_key: str = pjoin(root, "c_key")
+        car_test_write_mod_shell(c_key, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c_key, "assets/demo/textures/item/egg.png"), "PNG")
+        assert fs_write_text(pjoin(c_key, "assets/demo/textures/pal/key.png"), "PNG")
+        assert fs_write_text(pjoin(c_key, "assets/demo/textures/palettes/pal/good.png"), "PNG")
+        assert fs_write_text(pjoin(c_key, "assets/minecraft/atlases/items.json"),
+            "{\"sources\":[{\"type\":\"minecraft:paletted_permutations\",\"textures\":[\"demo:item/egg\"],\"palette_key\":\"demo:pal/key\",\"permutations\":{\"good\":\"demo:pal/good\"}}]}")
+        assert fs_write_text(pjoin(c_key, "assets/demo/items/egg.json"),
+            "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"demo:item/egg\"}}")
+        assert fs_write_text(pjoin(c_key, "assets/demo/models/item/egg.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/egg_good\"}}")
+        assert fs_write_text(pjoin(c_key, "assets/demo/lang/en_us.json"), "{\"item.demo.egg\":\"Egg\"}")
+        let r_key: AssetRefReport = car_test_run(c_key)
+        assert car_test_has_item(r_key, true, "missing_palette", "demo:pal/key")
+        assert car_test_has_item(r_key, true, "missing_texture", "demo:item/egg_good")
+
+        // 4. Unknown assets/minecraft/atlases/<name>.json emits a non-failing warning.
+        let c_unk: str = pjoin(root, "c_unk")
+        car_test_write_mod_shell(c_unk, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c_unk, "assets/minecraft/atlases/armor_trims.json"), "{\"sources\":[]}")
+        assert fs_write_text(pjoin(c_unk, "assets/minecraft/atlases/beds.json"), "{\"sources\":[]}")
+        let r_unk: AssetRefReport = car_test_run(c_unk)
+        assert r_unk.error_count == 0u64
+        assert r_unk.warning_count == 2u64
+        assert car_test_has_item(r_unk, false, "unknown_atlas", "minecraft:armor_trims")
+        assert car_test_has_item(r_unk, false, "unknown_atlas", "minecraft:beds")
     }
 }

@@ -1443,8 +1443,71 @@ priv fn car_lower_bound_str(items: Vec<str>, needle: str) -> u64 {
 /// sprites from a single atlas using Java regex `IdentifierPattern` rules, while
 /// `marrow check` records the union of sprites across all atlases (a sprite
 /// removed from one atlas may still exist in another or in a later pack).
-/// `paletted_permutations` `palette_key` and `permutations` values use
-/// `textures/palettes/*.png` in `26.4.1` and are not checked as sprite PNGs here.
+/// `paletted_permutations` `palette_key` and `permutations` values are checked at
+/// `assets/<ns>/textures/palettes/<path>.png` (matching `26.4.1` `Palette.ID_CONVERTER`),
+/// and generated sprites are omitted when their `palette_key` or permutation palette is missing.
+/// Unknown `assets/minecraft/atlases/<name>.json` files (outside `26.4.1` `AtlasIds`) emit a warning.
+priv fn car_is_known_mc264_atlas(name: str) -> bool {
+    name == "banner_patterns"
+        || name == "blocks"
+        || name == "celestials"
+        || name == "chests"
+        || name == "decorated_pot"
+        || name == "gui"
+        || name == "items"
+        || name == "map_decorations"
+        || name == "paintings"
+        || name == "particles"
+        || name == "shield_patterns"
+        || name == "shulker_boxes"
+}
+
+priv fn car_atlas_check_palette(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+    pack_path: str,
+    raw_ref: str,
+    is_source: bool,
+) -> bool needs { std.sys.Fs } {
+    let .Some((ns, path)) = car_parse_res_loc(raw_ref, "minecraft") else {
+        if is_source {
+            let prefix: str = ctx.path_prefix.clone()
+            car_push_item(mut report, prefix, true, "invalid_id", pack_path, raw_ref, "invalid palette identifier '${raw_ref}'")
+        }
+        return false
+    }
+    let vfs_path: str = "assets/${ns}/textures/palettes/${path}.png"
+    let id: str = "${ns}:${path}"
+    if ns == "minecraft" {
+        if ctx.vfs_files.contains(vfs_path) {
+            ctx.referenced.insert(move vfs_path, true)
+        }
+        return true
+    }
+    if ctx.own_ns.contains(ns) {
+        ctx.referenced.insert(vfs_path.clone(), true)
+        if ctx.vfs_files.contains(vfs_path) {
+            return true
+        }
+        if !is_source {
+            return false
+        }
+        let legacy_path: str = "assets/${ns}/textures/${path}.png"
+        let msg: str = if ctx.vfs_files.contains(legacy_path) {
+            "missing palette '${id}' (expected '${vfs_path}'; found '${legacy_path}', 26.4.1 reads palettes from textures/palettes/)"
+        } else {
+            "missing palette '${id}' (expected '${vfs_path}')"
+        }
+        let before_errs: u64 = report.error_count
+        car_report_missing_file(mut ctx, mut report, "missing_palette", pack_path, id, vfs_path, msg)
+        return report.error_count == before_errs
+    }
+    if ctx.vfs_files.contains(vfs_path) {
+        ctx.referenced.insert(move vfs_path, true)
+    }
+    true
+}
+
 priv fn car_ingest_atlases(
     mut ctx: CarCtx,
     mut report: AssetRefReport,
@@ -1462,6 +1525,25 @@ priv fn car_ingest_atlases(
         let pp: str = atlas_paths[ai].clone()
         let is_source: bool = ctx.source_set.contains(pp)
         ai += 1u64
+        if is_source && pp.starts_with("assets/minecraft/atlases/") && pp.ends_with(".json") {
+            let pfx_len: u64 = 25u64
+            let end_len: u64 = pp.len() - 5u64
+            if end_len > pfx_len {
+                let atlas_name: str = pp[pfx_len..end_len].clone()
+                if !car_is_known_mc264_atlas(atlas_name) {
+                    let prefix: str = ctx.path_prefix.clone()
+                    car_push_item(
+                        mut report,
+                        prefix,
+                        false,
+                        "unknown_atlas",
+                        pp,
+                        "minecraft:${atlas_name}",
+                        "Minecraft 26.4.1 has no atlas named 'minecraft:${atlas_name}'; this file will not be loaded",
+                    )
+                }
+            }
+        }
         let .Some(raw) = car_read_bytes(ctx, pp) else {
             continue
         }
@@ -1556,6 +1638,17 @@ priv fn car_ingest_atlases(
                     .Some(sepn) => sepn.as_str() ?? "_",
                     .None => "_",
                 }
+                let key_ok: bool = match src.get("palette_key") {
+                    .Some(pkn) => match pkn.as_str() {
+                        .Some(pk_raw) => car_atlas_check_palette(mut ctx, mut report, pp, pk_raw, is_source),
+                        .None => false,
+                    },
+                    .None => false,
+                }
+                if !key_ok && is_source && !(src.get("palette_key") is .Some(pkn2) && pkn2.is_str()) {
+                    let prefix: str = ctx.path_prefix.clone()
+                    car_push_item(mut report, prefix, true, "missing_palette", pp, "", "paletted_permutations source is missing required string 'palette_key'")
+                }
                 let perm_keys: Vec<str> = Vec.new<str>()
                 if src.get("permutations") is .Some(pmn) {
                     if pmn.is_object() {
@@ -1564,7 +1657,12 @@ priv fn car_ingest_atlases(
                             let .Some(pf) = pit.next(pmn) else {
                                 break
                             }
-                            perm_keys.push(pf.key_str())
+                            if pf.value.as_str() is .Some(pv_raw) {
+                                let perm_ok: bool = car_atlas_check_palette(mut ctx, mut report, pp, pv_raw, is_source)
+                                if key_ok && perm_ok {
+                                    perm_keys.push(pf.key_str())
+                                }
+                            }
                         }
                     }
                 }
