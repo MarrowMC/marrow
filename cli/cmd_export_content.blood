@@ -818,7 +818,8 @@ priv fn cmd_export_content(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.
         },
     }
     if !exported.has_exporter {
-        cli_err_out(as_json, "no content exporter found in '${mod_dir}' (define 'pub fn register_content(mut pack: content.ContentPackBuilder)')")
+        let hint: str = mpf_missing_fn_hint(mod_dir, "register_content", "register_content(mut pack: content.ContentPackBuilder)")
+        cli_err_out(as_json, "no content exporter found in '${mod_dir}' (define 'pub fn register_content(mut pack: content.ContentPackBuilder)')${hint}")
         return 1u8
     }
 
