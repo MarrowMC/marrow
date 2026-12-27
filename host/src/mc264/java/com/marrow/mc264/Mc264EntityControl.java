@@ -1294,13 +1294,18 @@ public final class Mc264EntityControl {
         } else if (ignoreBits != 0L) {
             removeIgnoreRule(modSlot, mob.getId(), ignoredId);
         }
+        return replyBool(out, applyExplicitMobTarget(mob, resolvedTarget));
+    }
+
+    /** Calls {@code mob.setTarget(resolvedTarget)} and returns whether a non-null target was kept. */
+    static boolean applyExplicitMobTarget(Mob mob, LivingEntity resolvedTarget) {
         IN_EXPLICIT_SET_TARGET.set(Boolean.TRUE);
         try {
             mob.setTarget(resolvedTarget);
         } finally {
             IN_EXPLICIT_SET_TARGET.set(Boolean.FALSE);
         }
-        return replyBool(out, true);
+        return resolvedTarget == null || mob.getTarget() == resolvedTarget;
     }
 
     static boolean putIgnoreRule(int modSlot, int mobId, int ignoredId, long expireTick) {

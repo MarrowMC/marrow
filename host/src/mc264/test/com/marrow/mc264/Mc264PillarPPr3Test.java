@@ -855,6 +855,15 @@ public final class Mc264PillarPPr3Test {
                 setField(mobLvl, Level.class, "random", RandomSource.create(2L));
                 setField(mobLvl, Level.class, "dimension", Level.OVERWORLD);
                 Zombie zombie = new Zombie(EntityTypes.ZOMBIE, mobLvl);
+                // #1870: entity_set_target returns false when Mob.setTarget/asValidTarget refuses the target.
+                var golem = new net.minecraft.world.entity.animal.golem.IronGolem(EntityTypes.IRON_GOLEM, mobLvl);
+                var creeper = new net.minecraft.world.entity.monster.Creeper(EntityTypes.CREEPER, mobLvl);
+                check(!Mc264EntityControl.applyExplicitMobTarget(golem, creeper), "i1870: golem refuses creeper -> false");
+                check(golem.getTarget() == null, "i1870: golem target stays null");
+                check(Mc264EntityControl.applyExplicitMobTarget(golem, zombie), "i1870: golem accepts zombie -> true");
+                check(golem.getTarget() == zombie, "i1870: golem target is zombie");
+                check(Mc264EntityControl.applyExplicitMobTarget(golem, null), "i1870: clearing target -> true");
+                check(golem.getTarget() == null, "i1870: golem target cleared");
                 // #1843: real 26.4.1 entity_can_take_effect checks (Zombie, Spider, WitherBoss, EnderDragon, ItemFrame, dead).
                 long speedH = com.marrow.hostcore.Xxh64.hash("minecraft:speed");
                 long poisonH = com.marrow.hostcore.Xxh64.hash("minecraft:poison");

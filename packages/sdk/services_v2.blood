@@ -9295,7 +9295,10 @@ pub shareable service WorldWrite {
     /// When `ignore_ticks > 0` (clamped to `ENTITY_TARGET_IGNORE_MAX_TICKS`), vetoes `Mob.setTarget` for
     /// `ignore_entity` (or all targets when `ignore_entity == ai.ENTITY_NULL`) with zero FFM upcall.
     /// Passing `ignore_ticks == 0` with non-null `ignore_entity` removes that ignore rule. Auto-cleared on
-    /// disable, quarantine, trap, unload, entity removal, and shutdown. Server-only.
+    /// disable, quarantine, trap, unload, entity removal, and shutdown. Returns `false` when a non-null
+    /// `target` is refused by `Mob.setTarget`/`Mob.asValidTarget` (for example, a creeper for an iron
+    /// golem or a creative/spectator player); any ignore rule passed in the same call is still applied.
+    /// Server-only.
     fn entity_set_target(entity: ai.EntityId, target: ai.EntityId, ignore_entity: ai.EntityId, ignore_ticks: u32) -> bool
     /// Installs, replaces, or removes a per-mod-slot `MeleeAttackGoal` on a live, goal-driven
     /// `PathfinderMob` so it chases and attacks the target set by `entity_set_target`.
