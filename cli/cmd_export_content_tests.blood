@@ -545,3 +545,53 @@ test "cli_pack_merges_every_source_a_builder_adds" {
         }
     }
 }
+
+test "cli_mbap_cfg_key_rewrites_extra_namespace_to_mod_id" {
+    let man_src: str = "Mod { id: \"a_mod\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both, namespaces: [\"a_mod\", \"a\"] }\n"
+    let .Ok { value: man } = (try manifest.parse_manifest(man_src)) else { assert false; return }
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b.add_block("a", "block", content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 1.0f32, blast_res: 1.0f32, light_level: 0u8,
+        min_tool_tier: 0u8, tool_kind_mask: 0u16,
+        render_layer: content.RENDER_SOLID, flags: content.BLK_OPAQUE,
+        state_bits: 0u16, model_id: 0u32, loot_table_id: 0u32, map_color: 0u32,
+    })
+    b.set_block_anim_particle_if("a", "block", "minecraft:reverse_portal", 1.0f32, 0u32, "particles")
+    let .Ok { value: raw_mcnt } = content.ContentPackBuilder.finish_checked(move b) else { assert false; return }
+
+    // export-content / pack / --no-export-content path: validate_mod_content_mcnt_bytes rewrites a.particles -> a_mod.particles.
+    let .Ok { value: canon } = validate_mod_content_mcnt_bytes(raw_mcnt.view_of(), man, false) else { assert false; return }
+    let .Ok { value: canon2 } = validate_mod_content_mcnt_bytes(canon.view_of(), man, true) else { assert false; return }
+    assert std.bytes.eq(canon.view_of(), canon2.view_of())
+    let .Ok(cv) = content.ContentPackView.open(canon.view_of()) else { assert false; return }
+    let .Some(cp) = cv.block_anim_particle_at(canon.view_of(), 0u32) else { assert false; return }
+    assert std.bytes.eq(cv.read_str(canon.view_of(), cp.cfg_key_off, cp.cfg_key_len), "a_mod.particles")
+
+    // Legacy canonical v0.3.15 content.mcnt (with a.particles) also validates and rewrites on ingest.
+    let .Ok { value: legacy_rw } = validate_mod_content_mcnt_bytes(raw_mcnt.view_of(), man, true) else { assert false; return }
+    assert std.bytes.eq(legacy_rw.view_of(), canon.view_of())
+
+    // Auto-exported .clot path (marrow fuse --compile): fuse_stage_rewrite_auto_mcnt_mbap rewrites to a_mod.particles.
+    let st: FuseAssetStage = fuse_stage_new(false)
+    assert fuse_stage_add_mcnt(mut st, "auto-mcnt-0-a_mod.clot", raw_mcnt.view_of(), "SECT_CONTENT_DEFS") is .Ok { .. }
+    let ms: [manifest.ModManifest; 1] = [manifest.clone_manifest(man)]
+    assert fuse_stage_rewrite_auto_mcnt_mbap(mut st, 0u64, "a_mod", ms) is .Ok { .. }
+    assert std.bytes.eq(st.mcnts[0u64].view_of(), canon.view_of())
+
+    // Unowned prefix is rejected by both validate_mod_content_mcnt_bytes and fuse_stage_rewrite_auto_mcnt_mbap.
+    let b_bad: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b_bad.add_block("a", "block", content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 1.0f32, blast_res: 1.0f32, light_level: 0u8,
+        min_tool_tier: 0u8, tool_kind_mask: 0u16,
+        render_layer: content.RENDER_SOLID, flags: content.BLK_OPAQUE,
+        state_bits: 0u16, model_id: 0u32, loot_table_id: 0u32, map_color: 0u32,
+    })
+    b_bad.set_block_anim_particle_if("victim", "block", "minecraft:reverse_portal", 1.0f32, 0u32, "particles")
+    let .Ok { value: bad_mcnt } = content.ContentPackBuilder.finish_checked(move b_bad) else { assert false; return }
+    assert validate_mod_content_mcnt_bytes(bad_mcnt.view_of(), man, false) is .Err { .. }
+    let st_bad: FuseAssetStage = fuse_stage_new(false)
+    assert fuse_stage_add_mcnt(mut st_bad, "auto-bad.clot", bad_mcnt.view_of(), "SECT_CONTENT_DEFS") is .Ok { .. }
+    assert fuse_stage_rewrite_auto_mcnt_mbap(mut st_bad, 0u64, "a_mod", ms) is .Err { .. }
+}

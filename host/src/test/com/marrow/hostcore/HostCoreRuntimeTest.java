@@ -18681,6 +18681,45 @@ public final class HostCoreRuntimeTest {
                 e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds()));
             checkEq(1, rt.blockAnimParticles(hTorch).size(), "i1260: merge replaces block group");
             checkEq(pFlame, rt.blockAnimParticle(hTorch).particleHash(), "i1260: replaced with flame");
+
+            // 1c. MCAT extra-namespace -> mod_id resolution for legacy MBAP cfg_keys (#1276), no cross-mod spoofing.
+            Map<String, Set<String>> rawOwners = new java.util.HashMap<>();
+            rawOwners.put("a", Set.of("a_mod"));
+            rawOwners.put("victim", Set.of("evil")); // victim is a mounted mod_id -> must not remap
+            rawOwners.put("shared", Set.of("a_mod", "b_mod")); // ambiguous -> must not remap
+            rawOwners.put("host_ns", Set.of("marrow")); // denied owner -> must not remap
+            Map<String, String> uniq = HostCoreRuntime.uniqueExtraNamespaceOwners(
+                Set.of("a_mod", "b_mod", "victim", "evil"), rawOwners);
+            check("a_mod".equals(uniq.get("a")) && uniq.size() == 1, "i1276: only unambiguous non-mod extra ns kept");
+            check("a_mod.particles".equals(HostCoreRuntime.resolveBlockAnimParticleCfgKey("a.particles", uniq)),
+                "i1276: a.particles -> a_mod.particles");
+            check("a_mod.client.particles".equals(HostCoreRuntime.resolveBlockAnimParticleCfgKey("a.client.particles", uniq)),
+                "i1276: a.client.particles -> a_mod.client.particles");
+            check("a_mod.particles".equals(HostCoreRuntime.resolveBlockAnimParticleCfgKey("a.a_mod.particles", uniq)),
+                "i1276: a.a_mod.particles collapses to a_mod.particles");
+            check("a.a_mod.__secret".equals(HostCoreRuntime.resolveBlockAnimParticleCfgKey("a.a_mod.__secret", uniq)),
+                "i1276: refuses collapse into ephemeral __ subkey");
+            check("victim.particles".equals(HostCoreRuntime.resolveBlockAnimParticleCfgKey("victim.particles", uniq)),
+                "i1276: victim prefix never hijacked");
+            check("shared.particles".equals(HostCoreRuntime.resolveBlockAnimParticleCfgKey("shared.particles", uniq)),
+                "i1276: ambiguous shared prefix untouched");
+            check("a_mod.particles".equals(HostCoreRuntime.resolveBlockAnimParticleCfgKey("a_mod.particles", uniq)),
+                "i1276: already mod_id-scoped unchanged");
+
+            long hExtra = Xxh64.hash("a:block");
+            be.configs.put("a_mod.particles", "false");
+            McntExtDir.BlockAnimParticleDef[] legacyExtra = {
+                new McntExtDir.BlockAnimParticleDef(hExtra, pFlame, 1.0f, 0, "a.particles")
+            };
+            rt.mergeExtBlockDefs(new McntExtDir.Parsed(
+                e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
+                e.skulls(), e.smithingTemplates(), e.blockTints(), legacyExtra, e.blockTintProcs(),
+                e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
+                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds()), uniq);
+            check("a_mod.particles".equals(rt.blockAnimParticle(hExtra).cfgKey()), "i1276: merged def uses a_mod.particles");
+            check(!rt.isBlockAnimParticleEnabled(hExtra), "i1276: gated off by a_mod.particles=false");
+            checkEq(0, rt.setConfig("a_mod.particles", "true"), "i1276: setConfig a_mod.particles=true");
+            check(rt.isBlockAnimParticleEnabled(hExtra), "i1276: immediately re-enabled by a_mod.particles=true");
         } finally {
             rt.shutdown();
         }

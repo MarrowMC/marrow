@@ -976,11 +976,14 @@ public final class McntExtDir {
     }
 
     /**
-     * Returns {@code true} when {@code key} is a valid canonical {@code MBAP} v2 scoped config key
+     * Returns {@code true} when {@code key} is a valid canonical {@code MBAP} v2/v3 scoped config key
      * ({@code "<mod_id>.<subkey>"}), matching {@code content.is_valid_block_anim_particle_cfg_key}.
      */
     public static boolean isValidBlockAnimParticleCfgKey(String key) {
         if (key == null || key.length() < 3 || key.length() > BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES) {
+            return false;
+        }
+        if (isDeniedBlockAnimParticleCfgKey(key)) {
             return false;
         }
         int utf8Len = 0;
@@ -1011,7 +1014,12 @@ public final class McntExtDir {
             return false;
         }
         String modId = key.substring(0, dot);
-        if ("marrow".equals(modId) || isWindowsReservedModId(modId)) {
+        if ("marrow".equals(modId)
+            || "marrow-server-sync".equals(modId)
+            || "game_dir".equals(modId)
+            || "world_dir".equals(modId)
+            || modId.startsWith("clot_path")
+            || isWindowsReservedModId(modId)) {
             return false;
         }
         for (int i = 0; i < dot; i++) {
@@ -1055,6 +1063,15 @@ public final class McntExtDir {
             }
         }
         return true;
+    }
+
+    private static boolean isDeniedBlockAnimParticleCfgKey(String key) {
+        return key.startsWith("ui.vanilla_")
+            || key.startsWith("clot_path")
+            || "jei.open_category".equals(key)
+            || "jei.show_recipes".equals(key)
+            || "jei.show_uses".equals(key)
+            || "jei.search".equals(key);
     }
 
     private static boolean isWindowsReservedModId(String id) {

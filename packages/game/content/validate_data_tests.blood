@@ -592,6 +592,91 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
     wire.put_u32_le(mut ap_neg_zero, ap_o3 + 16u64 + STRIDE_BLOCK_ANIM_PARTICLE_V3.to_u64() + 32u64, 0x8000_0000u32)
     be_recompute_digest(mut ap_neg_zero)
     vdt_expect_err(ap_neg_zero.view_of(), owned, true, "canonical")
+
+    // 13. rewrite_mbap_cfg_keys_for_mod (#1276): extra namespace -> mod_id (v2 & v3), canonical, fail-closed.
+    let rw_owned: [str; 2] = ["a_mod", "a"]
+    let brw: ContentPackBuilder = ContentPackBuilder.new()
+    brw.add_block("a", "block", plain_blk)
+    brw.add_block("a", "prefixed", plain_blk)
+    brw.add_block("a", "sectioned", plain_blk)
+    brw.add_block("a_mod", "same", plain_blk)
+    brw.add_block("a", "torch", plain_blk)
+    brw.set_block_anim_particle_if("a", "block", "minecraft:reverse_portal", 1.0f32, 0u32, "particles")
+    brw.set_block_anim_particle_if("a", "prefixed", "minecraft:reverse_portal", 1.0f32, 0u32, "a_mod.particles")
+    brw.set_block_anim_particle_if("a", "sectioned", "minecraft:reverse_portal", 1.0f32, 0u32, "client.particles")
+    brw.set_block_anim_particle_if("a_mod", "same", "minecraft:reverse_portal", 1.0f32, 0u32, "particles")
+    brw.set_block_anim_particle_box_if("a", "torch", "minecraft:smoke", 1.0f32, 0u32, torch_tip, "smoke")
+    brw.add_block_anim_particle_box_if("a", "torch", "minecraft:flame", 1.0f32, 0u32, torch_tip, "a.flame")
+    let .Ok { value: rw_in } = ContentPackBuilder.finish_checked(move brw) else { assert false; return }
+    let .Ok { value: rw_out } = rewrite_mbap_cfg_keys_for_mod(rw_in.view_of(), "a_mod", rw_owned) else { assert false; return }
+    // Rewritten blob is strictly canonical (no orphaned "a.*" string-pool entries) and idempotent.
+    let .Ok { value: rw_chk } = validate_data_only_mcnt(rw_out.view_of(), rw_owned, true, true) else { assert false; return }
+    assert std.bytes.eq(rw_out.view_of(), rw_chk.view_of())
+    let .Ok { value: rw_idem } = rewrite_mbap_cfg_keys_for_mod(rw_out.view_of(), "a_mod", rw_owned) else { assert false; return }
+    assert std.bytes.eq(rw_out.view_of(), rw_idem.view_of())
+    let .Ok(rw_v) = ContentPackView.open(rw_out.view_of()) else { assert false; return }
+    assert rw_v.block_anim_particle_count() == 6u32
+    let rwi: u32 = 0u32
+    let rw_mask: u32 = 0u32
+    while rwi < 6u32 {
+        let .Some(p) = rw_v.block_anim_particle_at(rw_out.view_of(), rwi) else { assert false; return }
+        let k: [u8] = rw_v.read_str(rw_out.view_of(), p.cfg_key_off, p.cfg_key_len)
+        if p.block_hash == id_hash("a", "block") {
+            assert std.bytes.eq(k, "a_mod.particles"); rw_mask = rw_mask | 1u32
+        } else if p.block_hash == id_hash("a", "prefixed") {
+            assert std.bytes.eq(k, "a_mod.particles"); rw_mask = rw_mask | 2u32
+        } else if p.block_hash == id_hash("a", "sectioned") {
+            assert std.bytes.eq(k, "a_mod.client.particles"); rw_mask = rw_mask | 4u32
+        } else if p.block_hash == id_hash("a_mod", "same") {
+            assert std.bytes.eq(k, "a_mod.particles"); rw_mask = rw_mask | 8u32
+        } else if p.block_hash == id_hash("a", "torch") {
+            if p.particle_hash == id_hash("minecraft", "smoke") {
+                assert std.bytes.eq(k, "a_mod.smoke"); rw_mask = rw_mask | 16u32
+            } else {
+                assert std.bytes.eq(k, "a_mod.flame"); rw_mask = rw_mask | 32u32
+            }
+        }
+        rwi += 1u32
+    }
+    assert rw_mask == 63u32
+
+    // Same-namespace mod stays byte-identical.
+    let bsame: ContentPackBuilder = ContentPackBuilder.new()
+    bsame.add_block("a_mod", "block", plain_blk)
+    bsame.set_block_anim_particle_if("a_mod", "block", "minecraft:smoke", 1.0f32, 0u32, "particles")
+    let .Ok { value: same_in } = ContentPackBuilder.finish_checked(move bsame) else { assert false; return }
+    let .Ok { value: same_out } = rewrite_mbap_cfg_keys_for_mod(same_in.view_of(), "a_mod", ["a_mod"]) else { assert false; return }
+    assert std.bytes.eq(same_in.view_of(), same_out.view_of())
+
+    // Reject unowned prefix, reserved/invalid mod_id, ephemeral __ after collapse, ui.vanilla_* after rewrite, and >256 B growth.
+    assert rewrite_mbap_cfg_keys_for_mod(ap_other.view_of(), "alchemy", owned) is .Err { .. }
+    assert rewrite_mbap_cfg_keys_for_mod(rw_in.view_of(), "marrow", rw_owned) is .Err { .. }
+    assert rewrite_mbap_cfg_keys_for_mod(rw_in.view_of(), "my.mod", rw_owned) is .Err { .. }
+
+    let beph: ContentPackBuilder = ContentPackBuilder.new()
+    beph.add_block("a", "block", plain_blk)
+    beph.set_block_anim_particle_if("a", "block", "minecraft:smoke", 1.0f32, 0u32, "a_mod.__secret")
+    let .Ok { value: eph_in } = ContentPackBuilder.finish_checked(move beph) else { assert false; return }
+    assert rewrite_mbap_cfg_keys_for_mod(eph_in.view_of(), "a_mod", rw_owned) is .Err { .. }
+
+    let bui: ContentPackBuilder = ContentPackBuilder.new()
+    bui.add_block("a", "block", plain_blk)
+    bui.set_block_anim_particle_if("a", "block", "minecraft:smoke", 1.0f32, 0u32, "vanilla_recipes_mrc2_hex")
+    let .Ok { value: ui_in } = ContentPackBuilder.finish_checked(move bui) else { assert false; return }
+    assert rewrite_mbap_cfg_keys_for_mod(ui_in.view_of(), "ui", ["ui", "a"]) is .Err { .. }
+
+    let long_sub: str = std.text.from_utf8_lossy(Vec.filled<u8>(252u64, 'k').view_of())
+    let blong: ContentPackBuilder = ContentPackBuilder.new()
+    blong.add_block("a", "block", plain_blk)
+    blong.set_block_anim_particle_if("a", "block", "minecraft:smoke", 1.0f32, 0u32, long_sub)
+    let .Ok { value: long_in } = ContentPackBuilder.finish_checked(move blong) else { assert false; return }
+    assert rewrite_mbap_cfg_keys_for_mod(long_in.view_of(), "a_mod", rw_owned) is .Err { .. }
+
+    // validate_data_only_mcnt rejects host-only ui.vanilla_* even when "ui" is listed as owned.
+    let bui_raw: ContentPackBuilder = ContentPackBuilder.new()
+    bui_raw.add_block("ui", "block", plain_blk)
+    bui_raw.set_block_anim_particle_if("ui", "block", "minecraft:smoke", 1.0f32, 0u32, "vanilla_tags_mtag_hex")
+    assert ContentPackBuilder.finish_checked(move bui_raw) is .Err(.MalformedPacket)
 }
 
 test "validate_data_only_mcnt_accepts_entity_float_and_rejects_the_next_bit" {

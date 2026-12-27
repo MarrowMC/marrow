@@ -2324,6 +2324,136 @@ priv fn vd_reencode_single(raw: [u8], view: ContentPackView) -> Result<Vec<u8>, 
     }
 }
 
+priv fn vd_rewrite_one_mbap_cfg_key(
+    key: [u8],
+    mod_id: str,
+    owned_namespaces: [str],
+    idx: u64,
+) -> Result<Option<str>, str> {
+    if !is_valid_block_anim_particle_cfg_key(key) {
+        return .Err("MBAP[${idx}].cfg_key: invalid or host-only scoped config key")
+    }
+    let mod_raw: [u8] = mod_id
+    if is_reserved_content_namespace(mod_raw) || !mbap_is_valid_mod_id(mod_raw) {
+        return .Err("MBAP[${idx}].cfg_key: mod id '${mod_id}' is not a valid .bcfg config owner")
+    }
+    let dot: u64 = 0u64
+    while dot < key.len() && key[dot] != '.' {
+        dot += 1u64
+    }
+    let kns: [u8] = key[0u64..dot]
+    if is_reserved_content_namespace(kns) {
+        return .Err("MBAP[${idx}].cfg_key: prefix '${std.text.from_utf8_lossy(kns)}' is a reserved namespace")
+    }
+    if std.bytes.eq(kns, mod_raw) {
+        return .Ok(.None)
+    }
+    if !vd_ns_is_owned(kns, owned_namespaces) {
+        return .Err("MBAP[${idx}].cfg_key: prefix '${std.text.from_utf8_lossy(kns)}' must be owned by this mod (allowed: ${vd_fmt_owned(owned_namespaces)})")
+    }
+    let sub: str = std.text.from_utf8_lossy(key[dot + 1u64..key.len()])
+    let rewritten: str = mbap_scope_cfg_key(mod_id, sub)
+    let rw_raw: [u8] = rewritten
+    if !is_valid_block_anim_particle_cfg_key(rw_raw) {
+        return .Err("MBAP[${idx}].cfg_key: rewritten key for mod '${mod_id}' is invalid, host-only, or exceeds ${BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES} bytes")
+    }
+    .Ok(.Some(move rewritten))
+}
+
+/// Rewrites `MEXT`/`MBAP` v2/v3 `cfg_key` prefixes from any declared extra namespace in
+/// `owned_namespaces` to `mod_id` so gated ambient block particles read `config/<mod_id>.bcfg`
+/// (matching `Save.cfg_get` and `Save.cfg_set`).
+///
+/// Leaves keys already prefixed with `mod_id.` unchanged, collapses `<extra_ns>.<mod_id>.<subkey>`
+/// to `<mod_id>.<subkey>`, and fails closed on unowned prefixes, reserved namespaces, host-only or
+/// shared ephemeral keys, invalid `mod_id`, or rewritten keys exceeding
+/// `BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES`. Returns a byte-identical copy of `raw` when no key
+/// changes, and canonically re-encodes (dropping the replaced string-pool entry) when any key does.
+pub fn rewrite_mbap_cfg_keys_for_mod(
+    raw: [u8],
+    mod_id: str,
+    owned_namespaces: [str],
+) -> Result<Vec<u8>, str> {
+    let view: ContentPackView = match ContentPackView.open(raw) {
+        .Ok { value } => value,
+        .Err { error } => return .Err(vd_fmt_content_err(error)),
+    }
+    let apc: u32 = view.block_anim_particle_count()
+    let any_change: bool = false
+    let i: u32 = 0u32
+    while i < apc {
+        let .Some(d) = view.block_anim_particle_at(raw, i) else {
+            return .Err("MBAP[${i}]: unreadable")
+        }
+        if d.cfg_key_len > 0u32 {
+            let ks: [u8] = view.read_str(raw, d.cfg_key_off, d.cfg_key_len)
+            let rw_opt: Option<str> = match vd_rewrite_one_mbap_cfg_key(ks, mod_id, owned_namespaces, i.to_u64()) {
+                .Ok { value } => move value,
+                .Err { error } => return .Err(error.clone()),
+            }
+            if rw_opt is .Some(_) {
+                any_change = true
+            }
+        }
+        i += 1u32
+    }
+    if !any_change {
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+        out.push_bytes(raw)
+        return .Ok(std.bytes.Bytes.into_vec(move out))
+    }
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    let seen: Vec<Set<u64>> = new_seen_tables()
+    let seen_stats: Set<u64> = Set.new<u64>()
+    let seen_rules: Set<u64> = Set.new<u64>()
+    let seen_triggers: Set<u64> = Set.new<u64>()
+    let seen_game_events: Set<u64> = Set.new<u64>()
+    let seen_spawn_eggs: Set<u64> = Set.new<u64>()
+    match merge_blob(0u32, raw, view, true, mut seen, mut seen_stats, mut seen_rules, mut seen_triggers, mut seen_game_events, mut seen_spawn_eggs, mut b) {
+        .Ok { .. } => (),
+        .Err { error } => match error {
+            .DuplicateId { table_idx, .. } => return .Err("duplicate identifier in table ${table_idx} during MBAP cfg_key rewrite"),
+            .PropPoolOverflow => return .Err("MBSP state-property link pool exceeds 65535 entries"),
+            .InvalidInput { error: ce, .. } => return .Err("MBAP cfg_key rewrite failed: ${vd_fmt_content_err(ce)}"),
+            .NoReadableInput => return .Err("MBAP cfg_key rewrite failed: unreadable input"),
+        },
+    }
+    let ei: u64 = 0u64
+    while ei < b.block_anim_particles.len() {
+        if b.block_anim_particles[ei].gated {
+            let sid: u64 = b.block_anim_particles[ei].def.cfg_key_off.to_u64()
+            if sid >= b.pool_strs.len() {
+                return .Err("MBAP[${ei}].cfg_key: string ID out of bounds during rewrite")
+            }
+            let cur: str = b.pool_strs[sid].clone()
+            let cur_raw: [u8] = cur
+            let rw_opt: Option<str> = match vd_rewrite_one_mbap_cfg_key(cur_raw, mod_id, owned_namespaces, ei) {
+                .Ok { value } => move value,
+                .Err { error } => return .Err(error.clone()),
+            }
+            if rw_opt is .Some(next_key) {
+                let nid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, next_key)
+                b.block_anim_particles[ei].def.cfg_key_off = nid
+            }
+        }
+        ei += 1u64
+    }
+    let staged: Vec<u8> = match finish_merge(move b) {
+        .Ok { value } => move value,
+        .Err { error } => match error {
+            .PropPoolOverflow => return .Err("MBSP state-property link pool exceeds 65535 entries"),
+            .InvalidInput { error: ce, .. } => return .Err("MBAP cfg_key rewrite failed: ${vd_fmt_content_err(ce)}"),
+            _ => return .Err("MBAP cfg_key rewrite failed"),
+        },
+    }
+    // Re-encode once more to drop the now-unreferenced old `<extra_ns>.<subkey>` string-pool entry.
+    let staged_view: ContentPackView = match ContentPackView.open(staged.view_of()) {
+        .Ok { value } => value,
+        .Err { error } => return .Err(vd_fmt_content_err(error)),
+    }
+    vd_reencode_single(staged.view_of(), staged_view)
+}
+
 /// Strictly validates a data-only `content.mcnt` blob fail-closed and returns its
 /// canonically decoded and re-encoded `MCNT` v1 bytes.
 ///

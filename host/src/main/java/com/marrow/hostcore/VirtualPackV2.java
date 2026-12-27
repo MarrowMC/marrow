@@ -19296,4 +19296,218 @@ public final class VirtualPackV2 {
             return out;
         }
     }
+
+    private static final int MCAT_FORMAT_VERSION = 1;
+    public static final int MCAT_MIN_BYTES = 16 + 12;
+    public static final int MCAT_MAX_BYTES = 4_194_304;
+    private static final int MCAT_MAX_STR_BYTES = 16_384;
+    private static final int MCAT_MAX_LIST_LEN = 256;
+    private static final int MCAT_MAX_MODS = 1_024;
+    private static final int MCAT_MAX_CFG_PROVIDERS = 1_024;
+    private static final int MCAT_RECORD_FIXED_BYTES = 40;
+
+    /**
+     * Strictly decodes an {@code MCAT} v1 {@code SECT_BIN_TABLES} payload (mirroring
+     * {@code manifest.decode_mcat_v1}) and returns {@code namespace -> owning mod_id} entries
+     * restricted to {@code allowedMods}. Shared/reserved namespaces ({@code minecraft},
+     * {@code c}, {@code marrow}, and loader namespaces) are ignored; malformed payloads return an
+     * empty map (fail-closed, bounded).
+     */
+    public static Map<String, Set<String>> decodeMcatNamespaceOwners(byte[] raw, Set<String> allowedMods) {
+        if (raw == null || raw.length < MCAT_MIN_BYTES || raw.length > MCAT_MAX_BYTES
+            || allowedMods == null || allowedMods.isEmpty()) {
+            return Map.of();
+        }
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        if (bb.getInt() != VersionPolicy.FOURCC_MCAT
+            || (bb.getShort() & 0xFFFF) != MCAT_FORMAT_VERSION
+            || (bb.getShort() & 0xFFFF) != 0) {
+            return Map.of();
+        }
+        long innerLen = Integer.toUnsignedLong(bb.getInt());
+        if (innerLen < 12L || innerLen > bb.remaining() - 4L) {
+            return Map.of();
+        }
+        int innerStart = bb.position();
+        int innerEnd = innerStart + (int) innerLen;
+        ByteBuffer inner = ByteBuffer.wrap(raw, innerStart, (int) innerLen).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.position(innerEnd);
+        if (inner.getInt() != VersionPolicy.FOURCC_MMET
+            || (inner.getShort() & 0xFFFF) != MCAT_FORMAT_VERSION
+            || (inner.getShort() & 0xFFFF) != 0) {
+            return Map.of();
+        }
+        long modCount = Integer.toUnsignedLong(inner.getInt());
+        if (modCount > MCAT_MAX_MODS || modCount * (long) MCAT_RECORD_FIXED_BYTES > inner.remaining()) {
+            return Map.of();
+        }
+        var utf8 = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT);
+        HashMap<String, Set<String>> out = new HashMap<>();
+        for (int mi = 0; mi < (int) modCount; mi++) {
+            if (inner.remaining() < MCAT_RECORD_FIXED_BYTES) {
+                return Map.of();
+            }
+            inner.position(inner.position() + MCAT_RECORD_FIXED_BYTES);
+            String modId = readMcatStr(inner, raw, utf8);
+            if (modId == null) {
+                return Map.of();
+            }
+            // Skip name, version, description, parent_id, icon_path, website, issues, source,
+            // trap_reason, config_provider_id (10 strings).
+            for (int s = 0; s < 10; s++) {
+                if (!skipMcatStr(inner)) {
+                    return Map.of();
+                }
+            }
+            // Skip licenses, authors, provides (3 string lists).
+            for (int l = 0; l < 3; l++) {
+                if (!skipMcatTupleList(inner, 1)) {
+                    return Map.of();
+                }
+            }
+            // Read namespaces string list.
+            if (inner.remaining() < 4) {
+                return Map.of();
+            }
+            long nsCount = Integer.toUnsignedLong(inner.getInt());
+            if (nsCount > MCAT_MAX_LIST_LEN || nsCount * 4L > inner.remaining()) {
+                return Map.of();
+            }
+            boolean keep = allowedMods.contains(modId) && isValidConditionModId(modId);
+            for (int ni = 0; ni < (int) nsCount; ni++) {
+                if (keep) {
+                    String ns = readMcatStr(inner, raw, utf8);
+                    if (ns == null) {
+                        return Map.of();
+                    }
+                    if (isOwnableMcatNamespace(ns)) {
+                        out.computeIfAbsent(ns, k -> new LinkedHashSet<>()).add(modId);
+                    }
+                } else if (!skipMcatStr(inner)) {
+                    return Map.of();
+                }
+            }
+            // Skip deps, optional_deps, breaks, links (4 lists of 2-string tuples).
+            for (int l = 0; l < 4; l++) {
+                if (!skipMcatTupleList(inner, 2)) {
+                    return Map.of();
+                }
+            }
+            // Skip credits: role + list of (name, email, homepage).
+            if (inner.remaining() < 4) {
+                return Map.of();
+            }
+            long creditCount = Integer.toUnsignedLong(inner.getInt());
+            if (creditCount > MCAT_MAX_LIST_LEN || creditCount * 8L > inner.remaining()) {
+                return Map.of();
+            }
+            for (int ci = 0; ci < (int) creditCount; ci++) {
+                if (!skipMcatStr(inner) || !skipMcatTupleList(inner, 3)) {
+                    return Map.of();
+                }
+            }
+            // Skip optional dummy_parent (0 = none, 1 = 4 strings + u32 badges_mask).
+            if (inner.remaining() < 1) {
+                return Map.of();
+            }
+            int dpTag = inner.get() & 0xFF;
+            if (dpTag == 1) {
+                for (int s = 0; s < 4; s++) {
+                    if (!skipMcatStr(inner)) {
+                        return Map.of();
+                    }
+                }
+                if (inner.remaining() < 4) {
+                    return Map.of();
+                }
+                inner.getInt();
+            } else if (dpTag != 0) {
+                return Map.of();
+            }
+        }
+        if (inner.hasRemaining()) {
+            return Map.of();
+        }
+        // Validate trailing provides_config_for pairs.
+        long provCount = Integer.toUnsignedLong(bb.getInt());
+        if (provCount > MCAT_MAX_CFG_PROVIDERS || provCount * 8L > bb.remaining()) {
+            return Map.of();
+        }
+        for (int pi = 0; pi < (int) provCount; pi++) {
+            if (!skipMcatStr(bb) || !skipMcatStr(bb)) {
+                return Map.of();
+            }
+        }
+        if (bb.hasRemaining() || out.isEmpty()) {
+            return Map.of();
+        }
+        return out;
+    }
+
+    private static boolean isOwnableMcatNamespace(String ns) {
+        if (ns == null || ns.isEmpty() || ns.length() > 128
+            || ".".equals(ns) || "..".equals(ns)
+            || "marrow".equals(ns) || "realms".equals(ns)
+            || isSharedConditionNamespace(ns)
+            || isLoaderNamespace(ns)) {
+            return false;
+        }
+        for (int i = 0; i < ns.length(); i++) {
+            char c = ns.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String readMcatStr(ByteBuffer bb, byte[] backing, java.nio.charset.CharsetDecoder utf8) {
+        if (bb.remaining() < 4) {
+            return null;
+        }
+        long len = Integer.toUnsignedLong(bb.getInt());
+        if (len > MCAT_MAX_STR_BYTES || len > bb.remaining()) {
+            return null;
+        }
+        int pos = bb.position();
+        bb.position(pos + (int) len);
+        try {
+            utf8.reset();
+            return utf8.decode(ByteBuffer.wrap(backing, pos, (int) len)).toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
+    }
+
+    private static boolean skipMcatStr(ByteBuffer bb) {
+        if (bb.remaining() < 4) {
+            return false;
+        }
+        long len = Integer.toUnsignedLong(bb.getInt());
+        if (len > MCAT_MAX_STR_BYTES || len > bb.remaining()) {
+            return false;
+        }
+        bb.position(bb.position() + (int) len);
+        return true;
+    }
+
+    private static boolean skipMcatTupleList(ByteBuffer bb, int arity) {
+        if (bb.remaining() < 4) {
+            return false;
+        }
+        long count = Integer.toUnsignedLong(bb.getInt());
+        if (count > MCAT_MAX_LIST_LEN || count * (4L * arity) > bb.remaining()) {
+            return false;
+        }
+        for (int i = 0; i < (int) count; i++) {
+            for (int a = 0; a < arity; a++) {
+                if (!skipMcatStr(bb)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 }

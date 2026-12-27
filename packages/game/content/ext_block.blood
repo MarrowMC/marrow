@@ -876,9 +876,31 @@ priv fn mbap_is_windows_reserved(id: [u8]) -> bool {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn mbap_starts_with(raw: [u8], prefix: [u8]) -> bool {
+    raw.len() >= prefix.len() && std.bytes.eq(raw[0u64..prefix.len()], prefix)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbap_is_denied_cfg_key(raw: [u8]) -> bool {
+    mbap_starts_with(raw, "ui.vanilla_")
+        || mbap_starts_with(raw, "clot_path")
+        || std.bytes.eq(raw, "jei.open_category")
+        || std.bytes.eq(raw, "jei.show_recipes")
+        || std.bytes.eq(raw, "jei.show_uses")
+        || std.bytes.eq(raw, "jei.search")
+}
+
+@budget(max_heap_allocs: 0)
 priv fn mbap_is_valid_mod_id(raw: [u8]) -> bool {
     let n: u64 = raw.len()
-    if n == 0u64 || n > MBAP_MAX_MOD_ID_BYTES || std.bytes.eq(raw, "marrow") {
+    if n == 0u64
+        || n > MBAP_MAX_MOD_ID_BYTES
+        || std.bytes.eq(raw, "marrow")
+        || std.bytes.eq(raw, "marrow-server-sync")
+        || std.bytes.eq(raw, "game_dir")
+        || std.bytes.eq(raw, "world_dir")
+        || mbap_starts_with(raw, "clot_path")
+    {
         return false
     }
     let i: u64 = 0u64
@@ -896,16 +918,22 @@ priv fn mbap_is_valid_mod_id(raw: [u8]) -> bool {
     !mbap_is_windows_reserved(raw)
 }
 
-/// Returns `true` when `raw` is a valid canonical `MBAP` v2 scoped config key (`"<mod_id>.<subkey>"`).
+/// Returns `true` when `raw` is a valid canonical `MBAP` v2/v3 scoped config key (`"<mod_id>.<subkey>"`).
 ///
 /// Requires valid UTF-8 of `3..=BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES` bytes, a lowercase `.bcfg`
-/// `mod_id` (`[a-z0-9_-]{1,64}`, excluding `"marrow"` and Windows reserved device names), and a
-/// non-empty `.bcfg` `subkey` (depth `<= 64`, not starting with `"__"`, no leading/trailing/double
-/// dots, no ASCII or C1 control bytes, no spaces, no UTF-8 BOM, and no `.bcfg` syntax delimiters).
+/// `mod_id` (`[a-z0-9_-]{1,64}`, excluding `"marrow"`, `"marrow-server-sync"`, `"game_dir"`,
+/// `"world_dir"`, `"clot_path*"`, and Windows reserved device names), rejects host-only and shared
+/// ephemeral keys (`"ui.vanilla_*"`, `"clot_path*"`, and `"jei.{open_category,show_recipes,show_uses,search}"`),
+/// and requires a non-empty `.bcfg` `subkey` (depth `<= 64`, not starting with `"__"`, no
+/// leading/trailing/double dots, no ASCII or C1 control bytes, no spaces, no UTF-8 BOM, and no
+/// `.bcfg` syntax delimiters).
 @budget(max_heap_allocs: 0)
 pub fn is_valid_block_anim_particle_cfg_key(raw: [u8]) -> bool {
     let n: u64 = raw.len()
     if n < 3u64 || n > BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES || !std.bytes.is_valid_utf8(raw) {
+        return false
+    }
+    if mbap_is_denied_cfg_key(raw) {
         return false
     }
     let dot: u64 = 0u64
@@ -1000,12 +1028,17 @@ pub fn ContentPackBuilder.set_block_anim_particle(
 /// boolean mod config key (zero FFM per tick; emits `MEXT`/`MBAP` v2, `32` bytes/record, or v3 when
 /// another binding uses a custom spawn box or multiple bindings per block).
 ///
-/// Replaces all earlier bindings for `ns:path`. `cfg_key` is scoped to `ns` using the same rule as
-/// `Save.cfg_get` and `Save.cfg_set`: it is prefixed with `"<ns>."` unless it already starts with
+/// Replaces all earlier bindings for `ns:path`. Because `ContentPackBuilder` does not know the
+/// manifest `id`, it initially prefixes `cfg_key` with `"<ns>."` unless it already starts with
 /// `"<ns>."` (for example, with `ns = "quartzelv"`, `"displayParticles"` and
-/// `"quartzelv.displayParticles"` both resolve to `"quartzelv.displayParticles"`, and
-/// `"client.displayParticles"` resolves to `"quartzelv.client.displayParticles"` for a `[client]`
-/// section in `config/quartzelv.bcfg`).
+/// `"quartzelv.displayParticles"` both become `"quartzelv.displayParticles"`, and
+/// `"client.displayParticles"` becomes `"quartzelv.client.displayParticles"` for a `[client]`
+/// section in `config/quartzelv.bcfg`). When a mod registers a block under an extra namespace from
+/// `marrow.blood` `namespaces` (for example `id: "a_mod"`, `namespaces: ["a_mod", "a"]`),
+/// `marrow export-content`, `marrow pack`, and `marrow fuse` rewrite `"<ns>.<subkey>"` to
+/// `"<mod_id>.<subkey>"` (and collapse `"<ns>.<mod_id>.<subkey>"` to `"<mod_id>.<subkey>"`) so the
+/// gate reads `config/<mod_id>.bcfg`, matching `Save.cfg_get` and `Save.cfg_set`. Both `ns` and
+/// `mod_id` must be valid `.bcfg` IDs (`[a-z0-9_-]{1,64}`).
 ///
 /// The client host reads the effective config value (with `marrow:cfg_sync` overlay and
 /// `client_config` precedence) on load and whenever config changes or reloads (`Save.cfg_set`,

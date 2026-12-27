@@ -441,7 +441,10 @@ test "mext_mbap_v2_cfg_key_scoping_merge_and_validation" {
         assert bb.finish_checked() is .Err(.MalformedPacket)
         bi += 1u64
     }
-    let bad_ns: [str; 6] = ["", "marrow", "my.mod", "Upper", "con", "lpt1"]
+    let bad_ns: [str; 11] = [
+        "", "marrow", "marrow-server-sync", "game_dir", "world_dir", "clot_path", "clot_path0",
+        "my.mod", "Upper", "con", "lpt1",
+    ]
     let ni: u64 = 0u64
     while ni < bad_ns.len() {
         let bb: ContentPackBuilder = ContentPackBuilder.new()
@@ -457,6 +460,19 @@ test "mext_mbap_v2_cfg_key_scoping_merge_and_validation" {
     assert !is_valid_block_anim_particle_cfg_key("q.a;b")
     assert !is_valid_block_anim_particle_cfg_key("nodot")
     assert is_valid_block_anim_particle_cfg_key("q.caf\u{00E9}")
+    assert !is_valid_block_anim_particle_cfg_key("ui.vanilla_recipes_mrc2_hex")
+    assert !is_valid_block_anim_particle_cfg_key("ui.vanilla_tags_mtag_hex")
+    assert !is_valid_block_anim_particle_cfg_key("clot_path.0")
+    assert !is_valid_block_anim_particle_cfg_key("clot_path_1.flag")
+    assert !is_valid_block_anim_particle_cfg_key("game_dir.flag")
+    assert !is_valid_block_anim_particle_cfg_key("world_dir.flag")
+    assert !is_valid_block_anim_particle_cfg_key("marrow-server-sync.flag")
+    assert !is_valid_block_anim_particle_cfg_key("jei.open_category")
+    assert !is_valid_block_anim_particle_cfg_key("jei.show_recipes")
+    assert !is_valid_block_anim_particle_cfg_key("jei.show_uses")
+    assert !is_valid_block_anim_particle_cfg_key("jei.search")
+    assert is_valid_block_anim_particle_cfg_key("jei.particles")
+    assert is_valid_block_anim_particle_cfg_key("a_mod.ui.vanilla_like")
 
     // Decoder fails closed on malformed MBAP v1/v2/v3 headers, strides, and cfg_key spans.
     let bad_ver: Vec<u8> = r_v2.clone()

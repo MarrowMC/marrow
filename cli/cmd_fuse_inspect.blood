@@ -563,6 +563,8 @@ priv struct FuseExtraOptions {
     pub upstream_dirs: Vec<str>
     /// Auto-exported content `.clot` files ingested after explicit and upstream inputs.
     pub auto_clots: Vec<str>
+    /// Optional owning `mod_id` per entry in `auto_clots` (used to rewrite `MBAP` `cfg_key` prefixes).
+    pub auto_clot_mods: Vec<str> = []
     /// When true (`--no-export-content`), skips auto-exporting mod content-clot builders.
     pub no_export_content: bool
     /// When true (`--no-vessel-patches`), emits an empty `MCPT1` table (`0` patches) instead of Vessel's AOT targets.
@@ -1392,7 +1394,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
         .Ok { value } => move value,
         .Err { error } => return empty_fuse_run_err(error),
     }
-    match fuse_stage_ingest_extra(mut stage, mut cb, mod_dirs, solved.order.view_of(), extra, mc_ver, excluded_keys) {
+    match fuse_stage_ingest_extra(mut stage, mut cb, mods.view_of(), mod_dirs, solved.order.view_of(), extra, mc_ver, excluded_keys) {
         .Ok { .. } => (),
         .Err { error } => return empty_fuse_run_err(error),
     }
@@ -5731,9 +5733,68 @@ priv fn fuse_stage_ingest_upstream(
     .Ok(())
 }
 
+priv fn fuse_mcnt_has_gated_mbap(raw: [u8]) -> bool {
+    let .Ok { value: view } = content.ContentPackView.open_fast(raw) else {
+        return false
+    }
+    let n: u32 = view.block_anim_particle_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.block_anim_particle_at(raw, i) is .Some(d) {
+            if d.cfg_key_len > 0u32 {
+                return true
+            }
+        }
+        i += 1u32
+    }
+    false
+}
+
+priv fn fuse_stage_rewrite_auto_mcnt_mbap(
+    mut st: FuseAssetStage,
+    from_idx: u64,
+    owner_id: str,
+    mods: [manifest.ModManifest],
+) -> Result<(), str> {
+    if owner_id.len() == 0u64 || from_idx >= st.mcnts.len() {
+        return .Ok(())
+    }
+    let mi: u64 = 0u64
+    let found: bool = false
+    let found_idx: u64 = 0u64
+    while mi < mods.len() {
+        if mods[mi].id == owner_id {
+            found = true
+            found_idx = mi
+            break
+        }
+        mi += 1u64
+    }
+    if !found {
+        return .Ok(())
+    }
+    let ci: u64 = from_idx
+    while ci < st.mcnts.len() {
+        if fuse_mcnt_has_gated_mbap(st.mcnts[ci].view_of()) {
+            let owned: Vec<str> = match mod_owned_content_namespaces(mods[found_idx]) {
+                .Ok { value } => move value,
+                .Err { error } => return .Err(move error),
+            }
+            let rewritten: Vec<u8> = match content.rewrite_mbap_cfg_keys_for_mod(st.mcnts[ci].view_of(), owner_id, owned.view_of()) {
+                .Ok { value } => move value,
+                .Err { error } => return .Err("mod '${owner_id}': ${error}"),
+            }
+            st.mcnts[ci] = move rewritten
+        }
+        ci += 1u64
+    }
+    .Ok(())
+}
+
 priv fn fuse_stage_ingest_extra(
     mut st: FuseAssetStage,
     mut cb: pack.ClotBuilder,
+    mods: [manifest.ModManifest],
     mod_dirs: Vec<str>,
     order: [u32],
     extra: FuseExtraOptions,
@@ -5762,9 +5823,16 @@ priv fn fuse_stage_ingest_extra(
     }
     i = 0u64
     while i < extra.auto_clots.len() {
+        let mcnt_before: u64 = st.mcnts.len()
         match fuse_stage_ingest_auto_clot_file(mut st, mut cb, extra.auto_clots[i]) {
             .Ok { .. } => (),
             .Err { error } => return .Err(move error),
+        }
+        if i < extra.auto_clot_mods.len() && extra.auto_clot_mods[i].len() > 0u64 {
+            match fuse_stage_rewrite_auto_mcnt_mbap(mut st, mcnt_before, extra.auto_clot_mods[i], mods) {
+                .Ok { .. } => (),
+                .Err { error } => return .Err(move error),
+            }
         }
         i += 1u64
     }
@@ -9533,7 +9601,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
-    match fuse_stage_ingest_extra(mut stage, mut cb, mod_dirs, solved.order.view_of(), extra, mc_ver, excluded_keys) {
+    match fuse_stage_ingest_extra(mut stage, mut cb, mods.view_of(), mod_dirs, solved.order.view_of(), extra, mc_ver, excluded_keys) {
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
@@ -9937,9 +10005,18 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
     }
     let compile_ns: u64 = std.sys.Clock.now() - t_compile0
     let merged_auto: Vec<str> = extra.auto_clots.clone()
+    let merged_auto_mods: Vec<str> = Vec.with_capacity<str>(extra.auto_clots.len() + build_out.exported_clot_paths.len())
+    let ei0: u64 = 0u64
+    while ei0 < extra.auto_clots.len() {
+        let em: str = if ei0 < extra.auto_clot_mods.len() { extra.auto_clot_mods[ei0].clone() } else { "" }
+        merged_auto_mods.push(move em)
+        ei0 += 1u64
+    }
     let ai: u64 = 0u64
     while ai < build_out.exported_clot_paths.len() {
         merged_auto.push(build_out.exported_clot_paths[ai].clone())
+        let am: str = if ai < build_out.exported_mods.len() { build_out.exported_mods[ai].clone() } else { "" }
+        merged_auto_mods.push(move am)
         ai += 1u64
     }
     let merged_extra: FuseExtraOptions = FuseExtraOptions {
@@ -9947,6 +10024,7 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
         assets_dirs: extra.assets_dirs.clone()
         upstream_dirs: extra.upstream_dirs.clone()
         auto_clots: move merged_auto
+        auto_clot_mods: move merged_auto_mods
         no_export_content: extra.no_export_content
         no_vessel_patches: extra.no_vessel_patches
         sandbox: extra.sandbox

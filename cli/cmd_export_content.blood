@@ -96,7 +96,11 @@ priv fn validate_mod_content_mcnt_bytes(
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
-    let canon: Vec<u8> = match content.validate_data_only_mcnt(raw, owned.view_of(), true, require_canonical) {
+    let checked: Vec<u8> = match content.validate_data_only_mcnt(raw, owned.view_of(), true, require_canonical) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err("mod '${man.id}' content.mcnt: ${error}"),
+    }
+    let canon: Vec<u8> = match content.rewrite_mbap_cfg_keys_for_mod(checked.view_of(), man.id, owned.view_of()) {
         .Ok { value } => move value,
         .Err { error } => return .Err("mod '${man.id}' content.mcnt: ${error}"),
     }
@@ -338,7 +342,7 @@ priv fn fuse_warn_stale_content_mcnt(
                     if fs_read_bytes(cpath) is .Some(cbytes) {
                         let s10: [u8] = pack.section_slice(cbytes.view_of(), pack.SECT_CONTENT_DEFS)
                         let same: bool = if s10.len() >= 4u64 && std.bytes.load_u32_le(s10, 0u64) == content.CONTENT_MAGIC {
-                            match content.validate_data_only_mcnt(s10, [], false, false) {
+                            match validate_mod_content_mcnt_bytes(s10, mods[mi], false) {
                                 .Ok { value: canon } => std.bytes.eq(disk_bytes.view_of(), canon.view_of()),
                                 .Err { .. } => false,
                             }

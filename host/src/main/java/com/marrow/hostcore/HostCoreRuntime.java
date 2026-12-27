@@ -16326,8 +16326,103 @@ public final class HostCoreRuntime {
             this.entityExtsByHash = Collections.unmodifiableMap(merged);
         }
     }
+    /**
+     * Filters {@code MCAT} {@code namespace -> owning mod_ids} down to unambiguous extra namespaces
+     * ({@code ns} is not itself a mounted mod ID, has exactly one valid owning mod ID, and differs
+     * from that owner) so a mod can never hijack another mounted mod's config prefix.
+     */
+    static Map<String, String> uniqueExtraNamespaceOwners(
+        Set<String> allModIds, Map<String, Set<String>> nsOwners
+    ) {
+        if (nsOwners == null || nsOwners.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Set<String> mods = allModIds != null ? allModIds : Collections.emptySet();
+        HashMap<String, String> out = new HashMap<>();
+        for (Map.Entry<String, Set<String>> e : nsOwners.entrySet()) {
+            String ns = e.getKey();
+            Set<String> owners = e.getValue();
+            if (ns == null || ns.isEmpty() || mods.contains(ns) || owners == null || owners.size() != 1) {
+                continue;
+            }
+            String owner = owners.iterator().next();
+            if (owner != null && !owner.equals(ns) && VirtualPackV2.isValidConditionModId(owner)) {
+                out.put(ns, owner);
+            }
+        }
+        return out.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(out);
+    }
+
+    /**
+     * Resolves an {@code MBAP} {@code cfg_key} whose prefix is a uniquely owned extra namespace to
+     * {@code <owner_mod_id>.<subkey>} (collapsing {@code <ns>.<owner>.<subkey>} to
+     * {@code <owner>.<subkey>}), matching {@code Save.cfg_get}/{@code Save.cfg_set}. Leaves the key
+     * unchanged when no unique owner applies or the rewritten key fails validation.
+     */
+    static String resolveBlockAnimParticleCfgKey(String cfgKey, Map<String, String> extraNsOwners) {
+        if (cfgKey == null || cfgKey.isEmpty() || extraNsOwners == null || extraNsOwners.isEmpty()) {
+            return cfgKey;
+        }
+        int dot = cfgKey.indexOf('.');
+        if (dot <= 0 || dot + 1 >= cfgKey.length()) {
+            return cfgKey;
+        }
+        String prefix = cfgKey.substring(0, dot);
+        String owner = extraNsOwners.get(prefix);
+        if (owner == null || owner.equals(prefix)) {
+            return cfgKey;
+        }
+        String sub = cfgKey.substring(dot + 1);
+        String ownerDot = owner + ".";
+        String candidate = sub.startsWith(ownerDot) ? sub : ownerDot + sub;
+        return McntExtDir.isValidBlockAnimParticleCfgKey(candidate) ? candidate : cfgKey;
+    }
+
+    private Map<String, String> collectMountedExtraNamespaceOwners() {
+        List<Path> clots = activeClotPaths();
+        if (clots.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        HashSet<String> allModIds = new HashSet<>();
+        HashMap<String, Set<String>> nsOwners = new HashMap<>();
+        for (int i = 0, n = clots.size(); i < n; i++) {
+            Path clot = clots.get(i);
+            if (clot == null) continue;
+            List<String> ids = readClotModIds(clot);
+            if (ids.isEmpty()) continue;
+            HashSet<String> clotMods = new HashSet<>(ids.size() * 2);
+            for (String id : ids) {
+                if (id != null && !id.isEmpty()) {
+                    allModIds.add(id);
+                    if (VirtualPackV2.isValidConditionModId(id)) {
+                        clotMods.add(id);
+                    }
+                }
+            }
+            if (clotMods.isEmpty()) continue;
+            try {
+                byte[] mcatRaw = ClotReader.readBinSubtable(clot, VersionPolicy.FOURCC_MCAT);
+                if (mcatRaw == null || mcatRaw.length < VirtualPackV2.MCAT_MIN_BYTES
+                    || mcatRaw.length > VirtualPackV2.MCAT_MAX_BYTES) {
+                    continue;
+                }
+                Map<String, Set<String>> decoded = VirtualPackV2.decodeMcatNamespaceOwners(mcatRaw, clotMods);
+                for (Map.Entry<String, Set<String>> e : decoded.entrySet()) {
+                    nsOwners.computeIfAbsent(e.getKey(), k -> new HashSet<>()).addAll(e.getValue());
+                }
+            } catch (IOException | IllegalArgumentException ignored) {
+                // Skip unreadable or malformed MCAT subtable; leave MBAP cfg_key unmapped.
+            }
+        }
+        return uniqueExtraNamespaceOwners(allModIds, nsOwners);
+    }
+
     /** Merges {@code MBTN}, {@code MBAP}, and {@code MBTP} block definitions from a parsed {@code MEXT} bundle. */
     public void mergeExtBlockDefs(McntExtDir.Parsed ext) {
+        mergeExtBlockDefs(ext, null);
+    }
+
+    void mergeExtBlockDefs(McntExtDir.Parsed ext, Map<String, String> extraNsOwnersOverride) {
         if (ext == null) return;
         McntExtDir.BlockTintDef[] add = ext.blockTints();
         if (add.length > 0) {
@@ -16341,9 +16436,32 @@ public final class HostCoreRuntime {
             }
         }
         if (ext.blockAnimParticles().length > 0) {
+            Map<String, String> extraNsOwners = Collections.emptyMap();
+            if (!dedicatedServer) {
+                boolean anyIncomingGated = false;
+                for (McntExtDir.BlockAnimParticleDef p : ext.blockAnimParticles()) {
+                    if (p != null && p.blockHash() != 0L && !p.cfgKey().isEmpty()) {
+                        anyIncomingGated = true;
+                        break;
+                    }
+                }
+                if (anyIncomingGated) {
+                    extraNsOwners = extraNsOwnersOverride != null
+                        ? extraNsOwnersOverride
+                        : collectMountedExtraNamespaceOwners();
+                }
+            }
             HashMap<Long, ArrayList<McntExtDir.BlockAnimParticleDef>> incoming = new HashMap<>();
             for (McntExtDir.BlockAnimParticleDef p : ext.blockAnimParticles()) {
                 if (p == null || p.blockHash() == 0L) continue;
+                if (!extraNsOwners.isEmpty() && !p.cfgKey().isEmpty()) {
+                    String resolved = resolveBlockAnimParticleCfgKey(p.cfgKey(), extraNsOwners);
+                    if (!resolved.equals(p.cfgKey())) {
+                        p = new McntExtDir.BlockAnimParticleDef(
+                            p.blockHash(), p.particleHash(), p.chance(), p.flags(), resolved,
+                            p.minX(), p.minY(), p.minZ(), p.maxX(), p.maxY(), p.maxZ());
+                    }
+                }
                 Long hk = Long.valueOf(p.blockHash());
                 ArrayList<McntExtDir.BlockAnimParticleDef> group = incoming.get(hk);
                 if (group == null) {

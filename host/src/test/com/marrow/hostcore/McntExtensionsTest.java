@@ -1320,6 +1320,9 @@ public final class McntExtensionsTest {
 
         for (String bad : new String[] {
             "nodot", ".k", "q.", "q..k", "q.k.", "q.__secret", "marrow.dev", "Q.flag",
+            "marrow-server-sync.flag", "game_dir.flag", "world_dir.flag", "clot_path.0", "clot_path0.flag",
+            "ui.vanilla_recipes_mrc2_hex", "ui.vanilla_tags_mtag_hex",
+            "jei.open_category", "jei.show_recipes", "jei.show_uses", "jei.search",
             "con.flag", "prn.flag", "aux.flag", "nul.flag", "com9.flag", "lpt1.flag",
             "q.has space", "q.has\n", "q.has\t", "q.has\u0000", "q.has\u007F", "q.has\u0085",
             "q.\uFEFFk", "q.a=b", "q.a:b", "q.a\"b", "q.a[b]", "q.a\\b", "q.a#b", "q.a;b", "q.a//b"
