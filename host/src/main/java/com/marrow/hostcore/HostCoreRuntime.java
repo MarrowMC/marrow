@@ -8925,7 +8925,14 @@ public final class HostCoreRuntime {
         if (reg == null || reg.getInt(HudPhaseCodec.MHC1_OFF) != HudPhaseCodec.MHC1_MAGIC) {
             return 0;
         }
-        long off = HudPhaseCodec.MHC1_INSET_BOSSBAR_OFF + (long) target * 4L;
+        int off = HudPhaseCodec.mhc1InsetOffset(target);
+        if (off < 0) {
+            return 0;
+        }
+        if (target == HudPhaseCodec.INSET_HEALTH_HEIGHT
+            && (reg.getInt(HudPhaseCodec.MHC1_SUPPRESS_OFF) & HudPhaseCodec.SUPPRESS_HEALTH) == 0) {
+            return 0;
+        }
         return HudPhaseCodec.clampInset(reg.getInt(off));
     }
 

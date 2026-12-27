@@ -6120,6 +6120,8 @@ public final class Mc264HooksTest {
             "Hud.extractArmor HEAD_VETO onArmorHead");
         check(hasHudHook(hudHooks, "extractArmor", ClassFileHooker.Point.TAIL, "onArmorTail"),
             "Hud.extractArmor TAIL onArmorTail");
+        check(hasHudHook(hudHooks, "extractArmor", ClassFileHooker.Point.FINALLY, "onArmorExit"),
+            "Hud.extractArmor FINALLY onArmorExit");
         check(hasHudHook(hudHooks, "extractHearts", ClassFileHooker.Point.HEAD_VETO, "onHeartsHead"),
             "Hud.extractHearts HEAD_VETO onHeartsHead");
         check(hasHudHook(hudHooks, "extractHearts", ClassFileHooker.Point.TAIL, "onHeartsTail"),
@@ -6252,6 +6254,8 @@ public final class Mc264HooksTest {
                 cb.withMethodBody(t[0], MethodTypeDesc.ofDescriptor(t[1]), pubStatic, code -> code
                     .loadConstant("post").invokestatic(cdPhases, "rec", mtdRec).return_());
             }
+            cb.withMethodBody("onArmorExit", MethodTypeDesc.ofDescriptor(dVeh), pubStatic, code -> code
+                .loadConstant("exit").invokestatic(cdPhases, "rec", mtdRec).return_());
             cb.withMethodBody("shouldSuppressVehicleHealth", MethodTypeDesc.ofDescriptor("()Z"), pubStatic,
                 code -> code.getstatic(cdPhases, "suppress", ConstantDescs.CD_boolean).ireturn());
         });
@@ -6307,7 +6311,8 @@ public final class Mc264HooksTest {
             List<String> wantPhased = sup ? List.of("pre", "post") : List.of("pre", "body", "post");
             log.clear();
             mArmor.invoke(null, null, null, 100, 1, 10, 50);
-            check(wantPhased.equals(log), "extractArmor suppress=" + sup + " got " + log);
+            List<String> wantArmor = sup ? List.of("pre", "post") : List.of("pre", "body", "post", "exit");
+            check(wantArmor.equals(log), "extractArmor suppress=" + sup + " got " + log);
             log.clear();
             mHearts.invoke(hud, null, null, 50, 100, 10, -1, 20.0f, 20, 20, 0, false);
             check(wantPhased.equals(log), "extractHearts suppress=" + sup + " got " + log);
@@ -6517,8 +6522,9 @@ public final class Mc264HooksTest {
         String dAir = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;III)V";
         check(invokesBefore(patched, "extractArmor", dArmor, hp + ".onArmorHead",
                 "net/minecraft/world/entity/player/Player.getArmorValue")
-                && methodInvokes(patched, "extractArmor", dArmor).contains(hp + ".onArmorTail"),
-            "patched 26.4.1 Hud.extractArmor runs onArmorHead before body and keeps onArmorTail");
+                && methodInvokes(patched, "extractArmor", dArmor).contains(hp + ".onArmorTail")
+                && methodInvokes(patched, "extractArmor", dArmor).contains(hp + ".onArmorExit"),
+            "patched 26.4.1 Hud.extractArmor runs onArmorHead before body and keeps onArmorTail/onArmorExit");
         check(invokesBefore(patched, "extractHearts", dHearts, hp + ".onHeartsHead",
                 "net/minecraft/client/gui/Hud$HeartType.forPlayer")
                 && methodInvokes(patched, "extractHearts", dHearts).contains(hp + ".onHeartsTail"),
@@ -6586,6 +6592,12 @@ public final class Mc264HooksTest {
             check(invokesBefore(bytes, spec[0], spec[1], hp + "." + spec[3], hp + "." + spec[4]),
                 "Mc264HudPhases." + spec[0] + " runs " + spec[4] + " after " + spec[3]);
         }
+        check(invokesBefore(bytes, "onArmorTail",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;IIII)V",
+                hp + ".popArmorInset", hp + ".onArmor"),
+            "Mc264HudPhases.onArmorTail pops armor inset before PHASE_POST_ARMOR");
+        check(methodInvokes(bytes, "onArmorExit", Mc264Hooks.DESC_TOAST_EXTRACT).contains(hp + ".popArmorInset"),
+            "Mc264HudPhases.onArmorExit pops armor inset");
         String dCb = "(Lnet/minecraft/client/gui/contextualbar/ContextualBar;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V";
         check(invokesBefore(bytes, "extractContextualBarBackground", dCb,
                 hp + ".shouldSuppressContextualBar", Mc264Hooks.CLS_CONTEXTUAL_BAR + ".extractBackground"),

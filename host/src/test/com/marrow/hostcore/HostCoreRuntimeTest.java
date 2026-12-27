@@ -4023,12 +4023,20 @@ public final class HostCoreRuntimeTest {
             st.putInt(HudPhaseCodec.MHC1_INSET_SUBTITLES_OFF, -5);
             st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF, Float.floatToRawIntBits(0.5f));
             st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, Float.floatToRawIntBits(-0.25f));
+            st.putInt(HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF, 10);
             st.putInt(HudPhaseCodec.MHC1_OFF, HudPhaseCodec.MHC1_MAGIC);
             checkEq(HudPhaseCodec.SUPPRESS_BOSSBAR | perBarBits, rt.hudSuppressMask(), "hp: suppress masked");
             checkEq(36, rt.hudInsetPx(HudPhaseCodec.INSET_BOSSBAR_TOP), "hp: inset bossbar");
             checkEq(2048, rt.hudInsetPx(HudPhaseCodec.INSET_EFFECTS_TOP), "hp: inset clamped");
             checkEq(0, rt.hudInsetPx(HudPhaseCodec.INSET_SUBTITLES_BOTTOM), "hp: inset neg clamped");
+            checkEq(10, rt.hudInsetPx(HudPhaseCodec.INSET_HEALTH_HEIGHT), "hp: inset health height");
             check(rt.hudCrosshairOffsetX() == 0.5f && rt.hudCrosshairOffsetY() == -0.25f, "hp: crosshair fractional");
+            st.putInt(HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF, 9999);
+            checkEq(2048, rt.hudInsetPx(HudPhaseCodec.INSET_HEALTH_HEIGHT), "hp: health height clamped");
+            // Defense-in-depth: health height reads 0 when SUPPRESS_HEALTH is unset.
+            st.putInt(HudPhaseCodec.MHC1_SUPPRESS_OFF, HudPhaseCodec.SUPPRESS_BOSSBAR);
+            checkEq(0, rt.hudInsetPx(HudPhaseCodec.INSET_HEALTH_HEIGHT), "hp: health height gated on SUPPRESS_HEALTH");
+            st.putInt(HudPhaseCodec.MHC1_SUPPRESS_OFF, HudPhaseCodec.SUPPRESS_BOSSBAR | perBarBits);
             st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF, Float.floatToRawIntBits(Float.NaN));
             st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, Float.floatToRawIntBits(-0.0f));
             checkEq(0L, rt.hudCrosshairOffsetPacked(), "hp: crosshair NaN/-0.0 -> 0L");
@@ -4044,6 +4052,8 @@ public final class HostCoreRuntimeTest {
             checkEq(0L, rt.hudCrosshairOffsetPacked(), "hp: crosshair cleared on disconnect");
             checkEq(0, st.getInt(HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF), "hp: crosshair dx zeroed");
             checkEq(0, st.getInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF), "hp: crosshair dy zeroed");
+            checkEq(0, st.getInt(HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF), "hp: health height zeroed");
+            checkEq(0, rt.hudInsetPx(HudPhaseCodec.INSET_HEALTH_HEIGHT), "hp: health height cleared on disconnect");
             checkEq(1, st.getInt(HudPhaseCodec.MHB1_RESET_SEQ_OFF), "hp: reset seq bumped");
 
             final int[] nested = new int[1];

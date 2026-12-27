@@ -1848,7 +1848,12 @@ pub shareable service Ui {
     /// Sets this mod slot's vertical HUD inset offset in logical GUI pixels (clamped to
     /// `0..=HUD_INSET_MAX_PX`) for `target` (`HUD_INSET_*`). Combined across active
     /// non-quarantined mods via `max` per target and cleared automatically on quarantine,
-    /// disable, unload, shutdown, or disconnect. Fails with `SVC_ERR_BAD_ARG` when `target >= HUD_INSET_COUNT`.
+    /// disable, unload, shutdown, level drop, client close, or disconnect. For
+    /// `HUD_INSET_HEALTH_HEIGHT`, `0` (or negative) clears the override and `1..=HUD_INSET_MAX_PX`
+    /// sets the replacement health-bar height (e.g. `10` for one row of hearts), active only while
+    /// the same mod slot also holds `HUD_SUPPRESS_HEALTH`; both vanilla `Hud.extractArmor` and
+    /// `HudBarsInfo.armor_top` then use `health_top - height`. Fails with `SVC_ERR_BAD_ARG` when
+    /// `target >= HUD_INSET_COUNT`.
     fn set_hud_inset(target: u8, offset_px: i32) -> bool
     /// Shifts only the vanilla 2D crosshair sprite (`minecraft:hud/crosshair` in
     /// `Hud.extractCrosshair`) by `(dx, dy)` GUI pixels, allowing fractional values for

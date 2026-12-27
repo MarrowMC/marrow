@@ -9231,7 +9231,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
                 return .None
             }
-            st.hud_bars
+            if st.hud_bars is .Some(bars) {
+                let hh: i32 = st.hud_insets[HUD_INSET_HEALTH_HEIGHT.to_u64()]
+                if (st.hud_suppress_mask & HUD_SUPPRESS_HEALTH) != 0u32 && hh > 0i32 {
+                    let out: HudBarsInfo = bars
+                    out.armor_top = out.health_top - hh
+                    return .Some(out)
+                }
+                .Some(bars)
+            } else {
+                .None
+            }
         })
     }
     fn delta_tracker() -> Option<DeltaTrackerInfo> {
@@ -13945,6 +13955,7 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.title_state = .None
         st.menu_selected_offer = .None
         st.crosshair_offset = (0.0f32, 0.0f32)
+        st.hud_insets[HUD_INSET_HEALTH_HEIGHT.to_u64()] = 0i32
         let i: u64 = 0u64
         while i < st.client_texts.len() {
             if st.client_texts[i].source >= SIM_TEXT_SCOREBOARD { st.client_texts[i].runs.clear() }
@@ -15269,12 +15280,16 @@ pub fn sim_hud_suppress_mask(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u3
     })
 }
 
-/// Returns the current simulated vertical HUD inset offset for `target` (`0` when out of range).
+/// Returns the current effective simulated vertical HUD inset offset for `target` (`0` when out of
+/// range, or for `HUD_INSET_HEALTH_HEIGHT` while `HUD_SUPPRESS_HEALTH` is not set).
 pub fn sim_hud_inset(s: std.sync.Shared<std.sync.Mutex<SimState>>, target: u8) -> i32 {
     if target >= HUD_INSET_COUNT {
         return 0i32
     }
     std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
+        if target == HUD_INSET_HEALTH_HEIGHT && (st.hud_suppress_mask & HUD_SUPPRESS_HEALTH) == 0u32 {
+            return 0i32
+        }
         st.hud_insets[target.to_u64()]
     })
 }

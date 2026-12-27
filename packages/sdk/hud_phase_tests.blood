@@ -214,9 +214,12 @@ test "hud_phase_sim_host_and_cap_denial" {
         assert Ui.set_hud_suppress(HUD_SUPPRESS_DEBUG_TEXT | HUD_SUPPRESS_BOSSBAR | HUD_SUPPRESS_SIDEBAR | HUD_SUPPRESS_DEBUG_CROSSHAIR | HUD_SUPPRESS_TEXTURE_OVERLAY | HUD_SUPPRESS_CROSSHAIR | HUD_SUPPRESS_HOTBAR | HUD_SUPPRESS_ALL_VANILLA | HUD_SUPPRESS_INVENTORY_EFFECTS | HUD_SUPPRESS_HEALTH | HUD_SUPPRESS_ARMOR | HUD_SUPPRESS_FOOD | HUD_SUPPRESS_AIR | HUD_SUPPRESS_VEHICLE_HEALTH | HUD_SUPPRESS_XP | HUD_SUPPRESS_ATTACK_INDICATOR | HUD_SUPPRESS_TITLES | HUD_SUPPRESS_SCREEN)
         assert !Ui.set_hud_suppress(1u32 << 18u32)
         assert !Ui.set_hud_suppress(1u32 << 31u32)
+        assert HUD_INSET_HEALTH_HEIGHT == 3u8
+        assert HUD_INSET_COUNT == 4u8
         assert Ui.set_hud_inset(HUD_INSET_BOSSBAR_TOP, 30i32)
         assert Ui.set_hud_inset(HUD_INSET_EFFECTS_TOP, 5000i32)
         assert Ui.set_hud_inset(HUD_INSET_SUBTITLES_BOTTOM, -10i32)
+        assert Ui.set_hud_inset(HUD_INSET_HEALTH_HEIGHT, 10i32)
         assert !Ui.set_hud_inset(HUD_INSET_COUNT, 10i32)
         assert Ui.play_client_sound(0xBEEFu64, SOUND_SOURCE_PLAYERS, 1.0f32, 1.0f32, true, z)
         assert !Ui.play_client_sound(0u64, SOUND_SOURCE_PLAYERS, 1.0f32, 1.0f32, true, z)
@@ -230,6 +233,7 @@ test "hud_phase_sim_host_and_cap_denial" {
     assert sim_hud_inset(s, HUD_INSET_BOSSBAR_TOP) == 30i32
     assert sim_hud_inset(s, HUD_INSET_EFFECTS_TOP) == HUD_INSET_MAX_PX
     assert sim_hud_inset(s, HUD_INSET_SUBTITLES_BOTTOM) == 0i32
+    assert sim_hud_inset(s, HUD_INSET_HEALTH_HEIGHT) == 10i32
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         assert st.sprite_draws.len() == 1u64 && st.sprite_draws[0u64].transform == SPRITE_ROT_90_CW
         assert st.hud_phase_draws.len() == 4u64
@@ -250,8 +254,48 @@ test "hud_phase_sim_host_and_cap_denial" {
         assert !Ui.set_hud_suppress(HUD_SUPPRESS_BOSSBAR)
         assert !Ui.set_hud_suppress(HUD_SUPPRESS_HEALTH)
         assert !Ui.set_hud_inset(HUD_INSET_BOSSBAR_TOP, 5i32)
+        assert !Ui.set_hud_inset(HUD_INSET_HEALTH_HEIGHT, 10i32)
         assert !Ui.play_client_sound(0xBEEFu64, SOUND_SOURCE_UI, 1.0f32, 1.0f32, true, z)
         assert !Ui.add_client_message("nope", CLIENT_MSG_SYSTEM)
+    }
+}
+
+test "hud_inset_health_height_sim_host_parity" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let bars: HudBarsInfo = hud_bars_info_default()
+    bars.health_top = 200i32
+    bars.armor_top = 162i32
+    sim_set_hud_bars(s, .Some(bars))
+    provide { SimHost(s) } {
+        // Inactive until HUD_SUPPRESS_HEALTH is also set.
+        assert Ui.set_hud_inset(HUD_INSET_HEALTH_HEIGHT, 10i32)
+        assert sim_hud_inset(s, HUD_INSET_HEALTH_HEIGHT) == 0i32
+        assert Ui.hud_bars() is .Some(b0) && b0.armor_top == 162i32
+
+        // Activating HUD_SUPPRESS_HEALTH enables the stored height without mutating the fixture.
+        assert Ui.set_hud_suppress(HUD_SUPPRESS_HEALTH)
+        assert sim_hud_inset(s, HUD_INSET_HEALTH_HEIGHT) == 10i32
+        assert Ui.hud_bars() is .Some(b1) && b1.armor_top == 190i32
+
+        // Clamps to 0..=HUD_INSET_MAX_PX; 0 / negative clears override back to vanilla armor_top.
+        assert Ui.set_hud_inset(HUD_INSET_HEALTH_HEIGHT, 5000i32)
+        assert sim_hud_inset(s, HUD_INSET_HEALTH_HEIGHT) == HUD_INSET_MAX_PX
+        assert Ui.set_hud_inset(HUD_INSET_HEALTH_HEIGHT, -4i32)
+        assert sim_hud_inset(s, HUD_INSET_HEALTH_HEIGHT) == 0i32
+        assert Ui.hud_bars() is .Some(b2) && b2.armor_top == 162i32
+
+        // Dropping HUD_SUPPRESS_HEALTH suspends the override; sim_clear_client_hud clears it.
+        assert Ui.set_hud_inset(HUD_INSET_HEALTH_HEIGHT, 20i32)
+        assert Ui.hud_bars() is .Some(b3) && b3.armor_top == 180i32
+        assert Ui.set_hud_suppress(HUD_SUPPRESS_ARMOR)
+        assert sim_hud_inset(s, HUD_INSET_HEALTH_HEIGHT) == 0i32
+        assert Ui.hud_bars() is .Some(b4) && b4.armor_top == 162i32
+        assert Ui.set_hud_suppress(HUD_SUPPRESS_HEALTH)
+        assert sim_hud_inset(s, HUD_INSET_HEALTH_HEIGHT) == 20i32
+        sim_clear_client_hud(s)
+        assert sim_hud_inset(s, HUD_INSET_HEALTH_HEIGHT) == 0i32
+        assert Ui.hud_bars() is .Some(b5) && b5.armor_top == 162i32
     }
 }
 

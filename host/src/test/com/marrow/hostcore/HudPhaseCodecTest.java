@@ -131,10 +131,19 @@ public final class HudPhaseCodecTest {
             "SUPPRESS_ALL_VANILLA excludes SUPPRESS_SCREEN");
         checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 18), "bit 18 excluded");
 
-        // MHC1 crosshair offset layout and sanitization (#1250).
+        // MHC1 crosshair offset (#1250) and health-height inset (#1365) layout and sanitization.
         checkEq(152, HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF, "MHC1_CROSSHAIR_DX_OFF");
         checkEq(156, HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, "MHC1_CROSSHAIR_DY_OFF");
-        checkEq(32, HudPhaseCodec.MHC1_BYTES, "MHC1_BYTES");
+        checkEq(160, HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF, "MHC1_INSET_HEALTH_HEIGHT_OFF");
+        checkEq(36, HudPhaseCodec.MHC1_BYTES, "MHC1_BYTES");
+        checkEq(3, HudPhaseCodec.INSET_HEALTH_HEIGHT, "INSET_HEALTH_HEIGHT");
+        checkEq(4, HudPhaseCodec.INSET_COUNT, "INSET_COUNT");
+        checkEq(140, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_BOSSBAR_TOP), "off bossbar");
+        checkEq(144, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_EFFECTS_TOP), "off effects");
+        checkEq(148, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_SUBTITLES_BOTTOM), "off subtitles");
+        checkEq(160, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_HEALTH_HEIGHT), "off health height");
+        checkEq(-1, HudPhaseCodec.mhc1InsetOffset(-1), "off neg");
+        checkEq(-1, HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_COUNT), "off oob");
         check(HudPhaseCodec.MHC1_OFF + HudPhaseCodec.MHC1_BYTES <= HudPhaseCodec.HUD_STATE_REGION_BYTES,
             "MHC1 fits in HUD_STATE_REGION_BYTES");
         check(HudPhaseCodec.sanitizeCrosshairOffset(0.5f) == 0.5f, "crosshair +0.5");

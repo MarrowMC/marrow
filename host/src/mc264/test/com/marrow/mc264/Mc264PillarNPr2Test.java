@@ -100,6 +100,7 @@ public final class Mc264PillarNPr2Test {
         testClientSessionGuards();
         testReplayFillGradients();
         testCrosshairOffsetBlit();
+        testHealthHeightArmorTop();
         testReplaySpriteBlendInvert();
         System.out.println("[Mc264PillarNPr2Test] PASS (" + checks + " checks)");
     }
@@ -768,6 +769,29 @@ public final class Mc264PillarNPr2Test {
         captured.transformPosition(0f, 0f, p);
         check(p.x == 2048.0f && p.y == -2048.0f, "oversized offset clamped before translate");
         check(stack.equals(identity, 1e-6f), "pose restored on exception");
+    }
+
+    private static void testHealthHeightArmorTop() {
+        // 1-row vanilla (20 max HP): heartRows=1, rowHeight=11 -> healthTop - 10.
+        checkEq(190, Mc264HudPhases.resolveArmorTop(200, 1, 11, 0), "1-row vanilla unset");
+        checkEq(190, Mc264HudPhases.resolveArmorTop(200, 1, 11, -5), "negative treated as unset");
+        checkEq(0, Mc264HudPhases.armorShiftY(200, 1, 11, 10), "1-row height=10 is zero shift");
+        // 5-row vanilla (100 max HP, #1365): heartRows=5, rowHeight=7 -> healthTop - 38.
+        checkEq(162, Mc264HudPhases.resolveArmorTop(200, 5, 7, 0), "5-row vanilla unset");
+        checkEq(190, Mc264HudPhases.resolveArmorTop(200, 5, 7, 10), "5-row height=10 -> healthTop - 10");
+        checkEq(28, Mc264HudPhases.armorShiftY(200, 5, 7, 10), "5-row height=10 shifts down +28");
+        // Taller custom bar (2 rows = 20 px) on 1-row vanilla shifts up -10.
+        checkEq(180, Mc264HudPhases.resolveArmorTop(200, 1, 11, 20), "1-row height=20 -> healthTop - 20");
+        checkEq(-10, Mc264HudPhases.armorShiftY(200, 1, 11, 20), "1-row height=20 shifts up -10");
+        // Oversized height clamps to INSET_MAX_PX (2048).
+        checkEq(200 - HudPhaseCodec.INSET_MAX_PX,
+            Mc264HudPhases.resolveArmorTop(200, 1, 11, 9999), "height clamped to INSET_MAX_PX");
+        // No-op / null-safe exit and tail when no adapter is active.
+        Mc264HudPhases.onArmorExit(null);
+        Mc264HudPhases.onArmorTail(null, null, 200, 5, 7, 100);
+        checkEq(HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF,
+            HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_HEALTH_HEIGHT),
+            "INSET_HEALTH_HEIGHT maps to offset 160");
     }
 
     private static byte[] encodeMhpSprite(

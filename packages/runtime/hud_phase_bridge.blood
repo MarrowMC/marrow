@@ -25,8 +25,10 @@ pub const MHC1_OFF: u64 = 128u64
 pub const MHC1_CROSSHAIR_DX_OFF: u64 = 152u64
 /// Byte offset of `MHC1` combined `crosshair_dy` (`f32` LE) inside `CFG_HUD_STATE_REGION`.
 pub const MHC1_CROSSHAIR_DY_OFF: u64 = 156u64
-/// Byte size of the active `MHC1` block (`magic, seq, suppress_mask, inset[0..3], crosshair_dx, crosshair_dy`).
-pub const MHC1_BYTES: u64 = 32u64
+/// Byte offset of `MHC1` combined `inset_health_height` (`i32` LE) inside `CFG_HUD_STATE_REGION`.
+pub const MHC1_INSET_HEALTH_HEIGHT_OFF: u64 = 160u64
+/// Byte size of the active `MHC1` block (`magic, seq, suppress_mask, inset[0..3], crosshair_dx, crosshair_dy, inset_health_height`).
+pub const MHC1_BYTES: u64 = 36u64
 
 /// Config key carrying the host-published 128 KiB `MHP1` off-heap `HOOK_HUD_PHASE` region (`"<addr>:<len>"`).
 pub const CFG_HUD_PHASE_REGION: str = "marrow.hud_phase_region"
@@ -135,6 +137,8 @@ pub struct HudPhaseState {
     pub slot_inset_effects: Vec<i32>
     /// Per-mod-slot `HUD_INSET_SUBTITLES_BOTTOM` offsets (`0..=2048`).
     pub slot_inset_subtitles: Vec<i32>
+    /// Per-mod-slot `HUD_INSET_HEALTH_HEIGHT` heights (`0..=2048`; active only while the same slot sets `HUD_SUPPRESS_HEALTH`).
+    pub slot_inset_health_height: Vec<i32>
     /// Per-mod-slot horizontal crosshair sprite offsets in GUI pixels (`-2048.0..=2048.0`, `-0.0` folded).
     pub slot_crosshair_dx: Vec<f32>
     /// Per-mod-slot vertical crosshair sprite offsets in GUI pixels (`-2048.0..=2048.0`, `-0.0` folded).
@@ -143,8 +147,8 @@ pub struct HudPhaseState {
     pub ctrl_high_water: u32
     /// Combined OR of `slot_suppress` across all 1024 slots.
     pub eff_suppress: u32
-    /// Combined max of `slot_inset_*` across all 1024 slots.
-    pub eff_insets: [i32; 3]
+    /// Combined max of `slot_inset_*` across all 1024 slots (index 3 counts only slots holding `HUD_SUPPRESS_HEALTH`).
+    pub eff_insets: [i32; 4]
     /// Combined clamped sum of `slot_crosshair_dx` across all 1024 slots (`-0.0` folded to `+0.0`).
     pub eff_crosshair_dx: f32
     /// Combined clamped sum of `slot_crosshair_dy` across all 1024 slots (`-0.0` folded to `+0.0`).
@@ -179,11 +183,12 @@ pub fn hud_phase_state_new() -> HudPhaseState {
         slot_inset_bossbar: Vec.filled<i32>(MAX_MOD_SLOTS.to_u64(), 0i32),
         slot_inset_effects: Vec.filled<i32>(MAX_MOD_SLOTS.to_u64(), 0i32),
         slot_inset_subtitles: Vec.filled<i32>(MAX_MOD_SLOTS.to_u64(), 0i32),
+        slot_inset_health_height: Vec.filled<i32>(MAX_MOD_SLOTS.to_u64(), 0i32),
         slot_crosshair_dx: Vec.filled<f32>(MAX_MOD_SLOTS.to_u64(), 0.0f32),
         slot_crosshair_dy: Vec.filled<f32>(MAX_MOD_SLOTS.to_u64(), 0.0f32),
         ctrl_high_water: 0u32,
         eff_suppress: 0u32,
-        eff_insets: [0i32; 3],
+        eff_insets: [0i32; 4],
         eff_crosshair_dx: 0.0f32,
         eff_crosshair_dy: 0.0f32,
         ctrl_seq: 0u32,
@@ -214,6 +219,7 @@ priv fn hp_recompute_controls(mut st: HudPhaseState) {
     let m0: i32 = 0i32
     let m1: i32 = 0i32
     let m2: i32 = 0i32
+    let m3: i32 = 0i32
     let sx: f64 = 0.0f64
     let sy: f64 = 0.0f64
     let lim: u64 = if st.ctrl_high_water < MAX_MOD_SLOTS { st.ctrl_high_water.to_u64() } else { MAX_MOD_SLOTS.to_u64() }
@@ -228,11 +234,13 @@ priv fn hp_recompute_controls(mut st: HudPhaseState) {
         if v1 > m1 { m1 = v1 }
         let v2: i32 = st.slot_inset_subtitles[i]
         if v2 > m2 { m2 = v2 }
+        let v3: i32 = st.slot_inset_health_height[i]
+        if (sv & marrow.HUD_SUPPRESS_HEALTH) != 0u32 && v3 > m3 { m3 = v3 }
         let cx: f32 = st.slot_crosshair_dx[i]
         let cy: f32 = st.slot_crosshair_dy[i]
         if cx != 0.0f32 && std.f32.is_finite(cx) { sx += cx.to_f64() }
         if cy != 0.0f32 && std.f32.is_finite(cy) { sy += cy.to_f64() }
-        if sv != 0u32 || v0 != 0i32 || v1 != 0i32 || v2 != 0i32 || cx != 0.0f32 || cy != 0.0f32 {
+        if sv != 0u32 || v0 != 0i32 || v1 != 0i32 || v2 != 0i32 || v3 != 0i32 || cx != 0.0f32 || cy != 0.0f32 {
             next_hw = (i + 1u64).to_u32()
         }
         i += 1u64
@@ -244,6 +252,7 @@ priv fn hp_recompute_controls(mut st: HudPhaseState) {
         || m0 != st.eff_insets[0u64]
         || m1 != st.eff_insets[1u64]
         || m2 != st.eff_insets[2u64]
+        || m3 != st.eff_insets[3u64]
         || dx.to_bits() != st.eff_crosshair_dx.to_bits()
         || dy.to_bits() != st.eff_crosshair_dy.to_bits()
     {
@@ -251,6 +260,7 @@ priv fn hp_recompute_controls(mut st: HudPhaseState) {
         st.eff_insets[0u64] = m0
         st.eff_insets[1u64] = m1
         st.eff_insets[2u64] = m2
+        st.eff_insets[3u64] = m3
         st.eff_crosshair_dx = dx
         st.eff_crosshair_dy = dy
         st.ctrl_dirty = true
@@ -284,7 +294,7 @@ pub fn rt_hud_ctrl_flush(mut b: HostBridge) needs { sys.SysC } {
     }
     let next_seq: u32 = if b.hud_phase.ctrl_seq == 0xFFFF_FFFFu32 { 1u32 } else { b.hud_phase.ctrl_seq + 1u32 }
     b.hud_phase.ctrl_seq = next_seq
-    let buf: [u8; 32] = [0u8; 32]
+    let buf: [u8; 36] = [0u8; 36]
     wire.put_u32_le(mut buf, 0u64, MHC1_MAGIC)
     wire.put_u32_le(mut buf, 4u64, next_seq)
     wire.put_u32_le(mut buf, 8u64, b.hud_phase.eff_suppress)
@@ -293,8 +303,9 @@ pub fn rt_hud_ctrl_flush(mut b: HostBridge) needs { sys.SysC } {
     wire.put_i32_le(mut buf, 20u64, b.hud_phase.eff_insets[2u64])
     wire.put_u32_le(mut buf, 24u64, b.hud_phase.eff_crosshair_dx.to_bits())
     wire.put_u32_le(mut buf, 28u64, b.hud_phase.eff_crosshair_dy.to_bits())
+    wire.put_i32_le(mut buf, 32u64, b.hud_phase.eff_insets[3u64])
     // Write payload fields before publishing the magic/seq words.
-    sys.SysC.msys_mem_write(addr + MHC1_OFF + 8u64, buf[8u64..32u64])
+    sys.SysC.msys_mem_write(addr + MHC1_OFF + 8u64, buf[8u64..36u64])
     raw_write_u32(addr + MHC1_OFF + 4u64, next_seq)
     raw_write_u32(addr + MHC1_OFF, MHC1_MAGIC)
     b.hud_phase.ctrl_dirty = false
@@ -312,6 +323,7 @@ pub fn rt_hud_phase_clear_slot(mut b: HostBridge, slot: u32) {
         || b.hud_phase.slot_inset_bossbar[idx] != 0i32
         || b.hud_phase.slot_inset_effects[idx] != 0i32
         || b.hud_phase.slot_inset_subtitles[idx] != 0i32
+        || b.hud_phase.slot_inset_health_height[idx] != 0i32
         || b.hud_phase.slot_crosshair_dx[idx].to_bits() != 0u32
         || b.hud_phase.slot_crosshair_dy[idx].to_bits() != 0u32
     if had {
@@ -319,10 +331,13 @@ pub fn rt_hud_phase_clear_slot(mut b: HostBridge, slot: u32) {
         b.hud_phase.slot_inset_bossbar[idx] = 0i32
         b.hud_phase.slot_inset_effects[idx] = 0i32
         b.hud_phase.slot_inset_subtitles[idx] = 0i32
+        b.hud_phase.slot_inset_health_height[idx] = 0i32
         b.hud_phase.slot_crosshair_dx[idx] = 0.0f32
         b.hud_phase.slot_crosshair_dy[idx] = 0.0f32
         hp_recompute_controls(mut b.hud_phase)
         if b.frame_addr == 0u64 {
+            b.sim.hud_suppress_mask = b.hud_phase.eff_suppress
+            b.sim.hud_insets = b.hud_phase.eff_insets
             b.sim.crosshair_offset = (b.hud_phase.eff_crosshair_dx, b.hud_phase.eff_crosshair_dy)
         }
     }
@@ -351,6 +366,7 @@ pub fn rt_hud_phase_clear_all_controls(mut b: HostBridge) {
         || b.hud_phase.eff_insets[0u64] != 0i32
         || b.hud_phase.eff_insets[1u64] != 0i32
         || b.hud_phase.eff_insets[2u64] != 0i32
+        || b.hud_phase.eff_insets[3u64] != 0i32
         || b.hud_phase.eff_crosshair_dx.to_bits() != 0u32
         || b.hud_phase.eff_crosshair_dy.to_bits() != 0u32
     let lim: u64 = b.hud_phase.slot_suppress.len()
@@ -360,15 +376,17 @@ pub fn rt_hud_phase_clear_all_controls(mut b: HostBridge) {
         b.hud_phase.slot_inset_bossbar[i] = 0i32
         b.hud_phase.slot_inset_effects[i] = 0i32
         b.hud_phase.slot_inset_subtitles[i] = 0i32
+        b.hud_phase.slot_inset_health_height[i] = 0i32
         b.hud_phase.slot_crosshair_dx[i] = 0.0f32
         b.hud_phase.slot_crosshair_dy[i] = 0.0f32
         i += 1u64
     }
     b.hud_phase.ctrl_high_water = 0u32
     b.hud_phase.eff_suppress = 0u32
-    b.hud_phase.eff_insets = [0i32; 3]
+    b.hud_phase.eff_insets = [0i32; 4]
     b.hud_phase.eff_crosshair_dx = 0.0f32
     b.hud_phase.eff_crosshair_dy = 0.0f32
+    b.sim.hud_insets[3u64] = 0i32
     b.sim.crosshair_offset = (0.0f32, 0.0f32)
     if had {
         b.hud_phase.ctrl_dirty = true
@@ -391,6 +409,24 @@ pub fn rt_hud_clear_crosshair_offsets(mut b: HostBridge) {
     b.hud_phase.eff_crosshair_dx = 0.0f32
     b.hud_phase.eff_crosshair_dy = 0.0f32
     b.sim.crosshair_offset = (0.0f32, 0.0f32)
+    if had {
+        b.hud_phase.ctrl_dirty = true
+    }
+}
+
+/// Clears all per-slot and effective `HUD_INSET_HEALTH_HEIGHT` overrides without altering suppress
+/// masks or the other HUD insets.
+@budget(max_heap_allocs: 0)
+pub fn rt_hud_clear_health_heights(mut b: HostBridge) {
+    let had: bool = b.hud_phase.eff_insets[3u64] != 0i32
+    let lim: u64 = b.hud_phase.slot_inset_health_height.len()
+    let i: u64 = 0u64
+    while i < lim {
+        b.hud_phase.slot_inset_health_height[i] = 0i32
+        i += 1u64
+    }
+    b.hud_phase.eff_insets[3u64] = 0i32
+    b.sim.hud_insets[3u64] = 0i32
     if had {
         b.hud_phase.ctrl_dirty = true
     }
@@ -460,6 +496,7 @@ pub fn rt_hud_set_suppress(mut b: HostBridge, mod_slot: u32, mask: u32) -> bool 
     }
     if b.frame_addr == 0u64 {
         b.sim.hud_suppress_mask = b.hud_phase.eff_suppress
+        b.sim.hud_insets = b.hud_phase.eff_insets
     }
     true
 }
@@ -482,9 +519,14 @@ pub fn rt_hud_set_inset(mut b: HostBridge, mod_slot: u32, target: u8, offset_px:
             b.hud_phase.slot_inset_effects[idx] = clamped
             true
         } else { false }
-    } else {
+    } else if target == marrow.HUD_INSET_SUBTITLES_BOTTOM {
         if b.hud_phase.slot_inset_subtitles[idx] != clamped {
             b.hud_phase.slot_inset_subtitles[idx] = clamped
+            true
+        } else { false }
+    } else {
+        if b.hud_phase.slot_inset_health_height[idx] != clamped {
+            b.hud_phase.slot_inset_health_height[idx] = clamped
             true
         } else { false }
     }

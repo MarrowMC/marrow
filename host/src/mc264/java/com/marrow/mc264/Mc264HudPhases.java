@@ -148,6 +148,7 @@ public final class Mc264HudPhases {
     private static boolean bossbarInsetPushed;
     private static boolean effectsInsetPushed;
     private static boolean subtitlesInsetPushed;
+    private static boolean armorInsetPushed;
 
     /**
      * Screens that {@link HudPhaseCodec#SUPPRESS_SCREEN} must never hide: Marrow screens and
@@ -378,6 +379,7 @@ public final class Mc264HudPhases {
         bossbarInsetPushed = false;
         effectsInsetPushed = false;
         subtitlesInsetPushed = false;
+        armorInsetPushed = false;
         warnedStreamDrop = false;
         warnedStreamCorrupt = false;
         clearDeltaTracker();
@@ -1120,10 +1122,50 @@ public final class Mc264HudPhases {
     }
 
     /**
+     * Computes the effective armor bar top Y in GUI pixels. Matches vanilla {@code Hud.extractArmor}
+     * ({@code healthTop - (heartRows - 1) * rowHeight - 10}) when {@code healthHeightPx <= 0}, or
+     * places armor at {@code healthTop - healthHeightPx} when a mod holding
+     * {@link HudPhaseCodec#SUPPRESS_HEALTH} sets {@link HudPhaseCodec#INSET_HEALTH_HEIGHT}.
+     */
+    static int resolveArmorTop(int healthTop, int heartRows, int rowHeight, int healthHeightPx) {
+        int clamped = HudPhaseCodec.clampInset(healthHeightPx);
+        if (clamped > 0) {
+            return healthTop - clamped;
+        }
+        return healthTop - (heartRows - 1) * rowHeight - 10;
+    }
+
+    /** Vertical pose shift in GUI pixels applied only around vanilla {@code Hud.extractArmor}'s body. */
+    static int armorShiftY(int healthTop, int heartRows, int rowHeight, int healthHeightPx) {
+        int vanillaTop = healthTop - (heartRows - 1) * rowHeight - 10;
+        return resolveArmorTop(healthTop, heartRows, rowHeight, healthHeightPx) - vanillaTop;
+    }
+
+    private static int activeHealthHeightPx(HostCoreRuntime rt) {
+        return rt != null ? rt.hudInsetPx(HudPhaseCodec.INSET_HEALTH_HEIGHT) : 0;
+    }
+
+    private static int activeHealthHeightPx() {
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        return ad != null ? activeHealthHeightPx(ad.hostRuntime()) : 0;
+    }
+
+    private static void popArmorInset(GuiGraphicsExtractor graphics) {
+        if (armorInsetPushed) {
+            armorInsetPushed = false;
+            if (graphics != null) {
+                graphics.pose().popMatrix();
+            }
+        }
+    }
+
+    /**
      * {@code HEAD_VETO} on static {@code Hud.extractArmor(GuiGraphicsExtractor, Player, int, int, int, int)}.
-     * Always runs {@link HudPhaseCodec#PHASE_PRE_ARMOR}; when {@link HudPhaseCodec#SUPPRESS_ARMOR}
-     * is active, also runs {@link #onArmorTail} ({@link HudPhaseCodec#PHASE_POST_ARMOR}) and
-     * returns {@code true} to skip the vanilla armor draw (since {@code HEAD_VETO} bypasses {@code TAIL}).
+     * Always runs {@link HudPhaseCodec#PHASE_PRE_ARMOR} in untranslated coordinates; when
+     * {@link HudPhaseCodec#SUPPRESS_ARMOR} is active, also runs {@link #onArmorTail}
+     * ({@link HudPhaseCodec#PHASE_POST_ARMOR}) and returns {@code true} to skip the vanilla armor
+     * draw (since {@code HEAD_VETO} bypasses {@code TAIL}). Otherwise pushes any non-zero
+     * {@link HudPhaseCodec#INSET_HEALTH_HEIGHT} vertical translation around the vanilla body.
      */
     public static boolean onArmorHead(
         GuiGraphicsExtractor graphics,
@@ -1138,6 +1180,14 @@ public final class Mc264HudPhases {
             onArmorTail(graphics, player, healthTop, heartRows, rowHeight, left);
             return true;
         }
+        int hh = activeHealthHeightPx();
+        int dy = armorShiftY(healthTop, heartRows, rowHeight, hh);
+        if (dy != 0 && graphics != null) {
+            Matrix3x2fStack pose = graphics.pose();
+            pose.pushMatrix();
+            pose.translate(0.0f, (float) dy);
+            armorInsetPushed = true;
+        }
         return false;
     }
 
@@ -1150,7 +1200,14 @@ public final class Mc264HudPhases {
         int rowHeight,
         int left
     ) {
+        // Pop before PHASE_POST_ARMOR so mods drawing at HudPhaseContext.y are not shifted twice.
+        popArmorInset(graphics);
         onArmor(graphics, player, healthTop, heartRows, rowHeight, left, HudPhaseCodec.PHASE_POST_ARMOR);
+    }
+
+    /** {@code FINALLY} on static {@code Hud.extractArmor}: balances the pose stack on thrown exceptions. */
+    public static void onArmorExit(GuiGraphicsExtractor graphics) {
+        popArmorInset(graphics);
     }
 
     private static void onArmor(
@@ -1174,11 +1231,14 @@ public final class Mc264HudPhases {
         if (mc == null || mc.gui == null || mc.gui.hud == null) {
             return;
         }
-        int armorTop = healthTop - (heartRows - 1) * rowHeight - 10;
+        int armorTop = resolveArmorTop(healthTop, heartRows, rowHeight, activeHealthHeightPx(rt));
         if (phase == HudPhaseCodec.PHASE_PRE_ARMOR) {
             lastArmorLeft = left;
             lastArmorTop = armorTop;
             hasArmorSample = true;
+            publishBars(rt, mc, mc.gui.hud, graphics.guiWidth(), graphics.guiHeight());
+        } else if (hasArmorSample && lastArmorTop != armorTop) {
+            lastArmorTop = armorTop;
             publishBars(rt, mc, mc.gui.hud, graphics.guiWidth(), graphics.guiHeight());
         }
         if ((rt.activeHooksMask() & HostAbi.HOOK_HUD_PHASE) == 0L) {
@@ -1642,7 +1702,9 @@ public final class Mc264HudPhases {
 
         int heartRows = Math.max(1, Mth.ceil((healthMax + (float) absorption) / 2.0f / 10.0f));
         int armorLeft = hasArmorSample ? lastArmorLeft : healthLeft;
-        int armorTop = hasArmorSample ? lastArmorTop : (healthTop - (heartRows - 1) * rowHeight - 10);
+        int armorTop = hasArmorSample
+            ? lastArmorTop
+            : resolveArmorTop(healthTop, heartRows, rowHeight, activeHealthHeightPx(rt));
         int foodRight = hasFoodSample ? lastFoodRight : baseRight;
         int foodTop = hasFoodSample ? lastFoodTop : baseTop;
         int airTop;

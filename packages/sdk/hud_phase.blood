@@ -604,7 +604,7 @@ pub const HUD_SUPPRESS_HOTBAR: u32 = 1u32 << 6u32
 pub const HUD_SUPPRESS_ALL_VANILLA: u32 = 1u32 << 7u32
 /// `Ui.set_hud_suppress` bit: suppress vanilla inventory status-effect cards (`EffectsInInventory.extractRenderState`).
 pub const HUD_SUPPRESS_INVENTORY_EFFECTS: u32 = 1u32 << 8u32
-/// `Ui.set_hud_suppress` bit: suppress vanilla player hearts (`Hud.extractHearts`). Still fires `HUD_PHASE_PRE_HEALTH` and `HUD_PHASE_POST_HEALTH`, and keeps vanilla armor Y offsets unchanged.
+/// `Ui.set_hud_suppress` bit: suppress vanilla player hearts (`Hud.extractHearts`). Still fires `HUD_PHASE_PRE_HEALTH` and `HUD_PHASE_POST_HEALTH`, and keeps vanilla armor Y offsets unchanged unless the same mod sets `HUD_INSET_HEALTH_HEIGHT` via `Ui.set_hud_inset`.
 pub const HUD_SUPPRESS_HEALTH: u32 = 1u32 << 9u32
 /// `Ui.set_hud_suppress` bit: suppress the vanilla armor bar (`Hud.extractArmor`). Still fires `HUD_PHASE_PRE_ARMOR` and `HUD_PHASE_POST_ARMOR`.
 pub const HUD_SUPPRESS_ARMOR: u32 = 1u32 << 10u32
@@ -631,8 +631,10 @@ pub const HUD_INSET_BOSSBAR_TOP: u8 = 0u8
 pub const HUD_INSET_EFFECTS_TOP: u8 = 1u8
 /// `Ui.set_hud_inset` target: shift vanilla bottom-right `SubtitleOverlay` upward by `-offset_px`.
 pub const HUD_INSET_SUBTITLES_BOTTOM: u8 = 2u8
+/// `Ui.set_hud_inset` target: replacement health-bar height in logical GUI pixels (`0` = unset, `1..=HUD_INSET_MAX_PX` = active height, e.g. `10` for one row of hearts). Active only while `HUD_SUPPRESS_HEALTH` is set by the same mod slot; across multiple qualifying slots, the largest value wins. Places both vanilla `Hud.extractArmor` and `HudBarsInfo.armor_top` (plus `HUD_PHASE_PRE_ARMOR`/`POST_ARMOR` `y`) at `health_top - height`.
+pub const HUD_INSET_HEALTH_HEIGHT: u8 = 3u8
 /// Total number of `HUD_INSET_*` targets.
-pub const HUD_INSET_COUNT: u8 = 3u8
+pub const HUD_INSET_COUNT: u8 = 4u8
 /// Maximum clamped vertical inset offset in logical GUI pixels.
 pub const HUD_INSET_MAX_PX: i32 = 2048i32
 /// Fixed wire byte length of an `OP_UI_SET_HUD_INSET` request (`target: u8`, `pad: [u8; 3]`, `offset_px: i32`).

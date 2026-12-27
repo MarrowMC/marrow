@@ -47,8 +47,10 @@ public final class HudPhaseCodec {
     public static final int MHC1_CROSSHAIR_DX_OFF = 152;
     /** Byte offset of {@code MHC1} combined {@code crosshair_dy} ({@code f32} LE). */
     public static final int MHC1_CROSSHAIR_DY_OFF = 156;
+    /** Byte offset of {@code MHC1} combined {@code inset_health_height} ({@code i32} LE). */
+    public static final int MHC1_INSET_HEALTH_HEIGHT_OFF = 160;
     /** Active byte size of {@code MHC1}. */
-    public static final int MHC1_BYTES = 32;
+    public static final int MHC1_BYTES = 36;
 
     // ---- HUD phase region (MHP1) ----
 
@@ -155,7 +157,8 @@ public final class HudPhaseCodec {
     public static final int INSET_BOSSBAR_TOP = 0;
     public static final int INSET_EFFECTS_TOP = 1;
     public static final int INSET_SUBTITLES_BOTTOM = 2;
-    public static final int INSET_COUNT = 3;
+    public static final int INSET_HEALTH_HEIGHT = 3;
+    public static final int INSET_COUNT = 4;
     public static final int INSET_MAX_PX = 2048;
     /** Maximum absolute crosshair sprite offset per axis in GUI pixels (matches {@link #INSET_MAX_PX}). */
     public static final float CROSSHAIR_OFFSET_MAX_PX = 2048.0f;
@@ -238,6 +241,21 @@ public final class HudPhaseCodec {
     /** Returns {@code true} when {@code phase} is a valid {@code PHASE_*} discriminant. */
     public static boolean isValidPhase(int phase) {
         return phase >= 0 && phase < PHASE_COUNT;
+    }
+
+    /**
+     * Returns the {@code MHC1} byte offset for {@code target} ({@code INSET_*}), or {@code -1} when
+     * out of range. Note {@link #INSET_HEALTH_HEIGHT} sits at {@link #MHC1_INSET_HEALTH_HEIGHT_OFF}
+     * (after the crosshair offset pair at {@code 152..159}).
+     */
+    public static int mhc1InsetOffset(int target) {
+        return switch (target) {
+            case INSET_BOSSBAR_TOP -> MHC1_INSET_BOSSBAR_OFF;
+            case INSET_EFFECTS_TOP -> MHC1_INSET_EFFECTS_OFF;
+            case INSET_SUBTITLES_BOTTOM -> MHC1_INSET_SUBTITLES_OFF;
+            case INSET_HEALTH_HEIGHT -> MHC1_INSET_HEALTH_HEIGHT_OFF;
+            default -> -1;
+        };
     }
 
     /** Clamps a HUD inset offset into {@code 0..=INSET_MAX_PX}. */
