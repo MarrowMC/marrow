@@ -489,6 +489,10 @@ priv fn merge_blob(
         .Ok { .. } => (),
         .Err { error } => return .Err(error),
     }
+    match merge_mext_item_models_table(slot_idx, raw, view, strict, mut counted_texts, mut text_bytes, mut b) {
+        .Ok { .. } => (),
+        .Err { error } => return .Err(error),
+    }
     match merge_mext_stack_clicks_table(slot_idx, raw, view, mut counted_texts, mut text_bytes, mut b) {
         .Ok { .. } => (),
         .Err { error } => return .Err(error),

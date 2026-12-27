@@ -78,6 +78,7 @@ public final class McntExtensionsTest {
         testMvthVillagerThreats();
         testMiusItemUses();
         testMibkItemBreaks();
+        testMimdItemModels();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3334,6 +3335,62 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static void testMimdItemModels() {
+        check(McntExtDir.MIMD_MAGIC == 0x444D_494D && McntExtDir.MIMD_VERSION == 1
+            && McntExtDir.STRIDE_ITEM_MODEL == 64 && McntExtDir.ITEM_MODELS_MAX_COUNT == 32_768
+            && McntExtDir.ITEM_MODELS_MAX_TINTS == 8, "MIMD constants");
+        byte[] par = "minecraft:item/generated".getBytes(StandardCharsets.UTF_8);
+        byte[] tex = "layer0=dy:item/gem".getBytes(StandardCharsets.UTF_8);
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int poolLen = par.length + tex.length;
+        int off = align8(poolOff + poolLen);
+        int len = 16 + McntExtDir.STRIDE_ITEM_MODEL;
+        int mextOff = align8(off + len);
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolLen);
+        System.arraycopy(par, 0, raw, poolOff, par.length);
+        System.arraycopy(tex, 0, raw, poolOff + par.length, tex.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(off, McntExtDir.MIMD_MAGIC);
+        bb.putInt(off + 4, 1);
+        bb.putInt(off + 8, McntExtDir.STRIDE_ITEM_MODEL);
+        bb.putInt(off + 12, McntExtDir.MIMD_VERSION);
+        int r0 = off + 16;
+        bb.putLong(r0, Xxh64.hash("dy:red_gem"));
+        bb.putInt(r0 + 8, 0);
+        bb.putInt(r0 + 12, par.length);
+        bb.putInt(r0 + 16, par.length);
+        bb.putInt(r0 + 20, tex.length);
+        raw[r0 + 24] = 2;
+        bb.putInt(r0 + 32, 0xFF80A755);
+        bb.putInt(r0 + 36, 0xFFFFFFFF);
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MIMD_MAGIC);
+        bb.putInt(mextOff + 20, off);
+        bb.putInt(mextOff + 24, len);
+        bb.putShort(mextOff + 28, (short) 1);
+        McntExtDir.Parsed p = McntExtDir.parse(raw);
+        check(p.itemModels().length == 1 && p.itemModels()[0].tints().length == 2
+            && p.itemModels()[0].tints()[0] == 0xFF80A755
+            && p.itemModels()[0].textures().size() == 1, "MIMD roundtrip");
+        byte[] badTc = raw.clone(); badTc[r0 + 24] = 9;
+        checkThrows(() -> McntExtDir.parse(badTc), "MIMD tint_count > 8");
+        byte[] badTrail = raw.clone(); ByteBuffer.wrap(badTrail).order(ByteOrder.LITTLE_ENDIAN).putInt(r0 + 40, 1);
+        checkThrows(() -> McntExtDir.parse(badTrail), "MIMD non-zero trailing tint");
+        byte[] badRsv = raw.clone(); badRsv[r0 + 25] = 1;
+        checkThrows(() -> McntExtDir.parse(badRsv), "MIMD reserved0 != 0");
     }
 
     private static void testMibkItemBreaks() {

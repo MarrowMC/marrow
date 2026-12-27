@@ -1,0 +1,445 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MIMD` v1: declarative per-item model templates and optional
+// constant item tints (`ContentPackBuilder.set_item_model` / `set_item_model_tinted`), synthesized
+// by `VirtualPackV2` when a mod does not ship an explicit `assets/<ns>/models/item/<path>.json`
+// or `assets/<ns>/items/<path>.json`. Leaves `MBMD` v1 untouched.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MIMD" (0x444D494D)
+//   4..8   count    u32  0..=32768 (ITEM_MODELS_MAX_COUNT)
+//   8..12  stride   u32  64 (STRIDE_ITEM_MODEL)
+//   12..16 version  u32  1 (ITEM_MODELS_VERSION)
+//
+// Record layout (64 B, LE, sorted strictly ascending by unsigned `item_hash`):
+//   0..8   item_hash     u64      xxh64("ns:path", 0), non-zero, must match an item in `TBL_ITEM`
+//   8..12  parent_off    u32      UTF-8 string-pool offset for strict lowercase `ns:path` parent model ID
+//   12..16 parent_len    u32      byte length of parent model ID (3..=256)
+//   16..20 textures_off  u32      UTF-8 string-pool offset for comma-separated `key=value` pairs (0 when len == 0)
+//   20..24 textures_len  u32      byte length of `textures` spec (0..=5152; at most 16 unique keys)
+//   24     tint_count    u8       0..=8 (ITEM_MODELS_MAX_TINTS)
+//   25     reserved0     u8       must be 0
+//   26..28 reserved1     u16      must be 0
+//   28..32 reserved2     u32      must be 0
+//   32..64 tints         [u32; 8] constant `0xAARRGGBB` (or `0x00RRGGBB`) colors for `0..tint_count`;
+//                                 trailing entries `tint_count..8` must be 0
+
+/// Declarative item-model template (with optional constant tints) stored in `MEXT`/`MIMD` v1 (`64` bytes).
+@derive(Copy, Eq)
+pub struct ItemModelDef {
+    /// Target item `xxh64("ns:path", 0)` lookup key.
+    pub item_hash: u64
+    /// Byte offset of the UTF-8 `ns:path` parent model ID in the `MCNT` string pool.
+    pub parent_off: u32
+    /// Byte length of the UTF-8 `ns:path` parent model ID (`3..=256`).
+    pub parent_len: u32
+    /// Byte offset of the UTF-8 comma-separated `key=value` texture map (`0` when `textures_len == 0`).
+    pub textures_off: u32
+    /// Byte length of the UTF-8 comma-separated `key=value` texture map (`0..=5152`).
+    pub textures_len: u32
+    /// Number of active constant tint entries in `tints` (`0..=8`).
+    pub tint_count: u8
+    /// Constant `0xAARRGGBB` / `0x00RRGGBB` tint values for layers `0..tint_count` (trailing slots `0`).
+    pub tints: [u32; 8]
+}
+
+@derive(Copy)
+priv struct ItemModelEntry {
+    pub seq: u64
+    pub def: ItemModelDef
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mimd_tints_valid(tint_count: u8, tints: [u32; 8]) -> bool {
+    let tc: u64 = tint_count.to_u64()
+    if tc > ITEM_MODELS_MAX_TINTS {
+        return false
+    }
+    let i: u64 = tc
+    while i < ITEM_MODELS_MAX_TINTS {
+        if tints[i] != 0u32 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn upsert_item_model_hash(
+    mut b: ContentPackBuilder,
+    item_hash: u64,
+    parent: str,
+    textures_spec: str,
+    tint_count: u8,
+    tints: [u32; 8],
+    keep_first: bool,
+) -> bool {
+    if item_hash == 0u64 || !mimd_tints_valid(tint_count, tints) {
+        return false
+    }
+    let pb: [u8] = parent
+    let tb: [u8] = textures_spec
+    if !mbmd_is_valid_parent_id(pb) || !is_valid_block_model_textures_spec(tb) {
+        return false
+    }
+    let existing_idx: Option<u64> = try { .Some(b.item_models_map.get(item_hash)?) } catch { std.NotFound { .. } => .None }
+    if existing_idx is .Some(idx) {
+        if !keep_first {
+            let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, parent)
+            let tid: u32 = if tb.len() > 0u64 {
+                intern_string(mut b.pool_strs, mut b.pool_map, textures_spec)
+            } else {
+                EMPTY_STR_ID
+            }
+            b.item_models[idx].def.parent_off = pid
+            b.item_models[idx].def.parent_len = 0u32
+            b.item_models[idx].def.textures_off = tid
+            b.item_models[idx].def.textures_len = 0u32
+            b.item_models[idx].def.tint_count = tint_count
+            b.item_models[idx].def.tints = tints
+        }
+        return true
+    }
+    if b.item_models.len() >= ITEM_MODELS_MAX_COUNT {
+        return false
+    }
+    let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, parent)
+    let tid: u32 = if tb.len() > 0u64 {
+        intern_string(mut b.pool_strs, mut b.pool_map, textures_spec)
+    } else {
+        EMPTY_STR_ID
+    }
+    let idx: u64 = b.item_models.len()
+    b.item_models.push(ItemModelEntry {
+        seq: idx
+        def: ItemModelDef {
+            item_hash: item_hash
+            parent_off: pid
+            parent_len: 0u32
+            textures_off: tid
+            textures_len: 0u32
+            tint_count: tint_count
+            tints: tints
+        }
+    })
+    b.item_models_map.insert(item_hash, idx)
+    true
+}
+
+/// Declares a synthesized `models/item/<path>.json` (and matching `items/<path>.json`) for an
+/// already-added item `ns:path` using `parent` and `textures` (`(slot_key, texture_or_ref)` pairs).
+///
+/// Matches `set_block_model` rules: explicit `assets/<ns>/models/item/<path>.json` and
+/// `assets/<ns>/items/<path>.json` files always win, and calling again for the same item replaces
+/// the prior entry (last-write-wins). Stored in `MEXT`/`MIMD` v1 (up to `32768` items per pack,
+/// `16` unique `[a-z0-9_.-]{1,64}` texture keys). Use `set_item_model_tinted` to also attach
+/// constant `minecraft:constant` tint layers to the synthesized `items/<path>.json`.
+pub fn ContentPackBuilder.set_item_model(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    parent: str,
+    textures: [(str, str)],
+) -> bool {
+    ContentPackBuilder.set_item_model_tinted(mut b, ns, path, parent, textures, [])
+}
+
+/// Declares a synthesized `models/item/<path>.json` and `items/<path>.json` with up to `8`
+/// `minecraft:constant` tint layers (`tints`, `0xAARRGGBB` or `0x00RRGGBB`; alpha is forced opaque
+/// to match vanilla `Constant`) for an already-added item `ns:path`.
+///
+/// Explicit `assets/<ns>/models/item/<path>.json` and `assets/<ns>/items/<path>.json` files always
+/// win, and calling again for the same item replaces the prior entry (last-write-wins). Returns
+/// `false` and leaves `b` unchanged on invalid `ns`/`path`, missing item in `b`, invalid `parent`
+/// or `textures`, `tints.len() > ITEM_MODELS_MAX_TINTS` (`8`), or when the `32768`-item cap is full.
+pub fn ContentPackBuilder.set_item_model_tinted(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    parent: str,
+    textures: [(str, str)],
+    tints: [u32],
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path) {
+        return false
+    }
+    if tints.len() > ITEM_MODELS_MAX_TINTS || !mbmd_is_valid_parent_id(parent) {
+        return false
+    }
+    let .Some(spec) = mbmd_encode_textures(textures) else {
+        return false
+    }
+    if find_latest_item_seq(b, ns, path) is .None {
+        return false
+    }
+    let arr: [u32; 8] = [0u32; 8]
+    let i: u64 = 0u64
+    while i < tints.len() {
+        arr[i] = tints[i]
+        i += 1u64
+    }
+    upsert_item_model_hash(mut b, id_hash(ns, path), parent, spec, tints.len().to_u8(), arr, false)
+}
+
+priv fn append_mimd_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.item_models.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > ITEM_MODELS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: ItemModelDef = b.item_models[i].def
+        if d.item_hash == 0u64 || !mimd_tints_valid(d.tint_count, d.tints) {
+            return .Err(.MalformedPacket)
+        }
+        let psp: StrSpan = resolve_span(spans, d.parent_off)
+        let po: u64 = psp.off.to_u64()
+        let pl: u64 = psp.len.to_u64()
+        if po > pool_view.len() || pl > pool_view.len() - po {
+            return .Err(.PoolOutOfBounds)
+        }
+        if !mbmd_is_valid_parent_id(pool_view[po..po + pl]) {
+            return .Err(.MalformedPacket)
+        }
+        let tsp: StrSpan = resolve_span(spans, d.textures_off)
+        if tsp.len > 0u32 {
+            let to: u64 = tsp.off.to_u64()
+            let tl: u64 = tsp.len.to_u64()
+            if to > pool_view.len() || tl > pool_view.len() - to {
+                return .Err(.PoolOutOfBounds)
+            }
+            if !is_valid_block_model_textures_spec(pool_view[to..to + tl]) {
+                return .Err(.MalformedPacket)
+            }
+        }
+        b.item_models[i].def.parent_off = psp.off
+        b.item_models[i].def.parent_len = psp.len
+        b.item_models[i].def.textures_off = if tsp.len == 0u32 { 0u32 } else { tsp.off }
+        b.item_models[i].def.textures_len = tsp.len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.item_models.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: ItemModelEntry, c: ItemModelEntry| -> Ordering {
+            if a.def.item_hash < c.def.item_hash { .Less }
+            else if a.def.item_hash > c.def.item_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        if b.item_models[i - 1u64].def.item_hash >= b.item_models[i].def.item_hash {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(ITEM_MODELS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_ITEM_MODEL)
+    out.push_u32_le(ITEM_MODELS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: ItemModelDef = b.item_models[i].def
+        out.push_u64_le(d.item_hash)
+        out.push_u32_le(d.parent_off)
+        out.push_u32_le(d.parent_len)
+        out.push_u32_le(d.textures_off)
+        out.push_u32_le(d.textures_len)
+        out.push_byte(d.tint_count)
+        out.push_byte(0u8)
+        out.push_u16_le(0u16)
+        out.push_u32_le(0u32)
+        let ti: u64 = 0u64
+        while ti < ITEM_MODELS_MAX_TINTS {
+            out.push_u32_le(d.tints[ti])
+            ti += 1u64
+        }
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: ITEM_MODELS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: ITEM_MODELS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mimd_at(raw: [u8], at: u64) -> ItemModelDef {
+    let tints: [u32; 8] = [
+        wire.get_u32_le(raw, at + 32u64), wire.get_u32_le(raw, at + 36u64),
+        wire.get_u32_le(raw, at + 40u64), wire.get_u32_le(raw, at + 44u64),
+        wire.get_u32_le(raw, at + 48u64), wire.get_u32_le(raw, at + 52u64),
+        wire.get_u32_le(raw, at + 56u64), wire.get_u32_le(raw, at + 60u64),
+    ]
+    ItemModelDef {
+        item_hash: wire.get_u64_le(raw, at)
+        parent_off: wire.get_u32_le(raw, at + 8u64)
+        parent_len: wire.get_u32_le(raw, at + 12u64)
+        textures_off: wire.get_u32_le(raw, at + 16u64)
+        textures_len: wire.get_u32_le(raw, at + 20u64)
+        tint_count: raw[at + 24u64]
+        tints: tints
+    }
+}
+
+priv fn validate_mext_item_models_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mimd {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mimd.count {
+        let at: u64 = spans.mimd.off + i * spans.mimd.stride
+        let d: ItemModelDef = read_mimd_at(raw, at)
+        if d.item_hash == 0u64 || (i > 0u64 && d.item_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if raw[at + 25u64] != 0u8 || wire.get_u16_le(raw, at + 26u64) != 0u16
+            || wire.get_u32_le(raw, at + 28u64) != 0u32
+            || !mimd_tints_valid(d.tint_count, d.tints)
+        {
+            return .Err(.MalformedPacket)
+        }
+        let p_o: u64 = d.parent_off.to_u64()
+        let p_l: u64 = d.parent_len.to_u64()
+        if p_l < 3u64 || p_l > BLOCK_MODELS_MAX_ID_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, p_o, p_l) is .Err(e) {
+            return .Err(e)
+        }
+        if !mbmd_is_valid_parent_id(raw[po + p_o..po + p_o + p_l]) {
+            return .Err(.MalformedPacket)
+        }
+        if d.textures_len == 0u32 {
+            if d.textures_off != 0u32 {
+                return .Err(.MalformedPacket)
+            }
+        } else {
+            let t_o: u64 = d.textures_off.to_u64()
+            let t_l: u64 = d.textures_len.to_u64()
+            if t_l > BLOCK_MODELS_MAX_TEXTURES_BYTES {
+                return .Err(.MalformedPacket)
+            }
+            if check_pool_span(raw, po, pl, t_o, t_l) is .Err(e) {
+                return .Err(e)
+            }
+            if !is_valid_block_model_textures_spec(raw[po + t_o..po + t_o + t_l]) {
+                return .Err(.MalformedPacket)
+            }
+        }
+        prev_h = d.item_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_item_models_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.item_models_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.item_model_at(raw, i) is .Some(d) {
+            if strict && b.item_models_map.contains(d.item_hash) {
+                return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TBL_ITEM.to_u32(), id_hash: d.item_hash })
+            }
+            let pb: [u8] = view.read_str(raw, d.parent_off, d.parent_len)
+            let ps: str = try { std.text.from_utf8_slice(pb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            let ts: str = if d.textures_len == 0u32 {
+                ""
+            } else {
+                let tb: [u8] = view.read_str(raw, d.textures_off, d.textures_len)
+                try { std.text.from_utf8_slice(tb)? } catch {
+                    std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+                }
+            }
+            if !upsert_item_model_hash(mut b, d.item_hash, ps, ts, d.tint_count, d.tints, true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of `ItemModelDef` records in this view's `MEXT`/`MIMD` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.item_models_count(v: ContentPackView) -> u32 {
+    v.item_models.count.to_u32()
+}
+
+/// Returns the `ItemModelDef` at sorted index `idx` from this view's `MEXT`/`MIMD` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.item_model_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<ItemModelDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.item_models.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mimd_at(raw, v.item_models.off + i * v.item_models.stride))
+}
+
+/// Looks up the `ItemModelDef` for `item_hash` in this view's sorted `MEXT`/`MIMD` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.item_model_for(v: ContentPackView, raw: [u8], item_hash: u64) -> Option<ItemModelDef> {
+    if v.item_models.count == 0u64 || raw.len() < v.total_bytes || item_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.item_models.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = v.item_models.off + mid * v.item_models.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h == item_hash {
+            return .Some(read_mimd_at(raw, at))
+        }
+        if h < item_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}

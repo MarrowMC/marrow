@@ -474,6 +474,17 @@ public final class Mc264PillarQPr2Test {
             check(Mc264EntityBases.villagerThreatDistance(net.minecraft.world.entity.EntityTypes.COW) == 0.0f, "i1647: cow dist 0");
             Mc264EntityBases.reset();
             check(!Mc264EntityBases.hasAnyVillagerThreat(), "i1647: reset clears threats");
+            // #1750: verify VirtualPackV2.buildClientItemDefJson tint entries decode via real 26.4.1 Constant.MAP_CODEC.
+            String ciJson = new String(com.marrow.hostcore.VirtualPackV2.buildClientItemDefJson(
+                "comp", "block/", "gapped", new int[] { -1, 0x0080A755 }), java.nio.charset.StandardCharsets.UTF_8);
+            com.google.gson.JsonArray tintsArr = com.google.gson.JsonParser.parseString(ciJson)
+                .getAsJsonObject().getAsJsonObject("model").getAsJsonArray("tints");
+            check(tintsArr.size() == 2, "i1750: 2 tint entries");
+            var c0 = net.minecraft.client.color.item.Constant.MAP_CODEC.codec()
+                .parse(com.mojang.serialization.JsonOps.INSTANCE, tintsArr.get(0)).getOrThrow();
+            var c1 = net.minecraft.client.color.item.Constant.MAP_CODEC.codec()
+                .parse(com.mojang.serialization.JsonOps.INSTANCE, tintsArr.get(1)).getOrThrow();
+            check(c0.value() == 0xFFFFFFFF && c1.value() == 0xFF80A755, "i1750: Constant.MAP_CODEC decodes opaque ARGB");
         }
         System.out.println("[Mc264PillarQPr2Test] OK (" + checks + " checks, runtimeCp=" + rt + ")");
     }

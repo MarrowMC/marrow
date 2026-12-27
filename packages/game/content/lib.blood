@@ -731,6 +731,17 @@ pub const BLOCK_MODELS_MAX_ID_BYTES: u64 = 256u64
 /// Maximum UTF-8 byte length of the serialized comma-separated `key=value` `MBMD` texture list (`5152`).
 pub const BLOCK_MODELS_MAX_TEXTURES_BYTES: u64 = 5_152u64
 
+/// Little-endian 4-byte magic word (`"MIMD"`, `0x444D494D`) for the `MEXT` declarative item-models sub-table.
+pub const ITEM_MODELS_MAGIC: u32 = 0x444D_494Du32
+/// Binary format version of the `MIMD` sub-table (`1`).
+pub const ITEM_MODELS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MIMD` record (`64` bytes).
+pub const STRIDE_ITEM_MODEL: u32 = 64u32
+/// Maximum total `MIMD` records in one sub-table (`32768`).
+pub const ITEM_MODELS_MAX_COUNT: u64 = 32_768u64
+/// Maximum constant `minecraft:constant` tint entries per `MIMD` record (`8`).
+pub const ITEM_MODELS_MAX_TINTS: u64 = 8u64
+
 /// Little-endian 4-byte magic word (`"MBTC"`, `0x4354424D`) for the `MEXT` tool-change sub-table.
 pub const TOOL_CHANGES_MAGIC: u32 = 0x4354_424Du32
 /// Binary format version of the `MBTC` sub-table (`1`).

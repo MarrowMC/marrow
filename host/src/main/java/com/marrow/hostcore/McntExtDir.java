@@ -246,6 +246,13 @@ public final class McntExtDir {
     public static final int STRIDE_BLOCK_MODEL = 24;
     public static final int BLOCK_MODELS_MAX_COUNT = 32_768;
     public static final int BLOCK_MODELS_MAX_TEXTURES = 16;
+
+    /** Little-endian {@code "MIMD"} magic word ({@code 0x444D494D}) for declarative item-model templates. */
+    public static final int MIMD_MAGIC = 0x444D_494D;
+    public static final int MIMD_VERSION = 1;
+    public static final int STRIDE_ITEM_MODEL = 64;
+    public static final int ITEM_MODELS_MAX_COUNT = 32_768;
+    public static final int ITEM_MODELS_MAX_TINTS = 8;
     public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
     public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
@@ -715,6 +722,19 @@ public final class McntExtDir {
         }
     }
 
+    /** Decoded 64-byte {@code MIMD} declarative item-model template entry (with optional constant tints). */
+    public record ItemModelDef(long itemHash, String parent, java.util.List<BlockModelTexture> textures, int[] tints) {
+        public ItemModelDef {
+            parent = parent == null ? "" : parent;
+            textures = textures == null ? java.util.List.of() : java.util.List.copyOf(textures);
+            tints = tints == null ? new int[0] : tints.clone();
+        }
+        @Override
+        public int[] tints() {
+            return tints.clone();
+        }
+    }
+
     /** Decoded 24-byte {@code MBMD} declarative block-model template entry. */
     public record BlockModelDef(long blockHash, String parent, java.util.List<BlockModelTexture> textures) {
         public BlockModelDef {
@@ -761,7 +781,8 @@ public final class McntExtDir {
         RaiderDef[] raiders,
         VillagerThreatDef[] villagerThreats,
         ItemUseDef[] itemUses,
-        ItemBreakDef[] itemBreaks
+        ItemBreakDef[] itemBreaks,
+        ItemModelDef[] itemModels
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -771,7 +792,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -1007,10 +1028,12 @@ public final class McntExtDir {
         ItemUseDef[] itemUses = mius != null ? parseItemUses(mcnt, mius, (int) poolOff, (int) poolLen) : new ItemUseDef[0];
         DirEntry mibk = entries.get(Integer.valueOf(MIBK_MAGIC));
         ItemBreakDef[] itemBreaks = mibk != null ? parseItemBreaks(mcnt, mibk, (int) poolOff, (int) poolLen) : new ItemBreakDef[0];
+        DirEntry mimd = entries.get(Integer.valueOf(MIMD_MAGIC));
+        ItemModelDef[] itemModels = mimd != null ? parseItemModels(mcnt, mimd, (int) poolOff, (int) poolLen) : new ItemModelDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1019,7 +1042,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -1979,6 +2002,72 @@ public final class McntExtDir {
             pos = end + 1;
         }
         return java.util.List.copyOf(out);
+    }
+
+    private static ItemModelDef[] parseItemModels(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MIMD_VERSION) {
+            throw new IllegalArgumentException("unsupported MIMD version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MIMD_MAGIC, STRIDE_ITEM_MODEL, MIMD_VERSION, ITEM_MODELS_MAX_COUNT, "MIMD");
+        ItemModelDef[] out = new ItemModelDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        java.util.HashMap<Long, java.util.List<BlockModelTexture>> texCache =
+            cnt >= 64 ? new java.util.HashMap<>() : null;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_ITEM_MODEL;
+            long h = le64(mcnt, at);
+            if (h == 0L) throw new IllegalArgumentException("MIMD zero item_hash at " + i);
+            if (i > 0 && Long.compareUnsigned(h, prevHash) <= 0) {
+                throw new IllegalArgumentException("MIMD item_hash unsorted or duplicate at " + i);
+            }
+            int pOff = Xxh64.le32(mcnt, at + 8);
+            int pLen = Xxh64.le32(mcnt, at + 12);
+            int tOff = Xxh64.le32(mcnt, at + 16);
+            int tLen = Xxh64.le32(mcnt, at + 20);
+            int tintCount = mcnt[at + 24] & 0xFF;
+            int rsv0 = mcnt[at + 25] & 0xFF;
+            int rsv1 = le16u(mcnt, at + 26);
+            int rsv2 = Xxh64.le32(mcnt, at + 28);
+            if (tintCount > ITEM_MODELS_MAX_TINTS || rsv0 != 0 || rsv1 != 0 || rsv2 != 0) {
+                throw new IllegalArgumentException("MIMD invalid tint_count/reserved at " + i);
+            }
+            int[] tints = tintCount == 0 ? new int[0] : new int[tintCount];
+            for (int ti = 0; ti < ITEM_MODELS_MAX_TINTS; ti++) {
+                int v = Xxh64.le32(mcnt, at + 32 + ti * 4);
+                if (ti < tintCount) {
+                    tints[ti] = v;
+                } else if (v != 0) {
+                    throw new IllegalArgumentException("MIMD non-zero trailing tint at " + i + "[" + ti + "]");
+                }
+            }
+            if (pLen < 3 || pLen > BLOCK_MODELS_MAX_ID_BYTES) {
+                throw new IllegalArgumentException("MIMD invalid parent length at " + i + ": " + pLen);
+            }
+            String parent = readUtf8(mcnt, poolOff, poolLen, pOff, pLen);
+            if (!isValidBlockOpenSoundId(parent)) {
+                throw new IllegalArgumentException("MIMD invalid parent identifier at " + i + ": " + parent);
+            }
+            java.util.List<BlockModelTexture> textures;
+            if (tLen == 0) {
+                if (tOff != 0) throw new IllegalArgumentException("MIMD non-zero offset for empty textures at " + i);
+                textures = java.util.List.of();
+            } else {
+                if (tLen < 0 || tLen > BLOCK_MODELS_MAX_TEXTURES_BYTES) {
+                    throw new IllegalArgumentException("MIMD invalid textures length at " + i + ": " + tLen);
+                }
+                Long spanKey = texCache != null ? Long.valueOf((((long) tOff) << 32) | (tLen & 0xFFFF_FFFFL)) : null;
+                textures = spanKey != null ? texCache.get(spanKey) : null;
+                if (textures == null) {
+                    textures = parseBlockModelTextures(readUtf8(mcnt, poolOff, poolLen, tOff, tLen));
+                    if (texCache != null) texCache.put(spanKey, textures);
+                }
+            }
+            out[i] = new ItemModelDef(h, parent, textures, tints);
+            prevHash = h;
+        }
+        return out;
     }
 
     private static BlockModelDef[] parseBlockModels(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {

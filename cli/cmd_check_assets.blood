@@ -206,6 +206,8 @@ priv struct CarCtx {
     pub mcnt_drops_self_seen: Map<str, bool>
     pub mcnt_block_models: Vec<CarBlockModel>
     pub mcnt_block_model_seen: Map<str, bool>
+    pub mcnt_item_models: Vec<CarBlockModel>
+    pub mcnt_item_model_seen: Map<str, bool>
     pub synth_models: Map<str, bool>
     pub mcnt_items: Map<str, bool>
     pub mcnt_all: Map<str, bool>
@@ -246,6 +248,8 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         mcnt_drops_self_seen: Map.new<str, bool>()
         mcnt_block_models: Vec.new<CarBlockModel>()
         mcnt_block_model_seen: Map.new<str, bool>()
+        mcnt_item_models: Vec.new<CarBlockModel>()
+        mcnt_item_model_seen: Map.new<str, bool>()
         synth_models: Map.new<str, bool>()
         mcnt_items: Map.new<str, bool>()
         mcnt_all: Map.new<str, bool>()
@@ -647,9 +651,24 @@ priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
     }
     i = 0u32
     let n_itm: u32 = content.ContentPackView.count(view, content.TBL_ITEM)
+    let has_mimd: bool = view.item_models_count() > 0u32
     while i < n_itm {
         if content.item_at(mcnt_bytes, i) is .Some(d) {
             fuse_insert_mcnt_name(view, mcnt_bytes, d.name_off, d.name_len, mut ctx.mcnt_items)
+            if has_mimd {
+                let nb: [u8] = view.read_str(mcnt_bytes, d.name_off, d.name_len)
+                if nb.len() > 0u64 {
+                    let iid: str = std.text.from_utf8_lossy(nb)
+                    if !ctx.mcnt_item_model_seen.contains(iid) {
+                        if view.item_model_for(mcnt_bytes, d.id_hash) is .Some(im) {
+                            let ps: str = std.text.from_utf8_lossy(view.read_str(mcnt_bytes, im.parent_off, im.parent_len))
+                            let ts: str = if im.textures_len == 0u32 { "" } else { std.text.from_utf8_lossy(view.read_str(mcnt_bytes, im.textures_off, im.textures_len)) }
+                            ctx.mcnt_item_model_seen.insert(iid.clone(), true)
+                            ctx.mcnt_item_models.push(CarBlockModel { block_id: iid, parent: move ps, textures: move ts })
+                        }
+                    }
+                }
+            }
         }
         i += 1u32
     }
@@ -3268,6 +3287,21 @@ priv fn car_seed_and_check_synthesized_models(
         }
         mbi += 1u64
     }
+    // 2b. Register active MIMD synthesized item models (explicit models/item/<p>.json wins, #1750).
+    let im_n: u64 = ctx.mcnt_item_models.len()
+    let imi: u64 = 0u64
+    while imi < im_n {
+        let iid: str = ctx.mcnt_item_models[imi].block_id.clone()
+        if car_parse_res_loc(iid, "minecraft") is .Some((ns, path)) {
+            if ns != "minecraft" {
+                let imp: str = "assets/${ns}/models/item/${path}.json"
+                if !ctx.vfs_files.contains(imp) {
+                    ctx.synth_models.insert(move imp, true)
+                }
+            }
+        }
+        imi += 1u64
+    }
     // 3. Simple item/generated models for registered items with textures/item/<p>.png
     //    (excluding block-items that already have a block model or BlockBase).
     let mi_copy: Vec<str> = Vec.new<str>()
@@ -3287,7 +3321,7 @@ priv fn car_seed_and_check_synthesized_models(
                 let bmp: str = "assets/${ns}/models/block/${path}.json"
                 let blk_covered: bool = ctx.mcnt_base_blocks.contains(id)
                     || (ctx.mcnt_blocks.contains(id) && (ctx.vfs_files.contains(bmp) || ctx.synth_models.contains(bmp)))
-                if !ctx.vfs_files.contains(imp) && !blk_covered && ctx.vfs_files.contains(itp) {
+                if !ctx.vfs_files.contains(imp) && !ctx.synth_models.contains(imp) && !blk_covered && ctx.vfs_files.contains(itp) {
                     ctx.synth_models.insert(move imp, true)
                     ctx.referenced.insert(move itp, true)
                 }
@@ -3345,6 +3379,32 @@ priv fn car_seed_and_check_synthesized_models(
             }
         }
         bmi += 1u64
+    }
+    // 4b. Validate active MIMD parent templates and concrete texture references.
+    imi = 0u64
+    while imi < im_n {
+        let iid: str = ctx.mcnt_item_models[imi].block_id.clone()
+        let parent: str = ctx.mcnt_item_models[imi].parent.clone()
+        let tex_spec: str = ctx.mcnt_item_models[imi].textures.clone()
+        if car_parse_res_loc(iid, "minecraft") is .Some((ns, path)) {
+            if ns != "minecraft" {
+                let imp: str = "assets/${ns}/models/item/${path}.json"
+                if !ctx.vfs_files.contains(imp) {
+                    let src: str = "content.mcnt (MIMD ${iid})"
+                    car_check_model_ref(mut ctx, mut report, src, parent, "missing_parent", false, false, true)
+                    let pairs: Vec<(str, str)> = content.parse_block_model_textures(tex_spec)
+                    let pi: u64 = 0u64
+                    while pi < pairs.len() {
+                        let (_k, v) = pairs[pi]
+                        if !v.starts_with("#") {
+                            car_check_texture_ref(mut ctx, mut report, src, v, true)
+                        }
+                        pi += 1u64
+                    }
+                }
+            }
+        }
+        imi += 1u64
     }
 }
 

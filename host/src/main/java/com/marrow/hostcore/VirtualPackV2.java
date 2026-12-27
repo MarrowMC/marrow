@@ -1614,14 +1614,14 @@ public final class VirtualPackV2 {
             isModernMcVersion(mcVersion) ? extractContentBlockDefs(mcnt, source) : null;
         McntDefs.BlockDef[] contentBlockBases =
             isModernMcVersion(mcVersion) ? extractContentBlockBases(mcnt, contentBlockDefs) : null;
-        McntExtDir.BlockModelDef[] contentBlockModels =
-            mcVersion >= HostAbi.MC_26_1_2 ? extractContentBlockModels(mcnt, source) : null;
+        McntExtDir.Parsed contentExt =
+            mcVersion >= HostAbi.MC_26_1_2 ? extractContentExtDir(mcnt, source) : null;
         if (assetVfs == null || assetVfs.byteSize() == 0L) {
             installSlot(slot, new ByteArraySlot(
                 EMPTY_BYTES, EMPTY_BYTES, 0,
                 contentItems, contentBlocks, contentEntities, contentParticles,
                 contentEnchantments, contentBlockBases, contentBlockDefs
-            ).withTriggers(contentTriggers).withBlockModels(contentBlockModels));
+            ).withTriggers(contentTriggers).withExtModels(contentExt));
             if (onClose != null) {
                 onClose.run();
             }
@@ -1651,7 +1651,7 @@ public final class VirtualPackV2 {
             contentEnchantments, contentBlockBases, contentBlockDefs,
             onClose
         );
-        mounted.withTriggers(contentTriggers).withBlockModels(contentBlockModels);
+        mounted.withTriggers(contentTriggers).withExtModels(contentExt);
         mounted.verifySortedHashes();
         installSlot(slot, mounted);
     }
@@ -1688,17 +1688,17 @@ public final class VirtualPackV2 {
             isModernMcVersion(mcVersion) ? extractContentBlockDefs(mcnt, source) : null;
         McntDefs.BlockDef[] contentBlockBases =
             isModernMcVersion(mcVersion) ? extractContentBlockBases(mcnt, contentBlockDefs) : null;
-        McntExtDir.BlockModelDef[] contentBlockModels =
-            mcVersion >= HostAbi.MC_26_1_2 ? extractContentBlockModels(mcnt, source) : null;
+        McntExtDir.Parsed contentExt =
+            mcVersion >= HostAbi.MC_26_1_2 ? extractContentExtDir(mcnt, source) : null;
         if (vfsSpan == null) {
-            installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers).withBlockModels(contentBlockModels));
+            installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers).withExtModels(contentExt));
             return;
         }
         validateVfsAndArenaSpans(vfsSpan, arenaSpan);
         byte[] vfs = Arrays.copyOfRange(clotBytes, (int) vfsSpan.offset, (int) (vfsSpan.offset + vfsSpan.byteLen));
         byte[] arena = Arrays.copyOfRange(clotBytes, (int) arenaSpan.offset, (int) (arenaSpan.offset + arenaSpan.byteLen));
         Slot mounted = new ByteArraySlot(vfs, arena, (int) vfsSpan.elemCount, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs);
-        mounted.withTriggers(contentTriggers).withBlockModels(contentBlockModels);
+        mounted.withTriggers(contentTriggers).withExtModels(contentExt);
         mounted.verifySortedHashes();
         installSlot(slot, mounted);
     }
@@ -1753,17 +1753,17 @@ public final class VirtualPackV2 {
                 isModernMcVersion(mcVersion) ? extractContentBlockDefs(mcnt, source) : null;
             McntDefs.BlockDef[] contentBlockBases =
                 isModernMcVersion(mcVersion) ? extractContentBlockBases(mcnt, contentBlockDefs) : null;
-            McntExtDir.BlockModelDef[] contentBlockModels =
-                mcVersion >= HostAbi.MC_26_1_2 ? extractContentBlockModels(mcnt, source) : null;
+            McntExtDir.Parsed contentExt =
+                mcVersion >= HostAbi.MC_26_1_2 ? extractContentExtDir(mcnt, source) : null;
             if (vfsSpan == null) {
-                installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers).withBlockModels(contentBlockModels));
+                installSlot(slot, new ByteArraySlot(EMPTY_BYTES, EMPTY_BYTES, 0, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs).withTriggers(contentTriggers).withExtModels(contentExt));
                 return;
             }
             validateVfsAndArenaSpans(vfsSpan, arenaSpan);
             byte[] vfs = readFullyAt(raf, vfsSpan.offset, (int) vfsSpan.byteLen);
             byte[] arena = readFullyAt(raf, arenaSpan.offset, (int) arenaSpan.byteLen);
             Slot mounted = new ByteArraySlot(vfs, arena, (int) vfsSpan.elemCount, contentItems, contentBlocks, contentEntities, contentParticles, contentEnchantments, contentBlockBases, contentBlockDefs);
-            mounted.withTriggers(contentTriggers).withBlockModels(contentBlockModels);
+            mounted.withTriggers(contentTriggers).withExtModels(contentExt);
             mounted.verifySortedHashes();
             installSlot(slot, mounted);
         }
@@ -5696,12 +5696,18 @@ public final class VirtualPackV2 {
             }
 
             Map<String, byte[]> synthesizedClientAssets = null;
+            Map<Long, McntExtDir.ItemModelDef> itemModels = null;
             if (mcVersion >= HostAbi.MC_26_1_2) {
                 Map<Long, McntExtDir.BlockModelDef> blockModels =
                     knownBlockIds != null && !knownBlockIds.isEmpty() ? collectBlockModels(snap) : null;
                 if (blockModels != null) {
                     synthesizedClientAssets = synthesizeDeclaredBlockModels(
                         knownBlockIds, blockModels, clientMap, clientNs, synthesizedClientAssets);
+                }
+                itemModels = knownItemIds != null && !knownItemIds.isEmpty() ? collectItemModels(snap) : null;
+                if (itemModels != null) {
+                    synthesizedClientAssets = synthesizeDeclaredItemModels(
+                        knownItemIds, itemModels, clientMap, clientNs, synthesizedClientAssets);
                 }
                 Set<String> baseBlockIds = null;
                 if (baseBlocks != null) {
@@ -5724,7 +5730,8 @@ public final class VirtualPackV2 {
                 }
             }
             if (mcVersion >= HostAbi.MC_26_1_2 && !clientMap.isEmpty()) {
-                Map<String, byte[]> itemDefs = synthesizeClientItemDefs(clientMap, clientNs, knownItemIds);
+                Map<Long, int[]> blockTints = collectConstantBlockTints(snap);
+                Map<String, byte[]> itemDefs = synthesizeClientItemDefs(clientMap, clientNs, knownItemIds, itemModels, blockTints);
                 if (itemDefs != null) {
                     if (synthesizedClientAssets == null) {
                         synthesizedClientAssets = itemDefs;
@@ -5906,11 +5913,110 @@ public final class VirtualPackV2 {
         return out;
     }
 
+    private static Map<Long, McntExtDir.ItemModelDef> collectItemModels(Slot[] snap) {
+        Map<Long, McntExtDir.ItemModelDef> out = null;
+        for (int si = 0; si < MAX_SLOTS; si++) {
+            Slot s = snap[si];
+            if (s == null || s.contentItemModels == null) continue;
+            for (McntExtDir.ItemModelDef im : s.contentItemModels) {
+                if (im == null || im.itemHash() == 0L) continue;
+                if (out == null) {
+                    out = new HashMap<Long, McntExtDir.ItemModelDef>(Math.max(16, s.contentItemModels.length * 2));
+                }
+                out.putIfAbsent(Long.valueOf(im.itemHash()), im);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Collects per-block constant {@code MBTN} tint layers (slot-0 precedence per layer), filling
+     * any gap layers below the highest constant {@code tint_index} with {@code -1} (opaque white,
+     * untinted) and forcing alpha opaque ({@code | 0xFF00_0000}) to match vanilla {@code Constant}.
+     */
+    private static Map<Long, int[]> collectConstantBlockTints(Slot[] snap) {
+        Map<Long, int[]> raw = null;
+        Map<Long, Integer> masks = null;
+        for (int si = 0; si < MAX_SLOTS; si++) {
+            Slot s = snap[si];
+            if (s == null || s.contentBlockTints == null) continue;
+            for (McntExtDir.BlockTintDef td : s.contentBlockTints) {
+                if (td == null || td.blockHash() == 0L
+                    || td.tintKind() != McntExtDir.BLOCK_TINT_CONSTANT
+                    || td.tintIndex() < 0 || td.tintIndex() > McntExtDir.BLOCK_TINT_MAX_INDEX) {
+                    continue;
+                }
+                Long key = Long.valueOf(td.blockHash());
+                if (raw == null) {
+                    raw = new HashMap<Long, int[]>();
+                    masks = new HashMap<Long, Integer>();
+                }
+                int idx = td.tintIndex();
+                int bit = 1 << idx;
+                Integer prevMask = masks.get(key);
+                int m = prevMask != null ? prevMask.intValue() : 0;
+                if ((m & bit) != 0) continue;
+                int[] arr = raw.get(key);
+                if (arr == null) {
+                    arr = new int[McntExtDir.BLOCK_TINT_MAX_INDEX + 1];
+                    Arrays.fill(arr, -1);
+                    raw.put(key, arr);
+                }
+                arr[idx] = td.tintArgb() | 0xFF00_0000;
+                masks.put(key, Integer.valueOf(m | bit));
+            }
+        }
+        if (raw == null) return null;
+        Map<Long, int[]> out = new HashMap<Long, int[]>(raw.size() * 2);
+        for (Map.Entry<Long, int[]> e : raw.entrySet()) {
+            int m = masks.get(e.getKey()).intValue();
+            int len = 32 - Integer.numberOfLeadingZeros(m);
+            out.put(e.getKey(), Arrays.copyOf(e.getValue(), len));
+        }
+        return out;
+    }
+
+    private static Map<String, byte[]> synthesizeDeclaredItemModels(
+        Set<String> knownItemIds,
+        Map<Long, McntExtDir.ItemModelDef> itemModels,
+        Map<String, TreeSet<String>> clientMap,
+        TreeSet<String> clientNs,
+        Map<String, byte[]> out
+    ) {
+        for (String itemId : knownItemIds) {
+            if (itemId == null) continue;
+            int colon = itemId.indexOf(':');
+            if (colon <= 0 || colon >= itemId.length() - 1 || itemId.indexOf(':', colon + 1) >= 0) continue;
+            McntExtDir.ItemModelDef im = itemModels.get(Long.valueOf(Xxh64.hash(itemId)));
+            if (im == null) continue;
+            String ns = itemId.substring(0, colon);
+            String path = itemId.substring(colon + 1);
+            if (NS_MINECRAFT.equals(ns) || !isSafeNamespace(ns) || !isSafePath(path)) continue;
+            String modelRel = PFX_MODELS_ITEM + path + SFX_JSON;
+            if (!isSafePath(modelRel)) continue;
+            TreeSet<String> existing = clientMap.get(ns);
+            if (existing != null && existing.contains(modelRel)) continue;
+            String fullKey = PFX_ASSETS + ns + "/" + modelRel;
+            if (fullKey.length() > MAX_PATH_BYTES) continue;
+            if (out == null) {
+                out = new HashMap<String, byte[]>(Math.max(16, itemModels.size() * 2));
+            }
+            if (out.putIfAbsent(fullKey, buildDeclaredModelJson(im.parent(), im.textures())) == null) {
+                addPath(clientMap, ns, modelRel);
+                clientNs.add(ns);
+            }
+        }
+        return out;
+    }
+
     private static byte[] buildDeclaredBlockModelJson(McntExtDir.BlockModelDef bm) {
-        List<McntExtDir.BlockModelTexture> texs = bm.textures();
-        StringBuilder sb = new StringBuilder(32 + bm.parent().length() + texs.size() * 48);
+        return buildDeclaredModelJson(bm.parent(), bm.textures());
+    }
+
+    private static byte[] buildDeclaredModelJson(String parent, List<McntExtDir.BlockModelTexture> texs) {
+        StringBuilder sb = new StringBuilder(32 + parent.length() + texs.size() * 48);
         sb.append("{\"parent\":\"");
-        appendJsonEscaped(sb, bm.parent());
+        appendJsonEscaped(sb, parent);
         sb.append('"');
         if (!texs.isEmpty()) {
             sb.append(",\"textures\":{");
@@ -6187,19 +6293,49 @@ public final class VirtualPackV2 {
         return out;
     }
 
-    private static byte[] buildClientItemDefJson(String ns, String kindPrefix, String id) {
+    /** Builds a synthesized Minecraft {@code 26.4.1} {@code items/<id>.json} payload, with optional opaque {@code minecraft:constant} tint layers. */
+    public static byte[] buildClientItemDefJson(String ns, String kindPrefix, String id, int[] tints) {
         String modelRef = ns + ":" + kindPrefix + id;
-        StringBuilder sb = new StringBuilder(48 + modelRef.length());
+        int tn = tints != null ? tints.length : 0;
+        StringBuilder sb = new StringBuilder(48 + modelRef.length() + tn * 52);
         sb.append("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"");
         appendJsonEscaped(sb, modelRef);
-        sb.append("\"}}");
+        sb.append('"');
+        if (tn > 0) {
+            sb.append(",\"tints\":[");
+            for (int i = 0; i < tn; i++) {
+                if (i > 0) sb.append(',');
+                sb.append("{\"type\":\"minecraft:constant\",\"value\":");
+                sb.append(tints[i] | 0xFF00_0000);
+                sb.append('}');
+            }
+            sb.append(']');
+        }
+        sb.append("}}");
         return utf8(sb.toString());
+    }
+
+    private static int[] resolveItemDefTints(
+        String ns, String id, Map<Long, McntExtDir.ItemModelDef> itemModels, Map<Long, int[]> blockTints
+    ) {
+        if (itemModels == null && blockTints == null) return null;
+        Long key = Long.valueOf(Xxh64.hash(ns + ":" + id));
+        if (itemModels != null) {
+            McntExtDir.ItemModelDef im = itemModels.get(key);
+            if (im != null) {
+                int[] t = im.tints();
+                if (t.length > 0) return t;
+            }
+        }
+        return blockTints != null ? blockTints.get(key) : null;
     }
 
     private static Map<String, byte[]> synthesizeClientItemDefs(
         Map<String, TreeSet<String>> clientMap,
         TreeSet<String> clientNs,
-        Set<String> knownItemIds
+        Set<String> knownItemIds,
+        Map<Long, McntExtDir.ItemModelDef> itemModels,
+        Map<Long, int[]> blockTints
     ) {
         Map<String, byte[]> out = null;
         for (Map.Entry<String, TreeSet<String>> nsEntry : clientMap.entrySet()) {
@@ -6227,7 +6363,7 @@ public final class VirtualPackV2 {
                 if (toAdd == null) {
                     toAdd = new ArrayList<String>();
                 }
-                out.put(PFX_ASSETS + ns + "/" + itemRel, buildClientItemDefJson(ns, PFX_SPRITE_ITEM, id));
+                out.put(PFX_ASSETS + ns + "/" + itemRel, buildClientItemDefJson(ns, PFX_SPRITE_ITEM, id, resolveItemDefTints(ns, id, itemModels, blockTints)));
                 toAdd.add(itemRel);
             }
             if (toAdd != null) {
@@ -6263,7 +6399,7 @@ public final class VirtualPackV2 {
                 if (out == null) {
                     out = new HashMap<String, byte[]>();
                 }
-                out.put(PFX_ASSETS + ns + "/" + itemRel, buildClientItemDefJson(ns, PFX_SPRITE_BLOCK, id));
+                out.put(PFX_ASSETS + ns + "/" + itemRel, buildClientItemDefJson(ns, PFX_SPRITE_BLOCK, id, resolveItemDefTints(ns, id, itemModels, blockTints)));
                 rels.add(itemRel);
                 clientNs.add(ns);
             }
@@ -8260,7 +8396,7 @@ public final class VirtualPackV2 {
         return out;
     }
 
-    private static McntExtDir.BlockModelDef[] extractContentBlockModels(
+    private static McntExtDir.Parsed extractContentExtDir(
         byte[] mcnt,
         Supplier<String> source
     ) {
@@ -8272,10 +8408,9 @@ public final class VirtualPackV2 {
             return null;
         }
         try {
-            McntExtDir.BlockModelDef[] defs = McntExtDir.parse(mcnt).blockModels();
-            return defs.length == 0 ? null : defs;
+            return McntExtDir.parse(mcnt);
         } catch (IllegalArgumentException e) {
-            warnMalformedMcnt("block models", source, e.getMessage());
+            warnMalformedMcnt("MEXT models/tints", source, e.getMessage());
             return null;
         }
     }
@@ -19411,6 +19546,8 @@ public final class VirtualPackV2 {
         final Set<String> contentParticleIds;
         Set<String> contentTriggerIds;
         McntExtDir.BlockModelDef[] contentBlockModels;
+        McntExtDir.ItemModelDef[] contentItemModels;
+        McntExtDir.BlockTintDef[] contentBlockTints;
         final McntDefs.EnchantmentDef[] contentEnchantments;
         final McntDefs.BlockDef[] contentBlockBases;
         final Map<String, McntDefs.BlockDef> contentBlockDefs;
@@ -19447,8 +19584,12 @@ public final class VirtualPackV2 {
             return this;
         }
 
-        Slot withBlockModels(McntExtDir.BlockModelDef[] models) {
-            this.contentBlockModels = models;
+        Slot withExtModels(McntExtDir.Parsed ext) {
+            if (ext != null) {
+                this.contentBlockModels = ext.blockModels().length == 0 ? null : ext.blockModels();
+                this.contentItemModels = ext.itemModels().length == 0 ? null : ext.itemModels();
+                this.contentBlockTints = ext.blockTints().length == 0 ? null : ext.blockTints();
+            }
             return this;
         }
 

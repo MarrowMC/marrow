@@ -70,6 +70,7 @@ public final class VirtualPackV2Test {
             testLegacy17TextureListingMcmetaIsolation();
             testMc26ClientItemDefSynthesis();
             testMc26SimpleBlockAndItemModelSynthesis();
+            testIssue1750BlockItemTintsAndMimd();
             testMc26BlockBaseSynthesis();
             testMc26SignGuiTextureAliasing();
             testMc26ObjectFormModelTextures();
@@ -6161,6 +6162,106 @@ public final class VirtualPackV2Test {
         bb.putShort(mextOff + 28, (short) McntExtDir.MBMD_VERSION);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static void testIssue1750BlockItemTintsAndMimd() {
+        String explicitItemDef = "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:item/custom\"}}";
+        String explicitItemModel = "{\"parent\":\"minecraft:item/handheld\",\"textures\":{\"layer0\":\"comp:item/wand\"}}";
+        VfsSection vfs = buildVfs(
+            entry("assets/comp/textures/block/tinted.png", "PNG"),
+            entry("assets/comp/textures/block/gapped.png", "PNG"),
+            entry("assets/comp/textures/block/explicit_def.png", "PNG"),
+            entry("assets/comp/items/explicit_def.json", explicitItemDef),
+            entry("assets/comp/models/item/explicit_im.json", explicitItemModel)
+        );
+        byte[] blocksMcnt = buildMcntWithBlocks("comp:tinted", "comp:gapped", "comp:explicit_def");
+        byte[] itemsMcnt = buildMinimalMcnt("comp:tinted", "comp:gapped", "comp:explicit_def", "comp:ruby", "comp:explicit_im");
+
+        // Build MBTN-only MCNT (sorted by unsigned (block_hash, tint_index)).
+        long hT = Xxh64.hash("comp:tinted");
+        long hG = Xxh64.hash("comp:gapped");
+        long hE = Xxh64.hash("comp:explicit_def");
+        long[][] tRecs = new long[][] {
+            { hT, 0, 0xFF80A755L },
+            { hG, 1, 0x00112233L }, // layer 1 only -> layer 0 gap = -1, layer 1 forced opaque 0xFF112233
+            { hE, 0, 0xFFFF0000L }
+        };
+        Arrays.sort(tRecs, (a, b) -> {
+            int c = Long.compareUnsigned(a[0], b[0]);
+            return c != 0 ? c : Long.compare(a[1], b[1]);
+        });
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbtnOff = (poolOff + 7) & ~7;
+        int mbtnLen = 16 + tRecs.length * McntExtDir.STRIDE_BLOCK_TINT;
+        int mextOff = (mbtnOff + mbtnLen + 7) & ~7;
+        byte[] mbtnMcnt = new byte[mextOff + 32];
+        java.nio.ByteBuffer tb = java.nio.ByteBuffer.wrap(mbtnMcnt).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        tb.putInt(0, ItemDef88.MCNT_MAGIC); tb.putInt(4, ItemDef88.MCNT_VERSION);
+        tb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR); tb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        tb.putLong(16, mbtnMcnt.length); tb.putInt(24, poolOff); tb.putInt(28, 0);
+        tb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        tb.putInt(mbtnOff, McntExtDir.MBTN_MAGIC); tb.putInt(mbtnOff + 4, tRecs.length);
+        tb.putInt(mbtnOff + 8, McntExtDir.STRIDE_BLOCK_TINT); tb.putInt(mbtnOff + 12, McntExtDir.MBTN_VERSION);
+        for (int i = 0; i < tRecs.length; i++) {
+            int at = mbtnOff + 16 + i * McntExtDir.STRIDE_BLOCK_TINT;
+            tb.putLong(at, tRecs[i][0]);
+            mbtnMcnt[at + 8] = (byte) tRecs[i][1];
+            mbtnMcnt[at + 9] = (byte) McntExtDir.BLOCK_TINT_CONSTANT;
+            tb.putInt(at + 12, (int) tRecs[i][2]);
+        }
+        tb.putInt(mextOff, McntExtDir.MEXT_MAGIC); tb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        tb.putShort(mextOff + 6, (short) 1);
+        tb.putInt(mextOff + 16, McntExtDir.MBTN_MAGIC); tb.putInt(mextOff + 20, mbtnOff);
+        tb.putInt(mextOff + 24, mbtnLen); tb.putShort(mextOff + 28, (short) 1);
+
+        // Build MIMD-only MCNT for comp:ruby (tinted) and comp:explicit_im (model overridden by explicit file, tint kept).
+        byte[] par = "minecraft:item/generated".getBytes(StandardCharsets.UTF_8);
+        byte[] tex = "layer0=comp:item/gem".getBytes(StandardCharsets.UTF_8);
+        long hR = Xxh64.hash("comp:ruby");
+        long hI = Xxh64.hash("comp:explicit_im");
+        long[] iHashes = Long.compareUnsigned(hR, hI) < 0 ? new long[] { hR, hI } : new long[] { hI, hR };
+        int imOff = (poolOff + par.length + tex.length + 7) & ~7;
+        int imLen = 16 + 2 * McntExtDir.STRIDE_ITEM_MODEL;
+        int imMext = (imOff + imLen + 7) & ~7;
+        byte[] mimdMcnt = new byte[imMext + 32];
+        java.nio.ByteBuffer ib = java.nio.ByteBuffer.wrap(mimdMcnt).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        ib.putInt(0, ItemDef88.MCNT_MAGIC); ib.putInt(4, ItemDef88.MCNT_VERSION);
+        ib.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR); ib.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        ib.putLong(16, mimdMcnt.length); ib.putInt(24, poolOff); ib.putInt(28, par.length + tex.length);
+        System.arraycopy(par, 0, mimdMcnt, poolOff, par.length);
+        System.arraycopy(tex, 0, mimdMcnt, poolOff + par.length, tex.length);
+        ib.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, imMext);
+        ib.putInt(imOff, McntExtDir.MIMD_MAGIC); ib.putInt(imOff + 4, 2);
+        ib.putInt(imOff + 8, McntExtDir.STRIDE_ITEM_MODEL); ib.putInt(imOff + 12, McntExtDir.MIMD_VERSION);
+        for (int i = 0; i < 2; i++) {
+            int at = imOff + 16 + i * McntExtDir.STRIDE_ITEM_MODEL;
+            ib.putLong(at, iHashes[i]);
+            ib.putInt(at + 8, 0); ib.putInt(at + 12, par.length);
+            ib.putInt(at + 16, par.length); ib.putInt(at + 20, tex.length);
+            mimdMcnt[at + 24] = 1;
+            ib.putInt(at + 32, 0xFFCC2222);
+        }
+        ib.putInt(imMext, McntExtDir.MEXT_MAGIC); ib.putShort(imMext + 4, (short) McntExtDir.MEXT_VERSION);
+        ib.putShort(imMext + 6, (short) 1);
+        ib.putInt(imMext + 16, McntExtDir.MIMD_MAGIC); ib.putInt(imMext + 20, imOff);
+        ib.putInt(imMext + 24, imLen); ib.putShort(imMext + 28, (short) 1);
+
+        VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        vp.mountClotImage(0, buildClotImageWithMcnt(vfs.vfs, vfs.count, vfs.arena, blocksMcnt), true);
+        vp.mountClotImage(1, buildMcntOnlyClotImage(itemsMcnt), true);
+        vp.mountClotImage(2, buildMcntOnlyClotImage(mbtnMcnt), true);
+        vp.mountClotImage(3, buildMcntOnlyClotImage(mimdMcnt), true);
+
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:block/tinted\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":-8345771}]}}",
+            vp.getResource(false, "comp", "items/tinted.json"), "i1750: block constant tint");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:block/gapped\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":-1},{\"type\":\"minecraft:constant\",\"value\":" + (0xFF112233) + "}]}}",
+            vp.getResource(false, "comp", "items/gapped.json"), "i1750: gapped layer 1 tint");
+        checkStr(explicitItemDef, vp.getResource(false, "comp", "items/explicit_def.json"), "i1750: explicit items json wins");
+        checkStr("{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"comp:item/gem\"}}",
+            vp.getResource(false, "comp", "models/item/ruby.json"), "i1750: MIMD item model");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:item/ruby\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":" + (0xFFCC2222) + "}]}}",
+            vp.getResource(false, "comp", "items/ruby.json"), "i1750: MIMD tinted item def");
+        checkStr(explicitItemModel, vp.getResource(false, "comp", "models/item/explicit_im.json"), "i1750: explicit item model wins");
     }
 
     private static void testMc26SimpleBlockAndItemModelSynthesis() {

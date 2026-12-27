@@ -19825,7 +19825,7 @@ public final class HostCoreRuntimeTest {
                     e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
                     e.skulls(), e.smithingTemplates(), e.blockTints(), tooMany, e.blockTintProcs(),
                     e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
-                    e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges(), e.raiders(), e.villagerThreats(), e.itemUses(), e.itemBreaks()));
+                    e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges(), e.raiders(), e.villagerThreats(), e.itemUses(), e.itemBreaks(), e.itemModels()));
             } catch (IllegalArgumentException expected) {
                 threwCap = true;
             }
@@ -19840,7 +19840,7 @@ public final class HostCoreRuntimeTest {
                 e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
                 e.skulls(), e.smithingTemplates(), e.blockTints(), single, e.blockTintProcs(),
                 e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
-                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges(), e.raiders(), e.villagerThreats(), e.itemUses(), e.itemBreaks()));
+                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges(), e.raiders(), e.villagerThreats(), e.itemUses(), e.itemBreaks(), e.itemModels()));
             checkEq(1, rt.blockAnimParticles(hTorch).size(), "i1260: merge replaces block group");
             checkEq(pFlame, rt.blockAnimParticle(hTorch).particleHash(), "i1260: replaced with flame");
 
@@ -19877,7 +19877,7 @@ public final class HostCoreRuntimeTest {
                 e.entries(), e.gameEvents(), e.spawnEggs(), e.projExtras(), e.itemExt2(), e.itemAttrMods(),
                 e.skulls(), e.smithingTemplates(), e.blockTints(), legacyExtra, e.blockTintProcs(),
                 e.spawnPlacements(), e.zombies(), e.blockExt2(), e.poiTypes(), e.villagerProfs(),
-                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges(), e.raiders(), e.villagerThreats(), e.itemUses(), e.itemBreaks()), uniq);
+                e.potions(), e.entityExts(), e.vanillaBlockLights(), e.blockOpenSounds(), e.blockCloneItems(), e.beaconEffects(), e.blockModels(), e.stackClicks(), e.toolChanges(), e.raiders(), e.villagerThreats(), e.itemUses(), e.itemBreaks(), e.itemModels()), uniq);
             check("a_mod.particles".equals(rt.blockAnimParticle(hExtra).cfgKey()), "i1276: merged def uses a_mod.particles");
             check(!rt.isBlockAnimParticleEnabled(hExtra), "i1276: gated off by a_mod.particles=false");
             checkEq(0, rt.setConfig("a_mod.particles", "true"), "i1276: setConfig a_mod.particles=true");

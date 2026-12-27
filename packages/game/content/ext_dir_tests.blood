@@ -2481,3 +2481,42 @@ test "mext_mibk_item_breaks_roundtrip_and_dedup_merge" {
     let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
     assert vm.item_breaks_count() == 3u32
 }
+
+test "mext_mimd_item_models_roundtrip_lww_merge_and_validation" {
+    assert ITEM_MODELS_MAGIC == 0x444D_494Du32
+    assert ITEM_MODELS_VERSION == 1u32
+    assert STRIDE_ITEM_MODEL == 64u32
+    assert ITEM_MODELS_MAX_COUNT == 32_768u64
+    assert ITEM_MODELS_MAX_TINTS == 8u64
+
+    let it: ItemDef = mitx_test_item()
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.set_item_model("dy", "missing", "minecraft:item/generated", [("layer0", "dy:item/gem")])
+    b1.add_item("dy", "red_gem", it)
+    b1.add_item("dy", "plain", it)
+    assert !b1.set_item_model("dy", "red_gem", "minecraft:../bad", [])
+    assert !b1.set_item_model("dy", "red_gem", "minecraft:item/generated", [("layer0", "dy:item/a//b")])
+    assert !b1.set_item_model("dy", "red_gem", "minecraft:item/generated", [("layer0", "dy:item/a"), ("layer0", "dy:item/b")])
+    assert !b1.set_item_model_tinted("dy", "red_gem", "minecraft:item/generated", [], [1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32])
+    assert b1.set_item_model("dy", "red_gem", "minecraft:item/handheld", [])
+    // Last call wins.
+    assert b1.set_item_model_tinted("dy", "red_gem", "minecraft:item/generated", [("layer0", "dy:item/gem"), ("layer1", "dy:item/gem_shine")], [0xFFCC2222u32, 0xFFFFFFFFu32])
+    assert b1.set_item_model("dy", "plain", "minecraft:item/stick", [])
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.item_models_count() == 2u32
+    let .Some(rg) = v1.item_model_for(raw1.view_of(), id_hash("dy", "red_gem")) else { assert false; return }
+    assert rg.tint_count == 2u8 && rg.tints[0u64] == 0xFFCC2222u32 && rg.tints[1u64] == 0xFFFFFFFFu32 && rg.tints[2u64] == 0u32
+    assert std.bytes.eq(v1.read_str(raw1.view_of(), rg.parent_off, rg.parent_len), "minecraft:item/generated")
+    assert validate_data_only_mcnt(raw1.view_of(), ["dy"], true, false) is .Ok
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_item("dy", "blue_gem", it)
+    assert b2.set_item_model_tinted("dy", "blue_gem", "minecraft:item/generated", [("layer0", "dy:item/gem")], [0x2244FFu32])
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(raw2.view_of(), ["dy"], true, true) is .Ok
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.item_models_count() == 3u32
+    assert vm.item_model_for(merged.view_of(), id_hash("dy", "blue_gem")).is_some()
+}

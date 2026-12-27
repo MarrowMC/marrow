@@ -214,6 +214,17 @@ assert pack.set_block_model(
 )
 ```
 
+When a block has constant tints from `set_block_tint` or `set_block_tint_layer` (`BLOCK_TINT_CONSTANT`) and the mod ships no `assets/<ns>/items/<path>.json`, the synthesized `items/<path>.json` automatically includes the matching `tints` array of `{"type":"minecraft:constant","value":...}` entries (opaque signed 32-bit ARGB, matching vanilla `26.4.1`, with `-1` filling any unset gap layer below the highest constant layer). For standalone items (or to override a generated item model), call `set_item_model` or `set_item_model_tinted` after adding the item (stored in `MEXT`/`MIMD` v1, up to `32768` items per pack, `16` unique texture keys, and up to `8` constant tint layers; explicit `models/item/<path>.json` and `items/<path>.json` always win, and the last call wins):
+
+```blood
+assert pack.set_item_model_tinted(
+    "ember", "ruby",
+    "minecraft:item/generated",
+    [("layer0", "ember:item/gem")],
+    [0xFFCC2222u32],
+)
+```
+
 :::details Show manifest, package.blood, model, blockstate & lang JSON
 ```text title="ember/marrow.blood, package.blood & assets/ember/ JSON files"
 // ember/marrow.blood

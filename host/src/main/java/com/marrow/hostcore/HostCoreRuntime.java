@@ -2404,6 +2404,7 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.ItemUseDef[] itemUseDefs = new McntExtDir.ItemUseDef[0];
     private volatile McntExtDir.ItemBreakDef[] itemBreakDefs = new McntExtDir.ItemBreakDef[0];
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
+    private volatile Map<Long, McntExtDir.ItemModelDef> itemModelsByHash = Collections.emptyMap();
     private volatile McntExtDir.ToolChangeDef[] toolChangeDefs = new McntExtDir.ToolChangeDef[0];
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
     private volatile McntDefs.FluidDef[] fluidDefs = new McntDefs.FluidDef[0];
@@ -6504,6 +6505,7 @@ public final class HostCoreRuntime {
         this.itemUseDefs = new McntExtDir.ItemUseDef[0];
         this.itemBreakDefs = new McntExtDir.ItemBreakDef[0];
         this.blockModelsByHash = Collections.emptyMap();
+        this.itemModelsByHash = Collections.emptyMap();
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
             this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
@@ -6816,6 +6818,7 @@ public final class HostCoreRuntime {
         this.itemUseDefs = new McntExtDir.ItemUseDef[0];
         this.itemBreakDefs = new McntExtDir.ItemBreakDef[0];
         this.blockModelsByHash = Collections.emptyMap();
+        this.itemModelsByHash = Collections.emptyMap();
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
         this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
@@ -18128,6 +18131,8 @@ public final class HostCoreRuntime {
     public McntExtDir.ItemBreakDef[] itemBreakDefs() { return itemBreakDefs.clone(); }
     /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
+    /** Returns the {@code MEXT}/{@code MIMD} declarative item-model template for {@code itemHash}, or {@code null}. */
+    public McntExtDir.ItemModelDef itemModel(long itemHash) { return itemModelsByHash.get(Long.valueOf(itemHash)); }
     /** Returns the merged {@code MEXT}/{@code MBTC} tool-change definitions (sorted by unsigned {@code fromHash}, then {@code tool}). */
     public McntExtDir.ToolChangeDef[] toolChangeDefs() { return toolChangeDefs.clone(); }
     /** Returns {@code true} when at least one {@code MEXT}/{@code MBAP} {@code animateTick} particle binding is loaded. */
@@ -18852,6 +18857,22 @@ public final class HostCoreRuntime {
                 m.put(key, d);
             }
             this.blockModelsByHash = Collections.unmodifiableMap(m);
+        }
+        McntExtDir.ItemModelDef[] addMimd = ext.itemModels();
+        if (addMimd.length > 0) {
+            HashMap<Long, McntExtDir.ItemModelDef> m = new HashMap<>(this.itemModelsByHash);
+            for (McntExtDir.ItemModelDef d : addMimd) {
+                if (d == null || d.itemHash() == 0L || !McntExtDir.isValidBlockOpenSoundId(d.parent())) continue;
+                Long key = Long.valueOf(d.itemHash());
+                if (m.containsKey(key)) continue;
+                if (m.size() >= McntExtDir.ITEM_MODELS_MAX_COUNT) {
+                    diagRing.warn("MIMD_LIMIT", "Ignoring item model for hash 0x" + Long.toHexString(d.itemHash())
+                        + ": exceeds cap of " + McntExtDir.ITEM_MODELS_MAX_COUNT);
+                    continue;
+                }
+                m.put(key, d);
+            }
+            this.itemModelsByHash = Collections.unmodifiableMap(m);
         }
         McntExtDir.ToolChangeDef[] addMbtc = ext.toolChanges();
         if (addMbtc.length > 0) {

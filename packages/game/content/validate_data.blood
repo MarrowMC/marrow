@@ -199,6 +199,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == BLOCK_CLONE_ITEMS_MAGIC
         || tag == BEACON_EFFECTS_MAGIC
         || tag == BLOCK_MODELS_MAGIC
+        || tag == ITEM_MODELS_MAGIC
         || tag == TOOL_CHANGES_MAGIC
         || tag == RAIDERS_MAGIC
         || tag == VILLAGER_THREATS_MAGIC
@@ -2726,6 +2727,47 @@ priv fn vd_check_mext_subtables(
     }
     total_recs += bmdc.to_u64()
 
+    // MIMD (declarative item-model templates + optional constant tints; item-owned).
+    let imdc: u32 = view.item_models_count()
+    if imdc.to_u64() > ITEM_MODELS_MAX_COUNT {
+        return .Err("MIMD record count ${imdc} exceeds limit of ${ITEM_MODELS_MAX_COUNT}")
+    }
+    let prev_imd_h: u64 = 0u64
+    i = 0u32
+    while i < imdc {
+        let .Some(d) = view.item_model_at(raw, i) else { return .Err("MIMD[${i}]: unreadable") }
+        if d.item_hash == 0u64 || (i > 0u32 && d.item_hash <= prev_imd_h) {
+            return .Err("MIMD[${i}]: zero, duplicate, or unsorted item_hash")
+        }
+        if !vd_table_has_hash(raw, view, TBL_ITEM, d.item_hash) {
+            return .Err("MIMD[${i}]: item_hash does not match any item defined in this content.mcnt")
+        }
+        if !mimd_tints_valid(d.tint_count, d.tints) {
+            return .Err("MIMD[${i}]: invalid tint_count or non-zero trailing tint")
+        }
+        match vd_check_req_ref_id(raw, view, d.parent_off, d.parent_len, mut expanded, "MIMD[${i}].parent") {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(move error),
+        }
+        if d.textures_len == 0u32 {
+            if d.textures_off != 0u32 {
+                return .Err("MIMD[${i}].textures: non-zero offset for empty string")
+            }
+        } else {
+            match vd_check_opt_text(raw, view, d.textures_off, d.textures_len, BLOCK_MODELS_MAX_TEXTURES_BYTES, false, mut expanded, "MIMD[${i}].textures") {
+                .Ok { .. } => (),
+                .Err { error } => return .Err(move error),
+            }
+            let tb: [u8] = view.read_str(raw, d.textures_off, d.textures_len)
+            if !is_valid_block_model_textures_spec(tb) {
+                return .Err("MIMD[${i}].textures: invalid key=value texture list")
+            }
+        }
+        prev_imd_h = d.item_hash
+        i += 1u32
+    }
+    total_recs += imdc.to_u64()
+
     // MBTC (declarative axe/shovel/hoe block transformations; sorted by (from_hash, tool)).
     let btcc: u32 = view.tool_changes_count()
     if btcc.to_u64() > TOOL_CHANGES_MAX_COUNT {
@@ -3499,6 +3541,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MBCI", "block_clone_items", view.block_clone_items.count, mut total)
     vd_push_ext_count(mut exts, "MBEF", "beacon_effects", view.beacon_effects.count, mut total)
     vd_push_ext_count(mut exts, "MBMD", "block_models", view.block_models.count, mut total)
+    vd_push_ext_count(mut exts, "MIMD", "item_models", view.item_models.count, mut total)
     vd_push_ext_count(mut exts, "MBTC", "tool_changes", view.tool_changes.count, mut total)
     vd_push_ext_count(mut exts, "MRAD", "raiders", view.raiders.count, mut total)
     vd_push_ext_count(mut exts, "MVTH", "villager_threats", view.villager_threats.count, mut total)

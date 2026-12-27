@@ -3273,11 +3273,40 @@ priv fn fuse_synthesize_missing_client_items(
     // 1. Synthesize `assets/<ns>/items/<id>.json` for staged `models/item/<id>.json` entries
     //    that lack an explicit `items/<id>.json` (in either `assets/<ns>/...` or `<ns>:...` form).
     //    Skip `minecraft` so replacing a vanilla item model does not shadow its vanilla item definition.
+    let view_opt: Option<content.ContentPackView> = if mcnt_bytes.len() > 0u64 {
+        match content.ContentPackView.open(mcnt_bytes) {
+            .Ok { value } => .Some(value),
+            .Err { .. } => .None,
+        }
+    } else {
+        .None
+    }
+    let const_tint_blocks: Set<u64> = Set.new<u64>()
+    if view_opt is .Some(tv) {
+        let tn: u32 = tv.block_tint_count()
+        let ti: u32 = 0u32
+        while ti < tn {
+            if tv.block_tint_at(mcnt_bytes, ti) is .Some(td) {
+                if td.tint_kind == content.BLOCK_TINT_CONSTANT {
+                    let _ = const_tint_blocks.insert(td.block_hash)
+                }
+            }
+            ti += 1u32
+        }
+    }
     let i: u64 = 0u64
     while i < st.item_model_keys.len() {
         let ns: str = st.item_model_keys[i].ns.clone()
         let id: str = st.item_model_keys[i].id.clone()
-        if ns != "minecraft" && !st.seen_client_items.contains(fuse_client_id_hash(ns, id)) {
+        let kh: u64 = fuse_client_id_hash(ns, id)
+        let has_host_tint: bool = const_tint_blocks.contains(kh) || (match view_opt {
+            .Some(tv) => match tv.item_model_for(mcnt_bytes, kh) {
+                .Some(im) => im.tint_count > 0u8,
+                .None => false,
+            },
+            .None => false,
+        })
+        if ns != "minecraft" && !st.seen_client_items.contains(kh) && !has_host_tint {
             let item_path: str = "assets/${ns}/items/${id}.json"
             let body: std.bytes.Bytes = fuse_build_client_item_def_json(ns, "item", id)
             let _ = fuse_stage_add_vfs(mut st, mut cb, item_path, body.view_of())
@@ -3327,11 +3356,16 @@ priv fn fuse_synthesize_missing_client_items(
                         }
                         let has_blk: bool = content.mcnt_has_block_hash(mcnt_bytes, view, idef.id_hash)
                         let has_mbmd: bool = has_blk && (view.block_model_for(mcnt_bytes, idef.id_hash) is .Some(_))
+                        let has_mimd: bool = view.item_model_for(mcnt_bytes, idef.id_hash) is .Some(_)
+                        let has_const_tint: bool = has_blk && const_tint_blocks.contains(idef.id_hash)
                         let has_host_synth: bool = has_mbmd
+                            || has_mimd
                             || (has_blk && !has_base && st.seen_block_textures.contains(kh))
                             || (!has_base && st.seen_item_textures.contains(kh))
                         if is_synth_special {
                             // Leave items/<id>.json to BlockBaseAssets.
+                        } else if has_mimd || (st.seen_block_models.contains(kh) && has_const_tint) {
+                            // Leave models/item/<id>.json and tinted items/<id>.json synthesis to VirtualPackV2.
                         } else if st.seen_block_models.contains(kh) {
                             let item_path: str = "assets/${ns}/items/${id}.json"
                             let body: std.bytes.Bytes = fuse_build_client_item_def_json(ns, "block", id)
