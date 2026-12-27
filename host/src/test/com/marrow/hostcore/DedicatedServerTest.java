@@ -133,6 +133,7 @@ public final class DedicatedServerTest {
         "Mc264SeamMask",
         "Mc264WorldIdentityClient",
         "Mc264BlockScene",
+        "Mc264PosedBlockScene",
         "Mc264WorldItemText",
         "Passes",
         "RenderpearlBuiltinPipelines",

@@ -5682,6 +5682,33 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         encode_block_scene_draw_req(mut req, scene_id, origin, scale, yaw_deg, tint_rgba, flags)
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_DRAW, req)
     }
+    fn block_scene_draw_posed(draws: [BlockScenePose]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || draws.len() == 0u64 { return 0u32 }
+        let cap: u64 = if draws.len() < BLOCK_SCENE_MAX_POSED_PER_FRAME { draws.len() } else { BLOCK_SCENE_MAX_POSED_PER_FRAME }
+        let buf: Vec<u8> = Vec.filled<u8>(cap * BLOCK_SCENE_POSE_BYTES, 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        let n: u64 = 0u64
+        let i: u64 = 0u64
+        while i < draws.len() && n < cap {
+            let p: BlockScenePose = draws[i]
+            if block_scene_pose_valid(p) {
+                encode_block_scene_pose(mut bm, n * BLOCK_SCENE_POSE_BYTES, p)
+                n += 1u64
+            }
+            i += 1u64
+        }
+        if n == 0u64 { return 0u32 }
+        let bv: [u8] = buf.view_of()
+        let out: [u8; 4] = [0u8; 4]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_DRAW_POSED, bv[0u64..(n * BLOCK_SCENE_POSE_BYTES)], mut out)
+        if rc < 4i32 { 0u32 } else { wire.get_u32_le(out, 0u64) }
+    }
+    fn block_scene_home(scene_id: u32, x: i32, y: i32, z: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || scene_id == 0u32 { return false }
+        let req: [u8; 16] = [0u8; 16]
+        encode_block_scene_home_req(mut req, scene_id, x, y, z)
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_HOME, req)
+    }
     fn block_scene_free(scene_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
         let req: [u8; 4] = [0u8; 4]

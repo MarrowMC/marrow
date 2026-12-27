@@ -75,6 +75,8 @@ public final class Mc264TerrainHooks {
     public static final String SHADER_ACCEL = "com/marrow/mc264/TerrainShaderAccel";
     /** Internal name of the composable terrain shader hook planner/composer. */
     public static final String SHADER_HOOKS = "com/marrow/mc264/TerrainShaderHooks";
+    /** Internal name of the posed block-scene terrain renderer. */
+    public static final String POSED_SCENES = "com/marrow/mc264/Mc264PosedBlockScene";
 
     /** Target class: {@code LevelRenderer}. */
     public static final String CLS_LEVEL_RENDERER = "net/minecraft/client/renderer/LevelRenderer";
@@ -122,6 +124,7 @@ public final class Mc264TerrainHooks {
     private static final ClassDesc CD_ACCEL = ClassDesc.ofInternalName(ACCEL);
     private static final ClassDesc CD_SHADER_ACCEL = ClassDesc.ofInternalName(SHADER_ACCEL);
     private static final ClassDesc CD_SHADER_HOOKS = ClassDesc.ofInternalName(SHADER_HOOKS);
+    private static final ClassDesc CD_POSED_SCENES = ClassDesc.ofInternalName(POSED_SCENES);
     private static final ClassDesc CD_META_HOLDER =
         ClassDesc.ofInternalName("com/marrow/hostcore/Mc264TerrainHooks$MetaHolder");
     private static final ClassDesc CD_UBER_TAG_HOLDER =
@@ -376,6 +379,10 @@ public final class Mc264TerrainHooks {
                     cb.transformMethod(mm, MethodTransform.transformingCode(new CodeTransform() {
                         @Override
                         public void atStart(CodeBuilder code) {
+                            code.aload(0);
+                            code.getfield(cdLr, "levelRenderState", cdLrs);
+                            code.invokestatic(CD_POSED_SCENES, "prepareFrame",
+                                MethodTypeDesc.ofDescriptor("(Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V"));
                             Label fallback = code.newLabel();
                             code.aload(0);
                             code.aload(1);
@@ -411,17 +418,28 @@ public final class Mc264TerrainHooks {
                     return;
                 }
                 if ("prepareChunkRenders".equals(name) && prepDesc.equals(desc)) {
-                    cb.transformMethod(mm, MethodTransform.transformingCode((code, el) -> {
-                        if (isInvoke(el, dynGpu, "writeTerrainTransform", writeTtDesc)) {
-                            matched[7] = true;
+                    cb.transformMethod(mm, MethodTransform.transformingCode(new CodeTransform() {
+                        @Override
+                        public void atStart(CodeBuilder code) {
                             code.aload(0);
                             code.getfield(cdLr, "levelRenderState", cdLrs);
-                            code.aload(0);
-                            code.getfield(cdLr, "optionsRenderState", cdOrs);
-                            code.invokestatic(CD_ACCEL, "writeTerrainTransform", writeTtHookDesc);
-                            return;
+                            code.invokestatic(CD_POSED_SCENES, "prepareFrame",
+                                MethodTypeDesc.ofDescriptor("(Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V"));
                         }
-                        code.with(el);
+
+                        @Override
+                        public void accept(CodeBuilder code, CodeElement el) {
+                            if (isInvoke(el, dynGpu, "writeTerrainTransform", writeTtDesc)) {
+                                matched[7] = true;
+                                code.aload(0);
+                                code.getfield(cdLr, "levelRenderState", cdLrs);
+                                code.aload(0);
+                                code.getfield(cdLr, "optionsRenderState", cdOrs);
+                                code.invokestatic(CD_ACCEL, "writeTerrainTransform", writeTtHookDesc);
+                                return;
+                            }
+                            code.with(el);
+                        }
                     }));
                     return;
                 }
@@ -1684,10 +1702,20 @@ public final class Mc264TerrainHooks {
             + "Lcom/mojang/renderpearl/api/textures/GpuTextureView;"
             + "Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender$ImprovedFogTextures;"
             + "ZLnet/minecraft/client/renderer/oit/OitStage;Z)V";
+        String renderDesc = "(Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;"
+            + "Lcom/mojang/renderpearl/api/commands/RenderPass;"
+            + "Lcom/mojang/renderpearl/api/buffers/GpuBuffer;"
+            + "Lcom/mojang/renderpearl/api/pipeline/IndexType;"
+            + "ZZZLnet/minecraft/client/renderer/oit/OitStage;Z)V";
         MethodTypeDesc bindDesc = MethodTypeDesc.ofDescriptor(
             "(Lcom/mojang/renderpearl/api/commands/RenderPass;)V"
         );
-        boolean[] matched = { false };
+        MethodTypeDesc posedDesc = MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;"
+                + "Lcom/mojang/renderpearl/api/commands/RenderPass;"
+                + "ZZZLnet/minecraft/client/renderer/oit/OitStage;Z)V"
+        );
+        boolean[] matched = { false, false };
         byte[] out = cf.transformClass(model, (cb, ce) -> {
             if (ce instanceof MethodModel mm && mm.code().isPresent()
                 && "renderLayers".equals(mm.methodName().stringValue())
@@ -1702,6 +1730,46 @@ public final class Mc264TerrainHooks {
 
                     @Override
                     public void accept(CodeBuilder code, CodeElement el) {
+                        if (isInvoke(el, CLS_CHUNK_SECTIONS_TO_RENDER, "render", renderDesc)) {
+                            matched[1] = true;
+                            int lWire = code.allocateLocal(TypeKind.INT);
+                            int lOit = code.allocateLocal(TypeKind.REFERENCE);
+                            int lWater = code.allocateLocal(TypeKind.INT);
+                            int lClouds = code.allocateLocal(TypeKind.INT);
+                            int lFog = code.allocateLocal(TypeKind.INT);
+                            int lIdxType = code.allocateLocal(TypeKind.REFERENCE);
+                            int lIdxBuf = code.allocateLocal(TypeKind.REFERENCE);
+                            int lPass = code.allocateLocal(TypeKind.REFERENCE);
+                            int lLayer = code.allocateLocal(TypeKind.REFERENCE);
+                            code.istore(lWire);
+                            code.astore(lOit);
+                            code.istore(lWater);
+                            code.istore(lClouds);
+                            code.istore(lFog);
+                            code.astore(lIdxType);
+                            code.astore(lIdxBuf);
+                            code.astore(lPass);
+                            code.astore(lLayer);
+                            code.aload(lLayer);
+                            code.aload(lPass);
+                            code.aload(lIdxBuf);
+                            code.aload(lIdxType);
+                            code.iload(lFog);
+                            code.iload(lClouds);
+                            code.iload(lWater);
+                            code.aload(lOit);
+                            code.iload(lWire);
+                            code.with(el);
+                            code.aload(lLayer);
+                            code.aload(lPass);
+                            code.iload(lFog);
+                            code.iload(lClouds);
+                            code.iload(lWater);
+                            code.aload(lOit);
+                            code.iload(lWire);
+                            code.invokestatic(CD_POSED_SCENES, "renderLayerAfterVanilla", posedDesc);
+                            return;
+                        }
                         code.with(el);
                     }
                 }));
@@ -1710,6 +1778,7 @@ public final class Mc264TerrainHooks {
             cb.with(ce);
         });
         require(matched[0], CLS_CHUNK_SECTIONS_TO_RENDER, "renderLayers");
+        require(matched[1], CLS_CHUNK_SECTIONS_TO_RENDER, "renderLayers.render");
         return out;
     }
 }

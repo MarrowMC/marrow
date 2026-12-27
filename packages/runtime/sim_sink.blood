@@ -1613,6 +1613,8 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_HURT_TILT
         || op == SYNC_OP_ENTITY_HITBOXES
         || op == SYNC_OP_TOOLTIP_SET_OFFSET
+        || op == SYNC_OP_BLOCK_SCENE_DRAW_POSED
+        || op == SYNC_OP_BLOCK_SCENE_HOME
         || op == SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES
         || op == SYNC_OP_ENTITY_USE_ITEM_SHOW
         || op == SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN

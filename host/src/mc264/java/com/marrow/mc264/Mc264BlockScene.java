@@ -212,6 +212,10 @@ final class Mc264BlockScene {
         long revision;
         boolean allSectionsDirty = true;
         final LongOpenHashSet dirtySections = new LongOpenHashSet();
+        boolean hasHome;
+        int homeX;
+        int homeY;
+        int homeZ;
         private Long2IntOpenHashMap posIndex;
         private boolean hasDuplicateCoords;
         BlockStateModelSet bakedModelSet;
@@ -405,9 +409,13 @@ final class Mc264BlockScene {
 
     static int handleSyncCall(Minecraft mc, int op, byte[] in, int inLen, byte[] out, int outCap) {
         if (mc == null || !mc.isSameThread()) {
-            return op == ClientVfxCodec.SYNC_OP_WORLD_BLOCK_DRAW
+            return (op == ClientVfxCodec.SYNC_OP_WORLD_BLOCK_DRAW
+                    || op == ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED)
                 ? replyU32(out, outCap, 0)
                 : replyBool(out, outCap, false);
+        }
+        if (op == ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED) {
+            return Mc264PosedBlockScene.syncDrawPosed(mc, in, inLen, out, outCap);
         }
         return handleSyncCallUncheckedThread(op, in, inLen, out, outCap);
     }
@@ -420,8 +428,37 @@ final class Mc264BlockScene {
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW -> syncBlockSceneDraw(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_FREE -> syncBlockSceneFree(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE -> syncUiBlockScene(in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED -> Mc264PosedBlockScene.syncDrawPosed(null, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME -> syncBlockSceneHome(in, inLen, out, outCap);
             default -> -1;
         };
+    }
+
+    // in: slot:u32@0, scene_id:u32@4, x:i32@8, y:i32@12, z:i32@16 (20 B)
+    private static int syncBlockSceneHome(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientVfxCodec.BLOCK_SCENE_HOME_SYNC_BYTES || out == null || outCap < 1) {
+            return -1;
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        int sceneId = HostCallCodec.getLe32(in, 4);
+        if (slot < 0 || sceneId == 0) return replyBool(out, outCap, false);
+        int hx = Mc264PosedBlockScene.floorTo16(HostCallCodec.getLe32(in, 8));
+        int hy = Mc264PosedBlockScene.floorTo16(HostCallCodec.getLe32(in, 12));
+        int hz = Mc264PosedBlockScene.floorTo16(HostCallCodec.getLe32(in, 16));
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null) return replyBool(out, outCap, false);
+            if (!sc.hasHome || sc.homeX != hx || sc.homeY != hy || sc.homeZ != hz) {
+                sc.hasHome = true;
+                sc.homeX = hx;
+                sc.homeY = hy;
+                sc.homeZ = hz;
+                sc.dirtySections.clear();
+                sc.allSectionsDirty = true;
+                sc.revision++;
+            }
+            return replyBool(out, outCap, true);
+        }
     }
 
     // in: slot:u32@0, count:u32@4, instances[count]*60@8
@@ -728,6 +765,7 @@ final class Mc264BlockScene {
             if (s.slot == slot) slotScenes++;
         }
         return slotScenes < ClientVfxCodec.BLOCK_SCENE_MAX_PER_SLOT
+            && SCENES.size() < ClientVfxCodec.BLOCK_SCENE_MAX_TOTAL_SCENES
             && (long) totalBlocks + addCount <= ClientVfxCodec.BLOCK_SCENE_MAX_TOTAL_BLOCKS;
     }
 
@@ -759,6 +797,12 @@ final class Mc264BlockScene {
             sc.setData(keepFlags, nc, nxs, nys, nzs, nst, nti);
             totalBlocks += count;
         } else {
+            if (!append) {
+                sc.hasHome = false;
+                sc.homeX = 0;
+                sc.homeY = 0;
+                sc.homeZ = 0;
+            }
             sc.setData(keepFlags, count, xs, ys, zs, stateIds, tints);
             totalBlocks = totalBlocks - oldCount + count;
         }
@@ -809,14 +853,22 @@ final class Mc264BlockScene {
             return replyBool(out, outCap, clearSlot(slot) > 0);
         }
         long key = sceneKey(slot, sceneId);
+        boolean wasRemoved;
         synchronized (LOCK) {
             STAGING.remove(key);
             RetainedScene removed = SCENES.remove(key);
-            if (removed == null) return replyBool(out, outCap, false);
-            totalBlocks = Math.max(0, totalBlocks - removed.count);
-            removed.enqueueGpuClose();
-            return replyBool(out, outCap, true);
+            if (removed == null) {
+                wasRemoved = false;
+            } else {
+                totalBlocks = Math.max(0, totalBlocks - removed.count);
+                removed.enqueueGpuClose();
+                wasRemoved = true;
+            }
         }
+        if (wasRemoved) {
+            Mc264PosedBlockScene.onSceneFreed(key);
+        }
+        return replyBool(out, outCap, wasRemoved);
     }
 
     // in: slot@0, scene_id@4, flags@8, rect(4*f32)@12, yaw@28, pitch@32, panX@36, panY@40, zoom@44, clip(4*f32)@48 (64 B)
@@ -879,6 +931,7 @@ final class Mc264BlockScene {
             SCENE_DRAWS.removeIf(c -> c.slot() == slot);
             UI_SCENES.removeIf(c -> c.slot() == slot);
         }
+        Mc264PosedBlockScene.clearSlot(slot);
         return removed;
     }
 
@@ -993,12 +1046,69 @@ final class Mc264BlockScene {
         }
     }
 
+    /** Immutable copy of a scene's blocks and dirty-section delta for {@link Mc264PosedBlockScene}. */
+    record PosedSyncDelta(
+        boolean changed,
+        long revision,
+        int flags,
+        int count,
+        short[] xs, short[] ys, short[] zs,
+        int[] stateIds, int[] tints,
+        boolean hasHome, int homeX, int homeY, int homeZ,
+        boolean hasBounds, int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
+        boolean allDirty,
+        long[] dirtySections
+    ) {}
+
+    private static final PosedSyncDelta UNCHANGED_DELTA = new PosedSyncDelta(
+        false, 0L, 0, 0, null, null, null, null, null,
+        false, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false, null);
+
+    static boolean hasScene(int slot, int sceneId) {
+        synchronized (LOCK) {
+            return SCENES.containsKey(sceneKey(slot, sceneId));
+        }
+    }
+
+    static int[] sceneHome(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null || !sc.hasHome) return null;
+            return new int[] { sc.homeX, sc.homeY, sc.homeZ };
+        }
+    }
+
+    /** Returns {@code null} if the scene does not exist, {@code UNCHANGED_DELTA} if clean, or a snapshot + drained dirty sections. */
+    static PosedSyncDelta pollPosedDelta(int slot, int sceneId, long lastRevision, boolean forceFull) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null) return null;
+            if (!forceFull && sc.revision == lastRevision && !sc.allSectionsDirty && sc.dirtySections.isEmpty()) {
+                return UNCHANGED_DELTA;
+            }
+            boolean allDirty = forceFull || sc.allSectionsDirty;
+            long[] dirty = allDirty ? new long[0] : sc.dirtySections.toLongArray();
+            sc.dirtySections.clear();
+            sc.allSectionsDirty = false;
+            int n = sc.count;
+            return new PosedSyncDelta(
+                true, sc.revision, sc.flags, n,
+                Arrays.copyOf(sc.xs, n), Arrays.copyOf(sc.ys, n), Arrays.copyOf(sc.zs, n),
+                Arrays.copyOf(sc.stateIds, n), Arrays.copyOf(sc.tints, n),
+                sc.hasHome, sc.homeX, sc.homeY, sc.homeZ,
+                sc.hasBounds, sc.minX, sc.minY, sc.minZ, sc.maxX, sc.maxY, sc.maxZ,
+                allDirty, dirty
+            );
+        }
+    }
+
     static void endFrame() {
         synchronized (LOCK) {
             WORLD_BLOCKS.clear();
             SCENE_DRAWS.clear();
             UI_SCENES.clear();
         }
+        Mc264PosedBlockScene.endFrame();
         drainPendingClose();
     }
 
@@ -1017,11 +1127,13 @@ final class Mc264BlockScene {
             warnedUiFail = false;
             warnedGrayscaleFail = false;
         }
+        Mc264PosedBlockScene.reset();
         drainPendingClose();
     }
 
     static void close() {
         reset();
+        Mc264PosedBlockScene.close();
     }
 
     // ---- Pure color / math / UV-preserving vertical clip helpers (unit-tested without MC bootstrap) ----
@@ -1168,7 +1280,7 @@ final class Mc264BlockScene {
 
     // ---- Lightweight BlockAndTintGetter ----
 
-    private static int defaultBiomeTint(ColorResolver resolver) {
+    static int defaultBiomeTint(ColorResolver resolver) {
         if (resolver == BiomeColors.WATER_COLOR_RESOLVER) return DEFAULT_WATER_TINT;
         if (resolver == BiomeColors.FOLIAGE_COLOR_RESOLVER) return DEFAULT_FOLIAGE_TINT;
         return DEFAULT_GRASS_TINT;

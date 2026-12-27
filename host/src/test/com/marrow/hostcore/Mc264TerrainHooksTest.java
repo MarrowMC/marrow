@@ -98,7 +98,10 @@ public final class Mc264TerrainHooksTest {
     private static Map<String, Set<String>> loadCompiledAccelMethods() throws Exception {
         Map<String, Set<String>> out = new HashMap<>();
         ClassLoader cl = Mc264TerrainHooksTest.class.getClassLoader();
-        for (String internal : new String[] { Mc264TerrainHooks.ACCEL, Mc264TerrainHooks.SHADER_ACCEL, Mc264TerrainHooks.SHADER_HOOKS }) {
+        for (String internal : new String[] {
+            Mc264TerrainHooks.ACCEL, Mc264TerrainHooks.SHADER_ACCEL,
+            Mc264TerrainHooks.SHADER_HOOKS, Mc264TerrainHooks.POSED_SCENES
+        }) {
             try (InputStream in = cl.getResourceAsStream(internal + ".class")) {
                 if (in == null) {
                     continue;
@@ -301,17 +304,24 @@ public final class Mc264TerrainHooksTest {
                 }
                 if (Mc264TerrainHooks.CLS_CHUNK_SECTIONS_TO_RENDER.equals(internal)) {
                     boolean sawBind = false;
+                    boolean sawPosed = false;
                     for (MethodModel mm : pm.methods()) {
                         if (mm.code().isEmpty()) continue;
                         for (CodeElement el : mm.code().orElseThrow()) {
-                            if (el instanceof InvokeInstruction inv
-                                && Mc264TerrainHooks.SHADER_HOOKS.equals(inv.owner().asInternalName())
-                                && "bindForVanillaPass".equals(inv.name().stringValue())) {
-                                sawBind = true;
+                            if (el instanceof InvokeInstruction inv) {
+                                String own = inv.owner().asInternalName();
+                                String nm = inv.name().stringValue();
+                                if (Mc264TerrainHooks.SHADER_HOOKS.equals(own) && "bindForVanillaPass".equals(nm)) {
+                                    sawBind = true;
+                                }
+                                if (Mc264TerrainHooks.POSED_SCENES.equals(own) && "renderLayerAfterVanilla".equals(nm)) {
+                                    sawPosed = true;
+                                }
                             }
                         }
                     }
                     check(sawBind, "ChunkSectionsToRender calls TerrainShaderHooks.bindForVanillaPass");
+                    check(sawPosed, "ChunkSectionsToRender calls Mc264PosedBlockScene.renderLayerAfterVanilla");
                 }
                 if (Mc264TerrainHooks.CLS_UBER_BUFFER.equals(internal)) {
                     check(hasInterface(pm, "com/marrow/hostcore/Mc264TerrainHooks$UberTagHolder"),
@@ -323,6 +333,18 @@ public final class Mc264TerrainHooksTest {
                         Set.of("addMainPass", "addCloudsPass", "addSkyPass", "blitSky"),
                         internal
                     );
+                    int prepCalls = 0;
+                    for (MethodModel mm : pm.methods()) {
+                        if (mm.code().isEmpty()) continue;
+                        for (CodeElement el : mm.code().orElseThrow()) {
+                            if (el instanceof InvokeInstruction inv
+                                && Mc264TerrainHooks.POSED_SCENES.equals(inv.owner().asInternalName())
+                                && "prepareFrame".equals(inv.name().stringValue())) {
+                                prepCalls++;
+                            }
+                        }
+                    }
+                    check(prepCalls == 2, "LevelRenderer calls Mc264PosedBlockScene.prepareFrame in both prepareChunkRenders* (got " + prepCalls + ")");
                 }
                 if (Mc264TerrainHooks.CLS_LEVEL_EXTRACTOR.equals(internal)) {
                     verifyNoForbiddenMethodCalls(

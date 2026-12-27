@@ -773,6 +773,7 @@ public final class TerrainShaderHooks {
      * Discovers, orders, and validates all {@code assets/<mod_id>/shaders/terrain_hook.{vsh,fsh}}.
      */
     public static void beginReload(ResourceManager rm) {
+        Mc264PosedBlockScene.onShaderReloadBegin(rm);
         if (rm == null) {
             RELOAD_PLAN.set(Plan.EMPTY);
             return;

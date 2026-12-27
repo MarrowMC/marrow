@@ -615,6 +615,12 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_TOOLTIP_SET_OFFSET"), "tooltip_set_offset must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_OFFSET), "tooltip_set_offset routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_OFFSET), "tooltip_set_offset not common");
+        check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_DRAW_POSED"), "block_scene_draw_posed must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED), "block_scene_draw_posed routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED), "block_scene_draw_posed not common");
+        check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_HOME"), "block_scene_home must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME), "block_scene_home routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME), "block_scene_home not common");
         check(!typedCalls.isEmpty(), "expected typed rt_host_sync_call_{read,mut} call sites");
         for (TypedSyncCall tc : typedCalls) {
             if ("read".equals(tc.kind())) {

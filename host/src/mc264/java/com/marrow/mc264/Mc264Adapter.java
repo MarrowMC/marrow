@@ -1490,6 +1490,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264ScreenHooks.reset();
             Mc264Wearables.reset();
             Mc264ClientParticles.reset();
+            Mc264PosedBlockScene.close();
             Mc264MimicModels.reset();
             Mc264Clipboard.reset();
             Mc264ClientVoices.reset();
@@ -11056,6 +11057,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.resetVcatPublishState();
         ad.stopActiveSoundVoices();
         ad.closeWorldItemText();
+        Mc264PosedBlockScene.close();
         ad.closeCameraOps(mc);
         ad.closeAtmosphere();
         ad.closeLodRenderer();
@@ -11192,6 +11194,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (bs != null) {
             bs.close();
         }
+    }
+
+    static boolean isBloodstreamActive() {
+        Mc264Adapter ad = active;
+        com.marrow.mc264.bloodstream.BloodstreamEngine bs = ad != null ? ad.bloodstream : null;
+        return bs != null && bs.isActive();
     }
 
     public static boolean shouldSkipVanillaOit() {
@@ -11764,6 +11772,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264WorldItemText witEnd = ad.worldItemText;
             if (witEnd != null) {
                 witEnd.endFrame();
+            } else {
+                Mc264PosedBlockScene.endFrame();
             }
             if (wantFrameEnd) {
                 ad.runtime.onFrameEnd(ad.client);

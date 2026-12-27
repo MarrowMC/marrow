@@ -3779,7 +3779,7 @@ pub shareable service Gpu {
     fn world_block_draw(instances: [WorldBlockInstance]) -> u32
     /// Creates, replaces, appends to (`SCENE_APPEND`), or patches single blocks of (`SCENE_PATCH`) a
     /// mod-slot-scoped retained `BlockState` + `FluidState` scene (`scene_id != 0`, up to
-    /// `BLOCK_SCENE_MAX_BLOCKS = 100_000` blocks/scene, `64` scenes/slot). With `SCENE_PATCH`, each
+    /// `BLOCK_SCENE_MAX_BLOCKS = 100_000` blocks/scene, `1024` scenes/slot, `4096` total scenes). With `SCENE_PATCH`, each
     /// entry replaces the block at the same `(x, y, z)` (`state_id == 0` removes it, last write wins
     /// for duplicates) while keeping all other blocks and stored flags; returns `false` without
     /// mutating for an unknown scene, with `SCENE_APPEND`, or on cap overflow. Baked lazily on the
@@ -3793,6 +3793,28 @@ pub shareable service Gpu {
     /// `SCENE_DRAW_*` flags (including `SCENE_DRAW_GRAYSCALE`, `SCENE_DRAW_DEPTH_BIAS`,
     /// `SCENE_DRAW_NO_DEPTH`, `SCENE_DRAW_NO_DEPTH_WRITE`). Client-only.
     fn block_scene_draw(scene_id: u32, origin: [f64; 3], scale: [f32; 3], yaw_deg: f32, tint_rgba: u32, flags: u32) -> bool
+    /// Draws retained block scenes as part of the real terrain layers at arbitrary position, rotation,
+    /// and uniform scale.
+    ///
+    /// Call from `on_frame_begin` every frame; poses are not kept across frames. Accepts up to
+    /// `BLOCK_SCENE_MAX_POSED_PER_FRAME` (`4096`) entries per frame across all mods. Skips entries
+    /// with an unknown scene or anchor, unknown flags, non-finite numbers, `scale` outside
+    /// `0.0..=256.0`, or a quaternion with `|len_sq - 1.0| > 0.01`. Each `16x16x16` section is baked
+    /// asynchronously with `SectionCompiler` (rebuilding only dirty sections after `SCENE_PATCH` while
+    /// keeping the previous mesh visible). Returns how many accepted entries have their entire scene
+    /// mesh ready. Returns `0` on a server, when a resource pack overrides `core/terrain.vsh`, or while
+    /// a Look / external shaderpack is active. Vertex terrain hooks run in scene-local space before the
+    /// pose transform (with world light already blended into `v.uv2`) and may inspect `#ifdef MARROW_POSED`
+    /// with `marrow_posed_to_camera`, `marrow_posed_basis`, `marrow_posed_scene_id`, and
+    /// `marrow_posed_instance_id`. Client-only.
+    fn block_scene_draw_posed(draws: [BlockScenePose]) -> u32
+    /// Sets the world-space origin that scene-local `(0, 0, 0)` came from, rounded down to a multiple
+    /// of `16` on each axis.
+    ///
+    /// Random model variants, plant offsets, and biome tints during `SectionCompiler` baking for
+    /// `Gpu.block_scene_draw_posed` are sampled from that origin. Marks the scene's posed sections
+    /// dirty when the rounded origin changes. Returns `false` for an unknown scene. Client-only.
+    fn block_scene_home(scene_id: u32, x: i32, y: i32, z: i32) -> bool
     /// Frees one retained `block_scene` owned by the calling mod slot (or all scenes owned by this mod
     /// slot when `scene_id == 0`). Returns `true` if at least one scene was removed. Client-only.
     fn block_scene_free(scene_id: u32) -> bool

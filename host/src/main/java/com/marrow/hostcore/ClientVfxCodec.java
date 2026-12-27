@@ -108,6 +108,10 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_ENTITY_USE_ITEM_SHOW = 433;
     /** Hide or unhide one entity's name tag and below-name score line for one mod slot on this client ({@code Gpu.entity_name_tag_set_hidden}). */
     public static final int SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN = 434;
+    /** Queue posed terrain-layer draws of retained {@code BlockState} scenes ({@code Gpu.block_scene_draw_posed}). */
+    public static final int SYNC_OP_BLOCK_SCENE_DRAW_POSED = 435;
+    /** Set a retained {@code BlockState} scene's world-space baking home ({@code Gpu.block_scene_home}). */
+    public static final int SYNC_OP_BLOCK_SCENE_HOME = 436;
     /** Fixed byte size of a {@link #SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN} request ({@code entity: u64, slot: u32, hidden: u8, reserved: u8[3]}). */
     public static final int ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES = 16;
     /** Maximum hidden name-tag entries per mod slot in {@link #SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN}. */
@@ -165,7 +169,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_BLOCK_SCENE_HOME);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */
@@ -504,9 +508,22 @@ public final class ClientVfxCodec {
             | WORLD_BLOCK_INCLUDE_FLUID | WORLD_BLOCK_GRAYSCALE;
 
     public static final int BLOCK_SCENE_MAX_BLOCKS = 100_000;
-    public static final int BLOCK_SCENE_MAX_PER_SLOT = 64;
+    public static final int BLOCK_SCENE_MAX_PER_SLOT = 1024;
+    public static final int BLOCK_SCENE_MAX_TOTAL_SCENES = 4096;
     public static final int BLOCK_SCENE_MAX_TOTAL_BLOCKS = 500_000;
     public static final int BLOCK_SCENE_MAX_DRAWS_PER_FRAME = 256;
+    public static final int BLOCK_SCENE_MAX_POSED_PER_FRAME = 4096;
+    public static final int BLOCK_SCENE_POSE_BYTES = 80;
+    public static final int BLOCK_SCENE_HOME_SYNC_BYTES = 20;
+    public static final double BLOCK_SCENE_POSE_QUAT_EPS = 0.01;
+
+    public static final int SCENE_POSE_PREPARE = 1 << 0;
+    public static final int SCENE_POSE_ANCHORED = 1 << 1;
+    public static final int SCENE_POSE_ANCHOR_TURN = 1 << 2;
+    public static final int SCENE_POSE_NO_SHADOW = 1 << 3;
+    /** Bits 4..31 are reserved for follow-up moving-block features and rejected fail-closed. */
+    public static final int SCENE_POSE_FLAGS_MASK =
+        SCENE_POSE_PREPARE | SCENE_POSE_ANCHORED | SCENE_POSE_ANCHOR_TURN | SCENE_POSE_NO_SHADOW;
     public static final int UI_BLOCK_SCENE_MAX_PER_FRAME = 16;
     public static final int UI_BLOCK_SCENE_MAX_DIM = 512;
     public static final float UI_BLOCK_SCENE_MIN_ZOOM = 0.05f;
@@ -552,6 +569,27 @@ public final class ClientVfxCodec {
         if ((flags & ~SCENE_UPSERT_FLAGS_MASK) != 0) return false;
         int both = SCENE_APPEND | SCENE_PATCH;
         return (flags & both) != both;
+    }
+
+    /** Returns {@code true} when {@code flags} and {@code anchorBits} form a valid {@code SCENE_POSE_*} combination. */
+    public static boolean isValidScenePoseFlags(int flags, long anchorBits) {
+        if ((flags & ~SCENE_POSE_FLAGS_MASK) != 0) return false;
+        boolean anchored = (flags & SCENE_POSE_ANCHORED) != 0;
+        if ((flags & SCENE_POSE_ANCHOR_TURN) != 0 && !anchored) return false;
+        return !anchored || anchorBits != 0L;
+    }
+
+    /** Returns {@code true} when {@code (qx, qy, qz, qw)} is finite and {@code |lenSq - 1| <= 0.01}. */
+    public static boolean isValidUnitQuaternion(float qx, float qy, float qz, float qw) {
+        if (!Float.isFinite(qx) || !Float.isFinite(qy) || !Float.isFinite(qz) || !Float.isFinite(qw)) {
+            return false;
+        }
+        double dx = qx;
+        double dy = qy;
+        double dz = qz;
+        double dw = qw;
+        double lenSq = dx * dx + dy * dy + dz * dz + dw * dw;
+        return Double.isFinite(lenSq) && Math.abs(lenSq - 1.0) <= BLOCK_SCENE_POSE_QUAT_EPS;
     }
 
     /** Returns {@code true} when {@code (sx, sy, sz)} are finite and in {@code [0, BLOCK_SCENE_MAX_SCALE]}. */

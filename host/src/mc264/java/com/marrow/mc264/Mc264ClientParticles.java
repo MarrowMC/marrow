@@ -228,6 +228,7 @@ public final class Mc264ClientParticles {
         }
         Mc264BiomeClimate.clearRings();
         Mc264WeatherControl.onWorldSwap();
+        Mc264PosedBlockScene.onWorldSwap();
         Mc264EntityGlow.reset();
         Mc264CameraOps.resetHurtTilt();
     }
@@ -257,6 +258,7 @@ public final class Mc264ClientParticles {
         Mc264CameraOps.resetHurtTilt();
         Mc264EntityGlow.resetEntityHitboxes();
         Mc264TooltipBridge.OffsetState.reset();
+        Mc264PosedBlockScene.reset();
     }
 
     private static void clearFilterOnly(int slot) {
@@ -799,6 +801,8 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_SET_HURT_TILT -> Mc264CameraOps.syncSetHurtTilt(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES -> Mc264EntityGlow.syncEntityHitboxes(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_OFFSET -> Mc264TooltipBridge.OffsetState.syncSet(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED,
+                 ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME -> Mc264BlockScene.handleSyncCall(mc, op, in, inLen, out, outCap);
             default -> -1;
         };
     }

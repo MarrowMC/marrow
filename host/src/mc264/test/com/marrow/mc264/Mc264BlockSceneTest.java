@@ -27,6 +27,7 @@ public final class Mc264BlockSceneTest {
             testClipQuadY();
             testChunkedUpsertAndSlotIsolation();
             testScenePatchAndDirtySections();
+            testPosedScenesHomeMathAndShaderRewrite();
             testWorldBlockAndUiQueueValidation();
         } finally {
             Mc264BlockScene.reset();
@@ -40,7 +41,7 @@ public final class Mc264BlockSceneTest {
             check(!ClientVfxCodec.isCommonSyncOp(op), "!isCommonSyncOp " + op);
         }
         check(!ClientVfxCodec.isClientSyncOp(413), "!isClientSyncOp 413");
-        check(!ClientVfxCodec.isClientSyncOp(435), "!isClientSyncOp 435");
+        check(!ClientVfxCodec.isClientSyncOp(437), "!isClientSyncOp 437");
         check(ClientVfxCodec.isValidWorldBlockFlags(
             ClientVfxCodec.WORLD_BLOCK_FULLBRIGHT | ClientVfxCodec.WORLD_BLOCK_CLIP_UV_ADJUST | ClientVfxCodec.WORLD_BLOCK_GRAYSCALE),
             "valid world block flags");
@@ -352,6 +353,229 @@ public final class Mc264BlockSceneTest {
         check(upsertBlocks(1, 99, ClientVfxCodec.SCENE_PATCH, bigPatch), "multi-chunk 20k patch on full scene");
         check(Mc264BlockScene.sceneBlockCount(1, 99) == max
             && Mc264BlockScene.sceneBlockState(1, 99, 0, 0, 1) == 7, "multi-chunk patch replaced blocks");
+    }
+
+    private static boolean setHome(int slot, int sceneId, int x, int y, int z) {
+        byte[] in = new byte[ClientVfxCodec.BLOCK_SCENE_HOME_SYNC_BYTES];
+        HostCallCodec.putLe32(in, 0, slot);
+        HostCallCodec.putLe32(in, 4, sceneId);
+        HostCallCodec.putLe32(in, 8, x);
+        HostCallCodec.putLe32(in, 12, y);
+        HostCallCodec.putLe32(in, 16, z);
+        byte[] out = new byte[1];
+        int rc = Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME, in, in.length, out, 1);
+        return rc == 1 && out[0] == 1;
+    }
+
+    private static void encodePose(
+        byte[] buf, int o, int sceneId, int flags,
+        double x, double y, double z,
+        float qx, float qy, float qz, float qw,
+        float scale, int tint, int instance, long anchor
+    ) {
+        HostCallCodec.putLe32(buf, o, sceneId);
+        HostCallCodec.putLe32(buf, o + 4, flags);
+        HostCallCodec.putLe64(buf, o + 8, Double.doubleToRawLongBits(x));
+        HostCallCodec.putLe64(buf, o + 16, Double.doubleToRawLongBits(y));
+        HostCallCodec.putLe64(buf, o + 24, Double.doubleToRawLongBits(z));
+        HostCallCodec.putLe32(buf, o + 32, 0);
+        HostCallCodec.putLe32(buf, o + 36, 0);
+        HostCallCodec.putLe32(buf, o + 40, 0);
+        HostCallCodec.putLe32(buf, o + 44, Float.floatToRawIntBits(qx));
+        HostCallCodec.putLe32(buf, o + 48, Float.floatToRawIntBits(qy));
+        HostCallCodec.putLe32(buf, o + 52, Float.floatToRawIntBits(qz));
+        HostCallCodec.putLe32(buf, o + 56, Float.floatToRawIntBits(qw));
+        HostCallCodec.putLe32(buf, o + 60, Float.floatToRawIntBits(scale));
+        HostCallCodec.putLe32(buf, o + 64, tint);
+        HostCallCodec.putLe32(buf, o + 68, instance);
+        HostCallCodec.putLe64(buf, o + 72, anchor);
+    }
+
+    private static void testPosedScenesHomeMathAndShaderRewrite() {
+        Mc264BlockScene.reset();
+        Mc264PosedBlockScene.setTerrainVshOverriddenForTest(false);
+        try {
+            check(ClientVfxCodec.BLOCK_SCENE_MAX_PER_SLOT == 1024, "1024 scenes/slot");
+            check(ClientVfxCodec.BLOCK_SCENE_MAX_TOTAL_SCENES == 4096, "4096 total scenes");
+            check(ClientVfxCodec.BLOCK_SCENE_MAX_POSED_PER_FRAME == 4096, "4096 posed/frame");
+            check(ClientVfxCodec.isClientSyncOp(435) && ClientVfxCodec.isClientSyncOp(436), "435/436 client sync ops");
+            check(!ClientVfxCodec.isCommonSyncOp(435) && !ClientVfxCodec.isCommonSyncOp(436), "435/436 not common");
+
+            // Flag & quaternion validation.
+            check(ClientVfxCodec.isValidScenePoseFlags(
+                ClientVfxCodec.SCENE_POSE_PREPARE | ClientVfxCodec.SCENE_POSE_NO_SHADOW, 0L), "prepare|no_shadow ok");
+            check(ClientVfxCodec.isValidScenePoseFlags(
+                ClientVfxCodec.SCENE_POSE_ANCHORED | ClientVfxCodec.SCENE_POSE_ANCHOR_TURN, (1L << 32) | 5L), "anchored+turn ok");
+            check(!ClientVfxCodec.isValidScenePoseFlags(1 << 4, 0L), "reserved bit 4 rejected");
+            check(!ClientVfxCodec.isValidScenePoseFlags(ClientVfxCodec.SCENE_POSE_ANCHOR_TURN, (1L << 32) | 5L),
+                "anchor_turn without anchored rejected");
+            check(!ClientVfxCodec.isValidScenePoseFlags(ClientVfxCodec.SCENE_POSE_ANCHORED, 0L),
+                "anchored with null entity rejected");
+            check(ClientVfxCodec.isValidUnitQuaternion(0f, 0f, 0f, 1f), "identity quat ok");
+            check(ClientVfxCodec.isValidUnitQuaternion(0f, 0.70710677f, 0f, 0.70710677f), "90-deg quat ok");
+            check(!ClientVfxCodec.isValidUnitQuaternion(0f, 0f, 0f, 1.02f), "non-unit quat rejected");
+            check(!ClientVfxCodec.isValidUnitQuaternion(0f, 0f, 0f, 0f), "zero quat rejected");
+            check(!ClientVfxCodec.isValidUnitQuaternion(Float.NaN, 0f, 0f, 1f), "NaN quat rejected");
+            check(!ClientVfxCodec.isValidUnitQuaternion(Float.MAX_VALUE, 0f, 0f, 0f), "huge quat rejected");
+
+            // block_scene_home rounding, dirtying, and lifecycle.
+            check(Mc264PosedBlockScene.floorTo16(-1) == -16 && Mc264PosedBlockScene.floorTo16(17) == 16
+                && Mc264PosedBlockScene.floorTo16(Integer.MIN_VALUE) == Integer.MIN_VALUE, "floorTo16");
+            check(!setHome(1, 7, 0, 0, 0), "home on unknown scene rejected");
+            check(upsertBlocks(1, 7, 0, new int[][] { { 0, 0, 0, 1 } }), "upsert scene 7");
+            Mc264BlockScene.drainDirtySections(1, 7);
+            long r0 = Mc264BlockScene.sceneRevision(1, 7);
+            check(!setHome(2, 7, 0, 0, 0), "home on wrong slot rejected");
+            check(setHome(1, 7, -1, 65, 17), "setHome ok");
+            int[] h = Mc264BlockScene.sceneHome(1, 7);
+            check(h != null && h[0] == -16 && h[1] == 64 && h[2] == 16, "home rounded down to 16");
+            check(Mc264BlockScene.sceneAllSectionsDirty(1, 7) && Mc264BlockScene.sceneRevision(1, 7) == r0 + 1,
+                "home change dirties all sections");
+            Mc264BlockScene.drainDirtySections(1, 7);
+            check(setHome(1, 7, -16, 64, 16), "same rounded home ok");
+            check(!Mc264BlockScene.sceneAllSectionsDirty(1, 7) && Mc264BlockScene.sceneRevision(1, 7) == r0 + 1,
+                "same rounded home is idempotent");
+            check(upsertBlocks(1, 7, ClientVfxCodec.SCENE_PATCH, new int[][] { { 1, 0, 0, 2 } }), "patch scene 7");
+            check(Mc264BlockScene.sceneHome(1, 7) != null, "patch preserves home");
+            check(upsertBlocks(1, 7, 0, new int[][] { { 0, 0, 0, 3 } }), "replace scene 7");
+            check(Mc264BlockScene.sceneHome(1, 7) == null, "full replace clears home");
+
+            // Empty scene is immediately ready; non-empty unbaked scene queues and returns 0; invalid skipped.
+            check(upsertBlocks(1, 8, 0, new int[0][]), "upsert empty scene 8");
+            byte[] req = new byte[8 + 4 * 80];
+            HostCallCodec.putLe32(req, 0, 1);
+            HostCallCodec.putLe32(req, 4, 4);
+            encodePose(req, 8, 8, 0, 0, 64, 0, 0, 0, 0, 1, 1f, 0xFFFFFFFF, 1, 0L);          // valid empty -> ready
+            encodePose(req, 88, 7, 0, 0, 64, 0, 0, 0, 0, 1, 1f, 0xFFFFFFFF, 2, 0L);         // valid non-empty -> queued
+            encodePose(req, 168, 7, 0, 0, 64, 0, 0, 0, 0, 2f, 1f, 0xFFFFFFFF, 3, 0L);       // bad quat -> skipped
+            encodePose(req, 248, 999, 0, 0, 64, 0, 0, 0, 0, 1, 1f, 0xFFFFFFFF, 4, 0L);      // unknown scene -> skipped
+            byte[] out4 = new byte[4];
+            int rc = Mc264BlockScene.handleSyncCallUncheckedThread(
+                ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED, req, req.length, out4, 4);
+            check(rc == 4 && HostCallCodec.getLe32(out4, 0) == 1, "1 ready (empty scene)");
+            check(Mc264PosedBlockScene.queuedPoseCount() == 2 && Mc264PosedBlockScene.hasActivePoses, "2 valid poses queued");
+
+            // Resource-pack override returns 0 and queues nothing.
+            Mc264PosedBlockScene.endFrame();
+            check(Mc264PosedBlockScene.queuedPoseCount() == 0 && !Mc264PosedBlockScene.hasActivePoses, "endFrame clears poses");
+            Mc264PosedBlockScene.setTerrainVshOverriddenForTest(true);
+            rc = Mc264BlockScene.handleSyncCallUncheckedThread(
+                ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED, req, req.length, out4, 4);
+            check(rc == 4 && HostCallCodec.getLe32(out4, 0) == 0 && Mc264PosedBlockScene.queuedPoseCount() == 0,
+                "overridden terrain.vsh returns 0");
+            Mc264PosedBlockScene.setTerrainVshOverriddenForTest(false);
+
+            // 4096/frame cap across slots + clearSlot cleanup.
+            check(upsertBlocks(2, 8, 0, new int[0][]), "slot 2 empty scene 8");
+            byte[] big = new byte[8 + 4096 * 80];
+            HostCallCodec.putLe32(big, 0, 1);
+            HostCallCodec.putLe32(big, 4, 4096);
+            for (int i = 0; i < 4096; i++) {
+                encodePose(big, 8 + i * 80, 8, 0, i, 64, 0, 0, 0, 0, 1, 1f, 0xFFFFFFFF, i, 0L);
+            }
+            rc = Mc264BlockScene.handleSyncCallUncheckedThread(
+                ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED, big, big.length, out4, 4);
+            check(rc == 4 && HostCallCodec.getLe32(out4, 0) == 4096, "4096 poses accepted");
+            byte[] one2 = new byte[8 + 80];
+            HostCallCodec.putLe32(one2, 0, 2);
+            HostCallCodec.putLe32(one2, 4, 1);
+            encodePose(one2, 8, 8, 0, 0, 64, 0, 0, 0, 0, 1, 1f, 0xFFFFFFFF, 1, 0L);
+            rc = Mc264BlockScene.handleSyncCallUncheckedThread(
+                ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED, one2, one2.length, out4, 4);
+            check(rc == 4 && HostCallCodec.getLe32(out4, 0) == 0, "4097th pose across slots rejected");
+            Mc264BlockScene.clearSlot(1);
+            check(Mc264PosedBlockScene.queuedPoseCount() == 0, "clearSlot drops queued poses");
+
+            // 1024 scenes per slot cap.
+            Mc264BlockScene.reset();
+            for (int id = 1; id <= 1024; id++) {
+                if (!upsertBlocks(5, id, 0, new int[0][])) {
+                    throw new AssertionError("FAIL: scene " + id + " should fit in 1024/slot");
+                }
+            }
+            check(!upsertBlocks(5, 1025, 0, new int[0][]), "1025th scene in same slot rejected");
+            check(upsertBlocks(6, 1, 0, new int[0][]), "other slot still accepted under global 4096 cap");
+
+            // Double-precision camera-relative 3x4 pose matrix at x = 30,000,000.
+            float[] m = new float[12];
+            double s2 = Math.sqrt(0.5);
+            Mc264PosedBlockScene.computePoseMatrix(
+                30_000_000.25, 64.0, -20_000_000.5,
+                30_000_000.0, 64.0, -20_000_000.0,
+                0.0, 0.0, 0.0,
+                0.0, s2, 0.0, s2, // +90 deg around +Y: (1,0,0) -> (0,0,-1)
+                2.0,
+                16, 0, 0, m
+            );
+            checkNear(0.25f, m[3], 1e-4f, "large-coord tx jitter-free");
+            checkNear(0.0f, m[7], 1e-4f, "large-coord ty");
+            checkNear(-32.5f, m[11], 1e-4f, "large-coord tz with rotated+scaled section origin");
+
+            // Anchor yaw: MC yaw=90 (west, -X) turns (0,0,1) -> (-1,0,0).
+            double[] p3 = { 0.0, 2.0, 1.0 };
+            double[] q4 = { 0.0, 0.0, 0.0, 1.0 };
+            Mc264PosedBlockScene.applyAnchorYaw(p3, q4, 90.0f);
+            checkNear(-1.0f, (float) p3[0], 1e-5f, "anchor yaw 90 x");
+            checkNear(2.0f, (float) p3[1], 1e-5f, "anchor yaw 90 y");
+            checkNear(0.0f, (float) p3[2], 1e-5f, "anchor yaw 90 z");
+
+            // Light packing and back-to-front quad sorting.
+            int lb = Mc264PosedBlockScene.packLightBox(0, 2, 16, 16, 15, 16);
+            check((lb & 31) == 0 && ((lb >>> 5) & 31) == 2 && ((lb >>> 10) & 31) == 16
+                && ((lb >>> 15) & 31) == 16 && ((lb >>> 20) & 31) == 15 && ((lb >>> 25) & 31) == 16, "packLightBox");
+            int lc = Mc264PosedBlockScene.packLightCorner(15.0f, 7.5f);
+            check((lc & 0xFF) == 240 && ((lc >>> 8) & 0xFF) == 120, "packLightCorner");
+            checkNear(7.5f, Mc264PosedBlockScene.easeLight(0f, 15f, 0.5f), 1e-5f, "easeLight");
+            int[] ord = Mc264PosedBlockScene.sortQuadsBackToFront(
+                new float[] { 0, 0, 1,  0, 0, 10,  0, 0, 5 }, 3, 0, 0, 0);
+            check(ord[0] == 1 && ord[1] == 2 && ord[2] == 0, "quads sorted back-to-front");
+
+            // TexelAllocator coalescing & growth.
+            Mc264PosedBlockScene.TexelAllocator alloc = new Mc264PosedBlockScene.TexelAllocator(100);
+            int a = alloc.alloc(30);
+            int b = alloc.alloc(40);
+            int c = alloc.alloc(30);
+            check(a == 0 && b == 30 && c == 70 && alloc.alloc(1) == -1, "alloc full");
+            alloc.free(a, 30);
+            alloc.free(c, 30);
+            alloc.free(b, 40);
+            check(alloc.used() == 0 && alloc.alloc(100) == 0, "free coalesces all 3 blocks");
+            alloc.growTo(200);
+            check(alloc.alloc(100) == 100 && alloc.used() == 200, "growTo extends free tail");
+
+            // Real 26.4.1 core/terrain.vsh rewrite (vanilla and TerrainShaderAccel-rewritten).
+            try (java.io.InputStream is = Mc264BlockSceneTest.class.getResourceAsStream(
+                "/assets/minecraft/shaders/core/terrain.vsh")) {
+                check(is != null, "real core/terrain.vsh on classpath");
+                if (is != null) {
+                    String vanilla = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+                    check(Mc264PosedBlockScene.hasPosedVertexAnchors(vanilla), "vanilla terrain.vsh has posed anchors");
+                    String posed = Mc264PosedBlockScene.rewritePosedTerrainVertex(vanilla);
+                    check(posed.contains("MarrowPoseRow0") && posed.contains("MarrowPoseLight")
+                        && posed.contains("marrow_posed_to_camera(vertexData.position)")
+                        && posed.contains("marrow_posed_basis()")
+                        && posed.contains("vertexColor *= marrow_posed_tint();"), "posed rewrite inserts helpers");
+                    int decPos = posed.indexOf("decodeVertex(TerrainVertexBuffer");
+                    int lightPos = posed.indexOf("marrowPosedBlendLight(vertexData.position");
+                    int xformPos = posed.indexOf("vec3 pos = marrow_posed_to_camera");
+                    int tintPos = posed.indexOf("vertexColor *= marrow_posed_tint();");
+                    int texPos = posed.indexOf("texCoord0 = vertexData.UV0;");
+                    check(decPos < lightPos && lightPos < xformPos && xformPos < tintPos && tintPos < texPos,
+                        "posed rewrite order: decode -> light -> transform -> tint -> texCoord0");
+                    check(Mc264PosedBlockScene.rewritePosedTerrainVertex(posed).equals(posed), "posed rewrite idempotent");
+
+                    String accel = TerrainShaderAccel.rewriteTerrainVertex(vanilla, true, true);
+                    check(Mc264PosedBlockScene.hasPosedVertexAnchors(accel), "accel terrain.vsh keeps posed anchors");
+                    String accelPosed = Mc264PosedBlockScene.rewritePosedTerrainVertex(accel);
+                    check(accelPosed.contains("marrow_posed_to_camera(vertexData.position)")
+                        && accelPosed.contains(TerrainShaderAccel.COMPACT_QUAD_MARKER), "accel+posed rewrite ok");
+                }
+            } catch (java.io.IOException ex) {
+                throw new AssertionError("FAIL reading core/terrain.vsh", ex);
+            }
+        } finally {
+            Mc264PosedBlockScene.setTerrainVshOverriddenForTest(false);
+        }
     }
 
     private static void testWorldBlockAndUiQueueValidation() {

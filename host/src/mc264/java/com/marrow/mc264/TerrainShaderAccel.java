@@ -376,10 +376,12 @@ public final class TerrainShaderAccel {
         compactQuadActive = compact;
         terrainMvpActive = mvp;
         TerrainShaderHooks.onShaderConfigsApplied(configs);
+        Mc264PosedBlockScene.onShaderConfigsApplied();
     }
 
     /**
      * Hook called at the start of {@code GlslCompiler.compileToSpv} to inject
+     * {@code MARROW_POSED} vertex transforms on posed terrain pipeline variants, and
      * {@code layout(early_fragment_tests) in;} on opaque {@code SOLID} terrain fragment shaders
      * when targeting Vulkan or Metal (skipping OpenGL 3.3 SPIRV-Cross targets).
      */
@@ -389,6 +391,10 @@ public final class TerrainShaderAccel {
         ShaderDefines defines,
         DeviceInfo deviceInfo
     ) {
+        if (type == ShaderType.VERTEX && source != null && defines != null
+            && defines.flags().contains(Mc264PosedBlockScene.POSED_DEFINE)) {
+            return Mc264PosedBlockScene.rewritePosedTerrainVertex(source);
+        }
         if (type != ShaderType.FRAGMENT || source == null || !source.contains(TERRAIN_FSH_MARKER)) {
             return source;
         }
