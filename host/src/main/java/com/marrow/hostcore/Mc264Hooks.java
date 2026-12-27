@@ -2187,7 +2187,18 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;",
                 BLOCK_LIFECYCLE, "onAfterStartSleepInBed",
                 "(Lcom/mojang/datafixers/util/Either;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;",
-                Arg.THIS, Arg.aload(3), Arg.aload(4))
+                Arg.THIS, Arg.aload(3), Arg.aload(4)),
+            // Redirect Monster.isPreventingPlayerRest inside ServerPlayer.startSleepInBed's predicate
+            // lambda for opt-in, chained .MonsterPreventsRest (#1447).
+            Hook.redirectInvoke(
+                "lambda$startSleepInBed$0",
+                "(Lnet/minecraft/world/entity/monster/Monster;)Z",
+                InvokeMatch.first(
+                    "net/minecraft/world/entity/monster/Monster",
+                    "isPreventingPlayerRest",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/player/Player;)Z"),
+                BLOCK_LIFECYCLE, "onMonsterPreventsRest",
+                "(Lnet/minecraft/world/entity/monster/Monster;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/player/Player;)Z")
         )),
         Map.entry(CLS_SERVER_PLAYER_GAME_MODE, List.of(
             // Fire EV_BLOCK_BREAK before playerWillDestroy/removeBlock so OUT_CANCEL_EVENT vetoes

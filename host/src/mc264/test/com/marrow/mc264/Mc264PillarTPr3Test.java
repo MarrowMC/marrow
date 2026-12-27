@@ -72,6 +72,7 @@ public final class Mc264PillarTPr3Test {
         testConstantsAndHooks();
         testPlayerSleepContract();
         testFarmlandTrampleContract();
+        testMonsterPreventsRestContract();
         testBlockBreakCommittedContract();
         testItemLostContract();
         testScreenMetaCreateWorldAndModConfig();
@@ -629,6 +630,42 @@ public final class Mc264PillarTPr3Test {
         checkEq(2, audited, "i1379: audited both .FarmlandTrample methods");
     }
 
+    private static void testMonsterPreventsRestContract() throws IOException {
+        checkEq(30, HostCoreRuntime.EXT_HOOK_ID_MONSTER_PREVENTS_REST, "i1447: EXT_HOOK_ID_MONSTER_PREVENTS_REST");
+        checkEq(0x3152_4D4D, HostCoreRuntime.MONSTER_REST_MAGIC, "i1447: MMR1 magic");
+        checkEq(1, HostCoreRuntime.MONSTER_REST_VERSION, "i1447: MMR1 version");
+        checkEq(24, HostCoreRuntime.MONSTER_REST_BYTES, "i1447: MMR1 bytes");
+        for (boolean dedi : new boolean[] { false, true }) {
+            boolean found = Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_PLAYER, dedi).stream().anyMatch(h ->
+                "lambda$startSleepInBed$0".equals(h.methodName())
+                    && h.point() == com.marrow.hostcore.ClassFileHooker.Point.REDIRECT_INVOKE
+                    && Mc264Hooks.BLOCK_LIFECYCLE.equals(h.targetOwner())
+                    && "onMonsterPreventsRest".equals(h.targetName()));
+            check(found, "i1447: ServerPlayer.lambda$startSleepInBed$0 REDIRECT_INVOKE (dedi=" + dedi + ")");
+        }
+        byte[] clsBytes;
+        try (var in = Mc264PillarTPr3Test.class.getClassLoader()
+                .getResourceAsStream("com/marrow/mc264/Mc264BlockLifecycle.class")) {
+            check(in != null, "i1447: Mc264BlockLifecycle.class readable");
+            clsBytes = in.readAllBytes();
+        }
+        var cm = java.lang.classfile.ClassFile.of().parse(clsBytes);
+        int audited = 0;
+        for (var mm : cm.methods()) {
+            String mn = mm.methodName().stringValue();
+            if (!"onMonsterPreventsRest".equals(mn) && !"handleMonsterPreventsRest".equals(mn)) continue;
+            audited++;
+            for (var ce : mm.code().orElseThrow()) {
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                    String owner = ii.owner().asInternalName();
+                    check(!owner.startsWith("java/lang/reflect/") && !owner.startsWith("net/minecraft/client/"),
+                        "i1447: clean invoke in " + mn + ": " + owner);
+                }
+            }
+        }
+        checkEq(2, audited, "i1447: audited both .MonsterPreventsRest methods");
+    }
+
     /** Lazy full-runtime checks so the 18-JAR compile-only CP never initializes Minecraft classes. */
     private static final class PlayerSleepBootstrapChecks {
         private record CapturedSleep(int playerId, int dim, int x, int y, int z, int result) {}
@@ -1156,6 +1193,45 @@ public final class Mc264PillarTPr3Test {
                         } finally {
                             ad.uninstall();
                         }
+
+                        // Issue #1447: handleMonsterPreventsRest gating and true->false / false->true flips.
+                        var zombie = (net.minecraft.world.entity.monster.zombie.Zombie)
+                            alloc.invoke(unsafe, net.minecraft.world.entity.monster.zombie.Zombie.class);
+                        setField(zombie, net.minecraft.world.entity.Entity.class, "id", 91);
+                        setField(zombie, net.minecraft.world.entity.Entity.class, "level", sl);
+                        setField(zombie, net.minecraft.world.entity.Entity.class, "removalReason", null);
+                        final long mrWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_MONSTER_PREVENTS_REST;
+                        final long mrBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_MONSTER_PREVENTS_REST);
+                        int[] mrCalls = { 0 };
+                        boolean[] mrReply = { false };
+                        be.onDispatch = hb -> {
+                            if (hb == mrWord) {
+                                mrCalls[0]++;
+                                var f = rt.hostFrame();
+                                long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                                checkEq(Mc264Adapter.liveEntityId(91), f.getLong(base + 16L), "i1447/bs: monster id");
+                                checkEq(53, f.getInt(base + 8L), "i1447/bs: player id");
+                                checkEq(1, f.getByte(base + 6L) & 0xFF, "i1447/bs: vanilla zombie prevents=true");
+                                f.putByte(base + 6L, (byte) (mrReply[0] ? 1 : 0));
+                            }
+                            return 0;
+                        };
+                        setExtMask(rt, 0L, 0L);
+                        check(Mc264BlockLifecycle.handleMonsterPreventsRest(ad, zombie, sl, sp), "i1447/bs: unsub -> true");
+                        setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, mrBit);
+                        check(!Mc264BlockLifecycle.handleMonsterPreventsRest(ad, null, sl, sp), "i1447/bs: null monster -> false");
+                        check(Mc264BlockLifecycle.handleMonsterPreventsRest(null, zombie, sl, sp), "i1447/bs: null ad -> true");
+                        check(Mc264BlockLifecycle.handleMonsterPreventsRest(ad, zombie, sl, synth), "i1447/bs: synth -> true");
+                        setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", new Thread("mr-other"));
+                        check(Mc264BlockLifecycle.handleMonsterPreventsRest(ad, zombie, sl, sp), "i1447/bs: off-thread -> true");
+                        setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+                        checkEq(0, mrCalls[0], "i1447/bs: 0 calls on skipped gates");
+
+                        mrReply[0] = false;
+                        check(!Mc264BlockLifecycle.handleMonsterPreventsRest(ad, zombie, sl, sp), "i1447/bs: allow sleep");
+                        mrReply[0] = true;
+                        check(Mc264BlockLifecycle.handleMonsterPreventsRest(ad, zombie, sl, sp), "i1447/bs: keep awake");
+                        checkEq(2, mrCalls[0], "i1447/bs: 2 calls");
                     } finally {
                         rt.shutdown();
                     }

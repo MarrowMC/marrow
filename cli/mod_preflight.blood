@@ -1609,6 +1609,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_cs_ok, ".Hud", ".ClientSound", "namespace demo\npub fn on_client_sound(_ev: marrow.ClientSoundPlayEvent) needs { marrow.Core, marrow.Ui } {}\n")
         assert check_mod_dir_manifest_hooks(d_cs_ok) is .Ok
 
+        // 9f9. .MonsterPreventsRest (server) requires .WorldWrite, 1-arg -> bool signature, and server-scoped services.
+        let d_mr_nc: str = pjoin(base, "mr-nocap")
+        mpf_write_case(d_mr_nc, ".WorldRead", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool { ev.prevents }\n")
+        assert check_mod_dir_manifest_hooks(d_mr_nc) is .Err
+        let d_mr_ar: str = pjoin(base, "mr-arity")
+        mpf_write_case(d_mr_ar, ".WorldWrite", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest() -> bool { false }\n")
+        assert check_mod_dir_manifest_hooks(d_mr_ar) is .Err
+        let d_mr_ui: str = pjoin(base, "mr-ui")
+        mpf_write_case(d_mr_ui, ".WorldWrite, .Hud", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool needs { marrow.Ui } { ev.prevents }\n")
+        assert check_mod_dir_manifest_hooks(d_mr_ui) is .Err
+        let d_mr_ok: str = pjoin(base, "mr-ok")
+        mpf_write_case(d_mr_ok, ".WorldRead, .WorldWrite", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } { ev.prevents }\n")
+        assert check_mod_dir_manifest_hooks(d_mr_ok) is .Ok
+
         // 9f8. .TradePrices (server) requires .WorldWrite, 1-arg signature, and server-scoped services.
         let d_tp_nc: str = pjoin(base, "tp-nocap")
         mpf_write_case(d_tp_nc, ".WorldRead", ".TradePrices", "namespace demo\npub fn on_trade_prices(_ev: marrow.TradePricesEvent) {}\n")

@@ -132,6 +132,7 @@ public final class HostCoreRuntimeTest {
             testIssue1348PlayerSleepDispatch(tmp);
             testIssue1322InventoryAddDispatch(tmp);
             testIssue1379FarmlandTrampleDispatch(tmp);
+            testIssue1447MonsterPreventsRestDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
@@ -19845,6 +19846,80 @@ public final class HostCoreRuntimeTest {
             checkEq(0, rt.playerDestroyScopeDepth(), "i1420: scope depth 0 after exit");
         } finally {
             rt.shutdown();
+        }
+    }
+
+    private static void testIssue1447MonsterPreventsRestDispatch(Path tmp) throws Exception {
+        checkEq(30, HostCoreRuntime.EXT_HOOK_ID_MONSTER_PREVENTS_REST, "i1447: ext hook id 30");
+        checkEq(0x3152_4D4D, HostCoreRuntime.MONSTER_REST_MAGIC, "i1447: MMR1 magic");
+        checkEq(1, HostCoreRuntime.MONSTER_REST_VERSION, "i1447: MMR1 version");
+        checkEq(24, HostCoreRuntime.MONSTER_REST_BYTES, "i1447: MMR1 bytes");
+        final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_MONSTER_PREVENTS_REST;
+        final long mrBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_MONSTER_PREVENTS_REST);
+        final long sleepBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP);
+        checkEq(1L << 29, mrBit, "i1447: bit 29");
+
+        for (boolean dedi : new boolean[] { false, true }) {
+            MockBackend be = new MockBackend();
+            HostCoreRuntime rt = new HostCoreRuntime(
+                be, Files.createDirectories(tmp.resolve(dedi ? "i1447-ded" : "i1447-int")),
+                HostAbi.MC_26_4_1, true, false, dedi
+            );
+            try {
+                check(rt.init(0L), "i1447: init dedi=" + dedi);
+                OffHeapRegion frame = rt.hostFrame();
+                long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                long mid = (1L << 32) | 77L;
+                long pidActor = (1L << 32) | 12L;
+                int before = be.dispatchedHooks.size();
+
+                check(rt.dispatchMonsterPreventsRest(mid, 12, pidActor, true), "i1447: unsub keeps true");
+                check(!rt.dispatchMonsterPreventsRest(mid, 12, pidActor, false), "i1447: unsub keeps false");
+                be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+                frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                rt.extHooksMaskRegion().storeLongRelease(0L, sleepBit);
+                rt.syncHooksMask();
+                check(rt.dispatchMonsterPreventsRest(mid, 12, pidActor, true), "i1447: unrelated keeps true");
+                checkEq(before, be.dispatchedHooks.size(), "i1447: skipped");
+
+                rt.extHooksMaskRegion().storeLongRelease(0L, mrBit);
+                rt.syncHooksMask();
+                for (int i = 0; i < 5; i++) {
+                    frame.putLong(base + i * 8L, 0x5500_0000_0000_0000L | i);
+                }
+                AtomicInteger seen = new AtomicInteger();
+                AtomicInteger writeByte = new AtomicInteger(0);
+                be.onDispatchHook = (fa, hb) -> {
+                    if (hb == word) {
+                        seen.incrementAndGet();
+                        checkEq(HostCoreRuntime.MONSTER_REST_MAGIC, frame.getInt(base), "i1447: magic");
+                        checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1447: ver");
+                        checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1447: rsv0");
+                        checkEq(12, frame.getInt(base + 8L), "i1447: playerId");
+                        checkEq(0, frame.getInt(base + 12L), "i1447: rsv1");
+                        checkEq(mid, frame.getLong(base + 16L), "i1447: monster");
+                        checkEq(0x5500_0000_0000_0003L, frame.getLong(base + 24L), "i1447: past 24 B untouched");
+                        // Re-entry returns caller's prevents unchanged without touching mailbox.
+                        check(rt.dispatchMonsterPreventsRest(99L, 99, 99L, true), "i1447: re-entry true");
+                        checkEq(12, frame.getInt(base + 8L), "i1447: re-entry kept playerId");
+                        frame.putByte(base + HostCoreRuntime.MONSTER_REST_PREVENTS_OFF, (byte) writeByte.get());
+                        return 0L;
+                    }
+                    return 0L;
+                };
+                writeByte.set(0);
+                check(!rt.dispatchMonsterPreventsRest(mid, 12, pidActor, true), "i1447: true -> false");
+                writeByte.set(1);
+                check(rt.dispatchMonsterPreventsRest(mid, 12, pidActor, false), "i1447: false -> true");
+                writeByte.set(9); // invalid byte keeps original prevents
+                check(rt.dispatchMonsterPreventsRest(mid, 12, pidActor, true), "i1447: invalid byte keeps true");
+                checkEq(3, seen.get(), "i1447: 3 dispatches");
+                for (int i = 0; i < 5; i++) {
+                    checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1447: mailbox restored " + i);
+                }
+            } finally {
+                rt.shutdown();
+            }
         }
     }
 

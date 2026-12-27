@@ -797,6 +797,16 @@ public final class HostCoreRuntime {
         CLIENT_SOUND_FLAG_FROM_SERVER | CLIENT_SOUND_FLAG_RELATIVE;
     /** 1-based extended hook ID for server-side {@code .TradePrices} ({@code on_trade_prices}). */
     public static final int EXT_HOOK_ID_TRADE_PRICES = 27;
+    /** 1-based extended hook ID for server-side {@code .MonsterPreventsRest} ({@code on_monster_prevents_rest}). */
+    public static final int EXT_HOOK_ID_MONSTER_PREVENTS_REST = 30;
+    /** Little-endian {@code "MMR1"} magic for {@code .MonsterPreventsRest} mailbox payloads (24 B). */
+    public static final int MONSTER_REST_MAGIC = 0x3152_4D4D;
+    /** Wire format version for {@code MMR1} mailbox payloads. */
+    public static final int MONSTER_REST_VERSION = 1;
+    /** Fixed byte size of one {@code MMR1} mailbox payload ({@code 24} bytes). */
+    public static final int MONSTER_REST_BYTES = 24;
+    /** Byte offset of the chained {@code prevents: u8} field inside an {@code MMR1} payload. */
+    public static final long MONSTER_REST_PREVENTS_OFF = 6L;
     /** Little-endian {@code "MVP1"} magic for {@code .TradePrices} mailbox payloads (32 B). */
     public static final int TRADE_PRICES_MAGIC = 0x3150_564D;
     /** Wire format version for {@code MVP1} mailbox payloads. */
@@ -8230,7 +8240,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_FARMLAND_TRAMPLE
             || id == EXT_HOOK_ID_TRADE_PRICES
             || id == EXT_HOOK_ID_BLOCK_BREAK_COMMITTED
-            || id == EXT_HOOK_ID_ITEM_LOST;
+            || id == EXT_HOOK_ID_ITEM_LOST
+            || id == EXT_HOOK_ID_MONSTER_PREVENTS_REST;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -10819,6 +10830,63 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 40L, s5);
             }
         }
+    }
+
+    /**
+     * Dispatches the chained server-side {@code .MonsterPreventsRest} extended hook
+     * ({@link #EXT_HOOK_ID_MONSTER_PREVENTS_REST}, {@code MMR1}, 24 B) for one
+     * {@code Monster.isPreventingPlayerRest} check inside {@code ServerPlayer.startSleepInBed}.
+     * Saves and restores the 24-byte mailbox slice in {@code finally} with zero allocation, skips
+     * re-entrant native dispatches, and returns the final chained {@code prevents} boolean.
+     */
+    public boolean dispatchMonsterPreventsRest(
+        long monsterBits, int playerId, long playerActorId, boolean prevents
+    ) {
+        if (shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_MONSTER_PREVENTS_REST)) {
+            return prevents;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_MONSTER_PREVENTS_REST", EXT_HOOK_ACTIVE_BIT)) {
+            return prevents;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        boolean result = prevents;
+        boolean dispatched;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_MONSTER_PREVENTS_REST)) {
+                return prevents;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            try {
+                frame.putInt(base, MONSTER_REST_MAGIC);
+                frame.putShort(base + 4L, (short) MONSTER_REST_VERSION);
+                frame.putByte(base + MONSTER_REST_PREVENTS_OFF, (byte) (prevents ? 1 : 0));
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putInt(base + 8L, playerId);
+                frame.putInt(base + 12L, 0);
+                frame.putLong(base + 16L, monsterBits);
+                int out = dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_MONSTER_PREVENTS_REST);
+                if (out >= 0) {
+                    int b = frame.getByte(base + MONSTER_REST_PREVENTS_OFF) & 0xFF;
+                    if (b == 0) {
+                        result = false;
+                    } else if (b == 1) {
+                        result = true;
+                    }
+                }
+                dispatched = true;
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+            }
+        }
+        if (dispatched) {
+            drainServerCommandsForActor(playerActorId);
+        }
+        return result;
     }
 
     /**

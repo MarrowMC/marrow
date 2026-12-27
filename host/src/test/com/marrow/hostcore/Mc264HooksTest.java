@@ -3903,8 +3903,21 @@ public final class Mc264HooksTest {
             cb.withMethodBody("startSleepInBed",
                 MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;"),
                 pub, c -> { c.aconst_null(); c.areturn(); });
+            cb.withMethodBody("lambda$startSleepInBed$0",
+                MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/monster/Monster;)Z"),
+                ClassFile.ACC_PRIVATE | ClassFile.ACC_SYNTHETIC, c -> {
+                    c.aload(1);
+                    c.aconst_null();
+                    c.aconst_null();
+                    c.invokevirtual(
+                        ClassDesc.ofInternalName("net/minecraft/world/entity/monster/Monster"),
+                        "isPreventingPlayerRest",
+                        MethodTypeDesc.ofDescriptor("(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/player/Player;)Z"));
+                    c.ireturn();
+                });
         }));
         for (String stubInternal : new String[] {
+            "net/minecraft/world/entity/monster/Monster",
             "net/minecraft/world/level/block/AbstractBedBlock",
             "net/minecraft/world/level/block/state/BlockState",
             "net/minecraft/world/attribute/BedRule",
@@ -12350,6 +12363,12 @@ public final class Mc264HooksTest {
                         }
                         check(afterSleepCalls == 6,
                             "patched 26.4.1 ServerPlayer.startSleepInBed wraps all 6 vanilla returns with onAfterStartSleepInBed (got " + afterSleepCalls + ")");
+                        Set<String> mrInv = methodInvokes(patched, "lambda$startSleepInBed$0",
+                            "(Lnet/minecraft/world/entity/monster/Monster;)Z");
+                        check(mrInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onMonsterPreventsRest"),
+                            "patched 26.4.1 ServerPlayer.lambda$startSleepInBed$0 calls onMonsterPreventsRest");
+                        check(!mrInv.contains("net/minecraft/world/entity/monster/Monster.isPreventingPlayerRest"),
+                            "patched 26.4.1 ServerPlayer.lambda$startSleepInBed$0 redirects isPreventingPlayerRest");
                     } else if (Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)) {
                         String fallDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;D)V";
                         String tickDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V";

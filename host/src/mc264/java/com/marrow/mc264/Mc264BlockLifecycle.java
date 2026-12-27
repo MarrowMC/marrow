@@ -34,6 +34,7 @@ import net.minecraft.util.Unit;
 import net.minecraft.world.attribute.BedRule;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Explosion;
@@ -819,6 +820,43 @@ public final class Mc264BlockLifecycle {
         Mc264Adapter.refreshActingPlayer(player);
         rt.dispatchPlayerSleep(playerId, playerActorId, dim, pos.getX(), pos.getY(), pos.getZ(), result);
         return outcome;
+    }
+
+    /**
+     * {@code redirectInvoke} on {@code Monster.isPreventingPlayerRest} inside
+     * {@code ServerPlayer.lambda$startSleepInBed$0}. Evaluates vanilla (preserving subclass overrides
+     * such as {@code ZombifiedPiglin}), then chains {@code .MonsterPreventsRest} when subscribed.
+     */
+    public static boolean onMonsterPreventsRest(Monster monster, ServerLevel level, Player player) {
+        return handleMonsterPreventsRest(Mc264Adapter.activeAdapter(), monster, level, player);
+    }
+
+    static boolean handleMonsterPreventsRest(Mc264Adapter ad, Monster monster, ServerLevel level, Player player) {
+        if (monster == null) {
+            return false;
+        }
+        boolean vanilla = monster.isPreventingPlayerRest(level, player);
+        if (ad == null || level == null || !(player instanceof ServerPlayer sp)) {
+            return vanilla;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_MONSTER_PREVENTS_REST)
+            || rt.isInHostCall() || rt.isInNativeDispatch()) {
+            return vanilla;
+        }
+        if (monster.isRemoved() || sp.isRemoved() || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return vanilla;
+        }
+        MinecraftServer srv = level.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            return vanilla;
+        }
+        int playerId = sp.getId();
+        return rt.dispatchMonsterPreventsRest(
+            Mc264Adapter.liveEntityId(monster.getId()),
+            playerId,
+            Mc264Adapter.liveEntityId(playerId),
+            vanilla);
     }
 
     /**

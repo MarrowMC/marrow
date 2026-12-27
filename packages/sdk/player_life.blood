@@ -1027,3 +1027,85 @@ pub fn sim_raise_item_lost(
         st.event_cancelled = false
     })
 }
+
+/// Fixed little-endian byte size of one `MMR1` `.MonsterPreventsRest` mailbox payload (`24` bytes).
+pub const MONSTER_REST_BYTES: u64 = wire.MONSTER_REST_BYTES
+
+/// Typed server-side event passed to `pub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool`.
+///
+/// Fired on the server thread for each `Monster` in the bed's search box when
+/// `ServerPlayer.startSleepInBed` calls `Monster.isPreventingPlayerRest` (including subclass
+/// overrides such as `ZombifiedPiglin`). All other sleep checks (time of day, distance, obstructed
+/// bed, dimension `BedRule`, and `BEV_START_SLEEP`) stay unchanged. Return `true` if `monster` keeps
+/// the player awake or `false` to ignore it. Multiple subscribed mods chain in topological slot
+/// order so each mod receives the previous mod's returned `bool` in `ev.prevents`; if a mod traps,
+/// `prevents` stays unchanged.
+@derive(Copy, Eq)
+pub struct MonsterRestEvent {
+    /// Nearby `Monster` entity being tested.
+    pub monster: ai.EntityId
+    /// Numeric entity ID of the `ServerPlayer` trying to sleep.
+    pub player_id: u32
+    /// Whether this monster currently prevents rest (starts as vanilla's `isPreventingPlayerRest` result).
+    pub prevents: bool
+}
+
+/// Encodes `ev` as a 24-byte little-endian `MMR1` `.MonsterPreventsRest` mailbox payload.
+/// Returns `false` without writing when `out.len() < MONSTER_REST_BYTES`.
+@budget(max_heap_allocs: 0)
+pub fn encode_monster_rest_event(mut out: [u8], ev: MonsterRestEvent) -> bool {
+    if out.len() < MONSTER_REST_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.MONSTER_REST_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.MONSTER_REST_VERSION)
+    out[6u64] = if ev.prevents { 1u8 } else { 0u8 }
+    out[7u64] = 0u8
+    wire.put_u32_le(mut out, 8u64, ev.player_id)
+    wire.put_u32_le(mut out, 12u64, 0u32)
+    wire.put_u64_le(mut out, 16u64, ev.monster.bits)
+    true
+}
+
+/// Decodes and validates a 24-byte little-endian `MMR1` `.MonsterPreventsRest` mailbox payload.
+/// Returns `.None` on truncated input, wrong magic or version, `prevents > 1`, or non-zero reserved bytes.
+@budget(max_heap_allocs: 0)
+pub fn decode_monster_rest_event(src: [u8]) -> Option<MonsterRestEvent> {
+    if src.len() < MONSTER_REST_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.MONSTER_REST_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.MONSTER_REST_VERSION
+        || src[6u64] > 1u8
+        || src[7u64] != 0u8
+        || wire.get_u32_le(src, 12u64) != 0u32
+    {
+        return .None
+    }
+    .Some(MonsterRestEvent {
+        monster: ai.EntityId { bits: wire.get_u64_le(src, 16u64) }
+        player_id: wire.get_u32_le(src, 8u64)
+        prevents: src[6u64] == 1u8
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_monster_prevents_rest` runs.
+@budget(max_heap_allocs: 0)
+pub fn monster_rest_event_context(ev: MonsterRestEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_MONSTER_PREVENTS_REST
+    ctx.player_id = ev.player_id
+    ctx
+}
+
+/// Installs a simulated `.MonsterPreventsRest` `EventContext` on `SimHost` and clears `event_cancelled`.
+pub fn sim_raise_monster_prevents_rest(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: MonsterRestEvent,
+) {
+    let next_ev: EventContext = monster_rest_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}

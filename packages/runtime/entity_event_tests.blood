@@ -2812,3 +2812,161 @@ test "rt_item_lost_dispatch_cancel_noop_and_gates" {
         std.hot.box_put<IlDynState>(sh, move st_chk)
     }
 }
+
+priv struct MrDynState {
+    pub s1: u32
+    pub s2: u32
+    pub s1_out: bool
+    pub s2_out: bool
+    pub s1_trap: bool
+    pub s1_seen: Vec<bool>
+    pub s2_seen: Vec<bool>
+}
+
+priv layer MrDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, a0: u64, _a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st0: MrDynState = std.hot.box_take<MrDynState>(sh)
+        let s1: u32 = st0.s1
+        let s2: u32 = st0.s2
+        let o1: bool = st0.s1_out
+        let o2: bool = st0.s2_out
+        let t1: bool = st0.s1_trap
+        std.hot.box_put<MrDynState>(sh, move st0)
+        if op == wire.BMOD_OP_ABI_VER {
+            let mask: u64 = if slot == s1 || slot == s2 { wire.EXT_HOOK_MONSTER_PREVENTS_REST } else { 0u64 }
+            if a0 == 4u64 { return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64() }
+            if a0 == 5u64 { return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64() }
+            return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+        }
+        if op != wire.BMOD_OP_EXT_HOOK { return 0i64 }
+        let raw: [u8; 24] = [0u8; 24]
+        sys.SysC.msys_mem_copy(a0, mut raw)
+        let .Some(ev) = marrow.decode_monster_rest_event(raw) else { return -3i64 }
+        if slot == s1 {
+            let st1: MrDynState = std.hot.box_take<MrDynState>(sh)
+            st1.s1_seen.push(ev.prevents)
+            std.hot.box_put<MrDynState>(sh, move st1)
+            // Even if a trapping mod scribbled byte 6 first, runtime restores mr_prev.
+            let wb: [u8; 1] = [if o1 { 1u8 } else { 0u8 }]
+            sys.SysC.msys_mem_write(a0 + wire.MONSTER_REST_PREVENTS_OFF, wb)
+            if t1 {
+                mock_write_trap(mut trap_out, "boom")
+                return -1i64
+            }
+            return 0i64
+        }
+        let st2: MrDynState = std.hot.box_take<MrDynState>(sh)
+        st2.s2_seen.push(ev.prevents)
+        std.hot.box_put<MrDynState>(sh, move st2)
+        let wb2: [u8; 1] = [if o2 { 1u8 } else { 0u8 }]
+        sys.SysC.msys_mem_write(a0 + wire.MONSTER_REST_PREVENTS_OFF, wb2)
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "rt_monster_prevents_rest_chains_and_preserves_on_trap" {
+    assert marrow.HOOK_ID_MONSTER_PREVENTS_REST == 1030u16
+    assert wire.ABI_SCHEMA_HASH == wire.compute_abi_schema_hash(wire.canonical_abi_schema())
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let m_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(m_addr)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:8") == 0i32
+
+        let s1: u32 = BUILTIN_MOD_COUNT
+        let s2: u32 = BUILTIN_MOD_COUNT + 1u32
+        let sh: u64 = std.hot.box_new<MrDynState>(MrDynState {
+            s1, s2, s1_out: false, s2_out: true, s1_trap: false,
+            s1_seen: Vec.new<bool>(), s2_seen: Vec.new<bool>(),
+        })
+        let ok_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "ok", caps_mask: manifest.CAP_WORLD_WRITE, hooks_mask: 0u64 }]
+        let rd_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "rd", caps_mask: manifest.CAP_WORLD_READ, hooks_mask: 0u64 }]
+        provide { MrDyn(sh) } {
+            assert validate_slot_run_ext_hook_caps(s1, 1u32, ok_sib, abi_vtable.SVC_ALL_MASK) is .Ok
+            assert validate_slot_run_ext_hook_caps(s1, 1u32, rd_sib, abi_vtable.SVC_ALL_MASK) is .Err
+        }
+
+        RtC.mrt_slot_caps_set(s1, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s2, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(s1, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(s2, 0u64, 0u32)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (s2 + 1u32).to_u64())
+        c0.mod_count = s2 + 1u32
+        test_mount_module(mut c0, s1, 0u64)
+        test_mount_module(mut c0, s2, 0u64)
+        provide { MrDyn(sh) } {
+            apply_slot_run_job_features(mut c0.loader, s1, 1u32, s1, ok_sib)
+            apply_slot_run_job_features(mut c0.loader, s2, 1u32, s2, ok_sib)
+        }
+        loader_refresh_hooks(mut c0.loader)
+        c0.agent.mod_enabled[s1.to_u64()] = true
+        c0.agent.mod_enabled[s2.to_u64()] = true
+        sync_mod_tables(mut c0, mut b0)
+        c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
+        c0.active_caps_mask = wire.ABI_CAP_WORLD_READ | wire.ABI_CAP_WORLD_WRITE
+        write_core_active_masks(c0, f_addr)
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        assert (sys.SysC.msys_atomic_load_u64_acq(m_addr) & wire.EXT_HOOK_MONSTER_PREVENTS_REST) != 0u64
+        let word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_MONSTER_PREVENTS_REST.to_u64()
+        let ev: marrow.MonsterRestEvent = marrow.MonsterRestEvent {
+            monster: ai.EntityId { bits: (1u64 << 32u64) | 88u64 }, player_id: 7u32, prevents: true,
+        }
+        let mmr: [u8; 24] = [0u8; 24]
+        assert marrow.encode_monster_rest_event(mut mmr, ev)
+
+        // 1. Chain true -> s1(false) -> s2(sees false, returns true).
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mmr)
+        provide { MrDyn(sh) } { let _ = rt_dispatch_inner(f_addr, word) }
+        let rb: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_copy(f_addr + wire.HF_COMBAT_LOOT_MAILBOX + wire.MONSTER_REST_PREVENTS_OFF, mut rb)
+        assert rb[0u64] == 1u8
+
+        // 2. s1 traps after writing false -> runtime restores true -> s2 sees true and returns false.
+        let stm: MrDynState = std.hot.box_take<MrDynState>(sh)
+        stm.s1_trap = true
+        stm.s2_out = false
+        std.hot.box_put<MrDynState>(sh, move stm)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mmr)
+        provide { MrDyn(sh) } { let _ = rt_dispatch_inner(f_addr, word) }
+        sys.SysC.msys_mem_copy(f_addr + wire.HF_COMBAT_LOOT_MAILBOX + wire.MONSTER_REST_PREVENTS_OFF, mut rb)
+        assert rb[0u64] == 0u8
+
+        let stc: MrDynState = std.hot.box_take<MrDynState>(sh)
+        assert stc.s1_seen.len() == 2u64 && stc.s1_seen[0u64] && stc.s1_seen[1u64]
+        assert stc.s2_seen.len() == 2u64 && !stc.s2_seen[0u64] && stc.s2_seen[1u64]
+        std.hot.box_put<MrDynState>(sh, move stc)
+    }
+}
