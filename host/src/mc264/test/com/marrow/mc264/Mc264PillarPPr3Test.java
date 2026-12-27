@@ -411,6 +411,36 @@ public final class Mc264PillarPPr3Test {
             && v2Full[0].display.secondaryBar.secondaryRow(), "v2 dual missingIsFull()");
         expectMitdReject(buildMitdMcnt(2, new int[] { 0 }, new int[] { 1 << 5 }), "unknown bar flag bit 5");
         expectMitdReject(buildMitdMcnt(1, new int[] { 0 }, new int[] { 1 << 5 }), "v1 unknown bar flag bit 5");
+
+        // #1610: BAR_COLOR_RAMP decode on v2 primary + secondary and fail-closed reserved2/full_rgb checks.
+        byte[] rampRaw = buildMitdMcnt(2, new int[] { 0, 0 }, new int[] { 0, ItemDisplay.BAR_FLAG_SECONDARY_ROW });
+        ByteBuffer rbb = ByteBuffer.wrap(rampRaw).order(ByteOrder.LITTLE_ENDIAN);
+        int rMitd = rbb.getInt(ItemDisplay.MCNT_MITD_DIR_EXT_OFF);
+        int r0 = rMitd + ItemDisplay.HEADER_BYTES;
+        int r1 = r0 + ItemDisplay.BAR_STRIDE;
+        rbb.put(r0 + 5, (byte) ItemDisplay.BAR_COLOR_RAMP);
+        rbb.putInt(r0 + 16, 0x00FF_8000);
+        rbb.putInt(r0 + 20, 0x0000_FF00);
+        rbb.put(r1 + 5, (byte) ItemDisplay.BAR_COLOR_RAMP);
+        rbb.putInt(r1 + 16, 0x00FF_0000);
+        rbb.putInt(r1 + 20, 0x0000_FFFF);
+        ItemDef88[] rampDec = ItemDef88.decodeTableFromMcnt(rampRaw);
+        checkEq(ItemDisplay.BAR_COLOR_RAMP, rampDec[0].display.bar.colorMode(), "i1610: primary ramp mode");
+        checkEq(0x0000_FF00, rampDec[0].display.bar.fullRgb(), "i1610: primary fullRgb");
+        checkEq(ItemDisplay.BAR_COLOR_RAMP, rampDec[0].display.secondaryBar.colorMode(), "i1610: secondary ramp mode");
+        checkEq(0x0000_FFFF, rampDec[0].display.secondaryBar.fullRgb(), "i1610: secondary fullRgb");
+
+        byte[] badCol = rampRaw.clone();
+        badCol[r0 + 5] = (byte) (ItemDisplay.BAR_COLOR_MAX + 1);
+        expectMitdReject(badCol, "i1610: unknown color_mode 4");
+
+        byte[] badRsv = rampRaw.clone();
+        badRsv[r0 + 5] = (byte) ItemDisplay.BAR_COLOR_FIXED_RGB;
+        expectMitdReject(badRsv, "i1610: non-zero full_rgb on FIXED_RGB");
+
+        byte[] badHi = rampRaw.clone();
+        badHi[r0 + 23] = 1;
+        expectMitdReject(badHi, "i1610: non-zero top byte in full_rgb");
     }
 
     private static void testSyncCallGuards() {

@@ -928,6 +928,8 @@ pub const CONTENT_FIELD_ITEM_TAB_FLAGS: u32 = 47u32
 pub const CONTENT_FIELD_ITEM_TAB_ID: u32 = 48u32
 /// `ContentError.InvalidRecord.field`: `ItemTabPlacement.after_item_id` is invalid.
 pub const CONTENT_FIELD_ITEM_TAB_AFTER_ID: u32 = 49u32
+/// `ContentError.InvalidRecord.field`: `ItemBarDef.full_rgb` has a non-zero high byte or is non-zero when `color_mode != BAR_COLOR_RAMP`.
+pub const CONTENT_FIELD_ITEM_BAR_FULL_RGB: u32 = 50u32
 
 /// `ContentError.InvalidRecord.field`: `EntityBaseDef` (`MENB`) is invalid.
 pub const CONTENT_FIELD_ENTITY_BASE: u32 = 60u32
@@ -980,6 +982,7 @@ pub fn content_field_name(field: u32) -> str {
     else if field == CONTENT_FIELD_ITEM_TAB_FLAGS { "item_tab.flags" }
     else if field == CONTENT_FIELD_ITEM_TAB_ID { "item_tab.tab_id" }
     else if field == CONTENT_FIELD_ITEM_TAB_AFTER_ID { "item_tab.after_item_id" }
+    else if field == CONTENT_FIELD_ITEM_BAR_FULL_RGB { "item_bar.full_rgb" }
     else if field == CONTENT_FIELD_ENTITY_BASE { "entity_base" }
     else if field == CONTENT_FIELD_KEYBIND_CATEGORY { "keybind.category" }
     else if field == CONTENT_FIELD_KEYBIND_KEY { "keybind.default_key" }

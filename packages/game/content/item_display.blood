@@ -17,12 +17,12 @@ namespace content
 // ItemBar record (48 B, LE):
 //   0..4   item_idx     u32
 //   4      vis_mode     u8   BAR_VIS_* (0..=4)
-//   5      color_mode   u8   BAR_COLOR_* (0..=2)
+//   5      color_mode   u8   BAR_COLOR_* (0..=3)
 //   6      flags        u8   BAR_FLAG_*
 //   7      reserved     u8   0 (must be 0)
 //   8..16  default_max  u64  fallback capacity when max_key is absent
-//   16..20 fixed_rgb    u32  0x00RRGGBB (upper byte must be 0)
-//   20..24 reserved2    u32  0 (must be 0)
+//   16..20 fixed_rgb    u32  0x00RRGGBB (upper byte must be 0; empty color for BAR_COLOR_RAMP)
+//   20..24 full_rgb     u32  0x00RRGGBB full color when color_mode == BAR_COLOR_RAMP (else must be 0)
 //   24..32 value_key    (off: u32, len: u32) custom_data / MCP1 key (optional if USE_DAMAGE_REMAINING)
 //   32..40 max_key      (off: u32, len: u32) optional custom_data / MCP1 capacity key
 //   40..48 color_key    (off: u32, len: u32) optional custom_data / MCP1 RGB key (for FROM_CUSTOM_DATA)
@@ -55,8 +55,12 @@ pub const BAR_COLOR_HSV_DURABILITY: u8 = 0u8
 pub const BAR_COLOR_FIXED_RGB: u8 = 1u8
 /// `ItemBarDef.color_mode`: read 24-bit RGB from `color_key` in `custom_data`, falling back to `fixed_rgb`.
 pub const BAR_COLOR_FROM_CUSTOM_DATA: u8 = 2u8
+/// `ItemBarDef.color_mode`: linearly interpolate in HSV (shortest-arc hue; an achromatic endpoint
+/// with `s == 0` keeps the other endpoint's hue) from `fixed_rgb` at `0` to `full_rgb` at capacity.
+/// Applies to both primary and secondary rows.
+pub const BAR_COLOR_RAMP: u8 = 3u8
 /// Highest valid `BAR_COLOR_*` value.
-pub const BAR_COLOR_MAX: u8 = 2u8
+pub const BAR_COLOR_MAX: u8 = 3u8
 
 /// `ItemBarDef.flags` bit 0: `Item.isFoil` returns `true` when `value > 0` (overridden by `enchantment_glint_override`).
 pub const BAR_FLAG_FOIL_WHEN_POSITIVE: u8 = 1u8 << 0u8
@@ -95,10 +99,13 @@ pub struct ItemBarDef {
     pub vis_mode: u8
     /// Color policy (`BAR_COLOR_*`).
     pub color_mode: u8
-    /// 24-bit `0x00RRGGBB` color for `BAR_COLOR_FIXED_RGB` and fallback for `BAR_COLOR_FROM_CUSTOM_DATA`.
+    /// 24-bit `0x00RRGGBB` color for `BAR_COLOR_FIXED_RGB`, fallback for `BAR_COLOR_FROM_CUSTOM_DATA`,
+    /// and empty (`f = 0`) color for `BAR_COLOR_RAMP`.
     pub fixed_rgb: u32
     /// Behavior bitmask (`BAR_FLAG_*`).
     pub flags: u8
+    /// 24-bit `0x00RRGGBB` full (`f = 1`) color for `BAR_COLOR_RAMP`; must be `0` for all other modes.
+    pub full_rgb: u32 = 0u32
 }
 
 /// Returns an empty `ItemBarDef` (clears a previously staged bar when passed to `set_item_bar_def`).
@@ -112,6 +119,7 @@ pub fn item_bar_empty() -> ItemBarDef {
         color_mode: BAR_COLOR_HSV_DURABILITY
         fixed_rgb: 0u32
         flags: 0u8
+        full_rgb: 0u32
     }
 }
 
@@ -121,6 +129,7 @@ pub fn item_bar_is_empty(bar: ItemBarDef) -> bool {
         && bar.flags == 0u8
         && bar.color_mode == BAR_COLOR_HSV_DURABILITY
         && bar.fixed_rgb == 0u32
+        && bar.full_rgb == 0u32
         && bar.default_max == 0u64
         && bar.value_key.len() == 0u64
         && bar.max_key.len() == 0u64
@@ -154,6 +163,8 @@ pub struct ItemBarEntry {
     pub color_key_off: u32
     /// String-pool byte length of `color_key`.
     pub color_key_len: u32
+    /// 24-bit `0x00RRGGBB` full (`f = 1`) color for `BAR_COLOR_RAMP` (`0` for all other modes).
+    pub full_rgb: u32 = 0u32
 }
 
 /// Owned creative-tab placement entry decoded from `MITD` v1.
@@ -205,6 +216,7 @@ priv struct ItemBarStaged {
     pub flags: u8
     pub default_max: u64
     pub fixed_rgb: u32
+    pub full_rgb: u32
     pub value_sid: u32
     pub max_sid: u32
     pub color_sid: u32
@@ -243,6 +255,7 @@ priv fn stage_item_bar_row(mut b: ContentPackBuilder, seq: u64, bar: ItemBarDef,
             flags: row_bit
             default_max: 0u64
             fixed_rgb: 0u32
+            full_rgb: 0u32
             value_sid: EMPTY_STR_ID
             max_sid: EMPTY_STR_ID
             color_sid: EMPTY_STR_ID
@@ -260,6 +273,7 @@ priv fn stage_item_bar_row(mut b: ContentPackBuilder, seq: u64, bar: ItemBarDef,
         flags: bar.flags | row_bit
         default_max: bar.default_max
         fixed_rgb: bar.fixed_rgb
+        full_rgb: bar.full_rgb
         value_sid: vsid
         max_sid: msid
         color_sid: csid
@@ -276,6 +290,7 @@ priv fn stage_item_bar(mut b: ContentPackBuilder, seq: u64, bar: ItemBarDef) {
             flags: 0u8
             default_max: 0u64
             fixed_rgb: 0u32
+            full_rgb: 0u32
             value_sid: EMPTY_STR_ID
             max_sid: EMPTY_STR_ID
             color_sid: EMPTY_STR_ID
@@ -293,6 +308,7 @@ priv fn stage_item_bar(mut b: ContentPackBuilder, seq: u64, bar: ItemBarDef) {
         flags: bar.flags
         default_max: bar.default_max
         fixed_rgb: bar.fixed_rgb
+        full_rgb: bar.full_rgb
         value_sid: vsid
         max_sid: msid
         color_sid: csid
@@ -433,6 +449,7 @@ priv fn mitd_validate_bar_scalars(
     color_mode: u8,
     flags: u8,
     fixed_rgb: u32,
+    full_rgb: u32,
     has_value_key: bool,
 ) -> bool {
     if vis_mode > BAR_VIS_MAX || color_mode > BAR_COLOR_MAX {
@@ -442,6 +459,9 @@ priv fn mitd_validate_bar_scalars(
         return false
     }
     if (fixed_rgb & 0xFF00_0000u32) != 0u32 {
+        return false
+    }
+    if (full_rgb & 0xFF00_0000u32) != 0u32 || (color_mode != BAR_COLOR_RAMP && full_rgb != 0u32) {
         return false
     }
     let use_dmg: bool = (flags & BAR_FLAG_USE_DAMAGE_REMAINING) != 0u8
@@ -515,7 +535,10 @@ priv fn append_mitd_table(
                         if (st.fixed_rgb & 0xFF00_0000u32) != 0u32 {
                             return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_BAR_FIXED_RGB })
                         }
-                        if !mitd_validate_bar_scalars(st.vis_mode, st.color_mode, st.flags, st.fixed_rgb, has_vk) {
+                        if (st.full_rgb & 0xFF00_0000u32) != 0u32 || (st.color_mode != BAR_COLOR_RAMP && st.full_rgb != 0u32) {
+                            return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_BAR_FULL_RGB })
+                        }
+                        if !mitd_validate_bar_scalars(st.vis_mode, st.color_mode, st.flags, st.fixed_rgb, st.full_rgb, has_vk) {
                             return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_BAR_VALUE_KEY })
                         }
                         let sids: [u32; 3] = [st.value_sid, st.max_sid, st.color_sid]
@@ -633,7 +656,7 @@ priv fn append_mitd_table(
         out.push_byte(0u8)
         out.push_u64_le(st.default_max)
         out.push_u32_le(st.fixed_rgb)
-        out.push_u32_le(0u32)
+        out.push_u32_le(st.full_rgb)
         let sids: [u32; 3] = [st.value_sid, st.max_sid, st.color_sid]
         let ki: u64 = 0u64
         while ki < 3u64 {
@@ -738,9 +761,9 @@ priv fn validate_mitd_body(raw: [u8], layout: DirLayout, span: MitdSpan) -> Resu
         prev_bar_key = key
         let rsv1: u8 = raw[rec + 7u64]
         let rgb: u32 = wire.get_u32_le(raw, rec + 16u64)
-        let rsv2: u32 = wire.get_u32_le(raw, rec + 20u64)
+        let full_rgb: u32 = wire.get_u32_le(raw, rec + 20u64)
         let vlen: u64 = wire.get_u32_le(raw, rec + 28u64).to_u64()
-        if rsv1 != 0u8 || rsv2 != 0u32 || !mitd_validate_bar_scalars(vis, col, flags, rgb, vlen > 0u64) {
+        if rsv1 != 0u8 || !mitd_validate_bar_scalars(vis, col, flags, rgb, full_rgb, vlen > 0u64) {
             return .Err(.MalformedPacket)
         }
         let ki: u64 = 0u64
@@ -836,6 +859,7 @@ priv fn decode_mitd_bar_entry(raw: [u8], rec: u64) -> ItemBarEntry {
         max_key_len: wire.get_u32_le(raw, rec + 36u64)
         color_key_off: wire.get_u32_le(raw, rec + 40u64)
         color_key_len: wire.get_u32_le(raw, rec + 44u64)
+        full_rgb: wire.get_u32_le(raw, rec + 20u64)
     }
 }
 
@@ -895,6 +919,7 @@ pub fn ContentPackView.decode_item_bar(v: ContentPackView, raw: [u8], e: ItemBar
         color_mode: e.color_mode
         fixed_rgb: e.fixed_rgb
         flags: e.flags
+        full_rgb: e.full_rgb
     }
 }
 

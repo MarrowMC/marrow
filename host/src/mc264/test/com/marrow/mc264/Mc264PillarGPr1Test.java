@@ -484,6 +484,45 @@ public final class Mc264PillarGPr1Test {
             check(Mc264ItemDisplay.isBarVisible(probe, nonEmptyBar), "NON_EMPTY visible at 100/100");
             check(!Mc264ItemDisplay.isBarVisible(probe, notFullBar), "NOT_FULL hidden at 100/100");
 
+            // #1610: BAR_COLOR_RAMP HSV shortest-arc interpolation (primary + secondary, achromatic, clamping).
+            ItemDisplay.BarDef rgRamp = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_ALWAYS, ItemDisplay.BAR_COLOR_RAMP, 0,
+                100L, 0x00FF_0000, "demo:e", "", "", 0x0000_FF00);
+            for (int v = 0; v <= 100; v += 5) {
+                ItemStack rs = new ItemStack(Items.STICK);
+                CompoundTag rt = new CompoundTag();
+                rt.putInt("demo:e", v);
+                rs.set(DataComponents.CUSTOM_DATA, CustomData.of(rt));
+                float f = v / 100.0f;
+                int want = net.minecraft.util.Mth.hsvToRgb(f / 3.0f, 1.0f, 1.0f) & 0x00FF_FFFF;
+                checkEq(want, Mc264ItemDisplay.getBarColor(rs, rgRamp), "i1610: red->green matches vanilla at " + v);
+            }
+            // Clamping outside [0, 1] and exact endpoints.
+            checkEq(0x00FF_8000, Mc264ItemDisplay.lerpHsvRgb(0x00FF_8000, 0x0000_FF00, -0.5f), "i1610: clamp < 0");
+            checkEq(0x0000_FF00, Mc264ItemDisplay.lerpHsvRgb(0x00FF_8000, 0x0000_FF00, 1.5f), "i1610: clamp > 1");
+            // Shortest arc across hue 0/1 boundary: magenta (300 deg) -> yellow (60 deg) passes through red (0 deg).
+            checkEq(0x00FF_0000, Mc264ItemDisplay.lerpHsvRgb(0x00FF_00FF, 0x00FF_FF00, 0.5f), "i1610: shortest arc wraps through red");
+            // Achromatic endpoints keep the other endpoint's hue (white/gray/black -> green stays green, no red sweep).
+            int wgMid = Mc264ItemDisplay.lerpHsvRgb(0x00FF_FFFF, 0x0000_FF00, 0.5f);
+            check(((wgMid >> 8) & 0xFF) == 0xFF && ((wgMid >> 16) & 0xFF) == (wgMid & 0xFF) && (wgMid & 0xFF) > 0x60 && (wgMid & 0xFF) < 0xA0,
+                "i1610: white->green keeps green hue: 0x" + Integer.toHexString(wgMid));
+            int bgMid = Mc264ItemDisplay.lerpHsvRgb(0x0000_0000, 0x0000_FF00, 0.5f);
+            check(((bgMid >> 8) & 0xFF) > ((bgMid >> 16) & 0xFF) && ((bgMid >> 16) & 0xFF) == (bgMid & 0xFF),
+                "i1610: black->green keeps green hue: 0x" + Integer.toHexString(bgMid));
+            int gwMid = Mc264ItemDisplay.lerpHsvRgb(0x0000_FF00, 0x0080_8080, 0.5f);
+            check(((gwMid >> 8) & 0xFF) > ((gwMid >> 16) & 0xFF) && ((gwMid >> 16) & 0xFF) == (gwMid & 0xFF),
+                "i1610: green->gray keeps green hue: 0x" + Integer.toHexString(gwMid));
+            // Secondary row uses the same getBarColor path.
+            ItemDisplay.BarDef secRamp = new ItemDisplay.BarDef(
+                ItemDisplay.BAR_VIS_ALWAYS, ItemDisplay.BAR_COLOR_RAMP, ItemDisplay.BAR_FLAG_SECONDARY_ROW,
+                3000L, 0x00FF_8000, "demo:energy", "", "", 0x0000_FF00);
+            ItemStack sHalf = new ItemStack(Items.STICK);
+            CompoundTag shTag = new CompoundTag();
+            shTag.putInt("demo:energy", 1500);
+            sHalf.set(DataComponents.CUSTOM_DATA, CustomData.of(shTag));
+            checkEq(Mc264ItemDisplay.lerpHsvRgb(0x00FF_8000, 0x0000_FF00, 0.5f),
+                Mc264ItemDisplay.getBarColor(sHalf, secRamp), "i1610: secondary row ramp at 50%");
+
             // 2. ITEM_NO_ANVIL allows vanilla items and null/empty containers cleanly.
             SimpleContainer inv = new SimpleContainer(2);
             inv.setItem(0, new ItemStack(Items.IRON_SWORD));

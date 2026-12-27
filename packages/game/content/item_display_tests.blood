@@ -325,3 +325,101 @@ test "mitd_bar_flag_missing_is_full_roundtrip_and_fail_closed" {
     mitd_rehash(mut bad_bit5)
     assert ContentPackView.open(bad_bit5.view_of()) is .Err(.MalformedPacket)
 }
+
+test "MITD BAR_COLOR_RAMP round-trip, merge, validate_data_only_mcnt, and fail-closed full_rgb" {
+    assert BAR_COLOR_RAMP == 3u8
+    assert BAR_COLOR_MAX == 3u8
+
+    // Primary (MITD v1) and dual primary+secondary (MITD v2) with BAR_COLOR_RAMP.
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_item("demo", "cell", mitd_test_item(0u32))
+    assert b.set_item_bar_def("demo", "cell", ItemBarDef {
+        value_key: "demo:energy",
+        max_key: "",
+        color_key: "",
+        default_max: 3000u64,
+        vis_mode: BAR_VIS_ALWAYS,
+        color_mode: BAR_COLOR_RAMP,
+        fixed_rgb: 0x00FF_8000u32,
+        flags: 0u8,
+        full_rgb: 0x0000_FF00u32,
+    })
+    assert b.set_item_secondary_bar_def("demo", "cell", ItemBarDef {
+        value_key: "demo:coolant",
+        max_key: "",
+        color_key: "",
+        default_max: 1000u64,
+        vis_mode: BAR_VIS_NON_EMPTY,
+        color_mode: BAR_COLOR_RAMP,
+        fixed_rgb: 0x00FF_0000u32,
+        flags: 0u8,
+        full_rgb: 0x0000_FFFFu32,
+    })
+    let .Ok(raw) = b.finish_checked() else { assert false; return }
+    let .Ok(canon) = validate_data_only_mcnt(raw.view_of(), ["demo"], true, true) else { assert false; return }
+    assert std.bytes.eq(canon.view_of(), raw.view_of())
+
+    let .Ok(merged) = merge_content_packs_strict([raw]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    let .Some(pe) = vm.item_bar(merged.view_of(), 0u32) else { assert false; return }
+    let .Some(se) = vm.item_secondary_bar(merged.view_of(), 0u32) else { assert false; return }
+    let pd: ItemBarDef = vm.decode_item_bar(merged.view_of(), pe)
+    let sd: ItemBarDef = vm.decode_item_bar(merged.view_of(), se)
+    assert pd.color_mode == BAR_COLOR_RAMP && pd.fixed_rgb == 0x00FF_8000u32 && pd.full_rgb == 0x0000_FF00u32
+    assert sd.color_mode == BAR_COLOR_RAMP && sd.fixed_rgb == 0x00FF_0000u32 && sd.full_rgb == 0x0000_FFFFu32
+
+    // Primary-only BAR_COLOR_RAMP stays MITD v1 and writes full_rgb at offset +20.
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    b1.add_item("demo", "bat", mitd_test_item(0u32))
+    assert b1.set_item_bar_def("demo", "bat", ItemBarDef {
+        value_key: "demo:e", max_key: "", color_key: "", default_max: 100u64,
+        vis_mode: BAR_VIS_ALWAYS, color_mode: BAR_COLOR_RAMP,
+        fixed_rgb: 0x00FF_0000u32, flags: 0u8, full_rgb: 0x0000_FF00u32,
+    })
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let off1: u64 = wire.get_u32_le(raw1.view_of(), MCNT_MITD_DIR_EXT_OFF).to_u64()
+    assert wire.get_u16_le(raw1.view_of(), off1 + 4u64) == ITEM_DISPLAY_VERSION
+    assert wire.get_u32_le(raw1.view_of(), off1 + ITEM_DISPLAY_HEADER_BYTES + 20u64) == 0x0000_FF00u32
+
+    // Reject non-zero top byte in full_rgb with CONTENT_FIELD_ITEM_BAR_FULL_RGB.
+    let bad_hi: ContentPackBuilder = ContentPackBuilder.new()
+    bad_hi.add_item("demo", "x", mitd_test_item(0u32))
+    assert bad_hi.set_item_bar_def("demo", "x", ItemBarDef {
+        value_key: "demo:e", max_key: "", color_key: "", default_max: 100u64,
+        vis_mode: BAR_VIS_ALWAYS, color_mode: BAR_COLOR_RAMP,
+        fixed_rgb: 0x00FF_0000u32, flags: 0u8, full_rgb: 0x0100_FF00u32,
+    })
+    match bad_hi.finish_checked() {
+        .Err(.InvalidRecord { field, .. }) => assert field == CONTENT_FIELD_ITEM_BAR_FULL_RGB,
+        _ => assert false,
+    }
+
+    // Reject non-zero full_rgb when color_mode != BAR_COLOR_RAMP.
+    let bad_mode: ContentPackBuilder = ContentPackBuilder.new()
+    bad_mode.add_item("demo", "x", mitd_test_item(0u32))
+    assert bad_mode.set_item_bar_def("demo", "x", ItemBarDef {
+        value_key: "demo:e", max_key: "", color_key: "", default_max: 100u64,
+        vis_mode: BAR_VIS_ALWAYS, color_mode: BAR_COLOR_FIXED_RGB,
+        fixed_rgb: 0x00FF_0000u32, flags: 0u8, full_rgb: 0x0000_FF00u32,
+    })
+    match bad_mode.finish_checked() {
+        .Err(.InvalidRecord { field, .. }) => assert field == CONTENT_FIELD_ITEM_BAR_FULL_RGB,
+        _ => assert false,
+    }
+
+    // Tampered wire bytes: unknown color_mode 4, non-zero full_rgb on FIXED_RGB, and high byte on full_rgb.
+    let t_col4: Vec<u8> = raw1.clone()
+    t_col4[off1 + ITEM_DISPLAY_HEADER_BYTES + 5u64] = 4u8
+    mitd_rehash(mut t_col4)
+    assert ContentPackView.open(t_col4.view_of()) is .Err(.MalformedPacket)
+
+    let t_rsv: Vec<u8> = raw1.clone()
+    t_rsv[off1 + ITEM_DISPLAY_HEADER_BYTES + 5u64] = BAR_COLOR_FIXED_RGB
+    mitd_rehash(mut t_rsv)
+    assert ContentPackView.open(t_rsv.view_of()) is .Err(.MalformedPacket)
+
+    let t_hi: Vec<u8> = raw1.clone()
+    t_hi[off1 + ITEM_DISPLAY_HEADER_BYTES + 23u64] = 1u8
+    mitd_rehash(mut t_hi)
+    assert ContentPackView.open(t_hi.view_of()) is .Err(.MalformedPacket)
+}

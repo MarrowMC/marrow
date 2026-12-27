@@ -52,7 +52,9 @@ public final class ItemDisplay {
     public static final int BAR_COLOR_HSV_DURABILITY = 0;
     public static final int BAR_COLOR_FIXED_RGB = 1;
     public static final int BAR_COLOR_FROM_CUSTOM_DATA = 2;
-    public static final int BAR_COLOR_MAX = 2;
+    /** Linear HSV ramp (shortest-arc hue) from {@code fixedRgb} (empty) to {@code fullRgb} (full). */
+    public static final int BAR_COLOR_RAMP = 3;
+    public static final int BAR_COLOR_MAX = 3;
 
     public static final int BAR_FLAG_FOIL_WHEN_POSITIVE = 1 << 0;
     public static final int BAR_FLAG_USE_DAMAGE_REMAINING = 1 << 1;
@@ -84,13 +86,22 @@ public final class ItemDisplay {
         int fixedRgb,
         String valueKey,
         String maxKey,
-        String colorKey
+        String colorKey,
+        int fullRgb
     ) {
+        public BarDef(
+            int visMode, int colorMode, int flags, long defaultMax, int fixedRgb,
+            String valueKey, String maxKey, String colorKey
+        ) {
+            this(visMode, colorMode, flags, defaultMax, fixedRgb, valueKey, maxKey, colorKey, 0);
+        }
+
         public BarDef {
             valueKey = valueKey == null ? "" : valueKey;
             maxKey = maxKey == null ? "" : maxKey;
             colorKey = colorKey == null ? "" : colorKey;
             fixedRgb &= 0x00FF_FFFF;
+            fullRgb &= 0x00FF_FFFF;
         }
 
         public boolean foilWhenPositive() { return (flags & BAR_FLAG_FOIL_WHEN_POSITIVE) != 0; }
@@ -213,24 +224,26 @@ public final class ItemDisplay {
             int rsv1 = mcntRaw[rec + 7] & 0xFF;
             long defMax = le64(mcntRaw, rec + 8);
             int rgb = Xxh64.le32(mcntRaw, rec + 16);
-            int rsv2 = Xxh64.le32(mcntRaw, rec + 20);
+            int fullRgb = Xxh64.le32(mcntRaw, rec + 20);
             String valueKey = readOptPoolStr(mcntRaw, poolOff, poolLen, Xxh64.le32(mcntRaw, rec + 24), Xxh64.le32(mcntRaw, rec + 28));
             String maxKey = readOptPoolStr(mcntRaw, poolOff, poolLen, Xxh64.le32(mcntRaw, rec + 32), Xxh64.le32(mcntRaw, rec + 36));
             String colorKey = readOptPoolStr(mcntRaw, poolOff, poolLen, Xxh64.le32(mcntRaw, rec + 40), Xxh64.le32(mcntRaw, rec + 44));
             boolean useDmg = (flags & BAR_FLAG_USE_DAMAGE_REMAINING) != 0;
             boolean needsValue = vis != BAR_VIS_NONE || (flags & BAR_FLAG_FOIL_WHEN_POSITIVE) != 0;
-            if (rsv1 != 0 || rsv2 != 0
+            if (rsv1 != 0
                 || vis > BAR_VIS_MAX
                 || col > BAR_COLOR_MAX
                 || (flags & ~BAR_FLAGS_MASK) != 0
                 || (rgb & 0xFF00_0000) != 0
+                || (fullRgb & 0xFF00_0000) != 0
+                || (col != BAR_COLOR_RAMP && fullRgb != 0)
                 || (!useDmg && valueKey.isEmpty() && needsValue)
                 || (!valueKey.isEmpty() && !isValidKey(valueKey))
                 || (!maxKey.isEmpty() && !isValidKey(maxKey))
                 || (!colorKey.isEmpty() && !isValidKey(colorKey))) {
                 throw new IllegalArgumentException("invalid MCNT: malformed MITD bar entry for item " + idxL);
             }
-            BarDef def = new BarDef(vis, col, flags, defMax, rgb, valueKey, maxKey, colorKey);
+            BarDef def = new BarDef(vis, col, flags, defMax, rgb, valueKey, maxKey, colorKey, fullRgb);
             if (isSec) {
                 secBarsByIdx.put((int) idxL, def);
             } else {

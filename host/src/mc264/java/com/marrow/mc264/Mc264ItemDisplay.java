@@ -340,7 +340,76 @@ public final class Mc264ItemDisplay {
         long max = resolveMax(stack, bar, tag);
         long val = resolveValue(stack, bar, tag, max);
         float f = max <= 0L ? 0.0f : (float) Math.clamp((double) val / (double) max, 0.0, 1.0);
+        if (bar.colorMode() == ItemDisplay.BAR_COLOR_RAMP) {
+            return lerpHsvRgb(bar.fixedRgb(), bar.fullRgb(), f);
+        }
         return Mth.hsvToRgb(f / 3.0f, 1.0f, 1.0f);
+    }
+
+    /**
+     * Linearly interpolates two 24-bit RGB colors in HSV with shortest-arc hue and zero allocation.
+     * When either endpoint is achromatic ({@code s == 0}), the other endpoint's hue is preserved so
+     * ramps from/to black, gray, or white do not sweep through red.
+     */
+    static int lerpHsvRgb(int emptyRgb, int fullRgb, float f) {
+        if (Float.isNaN(f) || f <= 0.0f) {
+            return emptyRgb & 0x00FF_FFFF;
+        }
+        if (f >= 1.0f) {
+            return fullRgb & 0x00FF_FFFF;
+        }
+        double r0 = ((emptyRgb >> 16) & 0xFF) / 255.0;
+        double g0 = ((emptyRgb >> 8) & 0xFF) / 255.0;
+        double b0 = (emptyRgb & 0xFF) / 255.0;
+        double v0 = Math.max(r0, Math.max(g0, b0));
+        double d0 = v0 - Math.min(r0, Math.min(g0, b0));
+        double s0 = v0 == 0.0 ? 0.0 : d0 / v0;
+        double h0 = rgbHue(r0, g0, b0, v0, d0);
+
+        double r1 = ((fullRgb >> 16) & 0xFF) / 255.0;
+        double g1 = ((fullRgb >> 8) & 0xFF) / 255.0;
+        double b1 = (fullRgb & 0xFF) / 255.0;
+        double v1 = Math.max(r1, Math.max(g1, b1));
+        double d1 = v1 - Math.min(r1, Math.min(g1, b1));
+        double s1 = v1 == 0.0 ? 0.0 : d1 / v1;
+        double h1 = rgbHue(r1, g1, b1, v1, d1);
+
+        double t = f;
+        double h;
+        if (s0 == 0.0) {
+            h = h1;
+        } else if (s1 == 0.0) {
+            h = h0;
+        } else {
+            double dh = ((h1 - h0 + 1.5) % 1.0) - 0.5;
+            h = h0 + dh * t;
+            if (h < 0.0) {
+                h += 1.0;
+            } else if (h >= 1.0) {
+                h -= 1.0;
+            }
+        }
+        float s = (float) (s0 + (s1 - s0) * t);
+        float v = (float) (v0 + (v1 - v0) * t);
+        return Mth.hsvToRgb((float) h, s, v) & 0x00FF_FFFF;
+    }
+
+    private static double rgbHue(double r, double g, double b, double max, double d) {
+        if (d == 0.0) {
+            return 0.0;
+        }
+        double h;
+        if (max == r) {
+            h = (g - b) / d;
+            if (h < 0.0) {
+                h += 6.0;
+            }
+        } else if (max == g) {
+            h = 2.0 + (b - r) / d;
+        } else {
+            h = 4.0 + (r - g) / d;
+        }
+        return h / 6.0;
     }
 
     /** Evaluates dynamic {@code Item.isFoil} when {@link ItemDisplay#BAR_FLAG_FOIL_WHEN_POSITIVE} is set. */
