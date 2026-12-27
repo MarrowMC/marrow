@@ -13816,6 +13816,14 @@ public final class HostCoreRuntimeTest {
         checkEq("CLOT_MC_MISMATCH", VersionPolicy.checkClotCompat("a.clot",
             new VersionPolicy.ClotMeta(0, 4, 3, 1, VersionPolicy.SDK_SCHEMA_HASH, 0L, 0, "0.3.6"),
             HostAbi.MC_26_4_1, false).code(), "checkClotCompat rejects mcCode=0");
+        VersionPolicy.Verdict bedrockPack = VersionPolicy.checkClotCompat("a.clot",
+            new VersionPolicy.ClotMeta(0x10688E01, 4, 3, 1, VersionPolicy.SDK_SCHEMA_HASH, 0L, 0, "0.3.15"),
+            HostAbi.MC_26_4_1, false);
+        checkEq("CLOT_MC_MISMATCH", bedrockPack.code(), "checkClotCompat rejects a Bedrock pack");
+        check(bedrockPack.message().contains("pack was fused for Minecraft bedrock:26.71.1,"),
+            "checkClotCompat names the Bedrock version: " + bedrockPack.message());
+        checkEq("bedrock:26.10", VersionPolicy.formatMc(0x10681400), "formatMc leaves out a zero Bedrock patch");
+        checkEq("26.4.1", VersionPolicy.formatMc(HostAbi.MC_26_4_1), "formatMc keeps Java versions");
         checkEq("CLOT_ABI_MISMATCH", VersionPolicy.checkClotCompat("a.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 0, 3, 1, VersionPolicy.SDK_SCHEMA_HASH, 0L, 5141, "0.3.6"),
             HostAbi.MC_26_4_1, true).code(), "checkClotCompat rejects bmodAbi=0 for bmod");

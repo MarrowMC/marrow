@@ -44,6 +44,10 @@ public final class HostAbi {
     public static final int MC_26_4_1 = 260401;
     /** Latest supported stable Minecraft version identifier (VLatest). */
     public static final int MC_LATEST = 260401;
+    /** Bits 28..31 of a Minecraft version identifier, which name the edition (0 is Java). */
+    public static final int MC_EDITION_MASK = 0xF0000000;
+    /** Value of the MC_EDITION_MASK bits in a Bedrock Edition version identifier. */
+    public static final int MC_EDITION_BEDROCK = 0x10000000;
     /** Minecraft version identifier described by HOOK_WIRED_MASK and CMD_WIRED_MASK. */
     public static final int HOST_STATUS_MC_VERSION = 260401;
     /** HostStatus discriminant: runs in SimHost only on HOST_STATUS_MC_VERSION. */

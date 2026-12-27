@@ -399,6 +399,46 @@ test "solve_pack_v2 enforces mc version compatibility" {
     }
 }
 
+test "bedrock versions in mc match only bedrock targets" {
+    assert bedrock_mc_code("bedrock:26.10") == .Some(0x1068_1400u32)
+    assert bedrock_mc_code("bedrock:26.10.0") == .Some(0x1068_1400u32)
+    assert bedrock_mc_code("bedrock:26.71.1") == .Some(0x1068_8E01u32)
+    for bad in ["", "26.10", "bedrock:", "bedrock:26", "bedrock:26.10-beta", "bedrock:*", "bedrock:>=26.10", "bedrock:26.512", "Bedrock:26.10"] {
+        assert bedrock_mc_code(bad) is .None
+        assert !is_supported_mc_version(bad)
+    }
+
+    let supports: fn(str, str) -> bool = |entry, target| {
+        solve_pack_v2([mk_v2("m", "1.0.0", [entry.clone()], 0u64, 0u64, [])], target, 0u64).is_ok()
+    }
+    // A number without a prefix, or a range of them, stays Java only.
+    for java in ["26.4.1", ">=1.0.0", "^26.4.0", "26.x"] {
+        assert supports(java, "26.4.1")
+        assert !supports(java, "bedrock:26.10")
+    }
+    assert !supports("26.10.0", "bedrock:26.10")
+    // The same version matches with and without its patch number, and ranges work after the prefix.
+    for entry in ["bedrock:26.10", "bedrock:26.10.0", "bedrock:>=26.10.0", "bedrock:>=1.21.0", "bedrock:*"] {
+        assert supports(entry, "bedrock:26.10")
+        assert supports(entry, "bedrock:26.10.0")
+        assert !supports(entry, "26.4.1")
+    }
+    assert !supports("bedrock:26.10", "bedrock:26.71.1")
+    assert !supports("bedrock:>=26.11.0", "bedrock:26.10")
+    // "*" is for mods without version-specific content, so it covers both editions.
+    assert supports("*", "26.4.1") && supports("*", "bedrock:26.10")
+
+    match solve_pack_v2([mk_v2("m", "1.0.0", ["26.4.1"], 0u64, 0u64, [])], "bedrock:26.10", 0u64) {
+        .Ok { .. } => assert false,
+        .Err { error } => assert format_solve_error(error) == "mod 'm': incompatible with Minecraft bedrock:26.10 (supports: [26.4.1])",
+    }
+
+    // A pack is never built for Bedrock without asking for it.
+    let both: ModManifest = mk_v2("both", "1.0.0", ["bedrock:26.10", "26.4.1"], 0u64, 0u64, [])
+    assert common_mc_versions([both]) == ["26.4.1"]
+    assert common_mc_versions([mk_v2("only", "1.0.0", ["bedrock:26.10"], 0u64, 0u64, [])]).len() == 0u64
+}
+
 test "solve_pack_v2 enforces MissingHookCap and privileged host caps" {
     let bad_hud: Vec<ModManifest> = [
         mk_v2("sneaky_hud", "1.0.0", ["1.21.1"], 0u64, HOOK_HUD_2D, []),

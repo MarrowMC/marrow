@@ -3070,7 +3070,7 @@ priv fn build_mod_library_with_db_clean(
     allow_host_caps: bool,
     clean_db: bool,
 ) -> Result<Vec<str>, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
-    match compile_mods_to_bmod_with_opts(mod_dir, "", sdk_dir, allow_host_caps, release, "", db_dir, false, sandbox_options_default(), false, clean_db, true) {
+    match compile_mods_to_bmod_with_opts(mod_dir, "", sdk_dir, allow_host_caps, release, "", db_dir, false, sandbox_options_default(), false, false, clean_db, true) {
         .Ok { value } => {
             let parent: str = pparent(out_path)
             if (parent.len() > 0u64 && !fs_mkdir_all(parent)) || !fs_write_bytes(out_path, value.bmod_bytes.view_of()) {

@@ -74,6 +74,8 @@ Mod {
 
 - **`sdk`:** SemVer requirement string parsed by `packages/core/semver` (for example `"^0.3.1"`, `">=0.3.1, <0.4.0"`, `"^1.0.0"`). Optional during the `0.3.x` transition (empty string skips the check); required by `marrow new` and `MarrowMC/registry` submissions. Checked by `manifest.check_sdk_compat` before compiling or fusing so an incompatible mod fails immediately with one clear message instead of dozens of compiler errors.
 - **`mc`:** List of exact Minecraft versions or SemVer ranges (`["26.4.1"]`, `[">=26.4.1"]`, or `["*"]` for pure-SDK mods with no version-specific vanilla content, datapack format, or worldgen assumptions).
+  - **Bedrock Edition:** Marrow ships a host for Java Edition only. A mod can still say that it works on a Bedrock host from another project with a `bedrock:` entry (`["26.4.1", "bedrock:26.10"]`, `["bedrock:>=26.10.0"]`). An entry without the prefix always means Java, and `["*"]` covers both editions.
+  - `marrow fuse --mc bedrock:26.10` builds a pack for that host. A pack is never built for Bedrock without it. Mods that only list Java versions are refused unless you pass `--allow-java-mods`. `marrow fuse` does not check hooks for a Bedrock pack, because it does not know which ones that host calls.
 - **Modpacks (`kind: .Pack`):** Always pin exact `mc`, `marrow`, `host`, `blood`, and per-mod versions plus BLAKE3 digests in `marrow.lock.json`.
 
 ## 4. Side-by-Side On-Disk Layout (`rustup` Model)
@@ -117,7 +119,7 @@ Every fused `.clot` writes a canonical `MMET` subtable inside `SECT_BIN_TABLES` 
 |---:|---:|---|---|
 | `0` | `4` | `magic` | `0x5445_4D4D` (`"MMET"`) |
 | `4` | `4` | `format_version` | `1` |
-| `8` | `4` | `mc_code` | Packed `major*10000 + minor*100 + patch` (for example `260401`); `0` = version-independent asset/tag-only pack |
+| `8` | `4` | `mc_code` | Packed `major*10000 + minor*100 + patch` (for example `260401`); `0` = version-independent asset/tag-only pack. Bedrock: `0x10000000 \| major<<18 \| minor<<9 \| patch` (`0x10681400` for `26.10`) |
 | `12` | `4` | `bmod_abi_version` | `ABI_VTABLE_VERSION` (`4`) |
 | `16` | `4` | `sdk_version` | `marrow.SDK_VERSION` (`3`) |
 | `20` | `4` | `net_abi_version` | `1` |

@@ -126,17 +126,6 @@ priv fn mmet_data_version_for_mc(mc_code: u32) -> u32 {
     }
 }
 
-priv fn mmet_format_mc_code(mc_code: u32) -> str {
-    let major: u32 = mc_code / 10000u32
-    let minor: u32 = (mc_code / 100u32) % 100u32
-    let patch: u32 = mc_code % 100u32
-    if patch == 0u32 {
-        "${major}.${minor}"
-    } else {
-        "${major}.${minor}.${patch}"
-    }
-}
-
 priv fn compute_required_mods_hash(mods: Vec<manifest.ModManifest>, order: [u32]) -> u64 {
     let h: std.hash.Xxh64 = std.hash.Xxh64.new(0u64)
     let count: u64 = 0u64
@@ -208,7 +197,7 @@ priv fn add_datapack_c_tags(mut cb: pack.ClotBuilder) -> u64 {
 
 /// Maps a supported Minecraft version string (`"26.4.1"`, plus archived
 /// `"1.7.10"`, `"1.21.1"`, `"26.1.2"` for solver/archive tests) to its packed
-/// `wire.MC_*` code.
+/// `wire.MC_*` code, or an exact Bedrock version (`"bedrock:26.10"`) to its Bedrock code.
 pub fn fuse_mc_code(mc_ver: str) -> Option<u32> {
     if mc_ver == "1.7.10" {
         .Some(wire.MC_1_7_10)
@@ -219,7 +208,7 @@ pub fn fuse_mc_code(mc_ver: str) -> Option<u32> {
     } else if mc_ver == "26.4.1" {
         .Some(wire.MC_26_4_1)
     } else {
-        .None
+        manifest.bedrock_mc_code(mc_ver)
     }
 }
 
@@ -232,12 +221,37 @@ priv fn fuse_require_host_hook_table(mc_code: u32, mc_ver: str) -> Result<(), st
 
 priv fn fuse_resolve_mc_code(mc_ver: str) -> Result<u32, str> {
     let .Some(mc_code) = fuse_mc_code(mc_ver) else {
-        return .Err("unsupported --mc version '${mc_ver}' (expected 26.4.1)")
+        return .Err("unsupported --mc version '${mc_ver}' (expected 26.4.1, or bedrock:<major>.<minor>[.<patch>] for a Bedrock host)")
+    }
+    if wire.mc_code_is_bedrock(mc_code) {
+        return .Ok(mc_code)
     }
     match fuse_require_host_hook_table(mc_code, mc_ver) {
         .Ok { .. } => .Ok(mc_code),
         .Err { error } => .Err(move error),
     }
+}
+
+/// Accepts mods whose `mc:` only lists Java versions for the Bedrock target `mc_ver`
+/// (`--allow-java-mods`) and returns their ids. Mods that list Bedrock versions, but not this one,
+/// still fail to solve.
+priv fn fuse_accept_java_mods(mut mods: Vec<manifest.ModManifest>, mc_ver: str) -> Vec<str> {
+    let accepted: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < mods.len() {
+        let java_only: bool = true
+        for entry in mods[i].mc {
+            if entry == "*" || entry.starts_with(manifest.BEDROCK_MC_PREFIX) {
+                java_only = false
+            }
+        }
+        if java_only {
+            accepted.push(mods[i].id.clone())
+            mods[i].mc.push(mc_ver.clone())
+        }
+        i += 1u64
+    }
+    accepted
 }
 
 /// Returns the platform-specific FourCC tag (`FOURCC_BWIN`, `FOURCC_BMAC`, or `FOURCC_BLNX`)
@@ -579,6 +593,8 @@ priv struct FuseExtraOptions {
     /// When true (`--allow-external-deps`), allows missing external (non-`marrow/*`, non-self)
     /// required `deps` during pack solve while preserving them verbatim in `MCAT` and `marrow.lock`.
     pub allow_external_deps: bool = false
+    /// When true (`--allow-java-mods`), packs mods that only list Java versions for a Bedrock `--mc`.
+    pub allow_java_mods: bool = false
     /// When true (set by `marrow fuse --compile`), rejects non-packable manifest IDs
     /// before staging or compiling, matching `marrow check` and `marrow pack`.
     pub require_packable_ids: bool = false
@@ -910,7 +926,12 @@ priv fn fuse_detect_unwired_hook_warnings(
     mc_code: u32,
 ) -> Vec<str> {
     let out: Vec<str> = Vec.new<str>()
-    let mc_label: str = mvmap_version_label(mc_code)
+    let mc_label: str = wire.format_mc_code(mc_code)
+    if wire.mc_code_is_bedrock(mc_code) {
+        // The Bedrock host lives in another project, so a list of its hooks here would go stale.
+        out.push("hooks are not checked for ${mc_label}: Marrow does not know which hooks that host calls")
+        return out
+    }
     let i: u64 = 0u64
     while i < order.len() {
         let idx: u64 = order[i].to_u64()
@@ -1353,6 +1374,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
         .Ok { .. } => (),
         .Err { error } => return empty_fuse_run_err(error),
     }
+    let java_mods: Vec<str> = if extra.allow_java_mods { fuse_accept_java_mods(mut mods, mc_ver) } else { Vec.new<str>() }
     let t_solve0: u64 = std.sys.Clock.now()
     let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
     let solved: manifest.ResolvedPackV2 = match manifest.solve_pack_v2_with_external_deps(mods, mc_ver, allowed_caps, extra.allow_external_deps) {
@@ -1492,6 +1514,9 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
     fuse_append_warnings(mut warnings, fuse_detect_missing_mcnt_warnings(mods, mod_dirs, solved.order.view_of(), mcnt_count, false, data_mcnt.warned_missing_mods))
     fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))
+    if java_mods.len() > 0u64 {
+        warnings.push("packed for ${mc_ver} although they only list Java versions: ${fuse_join_csv(java_mods)}")
+    }
     fuse_append_warnings(mut warnings, ingested.pack_warnings)
     fuse_append_warnings(mut warnings, fin.item_warnings)
     let top_blood: Vec<FuseInputSize> = fuse_collect_top_blood_files(mods, mod_dirs, solved.order.view_of(), excluded_keys, FUSE_TOP_INPUTS_LIMIT)
@@ -1650,14 +1675,6 @@ priv fn validate_fused_bmod_header(pack_id: str, union_hooks: u64, union_caps: u
         return .Err("invalid fused BmodHeader: ${abi_vtable.vtable_err_name(err)}")
     }
     .Ok(())
-}
-
-priv fn mvmap_version_label(mc_code: u32) -> str {
-    if mc_code == wire.MC_26_4_1 { "26.4.1" }
-    else if mc_code == wire.MC_26_1_2 { "26.1.2" }
-    else if mc_code == wire.MC_1_21_1 { "1.21.1" }
-    else if mc_code == wire.MC_1_7_10 { "1.7.10" }
-    else { "${mc_code}" }
 }
 
 priv fn fuse_clone_slice(raw: [u8]) -> Vec<u8> {
@@ -9830,6 +9847,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
     }
+    let java_mods: Vec<str> = if extra.allow_java_mods { fuse_accept_java_mods(mut mods, mc_ver) } else { Vec.new<str>() }
     let t_solve0: u64 = std.sys.Clock.now()
     let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
     let solved: manifest.ResolvedPackV2 = match manifest.solve_pack_v2_with_external_deps(mods, mc_ver, allowed_caps, extra.allow_external_deps) {
@@ -10003,6 +10021,9 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
     fuse_append_warnings(mut warnings, fuse_detect_missing_mcnt_warnings(mods, mod_dirs, solved.order.view_of(), mcnt_count, true, data_mcnt.warned_missing_mods))
     fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))
+    if java_mods.len() > 0u64 {
+        warnings.push("packed for ${mc_ver} although they only list Java versions: ${fuse_join_csv(java_mods)}")
+    }
     fuse_append_warnings(mut warnings, ingested.pack_warnings)
     fuse_append_warnings(mut warnings, fin.item_warnings)
     let top_blood: Vec<FuseInputSize> = fuse_collect_top_blood_files(mods, mod_dirs, solved.order.view_of(), excluded_keys, FUSE_TOP_INPUTS_LIMIT)
@@ -10122,7 +10143,7 @@ priv fn compile_mods_to_bmod_with_db(
     export_dir: str,
     db_dir: str,
 ) -> Result<FusedBuildOutput, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
-    compile_mods_to_bmod_with_opts(mods_dir, mc_ver, sdk_dir, allow_host_caps, release, export_dir, db_dir, false, sandbox_options_default(), false, false, false)
+    compile_mods_to_bmod_with_opts(mods_dir, mc_ver, sdk_dir, allow_host_caps, release, export_dir, db_dir, false, sandbox_options_default(), false, false, false, false)
 }
 
 priv fn compile_mods_to_bmod_with_opts(
@@ -10136,6 +10157,7 @@ priv fn compile_mods_to_bmod_with_opts(
     sandbox: bool,
     sb_opts: SandboxOptions,
     allow_external_deps: bool,
+    allow_java_mods: bool,
     clean_db: bool,
     require_packable_ids: bool,
 ) -> Result<FusedBuildOutput, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
@@ -10194,6 +10216,9 @@ priv fn compile_mods_to_bmod_with_opts(
             .Ok { value } => value[0u64].clone(),
             .Err { error } => return .Err(move error),
         }
+    }
+    if allow_java_mods {
+        let _ = fuse_accept_java_mods(mut mods, mc)
     }
     let solved: manifest.ResolvedPackV2 = match manifest.solve_pack_v2_with_external_deps(mods, mc, allowed_caps, allow_external_deps) {
         .Ok { value } => move value,
@@ -10352,6 +10377,7 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
         extra.sandbox,
         SandboxOptions { allow_input_write: extra.allow_input_write, allow_files: extra.allow_files },
         extra.allow_external_deps,
+        extra.allow_java_mods,
         clean_db,
         extra.require_packable_ids,
     ) {
@@ -10386,6 +10412,7 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
         allow_input_write: extra.allow_input_write
         allow_files: extra.allow_files
         allow_external_deps: extra.allow_external_deps
+        allow_java_mods: extra.allow_java_mods
     }
     let default_sdk: str = find_sdk_workspace_ancestor(mods_dir) ?? ""
     let use_default_assemble: bool = sdk_dir.len() == 0u64
@@ -10395,6 +10422,7 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
         && !merged_extra.no_vessel_patches
         && !merged_extra.sandbox
         && !merged_extra.allow_external_deps
+        && !merged_extra.allow_java_mods
         && excluded_keys.len() == 0u64
     let assembled: Result<FuseRunResult, str> = if use_default_assemble && std.tasks.Tasks.width() <= 1u64 {
         assemble_compiled_clot(mods_dir, mc_ver, allow_host_caps, include_c_tags, build_out.bmod_bytes.view_of())
@@ -10666,7 +10694,7 @@ priv fn fuse_take_flag_val(args: Vec<str>, mut i: u64, flag: str) -> Result<str,
     .Ok(move v)
 }
 
-priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--allow-host-caps] [--allow-external-deps] [--include-c-tags] [--timings] [--json]"
+priv const FUSE_HELP_USAGE: str = "usage: marrow fuse [--compile] <mod-or-mods-dir> -o <out.clot> [--mc 26.4.1|bedrock:<version>] [--sdk <dir>] [--db <dir>] [--clean] [--merge-clot <path>]... [--assets-dir <dir>]... [--assets-from <dir>|--include-upstream <dir>]... [--no-export-content] [--no-vessel-patches] [--lock <marrow.lock>] [--dispatch <generated_dispatch.blood>] [--release|--dev] [--opt=0|2] [--sandbox] [--allow-input-write] [--allow-files] [--allow-host-caps] [--allow-external-deps] [--allow-java-mods] [--include-c-tags] [--timings] [--json]"
 
 priv fn cmd_fuse(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     provide { std.tasks.Tasks.Deterministic } {
@@ -10824,6 +10852,8 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
             allow_host = true
         } else if a == "--allow-external-deps" {
             extra.allow_external_deps = true
+        } else if a == "--allow-java-mods" {
+            extra.allow_java_mods = true
         } else if a == "--include-c-tags" {
             include_c_tags = true
         } else if a == "--c-tags-only" {
@@ -10913,6 +10943,12 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
                 dispatch_path = pjoin_os(out_dir, "generated_dispatch.blood")
             }
         }
+    }
+
+    let for_bedrock: bool = mc_arg is .Some(v) && v.starts_with(manifest.BEDROCK_MC_PREFIX)
+    if extra.allow_java_mods && !for_bedrock {
+        cli_err_out(as_json, "--allow-java-mods needs a Bedrock --mc, such as --mc bedrock:26.10")
+        return 2u8
     }
 
     let mc_ver: str = ""
@@ -11117,7 +11153,7 @@ priv fn inspect_mc_version(raw: [u8]) -> Option<str> {
     if mc_code == 0u32 {
         return .None
     }
-    .Some(mmet_format_mc_code(mc_code))
+    .Some(wire.format_mc_code(mc_code))
 }
 
 priv fn inspect_mmet_summary(raw: [u8]) -> Option<(str, u32, u64, u64)> {
@@ -12234,6 +12270,79 @@ priv fn write_mc_test_mod(mods_dir: str, id: str, mc: str) -> str needs { std.sy
         "Mod {\n    id: \"${id}\"\n    name: \"${id}\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [${mc}]\n    caps: []\n    hooks: []\n    deps: []\n}\n",
     )
     dir
+}
+
+test "cli_fuse_packs_for_bedrock_only_when_asked" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move out_cap)
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move err_cap)
+    provide {
+        InstallCaptureStdio(out_cap, err_cap),
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+    } {
+        let base: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-fuse-bedrock") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert base.len() > 0u64
+        defer fs_remove_tree_quiet(base)
+        let out: str = pjoin(base, "pack.clot")
+        let mods: str = pjoin(base, "mods")
+        let both: str = write_mc_test_mod(mods, "both", "\"26.4.1\", \"bedrock:26.10\"")
+        let recipes: str = pjoin(both, "data/both/recipe")
+        assert fs_mkdir_all(recipes)
+        assert fs_write_text(pjoin(recipes, "stick.json"), "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:dirt\"],\"result\":{\"id\":\"minecraft:stick\"}}")
+
+        // Without --mc the pack is for Java, even when every mod also lists Bedrock.
+        assert cmd_fuse(["fuse", mods.clone(), "-o", out.clone()]) == 0u8
+        let java_pack: Vec<u8> = fs_read_bytes(out) ?? Vec.new<u8>()
+        assert inspect_mc_version(java_pack.view_of()) == .Some("26.4.1")
+
+        // With it, the pack says so, keeps its recipe, and fuse says that hooks were not checked.
+        assert cmd_fuse(["fuse", mods.clone(), "--mc", "bedrock:26.10", "-o", out.clone()]) == 0u8
+        let bedrock_pack: Vec<u8> = fs_read_bytes(out) ?? Vec.new<u8>()
+        assert inspect_mc_version(bedrock_pack.view_of()) == .Some("bedrock:26.10")
+        assert inspect_clot_metrics(java_pack.view_of()).mrcp2 == 1u64
+        assert inspect_clot_metrics(bedrock_pack.view_of()).mrcp2 == 1u64
+        let _ = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        let run: FuseRunResult = fuse_mods_from_dir_with_opts(mods, "", "bedrock:26.10", false, false, fuse_extra_opts_empty())
+        assert run.summary.err == ""
+        assert run.warnings == ["hooks are not checked for bedrock:26.10: Marrow does not know which hooks that host calls"]
+
+        // A mod that only lists Java versions needs --allow-java-mods, and fuse names it.
+        let _ = write_mc_test_mod(mods, "javaonly", "\"26.4.1\"")
+        assert cmd_fuse(["fuse", mods.clone(), "--mc", "bedrock:26.10", "-o", out.clone()]) == 1u8
+        assert install_capture_take(err_cap).contains("mod 'javaonly': incompatible with Minecraft bedrock:26.10 (supports: [26.4.1])")
+        assert cmd_fuse(["fuse", mods.clone(), "--mc", "bedrock:26.10", "--allow-java-mods", "-o", out.clone()]) == 0u8
+        let java_opts: FuseExtraOptions = fuse_extra_opts_empty()
+        java_opts.allow_java_mods = true
+        let forced: FuseRunResult = fuse_mods_from_dir_with_opts(mods, "", "bedrock:26.10", false, false, java_opts)
+        assert forced.summary.err == ""
+        assert forced.warnings[1u64] == "packed for bedrock:26.10 although they only list Java versions: javaonly"
+        let empty_bmod: Vec<u8> = Vec.new<u8>()
+        let .Ok(compiled) = assemble_compiled_clot_with_opts(mods, "bedrock:26.10", "", false, false, empty_bmod.view_of(), java_opts) else { assert false; return }
+        assert compiled.warnings.contains("packed for bedrock:26.10 although they only list Java versions: javaonly")
+
+        // It does not override a mod that names other Bedrock versions.
+        let _ = write_mc_test_mod(mods, "newer", "\"26.4.1\", \"bedrock:26.71\"")
+        let _ = install_capture_take(err_cap)
+        assert cmd_fuse(["fuse", mods.clone(), "--mc", "bedrock:26.10", "--allow-java-mods", "-o", out.clone()]) == 1u8
+        assert install_capture_take(err_cap).contains("mod 'newer': incompatible with Minecraft bedrock:26.10")
+
+        // The flag means nothing for a Java pack, and an incomplete Bedrock version is refused.
+        assert cmd_fuse(["fuse", mods.clone(), "--allow-java-mods", "-o", out.clone()]) == 2u8
+        assert cmd_fuse(["fuse", mods.clone(), "--mc", "26.4.1", "--allow-java-mods", "-o", out.clone()]) == 2u8
+        let _ = install_capture_take(err_cap)
+        assert cmd_fuse(["fuse", mods, "--mc", "bedrock:26", "-o", out]) == 1u8
+        assert install_capture_take(err_cap).contains("unsupported --mc version 'bedrock:26'")
+    }
 }
 
 test "cli_fuse_says_which_minecraft_version_it_targets" {

@@ -502,14 +502,58 @@ pub fn check_sdk_compat(mods: Vec<ModManifest>, sdk_version: str) -> Result<(), 
     .Ok(())
 }
 
-/// Returns `true` when `mc_code` is one of Marrow's supported Minecraft targets
-/// (`"26.4.1"` current; legacy codes retained only for archive/solver tests).
-pub fn is_supported_mc_version(mc_code: str) -> bool {
-    mc_code == "26.4.1" || mc_code == "26.1.2" || mc_code == "1.21.1" || mc_code == "1.7.10"
+/// Starts every Bedrock Edition version in `mc:` and `--mc` (`"bedrock:26.10"`, `"bedrock:>=26.10"`).
+pub const BEDROCK_MC_PREFIX: str = "bedrock:"
+
+/// Returns the `wire` version identifier of a Bedrock target such as `"bedrock:26.10"` or
+/// `"bedrock:1.21.120"`, or `.None` when `target` is not one exact Bedrock version.
+pub fn bedrock_mc_code(target: str) -> Option<u32> {
+    let .Some(v) = parse_bedrock_version(target) else {
+        return .None
+    }
+    wire.pack_bedrock_mc_code(v.major, v.minor, v.patch)
 }
 
-/// Returns the supported Minecraft targets that `solve_pack_v2` can build all of `mods` for,
-/// newest first. Empty when no single version runs the whole pack.
+priv fn parse_bedrock_version(target: str) -> Option<semver.Version> {
+    if !target.starts_with(BEDROCK_MC_PREFIX) {
+        return .None
+    }
+    let body: str = target[BEDROCK_MC_PREFIX.len()..target.len()].clone()
+    // Bedrock versions are often written without a patch number.
+    let full: str = if std.text.count(body, ".") == 1u64 { "${body}.0" } else { move body }
+    let parsed: Result<semver.Version, semver.SemverError> = try semver.parse_version(full)
+    match parsed {
+        .Ok { value } => {
+            if value.pre.len() > 0u64 || value.build.len() > 0u64 { .None } else { .Some(move value) }
+        },
+        .Err { .. } => .None,
+    }
+}
+
+priv fn parse_mc_target(mc_code: str) -> Option<semver.Version> {
+    if mc_code.starts_with(BEDROCK_MC_PREFIX) {
+        return parse_bedrock_version(mc_code)
+    }
+    match parse_ver_v2(mc_code, 0u32) {
+        .Ok { value } => .Some(move value),
+        .Err { .. } => .None,
+    }
+}
+
+/// Returns `true` when `solve_pack_v2` accepts `mc_code` as a target: Marrow's own Minecraft
+/// versions (`"26.4.1"` current; legacy codes retained only for archive/solver tests), and any exact
+/// Bedrock version (`"bedrock:26.10"`), whose host is not part of Marrow.
+pub fn is_supported_mc_version(mc_code: str) -> bool {
+    mc_code == "26.4.1"
+        || mc_code == "26.1.2"
+        || mc_code == "1.21.1"
+        || mc_code == "1.7.10"
+        || bedrock_mc_code(mc_code) is .Some(_)
+}
+
+/// Returns the supported Java Edition targets that `solve_pack_v2` can build all of `mods` for,
+/// newest first. Empty when no single version runs the whole pack. Never lists a Bedrock version,
+/// so a pack is only built for Bedrock when `--mc` says so.
 pub fn common_mc_versions(mods: Vec<ModManifest>) -> Vec<str> {
     let newest_first: [str; 4] = ["26.4.1", "26.1.2", "1.21.1", "1.7.10"]
     let out: Vec<str> = []
@@ -564,13 +608,21 @@ priv fn has_range_operator(s: str) -> bool {
 }
 
 priv fn mc_entry_matches(entry: str, mc_code: str, mc_ver: semver.Version) -> bool {
-    if entry == mc_code {
+    if entry == mc_code || entry == "*" {
         return true
     }
-    if entry.len() == 0u64 || !has_range_operator(entry) {
+    let bedrock: bool = mc_code.starts_with(BEDROCK_MC_PREFIX)
+    if entry.starts_with(BEDROCK_MC_PREFIX) != bedrock {
         return false
     }
-    let parsed: Result<semver.VersionReq, semver.SemverError> = try semver.parse_req(entry)
+    if parse_bedrock_version(entry) is .Some(v) {
+        return semver.equal_precedence(v, mc_ver)
+    }
+    let range: str = if bedrock { entry[BEDROCK_MC_PREFIX.len()..entry.len()].clone() } else { entry.clone() }
+    if !has_range_operator(range) {
+        return false
+    }
+    let parsed: Result<semver.VersionReq, semver.SemverError> = try semver.parse_req(range)
     match parsed {
         .Ok { value } => semver.matches(value, mc_ver),
         .Err { .. } => false,
@@ -1042,9 +1094,8 @@ pub fn solve_pack_v2_with_external_deps(
     if !is_supported_mc_version(mc_code) {
         return .Err(SolveError.UnsupportedMcVersion { mc_code: mc_code.clone() })
     }
-    let mc_ver: semver.Version = match parse_ver_v2(mc_code, 0u32) {
-        .Ok { value } => move value,
-        .Err { error } => return .Err(error),
+    let .Some(mc_ver) = parse_mc_target(mc_code) else {
+        return .Err(SolveError.UnsupportedMcVersion { mc_code: mc_code.clone() })
     }
     let n: u64 = mods.len()
 

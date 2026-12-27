@@ -350,12 +350,17 @@ public final class VersionPolicy {
         };
     }
 
-    /** Formats a packed Minecraft version code (for example {@code 260401 -> "26.4.1"}). */
+    /**
+     * Formats a packed Minecraft version code (for example {@code 260401 -> "26.4.1"}, or
+     * {@code 0x10681400 -> "bedrock:26.10"} for a Bedrock pack).
+     */
     public static String formatMc(int mcCode) {
-        int major = mcCode / 10000;
-        int minor = (mcCode / 100) % 100;
-        int patch = mcCode % 100;
-        return patch == 0 ? (major + "." + minor) : (major + "." + minor + "." + patch);
+        boolean bedrock = (mcCode & HostAbi.MC_EDITION_MASK) == HostAbi.MC_EDITION_BEDROCK;
+        int major = bedrock ? (mcCode >> 18) & 1023 : mcCode / 10000;
+        int minor = bedrock ? (mcCode >> 9) & 511 : (mcCode / 100) % 100;
+        int patch = bedrock ? mcCode & 511 : mcCode % 100;
+        String version = (bedrock ? "bedrock:" : "") + major + "." + minor;
+        return patch == 0 ? version : version + "." + patch;
     }
 
     /** Formats an unsigned 64-bit hash as {@code 0x} + 16 lowercase hex digits. */

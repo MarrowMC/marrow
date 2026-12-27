@@ -1218,6 +1218,8 @@ pub fn emit_java_host_abi(schema: AbiSchema) -> str {
     as_cg_java_int_dec(mut out, "Minecraft 26.1.2 version identifier.", "MC_26_1_2", MC_26_1_2.to_u64())
     as_cg_java_int_dec(mut out, "Minecraft 26.4.1 version identifier.", "MC_26_4_1", MC_26_4_1.to_u64())
     as_cg_java_int_dec(mut out, "Latest supported stable Minecraft version identifier (VLatest).", "MC_LATEST", MC_LATEST.to_u64())
+    as_cg_java_int_hex(mut out, "Bits 28..31 of a Minecraft version identifier, which name the edition (0 is Java).", "MC_EDITION_MASK", MC_EDITION_MASK.to_u64(), 8u64)
+    as_cg_java_int_hex(mut out, "Value of the MC_EDITION_MASK bits in a Bedrock Edition version identifier.", "MC_EDITION_BEDROCK", MC_EDITION_BEDROCK.to_u64(), 8u64)
     as_cg_java_int_dec(mut out, "Minecraft version identifier described by HOOK_WIRED_MASK and CMD_WIRED_MASK.", "HOST_STATUS_MC_VERSION", HOST_STATUS_MC_VERSION.to_u64())
     as_cg_java_int_dec(mut out, "HostStatus discriminant: runs in SimHost only on HOST_STATUS_MC_VERSION.", "HOST_STATUS_SIM_ONLY", host_status_code(.SimOnly).to_u64())
     as_cg_java_int_dec(mut out, "HostStatus discriminant: wired in the live HOST_STATUS_MC_VERSION host.", "HOST_STATUS_WIRED", host_status_code(.Wired).to_u64())

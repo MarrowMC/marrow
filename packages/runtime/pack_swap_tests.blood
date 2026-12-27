@@ -441,6 +441,16 @@ test "pack_swap_minecraft_mismatch_names_dotted_versions" {
     }
     let cur: Vec<u8> = pst_default_mmet()
     assert ps_check_mmet_bytes(cur.view_of(), cur.len(), wire.MC_26_4_1, false) is .Ok
+
+    // A Bedrock pack never loads on a Java host, and a Java pack never on a Bedrock host.
+    let bedrock: u32 = 0x1068_1400u32
+    let bed: Vec<u8> = pst_build_mmet(bedrock, abi_vtable.ABI_VTABLE_VERSION, marrow.SDK_SCHEMA_HASH, 0u64, wire.MARROW_VERSION)
+    match ps_check_mmet_bytes(bed.view_of(), bed.len(), wire.MC_26_4_1, false) {
+        .Ok { .. } => assert false,
+        .Err { error } => assert error == "pack Minecraft version bedrock:26.10 does not match host 26.4.1",
+    }
+    assert ps_check_mmet_bytes(cur.view_of(), cur.len(), bedrock, false) is .Err(_)
+    assert ps_check_mmet_bytes(bed.view_of(), bed.len(), bedrock, false) is .Ok
 }
 
 test "pack_swap_full_baseline_a_b_baseline_and_preservation" {

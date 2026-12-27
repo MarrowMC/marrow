@@ -3847,19 +3847,7 @@ pub fn path_join(base: str, leaf: str) -> str {
 
 /// Formats a packed Minecraft version ID into its canonical dotted string.
 pub fn format_mc_version(mc_ver: u32) -> str {
-    if mc_ver == wire.MC_1_7_10 {
-        "1.7.10"
-    } else if mc_ver == wire.MC_1_21_1 {
-        "1.21.1"
-    } else if mc_ver == wire.MC_26_1_2 {
-        "26.1.2"
-    } else if mc_ver == wire.MC_26_4_1 {
-        "26.4.1"
-    } else if mc_ver == 0u32 {
-        "unknown"
-    } else {
-        "${mc_ver}"
-    }
+    wire.format_mc_code(mc_ver)
 }
 
 /// Reads a UTF-8 byte slice from a raw `(ptr, len)` C ABI pair (clamped to `MAX_ABI_STR_BYTES`).

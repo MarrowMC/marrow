@@ -255,6 +255,48 @@ pub const MC_26_4_1: u32 = 260401u32
 /// Latest supported stable Minecraft version identifier (currently `26.4.1`).
 pub const MC_LATEST: u32 = MC_26_4_1
 
+/// Bits `28..31` of a Minecraft version identifier, which name the edition (`0` is Java).
+pub const MC_EDITION_MASK: u32 = 0xF000_0000u32
+
+/// Value of the `MC_EDITION_MASK` bits in a Bedrock Edition version identifier.
+///
+/// A Bedrock identifier is `0x1000_0000 | (major << 18) | (minor << 9) | patch`, because Bedrock
+/// patch numbers go above 99 (`1.21.120`) and do not fit the decimal Java layout. It is larger than
+/// every Java identifier, so `mc_code >= MC_26_4_1` holds: files in a Bedrock pack keep the newest
+/// Java format, and the host converts them.
+pub const MC_EDITION_BEDROCK: u32 = 0x1000_0000u32
+
+/// Returns `true` when `mc_code` is a Bedrock Edition version identifier.
+pub fn mc_code_is_bedrock(mc_code: u32) -> bool {
+    (mc_code & MC_EDITION_MASK) == MC_EDITION_BEDROCK
+}
+
+/// Packs a Bedrock Edition version into an identifier (`26.10` is `0x1068_1400`). Returns `.None`
+/// when `major` is above 1023, or `minor` or `patch` is above 511.
+pub fn pack_bedrock_mc_code(major: u32, minor: u32, patch: u32) -> Option<u32> {
+    if major > 1023u32 || minor > 511u32 || patch > 511u32 {
+        return .None
+    }
+    .Some(MC_EDITION_BEDROCK | (major << 18u32) | (minor << 9u32) | patch)
+}
+
+/// Formats a Minecraft version identifier (`"26.4.1"`, `"bedrock:26.10"`, or `"unknown"` for `0`).
+pub fn format_mc_code(mc_code: u32) -> str {
+    if mc_code == 0u32 {
+        return "unknown"
+    }
+    let bedrock: bool = mc_code_is_bedrock(mc_code)
+    let major: u32 = if bedrock { (mc_code >> 18u32) & 1023u32 } else { mc_code / 10000u32 }
+    let minor: u32 = if bedrock { (mc_code >> 9u32) & 511u32 } else { (mc_code / 100u32) % 100u32 }
+    let patch: u32 = if bedrock { mc_code & 511u32 } else { mc_code % 100u32 }
+    let prefix: str = if bedrock { "bedrock:" } else { "" }
+    if patch == 0u32 {
+        "${prefix}${major}.${minor}"
+    } else {
+        "${prefix}${major}.${minor}.${patch}"
+    }
+}
+
 /// Number of key bits stored in `HostFrame.key_bitmap` (`8 x u64`).
 pub const KEY_COUNT: u32 = 512u32
 
