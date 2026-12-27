@@ -575,6 +575,144 @@ public final class Mc264PillarTPr2Test {
             }
         }
 
+        private static void testFeatureBoxRequests() {
+            check(WorldGenCodec.SYNC_OP_FEATURE_GET_BLOCKS == 717, "feature box op == 717");
+            check(WorldGenCodec.FEATURE_GET_BLOCKS_REQ_BYTES == 28, "feature box req == 28");
+            check(WorldGenCodec.FEATURE_GET_BLOCKS_MAX_CELLS == 4096, "feature box max cells == 4096");
+            byte[] req = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(16, 2).putInt(20, 1).putInt(24, 1).array();
+            byte[] out = new byte[8];
+            java.util.Arrays.fill(out, (byte) 1);
+            check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_FEATURE_GET_BLOCKS,
+                req, req.length, out, 8) == 8, "feature box returns two cells outside scope");
+            check(PlayerOpsCodec.le64(out, 0) == -1L, "feature box outside scope is unloaded");
+            check(Mc264CustomFeatures.hcFeatureGetBlocks(null, 28, out, 8) < 0, "null feature box req");
+            check(Mc264CustomFeatures.hcFeatureGetBlocks(req, 28, null, 8) < 0, "null feature box out");
+            check(Mc264CustomFeatures.hcFeatureGetBlocks(req, 27, out, 8) < 0, "short feature box request");
+            check(Mc264CustomFeatures.hcFeatureGetBlocks(req, 28, out, 7) < 0, "short feature box reply");
+            check(Mc264CustomFeatures.hcFeatureGetBlocks(req, 28, out, -1) < 0, "negative outCap");
+            PlayerOpsCodec.putLe32(req, 16, 0);
+            check(Mc264CustomFeatures.hcFeatureGetBlocks(req, 28, out, 8) == 0, "empty feature box");
+            // Negative extent rejected even when another extent is zero.
+            PlayerOpsCodec.putLe32(req, 20, -1);
+            check(Mc264CustomFeatures.hcFeatureGetBlocks(req, 28, out, 8) < 0, "zero + negative extent rejected");
+            // Overflow and > 4096 cells rejected even with a large output buffer.
+            byte[] bigOut = new byte[4097 * 4];
+            PlayerOpsCodec.putLe32(req, 16, 4097);
+            PlayerOpsCodec.putLe32(req, 20, 1);
+            PlayerOpsCodec.putLe32(req, 24, 1);
+            check(Mc264CustomFeatures.hcFeatureGetBlocks(req, 28, bigOut, bigOut.length) < 0, "> 4096 cells rejected");
+            PlayerOpsCodec.putLe32(req, 16, 16);
+            PlayerOpsCodec.putLe32(req, 20, 16);
+            PlayerOpsCodec.putLe32(req, 24, 16);
+            check(Mc264CustomFeatures.hcFeatureGetBlocks(req, 28, bigOut, 4096 * 4) == 4096 * 4, "exact 4096 cells allowed");
+            PlayerOpsCodec.putLe32(req, 16, Integer.MAX_VALUE);
+            PlayerOpsCodec.putLe32(req, 20, Integer.MAX_VALUE);
+            PlayerOpsCodec.putLe32(req, 24, Integer.MAX_VALUE);
+            check(Mc264CustomFeatures.hcFeatureGetBlocks(req, 28, bigOut, bigOut.length) < 0, "overflow feature box");
+        }
+
+        private static int compareFeatureBox(
+            net.minecraft.world.level.WorldGenLevel level,
+            java.util.function.Function<BlockPos, net.minecraft.world.level.block.state.BlockState> truth,
+            int x0, int y0, int z0, int sx, int sy, int sz, String what
+        ) {
+            byte[] req = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(0).putInt(x0).putInt(y0).putInt(z0).putInt(sx).putInt(sy).putInt(sz).array();
+            byte[] out = new byte[sx * sy * sz * 4];
+            check(Mc264CustomFeatures.readFeatureBlocks(level, 0, req, 28, out, out.length) == out.length, what + ": size");
+            int bad = 0;
+            int answered = 0;
+            for (int i = 0; i < sx * sy * sz; i++) {
+                BlockPos pos = new BlockPos(x0 + i % sx, y0 + i / (sx * sz), z0 + (i / sx) % sz);
+                int expected = WorldGenCodec.BLOCK_UNLOADED;
+                var state = (pos.getY() < level.getMinY() || pos.getY() > level.getMaxY()) ? null : truth.apply(pos);
+                if (state != null) {
+                    answered++;
+                    expected = net.minecraft.world.level.block.Block.getId(state);
+                }
+                if (PlayerOpsCodec.le32(out, i * 4) != expected) {
+                    bad++;
+                }
+            }
+            check(bad == 0, what + ": " + bad + " cells differ");
+            return answered;
+        }
+
+        private static void testFeatureBlocks(StubServerLevel level, LevelChunk chunk) {
+            java.util.function.Function<BlockPos, net.minecraft.world.level.block.state.BlockState> truth =
+                pos -> (pos.getX() >> 4 == -3 && pos.getZ() >> 4 == -1) ? chunk.getBlockState(pos) : null;
+            var stone = Blocks.STONE.defaultBlockState();
+            for (int y : new int[] {-64, 64, 319}) {
+                chunk.getSection(chunk.getSectionIndex(y)).setBlockState(15, y & 15, 15, stone, false);
+                check(compareFeatureBox(level, truth, -34, y - 1, -2, 3, 3, 3, "live box at y=" + y) == (y == 64 ? 12 : 8),
+                    "live box at y=" + y + " reads loaded chunk only");
+            }
+            byte[] req = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(0).putInt(-33).putInt(64).putInt(-1).putInt(1).putInt(1).putInt(1).array();
+            byte[] out = new byte[12];
+            Mc264CustomFeatures.readFeatureBlocks(level, 0, req, 28, out, 12);
+            check(PlayerOpsCodec.le32(out, 0) == net.minecraft.world.level.block.Block.getId(stone), "live box reads stone");
+            for (int y : new int[] {-64, 64, 319}) {
+                chunk.getSection(chunk.getSectionIndex(y)).setBlockState(15, y & 15, 15, Blocks.AIR.defaultBlockState(), false);
+            }
+            Mc264CustomFeatures.readFeatureBlocks(level, 0, req, 28, out, 12);
+            check(PlayerOpsCodec.le32(out, 0) == 0, "live box sees immediate write");
+            Mc264CustomFeatures.readFeatureBlocks(level, -1, req, 28, out, 12);
+            check(PlayerOpsCodec.le32(out, 0) == WorldGenCodec.BLOCK_UNLOADED, "other dim is unloaded");
+            PlayerOpsCodec.putLe32(req, 4, Integer.MAX_VALUE - 1);
+            PlayerOpsCodec.putLe32(req, 16, 3);
+            check(Mc264CustomFeatures.readFeatureBlocks(level, 0, req, 28, out, 12) == 12, "box past Integer.MAX_VALUE");
+            check(PlayerOpsCodec.le32(out, 8) == WorldGenCodec.BLOCK_UNLOADED, "cell past Integer.MAX_VALUE is unloaded");
+        }
+
+        private static void testFeatureRegion(
+            StubServerLevel level,
+            net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> biome,
+            Object unsafe,
+            Method alloc
+        ) throws Exception {
+            int cx = 10;
+            int cz = -4;
+            var region = (net.minecraft.server.level.WorldGenRegion)
+                alloc.invoke(unsafe, net.minecraft.server.level.WorldGenRegion.class);
+            var step = net.minecraft.world.level.chunk.status.ChunkPyramid.GENERATION_PYRAMID
+                .getStepTo(net.minecraft.world.level.chunk.status.ChunkStatus.FEATURES);
+            var stone = Blocks.STONE.defaultBlockState();
+            var caveAir = Blocks.CAVE_AIR.defaultBlockState();
+            net.minecraft.util.StaticCache2D<net.minecraft.world.level.chunk.ChunkAccess> cache =
+                net.minecraft.util.StaticCache2D.create(cx, cz, 8, (x, z) -> {
+                    var chunk = newChunk(level, level.pcf, x, z, biome);
+                    var sec = chunk.getSection(chunk.getSectionIndex(64));
+                    sec.setBlockState(x & 15, 1, z & 15, stone, false);
+                    sec.setBlockState(8, 2, 8, caveAir, false);
+                    chunk.getSection(chunk.getSectionIndex(80)).setBlockState(8, 2, 8, caveAir, false);
+                    return chunk;
+                });
+            Map<String, Object> fields = Map.of(
+                "cache", cache, "center", cache.get(cx, cz), "level", level,
+                "generatingStep", step, "centerChunkX", cx, "centerChunkZ", cz,
+                "writeRadius", step.blockStateWriteRadius());
+            for (var entry : fields.entrySet()) {
+                Field field = net.minecraft.server.level.WorldGenRegion.class.getDeclaredField(entry.getKey());
+                field.setAccessible(true);
+                field.set(region, entry.getValue());
+            }
+            check(region.hasChunk(cx + 2, cz) && region.hasChunk(cx, cz - 2), "region has chunks 2 away");
+            // 54 x 1 x 54 = 2916 <= 4096 cells per call, spanning 3 blocks outside the 3x3 (48x48) write zone on each side.
+            int totalAnswered = 0;
+            for (int y : new int[] {63, 64, 65, 66, 82}) {
+                totalAnswered += compareFeatureBox(
+                    region,
+                    pos -> region.isWithinWriteZone(pos) ? region.getBlockState(pos) : null,
+                    (cx - 1) * 16 - 3, y, (cz - 1) * 16 - 3, 54, 1, 54, "region slice y=" + y);
+            }
+            check(totalAnswered == 48 * 48 * 5, "region slices answer only 3x3 write zone, got " + totalAnswered);
+            check(region.getBlockState(new BlockPos(cx * 16 + 8, 66, cz * 16 + 8)) == caveAir
+                && region.getBlockState(new BlockPos(cx * 16 + 8, 82, cz * 16 + 8)) != caveAir,
+                "both non-empty and air-only cave-air sections exercised");
+        }
+
         private static CountingLevelChunk newChunk(
             StubServerLevel lvl,
             net.minecraft.world.level.chunk.PalettedContainerFactory pcf,
@@ -718,6 +856,9 @@ public final class Mc264PillarTPr2Test {
                 CountingLevelChunk zeroChunk = newChunk(overworld, pcf, 0, 0, plains);
                 CountingLevelChunk neChunk = newChunk(nether, pcf, 0, 0, forest);
                 owCache.loaded.put(negChunk.getPos().pack(), negChunk);
+                testFeatureBoxRequests();
+                testFeatureBlocks(overworld, negChunk);
+                testFeatureRegion(overworld, plains, unsafe, alloc);
                 owCache.loaded.put(zeroChunk.getPos().pack(), zeroChunk);
                 owCache.loaded.put(net.minecraft.world.level.ChunkPos.pack(5, 5),
                     new EmptyStubChunk(overworld, new net.minecraft.world.level.ChunkPos(5, 5)));

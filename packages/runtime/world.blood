@@ -6225,6 +6225,9 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if rt_in_feature_place(b_sl[0u64]) {
+            return rtw_feature_get_blocks(b_sl[0u64], dim, x, y, z, size_x, size_y, size_z, mut out)
+        }
         if rt_in_chunk_decorate_live(b_sl[0u64]) {
             return rtw_read_staged_blocks(b_sl[0u64], dim, x, y, z, size_x, size_y, size_z, mut out)
         }
