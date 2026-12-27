@@ -2725,7 +2725,18 @@ public final class Mc264Hooks {
                 "(Lcom/mojang/serialization/Decoder;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/server/packs/resources/Resource;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/resources/Identifier;)Lcom/mojang/datafixers/util/Either;",
                 Arg.field(CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK, "resourceManager",
                     "Lnet/minecraft/server/packs/resources/ResourceManager;"),
-                Arg.aload(3))
+                Arg.aload(3)),
+            // Drop non-placeholder registry entries skipped by marrow:conditions (returning null so
+            // ParallelMapTransform$Container.copyOut omits them before registerElements runs).
+            Hook.redirectInvoke(
+                "lambda$load$1",
+                "(Lnet/minecraft/core/HolderGetter$Provider;Lnet/minecraft/resources/FileToIdConverter;Ljava/util/concurrent/Executor;Ljava/util/Map;)Ljava/util/concurrent/CompletionStage;",
+                InvokeMatch.first(
+                    "net/minecraft/util/thread/ParallelMapTransform",
+                    "schedule",
+                    "(Ljava/util/Map;Ljava/util/function/BiFunction;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"),
+                RECIPE_CONDITIONS, "scheduleRegistryLoad",
+                "(Ljava/util/Map;Ljava/util/function/BiFunction;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;")
         )),
         Map.entry(CLS_RECIPE_MANAGER, List.of(
             // Exclude recipes matched by WorldWrite.recipe_filter when RecipeManager builds its

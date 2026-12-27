@@ -429,6 +429,8 @@ public final class VirtualPackV2 {
     public static final String MARROW_TAG_NOT_EMPTY_TYPE = "marrow:tag_not_empty";
     /** Condition {@code type} comparing an owning mod's server {@code .bcfg} option against a value. */
     public static final String MARROW_CONFIG_TYPE = "marrow:config";
+    /** Condition {@code type} requiring a mounted server mod to be active, enabled, and non-quarantined. */
+    public static final String MARROW_MOD_LOADED_TYPE = "marrow:mod_loaded";
     /** Maximum number of entries permitted in a single {@code marrow:conditions} array. */
     public static final int MAX_MARROW_CONDITIONS = 64;
     /** Maximum UTF-8 byte length of a {@code marrow:config} {@code mod} identifier. */
@@ -477,6 +479,7 @@ public final class VirtualPackV2 {
     private static final int REG_KIND_PLACED_FEATURE = 8;
     private static final int REG_KIND_PROCESSOR_LIST = 9;
     private static final int REG_KIND_BIOME = 10;
+    private static final int REG_KIND_VILLAGER_TRADE = 11;
     private static final int WORLDGEN_MIN_Y = -2032;
     private static final int WORLDGEN_MAX_Y = 2031;
 
@@ -1433,8 +1436,8 @@ public final class VirtualPackV2 {
                 }
             }
             RegistryJsonScan scan = scanRegistryJson(
-                bytes, isEnchantment, wgKind, registryScanKind(rel), !NS_MINECRAFT.equals(ns),
-                mcVersion, null, null, null, VANILLA_26_4_1_FEATURE_TYPES, VANILLA_26_4_1_PLACEMENT_MODIFIER_TYPES
+                bytes, ns, isEnchantment, wgKind, registryScanKind(rel), !NS_MINECRAFT.equals(ns),
+                mcVersion, null, null, null, null, null, VANILLA_26_4_1_FEATURE_TYPES, VANILLA_26_4_1_PLACEMENT_MODIFIER_TYPES
             );
             return !scan.invalid && !scan.hasCustomCodec;
         }
@@ -4076,15 +4079,15 @@ public final class VirtualPackV2 {
                     }
                     byte[] payload = lookupExactAcrossSlots(snap, mounted, fullKey);
                     RegistryJsonScan scan = scanRegistryJson(
-                        payload, isEnchantment, wgKind, registryScanKind(rel), !NS_MINECRAFT.equals(ns),
-                        mcVersion, knownBlockIds, knownEntityIds, knownParticleIds, featTypes264, pmTypes264
+                        payload, ns, isEnchantment, wgKind, registryScanKind(rel), !NS_MINECRAFT.equals(ns),
+                        mcVersion, knownItemIds, knownItemNamespaces, knownBlockIds, knownEntityIds, knownParticleIds, featTypes264, pmTypes264
                     );
                     if (scan.invalid || scan.hasCustomCodec) {
                         relIt.remove();
                         excludedServerKeys.add(fullKey);
                         String reason;
                         if (scan.invalid) {
-                            reason = "invalid JSON or unsupported registry schema";
+                            reason = scan.invalidReason != null ? scan.invalidReason : "invalid JSON or unsupported registry schema";
                         } else if (scan.customCodecDetail != null) {
                             reason = "uses custom non-vanilla codec (" + scan.customCodecDetail + ")";
                         } else {
@@ -4962,15 +4965,15 @@ public final class VirtualPackV2 {
                             payload = lookupExactAcrossSlots(snap, mounted, fullKey);
                         }
                         RegistryJsonScan scan = scanRegistryJson(
-                            payload, isEnchantment, wgKind, registryScanKind(rel), !NS_MINECRAFT.equals(ns),
-                            mcVersion, knownBlockIds, knownEntityIds, knownParticleIds, featTypes264, pmTypes264
+                            payload, ns, isEnchantment, wgKind, registryScanKind(rel), !NS_MINECRAFT.equals(ns),
+                            mcVersion, knownItemIds, knownItemNamespaces, knownBlockIds, knownEntityIds, knownParticleIds, featTypes264, pmTypes264
                         );
                         if (scan.invalid || scan.hasCustomCodec) {
                             relIt.remove();
                             excludedServerKeys.add(fullKey);
                             String reason;
                             if (scan.invalid) {
-                                reason = "invalid JSON or unsupported registry schema";
+                                reason = scan.invalidReason != null ? scan.invalidReason : "invalid JSON or unsupported registry schema";
                             } else if (scan.customCodecDetail != null) {
                                 reason = "uses custom non-vanilla codec (" + scan.customCodecDetail + ")";
                             } else {
@@ -7972,6 +7975,9 @@ public final class VirtualPackV2 {
         if (rel.startsWith(PFX_WG_BIOME)) {
             return REG_KIND_BIOME;
         }
+        if (rel.startsWith("villager_trade/")) {
+            return REG_KIND_VILLAGER_TRADE;
+        }
         return REG_KIND_OTHER;
     }
 
@@ -9183,7 +9189,7 @@ public final class VirtualPackV2 {
             if (MARROW_TAG_NOT_EMPTY_TYPE.equals(type)) {
                 if (!allowTagNotEmpty) {
                     return KEY_MARROW_CONDITIONS + "[" + i + "]: '" + MARROW_TAG_NOT_EMPTY_TYPE
-                        + "' is not supported on tag JSONs";
+                        + "' is not supported on tag or registry JSONs (tags are not bound yet)";
                 }
                 for (String k : cond.fields.keySet()) {
                     if (!"type".equals(k) && !"tag".equals(k)) {
@@ -9244,6 +9250,21 @@ public final class VirtualPackV2 {
                 } else if (namespace != null && ("marrow".equals(namespace) || isLoaderNamespace(namespace))) {
                     return KEY_MARROW_CONDITIONS + "[" + i + "]: '" + MARROW_CONFIG_TYPE
                         + "' is not allowed on reserved namespace '" + namespace + "'";
+                }
+            } else if (MARROW_MOD_LOADED_TYPE.equals(type)) {
+                for (String k : cond.fields.keySet()) {
+                    if (!"type".equals(k) && !"mod".equals(k)) {
+                        return KEY_MARROW_CONDITIONS + "[" + i + "]: unknown field '" + k + "'";
+                    }
+                }
+                JsonVal modVal = cond.get("mod");
+                if (!(modVal instanceof JsonStr)) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: missing string 'mod'";
+                }
+                String modId = ((JsonStr) modVal).value;
+                if (!isValidConditionModId(modId)) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: invalid or restricted mod id '"
+                        + sanitizeShortLabel(modId) + "'";
                 }
             } else {
                 return KEY_MARROW_CONDITIONS + "[" + i + "]: unsupported condition type '" + type + "'";
@@ -9917,13 +9938,71 @@ public final class VirtualPackV2 {
         }
     }
 
+    /**
+     * Checks {@code wants}, {@code additional_wants}, and {@code gives} item references on an
+     * unconditional {@code 26.4.1} {@code villager_trade} JSON against {@code knownItemIds},
+     * returning a diagnostic reason naming the owning mod namespace, field, and item ID (or
+     * {@code null} when valid or when no MCNT item catalog is mounted).
+     */
+    static String villagerTradeUnknownItemReason(
+        byte[] bytes,
+        String namespace,
+        int mcVersion,
+        Set<String> knownItemIds,
+        Set<String> knownItemNamespaces
+    ) {
+        String text = decodeStrictUtf8(bytes);
+        if (text == null) {
+            return null;
+        }
+        JsonVal parsed = new StrictJsonParser(text, MAX_REGISTRY_JSON_DEPTH).parse();
+        if (!(parsed instanceof JsonObj)) {
+            return null;
+        }
+        return villagerTradeUnknownItemReason((JsonObj) parsed, namespace, mcVersion, knownItemIds, knownItemNamespaces);
+    }
+
+    private static String villagerTradeUnknownItemReason(
+        JsonObj root,
+        String namespace,
+        int mcVersion,
+        Set<String> knownItemIds,
+        Set<String> knownItemNamespaces
+    ) {
+        if (root == null || knownItemIds == null || knownItemNamespaces == null || knownItemNamespaces.isEmpty()) {
+            return null;
+        }
+        String[] fields = { "wants", "additional_wants", "gives" };
+        for (int i = 0; i < fields.length; i++) {
+            String field = fields[i];
+            JsonVal v = root.get(field);
+            String id = null;
+            String label = field;
+            if (v instanceof JsonStr) {
+                id = ((JsonStr) v).value;
+            } else if (v instanceof JsonObj) {
+                id = ((JsonObj) v).getString("id");
+                label = field + ".id";
+            }
+            if (isUnknownModItem(id, mcVersion, knownItemIds, knownItemNamespaces)) {
+                String modLabel = (namespace != null && !namespace.isEmpty()) ? namespace : "unknown";
+                return "mod '" + sanitizeShortLabel(modLabel) + "': " + label
+                    + " references unregistered item '" + sanitizeShortLabel(id) + "'";
+            }
+        }
+        return null;
+    }
+
     private static RegistryJsonScan scanRegistryJson(
         byte[] bytes,
+        String namespace,
         boolean checkEnchantmentMaps,
         int wgKind,
         int regKind,
         boolean strictWorldgenAllowlist,
         int mcVersion,
+        Set<String> knownItemIds,
+        Set<String> knownItemNamespaces,
         Set<String> knownBlockIds,
         Set<String> knownEntityIds,
         Set<String> knownParticleIds,
@@ -9943,13 +10022,32 @@ public final class VirtualPackV2 {
             text, checkEnchantmentMaps, checkLoaderKeys, needSchemaCheck, is264, regKind,
             knownEntityIds, knownParticleIds, out
         ).scan();
-        if ((needSchemaCheck || out.hasMarrowPlacement) && !out.invalid && !out.hasCustomCodec) {
+        boolean checkTradeItems = is264 && regKind == REG_KIND_VILLAGER_TRADE && !out.hasMarrowConditions
+            && knownItemIds != null && knownItemNamespaces != null && !knownItemNamespaces.isEmpty();
+        if ((needSchemaCheck || out.hasMarrowPlacement || out.hasMarrowConditions || checkTradeItems)
+            && !out.invalid && !out.hasCustomCodec) {
             JsonVal parsed = new StrictJsonParser(text, MAX_REGISTRY_JSON_DEPTH).parse();
             if (!(parsed instanceof JsonObj)) {
                 out.invalid = true;
                 return out;
             }
             JsonObj root = (JsonObj) parsed;
+            if (out.hasMarrowConditions) {
+                String condReason = rootLoadConditionReason(root, namespace, mcVersion, false, null);
+                if (condReason != null) {
+                    out.invalid = true;
+                    out.invalidReason = condReason;
+                    return out;
+                }
+            }
+            if (checkTradeItems) {
+                String itemReason = villagerTradeUnknownItemReason(root, namespace, mcVersion, knownItemIds, knownItemNamespaces);
+                if (itemReason != null) {
+                    out.invalid = true;
+                    out.invalidReason = itemReason;
+                    return out;
+                }
+            }
             if (out.hasMarrowPlacement && !hasValidMarrowPlacements(root, regKind)) {
                 out.invalid = true;
                 return out;
@@ -12224,8 +12322,10 @@ public final class VirtualPackV2 {
         boolean invalid;
         boolean hasInlineFeature;
         boolean hasMarrowPlacement;
+        boolean hasMarrowConditions;
         String topLevelFeature;
         String customCodecDetail;
+        String invalidReason;
     }
 
     private static final class PlacedFeatureRef {
@@ -13469,7 +13569,11 @@ public final class VirtualPackV2 {
                 }
                 pos++;
                 skipWs();
-                boolean childOpaque = opaque || (inComponentMap && isOpaqueComponentKey(key, is264));
+                boolean isRootMarrowCond = !opaque && depth == 0 && KEY_MARROW_CONDITIONS.equals(key);
+                if (isRootMarrowCond) {
+                    out.hasMarrowConditions = true;
+                }
+                boolean childOpaque = opaque || isRootMarrowCond || (inComponentMap && isOpaqueComponentKey(key, is264));
                 boolean deferNbt = is264 && !childOpaque && pos < len && s.charAt(pos) == '{'
                     && ("data".equals(key) || "tag".equals(key));
                 boolean prevCustom = out.hasCustomCodec;

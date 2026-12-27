@@ -814,7 +814,7 @@ priv fn fuse_validate_marrow_conditions(
                     .Some(ty) => {
                         if ty == "marrow:tag_not_empty" {
                             if !allow_tag_not_empty {
-                                fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: 'marrow:tag_not_empty' is not supported on tag JSONs", true)
+                                fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: 'marrow:tag_not_empty' is not supported on tag or registry JSONs (tags are not bound yet)", true)
                             }
                             let fit: std.json.DocFields = elem.fields()
                             loop {
@@ -888,6 +888,26 @@ priv fn fuse_validate_marrow_conditions(
                                         fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: 'marrow:config' is not allowed on reserved namespace '${ns}'", true)
                                     }
                                 },
+                            }
+                        } else if ty == "marrow:mod_loaded" {
+                            let fit: std.json.DocFields = elem.fields()
+                            loop {
+                                let .Some(df) = fit.next(elem) else { break }
+                                let fk: str = df.key_str()
+                                if fk != "type" && fk != "mod" {
+                                    fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: unknown field '${fk}'", true)
+                                }
+                            }
+                            match elem.get("mod") {
+                                .Some(mn) => match mn.as_str() {
+                                    .Some(ms) => {
+                                        if !fuse_is_valid_cond_mod_id(ms) {
+                                            fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: invalid or restricted mod id '${ms}'", true)
+                                        }
+                                    },
+                                    .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing string 'mod'", true),
+                                },
+                                .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing string 'mod'", true),
                             }
                         } else {
                             fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: unsupported condition type '${ty}'", true)
@@ -1487,6 +1507,20 @@ priv fn fuse_validate_mod_dir_data(
         } else if fuse_is_loot_or_adv_pack_path(pack_path) {
             if fs_read_bytes(pjoin(ddir, rels[i])) is .Some(raw) {
                 let cdiags: Vec<FuseDataDiag> = fuse_validate_data_marrow_conditions(pack_path, raw.view_of(), mc_code, true)
+                let cdi: u64 = 0u64
+                while cdi < cdiags.len() {
+                    let line: str = "${cdiags[cdi].path}: ${cdiags[cdi].reason}"
+                    if cdiags[cdi].is_error {
+                        errors.push(move line)
+                    } else {
+                        warnings.push(move line)
+                    }
+                    cdi += 1u64
+                }
+            }
+        } else if pack_path.ends_with(".json") {
+            if fs_read_bytes(pjoin(ddir, rels[i])) is .Some(raw) {
+                let cdiags: Vec<FuseDataDiag> = fuse_validate_data_marrow_conditions(pack_path, raw.view_of(), mc_code, false)
                 let cdi: u64 = 0u64
                 while cdi < cdiags.len() {
                     let line: str = "${cdiags[cdi].path}: ${cdiags[cdi].reason}"
@@ -2630,6 +2664,18 @@ test "cli_fuse_recipe_and_tag_validation_164" {
         assert dc.len() >= 1u64 && dc[0u64].is_error
         bci += 1u64
     }
+
+    // Issue #1734: marrow:mod_loaded and registry data files (villager_trade, trade_set, etc.).
+    let ok_ml_trade: str = "{\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\"}],\"wants\":{\"id\":\"minecraft:emerald\"},\"gives\":{\"id\":\"farmersdelight:cabbage\"}}"
+    assert fuse_validate_data_marrow_conditions("data/chefsdelight/villager_trade/cabbage.json", ok_ml_trade, wire.MC_26_4_1, false).len() == 0u64
+    let ok_ml_rec: str = "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\"}],\"ingredients\":[\"minecraft:wheat\"],\"result\":{\"id\":\"minecraft:bread\"}}"
+    assert fuse_validate_recipe_json("data/chefsdelight/recipe/bread.json", ok_ml_rec, wire.MC_26_4_1).len() == 0u64
+    let bad_ml_extra: str = "{\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\",\"extra\":1}]}"
+    assert fuse_validate_data_marrow_conditions("data/chefsdelight/villager_trade/bad1.json", bad_ml_extra, wire.MC_26_4_1, false).len() >= 1u64
+    let bad_ml_res: str = "{\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"neoforge\"}]}"
+    assert fuse_validate_data_marrow_conditions("data/chefsdelight/villager_trade/bad2.json", bad_ml_res, wire.MC_26_4_1, false).len() >= 1u64
+    let bad_tne_trade: str = "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"c:crops/cabbage\"}]}"
+    assert fuse_validate_data_marrow_conditions("data/chefsdelight/villager_trade/tne.json", bad_tne_trade, wire.MC_26_4_1, false).len() >= 1u64
 
     // Tag validation against MCNT warns only on required unregistered non-minecraft non-# entries.
     let cp: content.ContentPackBuilder = content.ContentPackBuilder.new()

@@ -1974,6 +1974,7 @@ public final class Mc264PillarNPr1Test {
             // and tags, /reload toggling, defaults, data/minecraft/ stack fallback, MCAT owner
             // scoping, host-only/secret/client_config refusals, and malformed fail-closed warnings.
             testMarrowConfigConditionsLifecycle(regs);
+            testIssue1734RegistryConditionsAndModLoaded(regs);
             testRecipeFilterLifecycle(regs);
             testStructureSpacingCodecDecode(regs);
             testGameRulesApplyAndDefaults(regs);
@@ -2656,6 +2657,118 @@ public final class Mc264PillarNPr1Test {
                 + ",\"category\":\"equipment\",\"pattern\":[\"#\",\"|\"],"
                 + "\"key\":{\"#\":\"" + ingTag + "\",\"|\":\"minecraft:stick\"},"
                 + "\"result\":{\"id\":\"minecraft:iron_sword\"}}";
+        }
+
+        private static void testIssue1734RegistryConditionsAndModLoaded(RegistryAccess.Frozen regs) throws Exception {
+            HostDiagRing diag = new HostDiagRing();
+            Path serverDir = Files.createTempDirectory("marrow-i1734-");
+            try {
+                // 1. parseActiveModIds respects enabled & quarantined flags and excludes client-only mods.
+                byte[] modListJson = (
+                    "[{\"slot\":0,\"id\":\"chefsdelight\",\"enabled\":true,\"quarantined\":false},"
+                    + "{\"slot\":1,\"id\":\"farmersdelight\",\"enabled\":true,\"quarantined\":false},"
+                    + "{\"slot\":2,\"id\":\"disabled_mod\",\"enabled\":false,\"quarantined\":false},"
+                    + "{\"slot\":3,\"id\":\"quarantined_mod\",\"enabled\":true,\"quarantined\":true},"
+                    + "{\"slot\":4,\"id\":\"client_hud\",\"enabled\":true,\"quarantined\":false}]"
+                ).getBytes(StandardCharsets.UTF_8);
+                Set<String> mountedSrv = Set.of("chefsdelight", "farmersdelight", "disabled_mod", "quarantined_mod", "data_only_mod");
+                Set<String> active = MarrowRecipeConditions.parseActiveModIds(modListJson, mountedSrv);
+                check(active.contains("chefsdelight") && active.contains("farmersdelight") && active.contains("data_only_mod"),
+                    "i1734: active + data_only server mods included");
+                check(!active.contains("disabled_mod") && !active.contains("quarantined_mod") && !active.contains("client_hud"),
+                    "i1734: disabled, quarantined, and client-only mods excluded");
+
+                // 2. Evaluate marrow:mod_loaded + marrow:config on real VillagerTrade.CODEC via loadRegistryResource.
+                Mc264PackSync.ServerConfigOwnership ownership = new Mc264PackSync.ServerConfigOwnership(
+                    Set.of("chefsdelight", "farmersdelight"),
+                    Map.of("chefsdelight", Set.of("chefsdelight"), "farmersdelight", Set.of("farmersdelight")),
+                    Set.of()
+                );
+                // First: farmersdelight is NOT active (simulating absent/disabled/quarantined optional dep).
+                MarrowRecipeConditions.setConfigContextForTest(
+                    new MarrowRecipeConditions.ConfigContext(serverDir, ownership, diag, Set.of("chefsdelight"))
+                );
+                RegistryOps<JsonElement> ops = RegistryOps.create(JsonOps.INSTANCE, regs);
+                ResourceKey<net.minecraft.world.item.trading.VillagerTrade> tradeKey =
+                    ResourceKey.create(Registries.VILLAGER_TRADE, Identifier.parse("chefsdelight:cabbage_trade"));
+                Identifier tradeFile = Identifier.parse("chefsdelight:villager_trade/cabbage_trade.json");
+                String gatedMissingItem = "{\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\"}],"
+                    + "\"wants\":{\"id\":\"minecraft:emerald\",\"count\":2},\"gives\":{\"id\":\"farmersdelight:cabbage\"}}";
+                Resource resMissing = new Resource(null, () -> new java.io.ByteArrayInputStream(gatedMissingItem.getBytes(StandardCharsets.UTF_8)));
+                Either<net.minecraft.world.item.trading.VillagerTrade, Exception> skipped =
+                    MarrowRecipeConditions.loadRegistryResource(
+                        net.minecraft.world.item.trading.VillagerTrade.CODEC, ops, tradeKey, resMissing, null, tradeFile);
+                check(MarrowRecipeConditions.isSkippedRegistryResult(skipped),
+                    "i1734: false mod_loaded omits villager_trade referencing absent item without crashing");
+                Map<Identifier, String> kept = MarrowRecipeConditions.scheduleRegistryLoad(
+                    Map.of(tradeFile, resMissing),
+                    (fid, r) -> {
+                        MarrowRecipeConditions.loadRegistryResource(
+                            net.minecraft.world.item.trading.VillagerTrade.CODEC, ops, tradeKey, r, null, fid);
+                        return "should_be_omitted";
+                    },
+                    Runnable::run
+                ).join();
+                check(kept.isEmpty(), "i1734: scheduleRegistryLoad omits skipped entry via ParallelMapTransform");
+
+                // tag_not_empty on a registry file fails closed (omitted + warning naming file and condition).
+                String tneTrade = "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"c:crops/cabbage\"}],"
+                    + "\"wants\":{\"id\":\"minecraft:emerald\"},\"gives\":{\"id\":\"minecraft:bread\"}}";
+                Resource resTne = new Resource(null, () -> new java.io.ByteArrayInputStream(tneTrade.getBytes(StandardCharsets.UTF_8)));
+                Either<net.minecraft.world.item.trading.VillagerTrade, Exception> tneRes =
+                    MarrowRecipeConditions.loadRegistryResource(
+                        net.minecraft.world.item.trading.VillagerTrade.CODEC, ops, tradeKey, resTne, null, tradeFile);
+                check(MarrowRecipeConditions.isSkippedRegistryResult(tneRes),
+                    "i1734: tag_not_empty on villager_trade fails closed (omitted)");
+                String diagJson1 = diag.toJson();
+                check(diagJson1.contains("marrow:tag_not_empty") && diagJson1.contains("chefsdelight:cabbage_trade"),
+                    "i1734: tag_not_empty warning names file/id and condition");
+
+                // Second: farmersdelight IS active -> marrow:conditions stripped and real VillagerTrade decodes cleanly!
+                MarrowRecipeConditions.setConfigContextForTest(
+                    new MarrowRecipeConditions.ConfigContext(serverDir, ownership, diag, Set.of("chefsdelight", "farmersdelight"))
+                );
+                String gatedValid = "{\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\"}],"
+                    + "\"wants\":{\"id\":\"minecraft:emerald\",\"count\":2},\"gives\":{\"id\":\"minecraft:bread\"}}";
+                Resource resValid = new Resource(null, () -> new java.io.ByteArrayInputStream(gatedValid.getBytes(StandardCharsets.UTF_8)));
+                Either<net.minecraft.world.item.trading.VillagerTrade, Exception> okRes =
+                    MarrowRecipeConditions.loadRegistryResource(
+                        net.minecraft.world.item.trading.VillagerTrade.CODEC, ops, tradeKey, resValid, null, tradeFile);
+                check(okRes.left().isPresent(), "i1734: true mod_loaded decodes real VillagerTrade");
+
+                // Active condition with an unknown item logs VILLAGER_TRADE_UNKNOWN_ITEM naming file and mod.
+                Resource resBroken = new Resource(null, () -> new java.io.ByteArrayInputStream(gatedMissingItem.getBytes(StandardCharsets.UTF_8)));
+                Either<net.minecraft.world.item.trading.VillagerTrade, Exception> brokenRes =
+                    MarrowRecipeConditions.loadRegistryResource(
+                        net.minecraft.world.item.trading.VillagerTrade.CODEC, ops, tradeKey, resBroken, null, tradeFile);
+                check(brokenRes.right().isPresent() && !MarrowRecipeConditions.isSkippedRegistryResult(brokenRes),
+                    "i1734: true mod_loaded with unknown item returns parse error");
+                String diagJson2 = diag.toJson();
+                check(diagJson2.contains("VILLAGER_TRADE_UNKNOWN_ITEM")
+                    && diagJson2.contains("chefsdelight")
+                    && diagJson2.contains("villager_trade/cabbage_trade.json")
+                    && diagJson2.contains("farmersdelight:cabbage"),
+                    "i1734: unknown item warning names file, mod, and item");
+
+                // Also verify marrow:mod_loaded works on recipes and tags.
+                JsonElement recEl = JsonParser.parseString(
+                    "{\"type\":\"minecraft:crafting_shapeless\","
+                    + "\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\"}],"
+                    + "\"ingredients\":[\"minecraft:wheat\"],\"result\":{\"id\":\"minecraft:bread\"}}");
+                Recipe<?> recOk = MarrowRecipeConditions.parseRegistryElement(
+                    Recipe.DIRECT_CODEC, ops, recEl, recipeKey("chefsdelight:bread")).getOrThrow();
+                check(!(recOk instanceof MarrowCustomRecipe), "i1734: recipe mod_loaded true decodes vanilla recipe");
+                JsonElement tagEl = JsonParser.parseString(
+                    "{\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"absent_mod\"}],"
+                    + "\"values\":[\"minecraft:bread\"]}");
+                TagFile tfSkip = MarrowRecipeConditions.parseTagFile(
+                    TagFile.CODEC, new Dynamic<>(ops, tagEl), Identifier.parse("chefsdelight:tags/item/food.json"), new Object()
+                ).getOrThrow();
+                check(tfSkip.entries().isEmpty() && !tfSkip.replace(), "i1734: tag mod_loaded false yields empty TagFile");
+            } finally {
+                MarrowRecipeConditions.setConfigContextForTest(null);
+                deleteTree(serverDir);
+            }
         }
 
         private static void testMarrowRecipeConditionsLifecycle(RegistryAccess.Frozen regs) throws Exception {

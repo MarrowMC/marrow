@@ -4,8 +4,15 @@ import com.google.common.collect.MapMaker;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.function.BiFunction;
+import net.minecraft.util.thread.ParallelMapTransform;
 import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.VirtualPackV2;
 import com.mojang.datafixers.util.Either;
@@ -100,6 +107,19 @@ public final class MarrowRecipeConditions {
     static final String DISABLED_ADV_CRITERION = "marrow_disabled";
     static final String WARN_CODE_INVALID = "DATA_COND_INVALID";
     static final String WARN_CODE_REFUSED = "DATA_COND_REFUSED";
+    static final String WARN_CODE_UNKNOWN_TRADE_ITEM = "VILLAGER_TRADE_UNKNOWN_ITEM";
+
+    /** Stackless singleton sentinel returned by {@link #loadRegistryResource} to omit a skipped non-placeholder registry entry. */
+    static final Exception SKIPPED_REGISTRY_ENTRY = new SkippedRegistryEntryException();
+    private static final ThreadLocal<Boolean> LAST_LOAD_SKIPPED = new ThreadLocal<>();
+
+    private static final class SkippedRegistryEntryException extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        SkippedRegistryEntryException() {
+            super("skipped by marrow:conditions", null, false, false);
+        }
+    }
 
     private static final Map<HolderGetter<?>, Set<Identifier>> PENDING_NON_EMPTY_ITEM_TAGS =
         new WeakHashMap<>();
@@ -118,18 +138,26 @@ public final class MarrowRecipeConditions {
     record ConfigContext(
         Path serverDir,
         Mc264PackSync.ServerConfigOwnership ownership,
-        HostDiagRing diag
+        HostDiagRing diag,
+        Set<String> activeModIds
     ) {
         ConfigContext {
             ownership = ownership != null ? ownership : Mc264PackSync.ServerConfigOwnership.EMPTY;
+            activeModIds = activeModIds != null ? Set.copyOf(activeModIds) : ownership.serverModIds();
+        }
+
+        ConfigContext(Path serverDir, Mc264PackSync.ServerConfigOwnership ownership, HostDiagRing diag) {
+            this(serverDir, ownership, diag, null);
         }
     }
 
-    sealed interface Condition permits TagNotEmpty, ConfigEquals {}
+    sealed interface Condition permits TagNotEmpty, ConfigEquals, ModLoaded {}
 
     record TagNotEmpty(Identifier tag) implements Condition {}
 
     record ConfigEquals(String key, String value, String defaultValue, String explicitMod) implements Condition {}
+
+    record ModLoaded(String modId) implements Condition {}
 
     private enum EvalKind { PASS, SKIP, ERROR }
 
@@ -150,12 +178,19 @@ public final class MarrowRecipeConditions {
         final Path serverDir;
         final Mc264PackSync.ServerConfigOwnership ownership;
         final HostDiagRing diag;
+        final Set<String> activeModIds;
         final ConcurrentHashMap<String, ModConfigFile> files = new ConcurrentHashMap<>();
 
-        ConfigSnapshot(Path serverDir, Mc264PackSync.ServerConfigOwnership ownership, HostDiagRing diag) {
+        ConfigSnapshot(
+            Path serverDir,
+            Mc264PackSync.ServerConfigOwnership ownership,
+            HostDiagRing diag,
+            Set<String> activeModIds
+        ) {
             this.serverDir = serverDir;
             this.ownership = ownership != null ? ownership : Mc264PackSync.ServerConfigOwnership.EMPTY;
             this.diag = diag;
+            this.activeModIds = activeModIds != null ? activeModIds : this.ownership.serverModIds();
         }
 
         ModConfigFile loadMod(String modId) {
@@ -258,10 +293,8 @@ public final class MarrowRecipeConditions {
         ResourceManager resourceManager,
         Identifier fileId
     ) {
-        if (!isSupportedRegistryKey(key)) {
-            return tryLoadConditionalResource(decoder, ops, key, resource, false);
-        }
-        Either<A, Exception> top = tryLoadConditionalResource(decoder, ops, key, resource, true);
+        boolean placeholderRegistry = isSupportedRegistryKey(key);
+        Either<A, Exception> top = tryLoadConditionalResource(decoder, ops, key, resource, fileId, placeholderRegistry);
         if (top != null) {
             return top;
         }
@@ -274,13 +307,48 @@ public final class MarrowRecipeConditions {
                 if (lower == null) {
                     continue;
                 }
-                Either<A, Exception> res = tryLoadConditionalResource(decoder, ops, key, lower, true);
+                Either<A, Exception> res = tryLoadConditionalResource(decoder, ops, key, lower, fileId, placeholderRegistry);
                 if (res != null) {
                     return res;
                 }
             }
         }
-        return Either.left((A) disabledPlaceholder(key));
+        if (placeholderRegistry) {
+            return Either.left((A) disabledPlaceholder(key));
+        }
+        LAST_LOAD_SKIPPED.set(Boolean.TRUE);
+        return Either.right(SKIPPED_REGISTRY_ENTRY);
+    }
+
+    /** Returns {@code true} when {@code res} is the sentinel marking an omitted registry entry. */
+    static boolean isSkippedRegistryResult(Either<?, Exception> res) {
+        return res != null && res.right().orElse(null) == SKIPPED_REGISTRY_ENTRY;
+    }
+
+    /**
+     * Redirect target for {@link ParallelMapTransform#schedule} inside
+     * {@code ResourceManagerRegistryLoadTask.lambda$load$1}: converts non-placeholder registry
+     * entries skipped by {@link #loadRegistryResource} into {@code null} so
+     * {@code ParallelMapTransform$Container.copyOut} omits them cleanly without recording a
+     * loading error or referencing the {@code protected} {@code PendingRegistration} type.
+     */
+    public static <K, U, V> CompletableFuture<Map<K, V>> scheduleRegistryLoad(
+        Map<K, U> input,
+        BiFunction<K, U, V> operation,
+        Executor executor
+    ) {
+        return ParallelMapTransform.schedule(input, (k, u) -> {
+            LAST_LOAD_SKIPPED.remove();
+            boolean skipped = false;
+            V value;
+            try {
+                value = operation.apply(k, u);
+                skipped = Boolean.TRUE.equals(LAST_LOAD_SKIPPED.get());
+            } finally {
+                LAST_LOAD_SKIPPED.remove();
+            }
+            return skipped ? null : value;
+        }, executor);
     }
 
     /**
@@ -290,37 +358,93 @@ public final class MarrowRecipeConditions {
      * {@code checkConditions} is {@code true} and a root {@code marrow:conditions} array skipped
      * or rejected the file (after logging a warning on rejection).
      */
+    private static String safeSourcePackId(Resource resource) {
+        if (resource == null || resource.source() == null) {
+            return "<unknown>";
+        }
+        return resource.sourcePackId();
+    }
+
+    private static void warnUnknownVillagerTradeItems(
+        JsonObject tradeObj,
+        RegistryOps<JsonElement> ops,
+        ResourceKey<?> key,
+        Identifier fileId,
+        Resource resource
+    ) {
+        if (ops == null) {
+            return;
+        }
+        Optional<? extends HolderGetter<Item>> getterOpt = ops.getter(Registries.ITEM);
+        if (getterOpt.isEmpty()) {
+            return;
+        }
+        HolderGetter<Item> items = getterOpt.get();
+        String[] fields = { "wants", "additional_wants", "gives" };
+        for (String field : fields) {
+            JsonElement el = tradeObj.get(field);
+            if (el == null) {
+                continue;
+            }
+            String idStr = null;
+            String label = field;
+            if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
+                idStr = el.getAsString();
+            } else if (el instanceof JsonObject sub) {
+                idStr = strictString(sub.get("id"));
+                label = field + ".id";
+            }
+            if (idStr == null || idStr.isEmpty()) {
+                continue;
+            }
+            Identifier itemId = Identifier.tryParse(idStr);
+            if (itemId == null || items.get(ResourceKey.create(Registries.ITEM, itemId)).isEmpty()) {
+                String fileLabel = fileId != null ? fileId.toString() : key.identifier().toString();
+                warn(WARN_CODE_UNKNOWN_TRADE_ITEM,
+                    "villager_trade " + key.identifier() + " (file " + fileLabel
+                        + ", mod '" + key.identifier().getNamespace() + "', pack '"
+                        + safeSourcePackId(resource) + "'): " + label
+                        + " references unknown item '" + idStr + "'");
+            }
+        }
+    }
+
     private static <A> Either<A, Exception> tryLoadConditionalResource(
         Decoder<A> decoder,
         RegistryOps<JsonElement> ops,
         ResourceKey<A> key,
         Resource resource,
-        boolean checkConditions
+        Identifier fileId,
+        boolean allowTagNotEmpty
     ) {
         try (BufferedReader reader = resource.openAsReader()) {
             JsonElement json = StrictJsonParser.parse(reader);
-            if (checkConditions && json instanceof JsonObject obj && obj.has(VirtualPackV2.KEY_MARROW_CONDITIONS)) {
+            if (json instanceof JsonObject obj && obj.has(VirtualPackV2.KEY_MARROW_CONDITIONS)) {
                 EvalOutcome outcome = evaluateRootConditions(
-                    obj.get(VirtualPackV2.KEY_MARROW_CONDITIONS), key.identifier(), ops, ops, true
+                    obj.get(VirtualPackV2.KEY_MARROW_CONDITIONS), key.identifier(), ops, ops, allowTagNotEmpty
                 );
                 if (outcome.kind() == EvalKind.SKIP) {
                     return null;
                 }
                 if (outcome.kind() == EvalKind.ERROR) {
-                    warn(outcome.code(), "Skipping " + key.registry() + " " + key.identifier()
-                        + " from pack " + resource.sourcePackId() + ": " + outcome.message());
+                    String fileSuffix = fileId != null ? " (file " + fileId + ")" : "";
+                    warn(outcome.code(), "Skipping " + key.registry() + " " + key.identifier() + fileSuffix
+                        + " from pack " + safeSourcePackId(resource) + ": " + outcome.message());
                     return null;
                 }
                 json = stripConditions(obj);
             }
-            if (!checkConditions && Mc264StructureSpacing.hasAny()) {
+            if (key != null && key.isFor(Registries.VILLAGER_TRADE) && json instanceof JsonObject tradeObj) {
+                warnUnknownVillagerTradeItems(tradeObj, ops, key, fileId, resource);
+            }
+            if (!allowTagNotEmpty && Mc264StructureSpacing.hasAny()) {
                 return Either.left(Mc264StructureSpacing.parseStructureSet(decoder, ops, json, key).getOrThrow());
             }
             return Either.left(decoder.parse(ops, json).getOrThrow());
         } catch (Exception e) {
             return Either.right(new IllegalStateException(
                 String.format(Locale.ROOT, "Failed to parse %s from pack %s",
-                    key.identifier(), resource.sourcePackId()),
+                    key.identifier(), safeSourcePackId(resource)),
                 e
             ));
         }
@@ -497,6 +621,13 @@ public final class MarrowRecipeConditions {
                 if (co.kind() == EvalKind.SKIP) {
                     allMatched = false;
                 }
+            } else if (c instanceof ModLoaded ml) {
+                if (cfgSnap == null) {
+                    cfgSnap = obtainConfigSnapshot(cacheScope);
+                }
+                if (allMatched && !cfgSnap.activeModIds.contains(ml.modId())) {
+                    allMatched = false;
+                }
             }
         }
         return allMatched ? EvalOutcome.PASS : EvalOutcome.SKIP;
@@ -594,11 +725,11 @@ public final class MarrowRecipeConditions {
     private static ConfigSnapshot buildConfigSnapshot() {
         ConfigContext override = testConfigContext;
         if (override != null) {
-            return new ConfigSnapshot(override.serverDir(), override.ownership(), override.diag());
+            return new ConfigSnapshot(override.serverDir(), override.ownership(), override.diag(), override.activeModIds());
         }
         Mc264Adapter ad = Mc264Adapter.active();
         if (ad == null) {
-            return new ConfigSnapshot(null, Mc264PackSync.ServerConfigOwnership.EMPTY, null);
+            return new ConfigSnapshot(null, Mc264PackSync.ServerConfigOwnership.EMPTY, null, Set.of());
         }
         HostCoreRuntime rt = ad.runtime();
         MinecraftServer srv = ad.server();
@@ -608,8 +739,64 @@ public final class MarrowRecipeConditions {
         Mc264PackSync.ServerConfigOwnership ownership = rt != null
             ? Mc264PackSync.collectServerConfigOwnership(rt.mountedClotPaths())
             : Mc264PackSync.ServerConfigOwnership.EMPTY;
+        byte[] modListRaw = (rt != null && rt.isInitialized() && !rt.isShutdown())
+            ? rt.queryBytes(HostAbi.QUERY_MOD_LIST_JSON, 0L)
+            : null;
+        Set<String> activeMods = parseActiveModIds(modListRaw, ownership.serverModIds());
         HostDiagRing diag = rt != null ? rt.diagnostics() : null;
-        return new ConfigSnapshot(serverDir, ownership, diag);
+        return new ConfigSnapshot(serverDir, ownership, diag, activeMods);
+    }
+
+    /**
+     * Computes the active, enabled, non-quarantined server mod IDs from a
+     * {@link HostAbi#QUERY_MOD_LIST_JSON} payload and the mounted server-side mod IDs
+     * ({@code side != .Client}). Preserves {@code data_only} server mods that have no runtime
+     * slot entry while excluding any mod reported as disabled or quarantined (and excluding
+     * client-only mods when {@code mountedServerModIds} is non-empty).
+     */
+    static Set<String> parseActiveModIds(byte[] raw, Set<String> mountedServerModIds) {
+        Set<String> base = mountedServerModIds != null ? mountedServerModIds : Set.of();
+        if (raw == null || raw.length == 0) {
+            return base.isEmpty() ? Set.of() : Set.copyOf(base);
+        }
+        try {
+            JsonElement root = JsonParser.parseString(new String(raw, StandardCharsets.UTF_8));
+            if (!root.isJsonArray()) {
+                return base.isEmpty() ? Set.of() : Set.copyOf(base);
+            }
+            HashSet<String> active = new HashSet<>();
+            HashSet<String> inactive = new HashSet<>();
+            for (JsonElement item : root.getAsJsonArray()) {
+                if (!item.isJsonObject()) {
+                    continue;
+                }
+                JsonObject obj = item.getAsJsonObject();
+                String id = strictString(obj.get("id"));
+                if (id == null || id.isEmpty()) {
+                    continue;
+                }
+                JsonElement enEl = obj.get("enabled");
+                JsonElement qEl = obj.get("quarantined");
+                boolean enabled = enEl != null && enEl.isJsonPrimitive()
+                    && enEl.getAsJsonPrimitive().isBoolean() && enEl.getAsBoolean();
+                boolean quarantined = qEl == null || !qEl.isJsonPrimitive()
+                    || !qEl.getAsJsonPrimitive().isBoolean() || qEl.getAsBoolean();
+                if (enabled && !quarantined) {
+                    active.add(id);
+                } else {
+                    inactive.add(id);
+                }
+            }
+            active.removeAll(inactive);
+            if (base.isEmpty()) {
+                return active.isEmpty() ? Set.of() : Set.copyOf(active);
+            }
+            HashSet<String> out = new HashSet<>(base);
+            out.removeAll(inactive);
+            return out.isEmpty() ? Set.of() : Set.copyOf(out);
+        } catch (RuntimeException ex) {
+            return base.isEmpty() ? Set.of() : Set.copyOf(base);
+        }
     }
 
     private static ModConfigFile readModConfigFile(Path serverDir, String modId) {
@@ -678,7 +865,7 @@ public final class MarrowRecipeConditions {
                 if (!allowTagNotEmpty) {
                     return DataResult.error(() -> VirtualPackV2.KEY_MARROW_CONDITIONS
                         + "[" + idx + "]: '" + VirtualPackV2.MARROW_TAG_NOT_EMPTY_TYPE
-                        + "' is not supported on tag JSONs");
+                        + "' is not supported on tag or registry JSONs (tags are not bound yet)");
                 }
                 for (String field : cond.keySet()) {
                     if (!"type".equals(field) && !"tag".equals(field)) {
@@ -751,6 +938,23 @@ public final class MarrowRecipeConditions {
                     }
                 }
                 out.add(new ConfigEquals(cfgKey, value, defaultVal, explicitMod));
+            } else if (VirtualPackV2.MARROW_MOD_LOADED_TYPE.equals(type)) {
+                for (String field : cond.keySet()) {
+                    if (!"type".equals(field) && !"mod".equals(field)) {
+                        return DataResult.error(() -> VirtualPackV2.KEY_MARROW_CONDITIONS
+                            + "[" + idx + "]: unknown field '" + field + "'");
+                    }
+                }
+                String modId = strictString(cond.get("mod"));
+                if (modId == null) {
+                    return DataResult.error(() -> VirtualPackV2.KEY_MARROW_CONDITIONS
+                        + "[" + idx + "]: missing string 'mod'");
+                }
+                if (!VirtualPackV2.isValidConditionModId(modId)) {
+                    return DataResult.error(() -> VirtualPackV2.KEY_MARROW_CONDITIONS
+                        + "[" + idx + "]: invalid or restricted mod id '" + modId + "'");
+                }
+                out.add(new ModLoaded(modId));
             } else {
                 return DataResult.error(() -> VirtualPackV2.KEY_MARROW_CONDITIONS
                     + "[" + idx + "]: unsupported condition type '" + type + "'");

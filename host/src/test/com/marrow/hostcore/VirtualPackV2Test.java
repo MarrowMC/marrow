@@ -103,6 +103,7 @@ public final class VirtualPackV2Test {
             testIssue914BiomeModifiersAndLoaderNamespaces();
             testIssue945MarrowRecipeConditions();
             testIssue1247MarrowConfigConditionsAndTagStacking();
+            testIssue1734ModLoadedAndRegistryConditions();
             testIssue984McrtTriggerValidationAndAdvancementDiagnostics();
 
             testChunkIngestHeaderAndLayout(backend);
@@ -12054,6 +12055,93 @@ public final class VirtualPackV2Test {
         check(unloaded.containsKey("data/mymod/advancement/bad_cond.json"), "i945: bad advancement recorded");
         check(unloaded.containsKey("data/mymod/loot_table/bad_cond.json"), "i945: bad loot_table recorded");
         check(unloaded.containsKey("data/minecraft/recipe/override_bad.json"), "i945: bad minecraft recipe recorded");
+    }
+
+    private static void testIssue1734ModLoadedAndRegistryConditions() {
+        // 1. marrow:mod_loaded valid across recipe, loot_table, advancement, tag, villager_trade, trade_set, and worldgen.
+        String okRec = "{\"type\":\"minecraft:crafting_shapeless\","
+            + "\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\"}],"
+            + "\"ingredients\":[\"minecraft:wheat\"],\"result\":{\"id\":\"minecraft:bread\"}}";
+        String okTag = "{\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\"}],"
+            + "\"values\":[\"minecraft:bread\"]}";
+        String okTradeMod = "{\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\"}],"
+            + "\"wants\":{\"id\":\"minecraft:emerald\",\"count\":2},\"gives\":{\"id\":\"farmersdelight:cabbage\"}}";
+        String okTradeCfg = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"trades.enabled\",\"value\":true,\"default\":true}],"
+            + "\"wants\":{\"id\":\"minecraft:emerald\",\"count\":1},\"gives\":{\"id\":\"minecraft:bread\"}}";
+        String okTradeSet = "{\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\"}],"
+            + "\"amount\":2,\"trades\":\"#chefsdelight:cook/level_1\"}";
+        String okMcTrade = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"chefsdelight\",\"key\":\"override\",\"value\":true}],"
+            + "\"wants\":{\"id\":\"minecraft:emerald\",\"count\":1},\"gives\":{\"id\":\"minecraft:bread\"}}";
+        String okStructSet = "{\"marrow:conditions\":[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\"}],"
+            + "\"structures\":[],\"placement\":{\"type\":\"minecraft:random_spread\",\"salt\":1,\"spacing\":20,\"separation\":8}}";
+
+        check(VirtualPackV2.isSafeVanillaServerData("data/chefsdelight/recipe/a.json", okRec.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1734: recipe marrow:mod_loaded");
+        check(VirtualPackV2.isSafeVanillaServerData("data/chefsdelight/tags/item/a.json", okTag.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1734: tag marrow:mod_loaded");
+        check(VirtualPackV2.isSafeVanillaServerData("data/chefsdelight/villager_trade/cabbage.json", okTradeMod.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1734: villager_trade marrow:mod_loaded");
+        check(VirtualPackV2.isSafeVanillaServerData("data/chefsdelight/villager_trade/bread.json", okTradeCfg.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1734: villager_trade marrow:config");
+        check(VirtualPackV2.isSafeVanillaServerData("data/chefsdelight/trade_set/cook/level_1.json", okTradeSet.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1734: trade_set marrow:mod_loaded");
+        check(VirtualPackV2.isSafeVanillaServerData("data/minecraft/villager_trade/farmer/1/bread.json", okMcTrade.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1734: minecraft-ns villager_trade marrow:config with explicit mod");
+        check(VirtualPackV2.isSafeVanillaServerData("data/chefsdelight/worldgen/structure_set/kitchen.json", okStructSet.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1734: structure_set marrow:mod_loaded");
+
+        // 2. Registry files reject marrow:tag_not_empty, malformed mod_loaded, missing mod on shared ns, and pre-26.4.1.
+        String badTradeTne = "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"c:crops/cabbage\"}],"
+            + "\"wants\":{\"id\":\"minecraft:emerald\"},\"gives\":{\"id\":\"minecraft:bread\"}}";
+        String badMcTradeNoMod = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"override\",\"value\":true}],"
+            + "\"wants\":{\"id\":\"minecraft:emerald\"},\"gives\":{\"id\":\"minecraft:bread\"}}";
+        check(!VirtualPackV2.isSafeVanillaServerData("data/chefsdelight/villager_trade/tne.json", badTradeTne.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1734: villager_trade rejects marrow:tag_not_empty");
+        check(!VirtualPackV2.isSafeVanillaServerData("data/minecraft/villager_trade/farmer/1/nomod.json", badMcTradeNoMod.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1734: minecraft-ns villager_trade marrow:config requires mod");
+        String[] badModLoaded = {
+            "[{\"type\":\"marrow:mod_loaded\"}]",
+            "[{\"type\":\"marrow:mod_loaded\",\"mod\":\"\"}]",
+            "[{\"type\":\"marrow:mod_loaded\",\"mod\":123}]",
+            "[{\"type\":\"marrow:mod_loaded\",\"mod\":\"marrow\"}]",
+            "[{\"type\":\"marrow:mod_loaded\",\"mod\":\"minecraft\"}]",
+            "[{\"type\":\"marrow:mod_loaded\",\"mod\":\"neoforge\"}]",
+            "[{\"type\":\"marrow:mod_loaded\",\"mod\":\"../evil\"}]",
+            "[{\"type\":\"marrow:mod_loaded\",\"mod\":\"farmersdelight\",\"extra\":true}]"
+        };
+        for (String bc : badModLoaded) {
+            String tj = "{\"marrow:conditions\":" + bc + ",\"wants\":{\"id\":\"minecraft:emerald\"},\"gives\":{\"id\":\"minecraft:bread\"}}";
+            check(!VirtualPackV2.isSafeVanillaServerData("data/chefsdelight/villager_trade/bad.json", tj.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+                "i1734: rejects malformed mod_loaded " + bc);
+        }
+
+        // 3. Mounted VirtualPackV2 keeps valid conditional trades and records exact reason for tag_not_empty trade.
+        VfsSection vfs = buildVfs(
+            entry("data/chefsdelight/villager_trade/cabbage.json", okTradeMod),
+            entry("data/chefsdelight/villager_trade/tne.json", badTradeTne)
+        );
+        VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        vp.mountSlot(0, vfs.vfs, vfs.arena);
+        check(vp.resourceExists(true, "chefsdelight", "villager_trade/cabbage.json"),
+            "i1734: conditional villager_trade served by VirtualPackV2");
+        check(!vp.resourceExists(true, "chefsdelight", "villager_trade/tne.json"),
+            "i1734: tag_not_empty villager_trade excluded by VirtualPackV2");
+        String tneReason = vp.unloadedServerData().get("data/chefsdelight/villager_trade/tne.json");
+        check(tneReason != null && tneReason.contains("marrow:tag_not_empty"),
+            "i1734: unloaded reason names marrow:tag_not_empty, got: " + tneReason);
+
+        // 4. Unconditional villager_trade unknown item diagnostic names mod and item.
+        Set<String> knownItems = Set.of("chefsdelight:skillet");
+        Set<String> knownNs = Set.of("chefsdelight");
+        String uncondBad = "{\"wants\":{\"id\":\"minecraft:emerald\"},\"additional_wants\":{\"id\":\"chefsdelight:skillet\"},\"gives\":{\"id\":\"farmersdelight:cabbage\"}}";
+        String uncondOk = "{\"wants\":{\"id\":\"minecraft:emerald\"},\"gives\":{\"id\":\"chefsdelight:skillet\"}}";
+        String reason = VirtualPackV2.villagerTradeUnknownItemReason(
+            uncondBad.getBytes(StandardCharsets.UTF_8), "chefsdelight", HostAbi.MC_26_4_1, knownItems, knownNs);
+        check(reason != null && reason.contains("chefsdelight") && reason.contains("gives.id") && reason.contains("farmersdelight:cabbage"),
+            "i1734: unknown item diagnostic names mod, field, and item: " + reason);
+        check(VirtualPackV2.villagerTradeUnknownItemReason(
+            uncondOk.getBytes(StandardCharsets.UTF_8), "chefsdelight", HostAbi.MC_26_4_1, knownItems, knownNs) == null,
+            "i1734: known item passes");
     }
 
     private static void testIssue1247MarrowConfigConditionsAndTagStacking() {
