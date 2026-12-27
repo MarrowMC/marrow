@@ -313,6 +313,9 @@ public final class MarrowRecipeConditions {
                 }
                 json = stripConditions(obj);
             }
+            if (!checkConditions && Mc264StructureSpacing.hasAny()) {
+                return Either.left(Mc264StructureSpacing.parseStructureSet(decoder, ops, json, key).getOrThrow());
+            }
             return Either.left(decoder.parse(ops, json).getOrThrow());
         } catch (Exception e) {
             return Either.right(new IllegalStateException(
@@ -339,6 +342,11 @@ public final class MarrowRecipeConditions {
         ResourceKey<?> key
     ) {
         if (!isSupportedRegistryKey(key)) {
+            if (Mc264StructureSpacing.hasAny()
+                && Mc264StructureSpacing.isStructureSetKey(key)
+                && input instanceof JsonElement json) {
+                return Mc264StructureSpacing.parseStructureSet(decoder, (DynamicOps<JsonElement>) ops, json, key);
+            }
             return decoder.parse(ops, input);
         }
         if (!(input instanceof JsonObject obj) || !obj.has(VirtualPackV2.KEY_MARROW_CONDITIONS)) {

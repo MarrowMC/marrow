@@ -292,3 +292,12 @@ Both runs share `--seed 0x6D6172726F77`, the same dusk sky, and the same camera 
 :::
 
 Ruined Ember Shrine before and after a 90-degree rotation and soul-lantern swap.
+
+## 7. Scale structure spacing from config {#spacing}
+
+Call `WorldWrite.set_structure_spacing(set_hash, factor)` from `on_init` or `on_config_reload` (requires `.WorldWrite`) to scale `worldgen/structure_set` placements before a world loads. Pass `0u64` to scale every structure set, or `std.hash.xxh64("ns:path", 0u64)` for one set (specific sets override `0u64`, so `1.0f32` exempts a set from a global multiplier). Pass `0.0f32` or a negative finite value to remove your mod slot's rule.
+
+- `minecraft:random_spread` scales `spacing` and `separation` with `1 <= spacing <= 4096` and `0 <= separation < spacing` (for example, `minecraft:villages` at `2.0f32` goes from `34` / `8` to `68` / `16`).
+- `minecraft:concentric_rings` scales `distance` within `0..=1023` and leaves `spread` and `count` unchanged.
+- `minecraft:dimension_origin` and other placement types stay untouched.
+- Because `worldgen/structure_set` belongs to `WORLD_REGISTRIES`, changes apply when creating or opening a world (not on `/reload`). Rules persist across singleplayer world loads and clear automatically on slot disable, quarantine, unload, pack swap, or shutdown.

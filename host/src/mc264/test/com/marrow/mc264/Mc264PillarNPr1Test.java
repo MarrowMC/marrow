@@ -169,6 +169,7 @@ public final class Mc264PillarNPr1Test {
         testMcatNamespaceOwnersCodec();
         testSoundWatchSetAndCodec();
         testRecipeFilterCodecAndSlotOwnership();
+        testStructureSpacingCodecAndTransform();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             testShrinkPattern();
@@ -257,6 +258,142 @@ public final class Mc264PillarNPr1Test {
             pos += b.length;
         }
         return buf;
+    }
+
+    private static byte[] encodeStructureSpacingHc(int slot, long setHash, float factor) {
+        byte[] buf = new byte[com.marrow.hostcore.WorldGenCodec.STRUCTURE_SPACING_HC_REQ_BYTES];
+        HostCallCodec.putLe32(buf, 0, slot);
+        HostCallCodec.putLe64(buf, 4, setHash);
+        HostCallCodec.putLe32(buf, 12, Float.floatToRawIntBits(factor));
+        return buf;
+    }
+
+    private static void testStructureSpacingCodecAndTransform() {
+        Mc264StructureSpacing.reset();
+        HostDiagRing diag = new HostDiagRing();
+        Mc264StructureSpacing.setDiagForTest(diag);
+        try {
+            check(!Mc264StructureSpacing.hasAny(), "i1417: idle fast path starts false");
+            long villages = ComponentInternBridge.xxh64("minecraft:villages");
+            long strongholds = ComponentInternBridge.xxh64("minecraft:strongholds");
+            long endOrigin = ComponentInternBridge.xxh64("minecraft:end_origin");
+            check(Float.isNaN(Mc264StructureSpacing.resolveFactor(villages)), "i1417: idle returns NaN");
+
+            // Host-call routing via Mc264StagedChunkGen with server == null (on_init).
+            byte[] out = new byte[1];
+            byte[] reqAll = encodeStructureSpacingHc(1, 0L, 2.0f);
+            checkEq(1, Mc264StagedChunkGen.handleSyncCall(
+                null, null, com.marrow.hostcore.WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING,
+                reqAll, reqAll.length, out, 1), "i1417: hc set wildcard rc=1");
+            checkEq((byte) 1, out[0], "i1417: hc set wildcard ok=1");
+            check(Mc264StructureSpacing.hasAny(), "i1417: hasAny true");
+            checkEq(2.0f, Mc264StructureSpacing.resolveFactor(villages), "i1417: wildcard applies");
+
+            // Invalid host-call lengths, outCap, slot, NaN/Inf, > 4096 fail closed without wiping.
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264StructureSpacing.hcSetStructureSpacing(null, reqAll, 15, out, 1), "i1417: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, Mc264StructureSpacing.hcSetStructureSpacing(null, reqAll, 16, out, 0), "i1417: small out");
+            byte[] badSlot = encodeStructureSpacingHc(1024, 0L, 2.0f);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264StructureSpacing.hcSetStructureSpacing(null, badSlot, 16, out, 1), "i1417: bad slot");
+            byte[] badNan = encodeStructureSpacingHc(1, 0L, Float.NaN);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264StructureSpacing.hcSetStructureSpacing(null, badNan, 16, out, 1), "i1417: NaN");
+            byte[] badInf = encodeStructureSpacingHc(1, 0L, Float.POSITIVE_INFINITY);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264StructureSpacing.hcSetStructureSpacing(null, badInf, 16, out, 1), "i1417: +Inf");
+            byte[] badOver = encodeStructureSpacingHc(1, 0L, 4096.5f);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264StructureSpacing.hcSetStructureSpacing(null, badOver, 16, out, 1), "i1417: >4096");
+            checkEq(2.0f, Mc264StructureSpacing.resolveFactor(villages), "i1417: prior rule kept");
+
+            // Clamping invariants for random_spread and concentric_rings.
+            checkEq(68, Mc264StructureSpacing.scaleSpacing(34, 2.0f), "i1417: villages spacing 34*2=68");
+            checkEq(16, Mc264StructureSpacing.scaleSeparation(8, 2.0f, 68), "i1417: villages sep 8*2=16");
+            checkEq(1, Mc264StructureSpacing.scaleSpacing(34, 0.001f), "i1417: min spacing 1");
+            checkEq(0, Mc264StructureSpacing.scaleSeparation(8, 0.001f, 1), "i1417: min sep 0 < 1");
+            checkEq(4096, Mc264StructureSpacing.scaleSpacing(3000, 2.0f), "i1417: max spacing 4096");
+            checkEq(4095, Mc264StructureSpacing.scaleSeparation(2900, 2.0f, 4096), "i1417: max sep 4095 < 4096");
+            checkEq(5, Mc264StructureSpacing.scaleSpacing(10, 0.5f), "i1417: 10*0.5=5");
+            checkEq(4, Mc264StructureSpacing.scaleSeparation(9, 0.5f, 5), "i1417: 9*0.5=4.5 clamped to 4 < 5");
+            checkEq(64, Mc264StructureSpacing.scaleConcentricDistance(32, 2.0f), "i1417: concentric 32*2=64");
+            checkEq(1023, Mc264StructureSpacing.scaleConcentricDistance(600, 2.0f), "i1417: concentric max 1023");
+            checkEq(1, Mc264StructureSpacing.scaleConcentricDistance(32, 0.001f), "i1417: concentric min 1");
+            checkEq(0, Mc264StructureSpacing.scaleConcentricDistance(0, 2.0f), "i1417: concentric 0 stays 0");
+
+            // JSON transform: random_spread (preserves salt/spread_type/frequency, does not mutate original).
+            JsonObject vJson = JsonParser.parseString(
+                "{\"structures\":[],\"placement\":{\"type\":\"minecraft:random_spread\",\"salt\":10387312,\"spacing\":34,\"separation\":8,\"spread_type\":\"triangular\",\"frequency\":0.5}}"
+            ).getAsJsonObject();
+            JsonObject vScaled = Mc264StructureSpacing.transformJsonForId("minecraft:villages", vJson).getAsJsonObject();
+            check(vScaled != vJson, "i1417: returns shallow copy");
+            checkEq(34, vJson.getAsJsonObject("placement").get("spacing").getAsInt(), "i1417: original unmutated");
+            checkEq(68, vScaled.getAsJsonObject("placement").get("spacing").getAsInt(), "i1417: scaled spacing 68");
+            checkEq(16, vScaled.getAsJsonObject("placement").get("separation").getAsInt(), "i1417: scaled sep 16");
+            checkEq(10387312, vScaled.getAsJsonObject("placement").get("salt").getAsInt(), "i1417: salt preserved");
+            checkEq("triangular", vScaled.getAsJsonObject("placement").get("spread_type").getAsString(), "i1417: spread_type preserved");
+
+            // JSON transform: concentric_rings (scales distance, preserves spread & count).
+            JsonObject sJson = JsonParser.parseString(
+                "{\"structures\":[],\"placement\":{\"type\":\"minecraft:concentric_rings\",\"salt\":0,\"distance\":32,\"spread\":3,\"count\":128,\"preferred_biomes\":\"#minecraft:stronghold_biased_to\"}}"
+            ).getAsJsonObject();
+            JsonObject sScaled = Mc264StructureSpacing.transformJsonForId("minecraft:strongholds", sJson).getAsJsonObject();
+            checkEq(64, sScaled.getAsJsonObject("placement").get("distance").getAsInt(), "i1417: stronghold distance 64");
+            checkEq(3, sScaled.getAsJsonObject("placement").get("spread").getAsInt(), "i1417: stronghold spread kept");
+            checkEq(128, sScaled.getAsJsonObject("placement").get("count").getAsInt(), "i1417: stronghold count kept");
+
+            // JSON transform: dimension_origin untouched without warning.
+            JsonObject dJson = JsonParser.parseString(
+                "{\"structures\":[],\"placement\":{\"type\":\"minecraft:dimension_origin\"}}"
+            ).getAsJsonObject();
+            check(Mc264StructureSpacing.transformJsonForId("minecraft:end_origin", dJson) == dJson,
+                "i1417: dimension_origin untouched");
+            checkEq(0L, diag.snapshotSince(0L).stream()
+                .filter(e -> Mc264StructureSpacing.WARN_CODE_INVALID.equals(e.code())).count(),
+                "i1417: no warning for dimension_origin");
+
+            // Malformed JSON fails closed (returns original) and warns once per set ID.
+            JsonObject badJson = JsonParser.parseString(
+                "{\"structures\":[],\"placement\":{\"type\":\"minecraft:random_spread\",\"spacing\":\"nope\",\"separation\":8}}"
+            ).getAsJsonObject();
+            check(Mc264StructureSpacing.transformJsonForId("demo:broken", badJson) == badJson, "i1417: malformed returns original");
+            check(Mc264StructureSpacing.transformJsonForId("demo:broken", badJson) == badJson, "i1417: malformed 2nd call returns original");
+            checkEq(1L, diag.snapshotSince(0L).stream()
+                .filter(e -> Mc264StructureSpacing.WARN_CODE_INVALID.equals(e.code())).count(),
+                "i1417: warns once per set ID");
+
+            // Specific set_hash (even 1.0f exemption) wins over 0; highest slot wins ties.
+            check(Mc264StructureSpacing.setRule(0, villages, 1.0f), "i1417: slot 0 exempts villages");
+            checkEq(1.0f, Mc264StructureSpacing.resolveFactor(villages), "i1417: specific 1.0 beats wildcard 2.0");
+            check(Mc264StructureSpacing.transformJsonForId("minecraft:villages", vJson) == vJson,
+                "i1417: factor 1.0 returns original without copy");
+            check(Mc264StructureSpacing.setRule(2, villages, 3.0f), "i1417: slot 2 sets villages 3.0");
+            checkEq(3.0f, Mc264StructureSpacing.resolveFactor(villages), "i1417: highest slot wins tie");
+            check(Mc264StructureSpacing.setRule(2, villages, -1.0f), "i1417: negative factor removes");
+            checkEq(1.0f, Mc264StructureSpacing.resolveFactor(villages), "i1417: falls back to slot 0");
+            checkEq(2.0f, Mc264StructureSpacing.resolveFactor(strongholds), "i1417: strongholds still 2.0");
+            checkEq(2.0f, Mc264StructureSpacing.resolveFactor(endOrigin), "i1417: endOrigin still 2.0");
+
+            // Preserved across Mc264CollisionPolicy.reset() (singleplayer world stop), cleared by clearSlot / reset.
+            Mc264CollisionPolicy.reset();
+            check(Mc264StructureSpacing.hasAny(), "i1417: preserved across world stop");
+            byte[] clrSlot = new byte[4];
+            HostCallCodec.putLe32(clrSlot, 0, 0);
+            checkEq(1, Mc264CollisionPolicy.handleHostCall(null, HostCallCodec.HC_BLOCK_POLICY_CLEAR_SLOT, clrSlot, 4, out, 1), "i1417: hcClearSlot 0");
+            checkEq(2.0f, Mc264StructureSpacing.resolveFactor(villages), "i1417: slot 0 cleared -> wildcard 2.0");
+            Mc264StructureSpacing.clearSlot(1);
+            check(!Mc264StructureSpacing.hasAny(), "i1417: all cleared -> hasAny false");
+            checkEq(0, Mc264StructureSpacing.totalRuleCount(), "i1417: total 0");
+
+            // Per-slot 256 and total 1024 caps.
+            for (int sl = 0; sl < 4; sl++) {
+                for (long k = 1; k <= 256; k++) {
+                    check(Mc264StructureSpacing.setRule(sl, k, 2.0f), "i1417: fill cap");
+                }
+                check(!Mc264StructureSpacing.setRule(sl, 999L, 2.0f), "i1417: per-slot 256 cap");
+                check(Mc264StructureSpacing.setRule(sl, 1L, 1.5f), "i1417: update at cap");
+            }
+            checkEq(1024, Mc264StructureSpacing.totalRuleCount(), "i1417: total 1024");
+            check(!Mc264StructureSpacing.setRule(4, 1L, 2.0f), "i1417: total 1024 cap");
+        } finally {
+            Mc264StructureSpacing.setDiagForTest(null);
+            Mc264StructureSpacing.reset();
+        }
     }
 
     private static void testRecipeFilterCodecAndSlotOwnership() {
@@ -1681,6 +1818,7 @@ public final class Mc264PillarNPr1Test {
             // scoping, host-only/secret/client_config refusals, and malformed fail-closed warnings.
             testMarrowConfigConditionsLifecycle(regs);
             testRecipeFilterLifecycle(regs);
+            testStructureSpacingCodecDecode(regs);
 
             // 7. Issue #958: Mc264VanillaCatalog integrated-server isolation, dedicated-server
             // parity, disconnect/registry-swap reset, and concurrent CreativeModeTabs rebuild +
@@ -3146,6 +3284,63 @@ public final class Mc264PillarNPr1Test {
                 deleteTree(vanillaPack);
                 deleteTree(modPack);
                 deleteTree(topPack);
+            }
+        }
+
+        private static void testStructureSpacingCodecDecode(RegistryAccess.Frozen regs) {
+            Mc264StructureSpacing.reset();
+            HostDiagRing diag = new HostDiagRing();
+            Mc264StructureSpacing.setDiagForTest(diag);
+            try {
+                check(Mc264StructureSpacing.setRule(0, 0L, 2.0f), "i1417-boot: set 2x");
+                var ops = regs.createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE);
+                var key = net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.STRUCTURE_SET,
+                    Identifier.parse("minecraft:villages"));
+                JsonObject vJson = JsonParser.parseString(
+                    "{\"structures\":[],\"placement\":{\"type\":\"minecraft:random_spread\",\"salt\":10387312,\"spacing\":34,\"separation\":8}}"
+                ).getAsJsonObject();
+                var res = MarrowRecipeConditions.parseRegistryElement(
+                    net.minecraft.world.level.levelgen.structure.StructureSet.DIRECT_CODEC, ops, vJson, key);
+                check(res.isSuccess(), "i1417-boot: DIRECT_CODEC decodes scaled villages");
+                var placement = (net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement)
+                    res.getOrThrow().placement();
+                checkEq(68, placement.spacing(), "i1417-boot: decoded spacing 68");
+                checkEq(16, placement.separation(), "i1417-boot: decoded separation 16");
+
+                // Also verify MarrowRecipeConditions.loadRegistryResource path with a real Resource.
+                byte[] raw = vJson.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                Resource resource = new Resource(null, () -> new java.io.ByteArrayInputStream(raw));
+                var either = MarrowRecipeConditions.loadRegistryResource(
+                    net.minecraft.world.level.levelgen.structure.StructureSet.DIRECT_CODEC,
+                    ops, key, resource, null, Identifier.parse("minecraft:worldgen/structure_set/villages.json"));
+                check(either.left().isPresent(), "i1417-boot: loadRegistryResource succeeds");
+                var p2 = (net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement)
+                    either.left().orElseThrow().placement();
+                checkEq(68, p2.spacing(), "i1417-boot: loadRegistryResource spacing 68");
+                checkEq(16, p2.separation(), "i1417-boot: loadRegistryResource separation 16");
+
+                // Decode-failure fallback: if a decoder rejects the scaled value, original is kept and warned once.
+                com.mojang.serialization.Decoder<Integer> reject68 = new com.mojang.serialization.Decoder<>() {
+                    @Override
+                    public <T> com.mojang.serialization.DataResult<com.mojang.datafixers.util.Pair<Integer, T>> decode(
+                        com.mojang.serialization.DynamicOps<T> dops, T input
+                    ) {
+                        int sp = ((JsonObject) input).getAsJsonObject("placement").get("spacing").getAsInt();
+                        if (sp == 68) {
+                            return com.mojang.serialization.DataResult.error(() -> "synthetic reject");
+                        }
+                        return com.mojang.serialization.DataResult.success(com.mojang.datafixers.util.Pair.of(sp, input));
+                    }
+                };
+                var fb = Mc264StructureSpacing.parseStructureSet(reject68, ops, vJson, key);
+                check(fb.isSuccess() && fb.getOrThrow() == 34, "i1417-boot: fallback keeps original 34");
+                checkEq(1L, diag.snapshotSince(0L).stream()
+                    .filter(e -> Mc264StructureSpacing.WARN_CODE_INVALID.equals(e.code())).count(),
+                    "i1417-boot: fallback warns once");
+            } finally {
+                Mc264StructureSpacing.setDiagForTest(null);
+                Mc264StructureSpacing.reset();
             }
         }
 

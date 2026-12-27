@@ -1494,6 +1494,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264RedstoneWire.reset();
         Mc264BlockEntityNbt.reset();
         Mc264RecipeFilter.reset();
+        Mc264StructureSpacing.reset();
         runtime.clearMenuActionRing();
         lastMenuInstance = null;
         marrowScreenOpen = false;

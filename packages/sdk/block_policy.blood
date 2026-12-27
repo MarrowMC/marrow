@@ -292,6 +292,8 @@ pub struct SimBlockPolicyState {
     pub movement_check_disables: Vec<SimMovementCheckDisable>
     /// Active per-slot `WorldWrite.set_item_merge_rule` entries.
     pub item_merge_rules: Vec<SimItemMergeRule>
+    /// Active per-slot `WorldWrite.set_structure_spacing` entries.
+    pub structure_spacing_rules: Vec<SimStructureSpacingRule>
 }
 
 /// Recorded client-side per-position, per-layer block-tint override in `SimHost`.
@@ -583,6 +585,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         chunk_tickets: Vec.new<SimChunkTicket>(),
         movement_check_disables: Vec.new<SimMovementCheckDisable>(),
         item_merge_rules: Vec.new<SimItemMergeRule>(),
+        structure_spacing_rules: Vec.new<SimStructureSpacingRule>(),
     }
 }
 
@@ -1001,6 +1004,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.item_merge_rules.len() {
         if st.item_merge_rules[i].owner_slot == slot {
             let _rm = st.item_merge_rules.swap_remove(i) ?? SimItemMergeRule { owner_slot: 0u32, item_tag_hash: 0u64, radius: 0.0f32, radius_y: 0.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.structure_spacing_rules.len() {
+        if st.structure_spacing_rules[i].owner_slot == slot {
+            let _rm = st.structure_spacing_rules.swap_remove(i) ?? SimStructureSpacingRule { owner_slot: 0u32, set_hash: 0u64, factor: 1.0f32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -1730,5 +1742,148 @@ pub fn sim_eval_item_merge_rule(
                 .None => .None,
             },
         }
+    })
+}
+
+/// SDK vtable request byte size for `WorldWrite.set_structure_spacing` (`set_hash: u64, factor: f32`).
+pub const STRUCTURE_SPACING_REQ_WIRE_BYTES: u64 = 12u64
+/// Maximum allowed positive scale factor for `WorldWrite.set_structure_spacing`.
+pub const STRUCTURE_SPACING_MAX_FACTOR: f32 = 4096.0f32
+/// Maximum active `WorldWrite.set_structure_spacing` rules owned by one mod slot.
+pub const STRUCTURE_SPACING_MAX_PER_SLOT: u64 = 256u64
+/// Maximum total active `WorldWrite.set_structure_spacing` rules across all mod slots.
+pub const STRUCTURE_SPACING_MAX_TOTAL: u64 = 1024u64
+
+/// Recorded per-slot `WorldWrite.set_structure_spacing` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimStructureSpacingRule {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Structure set `xxh64("ns:path", 0)`, or `0` for all structure sets.
+    pub set_hash: u64
+    /// Positive finite scale factor (`0.0 < factor <= STRUCTURE_SPACING_MAX_FACTOR`).
+    pub factor: f32
+}
+
+/// Returns `true` when `factor` is valid for `WorldWrite.set_structure_spacing`: finite and at most
+/// `STRUCTURE_SPACING_MAX_FACTOR` (`4096.0`). Any finite `factor <= 0.0` removes the slot's rule.
+@budget(max_heap_allocs: 0)
+pub fn structure_spacing_factor_valid(factor: f32) -> bool {
+    factor.is_finite() && factor <= STRUCTURE_SPACING_MAX_FACTOR
+}
+
+/// Encodes a 12-byte little-endian `WorldWrite.set_structure_spacing` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_structure_spacing_req(mut out: [u8], set_hash: u64, factor: f32) -> bool {
+    if out.len() < STRUCTURE_SPACING_REQ_WIRE_BYTES || !structure_spacing_factor_valid(factor) {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, set_hash)
+    wire.put_u32_le(mut out, 8u64, factor.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 12-byte `WorldWrite.set_structure_spacing` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_structure_spacing_req(raw: [u8]) -> Option<(u64, f32)> {
+    if raw.len() != STRUCTURE_SPACING_REQ_WIRE_BYTES {
+        return .None
+    }
+    let set_hash: u64 = wire.get_u64_le(raw, 0u64)
+    let factor: f32 = f32.from_bits(wire.get_u32_le(raw, 8u64))
+    if !structure_spacing_factor_valid(factor) {
+        return .None
+    }
+    .Some((set_hash, factor))
+}
+
+/// Applies `WorldWrite.set_structure_spacing` for `owner_slot` against `SimBlockPolicyState`.
+/// Finite `factor <= 0.0` removes `(owner_slot, set_hash)` and returns `true`.
+pub fn sim_set_structure_spacing_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    set_hash: u64,
+    factor: f32,
+) -> bool {
+    if !structure_spacing_factor_valid(factor) {
+        return false
+    }
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.structure_spacing_rules.len() {
+        let cur: SimStructureSpacingRule = st.structure_spacing_rules[i]
+        if cur.owner_slot == owner_slot {
+            if cur.set_hash == set_hash {
+                if factor <= 0.0f32 {
+                    let _rm = st.structure_spacing_rules.swap_remove(i) ?? SimStructureSpacingRule { owner_slot: 0u32, set_hash: 0u64, factor: 1.0f32 }
+                } else {
+                    st.structure_spacing_rules[i] = SimStructureSpacingRule { owner_slot, set_hash, factor }
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if factor <= 0.0f32 {
+        return true
+    }
+    if slot_count >= STRUCTURE_SPACING_MAX_PER_SLOT || st.structure_spacing_rules.len() >= STRUCTURE_SPACING_MAX_TOTAL {
+        return false
+    }
+    st.structure_spacing_rules.push(SimStructureSpacingRule { owner_slot, set_hash, factor })
+    true
+}
+
+/// Evaluates the winning structure-spacing factor for `set_hash` against `SimBlockPolicyState`
+/// (or `.None` when no rule applies). Specific `set_hash` wins over `0`; ties pick the highest
+/// `owner_slot`.
+@budget(max_heap_allocs: 0)
+pub fn sim_eval_structure_spacing_locked(st: SimBlockPolicyState, set_hash: u64) -> Option<f32> {
+    let best_spec: Option<SimStructureSpacingRule> = .None
+    let best_def: Option<SimStructureSpacingRule> = .None
+    let i: u64 = 0u64
+    while i < st.structure_spacing_rules.len() {
+        let r: SimStructureSpacingRule = st.structure_spacing_rules[i]
+        if r.set_hash == 0u64 {
+            best_def = match best_def {
+                .Some(cur) => if r.owner_slot > cur.owner_slot { .Some(r) } else { .Some(cur) },
+                .None => .Some(r),
+            }
+        } else if set_hash != 0u64 && r.set_hash == set_hash {
+            best_spec = match best_spec {
+                .Some(cur) => if r.owner_slot > cur.owner_slot { .Some(r) } else { .Some(cur) },
+                .None => .Some(r),
+            }
+        }
+        i += 1u64
+    }
+    match best_spec {
+        .Some(r) => .Some(r.factor),
+        .None => match best_def {
+            .Some(r) => .Some(r.factor),
+            .None => .None,
+        },
+    }
+}
+
+/// Returns a copy of all active `SimHost` structure-spacing rules.
+pub fn sim_structure_spacing_rules(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimStructureSpacingRule> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimStructureSpacingRule>>(s, |mut st: SimState| -> Vec<SimStructureSpacingRule> {
+        let out: Vec<SimStructureSpacingRule> = Vec.with_capacity<SimStructureSpacingRule>(st.block_policy.structure_spacing_rules.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.structure_spacing_rules.len() {
+            out.push(st.block_policy.structure_spacing_rules[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Evaluates the winning `SimHost` structure-spacing factor for `set_hash` (or `.None` when no
+/// rule applies). Specific `set_hash` wins over `0`; ties pick the highest `owner_slot`.
+pub fn sim_eval_structure_spacing(s: std.sync.Shared<std.sync.Mutex<SimState>>, set_hash: u64) -> Option<f32> {
+    std.sync.Shared.with_mutex<SimState, Option<f32>>(s, |mut st: SimState| -> Option<f32> {
+        sim_eval_structure_spacing_locked(st.block_policy, set_hash)
     })
 }

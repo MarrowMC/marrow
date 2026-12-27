@@ -18596,6 +18596,21 @@ public final class HostCoreRuntimeTest {
         check(HostCallCodec.decodeRecipeFilterPatterns(over1025, 0, 4) == null, "i1377: count 1025 rejected");
         checkEq(72, HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of()).length,
             "i1377: empty compact MRC2 is 72 B (valid MRCP2_COMPACT_MIN)");
+        check(VersionPolicy.checkClotCompat("prev-840.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5341F88D34A36249L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1417: prior 840-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 212, "i1417: at least 212 compatible ABI v4 hashes");
+        checkEq(711, WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING, "i1417: SYNC_OP_SET_STRUCTURE_SPACING == 711");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING), "i1417: 711 in range");
+        checkEq(12, WorldGenCodec.STRUCTURE_SPACING_SDK_REQ_BYTES, "i1417: sdk req 12");
+        checkEq(16, WorldGenCodec.STRUCTURE_SPACING_HC_REQ_BYTES, "i1417: hc req 16");
+        check(WorldGenCodec.isValidStructureSpacingFactor(0.0f), "i1417: 0 valid (remove)");
+        check(WorldGenCodec.isValidStructureSpacingFactor(-1.0f), "i1417: -1 valid (remove)");
+        check(WorldGenCodec.isValidStructureSpacingFactor(4096.0f), "i1417: 4096 valid");
+        check(!WorldGenCodec.isValidStructureSpacingFactor(4096.5f), "i1417: >4096 rejected");
+        check(!WorldGenCodec.isValidStructureSpacingFactor(Float.NaN), "i1417: NaN rejected");
+        check(!WorldGenCodec.isValidStructureSpacingFactor(Float.POSITIVE_INFINITY), "i1417: +Inf rejected");
+        check(!WorldGenCodec.isValidStructureSpacingFactor(Float.NEGATIVE_INFINITY), "i1417: -Inf rejected");
         checkEq(198, HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX, "i1326: HC_BLOCK_PLACEMENT_STATE_EX == 198");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "i1326: 198 in range");
         checkEq(52, HostCallCodec.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES, "i1326: req == 52");

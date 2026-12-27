@@ -11919,6 +11919,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENCHANTMENT_ALLOW_PAIR, req)
     }
+    fn set_structure_spacing(set_hash: u64, factor: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return false
+        }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_structure_spacing_req(mut req, set_hash, factor) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_STRUCTURE_SPACING, req)
+    }
     fn recipe_filter(patterns: [str]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return false

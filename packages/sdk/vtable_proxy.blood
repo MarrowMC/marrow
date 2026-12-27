@@ -11314,6 +11314,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_enchantment_allow_pair_locked(mut st.builder_ops, slot, ench_a, ench_b, allow)
         })
     }
+    fn set_structure_spacing(set_hash: u64, factor: f32) -> bool {
+        if !structure_spacing_factor_valid(factor) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_structure_spacing_locked(mut st.block_policy, slot, set_hash, factor)
+        })
+    }
     fn recipe_filter(patterns: [str]) -> bool {
         if patterns.len() > RECIPE_FILTER_MAX_PER_SLOT {
             return false

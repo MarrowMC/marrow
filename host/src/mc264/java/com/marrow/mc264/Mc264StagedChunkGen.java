@@ -246,6 +246,7 @@ public final class Mc264StagedChunkGen {
             case WorldGenCodec.SYNC_OP_SET_SIGN_TEXT -> Mc264SignOps.syncSetSignText(srv, ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_STRUCTURES_AT -> syncStructuresAt(srv, ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_WORLD_SPAWN -> Mc264WorldSpawn.syncWorldSpawn(srv, ad, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING -> Mc264StructureSpacing.hcSetStructureSpacing(ad, in, inLen, out, outCap);
             default -> -1;
         };
     }

@@ -8802,6 +8802,20 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         }
         rtw_enchantment_allow_pair(mut b_sl[0u64], slot, ench_a, ench_b, allow)
     }
+    fn set_structure_spacing(set_hash: u64, factor: f32) -> bool {
+        if h == 0u64 || !marrow.structure_spacing_factor_valid(factor) {
+            return false
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS {
+            b_sl[0u64].active_mod_slot
+        } else {
+            rt_resolve_active_mod_slot(b_sl[0u64]) ?? NO_ACTIVE_MOD_SLOT
+        }
+        rtw_set_structure_spacing(mut b_sl[0u64], slot, set_hash, factor)
+    }
     fn recipe_filter(patterns: [str]) -> bool {
         if h == 0u64 || patterns.len() > marrow.RECIPE_FILTER_MAX_PER_SLOT {
             return false

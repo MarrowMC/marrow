@@ -7282,6 +7282,20 @@ pub shareable service WorldWrite {
     /// simulation. Rules persist across singleplayer world loads and are cleared on slot disable,
     /// quarantine, unload, pack swap, or shutdown.
     fn recipe_filter(patterns: [str]) -> bool
+    /// Sets or removes this mod slot's load-time spacing multiplier for `worldgen/structure_set`
+    /// entries matching `set_hash` (`std.hash.xxh64("ns:path", 0u64)`, or `0u64` for all structure
+    /// sets). Specific `set_hash` rules win over `0u64` (so `1.0f32` exempts a set from a global
+    /// multiplier); ties pick the highest owning mod slot. Any finite `factor <= 0.0f32` removes
+    /// this slot's rule for `set_hash`; `NaN`, `Inf`, and `factor > 4096.0f32` fail closed without
+    /// changing prior rules (up to `256` rules per slot, `1024` total).
+    ///
+    /// Scales `minecraft:random_spread` `spacing` and `separation` (clamped to `1 <= spacing <= 4096`
+    /// and `0 <= separation < spacing`) and `minecraft:concentric_rings` `distance` (clamped to
+    /// `0..=1023`, keeping `spread` and `count`) while `WORLD_REGISTRIES` loads on world creation
+    /// or open. Callable from `on_init`, `on_config_reload`, and server hooks; denied in remote
+    /// sessions and client-only hooks, and suppressed outside live simulation. Rules persist across
+    /// singleplayer world loads and clear on slot disable, quarantine, unload, pack swap, or shutdown.
+    fn set_structure_spacing(set_hash: u64, factor: f32) -> bool
     /// Sets (or clears when equal to `trait_stat_default(stat)`) this mod slot's per-entity wearable
     /// stat scalar (`TRAIT_STAT_*`). Merged across mods, synced S2C to remote clients, and auto-cleared
     /// on mod disable, quarantine, unload, entity removal, disconnect, and shutdown.

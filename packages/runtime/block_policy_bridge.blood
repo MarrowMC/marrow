@@ -34,6 +34,8 @@ pub const HC_ENCHANTMENT_ALLOW_ITEMS: u32 = 194u32
 pub const HC_ENCHANTMENT_ALLOW_PAIR: u32 = 195u32
 /// Host sync opcode: replace or clear one mod slot's server-side `WorldWrite.recipe_filter` patterns.
 pub const SYNC_OP_RECIPE_FILTER: u32 = 902u32
+/// Host sync opcode: set or remove one mod slot's `WorldWrite.set_structure_spacing` rule.
+pub const SYNC_OP_SET_STRUCTURE_SPACING: u32 = 711u32
 /// Host sync opcode: set or clear batched client-side per-position `0xRRGGBBAA` block tints.
 pub const SYNC_OP_SET_BLOCK_TINT_BATCH: u32 = 421u32
 /// Host sync opcode: enable or disable vanilla movement setback checks for one player (per-slot owned).
@@ -151,6 +153,30 @@ pub fn rt_recipe_filter_clear_all(mut b: HostBridge) needs { sys.SysC } {
         }
         w += 1u64
     }
+}
+
+/// Clears every mod slot's `WorldWrite.set_structure_spacing` rules during full pack-swap teardown
+/// and notifies the live host immediately when `CFG_HOST_SYNC_CALL` is bound and `SIM_CMD_LIVE`.
+pub fn rt_structure_spacing_clear_all(mut b: HostBridge) needs { sys.SysC } {
+    let n: u64 = b.sim.block_policy.structure_spacing_rules.len()
+    if n == 0u64 {
+        return
+    }
+    let notify: bool = b.host_sync_call_fn != 0u64 && b.sim_cmd_mode == SIM_CMD_LIVE
+    let req: [u8; 16] = [0u8; 16]
+    let out: [u8; 1] = [0u8; 1]
+    if notify {
+        let i: u64 = 0u64
+        while i < n {
+            let r: marrow.SimStructureSpacingRule = b.sim.block_policy.structure_spacing_rules[i]
+            wire.put_u32_le(mut req, 0u64, r.owner_slot)
+            wire.put_u64_le(mut req, 4u64, r.set_hash)
+            wire.put_u32_le(mut req, 12u64, 0u32)
+            let _rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_STRUCTURE_SPACING, req, mut out)
+            i += 1u64
+        }
+    }
+    b.sim.block_policy.structure_spacing_rules.clear()
 }
 
 /// Flushes pending `HC_BLOCK_POLICY_CLEAR_SLOT` notifications (the host handler is thread-safe and
@@ -440,6 +466,46 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_SET_MOVEMENT_CHECK
         || op == marrow.OP_WW_SET_ITEM_MERGE_RULE
         || op == marrow.OP_WW_RECIPE_FILTER
+        || op == marrow.OP_WW_SET_STRUCTURE_SPACING
+}
+
+/// Validates and applies `WorldWrite.set_structure_spacing` for `mod_slot` against `b`.
+pub fn rtw_set_structure_spacing(mut b: HostBridge, mod_slot: u32, set_hash: u64, factor: f32) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || !marrow.structure_spacing_factor_valid(factor)
+        || !rt_recipe_filter_context_allowed(b)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) || b.sim_cmd_mode != SIM_CMD_LIVE {
+            return false
+        }
+        let ok: bool = marrow.sim_set_structure_spacing_locked(mut b.sim.block_policy, mod_slot, set_hash, factor)
+        if ok && factor > 0.0f32 {
+            rt_block_policy_mark_slot(mut b, mod_slot)
+        }
+        return ok
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return false
+    }
+    // Flush any queued slot clear before installing new rules so it cannot wipe them later.
+    rt_block_policy_flush_pending(mut b)
+    let req: [u8; 16] = [0u8; 16]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    wire.put_u64_le(mut req, 4u64, set_hash)
+    wire.put_u32_le(mut req, 12u64, factor.to_bits())
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_STRUCTURE_SPACING, req, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok {
+        let _m: bool = marrow.sim_set_structure_spacing_locked(mut b.sim.block_policy, mod_slot, set_hash, factor)
+        if factor > 0.0f32 {
+            rt_block_policy_mark_slot(mut b, mod_slot)
+        }
+    }
+    ok
 }
 
 /// Applies an already-validated `WorldWrite.recipe_filter` request for `mod_slot` against `b`.
@@ -1048,6 +1114,22 @@ pub fn rt_dispatch_ww_block_policy_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_set_item_merge_rule(mut b_sl[0u64], mod_slot, tag_hash, radius, radius_y)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_SET_STRUCTURE_SPACING {
+        if !rt_recipe_filter_context_allowed(b_sl[0u64]) {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.STRUCTURE_SPACING_REQ_WIRE_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let req: [u8; 12] = [0u8; 12]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((set_hash, factor)) = marrow.decode_structure_spacing_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_set_structure_spacing(mut b_sl[0u64], mod_slot, set_hash, factor)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_RECIPE_FILTER {

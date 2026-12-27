@@ -1812,3 +1812,173 @@ test "issue_1377_recipe_filter_dispatch_gates_and_mrc2" {
         }
     }
 }
+
+test "issue_1417_structure_spacing_dispatch_and_gates" {
+    assert rt_is_ww_block_policy_op(marrow.OP_WW_SET_STRUCTURE_SPACING)
+    assert SYNC_OP_SET_STRUCTURE_SPACING == 711u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_SET_STRUCTURE_SPACING)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_SET_STRUCTURE_SPACING)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let p_in: u64 = RtC.mrt_alloc_zero(32u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let b0: HostBridge = HostBridge.new()
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let villages: u64 = std.hash.xxh64("minecraft:villages", 0u64)
+        let req_ok: [u8; 12] = [0u8; 12]
+        assert marrow.encode_structure_spacing_req(mut req_ok, villages, 2.0f32)
+        let req_clr: [u8; 12] = [0u8; 12]
+        assert marrow.encode_structure_spacing_req(mut req_clr, villages, 0.0f32)
+        let out_b: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_write(p_in, req_ok)
+
+        // Missing capability, out_cap too small, bad length, null in_ptr.
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, 0u64, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 0u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 11u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, 0u64, 12u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Offline set succeeds; NaN wire fails closed without wiping slot 2's rule.
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh
+        ) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut out_b)
+        assert out_b[0u64] == 1u8
+
+        let bad_wire: [u8; 12] = [0u8; 12]
+        wire.put_u64_le(mut bad_wire, 0u64, villages)
+        wire.put_u32_le(mut bad_wire, 8u64, 0x7FC0_0000u32)
+        sys.SysC.msys_mem_write(p_in, bad_wire)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            assert marrow.sim_eval_structure_spacing_locked(b_sl[0u64].sim.block_policy, villages) == .Some(2.0f32)
+            rt_block_policy_clear_slot(mut b_sl[0u64], 2u32)
+            assert marrow.sim_eval_structure_spacing_locked(b_sl[0u64].sim.block_policy, villages).is_none()
+            assert (b_sl[0u64].block_policy.pending_clear[0u64] & (1u64 << 2u64)) != 0u64
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+
+        // Live host-sync gating: client-only hook & remote_session denied; SIM_CMD_FORECAST suppressed;
+        // HOOK_INIT, HOOK_CONFIG_RELOAD, and server hook allowed.
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        assert spy_fn != 0u64
+        sys.SysC.msys_mem_write(p_in, req_ok)
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].is_server_hook = false
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CLIENT_TICK).to_u16()
+            b_sl[0u64].mod_cfg.remote_session = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_INIT).to_u16()
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = false
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh
+        ) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut out_b)
+        assert out_b[0u64] == 0u8
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        // HOOK_INIT flushes pending HC_BLOCK_POLICY_CLEAR_SLOT then sends SYNC_OP_SET_STRUCTURE_SPACING.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh
+        ) == 1i32
+        assert tlt_spy_read(spy_mem) == (2u64, SYNC_OP_SET_STRUCTURE_SPACING)
+
+        // HOOK_CONFIG_RELOAD allowed.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CONFIG_RELOAD).to_u16()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        sys.SysC.msys_mem_write(p_in, req_clr)
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh
+        ) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_SET_STRUCTURE_SPACING)
+
+        // Pack-swap rt_structure_spacing_clear_all clears mirrored rules and notifies host.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = NO_ACTIVE_HOOK_ID
+            b_sl[0u64].is_server_hook = true
+            assert marrow.sim_set_structure_spacing_locked(mut b_sl[0u64].sim.block_policy, 5u32, 0u64, 2.0f32)
+            assert marrow.sim_set_structure_spacing_locked(mut b_sl[0u64].sim.block_policy, 5u32, villages, 1.5f32)
+            tlt_spy_reset(spy_mem)
+            rt_structure_spacing_clear_all(mut b_sl[0u64])
+            assert b_sl[0u64].sim.block_policy.structure_spacing_rules.len() == 0u64
+            assert tlt_spy_read(spy_mem) == (2u64, SYNC_OP_SET_STRUCTURE_SPACING)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+    }
+}

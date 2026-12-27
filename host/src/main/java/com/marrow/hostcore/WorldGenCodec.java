@@ -36,6 +36,26 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_STRUCTURES_AT = 709;
     /** Read the server's effective world spawn ({@code MinecraftServer.getRespawnData()}) without loading chunks (read-only, server-only). */
     public static final int SYNC_OP_WORLD_SPAWN = 710;
+    /** Set or remove one mod slot's {@code WorldWrite.set_structure_spacing} rule (mutating, server-only / {@code on_init}-safe). */
+    public static final int SYNC_OP_SET_STRUCTURE_SPACING = 711;
+
+    /** SDK vtable request byte size for {@code OP_WW_SET_STRUCTURE_SPACING} ({@code set_hash:u64, factor:f32}). */
+    public static final int STRUCTURE_SPACING_SDK_REQ_BYTES = 12;
+    /** Host-call request byte size for {@link #SYNC_OP_SET_STRUCTURE_SPACING} ({@code slot:u32, set_hash:u64, factor:f32}). */
+    public static final int STRUCTURE_SPACING_HC_REQ_BYTES = 16;
+    /** Response byte size for {@link #SYNC_OP_SET_STRUCTURE_SPACING} ({@code ok:u8}). */
+    public static final int STRUCTURE_SPACING_RESP_BYTES = 1;
+    /** Maximum allowed positive scale factor for {@code WorldWrite.set_structure_spacing}. */
+    public static final float STRUCTURE_SPACING_MAX_FACTOR = 4096.0f;
+    /** Maximum active structure-spacing rules owned by one mod slot. */
+    public static final int STRUCTURE_SPACING_MAX_PER_SLOT = 256;
+    /** Maximum total active structure-spacing rules across all mod slots. */
+    public static final int STRUCTURE_SPACING_MAX_TOTAL = 1024;
+
+    /** Returns {@code true} when {@code factor} is finite and {@code <= STRUCTURE_SPACING_MAX_FACTOR}. */
+    public static boolean isValidStructureSpacingFactor(float factor) {
+        return Float.isFinite(factor) && factor <= STRUCTURE_SPACING_MAX_FACTOR;
+    }
 
     /** Returns {@code true} when {@code op} belongs to {@link WorldGenCodec}. */
     public static boolean isWorldGenSyncOp(int op) {

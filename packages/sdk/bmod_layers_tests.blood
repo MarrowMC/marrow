@@ -1911,6 +1911,14 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x08C3u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some((_sh, _f)) = decode_structure_spacing_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08B7u32 => {
             if ctx.mod_slot == 218u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((pid, _seen)) = decode_anger_piglins_req(in_bytes) else {
@@ -11067,4 +11075,126 @@ test "issue_1384_bmod_player_add_xp_ex_wire_and_gates" {
         }
         assert mock_call_count(s) == before_no
     }
+}
+
+test "issue_1417_bmod_structure_spacing_codec_and_sim_host" {
+    let nan: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = f32.from_bits(0x7F80_0000u32)
+    let ninf: f32 = f32.from_bits(0xFF80_0000u32)
+    assert structure_spacing_factor_valid(0.0f32)
+    assert structure_spacing_factor_valid(-1.0f32)
+    assert structure_spacing_factor_valid(0.5f32)
+    assert structure_spacing_factor_valid(1.0f32)
+    assert structure_spacing_factor_valid(2.0f32)
+    assert structure_spacing_factor_valid(4096.0f32)
+    assert !structure_spacing_factor_valid(4096.5f32)
+    assert !structure_spacing_factor_valid(nan)
+    assert !structure_spacing_factor_valid(inf)
+    assert !structure_spacing_factor_valid(ninf)
+
+    let buf: [u8; 12] = [0u8; 12]
+    let short_b: [u8; 11] = [0u8; 11]
+    let villages: u64 = std.hash.xxh64("minecraft:villages", 0u64)
+    let strongholds: u64 = std.hash.xxh64("minecraft:strongholds", 0u64)
+    assert !encode_structure_spacing_req(mut short_b, villages, 2.0f32)
+    assert !encode_structure_spacing_req(mut buf, villages, nan)
+    assert !encode_structure_spacing_req(mut buf, villages, 4097.0f32)
+    assert encode_structure_spacing_req(mut buf, villages, 2.0f32)
+    let .Some((dh, df)) = decode_structure_spacing_req(buf) else { assert false; return }
+    assert dh == villages && df == 2.0f32
+    assert decode_structure_spacing_req(buf[0u64..11u64]).is_none()
+    let long_b: [u8; 13] = [0u8; 13]
+    assert decode_structure_spacing_req(long_b).is_none()
+    assert encode_structure_spacing_req(mut buf, 0u64, -1.0f32)
+    let .Some((rh, rf)) = decode_structure_spacing_req(buf) else { assert false; return }
+    assert rh == 0u64 && rf == -1.0f32
+
+    // Precedence (specific > 0, highest owner_slot wins ties), removal, and 256/1024 caps.
+    let st: SimBlockPolicyState = sim_block_policy_state_new()
+    assert sim_eval_structure_spacing_locked(st, villages).is_none()
+    assert sim_set_structure_spacing_locked(mut st, 1u32, 0u64, 2.0f32)
+    assert sim_eval_structure_spacing_locked(st, villages) == .Some(2.0f32)
+    assert sim_set_structure_spacing_locked(mut st, 0u32, villages, 1.0f32)
+    assert sim_eval_structure_spacing_locked(st, villages) == .Some(1.0f32)
+    assert sim_eval_structure_spacing_locked(st, strongholds) == .Some(2.0f32)
+    assert sim_set_structure_spacing_locked(mut st, 2u32, villages, 3.0f32)
+    assert sim_eval_structure_spacing_locked(st, villages) == .Some(3.0f32)
+    // Invalid factor fails closed without altering slot 2's rule.
+    assert !sim_set_structure_spacing_locked(mut st, 2u32, villages, nan)
+    assert sim_eval_structure_spacing_locked(st, villages) == .Some(3.0f32)
+    // Removing slot 2's rule restores slot 0's rule.
+    assert sim_set_structure_spacing_locked(mut st, 2u32, villages, 0.0f32)
+    assert sim_eval_structure_spacing_locked(st, villages) == .Some(1.0f32)
+    // Clearing slot 0 restores slot 1's wildcard.
+    assert sim_block_policy_clear_slot_locked(mut st, 0u32) == 1u32
+    assert sim_eval_structure_spacing_locked(st, villages) == .Some(2.0f32)
+    assert sim_block_policy_clear_slot_locked(mut st, 1u32) == 1u32
+    assert st.structure_spacing_rules.len() == 0u64
+
+    // Per-slot 256 and total 1024 caps.
+    let sl: u32 = 0u32
+    while sl < 4u32 {
+        let k: u64 = 1u64
+        while k <= 256u64 {
+            assert sim_set_structure_spacing_locked(mut st, sl, k, 2.0f32)
+            k += 1u64
+        }
+        assert !sim_set_structure_spacing_locked(mut st, sl, 999u64, 2.0f32)
+        // Updating an existing key still succeeds at the cap.
+        assert sim_set_structure_spacing_locked(mut st, sl, 1u64, 1.5f32)
+        sl += 1u32
+    }
+    assert st.structure_spacing_rules.len() == 1024u64
+    assert !sim_set_structure_spacing_locked(mut st, 4u32, 1u64, 2.0f32)
+    assert sim_set_structure_spacing_locked(mut st, 3u32, 1u64, 0.0f32)
+    assert sim_set_structure_spacing_locked(mut st, 4u32, 1u64, 2.0f32)
+
+    // BmodWorldWriteLayer forwarding, invalid short-circuit, denied, ungranted, unbound.
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.set_structure_spacing(villages, 2.0f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_STRUCTURE_SPACING)
+            let .Some((gh, gf)) = decode_structure_spacing_req(mock_last_req(s).view_of()) else { assert false; return }
+            assert gh == villages && gf == 2.0f32
+            assert WorldWrite.set_structure_spacing(villages, 0.0f32)
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.set_structure_spacing(villages, inf)
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert !WorldWrite.set_structure_spacing(0u64, 2.0f32)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.set_structure_spacing(0u64, 2.0f32)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert !WorldWrite.set_structure_spacing(0u64, 2.0f32)
+        }
+        assert mock_call_count(s) == before_no
+    }
+
+    // SimHost parity.
+    let sh: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move sh)
+    provide { SimHost(sh) } {
+        assert WorldWrite.set_structure_spacing(0u64, 2.0f32)
+        assert WorldWrite.set_structure_spacing(villages, 1.0f32)
+        assert !WorldWrite.set_structure_spacing(villages, nan)
+    }
+    assert sim_structure_spacing_rules(sh).len() == 2u64
+    assert sim_eval_structure_spacing(sh, villages) == .Some(1.0f32)
+    assert sim_eval_structure_spacing(sh, strongholds) == .Some(2.0f32)
+    provide { SimHost(sh) } {
+        assert WorldWrite.set_structure_spacing(villages, -1.0f32)
+    }
+    assert sim_eval_structure_spacing(sh, villages) == .Some(2.0f32)
 }
