@@ -97,6 +97,63 @@ test "a read-only field keeps its text and never submits" {
     }
 }
 
+test "typed characters go to the focused field once, at its caret and within its byte limit" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let r: Rect = rect(0.0f32, 0.0f32, 80.0f32, 12.0f32)
+    let ml: u8 = EDIT_FLAG_MULTILINE
+    let chars: [u32; 4] = [0u32; 4]
+    provide { SimHost(s) } {
+        // Nobody has focus: nothing is typed, and the mod still reads the character.
+        sim_push_char(s, 'x')
+        assert Ui.text_edit("name", "", "", 8u32, r, 0u8).value == ""
+        assert Input.typed_chars(mut chars) == 1u32
+        sim_advance_frame(s)
+
+        // Focus and characters of the same frame, one of them a control character.
+        Ui.set_focus(std.hash.xxh64("name", 0u64))
+        sim_push_char(s, 'a')
+        sim_push_char(s, 0x08u32)
+        sim_push_char(s, 0x2603u32)
+        let first: InputResult = Ui.text_edit("name", "", "", 8u32, r, 0u8)
+        assert first.focused && first.changed && first.value == "a\u{2603}"
+        assert Ui.text_edit_cursor("name") == 4u32
+        assert Input.typed_chars(mut chars) == 3u32 && chars[2u64] == 0x2603u32
+        // Drawn again, or read in the next frame, they are not typed twice.
+        assert !Ui.text_edit("name", "a\u{2603}", "", 8u32, r, 0u8).changed
+        sim_advance_frame(s)
+        assert !Ui.text_edit("name", "a\u{2603}", "", 8u32, r, 0u8).changed
+
+        // The snowman no longer fits, the letter after it does.
+        sim_push_char(s, 0x2603u32)
+        sim_push_char(s, 'b')
+        assert Ui.text_edit("name", "a\u{2603}", "", 6u32, r, 0u8).value == "a\u{2603}b"
+        sim_advance_frame(s)
+
+        // A text the mod puts in takes the caret to its end, unless the mod sets it.
+        sim_push_char(s, '!')
+        assert Ui.text_edit("name", "stone", "", 8u32, r, 0u8).value == "stone!"
+        sim_advance_frame(s)
+        Ui.text_edit_set_cursor("name", 1u32)
+        sim_push_char(s, 'p')
+        sim_push_char(s, 'q')
+        assert Ui.text_edit("name", "stone", "", 8u32, r, 0u8).value == "spqtone"
+        assert Ui.text_edit_cursor("name") == 3u32
+        sim_advance_frame(s)
+
+        // A line break only in a field of several lines, and nothing in a read-only one.
+        sim_push_char(s, '\n')
+        assert !Ui.text_edit("name", "stone", "", 8u32, r, 0u8).changed
+        sim_advance_frame(s)
+        Ui.set_focus(std.hash.xxh64("note", 0u64))
+        sim_push_char(s, '\n')
+        assert Ui.text_edit("note", "one", "", 8u32, r, ml).value == "one\n"
+        sim_advance_frame(s)
+        sim_push_char(s, 'c')
+        let kept: InputResult = Ui.text_edit("note", "one", "", 8u32, r, ml | EDIT_FLAG_READ_ONLY)
+        assert kept.focused && !kept.changed && kept.value == "one"
+    }
+}
 test "a text field cuts at its byte limit without splitting a character" {
     let s = sim_new()
     defer sim_close(move s)

@@ -2511,6 +2511,46 @@ priv fn truncate_utf8_bytes(s: str, max_bytes: u32) -> str {
     }
 }
 
+/// Types the characters of this frame that no field has taken yet into `val`, at the caret of field `id`.
+/// One that does not fit into `max_bytes` (`0` = 4096, as in the game) is dropped, as are control
+/// characters, except `'\n'` when `multiline`.
+priv fn sim_type_chars_locked(mut st: SimState, id: str, val: str, max_bytes: u32, multiline: bool) -> str {
+    let raw: [u8] = val
+    let limit: u64 = if max_bytes == 0u32 { 4096u64 } else { max_bytes.to_u64() }
+    let at: u64 = match st.text_edit_cursors.lookup(id) {
+        .Some(off) => prim.utf8_clamp_boundary(raw, off.to_u64()),
+        .None => raw.len(),
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 4u64)
+    out.push_bytes(raw[0u64..at])
+    while st.typed_chars_taken < st.typed_chars.len() {
+        let cp: u32 = st.typed_chars[st.typed_chars_taken]
+        st.typed_chars_taken += 1u64
+        if (cp < 0x20u32 && !(multiline && cp == 0x0Au32)) || cp == 0x7Fu32 {
+            continue
+        }
+        let enc: [u8; 4] = [0u8; 4]
+        let width: u64 = try {
+            std.bytes.encode_utf8_at(mut enc, 0u64, cp)?
+        } catch {
+            std.Malformed { .. } => 0u64,
+        }
+        if width > 0u64 && out.len() + (raw.len() - at) + width <= limit {
+            out.push_bytes(enc[0u64..width])
+        }
+    }
+    let caret: u64 = out.len()
+    out.push_bytes(raw[at..raw.len()])
+    let _ = st.text_edit_cursors.insert(id.clone(), caret.to_u32())
+    if caret == out.len() {
+        let _: bool = st.text_edit_tails.insert(id.clone())
+    }
+    match utf8_from_slice(out.view_of()) {
+        .Some(typed) => typed,
+        .None => val.clone(),
+    }
+}
+
 priv fn sim_normalize_multiline_lf(s: str) -> str {
     let raw: [u8] = s
     let n: u64 = raw.len()
@@ -4029,6 +4069,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let focused: bool = !st.focused_id.is_empty() && st.focused_id == id
             let read_only: bool = (opts & EDIT_FLAG_READ_ONLY) != 0u8
             let multiline: bool = (opts & EDIT_FLAG_MULTILINE) != 0u8
+            let types: bool = focused && !read_only && st.typed_chars_taken < st.typed_chars.len()
             let submitted: bool = st.submitted_inputs.remove(id) && !read_only
             if submitted && (opts & EDIT_FLAG_KEEP_FOCUS_ON_SUBMIT) == 0u8 && st.focused_id == id {
                 st.focused_id = ""
@@ -4047,6 +4088,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 truncate_utf8_bytes(norm, max_bytes)
             } else {
                 truncate_utf8_bytes(val, max_bytes)
+            }
+            if st.text_edit_tails.contains(id) {
+                let _ = st.text_edit_cursors.insert(id.clone(), next_val.len().to_u32())
+            }
+            if types {
+                next_val = sim_type_chars_locked(mut st, id, next_val, max_bytes, multiline)
             }
             let changed: bool = next_val != val
             let nv_raw: [u8] = next_val
@@ -9675,6 +9722,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return }
             let _ = st.text_edit_cursors.insert(key.clone(), byte_offset)
+            let _: bool = st.text_edit_tails.remove(key)
         })
     }
     fn text_edit_set_spans(id: str, spans: [TextStyleSpan]) {

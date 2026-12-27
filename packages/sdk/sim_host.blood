@@ -1779,6 +1779,8 @@ pub struct SimState {
     pub key_mods: u8
     /// Unicode scalar values typed on the current frame (cleared by `sim_advance_frame`).
     pub typed_chars: Vec<u32>
+    /// How many of `typed_chars` a `Ui.text_edit` field has taken on the current frame.
+    pub typed_chars_taken: u64
     /// Simulated pointer X position in logical GUI coordinates.
     pub pointer_x: f32
     /// Simulated pointer Y position in logical GUI coordinates.
@@ -2294,6 +2296,9 @@ pub struct SimState {
     pub screen_meta: SimScreenMetaState
     /// Simulated UTF-8 caret byte offsets for `Ui.text_edit_cursor` / `text_edit_set_cursor`.
     pub text_edit_cursors: Map<str, u32>
+    /// Fields whose caret stands behind the last typed character, and stays at the end when the mod
+    /// replaces the text.
+    pub text_edit_tails: Set<str>
     /// Simulated `(scroll_x, scroll_y)` offsets (in `Rect` units) for `Ui.text_edit_scroll`.
     pub text_edit_scrolls: Map<str, (f32, f32)>
     /// Simulated per-field inline syntax-highlight spans staged via `Ui.text_edit_set_spans`.
@@ -2783,6 +2788,7 @@ pub fn SimState.new() -> SimState {
         pending_turn_pitch: 0.0f32
         key_mods: 0u8
         typed_chars: Vec.new<u32>()
+        typed_chars_taken: 0u64
         pointer_x: 0.0f32
         pointer_y: 0.0f32
         mouse_buttons: 0u32
@@ -3039,6 +3045,7 @@ pub fn SimState.new() -> SimState {
         keybinds: SimKeybindsState.new()
         screen_meta: sim_screen_meta_state_new()
         text_edit_cursors: Map.new<str, u32>()
+        text_edit_tails: Set.new<str>()
         text_edit_scrolls: Map.new<str, (f32, f32)>()
         text_edit_spans: Map.new<str, Vec<TextStyleSpan>>()
         world_info: Vec.new<SimWorldInfoEntry>()
@@ -4542,7 +4549,12 @@ pub fn sim_tap_key(s: std.sync.Shared<std.sync.Mutex<SimState>>, code: u32) {
     })
 }
 
-/// Appends a typed Unicode scalar value to `SimState.typed_chars` for the current frame.
+/// Appends a typed Unicode scalar value to `SimState.typed_chars` for the current frame. The next
+/// `Ui.text_edit` that has focus and is not read-only types it at its caret; `Input.typed_chars`
+/// still returns it. Control characters are left out, except `'\n'` in a multi-line field.
+///
+/// The game sends characters only while an editable field had focus in the frame before. A letter
+/// that makes the mod call `Ui.set_focus` never arrives there, so do not push it in the same frame.
 pub fn sim_push_char(s: std.sync.Shared<std.sync.Mutex<SimState>>, codepoint: u32) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.typed_chars.push(codepoint)
@@ -6120,6 +6132,7 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.pending_turn_pitch = 0.0f32
         st.ui_focused_id = 0u64
         st.typed_chars.clear()
+        st.typed_chars_taken = 0u64
         st.clicks = Set.new<str>()
         st.right_clicks = Set.new<str>()
         st.double_clicks = Set.new<str>()
