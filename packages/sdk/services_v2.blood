@@ -7137,6 +7137,19 @@ pub shareable service WorldWrite {
     /// servers, or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and
     /// `remote_session`).
     fn anger_piglins(player_id: u32, only_if_seen: bool) -> bool
+    /// Enables or disables vanilla's four "moved too quickly" and "moved wrongly" setback checks
+    /// in `ServerGamePacketListenerImpl` (player and controlled vehicle) for `player_id`.
+    ///
+    /// Enabled by default. Ownership is tracked per mod slot and player UUID: if two mods disable
+    /// checks for the same player, checks stay off until every disabling mod re-enables them or is
+    /// disabled, quarantined, or unloaded. Also cleared on player leave, world load, server stop,
+    /// and adapter uninstall. The first disable (and re-disables after a cooldown) logs an audit
+    /// warning naming the mod and player. Safety checks (`NaN`/`Inf` `containsInvalidValues`,
+    /// coordinate clamping, world border, `isRemoved`, and collision checks) always remain active.
+    /// Returns `false` for `player_id == 0`, missing, removed, disconnected, or synthetic players,
+    /// stopping servers, or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn player_set_movement_check(player_id: u32, enabled: bool) -> bool
     /// Calls `BlockStateBase.spawnAfterBreak(level, pos, toolStack, drop_xp, null)` on a loaded chunk
     /// (for ore XP and infested-block spawns, honoring Silk Touch on `tool_meta_id`). Server-only.
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool

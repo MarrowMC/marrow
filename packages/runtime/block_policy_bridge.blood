@@ -34,6 +34,8 @@ pub const HC_ENCHANTMENT_ALLOW_ITEMS: u32 = 194u32
 pub const HC_ENCHANTMENT_ALLOW_PAIR: u32 = 195u32
 /// Host sync opcode: set or clear batched client-side per-position `0xRRGGBBAA` block tints.
 pub const SYNC_OP_SET_BLOCK_TINT_BATCH: u32 = 421u32
+/// Host sync opcode: enable or disable vanilla movement setback checks for one player (per-slot owned).
+pub const SYNC_OP_PLAYER_SET_MOVEMENT_CHECK: u32 = 900u32
 
 priv const BP_SLOT_WORDS: u64 = 16u64
 priv const BP_MAX_SLOTS: u32 = 1024u32
@@ -254,6 +256,70 @@ pub fn rtw_enchantment_allow_pair(
     ok
 }
 
+/// Schedules host-side cleanup of every active mod slot's server-side policies (full pack swap / shutdown).
+pub fn rt_block_policy_clear_all(mut b: HostBridge) {
+    let w: u64 = 0u64
+    while w < BP_SLOT_WORDS {
+        let mask: u64 = b.block_policy.active_slots[w]
+        if mask != 0u64 {
+            b.block_policy.pending_clear[w] = b.block_policy.pending_clear[w] | mask
+            b.block_policy.active_slots[w] = 0u64
+        }
+        w += 1u64
+    }
+    b.sim.block_policy.movement_check_disables.clear()
+}
+
+/// Applies `WorldWrite.player_set_movement_check` for `mod_slot` against `b`.
+pub fn rtw_player_set_movement_check(
+    mut b: HostBridge,
+    mod_slot: u32,
+    player_id: u32,
+    enabled: bool,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || player_id == 0u32 || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_player_set_movement_check_locked(mut b.sim, mod_slot, player_id, enabled)
+        if ok && !enabled { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    // Flush any queued slot-reset clear before updating so a deferred clear cannot wipe this state.
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 74] = [0u8; 74]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    wire.put_u32_le(mut raw, 4u64, player_id)
+    raw[8u64] = if enabled { 1u8 } else { 0u8 }
+    let mid: str = rt_slot_mod_id_get(b, mod_slot)
+    let mid_src: str = if mid.len() > 0u64 {
+        mid
+    } else if mod_slot.to_u64() < b.mods.len() {
+        b.mods[mod_slot.to_u64()].id.clone()
+    } else {
+        ""
+    }
+    let mid_b: [u8] = mid_src
+    let mlen: u64 = if mid_b.len() > 64u64 { 64u64 } else { mid_b.len() }
+    raw[9u64] = mlen.to_u8()
+    let mi: u64 = 0u64
+    while mi < mlen {
+        raw[10u64 + mi] = mid_b[mi]
+        mi += 1u64
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_PLAYER_SET_MOVEMENT_CHECK, raw[0u64..(10u64 + mlen)], mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && !enabled { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
 /// Returns `true` when `op` is a `WorldWrite` block-policy, blast-resistance, or slot-owned world opcode.
 @budget(max_heap_allocs: 0)
 pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
@@ -266,6 +332,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_CHUNK_TICKET
         || op == marrow.OP_WW_ENCHANTMENT_ALLOW_ITEMS
         || op == marrow.OP_WW_ENCHANTMENT_ALLOW_PAIR
+        || op == marrow.OP_WW_PLAYER_SET_MOVEMENT_CHECK
 }
 
 /// Returns `true` when `op` is `OP_GPU_SET_BLOCK_TINT_BATCH` or `OP_GPU_SET_BLOCK_TINT_LAYER_BATCH`.
@@ -787,6 +854,22 @@ pub fn rt_dispatch_ww_block_policy_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_enchantment_allow_pair(mut b_sl[0u64], mod_slot, dec.0, dec.1, dec.2)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_PLAYER_SET_MOVEMENT_CHECK {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.PLAYER_MOVEMENT_CHECK_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 5] = [0u8; 5]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((player_id, enabled)) = marrow.decode_player_movement_check_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_player_set_movement_check(mut b_sl[0u64], mod_slot, player_id, enabled)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     // OP_WW_SET_BLOCK_BLAST_RESISTANCE

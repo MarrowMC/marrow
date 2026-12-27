@@ -121,6 +121,7 @@ public final class Mc264Hooks {
     public static final String CUSTOM_BREWING = "com/marrow/mc264/MarrowCustomBrewingRecipe";
     public static final String RECIPE_CONDITIONS = "com/marrow/mc264/MarrowRecipeConditions";
     public static final String PICKUP_ANVIL = "com/marrow/mc264/Mc264PickupAnvil";
+    public static final String SERVER_POLICY = "com/marrow/mc264/Mc264ServerPolicy";
     public static final String SKULLS_CLIENT = "com/marrow/mc264/Mc264SkullsClient";
     public static final String CHESTS_CLIENT = "com/marrow/mc264/Mc264ChestsClient";
     public static final String LARGE_CONTAINER_SCREEN = "com/marrow/mc264/MarrowLargeContainerScreen";
@@ -2488,7 +2489,14 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/entity/Entity;)Z",
                 ENTITY_CARRIER, "isCarriedServer",
                 "(Lnet/minecraft/world/entity/Entity;)Z",
-                Arg.aload(1))
+                Arg.aload(1)),
+            // Skip player "moved too quickly" when a mod disables movement checks for this player.
+            Hook.headVeto(
+                "shouldCheckPlayerMovement",
+                "(Z)Z",
+                SERVER_POLICY, "shouldSkipMovementCheck",
+                "(Lnet/minecraft/server/network/ServerGamePacketListenerImpl;)Z",
+                Arg.THIS)
         )),
         Map.entry(CLS_CONNECTION, List.of(
             // Track Connection -> Netty Channel weakly without reflection (Connection.channel is private).
@@ -5411,9 +5419,10 @@ public final class Mc264Hooks {
             return next != null ? next : patched;
         }
         if (CLS_SERVER_GAME_NET.equals(internalName)) {
-            byte[] base = patched != null ? patched : classBytes;
-            byte[] next = ClassFileHooker.implementFieldAccessors(
-                base,
+            byte[] cur = patched != null ? patched : classBytes;
+            boolean changed = patched != null;
+            byte[] acc = ClassFileHooker.implementFieldAccessors(
+                cur,
                 SERVER_GAME_NET_ACCESS,
                 List.of(new ClassFileHooker.FieldAccessor(
                     "awaitingPositionFromClient",
@@ -5423,7 +5432,16 @@ public final class Mc264Hooks {
                 List.of(),
                 resolver
             );
-            return next != null ? next : patched;
+            if (acc != null) {
+                cur = acc;
+                changed = true;
+            }
+            byte[] mov = patchServerGameNetMovementChecks(cur, resolver);
+            if (mov != null) {
+                cur = mov;
+                changed = true;
+            }
+            return changed ? cur : null;
         }
         if (CLS_PLAYER_LIST.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;
@@ -6021,6 +6039,129 @@ public final class Mc264Hooks {
                     c -> c.aload(0).getfield(cdSelf, "destroyItemSlot", cdSlot).areturn());
             }
         });
+    }
+
+    /**
+     * Patches {@code ServerGamePacketListenerImpl} so {@code Mc264ServerPolicy.shouldSkipMovementCheck}
+     * can skip the three inline movement checks (vehicle "moved too quickly", vehicle "moved wrongly",
+     * and player "moved wrongly" inside {@code handlePlayerPositionChange}); player "moved too quickly"
+     * is gated by the {@code HEAD_VETO} hook on {@code shouldCheckPlayerMovement(Z)Z}. Leaves
+     * {@code containsInvalidValues}, coordinate clamping, world border, {@code isRemoved}, and
+     * collision checks untouched. Fails closed if any anchor does not match exactly once.
+     */
+    static byte[] patchServerGameNetMovementChecks(byte[] classBytes, ClassHierarchyResolver resolver) {
+        final String mvDesc = "(Lnet/minecraft/network/protocol/game/ServerboundMoveVehiclePacket;)V";
+        final String mpDesc = "(DDDFFZZ)V";
+        java.lang.classfile.ClassModel model = java.lang.classfile.ClassFile.of().parse(classBytes);
+        requireMethod(model, "handleMoveVehicle", mvDesc);
+        requireMethod(model, "handlePlayerPositionChange", mpDesc);
+        for (java.lang.classfile.MethodModel mm : model.methods()) {
+            if ("handleMoveVehicle".equals(mm.methodName().stringValue())
+                && mvDesc.equals(mm.methodType().stringValue())
+                && mm.code().isPresent()) {
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && SERVER_POLICY.equals(inv.owner().asInternalName())
+                        && "shouldSkipMovementCheck".equals(inv.name().stringValue())) {
+                        return null;
+                    }
+                }
+            }
+        }
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        java.lang.classfile.ClassFile cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        var cdPolicy = java.lang.constant.ClassDesc.ofInternalName(SERVER_POLICY);
+        var mtdSkip = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/server/network/ServerGamePacketListenerImpl;)Z");
+        final int[] mvQuick = { 0 };
+        final int[] mvWrong = { 0 };
+        final int[] mpWrong = { 0 };
+        java.lang.classfile.ClassTransform mvXform = java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> "handleMoveVehicle".equals(mm.methodName().stringValue())
+                && mvDesc.equals(mm.methodType().stringValue()),
+            new java.lang.classfile.CodeTransform() {
+                private int quickState;
+                private int wrongState;
+
+                @Override
+                public void accept(java.lang.classfile.CodeBuilder cb, java.lang.classfile.CodeElement ce) {
+                    cb.with(ce);
+                    if (!(ce instanceof java.lang.classfile.Instruction)) {
+                        return;
+                    }
+                    if (quickState == 1
+                        && ce instanceof java.lang.classfile.instruction.BranchInstruction br
+                        && br.opcode() == java.lang.classfile.Opcode.IFNE) {
+                        cb.aload(0);
+                        cb.invokestatic(cdPolicy, "shouldSkipMovementCheck", mtdSkip);
+                        cb.ifne(br.target());
+                        mvQuick[0]++;
+                        quickState = 0;
+                    } else if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && "isSingleplayerOwner".equals(inv.name().stringValue())
+                        && "()Z".equals(inv.type().stringValue())) {
+                        quickState = 1;
+                    } else {
+                        quickState = 0;
+                    }
+                    wrongState = stepMovedWronglyAnchor(cb, ce, wrongState, cdPolicy, mtdSkip, mvWrong);
+                }
+            });
+        java.lang.classfile.ClassTransform mpXform = java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> "handlePlayerPositionChange".equals(mm.methodName().stringValue())
+                && mpDesc.equals(mm.methodType().stringValue()),
+            new java.lang.classfile.CodeTransform() {
+                private int wrongState;
+
+                @Override
+                public void accept(java.lang.classfile.CodeBuilder cb, java.lang.classfile.CodeElement ce) {
+                    cb.with(ce);
+                    if (!(ce instanceof java.lang.classfile.Instruction)) {
+                        return;
+                    }
+                    wrongState = stepMovedWronglyAnchor(cb, ce, wrongState, cdPolicy, mtdSkip, mpWrong);
+                }
+            });
+        byte[] step1 = cf.transformClass(model, mvXform);
+        byte[] out = cf.transformClass(cf.parse(step1), mpXform);
+        if (mvQuick[0] != 1 || mvWrong[0] != 1 || mpWrong[0] != 1) {
+            throw new IllegalArgumentException(
+                "Required movement-check anchors did not match " + CLS_SERVER_GAME_NET
+                    + " (mvQuick=" + mvQuick[0] + ", mvWrong=" + mvWrong[0] + ", mpWrong=" + mpWrong[0] + ")");
+        }
+        return out;
+    }
+
+    private static int stepMovedWronglyAnchor(
+        java.lang.classfile.CodeBuilder cb,
+        java.lang.classfile.CodeElement ce,
+        int state,
+        java.lang.constant.ClassDesc cdPolicy,
+        java.lang.constant.MethodTypeDesc mtdSkip,
+        int[] hits
+    ) {
+        if (state == 0
+            && ce instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction ldc
+            && ldc.constantValue() instanceof Double d
+            && d.doubleValue() == 0.0625d) {
+            return 1;
+        }
+        if (state == 1
+            && ce instanceof java.lang.classfile.instruction.OperatorInstruction op
+            && op.opcode() == java.lang.classfile.Opcode.DCMPL) {
+            return 2;
+        }
+        if (state == 2
+            && ce instanceof java.lang.classfile.instruction.BranchInstruction br
+            && br.opcode() == java.lang.classfile.Opcode.IFLE) {
+            cb.aload(0);
+            cb.invokestatic(cdPolicy, "shouldSkipMovementCheck", mtdSkip);
+            cb.ifne(br.target());
+            hits[0]++;
+            return 0;
+        }
+        return 0;
     }
 
     /**

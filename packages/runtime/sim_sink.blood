@@ -1624,6 +1624,8 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_CMD_SUGGEST_CLEAR_SLOT
         || op == SYNC_OP_CMD_SUGGEST_CLEAR_ALL
         || op == SYNC_OP_CMD_SUGGEST_CLEAR_SERVER
+        // 900..999: ServerPolicyCodec (1 mutating)
+        || op == SYNC_OP_PLAYER_SET_MOVEMENT_CHECK
 }
 
 /// Returns `true` when `b` has a bound sync-call target and is in `SIM_CMD_LIVE`.

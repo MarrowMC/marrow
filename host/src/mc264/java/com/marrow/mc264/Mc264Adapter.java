@@ -1217,6 +1217,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (com.marrow.hostcore.HostCallCodec.isHostCallOp(op)) {
                 return Mc264BlockOps.handleHostCall(this, op, in, inLen, out, outCap);
             }
+            if (com.marrow.hostcore.ServerPolicyCodec.isServerPolicySyncOp(op)) {
+                return Mc264ServerPolicy.handleSyncCall(this, op, in, inLen, out, outCap);
+            }
             if (CommandResults.isCommandSyncOp(op)) {
                 MinecraftServer srv = this.server;
                 boolean canAccess = srv != null && !isServerStoppingOrStopped() && srv.isSameThread();
@@ -1530,6 +1533,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         runtime.clearEmittedComparator();
         publishedContainers.onServerStop();
         Mc264ChunkTickets.reset();
+        Mc264ServerPolicy.reset();
         Mc264ExplosionAnimalOps.resetPanics();
         Mc264WorldOps.resetAll();
         warnedNonMarrowRedstoneSet = false;
@@ -11996,6 +12000,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         ad.acts.stop(ad.server != null ? ad.server : srv);
         Mc264ChunkTickets.reset();
+        Mc264ServerPolicy.reset();
         Mc264ExplosionAnimalOps.resetPanics();
         ad.commandResults.resetAndOpen();
         ad.runtime.commandSuggestions().clearSide(CommandTreeCodec.SIDE_SERVER);
@@ -15266,6 +15271,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.runtime.clearEmittedComparator();
             ad.publishedContainers.onServerStop();
             Mc264ChunkTickets.reset();
+            Mc264ServerPolicy.reset();
             Mc264ExplosionAnimalOps.resetPanics();
             Mc264WorldOps.resetAll();
             ad.warnedNonMarrowRedstoneSet = false;
@@ -17727,6 +17733,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.xraySync.onPlayerLeave(player.getUUID(), ad.runtime);
             ad.packSync.onPlayerLeave(player);
             Mc264EntityCarrier.onPlayerLeave(player);
+            Mc264ServerPolicy.onPlayerLeave(player);
             ad.playerOps.onPlayerLeave(player);
             ad.runtime.commandSuggestions().clearPlayer(player.getId());
             if (ad.runtime.isAgentEnabled()) {

@@ -288,6 +288,8 @@ pub struct SimBlockPolicyState {
     pub home_bindings: Vec<SimEntityHomeBinding>
     /// Active server-side `WorldWrite.chunk_ticket` temporary chunk loading tickets.
     pub chunk_tickets: Vec<SimChunkTicket>
+    /// Active per-slot `WorldWrite.player_set_movement_check(..., false)` overrides.
+    pub movement_check_disables: Vec<SimMovementCheckDisable>
 }
 
 /// Recorded client-side per-position, per-layer block-tint override in `SimHost`.
@@ -577,6 +579,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         layer_tints: Vec.new<SimBlockLayerTint>(),
         home_bindings: Vec.new<SimEntityHomeBinding>(),
         chunk_tickets: Vec.new<SimChunkTicket>(),
+        movement_check_disables: Vec.new<SimMovementCheckDisable>(),
     }
 }
 
@@ -977,6 +980,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.chunk_tickets.len() {
         if st.chunk_tickets[i].owner_slot == slot {
             let _rm = st.chunk_tickets.swap_remove(i) ?? SimChunkTicket { owner_slot: 0u32, dim: 0i32, cx: 0i32, cz: 0i32, radius: 0u8, expires_at: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.movement_check_disables.len() {
+        if st.movement_check_disables[i].owner_slot == slot {
+            let _rm = st.movement_check_disables.swap_remove(i) ?? SimMovementCheckDisable { owner_slot: 0u32, player_id: 0u32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -1436,4 +1448,106 @@ pub fn sim_eval_collision_policy(
     key_lo: u64,
 ) -> Option<(bool, bool)> {
     sim_eval_collision_policy_ex(s, dim, x, y, z, 0u64, match_kind, key_hi, key_lo, 0u64, 0u64)
+}
+
+/// Fixed little-endian request size for `WorldWrite.player_set_movement_check` (`5` bytes: `player_id:u32, enabled:u8`).
+pub const PLAYER_MOVEMENT_CHECK_REQ_WIRE_BYTES: u64 = 5u64
+
+/// Recorded per-slot `WorldWrite.player_set_movement_check(..., false)` override in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimMovementCheckDisable {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Target player's numeric entity ID.
+    pub player_id: u32
+}
+
+/// Encodes a 5-byte little-endian `WorldWrite.player_set_movement_check` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_movement_check_req(mut out: [u8], player_id: u32, enabled: bool) -> bool {
+    if out.len() < PLAYER_MOVEMENT_CHECK_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    out[4u64] = if enabled { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes and validates an exact 5-byte `WorldWrite.player_set_movement_check` request, rejecting `enabled > 1`.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_movement_check_req(raw: [u8]) -> Option<(u32, bool)> {
+    if raw.len() != PLAYER_MOVEMENT_CHECK_REQ_WIRE_BYTES || raw[4u64] > 1u8 {
+        return .None
+    }
+    .Some((wire.get_u32_le(raw, 0u64), raw[4u64] == 1u8))
+}
+
+/// Applies `WorldWrite.player_set_movement_check` for `owner_slot` against `SimState`.
+/// Rejects `player_id == 0`, unknown players, and removed players.
+pub fn sim_player_set_movement_check_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    player_id: u32,
+    enabled: bool,
+) -> bool {
+    if player_id == 0u32 {
+        return false
+    }
+    let .Some(idx) = find_player_idx(st, player_id) else { return false }
+    let eid: ai.EntityId = st.players[idx].entity_id
+    if eid != ai.ENTITY_NULL && ai.EntityWorld.index_of(st.entities, eid).is_none() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.block_policy.movement_check_disables.len() {
+        let cur: SimMovementCheckDisable = st.block_policy.movement_check_disables[i]
+        if cur.owner_slot == owner_slot && cur.player_id == player_id {
+            if enabled {
+                let _rm = st.block_policy.movement_check_disables.swap_remove(i)
+                    ?? SimMovementCheckDisable { owner_slot: 0u32, player_id: 0u32 }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if !enabled {
+        st.block_policy.movement_check_disables.push(SimMovementCheckDisable { owner_slot, player_id })
+    }
+    true
+}
+
+/// Returns `true` when vanilla movement checks are enabled for `player_id` on `SimHost`
+/// (no mod slot currently holds a disable override for that player).
+pub fn sim_player_movement_check_enabled(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < st.block_policy.movement_check_disables.len() {
+            if st.block_policy.movement_check_disables[i].player_id == player_id {
+                return false
+            }
+            i += 1u64
+        }
+        true
+    })
+}
+
+/// Clears all `SimHost` movement-check disables for `player_id` (simulating player leave).
+pub fn sim_clear_player_movement_check(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.block_policy.movement_check_disables.len() {
+            if st.block_policy.movement_check_disables[i].player_id == player_id {
+                let _rm = st.block_policy.movement_check_disables.swap_remove(i)
+                    ?? SimMovementCheckDisable { owner_slot: 0u32, player_id: 0u32 }
+            } else {
+                i += 1u64
+            }
+        }
+    })
 }

@@ -285,6 +285,8 @@ public final class SyncOpRegistryTest {
             CommandResults.COMMAND_SYNC_OP_BASE, CommandResults.COMMAND_SYNC_OP_END, reflected);
         checkReflectedClass(CommandSuggestions.class,
             CommandSuggestions.SUGGEST_SYNC_OP_BASE, CommandSuggestions.SUGGEST_SYNC_OP_END, reflected);
+        checkReflectedClass(ServerPolicyCodec.class,
+            ServerPolicyCodec.SERVER_POLICY_SYNC_OP_BASE, ServerPolicyCodec.SERVER_POLICY_SYNC_OP_END, reflected);
 
         // 2. Dispatch predicates used by Mc264Adapter are pairwise disjoint across 0..1000.
         for (int op = 0; op <= 1000; op++) {
@@ -303,6 +305,7 @@ public final class SyncOpRegistryTest {
             if (WorldGenCodec.isWorldGenSyncOp(op)) hits++;
             if (CommandResults.isCommandSyncOp(op)) hits++;
             if (CommandSuggestions.isSuggestSyncOp(op)) hits++;
+            if (ServerPolicyCodec.isServerPolicySyncOp(op)) hits++;
             check(hits <= 1, "multiple CFG_HOST_SYNC_CALL dispatch predicates claimed op " + op);
         }
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_ENTITY_DETAILS), "entity_details routed to playerOps");
@@ -357,6 +360,10 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ANGER_PIGLINS), "anger_piglins routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "block_placement_state_ex routed to hostCall");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "entity_set_custom_name routed to combatEntity");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK),
+            "player_set_movement_check routed to serverPolicy");
+        check(!ServerPolicyCodec.isServerPolicySyncOp(899) && !ServerPolicyCodec.isServerPolicySyncOp(1000),
+            "serverPolicy range is strictly 900..999");
         check(!HostCallCodec.isHostCallOp(300), "op 300 not swallowed by hostCall range");
 
         // 3. Sibling internal opcode namespaces stay collision-free.
@@ -472,6 +479,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_SLOT"), "cmd_suggest_clear_slot must be mutating");
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_ALL"), "cmd_suggest_clear_all must be mutating");
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_SERVER"), "cmd_suggest_clear_server must be mutating");
+        check(mutatingOps.contains("SYNC_OP_PLAYER_SET_MOVEMENT_CHECK"), "player_set_movement_check must be mutating");
         check(readOnlyOps.contains("HC_MATCH_CRAFTING"), "match_crafting must stay read-only");
         check(readOnlyOps.contains("HC_CONTAINER_NAME"), "container_name must stay read-only");
         check(readOnlyOps.contains("HC_CAMPFIRE_INFO"), "campfire_info must stay read-only");

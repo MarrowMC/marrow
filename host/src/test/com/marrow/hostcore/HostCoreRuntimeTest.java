@@ -18166,7 +18166,15 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-813.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x56CCED81A3F21484L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1347: prior 813-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 189, "i1347: at least 189 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-814.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x7E8466A721C75DD0L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1373: prior 814-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 190, "i1373: at least 190 compatible ABI v4 hashes");
+        checkEq(900, ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK, "i1373: SYNC_OP_PLAYER_SET_MOVEMENT_CHECK == 900");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK), "i1373: 900 in range");
+        checkEq(5, ServerPolicyCodec.PLAYER_MOVEMENT_CHECK_SDK_REQ_BYTES, "i1373: sdk req == 5");
+        checkEq(10, ServerPolicyCodec.PLAYER_MOVEMENT_CHECK_HC_HDR_BYTES, "i1373: hc hdr == 10");
+        checkEq(1, ServerPolicyCodec.PLAYER_MOVEMENT_CHECK_RESP_BYTES, "i1373: resp == 1");
         checkEq(528, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, "i1356: SYNC_OP_ENTITY_SET_CUSTOM_NAME == 528");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "i1356: 528 in range");
         checkEq(0, CombatEntityCodec.ENTITY_NAME_FLAG_NONE, "i1356: NONE == 0");

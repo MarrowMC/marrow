@@ -208,6 +208,7 @@ public final class Mc264CollisionPolicy {
         Mc264EntityCarrier.reset();
         Mc264ChunkTickets.reset();
         Mc264EnchantRules.reset();
+        Mc264ServerPolicy.reset();
         resetRemoteClient();
     }
 
@@ -723,6 +724,7 @@ public final class Mc264CollisionPolicy {
         Mc264VirtualRedstone.clearSlot(ad, slot);
         Mc264ChunkTickets.clearSlot(ad, slot);
         Mc264EnchantRules.clearSlot(slot);
+        Mc264ServerPolicy.clearSlot(slot);
         if (changed && ad != null) {
             MinecraftServer srv = ad.server();
             if (srv != null) {

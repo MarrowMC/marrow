@@ -284,3 +284,70 @@ test "issue_1372_coll_match_vehicle_and_vanilla_block_type_simhost" {
     }
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1373_codec_zero_alloc_probe() -> bool {
+    let buf: [u8; 5] = [0u8; 5]
+    let short_b: [u8; 4] = [0u8; 4]
+    let long_b: [u8; 6] = [0u8; 6]
+    if encode_player_movement_check_req(mut short_b, 7u32, false) { return false }
+    if !encode_player_movement_check_req(mut buf, 7u32, false) { return false }
+    if decode_player_movement_check_req(buf) != .Some((7u32, false)) { return false }
+    if !encode_player_movement_check_req(mut buf, 42u32, true) { return false }
+    if decode_player_movement_check_req(buf) != .Some((42u32, true)) { return false }
+    if decode_player_movement_check_req(short_b).is_some() { return false }
+    if decode_player_movement_check_req(long_b).is_some() { return false }
+    buf[4u64] = 2u8
+    if decode_player_movement_check_req(buf).is_some() { return false }
+    buf[4u64] = 255u8
+    decode_player_movement_check_req(buf).is_none()
+}
+
+test "issue_1373_player_set_movement_check_codec_and_simhost" {
+    assert PLAYER_MOVEMENT_CHECK_REQ_WIRE_BYTES == 5u64
+    assert i1373_codec_zero_alloc_probe()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let _p1: ai.EntityId = sim_add_player(s, 7u32, 0i32, pos)
+    let _p2: ai.EntityId = sim_add_player(s, 8u32, 0i32, pos)
+    assert sim_player_movement_check_enabled(s, 7u32)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_set_movement_check(0u32, false)
+        assert !WorldWrite.player_set_movement_check(999u32, false)
+        assert WorldWrite.player_set_movement_check(7u32, false)
+        assert WorldWrite.player_set_movement_check(7u32, false)
+    }
+    assert !sim_player_movement_check_enabled(s, 7u32)
+    assert sim_player_movement_check_enabled(s, 8u32)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_movement_check(7u32, false)
+        assert WorldWrite.player_set_movement_check(8u32, false)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_movement_check(7u32, true)
+    }
+    assert !sim_player_movement_check_enabled(s, 7u32)
+
+    sim_clear_player_movement_check(s, 8u32)
+    assert sim_player_movement_check_enabled(s, 8u32)
+    assert !sim_player_movement_check_enabled(s, 7u32)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 2u32) == 1u32
+    })
+    assert sim_player_movement_check_enabled(s, 7u32)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_set_movement_check(7u32, false)
+    }
+    assert sim_player_movement_check_enabled(s, 7u32)
+}

@@ -552,6 +552,141 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    private static byte[] encodeMoveCheckHc(int ownerSlot, int playerId, int enabledByte, String modId) {
+        byte[] mid = modId == null ? new byte[0] : modId.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] buf = new byte[com.marrow.hostcore.ServerPolicyCodec.PLAYER_MOVEMENT_CHECK_HC_HDR_BYTES + mid.length];
+        HostCallCodec.putLe32(buf, 0, ownerSlot);
+        HostCallCodec.putLe32(buf, 4, playerId);
+        buf[8] = (byte) enabledByte;
+        buf[9] = (byte) mid.length;
+        System.arraycopy(mid, 0, buf, 10, mid.length);
+        return buf;
+    }
+
+    private static void testIssue1373PlayerMovementCheck() throws Exception {
+        Mc264ServerPolicy.reset();
+        try {
+            // Wire validation on 18-JAR compile-only CP.
+            byte[] out = new byte[1];
+            byte[] ok = encodeMoveCheckHc(1, 7, 0, "im_fast");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 999, ok, ok.length, out, 1), "i1373: unknown op");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 900, null, 10, out, 1), "i1373: null in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 900, ok, 9, out, 1), "i1373: short in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 900, ok, ok.length - 1, out, 1), "i1373: mismatched modIdLen");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 900, new byte[75], 75, out, 1), "i1373: oversized in");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, 900, ok, ok.length, out, 0), "i1373: small out");
+            byte[] badSlot = encodeMoveCheckHc(1024, 7, 0, "im_fast");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 900, badSlot, badSlot.length, out, 1), "i1373: slot>=1024");
+            byte[] negSlot = encodeMoveCheckHc(-1, 7, 0, "im_fast");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 900, negSlot, negSlot.length, out, 1), "i1373: slot<0");
+            byte[] badEn = encodeMoveCheckHc(1, 7, 2, "im_fast");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 900, badEn, badEn.length, out, 1), "i1373: enabled>1");
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, 900, ok, ok.length, out, 1), "i1373: null ad returns 1");
+            checkEq(0, out[0], "i1373: null ad returns false");
+            check(!Mc264ServerPolicy.shouldSkipMovementCheck(null), "i1373: null listener false");
+            check(!Mc264ServerPolicy.hasAnyMovementCheckDisabled(), "i1373: initially empty fast path");
+
+            // Per-slot BitSet ownership + deduped/rate-limited audit log.
+            com.marrow.hostcore.HostDiagRing diag = new com.marrow.hostcore.HostDiagRing();
+            java.util.UUID p1 = java.util.UUID.fromString("13731373-0000-4000-8000-000000000001");
+            java.util.UUID p2 = java.util.UUID.fromString("13731373-0000-4000-8000-000000000002");
+            long t0 = 1_000_000_000L;
+            check(Mc264ServerPolicy.setMovementCheck(p1, "Alice", 2, "im_fast\n\r", false, diag, t0),
+                "i1373: first disable logs audit line");
+            check(Mc264ServerPolicy.hasAnyMovementCheckDisabled() && Mc264ServerPolicy.isMovementCheckDisabled(p1),
+                "i1373: p1 disabled");
+            check(!Mc264ServerPolicy.isMovementCheckDisabled(p2), "i1373: p2 unaffected");
+            // Repeat call every tick is deduped (even after cooldown).
+            check(!Mc264ServerPolicy.setMovementCheck(p1, "Alice", 2, "im_fast", false, diag,
+                t0 + Mc264ServerPolicy.AUDIT_COOLDOWN_NANOS * 2), "i1373: repeat disable deduped");
+            // Mod B (slot 5) also disables p1 -> logs once for slot 5.
+            check(Mc264ServerPolicy.setMovementCheck(p1, "Alice", 5, "fast_boats", false, diag, t0 + 100),
+                "i1373: second slot disable logs once");
+            // Mod A re-enables p1 -> Mod B keeps p1 disabled!
+            check(!Mc264ServerPolicy.setMovementCheck(p1, "Alice", 2, "im_fast", true, diag, t0 + 200),
+                "i1373: re-enable does not log disable");
+            check(Mc264ServerPolicy.isMovementCheckDisabled(p1), "i1373: p1 stays disabled while slot 5 holds it");
+            // Rapid toggle by Mod A within cooldown is rate-limited.
+            check(!Mc264ServerPolicy.setMovementCheck(p1, "Alice", 2, "im_fast", false, diag, t0 + 300),
+                "i1373: rapid re-disable rate-limited");
+            // Re-enable and re-disable after cooldown logs again.
+            Mc264ServerPolicy.setMovementCheck(p1, "Alice", 2, "im_fast", true, diag, t0 + 400);
+            check(Mc264ServerPolicy.setMovementCheck(p1, "Alice", 2, "im_fast", false, diag,
+                t0 + Mc264ServerPolicy.AUDIT_COOLDOWN_NANOS + 500), "i1373: re-disable after cooldown logs");
+
+            // Mc264CollisionPolicy.clearSlot(2) keeps slot 5; clearSlot(5) restores p1 and clears fast-path flag.
+            Mc264CollisionPolicy.clearSlot(null, 2);
+            check(Mc264ServerPolicy.isMovementCheckDisabled(p1), "i1373: clearSlot(2) keeps slot 5");
+            Mc264CollisionPolicy.clearSlot(null, 5);
+            check(!Mc264ServerPolicy.isMovementCheckDisabled(p1) && !Mc264ServerPolicy.hasAnyMovementCheckDisabled(),
+                "i1373: clearSlot(5) clears p1 and fast-path flag");
+
+            // Player leave clears only that player; reset clears all.
+            Mc264ServerPolicy.setMovementCheck(p1, "Alice", 2, "", false, diag, t0);
+            Mc264ServerPolicy.setMovementCheck(p2, "Bob", 2, "", false, diag, t0);
+            Mc264ServerPolicy.onPlayerLeave(p1);
+            check(!Mc264ServerPolicy.isMovementCheckDisabled(p1) && Mc264ServerPolicy.isMovementCheckDisabled(p2),
+                "i1373: onPlayerLeave clears only p1");
+            Mc264CollisionPolicy.reset();
+            check(!Mc264ServerPolicy.hasAnyMovementCheckDisabled(), "i1373: reset clears all");
+
+            String json = diag.toJson();
+            check(json.contains(Mc264ServerPolicy.DIAG_MOVEMENT_CHECK_DISABLED)
+                && json.contains("im_fast") && json.contains("fast_boats")
+                && json.contains("Alice") && json.contains("slot:2"),
+                "i1373: audit log names mod_id and player: " + json);
+
+            // Bytecode check: Mc264Adapter wires Mc264ServerPolicy.reset, onPlayerLeave, and handleSyncCall.
+            try (java.io.InputStream in = Mc264PillarOPr1Test.class.getResourceAsStream("Mc264Adapter.class")) {
+                check(in != null, "i1373: Mc264Adapter.class present");
+                java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(in.readAllBytes());
+                int resets = 0;
+                boolean sawLeave = false;
+                boolean sawSync = false;
+                for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                    if (mm.code().isEmpty()) continue;
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && "com/marrow/mc264/Mc264ServerPolicy".equals(inv.owner().asInternalName())) {
+                            String n = inv.name().stringValue();
+                            if ("reset".equals(n)) resets++;
+                            else if ("onPlayerLeave".equals(n)) sawLeave = true;
+                            else if ("handleSyncCall".equals(n)) sawSync = true;
+                        }
+                    }
+                }
+                check(resets >= 3 && sawLeave && sawSync,
+                    "i1373: Mc264Adapter wires reset(>=3)/onPlayerLeave/handleSyncCall, got resets=" + resets);
+            }
+            try (java.io.InputStream in = Mc264PillarOPr1Test.class.getResourceAsStream("Mc264ServerPolicy.class")) {
+                check(in != null, "i1373: Mc264ServerPolicy.class present");
+                java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(in.readAllBytes());
+                boolean sawSynth = false;
+                for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                    if (!"isEligibleMovementCheckPlayer".equals(mm.methodName().stringValue()) || mm.code().isEmpty()) continue;
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && "isSyntheticPlayer".equals(inv.name().stringValue())) {
+                            sawSynth = true;
+                        }
+                    }
+                }
+                check(sawSynth, "i1373: isEligibleMovementCheckPlayer rejects synthetic players");
+            }
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static final String[] REQUIRED_RUNTIME_RESOURCES = {
         "org/slf4j/LoggerFactory.class",
         "com/mojang/logging/LogUtils.class",
@@ -589,6 +724,133 @@ public final class Mc264PillarOPr1Test {
      * {@code IMITATE_COLLISION_SHAPE} targets such as fences, walls, and closed fence gates).
      */
     private static final class BootstrapRunner {
+        private static final class PolicyStubServer extends net.minecraft.server.dedicated.DedicatedServer {
+            boolean sameThread = true;
+            net.minecraft.server.dedicated.DedicatedPlayerList stubPlayers;
+
+            PolicyStubServer() {
+                super(null, null, null, null, java.util.Optional.empty(), null, null, null, null, null);
+            }
+
+            @Override
+            public boolean isSameThread() {
+                return sameThread;
+            }
+
+            @Override
+            public net.minecraft.server.dedicated.DedicatedPlayerList getPlayerList() {
+                return stubPlayers;
+            }
+        }
+
+        private static void setPrivField(Object obj, Class<?> cls, String name, Object val) throws Exception {
+            java.lang.reflect.Field f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(obj, val);
+        }
+
+        private static void testIssue1373MovementCheckBootstrap(
+            Object unsafe, Mc264Adapter adapter, com.marrow.hostcore.HostCoreRuntime rt
+        ) throws Exception {
+            java.lang.reflect.Method alloc = unsafe.getClass().getMethod("allocateInstance", Class.class);
+            PolicyStubServer srv = (PolicyStubServer) alloc.invoke(unsafe, PolicyStubServer.class);
+            srv.sameThread = true;
+            net.minecraft.server.dedicated.DedicatedPlayerList pl =
+                (net.minecraft.server.dedicated.DedicatedPlayerList) alloc.invoke(
+                    unsafe, net.minecraft.server.dedicated.DedicatedPlayerList.class);
+            java.util.List<net.minecraft.server.level.ServerPlayer> playerList = new java.util.ArrayList<>();
+            setPrivField(pl, net.minecraft.server.players.PlayerList.class, "players", playerList);
+            srv.stubPlayers = pl;
+
+            java.util.UUID uuid = java.util.UUID.fromString("13731373-1111-4000-8000-000000000077");
+            Object profile = Class.forName("com.mojang.authlib.GameProfile")
+                .getConstructor(java.util.UUID.class, String.class).newInstance(uuid, "Runner");
+            net.minecraft.server.level.ServerPlayer sp =
+                (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            setPrivField(sp, net.minecraft.world.entity.Entity.class, "id", 77);
+            setPrivField(sp, net.minecraft.world.entity.Entity.class, "uuid", uuid);
+            setPrivField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            setPrivField(sp, net.minecraft.world.entity.player.Player.class, "gameProfile", profile);
+            setPrivField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", false);
+            playerList.add(sp);
+
+            net.minecraft.server.network.ServerGamePacketListenerImpl listener =
+                (net.minecraft.server.network.ServerGamePacketListenerImpl) alloc.invoke(
+                    unsafe, net.minecraft.server.network.ServerGamePacketListenerImpl.class);
+            listener.player = sp;
+
+            java.lang.reflect.Field srvF = Mc264Adapter.class.getDeclaredField("server");
+            srvF.setAccessible(true);
+            Object prevSrv = srvF.get(adapter);
+            java.lang.reflect.Field stopF = Mc264Adapter.class.getDeclaredField("serverStopping");
+            stopF.setAccessible(true);
+            boolean prevStop = stopF.getBoolean(adapter);
+            Mc264ServerPolicy.reset();
+            try {
+                srvF.set(adapter, srv);
+                stopF.setBoolean(adapter, false);
+                byte[] out = new byte[1];
+                byte[] dis = encodeMoveCheckHc(3, 77, 0, "im_fast");
+                byte[] en = encodeMoveCheckHc(3, 77, 1, "im_fast");
+
+                // Reject player_id == 0 and missing player.
+                byte[] z = encodeMoveCheckHc(3, 0, 0, "im_fast");
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 900, z, z.length, out, 1), "i1373/bs: pid 0 rc");
+                checkEq(0, out[0], "i1373/bs: pid 0 false");
+                byte[] miss = encodeMoveCheckHc(3, 999, 0, "im_fast");
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 900, miss, miss.length, out, 1), "i1373/bs: miss rc");
+                checkEq(0, out[0], "i1373/bs: miss false");
+
+                // Reject off-thread, stopping server, disconnected, removed.
+                srv.sameThread = false;
+                Mc264ServerPolicy.handleSyncCall(adapter, 900, dis, dis.length, out, 1);
+                checkEq(0, out[0], "i1373/bs: off-thread false");
+                srv.sameThread = true;
+
+                stopF.setBoolean(adapter, true);
+                Mc264ServerPolicy.handleSyncCall(adapter, 900, dis, dis.length, out, 1);
+                checkEq(0, out[0], "i1373/bs: stopping false");
+                stopF.setBoolean(adapter, false);
+
+                setPrivField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", true);
+                Mc264ServerPolicy.handleSyncCall(adapter, 900, dis, dis.length, out, 1);
+                checkEq(0, out[0], "i1373/bs: disconnected false");
+                setPrivField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", false);
+
+                setPrivField(sp, net.minecraft.world.entity.Entity.class, "removalReason",
+                    net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                Mc264ServerPolicy.handleSyncCall(adapter, 900, dis, dis.length, out, 1);
+                checkEq(0, out[0], "i1373/bs: removed false");
+                setPrivField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+
+                // Valid disable -> shouldSkipMovementCheck(listener) true, false when removed, false after re-enable.
+                check(!Mc264ServerPolicy.shouldSkipMovementCheck(listener), "i1373/bs: default false");
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 900, dis, dis.length, out, 1), "i1373/bs: dis rc");
+                checkEq(1, out[0], "i1373/bs: dis true");
+                check(Mc264ServerPolicy.shouldSkipMovementCheck(listener), "i1373/bs: skip true");
+                check(rt.diagnostics().toJson().contains("Runner"), "i1373/bs: audit log has player name");
+
+                setPrivField(sp, net.minecraft.world.entity.Entity.class, "removalReason",
+                    net.minecraft.world.entity.Entity.RemovalReason.KILLED);
+                check(!Mc264ServerPolicy.shouldSkipMovementCheck(listener), "i1373/bs: removed never skipped");
+                setPrivField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 900, en, en.length, out, 1), "i1373/bs: en rc");
+                checkEq(1, out[0], "i1373/bs: en true");
+                check(!Mc264ServerPolicy.shouldSkipMovementCheck(listener), "i1373/bs: skip false after enable");
+
+                // Disable again and verify onPlayerLeave(ServerPlayer) clears it.
+                Mc264ServerPolicy.handleSyncCall(adapter, 900, dis, dis.length, out, 1);
+                check(Mc264ServerPolicy.shouldSkipMovementCheck(listener), "i1373/bs: re-disabled");
+                Mc264ServerPolicy.onPlayerLeave(sp);
+                check(!Mc264ServerPolicy.shouldSkipMovementCheck(listener), "i1373/bs: cleared on leave");
+            } finally {
+                srvF.set(adapter, prevSrv);
+                stopF.setBoolean(adapter, prevStop);
+                Mc264ServerPolicy.reset();
+            }
+        }
+
         private static final double HALF_WIDTH = 0.125;
         private static final double STAND_HEIGHT = 0.9875;
         private static final double EPS = 1.0e-6;
@@ -2092,6 +2354,7 @@ public final class Mc264PillarOPr1Test {
 
                 // --- Issue #1372: vanilla block-type collision policies, no suffocation, COLL_MATCH_VEHICLE ---
                 testIssue1372VanillaCollisionPolicy(unsafe, adapter, facade, gratePane);
+                testIssue1373MovementCheckBootstrap(unsafe, adapter, rt);
             } finally {
                 Mc264BlockOps.setClientLookup(null);
                 Mc264BlockExtras.reset();
@@ -2111,6 +2374,7 @@ public final class Mc264PillarOPr1Test {
         testCollisionPolicyAndMbs1();
         testIssue910TagMatchersAndBlockTypePolicy();
         testBlockTintBatch();
+        testIssue1373PlayerMovementCheck();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

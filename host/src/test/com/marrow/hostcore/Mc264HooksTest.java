@@ -11190,6 +11190,48 @@ public final class Mc264HooksTest {
                         Set<String> nbInv = methodInvokes(patched, "noBlocksAround", "(Lnet/minecraft/world/entity/Entity;)Z");
                         check(nbInv.contains(Mc264Hooks.ENTITY_CARRIER + ".isCarriedServer"),
                             "patched 26.4.1 SGPLI.noBlocksAround invokes isCarriedServer: " + nbInv);
+                        // #1373: all 4 movement checks gated on Mc264ServerPolicy.shouldSkipMovementCheck,
+                        // while containsInvalidValues, clampHorizontal/clampVertical, and collision checks stay intact.
+                        String skipTarget = Mc264Hooks.SERVER_POLICY + ".shouldSkipMovementCheck";
+                        Set<String> scpmInv = methodInvokes(patched, "shouldCheckPlayerMovement", "(Z)Z");
+                        check(scpmInv.contains(skipTarget),
+                            "i1373: SGPLI.shouldCheckPlayerMovement calls shouldSkipMovementCheck: " + scpmInv);
+                        check(posInv.contains(skipTarget)
+                                && posInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampHorizontal")
+                                && posInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampVertical")
+                                && posInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".isEntityCollidingWithAnythingNew"),
+                            "i1373: SGPLI.handlePlayerPositionChange gates moved-wrongly and keeps clamps/collision");
+                        Set<String> hmpInv = methodInvokes(patched, "handleMovePlayer",
+                            "(Lnet/minecraft/network/protocol/game/ServerboundMovePlayerPacket;)V");
+                        check(hmpInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".containsInvalidValues"),
+                            "i1373: SGPLI.handleMovePlayer keeps containsInvalidValues");
+                        Set<String> hmvInv = methodInvokes(patched, "handleMoveVehicle",
+                            "(Lnet/minecraft/network/protocol/game/ServerboundMoveVehiclePacket;)V");
+                        check(hmvInv.contains(skipTarget)
+                                && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".containsInvalidValues")
+                                && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampHorizontal")
+                                && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampVertical")
+                                && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".isEntityCollidingWithAnythingNew"),
+                            "i1373: SGPLI.handleMoveVehicle gates checks and keeps safety guards");
+                        int mvSkipCount = 0;
+                        int mpSkipCount = 0;
+                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
+                            if (mm.code().isEmpty()) continue;
+                            String mn = mm.methodName().stringValue();
+                            if (!"handleMoveVehicle".equals(mn) && !"handlePlayerPositionChange".equals(mn)) continue;
+                            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                                    && Mc264Hooks.SERVER_POLICY.equals(inv.owner().asInternalName())
+                                    && "shouldSkipMovementCheck".equals(inv.name().stringValue())) {
+                                    if ("handleMoveVehicle".equals(mn)) mvSkipCount++;
+                                    else mpSkipCount++;
+                                }
+                            }
+                        }
+                        check(mvSkipCount == 2 && mpSkipCount == 1,
+                            "i1373: expected 2 vehicle + 1 player-wrongly skip sites, got mv=" + mvSkipCount + " mp=" + mpSkipCount);
+                        check(Mc264Hooks.patchServerGameNetMovementChecks(patched, resolver) == null,
+                            "i1373: patchServerGameNetMovementChecks is idempotent");
                     }
                     if (Mc264Hooks.CLS_LEVEL_RENDERER.equals(internal)) {
                         Set<String> outInv = methodInvokes(patched, "submitBlockOutline",

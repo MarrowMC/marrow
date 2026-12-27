@@ -1703,6 +1703,14 @@ priv fn mock_dispatch(
             mock_finish(lm, 1u64)
         },
 
+        0x08B9u32 => {
+            if ctx.mod_slot == 219u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some((pid, _en)) = decode_player_movement_check_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, pid != 0u32 && pid != 999u32)
+            mock_finish(lm, 1u64)
+        },
         0x08B8u32 => {
             if ctx.mod_slot == 219u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((eid, _flags, _nlen)) = decode_entity_set_custom_name_hdr(in_bytes) else {
@@ -9746,6 +9754,43 @@ test "issue_1356_bmod_entity_set_custom_name_wire_and_gates" {
         }
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert !WorldWrite.entity_set_custom_name(cow, "Bessie", 0u32)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1373_bmod_player_set_movement_check_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.player_set_movement_check(42u32, false)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_MOVEMENT_CHECK)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 5u64
+            assert decode_player_movement_check_req(req.view_of()) == .Some((42u32, false))
+            assert WorldWrite.player_set_movement_check(42u32, true)
+            assert decode_player_movement_check_req(mock_last_req(s).view_of()) == .Some((42u32, true))
+            assert !WorldWrite.player_set_movement_check(999u32, false)
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.player_set_movement_check(0u32, false)
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 219u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert !WorldWrite.player_set_movement_check(42u32, false)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.player_set_movement_check(42u32, false)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert !WorldWrite.player_set_movement_check(42u32, false)
         }
         assert mock_call_count(s) == before_no
     }
