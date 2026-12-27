@@ -886,6 +886,20 @@ public final class HostCoreRuntime {
     public static final int CHAT_LINE_ADDED_VERSION = 1;
     /** Fixed byte size of one {@code MCL1} mailbox payload ({@code 24} bytes). */
     public static final int CHAT_LINE_ADDED_BYTES = 24;
+    /** 1-based extended hook ID for server-side non-cancellable {@code .Advancement} ({@code on_advancement}). */
+    public static final int EXT_HOOK_ID_ADVANCEMENT = 39;
+    /** Little-endian {@code "MAD1"} magic for {@code .Advancement} mailbox payloads (24 B). */
+    public static final int ADVANCEMENT_MAGIC = 0x3144_414D;
+    /** Wire format version for {@code MAD1} mailbox payloads. */
+    public static final int ADVANCEMENT_VERSION = 1;
+    /** Fixed byte size of one {@code MAD1} mailbox payload ({@code 24} bytes). */
+    public static final int ADVANCEMENT_EVENT_BYTES = 24;
+    /** {@code MAD1} flag bit 0: advancement has a {@code DisplayInfo}. */
+    public static final int ADV_FLAG_HAS_DISPLAY = 1 << 0;
+    /** {@code MAD1} flag bit 1: {@code DisplayInfo.announceToChat()} is {@code true}. */
+    public static final int ADV_FLAG_ANNOUNCE_CHAT = 1 << 1;
+    /** Bitmask of all valid {@code MAD1} {@code flags} bits ({@code 0x03}). */
+    public static final int ADV_FLAGS_MASK = ADV_FLAG_HAS_DISPLAY | ADV_FLAG_ANNOUNCE_CHAT;
     /** Little-endian {@code "MVP1"} magic for {@code .TradePrices} mailbox payloads (32 B). */
     public static final int TRADE_PRICES_MAGIC = 0x3150_564D;
     /** Wire format version for {@code MVP1} mailbox payloads. */
@@ -11512,6 +11526,48 @@ public final class HostCoreRuntime {
                 for (int i = 0; i < words; i++) {
                     frame.putLong(base + (long) i * 8L, saved[i]);
                 }
+            }
+        }
+    }
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .Advancement} extended hook
+     * ({@link #EXT_HOOK_ID_ADVANCEMENT}, {@code MAD1}, 24 B) once when
+     * {@code PlayerAdvancements.award} completes an advancement, after {@code AdvancementRewards.grant}.
+     * Saves and restores the 24-byte mailbox slice via 3 {@code long} locals with zero allocation,
+     * skips re-entrant native dispatches, and strips cancel bits.
+     */
+    public int dispatchAdvancement(int playerId, long advHash, int flags) {
+        if (shutdownDone || !initialized
+            || playerId == 0 || advHash == 0L || (flags & ~ADV_FLAGS_MASK) != 0
+            || !hasActiveExtHook(EXT_HOOK_ID_ADVANCEMENT)) {
+            return 0;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_ADVANCEMENT", EXT_HOOK_ACTIVE_BIT)) {
+            return 0;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_ADVANCEMENT)) {
+                return 0;
+            }
+            final long s0 = frame.getLong(base);
+            final long s1 = frame.getLong(base + 8L);
+            final long s2 = frame.getLong(base + 16L);
+            try {
+                frame.putInt(base, ADVANCEMENT_MAGIC);
+                frame.putShort(base + 4L, (short) ADVANCEMENT_VERSION);
+                frame.putShort(base + 6L, (short) 0);
+                frame.putLong(base + 8L, advHash);
+                frame.putInt(base + 16L, playerId);
+                frame.putInt(base + 20L, flags);
+                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ADVANCEMENT));
+                return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
             }
         }
     }

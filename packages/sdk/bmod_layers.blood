@@ -9542,6 +9542,21 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         }
         n.to_u32()
     }
+    fn player_has_advancement(player_id: u32, adv_id: str) -> Option<bool> {
+        let raw: [u8] = adv_id
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || player_id == 0u32 || !advancement_id_bytes_valid(raw) {
+            return .None
+        }
+        let req: [u8; 262] = [0u8; 262]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        wire.put_u16_le(mut req, 4u64, raw.len().to_u16())
+        let i: u64 = 0u64
+        while i < raw.len() { req[6u64 + i] = raw[i]; i += 1u64 }
+        let resp: [u8; 1] = [0u8; 1]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_HAS_ADVANCEMENT, req[0u64..(6u64 + raw.len())], mut resp) else { return .None }
+        if n != 1u64 { return .None }
+        if resp[0u64] == 1u8 { .Some(false) } else if resp[0u64] == 2u8 { .Some(true) } else { .None }
+    }
     fn player_respawn(player_id: u32) -> Option<PlayerRespawn> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let req: [u8; 4] = [0u8; 4]

@@ -725,6 +725,8 @@ public final class Mc264ServerPolicy {
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->
                 Mc264EnchantRules.hcEnchantmentDeny(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_HAS_ADVANCEMENT ->
+                hcPlayerHasAdvancement(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE ->
                 hcPlayerSetWearScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION ->
@@ -2704,6 +2706,102 @@ public final class Mc264ServerPolicy {
             lastPlayerSoundTick = Integer.MIN_VALUE;
             playerSoundsThisTick = 0;
         }
+    }
+
+    /**
+     * {@code BEFORE_INVOKE} hook on {@code Advancement.display()} inside
+     * {@code PlayerAdvancements.award} (strictly after {@code !wasDone && progress.isDone()} and
+     * {@code AdvancementRewards.grant(player)}). Dispatches server-only {@code .Advancement} (#1788).
+     */
+    public static void onAdvancementCompleted(
+        ServerPlayer player,
+        net.minecraft.advancements.AdvancementHolder holder
+    ) {
+        if (player == null || holder == null || holder.id() == null || holder.value() == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ADVANCEMENT)
+            || rt.isInHostCall() || rt.isInNativeDispatch()) {
+            return;
+        }
+        if (player.isRemoved() || Mc264FakePlayer.isSyntheticPlayer(player)) {
+            return;
+        }
+        ServerLevel sl = player.level();
+        if (sl == null) {
+            return;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            return;
+        }
+        int flags = 0;
+        java.util.Optional<net.minecraft.advancements.DisplayInfo> disp = holder.value().display();
+        if (disp != null && disp.isPresent()) {
+            flags |= HostCoreRuntime.ADV_FLAG_HAS_DISPLAY;
+            if (disp.get().announceToChat()) {
+                flags |= HostCoreRuntime.ADV_FLAG_ANNOUNCE_CHAT;
+            }
+        }
+        long advHash = com.marrow.hostcore.ComponentInternBridge.xxh64(holder.id().toString());
+        Mc264Adapter.refreshActingPlayer(player);
+        rt.dispatchAdvancement(player.getId(), advHash, flags);
+    }
+
+    /**
+     * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_PLAYER_HAS_ADVANCEMENT}.
+     * Reads {@code PlayerAdvancements.progress} directly via {@link PlayerAdvancementsAccess} so
+     * querying never calls {@code getOrStartProgress} or mutates the progress map.
+     */
+    private static int hcPlayerHasAdvancement(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < ServerPolicyCodec.PLAYER_HAS_ADV_REQ_HDR_BYTES
+            || inLen > ServerPolicyCodec.PLAYER_HAS_ADV_REQ_MAX_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_HAS_ADV_RESP_BYTES || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int playerId = HostCallCodec.getLe32(in, 0);
+        int advLen = HostCallCodec.getLe16(in, 4);
+        if (ServerPolicyCodec.PLAYER_HAS_ADV_REQ_HDR_BYTES + advLen != inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0
+            || !ServerPolicyCodec.isValidAdvancementIdBytes(in, 6, advLen)) {
+            return ServerPolicyCodec.PLAYER_HAS_ADV_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null || srv.getAdvancements() == null) {
+            return ServerPolicyCodec.PLAYER_HAS_ADV_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleMovementCheckPlayer(sp)) {
+            return ServerPolicyCodec.PLAYER_HAS_ADV_RESP_BYTES;
+        }
+        String advId = new String(in, 6, advLen, java.nio.charset.StandardCharsets.US_ASCII);
+        net.minecraft.resources.Identifier ident = net.minecraft.resources.Identifier.tryParse(advId);
+        if (ident == null) {
+            return ServerPolicyCodec.PLAYER_HAS_ADV_RESP_BYTES;
+        }
+        net.minecraft.advancements.AdvancementHolder holder = srv.getAdvancements().get(ident);
+        if (holder == null) {
+            return ServerPolicyCodec.PLAYER_HAS_ADV_RESP_BYTES;
+        }
+        net.minecraft.server.PlayerAdvancements pa = sp.getAdvancements();
+        if (!(pa instanceof PlayerAdvancementsAccess acc)) {
+            return ServerPolicyCodec.PLAYER_HAS_ADV_RESP_BYTES;
+        }
+        java.util.Map<net.minecraft.advancements.AdvancementHolder, net.minecraft.advancements.AdvancementProgress> map =
+            acc.marrow$getProgress();
+        net.minecraft.advancements.AdvancementProgress prog = map != null ? map.get(holder) : null;
+        out[0] = (byte) (prog != null && prog.isDone() ? 2 : 1);
+        return ServerPolicyCodec.PLAYER_HAS_ADV_RESP_BYTES;
     }
 
     private static int hcPlaySoundToPlayer(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {

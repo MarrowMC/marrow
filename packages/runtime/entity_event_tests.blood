@@ -3635,3 +3635,162 @@ test "issue_1679_rt_chat_line_added_dispatch_and_non_cancellable" {
         std.hot.box_put<ClaDynState>(sh, move st_srv)
     }
 }
+
+priv struct AdvDynState {
+    priv slot_a: u32
+    priv calls: u32
+    priv last_pid: u32
+    priv last_hash: u64
+    priv last_flags: u32
+    priv last_hook_id: u16
+}
+
+priv layer AdvDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st0: AdvDynState = std.hot.box_take<AdvDynState>(sh)
+        let sa: u32 = st0.slot_a
+        std.hot.box_put<AdvDynState>(sh, move st0)
+        if op == wire.BMOD_OP_ABI_VER {
+            let mask: u64 = if slot == sa { wire.EXT_HOOK_ADVANCEMENT } else { 0u64 }
+            if a0 == 4u64 { return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64() }
+            if a0 == 5u64 { return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { mask & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { mask >> 32u64 } else { 0u64 })).to_i64() }
+            return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+        }
+        if op != wire.BMOD_OP_EXT_HOOK { return 0i64 }
+        if (a1 & wire.EXT_HOOK_ID_MASK) != wire.EXT_HOOK_ID_ADVANCEMENT.to_u64() { return 0i64 }
+        let raw: [u8; 24] = [0u8; 24]
+        sys.SysC.msys_mem_copy(a0, mut raw)
+        let .Some(ev) = marrow.decode_advancement_event(raw) else { return -3i64 }
+        let _crc: i32 = svc_dispatch_with_handles(
+            abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ,
+            BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_CORE_CANCEL_EVENT,
+            0u64, 0u32, 0u64, 0u32, 0u64, bridge_handle(),
+        )
+        let bh: u64 = bridge_handle()
+        let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let bsl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+        let hid: u16 = bsl[0u64].current_event.hook_id
+        rt_box_put<HostBridge>(bh, move bx)
+        let st1: AdvDynState = std.hot.box_take<AdvDynState>(sh)
+        st1.calls += 1u32
+        st1.last_pid = ev.player_id
+        st1.last_hash = ev.adv_hash
+        st1.last_flags = ev.flags
+        st1.last_hook_id = hid
+        std.hot.box_put<AdvDynState>(sh, move st1)
+        (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT).to_i64()
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "issue_1788_rt_advancement_hook_and_player_has_advancement_gates" {
+    assert SYNC_OP_PLAYER_HAS_ADVANCEMENT == 938u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_PLAYER_HAS_ADVANCEMENT)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_PLAYER_HAS_ADVANCEMENT)
+    assert marrow.HOOK_ID_ADVANCEMENT == 1039u16
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let m_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let in_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(m_addr)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:8") == 0i32
+
+        let sa: u32 = BUILTIN_MOD_COUNT
+        let sh: u64 = std.hot.box_new<AdvDynState>(AdvDynState {
+            slot_a: sa, calls: 0u32, last_pid: 0u32, last_hash: 0u64, last_flags: 0u32, last_hook_id: 0u16,
+        })
+        defer { let _d: AdvDynState = std.hot.box_take<AdvDynState>(sh) }
+
+        let ok_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "trofers", caps_mask: manifest.CAP_WORLD_READ, hooks_mask: 0u64 }]
+        let bad_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "trofers_bad", caps_mask: manifest.CAP_HUD, hooks_mask: 0u64 }]
+        provide { AdvDyn(sh) } {
+            assert validate_slot_run_ext_hook_caps(sa, 1u32, ok_sib, abi_vtable.SVC_ALL_MASK) is .Ok
+            assert validate_slot_run_ext_hook_caps(sa, 1u32, bad_sib, abi_vtable.SVC_ALL_MASK) is .Err
+        }
+
+        RtC.mrt_slot_caps_set(sa, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(sa, 0u64, 0u32)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (sa + 1u32).to_u64())
+        c0.mod_count = sa + 1u32
+        b0.mods[sa.to_u64()].id = "trofers"
+        test_mount_module(mut c0, sa, 0u64)
+        provide { AdvDyn(sh) } {
+            apply_slot_run_job_features(mut c0.loader, sa, 1u32, sa, ok_sib)
+        }
+        loader_refresh_hooks(mut c0.loader)
+        c0.agent.mod_enabled[sa.to_u64()] = true
+        sync_mod_tables(mut c0, mut b0)
+        c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
+        write_core_active_masks(c0, f_addr)
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        assert (sys.SysC.msys_atomic_load_u64_acq(m_addr) & wire.EXT_HOOK_ADVANCEMENT) != 0u64
+
+        let ah: u64 = marrow.advancement_hash("minecraft:story/mine_stone")
+        let ev: marrow.AdvancementEvent = marrow.AdvancementEvent { player_id: 7u32, adv_hash: ah, flags: marrow.ADV_FLAG_HAS_DISPLAY }
+        let mad: [u8; 24] = [0u8; 24]
+        assert marrow.encode_advancement_event(mut mad, ev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mad)
+        let word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_ADVANCEMENT.to_u64()
+        let out_fl: u32 = provide { AdvDyn(sh) } { rt_dispatch_inner(f_addr, word) }
+        assert (out_fl & (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT)) == 0u32
+        let st_done: AdvDynState = std.hot.box_take<AdvDynState>(sh)
+        assert st_done.calls == 1u32 && st_done.last_pid == 7u32 && st_done.last_hash == ah && st_done.last_flags == marrow.ADV_FLAG_HAS_DISPLAY && st_done.last_hook_id == marrow.HOOK_ID_ADVANCEMENT
+        std.hot.box_put<AdvDynState>(sh, move st_done)
+
+        // OP_WR_PLAYER_HAS_ADVANCEMENT: deny client hook & remote_session on live world.
+        let id_bytes: [u8] = "minecraft:story/root"
+        let req: [u8; 26] = [0u8; 26]
+        wire.put_u32_le(mut req, 0u64, 7u32)
+        wire.put_u16_le(mut req, 4u64, id_bytes.len().to_u16())
+        let ri: u64 = 0u64
+        while ri < id_bytes.len() { req[6u64 + ri] = id_bytes[ri]; ri += 1u64 }
+        sys.SysC.msys_mem_write(in_addr, req)
+        let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+        b1.frame_addr = f_addr
+        b1.world_borrowed = true
+        b1.is_headless_sim = false
+        b1.is_server_hook = false
+        rt_slot_put<HostBridge>(bh, move b1)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, sa, marrow.OP_WR_PLAYER_HAS_ADVANCEMENT, in_addr, 26u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+        b2.is_server_hook = true
+        b2.mod_cfg.remote_session = true
+        rt_slot_put<HostBridge>(bh, move b2)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, sa, marrow.OP_WR_PLAYER_HAS_ADVANCEMENT, in_addr, 26u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

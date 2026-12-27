@@ -549,6 +549,9 @@ pub const HOOK_ID_MOB_GRIEF: u16 = 1037u16
 /// Extended hook identifier of `.ChatLineAdded` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CHAT_LINE_ADDED`) stored in `EventContext.hook_id`.
 /// Fires once on the client render thread when `ChatComponent` adds a new visible message (never during `refreshTrimmedMessages` / `rescaleChat` re-layout); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_CHAT_LINE_ADDED: u16 = 1038u16
+/// Extended hook identifier of `.Advancement` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_ADVANCEMENT`) stored in `EventContext.hook_id`.
+/// Fires once on the server thread when `PlayerAdvancements.award` completes an advancement (`!wasDone && progress.isDone()`), after `AdvancementRewards.grant`; `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_ADVANCEMENT: u16 = 1039u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16
@@ -5428,6 +5431,14 @@ pub shareable service WorldRead {
     /// Never loads chunks: this returns the stored bed, respawn anchor, or `/spawnpoint` block
     /// config, not the chunk-loading stand-up position from `findRespawnPositionAndUseSpawnBlock`.
     fn player_respawn(player_id: u32) -> Option<PlayerRespawn>
+    /// Returns whether online server player `player_id` has completed advancement `adv_id`
+    /// (strict lowercase `ns:path`, `<= 256` B) without mutating `PlayerAdvancements.progress`.
+    ///
+    /// Returns `.None` when `player_id == 0`, `adv_id` is invalid or unknown, the player is
+    /// offline/unknown/removed/synthetic, or called off the server thread / without a live server.
+    /// Server-only, read-only (`.WorldRead`); denied with `SVC_ERR_DENIED` on client hooks and
+    /// remote sessions.
+    fn player_has_advancement(player_id: u32, adv_id: str) -> Option<bool>
     /// Registers, updates, or removes (`radius <= 0.0`) a per-slot server-side `GameEvent` listener
     /// at `(dim, pos)` with `radius` up to `GAME_EVENT_LISTEN_MAX_RADIUS` (`64.0` blocks). Pass
     /// `GAME_EVENT_LISTEN_CHECK_OCCLUSION` (`1 << 0`) to test vanilla wool/vibration occlusion

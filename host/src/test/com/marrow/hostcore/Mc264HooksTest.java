@@ -10162,7 +10162,8 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 192, "expected 192 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 193, "expected 193 dedicated-server target classes, got " + serverTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL, true), "server targets EndermanTakeBlockGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL, true), "server targets EndermanLeaveBlockGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BREAK_DOOR_GOAL, true), "server targets BreakDoorGoal");
@@ -10221,13 +10222,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 320,
-            "expected 320 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 321,
+            "expected 321 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 321,
-            "expected 321 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 322,
+            "expected 322 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 322, "expected 322 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 323, "expected 323 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, true), "dedicated server skips DeathScreen");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_DEATH_SCREEN, false).size() == 2, "DeathScreen has 2 client hooks");
@@ -12500,6 +12501,20 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/server/level/ServerPlayer;)V")
                                 .contains(Mc264Hooks.ADAPTER + ".onPlayerLeave"),
                             "dedicated-server 26.4.1 PlayerList keeps onPlayerLeave hook");
+                    } else if (Mc264Hooks.CLS_PLAYER_ADVANCEMENTS.equals(internal)) {
+                        String awardDesc = "(Lnet/minecraft/advancements/AdvancementHolder;Ljava/lang/String;)Z";
+                        check(invokesBefore(patched, "award", awardDesc,
+                                "net/minecraft/advancements/AdvancementRewards.grant",
+                                Mc264Hooks.SERVER_POLICY + ".onAdvancementCompleted"),
+                            "i1788: PlayerAdvancements.award calls onAdvancementCompleted after rewards.grant");
+                        check(ClassFile.of().parse(patched).interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.PLAYER_ADVANCEMENTS_ACCESS.equals(ie.asInternalName())),
+                            "i1788: patched 26.4.1 PlayerAdvancements implements PlayerAdvancementsAccess");
+                        byte[] srvPa = Mc264Hooks.patchClass(internal, raw, true, resolver);
+                        check(srvPa != null && ClassFile.of().parse(srvPa).methods().stream()
+                                .anyMatch(mm -> "marrow$getProgress".equals(mm.methodName().stringValue())
+                                    && "()Ljava/util/Map;".equals(mm.methodType().stringValue())),
+                            "i1788: dedicated-server PlayerAdvancements exposes marrow$getProgress()Ljava/util/Map;");
                     } else if (Mc264Hooks.CLS_ORE_FEATURE.equals(internal)) {
                         check(methodInvokes(patched, "place",
                                 "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)Z")

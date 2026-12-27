@@ -137,6 +137,7 @@ public final class HostCoreRuntimeTest {
             testIssue1448BlockRandomTickDispatch(tmp);
             testIssue1488ScreenshotSavedDispatch(tmp);
             testIssue1679ChatLineAddedDispatch(tmp);
+            testIssue1788AdvancementDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
@@ -20837,6 +20838,71 @@ public final class HostCoreRuntimeTest {
             } finally {
                 rt.shutdown();
             }
+        }
+    }
+
+    private static void testIssue1788AdvancementDispatch(Path tmp) throws Exception {
+        checkEq(39, HostCoreRuntime.EXT_HOOK_ID_ADVANCEMENT, "i1788: ext hook id 39");
+        checkEq(0x3144_414D, HostCoreRuntime.ADVANCEMENT_MAGIC, "i1788: MAD1 magic");
+        checkEq(1, HostCoreRuntime.ADVANCEMENT_VERSION, "i1788: MAD1 version");
+        checkEq(24, HostCoreRuntime.ADVANCEMENT_EVENT_BYTES, "i1788: MAD1 bytes");
+        checkEq(1L << 38, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ADVANCEMENT), "i1788: bit 38");
+        checkEq(938, ServerPolicyCodec.SYNC_OP_PLAYER_HAS_ADVANCEMENT, "i1788: sync op 938");
+        byte[] okId = "minecraft:story/mine_stone".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        check(ServerPolicyCodec.isValidAdvancementIdBytes(okId, 0, okId.length), "i1788: valid id");
+        check(!ServerPolicyCodec.isValidAdvancementIdBytes("bad".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, 3), "i1788: no colon");
+        check(!ServerPolicyCodec.isValidAdvancementIdBytes("MC:a".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, 4), "i1788: uppercase");
+        check(!ServerPolicyCodec.isValidAdvancementIdBytes("a:b:c".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, 5), "i1788: two colons");
+
+        // Dedicated server dispatches MAD1, strips cancel bits, skips re-entry, restores mailbox.
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(be, Files.createDirectories(tmp.resolve("i1788-ded")),
+            HostAbi.MC_26_4_1, true, false, true);
+        try {
+            check(rt.init(0L), "i1788: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            long ah = ComponentInternBridge.xxh64("minecraft:story/mine_stone");
+            int before = be.dispatchedHooks.size();
+            checkEq(0, rt.dispatchAdvancement(7, ah, HostCoreRuntime.ADV_FLAG_HAS_DISPLAY), "i1788: unsub skip");
+            checkEq(before, be.dispatchedHooks.size(), "i1788: unsub no call");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, 1L << 38);
+            rt.syncHooksMask();
+            checkEq(0, rt.dispatchAdvancement(0, ah, 0), "i1788: pid 0 skip");
+            checkEq(0, rt.dispatchAdvancement(7, 0L, 0), "i1788: hash 0 skip");
+            checkEq(0, rt.dispatchAdvancement(7, ah, 4), "i1788: bad flags skip");
+
+            for (int i = 0; i < 4; i++) {
+                frame.putLong(base + (long) i * 8L, 0x5500_0000_0000_0000L | i);
+            }
+            final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | 39L;
+            final boolean[] saw = { false };
+            be.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
+            be.onDispatch = () -> {
+                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                if (last != word) return;
+                saw[0] = true;
+                checkEq(HostCoreRuntime.ADVANCEMENT_MAGIC, frame.getInt(base), "i1788: magic");
+                checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1788: ver");
+                checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1788: rsv");
+                checkEq(ah, frame.getLong(base + 8L), "i1788: adv_hash");
+                checkEq(7, frame.getInt(base + 16L), "i1788: player_id");
+                checkEq(3, frame.getInt(base + 20L), "i1788: flags");
+                checkEq(0x5500_0000_0000_0003L, frame.getLong(base + 24L), "i1788: past 24 B untouched");
+                checkEq(0, rt.dispatchAdvancement(8, ah, 1), "i1788: re-entry skipped");
+            };
+            int out = rt.dispatchAdvancement(7, ah, HostCoreRuntime.ADV_FLAG_HAS_DISPLAY | HostCoreRuntime.ADV_FLAG_ANNOUNCE_CHAT);
+            be.nextDispatchRc = 0;
+            check(saw[0], "i1788: dispatched");
+            checkEq(0, out & (HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT), "i1788: cancel stripped");
+            for (int i = 0; i < 4; i++) {
+                checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + (long) i * 8L), "i1788: restored " + i);
+            }
+        } finally {
+            rt.shutdown();
         }
     }
 

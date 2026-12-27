@@ -692,6 +692,45 @@ public final class ServerPolicyCodec {
             && durationTicks >= 0 && durationTicks <= WEATHER_DURATION_MAX_TICKS;
     }
 
+    /** {@code WorldRead.player_has_advancement} (server-only, read-only): {@code player_id:u32@0, adv_len:u16@4, adv_id[adv_len]@6 -> state:u8} (0=None, 1=false, 2=true). */
+    public static final int SYNC_OP_PLAYER_HAS_ADVANCEMENT = 938;
+    /** Fixed request header byte size for {@link #SYNC_OP_PLAYER_HAS_ADVANCEMENT}. */
+    public static final int PLAYER_HAS_ADV_REQ_HDR_BYTES = 6;
+    /** Maximum {@code adv_id} byte length for {@link #SYNC_OP_PLAYER_HAS_ADVANCEMENT}. */
+    public static final int PLAYER_HAS_ADV_ID_MAX_BYTES = 256;
+    /** Maximum total request byte size for {@link #SYNC_OP_PLAYER_HAS_ADVANCEMENT}. */
+    public static final int PLAYER_HAS_ADV_REQ_MAX_BYTES = PLAYER_HAS_ADV_REQ_HDR_BYTES + PLAYER_HAS_ADV_ID_MAX_BYTES;
+    /** Fixed response byte size for {@link #SYNC_OP_PLAYER_HAS_ADVANCEMENT}. */
+    public static final int PLAYER_HAS_ADV_RESP_BYTES = 1;
+
+    /**
+     * Returns {@code true} when {@code buf[off..off+len)} is a strict lowercase ASCII {@code ns:path}
+     * identifier ({@code 1..=256} B, exactly one {@code :}, non-empty {@code ns} in {@code [a-z0-9_.-]},
+     * non-empty {@code path} in {@code [a-z0-9/._-]}).
+     */
+    public static boolean isValidAdvancementIdBytes(byte[] buf, int off, int len) {
+        if (buf == null || off < 0 || len <= 0 || len > PLAYER_HAS_ADV_ID_MAX_BYTES || off + len > buf.length) {
+            return false;
+        }
+        int colon = -1;
+        for (int i = 0; i < len; i++) {
+            int b = buf[off + i] & 0xFF;
+            if (b == ':') {
+                if (colon >= 0 || i == 0 || i + 1 == len) {
+                    return false;
+                }
+                colon = i;
+            } else {
+                boolean okCommon = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.';
+                boolean okSlash = colon >= 0 && b == '/';
+                if (!okCommon && !okSlash) {
+                    return false;
+                }
+            }
+        }
+        return colon >= 0;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

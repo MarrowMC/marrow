@@ -2897,6 +2897,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && (hid != HOOK_ID_CHAT_MESSAGE || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64)
                 && hid != HOOK_ID_SCREENSHOT_SAVED
                 && hid != HOOK_ID_CHAT_LINE_ADDED
+                && hid != HOOK_ID_ADVANCEMENT
             {
                 st.event_cancelled = true
             }
@@ -7177,6 +7178,20 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             i += 1u64
         }
         cnt
+    }
+    fn player_has_advancement(player_id: u32, adv_id: str) -> Option<bool> {
+        if player_id == 0u32 || !advancement_id_bytes_valid(adv_id) {
+            return .None
+        }
+        std.sync.Shared.with_mutex<SimState, Option<bool>>(
+            s,
+            |mut st: SimState| -> Option<bool> {
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 {
+                    return .None
+                }
+                sim_player_has_advancement_locked(st, player_id, adv_id)
+            },
+        )
     }
     fn player_respawn(player_id: u32) -> Option<PlayerRespawn> {
         std.sync.Shared.with_mutex<SimState, Option<PlayerRespawn>>(

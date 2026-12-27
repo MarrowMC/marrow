@@ -8863,6 +8863,11 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.grindstone_eval_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_ADVANCEMENT {
+        match marrow.decode_advancement_event(mbox) {
+            .Some(ev) => .Some(marrow.advancement_event_context(ev)),
+            .None => .None,
+        }
     } else if ext_id == wire.EXT_HOOK_ID_CHAT_LINE_ADDED {
         match marrow.decode_chat_line_added_event(mbox) {
             .Some(ev) => .Some(marrow.chat_line_added_event_context(ev)),
@@ -8900,6 +8905,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_HIT_BLOCKED
         || ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED
         || ext_id == wire.EXT_HOOK_ID_CHAT_LINE_ADDED
+        || ext_id == wire.EXT_HOOK_ID_ADVANCEMENT
     sync_bridge_from_core(mut core, is_srv, false, frame_addr)
     rt_set_bridge_current_event(ev_ctx)
     if is_bic {

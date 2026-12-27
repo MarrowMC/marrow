@@ -775,6 +775,10 @@ pub struct SimPlayerOpsState {
     pub item_damages: Vec<SimItemDamage>
     /// Recorded `WorldWrite.grant_advancement` calls.
     pub advancements: Vec<SimAdvancementGrant>
+    /// Known advancement IDs registered on `SimHost` for `WorldRead.player_has_advancement`.
+    pub registered_advancements: Vec<str>
+    /// Explicit per-`(player_id, adv_id)` completion states on `SimHost` for `WorldRead.player_has_advancement`.
+    pub completed_advancements: Vec<SimPlayerAdvancement>
     /// Recorded `WorldWrite.player_use_block` calls that passed all guards.
     pub used_blocks: Vec<SimPlayerUseBlock>
     /// Per-position outcome overrides for `WorldWrite.player_use_block`.
@@ -813,6 +817,8 @@ pub fn SimPlayerOpsState.new() -> SimPlayerOpsState {
         stats: Vec.new<SimStatAward>(),
         item_damages: Vec.new<SimItemDamage>(),
         advancements: Vec.new<SimAdvancementGrant>(),
+        registered_advancements: Vec.new<str>(),
+        completed_advancements: Vec.new<SimPlayerAdvancement>(),
         used_blocks: Vec.new<SimPlayerUseBlock>(),
         use_block_results: Vec.new<SimUseBlockResult>(),
         deferred_use_blocks: Vec.new<SimDeferredPlayerUseBlock>(),
@@ -1927,6 +1933,216 @@ pub fn sim_send_player_message_locked(mut st: SimState, player_id: u32, kind: u8
     true
 }
 
+/// `AdvancementEvent.flags` bit 0: the advancement has a `DisplayInfo` (not a bare recipe unlock).
+pub const ADV_FLAG_HAS_DISPLAY: u32 = 1u32 << 0u32
+/// `AdvancementEvent.flags` bit 1: `DisplayInfo.announceToChat()` is `true`.
+pub const ADV_FLAG_ANNOUNCE_CHAT: u32 = 1u32 << 1u32
+/// Bitmask of all valid `AdvancementEvent.flags` bits (`0x03`).
+pub const ADV_FLAGS_MASK: u32 = ADV_FLAG_HAS_DISPLAY | ADV_FLAG_ANNOUNCE_CHAT
+/// Fixed little-endian byte size of an `MAD1` `.Advancement` mailbox payload (`24` bytes).
+pub const ADVANCEMENT_EVENT_BYTES: u64 = wire.ADVANCEMENT_EVENT_BYTES
+/// Fixed header byte size of an `OP_WR_PLAYER_HAS_ADVANCEMENT` / `SYNC_OP_PLAYER_HAS_ADVANCEMENT` request (`player_id: u32, adv_len: u16`).
+pub const PLAYER_HAS_ADV_REQ_HDR_BYTES: u64 = 6u64
+/// Maximum total byte size of an `OP_WR_PLAYER_HAS_ADVANCEMENT` / `SYNC_OP_PLAYER_HAS_ADVANCEMENT` request (`6 + 256 = 262`).
+pub const PLAYER_HAS_ADV_REQ_MAX_BYTES: u64 = 262u64
+/// Fixed response byte size of `OP_WR_PLAYER_HAS_ADVANCEMENT` (`0` = `.None`, `1` = `.Some(false)`, `2` = `.Some(true)`).
+pub const PLAYER_HAS_ADV_RESP_BYTES: u64 = 1u64
+
+/// Server-only, non-cancellable event passed to `on_advancement(ev: marrow.AdvancementEvent)` once
+/// when `PlayerAdvancements.award` completes an advancement (`!wasDone && progress.isDone()`),
+/// after `AdvancementRewards.grant`.
+@derive(Copy, Eq)
+pub struct AdvancementEvent {
+    /// Non-zero `ServerPlayer` entity ID.
+    pub player_id: u32
+    /// Canonical `xxh64("ns:path", 0)` of the completed advancement ID.
+    pub adv_hash: u64
+    /// Bitmask of `ADV_FLAG_HAS_DISPLAY` (`1 << 0`) and `ADV_FLAG_ANNOUNCE_CHAT` (`1 << 1`).
+    pub flags: u32
+}
+
+/// Simulated per-`(player_id, adv_id)` completion entry stored on `SimHost`.
+@derive(Eq)
+pub struct SimPlayerAdvancement {
+    /// Target player ID.
+    pub player_id: u32
+    /// Canonical `ns:path` advancement ID.
+    pub adv_id: str
+    /// `true` when completed.
+    pub done: bool
+}
+
+/// Computes the canonical `xxh64("ns:path", 0)` hash matching `AdvancementEvent.adv_hash`.
+@budget(max_heap_allocs: 0)
+pub fn advancement_hash(adv_id: str) -> u64 {
+    std.hash.xxh64(adv_id, 0u64)
+}
+
+/// Returns `true` when `raw` is a strict lowercase Minecraft `ns:path` identifier of `1..=256` bytes
+/// (exactly one `:`, non-empty `ns` in `[a-z0-9_.-]`, non-empty `path` in `[a-z0-9/._-]`).
+@budget(max_heap_allocs: 0)
+pub fn advancement_id_bytes_valid(raw: [u8]) -> bool {
+    if raw.is_empty() || raw.len() > ADVANCEMENT_ID_MAX_BYTES.to_u64() {
+        return false
+    }
+    let colon: u64 = raw.len()
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b == ':' {
+            if colon != raw.len() || i == 0u64 || i + 1u64 == raw.len() {
+                return false
+            }
+            colon = i
+        } else {
+            let ok_common: bool = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+            let ok_slash: bool = colon != raw.len() && b == '/'
+            if !ok_common && !ok_slash {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    colon != raw.len()
+}
+
+/// Encodes `ev` into a 24-byte little-endian `MAD1` `.Advancement` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn encode_advancement_event(mut out: [u8], ev: AdvancementEvent) -> bool {
+    if out.len() < ADVANCEMENT_EVENT_BYTES
+        || ev.player_id == 0u32
+        || ev.adv_hash == 0u64
+        || (ev.flags & (~ADV_FLAGS_MASK)) != 0u32
+    {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.ADVANCEMENT_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.ADVANCEMENT_VERSION)
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    wire.put_u64_le(mut out, 8u64, ev.adv_hash)
+    wire.put_u32_le(mut out, 16u64, ev.player_id)
+    wire.put_u32_le(mut out, 20u64, ev.flags)
+    true
+}
+
+/// Decodes a 24-byte little-endian `MAD1` `.Advancement` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn decode_advancement_event(src: [u8]) -> Option<AdvancementEvent> {
+    if src.len() < ADVANCEMENT_EVENT_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.ADVANCEMENT_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.ADVANCEMENT_VERSION
+    {
+        return .None
+    }
+    let adv_hash: u64 = wire.get_u64_le(src, 8u64)
+    let player_id: u32 = wire.get_u32_le(src, 16u64)
+    let flags: u32 = wire.get_u32_le(src, 20u64)
+    if player_id == 0u32 || adv_hash == 0u64 || (flags & (~ADV_FLAGS_MASK)) != 0u32 {
+        return .None
+    }
+    .Some(AdvancementEvent { player_id, adv_hash, flags })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` during `.Advancement` (`HOOK_ID_ADVANCEMENT = 1039`).
+@budget(max_heap_allocs: 0)
+pub fn advancement_event_context(ev: AdvancementEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_ADVANCEMENT
+    ctx.player_id = ev.player_id
+    ctx.flags = ev.flags
+    ctx
+}
+
+/// Stages a simulated `.Advancement` `EventContext` on `SimHost` and resets `event_cancelled` to `false`.
+pub fn sim_raise_advancement(s: std.sync.Shared<std.sync.Mutex<SimState>>, ev: AdvancementEvent) {
+    let next_ev: EventContext = advancement_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}
+
+/// Registers `adv_id` as a known advancement on `SimHost` so `WorldRead.player_has_advancement`
+/// returns `.Some(false)` for known players who have not completed it yet.
+pub fn sim_register_advancement(s: std.sync.Shared<std.sync.Mutex<SimState>>, adv_id: str) {
+    if !advancement_id_bytes_valid(adv_id) {
+        return
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.player_ops.registered_advancements.len() {
+            if st.player_ops.registered_advancements[i] == adv_id {
+                return
+            }
+            i += 1u64
+        }
+        st.player_ops.registered_advancements.push(adv_id.clone())
+    })
+}
+
+/// Registers `adv_id` and sets `player_id`'s simulated completion state on `SimHost`.
+pub fn sim_set_player_advancement(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32, adv_id: str, done: bool) {
+    if player_id == 0u32 || !advancement_id_bytes_valid(adv_id) {
+        return
+    }
+    sim_register_advancement(s, adv_id)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.player_ops.completed_advancements.len() {
+            if st.player_ops.completed_advancements[i].player_id == player_id
+                && st.player_ops.completed_advancements[i].adv_id == adv_id
+            {
+                st.player_ops.completed_advancements[i].done = done
+                return
+            }
+            i += 1u64
+        }
+        st.player_ops.completed_advancements.push(SimPlayerAdvancement {
+            player_id,
+            adv_id: adv_id.clone(),
+            done,
+        })
+    })
+}
+
+/// Evaluates `WorldRead.player_has_advancement(player_id, adv_id)` on a locked `SimState`.
+/// Reflects `sim_set_player_advancement`, full `WorldWrite.grant_advancement(..., "")` calls, and
+/// `sim_register_advancement`.
+pub fn sim_player_has_advancement_locked(st: SimState, player_id: u32, adv_id: str) -> Option<bool> {
+    if player_id == 0u32 || !advancement_id_bytes_valid(adv_id) || !spo_player_known(st, player_id) {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < st.player_ops.completed_advancements.len() {
+        if st.player_ops.completed_advancements[i].player_id == player_id
+            && st.player_ops.completed_advancements[i].adv_id == adv_id
+        {
+            return .Some(st.player_ops.completed_advancements[i].done)
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < st.player_ops.advancements.len() {
+        if st.player_ops.advancements[j].player_id == player_id
+            && st.player_ops.advancements[j].adv_id == adv_id
+            && st.player_ops.advancements[j].criterion.is_empty()
+        {
+            return .Some(true)
+        }
+        j += 1u64
+    }
+    let k: u64 = 0u64
+    while k < st.player_ops.registered_advancements.len() {
+        if st.player_ops.registered_advancements[k] == adv_id {
+            return .Some(false)
+        }
+        k += 1u64
+    }
+    .None
+}
+
 /// Applies simulated `WorldWrite.grant_advancement` on a locked `SimState`.
 pub fn sim_grant_advancement_locked(mut st: SimState, player_id: u32, adv_id: str, criterion: str) -> bool {
     if adv_id.len() == 0u64
@@ -1941,6 +2157,18 @@ pub fn sim_grant_advancement_locked(mut st: SimState, player_id: u32, adv_id: st
         adv_id: adv_id.clone(),
         criterion: criterion.clone(),
     })
+    if criterion.is_empty() {
+        let ci: u64 = 0u64
+        while ci < st.player_ops.completed_advancements.len() {
+            if st.player_ops.completed_advancements[ci].player_id == player_id
+                && st.player_ops.completed_advancements[ci].adv_id == adv_id
+            {
+                st.player_ops.completed_advancements[ci].done = true
+                break
+            }
+            ci += 1u64
+        }
+    }
     true
 }
 

@@ -1391,3 +1391,64 @@ test "issue_1758_ui_screen_button_hide_sim_host" {
     let .Some(fb) = sim_screen_button(sim, "menu.sendFeedback") else { assert false; return }
     assert fb.x == 138i32 && fb.w == 204i32
 }
+
+test "issue_1788_advancement_event_and_player_has_advancement_sim_host" {
+    assert HOOK_ID_ADVANCEMENT == 1039u16
+    assert OP_WR_PLAYER_HAS_ADVANCEMENT == 0x07E4u32
+    assert ADV_FLAG_HAS_DISPLAY == 1u32
+    assert ADV_FLAG_ANNOUNCE_CHAT == 2u32
+    assert ADV_FLAGS_MASK == 3u32
+    assert ADVANCEMENT_EVENT_BYTES == 24u64
+
+    assert advancement_id_bytes_valid("minecraft:story/mine_stone")
+    assert !advancement_id_bytes_valid("")
+    assert !advancement_id_bytes_valid("mine_stone")
+    assert !advancement_id_bytes_valid(":mine_stone")
+    assert !advancement_id_bytes_valid("minecraft:")
+    assert !advancement_id_bytes_valid("minecraft:a:b")
+    assert !advancement_id_bytes_valid("Minecraft:story/root")
+    assert !advancement_id_bytes_valid("mine/craft:story")
+
+    let ah: u64 = advancement_hash("minecraft:story/mine_stone")
+    let ev: AdvancementEvent = AdvancementEvent {
+        player_id: 1u32, adv_hash: ah, flags: ADV_FLAG_HAS_DISPLAY | ADV_FLAG_ANNOUNCE_CHAT,
+    }
+    let buf: [u8; 24] = [0u8; 24]
+    assert encode_advancement_event(mut buf, ev)
+    assert decode_advancement_event(buf) == .Some(ev)
+    assert decode_advancement_event(buf[0u64..23u64]) is .None
+    assert !encode_advancement_event(mut buf, AdvancementEvent { player_id: 0u32, adv_hash: ah, flags: 0u32 })
+    assert !encode_advancement_event(mut buf, AdvancementEvent { player_id: 1u32, adv_hash: ah, flags: 4u32 })
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    sim_raise_advancement(sim, ev)
+    provide { SimHost(sim) } {
+        let ctx: EventContext = Core.event_context()
+        assert ctx.hook_id == HOOK_ID_ADVANCEMENT
+        assert ctx.player_id == 1u32
+        assert ctx.flags == (ADV_FLAG_HAS_DISPLAY | ADV_FLAG_ANNOUNCE_CHAT)
+        Core.cancel_event()
+        // Unknown advancement -> .None; player_id 0 -> .None.
+        assert WorldRead.player_has_advancement(0u32, "minecraft:story/mine_stone") is .None
+        assert WorldRead.player_has_advancement(LOCAL_PLAYER_ID, "minecraft:story/mine_stone") is .None
+    }
+    assert !sim_event_cancelled(sim)
+
+    let _pe: ai.EntityId = sim_add_player(sim, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    sim_register_advancement(sim, "minecraft:story/mine_stone")
+    provide { SimHost(sim) } {
+        assert WorldRead.player_has_advancement(0u32, "minecraft:story/mine_stone") is .None
+        assert WorldRead.player_has_advancement(99u32, "minecraft:story/mine_stone") is .None
+        assert WorldRead.player_has_advancement(7u32, "minecraft:story/mine_stone") == .Some(false)
+        assert WorldWrite.grant_advancement(7u32, "minecraft:story/mine_stone", "")
+        assert WorldRead.player_has_advancement(7u32, "minecraft:story/mine_stone") == .Some(true)
+        assert WorldRead.player_has_advancement(7u32, "bad_id") is .None
+    }
+    sim_set_player_advancement(sim, 7u32, "minecraft:story/mine_stone", false)
+    provide { SimHost(sim) } {
+        assert WorldRead.player_has_advancement(7u32, "minecraft:story/mine_stone") == .Some(false)
+        assert WorldWrite.grant_advancement(7u32, "minecraft:story/mine_stone", "")
+        assert WorldRead.player_has_advancement(7u32, "minecraft:story/mine_stone") == .Some(true)
+    }
+}

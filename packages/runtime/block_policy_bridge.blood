@@ -92,6 +92,8 @@ pub const SYNC_OP_ANVIL_ADJUST_WEAR: u32 = 935u32
 pub const SYNC_OP_ENCHANTMENT_DENY_PAIR: u32 = 936u32
 /// Host sync opcode: set or clear a per-slot enchantment source deny rule (mutating).
 pub const SYNC_OP_ENCHANTMENT_DENY: u32 = 937u32
+/// Synchronous host upcall opcode (`ServerPolicyCodec.SYNC_OP_PLAYER_HAS_ADVANCEMENT = 938`): read-only, server-only advancement completion check.
+pub const SYNC_OP_PLAYER_HAS_ADVANCEMENT: u32 = 938u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
 pub const SYNC_OP_SET_WORLD_WEATHER: u32 = 939u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
@@ -764,6 +766,79 @@ pub fn rtw_dimension_flags(b: HostBridge, dim: i32) -> u32 needs { sys.SysC } {
     let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_DIMENSION_FLAGS, raw, mut out)
     if rc != 4i32 { return 0u32 }
     wire.get_u32_le(out, 0u64)
+}
+
+/// Evaluates server-only, read-only `WorldRead.player_has_advancement` against a live host or `SimHost`.
+pub fn rtw_player_has_advancement(mut b: HostBridge, player_id: u32, adv_id: str) -> Option<bool> needs { sys.SysC } {
+    let raw: [u8] = adv_id
+    if player_id == 0u32 || !marrow.advancement_id_bytes_valid(raw) {
+        return .None
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !b.is_server_hook || b.mod_cfg.remote_session || b.host_sync_call_fn == 0u64 {
+            return .None
+        }
+        let req: [u8; 262] = [0u8; 262]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        wire.put_u16_le(mut req, 4u64, raw.len().to_u16())
+        let i: u64 = 0u64
+        while i < raw.len() { req[6u64 + i] = raw[i]; i += 1u64 }
+        let out: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_PLAYER_HAS_ADVANCEMENT, req[0u64..(6u64 + raw.len())], mut out)
+        if rc != 1i32 { return .None }
+        return if out[0u64] == 1u8 { .Some(false) } else if out[0u64] == 2u8 { .Some(true) } else { .None }
+    }
+    marrow.sim_player_has_advancement_locked(b.sim, player_id, adv_id)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_PLAYER_HAS_ADVANCEMENT` (server-only, read-only `WorldRead`).
+/// Denies client hooks and `remote_session` on live worlds with `SVC_ERR_DENIED`.
+pub fn rt_dispatch_wr_player_has_advancement_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let ilen: u64 = in_len.to_u64()
+    if ilen < marrow.PLAYER_HAS_ADV_REQ_HDR_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let denied: bool = b_sl0[0u64].mod_cfg.remote_session
+        || (rt_bridge_uses_live_world(b_sl0[0u64]) && !b_sl0[0u64].is_server_hook)
+    if denied {
+        rt_box_put<HostBridge>(bh, move b_bx0)
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if ilen > marrow.PLAYER_HAS_ADV_REQ_MAX_BYTES {
+        rt_box_put<HostBridge>(bh, move b_bx0)
+        return svc_reply_u8(out_ptr, out_cap, 0u8)
+    }
+    let buf: [u8; 262] = [0u8; 262]
+    sys.SysC.msys_mem_copy(in_ptr, mut buf[0u64..ilen])
+    let pid: u32 = wire.get_u32_le(buf, 0u64)
+    let alen: u64 = wire.get_u16_le(buf, 4u64).to_u64()
+    if marrow.PLAYER_HAS_ADV_REQ_HDR_BYTES + alen != ilen {
+        rt_box_put<HostBridge>(bh, move b_bx0)
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let id_sl: [u8] = buf[6u64..(6u64 + alen)]
+    if pid == 0u32 || !marrow.advancement_id_bytes_valid(id_sl) {
+        rt_box_put<HostBridge>(bh, move b_bx0)
+        return svc_reply_u8(out_ptr, out_cap, 0u8)
+    }
+    let got: Option<bool> = rtw_player_has_advancement(mut b_sl0[0u64], pid, bytes_to_str(id_sl))
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    let code: u8 = match got {
+        .None => 0u8,
+        .Some(v) => if v { 2u8 } else { 1u8 },
+    }
+    svc_reply_u8(out_ptr, out_cap, code)
 }
 
 /// Raw-pointer dispatcher for `OP_WR_DIMENSION_FLAGS` (common, read-only `WorldRead`).

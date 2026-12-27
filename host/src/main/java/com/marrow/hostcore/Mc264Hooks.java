@@ -162,6 +162,7 @@ public final class Mc264Hooks {
     public static final String FIRE_BLOCK_ACCESS = "com/marrow/mc264/FireBlockAccess";
     public static final String SERVER_GAME_NET_ACCESS = "com/marrow/mc264/ServerGameNetAccess";
     public static final String PLAYER_LIST_ACCESS = "com/marrow/mc264/PlayerListAccess";
+    public static final String PLAYER_ADVANCEMENTS_ACCESS = "com/marrow/mc264/PlayerAdvancementsAccess";
     public static final String HELD_CANVAS = "com/marrow/mc264/Mc264HeldCanvas";
     public static final String CLIENT_VOICES = "com/marrow/mc264/Mc264ClientVoices";
     public static final String ANVIL_SCREEN_ACCESS = "com/marrow/mc264/AnvilScreenAccess";
@@ -361,6 +362,7 @@ public final class Mc264Hooks {
     public static final String CLS_CLIENT_LEVEL = "net/minecraft/client/multiplayer/ClientLevel";
     public static final String CLS_CLIENT_CHUNK_CACHE = "net/minecraft/client/multiplayer/ClientChunkCache";
     public static final String CLS_PLAYER_LIST = "net/minecraft/server/players/PlayerList";
+    public static final String CLS_PLAYER_ADVANCEMENTS = "net/minecraft/server/PlayerAdvancements";
     public static final String CLS_SERVER_PLAYER = "net/minecraft/server/level/ServerPlayer";
     public static final String CLS_SERVER_PLAYER_GAME_MODE = "net/minecraft/server/level/ServerPlayerGameMode";
     public static final String CLS_MULTI_PLAYER_GAME_MODE = "net/minecraft/client/multiplayer/MultiPlayerGameMode";
@@ -3050,6 +3052,22 @@ public final class Mc264Hooks {
                 BULK_NET, "onChannelInactive",
                 "(Lnet/minecraft/network/Connection;Lio/netty/channel/ChannelHandlerContext;)V",
                 Arg.THIS, Arg.aload(1))
+        )),
+        // .Advancement (#1788): fires once inside PlayerAdvancements.award's
+        // `if (grantProgress && !wasDone && progress.isDone())` block, immediately after
+        // AdvancementRewards.grant(this.player) and before Advancement.display().
+        Map.entry(CLS_PLAYER_ADVANCEMENTS, List.of(
+            Hook.beforeInvoke(
+                "award",
+                "(Lnet/minecraft/advancements/AdvancementHolder;Ljava/lang/String;)Z",
+                InvokeMatch.first(
+                    "net/minecraft/advancements/Advancement",
+                    "display",
+                    "()Ljava/util/Optional;"),
+                SERVER_POLICY, "onAdvancementCompleted",
+                "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/advancements/AdvancementHolder;)V",
+                Arg.field(CLS_PLAYER_ADVANCEMENTS, "player", "Lnet/minecraft/server/level/ServerPlayer;"),
+                Arg.aload(1))
         )),
         Map.entry(CLS_PLAYER_LIST, List.of(
             Hook.tail(
@@ -6782,6 +6800,17 @@ public final class Mc264Hooks {
                 changed = true;
             }
             return changed ? cur : null;
+        }
+        if (CLS_PLAYER_ADVANCEMENTS.equals(internalName)) {
+            byte[] base = patched != null ? patched : classBytes;
+            byte[] next = ClassFileHooker.implementFieldAccessors(
+                base,
+                PLAYER_ADVANCEMENTS_ACCESS,
+                List.of(new ClassFileHooker.FieldAccessor(
+                    "progress", "Ljava/util/Map;", "marrow$getProgress", null)),
+                List.of(),
+                resolver);
+            return next != null ? next : patched;
         }
         if (CLS_PLAYER_LIST.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;
