@@ -1027,8 +1027,8 @@ priv fn reg_parse_layer(c: std.json.Cursor) -> Result<RegLayer, str> {
                         return .Err("layer 'sdk_op_counts' exceeds 64 services")
                     }
                     let v: u64 = try { el.as_u64()? } catch { std.json.Bad { .. } => return .Err("layer 'sdk_op_counts' entry must be a non-negative integer") }
-                    if v > 255u64 {
-                        return .Err("layer 'sdk_op_counts' entry exceeds 255")
+                    if v > wire.MAX_SDK_OP_COUNT.to_u64() {
+                        return .Err("layer 'sdk_op_counts' entry exceeds 65535")
                     }
                     sdk_op_counts.push(v.to_u32())
                 },

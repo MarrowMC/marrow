@@ -459,7 +459,7 @@ test "rt_jobs_vtable_guard_traps_quarantine_and_lifecycle" {
             let cnt_i: u32 = marrow.op_count_for_service(sv_i)
             let loc_i: u32 = 1u32
             while loc_i <= cnt_i {
-                let op_i: u32 = (sv_i << 8u32) | loc_i
+                let op_i: u32 = wire.encode_sdk_op(sv_i, loc_i)
                 let expect_ok: bool = (sv_i == abi_vtable.SVC_ASSETS)
                     || (sv_i == abi_vtable.SVC_CORE
                         && (op_i == marrow.OP_CORE_JOB_STATE_TAKE || op_i == marrow.OP_CORE_JOB_STATE_PUT))

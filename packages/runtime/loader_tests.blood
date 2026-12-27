@@ -631,7 +631,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert cap_bit != 0u64
             let local: u32 = 1u32
             while local <= count {
-                let op: u32 = (svc << 8u32) | local
+                let op: u32 = wire.encode_sdk_op(svc, local)
                 assert required_cap_for_op(svc, op) == cap_bit
 
                 // Missing only this service's bit -> SVC_ERR_DENIED.
@@ -710,13 +710,19 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
                 local += 1u32
             }
             // Out-of-range local opcode and cross-service mismatch -> SVC_ERR_UNKNOWN_OP.
-            let bad_op: u32 = (svc << 8u32) | (count + 1u32)
-            let cross_op: u32 = (((svc + 1u32) % abi_vtable.SVC_COUNT) << 8u32) | 1u32
+            let bad_op: u32 = wire.encode_sdk_op(svc, count + 1u32)
+            let cross_op: u32 = wire.encode_sdk_op((svc + 1u32) % abi_vtable.SVC_COUNT, 1u32)
+            let hi_reserved_op: u32 = wire.encode_sdk_op(svc, 1u32) | 0x0100_0000u32
+            let max_op: u32 = wire.encode_sdk_op(svc, wire.MAX_SDK_OP_COUNT)
             assert required_cap_for_op(svc, bad_op) == 0u64
             assert required_cap_for_op(svc, cross_op) == 0u64
+            assert required_cap_for_op(svc, hi_reserved_op) == 0u64
+            assert required_cap_for_op(svc, max_op) == 0u64
             RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
             assert mrt_svc_dispatch(svc, 0u64, slot, bad_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             assert mrt_svc_dispatch(svc, 0u64, slot, cross_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
+            assert mrt_svc_dispatch(svc, 0u64, slot, hi_reserved_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
+            assert mrt_svc_dispatch(svc, 0u64, slot, max_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
         assert total_ops == 956u32
@@ -6020,7 +6026,9 @@ test "v38_core_command_cancel_and_damage_out_dispatch" {
         assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_SET_DAMAGE_OUT, bad_in1, mut empty_out) == abi_vtable.SVC_ERR_BAD_ARG
         assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_CHUNK_FORCE, empty_in, mut empty_out) == abi_vtable.SVC_ERR_BAD_ARG
         assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_COMPONENT_INTERN, empty_in, mut empty_out) == abi_vtable.SVC_ERR_BAD_ARG
-        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_WRITE, slot, 0x08FFu32, empty_in, mut empty_out) == abi_vtable.SVC_ERR_UNKNOWN_OP
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_WRITE, slot, wire.encode_sdk_op(abi_vtable.SVC_WORLD_WRITE, wire.MAX_SDK_OP_COUNT), empty_in, mut empty_out) == abi_vtable.SVC_ERR_UNKNOWN_OP
+        assert rt_format_op_hex(0x08FFu32) == "0x08FF"
+        assert rt_format_op_hex(0x010800u32) == "0x00010800"
         raw_write_u32(frame_addr + wire.HF_STATUS_LEN, live_cmd.len().to_u32())
         sys.SysC.msys_mem_write(frame_addr + wire.HF_STATUS_DATA, live_cmd)
         assert lt_raw_mrt_call(abi_vtable.SVC_CORE, slot, marrow.OP_CORE_COMMAND_TEXT, empty_in, mut tiny_out) == abi_vtable.SVC_ERR_TOO_SMALL

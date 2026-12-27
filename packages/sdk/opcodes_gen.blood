@@ -2239,14 +2239,25 @@ pub fn is_compatible_sdk_schema_hash(hash: u64) -> bool {
     }
 }
 
-/// Returns the service group ID encoded in the upper bits of `op` (`op >> 8`).
-pub fn op_service_id(op: u32) -> u32 {
-    op >> 8u32
+/// Maximum number of contiguous `1..=op_count` opcodes allowed per SDK service (`u16` max).
+pub const MAX_SDK_OP_COUNT: u32 = 65535u32
+
+/// Encodes `(svc_id, local_idx)` into the `0x00HH_SSLL` SDK vtable opcode format.
+@budget(max_heap_allocs: 0)
+pub fn encode_sdk_op(svc_id: u32, local_idx: u32) -> u32 {
+    ((local_idx & 0xFF00u32) << 8u32) | ((svc_id & 0xFFu32) << 8u32) | (local_idx & 0xFFu32)
 }
 
-/// Returns the local method index encoded in the low byte of `op` (`op & 0xFF`).
+/// Returns the service group ID encoded in bits `8..15` of `op` (`(op >> 8) & 0xFF`).
+@budget(max_heap_allocs: 0)
+pub fn op_service_id(op: u32) -> u32 {
+    (op >> 8u32) & 0xFFu32
+}
+
+/// Returns the 16-bit local method index encoded in bits `16..23` and `0..7` of `op`.
+@budget(max_heap_allocs: 0)
 pub fn op_local_index(op: u32) -> u32 {
-    op & 0xFFu32
+    (((op >> 16u32) & 0xFFu32) << 8u32) | (op & 0xFFu32)
 }
 
 /// Returns the number of contiguous `1..=count` opcodes for `svc_id`, or `0` if unknown.
@@ -2273,13 +2284,17 @@ pub fn op_count_for_service(svc_id: u32) -> u32 {
     }
 }
 
-/// Returns `true` when `op` targets `svc_id` and is a recognized opcode.
+/// Returns `true` when `op` has zero reserved upper bits, targets `svc_id`, and is a recognized opcode.
+@budget(max_heap_allocs: 0)
 pub fn op_is_valid(svc_id: u32, op: u32) -> bool {
+    if (op >> 24u32) != 0u32 {
+        return false
+    }
     let count: u32 = op_count_for_service(svc_id)
     if count == 0u32 {
         return false
     }
-    let hi: u32 = op >> 8u32
-    let lo: u32 = op & 0xFFu32
+    let hi: u32 = op_service_id(op)
+    let lo: u32 = op_local_index(op)
     hi == svc_id && lo >= 1u32 && lo <= count
 }

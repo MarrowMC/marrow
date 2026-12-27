@@ -695,6 +695,29 @@ test "registry_clot_url_schema_and_selection" {
     let .Ok { value: parsed_dyn } = parse_store_lock(lock_dyn) else { assert false; return }
     assert parsed_dyn.mods[0u64].layers[0u64].sdk_op_counts.len() == 13u64
     assert parsed_dyn.mods[0u64].layers[0u64].sdk_op_counts[7u64] == 20u32
+    // Widened 16-bit per-service sdk_op_counts: 256 and 65535 roundtrip; 65536 is rejected.
+    let lock_wide: str = encode_store_lock(StoreLock {
+        mc: "26.4.1",
+        mods: [LockedStoreMod {
+            id: "demo",
+            version: "0.0.3",
+            needs_pc_access: false,
+            layers: [RegLayer { kind: "clot-windows-x86_64", blake3: h_win_old.clone(), size: 30u64, sdk_schema_hash: format_sdk_schema_hash(h171), sdk_op_counts: [0u32, 255u32, 256u32, 65535u32], bmod_abi: 4u32, marrow_version: "0.3.18", urls: ["https://github.com/MarrowMC/registry/releases/download/tw/w.clot"] }],
+        }],
+    })
+    let .Ok { value: parsed_wide } = parse_store_lock(lock_wide) else { assert false; return }
+    assert parsed_wide.mods[0u64].layers[0u64].sdk_op_counts[2u64] == 256u32
+    assert parsed_wide.mods[0u64].layers[0u64].sdk_op_counts[3u64] == 65535u32
+    let lock_over: str = encode_store_lock(StoreLock {
+        mc: "26.4.1",
+        mods: [LockedStoreMod {
+            id: "demo",
+            version: "0.0.4",
+            needs_pc_access: false,
+            layers: [RegLayer { kind: "clot-windows-x86_64", blake3: h_win_old.clone(), size: 30u64, sdk_schema_hash: format_sdk_schema_hash(h171), sdk_op_counts: [65536u32], bmod_abi: 4u32, marrow_version: "0.3.18", urls: ["https://github.com/MarrowMC/registry/releases/download/to/w.clot"] }],
+        }],
+    })
+    assert parse_store_lock(lock_over) is .Err { .. }
     // Among compatible prefixes the newest Marrow build wins, whatever the registry order.
     dyn_layers.push(RegLayer { kind: "clot-windows-x86_64", blake3: h_art.clone(), size: 30u64, sdk_schema_hash: format_sdk_schema_hash(h171), sdk_op_counts: c171.clone(), bmod_abi: 4u32, marrow_version: "0.3.10", urls: ["https://github.com/MarrowMC/registry/releases/download/t2/w.clot"] })
     dyn_layers.push(RegLayer { kind: "clot-windows-x86_64", blake3: h_code.clone(), size: 30u64, sdk_schema_hash: format_sdk_schema_hash(h171), sdk_op_counts: c171.clone(), bmod_abi: 4u32, marrow_version: "0.3.9", urls: ["https://github.com/MarrowMC/registry/releases/download/t3/w.clot"] })

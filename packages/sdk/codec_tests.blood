@@ -443,12 +443,17 @@ priv fn check_opcodes(svc_id: u32, ops: [u32]) needs { std.test.Asserts } {
     std.test.assert_eq("operations in service ${svc_id}", op_count_for_service(svc_id), ops.len().to_u32())
     let i: u64 = 0u64
     while i < ops.len() {
-        std.test.assert_eq("operation ${i + 1u64} of service ${svc_id}", ops[i], svc_id * 256u32 + i.to_u32() + 1u32)
+        let loc: u32 = i.to_u32() + 1u32
+        std.test.assert_eq("operation ${i + 1u64} of service ${svc_id}", ops[i], encode_sdk_op(svc_id, loc))
+        assert op_service_id(ops[i]) == svc_id
+        assert op_local_index(ops[i]) == loc
         assert op_is_valid(svc_id, ops[i])
+        assert !op_is_valid(svc_id, ops[i] | 0x0100_0000u32)
         i += 1u64
     }
-    assert !op_is_valid(svc_id, svc_id * 256u32)
-    assert !op_is_valid(svc_id, svc_id * 256u32 + ops.len().to_u32() + 1u32)
+    assert !op_is_valid(svc_id, encode_sdk_op(svc_id, 0u32))
+    assert !op_is_valid(svc_id, encode_sdk_op(svc_id, ops.len().to_u32() + 1u32))
+    assert !op_is_valid(svc_id, encode_sdk_op(svc_id, MAX_SDK_OP_COUNT))
     assert !op_is_valid((svc_id + 1u32) % abi_vtable.SVC_COUNT, ops[0u64])
 }
 
@@ -756,7 +761,18 @@ test "every operation keeps its number" {
         OP_CACHE_GET, OP_CACHE_PUT, OP_CACHE_DELETE, OP_CACHE_POLL,
         OP_CACHE_TAKE, OP_CACHE_STATS, OP_CACHE_CLEAR, OP_CACHE_FLUSH,
     ])
-    assert !op_is_valid(abi_vtable.SVC_COUNT, abi_vtable.SVC_COUNT * 256u32 + 1u32)
+    assert !op_is_valid(abi_vtable.SVC_COUNT, encode_sdk_op(abi_vtable.SVC_COUNT, 1u32))
+    // Widened 0x00HH_SSLL helpers in generated opcodes_gen.blood.
+    assert MAX_SDK_OP_COUNT == 65535u32
+    let ww255: u32 = encode_sdk_op(abi_vtable.SVC_WORLD_WRITE, 255u32)
+    let ww256: u32 = encode_sdk_op(abi_vtable.SVC_WORLD_WRITE, 256u32)
+    let ww257: u32 = encode_sdk_op(abi_vtable.SVC_WORLD_WRITE, 257u32)
+    let wwmax: u32 = encode_sdk_op(abi_vtable.SVC_WORLD_WRITE, MAX_SDK_OP_COUNT)
+    assert ww255 == 0x08FFu32 && op_service_id(ww255) == 8u32 && op_local_index(ww255) == 255u32
+    assert ww256 == 0x010800u32 && op_service_id(ww256) == 8u32 && op_local_index(ww256) == 256u32
+    assert ww257 == 0x010801u32 && op_service_id(ww257) == 8u32 && op_local_index(ww257) == 257u32
+    assert wwmax == 0xFF08FFu32 && op_service_id(wwmax) == 8u32 && op_local_index(wwmax) == 65535u32
+    assert !op_is_valid(abi_vtable.SVC_CORE, OP_CORE_TICK | 0x8000_0000u32)
 }
 
 test "slot actions, widget roles and layers keep their wire tags" {

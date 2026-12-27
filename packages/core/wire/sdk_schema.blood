@@ -31,7 +31,47 @@ pub struct SdkServiceSpec {
     pub op_count: u32
 }
 
-/// Metadata for one SDK vtable opcode (`(svc_id << 8) | local_idx`).
+/// Maximum number of contiguous `1..=op_count` opcodes allowed in a single SDK service (`u16` max).
+///
+/// Opcodes use the `0x00HH_SSLL` encoding (`encode_sdk_op`): `SS` is `svc_id` (bits `8..15`),
+/// `LL` is `local_idx & 0xFF` (bits `0..7`), `HH` is `(local_idx >> 8) & 0xFF` (bits `16..23`),
+/// and bits `24..31` are reserved and must be zero. Every `local_idx` in `1..=255` stays
+/// bit-identical to `0x0000_SSLL`.
+pub const MAX_SDK_OP_COUNT: u32 = 65535u32
+
+/// Encodes `(svc_id, local_idx)` into the `0x00HH_SSLL` SDK vtable opcode format.
+///
+/// For `local_idx <= 255`, returns `0x0000_SSLL` (bit-identical to `(svc_id << 8) | local_idx`).
+/// For a fixed `svc_id`, encoded values are strictly monotonic in `local_idx` across `0..=65535`.
+@budget(max_heap_allocs: 0)
+pub fn encode_sdk_op(svc_id: u32, local_idx: u32) -> u32 {
+    ((local_idx & 0xFF00u32) << 8u32) | ((svc_id & 0xFFu32) << 8u32) | (local_idx & 0xFFu32)
+}
+
+/// Returns the service group ID (`0..=255`) encoded in bits `8..15` of `op`.
+@budget(max_heap_allocs: 0)
+pub fn sdk_op_service_id(op: u32) -> u32 {
+    (op >> 8u32) & 0xFFu32
+}
+
+/// Returns the 16-bit local method index (`0..=65535`) encoded in bits `16..23` and `0..7` of `op`.
+@budget(max_heap_allocs: 0)
+pub fn sdk_op_local_index(op: u32) -> u32 {
+    (((op >> 16u32) & 0xFFu32) << 8u32) | (op & 0xFFu32)
+}
+
+/// Returns `true` when `op` has zero reserved upper bits (`op >> 24 == 0`), targets `svc_id`, and
+/// carries a 1-based local index in `1..=op_count` (with `op_count <= MAX_SDK_OP_COUNT`).
+@budget(max_heap_allocs: 0)
+pub fn sdk_op_is_valid_for_count(svc_id: u32, op: u32, op_count: u32) -> bool {
+    if op_count == 0u32 || op_count > MAX_SDK_OP_COUNT || (op >> 24u32) != 0u32 {
+        return false
+    }
+    let lo: u32 = sdk_op_local_index(op)
+    sdk_op_service_id(op) == svc_id && lo >= 1u32 && lo <= op_count
+}
+
+/// Metadata for one SDK vtable opcode (`0x00HH_SSLL` via `encode_sdk_op`).
 pub struct SdkOpSpec {
     /// Owning service identifier.
     pub svc_id: u32
@@ -1050,7 +1090,7 @@ pub fn validate_sdk_schema(schema: SdkSchema) -> Result<u32, str> {
         if s.cap_bit != (1u64 << si) {
             return .Err("mismatched cap_bit for service ${s.name}")
         }
-        if s.op_count == 0u32 || s.op_count > 255u32 {
+        if s.op_count == 0u32 || s.op_count > MAX_SDK_OP_COUNT {
             return .Err("invalid op_count for service ${s.name}")
         }
         expected_total += s.op_count.to_u64()
@@ -1086,9 +1126,13 @@ pub fn validate_sdk_schema(schema: SdkSchema) -> Result<u32, str> {
     .Ok(expected_total.to_u32())
 }
 
-priv fn sdk_push_hex4(mut out: std.bytes.Bytes, val: u32) {
+priv fn sdk_push_op_hex(mut out: std.bytes.Bytes, val: u32) {
     let hex: [u8] = "0123456789ABCDEF"
     out.push_str("0x")
+    if val > 0xFFFFu32 {
+        out.push_byte(hex[((val >> 20u32) & 0xFu32).to_u64()])
+        out.push_byte(hex[((val >> 16u32) & 0xFu32).to_u64()])
+    }
     out.push_byte(hex[((val >> 12u32) & 0xFu32).to_u64()])
     out.push_byte(hex[((val >> 8u32) & 0xFu32).to_u64()])
     out.push_byte(hex[((val >> 4u32) & 0xFu32).to_u64()])
@@ -3375,13 +3419,13 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
     while i < schema.ops.len() {
         let svc_id: u32 = schema.ops[i].svc_id
         let local_idx: u32 = schema.ops[i].local_idx
-        let code: u32 = (svc_id << 8u32) | local_idx
+        let code: u32 = encode_sdk_op(svc_id, local_idx)
         out.push_str("/// Generated SDK vtable opcode for `")
         out.push_str(schema.ops[i].name)
         out.push_str("`.\npub const ")
         out.push_str(schema.ops[i].name)
         out.push_str(": u32 = ")
-        sdk_push_hex4(mut out, code)
+        sdk_push_op_hex(mut out, code)
         out.push_str("u32\n")
         i += 1u64
     }
@@ -3410,10 +3454,17 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
         hi += 1u64
     }
     out.push_str("        _ => false,\n    }\n}\n\n")
-    out.push_str("/// Returns the service group ID encoded in the upper bits of `op` (`op >> 8`).\n")
-    out.push_str("pub fn op_service_id(op: u32) -> u32 {\n    op >> 8u32\n}\n\n")
-    out.push_str("/// Returns the local method index encoded in the low byte of `op` (`op & 0xFF`).\n")
-    out.push_str("pub fn op_local_index(op: u32) -> u32 {\n    op & 0xFFu32\n}\n\n")
+    out.push_str("/// Maximum number of contiguous `1..=op_count` opcodes allowed per SDK service (`u16` max).\n")
+    out.push_str("pub const MAX_SDK_OP_COUNT: u32 = 65535u32\n\n")
+    out.push_str("/// Encodes `(svc_id, local_idx)` into the `0x00HH_SSLL` SDK vtable opcode format.\n")
+    out.push_str("@budget(max_heap_allocs: 0)\n")
+    out.push_str("pub fn encode_sdk_op(svc_id: u32, local_idx: u32) -> u32 {\n    ((local_idx & 0xFF00u32) << 8u32) | ((svc_id & 0xFFu32) << 8u32) | (local_idx & 0xFFu32)\n}\n\n")
+    out.push_str("/// Returns the service group ID encoded in bits `8..15` of `op` (`(op >> 8) & 0xFF`).\n")
+    out.push_str("@budget(max_heap_allocs: 0)\n")
+    out.push_str("pub fn op_service_id(op: u32) -> u32 {\n    (op >> 8u32) & 0xFFu32\n}\n\n")
+    out.push_str("/// Returns the 16-bit local method index encoded in bits `16..23` and `0..7` of `op`.\n")
+    out.push_str("@budget(max_heap_allocs: 0)\n")
+    out.push_str("pub fn op_local_index(op: u32) -> u32 {\n    (((op >> 16u32) & 0xFFu32) << 8u32) | (op & 0xFFu32)\n}\n\n")
     out.push_str("/// Returns the number of contiguous `1..=count` opcodes for `svc_id`, or `0` if unknown.\n")
     out.push_str("pub fn op_count_for_service(svc_id: u32) -> u32 {\n    match svc_id {\n")
     let si: u64 = 0u64
@@ -3426,12 +3477,14 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
         si += 1u64
     }
     out.push_str("        _ => 0u32,\n    }\n}\n\n")
-    out.push_str("/// Returns `true` when `op` targets `svc_id` and is a recognized opcode.\n")
+    out.push_str("/// Returns `true` when `op` has zero reserved upper bits, targets `svc_id`, and is a recognized opcode.\n")
+    out.push_str("@budget(max_heap_allocs: 0)\n")
     out.push_str("pub fn op_is_valid(svc_id: u32, op: u32) -> bool {\n")
+    out.push_str("    if (op >> 24u32) != 0u32 {\n        return false\n    }\n")
     out.push_str("    let count: u32 = op_count_for_service(svc_id)\n")
     out.push_str("    if count == 0u32 {\n        return false\n    }\n")
-    out.push_str("    let hi: u32 = op >> 8u32\n")
-    out.push_str("    let lo: u32 = op & 0xFFu32\n")
+    out.push_str("    let hi: u32 = op_service_id(op)\n")
+    out.push_str("    let lo: u32 = op_local_index(op)\n")
     out.push_str("    hi == svc_id && lo >= 1u32 && lo <= count\n}\n")
     try { out.to_str()? } catch { std.Malformed { .. } => "" }
 }
@@ -4813,4 +4866,95 @@ test "sdk_schema_hash_prefix accepts additive prefixes and rejects newer or muta
     assert validate_sdk_schema(rev_s) == .Ok(schema.ops.len().to_u32())
     assert sdk_schema_hash_prefix(rev_s, p169) == .Some(0xADA5_1886_094E_9D5Du64)
     assert sdk_schema_hash_prefix(rev_s, p174) != .Some(0xB0DC_C11B_2FC9_317Au64)
+}
+
+test "sdk_opcode_00HH_SSLL_encoding_roundtrip_and_bounds" {
+    assert MAX_SDK_OP_COUNT == 65535u32
+    // Exact bit-identity for local_idx <= 255 and widened 0x00HH_SSLL above 255 (WorldWrite = 8).
+    assert encode_sdk_op(8u32, 0u32) == 0x0800u32
+    assert encode_sdk_op(8u32, 1u32) == 0x0801u32
+    assert encode_sdk_op(8u32, 255u32) == 0x08FFu32
+    assert encode_sdk_op(8u32, 256u32) == 0x010800u32
+    assert (encode_sdk_op(8u32, 256u32) & 0xFFu32) == 0u32
+    assert encode_sdk_op(8u32, 257u32) == 0x010801u32
+    assert encode_sdk_op(8u32, 512u32) == 0x020800u32
+    assert encode_sdk_op(8u32, MAX_SDK_OP_COUNT) == 0xFF08FFu32
+
+    // local_idx 0 rejected; 256 (low byte 0) accepted iff op_count >= 256; MAX+1 and top byte rejected.
+    assert !sdk_op_is_valid_for_count(8u32, 0x0800u32, MAX_SDK_OP_COUNT)
+    assert !sdk_op_is_valid_for_count(8u32, 0x0801u32, 0u32)
+    assert sdk_op_is_valid_for_count(8u32, 0x0801u32, 1u32)
+    assert sdk_op_is_valid_for_count(8u32, 0x08FFu32, 255u32)
+    assert !sdk_op_is_valid_for_count(8u32, 0x010800u32, 255u32)
+    assert sdk_op_is_valid_for_count(8u32, 0x010800u32, 256u32)
+    assert !sdk_op_is_valid_for_count(8u32, 0x010801u32, 256u32)
+    assert sdk_op_is_valid_for_count(8u32, 0x010801u32, 257u32)
+    assert sdk_op_is_valid_for_count(8u32, 0xFF08FFu32, MAX_SDK_OP_COUNT)
+    assert !sdk_op_is_valid_for_count(8u32, 0x0801u32, MAX_SDK_OP_COUNT + 1u32)
+    assert !sdk_op_is_valid_for_count(8u32, 0x0100_0801u32, MAX_SDK_OP_COUNT)
+    assert !sdk_op_is_valid_for_count(8u32, 0x8000_0801u32, MAX_SDK_OP_COUNT)
+    assert !sdk_op_is_valid_for_count(8u32, 0xFF01_0800u32, MAX_SDK_OP_COUNT)
+    assert !sdk_op_is_valid_for_count(7u32, 0x010800u32, MAX_SDK_OP_COUNT)
+    assert !sdk_op_is_valid_for_count(256u32, 0x0001u32, MAX_SDK_OP_COUNT)
+
+    // Roundtrip and strict monotonicity across all 17 canonical services.
+    let samples: [u32; 9] = [1u32, 2u32, 127u32, 255u32, 256u32, 257u32, 511u32, 512u32, MAX_SDK_OP_COUNT]
+    let svc: u32 = 0u32
+    while svc < 17u32 {
+        let prev: u32 = encode_sdk_op(svc, 0u32)
+        assert !sdk_op_is_valid_for_count(svc, prev, MAX_SDK_OP_COUNT)
+        let i: u64 = 0u64
+        while i < samples.len() {
+            let loc: u32 = samples[i]
+            let op: u32 = encode_sdk_op(svc, loc)
+            assert op > prev
+            assert (op >> 24u32) == 0u32
+            assert sdk_op_service_id(op) == svc
+            assert sdk_op_local_index(op) == loc
+            if loc <= 255u32 {
+                assert op == ((svc << 8u32) | loc)
+            }
+            assert sdk_op_is_valid_for_count(svc, op, loc)
+            assert !sdk_op_is_valid_for_count(svc, op, loc - 1u32)
+            assert !sdk_op_is_valid_for_count(svc, op | 0x0100_0000u32, MAX_SDK_OP_COUNT)
+            prev = op
+            i += 1u64
+        }
+        svc += 1u32
+    }
+
+    // Synthetic 257-op service validates, emits 0x00FF / 0x010000 / 0x010001, and hashes prefixes cleanly.
+    let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(1u64)
+    svcs.push(SdkServiceSpec { id: 0u32, name: "Wide", side: .Common, cap_bit: 1u64, op_count: 257u32 })
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(257u64)
+    let k: u32 = 1u32
+    while k <= 257u32 {
+        ops.push(SdkOpSpec { svc_id: 0u32, local_idx: k, name: "OP_WIDE_${k}", wire_rev: 1u32 })
+        k += 1u32
+    }
+    let wide: SdkSchema = SdkSchema { services: move svcs, ops: move ops }
+    assert validate_sdk_schema(wide) == .Ok(257u32)
+    let emitted: str = emit_sdk_opcodes(wide)
+    assert emitted.contains("pub const OP_WIDE_1: u32 = 0x0001u32")
+    assert emitted.contains("pub const OP_WIDE_255: u32 = 0x00FFu32")
+    assert emitted.contains("pub const OP_WIDE_256: u32 = 0x010000u32")
+    assert emitted.contains("pub const OP_WIDE_257: u32 = 0x010001u32")
+    assert emitted.contains("pub const SDK_OP_COUNTS_JSON: str = \"[257]\"")
+    let .Some(h255) = sdk_schema_hash_prefix(wide, [255u32]) else { assert false; return }
+    let .Some(h256) = sdk_schema_hash_prefix(wide, [256u32]) else { assert false; return }
+    let .Some(h257) = sdk_schema_hash_prefix(wide, [257u32]) else { assert false; return }
+    assert h255 != h256 && h256 != h257
+    assert sdk_schema_hash_prefix(wide, [258u32]) is .None
+
+    // validate_sdk_schema rejects op_count == 0 and op_count == MAX_SDK_OP_COUNT + 1.
+    let bad_zero: SdkSchema = SdkSchema {
+        services: [SdkServiceSpec { id: 0u32, name: "Zero", side: .Common, cap_bit: 1u64, op_count: 0u32 }],
+        ops: [],
+    }
+    assert validate_sdk_schema(bad_zero) is .Err { .. }
+    let bad_over: SdkSchema = SdkSchema {
+        services: [SdkServiceSpec { id: 0u32, name: "Over", side: .Common, cap_bit: 1u64, op_count: MAX_SDK_OP_COUNT + 1u32 }],
+        ops: [],
+    }
+    assert validate_sdk_schema(bad_over) is .Err { .. }
 }
