@@ -408,7 +408,10 @@ priv fn dp_zip_err_name(err: zip.ZipError) -> str {
 
 /// Returns `true` when `mc_code` matches a known Marrow Minecraft target version constant.
 pub fn is_known_mc_code(mc_code: u32) -> bool {
-    mc_code == wire.MC_1_7_10 || mc_code == wire.MC_1_21_1 || mc_code == wire.MC_26_1_2
+    mc_code == wire.MC_1_7_10
+        || mc_code == wire.MC_1_21_1
+        || mc_code == wire.MC_26_1_2
+        || mc_code == wire.MC_26_4_1
 }
 
 // ---------------------------------------------------------------------------

@@ -3903,8 +3903,21 @@ public final class Mc264HooksTest {
             cb.withMethodBody("startSleepInBed",
                 MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;"),
                 pub, c -> { c.aconst_null(); c.areturn(); });
+            cb.withMethodBody("lambda$startSleepInBed$0",
+                MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/monster/Monster;)Z"),
+                ClassFile.ACC_PRIVATE | ClassFile.ACC_SYNTHETIC, c -> {
+                    c.aload(1);
+                    c.aconst_null();
+                    c.aconst_null();
+                    c.invokevirtual(
+                        ClassDesc.ofInternalName("net/minecraft/world/entity/monster/Monster"),
+                        "isPreventingPlayerRest",
+                        MethodTypeDesc.ofDescriptor("(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/player/Player;)Z"));
+                    c.ireturn();
+                });
         }));
         for (String stubInternal : new String[] {
+            "net/minecraft/world/entity/monster/Monster",
             "net/minecraft/world/level/block/AbstractBedBlock",
             "net/minecraft/world/level/block/state/BlockState",
             "net/minecraft/world/attribute/BedRule",
@@ -6204,8 +6217,8 @@ public final class Mc264HooksTest {
             "Hud.extractCrosshair redirects first blitSprite to blitCrosshairSprite");
         check(hasHudHook(hudHooks, "extractCrosshair", ClassFileHooker.Point.REDIRECT_INVOKE, "getHudAttackIndicator"),
             "Hud.extractCrosshair redirects attackIndicator OptionInstance.get");
-        check(hasHudHook(hudHooks, "extractItemHotbar", ClassFileHooker.Point.HEAD, "onHotbarHead"),
-            "Hud.extractItemHotbar keeps onHotbarHead");
+        check(hasHudHook(hudHooks, "extractItemHotbar", ClassFileHooker.Point.HEAD_VETO, "onHotbarHead"),
+            "Hud.extractItemHotbar HEAD_VETO onHotbarHead");
         check(hasHudHook(hudHooks, "extractItemHotbar", ClassFileHooker.Point.TAIL, "onHotbarTail"),
             "Hud.extractItemHotbar keeps onHotbarTail");
         check(hasHudHook(hudHooks, "extractItemHotbar", ClassFileHooker.Point.REDIRECT_INVOKE, "getHudAttackIndicator"),
@@ -6241,6 +6254,8 @@ public final class Mc264HooksTest {
         String dFoodTail = "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;II)V";
         String dAirHead = "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;III)Z";
         String dAirTail = "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;III)V";
+        String dHotbarHead = "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)Z";
+        String dHotbarTail = "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V";
 
         int pub = ClassFile.ACC_PUBLIC;
         int pubStatic = ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC;
@@ -6269,6 +6284,7 @@ public final class Mc264HooksTest {
                 { "onHeartsHead", dHeartsHead },
                 { "onFoodHead", dFoodHead },
                 { "onAirHead", dAirHead },
+                { "onHotbarHead", dHotbarHead },
             };
             for (String[] h : heads) {
                 cb.withMethodBody(h[0], MethodTypeDesc.ofDescriptor(h[1]), pubStatic, code -> {
@@ -6287,6 +6303,7 @@ public final class Mc264HooksTest {
                 { "onHeartsTail", dHeartsTail },
                 { "onFoodTail", dFoodTail },
                 { "onAirTail", dAirTail },
+                { "onHotbarTail", dHotbarTail },
             };
             for (String[] t : tails) {
                 cb.withMethodBody(t[0], MethodTypeDesc.ofDescriptor(t[1]), pubStatic, code -> code
@@ -6313,13 +6330,16 @@ public final class Mc264HooksTest {
                 .loadConstant("body").invokestatic(cdPhases, "rec", mtdRec).return_());
             cb.withMethodBody("extractVehicleHealth", MethodTypeDesc.ofDescriptor(dVeh), pub, code -> code
                 .loadConstant("body").invokestatic(cdPhases, "rec", mtdRec).return_());
+            cb.withMethodBody("extractItemHotbar", MethodTypeDesc.ofDescriptor(dVeh), pub, code -> code
+                .loadConstant("body").invokestatic(cdPhases, "rec", mtdRec).return_());
         });
         map.put("net.minecraft.client.gui.Hud", rawHud);
 
         Set<String> barMethods = Set.of(
-            "extractArmor", "extractHearts", "extractFood", "extractAirBubbles", "extractVehicleHealth");
+            "extractArmor", "extractHearts", "extractFood", "extractAirBubbles", "extractVehicleHealth",
+            "extractItemHotbar");
         List<ClassFileHooker.Hook> barHooks = hudHooks.stream()
-            .filter(h -> barMethods.contains(h.methodName()))
+            .filter(h -> barMethods.contains(h.methodName()) && h.point() != ClassFileHooker.Point.REDIRECT_INVOKE)
             .toList();
         ClassHierarchyResolver resolver = resolverForByteMap(map);
         byte[] patchedHud = ClassFileHooker.apply(rawHud, barHooks, List.of(), resolver);
@@ -6343,6 +6363,7 @@ public final class Mc264HooksTest {
         Method mFood = hudCls.getMethod("extractFood", gfxCls, playerCls, int.class, int.class);
         Method mAir = hudCls.getMethod("extractAirBubbles", gfxCls, playerCls, int.class, int.class, int.class);
         Method mVeh = hudCls.getMethod("extractVehicleHealth", gfxCls);
+        Method mHotbar = hudCls.getMethod("extractItemHotbar", gfxCls);
 
         for (boolean sup : new boolean[] { false, true }) {
             supField.setBoolean(null, sup);
@@ -6357,6 +6378,9 @@ public final class Mc264HooksTest {
             log.clear();
             mFood.invoke(hud, null, null, 100, 200);
             check(wantPhased.equals(log), "extractFood suppress=" + sup + " got " + log);
+            log.clear();
+            mHotbar.invoke(hud, new Object[] { null });
+            check(wantPhased.equals(log), "extractItemHotbar suppress=" + sup + " got " + log);
             log.clear();
             mAir.invoke(hud, null, null, 0, 90, 200);
             check(wantPhased.equals(log), "extractAirBubbles suppress=" + sup + " got " + log);
@@ -6512,8 +6536,10 @@ public final class Mc264HooksTest {
         verifyCrosshairBlitRedirect(raw, patched);
 
         Set<String> hotbarInv = methodInvokes(patched, "extractItemHotbar", dExt);
-        check(hotbarInv.contains(hp + ".onHotbarHead") && hotbarInv.contains(hp + ".onHotbarTail"),
-            "patched 26.4.1 Hud.extractItemHotbar keeps onHotbarHead and onHotbarTail");
+        check(invokesBefore(patched, "extractItemHotbar", dExt,
+                hp + ".onHotbarHead", Mc264Hooks.CLS_HUD + ".getCameraPlayer")
+                && hotbarInv.contains(hp + ".onHotbarTail"),
+            "patched 26.4.1 Hud.extractItemHotbar runs onHotbarHead before body and keeps onHotbarTail");
         check(hotbarInv.contains(hp + ".getHudAttackIndicator") && !hotbarInv.contains(optGet),
             "patched 26.4.1 Hud.extractItemHotbar redirects OptionInstance.get to getHudAttackIndicator");
         String dHudSlot = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IILnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;I)V";
@@ -6623,6 +6649,9 @@ public final class Mc264HooksTest {
             { "onAirHead",
               "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;III)Z",
               "onAirPre", "shouldSuppressAir", "onAirTail" },
+            { "onHotbarHead",
+              "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)Z",
+              "dispatchSimpleHotbarPhase", "shouldSuppressHotbarSlots", "onHotbarTail" },
         };
         for (String[] spec : barHeads) {
             check(invokesBefore(bytes, spec[0], spec[1], hp + "." + spec[2], hp + "." + spec[3]),
@@ -10055,13 +10084,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 289,
-            "expected 289 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 292,
+            "expected 292 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 290,
-            "expected 290 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 293,
+            "expected 293 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 291, "expected 291 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 294, "expected 294 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, false, false, false), "base client targets MapItem");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM, true).size() == 2, "MapItem has 2 common hooks");
@@ -12350,6 +12379,12 @@ public final class Mc264HooksTest {
                         }
                         check(afterSleepCalls == 6,
                             "patched 26.4.1 ServerPlayer.startSleepInBed wraps all 6 vanilla returns with onAfterStartSleepInBed (got " + afterSleepCalls + ")");
+                        Set<String> mrInv = methodInvokes(patched, "lambda$startSleepInBed$0",
+                            "(Lnet/minecraft/world/entity/monster/Monster;)Z");
+                        check(mrInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onMonsterPreventsRest"),
+                            "patched 26.4.1 ServerPlayer.lambda$startSleepInBed$0 calls onMonsterPreventsRest");
+                        check(!mrInv.contains("net/minecraft/world/entity/monster/Monster.isPreventingPlayerRest"),
+                            "patched 26.4.1 ServerPlayer.lambda$startSleepInBed$0 redirects isPreventingPlayerRest");
                     } else if (Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)) {
                         String fallDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;D)V";
                         String tickDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V";
@@ -13277,8 +13312,34 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 SectionCompiler.compile redirects tesselateBlock -> onTesselateBlock: " + scInv);
                         check(scInv.contains(Mc264Hooks.FLUIDS_CLIENT + ".onTesselateFluid"),
                             "patched 26.4.1 SectionCompiler.compile redirects FluidRenderer.tesselate -> onTesselateFluid: " + scInv);
+                        check(scInv.contains(Mc264Hooks.HIDDEN_BLOCKS + ".onSectionCompileHead"),
+                            "patched 26.4.1 SectionCompiler.compile calls onSectionCompileHead: " + scInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 SectionCompiler");
+                    } else if (Mc264Hooks.CLS_SECTION_COPY.equals(internal)) {
+                        var scInv = methodInvokes(patched, "<init>", "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V");
+                        check(scInv.contains(Mc264Hooks.HIDDEN_BLOCKS + ".copySectionStates"),
+                            "patched 26.4.1 SectionCopy.<init> redirects PalettedContainer.copy -> copySectionStates: " + scInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 SectionCopy");
+                    } else if (Mc264Hooks.CLS_RENDER_SECTION.equals(internal)) {
+                        check(methodInvokes(patched, "createCompileTask",
+                                "(Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection$SectionTask;")
+                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onCreateCompileTask"),
+                            "patched 26.4.1 RenderSection.createCompileTask calls onCreateCompileTask");
+                        check(methodInvokes(patched, "setSectionMesh",
+                                "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;")
+                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onSectionMeshInstalled"),
+                            "patched 26.4.1 RenderSection.setSectionMesh calls onSectionMeshInstalled");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 RenderSection");
+                    } else if (Mc264Hooks.CLS_COMPILED_SECTION_MESH.equals(internal)) {
+                        check(methodInvokes(patched, "<init>",
+                                "(Lnet/minecraft/client/renderer/chunk/TranslucencyPointOfView;Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;J)V")
+                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onCompiledSectionMeshInit"),
+                            "patched 26.4.1 CompiledSectionMesh.<init> calls onCompiledSectionMeshInit");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 CompiledSectionMesh");
                     } else if (Mc264Hooks.CLS_LOCAL_PLAYER.equals(internal)) {
                         check(methodInvokes(patched, "itemUseSpeedMultiplier", "()F")
                                 .contains(Mc264Hooks.ENTITY_TRAITS_CLIENT + ".filterItemUseSpeedMultiplier"),
@@ -14084,6 +14145,10 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 BlockEntityRenderDispatcher.submit redirects BlockEntityRenderer.submit: " + subInv);
                         check(subInv.contains("net/minecraft/CrashReport.forThrowable"),
                             "patched 26.4.1 BlockEntityRenderDispatcher.submit preserves CrashReport handler");
+                        check(methodInvokes(patched, "tryExtractRenderState",
+                                "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;Z)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;")
+                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".shouldSkipBlockEntity"),
+                            "patched 26.4.1 BlockEntityRenderDispatcher.tryExtractRenderState calls shouldSkipBlockEntity");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 BlockEntityRenderDispatcher");
                     } else if (Mc264Hooks.CLS_SLOT_WIDGET.equals(internal)) {

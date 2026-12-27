@@ -132,6 +132,7 @@ public final class HostCoreRuntimeTest {
             testIssue1348PlayerSleepDispatch(tmp);
             testIssue1322InventoryAddDispatch(tmp);
             testIssue1379FarmlandTrampleDispatch(tmp);
+            testIssue1447MonsterPreventsRestDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
@@ -4020,9 +4021,9 @@ public final class HostCoreRuntimeTest {
                 | HudPhaseCodec.SUPPRESS_FOOD | HudPhaseCodec.SUPPRESS_AIR
                 | HudPhaseCodec.SUPPRESS_VEHICLE_HEALTH | HudPhaseCodec.SUPPRESS_XP
                 | HudPhaseCodec.SUPPRESS_ATTACK_INDICATOR | HudPhaseCodec.SUPPRESS_TITLES
-                | HudPhaseCodec.SUPPRESS_SCREEN;
+                | HudPhaseCodec.SUPPRESS_SCREEN | HudPhaseCodec.SUPPRESS_HOTBAR_SLOTS;
             st.putInt(HudPhaseCodec.MHC1_SUPPRESS_OFF,
-                HudPhaseCodec.SUPPRESS_BOSSBAR | perBarBits | (1 << 18) | (1 << 20));
+                HudPhaseCodec.SUPPRESS_BOSSBAR | perBarBits | (1 << 19) | (1 << 20));
             st.putInt(HudPhaseCodec.MHC1_INSET_BOSSBAR_OFF, 36);
             st.putInt(HudPhaseCodec.MHC1_INSET_EFFECTS_OFF, 9999);
             st.putInt(HudPhaseCodec.MHC1_INSET_SUBTITLES_OFF, -5);
@@ -17776,7 +17777,7 @@ public final class HostCoreRuntimeTest {
         checkEq(426, ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS, "i1070: SYNC_OP_ENTITY_AGE_TICKS == 426");
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "i1070: SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES == 427");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1070: ENTITY_HIDDEN_MAX_PER_SLOT == 256");
-        check(!ClientVfxCodec.isClientSyncOp(435) && !ClientVfxCodec.isCommonSyncOp(435), "i1070: 435 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(438) && !ClientVfxCodec.isCommonSyncOp(438), "i1070: 438 unassigned");
         checkEq(177, HostCallCodec.HC_BLOCK_LID_SET, "i1095: HC_BLOCK_LID_SET == 177");
         checkEq(17, HostCallCodec.BLOCK_LID_SET_REQ_WIRE_BYTES, "i1095: BLOCK_LID_SET_REQ_WIRE_BYTES == 17");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LID_SET), "i1095: HC_BLOCK_LID_SET in range");
@@ -18138,7 +18139,7 @@ public final class HostCoreRuntimeTest {
         checkEq(425, ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS, "i1078: SYNC_OP_CLIENT_SOUND_EVENTS == 425");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 is client sync op");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 not common sync op");
-        check(!ClientVfxCodec.isClientSyncOp(435), "i1078: 435 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(438), "i1078: 438 unassigned");
         byte[] sndRec = new byte[ClientVfxCodec.CLIENT_SND_EVENT_BYTES];
         java.util.Arrays.fill(sndRec, (byte) 0x7F);
         long shieldHash = Xxh64.hash("minecraft:item.shield.break");
@@ -18407,6 +18408,11 @@ public final class HostCoreRuntimeTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT), "i1442: 539 in range");
         checkEq(12, CombatEntityCodec.ENTITY_PLACEMENT_REQ_BYTES, "i1442: ENTITY_PLACEMENT_REQ_BYTES == 12");
         checkEq(41, CombatEntityCodec.ENTITY_PLACEMENT_RESP_BYTES, "i1442: ENTITY_PLACEMENT_RESP_BYTES == 41");
+        check(VersionPolicy.checkClotCompat("prev-854.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xED12912531D6278FL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1439: prior 854-op SDK_SCHEMA_HASH stays compatible");
+        checkEq(437, ClientVfxCodec.SYNC_OP_SET_BLOCKS_HIDDEN, "i1439: SYNC_OP_SET_BLOCKS_HIDDEN == 437");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_BLOCKS_HIDDEN), "i1439: 437 client sync op");
         checkEq(12_400, HostCallCodec.MLM1_RAW_ATTACKER_ENTITY_OFF, "i1381: MLM1_RAW_ATTACKER_ENTITY_OFF == 12400");
         checkEq(12_408, HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF, "i1381: MLM1_LAST_DAMAGE_PLAYER_OFF == 12408");
         check(HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF + 8 <= HostCallCodec.LOOT_MAILBOX_BYTES, "i1381: MLM1 fits 16 KiB");
@@ -18552,6 +18558,48 @@ public final class HostCoreRuntimeTest {
         checkEq(0, CombatEntityCodec.ANVIL_ADJUST_NO_LIMIT, "i1382: NO_LIMIT == 0");
         checkEq(1_000_000, CombatEntityCodec.ANVIL_ADJUST_MAX, "i1382: MAX == 1_000_000");
         checkEq(40, CombatEntityCodec.ANVIL_ADJUST_VANILLA_LIMIT, "i1382: VANILLA_LIMIT == 40");
+        check(VersionPolicy.checkClotCompat("prev-840.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5341F88D34A36249L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1451: prior 840-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-842.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xCE876F475775D220L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1451: prior 842-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-844.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x435AE81FA15B82BFL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1451: prior 844-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-846.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC1615B9F2A519B8AL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1451: prior 846-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-847.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFD71EBFA0BFAAA51L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1451: prior 847-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-854.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xED12912531D6278FL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1406: prior 854-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-858.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD94F67DA81939FD8L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1479: prior 858-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 225, "i1479: at least 225 compatible ABI v4 hashes");
+        checkEq(904, ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING, "i1479: SYNC_OP_CHUNK_TICKET_TICKING == 904");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING), "i1479: 904 in range");
+        checkEq(20, ServerPolicyCodec.CHUNK_TICKET_TICKING_SDK_REQ_BYTES, "i1479: sdk req == 20");
+        checkEq(24, ServerPolicyCodec.CHUNK_TICKET_TICKING_HC_REQ_BYTES, "i1479: hc req == 24");
+        checkEq(16, ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_RADIUS, "i1479: max radius == 16");
+        checkEq(72_000, ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_TICKS, "i1479: max ticks == 72000");
+        checkEq(4_096, ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_CHUNKS_PER_SLOT, "i1479: max chunks/slot == 4096");
+        checkEq(8_192, ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_CHUNKS_GLOBAL, "i1479: max chunks global == 8192");
+        checkEq(541, CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY, "i1406: SYNC_OP_OPEN_PLAYER_INVENTORY == 541");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY), "i1406: 541 in range");
+        checkEq(12, CombatEntityCodec.OPEN_PLAYER_INV_REQ_BYTES, "i1406: req == 12");
+        checkEq(1, CombatEntityCodec.OPEN_PLAYER_INV_RESP_BYTES, "i1406: resp == 1");
+        checkEq(0, CombatEntityCodec.PLAYER_INV_FLAG_NONE, "i1406: NONE == 0");
+        checkEq(1, CombatEntityCodec.PLAYER_INV_READ_ONLY, "i1406: READ_ONLY == 1");
+        checkEq(1, CombatEntityCodec.PLAYER_INV_FLAGS_MASK, "i1406: MASK == 1");
+        checkEq(540, CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE, "i1451: SYNC_OP_ENTITY_SET_MELEE == 540");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE), "i1451: 540 in range");
+        checkEq(24, CombatEntityCodec.ENTITY_SET_MELEE_SYNC_REQ_BYTES, "i1451: ENTITY_SET_MELEE_SYNC_REQ_BYTES == 24");
+        checkEq(1024, CombatEntityCodec.ENTITY_MELEE_MAX_PER_SLOT, "i1451: max per slot");
+        checkEq(4096, CombatEntityCodec.ENTITY_MELEE_MAX_TOTAL, "i1451: max total");
         checkEq(901, ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE, "i1374: SYNC_OP_SET_ITEM_MERGE_RULE == 901");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE), "i1374: 901 in range");
         checkEq(16, ServerPolicyCodec.ITEM_MERGE_RULE_SDK_REQ_BYTES, "i1374: sdk req == 16");
@@ -18639,6 +18687,10 @@ public final class HostCoreRuntimeTest {
         check(!WorldGenCodec.isValidStructureSpacingFactor(Float.NaN), "i1417: NaN rejected");
         check(!WorldGenCodec.isValidStructureSpacingFactor(Float.POSITIVE_INFINITY), "i1417: +Inf rejected");
         check(!WorldGenCodec.isValidStructureSpacingFactor(Float.NEGATIVE_INFINITY), "i1417: -Inf rejected");
+        check(VersionPolicy.checkClotCompat("prev-856.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xF2F494B366200C16L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1496: prior 856-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 223, "i1496: at least 223 compatible ABI v4 hashes");
         checkEq(198, HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX, "i1326: HC_BLOCK_PLACEMENT_STATE_EX == 198");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "i1326: 198 in range");
         checkEq(52, HostCallCodec.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES, "i1326: req == 52");
@@ -18674,7 +18726,16 @@ public final class HostCoreRuntimeTest {
         checkEq(16, ClientVfxCodec.TOOLTIP_SET_OFFSET_SYNC_BYTES, "i1388: TOOLTIP_SET_OFFSET_SYNC_BYTES == 16");
         checkEq(-8192, ClientVfxCodec.clampTooltipOffset(Integer.MIN_VALUE), "i1388: clamp min");
         checkEq(8192, ClientVfxCodec.clampTooltipOffset(Integer.MAX_VALUE), "i1388: clamp max");
-        check(!ClientVfxCodec.isClientSyncOp(435) && !ClientVfxCodec.isCommonSyncOp(435), "i1388: 435 unassigned");
+        checkEq(435, ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED, "i1436: SYNC_OP_BLOCK_SCENE_DRAW_POSED == 435");
+        checkEq(436, ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME, "i1436: SYNC_OP_BLOCK_SCENE_HOME == 436");
+        check(ClientVfxCodec.isClientSyncOp(435) && !ClientVfxCodec.isCommonSyncOp(435), "i1436: client-only 435");
+        check(ClientVfxCodec.isClientSyncOp(436) && !ClientVfxCodec.isCommonSyncOp(436), "i1436: client-only 436");
+        checkEq(80, ClientVfxCodec.BLOCK_SCENE_POSE_BYTES, "i1436: BLOCK_SCENE_POSE_BYTES == 80");
+        checkEq(20, ClientVfxCodec.BLOCK_SCENE_HOME_SYNC_BYTES, "i1436: BLOCK_SCENE_HOME_SYNC_BYTES == 20");
+        check(!ClientVfxCodec.isClientSyncOp(438) && !ClientVfxCodec.isCommonSyncOp(438), "i1436: 438 unassigned");
+        check(VersionPolicy.checkClotCompat("prev-847.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFD71EBFA0BFAAA51L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1436: prior 847-op SDK_SCHEMA_HASH stays compatible");
         checkEq(709, WorldGenCodec.SYNC_OP_STRUCTURES_AT, "i1097: SYNC_OP_STRUCTURES_AT == 709");
         checkEq(64, WorldGenCodec.STRUCTURES_AT_MAX, "i1097: STRUCTURES_AT_MAX == 64");
         checkEq(24, WorldGenCodec.STRUCTURES_AT_REQ_BYTES, "i1097: STRUCTURES_AT_REQ_BYTES == 24");
@@ -19824,6 +19885,80 @@ public final class HostCoreRuntimeTest {
             checkEq(0, rt.playerDestroyScopeDepth(), "i1420: scope depth 0 after exit");
         } finally {
             rt.shutdown();
+        }
+    }
+
+    private static void testIssue1447MonsterPreventsRestDispatch(Path tmp) throws Exception {
+        checkEq(30, HostCoreRuntime.EXT_HOOK_ID_MONSTER_PREVENTS_REST, "i1447: ext hook id 30");
+        checkEq(0x3152_4D4D, HostCoreRuntime.MONSTER_REST_MAGIC, "i1447: MMR1 magic");
+        checkEq(1, HostCoreRuntime.MONSTER_REST_VERSION, "i1447: MMR1 version");
+        checkEq(24, HostCoreRuntime.MONSTER_REST_BYTES, "i1447: MMR1 bytes");
+        final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_MONSTER_PREVENTS_REST;
+        final long mrBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_MONSTER_PREVENTS_REST);
+        final long sleepBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP);
+        checkEq(1L << 29, mrBit, "i1447: bit 29");
+
+        for (boolean dedi : new boolean[] { false, true }) {
+            MockBackend be = new MockBackend();
+            HostCoreRuntime rt = new HostCoreRuntime(
+                be, Files.createDirectories(tmp.resolve(dedi ? "i1447-ded" : "i1447-int")),
+                HostAbi.MC_26_4_1, true, false, dedi
+            );
+            try {
+                check(rt.init(0L), "i1447: init dedi=" + dedi);
+                OffHeapRegion frame = rt.hostFrame();
+                long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                long mid = (1L << 32) | 77L;
+                long pidActor = (1L << 32) | 12L;
+                int before = be.dispatchedHooks.size();
+
+                check(rt.dispatchMonsterPreventsRest(mid, 12, pidActor, true), "i1447: unsub keeps true");
+                check(!rt.dispatchMonsterPreventsRest(mid, 12, pidActor, false), "i1447: unsub keeps false");
+                be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+                frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                rt.extHooksMaskRegion().storeLongRelease(0L, sleepBit);
+                rt.syncHooksMask();
+                check(rt.dispatchMonsterPreventsRest(mid, 12, pidActor, true), "i1447: unrelated keeps true");
+                checkEq(before, be.dispatchedHooks.size(), "i1447: skipped");
+
+                rt.extHooksMaskRegion().storeLongRelease(0L, mrBit);
+                rt.syncHooksMask();
+                for (int i = 0; i < 5; i++) {
+                    frame.putLong(base + i * 8L, 0x5500_0000_0000_0000L | i);
+                }
+                AtomicInteger seen = new AtomicInteger();
+                AtomicInteger writeByte = new AtomicInteger(0);
+                be.onDispatchHook = (fa, hb) -> {
+                    if (hb == word) {
+                        seen.incrementAndGet();
+                        checkEq(HostCoreRuntime.MONSTER_REST_MAGIC, frame.getInt(base), "i1447: magic");
+                        checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1447: ver");
+                        checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1447: rsv0");
+                        checkEq(12, frame.getInt(base + 8L), "i1447: playerId");
+                        checkEq(0, frame.getInt(base + 12L), "i1447: rsv1");
+                        checkEq(mid, frame.getLong(base + 16L), "i1447: monster");
+                        checkEq(0x5500_0000_0000_0003L, frame.getLong(base + 24L), "i1447: past 24 B untouched");
+                        // Re-entry returns caller's prevents unchanged without touching mailbox.
+                        check(rt.dispatchMonsterPreventsRest(99L, 99, 99L, true), "i1447: re-entry true");
+                        checkEq(12, frame.getInt(base + 8L), "i1447: re-entry kept playerId");
+                        frame.putByte(base + HostCoreRuntime.MONSTER_REST_PREVENTS_OFF, (byte) writeByte.get());
+                        return 0L;
+                    }
+                    return 0L;
+                };
+                writeByte.set(0);
+                check(!rt.dispatchMonsterPreventsRest(mid, 12, pidActor, true), "i1447: true -> false");
+                writeByte.set(1);
+                check(rt.dispatchMonsterPreventsRest(mid, 12, pidActor, false), "i1447: false -> true");
+                writeByte.set(9); // invalid byte keeps original prevents
+                check(rt.dispatchMonsterPreventsRest(mid, 12, pidActor, true), "i1447: invalid byte keeps true");
+                checkEq(3, seen.get(), "i1447: 3 dispatches");
+                for (int i = 0; i < 5; i++) {
+                    checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1447: mailbox restored " + i);
+                }
+            } finally {
+                rt.shutdown();
+            }
         }
     }
 

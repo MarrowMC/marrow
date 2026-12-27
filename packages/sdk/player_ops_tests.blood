@@ -770,7 +770,7 @@ test "issue_1261_player_place_from_slot_codec_and_sim" {
 }
 
 test "issue_1346_sim_player_use_block_later" {
-    assert PLAYER_USE_BLOCK_MAX_PENDING == 64u32
+    assert PLAYER_USE_BLOCK_MAX_PENDING == 256u32
     let s = sim_new()
     let pid: u32 = 7u32
     let pid_dead: u32 = 8u32
@@ -833,7 +833,7 @@ test "issue_1346_sim_player_use_block_later" {
         }
         assert !WorldWrite.player_use_block_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_WEST)
     }
-    assert sim_pending_player_use_blocks(s).len() == 64u64
+    assert sim_pending_player_use_blocks(s).len() == 256u64
     sim_clear_pending_player_use_blocks(s)
     assert sim_pending_player_use_blocks(s).is_empty()
 
@@ -864,4 +864,53 @@ test "issue_1346_sim_player_use_block_later" {
     }
 
     std.sync.Shared.release_mutex<SimState>(move s)
+}
+
+
+test "issue_1480_sim_player_use_item_on_later" {
+    assert OP_WW_PLAYER_USE_ITEM_ON_LATER == 0x08CEu32
+    assert PLAYER_USE_BLOCK_MAX_PENDING == 256u32
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pid: u32 = 7u32
+    let _ = sim_add_player(s, pid, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    let hoe_h: u64 = std.hash.xxh64("minecraft:iron_hoe", 0u64)
+    let axe_h: u64 = std.hash.xxh64("minecraft:iron_axe", 0u64)
+
+    provide { SimHost(s) } {
+        let _ = WorldWrite.set_block(0i32, 2i32, 65i32, 0i32, 3u32)
+        assert !WorldWrite.player_use_item_on_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_UP, HAND_MAIN)
+        assert !WorldWrite.player_use_item_on_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_UP, HAND_OFF)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if find_player_idx(st, pid) is .Some(pi) {
+            st.players[pi].selected_slot = 0u32
+            st.players[pi].inv[0u64] = StackHandle { key: resource.key_from_bits(hoe_h), amount: 1i64, aux_val: 0u64 }
+            st.players[pi].inv[40u64] = StackHandle { key: resource.key_from_bits(axe_h), amount: 1i64, aux_val: 0u64 }
+        }
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_use_item_on_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_UP, 2u8)
+        assert !WorldWrite.player_use_item_on_later(pid, 0i32, 2i32, 65i32, 0i32, 6u8, HAND_MAIN)
+        assert !WorldWrite.player_use_item_on_later(0u32, 0i32, 2i32, 65i32, 0i32, prim.FACE_UP, HAND_MAIN)
+        assert WorldWrite.player_use_item_on_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_UP, HAND_MAIN)
+        assert WorldWrite.player_use_item_on_later(pid, 0i32, 3i32, 65i32, 0i32, prim.FACE_UP, HAND_OFF)
+        assert WorldWrite.player_use_item_on_later(pid, 0i32, 2i32, 65i32, 1i32, prim.FACE_UP, HAND_MAIN)
+    }
+    sim_set_player_use_block_veto(s, 0i32, 2i32, 65i32, 1i32, true)
+    assert sim_drain_player_use_blocks(s) == 2u32
+    let used: Vec<SimPlayerUseItemOn> = sim_player_used_items_on(s)
+    assert used.len() == 2u64
+    assert used[0u64].hand == HAND_MAIN && used[0u64].item_hash == hoe_h
+    assert used[1u64].hand == HAND_OFF && used[1u64].item_hash == axe_h
+
+    provide { SimHost(s) } {
+        assert WorldWrite.player_use_item_on_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_UP, HAND_MAIN)
+    }
+    sim_set_player_item_cooldown(s, pid, hoe_h, 10i32, 20i32)
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_use_item_on_later(pid, 0i32, 2i32, 65i32, 0i32, prim.FACE_UP, HAND_MAIN)
+    }
+    assert sim_drain_player_use_blocks(s) == 0u32
 }

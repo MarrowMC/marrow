@@ -1818,7 +1818,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 29u64
+pub const EXT_HOOK_COUNT: u64 = 30u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1907,6 +1907,9 @@ pub const EXT_HOOK_ID_BLOCK_BREAK_COMMITTED: u32 = 28u32
 /// 1-based extended hook ID for server-side `.ItemLost` (`on_item_lost`).
 pub const EXT_HOOK_ID_ITEM_LOST: u32 = 29u32
 
+/// 1-based extended hook ID for server-side `.MonsterPreventsRest` (`on_monster_prevents_rest`).
+pub const EXT_HOOK_ID_MONSTER_PREVENTS_REST: u32 = 30u32
+
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
 
@@ -1993,6 +1996,9 @@ pub const EXT_HOOK_BLOCK_BREAK_COMMITTED: u64 = 1u64 << 27u64
 
 /// Extended hook subscription bit (`28`) for server-side `.ItemLost` (`on_item_lost`).
 pub const EXT_HOOK_ITEM_LOST: u64 = 1u64 << 28u64
+
+/// Extended hook subscription bit (`29`) for server-side `.MonsterPreventsRest` (`on_monster_prevents_rest`).
+pub const EXT_HOOK_MONSTER_PREVENTS_REST: u64 = 1u64 << 29u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2216,6 +2222,15 @@ pub const TRADE_PRICES_MAGIC: u32 = 0x3150_564Du32
 pub const TRADE_PRICES_VERSION: u16 = 1u16
 /// Fixed little-endian byte size of one `MVP1` payload (`<= PLAYER_LIFE_BYTES`).
 pub const TRADE_PRICES_BYTES: u64 = 32u64
+
+/// Little-endian FourCC magic (`"MMR1"`) for `.MonsterPreventsRest` mailbox payloads.
+pub const MONSTER_REST_MAGIC: u32 = 0x3152_4D4Du32
+/// Wire format version for `MMR1` `.MonsterPreventsRest` mailbox payloads.
+pub const MONSTER_REST_VERSION: u16 = 1u16
+/// Fixed little-endian byte size of one `MMR1` payload (`<= PLAYER_LIFE_BYTES`).
+pub const MONSTER_REST_BYTES: u64 = 24u64
+/// Byte offset of the chained `prevents: u8` (`0` or `1`) field inside an `MMR1` payload.
+pub const MONSTER_REST_PREVENTS_OFF: u64 = 6u64
 
 /// Little-endian FourCC magic (`"MSD1"`) for `.ClientSound` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
 pub const CLIENT_SOUND_MAGIC: u32 = 0x3144_534Du32

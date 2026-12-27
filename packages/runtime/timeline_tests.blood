@@ -2514,7 +2514,10 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
                 let face: u8 = req[20u64]
                 let flags: u8 = req[21u64]
                 if mc_id != 0u32 && mc_id != 0xBADu32 && face <= prim.FACE_EAST
-                    && flags == 1u8 && dim == -1i32 && x == -12i32 && y == 64i32 && z == 205i32
+                    && dim == -1i32 && x == -12i32 && y == 64i32
+                    && ((flags == 1u8 && z == 205i32)
+                        || (flags == 3u8 && z == 305i32)
+                        || (flags == 7u8 && z == 306i32))
                 {
                     r[0u64] = 1u8
                 }
@@ -2605,7 +2608,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 120] = [
+        let read_ops: [u32; 121] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2726,8 +2729,9 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_READ_STAGED_BLOCKS,
             SYNC_OP_STRUCTURES_AT,
             SYNC_OP_WORLD_SPAWN,
+            SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 177] = [
+        let mut_ops: [u32; 186] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2753,6 +2757,9 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_CONTAINER_DRAIN_DELTAS,
             SYNC_OP_CONTAINER_UNLOAD_OWNER,
             SYNC_OP_CONTAINER_UNLOAD_ALL,
+            SYNC_OP_DETACHED_CONTAINER_OPEN,
+            SYNC_OP_DETACHED_CONTAINER_POLL,
+            SYNC_OP_DETACHED_CONTAINER_CLOSE,
             HC_PLACE_BLOCK_AS,
             HC_STORAGE_TRANSFER_EX,
             HC_REDSTONE_SET_SIDED,
@@ -2800,10 +2807,13 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_WORLD_ENTITY_DRAW,
             SYNC_OP_SET_ENTITY_GLOW_OVERRIDES,
             SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES,
+            SYNC_OP_SET_BLOCKS_HIDDEN,
             SYNC_OP_SET_SKY_OVERRIDE,
             SYNC_OP_SET_HURT_TILT,
             SYNC_OP_ENTITY_HITBOXES,
             SYNC_OP_TOOLTIP_SET_OFFSET,
+            SYNC_OP_BLOCK_SCENE_DRAW_POSED,
+            SYNC_OP_BLOCK_SCENE_HOME,
             SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES,
             SYNC_OP_ENTITY_USE_ITEM_SHOW,
             SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN,
@@ -2842,7 +2852,9 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_ENTITY_MERGE_NBT,
             SYNC_OP_FIREWORK_BURST,
             SYNC_OP_PLAYER_ADD_XP_EX,
+            SYNC_OP_OPEN_PLAYER_INVENTORY,
             SYNC_OP_ANVIL_ADJUST,
+            SYNC_OP_ENTITY_SET_MELEE,
             HC_FEATURE_SET_BLOCK,
             HC_PLACE_FEATURE,
             HC_ENTITY_SET_CARRIER,
@@ -2905,6 +2917,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_SET_MAP_SCAN,
             SYNC_OP_SET_ITEM_MERGE_RULE,
             SYNC_OP_RECIPE_FILTER,
+            SYNC_OP_CHUNK_TICKET_TICKING,
         ]
 
         // Classification is disjoint and unknown opcodes fail closed.

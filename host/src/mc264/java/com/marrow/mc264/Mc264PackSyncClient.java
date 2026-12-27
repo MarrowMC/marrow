@@ -2341,8 +2341,10 @@ public final class Mc264PackSyncClient {
         Mc264EntityGlow.resetEntityHitboxes();
         Mc264EntityGlow.resetNameTagHidden();
         Mc264TooltipBridge.OffsetState.reset();
+        Mc264PosedBlockScene.reset();
         Mc264ItemMarks.resetAll();
         Mc264DebugScreen.clearAllHiddenLines();
+        Mc264HiddenBlocks.reset(adapter.clientInstance());
         Mc264MimicModels.reset();
         RenderpearlWorldBridge wb = adapter.worldBridge();
         if (wb != null) {

@@ -825,6 +825,121 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
     assert rewrite_mvbl_cfg_keys_for_mod(vl_long.view_of(), "glowing_torchflower", gt_owned) is .Err { .. }
 }
 
+priv fn vdt_all_errors(move b: ContentPackBuilder) -> str {
+    match validate_data_only_mcnt(ContentPackBuilder.finish(move b).view_of(), ["m"], true, true) {
+        .Ok { .. } => "",
+        .Err { error } => move error,
+    }
+}
+
+test "validate_data_only_mcnt_lists_every_bad_record_and_shape_by_name" {
+    let near: [QuarterBox; 1] = [QuarterBox.new(-32i16, -32i16, -32i16, 96i16, 96i16, 96i16)]
+    let far: [QuarterBox; 2] = [QuarterBox.full_cube(), QuarterBox.new(0i16, 0i16, 0i16, 64i16, 97i16, 64i16)]
+    let far_col: [QuarterBox; 2] = [QuarterBox.full_cube(), QuarterBox.new(0i16, 0i16, 0i16, 64i16, 129i16, 64i16)]
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    let blk: BlockDef = vdt_block()
+    blk.state_bits = 0u16
+    for nm in ["fits", "tall", "wide"] {
+        b.add_block("m", nm, blk)
+        b.add_item("m", nm, vdt_item(ITEM_BLOCK_ITEM))
+    }
+    assert b.set_block_shape_msh2("m", "fits", MSH2_STATE_DEFAULT, near)
+    assert b.set_block_shape_msh2_channel("m", "tall", 3u16, MSH2_CH_COLLISION, far_col)
+    assert b.set_block_shape_msh2_channel("m", "wide", MSH2_STATE_DEFAULT, MSH2_CH_OUTLINE, far)
+    assert b.set_block_shape_msh2_channel("m", "wide", MSH2_STATE_DEFAULT, MSH2_CH_RAYCAST, far)
+    for nm in ["orphan_a", "orphan_b"] { b.add_item("m", nm, vdt_item(ITEM_BLOCK_ITEM)) }
+    let thin: EntityDef = vdt_entity()
+    thin.width = -1.0f32
+    b.add_entity("m", "thin", thin)
+    let kd: KeybindDef = KeybindDef { id_hash: 0u64, name_off: 0u32, name_len: 0u32, category_off: 0u32, category_len: 0u32, default_key: 0u16, mod_mask: 0u16, context: 0u8, key_type: 0u8 }
+    for nm in ["a/b/c", "a.b/c", "a.b.c"] { b.add_keybind("m", nm, "misc", kd) }
+
+    let all: str = vdt_all_errors(move b)
+    assert all.starts_with("7 errors:\n  table '")
+    assert all.split("\n").len() == 8u64
+    assert all.contains("to an owned block ('m:orphan_a')")
+    assert all.contains("to an owned block ('m:orphan_b')")
+    assert all.contains("entity width/height/eye_height must be finite in 0..=64 ('m:thin')")
+    assert all.split("translation-key collision on 'key.m.a.b.c'").len() == 3u64
+    assert all.contains("MSH2 collision shape of block 'm:tall', state_key 3, box 1: (0, 0, 0)..(64, 129, 64) is outside [-64, 128] quarter pixels (one block past each face)")
+    // One line for a block, however many of its shapes are too large.
+    assert all.contains("MSH2 outline shape of block 'm:wide', state_key 65535, box 1") && !all.contains("raycast")
+    assert !all.contains("m:fits")
+
+    // A single error stays one line, and an ID that is already in it is not said twice.
+    let one: ContentPackBuilder = ContentPackBuilder.new()
+    one.add_item("m", "orphan", vdt_item(ITEM_BLOCK_ITEM))
+    let only: str = vdt_all_errors(move one)
+    assert only.starts_with("table 'item'[0]: ITEM_BLOCK_ITEM must match") && only.ends_with("('m:orphan')") && !only.contains("\n")
+    let alien: ContentPackBuilder = ContentPackBuilder.new()
+    alien.add_item("other", "thing", vdt_item(ITEM_PLAIN))
+    assert vdt_all_errors(move alien).split("other:thing").len() == 2u64
+
+    // No list is longer than 20, whichever kind fills it.
+    let many: ContentPackBuilder = ContentPackBuilder.new()
+    let n: u64 = 0u64
+    while n < 25u64 {
+        many.add_item("m", "orphan_${n}", vdt_item(ITEM_BLOCK_ITEM))
+        many.add_block("m", "wide_${n}", blk)
+        assert many.set_block_shape_msh2("m", "wide_${n}", MSH2_STATE_DEFAULT, far)
+        n += 1u64
+    }
+    let capped: str = vdt_all_errors(move many)
+    assert capped.starts_with("the first 20 errors:\n") && capped.split("\n").len() == 21u64
+}
+
+test "validate_data_only_mcnt_msh2_collision_range_one_block" {
+    assert MSH2_MIN_COORD == -32i16 && MSH2_MAX_COORD == 96i16
+    assert MSH2_COLLISION_MIN_COORD == -64i16 && MSH2_COLLISION_MAX_COORD == 128i16
+
+    let col_edge: QuarterBox = QuarterBox.new(-64i16, -64i16, -64i16, 128i16, 128i16, 128i16)
+    assert !QuarterBox.is_in_range(col_edge)
+    assert QuarterBox.is_in_collision_range(col_edge)
+    assert QuarterBox.is_in_range_for_channel(col_edge, MSH2_CH_COLLISION)
+    assert !QuarterBox.is_in_range_for_channel(col_edge, MSH2_CH_OUTLINE)
+    assert !QuarterBox.is_in_range_for_channel(col_edge, MSH2_CH_RAYCAST)
+
+    let blk: BlockDef = vdt_block()
+    blk.state_bits = 0u16
+
+    // Collision accepts [-64, 128]; outline and raycast accept [-32, 96].
+    let ok_b: ContentPackBuilder = ContentPackBuilder.new()
+    ok_b.add_block("m", "machine", blk)
+    let out_edge: [QuarterBox; 1] = [QuarterBox.new(-32i16, -32i16, -32i16, 96i16, 96i16, 96i16)]
+    let col_ok: [QuarterBox; 2] = [col_edge, QuarterBox.new(0i16, 0i16, 0i16, 64i16, 97i16, 64i16)]
+    assert ok_b.set_block_shape_msh2_channel("m", "machine", MSH2_STATE_DEFAULT, MSH2_CH_OUTLINE, out_edge)
+    assert ok_b.set_block_shape_msh2_channel("m", "machine", MSH2_STATE_DEFAULT, MSH2_CH_RAYCAST, out_edge)
+    assert ok_b.set_block_shape_msh2_channel("m", "machine", MSH2_STATE_DEFAULT, MSH2_CH_COLLISION, col_ok)
+    assert vdt_all_errors(move ok_b) == ""
+
+    // Collision rejects -65 and 129.
+    let lo_b: ContentPackBuilder = ContentPackBuilder.new()
+    lo_b.add_block("m", "low", blk)
+    assert lo_b.set_block_shape_msh2_channel("m", "low", MSH2_STATE_DEFAULT, MSH2_CH_COLLISION, [QuarterBox.new(-65i16, 0i16, 0i16, 64i16, 64i16, 64i16)])
+    let lo_err: str = vdt_all_errors(move lo_b)
+    assert lo_err.contains("MSH2 collision shape of block 'm:low'") && lo_err.contains("outside [-64, 128] quarter pixels")
+
+    let hi_b: ContentPackBuilder = ContentPackBuilder.new()
+    hi_b.add_block("m", "high", blk)
+    assert hi_b.set_block_shape_msh2_channel("m", "high", MSH2_STATE_DEFAULT, MSH2_CH_COLLISION, [QuarterBox.new(0i16, 0i16, 0i16, 64i16, 129i16, 64i16)])
+    let hi_err: str = vdt_all_errors(move hi_b)
+    assert hi_err.contains("MSH2 collision shape of block 'm:high'") && hi_err.contains("outside [-64, 128] quarter pixels")
+
+    // Outline and raycast still reject -33 and 97.
+    for ch in [MSH2_CH_OUTLINE, MSH2_CH_RAYCAST] {
+        let ob_hi: ContentPackBuilder = ContentPackBuilder.new()
+        ob_hi.add_block("m", "p", blk)
+        assert ob_hi.set_block_shape_msh2_channel("m", "p", MSH2_STATE_DEFAULT, ch, [QuarterBox.new(0i16, 0i16, 0i16, 64i16, 97i16, 64i16)])
+        let eh: str = vdt_all_errors(move ob_hi)
+        assert eh.contains("outside [-32, 96] quarter pixels (half a block past each face)")
+
+        let ob_lo: ContentPackBuilder = ContentPackBuilder.new()
+        ob_lo.add_block("m", "p", blk)
+        assert ob_lo.set_block_shape_msh2_channel("m", "p", MSH2_STATE_DEFAULT, ch, [QuarterBox.new(0i16, -33i16, 0i16, 64i16, 64i16, 64i16)])
+        let el: str = vdt_all_errors(move ob_lo)
+        assert el.contains("outside [-32, 96] quarter pixels (half a block past each face)")
+    }
+}
 test "validate_data_only_mcnt_accepts_entity_float_and_rejects_the_next_bit" {
     let known: ContentPackBuilder = ContentPackBuilder.new()
     let duck: EntityDef = vdt_entity()

@@ -121,6 +121,20 @@ public final class CombatEntityCodec {
         return Math.clamp(clamped, Integer.MIN_VALUE, Integer.MAX_VALUE);
     }
 
+    /** Server-only: install, replace, or remove a per-slot {@code MeleeAttackGoal} on a goal-driven {@code PathfinderMob} (24 B -> 1 B bool). */
+    public static final int SYNC_OP_ENTITY_SET_MELEE = 540;
+
+    /** Exact host-sync request byte length for {@link #SYNC_OP_ENTITY_SET_MELEE} ({@code slot:u32, entity:u64, damage:f32, speed:f32, priority:u8, pad:u8[3]}). */
+    public static final int ENTITY_SET_MELEE_SYNC_REQ_BYTES = 24;
+    /** Maximum fallback melee damage accepted by {@code WorldWrite.entity_set_melee}. */
+    public static final float ENTITY_MELEE_MAX_DAMAGE = 10_000.0f;
+    /** Maximum movement speed modifier accepted by {@code WorldWrite.entity_set_melee}. */
+    public static final float ENTITY_MELEE_MAX_SPEED = 16.0f;
+    /** Maximum active {@code WorldWrite.entity_set_melee} goals owned by one mod slot. */
+    public static final int ENTITY_MELEE_MAX_PER_SLOT = 1_024;
+    /** Maximum active {@code WorldWrite.entity_set_melee} goals across all mod slots combined. */
+    public static final int ENTITY_MELEE_MAX_TOTAL = 4_096;
+
     /** Exact request byte length for {@link #SYNC_OP_ENTITY_OWNER} ({@code entity: u64} LE). */
     public static final int ENTITY_OWNER_REQ_BYTES = 8;
     /** Exact present response byte length for {@link #SYNC_OP_ENTITY_OWNER} ({@code present: u8, owner: u64} LE). */
@@ -178,6 +192,19 @@ public final class CombatEntityCodec {
     public static final int XP_KEEP_SCORE = 1 << 0;
     /** Bitmask of all valid {@link #SYNC_OP_PLAYER_ADD_XP_EX} flags. */
     public static final int XP_FLAGS_MASK = XP_KEEP_SCORE;
+
+    /** Server-only, mutating: open a 5-row {@code GENERIC_9x5} menu over another player's live inventory (12 B -> 1 B bool). */
+    public static final int SYNC_OP_OPEN_PLAYER_INVENTORY = 541;
+    /** Exact request byte length for {@link #SYNC_OP_OPEN_PLAYER_INVENTORY} ({@code viewer_id:u32, target_id:u32, flags:u32}). */
+    public static final int OPEN_PLAYER_INV_REQ_BYTES = 12;
+    /** Exact response byte length for {@link #SYNC_OP_OPEN_PLAYER_INVENTORY} ({@code ok:u8}). */
+    public static final int OPEN_PLAYER_INV_RESP_BYTES = 1;
+    /** {@link #SYNC_OP_OPEN_PLAYER_INVENTORY} flag: allow editing the target's inventory. */
+    public static final int PLAYER_INV_FLAG_NONE = 0;
+    /** {@link #SYNC_OP_OPEN_PLAYER_INVENTORY} flag bit 0: read-only view of the target's 45 top slots. */
+    public static final int PLAYER_INV_READ_ONLY = 1 << 0;
+    /** Bitmask of all valid {@link #SYNC_OP_OPEN_PLAYER_INVENTORY} flags. */
+    public static final int PLAYER_INV_FLAGS_MASK = PLAYER_INV_READ_ONLY;
 
     // --- WorldWrite.firework_burst & MBS1_FIREWORK_BURST bounds ---
     /** Maximum broadcast radius in blocks for {@link #SYNC_OP_FIREWORK_BURST} (larger finite values clamp). */

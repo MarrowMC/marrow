@@ -257,6 +257,8 @@ public final class Mc264ServerPolicy {
                 hcSetItemMergeRule(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RECIPE_FILTER ->
                 Mc264RecipeFilter.hcRecipeFilter(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING ->
+                Mc264ChunkTickets.hcChunkTicketTicking(ad, in, inLen, out, outCap);
             default -> HostCallCodec.HC_ERR_BAD_ARG;
         };
     }

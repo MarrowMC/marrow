@@ -841,7 +841,7 @@ public final class Mc264WorldOps {
         if (in[5] != 0 || in[6] != 0 || in[7] != 0
             || baseMetaId == ComponentInternBridge.META_ID_INVALID
             || (kind != PlayerOpsCodec.SNBT_ITEM_CUSTOM_DATA && kind != PlayerOpsCodec.SNBT_ITEM_COMPONENTS)
-            || snbtLen < 0 || snbtLen > PlayerOpsCodec.SNBT_MAX_BYTES
+            || snbtLen < 0 || snbtLen > PlayerOpsCodec.componentInternSnbtMaxBytes(kind)
             || 12 + snbtLen != inLen) {
             PlayerOpsCodec.putLe32(out, 0, ComponentInternBridge.META_ID_INVALID);
             return 4;
@@ -859,10 +859,28 @@ public final class Mc264WorldOps {
     static DataComponentPatch parseComponentPatchSnbt(
         net.minecraft.core.HolderLookup.Provider registries, int kind, byte[] buf, int off, int len
     ) {
+        return parseComponentPatchSnbt(registries, kind, buf, off, len, true);
+    }
+
+    /**
+     * Parses and validates a bounded SNBT compound, enabling 64 KiB / 8,192-node entity SNBT bounds
+     * for {@link PlayerOpsCodec#SNBT_ITEM_COMPONENTS} only when {@code allowEntityBounds} is
+     * {@code true} (server {@code WorldWrite.component_intern_snbt}).
+     */
+    static DataComponentPatch parseComponentPatchSnbt(
+        net.minecraft.core.HolderLookup.Provider registries,
+        int kind,
+        byte[] buf,
+        int off,
+        int len,
+        boolean allowEntityBounds
+    ) {
         if (registries == null) {
             return null;
         }
-        CompoundTag parsed = parseBoundedSnbt(buf, off, len);
+        CompoundTag parsed = (allowEntityBounds && kind == PlayerOpsCodec.SNBT_ITEM_COMPONENTS)
+            ? parseBoundedEntitySnbt(buf, off, len)
+            : parseBoundedSnbt(buf, off, len);
         if (parsed == null) {
             return null;
         }
@@ -2202,7 +2220,8 @@ public final class Mc264WorldOps {
         }
         PlayerOpsCodec.putLe64(out, 0, 0L);
         if (!PlayerOpsCodec.isValidSyncSpawnEntityNbtRequest(in, inLen)
-            || srv == null || adapter == null || !srv.isSameThread()) {
+            || srv == null || adapter == null || !srv.isSameThread()
+            || adapter.isRemoteServerSession() || adapter.isServerStoppingOrStopped()) {
             return PlayerOpsCodec.SYNC_SPAWN_ENTITY_NBT_RESP_BYTES;
         }
         int dim = PlayerOpsCodec.le32(in, 0);
@@ -2215,7 +2234,7 @@ public final class Mc264WorldOps {
             in, PlayerOpsCodec.SYNC_SPAWN_ENTITY_NBT_HDR_BYTES, snbtLen,
             CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES
         );
-        if (ent == null) {
+        if (ent == null || ent.isRemoved()) {
             return PlayerOpsCodec.SYNC_SPAWN_ENTITY_NBT_RESP_BYTES;
         }
         HostCoreRuntime rt = adapter.runtime();
@@ -2319,11 +2338,26 @@ public final class Mc264WorldOps {
         if (ent == null) {
             return null;
         }
+        if (lvl.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL
+            && ent instanceof Mob && !ent.getType().isAllowedInPeaceful()) {
+            return null;
+        }
         if (wasEmpty && ent instanceof Mob mob) {
             mob.finalizeSpawn(lvl, lvl.getCurrentDifficultyAt(bp), EntitySpawnReason.TRIGGERED, null);
         }
-        if (!lvl.tryAddFreshEntityWithPassengers(ent)) {
+        // Call addFreshEntity directly so a veto on the root entity returns false (vanilla
+        // tryAddFreshEntityWithPassengers ignores addFreshEntity's boolean return) and does not
+        // strand passengers in the world.
+        if (!lvl.addFreshEntity(ent) || ent.isRemoved() || lvl.getEntity(ent.getId()) != ent) {
             return null;
+        }
+        if (ent.isVehicle()) {
+            java.util.List<Entity> passengers = ent.getSelfAndPassengers().skip(1L).toList();
+            for (Entity passenger : passengers) {
+                if (!lvl.addFreshEntity(passenger) || passenger.isRemoved()) {
+                    passenger.stopRiding();
+                }
+            }
         }
         return ent;
     }

@@ -23,21 +23,35 @@ pub const SYNC_OP_BLOCK_SCENE_DRAW: u32 = 416u32
 pub const SYNC_OP_BLOCK_SCENE_FREE: u32 = 417u32
 /// Client-only host sync opcode: queue one `Ui.block_scene` PiP preview for this frame.
 pub const SYNC_OP_UI_BLOCK_SCENE: u32 = 418u32
+/// Client-only host sync opcode: chunked `Gpu.block_scene_draw_posed` (up to 4,096 poses/frame).
+pub const SYNC_OP_BLOCK_SCENE_DRAW_POSED: u32 = 435u32
+/// Client-only host sync opcode: set a retained scene's world-space baking home (`Gpu.block_scene_home`).
+pub const SYNC_OP_BLOCK_SCENE_HOME: u32 = 436u32
 
 /// Max `WorldBlockInstance` entries per `SYNC_OP_WORLD_BLOCK_DRAW` upcall (`2048 * 60 = 122,880 B`).
 priv const BS_WORLD_BLOCK_CHUNK: u64 = 2048u64
+/// Max `BlockScenePose` entries per `SYNC_OP_BLOCK_SCENE_DRAW_POSED` upcall (`1024 * 80 = 81,920 B`, well under 1 MiB `SYNC_MAX_BYTES`).
+priv const BS_POSED_CHUNK: u64 = 1024u64
 /// Max `SceneBlock` entries per `SYNC_OP_BLOCK_SCENE_UPSERT` upcall (`16,384 * 16 = 262,144 B`).
 priv const BS_UPSERT_CHUNK_BLOCKS: u64 = 16_384u64
 /// Header size of `SYNC_OP_BLOCK_SCENE_UPSERT`: `slot, scene_id, flags, total_count, offset, chunk_count` (24 B).
 priv const BS_UPSERT_SYNC_HDR: u64 = 24u64
 
-/// Returns `true` when `op` is a Pillar L PR 3 `Gpu` block-scene opcode.
+@budget(max_heap_allocs: 0)
+priv fn bs_u32_to_i32(v: u32) -> i32 {
+    let i: i64 = v.to_i64()
+    if i >= 2_147_483_648i64 { (i - 4_294_967_296i64).to_i32() } else { i.to_i32() }
+}
+
+/// Returns `true` when `op` is a `Gpu` block-scene opcode.
 @budget(max_heap_allocs: 0)
 pub fn rt_is_gpu_block_scene_op(op: u32) -> bool {
     op == marrow.OP_GPU_WORLD_BLOCK_DRAW
         || op == marrow.OP_GPU_BLOCK_SCENE_UPSERT
         || op == marrow.OP_GPU_BLOCK_SCENE_DRAW
         || op == marrow.OP_GPU_BLOCK_SCENE_FREE
+        || op == marrow.OP_GPU_BLOCK_SCENE_DRAW_POSED
+        || op == marrow.OP_GPU_BLOCK_SCENE_HOME
 }
 
 @budget(max_heap_allocs: 0)
@@ -249,6 +263,84 @@ pub fn rt_dispatch_gpu_block_scene_raw(
         while i < 52u64 { req[4u64 + i] = raw[i]; i += 1u64 }
         let resp: [u8; 1] = [0u8; 1]
         let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_BLOCK_SCENE_DRAW, req, mut resp)
+        return bs_reply_bool(out_ptr, out_cap, rc >= 1i32 && resp[0u64] != 0u8)
+    }
+
+    if op == marrow.OP_GPU_BLOCK_SCENE_DRAW_POSED {
+        if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let il: u64 = in_len.to_u64()
+        if (il % marrow.BLOCK_SCENE_POSE_BYTES) != 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let count: u64 = il / marrow.BLOCK_SCENE_POSE_BYTES
+        if count == 0u64 { return bs_reply_u32(out_ptr, out_cap, 0u32) }
+        if count > marrow.BLOCK_SCENE_MAX_POSED_PER_FRAME {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) {
+                return bs_reply_u32(out_ptr, out_cap, 0u32)
+            }
+            let raw: Vec<u8> = Vec.filled<u8>(il, 0u8)
+            let rm: [u8] = raw.view_of_mut()
+            sys.SysC.msys_mem_copy(in_ptr, mut rm)
+            let rv: [u8] = raw.view_of()
+            let ready: u32 = 0u32
+            let i: u64 = 0u64
+            while i < count {
+                if marrow.decode_block_scene_pose(rv, i * marrow.BLOCK_SCENE_POSE_BYTES) is .Some(pose) {
+                    let one: [marrow.BlockScenePose; 1] = [pose]
+                    ready += marrow.sim_block_scene_draw_posed_locked(mut b_sl[0u64].sim.block_scene, mod_slot, one)
+                }
+                i += 1u64
+            }
+            return bs_reply_u32(out_ptr, out_cap, ready)
+        }
+        let total_ready: u32 = 0u32
+        let sent: u64 = 0u64
+        let max_c: u64 = if count < BS_POSED_CHUNK { count } else { BS_POSED_CHUNK }
+        let sbuf: Vec<u8> = Vec.filled<u8>(8u64 + max_c * marrow.BLOCK_SCENE_POSE_BYTES, 0u8)
+        let resp: [u8; 4] = [0u8; 4]
+        while sent < count {
+            let rem: u64 = count - sent
+            let cn: u64 = if rem < BS_POSED_CHUNK { rem } else { BS_POSED_CHUNK }
+            let cbytes: u64 = cn * marrow.BLOCK_SCENE_POSE_BYTES
+            let sm: [u8] = sbuf.view_of_mut()
+            wire.put_u32_le(mut sm, 0u64, mod_slot)
+            wire.put_u32_le(mut sm, 4u64, cn.to_u32())
+            sys.SysC.msys_mem_copy(in_ptr + sent * marrow.BLOCK_SCENE_POSE_BYTES, mut sm[8u64..(8u64 + cbytes)])
+            let sv: [u8] = sbuf.view_of()
+            let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_BLOCK_SCENE_DRAW_POSED, sv[0u64..(8u64 + cbytes)], mut resp)
+            if rc < 4i32 { break }
+            total_ready += wire.get_u32_le(resp, 0u64)
+            sent += cn
+        }
+        return bs_reply_u32(out_ptr, out_cap, total_ready)
+    }
+
+    if op == marrow.OP_GPU_BLOCK_SCENE_HOME {
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len.to_u64() != marrow.BLOCK_SCENE_HOME_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let raw: [u8; 16] = [0u8; 16]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let scene_id: u32 = wire.get_u32_le(raw, 0u64)
+        if scene_id == 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let x: i32 = bs_u32_to_i32(wire.get_u32_le(raw, 4u64))
+        let y: i32 = bs_u32_to_i32(wire.get_u32_le(raw, 8u64))
+        let z: i32 = bs_u32_to_i32(wire.get_u32_le(raw, 12u64))
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) {
+                return bs_reply_bool(out_ptr, out_cap, false)
+            }
+            let ok: bool = marrow.sim_block_scene_home_locked(mut b_sl[0u64].sim.block_scene, mod_slot, scene_id, x, y, z)
+            return bs_reply_bool(out_ptr, out_cap, ok)
+        }
+        let req: [u8; 20] = [0u8; 20]
+        wire.put_u32_le(mut req, 0u64, mod_slot)
+        let i: u64 = 0u64
+        while i < 16u64 { req[4u64 + i] = raw[i]; i += 1u64 }
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_BLOCK_SCENE_HOME, req, mut resp)
         return bs_reply_bool(out_ptr, out_cap, rc >= 1i32 && resp[0u64] != 0u8)
     }
 

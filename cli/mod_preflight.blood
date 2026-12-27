@@ -48,12 +48,11 @@ priv fn mpf_skip_balanced(src: str, mut pos: u64, open_c: u8, close_c: u8) -> bo
         if pos >= n {
             return false
         }
+        if fuse_cex_skip_literal(src, mut pos) {
+            continue
+        }
         let c: u8 = src.byte(pos)
-        if c == '"' {
-            fuse_cex_skip_str_or_block(src, mut pos)
-        } else if c == '\'' {
-            fuse_cex_skip_char_lit(src, mut pos)
-        } else if c == open_c {
+        if c == open_c {
             depth += 1u32
             pos += 1u64
         } else if c == close_c {
@@ -63,10 +62,7 @@ priv fn mpf_skip_balanced(src: str, mut pos: u64, open_c: u8, close_c: u8) -> bo
             }
             depth -= 1u32
         } else if fuse_cex_is_ident_start(c) {
-            let tok: str = pkg_read_ident(src, mut pos)
-            if tok == "r" && pos < n && (src.byte(pos) == '"' || src.byte(pos) == '#') {
-                let _ = fuse_cex_skip_raw_str(src, mut pos)
-            }
+            let _ = pkg_read_ident(src, mut pos)
         } else {
             pos += 1u64
         }
@@ -88,6 +84,9 @@ priv fn mpf_skip_until_clause(src: str, mut pos: u64, stop_on_where: bool) -> bo
         if pos >= n {
             return false
         }
+        if fuse_cex_skip_literal(src, mut pos) {
+            continue
+        }
         let c: u8 = src.byte(pos)
         let at_top: bool = paren_d == 0u32 && brack_d == 0u32 && angle_d == 0u32
         if c == '{' && at_top {
@@ -98,10 +97,6 @@ priv fn mpf_skip_until_clause(src: str, mut pos: u64, stop_on_where: bool) -> bo
         }
         if c == '-' && pos + 1u64 < n && src.byte(pos + 1u64) == '>' {
             pos += 2u64
-        } else if c == '"' {
-            fuse_cex_skip_str_or_block(src, mut pos)
-        } else if c == '\'' {
-            fuse_cex_skip_char_lit(src, mut pos)
         } else if c == '(' {
             paren_d += 1u32
             pos += 1u64
@@ -123,9 +118,7 @@ priv fn mpf_skip_until_clause(src: str, mut pos: u64, stop_on_where: bool) -> bo
         } else if fuse_cex_is_ident_start(c) {
             let saved: u64 = pos
             let tok: str = pkg_read_ident(src, mut pos)
-            if tok == "r" && pos < n && (src.byte(pos) == '"' || src.byte(pos) == '#') {
-                let _ = fuse_cex_skip_raw_str(src, mut pos)
-            } else if at_top && mpf_is_clause_kw(tok) && (stop_on_where || tok != "where") {
+            if at_top && mpf_is_clause_kw(tok) && (stop_on_where || tok != "where") {
                 pos = saved
                 return true
             }
@@ -228,6 +221,10 @@ priv fn mpf_count_params(src: str, open_pos: u64) -> u32 {
         if pos >= n {
             return count
         }
+        if fuse_cex_skip_literal(src, mut pos) {
+            saw_tok = true
+            continue
+        }
         let c: u8 = src.byte(pos)
         if c == ')' && depth == 0u32 {
             if saw_tok { count += 1u32 }
@@ -239,12 +236,6 @@ priv fn mpf_count_params(src: str, open_pos: u64) -> u32 {
                 saw_tok = false
             }
             pos += 1u64
-        } else if c == '"' {
-            saw_tok = true
-            fuse_cex_skip_str_or_block(src, mut pos)
-        } else if c == '\'' {
-            saw_tok = true
-            fuse_cex_skip_char_lit(src, mut pos)
         } else if c == '(' || c == '[' || c == '<' || c == '{' {
             saw_tok = true
             depth += 1u32
@@ -357,12 +348,11 @@ priv fn mpf_scan_source(
         if pos >= n {
             break
         }
+        if fuse_cex_skip_literal(clean, mut pos) {
+            continue
+        }
         let c: u8 = clean.byte(pos)
-        if c == '"' {
-            fuse_cex_skip_str_or_block(clean, mut pos)
-        } else if c == '\'' {
-            fuse_cex_skip_char_lit(clean, mut pos)
-        } else if c == '{' {
+        if c == '{' {
             depth += 1u32
             pos += 1u64
         } else if c == '}' {
@@ -373,9 +363,7 @@ priv fn mpf_scan_source(
         } else if fuse_cex_is_ident_start(c) {
             let tok_start: u64 = pos
             let tok: str = pkg_read_ident(clean, mut pos)
-            if tok == "r" && pos < n && (clean.byte(pos) == '"' || clean.byte(pos) == '#') {
-                let _ = fuse_cex_skip_raw_str(clean, mut pos)
-            } else if depth == 0u32 && tok == "namespace" {
+            if depth == 0u32 && tok == "namespace" {
                 let parsed_ns: str = fuse_cex_read_dotted_ns(clean, pos)
                 if parsed_ns.len() > 0u64 {
                     file_ns = move parsed_ns
@@ -469,12 +457,11 @@ priv fn mpf_scan_source_for_fn(
         if pos >= n {
             break
         }
+        if fuse_cex_skip_literal(clean, mut pos) {
+            continue
+        }
         let c: u8 = clean.byte(pos)
-        if c == '"' {
-            fuse_cex_skip_str_or_block(clean, mut pos)
-        } else if c == '\'' {
-            fuse_cex_skip_char_lit(clean, mut pos)
-        } else if c == '{' {
+        if c == '{' {
             depth += 1u32
             pos += 1u64
         } else if c == '}' {
@@ -485,9 +472,7 @@ priv fn mpf_scan_source_for_fn(
         } else if fuse_cex_is_ident_start(c) {
             let tok_start: u64 = pos
             let tok: str = pkg_read_ident(clean, mut pos)
-            if tok == "r" && pos < n && (clean.byte(pos) == '"' || clean.byte(pos) == '#') {
-                let _ = fuse_cex_skip_raw_str(clean, mut pos)
-            } else if depth == 0u32 && tok == "namespace" {
+            if depth == 0u32 && tok == "namespace" {
                 let parsed_ns: str = fuse_cex_read_dotted_ns(clean, pos)
                 if parsed_ns.len() > 0u64 {
                     file_ns = move parsed_ns
@@ -1097,6 +1082,283 @@ priv fn verify_loaded_mods_packable_ids(
     .Ok(())
 }
 
+priv struct MpfStateClaimUse {
+    pub domain: u32
+    pub ty: str
+    pub rel_path: str
+    pub line: u64
+}
+
+priv fn mpf_state_claim_domain(tok: str) -> Option<u32> {
+    if tok == "state_claim" || tok == "state_try_claim" {
+        .Some(0u32)
+    } else if tok == "state_claim_client" || tok == "state_try_claim_client" {
+        .Some(1u32)
+    } else if tok == "state_claim_server" || tok == "state_try_claim_server" {
+        .Some(2u32)
+    } else {
+        .None
+    }
+}
+
+priv fn mpf_read_normalized_type_arg(src: str, mut pos: u64) -> Option<str> {
+    let n: u64 = src.len()
+    if pos >= n || src.byte(pos) != '<' {
+        return .None
+    }
+    pos += 1u64
+    let depth: u32 = 1u32
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let prev_ident: bool = false
+    let saw_ws: bool = false
+    while pos < n {
+        let before: u64 = pos
+        pkg_skip_trivia(src, mut pos)
+        if pos > before {
+            saw_ws = true
+        }
+        if pos >= n {
+            return .None
+        }
+        let c: u8 = src.byte(pos)
+        if c == '"' || c == '\'' || c == '{' || c == '}' || c == ';' {
+            return .None
+        }
+        if c == '-' && pos + 1u64 < n && src.byte(pos + 1u64) == '>' {
+            out.push_byte('-')
+            out.push_byte('>')
+            pos += 2u64
+            prev_ident = false
+            saw_ws = false
+            continue
+        }
+        if c == '<' {
+            depth += 1u32
+            out.push_byte('<')
+            pos += 1u64
+            prev_ident = false
+            saw_ws = false
+        } else if c == '>' {
+            pos += 1u64
+            if depth <= 1u32 {
+                if out.len() == 0u64 {
+                    return .None
+                }
+                return .Some(bytes_to_str_lossy(out))
+            }
+            depth -= 1u32
+            out.push_byte('>')
+            prev_ident = false
+            saw_ws = false
+        } else {
+            let is_id: bool = stage_is_ident_char(c)
+            if is_id && prev_ident && saw_ws {
+                out.push_byte(' ')
+            }
+            out.push_byte(c)
+            pos += 1u64
+            prev_ident = is_id
+            saw_ws = false
+        }
+    }
+    .None
+}
+
+priv fn mpf_scan_source_state_claims(src: str, rel_path: str, mut out: Vec<MpfStateClaimUse>) {
+    let clean: str = strip_utf8_bom(src)
+    let n: u64 = clean.len()
+    let depth: u32 = 0u32
+    let pos: u64 = 0u64
+    let line: u64 = 1u64
+    let line_pos: u64 = 0u64
+    let prev_was_fn: bool = false
+    let prev_was_dot: bool = false
+    let prev_ident: str = ""
+    let dot_qual: str = ""
+    while pos < n {
+        pkg_skip_trivia(clean, mut pos)
+        if pos >= n {
+            break
+        }
+        let c: u8 = clean.byte(pos)
+        if c == '"' {
+            fuse_cex_skip_str_or_block(clean, mut pos)
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            dot_qual = ""
+        } else if c == '\'' {
+            fuse_cex_skip_char_lit(clean, mut pos)
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            dot_qual = ""
+        } else if c == '.' {
+            pos += 1u64
+            dot_qual = prev_ident.clone()
+            prev_was_dot = true
+            prev_was_fn = false
+            prev_ident = ""
+        } else if c == '{' {
+            depth += 1u32
+            pos += 1u64
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            dot_qual = ""
+        } else if c == '}' {
+            if depth > 0u32 {
+                depth -= 1u32
+            }
+            pos += 1u64
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            dot_qual = ""
+        } else if fuse_cex_is_ident_start(c) {
+            let tok_start: u64 = pos
+            let tok: str = pkg_read_ident(clean, mut pos)
+            if tok == "r" && pos < n && (clean.byte(pos) == '"' || clean.byte(pos) == '#') {
+                let _ = fuse_cex_skip_raw_str(clean, mut pos)
+                prev_was_fn = false
+                prev_was_dot = false
+                prev_ident = ""
+                dot_qual = ""
+                continue
+            }
+            // Skip inline top-level `test "..." { ... }` blocks inside non-test files.
+            if depth == 0u32 && tok == "test" && !prev_was_dot {
+                let peek: u64 = pos
+                pkg_skip_trivia(clean, mut peek)
+                if peek < n && clean.byte(peek) == '"' {
+                    fuse_cex_skip_str_or_block(clean, mut peek)
+                    pkg_skip_trivia(clean, mut peek)
+                    if peek < n && clean.byte(peek) == '{' {
+                        let _ = mpf_skip_balanced(clean, mut peek, '{', '}')
+                        pos = peek
+                        prev_was_fn = false
+                        prev_was_dot = false
+                        prev_ident = ""
+                        dot_qual = ""
+                        continue
+                    }
+                }
+            }
+            if !prev_was_fn && (!prev_was_dot || dot_qual == "marrow") {
+                if mpf_state_claim_domain(tok) is .Some(dom) {
+                    let tpos: u64 = pos
+                    pkg_skip_trivia(clean, mut tpos)
+                    if tpos < n && clean.byte(tpos) == '<' {
+                        if mpf_read_normalized_type_arg(clean, mut tpos) is .Some(ty) {
+                            let cpos: u64 = tpos
+                            pkg_skip_trivia(clean, mut cpos)
+                            if cpos < n && clean.byte(cpos) == '(' {
+                                mpf_advance_line(clean, line_pos, tok_start, mut line)
+                                line_pos = tok_start
+                                out.push(MpfStateClaimUse {
+                                    domain: dom,
+                                    ty: move ty,
+                                    rel_path: rel_path.clone(),
+                                    line: line,
+                                })
+                                pos = tpos
+                                prev_was_fn = false
+                                prev_was_dot = false
+                                prev_ident = ""
+                                dot_qual = ""
+                                continue
+                            }
+                        }
+                    }
+                }
+            }
+            prev_was_fn = tok == "fn" && !prev_was_dot
+            prev_ident = if prev_was_dot { "" } else { move tok }
+            prev_was_dot = false
+            dot_qual = ""
+        } else if c >= '0' && c <= '9' {
+            while pos < n && stage_is_ident_char(clean.byte(pos)) {
+                pos += 1u64
+            }
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            dot_qual = ""
+        } else {
+            pos += 1u64
+            prev_was_fn = false
+            prev_was_dot = false
+            prev_ident = ""
+            dot_qual = ""
+        }
+    }
+}
+
+/// Scans a mod's loaded, non-test `.blood` source files (skipping comments, string/char literals,
+/// and top-level `test "..." { ... }` blocks) and rejects calling `state_claim<T>` /
+/// `state_try_claim<T>` (or the `_client` / `_server` variants) with two or more distinct
+/// normalized type arguments in the same state-handle slot.
+pub fn verify_mod_state_claim_types(mod_dir: str) -> Result<(), str> needs { std.sys.Fs } {
+    if !fs_is_dir(mod_dir) {
+        return .Ok(())
+    }
+    let unloaded: Vec<str> = Vec.new<str>()
+    if fs_read_text(pjoin(mod_dir, "package.blood")) is .Some(psrc) {
+        unloaded = fuse_cex_parse_unloaded(psrc)
+    }
+    let files: Vec<str> = Vec.new<str>()
+    collect_files_rec(mod_dir, "", mut files)
+    let rels: Vec<str> = Vec.with_capacity<str>(files.len())
+    let fi: u64 = 0u64
+    while fi < files.len() {
+        rels.push(doc_normalize_path(files[fi]))
+        fi += 1u64
+    }
+    rels.sort()
+
+    let uses: Vec<MpfStateClaimUse> = Vec.new<MpfStateClaimUse>()
+    let i: u64 = 0u64
+    while i < rels.len() {
+        let rel: str = rels[i].clone()
+        let base: str = pbase(rel)
+        let is_test: bool = rel.starts_with("tests/")
+            || base == "tests.blood"
+            || base == "test.blood"
+            || base.ends_with("_test.blood")
+            || base.ends_with("_tests.blood")
+        if !is_test && !mpf_should_skip_rel(rel, unloaded) {
+            if fs_read_text(pjoin(mod_dir, rel)) is .Some(src) {
+                mpf_scan_source_state_claims(src, rel, mut uses)
+            }
+        }
+        i += 1u64
+    }
+
+    let first_ty: [str; 3] = ["", "", ""]
+    let first_rel: [str; 3] = ["", "", ""]
+    let first_line: [u64; 3] = [0u64; 3]
+    let ui: u64 = 0u64
+    while ui < uses.len() {
+        let d: u64 = uses[ui].domain.to_u64()
+        if d < 3u64 {
+            if first_ty[d].len() == 0u64 {
+                first_ty[d] = uses[ui].ty.clone()
+                first_rel[d] = uses[ui].rel_path.clone()
+                first_line[d] = uses[ui].line
+            } else if first_ty[d] != uses[ui].ty {
+                let disp: str = mpf_display_path(mod_dir, uses[ui].rel_path)
+                if d == 0u64 {
+                    return .Err("${disp}:${uses[ui].line}: mod claims the shared state slot with two different types: '${first_ty[d]}' (${first_rel[d]}:${first_line[d]}) and '${uses[ui].ty}' (${uses[ui].rel_path}:${uses[ui].line}). In singleplayer, claiming with a second type clears the first state. Use marrow.state_claim_client and marrow.state_claim_server for separate client and server state, or combine them into one struct.")
+                }
+                let label: str = if d == 1u64 { "client" } else { "server" }
+                return .Err("${disp}:${uses[ui].line}: mod claims the ${label} state slot with two different types: '${first_ty[d]}' (${first_rel[d]}:${first_line[d]}) and '${uses[ui].ty}' (${uses[ui].rel_path}:${uses[ui].line}). Each slot holds one type; claiming with a second type clears the first state. Combine them into one struct, and use marrow.state_claim_client and marrow.state_claim_server to separate client and server state.")
+            }
+        }
+        ui += 1u64
+    }
+    .Ok(())
+}
+
 /// Parses `mod_dir/marrow.blood` when present, checks SDK compatibility and packable
 /// `id` syntax (`[a-z][a-z0-9-]{1,62}`, excluding `marrow/*` non-mod SDK packages), and
 /// runs `verify_mod_hook_capabilities` for `PkgKind.Mod` packages. Directories without
@@ -1127,7 +1389,10 @@ pub fn check_mod_dir_manifest_hooks(mod_dir: str) -> Result<(), str> needs { std
             if value.kind != manifest.PkgKind.Mod {
                 return .Ok(())
             }
-            verify_mod_hook_capabilities(mod_dir, value)
+            match verify_mod_hook_capabilities(mod_dir, value) {
+                .Ok { .. } => verify_mod_state_claim_types(mod_dir),
+                .Err { error } => .Err(move error),
+            }
         },
         .Err { error } => .Err(move error),
     }
@@ -1609,6 +1874,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_cs_ok, ".Hud", ".ClientSound", "namespace demo\npub fn on_client_sound(_ev: marrow.ClientSoundPlayEvent) needs { marrow.Core, marrow.Ui } {}\n")
         assert check_mod_dir_manifest_hooks(d_cs_ok) is .Ok
 
+        // 9f9. .MonsterPreventsRest (server) requires .WorldWrite, 1-arg -> bool signature, and server-scoped services.
+        let d_mr_nc: str = pjoin(base, "mr-nocap")
+        mpf_write_case(d_mr_nc, ".WorldRead", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool { ev.prevents }\n")
+        assert check_mod_dir_manifest_hooks(d_mr_nc) is .Err
+        let d_mr_ar: str = pjoin(base, "mr-arity")
+        mpf_write_case(d_mr_ar, ".WorldWrite", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest() -> bool { false }\n")
+        assert check_mod_dir_manifest_hooks(d_mr_ar) is .Err
+        let d_mr_ui: str = pjoin(base, "mr-ui")
+        mpf_write_case(d_mr_ui, ".WorldWrite, .Hud", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool needs { marrow.Ui } { ev.prevents }\n")
+        assert check_mod_dir_manifest_hooks(d_mr_ui) is .Err
+        let d_mr_ok: str = pjoin(base, "mr-ok")
+        mpf_write_case(d_mr_ok, ".WorldRead, .WorldWrite", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } { ev.prevents }\n")
+        assert check_mod_dir_manifest_hooks(d_mr_ok) is .Ok
+
         // 9f8. .TradePrices (server) requires .WorldWrite, 1-arg signature, and server-scoped services.
         let d_tp_nc: str = pjoin(base, "tp-nocap")
         mpf_write_case(d_tp_nc, ".WorldRead", ".TradePrices", "namespace demo\npub fn on_trade_prices(_ev: marrow.TradePricesEvent) {}\n")
@@ -2027,6 +2306,12 @@ test "cli_mod_preflight_missing_hook_namespace_and_priv_hints" {
         assert fs_write_text(pjoin(d_rocks, "hooks.blood"), "namespace thisrocks\n\npub fn on_init() needs { marrow.Core } {}\n")
         assert check_mod_dir_manifest_hooks(d_rocks) is .Ok { .. }
 
+        // Braces in a string nested in an interpolation or in a byte string do not hide the hook below.
+        for odd in [r#""${same("{")}""#, r#"b"${""#] {
+            assert fs_write_text(pjoin(d_rocks, "hooks.blood"), "namespace thisrocks\n\nfn odd() { let _ = ${odd} }\n\npub fn on_init() needs { marrow.Core } {}\n")
+            assert check_mod_dir_manifest_hooks(d_rocks) is .Ok { .. }
+        }
+
         // 3. Multiple matching files in wrong namespaces are reported in deterministic sorted order.
         let d_multi: str = pjoin(base, "multi")
         assert fs_mkdir_all(d_multi)
@@ -2123,6 +2408,65 @@ test "cli_mod_preflight_missing_hook_namespace_and_priv_hints" {
                 assert error.contains("defines no 'pub fn on_init()'")
                 assert !error.contains("namespace is")
                 assert !error.contains("priv fn")
+            },
+        }
+    }
+}
+
+test "cli_mod_preflight_state_claim_distinct_types" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        sys.SysC,
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-preflight-state-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        // 1. Shared slot claimed with two distinct types across files (bare + marrow.-qualified) fails.
+        let d_bad: str = pjoin(base, "shared-bad")
+        mpf_write_case(d_bad, "", ".Init", "namespace demo\npub fn on_init() needs { marrow.Core } {\n    let _ = marrow.state_claim<std.Box<Server>>(|| mk_s())\n}\n")
+        assert fs_write_text(pjoin(d_bad, "z_client.blood"), "namespace demo\npriv fn tick_c() needs { marrow.Core } {\n    let _ = state_try_claim<std.Box<Client>>()\n}\n")
+        match check_mod_dir_manifest_hooks(d_bad) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("shared state slot")
+                assert error.contains("'std.Box<Server>' (lib.blood:3)")
+                assert error.contains("'std.Box<Client>' (z_client.blood:3)")
+                assert error.contains("state_claim_client")
+                assert error.contains("state_claim_server")
+            },
+        }
+
+        // 2. Same type with different whitespace/comments, plus separate client/server slots,
+        //    comments, strings, raw strings, other_ns.state_claim, fn decl, inline test, and test/unloaded files all pass.
+        let d_ok: str = pjoin(base, "ok")
+        assert fs_mkdir_all(d_ok)
+        assert fs_write_text(pjoin(d_ok, "package.blood"), "Package {\n    name: \"demo\"\n    caps: []\n    unloaded: [\"marrow.blood\", \"skip.blood\"]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(d_ok, "marrow.blood"), "Mod {\n    id: \"demo\"\n    name: \"Demo\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: [.Init]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(d_ok, "lib.blood"), "namespace demo\n// marrow.state_claim<CommentType>(|| x())\npub fn on_init() needs { marrow.Core } {\n    let _s: str = \"marrow.state_claim<StringType>(|| x())\"\n    let _r: str = r\"state_try_claim<RawType>()\"\n    let _a = marrow.state_claim<std.Box<Shared>>(|| mk())\n    let _b = state_try_claim< std.Box< Shared > >()\n    let _c = marrow.state_claim_client<ClientState>(|| mk_c())\n    let _d = marrow.state_claim_server<ServerState>(|| mk_s())\n    let _e = other.state_claim<OtherNsType>(|| mk_o())\n}\npriv fn state_claim<LocalDecl>() {}\ntest \"inline_other_type\" {\n    let _ = marrow.state_claim<InlineTestType>(|| mk_t())\n}\n")
+        assert fs_write_text(pjoin(d_ok, "skip.blood"), "namespace demo\npriv fn f() { let _ = marrow.state_claim<UnloadedType>(|| x()) }\n")
+        assert fs_write_text(pjoin(d_ok, "sim_tests.blood"), "namespace demo\npriv fn f() { let _ = marrow.state_claim<TestFileType>(|| x()) }\n")
+        assert check_mod_dir_manifest_hooks(d_ok) is .Ok { .. }
+
+        // 3. Client slot and server slot each reject two distinct types.
+        let d_cli: str = pjoin(base, "client-bad")
+        mpf_write_case(d_cli, "", ".Init", "namespace demo\npub fn on_init() needs { marrow.Core } {\n    let _ = marrow.state_claim_client<CliA>(|| a())\n    let _ = marrow.state_try_claim_client<CliB>()\n}\n")
+        match check_mod_dir_manifest_hooks(d_cli) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("client state slot")
+                assert error.contains("'CliA'") && error.contains("'CliB'")
+            },
+        }
+        let d_srv: str = pjoin(base, "server-bad")
+        mpf_write_case(d_srv, "", ".Init", "namespace demo\npub fn on_init() needs { marrow.Core } {\n    let _ = marrow.state_claim_server<SrvA>(|| a())\n    let _ = marrow.state_try_claim_server<SrvB>()\n}\n")
+        match check_mod_dir_manifest_hooks(d_srv) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("server state slot")
+                assert error.contains("'SrvA'") && error.contains("'SrvB'")
             },
         }
     }

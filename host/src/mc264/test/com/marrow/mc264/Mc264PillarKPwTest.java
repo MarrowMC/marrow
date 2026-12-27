@@ -1750,9 +1750,11 @@ public final class Mc264PillarKPwTest {
     private static void testPlayerUseBlockLater() {
         check(PlayerOpsCodec.PLAYER_USE_BLOCK_EX_REQ_BYTES == 22, "PLAYER_USE_BLOCK_EX_REQ_BYTES == 22");
         check(PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED == 1, "PLAYER_USE_FLAG_DEFERRED == 1");
-        check(PlayerOpsCodec.PLAYER_USE_FLAG_MASK == 1, "PLAYER_USE_FLAG_MASK == 1");
-        check(PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING == 64, "PLAYER_USE_BLOCK_MAX_PENDING == 64");
-        check(PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PER_DRAIN == 256, "PLAYER_USE_BLOCK_MAX_PER_DRAIN == 256");
+        check(PlayerOpsCodec.PLAYER_USE_FLAG_ITEM_ON == 2, "PLAYER_USE_FLAG_ITEM_ON == 2");
+        check(PlayerOpsCodec.PLAYER_USE_FLAG_OFF_HAND == 4, "PLAYER_USE_FLAG_OFF_HAND == 4");
+        check(PlayerOpsCodec.PLAYER_USE_FLAG_MASK == 7, "PLAYER_USE_FLAG_MASK == 7");
+        check(PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING == 256, "PLAYER_USE_BLOCK_MAX_PENDING == 256");
+        check(PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PER_DRAIN == 1024, "PLAYER_USE_BLOCK_MAX_PER_DRAIN == 1024");
 
         Mc264PlayerOps ops = new Mc264PlayerOps(null);
         byte[] req22 = new byte[PlayerOpsCodec.PLAYER_USE_BLOCK_EX_REQ_BYTES];
@@ -1765,7 +1767,12 @@ public final class Mc264PillarKPwTest {
         byte[] out = new byte[2];
 
         // 22 B with valid flags (0 or DEFERRED) passes framing and returns 1B false on null server.
-        for (int fl : new int[] { 0, PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED }) {
+        for (int fl : new int[] {
+            0,
+            PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED,
+            PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED | PlayerOpsCodec.PLAYER_USE_FLAG_ITEM_ON,
+            PlayerOpsCodec.PLAYER_USE_FLAG_DEFERRED | PlayerOpsCodec.PLAYER_USE_FLAG_ITEM_ON | PlayerOpsCodec.PLAYER_USE_FLAG_OFF_HAND,
+        }) {
             req22[21] = (byte) fl;
             out[0] = 9;
             check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, req22, 22, out, 1) == 1,
@@ -1773,7 +1780,7 @@ public final class Mc264PillarKPwTest {
             check(out[0] == 0, "22B flags=" + fl + " returns false on null server");
         }
         // Unknown flag bits, short backing buffer, and 23 B rejected with -1.
-        for (int bad : new int[] { 2, 3, 0x80, 0xFF }) {
+        for (int bad : new int[] { 2, 4, 5, 6, 8, 0x80, 0xFF }) {
             req22[21] = (byte) bad;
             check(Mc264PlayerOps.syncPlayerUseBlock(null, null, ops, req22, 22, out, 1) == -1,
                 "22B bad flags=" + bad + " rejected");
@@ -1801,10 +1808,14 @@ public final class Mc264PillarKPwTest {
         for (int i = 0; i < PlayerOpsCodec.PLAYER_USE_BLOCK_MAX_PENDING; i++) {
             check(q.enqueue((i % 2 == 0) ? u1 : u2, 0, i, 64, 0, i % 6, i % 4), "queue accepts #" + i);
         }
-        check(q.pendingCount() == 64, "queue full at 64");
-        check(!q.enqueue(u1, 0, 99, 64, 0, 1, 0), "queue rejects 65th entry");
-        check(q.removeForPlayer(u1) == 32, "removeForPlayer drops only u1 (32)");
-        check(q.pendingCount() == 32, "32 u2 entries remain");
+        check(q.pendingCount() == 256, "queue full at 256");
+        check(!q.enqueue(u1, 0, 99, 64, 0, 1, 0), "queue rejects 257th entry");
+        check(q.removeForPlayer(u1) == 128, "removeForPlayer drops only u1 (128)");
+        check(q.pendingCount() == 128, "128 u2 entries remain");
+        check(!q.enqueue(u1, 0, 0, 64, 0, 1, 0, true, 2), "queue rejects hand 2");
+        check(!q.enqueue(u1, 0, 0, 64, 0, 1, 0, false, PlayerOpsCodec.HAND_OFF), "queue rejects offhand without itemOnly");
+        check(q.enqueue(u1, 0, 5, 64, 0, 1, 0, true, PlayerOpsCodec.HAND_OFF), "queue accepts itemOnly offhand");
+        check(q.removeForPlayer(u1) == 1, "removeForPlayer drops itemOnly u1");
         Mc264PlayerOps.DeferredUseBlock first = q.poll();
         check(first != null && first.playerUuid().equals(u2) && first.x() == 1 && first.parentDepth() == 1,
             "FIFO preserves order for u2");
@@ -1836,6 +1847,16 @@ public final class Mc264PillarKPwTest {
             "isInNativeDispatch", "getPlayer", "levelForDim", "canUseBlockDeferred",
             "releaseBlockInteractDedup", "runAtParentUseBlockDepth", "clearDeferredUseBlocks"),
             "drainDeferredUseBlocks runs outside dispatch, re-validates by UUID, and releases dedup");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "drainDeferredUseBlocks",
+            "isHeldItemReadyForUseOn"),
+            "drainDeferredUseBlocks checks held item readiness for itemOnly entries");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "applyPlayerUseItemOn",
+            "canUseBlockDeferred", "isHeldItemReadyForUseOn", "runGuardedPlayerUseBlock"),
+            "applyPlayerUseItemOn validates player, held item, and depth guard");
+        check(!Mc264PlayerOps.isHeldItemReadyForUseOn(null, net.minecraft.world.InteractionHand.MAIN_HAND),
+            "isHeldItemReadyForUseOn rejects null player");
+        check(!Mc264PlayerOps.applyPlayerUseItemOn(null, ops, null, null, null, null, net.minecraft.world.InteractionHand.MAIN_HAND),
+            "applyPlayerUseItemOn rejects nulls");
         check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "canUseBlockDeferred",
             "isRemoved", "isAlive", "hasDisconnected", "isSyntheticPlayer", "isSpectator",
             "SPECTATOR", "isInWorldBounds", "getWorldBorder", "isWithinBounds", "getChunkNow",

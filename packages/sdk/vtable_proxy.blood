@@ -2755,6 +2755,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn log(level: LogLevel, msg: str) {
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            if level is .Warn {
+                if state_mismatch_warn_domain(msg) is .Some(dom) {
+                    let k: u64 = st.active_mod_slot.to_u64()
+                    let bit: u8 = 1u8 << dom.to_u8()
+                    let cur: u8 = st.state_mismatch_warned.lookup(k) ?? 0u8
+                    if (cur & bit) != 0u8 {
+                        return
+                    }
+                    st.state_mismatch_warned.insert(k, cur | bit)
+                }
+            }
             st.logs.push((level, msg.clone()))
         })
     }
@@ -4899,6 +4910,21 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_block_scene_draw_locked(mut st.block_scene, slot, scene_id, origin, scale, yaw_deg, tint_rgba, flags)
         })
     }
+    fn block_scene_draw_posed(draws: [BlockScenePose]) -> u32 {
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_block_scene_draw_posed_locked(mut st.block_scene, slot, draws)
+        })
+    }
+    fn block_scene_home(scene_id: u32, x: i32, y: i32, z: i32) -> bool {
+        if scene_id == 0u32 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_block_scene_home_locked(mut st.block_scene, slot, scene_id, x, y, z)
+        })
+    }
     fn block_scene_free(scene_id: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
@@ -5002,6 +5028,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 i += 1u64
             }
             sim_set_entity_hidden_locked(mut st.expl_animal, slot, resolved[0u64..entities.len()])
+        })
+    }
+    fn set_blocks_hidden(dim: i32, coords: [i32], hidden: bool) -> u32 {
+        if (coords.len() % 3u64) != 0u64 || (coords.len() / 3u64) > BLOCKS_HIDDEN_MAX_PER_CALL { return 0u32 }
+        if coords.is_empty() && hidden { return 0u32 }
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_blocks_hidden_locked(mut st.client_vfx, slot, dim, coords, hidden)
         })
     }
     fn set_entity_invisible_overrides(entities: [ai.EntityId], invisible: bool) -> bool {
@@ -10137,6 +10172,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         total
     }
     fn component_intern_snbt_client(base_meta_id: u32, kind: u8, snbt: str) -> u32 {
+        if !snbt_lexical_bounds_ok(snbt) { return META_ID_INVALID }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return META_ID_INVALID }
             sim_component_intern_snbt_bounded_locked(mut st, base_meta_id, kind, snbt, CLIENT_COMPONENT_INTERN_MAX_BYTES)
@@ -10538,6 +10574,19 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_chunk_ticket_locked(mut st.block_policy, now, slot, dim, cx, cz, radius, ticks)
         })
     }
+    fn chunk_ticket_ticking(dim: i32, cx: i32, cz: i32, radius: u8, ticks: u32) -> bool {
+        if !chunk_ticket_ticking_args_valid(cx, cz, radius, ticks) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return false
+            }
+            let now: u64 = st.frame
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_chunk_ticket_ticking_locked(mut st.block_policy, now, slot, dim, cx, cz, radius, ticks)
+        })
+    }
     fn component_intern(meta_id: u32, payload: [u8]) -> bool {
         let n: u64 = payload.len()
         if !component_intern_args_valid(meta_id, n) {
@@ -10714,6 +10763,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             sim_player_use_block_locked(mut st, player_id, dim, x, y, z, face)
+        })
+    }
+    fn player_use_item_on_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool {
+        if player_id == 0u32 || face > prim.FACE_EAST || hand > HAND_OFF {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_player_use_item_on_later_locked(mut st, player_id, dim, x, y, z, face, hand)
         })
     }
     fn player_use_block_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8) -> bool {
@@ -11200,6 +11257,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_spawn_entity_nbt_locked(mut st, dim, pos, type_hash, snbt)
         })
     }
+    fn spawn_entity_nbt_now(dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId {
+        std.sync.Shared.with_mutex<SimState, ai.EntityId>(s, |mut st: SimState| -> ai.EntityId {
+            sim_spawn_entity_nbt_locked(mut st, dim, pos, type_hash, snbt)
+        })
+    }
     fn component_intern_snbt(base_meta_id: u32, kind: u8, snbt: str) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return META_ID_INVALID }
@@ -11234,6 +11296,43 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn open_vanilla_menu(player_id: u32, kind: u8) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             sim_open_vanilla_menu_locked(mut st, player_id, kind)
+        })
+    }
+    fn open_player_inventory(viewer_id: u32, target_id: u32, flags: u32) -> bool {
+        if (flags & (~PLAYER_INV_FLAGS_MASK)) != 0u32
+            || viewer_id == 0u32 || target_id == 0u32 || viewer_id == target_id
+        {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_open_player_inventory_locked(mut st, viewer_id, target_id, flags)
+        })
+    }
+    fn detached_container_open(player_id: u32, id: u64, dim: i32, pos: [f64; 3], state_id: u32, nbt: [u8]) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_detached_container_open_locked(mut st, 0u32, player_id, id, dim, pos, state_id, nbt)
+        })
+    }
+    fn detached_container_poll(id: u64, dim: i32, pos: [f64; 3], mut nbt: [u8]) -> Option<DetachedContainer> {
+        let cap: u64 = nbt.len()
+        let (res, buf): (Option<DetachedContainer>, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (Option<DetachedContainer>, Vec<u8>)>(
+            s,
+            |mut st: SimState| -> (Option<DetachedContainer>, Vec<u8>) {
+                sim_detached_container_poll_locked(mut st, 0u32, id, dim, pos, cap)
+            },
+        )
+        let i: u64 = 0u64
+        while i < buf.len() && i < cap { nbt[i] = buf[i]; i += 1u64 }
+        res
+    }
+    fn detached_container_close(id: u64) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_detached_container_close_locked(mut st, 0u32, id)
+        })
+    }
+    fn container_signal_of(state_id: u32, nbt: [u8]) -> Option<u8> {
+        std.sync.Shared.with_mutex<SimState, Option<u8>>(s, |mut st: SimState| -> Option<u8> {
+            sim_container_signal_of_locked(st, state_id, nbt)
         })
     }
     fn component_set_container(base_meta_id: u32, slots: [ContainerSlot]) -> u32 {
@@ -11843,6 +11942,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_entity_set_target_locked(mut st, slot, entity, target, ignore_entity, ignore_ticks)
+        })
+    }
+    fn entity_set_melee(entity: ai.EntityId, damage: f32, speed: f32, priority: u8) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_entity_set_melee_locked(mut st, slot, entity, damage, speed, priority)
         })
     }
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool {
@@ -14998,6 +15104,7 @@ pub fn sim_reset_state_handle(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_
         let _: Option<u64> = st.state_handles.remove(k)
         let _: Option<u64> = st.client_state_handles.remove(k)
         let _: Option<u64> = st.server_state_handles.remove(k)
+        let _: Option<u8> = st.state_mismatch_warned.remove(k)
         let _: Option<u64> = st.job_state_handles.remove(k)
         let _: Option<bool> = st.job_state_held.remove(k)
     })

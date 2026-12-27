@@ -267,6 +267,8 @@ public final class SyncOpRegistryTest {
             PlayerOpsCodec.PLAYER_SYNC_OP_BASE, PlayerOpsCodec.PLAYER_SYNC_OP_END, reflected);
         checkReflectedClass(PublishedSlotTable.class,
             PublishedSlotTable.CONTAINER_SYNC_OP_BASE, PublishedSlotTable.CONTAINER_SYNC_OP_END, reflected);
+        checkReflectedClass(DetachedContainerCodec.class,
+            DetachedContainerCodec.DETACHED_SYNC_OP_BASE, DetachedContainerCodec.DETACHED_SYNC_OP_END, reflected);
         checkReflectedClass(HostCallCodec.class,
             HostCallCodec.HC_BLOCK_OPS_BASE, HostCallCodec.HC_BLOCK_OPS_END, reflected);
         checkReflectedClass(DebugScreenCodec.class,
@@ -293,6 +295,7 @@ public final class SyncOpRegistryTest {
             int hits = 0;
             if (PlayerOpsCodec.isPlayerSyncOp(op)) hits++;
             if (PublishedSlotTable.isContainerSyncOp(op)) hits++;
+            if (DetachedContainerCodec.isDetachedContainerSyncOp(op)) hits++;
             if (HostCallCodec.isHostCallOp(op)) hits++;
             if (DebugScreenCodec.isDebugSyncOp(op)) hits++;
             if (WearablesCodec.isClientSyncOp(op)) hits++;
@@ -378,10 +381,14 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "anvil_adjust routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX), "player_add_xp_ex routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY), "open_player_inventory routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE), "entity_set_melee routed to combatEntity");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK),
             "player_set_movement_check routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
             "set_map_scan routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING),
+            "chunk_ticket_ticking routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RECIPE_FILTER),
             "recipe_filter routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE),
@@ -464,6 +471,20 @@ public final class SyncOpRegistryTest {
             "SYNC_OP_POLL_INTERCEPTED_PARTICLES drains host queue and must be mutating");
         check(mutatingOps.contains("SYNC_OP_CONTAINER_DRAIN_DELTAS"),
             "SYNC_OP_CONTAINER_DRAIN_DELTAS drains host deltas and must be mutating");
+        check(DetachedContainerCodec.isDetachedContainerSyncOp(DetachedContainerCodec.SYNC_OP_DETACHED_CONTAINER_OPEN),
+            "detached_container_open routed to detachedContainer");
+        check(DetachedContainerCodec.isDetachedContainerSyncOp(DetachedContainerCodec.SYNC_OP_DETACHED_CONTAINER_POLL),
+            "detached_container_poll routed to detachedContainer");
+        check(DetachedContainerCodec.isDetachedContainerSyncOp(DetachedContainerCodec.SYNC_OP_DETACHED_CONTAINER_CLOSE),
+            "detached_container_close routed to detachedContainer");
+        check(DetachedContainerCodec.isDetachedContainerSyncOp(DetachedContainerCodec.SYNC_OP_CONTAINER_SIGNAL_OF),
+            "container_signal_of routed to detachedContainer");
+        check(!DetachedContainerCodec.isDetachedContainerSyncOp(54) && !DetachedContainerCodec.isDetachedContainerSyncOp(59),
+            "detachedContainer sub-range is strictly 55..58");
+        check(mutatingOps.contains("SYNC_OP_DETACHED_CONTAINER_OPEN"), "detached_container_open must be mutating");
+        check(mutatingOps.contains("SYNC_OP_DETACHED_CONTAINER_POLL"), "detached_container_poll must be mutating");
+        check(mutatingOps.contains("SYNC_OP_DETACHED_CONTAINER_CLOSE"), "detached_container_close must be mutating");
+        check(readOnlyOps.contains("SYNC_OP_CONTAINER_SIGNAL_OF"), "container_signal_of must stay read-only");
         check(mutatingOps.contains("SYNC_OP_DAMAGE_PLAYER_ITEM"), "damage_player_item must be mutating");
         check(mutatingOps.contains("HC_PLACE_BLOCK_AS"), "place_block_as must be mutating");
         check(mutatingOps.contains("HC_SET_BLOCK_FLAGS"), "set_block_flags must be mutating");
@@ -507,7 +528,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_ENTITY_MERGE_NBT"), "entity_merge_nbt must be mutating");
         check(mutatingOps.contains("SYNC_OP_FIREWORK_BURST"), "firework_burst must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_ADD_XP_EX"), "player_add_xp_ex must be mutating");
+        check(mutatingOps.contains("SYNC_OP_OPEN_PLAYER_INVENTORY"), "open_player_inventory must be mutating");
         check(mutatingOps.contains("SYNC_OP_ANVIL_ADJUST"), "anvil_adjust must be mutating");
+        check(mutatingOps.contains("SYNC_OP_ENTITY_SET_MELEE"), "entity_set_melee must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RESERVE"), "exec_cmd_reserve must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RELEASE"), "exec_cmd_release must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_TAKE"), "exec_cmd_take must be mutating");
@@ -519,6 +542,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_SERVER"), "cmd_suggest_clear_server must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_MOVEMENT_CHECK"), "player_set_movement_check must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_SCAN"), "set_map_scan must be mutating");
+        check(mutatingOps.contains("SYNC_OP_CHUNK_TICKET_TICKING"), "chunk_ticket_ticking must be mutating");
         check(mutatingOps.contains("SYNC_OP_RECIPE_FILTER"), "recipe_filter must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_ITEM_MERGE_RULE"), "set_item_merge_rule must be mutating");
         check(readOnlyOps.contains("HC_MATCH_CRAFTING"), "match_crafting must stay read-only");
@@ -578,6 +602,9 @@ public final class SyncOpRegistryTest {
         check(!ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS), "entity_age_ticks not client-only");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES), "set_entity_hidden_overrides routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES), "set_entity_hidden_overrides not common");
+        check(mutatingOps.contains("SYNC_OP_SET_BLOCKS_HIDDEN"), "set_blocks_hidden must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_BLOCKS_HIDDEN), "set_blocks_hidden routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_BLOCKS_HIDDEN), "set_blocks_hidden not common");
         check(mutatingOps.contains("SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES"), "set_entity_invisible_overrides must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES), "set_entity_invisible_overrides routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES), "set_entity_invisible_overrides not common");
@@ -596,6 +623,12 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_TOOLTIP_SET_OFFSET"), "tooltip_set_offset must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_OFFSET), "tooltip_set_offset routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_OFFSET), "tooltip_set_offset not common");
+        check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_DRAW_POSED"), "block_scene_draw_posed must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED), "block_scene_draw_posed routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED), "block_scene_draw_posed not common");
+        check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_HOME"), "block_scene_home must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME), "block_scene_home routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME), "block_scene_home not common");
         check(!typedCalls.isEmpty(), "expected typed rt_host_sync_call_{read,mut} call sites");
         for (TypedSyncCall tc : typedCalls) {
             if ("read".equals(tc.kind())) {

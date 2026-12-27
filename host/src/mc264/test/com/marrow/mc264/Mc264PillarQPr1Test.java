@@ -219,6 +219,20 @@ public final class Mc264PillarQPr1Test {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < 20; i++) sb.append("humanoid,demo:a").append(i).append('\n');
         check(LayeredModelCodec.parseArmorLayers(sb.toString()).size() == LayeredModelCodec.MAX_ARMOR_LAYERS, "armor cap 16");
+        check(LayeredModelCodec.ARMOR_FLAG_LEFT_WING == (1 << 7), "ARMOR_FLAG_LEFT_WING == 128");
+        check(LayeredModelCodec.ARMOR_FLAG_RIGHT_WING == (1 << 8), "ARMOR_FLAG_RIGHT_WING == 256");
+        check(LayeredModelCodec.ARMOR_FLAGS_MASK == 0x1FF, "ARMOR_FLAGS_MASK == 0x1FF");
+        List<ArmorLayerSpec> wingSpecs = LayeredModelCodec.parseArmorLayers(
+            "wings,demo:red,#ffff0000,0,128\n"
+            + "wings,demo:blue,#ff0000ff,0,256\n"
+            + "wings,demo:both,-1,0,896\n"
+            + "humanoid,demo:plate,-1,0,128\n");
+        check(wingSpecs.size() == 4, "parsed 4 wing specs");
+        check(wingSpecs.get(0).flags() == LayeredModelCodec.ARMOR_FLAG_LEFT_WING, "left wing flag kept");
+        check(wingSpecs.get(1).flags() == LayeredModelCodec.ARMOR_FLAG_RIGHT_WING, "right wing flag kept");
+        check(wingSpecs.get(2).flags() == (LayeredModelCodec.ARMOR_FLAG_LEFT_WING | LayeredModelCodec.ARMOR_FLAG_RIGHT_WING),
+            "both wing flags kept and bit 9 stripped");
+        check(wingSpecs.get(3).flags() == LayeredModelCodec.ARMOR_FLAG_LEFT_WING, "non-wings keeps masked flag");
     }
 
     private static void testArmorLayersRuntime() {
@@ -246,6 +260,164 @@ public final class Mc264PillarQPr1Test {
         check(LightCoordsUtil.block(boosted) == 12 && LightCoordsUtil.sky(boosted) == 7, "luminosity boost");
         check(Mc264ArmorLayers.applyLuminosity(baseLight, 2, false) == baseLight, "luminosity never dims");
         check(Mc264ArmorLayers.applyLuminosity(baseLight, 0, true) == LightCoordsUtil.FULL_BRIGHT, "emissive fullbright");
+        // #1489: per-wing elytra armor layer selection (deferred-render safe, non-wings no-op).
+        ElytraWingRuntimeChecks.run();
+    }
+
+    private static final class ElytraWingRuntimeChecks {
+        private static final class CountingVertexConsumer implements com.mojang.blaze3d.vertex.VertexConsumer {
+            int vertices;
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer addVertex(float x, float y, float z) {
+                vertices++;
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setColor(int r, int g, int b, int a) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setColor(int argb) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setUv(float u, float v) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setUv1(int u, int v) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setUv2(int u, int v) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setUv3(float u, float v) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setNormal(float x, float y, float z) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer setLineWidth(float width) {
+                return this;
+            }
+        }
+
+        static void run() {
+            Mc264ArmorLayers.onModelsReloaded();
+            check(Mc264ArmorLayers.singleWingModelCacheCountForTest() == 0, "wing cache starts empty");
+
+            net.minecraft.client.model.object.equipment.ElytraModel shared =
+                new net.minecraft.client.model.object.equipment.ElytraModel(
+                    net.minecraft.client.model.object.equipment.ElytraModel.createLayer().bakeRoot());
+            net.minecraft.client.renderer.entity.state.HumanoidRenderState adult =
+                new net.minecraft.client.renderer.entity.state.HumanoidRenderState();
+            adult.isBaby = false;
+            adult.isCrouching = true;
+            adult.elytraRotX = 0.4f;
+            adult.elytraRotY = 0.2f;
+            adult.elytraRotZ = -0.35f;
+
+            int fLeft = LayeredModelCodec.ARMOR_FLAG_LEFT_WING;
+            int fRight = LayeredModelCodec.ARMOR_FLAG_RIGHT_WING;
+
+            // Neither or both set -> original shared model (both wings).
+            check(Mc264ArmorLayers.selectLayerModel(EquipmentClientInfo.LayerType.WINGS, shared, adult, 0) == shared,
+                "neither wing flag returns shared model");
+            check(Mc264ArmorLayers.selectLayerModel(EquipmentClientInfo.LayerType.WINGS, shared, adult, fLeft | fRight) == shared,
+                "both wing flags returns shared model");
+            // Non-wings layer type -> no-op even when a single wing flag is set.
+            check(Mc264ArmorLayers.selectLayerModel(EquipmentClientInfo.LayerType.HUMANOID, shared, adult, fLeft) == shared,
+                "humanoid ignores left wing flag");
+            check(Mc264ArmorLayers.selectLayerModel(EquipmentClientInfo.LayerType.HUMANOID_LEGGINGS, shared, adult, fRight) == shared,
+                "leggings ignores right wing flag");
+            check(Mc264ArmorLayers.singleWingModelCacheCountForTest() == 0, "no-op does not bake wing models");
+
+            // Left-only and right-only adult models are distinct, cached, and do not mutate shared.
+            net.minecraft.client.model.Model<?> leftM =
+                Mc264ArmorLayers.selectLayerModel(EquipmentClientInfo.LayerType.WINGS, shared, adult, fLeft);
+            net.minecraft.client.model.Model<?> rightM =
+                Mc264ArmorLayers.selectLayerModel(EquipmentClientInfo.LayerType.WINGS, shared, adult, fRight);
+            check(leftM != shared && rightM != shared && leftM != rightM, "distinct single-wing models");
+            check(Mc264ArmorLayers.selectLayerModel(EquipmentClientInfo.LayerType.WINGS, shared, adult, fLeft) == leftM,
+                "left adult model cached");
+            check(shared.root().getChild("left_wing").visible && shared.root().getChild("right_wing").visible,
+                "shared ElytraModel visibility untouched");
+
+            // Simulate deferred ModelFeatureRenderer.prepareModel: setupAnim(state) then renderToBuffer.
+            net.minecraft.client.model.object.equipment.ElytraModel leftE =
+                (net.minecraft.client.model.object.equipment.ElytraModel) leftM;
+            net.minecraft.client.model.object.equipment.ElytraModel rightE =
+                (net.minecraft.client.model.object.equipment.ElytraModel) rightM;
+            shared.setupAnim(adult);
+            leftE.setupAnim(adult);
+            rightE.setupAnim(adult);
+            check(leftE.root().getChild("left_wing").visible && !leftE.root().getChild("right_wing").visible,
+                "left-only visibility survives setupAnim");
+            check(!rightE.root().getChild("left_wing").visible && rightE.root().getChild("right_wing").visible,
+                "right-only visibility survives setupAnim");
+            check(leftE.root().getChild("left_wing").y == 3.0f
+                    && leftE.root().getChild("left_wing").xRot == 0.4f,
+                "left-only wing receives crouching/rotation pose");
+            check(rightE.root().getChild("right_wing").yRot == -0.2f
+                    && rightE.root().getChild("right_wing").zRot == 0.35f,
+                "right-only wing receives mirrored rotation pose");
+
+            com.mojang.blaze3d.vertex.PoseStack ps = new com.mojang.blaze3d.vertex.PoseStack();
+            CountingVertexConsumer vcBoth = new CountingVertexConsumer();
+            CountingVertexConsumer vcLeft = new CountingVertexConsumer();
+            CountingVertexConsumer vcRight = new CountingVertexConsumer();
+            shared.renderToBuffer(ps, vcBoth, LightCoordsUtil.FULL_BRIGHT, 0, -1);
+            leftE.renderToBuffer(ps, vcLeft, LightCoordsUtil.FULL_BRIGHT, 0, -1);
+            rightE.renderToBuffer(ps, vcRight, LightCoordsUtil.FULL_BRIGHT, 0, -1);
+            check(vcBoth.vertices == 48, "both wings emit 48 vertices, got " + vcBoth.vertices);
+            check(vcLeft.vertices == 24, "left wing emits 24 vertices, got " + vcLeft.vertices);
+            check(vcRight.vertices == 24, "right wing emits 24 vertices, got " + vcRight.vertices);
+
+            // Baby state uses BABY_TRANSFORMER (0.5x scale) and separate cache entries.
+            net.minecraft.client.renderer.entity.state.HumanoidRenderState baby =
+                new net.minecraft.client.renderer.entity.state.HumanoidRenderState();
+            baby.isBaby = true;
+            net.minecraft.client.model.object.equipment.ElytraModel babyLeft =
+                (net.minecraft.client.model.object.equipment.ElytraModel)
+                    Mc264ArmorLayers.selectLayerModel(EquipmentClientInfo.LayerType.WINGS, shared, baby, fLeft);
+            net.minecraft.client.model.object.equipment.ElytraModel babyRight =
+                (net.minecraft.client.model.object.equipment.ElytraModel)
+                    Mc264ArmorLayers.selectLayerModel(EquipmentClientInfo.LayerType.WINGS, shared, baby, fRight);
+            check(babyLeft != leftE && babyRight != rightE, "baby models distinct from adult");
+            net.minecraft.client.model.geom.ModelPart refBaby =
+                net.minecraft.client.model.object.equipment.ElytraModel.createLayer()
+                    .apply(net.minecraft.client.model.object.equipment.ElytraModel.BABY_TRANSFORMER)
+                    .bakeRoot();
+            check(babyLeft.root().getInitialPose().equals(refBaby.getInitialPose())
+                    && babyLeft.root().getChild("left_wing").getInitialPose()
+                        .equals(refBaby.getChild("left_wing").getInitialPose()),
+                "baby left_wing matches ELYTRA_BABY initial pose");
+            check(Math.abs(babyLeft.root().xScale - 0.5f) < 1e-4f
+                    || Math.abs(babyLeft.root().getChild("left_wing").xScale - 0.5f) < 1e-4f,
+                "baby model scaled by 0.5x (root=" + babyLeft.root().xScale
+                    + ", wing=" + babyLeft.root().getChild("left_wing").xScale + ")");
+            check(babyLeft.root().getChild("left_wing").visible && !babyLeft.root().getChild("right_wing").visible,
+                "baby left-only visibility");
+            check(!babyRight.root().getChild("left_wing").visible && babyRight.root().getChild("right_wing").visible,
+                "baby right-only visibility");
+            check(Mc264ArmorLayers.singleWingModelCacheCountForTest() == 4, "all 4 wing models cached");
+
+            Mc264ArmorLayers.onModelsReloaded();
+            check(Mc264ArmorLayers.singleWingModelCacheCountForTest() == 0, "wing cache cleared on reload");
+        }
     }
 
     private static void testCtmMasksAnd47Bijection() {

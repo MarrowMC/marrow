@@ -492,6 +492,9 @@ pub const HOOK_ID_BLOCK_BREAK_COMMITTED: u16 = 1028u16
 /// Extended hook identifier of `.ItemLost` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_ITEM_LOST`) stored in `EventContext.hook_id`.
 /// Fires on the server once after a dropped `ItemEntity` is permanently lost (age, damage, or void); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_ITEM_LOST: u16 = 1029u16
+/// Extended hook identifier of `.MonsterPreventsRest` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_MONSTER_PREVENTS_REST`) stored in `EventContext.hook_id`.
+/// Fires on the server for each `Monster.isPreventingPlayerRest` check inside `ServerPlayer.startSleepInBed`; return `bool` (chained across subscribed mods in slot order; `Core.cancel_event()` is ignored).
+pub const HOOK_ID_MONSTER_PREVENTS_REST: u16 = 1030u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
@@ -1939,8 +1942,10 @@ pub shareable service Ui {
     /// Sets this mod slot's vanilla HUD suppression bitmask (`HUD_SUPPRESS_*`), OR-combined
     /// across all active non-quarantined mods and cleared automatically on quarantine, disable,
     /// unload, shutdown, or disconnect. Per-bar bits (`HUD_SUPPRESS_HEALTH`, `HUD_SUPPRESS_ARMOR`,
-    /// `HUD_SUPPRESS_FOOD`, `HUD_SUPPRESS_AIR`) still fire their `HUD_PHASE_PRE_*` and
-    /// `HUD_PHASE_POST_*` hooks and preserve vanilla bar Y offsets; `HUD_SUPPRESS_XP` leaves the
+    /// `HUD_SUPPRESS_FOOD`, `HUD_SUPPRESS_AIR`, `HUD_SUPPRESS_HOTBAR_SLOTS`) still fire their
+    /// `HUD_PHASE_PRE_*` and `HUD_PHASE_POST_*` hooks and preserve vanilla bar Y offsets;
+    /// `HUD_SUPPRESS_HOTBAR_SLOTS` skips only `Hud.extractItemHotbar` (including the hotbar-style
+    /// attack indicator) while leaving status bars, XP, and the locator bar visible; `HUD_SUPPRESS_XP` leaves the
     /// jump and locator bars visible; `HUD_SUPPRESS_ATTACK_INDICATOR` hides both crosshair and
     /// hotbar indicators while keeping `Ui.hud_bars().attack_indicator` unchanged. Fails with
     /// `SVC_ERR_BAD_ARG` on unknown bits. Leaves the mask unchanged and returns `false` when
@@ -3776,7 +3781,7 @@ pub shareable service Gpu {
     fn world_block_draw(instances: [WorldBlockInstance]) -> u32
     /// Creates, replaces, appends to (`SCENE_APPEND`), or patches single blocks of (`SCENE_PATCH`) a
     /// mod-slot-scoped retained `BlockState` + `FluidState` scene (`scene_id != 0`, up to
-    /// `BLOCK_SCENE_MAX_BLOCKS = 100_000` blocks/scene, `64` scenes/slot). With `SCENE_PATCH`, each
+    /// `BLOCK_SCENE_MAX_BLOCKS = 100_000` blocks/scene, `1024` scenes/slot, `4096` total scenes). With `SCENE_PATCH`, each
     /// entry replaces the block at the same `(x, y, z)` (`state_id == 0` removes it, last write wins
     /// for duplicates) while keeping all other blocks and stored flags; returns `false` without
     /// mutating for an unknown scene, with `SCENE_APPEND`, or on cap overflow. Baked lazily on the
@@ -3790,6 +3795,33 @@ pub shareable service Gpu {
     /// `SCENE_DRAW_*` flags (including `SCENE_DRAW_GRAYSCALE`, `SCENE_DRAW_DEPTH_BIAS`,
     /// `SCENE_DRAW_NO_DEPTH`, `SCENE_DRAW_NO_DEPTH_WRITE`). Client-only.
     fn block_scene_draw(scene_id: u32, origin: [f64; 3], scale: [f32; 3], yaw_deg: f32, tint_rgba: u32, flags: u32) -> bool
+    /// Draws retained block scenes as part of the real terrain layers at arbitrary position, rotation,
+    /// and uniform scale.
+    ///
+    /// Call from `on_frame_begin` every frame; poses are not kept across frames. Accepts up to
+    /// `BLOCK_SCENE_MAX_POSED_PER_FRAME` (`4096`) entries per frame across all mods. Skips entries
+    /// with an unknown scene or anchor, unknown flags, non-finite numbers, `scale` outside
+    /// `0.0..=256.0`, or a quaternion with `|len_sq - 1.0| > 0.01`. Each `16x16x16` section is baked
+    /// asynchronously with `SectionCompiler` (rebuilding only dirty sections after `SCENE_PATCH` while
+    /// keeping the previous mesh visible). Returns how many accepted entries have their entire scene
+    /// mesh ready. Supported on vanilla terrain and native Bloodstream v2 Looks (G-buffer solid/cutout,
+    /// translucent glass/water including the water depth pre-pass, sun shadow cascades with >1-texel
+    /// cache invalidation and far-cascade throttling, and colored translucent shadows; entries with
+    /// `SCENE_POSE_NO_SHADOW` or `tint_rgba` alpha `< 128` skip shadow maps). Returns `0` on a server,
+    /// when a resource pack overrides `core/terrain.vsh`, or while an external shaderpack is active.
+    /// Open Look limits: no per-object TAA motion vectors yet (fast-moving pieces may soften slightly),
+    /// and colored block light contributes brightness only rather than hue. Vertex terrain hooks run in
+    /// scene-local space before the pose transform (including in Look shadow passes, with world light
+    /// already blended into `v.uv2`) and may inspect `#ifdef MARROW_POSED` with `marrow_posed_to_camera`,
+    /// `marrow_posed_basis`, `marrow_posed_scene_id`, and `marrow_posed_instance_id`. Client-only.
+    fn block_scene_draw_posed(draws: [BlockScenePose]) -> u32
+    /// Sets the world-space origin that scene-local `(0, 0, 0)` came from, rounded down to a multiple
+    /// of `16` on each axis.
+    ///
+    /// Random model variants, plant offsets, and biome tints during `SectionCompiler` baking for
+    /// `Gpu.block_scene_draw_posed` are sampled from that origin. Marks the scene's posed sections
+    /// dirty when the rounded origin changes. Returns `false` for an unknown scene. Client-only.
+    fn block_scene_home(scene_id: u32, x: i32, y: i32, z: i32) -> bool
     /// Frees one retained `block_scene` owned by the calling mod slot (or all scenes owned by this mod
     /// slot when `scene_id == 0`). Returns `true` if at least one scene was removed. Client-only.
     fn block_scene_free(scene_id: u32) -> bool
@@ -3937,6 +3969,27 @@ pub shareable service Gpu {
     /// Auto-cleared on disable, reload, quarantine, trap, unload, world swap, disconnect, and
     /// shutdown. Client-only (denied with `SVC_ERR_DENIED` on server hooks and dedicated servers).
     fn set_entity_hidden_overrides(entities: [ai.EntityId]) -> bool
+    /// Leaves placed blocks out of the drawn world on this client (`hidden == true`), or shows
+    /// them again (`hidden == false`), without changing the world.
+    ///
+    /// `coords` holds flat `(x, y, z)` triples, up to `BLOCKS_HIDDEN_MAX_PER_CALL = 16_384` per
+    /// call and `BLOCKS_HIDDEN_MAX_GLOBAL = 262_144` distinct `(dim, pos)` entries across all mod
+    /// slots. Lengths not divisible by 3 or above `16_384` triples are rejected with `0` without
+    /// mutating state. Empty `coords` with `hidden == false` clears everything the calling slot
+    /// hid in `dim`; empty `coords` with `hidden == true` is a no-op returning `0`. When multiple
+    /// slots hide the same block, it stays hidden until the last slot releases it.
+    ///
+    /// Hidden blocks are replaced with `state.getFluidState().createLegacyBlock()` when chunk
+    /// sections are copied for meshing (waterlogged blocks keep their water; dry blocks become
+    /// air), so neighboring blocks draw newly exposed faces and boundary neighbor sections are
+    /// marked dirty. Block entities at hidden positions are skipped. Collision, selection outline,
+    /// crack overlay, and lighting stay untouched.
+    ///
+    /// Returns how many of the listed triples are already in the requested drawn or hidden state
+    /// in the currently published chunk section mesh (poll with the same list for a flicker-free
+    /// handoff). Cleared on slot disable, reload, unload, quarantine, pack swap, world change,
+    /// disconnect, client close, and uninstall. Client-only (`0` / `SVC_ERR_DENIED` on server).
+    fn set_blocks_hidden(dim: i32, coords: [i32], hidden: bool) -> u32
     /// Replaces the calling mod slot's client-side force-invisible (`invisible == true`) or
     /// force-visible (`invisible == false`) entity render override set (max
     /// `ENTITY_INVISIBLE_MAX_PER_SLOT = 256` IDs per set; empty slice clears that set; null IDs
@@ -6464,6 +6517,18 @@ pub const CHUNK_TICKET_MAX_COORD: i32 = 1_875_000i32
 pub const CHUNK_TICKET_MAX_PER_SLOT: u64 = 64u64
 /// Maximum concurrent active temporary chunk tickets across all mod slots (`256`).
 pub const CHUNK_TICKET_MAX_GLOBAL: u64 = 256u64
+/// Maximum Chebyshev chunk radius accepted by `WorldWrite.chunk_ticket_ticking` (`16`, a `33x33` square of entity-ticking chunks).
+pub const CHUNK_TICKET_TICKING_MAX_RADIUS: u8 = 16u8
+/// Maximum lifetime in server ticks accepted by `WorldWrite.chunk_ticket_ticking` (`72_000`, or `1` hour at `20` TPS; `0` releases).
+pub const CHUNK_TICKET_TICKING_MAX_TICKS: u32 = 72_000u32
+/// Maximum concurrent active ticking chunk-ticket leases owned by one mod slot (`4096`).
+pub const CHUNK_TICKET_TICKING_MAX_PER_SLOT: u64 = 4_096u64
+/// Maximum concurrent active ticking chunk-ticket leases across all mod slots (`8192`).
+pub const CHUNK_TICKET_TICKING_MAX_GLOBAL: u64 = 8_192u64
+/// Maximum sum of `(2 * radius + 1)^2` entity-ticking chunks across one mod slot's active ticking leases (`4096`).
+pub const CHUNK_TICKET_TICKING_MAX_CHUNKS_PER_SLOT: u64 = 4_096u64
+/// Maximum sum of `(2 * radius + 1)^2` entity-ticking chunks across all mod slots' active ticking leases (`8192`).
+pub const CHUNK_TICKET_TICKING_MAX_CHUNKS_GLOBAL: u64 = 8_192u64
 /// Fixed payload header length of `wire.CMD_COMPONENT_INTERN` (`16` bytes: `meta_id: u32`, `codec_flags: u32`, `blob_hash: u64`).
 pub const CMD_COMPONENT_INTERN_HEADER_BYTES: u64 = 16u64
 /// Maximum raw canonical `MCP1` payload byte length accepted by `WorldWrite.component_intern`
@@ -6719,6 +6784,22 @@ pub shareable service WorldWrite {
     /// `CHUNK_TICKET_MAX_GLOBAL` (`256`) is full, `dim` is unknown, the call runs during a
     /// `ChunkGen` hook, off the server thread, or while stopping, or `.WorldWrite` is denied.
     fn chunk_ticket(dim: i32, cx: i32, cz: i32, radius: u8, ticks: u32) -> bool
+    /// Acquires, extends, or releases (`ticks == 0`) a non-persistent, per-slot ticking chunk ticket
+    /// centered at `(dim, cx, cz)` so both blocks and entities tick across the `(2 * radius + 1)`
+    /// Chebyshev square without touching `/forceload` (`TicketType.FORCED`).
+    ///
+    /// Uses a dedicated `marrow:chunk_ticket_ticking` `TicketType` (`FLAG_LOADING | FLAG_SIMULATION |
+    /// FLAG_KEEP_DIMENSION_ACTIVE`, no `FLAG_PERSIST`) installed at ticket level `31 - radius`
+    /// (`ENTITY_TICKING`). Never saved to disk. Two mod slots holding the same chunk track
+    /// independent leases coalesced at the max active radius; releasing one never cancels another
+    /// mod's ticket or an admin `/forceload`. Re-issuing an active lease extends `radius` and expiry
+    /// to the max (pass `ticks == 0` first to shrink). Bounded by `CHUNK_TICKET_MAX_COORD`
+    /// (`1_875_000`), `CHUNK_TICKET_TICKING_MAX_RADIUS` (`16`), `CHUNK_TICKET_TICKING_MAX_TICKS`
+    /// (`72_000`), `4096` leases and `4096` `sum((2r+1)^2)` chunks per slot, and `8192` global.
+    /// Cleared on expiry, slot disable/quarantine/unload, pack swap, world load, server stop, and
+    /// uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`); returns
+    /// `false` off the server thread, during `ChunkGen`, while stopping, or on unknown `dim`.
+    fn chunk_ticket_ticking(dim: i32, cx: i32, cz: i32, radius: u8, ticks: u32) -> bool
     /// Interns opaque canonical `MCP1` item component bytes under `meta_id` for delivery via
     /// `wire.CMD_COMPONENT_INTERN` (`opcode = 34`, 16-byte LE header `meta_id: u32`,
     /// `codec_flags: u32 = 0`, `blob_hash: u64 = xxh64(payload, 0)` followed by `payload`).
@@ -6846,7 +6927,7 @@ pub shareable service WorldWrite {
     /// execution so a repeated same-tick deferred use cannot skip protection checks.
     ///
     /// Returns `true` when the request was accepted onto the bounded server-thread queue (at most
-    /// `PLAYER_USE_BLOCK_MAX_PENDING` = `64` pending entries, keyed by player UUID), not whether
+    /// `PLAYER_USE_BLOCK_MAX_PENDING` = `256` pending entries, keyed by player UUID), not whether
     /// the block later reacted. Queued entries drain immediately when the outer hook exits (with a
     /// safety-net drain at the tail of the server tick) and are dropped on player disconnect, world
     /// load, server stop, or adapter uninstall. All player, dimension, loaded-chunk (`getChunkNow`),
@@ -6862,6 +6943,22 @@ pub shareable service WorldWrite {
     /// remote session, non-live `SimCmdSink` mode, an off-thread or stopping server, or during
     /// chunk generation.
     fn player_use_block_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8) -> bool
+    /// Queues a deferred, vetoable use of the item currently held in `player_id`'s `hand`
+    /// (`HAND_MAIN = 0` or `HAND_OFF = 1`) on the loaded block at `(dim, x, y, z)` and `face`
+    /// (`0..=5`), skipping the block's own `useItemOn` / `useWithoutItem` reaction (so a chest in
+    /// the area does not open). Server-only.
+    ///
+    /// Shares the UUID-keyed queue (`PLAYER_USE_BLOCK_MAX_PENDING = 256`), depth limit
+    /// (`PLAYER_USE_BLOCK_MAX_DEPTH = 4`), post-dispatch drain, `releaseBlockInteractDedup`,
+    /// lifecycle cleanup, and enqueue/drain guards of `player_use_block_later` (including
+    /// `isWithinBlockInteractionRange(pos, 1.0)`). Also rejects invalid `hand`, empty held stack,
+    /// and items on cooldown at enqueue and drain. At drain, fires `.BlockInteract` first so claim
+    /// and protection mods can veto, then invokes `ItemStack.useOn(UseOnContext)` (so adventure-mode
+    /// `canPlaceOn`, durability, sounds, game events, stats, `BlockItem` `.BlockPlace`, and
+    /// creative-mode count preservation behave like vanilla `ServerPlayerGameMode.useItemOn`),
+    /// triggers `CriteriaTriggers.ITEM_USED_ON_BLOCK`, and syncs inventory/menu changes when the
+    /// action is consumed. Denied (`SVC_ERR_DENIED`) on client hooks and `remote_session`.
+    fn player_use_item_on_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool
     /// Requests a coalesced, rate-limited save of `player_id` (`PlayerList.save`, covering player
     /// data, stats, and advancements) paired with an immediate flush of dirty mod `Save` blobs at
     /// the end of the server tick. Server-only.
@@ -7090,10 +7187,24 @@ pub shareable service WorldWrite {
     /// larger payloads up to `65536` bytes spawn synchronously on the server thread and return the live
     /// `EntityId` (or `ENTITY_NULL` on refusal). Rejects `player`, `command_block_minecart`, and
     /// `spawner_minecart` (including inside `Passengers`), and assigns fresh UUIDs at `pos`.
+    /// Use `spawn_entity_nbt_now` when you need a synchronous live `EntityId` (or `ENTITY_NULL` on
+    /// refusal) for all payload sizes, including `<= 16384` bytes.
     fn spawn_entity_nbt(dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId
-    /// Synchronously parses bounded SNBT (`SNBT_ITEM_CUSTOM_DATA` or `SNBT_ITEM_COMPONENTS`), validates
-    /// container depth and rejects reserved Marrow wrapper keys and command-block/jigsaw/structure-block
-    /// payloads, merges onto `base_meta_id`, and returns the interned `meta_id` (or `META_ID_INVALID`).
+    /// Like `spawn_entity_nbt`, but always spawns synchronously on the server thread for every valid
+    /// payload size (`0..=ENTITY_SAVE_SNBT_MAX_BYTES`, `65536` bytes), reusing the synchronous
+    /// spawn path without queueing on `serverCmd`. Returns the live `ai.EntityId` (immediately
+    /// published to the entity mirror so `entity_set_velocity` and `entity_get` work in the same
+    /// tick) or `ai.ENTITY_NULL` when refused (invalid type/SNBT, non-finite `pos`, unloaded chunk,
+    /// Peaceful difficulty for disallowed mobs, stopping server, or a vetoed `addFreshEntity`).
+    /// Denied on client hooks and remote sessions (`SVC_ERR_DENIED`), and suppressed outside live
+    /// simulation.
+    fn spawn_entity_nbt_now(dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId
+    /// Synchronously parses bounded SNBT (`SNBT_ITEM_CUSTOM_DATA` up to `SNBT_MAX_BYTES` = `16384` B /
+    /// `SNBT_MAX_NODES` = `2048` nodes, or `SNBT_ITEM_COMPONENTS` up to `ENTITY_SAVE_SNBT_MAX_BYTES` =
+    /// `65536` B / `ENTITY_SPAWN_SNBT_MAX_NODES` = `8192` nodes; both depth `<= SNBT_MAX_DEPTH` = `32`
+    /// and finished patch `<= COMPONENT_MAX_PATCH_BYTES` = `1 MiB`), rejects reserved Marrow wrapper
+    /// keys and forbidden entity/command-block/jigsaw/structure-block payloads, merges onto
+    /// `base_meta_id`, and returns the interned `meta_id` (or `META_ID_INVALID`).
     fn component_intern_snbt(base_meta_id: u32, kind: u8, snbt: str) -> u32
     /// Sets (`ticks > 0`, max `ITEM_COOLDOWN_MAX_TICKS`) or clears (`ticks <= 0`) a player's vanilla
     /// `ItemCooldowns` entry (including the client HUD sweep) for `item_hash`.
@@ -7215,6 +7326,56 @@ pub shareable service WorldWrite {
     /// Opens an owner-only vanilla server-authoritative menu for `player_id` (`VANILLA_MENU_ENDER_CHEST = 0`).
     /// Fails closed (`false`) when the player is missing, removed, dead, or in spectator mode, or `kind` is unknown.
     fn open_vanilla_menu(player_id: u32, kind: u8) -> bool
+    /// Opens a vanilla-client-compatible 5-row chest menu (`MenuType.GENERIC_9x5`, 45 top slots)
+    /// for `viewer_id` backed directly by `target_id`'s live `Inventory` (no copied snapshot).
+    ///
+    /// Top slot layout: `0..26` main inventory (`9..35`), `27..35` hotbar (`0..8`), `36..39` armor
+    /// (boots, leggings, chestplate, helmet; max stack `1`, equippable check, and Curse of Binding
+    /// `PREVENT_ARMOR_CHANGE` enforced unless the viewer has infinite materials), `40` offhand, and
+    /// `41..44` permanently blocked empty padding slots (never mapped to `BODY`/`SADDLE` and never
+    /// targeted by shift-click). Pass `PLAYER_INV_READ_ONLY` (`1 << 0`) to block all writes,
+    /// pickups, swaps, throws, drags, shift-clicks, and double-click `PICKUP_ALL` on slots `0..44`
+    /// (and allow a spectator viewer).
+    ///
+    /// Automatically closes when either player leaves, dies, is removed, or changes dimension (or
+    /// when a writable viewer switches to spectator), returning the viewer's carried stack cleanly.
+    /// Rejects unknown flags outside `PLAYER_INV_FLAGS_MASK` (`0x1`) with `SVC_ERR_BAD_ARG`
+    /// (`false`), denies client hooks and remote sessions with `SVC_ERR_DENIED`, and returns
+    /// `false` for `viewer_id == 0`, `target_id == 0`, `viewer_id == target_id`, missing, removed,
+    /// dead, disconnected, or synthetic players, a spectator viewer without `PLAYER_INV_READ_ONLY`,
+    /// a stopping server, off-thread calls, or outside `SIM_CMD_LIVE`. Server-only.
+    fn open_player_inventory(viewer_id: u32, target_id: u32, flags: u32) -> bool
+    /// Opens vanilla's own server-authoritative menu for a single container that is not placed in the world
+    /// (chest, trapped chest, barrel, any of the 17 vanilla shulker boxes, hopper, dispenser, or dropper).
+    /// Each half of a double chest opens on its own (27 slots). Moves no lid and plays no sound.
+    /// `id` is any `u64` scoped to the calling mod slot; players opening the same `id` share one live
+    /// inventory. `nbt` is uncompressed binary NBT as returned by `WorldRead.block_entity_nbt` with
+    /// `BE_NBT_INCLUDE_COMPONENTS` (up to `BE_NBT_MAX_BYTES`, 2 MiB); while an entry for `id` is already
+    /// open or awaiting its final poll, `nbt` is ignored and the live inventory is reused (pass `[]` or
+    /// the prior bytes). Returns `false` on stopping server, non-finite or out-of-bounds `pos`, missing,
+    /// removed, dead, synthetic, spectator, or wrong-dimension player, distance over 8 blocks, denied
+    /// `mayInteract`, locked container the player cannot unlock, unrolled `LootTable`, malformed NBT,
+    /// unsupported block, or capacity overflow (`256` per slot, `1024` global).
+    fn detached_container_open(player_id: u32, id: u64, dim: i32, pos: [f64; 3], state_id: u32, nbt: [u8]) -> bool
+    /// Updates the current `(dim, pos)` of a detached container, closes any viewer who is dead, removed,
+    /// in another dimension, or more than 8 blocks away, and copies updated binary NBT (matching
+    /// `BE_NBT_INCLUDE_COMPONENTS`) into `nbt` when dirty. When `nbt` is smaller than the encoded
+    /// snapshot, nothing is copied, the dirty flag and any closed entry stay alive, and
+    /// `.Some(DetachedContainer { open, nbt_len })` reports the required byte length so the caller can
+    /// retry. Once `open` is `false` and any final dirty snapshot has been copied, the entry is removed
+    /// and the next poll returns `.None`. During server shutdown, all viewers are closed before
+    /// `on_save` runs so mods can call this once inside `on_save` to collect final edits; remaining
+    /// entries are cleared on server stop, world load, and mod slot disable, quarantine, or unload.
+    fn detached_container_poll(id: u64, dim: i32, pos: [f64; 3], mut nbt: [u8]) -> Option<DetachedContainer>
+    /// Closes the menu for all viewers of detached container `id` (returning carried cursor items
+    /// through vanilla menu teardown). Returns `true` if the entry existed. Keeps the entry for one
+    /// final `detached_container_poll` when dirty, and removes it immediately when clean.
+    fn detached_container_close(id: u64) -> bool
+    /// Returns the vanilla comparator output signal (`0..=15`) for an allowlisted detached container
+    /// `state_id` and binary NBT (matching `BE_NBT_INCLUDE_COMPONENTS`, up to `BE_NBT_MAX_BYTES`).
+    /// Returns `.Some(0)` without rolling when an unrolled `LootTable` is present, and `.None` for
+    /// unsupported blocks or empty, malformed, or oversized NBT.
+    fn container_signal_of(state_id: u32, nbt: [u8]) -> Option<u8>
     /// Writes or clears vanilla `minecraft:container` (`ItemContainerContents`) onto `base_meta_id`,
     /// preserving all sibling `MCP1` components and nested child `meta_id`s. Pass an empty `slots` slice
     /// to remove `minecraft:container` from the patch. Validates `slots.len() <= 256`, unique `slot < 256`,
@@ -7673,6 +7834,33 @@ pub shareable service WorldWrite {
     /// Passing `ignore_ticks == 0` with non-null `ignore_entity` removes that ignore rule. Auto-cleared on
     /// disable, quarantine, trap, unload, entity removal, and shutdown. Server-only.
     fn entity_set_target(entity: ai.EntityId, target: ai.EntityId, ignore_entity: ai.EntityId, ignore_ticks: u32) -> bool
+    /// Installs, replaces, or removes a per-mod-slot `MeleeAttackGoal` on a live, goal-driven
+    /// `PathfinderMob` so it chases and attacks the target set by `entity_set_target`.
+    ///
+    /// Uses `followingTargetEvenIfNotSeen = true` (matching `Wolf` in 26.4.1) at the given
+    /// `GoalSelector` `priority` (lower numbers run ahead of higher numbers, such as `PanicGoal`).
+    /// When the mob already has `Attributes.ATTACK_DAMAGE`, vanilla `Mob.doHurtTarget` runs with
+    /// the mob's own attribute, enchantments, and knockback. Otherwise (for example `Cow`, `Pig`,
+    /// `Sheep`, `Chicken`, or `Rabbit`), `damage` is used as the fallback attack damage (with
+    /// weapon/enchantment modifiers, `ATTACK_KNOCKBACK`, `doPostAttackEffects`, and
+    /// `setLastHurtMob`) without throwing on the missing attribute.
+    ///
+    /// Pass a finite `damage <= 0.0` (with any finite `speed`) to remove the calling slot's
+    /// installed melee goal; returns `true` if a goal was removed, or `false` if none was present.
+    /// When `damage > 0.0`, requires `damage <= ENTITY_MELEE_MAX_DAMAGE` (`10000.0`) and
+    /// `0.0 < speed <= ENTITY_MELEE_MAX_SPEED` (`16.0`); replaces any existing goal owned by the
+    /// calling slot on that mob without duplicating it. Bounded to `ENTITY_MELEE_MAX_PER_SLOT`
+    /// (`1024`) per slot and `ENTITY_MELEE_MAX_TOTAL` (`4096`) globally, with weak references and
+    /// dead/removed pruning so unloaded mobs do not leak.
+    ///
+    /// Returns `false` for null, missing, removed, or dead entities, non-finite or out-of-range
+    /// values, stopping servers, non-`PathfinderMob` entities, and brain-driven or goalless mobs
+    /// (in 26.4.1, `!mob.getBrain().isBrainDead()` or empty `getGoalSelector()`, such as
+    /// `Villager`, `Goat`, `Piglin`, and `Camel`). Runtime-only (not saved to NBT); cleared on
+    /// slot disable, quarantine, unload, pack swap, entity removal, world load, server stop, and
+    /// uninstall. Server-only (`.WorldWrite`; denied with `SVC_ERR_DENIED` on client hooks and
+    /// remote sessions; suppressed and returns `false` when `sim_cmd_mode != SIM_CMD_LIVE`).
+    fn entity_set_melee(entity: ai.EntityId, damage: f32, speed: f32, priority: u8) -> bool
     /// Sets a live entity's air supply, clamped to `[0, entity.getMaxAirSupply()]`. Server-only.
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool
     /// Sets or removes a live, non-player entity's custom name (`Entity.setCustomName`).

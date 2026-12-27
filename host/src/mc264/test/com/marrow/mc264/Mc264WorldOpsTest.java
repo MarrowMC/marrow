@@ -481,6 +481,7 @@ public final class Mc264WorldOpsTest {
         testFurnaceAwardXpPure();
         testModContainerInfoPure();
         testAngerPiglinsPure();
+        testDetachedContainersPure();
         if (ranDigBoot) {
             testChunkBlockEntitiesBootstrapped();
             ContainerInUseBootstrapChecks.run();
@@ -501,11 +502,264 @@ public final class Mc264WorldOpsTest {
             FurnaceAwardXpBootstrapChecks.run();
             ModContainerInfoBootstrapChecks.run();
             AngerPiglinsBootstrapChecks.run();
+            DetachedContainerBootstrapChecks.run();
         }
 
         System.out.println("[Mc264WorldOpsTest] PASS (" + checks + " checks"
             + (ranNbt ? ", incl. NBT" : "; NBT skipped on compile-only CP")
             + (ranDigBoot ? ", incl. DigBootstrap" : "; DigBootstrap skipped on compile-only CP") + ")");
+    }
+
+    private static void testDetachedContainersPure() {
+        Mc264DetachedContainers.reset();
+        check(com.marrow.hostcore.DetachedContainerCodec.isDetachedContainerSyncOp(55), "dc op 55");
+        check(com.marrow.hostcore.DetachedContainerCodec.isDetachedContainerSyncOp(56), "dc op 56");
+        check(com.marrow.hostcore.DetachedContainerCodec.isDetachedContainerSyncOp(57), "dc op 57");
+        check(com.marrow.hostcore.DetachedContainerCodec.isDetachedContainerSyncOp(58), "dc op 58");
+        check(!com.marrow.hostcore.DetachedContainerCodec.isDetachedContainerSyncOp(54), "dc op 54 excluded");
+        check(!com.marrow.hostcore.DetachedContainerCodec.isDetachedContainerSyncOp(59), "dc op 59 excluded");
+        check(com.marrow.hostcore.DetachedContainerCodec.isValidPos(0.0, 64.0, -0.5), "dc valid pos");
+        check(!com.marrow.hostcore.DetachedContainerCodec.isValidPos(Double.NaN, 0.0, 0.0), "dc NaN pos");
+        check(!com.marrow.hostcore.DetachedContainerCodec.isValidPos(0.0, Double.POSITIVE_INFINITY, 0.0), "dc Inf pos");
+        check(!com.marrow.hostcore.DetachedContainerCodec.isValidPos(30_000_001.0, 0.0, 0.0), "dc OOB pos");
+
+        byte[] out1 = new byte[1];
+        byte[] out2 = new byte[2];
+        byte[] out16 = new byte[16];
+        // Short requests and too-small outputs fail closed.
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264DetachedContainers.handleSyncCall(null, 55, new byte[55], 55, out1, 1), "dc open short");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264DetachedContainers.handleSyncCall(null, 55, new byte[56], 56, out1, 0), "dc open outCap 0");
+        checkEq(1, Mc264DetachedContainers.handleSyncCall(null, 55, new byte[56], 56, out1, 1), "dc open null ad");
+        checkEq(0, out1[0], "dc open null ad false");
+
+        byte[] badSlotOpen = new byte[56];
+        com.marrow.hostcore.HostCallCodec.putLe32(badSlotOpen, 0, 1024);
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264DetachedContainers.handleSyncCall(null, 55, badSlotOpen, 56, out1, 1), "dc open bad slot");
+
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264DetachedContainers.handleSyncCall(null, 56, new byte[55], 55, out16, 16), "dc poll short");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264DetachedContainers.handleSyncCall(null, 56, new byte[56], 56, out16, 15), "dc poll small out");
+        checkEq(16, Mc264DetachedContainers.handleSyncCall(null, 56, new byte[56], 56, out16, 16), "dc poll null ad");
+        checkEq(com.marrow.hostcore.DetachedContainerCodec.POLL_STATUS_NONE, out16[0], "dc poll null ad none");
+
+        byte[] closeReq = new byte[16];
+        com.marrow.hostcore.HostCallCodec.putLe32(closeReq, 4, 1);
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264DetachedContainers.handleSyncCall(null, 57, closeReq, 16, out1, 1), "dc close bad pad");
+        com.marrow.hostcore.HostCallCodec.putLe32(closeReq, 4, 0);
+        checkEq(1, Mc264DetachedContainers.handleSyncCall(null, 57, closeReq, 16, out1, 1), "dc close null ad");
+        checkEq(0, out1[0], "dc close null ad false");
+
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264DetachedContainers.handleSyncCall(null, 58, new byte[11], 11, out2, 2), "dc sig short");
+        checkEq(2, Mc264DetachedContainers.handleSyncCall(null, 58, new byte[12], 12, out2, 2), "dc sig empty");
+        checkEq(com.marrow.hostcore.DetachedContainerCodec.SIGNAL_STATUS_NONE, out2[0], "dc sig empty none");
+        Mc264DetachedContainers.clearSlot(null, 0);
+        Mc264DetachedContainers.reset();
+    }
+
+    private static final class DetachedContainerBootstrapChecks {
+        private static byte[] writeTag(net.minecraft.nbt.CompoundTag tag) {
+            try {
+                java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                try (java.io.DataOutputStream dos = new java.io.DataOutputStream(baos)) {
+                    net.minecraft.nbt.NbtIo.write(tag, dos);
+                }
+                return baos.toByteArray();
+            } catch (java.io.IOException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        static void run() {
+            Mc264DetachedContainers.reset();
+            try {
+                net.minecraft.core.RegistryAccess regs =
+                    net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+
+                // 1. Strict allowlist: 6 single blocks + all 17 vanilla shulker boxes; double-chest halves are 27 slots.
+                check(Mc264DetachedContainers.resolveKind(Blocks.CHEST.defaultBlockState())
+                    == Mc264DetachedContainers.Kind.CHEST, "dc allow chest");
+                check(Mc264DetachedContainers.resolveKind(
+                    Blocks.CHEST.defaultBlockState().setValue(
+                        net.minecraft.world.level.block.ChestBlock.TYPE,
+                        net.minecraft.world.level.block.state.properties.ChestType.LEFT))
+                    == Mc264DetachedContainers.Kind.CHEST, "dc allow chest left half");
+                check(Mc264DetachedContainers.resolveKind(Blocks.TRAPPED_CHEST.defaultBlockState())
+                    == Mc264DetachedContainers.Kind.TRAPPED_CHEST, "dc allow trapped chest");
+                check(Mc264DetachedContainers.resolveKind(Blocks.BARREL.defaultBlockState())
+                    == Mc264DetachedContainers.Kind.BARREL, "dc allow barrel");
+                check(Mc264DetachedContainers.resolveKind(Blocks.HOPPER.defaultBlockState())
+                    == Mc264DetachedContainers.Kind.HOPPER, "dc allow hopper");
+                check(Mc264DetachedContainers.resolveKind(Blocks.DISPENSER.defaultBlockState())
+                    == Mc264DetachedContainers.Kind.DISPENSER, "dc allow dispenser");
+                check(Mc264DetachedContainers.resolveKind(Blocks.DROPPER.defaultBlockState())
+                    == Mc264DetachedContainers.Kind.DROPPER, "dc allow dropper");
+                int shulkerCount = 0;
+                for (net.minecraft.world.level.block.Block b : BuiltInRegistries.BLOCK) {
+                    if (Mc264DetachedContainers.resolveKind(b.defaultBlockState())
+                        == Mc264DetachedContainers.Kind.SHULKER_BOX) {
+                        shulkerCount++;
+                    }
+                }
+                checkEq(17, shulkerCount, "dc allow all 17 vanilla shulker boxes");
+                check(Mc264DetachedContainers.resolveKind(Blocks.AIR.defaultBlockState()) == null, "dc reject air");
+                check(Mc264DetachedContainers.resolveKind(Blocks.FURNACE.defaultBlockState()) == null, "dc reject furnace");
+                check(Mc264DetachedContainers.resolveKind(Blocks.BREWING_STAND.defaultBlockState()) == null, "dc reject brewing stand");
+                check(Mc264DetachedContainers.resolveKind(Blocks.COMMAND_BLOCK.defaultBlockState()) == null, "dc reject command block");
+                check(Mc264DetachedContainers.resolveKind(Blocks.ENDER_CHEST.defaultBlockState()) == null, "dc reject ender chest");
+                check(Mc264DetachedContainers.resolveStateByIdStrict(-1) == null, "dc reject neg stateId");
+                check(Mc264DetachedContainers.resolveStateByIdStrict(Integer.MAX_VALUE) == null, "dc reject oob stateId");
+
+                // 2. Shulker-in-shulker prevention on DetachedBacking.
+                Mc264DetachedContainers.DetachedBacking shulkerBack =
+                    new Mc264DetachedContainers.DetachedBacking(Mc264DetachedContainers.Kind.SHULKER_BOX);
+                check(!shulkerBack.canPlaceItem(0, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHULKER_BOX)),
+                    "dc shulker rejects shulker");
+                check(shulkerBack.canPlaceItem(0, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND)),
+                    "dc shulker accepts diamond");
+
+                // 3. NBT load/save preserves custom name, lock, and item components; rejects bad NBT.
+                net.minecraft.world.level.block.state.BlockState chestState = Blocks.CHEST.defaultBlockState();
+                net.minecraft.world.level.block.entity.ChestBlockEntity src =
+                    new net.minecraft.world.level.block.entity.ChestBlockEntity(net.minecraft.core.BlockPos.ZERO, chestState);
+                net.minecraft.world.item.ItemStack namedDiamond =
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 7);
+                namedDiamond.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal("Ship Gem"));
+                src.setItem(0, namedDiamond);
+                net.minecraft.nbt.CompoundTag srcTag = src.saveWithoutMetadata(regs);
+                srcTag.putString("CustomName", "Deck Chest");
+                net.minecraft.nbt.CompoundTag lockTag = new net.minecraft.nbt.CompoundTag();
+                lockTag.putString("items", "minecraft:tripwire_hook");
+                srcTag.put("lock", lockTag);
+                byte[] chestBytes = writeTag(srcTag);
+
+                var loaded = Mc264DetachedContainers.loadUnplaced(
+                    Mc264DetachedContainers.Kind.CHEST, chestState, chestBytes, regs);
+                check(loaded != null, "dc load valid chest");
+                check(loaded.isLocked(), "dc lock preserved");
+                check("Deck Chest".equals(loaded.getDisplayName().getString()), "dc custom name preserved");
+                checkEq(7, loaded.getItem(0).getCount(), "dc item count preserved");
+                check("Ship Gem".equals(loaded.getItem(0).getHoverName().getString()), "dc item component preserved");
+
+                // Reject empty, truncated, trailing byte, and mismatched id.
+                check(Mc264DetachedContainers.loadUnplaced(
+                    Mc264DetachedContainers.Kind.CHEST, chestState, new byte[0], regs) == null, "dc reject empty nbt");
+                check(Mc264DetachedContainers.loadUnplaced(
+                    Mc264DetachedContainers.Kind.CHEST, chestState, new byte[] { 0x0A, 0x00 }, regs) == null, "dc reject truncated nbt");
+                byte[] trailing = java.util.Arrays.copyOf(chestBytes, chestBytes.length + 1);
+                check(Mc264DetachedContainers.loadUnplaced(
+                    Mc264DetachedContainers.Kind.CHEST, chestState, trailing, regs) == null, "dc reject trailing byte");
+                net.minecraft.nbt.CompoundTag wrongId = new net.minecraft.nbt.CompoundTag();
+                wrongId.putString("id", "minecraft:furnace");
+                check(Mc264DetachedContainers.loadUnplaced(
+                    Mc264DetachedContainers.Kind.CHEST, chestState, writeTag(wrongId), regs) == null, "dc reject wrong id");
+
+                // 4. Unrolled LootTable detected and computeSignal returns 0 without rolling.
+                net.minecraft.nbt.CompoundTag lootTag = new net.minecraft.nbt.CompoundTag();
+                lootTag.putString("LootTable", "minecraft:chests/simple_dungeon");
+                lootTag.putLong("LootTableSeed", 12345L);
+                byte[] lootBytes = writeTag(lootTag);
+                var lootBe = Mc264DetachedContainers.loadUnplaced(
+                    Mc264DetachedContainers.Kind.CHEST, chestState, lootBytes, regs);
+                check(lootBe != null && lootBe.getLootTable() != null, "dc detects unrolled loot table");
+                checkEq(0, Mc264DetachedContainers.computeSignal(chestState, lootBytes, regs), "dc loot signal 0");
+
+                // 5. Comparator signals on empty, partial, and full hopper (5 slots).
+                net.minecraft.world.level.block.state.BlockState hopperState = Blocks.HOPPER.defaultBlockState();
+                net.minecraft.world.level.block.entity.HopperBlockEntity hop =
+                    new net.minecraft.world.level.block.entity.HopperBlockEntity(net.minecraft.core.BlockPos.ZERO, hopperState);
+                checkEq(0, Mc264DetachedContainers.computeSignal(hopperState, writeTag(hop.saveWithoutMetadata(regs)), regs),
+                    "dc hopper empty sig 0");
+                hop.setItem(0, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 1));
+                checkEq(1, Mc264DetachedContainers.computeSignal(hopperState, writeTag(hop.saveWithoutMetadata(regs)), regs),
+                    "dc hopper 1 item sig 1");
+                for (int i = 0; i < 5; i++) {
+                    hop.setItem(i, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 64));
+                }
+                checkEq(15, Mc264DetachedContainers.computeSignal(hopperState, writeTag(hop.saveWithoutMetadata(regs)), regs),
+                    "dc hopper full sig 15");
+                checkEq(-1, Mc264DetachedContainers.computeSignal(Blocks.FURNACE.defaultBlockState(), writeTag(new net.minecraft.nbt.CompoundTag()), regs),
+                    "dc furnace sig -1");
+
+                // 6. pollEntry state machine: TOO_SMALL keeps dirty + closed entry; multi-chunk commits on final chunk.
+                Mc264DetachedContainers.EntryKey k = new Mc264DetachedContainers.EntryKey(2, 0L);
+                Mc264DetachedContainers.DetachedBacking back =
+                    new Mc264DetachedContainers.DetachedBacking(Mc264DetachedContainers.Kind.CHEST);
+                back.loadFrom(loaded);
+                Mc264DetachedContainers.Entry entry = new Mc264DetachedContainers.Entry(
+                    k, Mc264DetachedContainers.Kind.CHEST, loaded, back, 0, null, 0.0, 64.0, 0.0);
+                back.bind(entry);
+                check(!entry.dirty, "dc initial load not dirty");
+                check(Mc264DetachedContainers.putEntry(entry), "dc putEntry");
+                back.setItem(1, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.GOLD_INGOT, 3));
+                check(entry.dirty, "dc setItem marks dirty");
+
+                // closeEntry keeps dirty entry for one final poll.
+                check(Mc264DetachedContainers.closeEntry(k), "dc close dirty returns true");
+                check(Mc264DetachedContainers.getEntryForTest(k) == entry, "dc dirty entry kept after close");
+
+                // TOO_SMALL copies nothing and keeps entry.
+                byte[] out = new byte[16 + 32];
+                java.util.Arrays.fill(out, (byte) 0x77);
+                int rcSmall = Mc264DetachedContainers.pollEntry(k, 0, null, 0.0, 64.0, 0.0, 4, 0, 0L, regs, out, out.length);
+                checkEq(16, rcSmall, "dc poll too small hdr only");
+                checkEq(com.marrow.hostcore.DetachedContainerCodec.POLL_STATUS_TOO_SMALL, out[0], "dc poll too small status");
+                checkEq(0, out[1], "dc poll too small closed");
+                checkEq(0x77, out[16] & 0xFF, "dc poll too small untouched payload");
+                int need = com.marrow.hostcore.HostCallCodec.getLe32(out, 4);
+                check(need > 32, "dc encoded len > 32 for multi-chunk test");
+                check(Mc264DetachedContainers.getEntryForTest(k) == entry, "dc entry kept after too small");
+
+                // Multi-chunk transfer using 32-byte payload window; entry stays alive until final chunk!
+                byte[] assembled = new byte[need];
+                int off = 0;
+                long gen = 0L;
+                while (off < need) {
+                    int rc = Mc264DetachedContainers.pollEntry(k, 0, null, 0.0, 64.0, 0.0, need, off, gen, regs, out, 16 + 32);
+                    check(rc > 16, "dc poll chunk progress");
+                    checkEq(com.marrow.hostcore.DetachedContainerCodec.POLL_STATUS_OK, out[0], "dc poll chunk ok");
+                    gen = com.marrow.hostcore.HostCallCodec.getLe64(out, 8);
+                    int n = rc - 16;
+                    System.arraycopy(out, 16, assembled, off, n);
+                    off += n;
+                    if (off < need) {
+                        check(entry.dirty && Mc264DetachedContainers.getEntryForTest(k) == entry,
+                            "dc entry stays dirty before final chunk");
+                    }
+                }
+                check(!entry.dirty && Mc264DetachedContainers.getEntryForTest(k) == null,
+                    "dc entry cleared and removed on final chunk");
+                var reloaded = Mc264DetachedContainers.loadUnplaced(
+                    Mc264DetachedContainers.Kind.CHEST, chestState, assembled, regs);
+                check(reloaded != null && reloaded.isLocked(), "dc reloaded lock preserved");
+                checkEq(7, reloaded.getItem(0).getCount(), "dc reloaded slot 0");
+                checkEq(3, reloaded.getItem(1).getCount(), "dc reloaded slot 1");
+
+                // 7. Per-slot cap (256), global cap (1024), and clearSlot isolation.
+                for (int slot = 0; slot < 4; slot++) {
+                    for (int i = 0; i < 256; i++) {
+                        Mc264DetachedContainers.Entry e = new Mc264DetachedContainers.Entry(
+                            new Mc264DetachedContainers.EntryKey(slot, i),
+                            Mc264DetachedContainers.Kind.CHEST, loaded, back, 0, null, 0.0, 64.0, 0.0);
+                        check(Mc264DetachedContainers.putEntry(e), "dc fill cap");
+                    }
+                    check(!Mc264DetachedContainers.hasCapacity(slot), "dc slot cap 256");
+                }
+                checkEq(1024, Mc264DetachedContainers.entryCountForTest(), "dc global 1024");
+                check(!Mc264DetachedContainers.hasCapacity(9), "dc global cap blocks slot 9");
+                Mc264DetachedContainers.clearSlot(null, 1);
+                checkEq(768, Mc264DetachedContainers.entryCountForTest(), "dc clearSlot removes only slot 1");
+                check(Mc264DetachedContainers.hasCapacity(9), "dc global cap freed");
+            } finally {
+                Mc264DetachedContainers.reset();
+            }
+        }
     }
 
     private static byte[] blockDestroyReq(int playerId, int dim, int x, int y, int z) {
@@ -4133,13 +4387,120 @@ public final class Mc264WorldOpsTest {
             Mc264ChunkTickets.reset();
         }
 
+        // #1479: WorldWrite.chunk_ticket_ticking (SYNC_OP_CHUNK_TICKET_TICKING = 904) pure state machine.
+        {
+            final int tOp = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING;
+            checkEq(904, tOp, "i1479: SYNC_OP_CHUNK_TICKET_TICKING == 904");
+            check(com.marrow.hostcore.ServerPolicyCodec.isServerPolicySyncOp(tOp), "i1479: in ServerPolicyCodec range");
+            checkEq(14, Mc264ChunkTickets.TICKING_TICKET_FLAGS, "i1479: LOADING | SIMULATION | KEEP_DIMENSION_ACTIVE");
+            check((Mc264ChunkTickets.TICKING_TICKET_FLAGS & 1) == 0, "i1479: omits FLAG_PERSIST");
+            check((Mc264ChunkTickets.TICKING_TICKET_FLAGS & 2) != 0, "i1479: sets FLAG_LOADING");
+            check((Mc264ChunkTickets.TICKING_TICKET_FLAGS & 4) != 0, "i1479: sets FLAG_SIMULATION");
+            check((Mc264ChunkTickets.TICKING_TICKET_FLAGS & 8) != 0, "i1479: sets FLAG_KEEP_DIMENSION_ACTIVE");
+            check((Mc264ChunkTickets.TICKING_TICKET_FLAGS & 16) == 0, "i1479: omits FLAG_CAN_EXPIRE_IF_UNLOADED");
+            checkEq(2, Mc264ChunkTickets.ENTITY_TICKING_RADIUS_OFFSET, "i1479: FULL - ENTITY_TICKING == 2");
+
+            byte[] tReq = new byte[24];
+            byte[] tOut = new byte[1];
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, tOp, tReq, 24, tOut, 0), "i1479: small out");
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, tOp, tReq, 23, tOut, 1), "i1479: short in");
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, tOp, new byte[25], 25, tOut, 1), "i1479: long in");
+            tReq[17] = 1;
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, tOp, tReq, 24, tOut, 1), "i1479: non-zero pad");
+            tReq[17] = 0;
+            com.marrow.hostcore.HostCallCodec.putLe32(tReq, 20, 20);
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, tOp, tReq, 24, tOut, 1), "i1479: null ad rc");
+            checkEq(0, tOut[0], "i1479: null ad false");
+
+            Mc264ChunkTickets.reset();
+            java.util.List<String> tOps = new java.util.ArrayList<>();
+            Mc264ChunkTickets.TicketSink tSink = new Mc264ChunkTickets.TicketSink() {
+                @Override public boolean add(int dim, int cx, int cz, int r) {
+                    tOps.add("+" + dim + ":" + cx + "," + cz + "@" + r);
+                    return true;
+                }
+                @Override public boolean remove(int dim, int cx, int cz, int r) {
+                    tOps.add("-" + dim + ":" + cx + "," + cz + "@" + r);
+                    return true;
+                }
+            };
+            try {
+                check(!Mc264ChunkTickets.applyTicking(-1, 0, 0, 0, 0, 10, tSink), "i1479: slot -1");
+                check(!Mc264ChunkTickets.applyTicking(1024, 0, 0, 0, 0, 10, tSink), "i1479: slot 1024");
+                check(!Mc264ChunkTickets.applyTicking(0, 0, 1_875_001, 0, 0, 10, tSink), "i1479: cx > max");
+                check(!Mc264ChunkTickets.applyTicking(0, 0, 0, -1_875_001, 0, 10, tSink), "i1479: cz < -max");
+                check(!Mc264ChunkTickets.applyTicking(0, 0, 0, 0, 17, 10, tSink), "i1479: radius 17");
+                check(!Mc264ChunkTickets.applyTicking(0, 0, 0, 0, 0, 72_001, tSink), "i1479: ticks 72001");
+                check(!Mc264ChunkTickets.applyTicking(0, 0, 0, 0, 0, -1, tSink), "i1479: ticks u32 max");
+                check(tOps.isEmpty() && !Mc264ChunkTickets.hasAny(), "i1479: rejected emit nothing");
+
+                // Two slots sharing (0, 5, 6) coalesce and never cancel each other; independent of loading-only pool.
+                check(Mc264ChunkTickets.applyTicking(1, 0, 5, 6, 1, 10, tSink), "i1479: s1 r=1");
+                check(Mc264ChunkTickets.applyTicking(2, 0, 5, 6, 3, 20, tSink), "i1479: s2 r=3");
+                checkEq(3, Mc264ChunkTickets.installedTickingRadius(0, 5, 6), "i1479: coalesced r=3");
+                checkEq(0, Mc264ChunkTickets.activeLeaseCount(), "i1479: loading pool untouched");
+                checkEq(9, Mc264ChunkTickets.activeTickingChunkCountForSlot(1), "i1479: s1 3x3=9");
+                checkEq(49, Mc264ChunkTickets.activeTickingChunkCountForSlot(2), "i1479: s2 7x7=49");
+                checkEq(58, Mc264ChunkTickets.activeTickingChunkCount(), "i1479: total 58");
+                var pred = Mc264ChunkTickets.snapshotCoveredPredicate();
+                check(pred != null && pred.isForced(0, 8, 9) && !pred.isForced(0, 9, 9), "i1479: snapshot covers ticking");
+                // Slot 2 releases -> drops to slot 1's r=1 (add new before remove old).
+                tOps.clear();
+                check(Mc264ChunkTickets.applyTicking(2, 0, 5, 6, 0, 0, tSink), "i1479: s2 release");
+                checkEq(1, Mc264ChunkTickets.installedTickingRadius(0, 5, 6), "i1479: s1 still holds r=1");
+                check(tOps.equals(java.util.List.of("+0:5,6@1", "-0:5,6@3")), "i1479: add-before-remove " + tOps);
+                // Slot 1 expires after 10 ticks.
+                for (int i = 0; i < 9; i++) checkEq(0, Mc264ChunkTickets.tickTicking(tSink), "i1479: tick " + i);
+                checkEq(1, Mc264ChunkTickets.tickTicking(tSink), "i1479: expires at tick 10");
+                check(!Mc264ChunkTickets.hasAny() && Mc264ChunkTickets.activeTickingChunkCount() == 0, "i1479: idle after expiry");
+
+                // Chunk-count budget: r=16 is 33x33=1089; 3 fit in 4096 (3267), 4th (4356) rejected.
+                check(Mc264ChunkTickets.applyTicking(1, 0, 0, 0, 16, 72_000, tSink), "i1479: r16 #1");
+                check(Mc264ChunkTickets.applyTicking(1, 0, 100, 0, 16, 72_000, tSink), "i1479: r16 #2");
+                check(Mc264ChunkTickets.applyTicking(1, 0, 200, 0, 16, 72_000, tSink), "i1479: r16 #3");
+                check(!Mc264ChunkTickets.applyTicking(1, 0, 300, 0, 16, 72_000, tSink), "i1479: r16 #4 over 4096");
+                // Expanding an existing r=0 ticket to r=16 also checks budget and leaves r=0 intact on reject.
+                check(Mc264ChunkTickets.applyTicking(1, 0, 300, 0, 0, 100, tSink), "i1479: r0 #4 fits");
+                check(!Mc264ChunkTickets.applyTicking(1, 0, 300, 0, 16, 100, tSink), "i1479: expand over budget rejected");
+                checkEq(0, Mc264ChunkTickets.installedTickingRadius(0, 300, 0), "i1479: r0 kept after reject");
+                // Global 8192 chunk budget across slots: slot 2 adds 3x1089=3267 (total 6535), slot 3 adds 1x1089 (7624), 2nd rejected.
+                check(Mc264ChunkTickets.applyTicking(2, 0, 0, 100, 16, 100, tSink), "i1479: s2 #1");
+                check(Mc264ChunkTickets.applyTicking(2, 0, 100, 100, 16, 100, tSink), "i1479: s2 #2");
+                check(Mc264ChunkTickets.applyTicking(2, 0, 200, 100, 16, 100, tSink), "i1479: s2 #3");
+                check(Mc264ChunkTickets.applyTicking(3, 0, 0, 200, 16, 100, tSink), "i1479: s3 #1");
+                check(!Mc264ChunkTickets.applyTicking(3, 0, 100, 200, 16, 100, tSink), "i1479: s3 #2 over 8192 global");
+                // clearSlotTicking frees slot 1's budget without touching slot 2/3.
+                checkEq(4, Mc264ChunkTickets.clearSlotTicking(1, tSink), "i1479: clearSlot 1");
+                checkEq(0, Mc264ChunkTickets.activeTickingChunkCountForSlot(1), "i1479: s1 chunks 0");
+                check(Mc264ChunkTickets.applyTicking(3, 0, 100, 200, 16, 100, tSink), "i1479: s3 #2 fits after clear");
+                // releaseAllTicking clears remaining.
+                checkEq(5, Mc264ChunkTickets.releaseAllTicking(tSink), "i1479: releaseAllTicking");
+                check(!Mc264ChunkTickets.hasAny() && Mc264ChunkTickets.activeTickingChunkCount() == 0, "i1479: idle after releaseAll");
+
+                // Deferred clearSlot via Mc264CollisionPolicy.clearSlot(null, slot) removes ticking leases too.
+                check(Mc264ChunkTickets.applyTicking(7, 0, 1, 1, 0, 50, tSink), "i1479: s7 add");
+                Mc264CollisionPolicy.clearSlot(null, 7);
+                checkEq(0, Mc264ChunkTickets.activeTickingLeaseCount(), "i1479: s7 cleared via CollisionPolicy");
+                checkEq(1, Mc264ChunkTickets.pendingTickingDirtyCount(), "i1479: deferred removal queued");
+                Mc264ChunkTickets.tickTicking(tSink);
+                check(!Mc264ChunkTickets.hasAny(), "i1479: deferred removal flushed");
+            } finally {
+                Mc264ChunkTickets.reset();
+            }
+        }
+
         // Bytecode audit: Mc264ChunkTickets (and its liveSink inner class) never blocks, reflects, or touches client classes.
         try {
             boolean sawAdd = false;
             boolean sawRemove = false;
             for (String res : new String[] {
                 "com/marrow/mc264/Mc264ChunkTickets.class",
-                "com/marrow/mc264/Mc264ChunkTickets$1.class"
+                "com/marrow/mc264/Mc264ChunkTickets$1.class",
+                "com/marrow/mc264/Mc264ChunkTickets$Pool.class"
             }) {
                 try (java.io.InputStream is = Mc264ChunkTickets.class.getClassLoader().getResourceAsStream(res)) {
                     check(is != null, "class resource present: " + res);
@@ -4242,6 +4603,79 @@ public final class Mc264WorldOpsTest {
             decodedClosed.activateAllDeactivatedTickets();
             check(decodedClosed.getTickets(pos.pack()).isEmpty(), "temp ticket never persisted after deactivate");
             check(decodedClosed.getForceLoadedChunks().contains(forcedPos.pack()), "FORCED persisted after deactivate");
+
+            // #1479: marrow:chunk_ticket_ticking flags, distinctness, registration, ENTITY_TICKING level, and /forceload isolation.
+            int fullLvl = net.minecraft.server.level.ChunkLevel.byStatus(net.minecraft.server.level.FullChunkStatus.FULL);
+            int entLvl = net.minecraft.server.level.ChunkLevel.byStatus(net.minecraft.server.level.FullChunkStatus.ENTITY_TICKING);
+            checkEq(31, entLvl, "i1479: ENTITY_TICKING level == 31");
+            checkEq(Mc264ChunkTickets.ENTITY_TICKING_RADIUS_OFFSET, fullLvl - entLvl, "i1479: offset == FULL - ENTITY_TICKING");
+
+            net.minecraft.server.level.TicketType ttt = Mc264ChunkTickets.tickingTicketType();
+            check(ttt.doesLoad(), "i1479: doesLoad");
+            check(ttt.doesSimulate(), "i1479: doesSimulate");
+            check(ttt.shouldKeepDimensionActive(), "i1479: keeps dimension active");
+            check(!ttt.persist(), "i1479: never persists");
+            check(!ttt.canExpireIfUnloaded(), "i1479: does not expire while unloaded");
+            check(!ttt.hasTimeout(), "i1479: NO_TIMEOUT");
+            check(!ttt.equals(tt), "i1479: distinct from marrow:chunk_ticket");
+            for (net.minecraft.server.level.TicketType vt : new net.minecraft.server.level.TicketType[] {
+                net.minecraft.server.level.TicketType.PLAYER_SPAWN,
+                net.minecraft.server.level.TicketType.SPAWN_SEARCH,
+                net.minecraft.server.level.TicketType.DRAGON,
+                net.minecraft.server.level.TicketType.PLAYER_LOADING,
+                net.minecraft.server.level.TicketType.PLAYER_SIMULATION,
+                net.minecraft.server.level.TicketType.FORCED,
+                net.minecraft.server.level.TicketType.PORTAL,
+                net.minecraft.server.level.TicketType.ENDER_PEARL,
+                net.minecraft.server.level.TicketType.UNKNOWN,
+            }) {
+                check(!ttt.equals(vt), "i1479: distinct from vanilla " + vt);
+            }
+
+            MappedRegistry<net.minecraft.server.level.TicketType> treg =
+                new MappedRegistry<>(Registries.TICKET_TYPE, Lifecycle.stable());
+            net.minecraft.server.level.TicketType tr1 = Mc264ChunkTickets.registerTickingTypeInto(treg);
+            net.minecraft.server.level.TicketType tr2 = Mc264ChunkTickets.registerTickingTypeInto(treg);
+            check(tr1 == tr2, "i1479: registerTickingTypeInto idempotent before freeze");
+            treg.freeze();
+            check(Mc264ChunkTickets.registerTickingTypeInto(treg) == tr1, "i1479: idempotent after freeze");
+            Identifier tttId = Identifier.fromNamespaceAndPath("marrow", "chunk_ticket_ticking");
+            check(tttId.equals(treg.getKey(tr1)) && treg.getValue(tttId) == tr1, "i1479: registered under marrow:chunk_ticket_ticking");
+
+            net.minecraft.world.level.TicketStorage ts = new net.minecraft.world.level.TicketStorage();
+            net.minecraft.world.level.ChunkPos p0 = new net.minecraft.world.level.ChunkPos(0, 0);
+            net.minecraft.world.level.ChunkPos p3 = new net.minecraft.world.level.ChunkPos(50, -50);
+            net.minecraft.world.level.ChunkPos p16 = new net.minecraft.world.level.ChunkPos(200, 200);
+            int off = Mc264ChunkTickets.ENTITY_TICKING_RADIUS_OFFSET;
+            ts.addTicketWithRadius(ttt, p0, 0 + off);
+            ts.addTicketWithRadius(ttt, p3, 3 + off);
+            ts.addTicketWithRadius(ttt, p16, 16 + off);
+            checkEq(31, ts.getTicketLevelAt(p0.pack(), false), "i1479: r=0 loading == 31");
+            checkEq(31, ts.getTicketLevelAt(p0.pack(), true), "i1479: r=0 simulation == 31 (ENTITY_TICKING)");
+            checkEq(28, ts.getTicketLevelAt(p3.pack(), true), "i1479: r=3 simulation == 28");
+            checkEq(15, ts.getTicketLevelAt(p16.pack(), true), "i1479: r=16 simulation == 15");
+            check(ts.shouldKeepDimensionActive(), "i1479: keeps dim active");
+            check(ts.getForceLoadedChunks().isEmpty(), "i1479: never added to /forceload");
+
+            // Same chunk (0, 0) also /forceloaded: removing ticking ticket leaves FORCED intact; CODEC never saves ticking ticket.
+            check(ts.updateChunkForced(p0, true), "i1479: FORCED added at (0,0)");
+            var tEnc = net.minecraft.world.level.TicketStorage.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, ts).getOrThrow();
+            var tDec = net.minecraft.world.level.TicketStorage.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, tEnc).getOrThrow();
+            tDec.activateAllDeactivatedTickets();
+            check(tDec.getTickets(p3.pack()).isEmpty() && tDec.getTickets(p16.pack()).isEmpty(), "i1479: ticking tickets never persisted");
+            checkEq(1, tDec.getTickets(p0.pack()).size(), "i1479: only FORCED persisted at (0,0)");
+            check(tDec.getForceLoadedChunks().contains(p0.pack()), "i1479: FORCED persisted at (0,0)");
+
+            ts.removeTicketWithRadius(ttt, p0, 0 + off);
+            check(ts.getForceLoadedChunks().contains(p0.pack()), "i1479: removing ticking ticket leaves /forceload intact");
+            checkEq(1, ts.getTickets(p0.pack()).size(), "i1479: FORCED ticket still present at (0,0)");
+
+            ts.deactivateTicketsOnClosing();
+            var tEncClosed = net.minecraft.world.level.TicketStorage.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, ts).getOrThrow();
+            var tDecClosed = net.minecraft.world.level.TicketStorage.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, tEncClosed).getOrThrow();
+            tDecClosed.activateAllDeactivatedTickets();
+            check(tDecClosed.getTickets(p3.pack()).isEmpty(), "i1479: ticking ticket omitted after deactivate");
+            check(tDecClosed.getForceLoadedChunks().contains(p0.pack()), "i1479: FORCED kept after deactivate");
         }
     }
 
@@ -9364,6 +9798,95 @@ public final class Mc264WorldOpsTest {
         patchOk.put("minecraft:custom_data", cdOk);
         check(Mc264WorldOps.validateComponentPatchTag(patchOk), "allow non-reserved custom_data key");
 
+        // Issue #1490: SNBT_ITEM_COMPONENTS accepts up to 64 KiB / 8,192 nodes (e.g. > 20 KiB minecraft:entity_data),
+        // while SNBT_ITEM_CUSTOM_DATA and client-bounded parsing stay at 16 KiB / 2,048 nodes.
+        {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            var regs = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(
+                net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+            String note20k = "v".repeat(20_500);
+            byte[] ed20k = ("{\"minecraft:entity_data\":{id:\"minecraft:villager\",note:\"" + note20k + "\"}}")
+                .getBytes(StandardCharsets.UTF_8);
+            check(ed20k.length > 20_000 && ed20k.length <= CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES,
+                "i1490: ed20k > 20 KiB and <= 64 KiB");
+            var patch20k = Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, ed20k, 0, ed20k.length);
+            check(patch20k != null && !patch20k.isEmpty(), "i1490: >20 KiB entity_data patch parsed");
+            var regOps = net.minecraft.resources.RegistryOps.create(net.minecraft.nbt.NbtOps.INSTANCE, regs);
+            var rtTag = net.minecraft.core.component.DataComponentPatch.CODEC.encodeStart(regOps, patch20k)
+                .result().orElse(null);
+            check(rtTag instanceof CompoundTag ct
+                && ct.get("minecraft:entity_data") instanceof CompoundTag ed
+                && "minecraft:villager".equals(ed.getStringOr("id", ""))
+                && note20k.equals(ed.getStringOr("note", "")),
+                "i1490: >20 KiB entity_data round-trips intact");
+
+            // Exact 65,536 B accepted; 65,537 B rejected.
+            String pfx = "{\"minecraft:entity_data\":{id:\"minecraft:villager\",note:\"";
+            String sfx = "\"}}";
+            byte[] ed64k = (pfx + "v".repeat(CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES - pfx.length() - sfx.length()) + sfx)
+                .getBytes(StandardCharsets.UTF_8);
+            checkEq(65_536, ed64k.length, "i1490: exact 64 KiB");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, ed64k, 0, ed64k.length) != null,
+                "i1490: exact 64 KiB SNBT_ITEM_COMPONENTS accepted");
+            byte[] ed64kPlus = (pfx + "v".repeat(CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES + 1 - pfx.length() - sfx.length()) + sfx)
+                .getBytes(StandardCharsets.UTF_8);
+            checkEq(65_537, ed64kPlus.length, "i1490: 64 KiB + 1");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, ed64kPlus, 0, ed64kPlus.length) == null,
+                "i1490: 65,537 B SNBT_ITEM_COMPONENTS rejected");
+
+            // > 2,048 and <= 8,192 nodes accepted for SNBT_ITEM_COMPONENTS; > 8,192 rejected.
+            StringBuilder n3k = new StringBuilder("{\"minecraft:entity_data\":{id:\"minecraft:villager\",l:[");
+            for (int i = 0; i < 3_000; i++) {
+                if (i > 0) n3k.append(',');
+                n3k.append("1b");
+            }
+            n3k.append("]}}");
+            byte[] n3kBytes = n3k.toString().getBytes(StandardCharsets.UTF_8);
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, n3kBytes, 0, n3kBytes.length) != null,
+                "i1490: 3,000-node SNBT_ITEM_COMPONENTS accepted");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, n3kBytes, 0, n3kBytes.length, false) == null,
+                "i1490: client-bounded parse still rejects 3,000 nodes");
+
+            StringBuilder n9k = new StringBuilder("{\"minecraft:entity_data\":{id:\"minecraft:villager\",l:[");
+            for (int i = 0; i < 8_200; i++) {
+                if (i > 0) n9k.append(',');
+                n9k.append("1b");
+            }
+            n9k.append("]}}");
+            byte[] n9kBytes = n9k.toString().getBytes(StandardCharsets.UTF_8);
+            check(n9kBytes.length <= CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES, "i1490: n9k fits in 64 KiB");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, n9kBytes, 0, n9kBytes.length) == null,
+                "i1490: >8,192-node SNBT_ITEM_COMPONENTS rejected");
+
+            // SNBT_ITEM_CUSTOM_DATA and client-bounded SNBT_ITEM_COMPONENTS stay at 16 KiB.
+            byte[] cdOver = makeAsciiSnbt(PlayerOpsCodec.SNBT_MAX_BYTES + 1);
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_CUSTOM_DATA, cdOver, 0, cdOver.length) == null,
+                "i1490: SNBT_ITEM_CUSTOM_DATA still rejects 16 KiB + 1");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, ed20k, 0, ed20k.length, false) == null,
+                "i1490: client-bounded SNBT_ITEM_COMPONENTS still rejects >16 KiB");
+
+            // Operator/forbidden entity & block-entity checks remain enforced above 20 KiB.
+            byte[] badPlayer = ("{\"minecraft:entity_data\":{id:\"minecraft:player\",note:\"" + note20k + "\"}}")
+                .getBytes(StandardCharsets.UTF_8);
+            byte[] badCmd = ("{\"minecraft:block_entity_data\":{id:\"minecraft:command_block\",note:\"" + note20k + "\"}}")
+                .getBytes(StandardCharsets.UTF_8);
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, badPlayer, 0, badPlayer.length) == null,
+                "i1490: >20 KiB player entity_data rejected");
+            check(Mc264WorldOps.parseComponentPatchSnbt(
+                regs, PlayerOpsCodec.SNBT_ITEM_COMPONENTS, badCmd, 0, badCmd.length) == null,
+                "i1490: >20 KiB command_block block_entity_data rejected");
+        }
+
         // Issue #907: entity SNBT parser accepts 0..=64 KiB (with 4x node/byte budget) and rejects > 64 KiB.
         CompoundTag eEmpty = Mc264WorldOps.parseBoundedEntitySnbt(empty, 0, 0);
         check(eEmpty != null && eEmpty.isEmpty(), "entity empty snbt -> empty compound");
@@ -9531,6 +10054,23 @@ public final class Mc264WorldOpsTest {
         checkEq(16_384, PlayerOpsCodec.SNBT_MAX_BYTES, "SNBT_MAX_BYTES unchanged");
         checkEq(65_536, CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES, "ENTITY_SAVE_SNBT_MAX_BYTES == 65536");
         checkEq(8_192, PlayerOpsCodec.ENTITY_SPAWN_SNBT_MAX_NODES, "ENTITY_SPAWN_SNBT_MAX_NODES == 8192");
+        checkEq(16_384, PlayerOpsCodec.componentInternSnbtMaxBytes(PlayerOpsCodec.SNBT_ITEM_CUSTOM_DATA), "i1490: custom_data max 16 KiB");
+        checkEq(65_536, PlayerOpsCodec.componentInternSnbtMaxBytes(PlayerOpsCodec.SNBT_ITEM_COMPONENTS), "i1490: components max 64 KiB");
+        checkEq(2_048, PlayerOpsCodec.componentInternSnbtMaxNodes(PlayerOpsCodec.SNBT_ITEM_CUSTOM_DATA), "i1490: custom_data nodes 2048");
+        checkEq(8_192, PlayerOpsCodec.componentInternSnbtMaxNodes(PlayerOpsCodec.SNBT_ITEM_COMPONENTS), "i1490: components nodes 8192");
+        {
+            byte[] iOut = new byte[4];
+            byte[] cdReq = new byte[12 + 16_385];
+            cdReq[4] = (byte) PlayerOpsCodec.SNBT_ITEM_CUSTOM_DATA;
+            PlayerOpsCodec.putLe32(cdReq, 8, 16_385);
+            checkEq(4, Mc264WorldOps.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_COMPONENT_INTERN_SNBT, cdReq, cdReq.length, iOut, 4), "i1490: custom_data 16k+1 rc");
+            checkEq(com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID, PlayerOpsCodec.le32(iOut, 0), "i1490: custom_data 16k+1 rejected");
+            byte[] cpReq = new byte[12 + 65_537];
+            cpReq[4] = (byte) PlayerOpsCodec.SNBT_ITEM_COMPONENTS;
+            PlayerOpsCodec.putLe32(cpReq, 8, 65_537);
+            checkEq(4, Mc264WorldOps.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_COMPONENT_INTERN_SNBT, cpReq, cpReq.length, iOut, 4), "i1490: components 64k+1 rc");
+            checkEq(com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID, PlayerOpsCodec.le32(iOut, 0), "i1490: components 64k+1 rejected");
+        }
 
         // Lexical pre-scan accepts 32 KiB and exact 64 KiB compounds.
         check(PlayerOpsCodec.checkSnbtLexicalBounds(

@@ -1,0 +1,548 @@
+namespace marrow
+
+// Server-only detached container menus and comparator signal queries (`WorldWrite`):
+// - `detached_container_open` / `detached_container_poll` / `detached_container_close`
+// - `container_signal_of`
+
+/// Maximum active or pending-final-poll detached containers owned by one mod slot.
+pub const DETACHED_CONTAINER_MAX_PER_SLOT: u32 = 256u32
+/// Maximum active or pending-final-poll detached containers across all mod slots.
+pub const DETACHED_CONTAINER_MAX_GLOBAL: u32 = 1024u32
+/// Maximum interaction reach for a detached container, in blocks.
+pub const DETACHED_CONTAINER_MAX_REACH: f64 = 8.0f64
+/// Squared maximum interaction reach for a detached container (`64.0`).
+pub const DETACHED_CONTAINER_MAX_REACH_SQ: f64 = 64.0f64
+/// Maximum absolute world coordinate accepted for a detached container position.
+pub const DETACHED_CONTAINER_MAX_COORD: f64 = 30_000_000.0f64
+
+/// `SimHost` container kind tag for `minecraft:chest` (27 slots).
+pub const SIM_DETACHED_KIND_CHEST: u8 = 1u8
+/// `SimHost` container kind tag for `minecraft:trapped_chest` (27 slots).
+pub const SIM_DETACHED_KIND_TRAPPED_CHEST: u8 = 2u8
+/// `SimHost` container kind tag for `minecraft:barrel` (27 slots).
+pub const SIM_DETACHED_KIND_BARREL: u8 = 3u8
+/// `SimHost` container kind tag for `minecraft:*shulker_box` (27 slots).
+pub const SIM_DETACHED_KIND_SHULKER_BOX: u8 = 4u8
+/// `SimHost` container kind tag for `minecraft:hopper` (5 slots).
+pub const SIM_DETACHED_KIND_HOPPER: u8 = 5u8
+/// `SimHost` container kind tag for `minecraft:dispenser` (9 slots).
+pub const SIM_DETACHED_KIND_DISPENSER: u8 = 6u8
+/// `SimHost` container kind tag for `minecraft:dropper` (9 slots).
+pub const SIM_DETACHED_KIND_DROPPER: u8 = 7u8
+
+priv const DC_MAX_MOD_SLOTS: u32 = 1024u32
+
+/// Result returned by `WorldWrite.detached_container_poll` for an active or closing container.
+@derive(Copy, Eq)
+pub struct DetachedContainer {
+    /// `true` while at least one player has the menu open; `false` once the last viewer has left.
+    pub open: bool
+    /// Byte length of the updated binary NBT snapshot, or `0` when nothing changed since the last poll.
+    /// When larger than the caller's `nbt` buffer, nothing was copied and the change stays pending.
+    pub nbt_len: u32
+}
+
+/// Returns `true` when every component of `pos` is finite and within `DETACHED_CONTAINER_MAX_COORD`.
+@budget(max_heap_allocs: 0)
+pub fn detached_container_pos_valid(pos: [f64; 3]) -> bool {
+    let x: f64 = pos[0u64]
+    let y: f64 = pos[1u64]
+    let z: f64 = pos[2u64]
+    std.f64.is_finite(x)
+        && std.f64.is_finite(y)
+        && std.f64.is_finite(z)
+        && x >= -DETACHED_CONTAINER_MAX_COORD
+        && x <= DETACHED_CONTAINER_MAX_COORD
+        && y >= -DETACHED_CONTAINER_MAX_COORD
+        && y <= DETACHED_CONTAINER_MAX_COORD
+        && z >= -DETACHED_CONTAINER_MAX_COORD
+        && z <= DETACHED_CONTAINER_MAX_COORD
+}
+
+/// One active or pending-final-poll detached container inside `SimHost`.
+pub struct SimDetachedContainerEntry {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Mod-chosen container identifier (any `u64`, scoped to `owner_slot`).
+    pub id: u64
+    /// `SIM_DETACHED_KIND_*` tag (`1..=7`).
+    pub kind: u8
+    /// Block state ID used when the entry was created.
+    pub state_id: u32
+    /// Current dimension identifier.
+    pub dim: i32
+    /// Current world-space position.
+    pub pos: [f64; 3]
+    /// Current serialized binary NBT snapshot.
+    pub nbt: Vec<u8>
+    /// `true` when edits have not yet been copied out by `detached_container_poll`.
+    pub dirty: bool
+    /// Player IDs currently viewing this container.
+    pub viewers: Vec<u32>
+}
+
+/// One simulated lock denial rule for `SimHost` detached containers.
+@derive(Copy, Eq)
+pub struct SimDetachedLockRule {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Container identifier.
+    pub id: u64
+    /// Player ID denied from unlocking the container.
+    pub player_id: u32
+}
+
+/// Deterministic in-memory `SimHost` state for detached containers and `container_signal_of`.
+pub struct SimDetachedContainerState {
+    /// Allowlisted `state_id -> SIM_DETACHED_KIND_*` (`1..=7`).
+    pub allowed_states: Map<u32, u8>
+    /// State IDs simulated as carrying an unrolled `LootTable`.
+    pub unrolled_loot_states: Set<u32>
+    /// Explicit simulated comparator signals (`0..=15`) keyed by `state_id`.
+    pub signals: Map<u32, u8>
+    /// Per-`(slot, id, player_id)` simulated lock denials.
+    pub denied_locks: Vec<SimDetachedLockRule>
+    /// Active and pending-final-poll entries.
+    pub entries: Vec<SimDetachedContainerEntry>
+    /// When `true`, `detached_container_open` rejects new opens while `poll` and `close` still work.
+    pub stopping: bool
+}
+
+/// Returns an empty `SimDetachedContainerState`.
+pub fn sim_detached_container_state_new() -> SimDetachedContainerState {
+    SimDetachedContainerState {
+        allowed_states: Map.new<u32, u8>(),
+        unrolled_loot_states: Set.new<u32>(),
+        signals: Map.new<u32, u8>(),
+        denied_locks: Vec.new<SimDetachedLockRule>(),
+        entries: Vec.new<SimDetachedContainerEntry>(),
+        stopping: false,
+    }
+}
+
+priv fn dc_floor_i32(v: f64) -> i32 {
+    let t: i32 = v.to_i32()
+    if t.to_f64() > v { t - 1i32 } else { t }
+}
+
+priv fn dc_copy_bytes(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn dc_find_entry(dc: SimDetachedContainerState, owner_slot: u32, id: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < dc.entries.len() {
+        if dc.entries[i].owner_slot == owner_slot && dc.entries[i].id == id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn dc_slot_count(dc: SimDetachedContainerState, owner_slot: u32) -> u32 {
+    let cnt: u32 = 0u32
+    let i: u64 = 0u64
+    while i < dc.entries.len() {
+        if dc.entries[i].owner_slot == owner_slot {
+            cnt += 1u32
+        }
+        i += 1u64
+    }
+    cnt
+}
+
+priv fn dc_is_locked_for(dc: SimDetachedContainerState, owner_slot: u32, id: u64, player_id: u32) -> bool {
+    let i: u64 = 0u64
+    while i < dc.denied_locks.len() {
+        let r: SimDetachedLockRule = dc.denied_locks[i]
+        if r.owner_slot == owner_slot && r.id == id && r.player_id == player_id {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn dc_player_in_reach(st: SimState, player_id: u32, dim: i32, pos: [f64; 3]) -> bool {
+    let .Some(pi) = find_player_idx(st, player_id) else { return false }
+    if st.players[pi].dim != dim {
+        return false
+    }
+    if st.players[pi].hp <= 0.0f32 {
+        return false
+    }
+    if sim_player_vitals_locked(st, player_id) is .Some(v) {
+        if v.health <= 0.0f32 || (v.flags & PLAYER_FLAG_DEAD) != 0u32 || v.game_mode == GAME_MODE_SPECTATOR {
+            return false
+        }
+    }
+    let dx: f64 = st.players[pi].pos.x - pos[0u64]
+    let dy: f64 = st.players[pi].pos.y - pos[1u64]
+    let dz: f64 = st.players[pi].pos.z - pos[2u64]
+    let dsq: f64 = dx * dx + dy * dy + dz * dz
+    std.f64.is_finite(dsq) && dsq <= DETACHED_CONTAINER_MAX_REACH_SQ
+}
+
+priv fn dc_remove_entry_at(mut dc: SimDetachedContainerState, idx: u64) {
+    let next: Vec<SimDetachedContainerEntry> = Vec.with_capacity<SimDetachedContainerEntry>(dc.entries.len() - 1u64)
+    let i: u64 = 0u64
+    while i < dc.entries.len() {
+        if i != idx {
+            let e: SimDetachedContainerEntry = SimDetachedContainerEntry {
+                owner_slot: dc.entries[i].owner_slot,
+                id: dc.entries[i].id,
+                kind: dc.entries[i].kind,
+                state_id: dc.entries[i].state_id,
+                dim: dc.entries[i].dim,
+                pos: dc.entries[i].pos,
+                nbt: dc_copy_bytes(dc.entries[i].nbt.view_of()),
+                dirty: dc.entries[i].dirty,
+                viewers: dc_copy_u32s(dc.entries[i].viewers.view_of()),
+            }
+            next.push(move e)
+        }
+        i += 1u64
+    }
+    dc.entries = move next
+}
+
+priv fn dc_copy_u32s(src: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i])
+        i += 1u64
+    }
+    out
+}
+
+/// Registers (or clears when `kind == 0`) an allowlisted detached-container `state_id` on `SimHost`.
+pub fn sim_allow_detached_container_state(s: std.sync.Shared<std.sync.Mutex<SimState>>, state_id: u32, kind: u8) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        if state_id == 0u32 || kind == 0u8 || kind > SIM_DETACHED_KIND_DROPPER {
+            let _ = st.detached_containers.allowed_states.remove(state_id)
+        } else {
+            st.detached_containers.allowed_states.insert(state_id, kind)
+        }
+    })
+}
+
+/// Marks or clears `state_id` as carrying an unrolled `LootTable` on `SimHost`.
+pub fn sim_set_detached_container_unrolled_loot(s: std.sync.Shared<std.sync.Mutex<SimState>>, state_id: u32, has_loot: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        if has_loot {
+            let _ = st.detached_containers.unrolled_loot_states.insert(state_id)
+        } else {
+            let _ = st.detached_containers.unrolled_loot_states.remove(state_id)
+        }
+    })
+}
+
+/// Sets or clears a simulated `container_signal_of` output (`0..=15`) for `state_id` on `SimHost`.
+pub fn sim_set_detached_container_signal(s: std.sync.Shared<std.sync.Mutex<SimState>>, state_id: u32, signal: Option<u8>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        match signal {
+            .Some(v) => {
+                let clamped: u8 = if v > 15u8 { 15u8 } else { v }
+                st.detached_containers.signals.insert(state_id, clamped)
+            }
+            .None => {
+                let _ = st.detached_containers.signals.remove(state_id)
+            }
+        }
+    })
+}
+
+/// Adds or removes a simulated lock denial for `(owner_slot, id, player_id)` on `SimHost`.
+pub fn sim_set_detached_container_lock_denied(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    owner_slot: u32,
+    id: u64,
+    player_id: u32,
+    denied: bool,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        let next: Vec<SimDetachedLockRule> = Vec.new<SimDetachedLockRule>()
+        let i: u64 = 0u64
+        while i < st.detached_containers.denied_locks.len() {
+            let r: SimDetachedLockRule = st.detached_containers.denied_locks[i]
+            if !(r.owner_slot == owner_slot && r.id == id && r.player_id == player_id) {
+                next.push(r)
+            }
+            i += 1u64
+        }
+        if denied {
+            next.push(SimDetachedLockRule { owner_slot, id, player_id })
+        }
+        st.detached_containers.denied_locks = move next
+    })
+}
+
+/// Simulates a viewer editing the live inventory of `(owner_slot, id)` on `SimHost`, marking it dirty.
+pub fn sim_edit_detached_container(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    owner_slot: u32,
+    id: u64,
+    new_nbt: [u8],
+) -> bool {
+    let copied: Vec<u8> = dc_copy_bytes(new_nbt)
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let .Some(idx) = dc_find_entry(st.detached_containers, owner_slot, id) else { return false }
+        st.detached_containers.entries[idx].nbt = dc_copy_bytes(copied.view_of())
+        st.detached_containers.entries[idx].dirty = true
+        true
+    })
+}
+
+/// Simulates `player_id` closing their menu for `(owner_slot, id)` on `SimHost`.
+pub fn sim_leave_detached_container(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    owner_slot: u32,
+    id: u64,
+    player_id: u32,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let .Some(idx) = dc_find_entry(st.detached_containers, owner_slot, id) else { return false }
+        let next: Vec<u32> = Vec.new<u32>()
+        let removed: bool = false
+        let i: u64 = 0u64
+        while i < st.detached_containers.entries[idx].viewers.len() {
+            let v: u32 = st.detached_containers.entries[idx].viewers[i]
+            if v == player_id {
+                removed = true
+            } else {
+                next.push(v)
+            }
+            i += 1u64
+        }
+        st.detached_containers.entries[idx].viewers = move next
+        removed
+    })
+}
+
+/// Simulates `onBeforeServerStop` on `SimHost`: blocks new opens and closes all viewers while
+/// keeping entries alive for one final `detached_container_poll` inside `on_save`.
+pub fn sim_detached_container_before_stop(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.detached_containers.stopping = true
+        let i: u64 = 0u64
+        while i < st.detached_containers.entries.len() {
+            st.detached_containers.entries[i].viewers.clear()
+            i += 1u64
+        }
+    })
+}
+
+/// Returns the current viewer count for `(owner_slot, id)` on `SimHost` (`0` if absent).
+pub fn sim_detached_container_viewer_count(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    owner_slot: u32,
+    id: u64,
+) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        match dc_find_entry(st.detached_containers, owner_slot, id) {
+            .Some(idx) => st.detached_containers.entries[idx].viewers.len().to_u32(),
+            .None => 0u32,
+        }
+    })
+}
+
+/// Removes all detached containers owned by `owner_slot` from `dc`, returning the removed count.
+pub fn sim_detached_container_clear_slot_locked(mut dc: SimDetachedContainerState, owner_slot: u32) -> u32 {
+    let next: Vec<SimDetachedContainerEntry> = Vec.new<SimDetachedContainerEntry>()
+    let removed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < dc.entries.len() {
+        if dc.entries[i].owner_slot == owner_slot {
+            removed += 1u32
+        } else {
+            next.push(SimDetachedContainerEntry {
+                owner_slot: dc.entries[i].owner_slot,
+                id: dc.entries[i].id,
+                kind: dc.entries[i].kind,
+                state_id: dc.entries[i].state_id,
+                dim: dc.entries[i].dim,
+                pos: dc.entries[i].pos,
+                nbt: dc_copy_bytes(dc.entries[i].nbt.view_of()),
+                dirty: dc.entries[i].dirty,
+                viewers: dc_copy_u32s(dc.entries[i].viewers.view_of()),
+            })
+        }
+        i += 1u64
+    }
+    dc.entries = move next
+    removed
+}
+
+/// Locked `SimState` implementation of `WorldWrite.detached_container_open`.
+pub fn sim_detached_container_open_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    player_id: u32,
+    id: u64,
+    dim: i32,
+    pos: [f64; 3],
+    state_id: u32,
+    nbt: [u8],
+) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+        || owner_slot >= DC_MAX_MOD_SLOTS
+        || player_id == 0u32
+        || state_id == 0u32
+        || st.detached_containers.stopping
+        || !detached_container_pos_valid(pos)
+        || nbt.len() > BE_NBT_MAX_BYTES
+    {
+        return false
+    }
+    let .Some(kind) = st.detached_containers.allowed_states.lookup(state_id) else {
+        return false
+    }
+    if !dc_player_in_reach(st, player_id, dim, pos) {
+        return false
+    }
+    let bx: i32 = dc_floor_i32(pos[0u64])
+    let by: i32 = dc_floor_i32(pos[1u64])
+    let bz: i32 = dc_floor_i32(pos[2u64])
+    if !sim_player_may_interact_locked(st, player_id, dim, bx, by, bz) {
+        return false
+    }
+    if dc_is_locked_for(st.detached_containers, owner_slot, id, player_id) {
+        return false
+    }
+    if dc_find_entry(st.detached_containers, owner_slot, id) is .Some(idx) {
+        if st.detached_containers.entries[idx].kind != kind {
+            return false
+        }
+        st.detached_containers.entries[idx].dim = dim
+        st.detached_containers.entries[idx].pos = pos
+        let already: bool = false
+        let vi: u64 = 0u64
+        while vi < st.detached_containers.entries[idx].viewers.len() {
+            if st.detached_containers.entries[idx].viewers[vi] == player_id {
+                already = true
+            }
+            vi += 1u64
+        }
+        if !already {
+            st.detached_containers.entries[idx].viewers.push(player_id)
+        }
+        return true
+    }
+    if nbt.is_empty() || st.detached_containers.unrolled_loot_states.contains(state_id) {
+        return false
+    }
+    if st.detached_containers.entries.len() >= DETACHED_CONTAINER_MAX_GLOBAL.to_u64()
+        || dc_slot_count(st.detached_containers, owner_slot) >= DETACHED_CONTAINER_MAX_PER_SLOT
+    {
+        return false
+    }
+    let viewers: Vec<u32> = Vec.with_capacity<u32>(1u64)
+    viewers.push(player_id)
+    st.detached_containers.entries.push(SimDetachedContainerEntry {
+        owner_slot,
+        id,
+        kind,
+        state_id,
+        dim,
+        pos,
+        nbt: dc_copy_bytes(nbt),
+        dirty: false,
+        viewers: move viewers,
+    })
+    true
+}
+
+/// Locked `SimState` implementation of `WorldWrite.detached_container_poll`.
+/// Returns `(result, copied_bytes)`; `copied_bytes` is empty when clean or when `cap` is too small.
+pub fn sim_detached_container_poll_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    id: u64,
+    dim: i32,
+    pos: [f64; 3],
+    cap: u64,
+) -> (Option<DetachedContainer>, Vec<u8>) {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+        || owner_slot >= DC_MAX_MOD_SLOTS
+        || !detached_container_pos_valid(pos)
+    {
+        return (.None, Vec.new<u8>())
+    }
+    let .Some(idx) = dc_find_entry(st.detached_containers, owner_slot, id) else {
+        return (.None, Vec.new<u8>())
+    }
+    st.detached_containers.entries[idx].dim = dim
+    st.detached_containers.entries[idx].pos = pos
+    let kept: Vec<u32> = Vec.new<u32>()
+    let vi: u64 = 0u64
+    while vi < st.detached_containers.entries[idx].viewers.len() {
+        let pid: u32 = st.detached_containers.entries[idx].viewers[vi]
+        if dc_player_in_reach(st, pid, dim, pos) {
+            kept.push(pid)
+        }
+        vi += 1u64
+    }
+    let open: bool = !kept.is_empty()
+    st.detached_containers.entries[idx].viewers = move kept
+    if !st.detached_containers.entries[idx].dirty {
+        if !open {
+            dc_remove_entry_at(mut st.detached_containers, idx)
+        }
+        return (.Some(DetachedContainer { open, nbt_len: 0u32 }), Vec.new<u8>())
+    }
+    let nlen: u64 = st.detached_containers.entries[idx].nbt.len()
+    let capped: u64 = if cap < BE_NBT_MAX_BYTES { cap } else { BE_NBT_MAX_BYTES }
+    if nlen > capped {
+        return (.Some(DetachedContainer { open, nbt_len: nlen.to_u32() }), Vec.new<u8>())
+    }
+    let out: Vec<u8> = dc_copy_bytes(st.detached_containers.entries[idx].nbt.view_of())
+    st.detached_containers.entries[idx].dirty = false
+    if !open {
+        dc_remove_entry_at(mut st.detached_containers, idx)
+    }
+    (.Some(DetachedContainer { open, nbt_len: nlen.to_u32() }), move out)
+}
+
+/// Locked `SimState` implementation of `WorldWrite.detached_container_close`.
+pub fn sim_detached_container_close_locked(mut st: SimState, owner_slot: u32, id: u64) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 || owner_slot >= DC_MAX_MOD_SLOTS {
+        return false
+    }
+    let .Some(idx) = dc_find_entry(st.detached_containers, owner_slot, id) else {
+        return false
+    }
+    st.detached_containers.entries[idx].viewers.clear()
+    if !st.detached_containers.entries[idx].dirty {
+        dc_remove_entry_at(mut st.detached_containers, idx)
+    }
+    true
+}
+
+/// Locked `SimState` implementation of `WorldWrite.container_signal_of`.
+pub fn sim_container_signal_of_locked(st: SimState, state_id: u32, nbt: [u8]) -> Option<u8> {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+        || state_id == 0u32
+        || nbt.is_empty()
+        || nbt.len() > BE_NBT_MAX_BYTES
+    {
+        return .None
+    }
+    if !st.detached_containers.allowed_states.contains(state_id) {
+        return .None
+    }
+    if st.detached_containers.unrolled_loot_states.contains(state_id) {
+        return .Some(0u8)
+    }
+    match st.detached_containers.signals.lookup(state_id) {
+        .Some(v) => .Some(if v > 15u8 { 15u8 } else { v }),
+        .None => .Some(0u8),
+    }
+}

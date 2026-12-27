@@ -51,6 +51,17 @@ pub const ENTITY_TARGET_IGNORE_MAX_TICKS: u32 = 72_000u32
 /// Maximum tracked mobs holding `WorldWrite.entity_set_target` ignore rules (`16384`).
 pub const ENTITY_TARGET_IGNORE_MAX_ENTRIES: u64 = 16_384u64
 
+/// Maximum fallback melee damage accepted by `WorldWrite.entity_set_melee` (`10000.0`).
+pub const ENTITY_MELEE_MAX_DAMAGE: f32 = 10_000.0f32
+/// Maximum movement speed modifier accepted by `WorldWrite.entity_set_melee` (`16.0`).
+pub const ENTITY_MELEE_MAX_SPEED: f32 = 16.0f32
+/// Maximum active `WorldWrite.entity_set_melee` goals owned by one mod slot (`1024`).
+pub const ENTITY_MELEE_MAX_PER_SLOT: u64 = 1_024u64
+/// Maximum active `WorldWrite.entity_set_melee` goals across all mod slots combined (`4096`).
+pub const ENTITY_MELEE_MAX_TOTAL: u64 = 4_096u64
+/// Fixed vtable request byte length for `OP_WW_ENTITY_SET_MELEE` (`entity: u64, damage: f32, speed: f32, priority: u8, pad: [u8; 3]`).
+pub const ENTITY_SET_MELEE_REQ_BYTES: u64 = 20u64
+
 /// Maximum break-speed multiplier accepted by `WorldWrite.player_set_break_speed_mult` and `TRAIT_STAT_BREAK_SPEED_MULT`.
 pub const BREAK_SPEED_MULT_MAX: f32 = 100_000.0f32
 
@@ -384,6 +395,62 @@ pub fn break_speed_mult_args_ok(player: ai.EntityId, mult: f32) -> bool {
     player.bits != 0u64 && std.f32.is_finite(mult) && mult >= 0.0f32
 }
 
+/// Validates `WorldWrite.entity_set_melee` arguments.
+///
+/// Requires a non-null `entity` and finite `damage` and `speed`. When `damage > 0.0`,
+/// also requires `damage <= ENTITY_MELEE_MAX_DAMAGE` and `0.0 < speed <= ENTITY_MELEE_MAX_SPEED`.
+/// When `damage <= 0.0` (remove), any finite `speed` is accepted.
+@budget(max_heap_allocs: 0)
+pub fn entity_set_melee_args_ok(entity: ai.EntityId, damage: f32, speed: f32) -> bool {
+    if entity.bits == 0u64 || !std.f32.is_finite(damage) || !std.f32.is_finite(speed) {
+        return false
+    }
+    if damage > 0.0f32 {
+        return damage <= ENTITY_MELEE_MAX_DAMAGE && speed > 0.0f32 && speed <= ENTITY_MELEE_MAX_SPEED
+    }
+    true
+}
+
+/// Encodes an `OP_WW_ENTITY_SET_MELEE` 20-byte little-endian vtable request.
+/// Returns `false` when `out.len() < ENTITY_SET_MELEE_REQ_BYTES` or arguments fail `entity_set_melee_args_ok`.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_set_melee_req(
+    mut out: [u8],
+    entity: ai.EntityId,
+    damage: f32,
+    speed: f32,
+    priority: u8,
+) -> bool {
+    if out.len() < ENTITY_SET_MELEE_REQ_BYTES || !entity_set_melee_args_ok(entity, damage, speed) {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, entity.bits)
+    wire.put_u32_le(mut out, 8u64, damage.to_bits())
+    wire.put_u32_le(mut out, 12u64, speed.to_bits())
+    out[16u64] = priority
+    out[17u64] = 0u8
+    out[18u64] = 0u8
+    out[19u64] = 0u8
+    true
+}
+
+/// Decodes an `OP_WW_ENTITY_SET_MELEE` 20-byte little-endian vtable request, rejecting wrong
+/// length or non-zero reserved padding bytes (`17..20`).
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_set_melee_req(raw: [u8]) -> Option<(ai.EntityId, f32, f32, u8)> {
+    if raw.len() != ENTITY_SET_MELEE_REQ_BYTES {
+        return .None
+    }
+    if raw[17u64] != 0u8 || raw[18u64] != 0u8 || raw[19u64] != 0u8 {
+        return .None
+    }
+    let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(raw, 0u64) }
+    let damage: f32 = f32.from_bits(wire.get_u32_le(raw, 8u64))
+    let speed: f32 = f32.from_bits(wire.get_u32_le(raw, 12u64))
+    let priority: u8 = raw[16u64]
+    .Some((eid, damage, speed, priority))
+}
+
 /// Recorded `WorldWrite.tick_block_entity` call in `SimHost`.
 @derive(Copy, Eq)
 pub struct SimBeExtraTick {
@@ -421,6 +488,21 @@ pub struct SimEntityTargetIgnore {
     pub ignored_id: u64
     /// Remaining/requested ignore ticks (clamped to `ENTITY_TARGET_IGNORE_MAX_TICKS`).
     pub ignore_ticks: u32
+}
+
+/// One simulated `WorldWrite.entity_set_melee` goal entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimEntityMelee {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Mob entity ID bits.
+    pub mob_id: u64
+    /// Fallback melee damage used when the mob lacks `ATTACK_DAMAGE`.
+    pub damage: f32
+    /// Movement speed modifier passed to `MeleeAttackGoal`.
+    pub speed: f32
+    /// Goal-selector priority (lower runs first).
+    pub priority: u8
 }
 
 /// One simulated `WorldWrite.player_set_break_speed_mult` override in `SimHost`.
@@ -464,6 +546,10 @@ pub struct SimEntityControlState {
     pub villager_roll_offers: Vec<SimVillagerRollOffer>
     /// Stored merchant-offer SNBT payloads written by `WorldWrite.villager_set_offers`, keyed by `entity.bits`.
     pub villager_offers: Map<u64, str>
+    /// Active per-`(owner_slot, mob_id)` `WorldWrite.entity_set_melee` goals.
+    pub melee_goals: Vec<SimEntityMelee>
+    /// Entity IDs marked ineligible for `WorldWrite.entity_set_melee` (brain-driven or non-`PathfinderMob`).
+    pub melee_ineligible: Set<u64>
 }
 
 /// Constructs an empty `SimEntityControlState`.
@@ -479,6 +565,8 @@ pub fn SimEntityControlState.new() -> SimEntityControlState {
         break_speeds: Vec.new<SimBreakSpeedOverride>(),
         villager_roll_offers: Vec.new<SimVillagerRollOffer>(),
         villager_offers: Map.new<u64, str>(),
+        melee_goals: Vec.new<SimEntityMelee>(),
+        melee_ineligible: Set.new<u64>(),
     }
 }
 
@@ -1013,6 +1101,15 @@ pub fn sim_entity_set_target_locked(
 
 priv fn sim_entity_control_remove_target_locked(mut st: SimState, mob_bits: u64) {
     let _ = st.world_ops.entity_ctrl.targets.remove(mob_bits)
+    let _ = st.world_ops.entity_ctrl.melee_ineligible.remove(mob_bits)
+    let mi: u64 = 0u64
+    while mi < st.world_ops.entity_ctrl.melee_goals.len() {
+        if st.world_ops.entity_ctrl.melee_goals[mi].mob_id == mob_bits {
+            let _ = st.world_ops.entity_ctrl.melee_goals.swap_remove(mi) ?? sim_entity_melee_zero()
+        } else {
+            mi += 1u64
+        }
+    }
     let i: u64 = 0u64
     while i < st.world_ops.entity_ctrl.target_ignores.len() {
         if st.world_ops.entity_ctrl.target_ignores[i].mob_id == mob_bits {
@@ -1124,7 +1221,157 @@ pub fn sim_player_set_break_speed_mult_locked(
     true
 }
 
-/// Clears all simulated `ENT_CTRL_*` flags, `setTarget` ignore rules, and break-speed overrides owned by `slot`.
+/// Marks a simulated entity as eligible or ineligible for `WorldWrite.entity_set_melee`
+/// (pass `false` to model a brain-driven mob such as a villager or a non-`PathfinderMob`).
+pub fn sim_set_entity_melee_eligible(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId, eligible: bool) {
+    if entity.bits == 0u64 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let bits: u64 = sim_resolve_entity_locked(st, entity).bits
+        if bits == 0u64 { return }
+        if eligible {
+            let _ = st.world_ops.entity_ctrl.melee_ineligible.remove(bits)
+        } else {
+            let _ = st.world_ops.entity_ctrl.melee_ineligible.insert(bits)
+        }
+    })
+}
+
+/// Returns the simulated `WorldWrite.entity_set_melee` entry installed by `slot` on `entity`, if any.
+pub fn sim_entity_melee_for_slot(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    slot: u32,
+    entity: ai.EntityId,
+) -> Option<SimEntityMelee> {
+    if entity.bits == 0u64 { return .None }
+    std.sync.Shared.with_mutex<SimState, Option<SimEntityMelee>>(s, |mut st: SimState| -> Option<SimEntityMelee> {
+        let bits: u64 = sim_resolve_entity_locked(st, entity).bits
+        if bits == 0u64 { return .None }
+        let i: u64 = 0u64
+        while i < st.world_ops.entity_ctrl.melee_goals.len() {
+            let e: SimEntityMelee = st.world_ops.entity_ctrl.melee_goals[i]
+            if e.owner_slot == slot && e.mob_id == bits {
+                return .Some(e)
+            }
+            i += 1u64
+        }
+        .None
+    })
+}
+
+/// Returns the simulated `WorldWrite.entity_set_melee` entry installed by slot `0` on `entity`, if any.
+pub fn sim_entity_melee(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+) -> Option<SimEntityMelee> {
+    sim_entity_melee_for_slot(s, 0u32, entity)
+}
+
+priv fn sim_entity_melee_zero() -> SimEntityMelee {
+    SimEntityMelee { owner_slot: 0u32, mob_id: 0u64, damage: 0.0f32, speed: 0.0f32, priority: 0u8 }
+}
+
+/// Clears all simulated `WorldWrite.entity_set_melee` goals owned by `slot` without allocating.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_melee_clear_slot_locked(mut st: SimState, slot: u32) -> u32 {
+    let removed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.world_ops.entity_ctrl.melee_goals.len() {
+        if st.world_ops.entity_ctrl.melee_goals[i].owner_slot == slot {
+            let _ = st.world_ops.entity_ctrl.melee_goals.swap_remove(i) ?? sim_entity_melee_zero()
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    removed
+}
+
+priv fn sim_entity_melee_prune_locked(mut st: SimState) {
+    let i: u64 = 0u64
+    while i < st.world_ops.entity_ctrl.melee_goals.len() {
+        let mid: ai.EntityId = ai.EntityId { bits: st.world_ops.entity_ctrl.melee_goals[i].mob_id }
+        let dead: bool = match ai.EntityWorld.index_of(st.entities, mid) {
+            .Some(idx) => (st.entities.flags[idx.to_u64()] & ENTITY_FLAG_DEAD) != 0u32 || sim_ei_is_dead(st, mid),
+            .None => true,
+        }
+        if dead {
+            let _ = st.world_ops.entity_ctrl.melee_goals.swap_remove(i) ?? sim_entity_melee_zero()
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.entity_set_melee`.
+pub fn sim_entity_set_melee_locked(
+    mut st: SimState,
+    slot: u32,
+    entity: ai.EntityId,
+    damage: f32,
+    speed: f32,
+    priority: u8,
+) -> bool {
+    if !entity_set_melee_args_ok(entity, damage, speed) {
+        return false
+    }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if resolved.bits == 0u64 {
+        return false
+    }
+    let .Some(idx) = ai.EntityWorld.index_of(st.entities, resolved) else {
+        return false
+    }
+    let flags: u32 = st.entities.flags[idx.to_u64()]
+    if (flags & (ENTITY_FLAG_PLAYER | ENTITY_FLAG_DEAD)) != 0u32
+        || sim_ei_is_player(st, resolved)
+        || sim_ei_is_dead(st, resolved)
+        || st.world_ops.entity_ctrl.melee_ineligible.contains(resolved.bits)
+    {
+        return false
+    }
+    if st.ei.details.lookup(resolved.bits) is .Some(d0) {
+        if (d0.flags & ED_FLAG_IS_PLAYER) != 0u32 || (d0.flags & ED_FLAG_MOB) == 0u32 {
+            return false
+        }
+    }
+    if damage <= 0.0f32 {
+        let i: u64 = 0u64
+        while i < st.world_ops.entity_ctrl.melee_goals.len() {
+            let e: SimEntityMelee = st.world_ops.entity_ctrl.melee_goals[i]
+            if e.owner_slot == slot && e.mob_id == resolved.bits {
+                let _ = st.world_ops.entity_ctrl.melee_goals.swap_remove(i) ?? sim_entity_melee_zero()
+                return true
+            }
+            i += 1u64
+        }
+        return false
+    }
+    sim_entity_melee_prune_locked(mut st)
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.world_ops.entity_ctrl.melee_goals.len() {
+        let e: SimEntityMelee = st.world_ops.entity_ctrl.melee_goals[i]
+        if e.owner_slot == slot {
+            if e.mob_id == resolved.bits {
+                st.world_ops.entity_ctrl.melee_goals[i] = SimEntityMelee {
+                    owner_slot: slot, mob_id: resolved.bits, damage, speed, priority,
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if slot_count >= ENTITY_MELEE_MAX_PER_SLOT || st.world_ops.entity_ctrl.melee_goals.len() >= ENTITY_MELEE_MAX_TOTAL {
+        return false
+    }
+    st.world_ops.entity_ctrl.melee_goals.push(SimEntityMelee {
+        owner_slot: slot, mob_id: resolved.bits, damage, speed, priority,
+    })
+    true
+}
+
+/// Clears all simulated `ENT_CTRL_*` flags, `setTarget` ignore rules, melee goals, and break-speed overrides owned by `slot`.
 pub fn sim_entity_control_clear_slot_locked(mut st: SimState, slot: u32) -> u32 {
     let removed: u32 = 0u32
     let i: u64 = 0u64
@@ -1164,6 +1411,7 @@ pub fn sim_entity_control_clear_slot_locked(mut st: SimState, slot: u32) -> u32 
             i += 1u64
         }
     }
+    removed += sim_entity_melee_clear_slot_locked(mut st, slot)
     removed
 }
 

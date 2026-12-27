@@ -964,6 +964,7 @@ test "compile_pack_zip_end_to_end_determinism_and_zero_alloc_budget" {
     assert is_known_mc_code(wire.MC_1_7_10)
     assert is_known_mc_code(wire.MC_1_21_1)
     assert is_known_mc_code(wire.MC_26_1_2)
+    assert is_known_mc_code(wire.MC_26_4_1)
     assert !is_known_mc_code(99999u32)
 }
 

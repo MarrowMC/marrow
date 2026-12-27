@@ -855,6 +855,15 @@ test "rt_domain_scoped_state_handles_gating_isolation_and_reset" {
         assert rt_state_handle_get_domain(b4s[0u64], slot, marrow.STATE_DOMAIN_SHARED) == 0u64
         assert rt_state_handle_get_domain(b4s[0u64], slot, marrow.STATE_DOMAIN_CLIENT) == 0u64
         assert rt_state_handle_get_domain(b4s[0u64], slot, marrow.STATE_DOMAIN_SERVER) == 0u64
+        // Warn-once per (slot, domain), cleared on rt_state_handle_reset.
+        assert rt_state_mismatch_should_warn(mut b4s[0u64], slot, marrow.STATE_DOMAIN_SHARED)
+        assert !rt_state_mismatch_should_warn(mut b4s[0u64], slot, marrow.STATE_DOMAIN_SHARED)
+        assert rt_state_mismatch_should_warn(mut b4s[0u64], slot, marrow.STATE_DOMAIN_CLIENT)
+        assert !rt_state_mismatch_should_warn(mut b4s[0u64], slot, marrow.STATE_DOMAIN_CLIENT)
+        assert rt_state_mismatch_should_warn(mut b4s[0u64], slot + 1u32, marrow.STATE_DOMAIN_SHARED)
+        rt_state_handle_reset(mut b4s[0u64], slot)
+        assert rt_state_mismatch_should_warn(mut b4s[0u64], slot, marrow.STATE_DOMAIN_SHARED)
+        assert !rt_state_mismatch_should_warn(mut b4s[0u64], slot + 1u32, marrow.STATE_DOMAIN_SHARED)
         rt_box_put<HostBridge>(bh, move b4)
     }
 }

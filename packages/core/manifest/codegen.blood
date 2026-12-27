@@ -1240,6 +1240,49 @@ priv fn push_bmod_ext_hook_slots(
     }
 }
 
+priv fn push_bmod_monster_rest_slots(
+    mut b: std.bytes.Bytes,
+    mods: Vec<ModManifest>,
+    slots: Vec<u32>,
+    slot_ns: Vec<str>,
+) {
+    let emask: u64 = EXT_HOOK_MONSTER_PREVENTS_REST
+    let s: u64 = 0u64
+    while s < slots.len() {
+        let midx: u64 = slots[s].to_u64()
+        if (mods[midx].ext_hooks_mask & emask) != 0u64 {
+            let m_caps: u64 = mods[midx].caps_mask & CAP_VALID_MASK
+            let m_svc: u64 = caps_to_svc_mask_for_ext_hook(m_caps, emask)
+            let slot_off: u64 = if s >= BMOD_MAX_MOD_SLOTS { BMOD_MAX_MOD_SLOTS } else { s }
+            b.push_str("            // slot ")
+            push_dec_u64(mut b, s)
+            b.push_str(": ")
+            b.push_str(slot_ns[s])
+            b.push_str(" caps=")
+            b.push_str(format_caps(m_caps))
+            b.push_str(" hook=.MonsterPreventsRest\n")
+            b.push_str("            if !filter_slot || target_slot == ")
+            push_dec_u64(mut b, s)
+            b.push_str("u64 {\n")
+            b.push_str("                let ctx: marrow.VtableCallCtx = bmod_scope_ctx(base_ctx, ")
+            push_hex_u64(mut b, m_svc)
+            b.push_str("u64, ")
+            push_dec_u64(mut b, slot_off)
+            b.push_str("u32)\n")
+            b.push_str("                let cur_ev: marrow.MonsterRestEvent = marrow.MonsterRestEvent { monster: ev.monster, player_id: ev.player_id, prevents: cur_prevents }\n")
+            b.push_str("                cur_prevents = provide { ")
+            push_bmod_provide_list_for_svc(mut b, m_svc)
+            b.push_str(" } {\n")
+            b.push_str("                    ")
+            b.push_str(slot_ns[s])
+            b.push_str(".on_monster_prevents_rest(cur_ev)\n")
+            b.push_str("                }\n")
+            b.push_str("            }\n")
+        }
+        s += 1u64
+    }
+}
+
 priv fn push_bmod_ext_hook_fns(
     mut b: std.bytes.Bytes,
     mods: Vec<ModManifest>,
@@ -1650,6 +1693,23 @@ priv fn push_bmod_ext_hook_fns(
         b.push_str("        provide { marrow.VtableInvoker = BmodCInvoker } {\n")
         push_bmod_ext_hook_slots(mut b, mods, slots, slot_ns, 28u32)
         b.push_str("        }\n")
+        b.push_str("        return 0i64\n")
+        b.push_str("    }\n")
+    }
+    if (union_ext_hooks & EXT_HOOK_MONSTER_PREVENTS_REST) != 0u64 {
+        b.push_str("    if ext_id == 30u64 {\n")
+        b.push_str("        let raw: [u8; 24] = [0u8; 24]\n")
+        b.push_str("        BmodC.mbmod_mem_read(payload_ptr, mut raw)\n")
+        b.push_str("        let .Some(ev) = marrow.decode_monster_rest_event(raw) else {\n")
+        b.push_str("            return BMOD_ERR_BAD_ARG.to_i64()\n")
+        b.push_str("        }\n")
+        b.push_str("        let cur_prevents: bool = ev.prevents\n")
+        b.push_str("        let base_ctx: marrow.VtableCallCtx = bmod_load_ctx()\n")
+        b.push_str("        provide { marrow.VtableInvoker = BmodCInvoker } {\n")
+        push_bmod_monster_rest_slots(mut b, mods, slots, slot_ns)
+        b.push_str("        }\n")
+        b.push_str("        let out_b: [u8; 1] = [if cur_prevents { 1u8 } else { 0u8 }]\n")
+        b.push_str("        BmodC.mbmod_mem_write(payload_ptr + 6u64, out_b)\n")
         b.push_str("        return 0i64\n")
         b.push_str("    }\n")
     }

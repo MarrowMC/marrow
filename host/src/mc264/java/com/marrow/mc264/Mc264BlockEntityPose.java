@@ -169,6 +169,9 @@ public final class Mc264BlockEntityPose {
         SubmitNodeCollector collector,
         CameraRenderState camera
     ) {
+        if (Mc264HiddenBlocks.hasAnyHidden() && state != null && Mc264HiddenBlocks.isHiddenInActiveClientLevel(state.blockPos)) {
+            return;
+        }
         if (activeCount == 0 || state == null || poseStack == null) {
             renderer.submit(state, poseStack, collector, camera);
             return;

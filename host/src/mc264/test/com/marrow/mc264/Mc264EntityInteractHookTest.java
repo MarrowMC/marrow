@@ -1290,6 +1290,70 @@ public final class Mc264EntityInteractHookTest {
                     }
                 }
 
+                // #1439: Mc264HiddenBlocks SectionCopy replacement (dry -> air, waterlogged -> water),
+                // block-entity skip, and region -> compile -> mesh -> publish generation tracking.
+                {
+                    Mc264HiddenBlocks.onWorldSwap();
+                    try {
+                        byte[] req = new byte[16 + 2 * 12];
+                        byte[] out4 = new byte[4];
+                        PlayerOpsCodec.putLe32(req, 0, 1);
+                        PlayerOpsCodec.putLe32(req, 4, 0);
+                        PlayerOpsCodec.putLe32(req, 8, 2);
+                        req[12] = 1;
+                        PlayerOpsCodec.putLe32(req, 16, 2); PlayerOpsCodec.putLe32(req, 20, 65); PlayerOpsCodec.putLe32(req, 24, 3);
+                        PlayerOpsCodec.putLe32(req, 28, 4); PlayerOpsCodec.putLe32(req, 32, 66); PlayerOpsCodec.putLe32(req, 36, 5);
+                        checkEq(4, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req, req.length, out4, 4, null), "i1439: hide 2");
+
+                        net.minecraft.world.level.chunk.PalettedContainer<net.minecraft.world.level.block.state.BlockState> copy =
+                            new net.minecraft.world.level.chunk.PalettedContainer<>(
+                                net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),
+                                net.minecraft.world.level.chunk.Strategy.createForBlockStates(net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY));
+                        copy.set(2, 1, 3, net.minecraft.world.level.block.Blocks.STONE.defaultBlockState());
+                        copy.set(4, 2, 5, net.minecraft.world.level.block.Blocks.OAK_STAIRS.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, true));
+                        copy.set(6, 1, 6, net.minecraft.world.level.block.Blocks.DIRT.defaultBlockState());
+                        long secNode = net.minecraft.core.SectionPos.asLong(0, 4, 0);
+                        checkEq(net.minecraft.core.SectionPos.asLong(-3, -4, 7), Mc264HiddenBlocks.packSection(-3, -4, 7), "i1439: packSection matches SectionPos.asLong");
+                        checkEq(-3, Mc264HiddenBlocks.unpackSecX(Mc264HiddenBlocks.packSection(-3, -4, 7)), "i1439: unpackSecX");
+                        checkEq(-4, Mc264HiddenBlocks.unpackSecY(Mc264HiddenBlocks.packSection(-3, -4, 7)), "i1439: unpackSecY");
+                        checkEq(7, Mc264HiddenBlocks.unpackSecZ(Mc264HiddenBlocks.packSection(-3, -4, 7)), "i1439: unpackSecZ");
+                        Mc264HiddenBlocks.applyHiddenToCopy(copy, 0, secNode);
+                        check(copy.get(2, 1, 3).isAir(), "i1439: dry stone becomes air");
+                        check(copy.get(4, 2, 5).is(net.minecraft.world.level.block.Blocks.WATER), "i1439: waterlogged stairs keeps water");
+                        check(copy.get(6, 1, 6).is(net.minecraft.world.level.block.Blocks.DIRT), "i1439: unhidden dirt untouched");
+
+                        // BlockEntity skip: client hidden skipped, server/unhidden kept.
+                        Level fakeCliLvl = alloc(net.minecraft.client.multiplayer.ClientLevel.class);
+                        setField(fakeCliLvl, Level.class, "isClientSide", true);
+                        setField(fakeCliLvl, Level.class, "dimension", Level.OVERWORLD);
+                        net.minecraft.world.level.block.entity.ChestBlockEntity be =
+                            new net.minecraft.world.level.block.entity.ChestBlockEntity(
+                                new net.minecraft.core.BlockPos(2, 65, 3),
+                                net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState());
+                        be.setLevel(fakeCliLvl);
+                        check(Mc264HiddenBlocks.shouldSkipBlockEntity(be), "i1439: hidden client BE skipped");
+                        be.setLevel(serverLevel);
+                        check(!Mc264HiddenBlocks.shouldSkipBlockEntity(be), "i1439: server BE not skipped");
+
+                        // Region -> compile -> CompiledSectionMesh -> install publishes gen.
+                        net.minecraft.client.renderer.chunk.RenderSectionRegion reg =
+                            alloc(net.minecraft.client.renderer.chunk.RenderSectionRegion.class);
+                        net.minecraft.client.renderer.chunk.CompiledSectionMesh mesh =
+                            alloc(net.minecraft.client.renderer.chunk.CompiledSectionMesh.class);
+                        Mc264HiddenBlocks.recordPendingRegion(0, secNode, reg);
+                        Mc264HiddenBlocks.onSectionCompileHead(reg);
+                        Mc264HiddenBlocks.onCompiledSectionMeshInit(mesh);
+                        checkEq(0L, Mc264HiddenBlocks.publishedGen(0, secNode), "i1439: not published before install");
+                        Mc264HiddenBlocks.onSectionMeshInstalledForNode(secNode, mesh);
+                        checkEq(Mc264HiddenBlocks.hiddenGen(0, secNode), Mc264HiddenBlocks.publishedGen(0, secNode), "i1439: published on install");
+                        checkEq(4, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req, req.length, out4, 4, null), "i1439: poll");
+                        checkEq(2, PlayerOpsCodec.le32(out4, 0), "i1439: both ready after install");
+                    } finally {
+                        Mc264HiddenBlocks.onWorldSwap();
+                    }
+                }
+
                 // #1051: client-only ENTITY_FLAG_INVISIBLE_TO_LOCAL, ENTITY_FLAG_NAME_TAG_HIDDEN,
                 // and HUD_BAR_FLAG_BELOW_NAME (DisplaySlot.BELOW_NAME).
                 int clientOnlyMask = Mc264EntityInspect.ENTITY_FLAG_INVISIBLE_TO_LOCAL

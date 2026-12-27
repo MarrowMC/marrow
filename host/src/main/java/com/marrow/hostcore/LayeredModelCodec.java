@@ -80,8 +80,12 @@ public final class LayeredModelCodec {
     public static final int ARMOR_FLAG_NO_FOIL = 1 << 5;
     /** Armor layer flag: multiply {@code argbTint} by {@code minecraft:dyed_color} when present. */
     public static final int ARMOR_FLAG_DYEABLE = 1 << 6;
+    /** Armor layer flag: on {@code wings} layers, draw only the left elytra wing (neither or both = both wings; no-op on other layer types). */
+    public static final int ARMOR_FLAG_LEFT_WING = 1 << 7;
+    /** Armor layer flag: on {@code wings} layers, draw only the right elytra wing (neither or both = both wings; no-op on other layer types). */
+    public static final int ARMOR_FLAG_RIGHT_WING = 1 << 8;
     /** Bitmask of all defined armor layer flags. */
-    public static final int ARMOR_FLAGS_MASK = 0x7F;
+    public static final int ARMOR_FLAGS_MASK = 0x1FF;
 
     /** Sentinel texture token in {@code marrow:armor_layers} that hides base layers without drawing. */
     public static final String ARMOR_TEXTURE_NONE = "-";

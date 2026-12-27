@@ -1096,6 +1096,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return serverStopping || serverStopped;
     }
 
+    boolean isServerStopped() {
+        return serverStopped;
+    }
+
     /** Chat, commands and clipboard as the game's own chat box and text fields do them; signing is the game's. */
     private final ClientText.Game clientText = new ClientText.Game() {
         @Override
@@ -1249,6 +1253,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             if (PublishedSlotTable.isContainerSyncOp(op)) {
                 return publishedContainers.handleSyncCall(this.server, this, op, in, inLen, out, outCap);
+            }
+            if (com.marrow.hostcore.DetachedContainerCodec.isDetachedContainerSyncOp(op)) {
+                return Mc264DetachedContainers.handleSyncCall(this, op, in, inLen, out, outCap);
             }
             return playerOps.handleSyncCall(this.server, this, op, in, inLen, out, outCap);
         });
@@ -1483,6 +1490,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264ScreenHooks.reset();
             Mc264Wearables.reset();
             Mc264ClientParticles.reset();
+            Mc264PosedBlockScene.close();
             Mc264MimicModels.reset();
             Mc264Clipboard.reset();
             Mc264ClientVoices.reset();
@@ -1555,6 +1563,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         publishedContainers.onServerStop();
         Mc264ChunkTickets.reset();
         Mc264ServerPolicy.reset();
+        Mc264DetachedContainers.reset();
         Mc264ExplosionAnimalOps.resetPanics();
         Mc264WorldOps.resetAll();
         warnedNonMarrowRedstoneSet = false;
@@ -11048,6 +11057,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.resetVcatPublishState();
         ad.stopActiveSoundVoices();
         ad.closeWorldItemText();
+        Mc264PosedBlockScene.close();
         ad.closeCameraOps(mc);
         ad.closeAtmosphere();
         ad.closeLodRenderer();
@@ -11184,6 +11194,24 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (bs != null) {
             bs.close();
         }
+    }
+
+    static boolean isBloodstreamNativeActive() {
+        Mc264Adapter ad = active;
+        com.marrow.mc264.bloodstream.BloodstreamEngine bs = ad != null ? ad.bloodstream : null;
+        return bs != null && bs.isNativeActive();
+    }
+
+    static boolean isBloodstreamZipActive() {
+        Mc264Adapter ad = active;
+        com.marrow.mc264.bloodstream.BloodstreamEngine bs = ad != null ? ad.bloodstream : null;
+        return bs != null && bs.isZipActive();
+    }
+
+    static boolean isBloodstreamPosedFailed() {
+        Mc264Adapter ad = active;
+        com.marrow.mc264.bloodstream.BloodstreamEngine bs = ad != null ? ad.bloodstream : null;
+        return bs != null && bs.isPosedCompileFailed();
     }
 
     public static boolean shouldSkipVanillaOit() {
@@ -11756,6 +11784,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264WorldItemText witEnd = ad.worldItemText;
             if (witEnd != null) {
                 witEnd.endFrame();
+            } else {
+                Mc264PosedBlockScene.endFrame();
             }
             if (wantFrameEnd) {
                 ad.runtime.onFrameEnd(ad.client);
@@ -12127,6 +12157,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.acts.stop(ad.server != null ? ad.server : srv);
         Mc264ChunkTickets.reset();
         Mc264ServerPolicy.reset();
+        Mc264DetachedContainers.reset();
         Mc264ExplosionAnimalOps.resetPanics();
         ad.commandResults.resetAndOpen();
         ad.runtime.commandSuggestions().clearSide(CommandTreeCodec.SIDE_SERVER);
@@ -12221,6 +12252,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.worldQuery.onServerLoadLevel(srv);
         ad.commandResults.open();
         ad.playerOps.onWorldLoad();
+        Mc264EntityControl.clearAllMeleeGoals(srv);
         boolean worldLoaded = false;
         try {
             ad.runtime.onWorldLoad(worldDir);
@@ -15300,6 +15332,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.serverStopping = true;
         ad.serverSavedDuringStop = false;
         ad.playerOps.clearDeferredUseBlocks();
+        Mc264EntityControl.clearAllMeleeGoals(srv);
         if (srv != null && ad.runtime.isInitialized() && Thread.currentThread() == srv.getRunningThread()) {
             try {
                 ad.timelineSidecar.onBeforeServerStop(ad.runtime);
@@ -15311,6 +15344,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.runtime.drainAllNativeDiag();
             }
         }
+        Mc264DetachedContainers.onBeforeServerStop(ad, srv);
         Mc264ChunkTickets.onBeforeServerStop(ad, srv);
         Mc264EntityCarrier.reset();
         ad.acts.stop(srv);
@@ -15414,6 +15448,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.publishedContainers.onServerStop();
             Mc264ChunkTickets.reset();
             Mc264ServerPolicy.reset();
+            Mc264DetachedContainers.reset();
             Mc264ExplosionAnimalOps.resetPanics();
             Mc264WorldOps.resetAll();
             ad.warnedNonMarrowRedstoneSet = false;
@@ -16736,6 +16771,35 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         BlockHitResult hit,
         GameType gameType
     ) {
+        return onBeforeUseItemOnInternal(player, level, stack, hand, hit, gameType, false);
+    }
+
+    /**
+     * Dispatches pre-use {@code .BlockInteract} (and {@code tryDispatchItemUseFirst}) for
+     * {@code WorldWrite.player_use_item_on_later}, which skips {@code BlockState.useItemOn} and
+     * {@code BlockState.useWithoutItem}. Callers must pair a {@code null} return with
+     * {@link #onAfterUseItemOn()} in a {@code finally} block.
+     */
+    static InteractionResult onBeforeUseItemOnForItemOnly(
+        ServerPlayer player,
+        Level level,
+        ItemStack stack,
+        InteractionHand hand,
+        BlockHitResult hit,
+        GameType gameType
+    ) {
+        return onBeforeUseItemOnInternal(player, level, stack, hand, hit, gameType, true);
+    }
+
+    private static InteractionResult onBeforeUseItemOnInternal(
+        ServerPlayer player,
+        Level level,
+        ItemStack stack,
+        InteractionHand hand,
+        BlockHitResult hit,
+        GameType gameType,
+        boolean skipBlockUse
+    ) {
         Mc264Adapter ad = active;
         if (ad == null || player == null || !(level instanceof ServerLevel sl) || hand == null || hit == null) {
             return null;
@@ -16743,7 +16807,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         BlockPos pos = hit.getBlockPos();
         Direction face = hit.getDirection();
         long gameTime = sl.getGameTime();
-        if (hand == InteractionHand.OFF_HAND
+        if (!skipBlockUse && hand == InteractionHand.OFF_HAND
             && ad.runtime.consumeSuppressedOffhandUseOn(player.getId(), gameTime)) {
             resendInteractState(player, sl, pos, face);
             return InteractionResult.PASS;
@@ -16789,7 +16853,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             beginVanillaUseItemOn(ad, player, sl, pos);
             return null;
         }
-        if (block instanceof MarrowBlockBases.MarrowBlockRef) {
+        if (!skipBlockUse && block instanceof MarrowBlockBases.MarrowBlockRef) {
             // Vanilla ServerPlayerGameMode.useItemOn skips BlockState.useItemOn when sneaking
             // with a non-empty hand. Forward sneak-RMB with vanilla items here; MarrowItem and
             // MarrowBlockItem already dispatch HOOK_ITEM_ACTION from their own useOn().
@@ -18098,6 +18162,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.packSync.onPlayerLeave(player);
             Mc264EntityCarrier.onPlayerLeave(player);
             Mc264ServerPolicy.onPlayerLeave(player);
+            Mc264DetachedContainers.onPlayerLeave(player);
             ad.playerOps.onPlayerLeave(player);
             ad.runtime.commandSuggestions().clearPlayer(player.getId());
             if (ad.runtime.isAgentEnabled()) {

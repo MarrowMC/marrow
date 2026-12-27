@@ -155,3 +155,78 @@ test "block_scene_sim_host_patch_semantics" {
     assert sim_block_scene_get_block(st, 1u32, 5u32, 4i16, 4i16, 4i16) is .None
     assert sim_block_scene_get_block(st, 1u32, 5u32, 7i16, 7i16, 7i16) == .Some(scene_block(7i16, 7i16, 7i16, 88u32))
 }
+
+test "block_scene_pose_codec_home_and_sim_host" {
+    assert BLOCK_SCENE_MAX_PER_SLOT == 1024u64
+    assert BLOCK_SCENE_MAX_TOTAL_SCENES == 4096u64
+    assert BLOCK_SCENE_MAX_POSED_PER_FRAME == 4096u64
+    assert BLOCK_SCENE_POSE_BYTES == 80u64
+    assert SCENE_POSE_FLAGS_MASK == 0x0Fu32
+
+    assert block_scene_floor_home(0i32) == 0i32
+    assert block_scene_floor_home(15i32) == 0i32
+    assert block_scene_floor_home(16i32) == 16i32
+    assert block_scene_floor_home(-1i32) == -16i32
+    assert block_scene_floor_home(-16i32) == -16i32
+    assert block_scene_floor_home(-17i32) == -32i32
+    assert block_scene_floor_home(-2_147_483_648i32) == -2_147_483_648i32
+
+    let p: BlockScenePose = BlockScenePose {
+        scene_id: 7u32,
+        flags: SCENE_POSE_ANCHORED | SCENE_POSE_ANCHOR_TURN | SCENE_POSE_NO_SHADOW,
+        pos: [12.5f64, -3.25f64, 1_000_000.0f64],
+        pivot: [0.5f32, 1.0f32, 0.5f32],
+        rot: [0.0f32, 0.70710677f32, 0.0f32, 0.70710677f32],
+        scale: 2.5f32,
+        tint_rgba: 0xFF80_40C0u32,
+        instance: 42u32,
+        anchor: ai.EntityId { bits: (1u64 << 32u64) | 99u64 },
+    }
+    assert block_scene_pose_valid(p)
+    let buf: [u8; 80] = [0u8; 80]
+    encode_block_scene_pose(mut buf, 0u64, p)
+    assert decode_block_scene_pose(buf, 0u64) == .Some(p)
+
+    // Invalid poses: unknown bit, ANCHOR_TURN without ANCHORED, null anchor, non-unit quat, bad scale, NaN.
+    let b1: BlockScenePose = p; b1.flags = 1u32 << 4u32; assert !block_scene_pose_valid(b1)
+    let b2: BlockScenePose = p; b2.flags = SCENE_POSE_ANCHOR_TURN; assert !block_scene_pose_valid(b2)
+    let b3: BlockScenePose = p; b3.anchor = ai.EntityId.null(); assert !block_scene_pose_valid(b3)
+    let b4: BlockScenePose = p; b4.rot = [0.0f32, 0.0f32, 0.0f32, 1.02f32]; assert !block_scene_pose_valid(b4)
+    let b5: BlockScenePose = p; b5.rot = [0.0f32, 0.0f32, 0.0f32, 0.0f32]; assert !block_scene_pose_valid(b5)
+    let b6: BlockScenePose = p; b6.scale = -0.01f32; assert !block_scene_pose_valid(b6)
+    let b7: BlockScenePose = p; b7.scale = 256.5f32; assert !block_scene_pose_valid(b7)
+    let b8: BlockScenePose = p; b8.pos = [f64.from_bits(0x7FF8_0000_0000_0000u64), 0.0f64, 0.0f64]; assert !block_scene_pose_valid(b8)
+    let b9: BlockScenePose = p; b9.scene_id = 0u32; assert !block_scene_pose_valid(b9)
+
+    let hbuf: [u8; 16] = [0u8; 16]
+    encode_block_scene_home_req(mut hbuf, 7u32, -1i32, 64i32, 17i32)
+    assert wire.get_u32_le(hbuf, 0u64) == 7u32
+    assert wire.get_u32_le(hbuf, 4u64) == 0xFFFF_FFFFu32
+    assert wire.get_u32_le(hbuf, 8u64) == 64u32
+    assert wire.get_u32_le(hbuf, 12u64) == 17u32
+
+    let st: SimBlockSceneState = sim_block_scene_state_new()
+    assert !sim_block_scene_home_locked(mut st, 1u32, 7u32, -1i32, 65i32, 17i32)
+    assert sim_block_scene_upsert_count_locked(mut st, 1u32, 7u32, 4u64, 0u32)
+    assert sim_block_scene_home_locked(mut st, 1u32, 7u32, -1i32, 65i32, 17i32)
+    assert !sim_block_scene_home_locked(mut st, 2u32, 7u32, 0i32, 0i32, 0i32)
+    assert st.scenes[0u64].has_home
+    assert st.scenes[0u64].home == [-16i32, 64i32, 16i32]
+
+    let ok_pose: BlockScenePose = block_scene_pose(7u32, [0.0f64, 64.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    let miss_pose: BlockScenePose = block_scene_pose(99u32, [0.0f64, 64.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    let batch: [BlockScenePose; 3] = [ok_pose, b4, miss_pose]
+    assert sim_block_scene_draw_posed_locked(mut st, 1u32, batch) == 1u32
+    assert sim_block_scene_draw_posed_locked(mut st, 2u32, batch) == 0u32
+    assert st.posed_draws.len() == 1u64
+    st.posed_unavailable = true
+    assert sim_block_scene_draw_posed_locked(mut st, 1u32, batch) == 0u32
+    sim_block_scene_clear_frame(mut st)
+    assert st.posed_draws.len() == 0u64
+
+    // Full replace clears home; append and patch preserve it.
+    assert sim_block_scene_upsert_count_locked(mut st, 1u32, 7u32, 1u64, SCENE_APPEND)
+    assert st.scenes[0u64].has_home
+    assert sim_block_scene_upsert_count_locked(mut st, 1u32, 7u32, 2u64, 0u32)
+    assert !st.scenes[0u64].has_home
+}

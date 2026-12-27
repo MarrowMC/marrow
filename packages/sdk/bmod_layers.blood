@@ -5682,6 +5682,33 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         encode_block_scene_draw_req(mut req, scene_id, origin, scale, yaw_deg, tint_rgba, flags)
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_DRAW, req)
     }
+    fn block_scene_draw_posed(draws: [BlockScenePose]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || draws.len() == 0u64 { return 0u32 }
+        let cap: u64 = if draws.len() < BLOCK_SCENE_MAX_POSED_PER_FRAME { draws.len() } else { BLOCK_SCENE_MAX_POSED_PER_FRAME }
+        let buf: Vec<u8> = Vec.filled<u8>(cap * BLOCK_SCENE_POSE_BYTES, 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        let n: u64 = 0u64
+        let i: u64 = 0u64
+        while i < draws.len() && n < cap {
+            let p: BlockScenePose = draws[i]
+            if block_scene_pose_valid(p) {
+                encode_block_scene_pose(mut bm, n * BLOCK_SCENE_POSE_BYTES, p)
+                n += 1u64
+            }
+            i += 1u64
+        }
+        if n == 0u64 { return 0u32 }
+        let bv: [u8] = buf.view_of()
+        let out: [u8; 4] = [0u8; 4]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_DRAW_POSED, bv[0u64..(n * BLOCK_SCENE_POSE_BYTES)], mut out)
+        if rc < 4i32 { 0u32 } else { wire.get_u32_le(out, 0u64) }
+    }
+    fn block_scene_home(scene_id: u32, x: i32, y: i32, z: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || scene_id == 0u32 { return false }
+        let req: [u8; 16] = [0u8; 16]
+        encode_block_scene_home_req(mut req, scene_id, x, y, z)
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_HOME, req)
+    }
     fn block_scene_free(scene_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
         let req: [u8; 4] = [0u8; 4]
@@ -5821,6 +5848,25 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
             i += 1u64
         }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_ENTITY_HIDDEN_OVERRIDES, req[0u64..(entities.len() * 8u64)])
+    }
+    fn set_blocks_hidden(dim: i32, coords: [i32], hidden: bool) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || (coords.len() % 3u64) != 0u64 { return 0u32 }
+        let count: u64 = coords.len() / 3u64
+        if count > BLOCKS_HIDDEN_MAX_PER_CALL { return 0u32 }
+        if count == 0u64 && hidden { return 0u32 }
+        let buf: Vec<u8> = Vec.filled<u8>(BLOCKS_HIDDEN_REQ_HDR_BYTES + count * 12u64, 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        wire.put_i32_le(mut bm, 0u64, dim)
+        wire.put_u32_le(mut bm, 4u64, count.to_u32())
+        bm[8u64] = if hidden { 1u8 } else { 0u8 }
+        let i: u64 = 0u64
+        while i < coords.len() {
+            wire.put_i32_le(mut bm, BLOCKS_HIDDEN_REQ_HDR_BYTES + i * 4u64, coords[i])
+            i += 1u64
+        }
+        let out: [u8; 4] = [0u8; 4]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_BLOCKS_HIDDEN, buf.view_of(), mut out)
+        if rc < 4i32 { 0u32 } else { wire.get_u32_le(out, 0u64) }
     }
     fn set_entity_invisible_overrides(entities: [ai.EntityId], invisible: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || entities.len() > ENTITY_INVISIBLE_MAX_PER_SLOT { return false }
@@ -10492,6 +10538,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_CHUNK_TICKET, req)
     }
+    fn chunk_ticket_ticking(dim: i32, cx: i32, cz: i32, radius: u8, ticks: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !chunk_ticket_ticking_args_valid(cx, cz, radius, ticks) {
+            return false
+        }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_chunk_ticket_req(mut req, dim, cx, cz, radius, ticks) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_CHUNK_TICKET_TICKING, req)
+    }
     fn component_intern(meta_id: u32, payload: [u8]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return false
@@ -10697,6 +10753,20 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_i32_le(mut req, 16u64, z)
         req[20u64] = face
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_USE_BLOCK, req)
+    }
+    fn player_use_item_on_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 || face > prim.FACE_EAST || hand > HAND_OFF {
+            return false
+        }
+        let req: [u8; 22] = [0u8; 22]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        wire.put_i32_le(mut req, 4u64, dim)
+        wire.put_i32_le(mut req, 8u64, x)
+        wire.put_i32_le(mut req, 12u64, y)
+        wire.put_i32_le(mut req, 16u64, z)
+        req[20u64] = face
+        req[21u64] = hand
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_USE_ITEM_ON_LATER, req)
     }
     fn player_use_block_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 || face > prim.FACE_EAST { return false }
@@ -11077,11 +11147,40 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if n < 8u64 { return ai.ENTITY_NULL }
         ai.EntityId { bits: wire.get_u64_le(resp, 0u64) }
     }
+    fn spawn_entity_nbt_now(dim: i32, pos: Vec3d, type_hash: u64, snbt: str) -> ai.EntityId {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || type_hash == 0u64
+            || is_forbidden_spawn_entity_hash(type_hash)
+            || !std.f64.is_finite(pos.x) || !std.f64.is_finite(pos.y) || !std.f64.is_finite(pos.z)
+            || !entity_snbt_lexical_bounds_ok(snbt) {
+            return ai.ENTITY_NULL
+        }
+        let sb: [u8] = snbt
+        let total: u64 = 40u64 + sb.len()
+        let req: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        let rm: [u8] = req.view_of_mut()
+        wire.put_i32_le(mut rm, 0u64, dim)
+        wire.put_u32_le(mut rm, 4u64, sb.len().to_u32())
+        wire.put_u64_le(mut rm, 8u64, pos.x.to_bits())
+        wire.put_u64_le(mut rm, 16u64, pos.y.to_bits())
+        wire.put_u64_le(mut rm, 24u64, pos.z.to_bits())
+        wire.put_u64_le(mut rm, 32u64, type_hash)
+        let i: u64 = 0u64
+        while i < sb.len() {
+            rm[40u64 + i] = sb[i]
+            i += 1u64
+        }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SPAWN_ENTITY_NBT_NOW, req.view_of(), mut resp) else {
+            return ai.ENTITY_NULL
+        }
+        if n < 8u64 { return ai.ENTITY_NULL }
+        ai.EntityId { bits: wire.get_u64_le(resp, 0u64) }
+    }
     fn component_intern_snbt(base_meta_id: u32, kind: u8, snbt: str) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
             || base_meta_id == META_ID_INVALID
             || (kind != SNBT_ITEM_CUSTOM_DATA && kind != SNBT_ITEM_COMPONENTS)
-            || !snbt_lexical_bounds_ok(snbt) {
+            || !component_intern_snbt_lexical_bounds_ok(kind, snbt) {
             return META_ID_INVALID
         }
         let sb: [u8] = snbt
@@ -11693,6 +11792,117 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_u32_le(mut req, 0u64, player_id)
         req[4u64] = kind
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_VANILLA_MENU, req)
+    }
+    fn open_player_inventory(viewer_id: u32, target_id: u32, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_open_player_inventory_req(viewer_id, target_id, flags, mut req) {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_PLAYER_INVENTORY, abi_vtable.SVC_ERR_BAD_ARG)
+            return false
+        }
+        if viewer_id == 0u32 || target_id == 0u32 || viewer_id == target_id {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_PLAYER_INVENTORY, req)
+    }
+    fn detached_container_open(player_id: u32, id: u64, dim: i32, pos: [f64; 3], state_id: u32, nbt: [u8]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
+            || player_id == 0u32
+            || !detached_container_pos_valid(pos)
+            || nbt.len() > BE_NBT_MAX_BYTES
+        {
+            return false
+        }
+        if nbt.is_empty() {
+            let req0: [u8; 48] = [0u8; 48]
+            wire.put_u32_le(mut req0, 0u64, player_id)
+            wire.put_u32_le(mut req0, 4u64, state_id)
+            wire.put_u64_le(mut req0, 8u64, id)
+            wire.put_i32_le(mut req0, 16u64, dim)
+            wire.put_f64_le(mut req0, 24u64, pos[0u64])
+            wire.put_f64_le(mut req0, 32u64, pos[1u64])
+            wire.put_f64_le(mut req0, 40u64, pos[2u64])
+            return bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DETACHED_CONTAINER_OPEN, req0)
+        }
+        let req: Vec<u8> = Vec.filled<u8>(48u64 + nbt.len(), 0u8)
+        let rm: [u8] = req.view_of_mut()
+        wire.put_u32_le(mut rm, 0u64, player_id)
+        wire.put_u32_le(mut rm, 4u64, state_id)
+        wire.put_u64_le(mut rm, 8u64, id)
+        wire.put_i32_le(mut rm, 16u64, dim)
+        wire.put_f64_le(mut rm, 24u64, pos[0u64])
+        wire.put_f64_le(mut rm, 32u64, pos[1u64])
+        wire.put_f64_le(mut rm, 40u64, pos[2u64])
+        let i: u64 = 0u64
+        while i < nbt.len() { rm[48u64 + i] = nbt[i]; i += 1u64 }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DETACHED_CONTAINER_OPEN, req.view_of())
+    }
+    fn detached_container_poll(id: u64, dim: i32, pos: [f64; 3], mut nbt: [u8]) -> Option<DetachedContainer> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !detached_container_pos_valid(pos) {
+            return .None
+        }
+        let want: u64 = if nbt.len() < BE_NBT_MAX_BYTES { nbt.len() } else { BE_NBT_MAX_BYTES }
+        let req: [u8; 40] = [0u8; 40]
+        wire.put_u64_le(mut req, 0u64, id)
+        wire.put_i32_le(mut req, 8u64, dim)
+        wire.put_u32_le(mut req, 12u64, want.to_u32())
+        wire.put_f64_le(mut req, 16u64, pos[0u64])
+        wire.put_f64_le(mut req, 24u64, pos[1u64])
+        wire.put_f64_le(mut req, 32u64, pos[2u64])
+        if want <= 4096u64 {
+            let resp: [u8; 4104] = [0u8; 4104]
+            let rcap: u64 = 8u64 + want
+            let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DETACHED_CONTAINER_POLL, req, mut resp[0u64..rcap])
+            if rc < 8i32 || resp[0u64] == 0u8 { return .None }
+            let open: bool = resp[1u64] != 0u8
+            let nbt_len: u32 = wire.get_u32_le(resp, 4u64)
+            let nlen: u64 = nbt_len.to_u64()
+            let written: u64 = rc.to_u64()
+            if nlen > 0u64 && nlen <= want && written == 8u64 + nlen {
+                let i: u64 = 0u64
+                while i < nlen { nbt[i] = resp[8u64 + i]; i += 1u64 }
+            }
+            return .Some(DetachedContainer { open, nbt_len })
+        }
+        let resp: Vec<u8> = Vec.filled<u8>(8u64 + want, 0u8)
+        let rm: [u8] = resp.view_of_mut()
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DETACHED_CONTAINER_POLL, req, mut rm)
+        let rv: [u8] = resp.view_of()
+        if rc < 8i32 || rv[0u64] == 0u8 { return .None }
+        let open: bool = rv[1u64] != 0u8
+        let nbt_len: u32 = wire.get_u32_le(rv, 4u64)
+        let nlen: u64 = nbt_len.to_u64()
+        let written: u64 = rc.to_u64()
+        if nlen > 0u64 && nlen <= want && written == 8u64 + nlen {
+            let i: u64 = 0u64
+            while i < nlen { nbt[i] = rv[8u64 + i]; i += 1u64 }
+        }
+        .Some(DetachedContainer { open, nbt_len })
+    }
+    fn detached_container_close(id: u64) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, id)
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DETACHED_CONTAINER_CLOSE, req)
+    }
+    fn container_signal_of(state_id: u32, nbt: [u8]) -> Option<u8> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
+            || nbt.is_empty()
+            || nbt.len() > BE_NBT_MAX_BYTES
+        {
+            return .None
+        }
+        let req: Vec<u8> = Vec.filled<u8>(4u64 + nbt.len(), 0u8)
+        let rm: [u8] = req.view_of_mut()
+        wire.put_u32_le(mut rm, 0u64, state_id)
+        let i: u64 = 0u64
+        while i < nbt.len() { rm[4u64 + i] = nbt[i]; i += 1u64 }
+        let out: [u8; 2] = [0u8; 2]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_CONTAINER_SIGNAL_OF, req.view_of(), mut out)
+        if rc < 2i32 || out[0u64] == 0u8 || out[1u64] > 15u8 { return .None }
+        .Some(out[1u64])
     }
     fn component_set_container(base_meta_id: u32, slots: [ContainerSlot]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
@@ -12554,6 +12764,12 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_u64_le(mut req, 16u64, ignore_entity.bits)
         wire.put_u32_le(mut req, 24u64, ignore_ticks)
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_TARGET, req)
+    }
+    fn entity_set_melee(entity: ai.EntityId, damage: f32, speed: f32, priority: u8) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_entity_set_melee_req(mut req, entity, damage, speed, priority) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_MELEE, req)
     }
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || entity.bits == 0u64 { return false }

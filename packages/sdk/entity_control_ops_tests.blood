@@ -695,3 +695,114 @@ test "issue_1394_villager_offers_validators_and_simhost" {
         assert !WorldWrite.villager_set_offers(vill, "{}")
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1451_melee_codec_zero_alloc() -> bool {
+    let eid: ai.EntityId = ai.EntityId { bits: (2u64 << 32u64) | 99u64 }
+    let nan: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = f32.from_bits(0x7F80_0000u32)
+    let ninf: f32 = f32.from_bits(0xFF80_0000u32)
+    if !entity_set_melee_args_ok(eid, 10_000.0f32, 16.0f32) { return false }
+    if !entity_set_melee_args_ok(eid, 0.0f32, 0.0f32) { return false }
+    if !entity_set_melee_args_ok(eid, -5.0f32, -100.0f32) { return false }
+    if entity_set_melee_args_ok(ai.ENTITY_NULL, 1.0f32, 1.0f32) { return false }
+    if entity_set_melee_args_ok(eid, 10_000.1f32, 1.0f32) { return false }
+    if entity_set_melee_args_ok(eid, 1.0f32, 0.0f32) { return false }
+    if entity_set_melee_args_ok(eid, 1.0f32, -1.0f32) { return false }
+    if entity_set_melee_args_ok(eid, 1.0f32, 16.01f32) { return false }
+    if entity_set_melee_args_ok(eid, nan, 1.0f32) { return false }
+    if entity_set_melee_args_ok(eid, 0.0f32, nan) { return false }
+    if entity_set_melee_args_ok(eid, inf, 1.0f32) { return false }
+    if entity_set_melee_args_ok(eid, ninf, 1.0f32) { return false }
+    let buf: [u8; 20] = [0u8; 20]
+    if !encode_entity_set_melee_req(mut buf, eid, 4.0f32, 1.5f32, 3u8) { return false }
+    if decode_entity_set_melee_req(buf) != .Some((eid, 4.0f32, 1.5f32, 3u8)) { return false }
+    if decode_entity_set_melee_req(buf[0u64..19u64]) is .Some { return false }
+    buf[17u64] = 1u8
+    if decode_entity_set_melee_req(buf) is .Some { return false }
+    buf[17u64] = 0u8
+    buf[19u64] = 1u8
+    decode_entity_set_melee_req(buf) is .None
+}
+
+test "issue_1451_entity_set_melee_codec_and_simhost" {
+    assert ENTITY_MELEE_MAX_DAMAGE == 10_000.0f32
+    assert ENTITY_MELEE_MAX_SPEED == 16.0f32
+    assert ENTITY_MELEE_MAX_PER_SLOT == 1_024u64
+    assert ENTITY_MELEE_MAX_TOTAL == 4_096u64
+    assert ENTITY_SET_MELEE_REQ_BYTES == 20u64
+    assert i1451_melee_codec_zero_alloc()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let cow_h: u64 = std.hash.xxh64("minecraft:cow", 0u64)
+    let vil_h: u64 = std.hash.xxh64("minecraft:villager", 0u64)
+    let cow: ai.EntityId = ai.ENTITY_NULL
+    let vil: ai.EntityId = ai.ENTITY_NULL
+    let pl: ai.EntityId = ai.ENTITY_NULL
+    provide { SimHost(s) } {
+        cow = WorldWrite.spawn_entity_nbt(0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, cow_h, "{}")
+        vil = WorldWrite.spawn_entity_nbt(0i32, Vec3d { x: 2.0f64, y: 64.0f64, z: 0.0f64 }, vil_h, "{}")
+        pl = WorldWrite.spawn_entity_nbt(0i32, Vec3d { x: 4.0f64, y: 64.0f64, z: 0.0f64 }, cow_h, "{}")
+    }
+    sim_set_entity_melee_eligible(s, vil, false)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if ai.EntityWorld.index_of(st.entities, pl) is .Some(pi) {
+            st.entities.flags[pi.to_u64()] = ENTITY_FLAG_PLAYER | ENTITY_FLAG_LIVING
+        }
+    })
+
+    let missing: ai.EntityId = ai.EntityId { bits: (9u64 << 32u64) | 777u64 }
+    provide { SimHost(s) } {
+        // Remove with nothing installed -> false.
+        assert !WorldWrite.entity_set_melee(cow, 0.0f32, 0.0f32, 0u8)
+        // Reject null, missing, player, and brain-driven/ineligible.
+        assert !WorldWrite.entity_set_melee(ai.ENTITY_NULL, 2.0f32, 1.0f32, 1u8)
+        assert !WorldWrite.entity_set_melee(missing, 2.0f32, 1.0f32, 1u8)
+        assert !WorldWrite.entity_set_melee(pl, 2.0f32, 1.0f32, 1u8)
+        assert !WorldWrite.entity_set_melee(vil, 2.0f32, 1.0f32, 1u8)
+        // Reject out-of-range.
+        assert !WorldWrite.entity_set_melee(cow, 10_001.0f32, 1.0f32, 1u8)
+        assert !WorldWrite.entity_set_melee(cow, 2.0f32, 0.0f32, 1u8)
+        assert !WorldWrite.entity_set_melee(cow, 2.0f32, 16.5f32, 1u8)
+        // Install and replace in place (no duplicate).
+        assert WorldWrite.entity_set_melee(cow, 3.0f32, 1.2f32, 1u8)
+        assert WorldWrite.entity_set_melee(cow, 5.0f32, 1.5f32, 0u8)
+    }
+    let got: Option<SimEntityMelee> = sim_entity_melee(s, cow)
+    assert got == .Some(SimEntityMelee { owner_slot: 0u32, mob_id: cow.bits, damage: 5.0f32, speed: 1.5f32, priority: 0u8 })
+
+    // Second slot gets its own independent entry.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.world_ops.entity_ctrl.melee_goals.len() == 1u64
+        assert sim_entity_set_melee_locked(mut st, 2u32, cow, 2.0f32, 1.0f32, 4u8)
+        assert st.world_ops.entity_ctrl.melee_goals.len() == 2u64
+        assert sim_entity_control_clear_slot_locked(mut st, 2u32) == 1u32
+        assert st.world_ops.entity_ctrl.melee_goals.len() == 1u64
+    })
+    assert sim_entity_melee_for_slot(s, 2u32, cow) is .None
+
+    // Remove slot 0 with damage <= 0 and speed = 0.
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_set_melee(cow, 0.0f32, 0.0f32, 0u8)
+        assert !WorldWrite.entity_set_melee(cow, -1.0f32, 0.0f32, 0u8)
+        // Re-add then mark dead -> rejected.
+        assert WorldWrite.entity_set_melee(cow, 2.0f32, 1.0f32, 1u8)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if ai.EntityWorld.index_of(st.entities, cow) is .Some(ci) {
+            st.entities.hp[ci.to_u64()] = 0.0f32
+        }
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_set_melee(cow, 4.0f32, 1.0f32, 1u8)
+    }
+    // Client-only host mask denies.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_BIT_WORLD_READ
+    })
+    sim_set_entity_melee_eligible(s, vil, true)
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_set_melee(vil, 2.0f32, 1.0f32, 1u8)
+    }
+}

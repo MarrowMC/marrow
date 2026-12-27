@@ -1996,6 +1996,14 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x08C7u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some((eid, dmg, spd, _prio)) = decode_entity_set_melee_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, entity_set_melee_args_ok(eid, dmg, spd))
+            mock_finish(lm, 1u64)
+        },
         0x08BDu32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((_th, _r, _ry)) = decode_item_merge_rule_req(in_bytes) else {
@@ -2041,6 +2049,17 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x0665u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            if in_bytes.len() < BLOCKS_HIDDEN_REQ_HDR_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let cnt: u32 = wire.get_u32_le(in_bytes, 4u64)
+            let hb: u8 = in_bytes[8u64]
+            if (hb != 0u8 && hb != 1u8) || in_bytes.len() != BLOCKS_HIDDEN_REQ_HDR_BYTES + cnt.to_u64() * 12u64 {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            wire.put_u32_le(mut out, 0u64, cnt)
+            mock_finish(lm, 4u64)
+        },
         0x08BCu32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -2069,6 +2088,13 @@ priv fn mock_dispatch(
             let res: i32 = if pid == 7u32 { 500i32 + delta } else { -1i32 }
             wire.put_i32_le(mut out, 0u64, res)
             mock_finish(lm, 4u64)
+        },
+        0x08CCu32 => {
+            let .Some((vid, tid, _flags)) = decode_open_player_inventory_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            if ctx.mod_slot == 331u32 { return abi_vtable.SVC_ERR_DENIED }
+            out[0u64] = if vid == 10u32 && tid == 20u32 { 1u8 } else { 0u8 }
+            mock_finish(lm, 1u64)
         },
         0x08BBu32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
@@ -2108,6 +2134,20 @@ priv fn mock_dispatch(
             if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
             let idx: u32 = wire.get_u32_le(in_bytes, 0u64)
             let _ = encode_bool_resp(mut out, idx == 0u32)
+            mock_finish(lm, 1u64)
+        },
+        0x08CFu32 => {
+            if ctx.mod_slot == 221u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some(dec) = decode_chunk_ticket_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, chunk_ticket_ticking_args_valid(dec.1, dec.2, dec.3, dec.4))
+            mock_finish(lm, 1u64)
+        },
+        0x08CEu32 => {
+            if in_bytes.len() != 22u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            let pid: u32 = wire.get_u32_le(in_bytes, 0u64)
+            let _ = encode_bool_resp(mut out, pid != 0u32 && pid != 999u32 && in_bytes[20u64] <= prim.FACE_EAST && in_bytes[21u64] <= HAND_OFF)
             mock_finish(lm, 1u64)
         },
         0x08BAu32 => {
@@ -11471,6 +11511,155 @@ test "issue_1442_bmod_entity_placement_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
             assert WorldRead.entity_placement(e1, 0.5f32) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1451_bmod_entity_set_melee" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let mob: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 42u64 }
+    let nan: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = f32.from_bits(0x7F80_0000u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.entity_set_melee(mob, 3.5f32, 1.25f32, 2u8)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_MELEE)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == ENTITY_SET_MELEE_REQ_BYTES
+            assert decode_entity_set_melee_req(req.view_of()) == .Some((mob, 3.5f32, 1.25f32, 2u8))
+            // Remove allows speed <= 0.0 as long as finite.
+            assert WorldWrite.entity_set_melee(mob, 0.0f32, 0.0f32, 0u8)
+            assert WorldWrite.entity_set_melee(mob, -1.0f32, -2.0f32, 255u8)
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.entity_set_melee(ai.ENTITY_NULL, 2.0f32, 1.0f32, 1u8)
+            assert !WorldWrite.entity_set_melee(mob, 10_000.5f32, 1.0f32, 1u8)
+            assert !WorldWrite.entity_set_melee(mob, 2.0f32, 0.0f32, 1u8)
+            assert !WorldWrite.entity_set_melee(mob, 2.0f32, 16.5f32, 1u8)
+            assert !WorldWrite.entity_set_melee(mob, nan, 1.0f32, 1u8)
+            assert !WorldWrite.entity_set_melee(mob, 0.0f32, inf, 1u8)
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert !WorldWrite.entity_set_melee(mob, 2.0f32, 1.0f32, 1u8)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.entity_set_melee(mob, 2.0f32, 1.0f32, 1u8)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert !WorldWrite.entity_set_melee(mob, 2.0f32, 1.0f32, 1u8)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1406_bmod_open_player_inventory_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.open_player_inventory(10u32, 20u32, PLAYER_INV_READ_ONLY)
+            assert decode_open_player_inventory_req(mock_last_req(s).view_of()) == .Some((10u32, 20u32, PLAYER_INV_READ_ONLY))
+            assert !WorldWrite.open_player_inventory(10u32, 99u32, PLAYER_INV_FLAG_NONE)
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.open_player_inventory(0u32, 20u32, PLAYER_INV_FLAG_NONE)
+            assert !WorldWrite.open_player_inventory(10u32, 0u32, PLAYER_INV_FLAG_NONE)
+            assert !WorldWrite.open_player_inventory(10u32, 10u32, PLAYER_INV_FLAG_NONE)
+            assert !WorldWrite.open_player_inventory(10u32, 20u32, 2u32)
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 331u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert !WorldWrite.open_player_inventory(10u32, 20u32, PLAYER_INV_FLAG_NONE)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.open_player_inventory(10u32, 20u32, PLAYER_INV_FLAG_NONE)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert !WorldWrite.open_player_inventory(10u32, 20u32, PLAYER_INV_FLAG_NONE)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1439_bmod_set_blocks_hidden_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_gpu: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let coords: [i32; 6] = [-16i32, 64i32, 15i32, 3i32, -60i32, 9i32]
+    let bad: [i32; 2] = [1i32, 2i32]
+    let empty: [i32; 0] = []
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx_gpu) } {
+            assert Gpu.set_blocks_hidden(-1i32, coords, true) == 2u32
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_SET_BLOCKS_HIDDEN)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 36u64
+            assert wire.get_i32_le(req.view_of(), 0u64) == -1i32
+            assert wire.get_u32_le(req.view_of(), 4u64) == 2u32
+            assert req[8u64] == 1u8
+            assert wire.get_i32_le(req.view_of(), 12u64) == -16i32
+            assert wire.get_i32_le(req.view_of(), 32u64) == 9i32
+
+            let b0: u64 = mock_call_count(s)
+            assert Gpu.set_blocks_hidden(-1i32, empty, false) == 0u32
+            assert mock_call_count(s) == b0 + 1u64
+            assert mock_last_req(s).len() == 12u64
+
+            let b1: u64 = mock_call_count(s)
+            assert Gpu.set_blocks_hidden(0i32, empty, true) == 0u32
+            assert Gpu.set_blocks_hidden(0i32, bad, true) == 0u32
+            let too_big: Vec<i32> = Vec.filled<i32>((BLOCKS_HIDDEN_MAX_PER_CALL + 1u64) * 3u64, 0i32)
+            assert Gpu.set_blocks_hidden(0i32, too_big.view_of(), true) == 0u32
+            assert mock_call_count(s) == b1
+        }
+        let b2: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } {
+            assert Gpu.set_blocks_hidden(0i32, coords, true) == 0u32
+        }
+        assert mock_call_count(s) == b2
+    }
+}
+
+test "issue_1479_bmod_chunk_ticket_ticking_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.chunk_ticket_ticking(-1i32, 10i32, -20i32, 16u8, 72_000u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_CHUNK_TICKET_TICKING)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 20u64
+            assert decode_chunk_ticket_req(req.view_of()) is .Some(d0) && d0.0 == -1i32 && d0.1 == 10i32 && d0.2 == -20i32 && d0.3 == 16u8 && d0.4 == 72_000u32
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.chunk_ticket_ticking(0i32, 0i32, 0i32, 17u8, 10u32)
+            assert !WorldWrite.chunk_ticket_ticking(0i32, 0i32, 0i32, 0u8, 72_001u32)
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 221u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert !WorldWrite.chunk_ticket_ticking(0i32, 0i32, 0i32, 0u8, 10u32)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.chunk_ticket_ticking(0i32, 0i32, 0i32, 0u8, 10u32)
         }
         assert mock_call_count(s) == before_no
     }

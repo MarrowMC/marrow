@@ -1292,3 +1292,63 @@ test "item_lost_mil1_codec_and_sim_host_parity" {
     }
     assert !sim_event_cancelled(sim)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1447_mmr1_zero_alloc_probe() -> bool {
+    let ev: MonsterRestEvent = MonsterRestEvent {
+        monster: ai.EntityId { bits: (1u64 << 32u64) | 77u64 }
+        player_id: 12u32
+        prevents: true
+    }
+    let buf: [u8; 24] = [0xAAu8; 24]
+    if !encode_monster_rest_event(mut buf, ev) { return false }
+    let .Some(dec) = decode_monster_rest_event(buf) else { return false }
+    if dec != ev { return false }
+    let ctx: EventContext = monster_rest_event_context(ev)
+    ctx.hook_id == HOOK_ID_MONSTER_PREVENTS_REST && ctx.player_id == 12u32
+}
+
+test "issue_1447_monster_prevents_rest_mmr1_codec_and_sim_host_parity" {
+    assert HOOK_ID_MONSTER_PREVENTS_REST == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_MONSTER_PREVENTS_REST.to_u16()
+    assert HOOK_ID_MONSTER_PREVENTS_REST == 1030u16
+    assert MONSTER_REST_BYTES == 24u64
+    assert i1447_mmr1_zero_alloc_probe()
+
+    let ev_f: MonsterRestEvent = MonsterRestEvent {
+        monster: ai.EntityId { bits: (1u64 << 32u64) | 5u64 }
+        player_id: 9u32
+        prevents: false
+    }
+    let short_buf: [u8; 23] = [0u8; 23]
+    assert !encode_monster_rest_event(mut short_buf, ev_f)
+    assert decode_monster_rest_event(short_buf).is_none()
+
+    let buf: [u8; 24] = [0u8; 24]
+    assert encode_monster_rest_event(mut buf, ev_f)
+    assert decode_monster_rest_event(buf) == .Some(ev_f)
+
+    let bad: [u8; 24] = buf
+    bad[0u64] = 'X'
+    assert decode_monster_rest_event(bad).is_none()
+    bad = buf
+    wire.put_u16_le(mut bad, 4u64, 2u16)
+    assert decode_monster_rest_event(bad).is_none()
+    bad = buf
+    bad[6u64] = 2u8
+    assert decode_monster_rest_event(bad).is_none()
+    bad = buf
+    bad[7u64] = 1u8
+    assert decode_monster_rest_event(bad).is_none()
+    bad = buf
+    wire.put_u32_le(mut bad, 12u64, 1u32)
+    assert decode_monster_rest_event(bad).is_none()
+
+    let sim = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    sim_set_event_cancelled(sim, true)
+    sim_raise_monster_prevents_rest(sim, ev_f)
+    assert !sim_event_cancelled(sim)
+    provide { SimHost(sim) } {
+        assert Core.event_context() == monster_rest_event_context(ev_f)
+    }
+}

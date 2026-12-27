@@ -141,7 +141,8 @@ public final class Mc264PillarPPr3Test {
         checkEq((1 << 22) - 1, ItemExtras.FLAGS_MASK, "ItemExtras.FLAGS_MASK 22 bits");
         checkEq(2, ItemDisplay.VERSION_V2, "MITD VERSION_V2");
         checkEq(1 << 3, ItemDisplay.BAR_FLAG_SECONDARY_ROW, "BAR_FLAG_SECONDARY_ROW");
-        checkEq(15, ItemDisplay.BAR_FLAGS_MASK, "BAR_FLAGS_MASK");
+        checkEq(1 << 4, ItemDisplay.BAR_FLAG_MISSING_IS_FULL, "BAR_FLAG_MISSING_IS_FULL");
+        checkEq(31, ItemDisplay.BAR_FLAGS_MASK, "BAR_FLAGS_MASK");
         checkEq(5, HostCoreRuntime.ENTITY_EVENT_ITEM_IN_FLUID, "ENTITY_EVENT_ITEM_IN_FLUID");
         checkEq(1, HostCoreRuntime.ITEM_FLUID_FLAG_WATER, "ITEM_FLUID_FLAG_WATER");
         checkEq(2, HostCoreRuntime.ITEM_FLUID_FLAG_LAVA, "ITEM_FLUID_FLAG_LAVA");
@@ -397,7 +398,19 @@ public final class Mc264PillarPPr3Test {
         expectMitdReject(buildMitdMcnt(2, new int[] { 0, 0 },
             new int[] { ItemDisplay.BAR_FLAG_SECONDARY_ROW, ItemDisplay.BAR_FLAG_SECONDARY_ROW }), "v2 duplicate secondary");
         expectMitdReject(buildMitdMcnt(3, new int[] { 0 }, new int[] { 0 }), "v3 unsupported");
-        expectMitdReject(buildMitdMcnt(2, new int[] { 0 }, new int[] { 1 << 4 }), "unknown bar flag");
+        // BAR_FLAG_MISSING_IS_FULL (bit 4) is accepted on v1 primary and v2 primary + secondary.
+        ItemDef88[] v1Full = ItemDef88.decodeTableFromMcnt(
+            buildMitdMcnt(1, new int[] { 0 }, new int[] { ItemDisplay.BAR_FLAG_MISSING_IS_FULL }));
+        check(v1Full[0].display.bar.missingIsFull(), "v1 primary missingIsFull()");
+        ItemDef88[] v2Full = ItemDef88.decodeTableFromMcnt(
+            buildMitdMcnt(2, new int[] { 0, 0 }, new int[] {
+                ItemDisplay.BAR_FLAG_MISSING_IS_FULL,
+                ItemDisplay.BAR_FLAG_SECONDARY_ROW | ItemDisplay.BAR_FLAG_MISSING_IS_FULL
+            }));
+        check(v2Full[0].display.bar.missingIsFull() && v2Full[0].display.secondaryBar.missingIsFull()
+            && v2Full[0].display.secondaryBar.secondaryRow(), "v2 dual missingIsFull()");
+        expectMitdReject(buildMitdMcnt(2, new int[] { 0 }, new int[] { 1 << 5 }), "unknown bar flag bit 5");
+        expectMitdReject(buildMitdMcnt(1, new int[] { 0 }, new int[] { 1 << 5 }), "v1 unknown bar flag bit 5");
     }
 
     private static void testSyncCallGuards() {
@@ -421,6 +434,55 @@ public final class Mc264PillarPPr3Test {
         checkEq(0, out[0], "set_air false");
         checkEq(1, Mc264EntityControl.syncPlayerSetBreakSpeedMult(null, null, new byte[32], 32, out, 16), "break_pos null -> false");
         checkEq(0, out[0], "break_pos false");
+        // 540: entity_set_melee guards (compile-only 18-JAR CP).
+        checkEq(540, CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE, "i1451: SYNC_OP_ENTITY_SET_MELEE");
+        check(CombatEntityCodec.isCombatEntitySyncOp(540), "i1451: 540 in CombatEntityCodec range");
+        checkEq(24, CombatEntityCodec.ENTITY_SET_MELEE_SYNC_REQ_BYTES, "i1451: req bytes");
+        check(CombatEntityCodec.ENTITY_MELEE_MAX_DAMAGE == 10_000.0f, "i1451: max damage");
+        check(CombatEntityCodec.ENTITY_MELEE_MAX_SPEED == 16.0f, "i1451: max speed");
+        checkEq(1024, CombatEntityCodec.ENTITY_MELEE_MAX_PER_SLOT, "i1451: max per slot");
+        checkEq(4096, CombatEntityCodec.ENTITY_MELEE_MAX_TOTAL, "i1451: max total");
+        check(Mc264EntityControl.isValidMeleeArgs(1L, 10_000.0f, 16.0f), "i1451: max valid");
+        check(Mc264EntityControl.isValidMeleeArgs(1L, 0.0f, 0.0f), "i1451: remove speed 0 valid");
+        check(Mc264EntityControl.isValidMeleeArgs(1L, -2.0f, -5.0f), "i1451: remove neg speed valid");
+        check(!Mc264EntityControl.isValidMeleeArgs(0L, 1.0f, 1.0f), "i1451: null entity invalid");
+        check(!Mc264EntityControl.isValidMeleeArgs(1L, 10_000.5f, 1.0f), "i1451: over max damage");
+        check(!Mc264EntityControl.isValidMeleeArgs(1L, 1.0f, 0.0f), "i1451: zero speed on add");
+        check(!Mc264EntityControl.isValidMeleeArgs(1L, 1.0f, 16.1f), "i1451: over max speed");
+        check(!Mc264EntityControl.isValidMeleeArgs(1L, Float.NaN, 1.0f), "i1451: NaN damage");
+        check(!Mc264EntityControl.isValidMeleeArgs(1L, 0.0f, Float.NaN), "i1451: NaN speed on remove");
+        check(!Mc264EntityControl.isValidMeleeArgs(1L, Float.POSITIVE_INFINITY, 1.0f), "i1451: Inf damage");
+        byte[] mlReq = new byte[24];
+        ByteBuffer.wrap(mlReq).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0, 1).putLong(4, (1L << 32) | 11L).putFloat(12, 3.0f).putFloat(16, 1.2f).put(20, (byte) 2);
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityControl.syncEntitySetMelee(null, null, mlReq, 24, out, 0), "i1451: outCap 0");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityControl.syncEntitySetMelee(null, null, mlReq, 24, null, 1), "i1451: null out");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetMelee(null, null, null, 24, out, 1), "i1451: null in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetMelee(null, null, mlReq, 23, out, 1), "i1451: short in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetMelee(null, null, new byte[25], 25, out, 1), "i1451: long in");
+        mlReq[22] = 1;
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetMelee(null, null, mlReq, 24, out, 1), "i1451: non-zero pad");
+        mlReq[22] = 0;
+        ByteBuffer.wrap(mlReq).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 1024);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetMelee(null, null, mlReq, 24, out, 1), "i1451: slot 1024");
+        ByteBuffer.wrap(mlReq).order(ByteOrder.LITTLE_ENDIAN).putInt(0, -1);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetMelee(null, null, mlReq, 24, out, 1), "i1451: neg slot");
+        ByteBuffer.wrap(mlReq).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 1);
+        out[0] = 1;
+        checkEq(1, Mc264EntityControl.syncEntitySetMelee(null, null, mlReq, 24, out, 1), "i1451: null srv -> 1 B");
+        checkEq(0, out[0], "i1451: null srv -> false");
+        out[0] = 1;
+        checkEq(1, Mc264EntityControl.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE, mlReq, 24, out, 1),
+            "i1451: handleSyncCall routes 540");
+        checkEq(0, out[0], "i1451: handleSyncCall false");
         // 528: entity_set_custom_name guards (compile-only 18-JAR CP).
         checkEq(528, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, "SYNC_OP_ENTITY_SET_CUSTOM_NAME");
         check(CombatEntityCodec.isCombatEntitySyncOp(528), "528 in CombatEntityCodec range");
@@ -521,6 +583,8 @@ public final class Mc264PillarPPr3Test {
         private static int nextEntityId = 2000;
 
         private static final class TestServerLevel extends ServerLevel {
+            net.minecraft.core.RegistryAccess regAccess;
+
             TestServerLevel() {
                 super(null, null, null, null, null, null, null, false);
             }
@@ -529,6 +593,57 @@ public final class Mc264PillarPPr3Test {
             public int getNextEntityId() {
                 return nextEntityId++;
             }
+
+            @Override
+            public net.minecraft.core.RegistryAccess registryAccess() {
+                return regAccess;
+            }
+
+            @Override
+            public long getGameTime() {
+                return 1000L;
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <E> net.minecraft.core.Registry<E> copyLookupToRegistry(HolderLookup.RegistryLookup<E> src) {
+            net.minecraft.resources.ResourceKey<net.minecraft.core.Registry<E>> rk =
+                (net.minecraft.resources.ResourceKey<net.minecraft.core.Registry<E>>)
+                    (net.minecraft.resources.ResourceKey<?>) src.key();
+            net.minecraft.core.MappedRegistry<E> reg =
+                new net.minecraft.core.MappedRegistry<>(rk, com.mojang.serialization.Lifecycle.stable());
+            src.listElements().forEach(h ->
+                reg.register(h.key(), h.value(), net.minecraft.core.RegistrationInfo.BUILT_IN));
+            return reg;
+        }
+
+        private static net.minecraft.core.RegistryAccess toRegistryAccess(HolderLookup.Provider lookup) {
+            net.minecraft.core.RegistryAccess base = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(
+                net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+            java.util.Map<net.minecraft.resources.ResourceKey<?>, net.minecraft.core.Registry<?>> cache =
+                new java.util.HashMap<>();
+            return new net.minecraft.core.RegistryAccess() {
+                @Override
+                @SuppressWarnings("unchecked")
+                public <E> java.util.Optional<net.minecraft.core.Registry<E>> lookup(
+                    net.minecraft.resources.ResourceKey<? extends net.minecraft.core.Registry<? extends E>> key
+                ) {
+                    java.util.Optional<net.minecraft.core.Registry<E>> b = base.lookup(key);
+                    if (b.isPresent()) return b;
+                    net.minecraft.core.Registry<?> cached = cache.get(key);
+                    if (cached != null) return java.util.Optional.of((net.minecraft.core.Registry<E>) cached);
+                    return lookup.lookup(key).map(rl -> {
+                        net.minecraft.core.Registry<E> copied = copyLookupToRegistry(rl);
+                        cache.put(key, copied);
+                        return copied;
+                    });
+                }
+
+                @Override
+                public java.util.stream.Stream<RegistryEntry<?>> registries() {
+                    return base.registries();
+                }
+            };
         }
 
         private static <T> T alloc(Class<T> cls) throws Exception {
@@ -890,6 +1005,181 @@ public final class Mc264PillarPPr3Test {
                 setField(fb, Entity.class, "type", EntityTypes.FALLING_BLOCK);
                 check(!Mc264EntityControl.applyEntityMergeNbt(fb, null, lookup, noopEmpty, 0, noopEmpty.length),
                     "i1418: reject FallingBlockEntity");
+
+                // 7. Issue #1451: WorldWrite.entity_set_melee (goal-driven vs brain-driven, replace, remove, lifecycle, fallback hit).
+                TestServerLevel hitSl = alloc(TestServerLevel.class);
+                setField(hitSl, Level.class, "isClientSide", false);
+                setField(hitSl, Level.class, "random", RandomSource.create(9L));
+                setField(hitSl, Level.class, "dimension", Level.OVERWORLD);
+                setField(hitSl, ServerLevel.class, "environmentAttributes",
+                    net.minecraft.world.attribute.EnvironmentAttributeSystem.builder().build());
+                var stubSrv = alloc(net.minecraft.server.dedicated.DedicatedServer.class);
+                setField(stubSrv, net.minecraft.server.MinecraftServer.class, "debugSubscribers",
+                    new net.minecraft.util.debug.ServerDebugSubscribers(stubSrv));
+                setField(hitSl, ServerLevel.class, "server", stubSrv);
+                hitSl.regAccess = toRegistryAccess(lookup);
+                var cow = new net.minecraft.world.entity.animal.cow.Cow(EntityTypes.COW, hitSl);
+                cow.setId(601);
+                var pig = new net.minecraft.world.entity.animal.pig.Pig(EntityTypes.PIG, hitSl);
+                pig.setId(602);
+                var sheep = new net.minecraft.world.entity.animal.sheep.Sheep(EntityTypes.SHEEP, hitSl);
+                sheep.setId(603);
+                var chicken = new net.minecraft.world.entity.animal.chicken.Chicken(EntityTypes.CHICKEN, hitSl);
+                chicken.setId(604);
+                var rabbit = new net.minecraft.world.entity.animal.rabbit.Rabbit(EntityTypes.RABBIT, hitSl);
+                rabbit.setId(605);
+                var wolf = new net.minecraft.world.entity.animal.wolf.Wolf(EntityTypes.WOLF, hitSl);
+                wolf.setId(606);
+                var villager = new net.minecraft.world.entity.npc.villager.Villager(EntityTypes.VILLAGER, hitSl);
+                villager.setId(607);
+                var goat = new net.minecraft.world.entity.animal.goat.Goat(EntityTypes.GOAT, hitSl);
+                goat.setId(608);
+                var piglin = new net.minecraft.world.entity.monster.piglin.Piglin(EntityTypes.PIGLIN, hitSl);
+                piglin.setId(609);
+
+                check(cow.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE) == null,
+                    "i1451: Cow lacks ATTACK_DAMAGE");
+                check(wolf.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE) != null,
+                    "i1451: Wolf has ATTACK_DAMAGE");
+                check(Mc264EntityControl.isGoalDrivenPathfinder(cow), "i1451: Cow is goal-driven");
+                check(Mc264EntityControl.isGoalDrivenPathfinder(pig), "i1451: Pig is goal-driven");
+                check(Mc264EntityControl.isGoalDrivenPathfinder(sheep), "i1451: Sheep is goal-driven");
+                check(Mc264EntityControl.isGoalDrivenPathfinder(chicken), "i1451: Chicken is goal-driven");
+                check(Mc264EntityControl.isGoalDrivenPathfinder(rabbit), "i1451: Rabbit is goal-driven");
+                check(Mc264EntityControl.isGoalDrivenPathfinder(wolf), "i1451: Wolf is goal-driven");
+                var srvZombie = new Zombie(EntityTypes.ZOMBIE, hitSl);
+                srvZombie.setId(610);
+                check(Mc264EntityControl.isGoalDrivenPathfinder(srvZombie), "i1451: Zombie is goal-driven");
+                check(!Mc264EntityControl.isGoalDrivenPathfinder(villager), "i1451: Villager is brain-driven");
+                check(!Mc264EntityControl.isGoalDrivenPathfinder(goat), "i1451: Goat is brain-driven");
+                check(!Mc264EntityControl.isGoalDrivenPathfinder(piglin), "i1451: Piglin is brain-driven");
+
+                check(!Mc264EntityControl.applyEntityMelee(1, villager, 3.0f, 1.0f, 1), "i1451: reject Villager");
+                check(!Mc264EntityControl.applyEntityMelee(1, goat, 3.0f, 1.0f, 1), "i1451: reject Goat");
+                check(!Mc264EntityControl.applyEntityMelee(1, piglin, 3.0f, 1.0f, 1), "i1451: reject Piglin");
+                check(!Mc264EntityControl.applyEntityMelee(1, stand, 3.0f, 1.0f, 1), "i1451: reject ArmorStand");
+                check(!Mc264EntityControl.applyEntityMelee(1, player, 3.0f, 1.0f, 1), "i1451: reject ServerPlayer");
+                check(!Mc264EntityControl.applyEntityMelee(1, null, 3.0f, 1.0f, 1), "i1451: reject null");
+                check(!Mc264EntityControl.applyEntityMelee(1, cow, 0.0f, 0.0f, 0), "i1451: remove absent -> false");
+                check(!Mc264EntityControl.applyEntityMelee(1, cow, 10_001.0f, 1.0f, 1), "i1451: reject >10000 dmg");
+                check(!Mc264EntityControl.applyEntityMelee(1, cow, 2.0f, 0.0f, 1), "i1451: reject 0 speed");
+                check(!Mc264EntityControl.applyEntityMelee(1, cow, 2.0f, 17.0f, 1), "i1451: reject >16 speed");
+
+                int cowBaseGoals = cow.getGoalSelector().getAvailableGoals().size();
+                check(Mc264EntityControl.applyEntityMelee(1, cow, 3.0f, 1.2f, 2), "i1451: install on Cow");
+                checkEq(cowBaseGoals + 1, cow.getGoalSelector().getAvailableGoals().size(), "i1451: +1 goal");
+                checkEq(1, Mc264EntityControl.activeMeleeGoalCount(), "i1451: count 1");
+                // Replace same (slot, mob): no duplicate, updated priority & fallbackDamage.
+                check(Mc264EntityControl.applyEntityMelee(1, cow, 5.5f, 1.4f, 0), "i1451: replace on Cow");
+                checkEq(cowBaseGoals + 1, cow.getGoalSelector().getAvailableGoals().size(), "i1451: no dup on replace");
+                checkEq(1, Mc264EntityControl.activeMeleeGoalCount(), "i1451: count still 1");
+                int foundPrio = -1;
+                float foundDmg = -1.0f;
+                for (net.minecraft.world.entity.ai.goal.WrappedGoal wg : cow.getGoalSelector().getAvailableGoals()) {
+                    if (wg.getGoal() instanceof Mc264EntityControl.MarrowMeleeAttackGoal mg) {
+                        foundPrio = wg.getPriority();
+                        foundDmg = mg.fallbackDamage;
+                    }
+                }
+                checkEq(0, foundPrio, "i1451: replaced priority 0");
+                check(foundDmg == 5.5f, "i1451: replaced fallbackDamage 5.5");
+
+                // Second slot installs independently; removing slot 1 leaves slot 2.
+                check(Mc264EntityControl.applyEntityMelee(2, cow, 2.0f, 1.0f, 4), "i1451: slot 2 on Cow");
+                checkEq(cowBaseGoals + 2, cow.getGoalSelector().getAvailableGoals().size(), "i1451: +2 goals");
+                check(Mc264EntityControl.applyEntityMelee(1, cow, 0.0f, 0.0f, 0), "i1451: remove slot 1");
+                check(!Mc264EntityControl.applyEntityMelee(1, cow, -1.0f, 0.0f, 0), "i1451: remove slot 1 again -> false");
+                checkEq(cowBaseGoals + 1, cow.getGoalSelector().getAvailableGoals().size(), "i1451: slot 2 remains");
+
+                // Mc264CollisionPolicy.clearSlot detaches slot 2.
+                Mc264CollisionPolicy.clearSlot(null, 2);
+                checkEq(cowBaseGoals, cow.getGoalSelector().getAvailableGoals().size(), "i1451: clearSlot detaches");
+                checkEq(0, Mc264EntityControl.activeMeleeGoalCount(), "i1451: count 0 after clearSlot");
+
+                // Dead & removed mobs rejected and pruned on next insert; removeEntity & resetServer detach.
+                check(Mc264EntityControl.applyEntityMelee(1, pig, 2.0f, 1.0f, 1), "i1451: install Pig");
+                check(Mc264EntityControl.applyEntityMelee(1, sheep, 2.0f, 1.0f, 1), "i1451: install Sheep");
+                check(Mc264EntityControl.applyEntityMelee(1, chicken, 1.0f, 1.0f, 1), "i1451: install Chicken");
+                check(Mc264EntityControl.applyEntityMelee(1, rabbit, 1.5f, 1.2f, 1), "i1451: install Rabbit");
+                check(Mc264EntityControl.applyEntityMelee(1, wolf, 4.0f, 1.0f, 3), "i1451: install Wolf");
+                pig.setHealth(0.0f);
+                check(!Mc264EntityControl.applyEntityMelee(1, pig, 2.0f, 1.0f, 1), "i1451: reject dead Pig");
+                setField(sheep, Entity.class, "removalReason", Entity.RemovalReason.DISCARDED);
+                check(!Mc264EntityControl.applyEntityMelee(1, sheep, 2.0f, 1.0f, 1), "i1451: reject removed Sheep");
+                check(Mc264EntityControl.applyEntityMelee(1, cow, 2.0f, 1.0f, 1), "i1451: install Cow triggers prune");
+                checkEq(4, Mc264EntityControl.activeMeleeGoalCount(), "i1451: dead/removed pruned (chicken,rabbit,wolf,cow)");
+                Mc264EntityControl.removeEntity(cow.getId());
+                checkEq(cowBaseGoals, cow.getGoalSelector().getAvailableGoals().size(), "i1451: removeEntity detaches");
+                checkEq(3, Mc264EntityControl.activeMeleeGoalCount(), "i1451: count 3 after removeEntity");
+                int chickenBase = chicken.getGoalSelector().getAvailableGoals().size() - 1;
+                Mc264EntityControl.resetServer();
+                checkEq(0, Mc264EntityControl.activeMeleeGoalCount(), "i1451: count 0 after resetServer");
+                checkEq(chickenBase, chicken.getGoalSelector().getAvailableGoals().size(), "i1451: resetServer detaches");
+
+                // Fallback melee hit on Cow (no ATTACK_DAMAGE) deals fallbackDamage and sets lastHurtMob without throwing;
+                // Wolf (has ATTACK_DAMAGE) delegates to vanilla doHurtTarget.
+                var dtHolder = net.minecraft.core.Holder.direct(
+                    new net.minecraft.world.damagesource.DamageType("mob", 0.1f));
+                final var mobAtkSrc = new net.minecraft.world.damagesource.DamageSource(dtHolder, cow);
+                final class StubDamageSources extends net.minecraft.world.damagesource.DamageSources {
+                    net.minecraft.world.damagesource.DamageSource src;
+                    StubDamageSources() { super(null); }
+                    @Override
+                    public net.minecraft.world.damagesource.DamageSource mobAttack(LivingEntity attacker) {
+                        return src;
+                    }
+                }
+                StubDamageSources stubDs = alloc(StubDamageSources.class);
+                stubDs.src = mobAtkSrc;
+                final float[] recordedDmg = { -1.0f };
+                final boolean[] doHurtCalled = { false };
+                var testCow = new net.minecraft.world.entity.animal.cow.Cow(EntityTypes.COW, hitSl) {
+                    @Override
+                    public net.minecraft.world.damagesource.DamageSources damageSources() {
+                        return stubDs;
+                    }
+                    @Override
+                    public boolean isWithinMeleeAttackRange(LivingEntity t) { return true; }
+                    @Override
+                    public boolean hasLineOfSight(Entity t) { return true; }
+                    @Override
+                    public void swingForAttack(net.minecraft.world.InteractionHand hand) {}
+                    @Override
+                    public void causeExtraKnockback(Entity t, float kb, net.minecraft.world.phys.Vec3 prev,
+                        net.minecraft.world.damagesource.DamageSource s, float amt, boolean flag) {}
+                };
+                testCow.setId(620);
+                var testTarget = new net.minecraft.world.entity.animal.pig.Pig(EntityTypes.PIG, hitSl) {
+                    @Override
+                    public boolean hurtServer(ServerLevel sl, net.minecraft.world.damagesource.DamageSource src, float amt) {
+                        recordedDmg[0] = amt;
+                        return true;
+                    }
+                };
+                testTarget.setId(621);
+                check(Mc264EntityControl.performFallbackMeleeHit(hitSl, testCow, testTarget, 6.5f),
+                    "i1451: fallback hit returns true");
+                check(recordedDmg[0] == 6.5f, "i1451: fallback hit dealt 6.5, got " + recordedDmg[0]);
+                check(testCow.getLastHurtMob() == testTarget, "i1451: fallback hit sets lastHurtMob");
+
+                var testWolf = new net.minecraft.world.entity.animal.wolf.Wolf(EntityTypes.WOLF, hitSl) {
+                    @Override
+                    public boolean isWithinMeleeAttackRange(LivingEntity t) { return true; }
+                    @Override
+                    public boolean hasLineOfSight(Entity t) { return true; }
+                    @Override
+                    public void swingForAttack(net.minecraft.world.InteractionHand hand) {}
+                    @Override
+                    public boolean doHurtTarget(ServerLevel sl, Entity target) {
+                        doHurtCalled[0] = true;
+                        return true;
+                    }
+                };
+                testWolf.setId(622);
+                setField(testWolf, Entity.class, "level", hitSl);
+                var wolfGoal = new Mc264EntityControl.MarrowMeleeAttackGoal(testWolf, 1.0, 99.0f);
+                wolfGoal.checkAndPerformAttack(testTarget);
+                check(doHurtCalled[0], "i1451: Wolf delegates to vanilla doHurtTarget");
             } finally {
                 Mc264EntityControl.resetServer();
             }

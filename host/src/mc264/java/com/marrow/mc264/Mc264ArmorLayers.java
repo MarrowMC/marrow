@@ -12,7 +12,11 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.Model;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.model.object.equipment.ElytraModel;
 import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -39,6 +43,15 @@ public final class Mc264ArmorLayers {
     private static final int PARSED_CACHE_SLOTS = 512;
     private static final int PARSED_CACHE_MASK = PARSED_CACHE_SLOTS - 1;
     private static final int MAX_TEXTURE_CACHE = 2048;
+    private static final String ELYTRA_LEFT_WING = "left_wing";
+    private static final String ELYTRA_RIGHT_WING = "right_wing";
+    private static final Object WING_MODEL_LOCK = new Object();
+    // Dedicated per-(baby, side) ElytraModel instances: [0]=adult left, [1]=adult right,
+    // [2]=baby left, [3]=baby right. In 26.4.1, SubmitNodeCollector.submitModel is deferred to
+    // ModelFeatureRenderer.prepareModel (which calls setupAnim(state) then renderToBuffer), so
+    // toggling ModelPart.visible on WingsLayer's shared ElytraModel and restoring it in finally
+    // would lose the toggle before flush.
+    private static final ElytraModel[] SINGLE_WING_MODELS = new ElytraModel[4];
 
     private static final Map<String, EquipmentClientInfo.LayerType> LAYER_TYPE_BY_NAME;
 
@@ -103,6 +116,9 @@ public final class Mc264ArmorLayers {
         EXISTS_CACHE.clear();
         for (int i = 0; i < PARSED_CACHE_SLOTS; i++) {
             PARSED_CACHE.set(i, null);
+        }
+        synchronized (WING_MODEL_LOCK) {
+            java.util.Arrays.fill(SINGLE_WING_MODELS, null);
         }
     }
 
@@ -213,7 +229,6 @@ public final class Mc264ArmorLayers {
         boolean applyFoil = stack.hasFoil() && !hasTrim;
         int dyeColor = 0;
         boolean dyeLoaded = false;
-        Model<Object> typedModel = (Model<Object>) model;
         int nextOrder = order;
 
         List<ArmorLayerSpec> list = group.visible();
@@ -258,8 +273,9 @@ public final class Mc264ArmorLayers {
                 rt = RenderTypes.armorCutoutNoCull(tex);
             }
             int light = applyLuminosity(packedLight, spec.luminosity(), emissive);
+            Model<Object> layerModel = (Model<Object>) selectLayerModel(layerType, model, state, spec.flags());
             nodeCollector.order(nextOrder++).submitModel(
-                typedModel, state, poseStack, rt, light,
+                layerModel, state, poseStack, rt, light,
                 OverlayTexture.NO_OVERLAY, color, null, outlineColor
             );
         }
@@ -276,6 +292,64 @@ public final class Mc264ArmorLayers {
         boolean exists = rm.getResource(tex).isPresent();
         EXISTS_CACHE.put(tex, Boolean.valueOf(exists));
         return exists;
+    }
+
+    /**
+     * Selects the model to submit for one {@code marrow:armor_layers} entry. For
+     * {@link EquipmentClientInfo.LayerType#WINGS} with an {@link ElytraModel} and
+     * {@link HumanoidRenderState}, setting only {@link LayeredModelCodec#ARMOR_FLAG_LEFT_WING} or
+     * only {@link LayeredModelCodec#ARMOR_FLAG_RIGHT_WING} returns a dedicated cached single-wing
+     * {@link ElytraModel} (adult or baby) so deferred {@code ModelFeatureRenderer} rendering keeps
+     * the other wing hidden without mutating vanilla's shared model. Neither or both flags set
+     * returns {@code model} (both wings); non-{@code wings} layer types are a no-op.
+     */
+    static Model<?> selectLayerModel(
+        EquipmentClientInfo.LayerType layerType,
+        Model<?> model,
+        Object state,
+        int flags
+    ) {
+        if (layerType != EquipmentClientInfo.LayerType.WINGS
+            || !(model instanceof ElytraModel)
+            || !(state instanceof HumanoidRenderState hrs)) {
+            return model;
+        }
+        boolean left = (flags & LayeredModelCodec.ARMOR_FLAG_LEFT_WING) != 0;
+        boolean right = (flags & LayeredModelCodec.ARMOR_FLAG_RIGHT_WING) != 0;
+        if (left == right) {
+            return model;
+        }
+        return singleWingElytraModel(hrs.isBaby, left);
+    }
+
+    private static ElytraModel singleWingElytraModel(boolean baby, boolean leftOnly) {
+        int idx = (baby ? 2 : 0) | (leftOnly ? 0 : 1);
+        synchronized (WING_MODEL_LOCK) {
+            ElytraModel cached = SINGLE_WING_MODELS[idx];
+            if (cached != null) {
+                return cached;
+            }
+            LayerDefinition def = ElytraModel.createLayer();
+            if (baby) {
+                def = def.apply(ElytraModel.BABY_TRANSFORMER);
+            }
+            ModelPart root = def.bakeRoot();
+            root.getChild(ELYTRA_LEFT_WING).visible = leftOnly;
+            root.getChild(ELYTRA_RIGHT_WING).visible = !leftOnly;
+            ElytraModel created = new ElytraModel(root);
+            SINGLE_WING_MODELS[idx] = created;
+            return created;
+        }
+    }
+
+    static int singleWingModelCacheCountForTest() {
+        int count = 0;
+        synchronized (WING_MODEL_LOCK) {
+            for (ElytraModel m : SINGLE_WING_MODELS) {
+                if (m != null) count++;
+            }
+        }
+        return count;
     }
 
     static ParsedArmor parseForTest(String raw) {

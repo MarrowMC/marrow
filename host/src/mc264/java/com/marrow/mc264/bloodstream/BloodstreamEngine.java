@@ -267,6 +267,11 @@ public final class BloodstreamEngine implements AutoCloseable {
         return !unsupportedDepthFormat && active && !pipelines.isCompileFailed() && !zipWanted;
     }
 
+    /** Returns {@code true} when compiling Bloodstream v2's posed block-scene pipelines failed. */
+    public boolean isPosedCompileFailed() {
+        return pipelines.isPosedCompileFailed();
+    }
+
     /** Returns {@code true} when an external {@code BSZP} {@code .zip} shaderpack is active and ready. */
     public boolean isZipActive() {
         return !unsupportedDepthFormat && zipWanted && zipReady;
@@ -1023,10 +1028,17 @@ public final class BloodstreamEngine implements AutoCloseable {
         // Prepare shadow cascades & main-camera terrain batches BEFORE opening any render pass.
         long uboAlign = Math.max(256L, device.getDeviceInfo().limits().minUniformOffsetAlignment());
         final long tSh0 = DEBUG_CPU ? System.nanoTime() : 0L;
+        final boolean posedReady;
+        if (com.marrow.mc264.Mc264PosedBlockScene.hasActivePoses) {
+            com.marrow.mc264.Mc264PosedBlockScene.prepareFrame(lrs);
+            posedReady = pipelines.ensurePosedPipelines(device, targets, runtime);
+        } else {
+            posedReady = false;
+        }
         shadowPass.prepare(
             device, encoder, targets, level, levelRenderer, st, dimension,
             !lrs.sectionUpdateRenderStates.isEmpty(),
-            camX, camY, camZ, slX, slY, slZ, invViewMat, uboAlign);
+            camX, camY, camZ, slX, slY, slZ, invViewMat, uboAlign, posedReady);
         final long tSh1 = DEBUG_CPU ? System.nanoTime() : 0L;
 
         DeviceFeatures features = device.getDeviceInfo().features();
@@ -1043,6 +1055,9 @@ public final class BloodstreamEngine implements AutoCloseable {
             shadowPass.maxSequentialIndexCount(),
             Math.max(gbufSolidBatch.maxSequentialIndexCount(),
                 Math.max(gbufCutoutBatch.maxSequentialIndexCount(), transBatch.maxSequentialIndexCount())));
+        if (posedReady) {
+            maxSeqIdx = Math.max(maxSeqIdx, com.marrow.mc264.Mc264PosedBlockScene.preparedMaxSequentialIndices());
+        }
         GpuBuffer seqIb = null;
         IndexType seqIt = null;
         if (maxSeqIdx > 0) {
@@ -1201,6 +1216,20 @@ public final class BloodstreamEngine implements AutoCloseable {
                 pass.setPipeline(pipelines.terrainGbufCutout);
                 gbufCutoutBatch.draw(pass, "u1", seqIb, seqIt, maxIndirect, nonZeroFirstInst);
             }
+            if (posedReady) {
+                if (com.marrow.mc264.Mc264PosedBlockScene.hasPreparedLayer(com.marrow.mc264.Mc264PosedBlockScene.LAYER_SOLID)
+                    && pipelines.posedTerrainGbufSolid != null) {
+                    pass.setPipeline(pipelines.posedTerrainGbufSolid);
+                    com.marrow.mc264.Mc264PosedBlockScene.drawPreparedLayer(
+                        pass, "u1", com.marrow.mc264.Mc264PosedBlockScene.LAYER_SOLID, false, seqIb, seqIt, maxIndirect);
+                }
+                if (com.marrow.mc264.Mc264PosedBlockScene.hasPreparedLayer(com.marrow.mc264.Mc264PosedBlockScene.LAYER_CUTOUT)
+                    && pipelines.posedTerrainGbufCutout != null) {
+                    pass.setPipeline(pipelines.posedTerrainGbufCutout);
+                    com.marrow.mc264.Mc264PosedBlockScene.drawPreparedLayer(
+                        pass, "u1", com.marrow.mc264.Mc264PosedBlockScene.LAYER_CUTOUT, false, seqIb, seqIt, maxIndirect);
+                }
+            }
             if (preparedFrame != null) {
                 RenderSystem.bindDefaultUniforms(pass);
                 pass.setUniform("BsFrame", frameUbo);
@@ -1286,7 +1315,9 @@ public final class BloodstreamEngine implements AutoCloseable {
 
         // Pass 5: Full-res deferred lighting (RG11B10_FLOAT).
         // When no translucent terrain is visible, render straight into hdrScene and skip the copy + barrier.
-        final boolean hasTransTerrain = !transBatch.isEmpty();
+        final boolean posedHasTrans = posedReady
+            && com.marrow.mc264.Mc264PosedBlockScene.hasPreparedLayer(com.marrow.mc264.Mc264PosedBlockScene.LAYER_TRANSLUCENT);
+        final boolean hasTransTerrain = !transBatch.isEmpty() || posedHasTrans;
         {
             GpuTextureView colorShadowView = shadowPass.hasColorShadow
                 ? targets.colorShadowView : noise.colorShadowDummy();
@@ -1330,7 +1361,11 @@ public final class BloodstreamEngine implements AutoCloseable {
         // rendered water instead of overwriting it from the opaque-only snapshot.
         final RenderPassDescriptor transDesc = targets.hdrTranslucentDesc(mainDepthView);
         final GpuTextureView halfDepthView = runGi ? targets.giDepthView[curr] : noise.depthDummy();
-        final boolean splitTrans = hasTransTerrain && transHasWater && transHasNonWater;
+        final boolean anyTransWater = transHasWater
+            || (posedHasTrans && com.marrow.mc264.Mc264PosedBlockScene.hasPreparedTranslucentWater());
+        final boolean anyTransNonWater = transHasNonWater
+            || (posedHasTrans && com.marrow.mc264.Mc264PosedBlockScene.hasPreparedTranslucentNonWater());
+        final boolean splitTrans = hasTransTerrain && anyTransWater && anyTransNonWater;
         if (splitTrans) {
             GpuTextureView waterDepthView = targets.ensureWaterDepth(device);
             GpuTexture mainDepthTex = mainDepthView.texture();
@@ -1339,12 +1374,20 @@ public final class BloodstreamEngine implements AutoCloseable {
             // 6a-depth: frontmost visible water depth into waterDepthTex (respects waterMask).
             // Uses depth-only water_depth.frag (no color attachment); bind only its declared uniforms.
             try (RenderPass pass = encoder.createRenderPass(targets.waterDepthDesc)) {
-                pass.setPipeline(pipelines.waterDepthOnly);
                 pass.setUniform("u0", frameUbo);
                 pass.setUniform("u3", matLutView, targets.nearestClamp);
                 pass.setUniform("u13", waterMaskView, targets.nearestClamp);
-                pushWaterPc(pass, BloodstreamPipelines.TRANS_PASS_WATER_DEPTH);
-                transBatch.draw(pass, "u2", seqIb, seqIt, maxIndirect, nonZeroFirstInst);
+                if (!transBatch.isEmpty()) {
+                    pass.setPipeline(pipelines.waterDepthOnly);
+                    pushWaterPc(pass, BloodstreamPipelines.TRANS_PASS_WATER_DEPTH);
+                    transBatch.draw(pass, "u2", seqIb, seqIt, maxIndirect, nonZeroFirstInst);
+                }
+                if (posedHasTrans && pipelines.posedWaterDepthOnly != null) {
+                    pass.setPipeline(pipelines.posedWaterDepthOnly);
+                    pushWaterPc(pass, BloodstreamPipelines.TRANS_PASS_WATER_DEPTH);
+                    com.marrow.mc264.Mc264PosedBlockScene.drawPreparedLayer(
+                        pass, "u2", com.marrow.mc264.Mc264PosedBlockScene.LAYER_TRANSLUCENT, false, seqIb, seqIt, maxIndirect);
+                }
             }
 
             // 6a-behind: distant LOD translucents + non-water translucents strictly behind water.
@@ -1647,7 +1690,6 @@ public final class BloodstreamEngine implements AutoCloseable {
         int maxIndirect,
         boolean nonZeroFirstInst
     ) {
-        pass.setPipeline(pipeline);
         pass.setUniform("u0", frameUbo);
         pass.setUniform("u1", lightsUbo);
         pass.setUniform("u3", matLutView, targets.nearestClamp);
@@ -1662,8 +1704,18 @@ public final class BloodstreamEngine implements AutoCloseable {
         pass.setUniform("u12", noise.noise(), targets.linearRepeat);
         pass.setUniform("u13", maskOrWaterDepthView, targets.nearestClamp);
         pass.setUniform("u14", halfDepthView, targets.nearestClamp);
-        pushWaterPc(pass, passMode);
-        transBatch.draw(pass, "u2", seqIb, seqIt, maxIndirect, nonZeroFirstInst);
+        if (!transBatch.isEmpty()) {
+            pass.setPipeline(pipeline);
+            pushWaterPc(pass, passMode);
+            transBatch.draw(pass, "u2", seqIb, seqIt, maxIndirect, nonZeroFirstInst);
+        }
+        if (pipelines.posedWater != null
+            && com.marrow.mc264.Mc264PosedBlockScene.hasPreparedLayer(com.marrow.mc264.Mc264PosedBlockScene.LAYER_TRANSLUCENT)) {
+            pass.setPipeline(pipelines.posedWater);
+            pushWaterPc(pass, passMode);
+            com.marrow.mc264.Mc264PosedBlockScene.drawPreparedLayer(
+                pass, "u2", com.marrow.mc264.Mc264PosedBlockScene.LAYER_TRANSLUCENT, true, seqIb, seqIt, maxIndirect);
+        }
     }
 
     private void pushWaterPc(RenderPass pass, int passMode) {

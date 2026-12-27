@@ -271,3 +271,57 @@ test "mitd_v2_dual_bar_roundtrip_merge_and_v1_compat" {
     let off2: u64 = wire.get_u32_le(rv2, CONTENT_HEADER_BYTES + TBL_CREATIVE_TAB * MCNT_DIR_ENTRY_BYTES + 12u64).to_u64()
     assert wire.get_u16_le(rv2, off2 + 4u64) == ITEM_DISPLAY_VERSION
 }
+test "mitd_bar_flag_missing_is_full_roundtrip_and_fail_closed" {
+    assert BAR_FLAG_MISSING_IS_FULL == (1u8 << 4u8)
+    assert BAR_FLAGS_MASK == 31u8
+
+    // Primary-only with BAR_FLAG_MISSING_IS_FULL stays MITD v1 and passes validate_data_only_mcnt.
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    b1.add_item("demo", "drill", mitd_test_item(0u32))
+    assert b1.set_item_bar_def("demo", "drill", ItemBarDef {
+        value_key: "demo:energy",
+        max_key: "demo:energy_max",
+        color_key: "",
+        default_max: 12_000u64,
+        vis_mode: BAR_VIS_ALWAYS,
+        color_mode: BAR_COLOR_HSV_DURABILITY,
+        fixed_rgb: 0u32,
+        flags: BAR_FLAG_MISSING_IS_FULL | BAR_FLAG_FOIL_WHEN_POSITIVE,
+    })
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let off1: u64 = wire.get_u32_le(raw1.view_of(), MCNT_MITD_DIR_EXT_OFF).to_u64()
+    assert wire.get_u16_le(raw1.view_of(), off1 + 4u64) == ITEM_DISPLAY_VERSION
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    let .Some(pb1) = v1.item_bar(raw1.view_of(), 0u32) else { assert false; return }
+    assert pb1.flags == (BAR_FLAG_MISSING_IS_FULL | BAR_FLAG_FOIL_WHEN_POSITIVE)
+    let .Ok(canon1) = validate_data_only_mcnt(raw1.view_of(), ["demo"], true, true) else { assert false; return }
+    assert std.bytes.eq(canon1.view_of(), raw1.view_of())
+
+    // Dual bar (MITD v2) with BAR_FLAG_MISSING_IS_FULL on both primary and secondary rows.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_item("demo", "combo", mitd_test_item(0u32))
+    assert b2.set_item_bar("demo", "combo", "demo:energy", "", 12_000u32, BAR_VIS_ALWAYS, BAR_COLOR_HSV_DURABILITY, 0u32, BAR_FLAG_MISSING_IS_FULL)
+    assert b2.set_item_secondary_bar_def("demo", "combo", ItemBarDef {
+        value_key: "demo:coolant",
+        max_key: "demo:coolant_max",
+        color_key: "",
+        default_max: 4_000u64,
+        vis_mode: BAR_VIS_NON_EMPTY,
+        color_mode: BAR_COLOR_FIXED_RGB,
+        fixed_rgb: 0x0033_CCFFu32,
+        flags: BAR_FLAG_MISSING_IS_FULL,
+    })
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    let .Ok(v2) = ContentPackView.open(raw2.view_of()) else { assert false; return }
+    let .Some(pb2) = v2.item_bar(raw2.view_of(), 0u32) else { assert false; return }
+    let .Some(sb2) = v2.item_secondary_bar(raw2.view_of(), 0u32) else { assert false; return }
+    assert pb2.flags == BAR_FLAG_MISSING_IS_FULL
+    assert sb2.flags == (BAR_FLAG_SECONDARY_ROW | BAR_FLAG_MISSING_IS_FULL)
+    assert validate_data_only_mcnt(raw2.view_of(), ["demo"], true, true) is .Ok { .. }
+
+    // Unknown bit 5 (1 << 5 = 32) is rejected fail-closed on tampered wire bytes.
+    let bad_bit5: Vec<u8> = raw1.clone()
+    bad_bit5[off1 + ITEM_DISPLAY_HEADER_BYTES + 6u64] = 1u8 << 5u8
+    mitd_rehash(mut bad_bit5)
+    assert ContentPackView.open(bad_bit5.view_of()) is .Err(.MalformedPacket)
+}

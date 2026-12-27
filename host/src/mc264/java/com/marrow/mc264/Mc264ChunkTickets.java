@@ -2,6 +2,7 @@ package com.marrow.mc264;
 
 import com.marrow.hostcore.ChunkIngestQueue;
 import com.marrow.hostcore.HostCallCodec;
+import com.marrow.hostcore.ServerPolicyCodec;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -20,15 +21,27 @@ import net.minecraft.server.level.TicketType;
 import net.minecraft.world.level.ChunkPos;
 
 /**
- * Bounded, non-blocking, non-persistent, per-mod-slot temporary chunk loading tickets for
- * {@code WorldWrite.chunk_ticket} ({@link HostCallCodec#HC_CHUNK_TICKET}).
+ * Bounded, non-blocking, non-persistent, per-mod-slot temporary chunk tickets for
+ * {@code WorldWrite.chunk_ticket} ({@link HostCallCodec#HC_CHUNK_TICKET}, loading-only) and
+ * {@code WorldWrite.chunk_ticket_ticking} ({@link ServerPolicyCodec#SYNC_OP_CHUNK_TICKET_TICKING},
+ * block- and entity-ticking).
  *
  * <p>Uses {@link ServerChunkCache#addTicketWithRadius} and
- * {@link ServerChunkCache#removeTicketWithRadius} with a dedicated {@code marrow:chunk_ticket}
- * {@link TicketType} ({@link TicketType#NO_TIMEOUT}, {@link TicketType#FLAG_LOADING} |
- * {@link TicketType#FLAG_KEEP_DIMENSION_ACTIVE}; never {@link TicketType#FLAG_PERSIST} and never
- * {@link TicketType#FLAG_SIMULATION}). Never calls {@code getChunk} or {@code setChunkForced}, and
- * never touches {@link TicketType#FORCED}.
+ * {@link ServerChunkCache#removeTicketWithRadius} with two dedicated {@link TicketType}s:
+ * <ul>
+ *   <li>{@code marrow:chunk_ticket}: {@link TicketType#NO_TIMEOUT},
+ *       {@link TicketType#FLAG_LOADING} | {@link TicketType#FLAG_KEEP_DIMENSION_ACTIVE} ({@code 10}).
+ *       Loads chunks to {@code FULL} ({@code 33 - radius}) without simulating block/entity ticks.</li>
+ *   <li>{@code marrow:chunk_ticket_ticking}: {@link TicketType#NO_TIMEOUT},
+ *       {@link TicketType#FLAG_LOADING} | {@link TicketType#FLAG_SIMULATION} |
+ *       {@link TicketType#FLAG_KEEP_DIMENSION_ACTIVE} ({@code 14}). Installed at
+ *       {@code radius + ENTITY_TICKING_RADIUS_OFFSET} ({@code radius + 2}) so the ticket level is
+ *       {@code 33 - (radius + 2) = 31 - radius} ({@code ENTITY_TICKING} across the entire
+ *       {@code (2 * radius + 1)} square).</li>
+ * </ul>
+ * Neither type sets {@link TicketType#FLAG_PERSIST}, and both differ from every vanilla
+ * {@link TicketType} (and from each other) under both identity and record equality. Never calls
+ * {@code getChunk} or {@code setChunkForced}, and never touches {@link TicketType#FORCED}.
  *
  * <p>Each {@code (slot, dim, cx, cz)} holds an independent lease with its own radius and expiry
  * tick. Multiple slots sharing {@code (dim, cx, cz)} coalesce into a single installed Minecraft
@@ -40,18 +53,37 @@ import net.minecraft.world.level.ChunkPos;
  * compile-only {@code MARROW_MC264_CP}.
  */
 public final class Mc264ChunkTickets {
-    /** Registry namespace for the temporary chunk ticket type. */
+    /** Registry namespace for Marrow's temporary chunk ticket types. */
     public static final String TICKET_TYPE_NAMESPACE = "marrow";
-    /** Registry path for the temporary chunk ticket type. */
+    /** Registry path for the loading-only temporary chunk ticket type. */
     public static final String TICKET_TYPE_PATH = "chunk_ticket";
+    /** Registry path for the block- and entity-ticking temporary chunk ticket type. */
+    public static final String TICKING_TICKET_TYPE_PATH = "chunk_ticket_ticking";
 
     /**
-     * Compile-time {@link TicketType} flag mask: loads chunks to {@code FULL} and keeps an
-     * otherwise-empty dimension active while held, without persisting to disk or simulating
-     * block/entity ticks. Combined with {@link TicketType#NO_TIMEOUT} ({@code 0L}), this differs
-     * from every vanilla {@link TicketType} under both identity and record equality.
+     * Compile-time {@link TicketType} flag mask for {@code marrow:chunk_ticket}: loads chunks to
+     * {@code FULL} and keeps an otherwise-empty dimension active while held, without persisting to
+     * disk or simulating block/entity ticks.
      */
     static final int TICKET_FLAGS = TicketType.FLAG_LOADING | TicketType.FLAG_KEEP_DIMENSION_ACTIVE;
+
+    /**
+     * Compile-time {@link TicketType} flag mask for {@code marrow:chunk_ticket_ticking}: loads and
+     * simulates chunks (blocks and entities) and keeps an otherwise-empty dimension active while
+     * held, without persisting to disk. Combined with {@link TicketType#NO_TIMEOUT} ({@code 0L}),
+     * {@code (0, 14)} differs from every vanilla {@link TicketType} (including {@code DRAGON (0, 6)},
+     * {@code FORCED (0, 15)}, and {@code ENDER_PEARL (40, 14)}) and from {@code marrow:chunk_ticket}.
+     */
+    static final int TICKING_TICKET_FLAGS =
+        TicketType.FLAG_LOADING | TicketType.FLAG_SIMULATION | TicketType.FLAG_KEEP_DIMENSION_ACTIVE;
+
+    /**
+     * Offset added to {@code radius} when calling {@link ServerChunkCache#addTicketWithRadius} for
+     * ticking tickets: {@code ChunkLevel.byStatus(FULL) - ChunkLevel.byStatus(ENTITY_TICKING) = 33 - 31 = 2},
+     * so every chunk within Chebyshev distance {@code radius} reaches level {@code <= 31}
+     * ({@code ENTITY_TICKING}).
+     */
+    static final int ENTITY_TICKING_RADIUS_OFFSET = 2;
 
     /** Backend hook for installing and removing one coalesced radius ticket on the server thread. */
     interface TicketSink {
@@ -62,63 +94,82 @@ public final class Mc264ChunkTickets {
     record DimChunk(int dim, int cx, int cz) {}
     private record Lease(int radius, long expiresAtTick) {}
 
-    private static final Object LOCK = new Object();
-    private static final HashMap<DimChunk, HashMap<Integer, Lease>> LEASES = new HashMap<>();
-    private static final HashMap<DimChunk, Integer> INSTALLED = new HashMap<>();
-    private static final HashSet<DimChunk> DIRTY = new HashSet<>();
-    private static final HashMap<Integer, Integer> SLOT_COUNTS = new HashMap<>();
-    private static int totalLeases;
-    private static long currentTick;
-    private static volatile boolean hasAny;
+    private static final Object TYPE_LOCK = new Object();
     private static volatile TicketType ticketType;
+    private static volatile TicketType tickingTicketType;
+
+    private static final Pool LOADING = new Pool(
+        HostCallCodec.CHUNK_TICKET_MAX_PER_SLOT,
+        HostCallCodec.CHUNK_TICKET_MAX_GLOBAL,
+        Integer.MAX_VALUE,
+        Integer.MAX_VALUE
+    );
+    private static final Pool TICKING = new Pool(
+        ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_PER_SLOT,
+        ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_GLOBAL,
+        ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_CHUNKS_PER_SLOT,
+        ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_CHUNKS_GLOBAL
+    );
 
     private Mc264ChunkTickets() {}
 
     /**
-     * Idempotently registers {@code marrow:chunk_ticket} in {@link BuiltInRegistries#TICKET_TYPE}
-     * before {@code BuiltInRegistries.freeze()}.
+     * Idempotently registers {@code marrow:chunk_ticket} and {@code marrow:chunk_ticket_ticking}
+     * in {@link BuiltInRegistries#TICKET_TYPE} before {@code BuiltInRegistries.freeze()}.
      */
     public static void registerType() {
         registerTypeInto(BuiltInRegistries.TICKET_TYPE);
+        registerTickingTypeInto(BuiltInRegistries.TICKET_TYPE);
     }
 
     /** Registers {@code marrow:chunk_ticket} into an unfrozen {@link TicketType} registry. */
     static TicketType registerTypeInto(Registry<TicketType> registry) {
-        Identifier id = Identifier.fromNamespaceAndPath(TICKET_TYPE_NAMESPACE, TICKET_TYPE_PATH);
+        return registerOne(registry, TICKET_TYPE_PATH, false);
+    }
+
+    /** Registers {@code marrow:chunk_ticket_ticking} into an unfrozen {@link TicketType} registry. */
+    static TicketType registerTickingTypeInto(Registry<TicketType> registry) {
+        return registerOne(registry, TICKING_TICKET_TYPE_PATH, true);
+    }
+
+    private static TicketType registerOne(Registry<TicketType> registry, String path, boolean ticking) {
+        Identifier id = Identifier.fromNamespaceAndPath(TICKET_TYPE_NAMESPACE, path);
+        boolean isBuiltIn = registry == BuiltInRegistries.TICKET_TYPE;
         if (registry.containsKey(id)) {
-            if (registry == BuiltInRegistries.TICKET_TYPE && ticketType != null) {
-                return ticketType;
+            TicketType cached = ticking ? tickingTicketType : ticketType;
+            if (isBuiltIn && cached != null) {
+                return cached;
             }
             // Standalone holders remain unbound until freeze(); avoid getValue() on unbound refs.
             var ref = registry.get(id);
             if (ref.isPresent() && ref.get().isBound()) {
                 TicketType existing = ref.get().value();
-                if (registry == BuiltInRegistries.TICKET_TYPE) {
-                    ticketType = existing;
+                if (isBuiltIn) {
+                    if (ticking) tickingTicketType = existing; else ticketType = existing;
                 }
                 return existing;
             }
-            return ticketType();
+            return ticking ? tickingTicketType() : ticketType();
         }
-        TicketType candidate = ticketType();
+        TicketType candidate = ticking ? tickingTicketType() : ticketType();
         TicketType registered = Registry.register(
             registry,
             ResourceKey.create(Registries.TICKET_TYPE, id),
             candidate
         );
-        if (registry == BuiltInRegistries.TICKET_TYPE) {
-            ticketType = registered;
+        if (isBuiltIn) {
+            if (ticking) tickingTicketType = registered; else ticketType = registered;
         }
         return registered;
     }
 
-    /** Returns the singleton non-persistent {@link TicketType} used by temporary chunk tickets. */
+    /** Returns the singleton non-persistent {@link TicketType} used by loading-only chunk tickets. */
     static TicketType ticketType() {
         TicketType cur = ticketType;
         if (cur != null) {
             return cur;
         }
-        synchronized (LOCK) {
+        synchronized (TYPE_LOCK) {
             cur = ticketType;
             if (cur == null) {
                 cur = new TicketType(TicketType.NO_TIMEOUT, TICKET_FLAGS);
@@ -128,39 +179,75 @@ public final class Mc264ChunkTickets {
         }
     }
 
-    /** Returns {@code true} when any lease, installed ticket, or pending removal is tracked. */
+    /** Returns the singleton non-persistent {@link TicketType} used by ticking chunk tickets. */
+    static TicketType tickingTicketType() {
+        TicketType cur = tickingTicketType;
+        if (cur != null) {
+            return cur;
+        }
+        synchronized (TYPE_LOCK) {
+            cur = tickingTicketType;
+            if (cur == null) {
+                cur = new TicketType(TicketType.NO_TIMEOUT, TICKING_TICKET_FLAGS);
+                tickingTicketType = cur;
+            }
+            return cur;
+        }
+    }
+
+    /** Returns {@code true} when any loading or ticking lease, installed ticket, or pending removal is tracked. */
     public static boolean hasAny() {
-        return hasAny;
+        return LOADING.hasAny || TICKING.hasAny;
     }
 
-    /** Returns the total number of active per-slot ticket leases across all dimensions. */
+    /** Returns the total number of active per-slot loading-only ticket leases across all dimensions. */
     static int activeLeaseCount() {
-        synchronized (LOCK) {
-            return totalLeases;
-        }
+        return LOADING.activeLeaseCount();
     }
 
-    /** Returns the number of active ticket leases owned by {@code slot}. */
+    /** Returns the number of active loading-only ticket leases owned by {@code slot}. */
     static int activeLeaseCountForSlot(int slot) {
-        synchronized (LOCK) {
-            Integer c = SLOT_COUNTS.get(Integer.valueOf(slot));
-            return c != null ? c.intValue() : 0;
-        }
+        return LOADING.activeLeaseCountForSlot(slot);
     }
 
-    /** Returns the currently installed Minecraft ticket radius at {@code (dim, cx, cz)}, or {@code -1}. */
+    /** Returns the currently installed loading-only ticket radius at {@code (dim, cx, cz)}, or {@code -1}. */
     static int installedRadius(int dim, int cx, int cz) {
-        synchronized (LOCK) {
-            Integer r = INSTALLED.get(new DimChunk(dim, cx, cz));
-            return r != null ? r.intValue() : -1;
-        }
+        return LOADING.installedRadius(dim, cx, cz);
     }
 
-    /** Returns the number of chunks awaiting server-thread ticket reconciliation. */
+    /** Returns the number of loading-only chunks awaiting server-thread ticket reconciliation. */
     static int pendingDirtyCount() {
-        synchronized (LOCK) {
-            return DIRTY.size();
-        }
+        return LOADING.pendingDirtyCount();
+    }
+
+    /** Returns the total number of active per-slot ticking ticket leases across all dimensions. */
+    static int activeTickingLeaseCount() {
+        return TICKING.activeLeaseCount();
+    }
+
+    /** Returns the number of active ticking ticket leases owned by {@code slot}. */
+    static int activeTickingLeaseCountForSlot(int slot) {
+        return TICKING.activeLeaseCountForSlot(slot);
+    }
+
+    /** Returns the total {@code (2 * radius + 1)^2} chunk-budget used by active ticking leases. */
+    static int activeTickingChunkCount() {
+        return TICKING.activeChunkCount();
+    }
+
+    /** Returns the {@code (2 * radius + 1)^2} chunk-budget used by {@code slot}'s active ticking leases. */
+    static int activeTickingChunkCountForSlot(int slot) {
+        return TICKING.activeChunkCountForSlot(slot);
+    }
+
+    /** Returns the currently installed ticking ticket radius (before {@link #ENTITY_TICKING_RADIUS_OFFSET}) at {@code (dim, cx, cz)}, or {@code -1}. */
+    static int installedTickingRadius(int dim, int cx, int cz) {
+        return TICKING.installedRadius(dim, cx, cz);
+    }
+
+    /** Returns the number of ticking chunks awaiting server-thread ticket reconciliation. */
+    static int pendingTickingDirtyCount() {
+        return TICKING.pendingDirtyCount();
     }
 
     /**
@@ -168,10 +255,27 @@ public final class Mc264ChunkTickets {
      * {@code slot: u32, dim: i32, cx: i32, cz: i32, radius: u8, pad: [u8; 3], ticks: u32}.
      */
     static int hcChunkTicket(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        return handleTicketCall(ad, in, inLen, out, outCap, false);
+    }
+
+    /**
+     * Handles {@link ServerPolicyCodec#SYNC_OP_CHUNK_TICKET_TICKING} ({@code 24 B -> 1 B} bool):
+     * {@code slot: u32, dim: i32, cx: i32, cz: i32, radius: u8, pad: [u8; 3], ticks: u32}.
+     */
+    static int hcChunkTicketTicking(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        return handleTicketCall(ad, in, inLen, out, outCap, true);
+    }
+
+    private static int handleTicketCall(
+        Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap, boolean ticking
+    ) {
         if (out == null || outCap < 1 || out.length < 1) {
             return HostCallCodec.HC_ERR_TOO_SMALL;
         }
-        if (in == null || inLen != HostCallCodec.CHUNK_TICKET_REQ_WIRE_BYTES || in.length < inLen) {
+        int expected = ticking
+            ? ServerPolicyCodec.CHUNK_TICKET_TICKING_HC_REQ_BYTES
+            : HostCallCodec.CHUNK_TICKET_REQ_WIRE_BYTES;
+        if (in == null || inLen != expected || in.length < inLen) {
             return HostCallCodec.HC_ERR_BAD_ARG;
         }
         if (in[17] != 0 || in[18] != 0 || in[19] != 0) {
@@ -183,8 +287,10 @@ public final class Mc264ChunkTickets {
         int cz = HostCallCodec.getLe32(in, 12);
         int radius = in[16] & 0xFF;
         long ticks = Integer.toUnsignedLong(HostCallCodec.getLe32(in, 20));
-        if (slot < 0 || slot >= HostCallCodec.CHUNK_TICKET_MAX_SLOTS
-            || !HostCallCodec.isValidChunkTicketArgs(cx, cz, radius, ticks)) {
+        boolean argsOk = ticking
+            ? ServerPolicyCodec.isValidChunkTicketTickingArgs(cx, cz, radius, ticks)
+            : HostCallCodec.isValidChunkTicketArgs(cx, cz, radius, ticks);
+        if (slot < 0 || slot >= HostCallCodec.CHUNK_TICKET_MAX_SLOTS || !argsOk) {
             return replyBool(out, false);
         }
         if (ad == null || ad.isServerStoppingOrStopped()) {
@@ -194,14 +300,15 @@ public final class Mc264ChunkTickets {
         if (srv == null || !srv.isSameThread() || Mc264StagedChunkGen.isInChunkGen(ad)) {
             return replyBool(out, false);
         }
+        Pool pool = ticking ? TICKING : LOADING;
         ServerLevel level = ad.levelForDim(dim);
         if (level == null) {
             if (ticks == 0L) {
-                return replyBool(out, dropUnloadedLease(slot, dim, cx, cz));
+                return replyBool(out, pool.dropUnloadedLease(slot, dim, cx, cz));
             }
             return replyBool(out, false);
         }
-        boolean ok = apply(slot, dim, cx, cz, radius, (int) ticks, liveSink(ad));
+        boolean ok = pool.apply(slot, dim, cx, cz, radius, (int) ticks, liveSink(ad, ticking));
         return replyBool(out, ok);
     }
 
@@ -210,7 +317,7 @@ public final class Mc264ChunkTickets {
         return 1;
     }
 
-    private static TicketSink liveSink(Mc264Adapter ad) {
+    private static TicketSink liveSink(Mc264Adapter ad, boolean ticking) {
         return new TicketSink() {
             @Override
             public boolean add(int dim, int cx, int cz, int radius) {
@@ -222,7 +329,9 @@ public final class Mc264ChunkTickets {
                 if (cache == null) {
                     return false;
                 }
-                cache.addTicketWithRadius(ticketType(), new ChunkPos(cx, cz), radius);
+                TicketType type = ticking ? tickingTicketType() : ticketType();
+                int mcRadius = ticking ? radius + ENTITY_TICKING_RADIUS_OFFSET : radius;
+                cache.addTicketWithRadius(type, new ChunkPos(cx, cz), mcRadius);
                 return true;
             }
 
@@ -236,375 +345,557 @@ public final class Mc264ChunkTickets {
                 if (cache == null) {
                     return false;
                 }
-                cache.removeTicketWithRadius(ticketType(), new ChunkPos(cx, cz), radius);
+                TicketType type = ticking ? tickingTicketType() : ticketType();
+                int mcRadius = ticking ? radius + ENTITY_TICKING_RADIUS_OFFSET : radius;
+                cache.removeTicketWithRadius(type, new ChunkPos(cx, cz), mcRadius);
                 return true;
             }
         };
     }
 
     /**
-     * Acquires, extends, or releases ({@code ticks == 0}) one slot-owned temporary chunk ticket on
-     * the server thread and reconciles any dirty Minecraft tickets through {@code sink}.
+     * Acquires, extends, or releases ({@code ticks == 0}) one slot-owned loading-only chunk ticket
+     * on the server thread and reconciles any dirty Minecraft tickets through {@code sink}.
      */
     static boolean apply(int slot, int dim, int cx, int cz, int radius, int ticks, TicketSink sink) {
         if (sink == null || slot < 0 || slot >= HostCallCodec.CHUNK_TICKET_MAX_SLOTS
             || !HostCallCodec.isValidChunkTicketArgs(cx, cz, radius, Integer.toUnsignedLong(ticks))) {
             return false;
         }
-        DimChunk dc = new DimChunk(dim, cx, cz);
-        Integer slotKey = Integer.valueOf(slot);
-        synchronized (LOCK) {
-            HashMap<Integer, Lease> bySlot = LEASES.get(dc);
-            if (ticks == 0) {
-                if (bySlot != null && bySlot.remove(slotKey) != null) {
-                    decrementSlotCountLocked(slotKey);
-                    totalLeases--;
-                    if (bySlot.isEmpty()) {
-                        LEASES.remove(dc);
-                    }
-                    markDirtyIfChangedLocked(dc);
-                }
-            } else {
-                long newExpiry = saturatingAdd(currentTick, ticks);
-                if (newExpiry <= currentTick) {
-                    return false;
-                }
-                Lease existing = bySlot != null ? bySlot.get(slotKey) : null;
-                if (existing != null) {
-                    int mergedRadius = Math.max(existing.radius(), radius);
-                    long mergedExpiry = Math.max(existing.expiresAtTick(), newExpiry);
-                    bySlot.put(slotKey, new Lease(mergedRadius, mergedExpiry));
-                    markDirtyIfChangedLocked(dc);
-                } else {
-                    int slotCount = SLOT_COUNTS.getOrDefault(slotKey, 0);
-                    if (slotCount >= HostCallCodec.CHUNK_TICKET_MAX_PER_SLOT
-                        || totalLeases >= HostCallCodec.CHUNK_TICKET_MAX_GLOBAL) {
-                        return false;
-                    }
-                    if (bySlot == null) {
-                        bySlot = new HashMap<>(2);
-                        LEASES.put(dc, bySlot);
-                    }
-                    bySlot.put(slotKey, new Lease(radius, newExpiry));
-                    SLOT_COUNTS.put(slotKey, Integer.valueOf(slotCount + 1));
-                    totalLeases++;
-                    markDirtyIfChangedLocked(dc);
-                }
-            }
-            refreshHasAnyLocked();
-        }
-        boolean targetFailed = flushDirty(sink, ticks > 0 ? dc : null);
-        return !targetFailed;
-    }
-
-    private static boolean dropUnloadedLease(int slot, int dim, int cx, int cz) {
-        DimChunk dc = new DimChunk(dim, cx, cz);
-        Integer slotKey = Integer.valueOf(slot);
-        synchronized (LOCK) {
-            HashMap<Integer, Lease> bySlot = LEASES.get(dc);
-            boolean had = bySlot != null && bySlot.containsKey(slotKey);
-            if (bySlot != null || INSTALLED.containsKey(dc) || DIRTY.contains(dc)) {
-                dropAllLeasesForChunkLocked(dc);
-                INSTALLED.remove(dc);
-                DIRTY.remove(dc);
-                refreshHasAnyLocked();
-            }
-            return had;
-        }
+        return LOADING.apply(slot, dim, cx, cz, radius, ticks, sink);
     }
 
     /**
-     * Thread-safely removes every temporary chunk ticket owned by {@code slot}. Reconciles
-     * {@link ServerChunkCache} immediately when called on the server thread outside chunk
-     * generation and shutdown; otherwise defers removal to the next server tick or ticket call.
+     * Acquires, extends, or releases ({@code ticks == 0}) one slot-owned ticking chunk ticket on
+     * the server thread and reconciles any dirty Minecraft tickets through {@code sink}.
+     */
+    static boolean applyTicking(int slot, int dim, int cx, int cz, int radius, int ticks, TicketSink sink) {
+        if (sink == null || slot < 0 || slot >= HostCallCodec.CHUNK_TICKET_MAX_SLOTS
+            || !ServerPolicyCodec.isValidChunkTicketTickingArgs(cx, cz, radius, Integer.toUnsignedLong(ticks))) {
+            return false;
+        }
+        return TICKING.apply(slot, dim, cx, cz, radius, ticks, sink);
+    }
+
+    /**
+     * Thread-safely removes every loading-only and ticking chunk ticket owned by {@code slot}.
+     * Reconciles {@link ServerChunkCache} immediately when called on the server thread outside
+     * chunk generation and shutdown; otherwise defers removal to the next server tick or ticket call.
      */
     public static void clearSlot(Mc264Adapter ad, int slot) {
-        if (slot < 0 || !hasAny) {
+        if (slot < 0 || !hasAny()) {
             return;
         }
-        TicketSink sink = null;
+        boolean canFlush = false;
         if (ad != null && !ad.isServerStoppingOrStopped()) {
             MinecraftServer srv = ad.server();
-            if (srv != null && srv.isSameThread() && !Mc264StagedChunkGen.isInChunkGen(ad)) {
-                sink = liveSink(ad);
-            }
+            canFlush = srv != null && srv.isSameThread() && !Mc264StagedChunkGen.isInChunkGen(ad);
         }
-        clearSlot(slot, sink);
+        if (LOADING.hasAny) {
+            LOADING.clearSlot(slot, canFlush ? liveSink(ad, false) : null);
+        }
+        if (TICKING.hasAny) {
+            TICKING.clearSlot(slot, canFlush ? liveSink(ad, true) : null);
+        }
     }
 
-    /** Removes every lease owned by {@code slot}; flushes immediately when {@code sink != null}. */
+    /** Removes every loading-only lease owned by {@code slot}; flushes immediately when {@code sink != null}. */
     static int clearSlot(int slot, TicketSink sink) {
-        if (slot < 0) {
-            return 0;
-        }
-        Integer slotKey = Integer.valueOf(slot);
-        int removed = 0;
-        synchronized (LOCK) {
-            if (SLOT_COUNTS.containsKey(slotKey)) {
-                Iterator<Map.Entry<DimChunk, HashMap<Integer, Lease>>> it = LEASES.entrySet().iterator();
-                while (it.hasNext()) {
-                    Map.Entry<DimChunk, HashMap<Integer, Lease>> entry = it.next();
-                    HashMap<Integer, Lease> bySlot = entry.getValue();
-                    if (bySlot.remove(slotKey) != null) {
-                        removed++;
-                        totalLeases--;
-                        DimChunk dc = entry.getKey();
-                        if (bySlot.isEmpty()) {
-                            it.remove();
-                        }
-                        markDirtyIfChangedLocked(dc);
-                    }
-                }
-                SLOT_COUNTS.remove(slotKey);
-                refreshHasAnyLocked();
-            }
-        }
-        if (sink != null && hasAny) {
-            flushDirty(sink, null);
-        }
-        return removed;
+        return LOADING.clearSlot(slot, sink);
+    }
+
+    /** Removes every ticking lease owned by {@code slot}; flushes immediately when {@code sink != null}. */
+    static int clearSlotTicking(int slot, TicketSink sink) {
+        return TICKING.clearSlot(slot, sink);
     }
 
     /**
-     * Advances the ticket clock by one server tick, expires elapsed leases, and flushes any
-     * deferred off-thread slot-clear removals. Single volatile read when idle.
+     * Advances both ticket clocks by one server tick, expires elapsed leases, and flushes any
+     * deferred off-thread slot-clear removals. Two volatile reads when idle.
      */
     static void onServerTickBefore(Mc264Adapter ad, MinecraftServer srv) {
-        if (!hasAny || ad == null || srv == null || !srv.isSameThread()
+        if (!hasAny() || ad == null || srv == null || !srv.isSameThread()
             || ad.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(ad)) {
             return;
         }
-        tick(liveSink(ad));
+        if (LOADING.hasAny) {
+            LOADING.tick(liveSink(ad, false));
+        }
+        if (TICKING.hasAny) {
+            TICKING.tick(liveSink(ad, true));
+        }
     }
 
-    /** Advances the monotonic ticket clock by one tick, expires elapsed leases, and flushes. */
+    /** Advances the loading-only monotonic ticket clock by one tick, expires elapsed leases, and flushes. */
     static int tick(TicketSink sink) {
-        if (!hasAny) {
-            return 0;
-        }
-        int expired = 0;
-        synchronized (LOCK) {
-            if (totalLeases == 0 && INSTALLED.isEmpty() && DIRTY.isEmpty()) {
-                hasAny = false;
-                return 0;
-            }
-            if (currentTick < Long.MAX_VALUE) {
-                currentTick++;
-            }
-            long now = currentTick;
-            if (totalLeases > 0) {
-                Iterator<Map.Entry<DimChunk, HashMap<Integer, Lease>>> it = LEASES.entrySet().iterator();
-                while (it.hasNext()) {
-                    Map.Entry<DimChunk, HashMap<Integer, Lease>> entry = it.next();
-                    HashMap<Integer, Lease> bySlot = entry.getValue();
-                    boolean chunkChanged = false;
-                    Iterator<Map.Entry<Integer, Lease>> sit = bySlot.entrySet().iterator();
-                    while (sit.hasNext()) {
-                        Map.Entry<Integer, Lease> se = sit.next();
-                        if (se.getValue().expiresAtTick() <= now) {
-                            sit.remove();
-                            decrementSlotCountLocked(se.getKey());
-                            totalLeases--;
-                            expired++;
-                            chunkChanged = true;
-                        }
-                    }
-                    if (chunkChanged) {
-                        DimChunk dc = entry.getKey();
-                        if (bySlot.isEmpty()) {
-                            it.remove();
-                        }
-                        markDirtyIfChangedLocked(dc);
-                    }
-                }
-            }
-            refreshHasAnyLocked();
-        }
-        if (sink != null) {
-            flushDirty(sink, null);
-        }
-        return expired;
+        return LOADING.tick(sink);
+    }
+
+    /** Advances the ticking monotonic ticket clock by one tick, expires elapsed leases, and flushes. */
+    static int tickTicking(TicketSink sink) {
+        return TICKING.tick(sink);
     }
 
     /**
-     * Releases all active temporary tickets before {@code MinecraftServer.stopServer()} saves and
-     * closes levels.
+     * Releases all active loading-only and ticking tickets before {@code MinecraftServer.stopServer()}
+     * saves and closes levels.
      */
     static void onBeforeServerStop(Mc264Adapter ad, MinecraftServer srv) {
-        if (!hasAny) {
+        if (!hasAny()) {
             return;
         }
-        TicketSink sink = (ad != null && srv != null && srv.isSameThread()) ? liveSink(ad) : null;
-        releaseAll(sink);
+        boolean canFlush = ad != null && srv != null && srv.isSameThread();
+        if (LOADING.hasAny) {
+            LOADING.releaseAll(canFlush ? liveSink(ad, false) : null);
+        }
+        if (TICKING.hasAny) {
+            TICKING.releaseAll(canFlush ? liveSink(ad, true) : null);
+        }
     }
 
-    /** Clears all leases and, when {@code sink != null}, removes every installed ticket. */
+    /** Clears all loading-only leases and, when {@code sink != null}, removes every installed ticket. */
     static int releaseAll(TicketSink sink) {
-        List<Map.Entry<DimChunk, Integer>> toRemove;
-        synchronized (LOCK) {
-            toRemove = (sink != null && !INSTALLED.isEmpty())
-                ? new ArrayList<>(INSTALLED.entrySet())
-                : List.of();
-            LEASES.clear();
-            INSTALLED.clear();
-            DIRTY.clear();
-            SLOT_COUNTS.clear();
-            totalLeases = 0;
-            currentTick = 0L;
-            hasAny = false;
-        }
-        for (Map.Entry<DimChunk, Integer> e : toRemove) {
-            DimChunk dc = e.getKey();
-            sink.remove(dc.dim(), dc.cx(), dc.cz(), e.getValue().intValue());
-        }
-        return toRemove.size();
+        return LOADING.releaseAll(sink);
+    }
+
+    /** Clears all ticking leases and, when {@code sink != null}, removes every installed ticket. */
+    static int releaseAllTicking(TicketSink sink) {
+        return TICKING.releaseAll(sink);
     }
 
     /** Drops all in-memory ticket tracking state (called on server stop, world load, and detach). */
     public static void reset() {
-        synchronized (LOCK) {
-            LEASES.clear();
-            INSTALLED.clear();
-            DIRTY.clear();
-            SLOT_COUNTS.clear();
-            totalLeases = 0;
-            currentTick = 0L;
-            hasAny = false;
-        }
+        LOADING.reset();
+        TICKING.reset();
     }
 
     /**
-     * Returns a lock-free snapshot predicate covering every chunk within an active ticket's
-     * {@code (2 * radius + 1)} square so {@link ChunkIngestQueue} keeps preloaded destinations in
-     * {@code world_mirror} under mirror-budget pressure, or {@code null} when no ticket is active.
+     * Returns a lock-free snapshot predicate covering every chunk within an active loading-only or
+     * ticking ticket's {@code (2 * radius + 1)} square so {@link ChunkIngestQueue} keeps ticketed
+     * chunks in {@code world_mirror} under mirror-budget pressure, or {@code null} when idle.
      */
     static ChunkIngestQueue.ForcedColumnPredicate snapshotCoveredPredicate() {
-        if (!hasAny) {
+        if (!hasAny()) {
             return null;
         }
-        final int[] snap;
-        final int len;
-        synchronized (LOCK) {
-            if (LEASES.isEmpty()) {
-                return null;
-            }
-            snap = new int[LEASES.size() * 4];
-            int p = 0;
-            for (Map.Entry<DimChunk, HashMap<Integer, Lease>> entry : LEASES.entrySet()) {
-                int r = maxRadius(entry.getValue());
-                if (r >= 0) {
-                    DimChunk dc = entry.getKey();
-                    snap[p++] = dc.dim();
-                    snap[p++] = dc.cx();
-                    snap[p++] = dc.cz();
-                    snap[p++] = r;
-                }
-            }
-            len = p;
-        }
-        if (len == 0) {
+        final int[] loadSnap = LOADING.snapshotQuads();
+        final int[] tickSnap = TICKING.snapshotQuads();
+        if (loadSnap == null && tickSnap == null) {
             return null;
         }
-        return (dim, cx, cz) -> {
-            for (int i = 0; i < len; i += 4) {
-                if (snap[i] != dim) {
-                    continue;
-                }
-                int tcx = snap[i + 1];
-                int tcz = snap[i + 2];
-                int r = snap[i + 3];
-                if (cx >= tcx - r && cx <= tcx + r && cz >= tcz - r && cz <= tcz + r) {
-                    return true;
-                }
-            }
-            return false;
-        };
+        return (dim, cx, cz) -> covers(loadSnap, dim, cx, cz) || covers(tickSnap, dim, cx, cz);
     }
 
-    /**
-     * Reconciles every entry in {@link #DIRTY} on the server thread without holding {@link #LOCK}
-     * across {@code sink} calls. Adds the new radius before removing the old radius so a chunk
-     * never briefly demotes. Returns {@code true} when {@code watchTarget} failed to install.
-     */
-    private static boolean flushDirty(TicketSink sink, DimChunk watchTarget) {
-        boolean watchFailed = false;
-        while (true) {
-            DimChunk dc;
-            int oldR;
-            int newR;
-            synchronized (LOCK) {
-                Iterator<DimChunk> it = DIRTY.iterator();
-                if (!it.hasNext()) {
-                    refreshHasAnyLocked();
-                    return watchFailed;
-                }
-                dc = it.next();
-                it.remove();
-                Integer cur = INSTALLED.get(dc);
-                oldR = cur != null ? cur.intValue() : -1;
-                newR = desiredRadiusLocked(dc);
-                if (oldR == newR) {
-                    continue;
-                }
+    private static boolean covers(int[] snap, int dim, int cx, int cz) {
+        if (snap == null) {
+            return false;
+        }
+        for (int i = 0; i < snap.length; i += 4) {
+            if (snap[i] != dim) {
+                continue;
             }
-            boolean added = true;
-            if (newR >= 0) {
-                added = sink.add(dc.dim(), dc.cx(), dc.cz(), newR);
+            int tcx = snap[i + 1];
+            int tcz = snap[i + 2];
+            int r = snap[i + 3];
+            if (cx >= tcx - r && cx <= tcx + r && cz >= tcz - r && cz <= tcz + r) {
+                return true;
             }
-            if (oldR >= 0 && (newR < 0 || added)) {
-                sink.remove(dc.dim(), dc.cx(), dc.cz(), oldR);
+        }
+        return false;
+    }
+
+    /** Independent per-slot coalescing lease table for one {@link TicketType}. */
+    private static final class Pool {
+        private final int maxPerSlot;
+        private final int maxGlobal;
+        private final int maxChunksPerSlot;
+        private final int maxChunksGlobal;
+        private final Object lock = new Object();
+        private final HashMap<DimChunk, HashMap<Integer, Lease>> leases = new HashMap<>();
+        private final HashMap<DimChunk, Integer> installed = new HashMap<>();
+        private final HashSet<DimChunk> dirty = new HashSet<>();
+        private final HashMap<Integer, Integer> slotCounts = new HashMap<>();
+        private final HashMap<Integer, Integer> slotChunks = new HashMap<>();
+        private int totalLeases;
+        private int totalChunks;
+        private long currentTick;
+        volatile boolean hasAny;
+
+        Pool(int maxPerSlot, int maxGlobal, int maxChunksPerSlot, int maxChunksGlobal) {
+            this.maxPerSlot = maxPerSlot;
+            this.maxGlobal = maxGlobal;
+            this.maxChunksPerSlot = maxChunksPerSlot;
+            this.maxChunksGlobal = maxChunksGlobal;
+        }
+
+        int activeLeaseCount() {
+            synchronized (lock) {
+                return totalLeases;
             }
-            synchronized (LOCK) {
-                int nowInstalled;
-                if (newR >= 0 && !added) {
-                    dropAllLeasesForChunkLocked(dc);
-                    INSTALLED.remove(dc);
-                    nowInstalled = -1;
-                    if (dc.equals(watchTarget)) {
-                        watchFailed = true;
+        }
+
+        int activeLeaseCountForSlot(int slot) {
+            synchronized (lock) {
+                Integer c = slotCounts.get(Integer.valueOf(slot));
+                return c != null ? c.intValue() : 0;
+            }
+        }
+
+        int activeChunkCount() {
+            synchronized (lock) {
+                return totalChunks;
+            }
+        }
+
+        int activeChunkCountForSlot(int slot) {
+            synchronized (lock) {
+                Integer c = slotChunks.get(Integer.valueOf(slot));
+                return c != null ? c.intValue() : 0;
+            }
+        }
+
+        int installedRadius(int dim, int cx, int cz) {
+            synchronized (lock) {
+                Integer r = installed.get(new DimChunk(dim, cx, cz));
+                return r != null ? r.intValue() : -1;
+            }
+        }
+
+        int pendingDirtyCount() {
+            synchronized (lock) {
+                return dirty.size();
+            }
+        }
+
+        boolean apply(int slot, int dim, int cx, int cz, int radius, int ticks, TicketSink sink) {
+            DimChunk dc = new DimChunk(dim, cx, cz);
+            Integer slotKey = Integer.valueOf(slot);
+            synchronized (lock) {
+                HashMap<Integer, Lease> bySlot = leases.get(dc);
+                if (ticks == 0) {
+                    if (bySlot != null) {
+                        Lease removed = bySlot.remove(slotKey);
+                        if (removed != null) {
+                            decrementSlotLocked(slotKey, ServerPolicyCodec.chunkTicketSquareChunks(removed.radius()));
+                            totalLeases--;
+                            if (bySlot.isEmpty()) {
+                                leases.remove(dc);
+                            }
+                            markDirtyIfChangedLocked(dc);
+                        }
                     }
-                } else if (newR >= 0) {
-                    INSTALLED.put(dc, Integer.valueOf(newR));
-                    nowInstalled = newR;
                 } else {
-                    INSTALLED.remove(dc);
-                    nowInstalled = -1;
-                }
-                if (desiredRadiusLocked(dc) != nowInstalled) {
-                    DIRTY.add(dc);
+                    long newExpiry = saturatingAdd(currentTick, ticks);
+                    if (newExpiry <= currentTick) {
+                        return false;
+                    }
+                    Lease existing = bySlot != null ? bySlot.get(slotKey) : null;
+                    int curSlotChunks = slotChunks.getOrDefault(slotKey, 0);
+                    if (existing != null) {
+                        int mergedRadius = Math.max(existing.radius(), radius);
+                        long mergedExpiry = Math.max(existing.expiresAtTick(), newExpiry);
+                        int delta = ServerPolicyCodec.chunkTicketSquareChunks(mergedRadius)
+                            - ServerPolicyCodec.chunkTicketSquareChunks(existing.radius());
+                        if (delta > 0 && (curSlotChunks > maxChunksPerSlot - delta
+                            || totalChunks > maxChunksGlobal - delta)) {
+                            return false;
+                        }
+                        bySlot.put(slotKey, new Lease(mergedRadius, mergedExpiry));
+                        if (delta > 0) {
+                            slotChunks.put(slotKey, Integer.valueOf(curSlotChunks + delta));
+                            totalChunks += delta;
+                        }
+                        markDirtyIfChangedLocked(dc);
+                    } else {
+                        int slotCount = slotCounts.getOrDefault(slotKey, 0);
+                        int addChunks = ServerPolicyCodec.chunkTicketSquareChunks(radius);
+                        if (slotCount >= maxPerSlot || totalLeases >= maxGlobal
+                            || curSlotChunks > maxChunksPerSlot - addChunks
+                            || totalChunks > maxChunksGlobal - addChunks) {
+                            return false;
+                        }
+                        if (bySlot == null) {
+                            bySlot = new HashMap<>(2);
+                            leases.put(dc, bySlot);
+                        }
+                        bySlot.put(slotKey, new Lease(radius, newExpiry));
+                        slotCounts.put(slotKey, Integer.valueOf(slotCount + 1));
+                        slotChunks.put(slotKey, Integer.valueOf(curSlotChunks + addChunks));
+                        totalLeases++;
+                        totalChunks += addChunks;
+                        markDirtyIfChangedLocked(dc);
+                    }
                 }
                 refreshHasAnyLocked();
             }
+            boolean targetFailed = flushDirty(sink, ticks > 0 ? dc : null);
+            return !targetFailed;
         }
-    }
 
-    private static void dropAllLeasesForChunkLocked(DimChunk dc) {
-        HashMap<Integer, Lease> bySlot = LEASES.remove(dc);
-        if (bySlot == null) {
-            return;
+        boolean dropUnloadedLease(int slot, int dim, int cx, int cz) {
+            DimChunk dc = new DimChunk(dim, cx, cz);
+            Integer slotKey = Integer.valueOf(slot);
+            synchronized (lock) {
+                HashMap<Integer, Lease> bySlot = leases.get(dc);
+                boolean had = bySlot != null && bySlot.containsKey(slotKey);
+                if (bySlot != null || installed.containsKey(dc) || dirty.contains(dc)) {
+                    dropAllLeasesForChunkLocked(dc);
+                    installed.remove(dc);
+                    dirty.remove(dc);
+                    refreshHasAnyLocked();
+                }
+                return had;
+            }
         }
-        for (Integer slotKey : bySlot.keySet()) {
-            decrementSlotCountLocked(slotKey);
-            totalLeases--;
-        }
-    }
 
-    private static void decrementSlotCountLocked(Integer slotKey) {
-        Integer cur = SLOT_COUNTS.get(slotKey);
-        if (cur == null) {
-            return;
+        int clearSlot(int slot, TicketSink sink) {
+            if (slot < 0) {
+                return 0;
+            }
+            Integer slotKey = Integer.valueOf(slot);
+            int removed = 0;
+            synchronized (lock) {
+                if (slotCounts.containsKey(slotKey)) {
+                    Iterator<Map.Entry<DimChunk, HashMap<Integer, Lease>>> it = leases.entrySet().iterator();
+                    while (it.hasNext()) {
+                        Map.Entry<DimChunk, HashMap<Integer, Lease>> entry = it.next();
+                        HashMap<Integer, Lease> bySlot = entry.getValue();
+                        Lease old = bySlot.remove(slotKey);
+                        if (old != null) {
+                            removed++;
+                            totalLeases--;
+                            totalChunks -= ServerPolicyCodec.chunkTicketSquareChunks(old.radius());
+                            DimChunk dc = entry.getKey();
+                            if (bySlot.isEmpty()) {
+                                it.remove();
+                            }
+                            markDirtyIfChangedLocked(dc);
+                        }
+                    }
+                    slotCounts.remove(slotKey);
+                    slotChunks.remove(slotKey);
+                    refreshHasAnyLocked();
+                }
+            }
+            if (sink != null && hasAny) {
+                flushDirty(sink, null);
+            }
+            return removed;
         }
-        int next = cur.intValue() - 1;
-        if (next <= 0) {
-            SLOT_COUNTS.remove(slotKey);
-        } else {
-            SLOT_COUNTS.put(slotKey, Integer.valueOf(next));
-        }
-    }
 
-    private static int desiredRadiusLocked(DimChunk dc) {
-        HashMap<Integer, Lease> bySlot = LEASES.get(dc);
-        return bySlot != null ? maxRadius(bySlot) : -1;
+        int tick(TicketSink sink) {
+            if (!hasAny) {
+                return 0;
+            }
+            int expired = 0;
+            synchronized (lock) {
+                if (totalLeases == 0 && installed.isEmpty() && dirty.isEmpty()) {
+                    hasAny = false;
+                    return 0;
+                }
+                if (currentTick < Long.MAX_VALUE) {
+                    currentTick++;
+                }
+                long now = currentTick;
+                if (totalLeases > 0) {
+                    Iterator<Map.Entry<DimChunk, HashMap<Integer, Lease>>> it = leases.entrySet().iterator();
+                    while (it.hasNext()) {
+                        Map.Entry<DimChunk, HashMap<Integer, Lease>> entry = it.next();
+                        HashMap<Integer, Lease> bySlot = entry.getValue();
+                        boolean chunkChanged = false;
+                        Iterator<Map.Entry<Integer, Lease>> sit = bySlot.entrySet().iterator();
+                        while (sit.hasNext()) {
+                            Map.Entry<Integer, Lease> se = sit.next();
+                            if (se.getValue().expiresAtTick() <= now) {
+                                int cost = ServerPolicyCodec.chunkTicketSquareChunks(se.getValue().radius());
+                                sit.remove();
+                                decrementSlotLocked(se.getKey(), cost);
+                                totalLeases--;
+                                expired++;
+                                chunkChanged = true;
+                            }
+                        }
+                        if (chunkChanged) {
+                            DimChunk dc = entry.getKey();
+                            if (bySlot.isEmpty()) {
+                                it.remove();
+                            }
+                            markDirtyIfChangedLocked(dc);
+                        }
+                    }
+                }
+                refreshHasAnyLocked();
+            }
+            if (sink != null) {
+                flushDirty(sink, null);
+            }
+            return expired;
+        }
+
+        int releaseAll(TicketSink sink) {
+            List<Map.Entry<DimChunk, Integer>> toRemove;
+            synchronized (lock) {
+                toRemove = (sink != null && !installed.isEmpty())
+                    ? new ArrayList<>(installed.entrySet())
+                    : List.of();
+                clearLocked();
+            }
+            for (Map.Entry<DimChunk, Integer> e : toRemove) {
+                DimChunk dc = e.getKey();
+                sink.remove(dc.dim(), dc.cx(), dc.cz(), e.getValue().intValue());
+            }
+            return toRemove.size();
+        }
+
+        void reset() {
+            synchronized (lock) {
+                clearLocked();
+            }
+        }
+
+        private void clearLocked() {
+            leases.clear();
+            installed.clear();
+            dirty.clear();
+            slotCounts.clear();
+            slotChunks.clear();
+            totalLeases = 0;
+            totalChunks = 0;
+            currentTick = 0L;
+            hasAny = false;
+        }
+
+        int[] snapshotQuads() {
+            if (!hasAny) {
+                return null;
+            }
+            synchronized (lock) {
+                if (leases.isEmpty()) {
+                    return null;
+                }
+                int[] snap = new int[leases.size() * 4];
+                int p = 0;
+                for (Map.Entry<DimChunk, HashMap<Integer, Lease>> entry : leases.entrySet()) {
+                    int r = maxRadius(entry.getValue());
+                    if (r >= 0) {
+                        DimChunk dc = entry.getKey();
+                        snap[p++] = dc.dim();
+                        snap[p++] = dc.cx();
+                        snap[p++] = dc.cz();
+                        snap[p++] = r;
+                    }
+                }
+                if (p == 0) {
+                    return null;
+                }
+                return p == snap.length ? snap : java.util.Arrays.copyOf(snap, p);
+            }
+        }
+
+        private boolean flushDirty(TicketSink sink, DimChunk watchTarget) {
+            boolean watchFailed = false;
+            while (true) {
+                DimChunk dc;
+                int oldR;
+                int newR;
+                synchronized (lock) {
+                    Iterator<DimChunk> it = dirty.iterator();
+                    if (!it.hasNext()) {
+                        refreshHasAnyLocked();
+                        return watchFailed;
+                    }
+                    dc = it.next();
+                    it.remove();
+                    Integer cur = installed.get(dc);
+                    oldR = cur != null ? cur.intValue() : -1;
+                    newR = desiredRadiusLocked(dc);
+                    if (oldR == newR) {
+                        continue;
+                    }
+                }
+                boolean added = true;
+                if (newR >= 0) {
+                    added = sink.add(dc.dim(), dc.cx(), dc.cz(), newR);
+                }
+                if (oldR >= 0 && (newR < 0 || added)) {
+                    sink.remove(dc.dim(), dc.cx(), dc.cz(), oldR);
+                }
+                synchronized (lock) {
+                    int nowInstalled;
+                    if (newR >= 0 && !added) {
+                        dropAllLeasesForChunkLocked(dc);
+                        installed.remove(dc);
+                        nowInstalled = -1;
+                        if (dc.equals(watchTarget)) {
+                            watchFailed = true;
+                        }
+                    } else if (newR >= 0) {
+                        installed.put(dc, Integer.valueOf(newR));
+                        nowInstalled = newR;
+                    } else {
+                        installed.remove(dc);
+                        nowInstalled = -1;
+                    }
+                    if (desiredRadiusLocked(dc) != nowInstalled) {
+                        dirty.add(dc);
+                    }
+                    refreshHasAnyLocked();
+                }
+            }
+        }
+
+        private void dropAllLeasesForChunkLocked(DimChunk dc) {
+            HashMap<Integer, Lease> bySlot = leases.remove(dc);
+            if (bySlot == null) {
+                return;
+            }
+            for (Map.Entry<Integer, Lease> e : bySlot.entrySet()) {
+                decrementSlotLocked(e.getKey(), ServerPolicyCodec.chunkTicketSquareChunks(e.getValue().radius()));
+                totalLeases--;
+            }
+        }
+
+        private void decrementSlotLocked(Integer slotKey, int chunkCost) {
+            Integer cur = slotCounts.get(slotKey);
+            if (cur != null) {
+                int next = cur.intValue() - 1;
+                if (next <= 0) {
+                    slotCounts.remove(slotKey);
+                } else {
+                    slotCounts.put(slotKey, Integer.valueOf(next));
+                }
+            }
+            Integer curC = slotChunks.get(slotKey);
+            if (curC != null) {
+                int nextC = curC.intValue() - chunkCost;
+                if (nextC <= 0) {
+                    slotChunks.remove(slotKey);
+                } else {
+                    slotChunks.put(slotKey, Integer.valueOf(nextC));
+                }
+            }
+            totalChunks = Math.max(0, totalChunks - chunkCost);
+        }
+
+        private int desiredRadiusLocked(DimChunk dc) {
+            HashMap<Integer, Lease> bySlot = leases.get(dc);
+            return bySlot != null ? maxRadius(bySlot) : -1;
+        }
+
+        private void markDirtyIfChangedLocked(DimChunk dc) {
+            Integer cur = installed.get(dc);
+            int oldR = cur != null ? cur.intValue() : -1;
+            int newR = desiredRadiusLocked(dc);
+            if (oldR != newR) {
+                dirty.add(dc);
+            } else {
+                dirty.remove(dc);
+            }
+        }
+
+        private void refreshHasAnyLocked() {
+            hasAny = totalLeases > 0 || !installed.isEmpty() || !dirty.isEmpty();
+        }
     }
 
     private static int maxRadius(HashMap<Integer, Lease> bySlot) {
@@ -615,21 +906,6 @@ public final class Mc264ChunkTickets {
             }
         }
         return best;
-    }
-
-    private static void markDirtyIfChangedLocked(DimChunk dc) {
-        Integer cur = INSTALLED.get(dc);
-        int oldR = cur != null ? cur.intValue() : -1;
-        int newR = desiredRadiusLocked(dc);
-        if (oldR != newR) {
-            DIRTY.add(dc);
-        } else {
-            DIRTY.remove(dc);
-        }
-    }
-
-    private static void refreshHasAnyLocked() {
-        hasAny = totalLeases > 0 || !INSTALLED.isEmpty() || !DIRTY.isEmpty();
     }
 
     private static long saturatingAdd(long base, int delta) {

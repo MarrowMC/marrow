@@ -24,16 +24,18 @@ pub const DEATH_TEXT_MAX_BYTES: u64 = 4096u64
 /// Exact wire byte size of an encoded `WorldBorderInfo` (`80` bytes).
 pub const WORLD_BORDER_WIRE_BYTES: u64 = 80u64
 
-/// Maximum UTF-8 byte length of SNBT accepted by `component_intern_snbt`, `item_set_default_components_snbt`,
-/// client `HostQuery` callers, and the queued `serverCmd` path of `spawn_entity_nbt`.
-/// `WorldWrite.spawn_entity_nbt` accepts up to `ENTITY_SAVE_SNBT_MAX_BYTES` (`65536`).
+/// Maximum UTF-8 byte length of SNBT accepted by `component_intern_snbt` (`SNBT_ITEM_CUSTOM_DATA`),
+/// `item_set_default_components_snbt`, client `HostQuery` callers, and the queued `serverCmd` path
+/// of `spawn_entity_nbt`. `WorldWrite.spawn_entity_nbt` and `WorldWrite.component_intern_snbt`
+/// with `SNBT_ITEM_COMPONENTS` accept up to `ENTITY_SAVE_SNBT_MAX_BYTES` (`65536`).
 pub const SNBT_MAX_BYTES: u64 = 16384u64
 /// Maximum container nesting depth of SNBT accepted by `spawn_entity_nbt` and `component_intern_snbt`.
 pub const SNBT_MAX_DEPTH: u32 = 32u32
 /// Maximum total NBT nodes accepted by the host after parsing `SNBT_MAX_BYTES`-bounded item/component SNBT.
 pub const SNBT_MAX_NODES: u32 = 2048u32
-/// Maximum total NBT nodes accepted by the host after parsing `WorldWrite.spawn_entity_nbt` SNBT
-/// (scaled 4x from `SNBT_MAX_NODES` to match `ENTITY_SAVE_SNBT_MAX_BYTES`).
+/// Maximum total NBT nodes accepted by the host after parsing `WorldWrite.spawn_entity_nbt` and
+/// `WorldWrite.component_intern_snbt` (`SNBT_ITEM_COMPONENTS`) SNBT (scaled 4x from
+/// `SNBT_MAX_NODES` to match `ENTITY_SAVE_SNBT_MAX_BYTES`).
 pub const ENTITY_SPAWN_SNBT_MAX_NODES: u32 = 8192u32
 /// Maximum total entities (root plus recursive `Passengers`) spawned by one `spawn_entity_nbt` call.
 pub const SNBT_MAX_PASSENGERS_TOTAL: u32 = 4u32
@@ -86,6 +88,42 @@ pub const ITEM_DEFAULT_MASK: u8 = 63u8
 pub const VANILLA_MENU_ENDER_CHEST: u8 = 0u8
 /// `WorldWrite.open_vanilla_menu` kind: opens a portable 3x3 `CraftingMenu` (`container.crafting`).
 pub const VANILLA_MENU_CRAFTING: u8 = 1u8
+/// `WorldWrite.open_player_inventory` flag: allow the viewer to move items in the target's inventory.
+pub const PLAYER_INV_FLAG_NONE: u32 = 0u32
+/// `WorldWrite.open_player_inventory` flag bit 0: open the target's 45 top slots read-only (also allows a spectator viewer).
+pub const PLAYER_INV_READ_ONLY: u32 = 1u32 << 0u32
+/// Bitmask of all valid `WorldWrite.open_player_inventory` flags.
+pub const PLAYER_INV_FLAGS_MASK: u32 = 0x1u32
+/// Wire byte size of a `WorldWrite.open_player_inventory` request (`viewer_id: u32, target_id: u32, flags: u32`).
+pub const OPEN_PLAYER_INV_REQ_WIRE_BYTES: u64 = 12u64
+/// Wire byte size of a `WorldWrite.open_player_inventory` response (`ok: u8`).
+pub const OPEN_PLAYER_INV_RESP_WIRE_BYTES: u64 = 1u64
+
+/// Encodes a 12-byte little-endian `WorldWrite.open_player_inventory` request into `out`.
+/// Returns `false` when `out` is shorter than `12` bytes or `flags` has bits outside `PLAYER_INV_FLAGS_MASK`.
+@budget(max_heap_allocs: 0)
+pub fn encode_open_player_inventory_req(viewer_id: u32, target_id: u32, flags: u32, mut out: [u8]) -> bool {
+    if out.len() < OPEN_PLAYER_INV_REQ_WIRE_BYTES || (flags & (~PLAYER_INV_FLAGS_MASK)) != 0u32 {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, viewer_id)
+    wire.put_u32_le(mut out, 4u64, target_id)
+    wire.put_u32_le(mut out, 8u64, flags)
+    true
+}
+
+/// Decodes a 12-byte little-endian `WorldWrite.open_player_inventory` request, rejecting unknown `flags`.
+@budget(max_heap_allocs: 0)
+pub fn decode_open_player_inventory_req(src: [u8]) -> Option<(u32, u32, u32)> {
+    if src.len() != OPEN_PLAYER_INV_REQ_WIRE_BYTES {
+        return .None
+    }
+    let flags: u32 = wire.get_u32_le(src, 8u64)
+    if (flags & (~PLAYER_INV_FLAGS_MASK)) != 0u32 {
+        return .None
+    }
+    .Some((wire.get_u32_le(src, 0u64), wire.get_u32_le(src, 4u64), flags))
+}
 /// Maximum slot entries accepted by `WorldWrite.component_set_container` (matches `ItemContainerContents.MAX_SIZE`).
 pub const CONTAINER_SET_MAX_SLOTS: u64 = 256u64
 /// Maximum stack count per slot accepted by `WorldWrite.component_set_container`.
@@ -269,12 +307,33 @@ pub fn snbt_lexical_bounds_ok(snbt: str) -> bool {
     wo_snbt_lexical_bounds_ok(snbt, SNBT_MAX_BYTES)
 }
 
-/// Quote-aware lexical check for entity SNBT compound strings accepted by `WorldWrite.spawn_entity_nbt`.
+/// Quote-aware lexical check for entity SNBT compound strings accepted by `WorldWrite.spawn_entity_nbt`
+/// and `WorldWrite.component_intern_snbt` with `SNBT_ITEM_COMPONENTS`.
 /// Enforces `ENTITY_SAVE_SNBT_MAX_BYTES` (`65536`), compound `{...}` root, balanced braces/brackets,
 /// closed quotes, and nesting depth `<= SNBT_MAX_DEPTH`.
 @budget(max_heap_allocs: 0)
 pub fn entity_snbt_lexical_bounds_ok(snbt: str) -> bool {
     wo_snbt_lexical_bounds_ok(snbt, ENTITY_SAVE_SNBT_MAX_BYTES)
+}
+
+/// Returns the maximum UTF-8 SNBT byte length accepted by `WorldWrite.component_intern_snbt` for
+/// `kind` (`ENTITY_SAVE_SNBT_MAX_BYTES` = `65536` for `SNBT_ITEM_COMPONENTS`, `SNBT_MAX_BYTES` =
+/// `16384` for `SNBT_ITEM_CUSTOM_DATA` and other kinds).
+@budget(max_heap_allocs: 0)
+pub fn component_intern_snbt_max_bytes(kind: u8) -> u64 {
+    if kind == SNBT_ITEM_COMPONENTS {
+        ENTITY_SAVE_SNBT_MAX_BYTES
+    } else {
+        SNBT_MAX_BYTES
+    }
+}
+
+/// Quote-aware lexical check for `WorldWrite.component_intern_snbt` matching `kind`:
+/// `SNBT_ITEM_COMPONENTS` uses `entity_snbt_lexical_bounds_ok` (`65536` B, depth `32`), while
+/// `SNBT_ITEM_CUSTOM_DATA` uses `snbt_lexical_bounds_ok` (`16384` B, depth `32`).
+@budget(max_heap_allocs: 0)
+pub fn component_intern_snbt_lexical_bounds_ok(kind: u8, snbt: str) -> bool {
+    wo_snbt_lexical_bounds_ok(snbt, component_intern_snbt_max_bytes(kind))
 }
 
 /// Returns `true` for entity type hashes rejected by `WorldWrite.spawn_entity_nbt`
@@ -504,6 +563,8 @@ pub struct SimWorldOpsState {
     pub block_shapes: Map<u64, Vec<BlockShapeBox>>
     /// Recorded accepted `(player_id, kind)` calls to `WorldWrite.open_vanilla_menu`.
     pub opened_vanilla_menus: Vec<(u32, u8)>
+    /// Recorded accepted `(viewer_id, target_id, flags)` calls to `WorldWrite.open_player_inventory`.
+    pub opened_player_inventories: Vec<(u32, u32, u32)>
     /// Simulated entity-control, SNBT snapshot, BE extra-tick, and break-speed state.
     pub entity_ctrl: SimEntityControlState
     /// Simulated industry/automation state (loot, brewing, shearing, enchanting, biome mobs, fireworks).
@@ -528,6 +589,7 @@ pub fn SimWorldOpsState.new() -> SimWorldOpsState {
         item_defaults: Map.new<u64, SimItemDefaultComponents>(),
         block_shapes: Map.new<u64, Vec<BlockShapeBox>>(),
         opened_vanilla_menus: Vec.new<(u32, u8)>(),
+        opened_player_inventories: Vec.new<(u32, u32, u32)>(),
         entity_ctrl: SimEntityControlState.new(),
         industry: SimIndustryState.new(),
     }
@@ -951,6 +1013,10 @@ priv fn wo_scan_snbt_value(raw: [u8], start: u64, base_depth: u32, max_depth: u3
 }
 
 priv fn wo_parse_snbt_compound(raw: [u8], base_depth: u32, max_depth: u32) -> Option<Vec<(str, str)>> {
+    wo_parse_snbt_compound_max(raw, base_depth, max_depth, SNBT_MAX_NODES.to_u64())
+}
+
+priv fn wo_parse_snbt_compound_max(raw: [u8], base_depth: u32, max_depth: u32, max_entries: u64) -> Option<Vec<(str, str)>> {
     let pos: u64 = wo_skip_ws(raw, 0u64)
     if pos >= raw.len() || raw[pos] != '{' || base_depth >= max_depth {
         return .None
@@ -965,7 +1031,7 @@ priv fn wo_parse_snbt_compound(raw: [u8], base_depth: u32, max_depth: u32) -> Op
         return .Some(move out)
     }
     while pos < raw.len() {
-        if out.len() >= SNBT_MAX_NODES.to_u64() {
+        if out.len() >= max_entries {
             return .None
         }
         let .Some((key, after_key)) = wo_parse_snbt_atom(raw, pos) else {
@@ -1076,7 +1142,7 @@ priv fn wo_compound_id_forbidden(val: str, is_entity: bool) -> bool {
     if raw.is_empty() || raw[0u64] != '{' {
         return false
     }
-    let .Some(fields) = wo_parse_snbt_compound(raw, 1u32, SNBT_MAX_DEPTH) else {
+    let .Some(fields) = wo_parse_snbt_compound_max(raw, 1u32, SNBT_MAX_DEPTH, ENTITY_SPAWN_SNBT_MAX_NODES.to_u64()) else {
         return true
     }
     let i: u64 = 0u64
@@ -1108,7 +1174,8 @@ priv fn wo_parse_snbt_overlay(kind: u8, trimmed: str) -> Option<Vec<SimSnbtEntry
     if trimmed.is_empty() {
         return .Some(Vec.new<SimSnbtEntry>())
     }
-    let .Some(raw_entries) = wo_parse_snbt_compound(trimmed, 0u32, SNBT_MAX_DEPTH) else {
+    let max_entries: u64 = if kind == SNBT_ITEM_COMPONENTS { ENTITY_SPAWN_SNBT_MAX_NODES.to_u64() } else { SNBT_MAX_NODES.to_u64() }
+    let .Some(raw_entries) = wo_parse_snbt_compound_max(trimmed, 0u32, SNBT_MAX_DEPTH, max_entries) else {
         return .None
     }
     if raw_entries.is_empty() {
@@ -1461,7 +1528,7 @@ priv fn sim_component_intern_snbt_bounded_locked(
 ) -> u32 {
     if base_meta_id == META_ID_INVALID
         || (kind != SNBT_ITEM_CUSTOM_DATA && kind != SNBT_ITEM_COMPONENTS)
-        || !snbt_lexical_bounds_ok(snbt)
+        || !component_intern_snbt_lexical_bounds_ok(kind, snbt)
     {
         return META_ID_INVALID
     }
@@ -1750,6 +1817,48 @@ pub fn sim_open_vanilla_menu_locked(mut st: SimState, player_id: u32, kind: u8) 
     }
     let _rec: bool = sim_record_open_menu_locked(mut st, player_id, 0u64, kind.to_u16(), true, false, p_dim, 0i32, 0i32, 0i32)
     st.world_ops.opened_vanilla_menus.push((player_id, kind))
+    true
+}
+
+/// Returns a copy of all accepted `(viewer_id, target_id, flags)` `WorldWrite.open_player_inventory` calls on `SimHost`.
+pub fn sim_opened_player_inventories(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<(u32, u32, u32)> {
+    std.sync.Shared.with_mutex<SimState, Vec<(u32, u32, u32)>>(s, |mut st: SimState| -> Vec<(u32, u32, u32)> {
+        let out: Vec<(u32, u32, u32)> = Vec.with_capacity<(u32, u32, u32)>(st.world_ops.opened_player_inventories.len())
+        let i: u64 = 0u64
+        while i < st.world_ops.opened_player_inventories.len() {
+            out.push(st.world_ops.opened_player_inventories[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Locked `SimState` implementation of `WorldWrite.open_player_inventory`.
+pub fn sim_open_player_inventory_locked(mut st: SimState, viewer_id: u32, target_id: u32, flags: u32) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+        || (flags & (~PLAYER_INV_FLAGS_MASK)) != 0u32
+        || viewer_id == 0u32
+        || target_id == 0u32
+        || viewer_id == target_id
+    {
+        return false
+    }
+    let .Some(vi) = find_player_idx(st, viewer_id) else { return false }
+    if find_player_idx(st, target_id).is_none() { return false }
+    let read_only: bool = (flags & PLAYER_INV_READ_ONLY) != 0u32
+    if sim_player_vitals_locked(st, viewer_id) is .Some(vv) {
+        if vv.health <= 0.0f32 || (vv.flags & PLAYER_FLAG_DEAD) != 0u32 || (!read_only && vv.game_mode == GAME_MODE_SPECTATOR) {
+            return false
+        }
+    }
+    if sim_player_vitals_locked(st, target_id) is .Some(tv) {
+        if tv.health <= 0.0f32 || (tv.flags & PLAYER_FLAG_DEAD) != 0u32 {
+            return false
+        }
+    }
+    let v_dim: i32 = st.players[vi].dim
+    let _rec: bool = sim_record_open_menu_locked(mut st, viewer_id, 0u64, 0u16, true, false, v_dim, 0i32, 0i32, 0i32)
+    st.world_ops.opened_player_inventories.push((viewer_id, target_id, flags))
     true
 }
 

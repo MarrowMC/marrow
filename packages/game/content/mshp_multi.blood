@@ -63,11 +63,35 @@ pub const MSH2_UNITS_PER_PIXEL: i16 = 4i16
 /// Quarter-pixel units per full Minecraft block (`64` = `16` pixels = `1.0` block).
 pub const MSH2_UNITS_PER_BLOCK: i16 = 64i16
 
-/// Minimum coordinate of the canonical extended voxel range (`-32` = `-8` pixels).
+/// Minimum coordinate of the canonical outline and raycast voxel range (`-32` = `-8` pixels = `-0.5` blocks).
+///
+/// Outline and raycast stay within half a block past each face because Minecraft `26.4.1`
+/// `ServerGamePacketListenerImpl.handleUseItemOn` rejects right-clicks whose hit point is at least
+/// `1.0000001` blocks from the block center on any axis (`[-0.5, 1.5]`). See
+/// `MSH2_COLLISION_MIN_COORD` for `MSH2_CH_COLLISION`.
 pub const MSH2_MIN_COORD: i16 = -32i16
 
-/// Maximum coordinate of the canonical extended voxel range (`96` = `24` pixels).
+/// Maximum coordinate of the canonical outline and raycast voxel range (`96` = `24` pixels = `1.5` blocks).
+///
+/// Kept at half a block past each face to match `ServerGamePacketListenerImpl.handleUseItemOn`
+/// (see `MSH2_MIN_COORD`). See `MSH2_COLLISION_MAX_COORD` for `MSH2_CH_COLLISION`.
 pub const MSH2_MAX_COORD: i16 = 96i16
+
+/// Minimum coordinate allowed on `MSH2_CH_COLLISION` (`-64` = `-16` pixels = `-1.0` blocks).
+///
+/// Minecraft `26.4.1` `BlockCollisions` expands its `Cursor3D` scan one full block past the moving
+/// `AABB` on every axis and queries face-adjacent neighbor cells (`getNextType() == 1`) whenever
+/// `BlockState.hasLargeCollisionShape()` is `true`. Caveat: edge-adjacent cells (2 axes outside,
+/// `getNextType() == 2`) are skipped except for `Blocks.MOVING_PISTON`, and corner-adjacent cells
+/// (3 axes outside, `getNextType() == 3`) are always skipped, so a collision box protruding past
+/// `0..64` on two or more axes at once is not always felt at that outer edge or corner.
+pub const MSH2_COLLISION_MIN_COORD: i16 = -64i16
+
+/// Maximum coordinate allowed on `MSH2_CH_COLLISION` (`128` = `32` pixels = `2.0` blocks).
+///
+/// Allows a collision shape to reach one full block past each face; see `MSH2_COLLISION_MIN_COORD`
+/// for the `BlockCollisions` 2-axis edge and 3-axis corner caveat.
+pub const MSH2_COLLISION_MAX_COORD: i16 = 128i16
 
 /// Highest standard 12-bit block-state key (`4095`, covering `0..=4095`, matching `stateMeta` width).
 pub const MSH2_MAX_STATE_KEY: u16 = 4095u16
@@ -489,12 +513,30 @@ pub fn QuarterBox.is_valid(b: QuarterBox) -> bool {
     b.min_x <= b.max_x && b.min_y <= b.max_y && b.min_z <= b.max_z
 }
 
-/// Returns `true` when `b` is valid and lies inside `[-32..=96]` (`[-8..=24]` pixels).
+/// Returns `true` when `b` is valid and lies inside the outline/raycast range `[-32..=96]` (`[-8..=24]` pixels).
 pub fn QuarterBox.is_in_range(b: QuarterBox) -> bool {
     QuarterBox.is_valid(b)
         && b.min_x >= MSH2_MIN_COORD && b.max_x <= MSH2_MAX_COORD
         && b.min_y >= MSH2_MIN_COORD && b.max_y <= MSH2_MAX_COORD
         && b.min_z >= MSH2_MIN_COORD && b.max_z <= MSH2_MAX_COORD
+}
+
+/// Returns `true` when `b` is valid and lies inside the `MSH2_CH_COLLISION` range `[-64..=128]` (`[-16..=32]` pixels).
+pub fn QuarterBox.is_in_collision_range(b: QuarterBox) -> bool {
+    QuarterBox.is_valid(b)
+        && b.min_x >= MSH2_COLLISION_MIN_COORD && b.max_x <= MSH2_COLLISION_MAX_COORD
+        && b.min_y >= MSH2_COLLISION_MIN_COORD && b.max_y <= MSH2_COLLISION_MAX_COORD
+        && b.min_z >= MSH2_COLLISION_MIN_COORD && b.max_z <= MSH2_COLLISION_MAX_COORD
+}
+
+/// Returns `true` when `b` is valid and lies inside the allowed coordinate range for `channel`
+/// (`[-64..=128]` for `MSH2_CH_COLLISION`, `[-32..=96]` for `MSH2_CH_OUTLINE` and `MSH2_CH_RAYCAST`).
+pub fn QuarterBox.is_in_range_for_channel(b: QuarterBox, channel: u8) -> bool {
+    if channel == MSH2_CH_COLLISION {
+        QuarterBox.is_in_collision_range(b)
+    } else {
+        QuarterBox.is_in_range(b)
+    }
 }
 
 /// Returns `true` when `b` has zero or degenerate extent along at least one axis.

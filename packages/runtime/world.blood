@@ -8367,6 +8367,20 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         }
         rtw_chunk_ticket(mut b_sl[0u64], slot, dim, cx, cz, radius, ticks)
     }
+    fn chunk_ticket_ticking(dim: i32, cx: i32, cz: i32, radius: u8, ticks: u32) -> bool {
+        if h == 0u64 || !marrow.chunk_ticket_ticking_args_valid(cx, cz, radius, ticks) {
+            return false
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS {
+            b_sl[0u64].active_mod_slot
+        } else {
+            0u32
+        }
+        rtw_chunk_ticket_ticking(mut b_sl[0u64], slot, dim, cx, cz, radius, ticks)
+    }
     fn component_intern(meta_id: u32, payload: [u8]) -> bool {
         if !marrow.component_intern_args_valid(meta_id, payload.len()) {
             return false
@@ -8474,6 +8488,12 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_player_use_block_later(mut b_sl[0u64], player_id, dim, x, y, z, face)
+    }
+    fn player_use_item_on_later(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_player_use_item_on_later(mut b_sl[0u64], player_id, dim, x, y, z, face, hand)
     }
     fn player_place_from_slot(player_id: u32, slot: u16, dim: i32, x: i32, y: i32, z: i32, face: u8, hit: marrow.Vec3d) -> bool {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -8659,6 +8679,12 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_spawn_entity_nbt(mut b_sl[0u64], dim, pos, type_hash, snbt)
     }
+    fn spawn_entity_nbt_now(dim: i32, pos: marrow.Vec3d, type_hash: u64, snbt: str) -> ai.EntityId {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_spawn_entity_nbt_now(mut b_sl[0u64], dim, pos, type_hash, snbt)
+    }
     fn component_intern_snbt(base_meta_id: u32, kind: u8, snbt: str) -> u32 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
@@ -8700,6 +8726,52 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_open_vanilla_menu(mut b_sl[0u64], player_id, kind)
+    }
+    fn open_player_inventory(viewer_id: u32, target_id: u32, flags: u32) -> bool {
+        rtw_open_player_inventory(h, viewer_id, target_id, flags)
+    }
+    fn detached_container_open(player_id: u32, id: u64, dim: i32, pos: [f64; 3], state_id: u32, nbt: [u8]) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS {
+            b_sl[0u64].active_mod_slot
+        } else {
+            rt_resolve_active_mod_slot(b_sl[0u64]) ?? 0u32
+        }
+        rtw_detached_container_open(mut b_sl[0u64], slot, player_id, id, dim, pos, state_id, nbt)
+    }
+    fn detached_container_poll(id: u64, dim: i32, pos: [f64; 3], mut nbt: [u8]) -> Option<marrow.DetachedContainer> {
+        if h == 0u64 { return .None }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS {
+            b_sl[0u64].active_mod_slot
+        } else {
+            rt_resolve_active_mod_slot(b_sl[0u64]) ?? 0u32
+        }
+        rtw_detached_container_poll(mut b_sl[0u64], slot, id, dim, pos, mut nbt)
+    }
+    fn detached_container_close(id: u64) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS {
+            b_sl[0u64].active_mod_slot
+        } else {
+            rt_resolve_active_mod_slot(b_sl[0u64]) ?? 0u32
+        }
+        rtw_detached_container_close(mut b_sl[0u64], slot, id)
+    }
+    fn container_signal_of(state_id: u32, nbt: [u8]) -> Option<u8> {
+        if h == 0u64 { return .None }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_container_signal_of(b_sl[0u64], state_id, nbt)
     }
     fn component_set_container(base_meta_id: u32, slots: [marrow.ContainerSlot]) -> u32 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -9263,6 +9335,14 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         rt_box_put<HostBridge>(h, move b_bx)
         if ok && ignore_ticks > 0u32 { wb_mark_slot(h, slot, true) }
         ok
+    }
+    fn entity_set_melee(entity: ai.EntityId, damage: f32, speed: f32, priority: u8) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_entity_set_melee(mut b_sl[0u64], slot, entity, damage, speed, priority)
     }
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool {
         if h == 0u64 { return false }

@@ -154,6 +154,17 @@ final class BloodstreamShadowPass {
     private final BloodstreamTerrainBatch[] cutoutBatches = new BloodstreamTerrainBatch[MAX_CASCADES];
     private final BloodstreamTerrainBatch colorBatch = new BloodstreamTerrainBatch();
 
+    // Per-cascade posed block-scene batches & >1-texel shadow-cache trackers (zero-cost when idle).
+    private static final int[] DEFAULT_SHADOW_LIGHT = { 0xF000_F000, 0xF000_F000, 0xF000_F000, 0xF000_F000 };
+    private final PosedShadowBatch[] posedSolidBatches = new PosedShadowBatch[MAX_CASCADES];
+    private final PosedShadowBatch[] posedCutoutBatches = new PosedShadowBatch[MAX_CASCADES];
+    private final PosedShadowBatch posedColorBatch = new PosedShadowBatch();
+    private final com.marrow.mc264.Mc264PosedBlockScene.PosedShadowCache[] posedCaches =
+        new com.marrow.mc264.Mc264PosedBlockScene.PosedShadowCache[MAX_CASCADES];
+    private final java.util.ArrayList<com.marrow.mc264.Mc264PosedBlockScene.ShadowSection> posedTouchScratch =
+        new java.util.ArrayList<>();
+    private boolean anyPosedCached;
+
     // Scratch (zero per-frame heap allocation).
     private final Matrix4f viewScratch = new Matrix4f();
     private final Matrix4f orthoScratch = new Matrix4f();
@@ -177,6 +188,9 @@ final class BloodstreamShadowPass {
             shadowViewProj[i] = new Matrix4f();
             solidBatches[i] = new BloodstreamTerrainBatch();
             cutoutBatches[i] = new BloodstreamTerrainBatch();
+            posedSolidBatches[i] = new PosedShadowBatch();
+            posedCutoutBatches[i] = new PosedShadowBatch();
+            posedCaches[i] = new com.marrow.mc264.Mc264PosedBlockScene.PosedShadowCache();
         }
     }
 
@@ -186,7 +200,9 @@ final class BloodstreamShadowPass {
     void invalidateCache() {
         for (int i = 0; i < MAX_CASCADES; i++) {
             cacheValid[i] = false;
+            posedCaches[i].clear();
         }
+        anyPosedCached = false;
         maxObservedFreeBuffers = 0;
         verifyCountdown = VERIFY_SETTLE_FRAMES;
         dirtyEpoch.incrementAndGet();
@@ -218,7 +234,8 @@ final class BloodstreamShadowPass {
         float lightDirY,
         float lightDirZ,
         Matrix4f invViewMat,
-        long uboAlign
+        long uboAlign,
+        boolean posedReady
     ) {
         frameCounter++;
         int profile = clampProfile(state.profile());
@@ -233,10 +250,16 @@ final class BloodstreamShadowPass {
         for (int c = 0; c < MAX_CASCADES; c++) {
             solidBatches[c].reset();
             cutoutBatches[c].reset();
+            posedSolidBatches[c].reset();
+            posedCutoutBatches[c].reset();
             curSectionHash[c] = FNV_OFFSET;
             cascadeDirty[c] = false;
         }
         colorBatch.reset();
+        posedColorBatch.reset();
+        final List<com.marrow.mc264.Mc264PosedBlockScene.ShadowSection> posedSections =
+            posedReady ? com.marrow.mc264.Mc264PosedBlockScene.currentShadowSections() : List.of();
+        final boolean hasPosedNow = !posedSections.isEmpty();
         entityProjSlices[0] = null;
         entityProjSlices[1] = null;
         maxSeqIndices = 0;
@@ -353,7 +376,15 @@ final class BloodstreamShadowPass {
                     long siz = Math.round(ccz / Z_SNAP_METERS);
                     if (six == cachedSnapX[c] && siy == cachedSnapY[c] && siz == cachedSnapZ[c]) {
                         boolean needVerify = verifyCountdown > 0 || cachedEpoch[c] != epochNow || periodicVerify;
-                        if (!needVerify || storage == null || computeCascadeHash(storage, c) == cachedSectionHash[c]) {
+                        boolean posedDirty = false;
+                        if (hasPosedNow || (anyPosedCached && posedCaches[c].hadEntries())) {
+                            collectTouchingPosed(posedSections, cb,
+                                cachedBuildCamX[c], cachedBuildCamY[c], cachedBuildCamZ[c],
+                                cachedBuildOffX[c], cachedBuildOffY[c], cachedBuildOffZ[c],
+                                r, zHalf[c], posedTouchScratch);
+                            posedDirty = posedCaches[c].shouldInvalidate(posedTouchScratch, texel, c, frameCounter);
+                        }
+                        if (!posedDirty && (!needVerify || storage == null || computeCascadeHash(storage, c) == cachedSectionHash[c])) {
                             reused = true;
                             cachedEpoch[c] = epochNow;
                             float ox = (float) (ccx - six * texel);
@@ -405,10 +436,24 @@ final class BloodstreamShadowPass {
             cullDirtySections(level, storage, dispatcher, buildMask, camX, camY, camZ);
         }
 
+        // Populate posed block-scene shadow batches for dirty cascades and optional colored shadow map.
+        if (hasPosedNow && (buildMask != 0 || renderColorShadow)) {
+            cullPosedSections(posedSections, buildMask, camX, camY, camZ);
+        }
+
         // Commit cache metadata for every newly built cascade c >= 1.
         for (int c = 1; c < cascadeCount; c++) {
             if ((buildMask & (1 << c)) == 0) {
                 continue;
+            }
+            if (hasPosedNow || posedCaches[c].hadEntries()) {
+                basisScratch[0] = bxX; basisScratch[1] = bxY; basisScratch[2] = bxZ;
+                basisScratch[3] = byX; basisScratch[4] = byY; basisScratch[5] = byZ;
+                basisScratch[6] = bzX; basisScratch[7] = bzY; basisScratch[8] = bzZ;
+                collectTouchingPosed(posedSections, basisScratch,
+                    camX, camY, camZ, curOffX[c], curOffY[c], curOffZ[c],
+                    splits[c], zHalf[c], posedTouchScratch);
+                posedCaches[c].commit(posedTouchScratch, frameCounter);
             }
             cachedSnapX[c] = curSnapX[c];
             cachedSnapY[c] = curSnapY[c];
@@ -442,12 +487,32 @@ final class BloodstreamShadowPass {
             maxSeqIndices = Math.max(maxSeqIndices, solidBatches[c].maxSequentialIndexCount());
             maxSeqIndices = Math.max(maxSeqIndices, cutoutBatches[c].maxSequentialIndexCount());
             lastShadowSections += solidBatches[c].sectionCount() + cutoutBatches[c].sectionCount();
+            if (!posedSolidBatches[c].isEmpty()) {
+                posedSolidBatches[c].upload(tm, useMdi);
+                maxSeqIndices = Math.max(maxSeqIndices, posedSolidBatches[c].maxSeqIndexCount);
+                lastShadowSections += posedSolidBatches[c].count;
+            }
+            if (!posedCutoutBatches[c].isEmpty()) {
+                posedCutoutBatches[c].upload(tm, useMdi);
+                maxSeqIndices = Math.max(maxSeqIndices, posedCutoutBatches[c].maxSeqIndexCount);
+                lastShadowSections += posedCutoutBatches[c].count;
+            }
+        }
+        anyPosedCached = false;
+        for (int c = 1; c < cascadeCount; c++) {
+            if (posedCaches[c].hadEntries()) { anyPosedCached = true; break; }
         }
 
-        if (renderColorShadow && !colorBatch.isEmpty()) {
+        if (renderColorShadow && (!colorBatch.isEmpty() || !posedColorBatch.isEmpty())) {
             targets.ensureColorShadow(device);
-            colorBatch.upload(tm, useMdi);
-            maxSeqIndices = Math.max(maxSeqIndices, colorBatch.maxSequentialIndexCount());
+            if (!colorBatch.isEmpty()) {
+                colorBatch.upload(tm, useMdi);
+                maxSeqIndices = Math.max(maxSeqIndices, colorBatch.maxSequentialIndexCount());
+            }
+            if (!posedColorBatch.isEmpty()) {
+                posedColorBatch.upload(tm, useMdi);
+                maxSeqIndices = Math.max(maxSeqIndices, posedColorBatch.maxSeqIndexCount);
+            }
             hasColorShadow = true;
         }
 
@@ -551,6 +616,16 @@ final class BloodstreamShadowPass {
                         pushShadowPc(pass, c, 0, 0.5f);
                         lastShadowDraws += cutoutBatches[c].draw(pass, "u1", seqIb, seqIt, maxIndirect, nonZeroFirstInst);
                     }
+                    if (!posedSolidBatches[c].isEmpty() && pipelines.posedShadowTerrainSolid != null) {
+                        pass.setPipeline(pipelines.posedShadowTerrainSolid);
+                        pushShadowPc(pass, c, 0, 0.0f);
+                        lastShadowDraws += posedSolidBatches[c].draw(pass, seqIb, seqIt, maxIndirect, nonZeroFirstInst);
+                    }
+                    if (!posedCutoutBatches[c].isEmpty() && pipelines.posedShadowTerrainCutout != null) {
+                        pass.setPipeline(pipelines.posedShadowTerrainCutout);
+                        pushShadowPc(pass, c, 0, 0.5f);
+                        lastShadowDraws += posedCutoutBatches[c].draw(pass, seqIb, seqIt, maxIndirect, nonZeroFirstInst);
+                    }
                     if (renderEntityShadows && c < 2 && entityProjSlices[c] != null && preparedFrame != null) {
                         RenderSystem.backupProjectionMatrix();
                         try {
@@ -572,13 +647,195 @@ final class BloodstreamShadowPass {
 
         if (hasColorShadow && targets.colorShadowDesc != null) {
             try (RenderPass pass = encoder.createRenderPass(targets.colorShadowDesc)) {
-                pass.setPipeline(pipelines.shadowColor);
                 pass.setUniform("u0", frameUbo);
                 pass.setUniform("u2", matLutView, targets.nearestClamp);
                 pass.setUniform("u3", blockAtlasView, atlasSampler);
-                pushShadowPc(pass, 0, 1, 0.05f);
-                lastShadowDraws += colorBatch.draw(pass, "u1", seqIb, seqIt, maxIndirect, nonZeroFirstInst);
+                if (!colorBatch.isEmpty()) {
+                    pass.setPipeline(pipelines.shadowColor);
+                    pushShadowPc(pass, 0, 1, 0.05f);
+                    lastShadowDraws += colorBatch.draw(pass, "u1", seqIb, seqIt, maxIndirect, nonZeroFirstInst);
+                }
+                if (!posedColorBatch.isEmpty() && pipelines.posedShadowColor != null) {
+                    pass.setPipeline(pipelines.posedShadowColor);
+                    pushShadowPc(pass, 0, 1, 0.05f);
+                    lastShadowDraws += posedColorBatch.draw(pass, seqIb, seqIt, maxIndirect, nonZeroFirstInst);
+                }
             }
+        }
+    }
+
+    private static void collectTouchingPosed(
+        List<com.marrow.mc264.Mc264PosedBlockScene.ShadowSection> all,
+        double[] basis,
+        double refCamX, double refCamY, double refCamZ,
+        float offX, float offY, float offZ,
+        float halfR, float halfZ,
+        java.util.ArrayList<com.marrow.mc264.Mc264PosedBlockScene.ShadowSection> out
+    ) {
+        out.clear();
+        for (int i = 0, n = all.size(); i < n; i++) {
+            var s = all.get(i);
+            if (s.solidIdxCount() <= 0 && s.cutoutIdxCount() <= 0) continue;
+            double rx = s.worldCx() - refCamX;
+            double ry = s.worldCy() - refCamY;
+            double rz = s.worldCz() - refCamZ;
+            double px = rx * basis[0] + ry * basis[1] + rz * basis[2];
+            double py = rx * basis[3] + ry * basis[4] + rz * basis[5];
+            double pz = rx * basis[6] + ry * basis[7] + rz * basis[8];
+            double lim = halfR + s.radius();
+            if (Math.abs(px + offX) <= lim && Math.abs(py + offY) <= lim && Math.abs(pz + offZ) <= halfZ + s.radius()) {
+                out.add(s);
+            }
+        }
+    }
+
+    private void cullPosedSections(
+        List<com.marrow.mc264.Mc264PosedBlockScene.ShadowSection> all,
+        int buildMask,
+        double camX, double camY, double camZ
+    ) {
+        for (int i = 0, n = all.size(); i < n; i++) {
+            var s = all.get(i);
+            double rx = s.worldCx() - camX;
+            double ry = s.worldCy() - camY;
+            double rz = s.worldCz() - camZ;
+            double px = rx * bxX + ry * bxY + rz * bxZ;
+            double py = rx * byX + ry * byY + rz * byZ;
+            double pz = rx * bzX + ry * bzY + rz * bzZ;
+            double rad = s.radius();
+            if (s.solidIdxCount() > 0 || s.cutoutIdxCount() > 0) {
+                for (int c = 0; c < cascadeCount; c++) {
+                    if ((buildMask & (1 << c)) == 0) continue;
+                    double lim = splits[c] + rad;
+                    if (Math.abs(px + curOffX[c]) <= lim
+                        && Math.abs(py + curOffY[c]) <= lim
+                        && Math.abs(pz + curOffZ[c]) <= zHalf[c] + rad) {
+                        if (s.solidIdxCount() > 0) {
+                            posedSolidBatches[c].add(s, s.solidOff(), s.solidBaked(), s.solidIdxCount());
+                        }
+                        if (s.cutoutIdxCount() > 0) {
+                            posedCutoutBatches[c].add(s, s.cutoutOff(), s.cutoutBaked(), s.cutoutIdxCount());
+                        }
+                    }
+                }
+            }
+            if (renderColorShadow && s.hasColorShadowCaster() && s.transIdxCount() > 0) {
+                double cLim = COLOR_SHADOW_RADIUS + rad;
+                if (Math.abs(px + colorOffX) <= cLim
+                    && Math.abs(py + colorOffY) <= cLim
+                    && Math.abs(pz + colorOffZ) <= 256.0 + rad) {
+                    posedColorBatch.add(s, s.transOff(), s.transBaked(), s.transIdxCount());
+                }
+            }
+        }
+    }
+
+    /** Transient-memory batcher for 104-byte posed shadow section-instances sharing one {@code TerrainVertexBuffer}. */
+    private static final class PosedShadowBatch {
+        private static final int STRIDE = com.marrow.mc264.Mc264PosedBlockScene.INSTANCE_STRIDE;
+        private final java.util.ArrayList<com.marrow.mc264.Mc264PosedBlockScene.ShadowSection> secs = new java.util.ArrayList<>();
+        private int[] faceOff = new int[32];
+        private int[] bakedOff = new int[32];
+        private int[] idxCount = new int[32];
+        int count;
+        int maxSeqIndexCount;
+        private GpuBufferSlice uploadedInst;
+        private GpuBufferSlice uploadedInd;
+        private boolean uploadedMdi;
+
+        void reset() {
+            secs.clear();
+            count = 0;
+            maxSeqIndexCount = 0;
+            uploadedInst = null;
+            uploadedInd = null;
+            uploadedMdi = false;
+        }
+
+        boolean isEmpty() { return count == 0; }
+
+        void add(com.marrow.mc264.Mc264PosedBlockScene.ShadowSection s, int fOff, int bOff, int iCnt) {
+            if (iCnt <= 0) return;
+            if (count >= faceOff.length) {
+                int nc = faceOff.length << 1;
+                faceOff = java.util.Arrays.copyOf(faceOff, nc);
+                bakedOff = java.util.Arrays.copyOf(bakedOff, nc);
+                idxCount = java.util.Arrays.copyOf(idxCount, nc);
+            }
+            secs.add(s);
+            faceOff[count] = fOff;
+            bakedOff[count] = bOff;
+            idxCount[count] = iCnt;
+            if (iCnt > maxSeqIndexCount) maxSeqIndexCount = iCnt;
+            count++;
+        }
+
+        void upload(TransientMemory tm, boolean useMdi) {
+            if (count == 0) return;
+            try (GpuBufferSlice.MappedView mv = tm.allocateGpuMapped((long) count * STRIDE, 16L, GpuBuffer.USAGE_VERTEX)) {
+                ByteBuffer bb = mv.data().order(ByteOrder.LITTLE_ENDIAN);
+                for (int i = 0; i < count; i++) {
+                    var s = secs.get(i);
+                    com.marrow.mc264.Mc264PosedBlockScene.writeInstance(
+                        bb, i * STRIDE, s.ox(), s.oy(), s.oz(), faceOff[i], bakedOff[i],
+                        s.mat12(), DEFAULT_SHADOW_LIGHT, s.tintRgba(), 0, s.sceneId(), s.instanceId());
+                }
+                uploadedInst = mv.slice();
+            }
+            uploadedMdi = useMdi;
+            if (useMdi) {
+                try (GpuBufferSlice.MappedView mv = tm.allocateGpuMapped(
+                    (long) count * BloodstreamTerrainBatch.INDIRECT_STRIDE, 16L, GpuBuffer.USAGE_INDIRECT_PARAMETERS)) {
+                    ByteBuffer cb = mv.data().order(ByteOrder.LITTLE_ENDIAN);
+                    for (int i = 0; i < count; i++) {
+                        int o = i * BloodstreamTerrainBatch.INDIRECT_STRIDE;
+                        cb.putInt(o, idxCount[i]);
+                        cb.putInt(o + 4, 1);
+                        cb.putInt(o + 8, 0);
+                        cb.putInt(o + 12, 0);
+                        cb.putInt(o + 16, i);
+                    }
+                    uploadedInd = mv.slice();
+                }
+            }
+        }
+
+        int draw(RenderPass pass, GpuBuffer seqIb, IndexType seqIt, int maxIndirect, boolean nonZeroFirstInst) {
+            GpuBuffer vb = com.marrow.mc264.Mc264PosedBlockScene.sharedVertexBuffer();
+            if (count == 0 || uploadedInst == null || vb == null || vb.isClosed()
+                || seqIb == null || seqIt == null || seqIb.isClosed()) {
+                return 0;
+            }
+            pass.setUniform("u1", vb.slice());
+            pass.setIndexBuffer(seqIb, seqIt);
+            int draws = 0;
+            if (uploadedMdi && uploadedInd != null) {
+                pass.setVertexBuffer(0, uploadedInst);
+                int maxBatch = Math.max(1, maxIndirect);
+                long off = 0L;
+                int rem = count;
+                while (rem > 0) {
+                    int n = Math.min(rem, maxBatch);
+                    long len = (long) n * BloodstreamTerrainBatch.INDIRECT_STRIDE;
+                    pass.drawIndexedIndirect(uploadedInd.slice(off, len), n);
+                    draws++;
+                    rem -= n;
+                    off += len;
+                }
+            } else if (nonZeroFirstInst) {
+                pass.setVertexBuffer(0, uploadedInst);
+                for (int i = 0; i < count; i++) {
+                    pass.drawIndexed(idxCount[i], 1, 0, 0, i);
+                    draws++;
+                }
+            } else {
+                for (int i = 0; i < count; i++) {
+                    pass.setVertexBuffer(0, uploadedInst.slice((long) i * STRIDE, STRIDE));
+                    pass.drawIndexed(idxCount[i], 1, 0, 0, 0);
+                    draws++;
+                }
+            }
+            return draws;
         }
     }
 

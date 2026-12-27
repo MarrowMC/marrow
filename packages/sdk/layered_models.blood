@@ -72,8 +72,14 @@ pub const ARMOR_LAYER_FLAG_NO_FOIL: u32 = 32u32
 /// `ArmorLayerSpec` flag: multiply `argb_tint` by `minecraft:dyed_color` when present on the stack.
 pub const ARMOR_LAYER_FLAG_DYEABLE: u32 = 64u32
 
+/// `ArmorLayerSpec` flag: on `"wings"` layers, draw only the left wing of `ElytraModel`. Setting neither or both of `ARMOR_LAYER_FLAG_LEFT_WING` and `ARMOR_LAYER_FLAG_RIGHT_WING` draws both wings; ignored on non-`"wings"` layer types.
+pub const ARMOR_LAYER_FLAG_LEFT_WING: u32 = 128u32
+
+/// `ArmorLayerSpec` flag: on `"wings"` layers, draw only the right wing of `ElytraModel`. Setting neither or both of `ARMOR_LAYER_FLAG_LEFT_WING` and `ARMOR_LAYER_FLAG_RIGHT_WING` draws both wings; ignored on non-`"wings"` layer types.
+pub const ARMOR_LAYER_FLAG_RIGHT_WING: u32 = 256u32
+
 /// Bitmask of all defined `ARMOR_LAYER_FLAG_*` bits.
-pub const ARMOR_LAYER_FLAGS_MASK: u32 = 0x7Fu32
+pub const ARMOR_LAYER_FLAGS_MASK: u32 = 0x1FFu32
 
 /// One dynamic 2D extruded sprite layer for the `marrow:layered_item` `ItemModel`.
 pub struct ItemLayerSpec {

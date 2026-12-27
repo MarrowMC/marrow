@@ -112,7 +112,7 @@ public final class Mc264PillarOPr4Test {
         checkEq(429, ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES, "SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES");
         check(ClientVfxCodec.isClientSyncOp(429), "isClientSyncOp 429");
         check(!ClientVfxCodec.isCommonSyncOp(429), "!isCommonSyncOp 429");
-        check(!ClientVfxCodec.isClientSyncOp(435), "!isClientSyncOp 435");
+        check(!ClientVfxCodec.isClientSyncOp(438), "!isClientSyncOp 438");
         check(!ClientVfxCodec.isCommonSyncOp(430), "!isCommonSyncOp 430");
         checkEq(433, ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW, "SYNC_OP_ENTITY_USE_ITEM_SHOW");
         check(ClientVfxCodec.isClientSyncOp(433), "isClientSyncOp 433");
@@ -370,6 +370,112 @@ public final class Mc264PillarOPr4Test {
         plOut[0] = 9;
         checkEq(1, Mc264EntityInspect.encodeEntityPlacement(null, 0.5f, plOut), "encodeEntityPlacement null len");
         checkEq(0, plOut[0], "encodeEntityPlacement null absent");
+
+        // #1439: SYNC_OP_SET_BLOCKS_HIDDEN (437, client-only, mutating): 16 + 12*N B -> 4 B u32 ready count.
+        {
+            checkEq(437, com.marrow.hostcore.ClientVfxCodec.SYNC_OP_SET_BLOCKS_HIDDEN, "SYNC_OP_SET_BLOCKS_HIDDEN");
+            check(com.marrow.hostcore.ClientVfxCodec.isClientSyncOp(437), "isClientSyncOp 437");
+            check(!com.marrow.hostcore.ClientVfxCodec.isCommonSyncOp(437), "!isCommonSyncOp 437");
+            checkEq(16, com.marrow.hostcore.ClientVfxCodec.BLOCKS_HIDDEN_SYNC_HEADER_BYTES, "BLOCKS_HIDDEN_SYNC_HEADER_BYTES");
+            checkEq(16_384, com.marrow.hostcore.ClientVfxCodec.BLOCKS_HIDDEN_MAX_PER_CALL, "BLOCKS_HIDDEN_MAX_PER_CALL");
+            checkEq(262_144, com.marrow.hostcore.ClientVfxCodec.BLOCKS_HIDDEN_MAX_GLOBAL, "BLOCKS_HIDDEN_MAX_GLOBAL");
+            Mc264HiddenBlocks.onWorldSwap();
+            try {
+                byte[] out4 = new byte[4];
+                it.unimi.dsi.fastutil.longs.LongOpenHashSet dirty = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+                byte[] req1 = new byte[28];
+                PlayerOpsCodec.putLe32(req1, 0, 2);
+                PlayerOpsCodec.putLe32(req1, 4, 0);
+                PlayerOpsCodec.putLe32(req1, 8, 1);
+                req1[12] = 1;
+                PlayerOpsCodec.putLe32(req1, 16, 0);
+                PlayerOpsCodec.putLe32(req1, 20, 64);
+                PlayerOpsCodec.putLe32(req1, 24, 15);
+
+                checkEq(-1, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, null, 28, out4, 4, dirty), "bh null in");
+                checkEq(-1, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 15, out4, 4, dirty), "bh short hdr");
+                checkEq(-1, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 27, out4, 4, dirty), "bh bad len");
+                checkEq(-1, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 3, dirty), "bh short out");
+                req1[12] = 2;
+                checkEq(-1, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 4, dirty), "bh bad hidden byte");
+                req1[12] = 1;
+                req1[13] = 1;
+                checkEq(-1, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 4, dirty), "bh nonzero pad");
+                req1[13] = 0;
+                check(!Mc264HiddenBlocks.hasAnyHidden(), "bh still empty after rejects");
+
+                checkEq(4, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 4, dirty), "bh hide rc");
+                checkEq(0, PlayerOpsCodec.le32(out4, 0), "bh hide initially unready");
+                check(Mc264HiddenBlocks.hasAnyHidden(), "bh hasAnyHidden");
+                check(Mc264HiddenBlocks.hasAnyPending(), "bh hasAnyPending");
+                check(Mc264HiddenBlocks.isHidden(0, 0, 64, 15), "bh isHidden");
+                check(Mc264HiddenBlocks.isHiddenBySlot(2, 0, 0, 64, 15), "bh isHiddenBySlot 2");
+                check(!Mc264HiddenBlocks.isHiddenBySlot(3, 0, 0, 64, 15), "bh !isHiddenBySlot 3");
+                long sec0 = Mc264HiddenBlocks.packSection(0, 4, 0);
+                checkEq(4, dirty.size(), "bh 4 dirty sections (self + 3 faces)");
+                check(dirty.contains(sec0), "bh dirty self");
+                check(dirty.contains(Mc264HiddenBlocks.packSection(-1, 4, 0)), "bh dirty -X");
+                check(dirty.contains(Mc264HiddenBlocks.packSection(0, 3, 0)), "bh dirty -Y");
+                check(dirty.contains(Mc264HiddenBlocks.packSection(0, 4, 1)), "bh dirty +Z");
+
+                long g1 = Mc264HiddenBlocks.hiddenGen(0, sec0);
+                Mc264HiddenBlocks.markPublished(0, sec0, g1);
+                check(!Mc264HiddenBlocks.hasAnyPending(), "bh pending cleared after publish");
+                dirty.clear();
+                checkEq(4, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 4, dirty), "bh poll rc");
+                checkEq(1, PlayerOpsCodec.le32(out4, 0), "bh poll ready=1");
+                checkEq(0, dirty.size(), "bh poll does not re-dirty");
+
+                PlayerOpsCodec.putLe32(req1, 0, 3);
+                checkEq(4, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 4, dirty), "bh slot3 hide");
+                checkEq(1, PlayerOpsCodec.le32(out4, 0), "bh slot3 already hidden ready=1");
+                checkEq(1, Mc264HiddenBlocks.totalHiddenCount(), "bh distinct count stays 1");
+                PlayerOpsCodec.putLe32(req1, 0, 2);
+                req1[12] = 0;
+                checkEq(4, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 4, dirty), "bh slot2 unhide");
+                checkEq(0, PlayerOpsCodec.le32(out4, 0), "bh still hidden by slot3 -> unready");
+                check(Mc264HiddenBlocks.isHidden(0, 0, 64, 15), "bh stays hidden");
+                check(!Mc264HiddenBlocks.isHiddenBySlot(2, 0, 0, 64, 15), "bh slot2 removed");
+
+                PlayerOpsCodec.putLe32(req1, 0, 3);
+                dirty.clear();
+                checkEq(4, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 4, dirty), "bh slot3 unhide");
+                checkEq(0, PlayerOpsCodec.le32(out4, 0), "bh unhide waits for publish");
+                check(!Mc264HiddenBlocks.hasAnyHidden(), "bh no longer hidden");
+                check(Mc264HiddenBlocks.hasAnyPending(), "bh unhide still pending");
+                checkEq(4, dirty.size(), "bh unhide dirties self + 3 neighbors");
+                long g2 = Mc264HiddenBlocks.hiddenGen(0, sec0);
+                check(g2 > g1, "bh gen monotonic");
+                Mc264HiddenBlocks.markPublished(0, sec0, g2);
+                check(!Mc264HiddenBlocks.hasAnyPending(), "bh unhide pending cleared");
+                checkEq(0L, Mc264HiddenBlocks.hiddenGen(0, sec0), "bh empty published section pruned");
+                checkEq(4, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 4, dirty), "bh unhide poll");
+                checkEq(1, PlayerOpsCodec.le32(out4, 0), "bh unhide ready=1");
+
+                req1[12] = 1;
+                PlayerOpsCodec.putLe32(req1, 4, 0);
+                Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 4, null);
+                PlayerOpsCodec.putLe32(req1, 4, -1);
+                Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, req1, 28, out4, 4, null);
+                byte[] clr = new byte[16];
+                PlayerOpsCodec.putLe32(clr, 0, 3);
+                PlayerOpsCodec.putLe32(clr, 4, 0);
+                PlayerOpsCodec.putLe32(clr, 8, 0);
+                clr[12] = 1;
+                checkEq(4, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, clr, 16, out4, 4, null), "bh empty+true");
+                check(Mc264HiddenBlocks.isHidden(0, 0, 64, 15), "bh empty+true is noop");
+                clr[12] = 0;
+                dirty.clear();
+                checkEq(4, Mc264HiddenBlocks.syncSetBlocksHiddenUnchecked(null, clr, 16, out4, 4, dirty), "bh empty+false");
+                check(!Mc264HiddenBlocks.isHidden(0, 0, 64, 15), "bh dim 0 cleared");
+                check(Mc264HiddenBlocks.isHidden(-1, 0, 64, 15), "bh dim -1 preserved");
+                checkEq(4, dirty.size(), "bh clearSlotDim dirties boundary");
+                Mc264HiddenBlocks.clearSlot(3);
+                check(!Mc264HiddenBlocks.hasAnyHidden(), "bh clearSlot clears all dims");
+            } finally {
+                Mc264HiddenBlocks.onWorldSwap();
+            }
+        }
 
         // #1154: SYNC_OP_VILLAGER_INFO (37, common) and SYNC_OP_VILLAGER_RESTOCK (38, server-only).
         checkEq(37, PlayerOpsCodec.SYNC_OP_VILLAGER_INFO, "SYNC_OP_VILLAGER_INFO");

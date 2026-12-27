@@ -500,6 +500,20 @@ public final class Mc264DoubleHighItemTest {
             @Override public RemoteSlot createSlot() { return RemoteSlot.PLACEHOLDER; }
         }
 
+        private static final class StubDedicatedServer extends DedicatedServer {
+            StubDedicatedServer() {
+                super(null, null, null, null, java.util.Optional.empty(), null, null, null, null, null);
+            }
+
+            @Override
+            public net.minecraft.server.permissions.LevelBasedPermissionSet getProfilePermissions(
+                net.minecraft.server.players.NameAndId nameAndId
+            ) {
+                return net.minecraft.server.permissions.LevelBasedPermissionSet.forLevel(
+                    net.minecraft.server.permissions.PermissionLevel.ALL);
+            }
+        }
+
         private static <T> T allocUnsafe(Object unsafe, Class<T> type) throws Exception {
             return type.cast(Class.forName("sun.misc.Unsafe").getMethod("allocateInstance", Class.class).invoke(unsafe, type));
         }
@@ -508,6 +522,38 @@ public final class Mc264DoubleHighItemTest {
             Field f = owner.getDeclaredField(name);
             f.setAccessible(true);
             f.set(target, value);
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <T> void defineEntityAccessor(
+            net.minecraft.network.syncher.SynchedEntityData.Builder sb,
+            Class<?> owner,
+            String fieldName,
+            T initial
+        ) throws Exception {
+            Field f = owner.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            sb.define((net.minecraft.network.syncher.EntityDataAccessor<T>) f.get(null), initial);
+        }
+
+        private static net.minecraft.network.syncher.SynchedEntityData buildPlayerSynchedData(
+            ServerPlayer sp
+        ) throws Exception {
+            net.minecraft.network.syncher.SynchedEntityData.Builder sb =
+                new net.minecraft.network.syncher.SynchedEntityData.Builder(sp);
+            defineEntityAccessor(sb, Entity.class, "DATA_SHARED_FLAGS_ID", (byte) 0);
+            defineEntityAccessor(sb, Entity.class, "DATA_AIR_SUPPLY_ID", 300);
+            defineEntityAccessor(sb, Entity.class, "DATA_CUSTOM_NAME", java.util.Optional.empty());
+            defineEntityAccessor(sb, Entity.class, "DATA_CUSTOM_NAME_VISIBLE", false);
+            defineEntityAccessor(sb, Entity.class, "DATA_SILENT", false);
+            defineEntityAccessor(sb, Entity.class, "DATA_NO_GRAVITY", false);
+            defineEntityAccessor(sb, Entity.class, "DATA_POSE", net.minecraft.world.entity.Pose.STANDING);
+            defineEntityAccessor(sb, Entity.class, "DATA_TICKS_FROZEN", 0);
+            java.lang.reflect.Method def = Player.class.getDeclaredMethod(
+                "defineSynchedData", net.minecraft.network.syncher.SynchedEntityData.Builder.class);
+            def.setAccessible(true);
+            def.invoke(sp, sb);
+            return sb.build();
         }
 
         private static BlockPlaceContext makeCtx(Level lvl, Player player, BlockPos pos, Direction face, ItemStack stack) {
@@ -604,7 +650,7 @@ public final class Mc264DoubleHighItemTest {
                 };
                 resetLoadedCol.run();
 
-                DedicatedServer srv = allocUnsafe(unsafe, DedicatedServer.class);
+                DedicatedServer srv = allocUnsafe(unsafe, StubDedicatedServer.class);
                 setField(srv, MinecraftServer.class, "serverThread", Thread.currentThread());
 
                 MapServerLevel sl = allocUnsafe(unsafe, MapServerLevel.class);
@@ -621,12 +667,6 @@ public final class Mc264DoubleHighItemTest {
                 sl.chunk = chunk;
                 sl.fireChunkHooks = true;
 
-                ClientLevel dummyClient = allocUnsafe(unsafe, RecordingLevel.class);
-                setField(dummyClient, Level.class, "isClientSide", true);
-                setField(dummyClient, Level.class, "random", RandomSource.create(1L));
-                setField(dummyClient, Level.class, "dimension", Level.OVERWORLD);
-                MarrowEntity dataSrc = new MarrowEntity(EntityTypes.PIG, dummyClient, 954, 0L, List.of(), false);
-
                 ServerPlayer sp = allocUnsafe(unsafe, ServerPlayer.class);
                 EntityEquipment eq = new PlayerEquipment(sp);
                 Inventory inv = new Inventory(sp, eq);
@@ -636,11 +676,28 @@ public final class Mc264DoubleHighItemTest {
                 setField(sp, Entity.class, "uuid", new UUID(0L, 42L));
                 setField(sp, Entity.class, "type", EntityTypes.PLAYER);
                 setField(sp, Entity.class, "level", sl);
+                setField(sp, Entity.class, "position", new Vec3(0.5, 64.0, 0.5));
                 setField(sp, Entity.class, "blockPosition", new BlockPos(0, 64, 0));
-                setField(sp, Entity.class, "entityData", dataSrc.getEntityData());
+                setField(sp, Entity.class, "deltaMovement", Vec3.ZERO);
+                setField(sp, Entity.class, "dimensions", net.minecraft.world.entity.EntityDimensions.fixed(0.6f, 1.8f));
+                setField(sp, Entity.class, "eyeHeight", 1.62f);
+                setField(sp, Entity.class, "random", RandomSource.create(954L));
+                setField(sp, Entity.class, "fluidInteraction", new net.minecraft.world.entity.EntityFluidInteraction());
+                setField(sp, Entity.class, "entityData", buildPlayerSynchedData(sp));
                 setField(sp, Entity.class, "firstTick", true);
+                setField(sp, LivingEntity.class, "swingState",
+                    allocUnsafe(unsafe, Class.forName("net.minecraft.world.entity.LivingEntity$SwingState")));
                 setField(sp, LivingEntity.class, "equipment", eq);
                 setField(sp, LivingEntity.class, "useItem", ItemStack.EMPTY);
+                setField(sp, LivingEntity.class, "activeEffects", new java.util.HashMap<>());
+                setField(sp, LivingEntity.class, "attributes",
+                    new net.minecraft.world.entity.ai.attributes.AttributeMap(Player.createAttributes().build()));
+                // Construct GameProfile reflectively so mc264-test stays on the 18-JAR compile-only CP (no authlib).
+                Object profile = Class.forName("com.mojang.authlib.GameProfile")
+                    .getConstructor(UUID.class, String.class)
+                    .newInstance(new UUID(0L, 42L), "i954");
+                setField(sp, Player.class, "gameProfile", profile);
+                setField(sp, Player.class, "foodData", new net.minecraft.world.food.FoodData());
                 setField(sp, Player.class, "inventory", inv);
                 setField(sp, Player.class, "cooldowns", new ItemCooldowns());
                 Abilities abilities = new Abilities();
@@ -650,6 +707,8 @@ public final class Mc264DoubleHighItemTest {
                 ServerPlayerGameMode gm = new ServerPlayerGameMode(sp);
                 setField(gm, ServerPlayerGameMode.class, "gameModeForPlayer", GameType.SURVIVAL);
                 setField(sp, ServerPlayer.class, "gameMode", gm);
+                setField(sp, ServerPlayer.class, "server", srv);
+                setField(sp, ServerPlayer.class, "lastClientInput", net.minecraft.world.entity.player.Input.EMPTY);
                 RecordingConnection conn = allocUnsafe(unsafe, RecordingConnection.class);
                 conn.sent = new ArrayList<>();
                 sp.connection = conn;
