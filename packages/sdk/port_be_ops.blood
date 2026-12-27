@@ -2506,7 +2506,7 @@ priv fn spbe_push_unique_be_pos(
 
 /// Locked `SimHost` implementation of `WorldRead.block_entities`.
 ///
-/// Returns `0` unless `(cx, cz)` is in `loaded_chunks` or `forced_chunks` for `dim`.
+/// Returns `0` unless `(cx, cz)` is loaded in `dim` per `sim_is_chunk_loaded_locked`.
 /// Collects and deduplicates simulated block entities (from `sim_set_block_entity_info`,
 /// `sim_set_container`, active `sim_set_beacon_level`, `sim_set_block_entity_nbt`,
 /// `sim_set_sign_text`, `sim_set_beehive_info`, `sim_set_lectern_book`, and placed blocks
@@ -2522,11 +2522,7 @@ pub fn sim_block_entities_locked(
     if out.len() == 0u64 {
         return 0u32
     }
-    let .Some(idx) = find_dim_idx(st, dim) else {
-        return 0u32
-    }
-    let ck: u64 = pack_chunk_pos(cx, cz)
-    if !st.dims[idx].loaded_chunks.contains(ck) && !st.dims[idx].forced_chunks.contains(ck) {
+    if !sim_is_chunk_loaded_locked(st, dim, cx, cz) {
         return 0u32
     }
     let list: Vec<BlockEntityPos> = Vec.new<BlockEntityPos>()
@@ -2604,7 +2600,7 @@ pub fn sim_block_entities_locked(
         }
         i += 1u64
     }
-    if st.block_facts.len() > 0u64 {
+    if st.block_facts.len() > 0u64 && find_dim_idx(st, dim) is .Some(idx) {
         let keys = st.dims[idx].blocks.keys_view()
         let ki: u64 = 0u64
         while ki < keys.len() {

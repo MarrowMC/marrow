@@ -1061,7 +1061,7 @@ pub fn decode_explode_req(src: [u8]) -> Option<SimExplosion> {
 }
 
 /// Locked `SimHost` handler for `WorldWrite.explode`. Validates arguments and requires the center
-/// chunk `(floor(x) >> 4, floor(z) >> 4)` to be loaded or force-loaded in `dim`.
+/// chunk `(floor(x) >> 4, floor(z) >> 4)` to be loaded in `dim` per `sim_is_chunk_loaded_locked`.
 pub fn sim_explode_locked(
     mut st: SimState,
     dim: i32,
@@ -1075,13 +1075,9 @@ pub fn sim_explode_locked(
     if !explode_args_ok(x, y, z, power, flags) {
         return false
     }
-    let .Some(idx) = find_dim_idx(st, dim) else {
-        return false
-    }
     let cx: i32 = std.f64.floor(x).to_i32() >> 4i32
     let cz: i32 = std.f64.floor(z).to_i32() >> 4i32
-    let ck: u64 = pack_chunk_pos(cx, cz)
-    if !st.dims[idx].loaded_chunks.contains(ck) && !st.dims[idx].forced_chunks.contains(ck) {
+    if !sim_is_chunk_loaded_locked(st, dim, cx, cz) {
         return false
     }
     st.entity_combat.explosions.push(SimExplosion { dim, x, y, z, power, flags, by })

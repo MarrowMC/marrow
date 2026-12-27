@@ -183,11 +183,7 @@ priv fn bep_chunk_loaded(b: HostBridge, dim: i32, x: i32, y: i32, z: i32) -> boo
         world_mirror.is_section_loaded(b.world_mirror.chunks, dim, cx, sy, cz)
             || rt_mirror_is_chunk_loaded(b.world_mirror, b.mc_version, dim, cx, cz)
     } else {
-        let .Some(idx) = rt_find_dim_idx(b.sim, dim) else {
-            return false
-        }
-        let ck: u64 = marrow.pack_chunk_pos(cx, cz)
-        b.sim.dims[idx].loaded_chunks.contains(ck) || b.sim.dims[idx].forced_chunks.contains(ck)
+        marrow.sim_is_chunk_loaded_locked(b.sim, dim, cx, cz)
     }
 }
 

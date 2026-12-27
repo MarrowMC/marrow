@@ -1240,14 +1240,14 @@ pub fn sim_set_biome_locked(
     let min_y: i32 = min_sy * 16i32
     let max_y: i32 = max_sy * 16i32 + 15i32
     if y < min_y || y > max_y { return false }
-    let .Some(idx) = find_dim_idx(st, dim) else { return false }
     let cx: i32 = x >> 4i32
     let cz: i32 = z >> 4i32
-    let ck: u64 = pack_chunk_pos(cx, cz)
-    if !st.dims[idx].loaded_chunks.contains(ck) && !st.dims[idx].forced_chunks.contains(ck) {
+    if !sim_is_chunk_loaded_locked(st, dim, cx, cz) {
         return false
     }
     let .Some(raw_id) = sim_lookup_biome_id_locked(st, biome_hash) else { return false }
+    let idx: u64 = ensure_dim_idx(mut st, dim)
+    let ck: u64 = pack_chunk_pos(cx, cz)
     let pk: u64 = pack_block_pos(x, y, z)
     let prev: u32 = st.dims[idx].biomes.lookup(pk) ?? 0u32
     st.dims[idx].biomes.insert(pk, raw_id)
@@ -1303,14 +1303,16 @@ pub fn sim_set_sign_text_locked(
     let min_y: i32 = min_sy * 16i32
     let max_y: i32 = max_sy * 16i32 + 15i32
     if y < min_y || y > max_y { return false }
-    let .Some(idx) = find_dim_idx(st, dim) else { return false }
     let cx: i32 = x >> 4i32
     let cz: i32 = z >> 4i32
-    let ck: u64 = pack_chunk_pos(cx, cz)
-    if !st.dims[idx].loaded_chunks.contains(ck) && !st.dims[idx].forced_chunks.contains(ck) {
+    if !sim_is_chunk_loaded_locked(st, dim, cx, cz) {
         return false
     }
-    let sid: u32 = st.dims[idx].blocks.lookup(pack_block_pos(x, y, z)) ?? 0u32
+    let sid: u32 = if find_dim_idx(st, dim) is .Some(idx) {
+        st.dims[idx].blocks.lookup(pack_block_pos(x, y, z)) ?? 0u32
+    } else {
+        0u32
+    }
     let has_sign_block: bool = false
     if sid != 0u32 {
         if st.block_state_names.get_view(sid) is .Some(name) {

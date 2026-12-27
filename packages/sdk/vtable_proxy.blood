@@ -5438,11 +5438,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 {
                 return false
             }
-            let .Some(idx) = find_dim_idx(st, dim) else {
-                return false
-            }
-            let ck: u64 = pack_chunk_pos(x >> 4i32, z >> 4i32)
-            if !st.dims[idx].loaded_chunks.contains(ck) && !st.dims[idx].forced_chunks.contains(ck) {
+            if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) {
                 return false
             }
             let req: BlockEntityPoseReq = BlockEntityPoseReq {
@@ -5785,16 +5781,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn is_loaded(dim: i32, cx: i32, cz: i32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if sim_is_chunk_ticketed_locked(st.block_policy, st.frame, dim, cx, cz)
-                || sim_is_chunk_ticketed_ticking_locked(st.block_policy, st.frame, dim, cx, cz)
-            {
-                return true
-            }
-            let .Some(idx) = find_dim_idx(st, dim) else {
-                return false
-            }
-            let key: u64 = pack_chunk_pos(cx, cz)
-            st.dims[idx].loaded_chunks.contains(key) || st.dims[idx].forced_chunks.contains(key)
+            sim_is_chunk_loaded_locked(st, dim, cx, cz)
         })
     }
     fn raycast(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f32) -> Option<BlockHit> {

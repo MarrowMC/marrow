@@ -887,3 +887,127 @@ test "issue_1615_simhost_is_loaded_ticking_ticket" {
         assert !WorldRead.is_loaded(0i32, 52i32, 52i32)
     }
 }
+
+priv fn i1623_assert_all_ops(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    biome_h: u64,
+    expect_loaded: bool,
+) {
+    let bx: i32 = cx * 16i32 + 2i32
+    let bz: i32 = cz * 16i32 + 3i32
+    let piv: [f32; 3] = [0.5f32, 0.5f32, 0.5f32]
+    let id_q: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let zero3: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    provide { SimHost(s) } {
+        assert WorldRead.is_loaded(dim, cx, cz) == expect_loaded
+
+        let blk: [u32; 1] = [BLOCK_UNLOADED; 1]
+        assert WorldRead.get_blocks(dim, bx, 64i32, bz, 1u32, 1u32, 1u32, mut blk) == 1u32
+        if expect_loaded {
+            assert blk[0u64] != BLOCK_UNLOADED
+        } else {
+            assert blk[0u64] == BLOCK_UNLOADED
+        }
+
+        let bes: [BlockEntityPos; 4] = [block_entity_pos_empty(); 4]
+        let be_n: u32 = WorldRead.block_entities(dim, cx, cz, 0u32, mut bes)
+        assert be_n == (if expect_loaded { 1u32 } else { 0u32 })
+
+        let snap: [u8; 0] = []
+        let snap_len: i64 = WorldRead.chunk_snapshot(dim, cx, cz, 0u32, mut snap)
+        if expect_loaded {
+            assert snap_len > 0i64
+        } else {
+            assert snap_len == -1i64
+        }
+
+        assert WorldWrite.set_biome(dim, bx, 64i32, bz, biome_h) == expect_loaded
+        assert WorldWrite.set_sign_text(dim, bx, 64i32, bz, true, 0u32, "Hi") == expect_loaded
+        assert WorldWrite.explode(dim, bx.to_f64() + 0.5f64, 64.0f64, bz.to_f64() + 0.5f64, 2.0f32, 0u32, ai.ENTITY_NULL) == expect_loaded
+        assert Gpu.block_entity_pose_offset(dim, bx, 64i32, bz, piv, id_q, zero3) == expect_loaded
+    }
+}
+
+test "issue_1623_simhost_ticketed_chunk_reads_and_writes" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+
+    // Exact #1623 repro: ticking ticket makes get_blocks return air (0), not BLOCK_UNLOADED.
+    provide { SimHost(s) } {
+        let out: [u32; 1] = [0u32; 1]
+        assert WorldRead.get_blocks(0i32, 640i32, 64i32, 640i32, 1u32, 1u32, 1u32, mut out) == 1u32
+        assert out[0u64] == BLOCK_UNLOADED
+
+        assert WorldWrite.chunk_ticket_ticking(0i32, 40i32, 40i32, 0u8, 200u32)
+        assert WorldRead.is_loaded(0i32, 40i32, 40i32)
+        assert WorldRead.get_blocks(0i32, 640i32, 64i32, 640i32, 1u32, 1u32, 1u32, mut out) == 1u32
+        assert out[0u64] == 0u32
+
+        // Multi-chunk span across (40,40) loaded -> (41,40) unloaded -> (42,40) plain-ticketed
+        // verifies the per-(cx, cz) cache in sim_get_blocks_locked.
+        assert WorldWrite.chunk_ticket(0i32, 42i32, 40i32, 0u8, 200u32)
+        WorldWrite.set_block(0i32, 655i32, 64i32, 640i32, 17u32)
+        WorldWrite.set_block(0i32, 656i32, 64i32, 640i32, 18u32)
+        WorldWrite.set_block(0i32, 672i32, 64i32, 640i32, 19u32)
+        let span: [u32; 18] = [0u32; 18]
+        assert WorldRead.get_blocks(0i32, 655i32, 64i32, 640i32, 18u32, 1u32, 1u32, mut span) == 18u32
+        assert span[0u64] == 17u32
+        assert span[1u64] == BLOCK_UNLOADED
+        assert span[16u64] == BLOCK_UNLOADED
+        assert span[17u64] == 19u32
+
+        // Release both.
+        assert WorldWrite.chunk_ticket_ticking(0i32, 40i32, 40i32, 0u8, 0u32)
+        assert WorldWrite.chunk_ticket(0i32, 42i32, 40i32, 0u8, 0u32)
+        assert WorldRead.get_blocks(0i32, 655i32, 64i32, 640i32, 18u32, 1u32, 1u32, mut span) == 18u32
+        assert span[0u64] == BLOCK_UNLOADED
+        assert span[17u64] == BLOCK_UNLOADED
+    }
+
+    // Seed biome registry and signs for all-ops checks (including unmaterialized dim -1).
+    let reg_h: u64 = std.hash.xxh64("minecraft:worldgen/biome", 0u64)
+    let desert_h: u64 = std.hash.xxh64("minecraft:desert", 0u64)
+    sim_set_registry_ids(s, reg_h, ["minecraft:plains", "minecraft:desert"])
+    sim_set_sign_text(s, 0i32, 10i32 * 16i32 + 2i32, 64i32, 10i32 * 16i32 + 3i32, true, 0u32, "Seed0")
+    sim_set_sign_text(s, -1i32, 12i32 * 16i32 + 2i32, 64i32, -5i32 * 16i32 + 3i32, true, 0u32, "Seed1")
+
+    // Case 0: plain chunk_ticket on dim 0 (expiry + release).
+    i1623_assert_all_ops(s, 0i32, 10i32, 10i32, desert_h, false)
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket(0i32, 10i32, 10i32, 0u8, 2u32)
+    }
+    i1623_assert_all_ops(s, 0i32, 10i32, 10i32, desert_h, true)
+    sim_advance_frame(s)
+    i1623_assert_all_ops(s, 0i32, 10i32, 10i32, desert_h, true)
+    sim_advance_frame(s)
+    i1623_assert_all_ops(s, 0i32, 10i32, 10i32, desert_h, false)
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket(0i32, 10i32, 10i32, 0u8, 10u32)
+    }
+    i1623_assert_all_ops(s, 0i32, 10i32, 10i32, desert_h, true)
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket(0i32, 10i32, 10i32, 0u8, 0u32)
+    }
+    i1623_assert_all_ops(s, 0i32, 10i32, 10i32, desert_h, false)
+
+    // Case 1: chunk_ticket_ticking on unmaterialized dim -1 (expiry + release).
+    i1623_assert_all_ops(s, -1i32, 12i32, -5i32, desert_h, false)
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket_ticking(-1i32, 12i32, -5i32, 0u8, 2u32)
+    }
+    i1623_assert_all_ops(s, -1i32, 12i32, -5i32, desert_h, true)
+    sim_advance_frame(s)
+    sim_advance_frame(s)
+    i1623_assert_all_ops(s, -1i32, 12i32, -5i32, desert_h, false)
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket_ticking(-1i32, 12i32, -5i32, 0u8, 10u32)
+    }
+    i1623_assert_all_ops(s, -1i32, 12i32, -5i32, desert_h, true)
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket_ticking(-1i32, 12i32, -5i32, 0u8, 0u32)
+    }
+    i1623_assert_all_ops(s, -1i32, 12i32, -5i32, desert_h, false)
+}

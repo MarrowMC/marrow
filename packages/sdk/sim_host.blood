@@ -3147,6 +3147,20 @@ priv fn find_dim_idx(st: SimState, dim: i32) -> Option<u64> {
     .None
 }
 
+/// Returns `true` when chunk `(cx, cz)` in dimension `dim` is loaded in `st` via
+/// `loaded_chunks`, `forced_chunks`, an active `WorldWrite.chunk_ticket`, or an active
+/// `WorldWrite.chunk_ticket_ticking`.
+pub fn sim_is_chunk_loaded_locked(st: SimState, dim: i32, cx: i32, cz: i32) -> bool {
+    if find_dim_idx(st, dim) is .Some(idx) {
+        let key: u64 = pack_chunk_pos(cx, cz)
+        if st.dims[idx].loaded_chunks.contains(key) || st.dims[idx].forced_chunks.contains(key) {
+            return true
+        }
+    }
+    sim_is_chunk_ticketed_locked(st.block_policy, st.frame, dim, cx, cz)
+        || sim_is_chunk_ticketed_ticking_locked(st.block_policy, st.frame, dim, cx, cz)
+}
+
 priv fn ensure_dim_idx(mut st: SimState, dim: i32) -> u64 {
     if find_dim_idx(st, dim) is .Some(idx) {
         return idx
@@ -3963,7 +3977,7 @@ priv fn set_block_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i32, sta
         let cx: i32 = x >> 4i32
         let cz: i32 = z >> 4i32
         let ck: u64 = pack_chunk_pos(cx, cz)
-        if st.dims[idx].loaded_chunks.contains(ck) || st.dims[idx].forced_chunks.contains(ck) {
+        if sim_is_chunk_loaded_locked(st, dim, cx, cz) {
             let g: u32 = sim_chunk_gen_bump(mut st, dim, ck)
             let sy_i32: i32 = y >> 4i32
             let sy: i16 = if sy_i32 < -32768i32 { -32768i16 } else if sy_i32 > 32767i32 { 32767i16 } else { sy_i32.to_i16() }
@@ -5689,8 +5703,9 @@ pub fn sim_block_break_ticks_locked(
 
 /// Reads a box of simulated block states (`x` fastest, then `z`, then `y`) directly from a locked `SimState`.
 ///
-/// Unloaded chunks (neither in `loaded_chunks` nor `forced_chunks`) and Y coordinates outside
-/// `-64..=319` (or coordinates overflowing `i32`) yield `BLOCK_UNLOADED`.
+/// Unloaded chunks (per `sim_is_chunk_loaded_locked`: not in `loaded_chunks`, `forced_chunks`,
+/// or an active plain/ticking chunk ticket) and Y coordinates outside `-64..=319` (or coordinates
+/// overflowing `i32`) yield `BLOCK_UNLOADED`.
 pub fn sim_get_blocks_locked(
     st: SimState,
     dim: i32,
@@ -5716,7 +5731,10 @@ pub fn sim_get_blocks_locked(
     if vol > out.len() {
         return 0u32
     }
-    let .Some(didx) = find_dim_idx(st, dim) else {
+    let dim_idx: Option<u64> = find_dim_idx(st, dim)
+    let has_any_ticket: bool = !st.block_policy.chunk_tickets.is_empty()
+        || !st.block_policy.ticking_chunk_tickets.is_empty()
+    if dim_idx.is_none() && !has_any_ticket {
         let i: u64 = 0u64
         while i < vol {
             out[i] = BLOCK_UNLOADED
@@ -5728,6 +5746,10 @@ pub fn sim_get_blocks_locked(
     let x0: i64 = x.to_i64()
     let y0: i64 = y.to_i64()
     let z0: i64 = z.to_i64()
+    let has_cached: bool = false
+    let cached_cx: i32 = 0i32
+    let cached_cz: i32 = 0i32
+    let cached_loaded: bool = false
     let pos: u64 = 0u64
     let dy: u64 = 0u64
     while dy < sy_u {
@@ -5745,9 +5767,20 @@ pub fn sim_get_blocks_locked(
                 } else {
                     let wx32: i32 = wx.to_i32()
                     let wz32: i32 = wz.to_i32()
-                    let ck: u64 = pack_chunk_pos(sim_floor_div16(wx32), sim_floor_div16(wz32))
-                    if st.dims[didx].loaded_chunks.contains(ck) || st.dims[didx].forced_chunks.contains(ck) {
-                        out[pos] = st.dims[didx].blocks.lookup(pack_block_pos(wx32, wy.to_i32(), wz32)) ?? 0u32
+                    let cx: i32 = sim_floor_div16(wx32)
+                    let cz: i32 = sim_floor_div16(wz32)
+                    if !has_cached || cx != cached_cx || cz != cached_cz {
+                        cached_cx = cx
+                        cached_cz = cz
+                        cached_loaded = sim_is_chunk_loaded_locked(st, dim, cx, cz)
+                        has_cached = true
+                    }
+                    if cached_loaded {
+                        out[pos] = if dim_idx is .Some(didx) {
+                            st.dims[didx].blocks.lookup(pack_block_pos(wx32, wy.to_i32(), wz32)) ?? 0u32
+                        } else {
+                            0u32
+                        }
                     } else {
                         out[pos] = BLOCK_UNLOADED
                     }

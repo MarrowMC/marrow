@@ -2720,3 +2720,39 @@ test "issue_1615_rtw_is_loaded_ticking_ticket_offline" {
         }
     }
 }
+
+test "issue_1623_runtime_offline_sim_is_chunk_loaded" {
+    provide { sys.SysC, RtC } {
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+
+        // Plain ticket and ticking ticket both count as loaded in bep_chunk_loaded and rtw_is_loaded,
+        // including in an unmaterialized dimension (-1).
+        assert !bep_chunk_loaded(b_sl[0u64], -1i32, 640i32, 64i32, 640i32)
+        assert !rtw_is_loaded(b_sl[0u64], -1i32, 40i32, 40i32)
+
+        assert marrow.sim_chunk_ticket_locked(mut b_sl[0u64].sim.block_policy, 0u64, 1u32, -1i32, 40i32, 40i32, 0u8, 3u32)
+        assert bep_chunk_loaded(b_sl[0u64], -1i32, 640i32, 64i32, 640i32)
+        assert rtw_is_loaded(b_sl[0u64], -1i32, 40i32, 40i32)
+        b_sl[0u64].sim.frame = 3u64
+        assert !bep_chunk_loaded(b_sl[0u64], -1i32, 640i32, 64i32, 640i32)
+        assert !rtw_is_loaded(b_sl[0u64], -1i32, 40i32, 40i32)
+
+        assert rtw_chunk_ticket_ticking(mut b_sl[0u64], 1u32, -1i32, 40i32, 40i32, 0u8, 10u32)
+        assert bep_chunk_loaded(b_sl[0u64], -1i32, 640i32, 64i32, 640i32)
+        assert rtw_is_loaded(b_sl[0u64], -1i32, 40i32, 40i32)
+        assert rtw_chunk_ticket_ticking(mut b_sl[0u64], 1u32, -1i32, 40i32, 40i32, 0u8, 0u32)
+        assert !bep_chunk_loaded(b_sl[0u64], -1i32, 640i32, 64i32, 640i32)
+        assert !rtw_is_loaded(b_sl[0u64], -1i32, 40i32, 40i32)
+
+        // rtw_is_loaded also honors b.sim.dims[idx].loaded_chunks offline.
+        let _ins: bool = b_sl[0u64].sim.dims[0u64].loaded_chunks.insert(marrow.pack_chunk_pos(7i32, -8i32))
+        assert rtw_is_loaded(b_sl[0u64], 0i32, 7i32, -8i32)
+        assert bep_chunk_loaded(b_sl[0u64], 0i32, 7i32 * 16i32, 64i32, -8i32 * 16i32)
+
+        rt_box_put<HostBridge>(bh, move b_bx)
+    }
+}

@@ -7577,24 +7577,7 @@ priv fn svc_dispatch_world_read(
         let loaded: bool = provide { RuntimeWorldRead(bh) } {
             marrow.WorldRead.is_loaded(dim, cx, cz)
         }
-        let resolved: bool = if loaded {
-            true
-        } else {
-            let b_bx65: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
-            let b_sl65: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx65)
-            let offline_loaded: bool = if !rt_bridge_uses_live_world(b_sl65[0u64]) {
-                if svc_find_dim_idx(b_sl65[0u64].sim, dim) is .Some(idx) {
-                    b_sl65[0u64].sim.dims[idx].loaded_chunks.contains(marrow.pack_chunk_pos(cx, cz))
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-            rt_box_put<HostBridge>(bh, move b_bx65)
-            offline_loaded
-        }
-        svc_reply_bool(out_ptr, out_cap, resolved)
+        svc_reply_bool(out_ptr, out_cap, loaded)
     } else if op == marrow.OP_WR_RAYCAST {
         if in_bytes.len() != marrow.RAYCAST_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
         let .Some((dim, origin, dir, max_dist)) = marrow.decode_raycast_req(in_bytes) else {
