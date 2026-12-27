@@ -8577,7 +8577,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn spawn_entity(def_id: u32, dim: i32, pos: Vec3d, half_w: f32, height: f32, max_hp: f32) -> ai.EntityId {
         std.sync.Shared.with_mutex<SimState, ai.EntityId>(s, |mut st: SimState| -> ai.EntityId {
-            sim_spawn_entity_locked(mut st, def_id, dim, pos.x, pos.y, pos.z, half_w, height, max_hp)
+            sim_world_write_spawn_entity_locked(mut st, def_id, dim, pos.x, pos.y, pos.z, half_w, height, max_hp)
         })
     }
     fn apply_damage(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId) -> DamageEvent {
@@ -11333,7 +11333,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             let resolved: ai.EntityId = sim_resolve_entity_locked(st, id)
             let ok: bool = ai.EntityWorld.despawn(mut st.entities, resolved)
+                || sim_cancel_pending_spawn_locked(mut st, resolved)
             if ok {
+                sim_remove_pending_heals_locked(mut st, resolved.bits)
+                sim_remove_entity_attr_mods_locked(mut st.wearables, resolved.bits)
                 sim_remove_ride_links_for_locked(mut st, resolved)
                 sim_remove_entity_extras_locked(mut st, resolved)
                 let _ = st.ei.eye_heights.remove(resolved.bits)
@@ -11778,18 +11781,21 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
-            if ai.EntityId.is_null(resolved) { return false }
+            if !sim_entity_exists_for_attr_locked(st, resolved) { return false }
+            let is_max_hp: bool = attr_hash == sim_max_health_attr_hash()
             let i: u64 = 0u64
             while i < st.wearables.attr_mods.len() {
                 if st.wearables.attr_mods[i].entity_bits == resolved.bits && st.wearables.attr_mods[i].attr_hash == attr_hash && st.wearables.attr_mods[i].mod_id == mod_id {
                     st.wearables.attr_mods[i].amount = amount
                     st.wearables.attr_mods[i].op = op
                     st.wearables.attr_mods[i].permanent = permanent
+                    if is_max_hp { sim_clamp_entity_health_to_max_locked(mut st, resolved) }
                     return true
                 }
                 i += 1u64
             }
             st.wearables.attr_mods.push(SimAttrModifier { entity_bits: resolved.bits, attr_hash, mod_id: mod_id.clone(), amount, op, permanent })
+            if is_max_hp { sim_clamp_entity_health_to_max_locked(mut st, resolved) }
             true
         })
     }
@@ -11804,6 +11810,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                     let last: u64 = st.wearables.attr_mods.len() - 1u64
                     let popped: Option<SimAttrModifier> = try { .Some(st.wearables.attr_mods.pop()?) } catch { std.NotFound { .. } => .None }
                     if popped is .Some(tail) && i < last { st.wearables.attr_mods[i] = move tail }
+                    if attr_hash == sim_max_health_attr_hash() {
+                        sim_clamp_entity_health_to_max_locked(mut st, resolved)
+                    }
                     return true
                 }
                 i += 1u64

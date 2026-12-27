@@ -1707,21 +1707,91 @@ pub fn decode_entity_max_health(raw: [u8]) -> Option<f32> {
     decode_entity_eye_height(raw)
 }
 
-/// Reads simulated `LivingEntity.getMaxHealth()` for `entity` from a locked `SimState`.
-/// Checks an explicit `sim_set_entity_max_health` override first, then `sim_set_entity_details`'s
-/// `max_health`, or returns `.None` when absent, null, or invalid.
+/// Minimum value of vanilla `26.4.1` `Attributes.MAX_HEALTH` (`RangedAttribute(20.0, 1.0, 1024.0)`).
+priv const SIM_MAX_HEALTH_MIN: f64 = 1.0f64
+/// Maximum value of vanilla `26.4.1` `Attributes.MAX_HEALTH` (`RangedAttribute(20.0, 1.0, 1024.0)`).
+priv const SIM_MAX_HEALTH_MAX: f64 = 1024.0f64
+
 @budget(max_heap_allocs: 0)
-pub fn sim_entity_max_health_locked(st: SimState, entity: ai.EntityId) -> Option<f32> {
-    if ai.EntityId.is_null(entity) { return .None }
-    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
-    if ai.EntityId.is_null(resolved) { return .None }
+priv fn sim_max_health_attr_hash() -> u64 {
+    std.hash.xxh64("minecraft:max_health", 0u64)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_entity_base_max_health_locked(st: SimState, resolved: ai.EntityId) -> Option<f32> {
     if st.ei.max_healths.lookup(resolved.bits) is .Some(mh) {
         return sanitize_entity_max_health(mh)
     }
     if st.ei.details.lookup(resolved.bits) is .Some(d) {
         return sanitize_entity_max_health(d.max_health)
     }
+    if ai.EntityWorld.index_of(st.entities, resolved) is .Some(idx) {
+        let mhp: f32 = st.entities.max_hp[idx.to_u64()]
+        if std.f32.is_finite(mhp) && mhp > 0.0f32 {
+            return .Some(mhp)
+        }
+    }
     .None
+}
+
+/// Clamps `resolved`'s current simulated health (`st.entities.hp`, `st.ei.details`, and any
+/// matching `SimPlayer.hp`) down to its effective `minecraft:max_health`, matching vanilla
+/// `LivingEntity.onAttributeUpdated`.
+priv fn sim_clamp_entity_health_to_max_locked(mut st: SimState, resolved: ai.EntityId) {
+    let .Some(eff_max) = sim_entity_max_health_locked(st, resolved) else { return }
+    if ai.EntityWorld.index_of(st.entities, resolved) is .Some(idx) {
+        let i: u64 = idx.to_u64()
+        if st.entities.hp[i] > eff_max {
+            st.entities.hp[i] = eff_max
+        }
+    }
+    if st.ei.details.lookup(resolved.bits) is .Some(d0) {
+        if d0.health > eff_max {
+            let d: EntityDetails = d0
+            d.health = eff_max
+            st.ei.details.insert(resolved.bits, d)
+        }
+    }
+    let pi: u64 = 0u64
+    while pi < st.players.len() {
+        if st.players[pi].entity_id.bits == resolved.bits && st.players[pi].hp > eff_max {
+            st.players[pi].hp = eff_max
+        }
+        pi += 1u64
+    }
+}
+
+/// Reads simulated `LivingEntity.getMaxHealth()` for `entity` from a locked `SimState`.
+/// Resolves the base value from an explicit `sim_set_entity_max_health` override first, then
+/// `sim_set_entity_details`'s `max_health`, then a live `st.entities` slot's `max_hp` (when
+/// `> 0.0`). When active `minecraft:max_health` attribute modifiers are present, applies them in
+/// vanilla `AttributeInstance.calculateValue()` order and clamps to `[1.0, 1024.0]` (matching
+/// `26.4.1` `Attributes.MAX_HEALTH`). Returns `.None` when absent, null, or invalid.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_max_health_locked(st: SimState, entity: ai.EntityId) -> Option<f32> {
+    if ai.EntityId.is_null(entity) { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    let .Some(base) = sim_entity_base_max_health_locked(st, resolved) else { return .None }
+    let (val, had_mod): (f64, bool) = sim_apply_attr_mods_locked(
+        st,
+        resolved.bits,
+        sim_max_health_attr_hash(),
+        base.to_f64(),
+    )
+    if !had_mod {
+        return .Some(base)
+    }
+    let clamped: f64 = if !std.f64.is_finite(val) {
+        if val > 0.0f64 { SIM_MAX_HEALTH_MAX } else { SIM_MAX_HEALTH_MIN }
+    } else if val < SIM_MAX_HEALTH_MIN {
+        SIM_MAX_HEALTH_MIN
+    } else if val > SIM_MAX_HEALTH_MAX {
+        SIM_MAX_HEALTH_MAX
+    } else {
+        val
+    }
+    .Some(clamped.to_f32())
 }
 
 /// Reads simulated `EntityDetails` for `entity` from a locked `SimState`.
@@ -1887,20 +1957,50 @@ pub fn sim_drop_item_ex_locked(
     true
 }
 
+/// Applies a validated `entity_heal` amount to `resolved`'s live `st.entities` slot (if present)
+/// and `st.ei.details` entry (if present), clamped to effective `max_health`.
+/// Matches `Mc264EntityInspect.handleEntityHeal`: `amount == 0.0` is a no-op, missing/despawned
+/// slots are ignored, and `<= 0.0` HP sets `min(amount, max_health)` (for `TOTEM_CHECK` saves).
+priv fn sim_entity_heal_apply_locked(mut st: SimState, resolved: ai.EntityId, amount: f32) {
+    if !std.f32.is_finite(amount) || amount <= 0.0f32 {
+        return
+    }
+    let eff_max: Option<f32> = sim_entity_max_health_locked(st, resolved)
+    if ai.EntityWorld.index_of(st.entities, resolved) is .Some(idx) {
+        let i: u64 = idx.to_u64()
+        let cap: f32 = if eff_max is .Some(m) { m } else { st.entities.max_hp[i] }
+        if cap > 0.0f32 {
+            let cur: f32 = st.entities.hp[i]
+            let nh: f32 = if cur <= 0.0f32 { amount } else { cur + amount }
+            st.entities.hp[i] = if nh > cap { cap } else { nh }
+        }
+    }
+    if st.ei.details.lookup(resolved.bits) is .Some(d0) {
+        let d: EntityDetails = d0
+        let cap: f32 = if eff_max is .Some(m) { m } else { d.max_health }
+        let nh: f32 = if d.health <= 0.0f32 { amount } else { d.health + amount }
+        d.health = if cap > 0.0f32 && nh > cap { cap } else { nh }
+        st.ei.details.insert(resolved.bits, d)
+    }
+}
+
 /// Applies simulated `WorldWrite.entity_heal`.
+///
+/// Records `(resolved.bits, amount)` in `st.ei.heals`. When `st.live_entities` is `true`, queues
+/// the heal for the next `sim_advance_frame`; otherwise updates `st.entities.hp` (returned by
+/// `WorldRead.entity_get`) and any `st.ei.details` entry immediately.
 pub fn sim_entity_heal_locked(mut st: SimState, entity: ai.EntityId, amount: f32) -> bool {
     if ai.EntityId.is_null(entity) || !std.f32.is_finite(amount) || amount < 0.0f32 {
         return false
     }
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
     if ai.EntityId.is_null(resolved) { return false }
-    if st.ei.details.lookup(resolved.bits) is .Some(d0) {
-        let d: EntityDetails = d0
-        let nh: f32 = d.health + amount
-        d.health = if d.max_health > 0.0f32 && nh > d.max_health { d.max_health } else { nh }
-        st.ei.details.insert(resolved.bits, d)
-    }
     st.ei.heals.push((resolved.bits, amount))
+    if st.live_entities {
+        st.pending_entity_heals.push((resolved.bits, amount))
+    } else {
+        sim_entity_heal_apply_locked(mut st, resolved, amount)
+    }
     true
 }
 

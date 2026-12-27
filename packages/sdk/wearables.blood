@@ -748,6 +748,76 @@ pub fn sim_entity_attr_base_value_locked(st: SimState, entity: ai.EntityId, attr
     .None
 }
 
+/// Returns `true` when `st.wearables.attr_bases` holds at least one base value for `bits`.
+@budget(max_heap_allocs: 0)
+priv fn sim_has_entity_attr_base_locked(st: SimState, bits: u64) -> bool {
+    let i: u64 = 0u64
+    while i < st.wearables.attr_bases.len() {
+        if st.wearables.attr_bases[i].0 == bits {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Removes all simulated `AttributeModifier` entries belonging to `bits`.
+priv fn sim_remove_entity_attr_mods_locked(mut st: SimWearablesState, bits: u64) {
+    let i: u64 = 0u64
+    while i < st.attr_mods.len() {
+        if st.attr_mods[i].entity_bits == bits {
+            let last: u64 = st.attr_mods.len() - 1u64
+            let popped: Option<SimAttrModifier> = try { .Some(st.attr_mods.pop()?) } catch { std.NotFound { .. } => .None }
+            if popped is .Some(tail) && i < last {
+                st.attr_mods[i] = move tail
+            }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Applies all simulated `AttributeModifier`s for `(bits, attr_hash)` to `base` using vanilla
+/// `AttributeInstance.calculateValue()` order (`ADD_VALUE`, `ADD_MULTIPLIED_BASE`,
+/// `ADD_MULTIPLIED_TOTAL`). Returns `(value, had_any_modifier)`.
+@budget(max_heap_allocs: 0)
+priv fn sim_apply_attr_mods_locked(st: SimState, bits: u64, attr_hash: u64, base: f64) -> (f64, bool) {
+    let had: bool = false
+    let x: f64 = base
+    let j: u64 = 0u64
+    while j < st.wearables.attr_mods.len() {
+        if st.wearables.attr_mods[j].entity_bits == bits && st.wearables.attr_mods[j].attr_hash == attr_hash
+            && st.wearables.attr_mods[j].op == ATTR_OP_ADD_VALUE
+        {
+            x += st.wearables.attr_mods[j].amount
+            had = true
+        }
+        j += 1u64
+    }
+    let y: f64 = x
+    j = 0u64
+    while j < st.wearables.attr_mods.len() {
+        if st.wearables.attr_mods[j].entity_bits == bits && st.wearables.attr_mods[j].attr_hash == attr_hash
+            && st.wearables.attr_mods[j].op == ATTR_OP_ADD_MULTIPLIED_BASE
+        {
+            y += x * st.wearables.attr_mods[j].amount
+            had = true
+        }
+        j += 1u64
+    }
+    j = 0u64
+    while j < st.wearables.attr_mods.len() {
+        if st.wearables.attr_mods[j].entity_bits == bits && st.wearables.attr_mods[j].attr_hash == attr_hash
+            && st.wearables.attr_mods[j].op == ATTR_OP_ADD_MULTIPLIED_TOTAL
+        {
+            y *= 1.0f64 + st.wearables.attr_mods[j].amount
+            had = true
+        }
+        j += 1u64
+    }
+    (y, had)
+}
+
 /// Computes the simulated effective attribute value matching vanilla `AttributeInstance.calculateValue`.
 pub fn sim_entity_attr_value_locked(st: SimState, entity: ai.EntityId, attr_hash: u64) -> Option<f64> {
     if entity.bits == 0u64 { return .None }
@@ -763,36 +833,7 @@ pub fn sim_entity_attr_value_locked(st: SimState, entity: ai.EntityId, attr_hash
         i += 1u64
     }
     let .Some(base) = base_opt else { return .None }
-    let x: f64 = base
-    let j: u64 = 0u64
-    while j < st.wearables.attr_mods.len() {
-        if st.wearables.attr_mods[j].entity_bits == bits && st.wearables.attr_mods[j].attr_hash == attr_hash
-            && st.wearables.attr_mods[j].op == ATTR_OP_ADD_VALUE
-        {
-            x += st.wearables.attr_mods[j].amount
-        }
-        j += 1u64
-    }
-    let y: f64 = x
-    j = 0u64
-    while j < st.wearables.attr_mods.len() {
-        if st.wearables.attr_mods[j].entity_bits == bits && st.wearables.attr_mods[j].attr_hash == attr_hash
-            && st.wearables.attr_mods[j].op == ATTR_OP_ADD_MULTIPLIED_BASE
-        {
-            y += x * st.wearables.attr_mods[j].amount
-        }
-        j += 1u64
-    }
-    j = 0u64
-    while j < st.wearables.attr_mods.len() {
-        if st.wearables.attr_mods[j].entity_bits == bits && st.wearables.attr_mods[j].attr_hash == attr_hash
-            && st.wearables.attr_mods[j].op == ATTR_OP_ADD_MULTIPLIED_TOTAL
-        {
-            y *= 1.0f64 + st.wearables.attr_mods[j].amount
-        }
-        j += 1u64
-    }
-    .Some(y)
+    .Some(sim_apply_attr_mods_locked(st, bits, attr_hash, base).0)
 }
 
 /// Applies `Gpu.held_item_tint_set` for `owner_slot` against locked `SimState`.

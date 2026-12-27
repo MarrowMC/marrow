@@ -7484,7 +7484,9 @@ pub shareable service WorldWrite {
     /// host, `CMD_ENTITY_SPAWN` does not send them; the entity always uses the `width`, `height`,
     /// and `max_hp` from its registered `content.EntityDef`. To change them after spawning, use
     /// `entity_set_aabb` (`MarrowPlainEntity`), `entity_set_size` (slime and cube mobs), or
-    /// `entity_attr_modifier_set` (living entity attributes).
+    /// `entity_attr_modifier_set` (living entity attributes). Call `sim_set_live_entities(sim, true)`
+    /// to make `SimHost` take `width * 0.5`, `height`, and `max_hp` from `sim_set_content_pack` and
+    /// defer visibility of the new handle until the next `sim_advance_frame`.
     ///
     /// On a live host, returns a transient handle (generation `0x8000_0000`) immediately. Queued
     /// writes (`entity_mount`, `entity_set_pose`, `entity_set_velocity`, `entity_despawn`) accept it
@@ -8156,6 +8158,9 @@ pub shareable service WorldWrite {
     fn entity_item_take(entity: ai.EntityId, max_count: u32) -> StackHandle
     /// Heals any live `LivingEntity` by `amount` (`>= 0`). When called at `0` HP (for example
     /// inside `HOOK_LIVING_DEATH` `TOTEM_CHECK`), sets health to `min(amount, max_health)`.
+    /// On a live host this call is queued and applied later; `true` means only that the request
+    /// was accepted into the queue. In `SimHost`, updates `entity_get` health immediately by
+    /// default, or on the next `sim_advance_frame` when `sim_set_live_entities(sim, true)` is set.
     fn entity_heal(entity: ai.EntityId, amount: f32) -> bool
     /// Sets remaining fire ticks on `entity`, or calls `Entity.clearFire()` when `ticks <= 0`.
     fn entity_set_fire(entity: ai.EntityId, ticks: i32) -> bool

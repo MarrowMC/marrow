@@ -2023,6 +2023,14 @@ pub struct SimState {
     // --- Data ---
     /// Raw `MCNT` content pack bytes queried by `Data.block_count` and `Data.find_*`.
     pub content_pack: Vec<u8>
+    /// When `true`, `WorldWrite.spawn_entity` and `WorldWrite.entity_heal` are queued until the
+    /// next `sim_advance_frame`, `spawn_entity` reads size/health from `content_pack`'s `EntityDef`,
+    /// and `entity_attr_modifier_set` rejects unspawned synthetic handles.
+    pub live_entities: bool
+    /// Reserved `st.entities` handles awaiting activation on the next `sim_advance_frame`.
+    pub pending_entity_spawns: Vec<ai.EntityId>
+    /// Queued `(entity_bits, amount)` heals awaiting application on the next `sim_advance_frame`.
+    pub pending_entity_heals: Vec<(u64, f32)>
     /// Tag membership sets indexed parallel to `tag_hashes`.
     pub tag_hashes: Vec<u64>
     /// Per-tag packed `ResourceKey.bits` sets aligned with `tag_hashes`.
@@ -2961,6 +2969,9 @@ pub fn SimState.new() -> SimState {
         particles: Vec.new<ParticleEvent>()
 
         content_pack: Vec.new<u8>()
+        live_entities: false
+        pending_entity_spawns: Vec.new<ai.EntityId>()
+        pending_entity_heals: Vec.new<(u64, f32)>()
         tag_hashes: Vec.new<u64>()
         tag_members: Vec.new<Set<u64>>()
         recipe_count: 0u32
@@ -4693,6 +4704,151 @@ priv fn sim_spawn_entity_locked(
     eid
 }
 
+// Locked `WorldWrite.spawn_entity` implementation. When `st.live_entities` is `true`, reads
+// `width * 0.5`, `height`, and `max_hp` from `st.content_pack`'s `EntityDef` at `def_id` (when
+// present) and reserves the slot with `alive == 0` until the next `sim_advance_frame`.
+priv fn sim_world_write_spawn_entity_locked(
+    mut st: SimState,
+    def_id: u32,
+    dim: i32,
+    px: f64,
+    py: f64,
+    pz: f64,
+    half_w: f32,
+    height: f32,
+    max_hp: f32,
+) -> ai.EntityId {
+    if !st.live_entities {
+        return sim_spawn_entity_locked(mut st, def_id, dim, px, py, pz, half_w, height, max_hp)
+    }
+    let hw: f32 = half_w
+    let ht: f32 = height
+    let mhp: f32 = max_hp
+    if st.content_pack.len() > 0u64 {
+        if content.entity_at(st.content_pack.view_of(), def_id) is .Some(ed) {
+            hw = ed.width * 0.5f32
+            ht = ed.height
+            mhp = ed.max_hp
+        }
+    }
+    let eid: ai.EntityId = sim_spawn_entity_locked(mut st, def_id, dim, px, py, pz, hw, ht, mhp)
+    if !ai.EntityId.is_null(eid) {
+        let i: u64 = ai.EntityId.index(eid).to_u64()
+        st.entities.alive[i] = 0u8
+        st.entities.live_count -= 1u32
+        st.pending_entity_spawns.push(eid)
+    }
+    eid
+}
+
+// Cancels a queued `spawn_entity` handle before `sim_advance_frame` activates it, freeing the
+// reserved slot and advancing its generation (skipping `0` and `LIVE_ENTITY_GEN`).
+priv fn sim_cancel_pending_spawn_locked(mut st: SimState, resolved: ai.EntityId) -> bool {
+    if ai.EntityId.is_null(resolved) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.pending_entity_spawns.len() {
+        if st.pending_entity_spawns[i].bits == resolved.bits {
+            let last: u64 = st.pending_entity_spawns.len() - 1u64
+            let popped: Option<ai.EntityId> = try { .Some(st.pending_entity_spawns.pop()?) } catch { std.NotFound { .. } => .None }
+            if popped is .Some(tail) && i < last {
+                st.pending_entity_spawns[i] = tail
+            }
+            let slot: u32 = ai.EntityId.index(resolved)
+            let si: u64 = slot.to_u64()
+            if si < st.entities.gen.len()
+                && st.entities.gen[si] == ai.EntityId.gen(resolved)
+                && st.entities.alive[si] == 0u8
+            {
+                let cur_g: u32 = st.entities.gen[si]
+                let ng: u32 = if cur_g == std.u32.MAX { 2u32 } else { cur_g + 1u32 }
+                st.entities.gen[si] = if ng == 0u32 || ng == LIVE_ENTITY_GEN { LIVE_ENTITY_GEN + 1u32 } else { ng }
+                st.entities.dirty[si] = 0u8
+                st.entities.free_list.push(slot)
+            }
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+// Drops any queued `entity_heal` entries targeting `bits`.
+priv fn sim_remove_pending_heals_locked(mut st: SimState, bits: u64) {
+    if st.pending_entity_heals.len() == 0u64 {
+        return
+    }
+    let old: Vec<(u64, f32)> = std.mem.replace<Vec<(u64, f32)>>(
+        mut st.pending_entity_heals,
+        Vec.new<(u64, f32)>(),
+    )
+    let i: u64 = 0u64
+    while i < old.len() {
+        if old[i].0 != bits {
+            st.pending_entity_heals.push(old[i])
+        }
+        i += 1u64
+    }
+}
+
+// Activates queued `spawn_entity` slots and then applies queued `entity_heal` calls in order.
+priv fn sim_flush_pending_entities_locked(mut st: SimState) {
+    if st.pending_entity_spawns.len() > 0u64 {
+        let i: u64 = 0u64
+        while i < st.pending_entity_spawns.len() {
+            let eid: ai.EntityId = st.pending_entity_spawns[i]
+            let si: u64 = ai.EntityId.index(eid).to_u64()
+            if si < st.entities.gen.len()
+                && st.entities.gen[si] == ai.EntityId.gen(eid)
+                && st.entities.alive[si] == 0u8
+            {
+                st.entities.alive[si] = 1u8
+                st.entities.live_count += 1u32
+            }
+            i += 1u64
+        }
+        st.pending_entity_spawns.clear()
+    }
+    if st.pending_entity_heals.len() > 0u64 {
+        let heals: Vec<(u64, f32)> = std.mem.replace<Vec<(u64, f32)>>(
+            mut st.pending_entity_heals,
+            Vec.new<(u64, f32)>(),
+        )
+        let i: u64 = 0u64
+        while i < heals.len() {
+            sim_entity_heal_apply_locked(mut st, ai.EntityId { bits: heals[i].0 }, heals[i].1)
+            i += 1u64
+        }
+    }
+}
+
+// Returns `true` when `resolved` is a valid target for `WorldWrite.entity_attr_modifier_set`.
+// Always rejects null, pending-spawn, despawned, and completely unknown handles. Under
+// `st.live_entities`, requires a live `st.entities` slot (including `SimPlayer` backing entities).
+// In default mode, also permits unspawned synthetic handles explicitly seeded via
+// `sim_set_entity_attr_base`, `sim_set_entity_details`, or `sim_set_entity_max_health`.
+@budget(max_heap_allocs: 0)
+priv fn sim_entity_exists_for_attr_locked(st: SimState, resolved: ai.EntityId) -> bool {
+    if ai.EntityId.is_null(resolved) {
+        return false
+    }
+    if ai.EntityWorld.index_of(st.entities, resolved).is_some() {
+        return true
+    }
+    if st.live_entities {
+        return false
+    }
+    let g: u32 = ai.EntityId.gen(resolved)
+    let idx: u64 = ai.EntityId.index(resolved).to_u64()
+    if g != LIVE_ENTITY_GEN && idx < st.entities.gen.len() {
+        return false
+    }
+    sim_has_entity_attr_base_locked(st, resolved.bits)
+        || st.ei.details.lookup(resolved.bits).is_some()
+        || st.ei.max_healths.lookup(resolved.bits).is_some()
+}
+
 // Returns the live handle at `slot` in `st.entities` when `slot` is non-zero, alive, and not a
 // `SimPlayer` backing entity, or `ai.ENTITY_NULL` otherwise.
 @budget(max_heap_allocs: 0)
@@ -6119,6 +6275,27 @@ pub fn sim_set_content_pack(s: std.sync.Shared<std.sync.Mutex<SimState>>, move r
     })
 }
 
+/// Enables or disables live-server entity timing and `EntityDef` sizing in `SimHost`
+/// (default `false` so existing immediate-spawn tests keep working).
+///
+/// When `true`:
+/// - `WorldWrite.spawn_entity` takes `width * 0.5`, `height`, and `max_hp` from the matching
+///   `content.EntityDef` in `sim_set_content_pack` (when mounted and found at `def_id`), and
+///   reserves the returned handle until the next `sim_advance_frame`. Until then, `entity_get`
+///   returns `.None` and live-entity calls such as `entity_attr_modifier_set` and
+///   `entity_set_sounds` return `false` (`entity_despawn` cancels the pending spawn, and
+///   `spawn_entity_nbt_now` stays synchronous).
+/// - `WorldWrite.entity_heal` still records in `SimState.ei.heals` right away, but applies the
+///   health change on the next `sim_advance_frame`.
+/// - `WorldWrite.entity_attr_modifier_set` requires a live entity in `SimState.entities`
+///   (including `sim_add_player` players), rejecting unspawned synthetic handles as well as
+///   pending and despawned ones.
+pub fn sim_set_live_entities(s: std.sync.Shared<std.sync.Mutex<SimState>>, enabled: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.live_entities = enabled
+    })
+}
+
 /// Replaces simulated `.clot` section `section_id` (`10..=13`) queried by `Data.read_clot_section`.
 pub fn sim_set_clot_section(s: std.sync.Shared<std.sync.Mutex<SimState>>, section_id: u8, move raw: Vec<u8>) {
     let holder: Option<Vec<u8>> = .Some(move raw)
@@ -6199,10 +6376,12 @@ priv fn sim_effective_actions(st: SimState) -> u32 {
 
 /// Advances the simulation by one frame: increments `frame`, advances `time_ns` by `dt`,
 /// clears single-frame key and keybind taps, typed characters, pending clicks, emitted UI trees/draws/stacks,
-/// hovered ingredient, `mouse_captured`, and per-frame GPU draw lists, and resets `scroll` to `0.0`.
+/// hovered ingredient, `mouse_captured`, and per-frame GPU draw lists, resets `scroll` to `0.0`,
+/// and flushes any `spawn_entity` and `entity_heal` calls queued under `sim_set_live_entities`.
 pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.frame += 1u64
+        sim_flush_pending_entities_locked(mut st)
         let now_frame: u64 = st.frame
         let _expired_tickets: u32 = sim_chunk_tickets_purge_locked(mut st.block_policy, now_frame)
         let _expired_ticking_tickets: u32 = sim_ticking_chunk_tickets_purge_locked(mut st.block_policy, now_frame)
