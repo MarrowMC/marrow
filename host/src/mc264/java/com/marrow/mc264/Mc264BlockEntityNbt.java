@@ -744,16 +744,20 @@ public final class Mc264BlockEntityNbt {
 
     /**
      * {@code TAIL_FILTER_RETURN} on {@code Enchantment.areCompatible(Holder, Holder)} for runtime
-     * {@code WorldWrite.enchantment_allow_pair} rules. Identical enchantments stay incompatible.
+     * {@code WorldWrite.enchantment_allow_pair} and {@code WorldWrite.enchantment_deny_pair} rules.
+     * Deny rules from any active mod slot win over both vanilla compatibility and allow rules.
+     * Identical enchantments stay incompatible.
      */
     public static boolean filterAreCompatible(boolean orig, Holder<Enchantment> a, Holder<Enchantment> b) {
-        if (orig || !Mc264EnchantRules.hasAnyPairRules()) return orig;
-        if (a == null || b == null || a.equals(b)) return false;
+        if (!Mc264EnchantRules.hasAnyPairRules()) return orig;
+        if (orig && !Mc264EnchantRules.hasAnyDenyPairRules()) return true;
+        if (a == null || b == null) return orig;
+        if (a.equals(b)) return false;
         long ha = resolveEnchantmentHolderHash(a);
-        if (ha == 0L) return false;
+        if (ha == 0L) return orig;
         long hb = resolveEnchantmentHolderHash(b);
-        if (hb == 0L || ha == hb) return false;
-        return Mc264EnchantRules.isPairAllowed(ha, hb);
+        if (hb == 0L || ha == hb) return orig;
+        return Mc264EnchantRules.filterPairCompatible(orig, ha, hb);
     }
 
     private static boolean isExtraEnchantAllowed(Enchantment ench, ItemStack stack, boolean requirePrimary) {

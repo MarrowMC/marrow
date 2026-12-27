@@ -291,3 +291,45 @@ test "issue_1246_enchantment_allow_codecs_and_simhost_parity" {
     })
     assert sim_enchant_allow_counts(s) == (ENCHANT_ALLOW_MAX_ITEM_RULES, ENCHANT_ALLOW_MAX_PAIR_RULES)
 }
+
+test "issue_1778_enchantment_deny_pair_simhost_parity" {
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let mend: u64 = std.hash.xxh64("minecraft:mending", 0u64)
+    let unbr: u64 = std.hash.xxh64("minecraft:unbreaking", 0u64)
+    assert !sim_enchantment_pair_denied(s, mend, unbr)
+    assert sim_enchantment_pair_compatible(s, true, mend, unbr)
+    assert !sim_enchantment_pair_compatible(s, false, mend, unbr)
+
+    // Slot 1 allows, slot 2 denies (reversed order) -> deny wins over both allow and vanilla.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.enchantment_deny_pair(0u64, unbr, true)
+        assert !WorldWrite.enchantment_deny_pair(mend, mend, true)
+        assert WorldWrite.enchantment_allow_pair(mend, unbr, true)
+    }
+    assert sim_enchantment_pair_allowed(s, mend, unbr)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.enchantment_deny_pair(unbr, mend, true)
+    }
+    assert sim_enchantment_pair_denied(s, mend, unbr)
+    assert !sim_enchantment_pair_allowed(s, mend, unbr)
+    assert !sim_enchantment_pair_compatible(s, true, mend, unbr)
+    assert !sim_enchantment_pair_compatible(s, false, unbr, mend)
+
+    // Slot 3 also denies; slot 2 clearing leaves slot 3's deny active.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
+    provide { SimHost(s) } { assert WorldWrite.enchantment_deny_pair(mend, unbr, true) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } { assert WorldWrite.enchantment_deny_pair(mend, unbr, false) }
+    assert sim_enchantment_pair_denied(s, mend, unbr)
+
+    // Clearing slot 3 restores slot 1's allow.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_enchant_allow_clear_slot_locked(mut st.builder_ops, 3u32) == 1u32
+    })
+    assert !sim_enchantment_pair_denied(s, mend, unbr)
+    assert sim_enchantment_pair_allowed(s, mend, unbr)
+}

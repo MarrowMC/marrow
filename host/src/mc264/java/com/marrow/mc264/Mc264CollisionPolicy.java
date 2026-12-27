@@ -1911,6 +1911,9 @@ public final class Mc264CollisionPolicy {
             case HostCallCodec.MBS1_ENCHANT_PAIRS_SET -> {
                 return Mc264EnchantRules.applyRemotePairsFrame(ad, data);
             }
+            case HostCallCodec.MBS1_ENCHANT_DENY_PAIRS_SET -> {
+                return Mc264EnchantRules.applyRemoteDenyPairsFrame(ad, data);
+            }
             case HostCallCodec.MBS1_OPEN_LARGE_MENU -> {
                 return Mc264LargeContainers.onClientOpenFrame(data);
             }

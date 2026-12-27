@@ -8448,6 +8448,15 @@ pub shareable service WorldWrite {
     /// clients for anvil parity, and cleared on mod disable/quarantine/unload, server stop, and
     /// client disconnect. Server-only, server thread.
     fn enchantment_allow_pair(ench_a: u64, ench_b: u64, allow: bool) -> bool
+    /// Sets (`true`) or clears (`false`) this mod slot's symmetric rule forbidding `ench_a` and
+    /// `ench_b` from combining in `Enchantment.areCompatible` (enchanting table, anvil, `/enchant`,
+    /// `enchant_with_levels` loot, and `enchant_item_random`). A deny from any active mod slot wins
+    /// over both vanilla compatibility and `enchantment_allow_pair` from any mod. Shares the same
+    /// validation (non-zero, distinct), cap (`ENCHANT_ALLOW_MAX_PAIR_RULES`), `MBS1` sync to remote
+    /// Marrow clients (`MBS1_ENCHANT_DENY_PAIRS_SET`), and cleanup (slot clear, pack swap,
+    /// disconnect, server stop, uninstall) as `enchantment_allow_pair`. Server-only
+    /// (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn enchantment_deny_pair(ench_a: u64, ench_b: u64, deny: bool) -> bool
     /// Replaces this mod slot's server-side recipe removal filter (`[]` clears it).
     ///
     /// Each entry in `patterns` must be either an exact lowercase `ns:path` recipe ID (for example

@@ -12755,6 +12755,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENCHANTMENT_ALLOW_PAIR, req)
     }
+    fn enchantment_deny_pair(ench_a: u64, ench_b: u64, deny: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !enchantment_allow_pair_args_ok(ench_a, ench_b) {
+            return false
+        }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_enchantment_allow_pair_req(mut req, ench_a, ench_b, deny) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENCHANTMENT_DENY_PAIR, req)
+    }
     fn set_game_rule(rule_hash: u64, value: str) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return false

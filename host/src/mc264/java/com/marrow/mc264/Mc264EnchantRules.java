@@ -72,15 +72,17 @@ public final class Mc264EnchantRules {
     private record Snapshot(
         Long2ObjectOpenHashMap<EnchTargets> byEnch,
         Long2ObjectOpenHashMap<long[]> pairsByLo,
+        Long2ObjectOpenHashMap<long[]> denyPairsByLo,
         boolean hasItems,
-        boolean hasPairs
+        boolean hasPairs,
+        boolean hasDenyPairs
     ) {
         boolean hasAny() {
-            return hasItems || hasPairs;
+            return hasItems || hasPairs || hasDenyPairs;
         }
     }
 
-    private static final Snapshot EMPTY = new Snapshot(null, null, false, false);
+    private static final Snapshot EMPTY = new Snapshot(null, null, null, false, false, false);
     private static final Object LOCK = new Object();
 
     // Server-authoritative per-slot and merged tables (guarded by LOCK).
@@ -88,23 +90,29 @@ public final class Mc264EnchantRules {
     private static final HashMap<ItemRuleKey, ModeCounts> SERVER_ITEM_MERGED = new HashMap<>();
     private static final HashSet<SlotPairKey> SERVER_PAIR_BY_SLOT = new HashSet<>();
     private static final HashMap<PairKey, Integer> SERVER_PAIR_MERGED = new HashMap<>();
+    private static final HashSet<SlotPairKey> SERVER_DENY_PAIR_BY_SLOT = new HashSet<>();
+    private static final HashMap<PairKey, Integer> SERVER_DENY_PAIR_MERGED = new HashMap<>();
 
     // Bounded coalesced S2C dirty queues (guarded by LOCK).
     private static final LinkedHashSet<ItemRuleKey> DIRTY_ITEMS = new LinkedHashSet<>();
     private static final LinkedHashSet<PairKey> DIRTY_PAIRS = new LinkedHashSet<>();
+    private static final LinkedHashSet<PairKey> DIRTY_DENY_PAIRS = new LinkedHashSet<>();
     private static boolean dirtyItemsFull;
     private static boolean dirtyPairsFull;
+    private static boolean dirtyDenyPairsFull;
     private static volatile boolean syncDirty;
 
     // Remote-client S2C-mirrored merged tables (guarded by LOCK).
     private static final HashMap<ItemRuleKey, Integer> REMOTE_ITEM_MERGED = new HashMap<>();
     private static final HashSet<PairKey> REMOTE_PAIR_MERGED = new HashSet<>();
+    private static final HashSet<PairKey> REMOTE_DENY_PAIR_MERGED = new HashSet<>();
 
     // Lock-free published snapshots and single-load fast-path flags.
     private static volatile Snapshot serverSnap = EMPTY;
     private static volatile Snapshot remoteSnap = EMPTY;
     private static volatile boolean hasAnyItemRules;
     private static volatile boolean hasAnyPairRules;
+    private static volatile boolean hasAnyDenyPairRules;
 
     // 0 = auto, 1 = force server table, 2 = force remote table (consulted only when no adapter is active).
     private static volatile int testSideOverride;
@@ -124,6 +132,11 @@ public final class Mc264EnchantRules {
         return hasAnyPairRules;
     }
 
+    /** Returns {@code true} when any server or remote-client pair deny rule is active. */
+    public static boolean hasAnyDenyPairRules() {
+        return hasAnyDenyPairRules;
+    }
+
     /** Clears all server rules, remote-client rules, pending sync deltas, and cached item hashes. */
     public static void reset() {
         synchronized (LOCK) {
@@ -131,17 +144,23 @@ public final class Mc264EnchantRules {
             SERVER_ITEM_MERGED.clear();
             SERVER_PAIR_BY_SLOT.clear();
             SERVER_PAIR_MERGED.clear();
+            SERVER_DENY_PAIR_BY_SLOT.clear();
+            SERVER_DENY_PAIR_MERGED.clear();
             DIRTY_ITEMS.clear();
             DIRTY_PAIRS.clear();
+            DIRTY_DENY_PAIRS.clear();
             dirtyItemsFull = false;
             dirtyPairsFull = false;
+            dirtyDenyPairsFull = false;
             syncDirty = false;
             REMOTE_ITEM_MERGED.clear();
             REMOTE_PAIR_MERGED.clear();
+            REMOTE_DENY_PAIR_MERGED.clear();
             serverSnap = EMPTY;
             remoteSnap = EMPTY;
             hasAnyItemRules = false;
             hasAnyPairRules = false;
+            hasAnyDenyPairRules = false;
             testSideOverride = 0;
         }
         ITEM_HASH_CACHE.clear();
@@ -152,6 +171,7 @@ public final class Mc264EnchantRules {
         synchronized (LOCK) {
             REMOTE_ITEM_MERGED.clear();
             REMOTE_PAIR_MERGED.clear();
+            REMOTE_DENY_PAIR_MERGED.clear();
             remoteSnap = EMPTY;
             refreshActiveFlagsLocked();
         }
@@ -162,7 +182,8 @@ public final class Mc264EnchantRules {
         Snapshot s = serverSnap;
         Snapshot r = remoteSnap;
         hasAnyItemRules = s.hasItems || r.hasItems;
-        hasAnyPairRules = s.hasPairs || r.hasPairs;
+        hasAnyDenyPairRules = s.hasDenyPairs || r.hasDenyPairs;
+        hasAnyPairRules = s.hasPairs || r.hasPairs || hasAnyDenyPairRules;
     }
 
     // -------------------------------------------------------------------------
@@ -203,6 +224,18 @@ public final class Mc264EnchantRules {
      * Layout: {@code mod_slot:u32@0, ench_a:u64@4, ench_b:u64@12, allow:u8@20, pad[3]=0@21}.
      */
     static int hcEnchantmentAllowPair(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        return hcEnchantmentPair(ad, in, inLen, out, outCap, false);
+    }
+
+    /**
+     * Handles {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_ENCHANTMENT_DENY_PAIR} (24 B request -> 1 B bool).
+     * Layout: {@code mod_slot:u32@0, ench_a:u64@4, ench_b:u64@12, deny:u8@20, pad[3]=0@21}.
+     */
+    static int hcEnchantmentDenyPair(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        return hcEnchantmentPair(ad, in, inLen, out, outCap, true);
+    }
+
+    private static int hcEnchantmentPair(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap, boolean isDeny) {
         if (in == null || inLen != HostCallCodec.ENCHANT_ALLOW_PAIR_HC_REQ_BYTES || in.length < inLen) {
             return HostCallCodec.HC_ERR_BAD_ARG;
         }
@@ -223,7 +256,9 @@ public final class Mc264EnchantRules {
             out[0] = 0;
             return 1;
         }
-        boolean ok = setPairRuleServer(slot, enchA, enchB, allowByte == 1);
+        boolean ok = isDeny
+            ? setDenyPairRuleServer(slot, enchA, enchB, allowByte == 1)
+            : setPairRuleServer(slot, enchA, enchB, allowByte == 1);
         out[0] = (byte) (ok ? 1 : 0);
         return 1;
     }
@@ -288,43 +323,59 @@ public final class Mc264EnchantRules {
      * is full.
      */
     static boolean setPairRuleServer(int slot, long enchA, long enchB, boolean allow) {
+        return setPairRuleServerImpl(slot, enchA, enchB, allow, false);
+    }
+
+    /**
+     * Sets or clears {@code slot}'s symmetric enchantment-pair deny rule. Deny rules from any
+     * active slot win over both vanilla compatibility and {@link #setPairRuleServer} allow rules.
+     * Returns {@code false} when arguments are invalid or
+     * {@link HostCallCodec#ENCHANT_ALLOW_MAX_PAIR_RULES} is full.
+     */
+    static boolean setDenyPairRuleServer(int slot, long enchA, long enchB, boolean deny) {
+        return setPairRuleServerImpl(slot, enchA, enchB, deny, true);
+    }
+
+    private static boolean setPairRuleServerImpl(int slot, long enchA, long enchB, boolean enable, boolean isDeny) {
         if (slot < 0 || slot >= MAX_MOD_SLOTS || !HostCallCodec.isValidEnchantAllowPairArgs(enchA, enchB)) {
             return false;
         }
         PairKey pk = PairKey.of(enchA, enchB);
         SlotPairKey sk = new SlotPairKey(slot, pk.lo(), pk.hi());
         synchronized (LOCK) {
-            if (allow) {
-                if (SERVER_PAIR_BY_SLOT.contains(sk)) {
+            HashSet<SlotPairKey> bySlot = isDeny ? SERVER_DENY_PAIR_BY_SLOT : SERVER_PAIR_BY_SLOT;
+            HashMap<PairKey, Integer> merged = isDeny ? SERVER_DENY_PAIR_MERGED : SERVER_PAIR_MERGED;
+            if (enable) {
+                if (bySlot.contains(sk)) {
                     return true;
                 }
-                if (SERVER_PAIR_BY_SLOT.size() >= HostCallCodec.ENCHANT_ALLOW_MAX_PAIR_RULES) {
+                if (bySlot.size() >= HostCallCodec.ENCHANT_ALLOW_MAX_PAIR_RULES) {
                     return false;
                 }
-                SERVER_PAIR_BY_SLOT.add(sk);
-                Integer cur = SERVER_PAIR_MERGED.get(pk);
+                bySlot.add(sk);
+                Integer cur = merged.get(pk);
                 if (cur == null) {
-                    SERVER_PAIR_MERGED.put(pk, Integer.valueOf(1));
-                    serverSnap = withPairRule(serverSnap, pk.lo(), pk.hi(), true);
+                    merged.put(pk, Integer.valueOf(1));
+                    serverSnap = withPairRule(serverSnap, pk.lo(), pk.hi(), true, isDeny);
                     refreshActiveFlagsLocked();
-                    markPairDirtyLocked(pk);
+                    markPairDirtyLocked(pk, isDeny);
                 } else {
-                    SERVER_PAIR_MERGED.put(pk, Integer.valueOf(cur.intValue() + 1));
+                    merged.put(pk, Integer.valueOf(cur.intValue() + 1));
                 }
             } else {
-                if (!SERVER_PAIR_BY_SLOT.remove(sk)) {
+                if (!bySlot.remove(sk)) {
                     return true;
                 }
-                Integer cur = SERVER_PAIR_MERGED.get(pk);
+                Integer cur = merged.get(pk);
                 if (cur != null) {
                     int next = cur.intValue() - 1;
                     if (next <= 0) {
-                        SERVER_PAIR_MERGED.remove(pk);
-                        serverSnap = withPairRule(serverSnap, pk.lo(), pk.hi(), false);
+                        merged.remove(pk);
+                        serverSnap = withPairRule(serverSnap, pk.lo(), pk.hi(), false, isDeny);
                         refreshActiveFlagsLocked();
-                        markPairDirtyLocked(pk);
+                        markPairDirtyLocked(pk, isDeny);
                     } else {
-                        SERVER_PAIR_MERGED.put(pk, Integer.valueOf(next));
+                        merged.put(pk, Integer.valueOf(next));
                     }
                 }
             }
@@ -381,23 +432,48 @@ public final class Mc264EnchantRules {
                     if (next <= 0) {
                         SERVER_PAIR_MERGED.remove(pk);
                         pairsChanged = true;
-                        markPairDirtyLocked(pk);
+                        markPairDirtyLocked(pk, false);
                     } else {
                         SERVER_PAIR_MERGED.put(pk, Integer.valueOf(next));
                     }
                 }
             }
-            if (itemsChanged || pairsChanged) {
+            boolean denyPairsChanged = false;
+            if (!SERVER_DENY_PAIR_BY_SLOT.isEmpty()) {
+                Iterator<SlotPairKey> it = SERVER_DENY_PAIR_BY_SLOT.iterator();
+                while (it.hasNext()) {
+                    SlotPairKey sk = it.next();
+                    if (sk.slot() != slot) continue;
+                    it.remove();
+                    anyRemoved = true;
+                    PairKey pk = new PairKey(sk.lo(), sk.hi());
+                    Integer cur = SERVER_DENY_PAIR_MERGED.get(pk);
+                    if (cur == null) continue;
+                    int next = cur.intValue() - 1;
+                    if (next <= 0) {
+                        SERVER_DENY_PAIR_MERGED.remove(pk);
+                        denyPairsChanged = true;
+                        markPairDirtyLocked(pk, true);
+                    } else {
+                        SERVER_DENY_PAIR_MERGED.put(pk, Integer.valueOf(next));
+                    }
+                }
+            }
+            if (itemsChanged || pairsChanged || denyPairsChanged) {
                 Long2ObjectOpenHashMap<EnchTargets> byEnch = itemsChanged
                     ? buildItemsIndexFromCounts(SERVER_ITEM_MERGED)
                     : serverSnap.byEnch;
                 Long2ObjectOpenHashMap<long[]> pairsByLo = pairsChanged
                     ? buildPairsIndex(SERVER_PAIR_MERGED.keySet())
                     : serverSnap.pairsByLo;
+                Long2ObjectOpenHashMap<long[]> denyPairsByLo = denyPairsChanged
+                    ? buildPairsIndex(SERVER_DENY_PAIR_MERGED.keySet())
+                    : serverSnap.denyPairsByLo;
                 serverSnap = new Snapshot(
-                    byEnch, pairsByLo,
+                    byEnch, pairsByLo, denyPairsByLo,
                     byEnch != null && !byEnch.isEmpty(),
-                    pairsByLo != null && !pairsByLo.isEmpty());
+                    pairsByLo != null && !pairsByLo.isEmpty(),
+                    denyPairsByLo != null && !denyPairsByLo.isEmpty());
                 refreshActiveFlagsLocked();
             }
             return anyRemoved;
@@ -416,8 +492,17 @@ public final class Mc264EnchantRules {
         syncDirty = true;
     }
 
-    private static void markPairDirtyLocked(PairKey key) {
-        if (!dirtyPairsFull) {
+    private static void markPairDirtyLocked(PairKey key, boolean isDeny) {
+        if (isDeny) {
+            if (!dirtyDenyPairsFull) {
+                if (DIRTY_DENY_PAIRS.size() >= HostCallCodec.ENCHANT_ALLOW_MAX_PAIR_RULES && !DIRTY_DENY_PAIRS.contains(key)) {
+                    DIRTY_DENY_PAIRS.clear();
+                    dirtyDenyPairsFull = true;
+                } else {
+                    DIRTY_DENY_PAIRS.add(key);
+                }
+            }
+        } else if (!dirtyPairsFull) {
             if (DIRTY_PAIRS.size() >= HostCallCodec.ENCHANT_ALLOW_MAX_PAIR_RULES && !DIRTY_PAIRS.contains(key)) {
                 DIRTY_PAIRS.clear();
                 dirtyPairsFull = true;
@@ -480,18 +565,40 @@ public final class Mc264EnchantRules {
         return false;
     }
 
-    /** Evaluates whether an active runtime rule allows combining {@code enchA} and {@code enchB}. */
+    /** Evaluates whether an active runtime rule allows combining {@code enchA} and {@code enchB} (deny wins). */
     static boolean isPairAllowed(long enchA, long enchB) {
-        if (!hasAnyPairRules || enchA == 0L || enchB == 0L || enchA == enchB) {
+        return filterPairCompatible(false, enchA, enchB);
+    }
+
+    /** Evaluates whether an active runtime rule denies combining {@code enchA} and {@code enchB}. */
+    static boolean isPairDenied(long enchA, long enchB) {
+        if (!hasAnyDenyPairRules || enchA == 0L || enchB == 0L || enchA == enchB) {
             return false;
         }
-        return isPairAllowedIn(useRemoteTable() ? remoteSnap : serverSnap, enchA, enchB);
+        Snapshot snap = useRemoteTable() ? remoteSnap : serverSnap;
+        return snap.hasDenyPairs && containsPair(snap.denyPairsByLo, enchA, enchB);
+    }
+
+    /** Applies active deny (highest precedence) and allow pair rules to vanilla {@code orig}. */
+    static boolean filterPairCompatible(boolean orig, long enchA, long enchB) {
+        if (!hasAnyPairRules || enchA == 0L || enchB == 0L || enchA == enchB) {
+            return orig;
+        }
+        Snapshot snap = useRemoteTable() ? remoteSnap : serverSnap;
+        if (snap.hasDenyPairs && containsPair(snap.denyPairsByLo, enchA, enchB)) {
+            return false;
+        }
+        return orig || (snap.hasPairs && containsPair(snap.pairsByLo, enchA, enchB));
     }
 
     private static boolean isPairAllowedIn(Snapshot snap, long enchA, long enchB) {
-        if (!snap.hasPairs || enchA == 0L || enchB == 0L || enchA == enchB) {
-            return false;
-        }
+        if (enchA == 0L || enchB == 0L || enchA == enchB) return false;
+        if (snap.hasDenyPairs && containsPair(snap.denyPairsByLo, enchA, enchB)) return false;
+        return snap.hasPairs && containsPair(snap.pairsByLo, enchA, enchB);
+    }
+
+    private static boolean containsPair(Long2ObjectOpenHashMap<long[]> byLo, long enchA, long enchB) {
+        if (byLo == null) return false;
         long lo;
         long hi;
         if (Long.compareUnsigned(enchA, enchB) < 0) {
@@ -501,7 +608,7 @@ public final class Mc264EnchantRules {
             lo = enchB;
             hi = enchA;
         }
-        long[] his = snap.pairsByLo.get(lo);
+        long[] his = byLo.get(lo);
         return his != null && Arrays.binarySearch(his, hi) >= 0;
     }
 
@@ -537,8 +644,10 @@ public final class Mc264EnchantRules {
             synchronized (LOCK) {
                 DIRTY_ITEMS.clear();
                 DIRTY_PAIRS.clear();
+                DIRTY_DENY_PAIRS.clear();
                 dirtyItemsFull = false;
                 dirtyPairsFull = false;
+                dirtyDenyPairsFull = false;
                 syncDirty = false;
             }
             return;
@@ -562,7 +671,7 @@ public final class Mc264EnchantRules {
     /** Encodes all active server merged rules into chunked {@code MBS1} frames (empty when none active). */
     static List<byte[]> encodeFullSnapshotFrames() {
         synchronized (LOCK) {
-            if (SERVER_ITEM_MERGED.isEmpty() && SERVER_PAIR_MERGED.isEmpty()) {
+            if (SERVER_ITEM_MERGED.isEmpty() && SERVER_PAIR_MERGED.isEmpty() && SERVER_DENY_PAIR_MERGED.isEmpty()) {
                 return List.of();
             }
             ArrayList<byte[]> out = new ArrayList<>();
@@ -570,7 +679,10 @@ public final class Mc264EnchantRules {
                 appendItemSnapshotFramesLocked(out, true);
             }
             if (!SERVER_PAIR_MERGED.isEmpty()) {
-                appendPairSnapshotFramesLocked(out, true);
+                appendPairSnapshotFramesLocked(out, true, false);
+            }
+            if (!SERVER_DENY_PAIR_MERGED.isEmpty()) {
+                appendPairSnapshotFramesLocked(out, true, true);
             }
             return out;
         }
@@ -594,19 +706,31 @@ public final class Mc264EnchantRules {
                 appendItemChunks(out, keys, flags, false);
             }
             if (dirtyPairsFull) {
-                appendPairSnapshotFramesLocked(out, true);
+                appendPairSnapshotFramesLocked(out, true, false);
             } else if (!DIRTY_PAIRS.isEmpty()) {
                 PairKey[] keys = DIRTY_PAIRS.toArray(new PairKey[0]);
                 boolean[] allows = new boolean[keys.length];
                 for (int i = 0; i < keys.length; i++) {
                     allows[i] = SERVER_PAIR_MERGED.containsKey(keys[i]);
                 }
-                appendPairChunks(out, keys, allows, false);
+                appendPairChunks(out, HostCallCodec.MBS1_ENCHANT_PAIRS_SET, keys, allows, false);
+            }
+            if (dirtyDenyPairsFull) {
+                appendPairSnapshotFramesLocked(out, true, true);
+            } else if (!DIRTY_DENY_PAIRS.isEmpty()) {
+                PairKey[] keys = DIRTY_DENY_PAIRS.toArray(new PairKey[0]);
+                boolean[] denies = new boolean[keys.length];
+                for (int i = 0; i < keys.length; i++) {
+                    denies[i] = SERVER_DENY_PAIR_MERGED.containsKey(keys[i]);
+                }
+                appendPairChunks(out, HostCallCodec.MBS1_ENCHANT_DENY_PAIRS_SET, keys, denies, false);
             }
             DIRTY_ITEMS.clear();
             DIRTY_PAIRS.clear();
+            DIRTY_DENY_PAIRS.clear();
             dirtyItemsFull = false;
             dirtyPairsFull = false;
+            dirtyDenyPairsFull = false;
             syncDirty = false;
             return out;
         }
@@ -632,18 +756,20 @@ public final class Mc264EnchantRules {
         appendItemChunks(out, keys, flags, resetFirst);
     }
 
-    private static void appendPairSnapshotFramesLocked(ArrayList<byte[]> out, boolean resetFirst) {
-        int n = SERVER_PAIR_MERGED.size();
+    private static void appendPairSnapshotFramesLocked(ArrayList<byte[]> out, boolean resetFirst, boolean isDeny) {
+        HashMap<PairKey, Integer> merged = isDeny ? SERVER_DENY_PAIR_MERGED : SERVER_PAIR_MERGED;
+        int kind = isDeny ? HostCallCodec.MBS1_ENCHANT_DENY_PAIRS_SET : HostCallCodec.MBS1_ENCHANT_PAIRS_SET;
+        int n = merged.size();
         if (n == 0) {
             if (resetFirst) {
-                out.add(encodePairsFrame(new PairKey[0], new boolean[0], 0, 0, true));
+                out.add(encodePairsFrameKind(kind, new PairKey[0], new boolean[0], 0, 0, true));
             }
             return;
         }
-        PairKey[] keys = SERVER_PAIR_MERGED.keySet().toArray(new PairKey[0]);
-        boolean[] allows = new boolean[keys.length];
-        Arrays.fill(allows, true);
-        appendPairChunks(out, keys, allows, resetFirst);
+        PairKey[] keys = merged.keySet().toArray(new PairKey[0]);
+        boolean[] vals = new boolean[keys.length];
+        Arrays.fill(vals, true);
+        appendPairChunks(out, kind, keys, vals, resetFirst);
     }
 
     private static void appendItemChunks(ArrayList<byte[]> out, ItemRuleKey[] keys, int[] flags, boolean resetFirst) {
@@ -654,11 +780,11 @@ public final class Mc264EnchantRules {
         }
     }
 
-    private static void appendPairChunks(ArrayList<byte[]> out, PairKey[] keys, boolean[] allows, boolean resetFirst) {
+    private static void appendPairChunks(ArrayList<byte[]> out, int kind, PairKey[] keys, boolean[] vals, boolean resetFirst) {
         int chunk = HostCallCodec.MBS1_ENCHANT_SYNC_CHUNK;
         for (int off = 0; off < keys.length; off += chunk) {
             int len = Math.min(chunk, keys.length - off);
-            out.add(encodePairsFrame(keys, allows, off, len, resetFirst && off == 0));
+            out.add(encodePairsFrameKind(kind, keys, vals, off, len, resetFirst && off == 0));
         }
     }
 
@@ -677,8 +803,16 @@ public final class Mc264EnchantRules {
     }
 
     static byte[] encodePairsFrame(PairKey[] keys, boolean[] allows, int off, int len, boolean resetFirst) {
+        return encodePairsFrameKind(HostCallCodec.MBS1_ENCHANT_PAIRS_SET, keys, allows, off, len, resetFirst);
+    }
+
+    static byte[] encodeDenyPairsFrame(PairKey[] keys, boolean[] denies, int off, int len, boolean resetFirst) {
+        return encodePairsFrameKind(HostCallCodec.MBS1_ENCHANT_DENY_PAIRS_SET, keys, denies, off, len, resetFirst);
+    }
+
+    private static byte[] encodePairsFrameKind(int kind, PairKey[] keys, boolean[] allows, int off, int len, boolean resetFirst) {
         byte[] b = new byte[MBS1_ENCHANT_HDR_BYTES + len * MBS1_ENCHANT_REC_BYTES];
-        writeHeader(b, HostCallCodec.MBS1_ENCHANT_PAIRS_SET, len,
+        writeHeader(b, kind, len,
             resetFirst ? HostCallCodec.MBS1_ENCHANT_FRAME_RESET_FIRST : 0);
         for (int i = 0; i < len; i++) {
             int at = MBS1_ENCHANT_HDR_BYTES + i * MBS1_ENCHANT_REC_BYTES;
@@ -760,9 +894,9 @@ public final class Mc264EnchantRules {
             }
             Long2ObjectOpenHashMap<EnchTargets> byEnch = buildItemsIndexFromModes(REMOTE_ITEM_MERGED);
             remoteSnap = new Snapshot(
-                byEnch, remoteSnap.pairsByLo,
+                byEnch, remoteSnap.pairsByLo, remoteSnap.denyPairsByLo,
                 byEnch != null && !byEnch.isEmpty(),
-                remoteSnap.hasPairs);
+                remoteSnap.hasPairs, remoteSnap.hasDenyPairs);
             refreshActiveFlagsLocked();
             return true;
         }
@@ -770,11 +904,21 @@ public final class Mc264EnchantRules {
 
     /** Atomically validates and applies an inbound {@link HostCallCodec#MBS1_ENCHANT_PAIRS_SET} frame. */
     static boolean applyRemotePairsFrame(Mc264Adapter ad, byte[] data) {
+        return applyRemotePairsFrameImpl(ad, data, false);
+    }
+
+    /** Atomically validates and applies an inbound {@link HostCallCodec#MBS1_ENCHANT_DENY_PAIRS_SET} frame. */
+    static boolean applyRemoteDenyPairsFrame(Mc264Adapter ad, byte[] data) {
+        return applyRemotePairsFrameImpl(ad, data, true);
+    }
+
+    private static boolean applyRemotePairsFrameImpl(Mc264Adapter ad, byte[] data, boolean isDeny) {
         if (ad != null && ad.server() != null) return false;
         if (data == null || data.length < MBS1_ENCHANT_HDR_BYTES) return false;
+        int expectedKind = isDeny ? HostCallCodec.MBS1_ENCHANT_DENY_PAIRS_SET : HostCallCodec.MBS1_ENCHANT_PAIRS_SET;
         if (HostCallCodec.getLe32(data, 0) != HostCallCodec.MBS1_MAGIC
             || HostCallCodec.getLe16(data, 4) != HostCallCodec.MBS1_VERSION
-            || HostCallCodec.getLe16(data, 6) != HostCallCodec.MBS1_ENCHANT_PAIRS_SET) {
+            || HostCallCodec.getLe16(data, 6) != expectedKind) {
             return false;
         }
         int count = HostCallCodec.getLe16(data, 8);
@@ -797,16 +941,17 @@ public final class Mc264EnchantRules {
             }
         }
         synchronized (LOCK) {
+            HashSet<PairKey> target = isDeny ? REMOTE_DENY_PAIR_MERGED : REMOTE_PAIR_MERGED;
             boolean needsStage = !resetFirst
-                && REMOTE_PAIR_MERGED.size() + count > HostCallCodec.ENCHANT_ALLOW_MAX_PAIR_RULES;
+                && target.size() + count > HostCallCodec.ENCHANT_ALLOW_MAX_PAIR_RULES;
             HashSet<PairKey> dst;
             if (resetFirst) {
-                REMOTE_PAIR_MERGED.clear();
-                dst = REMOTE_PAIR_MERGED;
+                target.clear();
+                dst = target;
             } else if (needsStage) {
-                dst = new HashSet<>(REMOTE_PAIR_MERGED);
+                dst = new HashSet<>(target);
             } else {
-                dst = REMOTE_PAIR_MERGED;
+                dst = target;
             }
             for (int i = 0; i < count; i++) {
                 int at = MBS1_ENCHANT_HDR_BYTES + i * MBS1_ENCHANT_REC_BYTES;
@@ -823,14 +968,14 @@ public final class Mc264EnchantRules {
                 if (dst.size() > HostCallCodec.ENCHANT_ALLOW_MAX_PAIR_RULES) {
                     return false;
                 }
-                REMOTE_PAIR_MERGED.clear();
-                REMOTE_PAIR_MERGED.addAll(dst);
+                target.clear();
+                target.addAll(dst);
             }
-            Long2ObjectOpenHashMap<long[]> pairsByLo = buildPairsIndex(REMOTE_PAIR_MERGED);
-            remoteSnap = new Snapshot(
-                remoteSnap.byEnch, pairsByLo,
-                remoteSnap.hasItems,
-                pairsByLo != null && !pairsByLo.isEmpty());
+            Long2ObjectOpenHashMap<long[]> rebuilt = buildPairsIndex(target);
+            boolean nonEmpty = rebuilt != null && !rebuilt.isEmpty();
+            remoteSnap = isDeny
+                ? new Snapshot(remoteSnap.byEnch, remoteSnap.pairsByLo, rebuilt, remoteSnap.hasItems, remoteSnap.hasPairs, nonEmpty)
+                : new Snapshot(remoteSnap.byEnch, rebuilt, remoteSnap.denyPairsByLo, remoteSnap.hasItems, nonEmpty, remoteSnap.hasDenyPairs);
             refreshActiveFlagsLocked();
             return true;
         }
@@ -913,11 +1058,12 @@ public final class Mc264EnchantRules {
             nextByEnch = cur.byEnch != null ? cur.byEnch.clone() : new Long2ObjectOpenHashMap<>();
             nextByEnch.put(enchHash, new EnchTargets(items, tagHashes, tagModes));
         }
-        return new Snapshot(nextByEnch, cur.pairsByLo, nextByEnch != null && !nextByEnch.isEmpty(), cur.hasPairs);
+        return new Snapshot(nextByEnch, cur.pairsByLo, cur.denyPairsByLo, nextByEnch != null && !nextByEnch.isEmpty(), cur.hasPairs, cur.hasDenyPairs);
     }
 
-    private static Snapshot withPairRule(Snapshot cur, long lo, long hi, boolean add) {
-        long[] prev = cur.pairsByLo != null ? cur.pairsByLo.get(lo) : null;
+    private static Snapshot withPairRule(Snapshot cur, long lo, long hi, boolean add, boolean isDeny) {
+        Long2ObjectOpenHashMap<long[]> base = isDeny ? cur.denyPairsByLo : cur.pairsByLo;
+        long[] prev = base != null ? base.get(lo) : null;
         long[] next;
         if (add) {
             if (prev == null) {
@@ -945,14 +1091,17 @@ public final class Mc264EnchantRules {
         }
         Long2ObjectOpenHashMap<long[]> nextMap;
         if (next == null) {
-            nextMap = cur.pairsByLo.clone();
+            nextMap = base.clone();
             nextMap.remove(lo);
             if (nextMap.isEmpty()) nextMap = null;
         } else {
-            nextMap = cur.pairsByLo != null ? cur.pairsByLo.clone() : new Long2ObjectOpenHashMap<>();
+            nextMap = base != null ? base.clone() : new Long2ObjectOpenHashMap<>();
             nextMap.put(lo, next);
         }
-        return new Snapshot(cur.byEnch, nextMap, cur.hasItems, nextMap != null && !nextMap.isEmpty());
+        boolean nonEmpty = nextMap != null && !nextMap.isEmpty();
+        return isDeny
+            ? new Snapshot(cur.byEnch, cur.pairsByLo, nextMap, cur.hasItems, cur.hasPairs, nonEmpty)
+            : new Snapshot(cur.byEnch, nextMap, cur.denyPairsByLo, cur.hasItems, nonEmpty, cur.hasDenyPairs);
     }
 
     private static final class TargetBuilder {

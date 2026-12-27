@@ -519,6 +519,8 @@ pub struct SimBuilderOpsState {
     pub enchant_allow_items: Vec<SimEnchantAllowItem>
     /// Simulated per-slot runtime enchantment pair compatibility rules.
     pub enchant_allow_pairs: Vec<SimEnchantAllowPair>
+    /// Active per-slot `WorldWrite.enchantment_deny_pair` rules (unsigned `lo < hi`).
+    pub enchant_deny_pairs: Vec<SimEnchantAllowPair>
     /// When `true`, `SimHost` allows `Ui.get_clipboard` even without an open screen (default `true` for unit tests; set `false` to test denial).
     pub allow_clipboard_read: bool
     /// Simulated retained screenshot ring (at most `SCREENSHOT_RING_CAP` = `2` entries; no pixels stored).
@@ -543,6 +545,7 @@ pub fn sim_builder_ops_state_new() -> SimBuilderOpsState {
         enchant_filters: Map.new<u64, SimEnchantFilter>(),
         enchant_allow_items: Vec.new<SimEnchantAllowItem>(),
         enchant_allow_pairs: Vec.new<SimEnchantAllowPair>(),
+        enchant_deny_pairs: Vec.new<SimEnchantAllowPair>(),
         allow_clipboard_read: true,
         screenshots: Vec.new<ScreenshotSavedEvent>(),
         next_screenshot_id: 1u32,
@@ -951,6 +954,15 @@ pub fn sim_enchant_allow_clear_slot_locked(mut st: SimBuilderOpsState, slot: u32
             j += 1u64
         }
     }
+    let k: u64 = 0u64
+    while k < st.enchant_deny_pairs.len() {
+        if st.enchant_deny_pairs[k].owner_slot == slot {
+            let _rm: SimEnchantAllowPair = st.enchant_deny_pairs.swap_remove(k) ?? empty_sim_enchant_allow_pair()
+            removed += 1u32
+        } else {
+            k += 1u64
+        }
+    }
     removed
 }
 
@@ -958,6 +970,7 @@ pub fn sim_enchant_allow_clear_slot_locked(mut st: SimBuilderOpsState, slot: u32
 pub fn sim_enchant_allow_clear_all_locked(mut st: SimBuilderOpsState) {
     st.enchant_allow_items.clear()
     st.enchant_allow_pairs.clear()
+    st.enchant_deny_pairs.clear()
 }
 
 /// Returns `true` when `st.builder_ops.enchant_filters` explicitly denies `(item_hash, ench_hash)` for `deny_bit`.
@@ -1001,6 +1014,7 @@ pub fn sim_enchantment_item_allowed_locked(st: SimState, ench_hash: u64, item_ha
 @budget(max_heap_allocs: 0)
 pub fn sim_enchantment_pair_allowed_locked(st: SimBuilderOpsState, ench_a: u64, ench_b: u64) -> bool {
     if !enchantment_allow_pair_args_ok(ench_a, ench_b) { return false }
+    if sim_enchantment_pair_denied_locked(st, ench_a, ench_b) { return false }
     let (lo, hi): (u64, u64) = enchantment_pair_canonical(ench_a, ench_b)
     let i: u64 = 0u64
     while i < st.enchant_allow_pairs.len() {
@@ -1024,7 +1038,7 @@ pub fn sim_enchantment_item_allowed(
     })
 }
 
-/// Evaluates whether `SimHost` currently allows combining `ench_a` and `ench_b`.
+/// Evaluates whether `SimHost` currently allows combining `ench_a` and `ench_b` (deny rules win).
 pub fn sim_enchantment_pair_allowed(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
     ench_a: u64,
@@ -1032,6 +1046,76 @@ pub fn sim_enchantment_pair_allowed(
 ) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
         sim_enchantment_pair_allowed_locked(st.builder_ops, ench_a, ench_b)
+    })
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.enchantment_deny_pair` scoped to `slot`.
+pub fn sim_enchantment_deny_pair_locked(
+    mut st: SimBuilderOpsState,
+    slot: u32,
+    ench_a: u64,
+    ench_b: u64,
+    deny: bool,
+) -> bool {
+    if slot >= 1024u32 || !enchantment_allow_pair_args_ok(ench_a, ench_b) {
+        return false
+    }
+    let (lo, hi): (u64, u64) = enchantment_pair_canonical(ench_a, ench_b)
+    let i: u64 = 0u64
+    while i < st.enchant_deny_pairs.len() {
+        let r: SimEnchantAllowPair = st.enchant_deny_pairs[i]
+        if r.owner_slot == slot && r.lo == lo && r.hi == hi {
+            if !deny {
+                let _rm: SimEnchantAllowPair = st.enchant_deny_pairs.swap_remove(i) ?? empty_sim_enchant_allow_pair()
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if !deny { return true }
+    if st.enchant_deny_pairs.len() >= ENCHANT_ALLOW_MAX_PAIR_RULES {
+        return false
+    }
+    st.enchant_deny_pairs.push(SimEnchantAllowPair { owner_slot: slot, lo, hi })
+    true
+}
+
+/// Locked `SimHost` check for whether any active `enchantment_deny_pair` rule forbids `(ench_a, ench_b)`.
+@budget(max_heap_allocs: 0)
+pub fn sim_enchantment_pair_denied_locked(st: SimBuilderOpsState, ench_a: u64, ench_b: u64) -> bool {
+    if !enchantment_allow_pair_args_ok(ench_a, ench_b) { return false }
+    let (lo, hi): (u64, u64) = enchantment_pair_canonical(ench_a, ench_b)
+    let i: u64 = 0u64
+    while i < st.enchant_deny_pairs.len() {
+        let r: SimEnchantAllowPair = st.enchant_deny_pairs[i]
+        if r.lo == lo && r.hi == hi { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Evaluates whether any active `enchantment_deny_pair` rule in `SimHost` forbids combining `ench_a` and `ench_b`.
+pub fn sim_enchantment_pair_denied(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ench_a: u64,
+    ench_b: u64,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_enchantment_pair_denied_locked(st.builder_ops, ench_a, ench_b)
+    })
+}
+
+/// Applies `SimHost` deny (highest precedence) and allow pair rules to `vanilla_compatible`.
+pub fn sim_enchantment_pair_compatible(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    vanilla_compatible: bool,
+    ench_a: u64,
+    ench_b: u64,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        if !enchantment_allow_pair_args_ok(ench_a, ench_b) { return false }
+        if sim_enchantment_pair_denied_locked(st.builder_ops, ench_a, ench_b) { return false }
+        vanilla_compatible || sim_enchantment_pair_allowed_locked(st.builder_ops, ench_a, ench_b)
     })
 }
 

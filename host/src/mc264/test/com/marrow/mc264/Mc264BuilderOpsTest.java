@@ -1651,6 +1651,9 @@ public final class Mc264BuilderOpsTest {
             HostCallCodec.putLe64(preq, 12, 0x20L);
             preq[20] = 1;
             checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR, preq, 23, out, 1),
+                "i1778: deny pair short req");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
                 Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, preq, 23, out, 1),
                 "i1246: pair short in");
             checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
@@ -2061,6 +2064,31 @@ public final class Mc264BuilderOpsTest {
                     "i1246: remote tag rule parity");
                 check(Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending),
                     "i1246: remote inf+mend parity");
+
+                // #1778: enchantment_deny_pair wins over vanilla (orig=true) and allow_pair, symmetric, MBS1-synced, slot-cleared.
+                Mc264EnchantRules.setTestSideOverride(1);
+                check(!Mc264EnchantRules.hasAnyDenyPairRules(), "i1778: no deny initially");
+                check(Mc264EnchantRules.setDenyPairRuleServer(1, mendingH, infinityH, true), "i1778: slot1 deny mend+inf");
+                check(Mc264EnchantRules.hasAnyDenyPairRules(), "i1778: hasAnyDenyPairRules true");
+                check(!Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending), "i1778: deny beats allow");
+                check(!Mc264BlockEntityNbt.filterAreCompatible(true, hInfinity, hMending), "i1778: deny beats vanilla");
+                check(!Mc264BlockEntityNbt.filterAreCompatible(true, hMending, hInfinity), "i1778: deny symmetric");
+                Mc264EnchantRules.setTestSideOverride(2);
+                check(Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending), "i1778: remote still allowed before sync");
+                for (byte[] f : Mc264EnchantRules.drainPendingSyncFrames()) {
+                    check(Mc264CollisionPolicy.onClientPayload(null, f), "i1778: sync deny to remote");
+                }
+                check(!Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending), "i1778: remote deny beats allow");
+                check(!Mc264BlockEntityNbt.filterAreCompatible(true, hInfinity, hMending), "i1778: remote deny beats vanilla");
+                Mc264EnchantRules.setTestSideOverride(1);
+                check(Mc264EnchantRules.clearSlot(1), "i1778: clearSlot 1 removes deny");
+                check(Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending), "i1778: allow restored on server");
+                for (byte[] f : Mc264EnchantRules.drainPendingSyncFrames()) {
+                    check(Mc264CollisionPolicy.onClientPayload(null, f), "i1778: sync deny clear to remote");
+                }
+                Mc264EnchantRules.setTestSideOverride(2);
+                check(Mc264BlockEntityNbt.filterAreCompatible(false, hInfinity, hMending), "i1778: allow restored on remote");
+                check(!Mc264EnchantRules.hasAnyDenyPairRules(), "i1778: no deny after clear");
 
                 // When launched with patched Enchantment.class prepended, verify live hooked methods too.
                 if (Boolean.getBoolean("marrow.test.patchedEnchantment")) {

@@ -651,6 +651,9 @@ public final class ServerPolicyCodec {
         return chanceOk && priorWork >= ANVIL_ADJUST_WEAR_KEEP_PRIOR_WORK;
     }
 
+    /** {@code WorldWrite.enchantment_deny_pair}: {@code slot:u32@0, ench_a:u64@4, ench_b:u64@12, deny:u8@20, pad[3]=0@21 -> ok:u8}. */
+    public static final int SYNC_OP_ENCHANTMENT_DENY_PAIR = 936;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

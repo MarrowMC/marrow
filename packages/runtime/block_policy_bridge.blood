@@ -88,6 +88,8 @@ pub const SYNC_OP_PLAYER_SET_SPRINT_BLOCKED: u32 = 933u32
 pub const SYNC_OP_PLAY_SOUND_TO_PLAYER: u32 = 934u32
 /// Host sync opcode: adjust anvil break chance and result prior work inside `.AnvilEval` (mutating).
 pub const SYNC_OP_ANVIL_ADJUST_WEAR: u32 = 935u32
+/// Host sync opcode: set or clear a per-slot enchantment-pair deny rule (mutating).
+pub const SYNC_OP_ENCHANTMENT_DENY_PAIR: u32 = 936u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
@@ -1262,6 +1264,43 @@ pub fn rtw_anvil_adjust_wear(
     rc == 1i32 && out[0u64] == 1u8
 }
 
+/// Applies `WorldWrite.enchantment_deny_pair` for `mod_slot` against `b`.
+pub fn rtw_enchantment_deny_pair(
+    mut b: HostBridge,
+    mod_slot: u32,
+    ench_a: u64,
+    ench_b: u64,
+    deny: bool,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || !marrow.enchantment_allow_pair_args_ok(ench_a, ench_b)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_enchantment_deny_pair_locked(mut b.sim.builder_ops, mod_slot, ench_a, ench_b, deny)
+        if ok && deny { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 24] = [0u8; 24]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_enchantment_allow_pair_req(mut raw[4u64..24u64], ench_a, ench_b, deny) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_ENCHANTMENT_DENY_PAIR, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && deny { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
 /// Applies `WorldWrite.boss_bar_set` for `mod_slot` against `b`.
 pub fn rtw_boss_bar_set(
     mut b: HostBridge,
@@ -1537,6 +1576,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_CHUNK_TICKET_TICKING
         || op == marrow.OP_WW_ENCHANTMENT_ALLOW_ITEMS
         || op == marrow.OP_WW_ENCHANTMENT_ALLOW_PAIR
+        || op == marrow.OP_WW_ENCHANTMENT_DENY_PAIR
         || op == marrow.OP_WW_PLAYER_SET_MOVEMENT_CHECK
         || op == marrow.OP_WW_PLAYER_SET_FOOD_MAX
         || op == marrow.OP_WW_PLAYER_SET_HUNGER_RULES_OFF
@@ -2485,6 +2525,20 @@ pub fn rt_dispatch_ww_block_policy_raw(
         sys.SysC.msys_mem_copy(in_ptr, mut req)
         let .Some((player_id, items, scale)) = marrow.decode_player_wear_scale_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
         let ok: bool = rtw_player_set_wear_scale(mut b_sl[0u64], mod_slot, player_id, items, scale)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_ENCHANTMENT_DENY_PAIR {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len != 20u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 20] = [0u8; 20]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some(dec) = marrow.decode_enchantment_allow_pair_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_enchantment_deny_pair(mut b_sl[0u64], mod_slot, dec.0, dec.1, dec.2)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_ANVIL_ADJUST_WEAR {
