@@ -23,6 +23,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.FontDescription;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.TextColor;
+import net.minecraft.network.chat.contents.PlainTextContents;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.StringDecomposer;
@@ -179,13 +180,41 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
         messages.addLast(new Message(seq, text, extractRootTranslationKey(text), chat, order));
     }
 
+    /** Maximum empty-literal wrapper levels descended when extracting a root translation key. */
+    static final int ROOT_KEY_MAX_UNWRAP_DEPTH = 4;
+    /** Maximum siblings scanned per empty-literal wrapper level (keeps lookup O(1)). */
+    static final int ROOT_KEY_MAX_SIBLINGS = 8;
+    /** Maximum total component nodes visited while unwrapping empty-literal wrappers. */
+    static final int ROOT_KEY_MAX_VISITS = 16;
+
     /**
      * Extracts the root {@link TranslatableContents#getKey()} as UTF-8 bytes clamped on a UTF-8
      * code-point boundary to {@link HostQueryCodec#CLIENT_MESSAGE_KEY_MAX_BYTES}, or
      * {@link #EMPTY_BYTES} when {@code text} is null or its root is not translatable.
+     *
+     * <p>When a node's contents are an empty {@link PlainTextContents} (for example
+     * {@code CommandSourceStack.sendFailure}'s
+     * {@code Component.empty().append(message).withStyle(RED)}), descends into the first
+     * non-empty sibling up to {@link #ROOT_KEY_MAX_UNWRAP_DEPTH} levels (bounded to
+     * {@link #ROOT_KEY_MAX_SIBLINGS} siblings per level and {@link #ROOT_KEY_MAX_VISITS} total
+     * visits). Stops immediately and returns {@link #EMPTY_BYTES} on any non-empty
+     * non-translatable content or when a bound is reached.
      */
     static byte[] extractRootTranslationKey(Component text) {
-        if (text == null || !(text.getContents() instanceof TranslatableContents tc)) {
+        if (text == null) {
+            return EMPTY_BYTES;
+        }
+        TranslatableContents tc;
+        var rootContents = text.getContents();
+        if (rootContents instanceof TranslatableContents rtc) {
+            tc = rtc;
+        } else if (rootContents instanceof PlainTextContents pt && pt.text().isEmpty()) {
+            Object found = findFirstNonEmptyTranslatable(text, 0, new int[1]);
+            if (!(found instanceof TranslatableContents ftc)) {
+                return EMPTY_BYTES;
+            }
+            tc = ftc;
+        } else {
             return EMPTY_BYTES;
         }
         String key = tc.getKey();
@@ -198,6 +227,42 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
         }
         int cut = utf8FloorBoundary(raw, HostQueryCodec.CLIENT_MESSAGE_KEY_MAX_BYTES);
         return cut == 0 ? EMPTY_BYTES : Arrays.copyOf(raw, cut);
+    }
+
+    /**
+     * Returns a {@link TranslatableContents} if the first non-empty node is translatable,
+     * {@code null} if the subtree is completely empty, or {@link Boolean#FALSE} to stop (non-empty
+     * non-translatable content or a depth/sibling/visit bound was hit).
+     */
+    private static Object findFirstNonEmptyTranslatable(Component node, int depth, int[] visits) {
+        if (node == null) {
+            return null;
+        }
+        if (++visits[0] > ROOT_KEY_MAX_VISITS) {
+            return Boolean.FALSE;
+        }
+        var contents = node.getContents();
+        if (contents instanceof TranslatableContents tc) {
+            return tc;
+        }
+        if (!(contents instanceof PlainTextContents pt) || !pt.text().isEmpty()) {
+            return Boolean.FALSE;
+        }
+        List<Component> sibs = node.getSiblings();
+        if (sibs == null || sibs.isEmpty()) {
+            return null;
+        }
+        if (depth >= ROOT_KEY_MAX_UNWRAP_DEPTH) {
+            return Boolean.FALSE;
+        }
+        int lim = Math.min(sibs.size(), ROOT_KEY_MAX_SIBLINGS);
+        for (int i = 0; i < lim; i++) {
+            Object res = findFirstNonEmptyTranslatable(sibs.get(i), depth + 1, visits);
+            if (res != null) {
+                return res;
+            }
+        }
+        return sibs.size() > lim ? Boolean.FALSE : null;
     }
 
     /** Retains the unflattened title and entry components matching the published sidebar snapshot. */

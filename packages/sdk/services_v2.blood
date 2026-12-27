@@ -1644,7 +1644,10 @@ pub shareable service Ui {
     /// Copies the root translation key (`TranslatableContents.getKey()`, for example
     /// `"commands.teleport.success.entity.single"` or `"death.attack.player"`) of the retained
     /// displayed client message `seq` (from `client_message_next`, across chat, system, action bar,
-    /// title, and subtitle messages) into `out`.
+    /// title, and subtitle messages) into `out`. When the root is an empty literal wrapper (such as
+    /// `CommandSourceStack.sendFailure`'s `Component.empty().append(msg).withStyle(RED)`), descends
+    /// into the first non-empty sibling (up to 4 levels, bounded scan), stopping with `0` if that
+    /// first non-empty node is not translatable.
     ///
     /// Keys are retained for the same `CLIENT_MESSAGE_RING_CAP` (`256`) window as
     /// `client_message_next`, clamped on a UTF-8 code-point boundary to

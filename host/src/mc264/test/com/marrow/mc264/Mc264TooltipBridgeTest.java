@@ -947,6 +947,9 @@ public final class Mc264TooltipBridgeTest {
             checkEq(0, Mc264ClientText.extractRootTranslationKey(null).length, "msgkey: null component -> empty");
             checkEq(0, Mc264ClientText.extractRootTranslationKey(Component.literal("hello")).length, "msgkey: literal -> empty");
             checkEq(0, Mc264ClientText.extractRootTranslationKey(Component.empty()).length, "msgkey: empty -> empty");
+            checkEq(0, Mc264ClientText.extractRootTranslationKey(
+                Component.empty().append(Component.empty()).append(Component.literal("x"))).length,
+                "i1832: empty wrappers + literal -> empty");
 
             checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.readMessageKey(0L, out), "msgkey: read seq 0");
             checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.readMessageKey(1L, out), "msgkey: read missing");
@@ -1818,6 +1821,50 @@ public final class Mc264TooltipBridgeTest {
             checkEq("chat.type.text", new String(out, 4, (int) nHi - 4, StandardCharsets.UTF_8), "msgkey rt: 64-bit seq");
 
             checkEq(4L, ct.readMessageKey(16L, out), "msgkey rt: empty translatable key -> 4B");
+
+            // #1832: unwrap bounded empty-literal wrappers (e.g. CommandSourceStack.sendFailure).
+            Component failedCmd = Component.empty()
+                .append(Component.translatable("commands.generic.failed"))
+                .withStyle(net.minecraft.ChatFormatting.RED);
+            checkEq("commands.generic.failed",
+                new String(Mc264ClientText.extractRootTranslationKey(failedCmd), StandardCharsets.UTF_8),
+                "i1832: sendFailure empty+RED wrapper");
+            Component wrap4 = Component.translatable("commands.generic.failed");
+            for (int d = 0; d < Mc264ClientText.ROOT_KEY_MAX_UNWRAP_DEPTH; d++) {
+                wrap4 = Component.empty().append(wrap4);
+            }
+            checkEq("commands.generic.failed",
+                new String(Mc264ClientText.extractRootTranslationKey(wrap4), StandardCharsets.UTF_8),
+                "i1832: 4-level empty wrapper allowed");
+            Component wrap5 = Component.empty().append(wrap4);
+            checkEq(0, Mc264ClientText.extractRootTranslationKey(wrap5).length,
+                "i1832: 5-level empty wrapper cut off");
+            checkEq(0, Mc264ClientText.extractRootTranslationKey(
+                Component.literal("hi").append(Component.translatable("commands.foo"))).length,
+                "i1832: non-empty literal root + translatable child -> 0");
+            checkEq(0, Mc264ClientText.extractRootTranslationKey(
+                Component.empty().append(Component.literal("x")).append(Component.translatable("commands.foo"))).length,
+                "i1832: empty root + [literal, translatable] -> 0");
+            checkEq(0, Mc264ClientText.extractRootTranslationKey(
+                Component.empty()
+                    .append(Component.empty().append(Component.literal("x")))
+                    .append(Component.translatable("commands.foo"))).length,
+                "i1832: empty root + [empty(literal), translatable] -> 0");
+            checkEq("commands.foo",
+                new String(Mc264ClientText.extractRootTranslationKey(
+                    Component.empty().append(Component.empty()).append(Component.translatable("commands.foo"))),
+                    StandardCharsets.UTF_8),
+                "i1832: empty root skips completely empty leading sibling");
+            checkEq(0, Mc264ClientText.extractRootTranslationKey(
+                Component.empty().append(Component.keybind("key.jump")).append(Component.translatable("commands.foo"))).length,
+                "i1832: empty root + [keybind, translatable] -> 0");
+            net.minecraft.network.chat.MutableComponent manyEmpty = Component.empty();
+            for (int i = 0; i < Mc264ClientText.ROOT_KEY_MAX_SIBLINGS; i++) {
+                manyEmpty.append(Component.empty());
+            }
+            manyEmpty.append(Component.translatable("commands.foo"));
+            checkEq(0, Mc264ClientText.extractRootTranslationKey(manyEmpty).length,
+                "i1832: sibling scan bound stops at 8");
             checkEq(0, Mc264ServerMenu.le32(out, 0), "msgkey rt: empty translatable key total 0");
 
             if (net.minecraft.client.Minecraft.getInstance() == null) {
