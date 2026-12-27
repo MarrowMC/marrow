@@ -74,6 +74,8 @@ pub enum ViolationKind {
     SelfDropMismatch,
     /// A stateful retain-on-break container held items that could not be drained automatically.
     RetainedUnrecovered,
+    /// Declared `fuzz_sinks` items disappeared strictly during player-action steps (non-failing under `auto`).
+    Sink,
     /// The target mod trapped or was quarantined during the episode.
     Trap,
     /// The episode exceeded its execution time budget.
@@ -96,6 +98,7 @@ pub fn ViolationKind.as_str(kind: ViolationKind) -> str {
         .OverMaxStack => "over_max_stack",
         .SelfDropMismatch => "self_drop_mismatch",
         .RetainedUnrecovered => "retained_unrecovered",
+        .Sink => "sink",
         .Trap => "trap",
         .Timeout => "timeout",
     }

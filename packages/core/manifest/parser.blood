@@ -1322,6 +1322,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
     let keybinds: Vec<KeybindSpec> = []
     let data_packs: Vec<str> = []
     let stack_clicks: Vec<str> = []
+    let fuzz_sinks: Vec<str> = []
 
     let has_id: bool = false
     let has_name: bool = false
@@ -1363,6 +1364,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
     let has_keybinds: bool = false
     let has_data_packs: bool = false
     let has_stack_clicks: bool = false
+    let has_fuzz_sinks: bool = false
     let terrain_preview_line: u32 = start_line
     let config_screen_line: u32 = start_line
     let client_config_line: u32 = start_line
@@ -1742,6 +1744,28 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
             stack_clicks = move raw_sc
             has_stack_clicks = true
             stack_clicks_line = field_line
+        } else if key == "fuzz_sinks" {
+            if has_fuzz_sinks { fail_dup_field(collect, mut detail, head, "fuzz_sinks", field_line)? }
+            let raw_fs: Vec<str> = parse_str_list(src, mut pos, mut line)?
+            if raw_fs.len() > MAX_FUZZ_SINKS_PER_MOD {
+                if collect { detail = "fuzz_sinks exceeds maximum of ${MAX_FUZZ_SINKS_PER_MOD} entries at line ${field_line}" }
+                fail ManifestError.Syntax { line: field_line }
+            }
+            let seen_fs: Set<str> = Set.new<str>()
+            let fsi: u64 = 0u64
+            while fsi < raw_fs.len() {
+                if !is_valid_fuzz_sink_entry(raw_fs[fsi]) {
+                    if collect { detail = "invalid fuzz_sinks entry '${raw_fs[fsi]}' at line ${field_line} (expected lowercase 'ns:path' item ID other than 'minecraft:air', 3..=256 bytes, no '#', whitespace, '..', or '//')" }
+                    fail ManifestError.Syntax { line: field_line }
+                }
+                if !seen_fs.insert(raw_fs[fsi].clone()) {
+                    if collect { detail = "duplicate fuzz_sinks entry '${raw_fs[fsi]}' at line ${field_line}" }
+                    fail ManifestError.Syntax { line: field_line }
+                }
+                fsi += 1u64
+            }
+            fuzz_sinks = move raw_fs
+            has_fuzz_sinks = true
         } else {
             if collect {
                 detail = "unknown ${head} field '${key}' at line ${field_line} (valid: ${VALID_MOD_FIELDS})"
@@ -1932,6 +1956,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
         keybinds: move keybinds
         data_packs: move data_packs
         stack_clicks: move stack_clicks
+        fuzz_sinks: move fuzz_sinks
     }
 }
 
@@ -2025,6 +2050,10 @@ pub fn format_manifest(m: ModManifest) -> str {
         b.push_str("\n    stack_clicks: ")
         push_str_list(mut b, m.stack_clicks)
     }
+    if m.fuzz_sinks.len() > 0u64 {
+        b.push_str("\n    fuzz_sinks: ")
+        push_str_list(mut b, m.fuzz_sinks)
+    }
     b.push_str("\n}\n")
     finish_utf8(b)
 }
@@ -2034,7 +2063,7 @@ priv const VALID_SIDE_VARIANTS: str = ".Client, .Server, .Both"
 priv const VALID_KIND_VARIANTS: str = ".Mod, .Library, .Kit, .Pack"
 priv const VALID_DEP_FIELDS: str = "id, req"
 priv const VALID_KEYBIND_FIELDS: str = "id, category, default_key, key_type, mods, context"
-priv const VALID_MOD_FIELDS: str = "id, name, version, side, mc, caps, hooks, deps, kind, provides, optional_deps, breaks, license, authors, repo, exports, allow_caps, keeps_state, has_jobs, terrain_preview, has_services, sdk, description, icon, homepage, issues, parent, badges, links, contributors, update_checker, has_config_screen, provides_config_for, namespaces, commands, client_config, include_c_tags, keybinds, data_packs, stack_clicks"
+priv const VALID_MOD_FIELDS: str = "id, name, version, side, mc, caps, hooks, deps, kind, provides, optional_deps, breaks, license, authors, repo, exports, allow_caps, keeps_state, has_jobs, terrain_preview, has_services, sdk, description, icon, homepage, issues, parent, badges, links, contributors, update_checker, has_config_screen, provides_config_for, namespaces, commands, client_config, include_c_tags, keybinds, data_packs, stack_clicks, fuzz_sinks"
 priv const MAX_ERROR_SNIPPET_LEN: u64 = 120u64
 
 priv fn strip_outer_brackets(s: str) -> str {

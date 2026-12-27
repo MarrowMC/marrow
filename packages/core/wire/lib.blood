@@ -42,6 +42,10 @@ pub const MCFG_FORMAT_VERSION: u16 = 1u16
 pub const FOURCC_MEHK: u32 = 0x4B48_454Du32
 /// Format version of the `MEHK` subtable (`1`).
 pub const MEHK_FORMAT_VERSION: u16 = 1u16
+/// Little-endian FourCC for the optional `marrow fuzz` declared `fuzz_sinks` subtable in `SECT_BIN_TABLES` (`"MFZS"`).
+pub const FOURCC_MFZS: u32 = 0x535A_464Du32
+/// Format version of the `MFZS` subtable (`1`).
+pub const MFZS_FORMAT_VERSION: u16 = 1u16
 
 // ---------------------------------------------------------------------------
 // Additive network channel wire constants (MPS1 / MCS1 / MXR1)

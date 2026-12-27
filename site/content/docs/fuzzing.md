@@ -49,7 +49,20 @@ marrow fuzz --replay ./repros/repro.json --clot pack.clot --json
 | `strict` | Strict equality on every block and join. Unrecovered stateful container drops fail as `void`, and first-join starter grants fail as `dupe`. |
 | `no-dupe` | Fails only on `dupe`, `over_max_stack`, surplus `self_drop_mismatch`, `trap`, or `timeout` (excluding verified once-per-player first-join grants). |
 
-Reported violation `kind` values are `dupe`, `void`, `meta_loss`, `over_max_stack`, `self_drop_mismatch`, `retained_unrecovered`, `trap`, and `timeout`.
+Reported violation `kind` values are `dupe`, `void`, `meta_loss`, `over_max_stack`, `self_drop_mismatch`, `retained_unrecovered`, `sink`, `trap`, and `timeout`.
+
+## Declaring item sinks (`fuzz_sinks`) {#fuzz-sinks}
+
+When a mod intentionally turns an item into saved non-item value (such as coins deposited into a purse, mana, fuel, or unlocks), declare those item IDs in `marrow.blood`:
+
+```blood
+fuzz_sinks: ["numismatic-overhaul:gold_coin", "numismatic-overhaul:silver_coin", "numismatic-overhaul:bronze_coin"]
+```
+
+- Up to `256` unique lowercase `ns:path` item IDs per mod (`3..=256` bytes, not `minecraft:air`, no `#` tag prefix, whitespace, `..`, or `//`). `marrow fuse` embeds them into the `.clot` `SECT_BIN_TABLES` `MFZS` v1 subtable (up to `4096` distinct entries per pack), so `marrow fuzz --clot` reads them without the source directory.
+- Under `--oracle auto`, a listed item that decreases during a player-action step (`item_action`, `reopen_same_tick`, `slot_click`, `slot_key`, `drag_split`, or `click_button`) is recorded as non-failing `sink`.
+- Losses during non-spend steps (`block_break`, `save_and_reload`, `player_leave_rejoin`, ticks) still fail as `void`, and `dupe` stays strict (a listed item may never appear from nothing). Under `--oracle strict`, `sink` is not excused and fails as `void`.
+- `marrow check` warns (without failing) when a `fuzz_sinks` entry is not registered in the mod's `content.mcnt` (`TBL_ITEM`).
 
 ## Reproducing failures (`repro.json`) {#replay}
 

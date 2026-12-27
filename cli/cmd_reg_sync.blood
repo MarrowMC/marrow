@@ -1449,6 +1449,10 @@ pub fn verify_data_clot_bytes(raw: [u8], expected_blake3_hex: str) -> Result<Dat
             if !manifest.verify_mcmd_v1(payload) {
                 return .Err("data-only .clot SECT_BIN_TABLES MCMD failed validation")
             }
+        } else if sub.fourcc == wire.FOURCC_MFZS {
+            if !manifest.verify_mfzs_v1(payload) {
+                return .Err("data-only .clot SECT_BIN_TABLES MFZS failed validation")
+            }
         } else {
             return .Err("data-only .clot contains forbidden/unknown SECT_BIN_TABLES subtable '${fourcc_to_str(sub.fourcc)}'")
         }

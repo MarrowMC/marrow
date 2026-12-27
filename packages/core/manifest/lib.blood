@@ -160,6 +160,8 @@ pub struct ModManifest {
     pub data_packs: Vec<str> = []
     /// Optional vanilla/external item IDs (`"ns:path"`) and item tags (`"#ns:path"`) whose inventory stack clicks dispatch to `.ItemAction` (`MEXT`/`MSCK`).
     pub stack_clicks: Vec<str> = []
+    /// Optional item IDs (`"ns:path"`) that a mod may legitimately consume into saved non-item value during player-action steps in `marrow fuzz` (recorded as non-failing `sink` under `auto`; embedded in `SECT_BIN_TABLES` `MFZS` v1).
+    pub fuzz_sinks: Vec<str> = []
 }
 
 /// Maximum number of `stack_clicks` entries allowed in one `marrow.blood` manifest (`256`).
@@ -225,6 +227,126 @@ pub fn is_valid_stack_click_entry(entry: str) -> bool {
         return false
     }
     true
+}
+
+/// Maximum number of `fuzz_sinks` entries allowed in one `marrow.blood` manifest (`256`).
+pub const MAX_FUZZ_SINKS_PER_MOD: u64 = 256u64
+/// Maximum UTF-8 byte length of one `fuzz_sinks` `ns:path` item ID (`256`).
+pub const MAX_FUZZ_SINK_ENTRY_BYTES: u64 = 256u64
+/// Little-endian magic of the `MFZS` v1 `SECT_BIN_TABLES` subtable (`"MFZS"`).
+pub const MFZS_MAGIC: u32 = wire.FOURCC_MFZS
+/// Supported `MFZS` v1 format version.
+pub const MFZS_VERSION: u16 = wire.MFZS_FORMAT_VERSION
+/// Maximum distinct `fuzz_sinks` item IDs stored in one fused `MFZS` v1 subtable (`4096`).
+pub const MFZS_MAX_ENTRIES: u64 = 4_096u64
+/// Maximum total `MFZS` v1 payload byte size (1 MiB).
+pub const MFZS_MAX_BYTES: u64 = 1_048_576u64
+
+/// Returns `true` when `entry` is a valid `marrow.blood` `fuzz_sinks` item ID:
+/// a strict lowercase `ns:path` item ID (not `minecraft:air`, no `#` tag prefix),
+/// `3..=256` bytes, no whitespace or control characters, no `..`, no leading/trailing `.` in `ns`,
+/// and no leading/trailing `/` or `//` in `path`.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_fuzz_sink_entry(entry: str) -> bool {
+    let raw: [u8] = entry
+    raw.len() >= 3u64 && raw.len() <= MAX_FUZZ_SINK_ENTRY_BYTES && raw[0u64] != '#' && is_valid_stack_click_entry(entry)
+}
+
+/// Appends valid, deduplicated `fuzz_sinks` item IDs from `incoming` into `dst` (capped at `MFZS_MAX_ENTRIES`).
+pub fn merge_mfzs_into(mut dst: Vec<str>, incoming: [str]) {
+    if incoming.len() == 0u64 || dst.len() >= MFZS_MAX_ENTRIES {
+        return
+    }
+    let seen: Set<str> = Set.new<str>()
+    let di: u64 = 0u64
+    while di < dst.len() {
+        let _ = seen.insert(dst[di].clone())
+        di += 1u64
+    }
+    let i: u64 = 0u64
+    while i < incoming.len() && dst.len() < MFZS_MAX_ENTRIES {
+        if is_valid_fuzz_sink_entry(incoming[i]) && seen.insert(incoming[i].clone()) {
+            dst.push(incoming[i].clone())
+        }
+        i += 1u64
+    }
+}
+
+/// Encodes valid, deduplicated `fuzz_sinks` item IDs into the canonical little-endian `MFZS` v1
+/// `SECT_BIN_TABLES` subtable (`magic: u32, version: u16, reserved: u16, count: u32`, followed by
+/// `count` length-prefixed `len: u16, utf8: [u8; len]` entries).
+pub fn encode_mfzs_v1(items: [str]) -> Vec<u8> {
+    let uniq: Vec<str> = Vec.new<str>()
+    merge_mfzs_into(mut uniq, items)
+    let w: std.bytes.Bytes = std.bytes.Bytes.with_capacity(12u64 + uniq.len() * 24u64)
+    w.push_u32_le(MFZS_MAGIC)
+    w.push_u16_le(MFZS_VERSION)
+    w.push_u16_le(0u16)
+    w.push_u32_le(uniq.len().to_u32())
+    let i: u64 = 0u64
+    while i < uniq.len() {
+        let b: [u8] = uniq[i]
+        w.push_u16_le(b.len().to_u16())
+        w.push_bytes(b)
+        i += 1u64
+    }
+    w.into_vec()
+}
+
+/// Strictly decodes and validates an `MFZS` v1 `SECT_BIN_TABLES` payload (fail-closed, bounded).
+pub fn decode_mfzs_v1(raw: [u8]) -> Result<Vec<str>, str> {
+    if raw.len() < 12u64 {
+        return .Err("MFZS payload truncated")
+    }
+    if raw.len() > MFZS_MAX_BYTES {
+        return .Err("MFZS payload exceeds 1 MiB limit")
+    }
+    if wire.get_u32_le(raw, 0u64) != MFZS_MAGIC {
+        return .Err("MFZS bad magic")
+    }
+    if wire.get_u16_le(raw, 4u64) != MFZS_VERSION || wire.get_u16_le(raw, 6u64) != 0u16 {
+        return .Err("MFZS bad version or non-zero reserved field")
+    }
+    let count: u64 = wire.get_u32_le(raw, 8u64).to_u64()
+    if count > MFZS_MAX_ENTRIES {
+        return .Err("MFZS entry count exceeds limit")
+    }
+    let out: Vec<str> = Vec.with_capacity<str>(count)
+    let seen: Set<str> = Set.new<str>()
+    let pos: u64 = 12u64
+    let i: u64 = 0u64
+    while i < count {
+        if raw.len() - pos < 2u64 {
+            return .Err("MFZS entry length truncated")
+        }
+        let n: u64 = wire.get_u16_le(raw, pos).to_u64()
+        pos += 2u64
+        if n < 3u64 || n > MAX_FUZZ_SINK_ENTRY_BYTES || raw.len() - pos < n {
+            return .Err("MFZS entry out of bounds")
+        }
+        let s: str = match try std.text.from_utf8_slice(raw[pos..(pos + n)]) {
+            .Ok(v) => move v,
+            .Err(_) => return .Err("MFZS entry is not valid UTF-8"),
+        }
+        pos += n
+        if !is_valid_fuzz_sink_entry(s) {
+            return .Err("MFZS entry is not a valid item ID")
+        }
+        if !seen.insert(s.clone()) {
+            return .Err("MFZS contains duplicate item ID")
+        }
+        out.push(move s)
+        i += 1u64
+    }
+    if pos != raw.len() {
+        return .Err("MFZS has trailing bytes")
+    }
+    .Ok(move out)
+}
+
+/// Returns `true` when `raw` is a strictly valid `MFZS` v1 `SECT_BIN_TABLES` subtable.
+pub fn verify_mfzs_v1(raw: [u8]) -> bool {
+    decode_mfzs_v1(raw) is .Ok
 }
 
 /// Errors produced while parsing or resolving Marrow mod manifests.
@@ -485,6 +607,7 @@ pub fn clone_manifest(m: ModManifest) -> ModManifest {
         keybinds: clone_keybind_vec(m.keybinds)
         data_packs: clone_str_vec(m.data_packs)
         stack_clicks: clone_str_vec(m.stack_clicks)
+        fuzz_sinks: clone_str_vec(m.fuzz_sinks)
     }
 }
 

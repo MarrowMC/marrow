@@ -128,6 +128,7 @@ test "MassLedger tracks exact (item_hash, meta_id) counts and classifies violati
     assert ViolationKind.as_str(.OverMaxStack) == "over_max_stack"
     assert ViolationKind.as_str(.SelfDropMismatch) == "self_drop_mismatch"
     assert ViolationKind.as_str(.RetainedUnrecovered) == "retained_unrecovered"
+    assert ViolationKind.as_str(.Sink) == "sink"
     assert ViolationKind.as_str(.Trap) == "trap"
     assert ViolationKind.as_str(.Timeout) == "timeout"
 }

@@ -1877,3 +1877,121 @@ test "cmd_fuzz_teardown_living_death_drain_gate_and_oracle" {
     assert FuzzValidator.check_final(v, .Auto, empty_pb).0 == .MetaLoss
     assert FuzzValidator.check_final(v, .Strict, empty_pb).0 == .MetaLoss
 }
+
+test "issue_1566_fuzz_sinks_oracle_step_gating_and_clot_mfzs" {
+    assert parse_fuzz_violation_kind("sink") == .Some(.Sink)
+    assert !fuzz_violation_is_failure(.Sink, .Auto)
+    assert !fuzz_violation_is_failure(.Sink, .NoDupe)
+    assert fuzz_violation_is_failure(.Sink, .Strict)
+
+    // Player-action steps allow sink; non-spend steps do not.
+    assert fuzz_op_allows_sink(.ItemAction)
+    assert fuzz_op_allows_sink(.ReopenSameTick)
+    assert fuzz_op_allows_sink(.SlotClick)
+    assert fuzz_op_allows_sink(.SlotKey)
+    assert fuzz_op_allows_sink(.DragSplit)
+    assert fuzz_op_allows_sink(.ClickButton)
+    assert !fuzz_op_allows_sink(.BlockBreak)
+    assert !fuzz_op_allows_sink(.SaveAndReload)
+    assert !fuzz_op_allows_sink(.PlayerLeaveAndRejoin)
+    assert !fuzz_op_allows_sink(.ServerTick)
+    assert !fuzz_op_allows_sink(.ClientTick)
+    assert !fuzz_op_allows_sink(.ClickOutside)
+    assert !fuzz_op_allows_sink(.CloseKey)
+
+    let coin_id: str = "numismatic-overhaul:gold_coin"
+    let coin_h: u64 = std.hash.xxh64(coin_id, 0u64)
+    let gem_id: str = "minecraft:diamond"
+    let gem_h: u64 = std.hash.xxh64(gem_id, 0u64)
+    let empty_pb: [FuzzPortBusEntry; 0] = []
+    let empty_sh: [u64; 0] = []
+
+    let v: FuzzValidator = FuzzValidator.new()
+    FuzzValidator.register_item(mut v, coin_id, coin_h, 64i32, true)
+    FuzzValidator.register_item(mut v, gem_id, gem_h, 64i32, false)
+    FuzzValidator.register_fuzz_sink(mut v, coin_id)
+
+    let inv: [FuzzInvEntry; 2] = [
+        FuzzInvEntry { slot: 0u8, item: coin_id.clone(), item_hash: coin_h, count: 10i32, max_stack: 64i32, meta_id: 0u32 },
+        FuzzInvEntry { slot: 1u8, item: gem_id.clone(), item_hash: gem_h, count: 2i32, max_stack: 64i32, meta_id: 0u32 },
+    ]
+
+    // 1. Coin disappears during ItemAction -> non-failing .Sink in .Auto, .Void in .Strict, .Ok in .NoDupe.
+    FuzzValidator.reset_episode(mut v, inv, empty_sh)
+    let b1: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    v.slots[0u64].count = 9i32
+    let a1: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    FuzzValidator.note_sink_step(mut v, b1, a1, fuzz_op_allows_sink(.ItemAction))
+    let (k1, d1) = FuzzValidator.check_final(v, .Auto, empty_pb)
+    assert k1 == .Sink && d1.len() == 1u64 && d1[0u64].expected == 10i64 && d1[0u64].actual == 9i64
+    assert FuzzValidator.check_final(v, .Strict, empty_pb).0 == .Void
+    assert FuzzValidator.check_final(v, .NoDupe, empty_pb).0 == .Ok
+
+    // 2. Coin disappears during BlockBreak / SaveAndReload / PlayerLeaveAndRejoin / ServerTick -> .Void!
+    let non_spend: [FuzzOp; 4] = [.BlockBreak, .SaveAndReload, .PlayerLeaveAndRejoin, .ServerTick]
+    let ni: u64 = 0u64
+    while ni < non_spend.len() {
+        FuzzValidator.reset_episode(mut v, inv, empty_sh)
+        let bn: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+        v.slots[0u64].count = 9i32
+        let an: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+        FuzzValidator.note_sink_step(mut v, bn, an, fuzz_op_allows_sink(non_spend[ni]))
+        assert FuzzValidator.check_final(v, .Auto, empty_pb).0 == .Void
+        ni += 1u64
+    }
+
+    // 3. Coin deposited on SlotClick (10->9), returned (9->10), then lost on BlockBreak (10->9) -> .Void!
+    FuzzValidator.reset_episode(mut v, inv, empty_sh)
+    let s0: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    v.slots[0u64].count = 9i32
+    let s1: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    FuzzValidator.note_sink_step(mut v, s0, s1, fuzz_op_allows_sink(.SlotClick))
+    v.slots[0u64].count = 10i32
+    let s2: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    FuzzValidator.note_sink_step(mut v, s1, s2, fuzz_op_allows_sink(.SlotClick))
+    v.slots[0u64].count = 9i32
+    let s3: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    FuzzValidator.note_sink_step(mut v, s2, s3, fuzz_op_allows_sink(.BlockBreak))
+    assert FuzzValidator.check_final(v, .Auto, empty_pb).0 == .Void
+
+    // 4. Spend 1 coin on ItemAction + lose 1 more on SaveAndReload -> .Void!
+    FuzzValidator.reset_episode(mut v, inv, empty_sh)
+    let p0: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    v.slots[0u64].count = 9i32
+    let p1: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    FuzzValidator.note_sink_step(mut v, p0, p1, true)
+    v.slots[0u64].count = 8i32
+    let p2: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    FuzzValidator.note_sink_step(mut v, p1, p2, false)
+    assert FuzzValidator.check_final(v, .Auto, empty_pb).0 == .Void
+
+    // 5. Coin appears from nothing -> .Dupe stays strict (mid-episode and final).
+    FuzzValidator.reset_episode(mut v, inv, empty_sh)
+    v.slots[0u64].count = 11i32
+    assert FuzzValidator.check_mid_episode(v, .Auto) is .Some((.Dupe, _))
+    assert FuzzValidator.check_final(v, .Auto, empty_pb).0 == .Dupe
+
+    // 6. Unlisted item (diamond) disappearing during ItemAction -> still .Void!
+    FuzzValidator.reset_episode(mut v, inv, empty_sh)
+    let g0: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    v.slots[1u64].count = 1i32
+    let g1: storage.MassLedger = FuzzValidator.outside_canary_ledger(v, empty_pb)
+    FuzzValidator.note_sink_step(mut v, g0, g1, true)
+    assert FuzzValidator.check_final(v, .Auto, empty_pb).0 == .Void
+
+    // 7. MFZS v1 round-trip through a .clot SECT_BIN_TABLES file + fuzz_collect_clot_sinks.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-fuzz-mfzs-${std.sys.Clock.now()}")
+        let _mk: bool = try { std.sys.Fs.make_dir_all(base)?; true } catch { _ => false }
+        defer { let _rm: bool = try { std.sys.Fs.remove_tree(base)?; true } catch { _ => false } }
+        let mfzs: Vec<u8> = manifest.encode_mfzs_v1([coin_id.clone(), "numismatic-overhaul:silver_coin"])
+        let bt: Vec<u8> = encode_bin_tables_dir([FOURCC_MFZS], [move mfzs], 0u32, -1i64)
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        pack.ClotBuilder.set_bin_tables(mut cb, bt.view_of())
+        let img: Vec<u8> = pack.ClotBuilder.finish(move cb)
+        let cp: str = pjoin(base, "coins.clot")
+        assert fs_write_bytes(cp, img.view_of())
+        let loaded: Vec<str> = fuzz_collect_clot_sinks([cp])
+        assert loaded.len() == 2u64 && loaded[0u64] == coin_id && loaded[1u64] == "numismatic-overhaul:silver_coin"
+    }
+}

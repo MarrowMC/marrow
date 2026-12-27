@@ -931,6 +931,36 @@ function parseStackClicks(cur: Cursor, fieldLine: number): string[] {
   return raw;
 }
 
+const MAX_FUZZ_SINKS_PER_MOD = 256;
+
+function isValidFuzzSinkEntry(entry: string): boolean {
+  return !entry.startsWith("#") && isValidStackClickEntry(entry);
+}
+
+function parseFuzzSinks(cur: Cursor, fieldLine: number): string[] {
+  const raw = parseStrList(cur);
+  if (raw.length > MAX_FUZZ_SINKS_PER_MOD) {
+    throw new ParseError(
+      `fuzz_sinks exceeds maximum of ${MAX_FUZZ_SINKS_PER_MOD} entries at line ${fieldLine}`,
+      fieldLine
+    );
+  }
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!isValidFuzzSinkEntry(entry)) {
+      throw new ParseError(
+        `invalid fuzz_sinks entry '${entry}' at line ${fieldLine} (expected lowercase 'ns:path' item ID other than 'minecraft:air', 3..=256 bytes, no '#', whitespace, '..', or '//')`,
+        fieldLine
+      );
+    }
+    if (seen.has(entry)) {
+      throw new ParseError(`duplicate fuzz_sinks entry '${entry}' at line ${fieldLine}`, fieldLine);
+    }
+    seen.add(entry);
+  }
+  return raw;
+}
+
 function parseDataPacks(cur: Cursor, fieldLine: number): string[] {
   const raw = parseStrList(cur);
   if (raw.length > MAX_DATA_PACKS_PER_MOD) {
@@ -2025,6 +2055,9 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
         case "stack_clicks":
           stackClicks = parseStackClicks(cur, fieldLine);
           stackClicksLine = fieldLine;
+          break;
+        case "fuzz_sinks":
+          parseFuzzSinks(cur, fieldLine);
           break;
         default:
           throw new ParseError(`unknown ${head} field '${key}' at line ${fieldLine}`, fieldLine);

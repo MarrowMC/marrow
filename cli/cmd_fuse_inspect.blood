@@ -113,6 +113,8 @@ pub const FOURCC_MCMD: u32 = wire.FOURCC_MCMD
 pub const FOURCC_MCFG: u32 = wire.FOURCC_MCFG
 /// Little-endian FourCC for the optional per-mod extended-hook metadata subtable (`"MEHK"`, v1).
 pub const FOURCC_MEHK: u32 = wire.FOURCC_MEHK
+/// Little-endian FourCC for the optional `marrow fuzz` declared `fuzz_sinks` subtable (`"MFZS"`, v1).
+pub const FOURCC_MFZS: u32 = wire.FOURCC_MFZS
 
 priv fn mmet_data_version_for_mc(mc_code: u32) -> u32 {
     if mc_code == wire.MC_26_4_1 {
@@ -2860,6 +2862,8 @@ priv struct FuseAssetStage {
     pub mehk: manifest.MehkTable
     /// Mod IDs seeded from the current pack's manifests so `--merge-clot` cannot leak stale `MEHK` entries onto them.
     pub mehk_seeded_ids: Map<str, bool>
+    /// Deduplicated `fuzz_sinks` item IDs merged across fused manifests and `--merge-clot` (`MFZS` v1).
+    pub fuzz_sinks: Vec<str>
     /// Extra loaded mod ID hashes unlocked by imported companion addon JARs.
     pub extra_loaded_mods: Vec<u64>
     /// Count of external `.clot` images ingested.
@@ -2978,6 +2982,7 @@ priv fn fuse_stage_new(seed_c_tags: bool) -> FuseAssetStage {
         mcfg: manifest.McfgTable { mods: Vec.new<manifest.McfgModEntry>() }
         mehk: manifest.MehkTable { mods: Vec.new<manifest.MehkModEntry>() }
         mehk_seeded_ids: Map.new<str, bool>()
+        fuzz_sinks: Vec.new<str>()
         extra_loaded_mods: Vec.new<u64>()
         merged_clot_count: 0u64
         upstream_imported: Vec.new<str>()
@@ -4681,6 +4686,10 @@ priv fn fuse_stage_ingest_clot_bytes_inner(
                     manifest.merge_mehk_into(mut st.mehk, manifest.MehkTable { mods: move kept })
                 }
             }
+        } else if sub.fourcc == FOURCC_MFZS {
+            if manifest.decode_mfzs_v1(payload) is .Ok(sinks) {
+                manifest.merge_mfzs_into(mut st.fuzz_sinks, sinks.view_of())
+            }
         } else if sub.fourcc == FOURCC_BMOD {
             if deferred_bmod is .None {
                 deferred_bmod = .Some(sub)
@@ -6330,6 +6339,14 @@ priv fn fuse_stage_finalize_sections(
         bin_tags.push(FOURCC_MEHK)
         bin_payloads.push(move mehk_bytes)
     }
+    if st.fuzz_sinks.len() > 0u64 {
+        let mfzs_bytes: Vec<u8> = manifest.encode_mfzs_v1(st.fuzz_sinks.view_of())
+        if mfzs_bytes.len() > manifest.MFZS_MAX_BYTES {
+            return .Err("MFZS fuzz_sinks subtable exceeds 1 MiB limit (${mfzs_bytes.len()} bytes)")
+        }
+        bin_tags.push(FOURCC_MFZS)
+        bin_payloads.push(move mfzs_bytes)
+    }
     if mc_code != 0u32 {
         let mmet: Vec<u8> = encode_mmet_v1(mc_code, both_mods_hash, mcnt_bytes.view_of())
         bin_tags.push(FOURCC_MMET)
@@ -6497,6 +6514,14 @@ priv fn fuse_stage_seed_mcat(
     }
     if mehk_mods.len() > 0u64 {
         manifest.merge_mehk_into(mut st.mehk, manifest.MehkTable { mods: move mehk_mods })
+    }
+    let fsi: u64 = 0u64
+    while fsi < order.len() {
+        let oi: u64 = order[fsi].to_u64()
+        if oi < mods.len() && mods[oi].fuzz_sinks.len() > 0u64 {
+            manifest.merge_mfzs_into(mut st.fuzz_sinks, mods[oi].fuzz_sinks.view_of())
+        }
+        fsi += 1u64
     }
 }
 

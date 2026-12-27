@@ -143,7 +143,7 @@ pub struct FuzzReport {
     pub blocks_fuzzed: u64
     /// Total runtime traps, quarantines, or worker crashes observed.
     pub traps: u64
-    /// Recorded violations (including non-failing `retained_unrecovered` under `auto`).
+    /// Recorded violations (including non-failing `retained_unrecovered` and `sink` under `auto`).
     pub violations: Vec<FuzzViolation>
 }
 
@@ -915,7 +915,17 @@ pub fn format_fuzz_report_text(rep: FuzzReport) -> str {
         b.push_str("  error: ${rep.error}\n")
         return bytes_to_str_lossy(b)
     }
-    b.push_str("  blocks: ${rep.blocks_fuzzed}/${rep.blocks_discovered} fuzzed  traps=${rep.traps}  violations=${rep.violations.len()}\n")
+    let sink_n: u64 = 0u64
+    let ski: u64 = 0u64
+    while ski < rep.violations.len() {
+        if rep.violations[ski].kind == .Sink { sink_n += 1u64 }
+        ski += 1u64
+    }
+    if sink_n > 0u64 {
+        b.push_str("  blocks: ${rep.blocks_fuzzed}/${rep.blocks_discovered} fuzzed  traps=${rep.traps}  violations=${rep.violations.len()}  sinks=${sink_n}\n")
+    } else {
+        b.push_str("  blocks: ${rep.blocks_fuzzed}/${rep.blocks_discovered} fuzzed  traps=${rep.traps}  violations=${rep.violations.len()}\n")
+    }
     let i: u64 = 0u64
     while i < rep.violations.len() {
         let ks: str = storage.ViolationKind.as_str(rep.violations[i].kind)
@@ -1904,7 +1914,8 @@ priv fn fz_run_worker(opts: FuzzOptions) -> u8 needs {
         if out.kind != .Ok {
             let raw_steps: u64 = ep.steps.len()
             let key: str = fz_violation_sig(bid, out.kind, out.deltas.view_of(), out.host_rejections.view_of())
-            let is_new_sig: bool = !shrunk_keys.contains(key) && shrunk_keys.len() < FZ_MAX_SHRINK_DISTINCT
+            let is_non_failing_sink: bool = out.kind == .Sink && !fuzz_violation_is_failure(out.kind, opts.oracle)
+            let is_new_sig: bool = !is_non_failing_sink && !shrunk_keys.contains(key) && shrunk_keys.len() < FZ_MAX_SHRINK_DISTINCT
             let do_shrink: bool = !opts.no_shrink && is_new_sig
             let raw_p: str = ""
             let cand_p: str = ""
@@ -1947,7 +1958,7 @@ priv fn fz_run_worker(opts: FuzzOptions) -> u8 needs {
                     cand_p = raw_p.clone()
                     raw_staged_count += 1u64
                 }
-            } else if opts.worker_repro_dir.len() > 0u64 && raw_staged_count < FZ_MAX_RAW_STAGE {
+            } else if !is_non_failing_sink && opts.worker_repro_dir.len() > 0u64 && raw_staged_count < FZ_MAX_RAW_STAGE {
                 // Stage raw repro for duplicate warm signatures without shrinking so the supervisor
                 // can still cold-verify it if the earlier candidate fails or resolves differently.
                 let raw_ep: FuzzEpisode = FuzzEpisode.clone_episode(ep)

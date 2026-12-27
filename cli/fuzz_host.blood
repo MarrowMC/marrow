@@ -204,7 +204,7 @@ pub fn parse_fuzz_oracle_mode(raw: str) -> Option<FuzzOracleMode> {
 pub fn fuzz_violation_is_failure(kind: storage.ViolationKind, mode: FuzzOracleMode) -> bool {
     match kind {
         .Ok => false,
-        .RetainedUnrecovered => mode == .Strict,
+        .RetainedUnrecovered | .Sink => mode == .Strict,
         .Void | .MetaLoss => mode != .NoDupe,
         .Dupe | .OverMaxStack | .SelfDropMismatch | .Trap | .Timeout => true,
     }
@@ -219,6 +219,7 @@ pub fn parse_fuzz_violation_kind(raw: str) -> Option<storage.ViolationKind> {
     else if raw == "over_max_stack" { .Some(.OverMaxStack) }
     else if raw == "self_drop_mismatch" { .Some(.SelfDropMismatch) }
     else if raw == "retained_unrecovered" { .Some(.RetainedUnrecovered) }
+    else if raw == "sink" { .Some(.Sink) }
     else if raw == "trap" { .Some(.Trap) }
     else if raw == "timeout" { .Some(.Timeout) }
     else { .None }
@@ -312,6 +313,18 @@ pub enum FuzzOp {
     PortBusOp,
     /// Bump `HF_PLAYER_INV_GEN` and republish authoritative fake-JVM inventory and `MID1`.
     HostRepublishInv,
+}
+
+/// Returns `true` when `op` is a player-action step during which a declared `fuzz_sinks` item
+/// may legitimately be consumed into saved non-item value (item action, block interact, or
+/// container/GUI click). Non-spend steps (`block_break`, `save_and_reload`, `player_leave_rejoin`,
+/// ticks, etc.) return `false` so losses there still fail as `void`.
+@budget(max_heap_allocs: 0)
+pub fn fuzz_op_allows_sink(op: FuzzOp) -> bool {
+    match op {
+        .ItemAction | .ReopenSameTick | .SlotClick | .SlotKey | .DragSplit | .ClickButton => true,
+        _ => false,
+    }
 }
 
 /// Returns the canonical snake_case opcode tag for `op` in `repro.json`.
@@ -1499,6 +1512,11 @@ pub struct FuzzValidator {
     pub dropped_self: storage.MassLedger
     /// Remaining once-per-episode verified first-join mod-item starter grants (keyed by `(item_hash, 0)`).
     pub first_join_budget: storage.MassLedger
+    /// Canonical `xxh64("ns:path", 0)` item hashes declared in mounted mods' `fuzz_sinks` (`MFZS` v1).
+    pub fuzz_sinks: Set<u64>
+    /// Per-episode shortfall budget earned when declared `fuzz_sinks` items decrease during player-action steps
+    /// (reduced when those items return to `outside`; never reduces `start_canaries`, so `dupe` stays strict).
+    pub sink_slack: storage.MassLedger
     /// Pending stateful `(block_hash, meta_id)` self-drops eligible for re-place + drain.
     pub stateful_self_drops: Vec<(u64, u32)>
     /// `true` when any stateful `meta_id != 0` self-drop or newly-interned mod-item drop occurred.
@@ -1602,6 +1620,8 @@ pub fn FuzzValidator.new() -> FuzzValidator {
         self_block_hashes: Set.new<u64>(),
         expected_self: storage.MassLedger.new(),
         committed_self_slack: storage.MassLedger.new(),
+        fuzz_sinks: Set.new<u64>(),
+        sink_slack: storage.MassLedger.new(),
         dropped_self: storage.MassLedger.new(),
         first_join_budget: storage.MassLedger.new(),
         stateful_self_drops: Vec.new<(u64, u32)>(),
@@ -2222,6 +2242,7 @@ pub fn FuzzValidator.reset_episode(mut v: FuzzValidator, initial_inv: [FuzzInvEn
     v.self_block_hashes.clear()
     storage.MassLedger.clear(mut v.expected_self)
     storage.MassLedger.clear(mut v.committed_self_slack)
+    storage.MassLedger.clear(mut v.sink_slack)
     storage.MassLedger.clear(mut v.dropped_self)
     storage.MassLedger.clear(mut v.first_join_budget)
     v.stateful_self_drops.clear()
@@ -3199,6 +3220,71 @@ priv fn fh_check_self_conservation(
     }
 }
 
+/// Registers one declared `fuzz_sinks` `ns:path` item ID on `v`.
+pub fn FuzzValidator.register_fuzz_sink(mut v: FuzzValidator, item_id: str) {
+    if item_id.len() > 0u64 {
+        let _ = v.fuzz_sinks.insert(std.hash.xxh64(item_id, 0u64))
+    }
+}
+
+/// Updates `v.sink_slack` from the `outside_canary_ledger` snapshot before and after one step.
+/// Decreases of declared `fuzz_sinks` items are credited only when `allow_spend` is `true`.
+/// Increases reduce previously credited slack so an item returned from a container and later
+/// lost during a non-spend step (`block_break`, `save_and_reload`, `player_leave_rejoin`) still
+/// fails as `void`.
+pub fn FuzzValidator.note_sink_step(
+    mut v: FuzzValidator,
+    before: storage.MassLedger,
+    after: storage.MassLedger,
+    allow_spend: bool,
+) {
+    if v.fuzz_sinks.is_empty() || before.overflowed || after.overflowed {
+        return
+    }
+    let diffs: Vec<storage.MassDelta> = storage.MassLedger.diff(before, after)
+    let i: u64 = 0u64
+    while i < diffs.len() {
+        let d: storage.MassDelta = diffs[i]
+        if v.fuzz_sinks.contains(d.item_hash) && d.expected >= 0i64 && d.actual >= 0i64 {
+            if d.actual < d.expected {
+                if allow_spend {
+                    storage.MassLedger.add(mut v.sink_slack, d.item_hash, d.meta_id, d.expected - d.actual)
+                }
+            } else if d.actual > d.expected {
+                let cur: i64 = storage.MassLedger.get(v.sink_slack, d.item_hash, d.meta_id)
+                if cur > 0i64 {
+                    let gained: i64 = d.actual - d.expected
+                    let sub: i64 = if gained < cur { gained } else { cur }
+                    storage.MassLedger.add(mut v.sink_slack, d.item_hash, d.meta_id, -sub)
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn fh_all_void_deltas_covered_by_sink(v: FuzzValidator, deltas: [storage.MassDelta]) -> bool {
+    if deltas.len() == 0u64 || v.fuzz_sinks.is_empty() || v.sink_slack.overflowed || storage.MassLedger.is_empty(v.sink_slack) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < deltas.len() {
+        let d: storage.MassDelta = deltas[i]
+        if d.expected < 0i64 || d.actual < 0i64 || d.actual >= d.expected {
+            return false
+        }
+        if !v.fuzz_sinks.contains(d.item_hash) {
+            return false
+        }
+        let slack: i64 = storage.MassLedger.get(v.sink_slack, d.item_hash, d.meta_id)
+        if d.expected - d.actual > slack {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
 /// Checks end-of-episode canary and self-block conservation after teardown.
 pub fn FuzzValidator.check_final(
     v: FuzzValidator,
@@ -3213,9 +3299,13 @@ pub fn FuzzValidator.check_final(
     if v.saw_over_max_stack {
         return (.OverMaxStack, fh_label_deltas(v, rep.deltas.view_of()))
     }
+    let sink_deltas: Option<Vec<FuzzDeltaRow>> = .None
     if rep.kind == .Void {
         if mode == .NoDupe {
             // Continue to check self-block surplus below.
+        } else if mode == .Auto && fh_all_void_deltas_covered_by_sink(v, rep.deltas.view_of()) {
+            // Still verify self-block conservation below so a sink never masks SelfDropMismatch.
+            sink_deltas = .Some(fh_label_deltas(v, rep.deltas.view_of()))
         } else if v.saw_stateful_container_drop && mode == .Auto {
             return (.RetainedUnrecovered, fh_label_deltas(v, rep.deltas.view_of()))
         } else {
@@ -3248,6 +3338,9 @@ pub fn FuzzValidator.check_final(
     }
     if fh_check_self_conservation(v, actual_self, mode) is .Some(sdeltas) {
         return (.SelfDropMismatch, move sdeltas)
+    }
+    if sink_deltas is .Some(sd) {
+        return (.Sink, move sd)
     }
     (.Ok, Vec.new<FuzzDeltaRow>())
 }
@@ -4111,7 +4204,36 @@ priv fn fh_collect_clot_block_owners(clot_paths: [str], mut has_jei: bool) -> Ma
     owners
 }
 
+/// Reads and merges all valid `MFZS` v1 `fuzz_sinks` item IDs embedded in `clot_paths`.
+pub fn fuzz_collect_clot_sinks(clot_paths: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new<str>()
+    let ci: u64 = 0u64
+    while ci < clot_paths.len() {
+        if fs_read_bytes(clot_paths[ci]) is .Some(raw) {
+            let rv: [u8] = raw.view_of()
+            if pack.verify_header(rv) is .Ok(_) {
+                let s5: [u8] = pack.section_slice(rv, pack.SECT_BIN_TABLES)
+                if lookup_bin_subtable(s5, FOURCC_MFZS) is .Some((off, len)) {
+                    if off <= s5.len() && len <= s5.len() - off {
+                        if manifest.decode_mfzs_v1(s5[off..(off + len)]) is .Ok(sinks) {
+                            manifest.merge_mfzs_into(mut out, sinks.view_of())
+                        }
+                    }
+                }
+            }
+        }
+        ci += 1u64
+    }
+    out
+}
+
 priv fn fh_load_mcnt(mut h: FuzzHost, clot_paths: [str]) needs { sys.SysC, std.sys.Fs } {
+    let sinks: Vec<str> = fuzz_collect_clot_sinks(clot_paths)
+    let fsi: u64 = 0u64
+    while fsi < sinks.len() {
+        FuzzValidator.register_fuzz_sink(mut h.val, sinks[fsi])
+        fsi += 1u64
+    }
     let saw_jei: bool = false
     let block_owners: Map<u64, str> = fh_collect_clot_block_owners(clot_paths, mut saw_jei)
     if !saw_jei {
@@ -6138,11 +6260,18 @@ pub fn FuzzHost.run_episode(
             fh_drain_rings(mut h)
         }
     }
+    let empty_sink_pb: [FuzzPortBusEntry; 0] = []
     if h.val.target_a.active {
+        let track_s: bool = !h.val.fuzz_sinks.is_empty()
+        let before_i: storage.MassLedger = if track_s { FuzzValidator.outside_canary_ledger(h.val, empty_sink_pb) } else { storage.MassLedger.new() }
         fh_interact_target(mut h, 0u8, false)
         fh_drain_rings(mut h)
         fh_render_hud_and_refresh_tree(mut h)
         fh_drain_rings(mut h)
+        if track_s {
+            let after_i: storage.MassLedger = FuzzValidator.outside_canary_ledger(h.val, empty_sink_pb)
+            FuzzValidator.note_sink_step(mut h.val, before_i, after_i, true)
+        }
     }
 
     if fh_check_trapped(mut h) {
@@ -6158,7 +6287,13 @@ pub fn FuzzHost.run_episode(
 
     let si: u64 = 0u64
     while si < ep.steps.len() {
+        let track_s: bool = !h.val.fuzz_sinks.is_empty()
+        let before_s: storage.MassLedger = if track_s { FuzzValidator.outside_canary_ledger(h.val, empty_sink_pb) } else { storage.MassLedger.new() }
         fh_exec_step(mut h, ep, ep.steps[si])
+        if track_s {
+            let after_s: storage.MassLedger = FuzzValidator.outside_canary_ledger(h.val, empty_sink_pb)
+            FuzzValidator.note_sink_step(mut h.val, before_s, after_s, fuzz_op_allows_sink(ep.steps[si].op))
+        }
         if fh_check_trapped(mut h) {
             fh_clear_faults(mut h)
             return FuzzEpisodeOutcome {

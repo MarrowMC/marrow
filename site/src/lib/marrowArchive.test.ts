@@ -490,6 +490,7 @@ describe("parseMarrowManifest", () => {
       keybinds: '[Keybind { id: "demo:config", category: "key.category.demo.main", default_key: 320, mods: [.Shift], context: .Universal }, Keybind { id: "demo:ping", category: "misc", key_type: .Mouse, default_key: 5 }]',
       data_packs: '["hard", "alt_1.0-beta"]',
       stack_clicks: '["#minecraft:foot_armor", "minecraft:shulker_box"]',
+      fuzz_sinks: '["numismatic-overhaul:gold_coin", "minecraft:gold_ingot"]',
     };
     expect(Object.keys(sampleValues).sort()).toEqual([...validFields].sort());
 
@@ -571,6 +572,11 @@ describe("parseMarrowManifest", () => {
       'Mod { id: "ok" version: "0.1.0" side: .Client caps: [.Hud] hooks: [.ScreenLifecycle] provides_config_for: ["../bad"] }',
       'Mod { id: "ok" version: "0.1.0" namespaces: [""] }',
       'Mod { id: "ok" version: "0.1.0" namespaces: ["bad ns"] }',
+      // fuzz_sinks
+      'Mod { id: "ok" version: "0.1.0" fuzz_sinks: ["#minecraft:coals"] }',
+      'Mod { id: "ok" version: "0.1.0" fuzz_sinks: ["minecraft:air"] }',
+      'Mod { id: "ok" version: "0.1.0" fuzz_sinks: ["minecraft:../x"] }',
+      'Mod { id: "ok" version: "0.1.0" fuzz_sinks: ["a:b", "a:b"] }',
       // commands
       'Mod { id: "ok" version: "0.1.0" commands: [Command { name: "marrow" }] }',
       'Mod { id: "ok" version: "0.1.0" commands: [Command { name: "ok", aliases: ["mod"] }] }',

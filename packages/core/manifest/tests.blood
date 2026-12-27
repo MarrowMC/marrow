@@ -4940,3 +4940,57 @@ test "issue_1543_HitBlocked_manifest_and_codegen" {
     assert fused.contains("parry.on_hit_blocked(ev)")
     assert !fused.contains("BmodUiLayer")
 }
+
+test "manifest fuzz_sinks parse, clone, format, MFZS v1 round-trip, and strict bounds" {
+    assert explain_of("Mod { id: \"x\", version: \"1.0.0\", bogus: 1 }").contains("fuzz_sinks")
+    let src: str = "Mod {\n  id: \"numismatic\"\n  version: \"1.0.0\"\n  side: .Both\n  fuzz_sinks: [\"numismatic-overhaul:gold_coin\", \"numismatic-overhaul:silver_coin\", \"minecraft:gold_ingot\"]\n}\n"
+    let m: ModManifest = parse_manifest(src)?
+    assert m.fuzz_sinks.len() == 3u64
+    assert m.fuzz_sinks[0u64] == "numismatic-overhaul:gold_coin"
+    let mc: ModManifest = clone_manifest(m)
+    assert mc.fuzz_sinks.len() == 3u64 && mc.fuzz_sinks[2u64] == "minecraft:gold_ingot"
+    let fmt: str = format_manifest(m)
+    assert fmt.contains("fuzz_sinks: [\"numismatic-overhaul:gold_coin\", \"numismatic-overhaul:silver_coin\", \"minecraft:gold_ingot\"]")
+    let m2: ModManifest = parse_manifest(fmt)?
+    assert m2.fuzz_sinks.len() == 3u64
+
+    let m_def: ModManifest = parse_manifest("Mod { id: \"d\", version: \"1.0.0\" }")?
+    assert m_def.fuzz_sinks.is_empty()
+    assert !format_manifest(m_def).contains("fuzz_sinks:")
+
+    // Invalid entries: tags, air, uppercase, whitespace, traversal, //, duplicates, duplicate field, non-list.
+    let bads: [str; 11] = [
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: \"minecraft:gold_ingot\" }",
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: [], fuzz_sinks: [] }",
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: [\"\"] }",
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: [\"gold_coin\"] }",
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: [\"#minecraft:coals\"] }",
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: [\"minecraft:air\"] }",
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: [\"minecraft:Gold\"] }",
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: [\"minecraft:a b\"] }",
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: [\"minecraft:../x\"] }",
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: [\"minecraft:a//b\"] }",
+        "Mod { id: \"x\", version: \"1.0.0\", fuzz_sinks: [\"a:b\", \"a:b\"] }",
+    ]
+    let bi: u64 = 0u64
+    while bi < bads.len() {
+        assert (try parse_manifest(bads[bi])) is .Err
+        bi += 1u64
+    }
+
+    // MFZS v1 encode/decode/verify/merge & fail-closed checks.
+    let enc: Vec<u8> = encode_mfzs_v1(m.fuzz_sinks.view_of())
+    assert verify_mfzs_v1(enc.view_of())
+    let .Ok(dec) = decode_mfzs_v1(enc.view_of()) else { assert false; return }
+    assert dec.len() == 3u64 && dec[0u64] == "numismatic-overhaul:gold_coin"
+    assert !verify_mfzs_v1(enc.view_of()[0u64..(enc.len() - 1u64)])
+    let trailing: Vec<u8> = enc.clone()
+    trailing.push(0u8)
+    assert !verify_mfzs_v1(trailing.view_of())
+    let bad_rsv: Vec<u8> = enc.clone()
+    bad_rsv[6u64] = 1u8
+    assert !verify_mfzs_v1(bad_rsv.view_of())
+    let merged: Vec<str> = ["numismatic-overhaul:gold_coin"]
+    merge_mfzs_into(mut merged, ["numismatic-overhaul:gold_coin", "numismatic-overhaul:bronze_coin"])
+    assert merged.len() == 2u64 && merged[1u64] == "numismatic-overhaul:bronze_coin"
+}
