@@ -2163,17 +2163,546 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
 
 priv fn blood_test_flag_takes_value(flag: str) -> bool {
     flag == "-k"
+        || flag == "--tag"
+        || flag == "--skip-tag"
         || flag == "--seed"
         || flag == "--seeds"
         || flag == "--fuzz"
         || flag == "--search"
         || flag == "--replay"
+        || flag == "--trials"
+        || flag == "--shrink-probes"
         || flag == "--engine"
         || flag == "--timeout"
         || flag == "--branch"
         || flag == "--color"
         || flag == "--format"
         || flag == "--slowest"
+        || flag == "--self-profile-trace"
+}
+
+priv fn test_extra_has_selector(extra: Vec<str>) -> bool {
+    let i: u64 = 0u64
+    while i < extra.len() {
+        let a: str = extra[i]
+        if a == "-k"
+            || a.starts_with("-k")
+            || a == "--tag"
+            || a.starts_with("--tag=")
+            || a == "--skip-tag"
+            || a.starts_with("--skip-tag=")
+            || a == "--exact"
+            || a == "--last"
+            || a == "--failed"
+            || a == "--fuzz"
+            || a.starts_with("--fuzz=")
+            || a == "--search"
+            || a.starts_with("--search=")
+            || a == "--replay"
+            || a.starts_with("--replay=")
+            || a == "--trace"
+        {
+            return true
+        }
+        if blood_test_flag_takes_value(a) && i + 1u64 < extra.len() {
+            i += 2u64
+            continue
+        }
+        if a.len() > 0u64 && a.byte(0u64) != '-' {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn test_extra_wants_json(extra: Vec<str>) -> bool {
+    let i: u64 = 0u64
+    while i < extra.len() {
+        let a: str = extra[i]
+        if a == "--json" || a == "--format=json" {
+            return true
+        }
+        if a == "--format" && i + 1u64 < extra.len() && extra[i + 1u64] == "json" {
+            return true
+        }
+        if blood_test_flag_takes_value(a) && i + 1u64 < extra.len() {
+            i += 2u64
+            continue
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn test_is_ident_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+priv fn test_is_ident_cont(c: u8) -> bool {
+    test_is_ident_start(c) || (c >= '0' && c <= '9')
+}
+
+// Fast conservative check for a top-level `test` keyword in a Blood source file.
+// Only chooses between live-streaming `run_cmd_inherit` and buffered `run_cmd_capture`;
+// `blood test` itself always runs and remains the authority on whether tests exist.
+priv fn test_src_has_top_level_test_kw(src: str) -> bool {
+    let n: u64 = src.len()
+    let i: u64 = 0u64
+    let depth: u64 = 0u64
+    let prev: u8 = 0u8
+    while i < n {
+        let c: u8 = src.byte(i)
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            i += 1u64
+            continue
+        }
+        if c == '/' && i + 1u64 < n && src.byte(i + 1u64) == '/' {
+            i += 2u64
+            while i < n && src.byte(i) != '\n' {
+                i += 1u64
+            }
+            continue
+        }
+        if c == 'r' && i + 1u64 < n && src.byte(i + 1u64) == '"' {
+            i += 2u64
+            while i < n && src.byte(i) != '"' {
+                i += 1u64
+            }
+            if i < n {
+                i += 1u64
+            }
+            prev = '"'
+            continue
+        }
+        if c == 'r' && i + 1u64 < n && src.byte(i + 1u64) == '#' {
+            let h: u64 = 0u64
+            let j: u64 = i + 1u64
+            while j < n && src.byte(j) == '#' {
+                h += 1u64
+                j += 1u64
+            }
+            if j < n && src.byte(j) == '"' {
+                i = j + 1u64
+                while i < n {
+                    if src.byte(i) == '"' {
+                        let k: u64 = 0u64
+                        while k < h && i + 1u64 + k < n && src.byte(i + 1u64 + k) == '#' {
+                            k += 1u64
+                        }
+                        if k == h {
+                            i += 1u64 + h
+                            break
+                        }
+                    }
+                    i += 1u64
+                }
+                prev = '"'
+                continue
+            }
+            if h == 1u64 && j < n && test_is_ident_start(src.byte(j)) {
+                i = j + 1u64
+                while i < n && test_is_ident_cont(src.byte(i)) {
+                    i += 1u64
+                }
+                prev = 'a'
+                continue
+            }
+        }
+        if c == '"' {
+            if i + 2u64 < n && src.byte(i + 1u64) == '"' && src.byte(i + 2u64) == '"' {
+                i += 3u64
+                while i < n {
+                    if src.byte(i) == '\\' && i + 1u64 < n {
+                        i += 2u64
+                    } else if i + 2u64 < n && src.byte(i) == '"' && src.byte(i + 1u64) == '"' && src.byte(i + 2u64) == '"' {
+                        i += 3u64
+                        break
+                    } else {
+                        i += 1u64
+                    }
+                }
+            } else {
+                i += 1u64
+                while i < n {
+                    if src.byte(i) == '\\' && i + 1u64 < n {
+                        i += 2u64
+                    } else if src.byte(i) == '"' {
+                        i += 1u64
+                        break
+                    } else {
+                        i += 1u64
+                    }
+                }
+            }
+            prev = '"'
+            continue
+        }
+        if c == '\'' {
+            i += 1u64
+            while i < n {
+                if src.byte(i) == '\\' && i + 1u64 < n {
+                    i += 2u64
+                } else if src.byte(i) == '\'' {
+                    i += 1u64
+                    break
+                } else {
+                    i += 1u64
+                }
+            }
+            prev = '\''
+            continue
+        }
+        if c == '{' {
+            depth += 1u64
+            prev = c
+            i += 1u64
+            continue
+        }
+        if c == '}' {
+            if depth > 0u64 {
+                depth -= 1u64
+            }
+            prev = c
+            i += 1u64
+            continue
+        }
+        if test_is_ident_start(c) {
+            let start: u64 = i
+            i += 1u64
+            while i < n && test_is_ident_cont(src.byte(i)) {
+                i += 1u64
+            }
+            if depth == 0u64 && prev != '.' && i - start == 4u64 && src[start..i] == "test" {
+                return true
+            }
+            prev = 'a'
+            continue
+        }
+        prev = c
+        i += 1u64
+    }
+    false
+}
+
+priv struct TestPkgSources {
+    pub files: Vec<str>
+    pub has_test_kw: bool
+}
+
+priv fn test_scan_pkg_sources_rec(
+    base_dir: str,
+    rel_prefix: str,
+    unloaded: Vec<str>,
+    mut out: TestPkgSources,
+) needs { std.sys.Fs } {
+    let cur: str = if rel_prefix.len() == 0u64 { base_dir.clone() } else { pjoin(base_dir, rel_prefix) }
+    if rel_prefix.len() > 0u64 && fs_exists(pjoin(cur, "package.blood")) {
+        return
+    }
+    let entries: Vec<std.sys.DirEntry> = fs_list_sorted_entries(cur)
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let nm: str = entries[i].name.clone()
+        let kind: std.sys.FileKind = entries[i].kind
+        if nm.len() > 0u64 && nm.byte(0u64) != '.' {
+            let rel: str = if rel_prefix.len() == 0u64 { nm.clone() } else { "${rel_prefix}/${nm}" }
+            if dir_entry_is_dir(kind, cur, nm) {
+                let skip_dir: bool = rel_prefix.len() == 0u64
+                    && (nm == "assets" || nm == "data" || nm == "build" || nm == "target" || nm == "resourcepacks")
+                if !skip_dir && !is_excluded_build_dir_rel(rel) {
+                    test_scan_pkg_sources_rec(base_dir, rel, unloaded, mut out)
+                }
+            } else if nm.ends_with(".blood")
+                && nm != "package.blood"
+                && nm != "workspace.blood"
+                && !fuse_cex_is_unloaded_rel(rel, unloaded)
+            {
+                if !out.has_test_kw {
+                    if fs_read_text(pjoin(cur, nm)) is .Some(src) {
+                        if test_src_has_top_level_test_kw(src) {
+                            out.has_test_kw = true
+                        }
+                    }
+                }
+                out.files.push(move rel)
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn test_scan_pkg_sources(pkg_dir: str) -> TestPkgSources needs { std.sys.Fs } {
+    let out: TestPkgSources = TestPkgSources {
+        files: Vec.new<str>()
+        has_test_kw: false
+    }
+    let unloaded: Vec<str> = match fs_read_text(pjoin(pkg_dir, "package.blood")) {
+        .Some(psrc) => fuse_cex_parse_unloaded(psrc),
+        .None => Vec.new<str>(),
+    }
+    test_scan_pkg_sources_rec(pkg_dir, "", unloaded, mut out)
+    out
+}
+
+priv fn test_json_is_empty_pkg_refusal(stdout_text: str, run_target: str) -> bool {
+    let trimmed: str = stdout_text.trim()
+    if trimmed.len() == 0u64 {
+        return false
+    }
+    let raw: [u8] = trimmed
+    let counts_ok: bool = try {
+        let cur: std.json.Cursor = std.json.Cursor.new(raw)
+        cur.field("listed")?.as_u64()? == 0u64
+            && cur.field("picked")?.as_u64()? == 0u64
+            && cur.field("executed")?.as_u64()? == 0u64
+            && cur.field("passed")?.as_u64()? == 0u64
+            && cur.field("failed")?.as_u64()? == 0u64
+            && cur.field("skipped")?.as_u64()? == 0u64
+            && cur.field("refused")?.as_u64()? == 1u64
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !counts_ok {
+        return false
+    }
+    let doc: std.json.Doc = match car_parse_json_doc(raw) {
+        .Ok { value } => move value,
+        .Err { .. } => return false,
+    }
+    let root: std.json.DocNode = doc.root()
+    let .Some(refs) = root.get("refusals") else {
+        return false
+    }
+    if !refs.is_array() || refs.len() != 1u64 {
+        return false
+    }
+    let .Some(r0) = refs.at(0u64) else {
+        return false
+    }
+    if !r0.is_object() {
+        return false
+    }
+    let name: str = match r0.get("name") {
+        .Some(nn) => match nn.as_str() { .Some(s) => move s, .None => return false },
+        .None => return false,
+    }
+    let why: str = match r0.get("why") {
+        .Some(wn) => match wn.as_str() { .Some(s) => move s, .None => return false },
+        .None => return false,
+    }
+    (name.len() == 0u64 && why == "no matching tests")
+        || (run_target.len() > 0u64 && name == run_target && why == "unknown test target")
+}
+
+// Recognizes only the exact `blood test` exit-2 refusal emitted when a valid
+// package has zero tests (standalone/fn-only `no matching tests`, or workspace
+// zero-definition `refused <pkg>: unknown test target`).
+priv fn test_output_is_empty_pkg_refusal(res: CmdResult, run_target: str, wants_json: bool) -> bool {
+    if res.code != 2u8 {
+        return false
+    }
+    if wants_json {
+        return test_json_is_empty_pkg_refusal(res.stdout, run_target)
+    }
+    let combined: str = "${res.stdout}\n${res.stderr}"
+    let lines: Vec<str> = combined.lines()
+    let saw_refusal: bool = false
+    let saw_summary: bool = false
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let line: str = lines[i].trim()
+        i += 1u64
+        if line.len() == 0u64 {
+            continue
+        }
+        if line.starts_with("error:") {
+            return false
+        }
+        if line.starts_with("refused ") {
+            let ok_empty: bool = line == "refused : no matching tests"
+            let ok_pkg: bool = run_target.len() > 0u64 && line == "refused ${run_target}: unknown test target"
+            if !ok_empty && !ok_pkg {
+                return false
+            }
+            saw_refusal = true
+        } else if line == "listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1" {
+            saw_summary = true
+        }
+    }
+    saw_refusal && saw_summary
+}
+
+// Returns `.Some("")` for plain `error: no matching definitions`, `.Some(file)`
+// for `error: no matching definitions for <file>`, or `.None` for any other result.
+priv fn test_check_no_matching_defs_file(res: CmdResult) -> Option<str> {
+    if res.code != 2u8 || res.stdout.trim().len() > 0u64 {
+        return .None
+    }
+    let msg: str = res.stderr.trim()
+    if msg == "error: no matching definitions" {
+        return .Some("")
+    }
+    let pfx: str = "error: no matching definitions for "
+    if msg.starts_with(pfx) && !msg.contains("\n") && msg.len() > pfx.len() {
+        return .Some(msg[pfx.len()..msg.len()].clone())
+    }
+    .None
+}
+
+priv fn test_emit_captured(res: CmdResult) needs { std.sys.Stdio } {
+    if res.stdout.len() > 0u64 {
+        out_str(res.stdout)
+    }
+    if res.stderr.len() > 0u64 {
+        let se: str = if res.stderr.ends_with("\r\n") {
+            res.stderr[0u64..(res.stderr.len() - 2u64)].clone()
+        } else if res.stderr.ends_with("\n") {
+            res.stderr[0u64..(res.stderr.len() - 1u64)].clone()
+        } else {
+            res.stderr.clone()
+        }
+        err_line(se)
+    }
+}
+
+priv fn test_run_blood_check(
+    abs_blood: str,
+    db_path: str,
+    slot_arg: str,
+    run_cwd: str,
+    targets: Vec<str>,
+    as_json: bool,
+) -> CmdResult needs { std.sys.Process } {
+    let cargs: Vec<str> = Vec.new<str>()
+    cargs.push("--no-color")
+    blood_store_push_db_args(mut cargs, db_path)
+    if slot_arg.len() > 0u64 {
+        cargs.push("--slot")
+        cargs.push(slot_arg.clone())
+    }
+    cargs.push("check")
+    let i: u64 = 0u64
+    while i < targets.len() {
+        cargs.push(targets[i].clone())
+        i += 1u64
+    }
+    if as_json {
+        cargs.push("--json")
+    }
+    run_cmd_capture(abs_blood, cargs, run_cwd)
+}
+
+priv fn test_emit_check_failure(
+    abs_blood: str,
+    db_path: str,
+    slot_arg: str,
+    run_cwd: str,
+    targets: Vec<str>,
+    cres: CmdResult,
+    wants_json: bool,
+) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    if wants_json {
+        let jres: CmdResult = test_run_blood_check(abs_blood, db_path, slot_arg, run_cwd, targets, true)
+        test_emit_captured(jres)
+        if jres.code != 0u8 { jres.code } else { cres.code }
+    } else {
+        test_emit_captured(cres)
+        cres.code
+    }
+}
+
+// Typechecks loaded `.blood` source files in a zero-test package so compile
+// errors cannot slip past `marrow test` (standalone `blood test` skips checking
+// definitions when zero tests exist, and workspace `blood check <pkg>` misses
+// sub-namespaces or mismatched namespaces while aborting on empty files).
+priv fn test_check_empty_pkg_sources(
+    abs_blood: str,
+    db_path: str,
+    slot_arg: str,
+    run_cwd: str,
+    in_workspace_target: bool,
+    files: Vec<str>,
+    wants_json: bool,
+) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    if files.len() == 0u64 {
+        return 0u8
+    }
+    if !in_workspace_target {
+        let empty_targets: Vec<str> = Vec.new<str>()
+        let cres: CmdResult = test_run_blood_check(abs_blood, db_path, slot_arg, run_cwd, empty_targets, false)
+        if cres.code == 0u8 {
+            return 0u8
+        }
+        return test_emit_check_failure(abs_blood, db_path, slot_arg, run_cwd, empty_targets, cres, wants_json)
+    }
+    let chunk_size: u64 = 64u64
+    let start: u64 = 0u64
+    while start < files.len() {
+        let end: u64 = if start + chunk_size < files.len() { start + chunk_size } else { files.len() }
+        let pending: Vec<str> = Vec.new<str>()
+        let k: u64 = start
+        while k < end {
+            pending.push(files[k].clone())
+            k += 1u64
+        }
+        start = end
+        while pending.len() > 0u64 {
+            let cres: CmdResult = test_run_blood_check(abs_blood, db_path, slot_arg, run_cwd, pending, false)
+            if cres.code == 0u8 {
+                break
+            }
+            let .Some(missing_file) = test_check_no_matching_defs_file(cres) else {
+                return test_emit_check_failure(abs_blood, db_path, slot_arg, run_cwd, pending, cres, wants_json)
+            }
+            if pending.len() == 1u64 {
+                break
+            }
+            if missing_file.len() > 0u64 {
+                let next_pending: Vec<str> = Vec.new<str>()
+                let pi: u64 = 0u64
+                while pi < pending.len() {
+                    if pending[pi] != missing_file {
+                        next_pending.push(pending[pi].clone())
+                    }
+                    pi += 1u64
+                }
+                if next_pending.len() < pending.len() {
+                    pending = move next_pending
+                    continue
+                }
+            }
+            // Fall back to checking each file individually so one zero-definition
+            // file cannot mask a compile error in another file of the same chunk.
+            let fi: u64 = 0u64
+            while fi < pending.len() {
+                let one: Vec<str> = [pending[fi].clone()]
+                let ores: CmdResult = test_run_blood_check(abs_blood, db_path, slot_arg, run_cwd, one, false)
+                if ores.code != 0u8 && test_check_no_matching_defs_file(ores) is .None {
+                    return test_emit_check_failure(abs_blood, db_path, slot_arg, run_cwd, one, ores, wants_json)
+                }
+                fi += 1u64
+            }
+            break
+        }
+    }
+    0u8
+}
+
+priv fn test_emit_no_tests(pkg_name: str, wants_json: bool) needs { std.sys.Stdio } {
+    let msg: str = "no tests in package '${pkg_name}'"
+    if wants_json {
+        let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+        jb.push_str("{\"ok\":true,\"package\":")
+        json_push_str(mut jb, pkg_name)
+        jb.push_str(",\"message\":")
+        json_push_str(mut jb, msg)
+        jb.push_str(",\"listed\":0,\"picked\":0,\"executed\":0,\"cached\":0,\"passed\":0,\"failed\":0,\"skipped\":0,\"refused\":0,\"omitted\":0,\"choices\":[],\"exclusions\":[],\"refusals\":[],\"exit_code\":0}")
+        out_line(bytes_to_str_lossy(jb))
+    } else {
+        out_line(msg)
+        out_line("listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=0")
+    }
 }
 
 priv fn pkg_uses_marrow_sdk(mod_dir: str) -> bool needs { std.sys.Fs } {
@@ -2363,6 +2892,8 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         run_cwd = resolve_abs_path(staged.mods[0u64].staged_dir)
         if target_is_file {
             run_target = pbase(target)
+        } else if target.len() > 0u64 && !target_is_dir {
+            run_target = target.clone()
         } else if staged.mods[0u64].pkg_name.len() > 0u64 {
             run_target = staged.mods[0u64].pkg_name.clone()
         }
@@ -2383,6 +2914,24 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         run_target = pbase(target)
     } else if target.len() > 0u64 {
         run_target = target.clone()
+    }
+
+    let target_is_pkg_dir: bool = (target.len() == 0u64 || target_is_dir) && has_pkg
+    let pkg_name: str = if target_is_pkg_dir {
+        match fs_read_text(pjoin(target_dir, "package.blood")) {
+            .Some(ptxt) => parse_package_blood(ptxt).name,
+            .None => "",
+        }
+    } else {
+        ""
+    }
+    let wants_json: bool = test_extra_wants_json(extra)
+    let allow_empty_pkg: bool = target_is_pkg_dir && pkg_name.len() > 0u64 && !test_extra_has_selector(extra)
+    let scan_dir: str = if run_cwd.len() > 0u64 { run_cwd.clone() } else { target_dir.clone() }
+    let src_info: TestPkgSources = if allow_empty_pkg {
+        test_scan_pkg_sources(scan_dir)
+    } else {
+        TestPkgSources { files: Vec.new<str>(), has_test_kw: true }
     }
 
     let store_req: BloodStoreRequest = BloodStoreRequest {
@@ -2409,16 +2958,37 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     blood_store_push_db_args(mut bargs, db_path)
     if has_slot {
         bargs.push("--slot")
-        bargs.push(move slot_arg)
+        bargs.push(slot_arg.clone())
     }
     bargs.push("test")
     if run_target.len() > 0u64 {
-        bargs.push(move run_target)
+        bargs.push(run_target.clone())
     }
     let ei: u64 = 0u64
     while ei < extra.len() {
         bargs.push(extra[ei].clone())
         ei += 1u64
+    }
+    if allow_empty_pkg && !src_info.has_test_kw {
+        let res: CmdResult = run_cmd_capture(abs_blood, bargs, run_cwd)
+        if test_output_is_empty_pkg_refusal(res, run_target, wants_json) {
+            let check_rc: u8 = test_check_empty_pkg_sources(
+                abs_blood,
+                db_path,
+                slot_arg,
+                run_cwd,
+                run_target.len() > 0u64,
+                src_info.files,
+                wants_json,
+            )
+            if check_rc != 0u8 {
+                return check_rc
+            }
+            test_emit_no_tests(pkg_name, wants_json)
+            return 0u8
+        }
+        test_emit_captured(res)
+        return res.code
     }
     run_cmd_inherit(abs_blood, bargs, run_cwd)
 }

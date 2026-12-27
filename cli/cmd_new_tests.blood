@@ -342,3 +342,376 @@ test "marrow test finds a mod from the same folder that this mod uses" {
         assert rc == 0u8
     }
 }
+
+test "cli_test_empty_pkg_helpers" {
+    assert !test_src_has_top_level_test_kw("namespace a\n")
+    assert !test_src_has_top_level_test_kw("namespace a\n// test \"x\" { assert false }\n")
+    assert !test_src_has_top_level_test_kw("namespace a\npub const S: str = \"test \\\"x\\\" {}\"\n")
+    assert !test_src_has_top_level_test_kw("namespace a\npub const R: str = r\"test\"\n")
+    assert !test_src_has_top_level_test_kw("namespace a\npub const M: str = \"\"\"\ntest \"x\" {}\n\"\"\"\n")
+    assert !test_src_has_top_level_test_kw("namespace a\npub fn test_helper() -> u64 { 1u64 }\n")
+    assert !test_src_has_top_level_test_kw("namespace a\npub fn f(x: std.r#test.TempDir) {}\n")
+    assert !test_src_has_top_level_test_kw("namespace a\npub fn f(x: std.test.Foo) {}\n")
+    assert test_src_has_top_level_test_kw("namespace a\ntest \"ok\" { assert true }\n")
+    assert test_src_has_top_level_test_kw("namespace a\n@tag(\"slow\")\ntest \"ok\" { assert true }\n")
+
+    assert !test_extra_has_selector([])
+    assert !test_extra_has_selector(["--json"])
+    assert !test_extra_has_selector(["--format", "json"])
+    assert !test_extra_has_selector(["--seed", "42", "--trials", "10", "--shrink-probes", "5"])
+    assert test_extra_has_selector(["-k", "nope"])
+    assert test_extra_has_selector(["-k=nope"])
+    assert test_extra_has_selector(["--tag", "slow"])
+    assert test_extra_has_selector(["--skip-tag", "slow"])
+    assert test_extra_has_selector(["--exact"])
+    assert test_extra_has_selector(["--last"])
+    assert test_extra_has_selector(["--failed"])
+    assert test_extra_has_selector(["--replay", "bt1_abc"])
+    assert test_extra_has_selector(["--trace"])
+    assert test_extra_has_selector(["unknown_target"])
+
+    assert !test_extra_wants_json([])
+    assert !test_extra_wants_json(["--format", "compact"])
+    assert test_extra_wants_json(["--json"])
+    assert test_extra_wants_json(["--format=json"])
+    assert test_extra_wants_json(["--format", "json"])
+
+    let r_sa: CmdResult = CmdResult {
+        code: 2u8
+        stdout: ""
+        stderr: "query-v2 test scope=workspace\nrefused : no matching tests\nlisted=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1\n"
+    }
+    assert test_output_is_empty_pkg_refusal(r_sa, "", false)
+    let r_ws: CmdResult = CmdResult {
+        code: 2u8
+        stdout: ""
+        stderr: "query-v2 test scope=reaching\nrefused sortedenchantments: unknown test target\nlisted=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1\n"
+    }
+    assert test_output_is_empty_pkg_refusal(r_ws, "sortedenchantments", false)
+    assert !test_output_is_empty_pkg_refusal(r_ws, "otherpkg", false)
+    assert !test_output_is_empty_pkg_refusal(r_ws, "", false)
+    let r_k: CmdResult = CmdResult {
+        code: 2u8
+        stdout: ""
+        stderr: "query-v2 test scope=workspace\nrefused nope: no matching tests\nlisted=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1\n"
+    }
+    assert !test_output_is_empty_pkg_refusal(r_k, "", false)
+    let r_syn: CmdResult = CmdResult {
+        code: 2u8
+        stdout: ""
+        stderr: "query-v2 test scope=workspace\nrefused request: [load] rejected syntax_error\nlisted=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1\n"
+    }
+    assert !test_output_is_empty_pkg_refusal(r_syn, "", false)
+    let r_j_ok: CmdResult = CmdResult {
+        code: 2u8
+        stdout: "{\"refusals\":[{\"name\":\"demo\",\"why\":\"unknown test target\"}],\"listed\":0,\"picked\":0,\"executed\":0,\"passed\":0,\"failed\":0,\"skipped\":0,\"refused\":1,\"ok\":false,\"exit_code\":2}\n"
+        stderr: ""
+    }
+    assert test_output_is_empty_pkg_refusal(r_j_ok, "demo", true)
+    assert !test_output_is_empty_pkg_refusal(r_j_ok, "other", true)
+    let r_j_req: CmdResult = CmdResult {
+        code: 2u8
+        stdout: "{\"refusals\":[{\"name\":\"request\",\"why\":\"bad manifest\"}],\"listed\":0,\"picked\":0,\"executed\":0,\"passed\":0,\"failed\":0,\"skipped\":0,\"refused\":1,\"ok\":false,\"exit_code\":2}\n"
+        stderr: ""
+    }
+    assert !test_output_is_empty_pkg_refusal(r_j_req, "demo", true)
+
+    assert test_check_no_matching_defs_file(CmdResult { code: 2u8, stdout: "", stderr: "error: no matching definitions\n" }) == .Some("")
+    assert test_check_no_matching_defs_file(CmdResult { code: 2u8, stdout: "", stderr: "error: no matching definitions for empty.blood\n" }) == .Some("empty.blood")
+    assert test_check_no_matching_defs_file(CmdResult { code: 1u8, stdout: "", stderr: "error: no matching definitions\n" }) is .None
+    assert test_check_no_matching_defs_file(CmdResult { code: 2u8, stdout: "", stderr: "error: no matching definitions for a.blood\nerror: boom\n" }) is .None
+}
+
+priv fn write_empty_test_mod(dir: str, name: str, with_sdk: bool) needs { std.sys.Fs } {
+    assert fs_mkdir_all(dir)
+    let deps: str = if with_sdk { "Dep { name: \"marrow\", caps: [] }" } else { "" }
+    assert fs_write_text(
+        pjoin(dir, "package.blood"),
+        "Package {\n    name: \"${name}\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: [${deps}]\n}\n",
+    )
+    assert fs_write_text(
+        pjoin(dir, "marrow.blood"),
+        "Mod {\n    id: \"${name}\"\n    name: \"${name}\"\n    version: \"0.1.0\"\n    side: .Both\n    sdk: \"^${wire.MARROW_VERSION}\"\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n",
+    )
+}
+
+test "marrow test exits 0 for standalone mods without tests" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-test-empty-sa") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        // 1. Standalone data-only mod (text and --json).
+        let d_solo: str = pjoin(scratch, "dataonly")
+        write_empty_test_mod(d_solo, "dataonly", false)
+        assert fs_write_text(pjoin(d_solo, "data/minecraft/tags/enchantment/tooltip_order.json"), "{\"values\":[]}\n")
+        assert cmd_test(["test", d_solo.clone(), "--db", pjoin(scratch, "db-solo")]) == 0u8
+        let o_solo: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert o_solo.contains("no tests in package 'dataonly'")
+        assert o_solo.contains("listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=0")
+
+        assert cmd_test(["test", d_solo.clone(), "--db", pjoin(scratch, "db-solo-j"), "--json"]) == 0u8
+        let o_json: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert is_valid_json_text(o_json.trim())
+        assert o_json.contains("\"ok\":true")
+        assert o_json.contains("\"package\":\"dataonly\"")
+        assert o_json.contains("\"listed\":0")
+        assert o_json.contains("\"refused\":0")
+        assert o_json.contains("\"exit_code\":0")
+
+        // 2. Namespace-only lib.blood.
+        let d_ns: str = pjoin(scratch, "nsonly")
+        write_empty_test_mod(d_ns, "nsonly", false)
+        assert fs_write_text(pjoin(d_ns, "lib.blood"), "namespace nsonly\n")
+        assert cmd_test(["test", d_ns.clone(), "--db", pjoin(scratch, "db-ns")]) == 0u8
+        assert install_capture_take(out_cap).contains("no tests in package 'nsonly'")
+        assert install_capture_take(err_cap) == ""
+
+        // 3. Valid fn-only lib.blood (with a comment mentioning `test`).
+        let d_fn: str = pjoin(scratch, "fnonly")
+        write_empty_test_mod(d_fn, "fnonly", false)
+        assert fs_write_text(pjoin(d_fn, "lib.blood"), "namespace fnonly\n// test \"comment only\" {}\npub fn answer() -> u64 { 42u64 }\n")
+        assert cmd_test(["test", d_fn.clone(), "--db", pjoin(scratch, "db-fn")]) == 0u8
+        assert install_capture_take(out_cap).contains("no tests in package 'fnonly'")
+        assert install_capture_take(err_cap) == ""
+    }
+}
+
+test "marrow test exits 0 for staged data-only mod" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-test-empty-sdk") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        // Staged SDK-dependent data-only mod (#1264: `refused <pkg>: unknown test target`).
+        let d_staged: str = pjoin(scratch, "sortedenchantments")
+        write_empty_test_mod(d_staged, "sortedenchantments", true)
+        assert fs_write_text(pjoin(d_staged, "data/minecraft/tags/enchantment/tooltip_order.json"), "{\"values\":[]}\n")
+        assert cmd_test(["test", d_staged.clone(), "--db", pjoin(scratch, "db-staged")]) == 0u8
+        let o_staged: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert o_staged.contains("no tests in package 'sortedenchantments'")
+        assert o_staged.contains("listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=0")
+    }
+}
+
+test "marrow test exits 0 for staged namespace-only mod" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-test-empty-ns") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        let d_ns_sdk: str = pjoin(scratch, "nsstaged")
+        write_empty_test_mod(d_ns_sdk, "nsstaged", true)
+        assert fs_write_text(pjoin(d_ns_sdk, "lib.blood"), "namespace nsstaged\n")
+        assert cmd_test(["test", d_ns_sdk.clone(), "--db", pjoin(scratch, "db-ns-sdk")]) == 0u8
+        assert install_capture_take(out_cap).contains("no tests in package 'nsstaged'")
+        assert install_capture_take(err_cap) == ""
+    }
+}
+
+test "marrow test rejects staged zero-test mod with type error beside empty file" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-test-empty-mix") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        let d_mix: str = pjoin(scratch, "mixbad")
+        write_empty_test_mod(d_mix, "mixbad", true)
+        assert fs_write_text(pjoin(d_mix, "empty.blood"), "namespace mixbad\n")
+        assert fs_write_text(pjoin(d_mix, "sub/bad.blood"), "namespace wrongns\npub fn hi() -> u64 { \"nope\" }\n")
+        assert cmd_test(["test", d_mix.clone(), "--db", pjoin(scratch, "db-mix")]) != 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).contains("type_mismatch")
+    }
+}
+
+test "marrow test rejects broken zero-test mods and invalid manifests" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-test-empty-err") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        // Broken-syntax and type-error 0-test lib.blood still fail non-zero.
+        let d_syn: str = pjoin(scratch, "brokensyn")
+        write_empty_test_mod(d_syn, "brokensyn", false)
+        assert fs_write_text(pjoin(d_syn, "lib.blood"), "namespace brokensyn\npub fn hi() -> u64 { ??? }\n")
+        assert cmd_test(["test", d_syn.clone(), "--db", pjoin(scratch, "db-syn")]) != 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).contains("syntax_error")
+
+        let d_ty: str = pjoin(scratch, "brokenty")
+        write_empty_test_mod(d_ty, "brokenty", false)
+        assert fs_write_text(pjoin(d_ty, "lib.blood"), "namespace brokenty\npub fn hi() -> u64 { \"nope\" }\n")
+        assert cmd_test(["test", d_ty.clone(), "--db", pjoin(scratch, "db-ty")]) != 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).contains("type_mismatch")
+
+        // Invalid marrow.blood and invalid package.blood still fail non-zero.
+        let d_bad_man: str = pjoin(scratch, "badman")
+        write_empty_test_mod(d_bad_man, "badman", false)
+        assert fs_write_text(pjoin(d_bad_man, "marrow.blood"), "Mod { broken\n")
+        assert cmd_test(["test", d_bad_man.clone(), "--db", pjoin(scratch, "db-badman")]) != 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() > 0u64
+
+        let d_bad_pkg: str = pjoin(scratch, "badpkg")
+        write_empty_test_mod(d_bad_pkg, "badpkg", false)
+        assert fs_write_text(pjoin(d_bad_pkg, "package.blood"), "Package { name: \"badpkg\" caps: [] }\n")
+        assert cmd_test(["test", d_bad_pkg.clone(), "--db", pjoin(scratch, "db-badpkg")]) != 0u8
+        let _ = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() > 0u64
+
+    }
+}
+
+test "marrow test rejects bad selectors and still runs a real test" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-test-empty-sel") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        // Explicit `-k` filter and extra unknown target still fail non-zero.
+        let d_solo: str = pjoin(scratch, "dataonly")
+        write_empty_test_mod(d_solo, "dataonly", false)
+        assert cmd_test(["test", d_solo.clone(), "--db", pjoin(scratch, "db-k"), "-k", "nope"]) != 0u8
+        let _ = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+
+        assert cmd_test(["test", d_solo.clone(), "--db", pjoin(scratch, "db-extra"), "doesnotexist"]) != 0u8
+        let _ = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+
+        // Mod with 1 test block still runs and passes (and fails on unmatched `-k`).
+        let d_one: str = pjoin(scratch, "onetest")
+        write_empty_test_mod(d_one, "onetest", false)
+        assert fs_write_text(pjoin(d_one, "lib.blood"), "namespace onetest\n\ntest \"passes\" {\n    assert 1u64 + 1u64 == 2u64\n}\n")
+        assert cmd_test(["test", d_one.clone(), "--db", pjoin(scratch, "db-one")]) == 0u8
+        assert install_capture_take(err_cap) == ""
+        assert cmd_test(["test", d_one.clone(), "--db", pjoin(scratch, "db-one-k"), "-k", "nope"]) != 0u8
+    }
+}
+
+test "marrow test rejects a nonexistent path" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-test-missing") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        assert cmd_test(["test", pjoin(scratch, "does-not-exist"), "--db", pjoin(scratch, "db-missing")]) != 0u8
+    }
+}
