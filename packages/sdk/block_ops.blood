@@ -18,6 +18,63 @@ pub const BLOCK_PLANT_INFO_WIRE_BYTES: u64 = 40u64
 pub const BLOCK_META_WIRE_BYTES: u64 = 48u64
 /// Fixed wire size in bytes of an `OP_WR_BLOCK_PLACEMENT_STATE` request (`48` bytes).
 pub const BLOCK_PLACEMENT_REQ_WIRE_BYTES: u64 = 48u64
+/// Fixed wire size in bytes of an `OP_WR_BLOCK_PLACEMENT_STATE_EX` request (`52` bytes: `48 B` `block_placement_state` payload + `flags: u32 LE`).
+pub const BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES: u64 = 52u64
+/// Fixed wire size in bytes of a present `OP_WR_BLOCK_PLACEMENT_STATE_EX` response (`5` bytes: `present: u8, state_id: u32 LE`).
+pub const BLOCK_PLACEMENT_EX_RESP_WIRE_BYTES: u64 = 5u64
+/// `WorldRead.block_placement_state_ex` flag: default behavior, identical to `WorldRead.block_placement_state`.
+pub const PLACEMENT_FLAG_NONE: u32 = 0u32
+/// `WorldRead.block_placement_state_ex` flag bit 0: evaluate `Block.getStateForPlacement` at the exact
+/// target `(x, y, z)` even when occupied, skipping `canPlace`, `canBeReplaced`, outer `canSurvive`, and
+/// `isUnobstructed` (and avoiding `SlabBlock` merging into `DOUBLE` with an occupying identical slab).
+pub const PLACEMENT_IGNORE_CELL: u32 = 1u32 << 0u32
+/// Bitmask of all defined `PLACEMENT_*` flags for `WorldRead.block_placement_state_ex`.
+pub const PLACEMENT_FLAGS_MASK: u32 = PLACEMENT_IGNORE_CELL
+
+/// Encodes a 52-byte little-endian `OP_WR_BLOCK_PLACEMENT_STATE_EX` request into `dst`.
+/// Returns `false` when `dst` is too short, `face > 5`, any hit coordinate is non-finite,
+/// or `flags` sets any bit outside `PLACEMENT_FLAGS_MASK`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_placement_ex_req(
+    mut dst: [u8],
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    hit_x: f32,
+    hit_y: f32,
+    hit_z: f32,
+    item_hash: u64,
+    flags: u32,
+) -> bool {
+    if dst.len() < BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES
+        || face > 5u8
+        || !std.f32.is_finite(hit_x)
+        || !std.f32.is_finite(hit_y)
+        || !std.f32.is_finite(hit_z)
+        || (flags & (~PLACEMENT_FLAGS_MASK)) != 0u32
+    {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, player_id)
+    wire.put_i32_le(mut dst, 4u64, dim)
+    wire.put_i32_le(mut dst, 8u64, x)
+    wire.put_i32_le(mut dst, 12u64, y)
+    wire.put_i32_le(mut dst, 16u64, z)
+    dst[20u64] = face
+    dst[21u64] = 0u8
+    dst[22u64] = 0u8
+    dst[23u64] = 0u8
+    wire.put_f32_le(mut dst, 24u64, hit_x)
+    wire.put_f32_le(mut dst, 28u64, hit_y)
+    wire.put_f32_le(mut dst, 32u64, hit_z)
+    wire.put_u32_le(mut dst, 36u64, 0u32)
+    wire.put_u64_le(mut dst, 40u64, item_hash)
+    wire.put_u32_le(mut dst, 48u64, flags)
+    true
+}
 /// Fixed wire size in bytes of an `OP_WR_PLAYER_MAY_INTERACT` request (`20` bytes).
 pub const PLAYER_MAY_INTERACT_REQ_WIRE_BYTES: u64 = 20u64
 /// Fixed wire size in bytes of an `OP_WR_BLOCK_DESTROY_INFO` request (`20` bytes: `player_id: u32, dim/x/y/z: i32`).
@@ -1461,6 +1518,27 @@ pub struct SimPlacementEntry {
     pub state_id: Option<u32>
 }
 
+/// One simulated `block_placement_state_ex` override keyed by `flags` in `SimBlockOpsState`.
+@derive(Copy, Eq)
+pub struct SimPlacementExEntry {
+    /// Dimension ID.
+    pub dim: i32
+    /// Block X.
+    pub x: i32
+    /// Block Y.
+    pub y: i32
+    /// Block Z.
+    pub z: i32
+    /// Clicked face (`0..=5`, or `255` wildcard).
+    pub face: u8
+    /// Item hash.
+    pub item_hash: u64
+    /// `PLACEMENT_*` flags bitmask.
+    pub flags: u32
+    /// Resolved state ID, or `.None` to reject placement.
+    pub state_id: Option<u32>
+}
+
 /// Grouped `SimHost` state for block hit UV, plant/meta facts, loot, placement, and named tags.
 pub struct SimBlockOpsState {
     /// Active `Core.event_hit()` value.
@@ -1495,6 +1573,8 @@ pub struct SimBlockOpsState {
     pub break_progress: Option<(i32, i32, i32, f32)>
     /// Explicit `block_placement_state` overrides.
     pub placements: Vec<SimPlacementEntry>
+    /// Explicit `block_placement_state_ex` overrides for non-zero `PLACEMENT_*` flags.
+    pub placements_ex: Vec<SimPlacementExEntry>
     /// Default return value of `player_may_interact` when no override matches (`true`).
     pub default_may_interact: bool
     /// Explicit `player_may_interact` overrides.
@@ -1538,6 +1618,7 @@ pub fn SimBlockOpsState.new() -> SimBlockOpsState {
         client_render_stack_seq: 1u32,
         break_progress: .None,
         placements: Vec.new<SimPlacementEntry>(),
+        placements_ex: Vec.new<SimPlacementExEntry>(),
         default_may_interact: true,
         may_interact: Vec.new<SimMayInteractEntry>(),
         block_drops_rule: true,
@@ -2093,6 +2174,22 @@ pub fn sim_set_block_placement(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim
     })
 }
 
+/// Sets a simulated `WorldRead.block_placement_state_ex` override for `flags` (`face = 255` matches
+/// any face). Ignored when `flags` sets bits outside `PLACEMENT_FLAGS_MASK`. When
+/// `flags == PLACEMENT_FLAG_NONE`, writes to `placements` so `block_placement_state` stays aligned.
+pub fn sim_set_block_placement_ex(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, x: i32, y: i32, z: i32, face: u8, item_hash: u64, flags: u32, state_id: Option<u32>) {
+    if (flags & (~PLACEMENT_FLAGS_MASK)) != 0u32 {
+        return
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if flags == PLACEMENT_FLAG_NONE {
+            st.block_ops.placements.push(SimPlacementEntry { dim, x, y, z, face, item_hash, state_id })
+        } else {
+            st.block_ops.placements_ex.push(SimPlacementExEntry { dim, x, y, z, face, item_hash, flags, state_id })
+        }
+    })
+}
+
 /// Sets a simulated `WorldRead.player_may_interact` override for `(player_id, dim, x, y, z)`.
 pub fn sim_set_player_may_interact(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32, dim: i32, x: i32, y: i32, z: i32, allowed: bool) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
@@ -2432,6 +2529,51 @@ priv fn sim_block_placement_locked(st: SimState, dim: i32, x: i32, y: i32, z: i3
             }
         } else {
             return .None
+        }
+    }
+    st.block_ops.item_to_block.lookup(item_hash)
+}
+
+/// Locked `SimHost` implementation of `WorldRead.block_placement_state_ex`.
+/// With `flags == PLACEMENT_FLAG_NONE`, delegates directly to `sim_block_placement_locked`.
+/// With `PLACEMENT_IGNORE_CELL`, checks `sim_set_block_placement_ex` overrides first, then
+/// `sim_set_block_placement` overrides, and otherwise returns `item_to_block` without checking
+/// whether the target cell is empty or `BLOCK_REPLACEABLE`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_placement_ex_locked(
+    st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    item_hash: u64,
+    flags: u32,
+) -> Option<u32> {
+    if face > 5u8 || item_hash == 0u64 || (flags & (~PLACEMENT_FLAGS_MASK)) != 0u32 {
+        return .None
+    }
+    if flags == PLACEMENT_FLAG_NONE {
+        return sim_block_placement_locked(st, dim, x, y, z, face, item_hash)
+    }
+    let i: u64 = st.block_ops.placements_ex.len()
+    while i > 0u64 {
+        i -= 1u64
+        let e: SimPlacementExEntry = st.block_ops.placements_ex[i]
+        if e.flags == flags && e.dim == dim && e.x == x && e.y == y && e.z == z
+            && e.item_hash == item_hash && (e.face == face || e.face == 255u8)
+        {
+            return e.state_id
+        }
+    }
+    let j: u64 = st.block_ops.placements.len()
+    while j > 0u64 {
+        j -= 1u64
+        let e: SimPlacementEntry = st.block_ops.placements[j]
+        if e.dim == dim && e.x == x && e.y == y && e.z == z
+            && e.item_hash == item_hash && (e.face == face || e.face == 255u8)
+        {
+            return e.state_id
         }
     }
     st.block_ops.item_to_block.lookup(item_hash)

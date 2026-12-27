@@ -7341,6 +7341,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_block_placement_locked(st, dim, x, y, z, face, item_hash)
         })
     }
+    fn block_placement_state_ex(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64, flags: u32) -> Option<u32> {
+        let _pid: u32 = player_id
+        if !std.f32.is_finite(hit_x) || !std.f32.is_finite(hit_y) || !std.f32.is_finite(hit_z)
+            || (flags & (~PLACEMENT_FLAGS_MASK)) != 0u32
+        {
+            return .None
+        }
+        std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
+            sim_block_placement_ex_locked(st, dim, x, y, z, face, item_hash, flags)
+        })
+    }
 
     fn port_slot_count(dim: i32, x: i32, y: i32, z: i32, face: u8) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {

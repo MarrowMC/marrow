@@ -345,6 +345,7 @@ public final class Mc264WorldOpsTest {
         testPlayerItemCooldownPure();
         testBlockDestroyInfoPure();
         testClientClipPure();
+        testBlockPlacementStateExPure();
         testBlockPropertiesPure();
         testClientPickInfoPure();
         testClientBlockRenderStackPure();
@@ -363,6 +364,7 @@ public final class Mc264WorldOpsTest {
             DebugInspectBootstrapChecks.run();
             BlockDestroyInfoBootstrapChecks.run();
             ClientClipBootstrapChecks.run();
+            BlockPlacementStateExBootstrapChecks.run();
             BlockPropertiesBootstrapChecks.run();
             ClientPickInfoBootstrapChecks.run();
             ClientBlockRenderStackBootstrapChecks.run();
@@ -1651,6 +1653,312 @@ public final class Mc264WorldOpsTest {
                     // Best-effort temp directory cleanup.
                 }
             }
+        }
+    }
+
+    private static void testBlockPlacementStateExPure() {
+        int op = com.marrow.hostcore.HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX;
+        int reqLen = com.marrow.hostcore.HostCallCodec.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES;
+        int respLen = com.marrow.hostcore.HostCallCodec.BLOCK_PLACEMENT_EX_HC_RESP_BYTES;
+        checkEq(198, op, "bpex: HC == 198");
+        checkEq(52, reqLen, "bpex: req == 52");
+        checkEq(8, respLen, "bpex: hc resp == 8");
+        checkEq(0, com.marrow.hostcore.HostCallCodec.PLACEMENT_FLAG_NONE, "bpex: NONE == 0");
+        checkEq(1, com.marrow.hostcore.HostCallCodec.PLACEMENT_IGNORE_CELL, "bpex: IGNORE_CELL == 1");
+        checkEq(1, com.marrow.hostcore.HostCallCodec.PLACEMENT_FLAGS_MASK, "bpex: MASK == 1");
+        check(com.marrow.hostcore.HostCallCodec.isHostCallOp(op), "bpex: in hostCall range");
+
+        byte[] req = new byte[reqLen];
+        req[20] = 1; // UP
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 24, Float.floatToRawIntBits(0.5f));
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 28, Float.floatToRawIntBits(0.5f));
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 32, Float.floatToRawIntBits(0.5f));
+        com.marrow.hostcore.HostCallCodec.putLe64(req, 40, 0x1234L);
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 48, com.marrow.hostcore.HostCallCodec.PLACEMENT_IGNORE_CELL);
+        byte[] out = new byte[respLen];
+
+        int badArg = com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        int tooSmall = com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        int unbound = com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND;
+        checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, null, reqLen, out, respLen), "bpex: null in");
+        checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, req, reqLen, null, respLen), "bpex: null out");
+        checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, req, 48, out, respLen), "bpex: 48B in");
+        checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, new byte[reqLen + 1], reqLen + 1, out, respLen), "bpex: 53B in");
+        checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, new byte[reqLen - 1], reqLen, out, respLen), "bpex: short backing in");
+        checkEq(tooSmall, Mc264BlockOps.hcBlockPlacementStateEx(null, req, reqLen, out, respLen - 1), "bpex: short outCap");
+        checkEq(tooSmall, Mc264BlockOps.hcBlockPlacementStateEx(null, req, reqLen, new byte[respLen - 1], respLen), "bpex: short backing out");
+        checkEq(unbound, Mc264BlockOps.hcBlockPlacementStateEx(null, req, reqLen, out, respLen), "bpex: null ad");
+        checkEq(unbound, Mc264BlockOps.handleHostCall(null, op, req, reqLen, out, respLen), "bpex: handleHostCall null ad");
+
+        // Unknown flags, reserved bytes, invalid face, and non-finite hit rejected with HC_ERR_BAD_ARG.
+        for (int badFlag : new int[] { 2, 3, 1 << 31, -1 }) {
+            byte[] b = req.clone();
+            com.marrow.hostcore.HostCallCodec.putLe32(b, 48, badFlag);
+            checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, b, reqLen, out, respLen), "bpex: bad flag " + badFlag);
+        }
+        byte[] b21 = req.clone(); b21[21] = 2;
+        checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, b21, reqLen, out, respLen), "bpex: bad side byte");
+        byte[] b21ok = req.clone(); b21ok[21] = 1;
+        checkEq(unbound, Mc264BlockOps.hcBlockPlacementStateEx(null, b21ok, reqLen, out, respLen), "bpex: side byte 1 ok");
+        byte[] b22 = req.clone(); b22[22] = 1;
+        checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, b22, reqLen, out, respLen), "bpex: reserved 22");
+        byte[] b36 = req.clone(); com.marrow.hostcore.HostCallCodec.putLe32(b36, 36, 1);
+        checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, b36, reqLen, out, respLen), "bpex: reserved 36");
+        byte[] bFace = req.clone(); bFace[20] = 6;
+        checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, bFace, reqLen, out, respLen), "bpex: face 6");
+        for (int off : new int[] { 24, 28, 32 }) {
+            for (float nf : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+                byte[] bn = req.clone();
+                com.marrow.hostcore.HostCallCodec.putLe32(bn, off, Float.floatToRawIntBits(nf));
+                checkEq(badArg, Mc264BlockOps.hcBlockPlacementStateEx(null, bn, reqLen, out, respLen), "bpex: non-finite @" + off);
+            }
+        }
+
+        // Bytecode audit: handleHostCall dispatches hcBlockPlacementStateEx; zero reflection, zero setBlock/place.
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream("Mc264BlockOps.class")) {
+            check(is != null, "bpex: readable Mc264BlockOps.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean dispatches = false;
+            boolean badCall = false;
+            java.util.Set<String> methods = java.util.Set.of(
+                "hcBlockPlacementStateEx", "evaluatePlacementState",
+                "computePlacementStateIgnoreCell", "arePlacementChunksLoaded", "findWallBlock");
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (mn.equals("handleHostCall") && name.equals("hcBlockPlacementStateEx")) dispatches = true;
+                        if (methods.contains(mn)) {
+                            if (owner.startsWith("java/lang/reflect/") || owner.equals("java/lang/Class")
+                                || owner.startsWith("net/minecraft/client/")
+                                || name.equals("setBlock") || name.equals("setBlockAndUpdate")
+                                || name.equals("place")) {
+                                badCall = true;
+                            }
+                        }
+                    }
+                }
+            }
+            check(dispatches, "bpex: handleHostCall dispatches hcBlockPlacementStateEx");
+            check(!badCall, "bpex: zero reflection, zero client refs, zero mutation");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("bpex: failed reading Mc264BlockOps.class", ioe);
+        }
+    }
+
+    /** Isolated so compile-only MARROW_MC264_CP never initializes ServerLevel or Blocks. */
+    private static final class BlockPlacementStateExBootstrapChecks {
+        private BlockPlacementStateExBootstrapChecks() {}
+
+        private static long chunkKey(int cx, int cz) {
+            return (((long) cx) << 32) | (cz & 0xFFFF_FFFFL);
+        }
+
+        private static final class StubPlacementLevel extends net.minecraft.server.level.ServerLevel {
+            java.util.Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.state.BlockState> blocks;
+            java.util.Set<Long> loadedChunks;
+            boolean unobstructed;
+            net.minecraft.world.level.border.WorldBorder border;
+
+            StubPlacementLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            @Override public boolean isClientSide() { return false; }
+            @Override public int getMinY() { return -64; }
+            @Override public int getHeight() { return 384; }
+            @Override public boolean isInWorldBounds(net.minecraft.core.BlockPos pos) {
+                return pos.getY() >= -64 && pos.getY() <= 319
+                    && pos.getX() > -30_000_000 && pos.getX() < 30_000_000
+                    && pos.getZ() > -30_000_000 && pos.getZ() < 30_000_000;
+            }
+            @Override public boolean isInValidBounds(net.minecraft.core.BlockPos pos) {
+                return isInWorldBounds(pos);
+            }
+            @SuppressWarnings("deprecation")
+            @Override public boolean hasChunk(int cx, int cz) {
+                return loadedChunks.contains(Long.valueOf(chunkKey(cx, cz)));
+            }
+            @Override public boolean isLoaded(net.minecraft.core.BlockPos pos) {
+                return isInWorldBounds(pos) && hasChunk(pos.getX() >> 4, pos.getZ() >> 4);
+            }
+            @Override public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                if (!hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) {
+                    throw new AssertionError("bpex: attempted to read unloaded chunk at " + pos);
+                }
+                return blocks.getOrDefault(pos.immutable(), net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
+            }
+            @Override public net.minecraft.world.level.material.FluidState getFluidState(net.minecraft.core.BlockPos pos) {
+                return getBlockState(pos).getFluidState();
+            }
+            @Override public boolean isUnobstructed(
+                net.minecraft.world.level.block.state.BlockState state,
+                net.minecraft.core.BlockPos pos,
+                net.minecraft.world.phys.shapes.CollisionContext ctx
+            ) {
+                return unobstructed;
+            }
+            @Override public boolean setBlock(net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state, int flags, int rec) {
+                throw new AssertionError("bpex: placement query must never mutate world");
+            }
+            @Override public boolean hasNeighborSignal(net.minecraft.core.BlockPos pos) { return false; }
+            @Override public net.minecraft.world.level.border.WorldBorder getWorldBorder() { return border; }
+            @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(net.minecraft.core.BlockPos pos) { return null; }
+            @Override public net.minecraft.core.RegistryAccess registryAccess() {
+                return net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+            }
+            @Override public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() {
+                return net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS;
+            }
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("BlockPlacementStateExBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            java.lang.reflect.Method alloc = uc.getMethod("allocateInstance", Class.class);
+
+            StubPlacementLevel lvl = (StubPlacementLevel) alloc.invoke(unsafe, StubPlacementLevel.class);
+            lvl.blocks = new java.util.HashMap<>();
+            lvl.loadedChunks = new java.util.HashSet<>();
+            lvl.loadedChunks.add(Long.valueOf(chunkKey(0, 0)));
+            lvl.unobstructed = true;
+            lvl.border = new net.minecraft.world.level.border.WorldBorder();
+
+            // Allocate a ServerPlayer facing EAST (yRot = -90) without referencing authlib GameProfile at compile time.
+            net.minecraft.server.level.ServerPlayer player =
+                (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            java.lang.reflect.Field fYRot = net.minecraft.world.entity.Entity.class.getDeclaredField("yRot");
+            java.lang.reflect.Field fXRot = net.minecraft.world.entity.Entity.class.getDeclaredField("xRot");
+            fYRot.setAccessible(true);
+            fXRot.setAccessible(true);
+            fYRot.setFloat(player, -90.0f); // EAST
+            fXRot.setFloat(player, 0.0f);
+
+            int none = com.marrow.hostcore.HostCallCodec.PLACEMENT_FLAG_NONE;
+            int ign = com.marrow.hostcore.HostCallCodec.PLACEMENT_IGNORE_CELL;
+            var pos = new net.minecraft.core.BlockPos(8, 64, 8); // interior of chunk (0, 0)
+            var stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+            lvl.blocks.put(pos, stone);
+
+            int fDown = net.minecraft.core.Direction.DOWN.get3DDataValue();
+            int fUp = net.minecraft.core.Direction.UP.get3DDataValue();
+            int fNorth = net.minecraft.core.Direction.NORTH.get3DDataValue();
+            int fEast = net.minecraft.core.Direction.EAST.get3DDataValue();
+
+            // 1. flags == 0 still returns null on occupied stone; PLACEMENT_IGNORE_CELL returns oak stairs facing EAST.
+            check(Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_STAIRS, pos, fNorth, 0.5f, 0.8f, 0.0f, none) == null,
+                "bpex: flags=0 null on stone");
+            var stTop = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_STAIRS, pos, fNorth, 0.5f, 0.8f, 0.0f, ign);
+            check(stTop != null && stTop.is(net.minecraft.world.level.block.Blocks.OAK_STAIRS)
+                && stTop.getValue(net.minecraft.world.level.block.StairBlock.FACING) == net.minecraft.core.Direction.EAST
+                && stTop.getValue(net.minecraft.world.level.block.StairBlock.HALF) == net.minecraft.world.level.block.state.properties.Half.TOP,
+                "bpex: oak stairs on stone top/EAST, got " + stTop);
+            var stBot = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_STAIRS, pos, fNorth, 0.5f, 0.2f, 0.0f, ign);
+            check(stBot != null
+                && stBot.getValue(net.minecraft.world.level.block.StairBlock.FACING) == net.minecraft.core.Direction.EAST
+                && stBot.getValue(net.minecraft.world.level.block.StairBlock.HALF) == net.minecraft.world.level.block.state.properties.Half.BOTTOM,
+                "bpex: oak stairs on stone bottom/EAST, got " + stBot);
+            // Surrounded on all 6 sides by stone still works, and stone stays intact.
+            for (var d : net.minecraft.core.Direction.values()) lvl.blocks.put(pos.relative(d), stone);
+            var stBoxed = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_STAIRS, pos, fDown, 0.5f, 0.0f, 0.5f, ign);
+            check(stBoxed != null
+                && stBoxed.getValue(net.minecraft.world.level.block.StairBlock.HALF) == net.minecraft.world.level.block.state.properties.Half.TOP,
+                "bpex: oak stairs boxed on all 6 sides");
+            for (var d : net.minecraft.core.Direction.values()) lvl.blocks.remove(pos.relative(d));
+            check(lvl.getBlockState(pos) == stone, "bpex: stone unchanged");
+
+            // 2. Slab top/bottom half on occupied stone AND on an existing oak_slab (no spurious DOUBLE merge).
+            var slTop = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_SLAB, pos, fNorth, 0.5f, 0.75f, 0.0f, ign);
+            var slBot = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_SLAB, pos, fNorth, 0.5f, 0.25f, 0.0f, ign);
+            var slDown = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_SLAB, pos, fDown, 0.5f, 0.0f, 0.5f, ign);
+            var slUp = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_SLAB, pos, fUp, 0.5f, 1.0f, 0.5f, ign);
+            check(slTop != null && slTop.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.TOP, "bpex: slab hit_y=0.75 TOP");
+            check(slBot != null && slBot.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.BOTTOM, "bpex: slab hit_y=0.25 BOTTOM");
+            check(slDown != null && slDown.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.TOP, "bpex: slab DOWN TOP");
+            check(slUp != null && slUp.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.BOTTOM, "bpex: slab UP BOTTOM");
+
+            lvl.blocks.put(pos, net.minecraft.world.level.block.Blocks.OAK_SLAB.defaultBlockState());
+            var slSameBot = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_SLAB, pos, fNorth, 0.5f, 0.2f, 0.0f, ign);
+            var slSameTop = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_SLAB, pos, fNorth, 0.5f, 0.8f, 0.0f, ign);
+            var slMerge0 = Mc264BlockOps.evaluatePlacementState(lvl, null, net.minecraft.world.item.Items.OAK_SLAB, pos, fUp, 0.5f, 0.5f, 0.5f, none);
+            check(slSameBot != null && slSameBot.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.BOTTOM, "bpex: slab on same slab ignores cell (BOTTOM)");
+            check(slSameTop != null && slSameTop.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.TOP, "bpex: slab on same slab ignores cell (TOP)");
+            check(slMerge0 != null && slMerge0.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.DOUBLE, "bpex: flags=0 slab merge still DOUBLE");
+            lvl.blocks.put(pos, stone);
+
+            // 3. Log axis (RotatedPillarBlock).
+            var logX = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_LOG, pos, fEast, 1.0f, 0.5f, 0.5f, ign);
+            var logY = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_LOG, pos, fUp, 0.5f, 1.0f, 0.5f, ign);
+            var logZ = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_LOG, pos, fNorth, 0.5f, 0.5f, 0.0f, ign);
+            check(logX != null && logX.getValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS) == net.minecraft.core.Direction.Axis.X, "bpex: log axis X");
+            check(logY != null && logY.getValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS) == net.minecraft.core.Direction.Axis.Y, "bpex: log axis Y");
+            check(logZ != null && logZ.getValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS) == net.minecraft.core.Direction.Axis.Z, "bpex: log axis Z");
+
+            // 4. Carpet (outer canSurvive skipped -> succeeds even with air below; flags=0 on air fails).
+            var airPos = new net.minecraft.core.BlockPos(8, 70, 8);
+            check(Mc264BlockOps.evaluatePlacementState(lvl, null, net.minecraft.world.item.Items.CARPET.white(), airPos, fUp, 0.5f, 0.0f, 0.5f, none) == null,
+                "bpex: flags=0 floating carpet -> null");
+            var carpet = Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.CARPET.white(), pos, fUp, 0.5f, 1.0f, 0.5f, ign);
+            check(carpet != null && carpet.is(net.minecraft.world.level.block.Blocks.CARPET.white()), "bpex: carpet on unsupported stone -> white_carpet");
+
+            // 5. Lantern (internal canSurvive in LanternBlock.getStateForPlacement): unsupported -> null,
+            //    supported below -> hanging=false, supported above -> hanging=true (also null-player safe!).
+            check(Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.LANTERN, pos, fUp, 0.5f, 1.0f, 0.5f, ign) == null,
+                "bpex: unsupported lantern returns null (vanilla getStateForPlacement)");
+            check(Mc264BlockOps.evaluatePlacementState(lvl, null, net.minecraft.world.item.Items.LANTERN, pos, fUp, 0.5f, 1.0f, 0.5f, ign) == null,
+                "bpex: unsupported lantern null-player safe");
+            lvl.blocks.put(pos.below(), stone);
+            var lanStand = Mc264BlockOps.evaluatePlacementState(lvl, null, net.minecraft.world.item.Items.LANTERN, pos, fUp, 0.5f, 1.0f, 0.5f, ign);
+            check(lanStand != null && !lanStand.getValue(net.minecraft.world.level.block.LanternBlock.HANGING), "bpex: lantern standing");
+            lvl.blocks.remove(pos.below());
+            lvl.blocks.put(pos.above(), stone);
+            var lanHang = Mc264BlockOps.evaluatePlacementState(lvl, null, net.minecraft.world.item.Items.LANTERN, pos, fDown, 0.5f, 0.0f, 0.5f, ign);
+            check(lanHang != null && lanHang.getValue(net.minecraft.world.level.block.LanternBlock.HANGING), "bpex: lantern hanging");
+            lvl.blocks.remove(pos.above());
+
+            // 6. StandingAndWallBlockItem (torch): wall torch when horizontal + supported, standing fallback otherwise.
+            var torchStand = Mc264BlockOps.evaluatePlacementState(lvl, null, net.minecraft.world.item.Items.TORCH, pos, fNorth, 0.5f, 0.5f, 0.0f, ign);
+            check(torchStand != null && torchStand.is(net.minecraft.world.level.block.Blocks.TORCH), "bpex: unsupported torch falls back to standing");
+            lvl.blocks.put(pos.south(), stone);
+            var torchWall = Mc264BlockOps.evaluatePlacementState(lvl, null, net.minecraft.world.item.Items.TORCH, pos, fNorth, 0.5f, 0.5f, 0.0f, ign);
+            check(torchWall != null && torchWall.is(net.minecraft.world.level.block.Blocks.WALL_TORCH)
+                && torchWall.getValue(net.minecraft.world.level.block.WallTorchBlock.FACING) == net.minecraft.core.Direction.NORTH,
+                "bpex: supported wall torch facing NORTH, got " + torchWall);
+            lvl.blocks.remove(pos.south());
+
+            // 7. Obstructed cell: flags=0 returns null, PLACEMENT_IGNORE_CELL succeeds.
+            lvl.unobstructed = false;
+            check(Mc264BlockOps.evaluatePlacementState(lvl, null, net.minecraft.world.item.Items.STONE, airPos, fUp, 0.5f, 0.0f, 0.5f, none) == null,
+                "bpex: flags=0 obstructed -> null");
+            check(Mc264BlockOps.evaluatePlacementState(lvl, null, net.minecraft.world.item.Items.STONE, airPos, fUp, 0.5f, 0.0f, 0.5f, ign) == stone,
+                "bpex: IGNORE_CELL skips isUnobstructed");
+            lvl.unobstructed = true;
+
+            // 8. Non-BlockItem, unknown flag, OOB, unloaded target chunk, and unloaded neighbor chunk (no chunk load!).
+            check(Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.STICK, pos, fUp, 0.5f, 0.5f, 0.5f, ign) == null, "bpex: non-BlockItem -> null");
+            check(Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_STAIRS, pos, fUp, 0.5f, 0.5f, 0.5f, 2) == null, "bpex: unknown flag -> null");
+            check(Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_STAIRS, new net.minecraft.core.BlockPos(8, 500, 8), fUp, 0.5f, 0.5f, 0.5f, ign) == null, "bpex: OOB -> null");
+            check(Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_STAIRS, new net.minecraft.core.BlockPos(24, 64, 8), fUp, 0.5f, 0.5f, 0.5f, ign) == null, "bpex: unloaded target -> null");
+            var edgePos = new net.minecraft.core.BlockPos(15, 64, 8); // chunk (1, 0) is unloaded!
+            lvl.blocks.put(edgePos, stone);
+            check(Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_STAIRS, edgePos, fNorth, 0.5f, 0.5f, 0.0f, ign) == null,
+                "bpex: unloaded neighbor chunk returns null without reading it");
+            lvl.loadedChunks.add(Long.valueOf(chunkKey(1, 0)));
+            check(Mc264BlockOps.evaluatePlacementState(lvl, player, net.minecraft.world.item.Items.OAK_STAIRS, edgePos, fNorth, 0.5f, 0.5f, 0.0f, ign) != null,
+                "bpex: loaded neighbor chunk succeeds at border");
         }
     }
 

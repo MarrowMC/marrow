@@ -6510,6 +6510,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_block_placement_state(b_sl[0u64], player_id, dim, x, y, z, face, hit_x, hit_y, hit_z, item_hash)
     }
+    fn block_placement_state_ex(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64, flags: u32) -> Option<u32> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_block_placement_state_ex(b_sl[0u64], player_id, dim, x, y, z, face, hit_x, hit_y, hit_z, item_hash, flags)
+    }
     fn port_slot_count(dim: i32, x: i32, y: i32, z: i32, face: u8) -> u32 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

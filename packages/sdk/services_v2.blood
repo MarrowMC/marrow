@@ -4451,6 +4451,21 @@ pub shareable service WorldRead {
     /// and `canSurvive` for placing `item_hash` at target `(dim, x, y, z)` with clicked `face`
     /// and block-local hit offset `(hit_x, hit_y, hit_z)`. Returns `.None` if rejected or non-`BlockItem`.
     fn block_placement_state(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64) -> Option<u32>
+    /// Evaluates the block state `item_hash` would produce at target `(dim, x, y, z)` with clicked
+    /// `face` (`0..=5`), block-local hit offset `(hit_x, hit_y, hit_z)`, and `PLACEMENT_*` `flags`.
+    ///
+    /// With `PLACEMENT_FLAG_NONE` (`0`), matches `block_placement_state`. With `PLACEMENT_IGNORE_CELL`,
+    /// pins the `BlockPlaceContext` to the exact target `(x, y, z)` even when occupied and calls
+    /// `Block.getStateForPlacement` without `canPlace`, `canBeReplaced`, outer `canSurvive`, or
+    /// `isUnobstructed` (and without merging a `SlabBlock` into `DOUBLE` against an occupying
+    /// identical slab; for `StandingAndWallBlockItem`, tries the wall block first on horizontal
+    /// faces and falls back to the standing block). Blocks whose own `getStateForPlacement` checks
+    /// support or a second cell internally (such as `LanternBlock`, `DoorBlock`, and `BedBlock`)
+    /// still return `.None` when vanilla returns `null`. Never places blocks, fires hooks, or loads
+    /// chunks (returns `.None` if any chunk within 2 blocks horizontally is unloaded under
+    /// `PLACEMENT_IGNORE_CELL`, on non-`BlockItem`/unknown item, out-of-bounds, invalid `face`,
+    /// non-finite hit, off-thread, or unknown `flags` bits, which report `SVC_ERR_BAD_ARG`). Common.
+    fn block_placement_state_ex(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64, flags: u32) -> Option<u32>
     /// Returns the active `LivingDeathEvent` during `HOOK_LIVING_DEATH`, or `.None` otherwise.
     fn living_death_event() -> Option<LivingDeathEvent>
     /// Returns the active `EntityInteractEvent` during `HOOK_ENTITY_INTERACT`, or `.None` otherwise.

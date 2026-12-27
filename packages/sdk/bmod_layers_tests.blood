@@ -1510,6 +1510,21 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x07CEu32 => {
+            if in_bytes.len() != BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < BLOCK_PLACEMENT_EX_RESP_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let fl: u32 = wire.get_u32_le(in_bytes, 48u64)
+            if (fl & (~PLACEMENT_FLAGS_MASK)) != 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+            let slot: u32 = ctx.mod_slot
+            if slot == 301u32 { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
+            if slot == 302u32 { out[0u64] = 1u8; return mock_finish(lm, 4u64) }
+            if slot == 303u32 { out[0u64] = 2u8; wire.put_u32_le(mut out, 1u64, 77u32); return mock_finish(lm, 5u64) }
+            if slot == 304u32 { return abi_vtable.SVC_ERR_DENIED }
+            if fl == PLACEMENT_FLAG_NONE { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
+            out[0u64] = 1u8
+            wire.put_u32_le(mut out, 1u64, 777u32)
+            mock_finish(lm, 5u64)
+        },
         0x07CDu32 => {
             if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < WORLD_SPAWN_RESP_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -8469,6 +8484,63 @@ test "issue_1207_bmod_comparator_output_signal_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
             assert WorldRead.comparator_output_signal(0i32, 1i32, 64i32, 0i32) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1326_bmod_block_placement_state_ex_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let base: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let stairs_h: u64 = channel_hash("minecraft:oak_stairs")
+    let nan: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(base) } {
+            assert WorldRead.block_placement_state_ex(3u32, -1i32, 10i32, 64i32, -5i32, 2u8, 0.25f32, 0.75f32, 0.5f32, stairs_h, PLACEMENT_IGNORE_CELL) == .Some(777u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PLACEMENT_STATE_EX)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 52u64
+            assert wire.get_u32_le(req.view_of(), 0u64) == 3u32
+            assert wire.get_i32_le(req.view_of(), 4u64) == -1i32
+            assert req[20u64] == 2u8 && req[21u64] == 0u8 && req[22u64] == 0u8 && req[23u64] == 0u8
+            assert wire.get_u32_le(req.view_of(), 36u64) == 0u32
+            assert wire.get_u64_le(req.view_of(), 40u64) == stairs_h
+            assert wire.get_u32_le(req.view_of(), 48u64) == PLACEMENT_IGNORE_CELL
+
+            assert WorldRead.block_placement_state_ex(3u32, 0i32, 10i32, 64i32, -5i32, 2u8, 0.5f32, 0.5f32, 0.5f32, stairs_h, PLACEMENT_FLAG_NONE) is .None
+
+            // Unknown flag reports SVC_ERR_BAD_ARG without invoking vtable; bad face/hit/0-item short-circuit.
+            let before_bad: u64 = mock_call_count(s)
+            assert WorldRead.block_placement_state_ex(3u32, 0i32, 0i32, 64i32, 0i32, 1u8, 0.5f32, 0.5f32, 0.5f32, stairs_h, 2u32) is .None
+            assert WorldRead.block_placement_state_ex(3u32, 0i32, 0i32, 64i32, 0i32, 6u8, 0.5f32, 0.5f32, 0.5f32, stairs_h, PLACEMENT_IGNORE_CELL) is .None
+            assert WorldRead.block_placement_state_ex(3u32, 0i32, 0i32, 64i32, 0i32, 1u8, nan, 0.5f32, 0.5f32, stairs_h, PLACEMENT_IGNORE_CELL) is .None
+            assert WorldRead.block_placement_state_ex(3u32, 0i32, 0i32, 64i32, 0i32, 1u8, 0.5f32, 0.5f32, 0.5f32, 0u64, PLACEMENT_IGNORE_CELL) is .None
+            assert mock_call_count(s) == before_bad
+        }
+        for slot in [301u32, 302u32, 303u32, 304u32] {
+            let c: VtableCallCtx = VtableCallCtx {
+                vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: slot, granted_caps: base.granted_caps,
+            }
+            provide { marrow.WorldRead = BmodWorldReadLayer(c) } {
+                assert WorldRead.block_placement_state_ex(3u32, 0i32, 0i32, 64i32, 0i32, 1u8, 0.5f32, 0.5f32, 0.5f32, stairs_h, PLACEMENT_IGNORE_CELL) is .None
+            }
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 2u64
+        assert errs[0u64].op == OP_WR_BLOCK_PLACEMENT_STATE_EX && errs[0u64].code == abi_vtable.SVC_ERR_BAD_ARG
+        assert errs[1u64].op == OP_WR_BLOCK_PLACEMENT_STATE_EX && errs[1u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.block_placement_state_ex(3u32, 0i32, 0i32, 64i32, 0i32, 1u8, 0.5f32, 0.5f32, 0.5f32, stairs_h, PLACEMENT_IGNORE_CELL) is .None
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
+            assert WorldRead.block_placement_state_ex(3u32, 0i32, 0i32, 64i32, 0i32, 1u8, 0.5f32, 0.5f32, 0.5f32, stairs_h, PLACEMENT_IGNORE_CELL) is .None
         }
         assert mock_call_count(s) == before_no
     }

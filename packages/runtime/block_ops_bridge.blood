@@ -48,6 +48,8 @@ pub const HC_BLOCK_PROPERTIES: u32 = 184u32
 pub const HC_CLIENT_PICK_INFO: u32 = 185u32
 /// Synchronous host-call opcode: read an opaque, world-scoped client picked-stack render handle for a decorated pot or skull at `(x, y, z)` (read-only, Client).
 pub const HC_CLIENT_BLOCK_RENDER_STACK: u32 = 186u32
+/// Synchronous host-call opcode: evaluate `Block.getStateForPlacement` with `PLACEMENT_*` flags (read-only, Common).
+pub const HC_BLOCK_PLACEMENT_STATE_EX: u32 = 198u32
 
 // ---------------------------------------------------------------------------
 // Config ingestion
@@ -499,6 +501,46 @@ priv fn rtw_block_placement_state(
         return .None
     }
     b.sim.block_ops.item_to_block.lookup(item_hash)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rtw_block_placement_state_ex(
+    b: HostBridge,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    hit_x: f32,
+    hit_y: f32,
+    hit_z: f32,
+    item_hash: u64,
+    flags: u32,
+) -> Option<u32> needs { sys.SysC } {
+    if item_hash == 0u64 {
+        return .None
+    }
+    let req: [u8; 52] = [0u8; 52]
+    if !marrow.encode_block_placement_ex_req(mut req, player_id, dim, x, y, z, face, hit_x, hit_y, hit_z, item_hash, flags) {
+        return .None
+    }
+    if b.host_sync_call_fn != 0u64 {
+        req[21u64] = if b.is_server_hook { 1u8 } else { 0u8 }
+        let resp: [u8; 8] = [0u8; 8]
+        let rc: i32 = rt_host_sync_call_read(b, HC_BLOCK_PLACEMENT_STATE_EX, req, mut resp)
+        if rc == 8i32 && wire.get_u32_le(resp, 0u64) == 1u32 {
+            let sid: u32 = wire.get_u32_le(resp, 4u64)
+            if sid < 0x8000_0000u32 {
+                return .Some(sid)
+            }
+        }
+        return .None
+    }
+    if rt_bridge_uses_live_world(b) {
+        return .None
+    }
+    marrow.sim_block_placement_ex_locked(b.sim, dim, x, y, z, face, item_hash, flags)
 }
 
 priv fn rtw_drop_block_loot(
@@ -1134,6 +1176,45 @@ priv fn svc_wr_block_ops(bh: u64, op: u32, in_bytes: [u8], out_ptr: u64, out_cap
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         let res: Option<u32> = rtw_block_placement_state(b_sl[0u64], pid, dim, x, y, z, face, hx, hy, hz, ih)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return match res {
+            .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+            .Some(sid) => {
+                let buf: [u8; 5] = [0u8; 5]
+                buf[0u64] = 1u8
+                wire.put_u32_le(mut buf, 1u64, sid)
+                svc_reply_bytes(out_ptr, out_cap, buf)
+            },
+        }
+    }
+    if op == marrow.OP_WR_BLOCK_PLACEMENT_STATE_EX {
+        if in_bytes.len() != marrow.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < marrow.BLOCK_PLACEMENT_EX_RESP_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if in_bytes[21u64] != 0u8 || in_bytes[22u64] != 0u8 || in_bytes[23u64] != 0u8
+            || wire.get_u32_le(in_bytes, 36u64) != 0u32
+        {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let pid: u32 = wire.get_u32_le(in_bytes, 0u64)
+        let dim: i32 = wire.get_i32_le(in_bytes, 4u64)
+        let x: i32 = wire.get_i32_le(in_bytes, 8u64)
+        let y: i32 = wire.get_i32_le(in_bytes, 12u64)
+        let z: i32 = wire.get_i32_le(in_bytes, 16u64)
+        let face: u8 = in_bytes[20u64]
+        let hx: f32 = wire.get_f32_le(in_bytes, 24u64)
+        let hy: f32 = wire.get_f32_le(in_bytes, 28u64)
+        let hz: f32 = wire.get_f32_le(in_bytes, 32u64)
+        let ih: u64 = wire.get_u64_le(in_bytes, 40u64)
+        let flags: u32 = wire.get_u32_le(in_bytes, 48u64)
+        if face > 5u8 || !std.f32.is_finite(hx) || !std.f32.is_finite(hy) || !std.f32.is_finite(hz)
+            || (flags & (~marrow.PLACEMENT_FLAGS_MASK)) != 0u32
+        {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let res: Option<u32> = rtw_block_placement_state_ex(b_sl[0u64], pid, dim, x, y, z, face, hx, hy, hz, ih, flags)
         rt_box_put<HostBridge>(bh, move b_bx)
         return match res {
             .None => svc_reply_u8(out_ptr, out_cap, 0u8),

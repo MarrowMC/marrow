@@ -1343,6 +1343,7 @@ public final class Mc264BlockOps {
         }
         return switch (op) {
             case HostCallCodec.HC_BLOCK_PLACEMENT_STATE -> hcBlockPlacementState(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX -> hcBlockPlacementStateEx(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_PLACE_BLOCK_AS -> hcPlaceBlockAs(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_BLOCK_TOOL_CHECK -> hcBlockToolCheck(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_BLOCK_DESTROY_INFO -> hcBlockDestroyInfo(ad, in, inLen, out, outCap);
@@ -1384,28 +1385,13 @@ public final class Mc264BlockOps {
             return 8;
         }
         Item item = ad.resolveItemByHash(itemHash);
-        if (!(item instanceof BlockItem bi)) {
+        if (!(item instanceof BlockItem)) {
             return 8;
         }
         Player player = resolvePlayerForLevel(level, playerId);
-        Direction dir = Direction.from3DDataValue(face);
-        ItemStack stack = new ItemStack(item);
-        Vec3 loc = new Vec3(x + clamp01(hx), y + clamp01(hy), z + clamp01(hz));
-        BlockHitResult hit = new BlockHitResult(loc, dir, pos, false);
-        BlockPlaceContext ctx = new TargetBlockPlaceContext(level, player, InteractionHand.MAIN_HAND, stack, hit);
-        if (!ctx.canPlace()) {
-            return 8;
-        }
-        BlockState existing = level.getBlockState(pos);
-        if (!existing.canBeReplaced(ctx)) {
-            return 8;
-        }
-        BlockState placed = computePlacementState(bi, ctx, level, pos);
-        if (placed == null || !placed.canSurvive(level, pos)) {
-            return 8;
-        }
-        CollisionContext cc = player != null ? CollisionContext.of(player) : CollisionContext.empty();
-        if (!level.isUnobstructed(placed, pos, cc)) {
+        BlockState placed = evaluatePlacementState(
+            level, player, item, pos, face, hx, hy, hz, HostCallCodec.PLACEMENT_FLAG_NONE);
+        if (placed == null) {
             return 8;
         }
         HostCallCodec.putLe32(out, 0, 1);
@@ -1413,6 +1399,196 @@ public final class Mc264BlockOps {
         return 8;
     }
 
+    /**
+     * Common (server and client), read-only handler for
+     * {@link HostCallCodec#HC_BLOCK_PLACEMENT_STATE_EX} ({@code WorldRead.block_placement_state_ex}).
+     * With {@code flags == 0}, behaves identically to {@link #hcBlockPlacementState}. With
+     * {@link HostCallCodec#PLACEMENT_IGNORE_CELL}, evaluates {@code Block.getStateForPlacement} at
+     * the exact target {@code (x, y, z)} without {@code canPlace}, {@code canBeReplaced}, outer
+     * {@code canSurvive}, or {@code isUnobstructed}, and refuses unloaded neighbor chunks within
+     * 2 blocks so no chunk is ever loaded. Zero reflection, zero world mutation, zero hooks fired.
+     */
+    static int hcBlockPlacementStateEx(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || out == null
+            || inLen != HostCallCodec.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES
+            || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (outCap < HostCallCodec.BLOCK_PLACEMENT_EX_HC_RESP_BYTES
+            || out.length < HostCallCodec.BLOCK_PLACEMENT_EX_HC_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if ((in[21] & ~1) != 0 || in[22] != 0 || in[23] != 0 || HostCallCodec.getLe32(in, 36) != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int face = in[20] & 0xFF;
+        float hx = Float.intBitsToFloat(HostCallCodec.getLe32(in, 24));
+        float hy = Float.intBitsToFloat(HostCallCodec.getLe32(in, 28));
+        float hz = Float.intBitsToFloat(HostCallCodec.getLe32(in, 32));
+        int flags = HostCallCodec.getLe32(in, 48);
+        if (face > 5 || !Float.isFinite(hx) || !Float.isFinite(hy) || !Float.isFinite(hz)
+            || (flags & ~HostCallCodec.PLACEMENT_FLAGS_MASK) != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (ad == null) {
+            return HostCallCodec.HC_ERR_UNBOUND;
+        }
+        HostCallCodec.putLe32(out, 0, 0);
+        HostCallCodec.putLe32(out, 4, 0);
+        long itemHash = HostCallCodec.getLe64(in, 40);
+        if (itemHash == 0L) {
+            return HostCallCodec.BLOCK_PLACEMENT_EX_HC_RESP_BYTES;
+        }
+        int playerId = HostCallCodec.getLe32(in, 0);
+        int dim = HostCallCodec.getLe32(in, 4);
+        int x = HostCallCodec.getLe32(in, 8);
+        int y = HostCallCodec.getLe32(in, 12);
+        int z = HostCallCodec.getLe32(in, 16);
+        Level level = resolveLevelForCurrentThread(ad, dim);
+        if (level == null) {
+            return HostCallCodec.BLOCK_PLACEMENT_EX_HC_RESP_BYTES;
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        if (!level.isInWorldBounds(pos) || !level.isLoaded(pos)) {
+            return HostCallCodec.BLOCK_PLACEMENT_EX_HC_RESP_BYTES;
+        }
+        Item item = ad.resolveItemByHash(itemHash);
+        if (!(item instanceof BlockItem)) {
+            return HostCallCodec.BLOCK_PLACEMENT_EX_HC_RESP_BYTES;
+        }
+        Player player = resolvePlayerForLevel(level, playerId);
+        BlockState placed = evaluatePlacementState(level, player, item, pos, face, hx, hy, hz, flags);
+        if (placed == null) {
+            return HostCallCodec.BLOCK_PLACEMENT_EX_HC_RESP_BYTES;
+        }
+        HostCallCodec.putLe32(out, 0, 1);
+        HostCallCodec.putLe32(out, 4, Block.getId(placed));
+        return HostCallCodec.BLOCK_PLACEMENT_EX_HC_RESP_BYTES;
+    }
+
+    /**
+     * Evaluates the {@link BlockState} produced by {@code item} at {@code pos} without placing
+     * anything, firing hooks, or loading chunks. Returns {@code null} when rejected or unavailable.
+     */
+    static BlockState evaluatePlacementState(
+        Level level,
+        Player player,
+        Item item,
+        BlockPos pos,
+        int face,
+        float hx,
+        float hy,
+        float hz,
+        int flags
+    ) {
+        if (level == null || pos == null || !(item instanceof BlockItem bi)) {
+            return null;
+        }
+        if (face < 0 || face > 5 || !Float.isFinite(hx) || !Float.isFinite(hy) || !Float.isFinite(hz)
+            || (flags & ~HostCallCodec.PLACEMENT_FLAGS_MASK) != 0) {
+            return null;
+        }
+        if (!level.isInWorldBounds(pos) || !level.isLoaded(pos)) {
+            return null;
+        }
+        Direction dir = Direction.from3DDataValue(face);
+        ItemStack stack = new ItemStack(item);
+        Vec3 loc = new Vec3(pos.getX() + clamp01(hx), pos.getY() + clamp01(hy), pos.getZ() + clamp01(hz));
+        BlockHitResult hit = new BlockHitResult(loc, dir, pos, false);
+        if ((flags & HostCallCodec.PLACEMENT_IGNORE_CELL) != 0) {
+            if (!arePlacementChunksLoaded(level, pos)) {
+                return null;
+            }
+            BlockPlaceContext ctx = new IgnoreCellBlockPlaceContext(level, player, InteractionHand.MAIN_HAND, stack, hit);
+            return computePlacementStateIgnoreCell(bi, ctx, level, pos, dir, loc);
+        }
+        BlockPlaceContext ctx = new TargetBlockPlaceContext(level, player, InteractionHand.MAIN_HAND, stack, hit);
+        if (!ctx.canPlace()) {
+            return null;
+        }
+        BlockState existing = level.getBlockState(pos);
+        if (!existing.canBeReplaced(ctx)) {
+            return null;
+        }
+        BlockState placed = computePlacementState(bi, ctx, level, pos);
+        if (placed == null || !placed.canSurvive(level, pos)) {
+            return null;
+        }
+        CollisionContext cc = player != null ? CollisionContext.of(player) : CollisionContext.empty();
+        if (!level.isUnobstructed(placed, pos, cc)) {
+            return null;
+        }
+        return placed;
+    }
+
+    /**
+     * Checks that every chunk overlapping {@code [x-2..x+2] x [z-2..z+2]} is already loaded so
+     * neighbor-inspecting {@code getStateForPlacement} overrides (stairs, fences, walls, doors,
+     * beds, scaffolding, and 2-step {@code hasNeighborSignal} probes) cannot trigger chunk loads.
+     */
+    @SuppressWarnings("deprecation")
+    private static boolean arePlacementChunksLoaded(Level level, BlockPos pos) {
+        int minCx = (pos.getX() - 2) >> 4;
+        int maxCx = (pos.getX() + 2) >> 4;
+        int minCz = (pos.getZ() - 2) >> 4;
+        int maxCz = (pos.getZ() + 2) >> 4;
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                if (!level.hasChunk(cx, cz)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static Block findWallBlock(BlockItem bi) {
+        IdentityHashMap<Block, Item> map = new IdentityHashMap<>(2);
+        bi.registerBlocks(map, bi);
+        for (Block candidate : map.keySet()) {
+            if (candidate != bi.getBlock()) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static BlockState computePlacementStateIgnoreCell(
+        BlockItem bi,
+        BlockPlaceContext ctx,
+        Level level,
+        BlockPos pos,
+        Direction dir,
+        Vec3 loc
+    ) {
+        Block block = bi.getBlock();
+        if (block instanceof net.minecraft.world.level.block.SlabBlock && level.getBlockState(pos).is(block)) {
+            // SlabBlock.getStateForPlacement assumes canBeReplaced already approved a merge and
+            // unconditionally returns DOUBLE when the target cell holds the same slab. Ignore the
+            // occupying slab and pick TOP/BOTTOM using vanilla's exact face and hit-Y rule.
+            boolean waterlogged = level.getFluidState(pos)
+                .isSourceOfType(net.minecraft.world.level.material.Fluids.WATER);
+            net.minecraft.world.level.block.state.properties.SlabType type =
+                (dir == Direction.DOWN || (dir != Direction.UP && loc.y - pos.getY() > 0.5))
+                    ? net.minecraft.world.level.block.state.properties.SlabType.TOP
+                    : net.minecraft.world.level.block.state.properties.SlabType.BOTTOM;
+            return block.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.SlabBlock.TYPE, type)
+                .setValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED, waterlogged);
+        }
+        if (bi instanceof StandingAndWallBlockItem) {
+            Block wall = findWallBlock(bi);
+            if (wall != null) {
+                if (dir.getAxis().isHorizontal()) {
+                    BlockState wallState = wall.getStateForPlacement(ctx);
+                    return wallState != null ? wallState : block.getStateForPlacement(ctx);
+                }
+                BlockState standState = block.getStateForPlacement(ctx);
+                return standState != null ? standState : wall.getStateForPlacement(ctx);
+            }
+        }
+        return block.getStateForPlacement(ctx);
+    }
     private static BlockState computePlacementState(BlockItem bi, BlockPlaceContext ctx, Level level, BlockPos pos) {
         BlockPlaceContext updated = bi.updatePlacementContext(ctx);
         if (updated == null) {
@@ -2640,6 +2816,69 @@ public final class Mc264BlockOps {
         TargetBlockPlaceContext(Level level, Player player, InteractionHand hand, ItemStack stack, BlockHitResult hit) {
             super(level, player, hand, stack, hit);
             this.replaceClicked = true;
+        }
+    }
+
+    /**
+     * {@link BlockPlaceContext} pinned to the exact target {@link BlockPos} even when occupied by a
+     * non-replaceable block, with null-safe looking-direction fallbacks when {@code player == null}
+     * (vanilla {@code Direction.orderedByNearest(null)} throws {@code NullPointerException}).
+     */
+    private static final class IgnoreCellBlockPlaceContext extends BlockPlaceContext {
+        IgnoreCellBlockPlaceContext(Level level, Player player, InteractionHand hand, ItemStack stack, BlockHitResult hit) {
+            super(level, player, hand, stack, hit);
+            this.replaceClicked = true;
+        }
+
+        @Override
+        public BlockPos getClickedPos() {
+            // Read UseOnContext's already-initialized hitResult because BlockPlaceContext.<init>
+            // invokes BlockState.canBeReplaced(this) before any subclass field is assigned.
+            return getHitResult().getBlockPos();
+        }
+
+        @Override
+        public boolean canPlace() {
+            return true;
+        }
+
+        @Override
+        public boolean replacingClickedOnBlock() {
+            return true;
+        }
+
+        @Override
+        public Direction getNearestLookingDirection() {
+            if (getPlayer() != null) {
+                return super.getNearestLookingDirection();
+            }
+            return getClickedFace().getOpposite();
+        }
+
+        @Override
+        public Direction getNearestLookingVerticalDirection() {
+            if (getPlayer() != null) {
+                return super.getNearestLookingVerticalDirection();
+            }
+            return getClickedFace() == Direction.DOWN ? Direction.UP : Direction.DOWN;
+        }
+
+        @Override
+        public Direction[] getNearestLookingDirections() {
+            if (getPlayer() != null) {
+                return super.getNearestLookingDirections();
+            }
+            Direction first = getClickedFace().getOpposite();
+            Direction[] all = Direction.values();
+            Direction[] out = new Direction[all.length];
+            out[0] = first;
+            int idx = 1;
+            for (Direction d : all) {
+                if (d != first) {
+                    out[idx++] = d;
+                }
+            }
+            return out;
         }
     }
 

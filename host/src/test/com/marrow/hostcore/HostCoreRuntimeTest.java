@@ -18105,7 +18105,17 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-808.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB40A3E488E8ED19BL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1318: prior 808-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 184, "i1318: at least 184 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-809.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD1F4C74A9BB8CED6L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1326: prior 809-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 185, "i1326: at least 185 compatible ABI v4 hashes");
+        checkEq(198, HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX, "i1326: HC_BLOCK_PLACEMENT_STATE_EX == 198");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "i1326: 198 in range");
+        checkEq(52, HostCallCodec.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES, "i1326: req == 52");
+        checkEq(8, HostCallCodec.BLOCK_PLACEMENT_EX_HC_RESP_BYTES, "i1326: hc resp == 8");
+        checkEq(0, HostCallCodec.PLACEMENT_FLAG_NONE, "i1326: NONE == 0");
+        checkEq(1, HostCallCodec.PLACEMENT_IGNORE_CELL, "i1326: IGNORE_CELL == 1");
+        checkEq(1, HostCallCodec.PLACEMENT_FLAGS_MASK, "i1326: MASK == 1");
         checkEq(197, HostCallCodec.HC_ANGER_PIGLINS, "i1318: HC_ANGER_PIGLINS == 197");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ANGER_PIGLINS), "i1318: 197 in range");
         checkEq(5, HostCallCodec.ANGER_PIGLINS_REQ_WIRE_BYTES, "i1318: req == 5");

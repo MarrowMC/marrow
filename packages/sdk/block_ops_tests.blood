@@ -1332,3 +1332,75 @@ test "issue_1223_client_block_render_stack_codec_and_sim_host" {
         assert st.block_ops.client_render_handles.len() == CLIENT_RENDER_STACK_MAX_ENTRIES.to_u64()
     })
 }
+
+@budget(max_heap_allocs: 0)
+priv fn bo1326_encode_zero_alloc(face: u8, hy: f32, flags: u32) -> bool {
+    let buf: [u8; 52] = [0xFFu8; 52]
+    if !encode_block_placement_ex_req(mut buf, 7u32, -1i32, 10i32, 64i32, -20i32, face, 0.25f32, hy, 0.75f32, 0xCAFEu64, flags) {
+        return false
+    }
+    buf[21u64] == 0u8 && buf[22u64] == 0u8 && buf[23u64] == 0u8
+        && wire.get_u32_le(buf, 36u64) == 0u32
+        && wire.get_u32_le(buf, 48u64) == flags
+        && wire.get_u64_le(buf, 40u64) == 0xCAFEu64
+}
+
+test "issue_1326_block_placement_state_ex_codec_and_sim_host" {
+    assert PLACEMENT_FLAG_NONE == 0u32
+    assert PLACEMENT_IGNORE_CELL == 1u32
+    assert PLACEMENT_FLAGS_MASK == 1u32
+    assert BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES == 52u64
+    assert BLOCK_PLACEMENT_EX_RESP_WIRE_BYTES == 5u64
+
+    let nan: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = std.f32.from_bits(0x7F80_0000u32)
+    assert bo1326_encode_zero_alloc(2u8, 0.8f32, PLACEMENT_FLAG_NONE)
+    assert bo1326_encode_zero_alloc(5u8, 0.2f32, PLACEMENT_IGNORE_CELL)
+    assert !bo1326_encode_zero_alloc(6u8, 0.5f32, PLACEMENT_IGNORE_CELL)
+    assert !bo1326_encode_zero_alloc(1u8, nan, PLACEMENT_IGNORE_CELL)
+    assert !bo1326_encode_zero_alloc(1u8, inf, PLACEMENT_IGNORE_CELL)
+    assert !bo1326_encode_zero_alloc(1u8, 0.5f32, 2u32)
+    assert !bo1326_encode_zero_alloc(1u8, 0.5f32, 0xFFFF_FFFFu32)
+    let short: [u8; 51] = [0u8; 51]
+    assert !encode_block_placement_ex_req(mut short, 0u32, 0i32, 0i32, 64i32, 0i32, 1u8, 0.5f32, 0.5f32, 0.5f32, 1u64, 0u32)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let stairs_h: u64 = channel_hash("minecraft:oak_stairs")
+    let lantern_h: u64 = channel_hash("minecraft:lantern")
+    let stick_h: u64 = channel_hash("minecraft:stick")
+    let cube: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    sim_register_block_state(s, 1u32, "minecraft:stone", true, BLOCK_NEEDS_TOOL, 1.5f32, cube)
+    sim_set_item_to_block(s, stairs_h, 500u32)
+    sim_set_item_to_block(s, lantern_h, 600u32)
+
+    provide { SimHost(s) } {
+        // Place non-replaceable stone at (4, 64, 4).
+        let _ = WorldWrite.set_block(0i32, 4i32, 64i32, 4i32, 1u32)
+        // flags == 0 matches block_placement_state -> .None on occupied stone.
+        assert WorldRead.block_placement_state(1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.8f32, 0.5f32, stairs_h) is .None
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.8f32, 0.5f32, stairs_h, PLACEMENT_FLAG_NONE) is .None
+        // PLACEMENT_IGNORE_CELL returns item_to_block on occupied stone without mutating the cell.
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.8f32, 0.5f32, stairs_h, PLACEMENT_IGNORE_CELL) == .Some(500u32)
+        assert WorldRead.get_block(0i32, 4i32, 64i32, 4i32) == 1u32
+        // Free cell works for both flags == 0 and PLACEMENT_IGNORE_CELL.
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 5i32, 64i32, 4i32, 2u8, 0.5f32, 0.2f32, 0.5f32, stairs_h, PLACEMENT_FLAG_NONE) == .Some(500u32)
+        // Unknown flags, invalid face, 0/unknown item, and non-finite hit return .None.
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.5f32, 0.5f32, stairs_h, 2u32) is .None
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 6u8, 0.5f32, 0.5f32, 0.5f32, stairs_h, PLACEMENT_IGNORE_CELL) is .None
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 2u8, nan, 0.5f32, 0.5f32, stairs_h, PLACEMENT_IGNORE_CELL) is .None
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.5f32, 0.5f32, 0u64, PLACEMENT_IGNORE_CELL) is .None
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.5f32, 0.5f32, stick_h, PLACEMENT_IGNORE_CELL) is .None
+    }
+
+    // Explicit per-flag overrides: ignore-cell override wins without affecting flags == 0.
+    sim_set_block_placement(s, 0i32, 4i32, 64i32, 4i32, 2u8, stairs_h, .None)
+    sim_set_block_placement_ex(s, 0i32, 4i32, 64i32, 4i32, 2u8, stairs_h, PLACEMENT_IGNORE_CELL, .Some(512u32))
+    sim_set_block_placement_ex(s, 0i32, 4i32, 64i32, 4i32, 255u8, lantern_h, PLACEMENT_IGNORE_CELL, .None)
+    sim_set_block_placement_ex(s, 0i32, 4i32, 64i32, 4i32, 2u8, stairs_h, 99u32, .Some(999u32))
+    provide { SimHost(s) } {
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.8f32, 0.5f32, stairs_h, PLACEMENT_FLAG_NONE) is .None
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.8f32, 0.5f32, stairs_h, PLACEMENT_IGNORE_CELL) == .Some(512u32)
+        assert WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 1u8, 0.5f32, 0.5f32, 0.5f32, lantern_h, PLACEMENT_IGNORE_CELL) is .None
+    }
+}

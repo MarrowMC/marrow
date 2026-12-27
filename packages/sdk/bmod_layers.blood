@@ -7344,6 +7344,22 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < 5u64 || out[0u64] == 0u8 { return .None }
         .Some(wire.get_u32_le(out, 1u64))
     }
+    fn block_placement_state_ex(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64, flags: u32) -> Option<u32> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        if (flags & (~PLACEMENT_FLAGS_MASK)) != 0u32 {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PLACEMENT_STATE_EX, abi_vtable.SVC_ERR_BAD_ARG)
+            return .None
+        }
+        if item_hash == 0u64 { return .None }
+        let req: [u8; 52] = [0u8; 52]
+        if !encode_block_placement_ex_req(mut req, player_id, dim, x, y, z, face, hit_x, hit_y, hit_z, item_hash, flags) {
+            return .None
+        }
+        let out: [u8; 5] = [0u8; 5]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PLACEMENT_STATE_EX, req, mut out) else { return .None }
+        if n != 5u64 || out[0u64] != 1u8 { return .None }
+        .Some(wire.get_u32_le(out, 1u64))
+    }
     fn port_slot_count(dim: i32, x: i32, y: i32, z: i32, face: u8) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || !port_be_valid_face(face) { return 0u32 }
         let req: [u8; 17] = [0u8; 17]

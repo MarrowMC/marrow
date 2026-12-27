@@ -354,6 +354,7 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR), "enchantment_allow_pair routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE), "furnace_award_experience routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ANGER_PIGLINS), "anger_piglins routed to hostCall");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "block_placement_state_ex routed to hostCall");
         check(!HostCallCodec.isHostCallOp(300), "op 300 not swallowed by hostCall range");
 
         // 3. Sibling internal opcode namespaces stay collision-free.
@@ -483,6 +484,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("HC_ENTITY_LOOT_TABLE"), "entity_loot_table must stay read-only");
         check(readOnlyOps.contains("HC_COMMAND_BLOCK_PREVIEW"), "command_block_preview must stay read-only");
         check(readOnlyOps.contains("HC_ENTITY_HAS_PENDING_LOOT"), "entity_has_pending_loot must stay read-only");
+        check(readOnlyOps.contains("HC_BLOCK_PLACEMENT_STATE_EX"), "block_placement_state_ex must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_DAMAGE_EVENTS"), "client_damage_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_BLOCK_EVENTS"), "client_block_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_ENTITY_EVENTS"), "client_entity_events is a read-only ring read");

@@ -1324,3 +1324,130 @@ test "issue_1223_client_block_render_stack_client_only_bridge_and_vtable" {
         assert tlt_spy_read(spy_mem).0 == 0u64
     }
 }
+
+test "issue_1326_block_placement_state_ex_dispatch_live_and_gates" {
+    assert HC_BLOCK_PLACEMENT_STATE_EX == 198u32
+    assert rt_host_sync_op_is_read_only(HC_BLOCK_PLACEMENT_STATE_EX)
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        rt_sim_sink_reset()
+        defer rt_sim_sink_reset()
+
+        let wr: u32 = abi_vtable.SVC_WORLD_READ
+        let wr_bit: u64 = abi_vtable.SVC_BIT_WORLD_READ
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let op: u32 = marrow.OP_WR_BLOCK_PLACEMENT_STATE_EX
+
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        let in_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(frame_addr)
+        defer RtC.mrt_free(spy_mem)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        assert spy_fn != 0u64
+
+        let stairs_h: u64 = marrow.channel_hash("minecraft:oak_stairs")
+        let b0: HostBridge = HostBridge.new()
+        b0.sim.block_ops.item_to_block.insert(stairs_h, 500u32)
+        b0.sim.block_ops.placements.push(marrow.SimPlacementEntry {
+            dim: 0i32, x: 4i32, y: 64i32, z: 4i32, face: 2u8, item_hash: stairs_h, state_id: .None,
+        })
+        b0.sim.block_ops.placements_ex.push(marrow.SimPlacementExEntry {
+            dim: 0i32, x: 4i32, y: 64i32, z: 4i32, face: 2u8, item_hash: stairs_h,
+            flags: marrow.PLACEMENT_IGNORE_CELL, state_id: .Some(512u32),
+        })
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b0))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+
+        let req: [u8; 52] = [0u8; 52]
+        let out: [u8; 5] = [0xFFu8; 5]
+
+        // Offline: flags == 0 -> [0], PLACEMENT_IGNORE_CELL -> [1, 512], item_hash == 0 -> [0].
+        assert marrow.encode_block_placement_ex_req(mut req, 1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.8f32, 0.5f32, stairs_h, marrow.PLACEMENT_FLAG_NONE)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+
+        assert marrow.encode_block_placement_ex_req(mut req, 1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.8f32, 0.5f32, stairs_h, marrow.PLACEMENT_IGNORE_CELL)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == 5i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8 && wire.get_u32_le(out, 1u64) == 512u32
+
+        // Validation: len, out_cap before out_ptr == 0, null out_ptr, reserved bytes, unknown flags, face > 5, NaN, missing cap, null bh.
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 48u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 53u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, 0u64, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(wr, 0u64, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, 0u64) == abi_vtable.SVC_ERR_UNSUPPORTED
+
+        let bad: [u8; 52] = req
+        wire.put_u32_le(mut bad, 48u64, 2u32)
+        sys.SysC.msys_mem_write(in_addr, bad)
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        bad = req; bad[21u64] = 1u8
+        sys.SysC.msys_mem_write(in_addr, bad)
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        bad = req; wire.put_u32_le(mut bad, 36u64, 1u32)
+        sys.SysC.msys_mem_write(in_addr, bad)
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        bad = req; bad[20u64] = 6u8
+        sys.SysC.msys_mem_write(in_addr, bad)
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        bad = req; wire.put_u32_le(mut bad, 28u64, 0x7FC0_0000u32)
+        sys.SysC.msys_mem_write(in_addr, bad)
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Live bridge without sync fn fails closed to [0] (no fallback to sim).
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].frame_addr = frame_addr
+            sl[0u64].world_borrowed = true
+            sl[0u64].is_headless_sim = false
+            sl[0u64].is_server_hook = true
+            sl[0u64].host_flags = wire.HOST_FLAG_SERVER
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == 1i32
+
+        // Live bridge with sync spy forwards HC_BLOCK_PLACEMENT_STATE_EX on both server (including dedicated) and client hooks.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].host_sync_call_fn = spy_fn
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == 5i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8 && wire.get_u32_le(out, 1u64) == 43u32
+        let direct: Option<u32> = provide { RuntimeWorldRead(bh) } {
+            marrow.WorldRead.block_placement_state_ex(1u32, 0i32, 4i32, 64i32, 4i32, 2u8, 0.5f32, 0.8f32, 0.5f32, stairs_h, marrow.PLACEMENT_IGNORE_CELL)
+        }
+        assert direct == .Some(43u32)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = false
+            sl[0u64].host_flags = 0u32
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == 5i32
+    }
+}
