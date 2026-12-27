@@ -1869,6 +1869,10 @@ pub struct SimState {
     pub clip_stack: Vec<Rect>
     /// Saved `clip_stack` depth floors aligned with `layer_stack` to isolate nested layer clips.
     priv layer_clip_depths: Vec<u64>
+    /// Whether `SimHost` stores copies of `Ui` and `Gpu` draw calls (`true` by default; toggle via `sim_record_draws`).
+    pub record_draws: bool
+    /// Accepted `Ui` and `Gpu` draw calls since `SimState.new()` or the last `sim_record_draws` call.
+    pub draw_count: u64
     /// Recorded `Ui.surface` draw calls for the current frame.
     pub surfaces: Vec<(UiLayer, Rect, SurfaceStyle)>
     /// Recorded `Ui.glyph_run` draw calls for the current frame.
@@ -2835,6 +2839,8 @@ pub fn SimState.new() -> SimState {
         current_clip: clip
         clip_stack: Vec.with_capacity<Rect>(32u64)
         layer_clip_depths: Vec.with_capacity<u64>(8u64)
+        record_draws: true
+        draw_count: 0u64
         surfaces: Vec.new<(UiLayer, Rect, SurfaceStyle)>()
         glyphs: Vec.new<GlyphDraw>()
         item_draws: Vec.new<ItemDraw>()

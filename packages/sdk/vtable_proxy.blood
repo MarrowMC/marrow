@@ -2631,15 +2631,18 @@ priv fn sim_place_tooltip_locked(mut st: SimState, id: str, label: str, w: f32, 
     let cx: f32 = std.num.clamp(x, mx, mx + (avail_w - cw))
     let cy: f32 = std.num.clamp(y, my, my + (avail_h - ch))
     let placed: Rect = Rect { x: cx, y: cy, w: cw, h: ch }
-    st.tooltips.push((id.clone(), placed))
-    st.tree.push(UiNode {
-        id: id.clone()
-        role: UiRole.Tooltip
-        label: label.clone()
-        value: 0.0f32
-        checked: true
-        bounds: placed
-    })
+    st.draw_count += 1u64
+    if st.record_draws {
+        st.tooltips.push((id.clone(), placed))
+        st.tree.push(UiNode {
+            id: id.clone()
+            role: UiRole.Tooltip
+            label: label.clone()
+            value: 0.0f32
+            checked: true
+            bounds: placed
+        })
+    }
     placed
 }
 
@@ -2679,21 +2682,23 @@ priv fn sim_sense_locked(
     } else {
         value
     }
-    st.tree.push(UiNode {
-        id: id.clone()
-        role
-        label: label.clone()
-        value: node_value
-        checked: node_checked
-        bounds: r
-    })
+    if st.record_draws {
+        st.tree.push(UiNode {
+            id: id.clone()
+            role
+            label: label.clone()
+            value: node_value
+            checked: node_checked
+            bounds: r
+        })
+    }
     Interaction { hovered, held, clicked, right_clicked, double_clicked, focused, hover_ms: hms }
 }
 
 priv fn sim_slot_locked(mut st: SimState, id: str, stack: ItemView, r: Rect, flags: u8) -> SlotAction {
     let hovered: bool = is_widget_hovered(st, id, r)
     let publish_hover: bool = (flags & SLOT_FLAG_NO_HOVER_PUBLISH) == 0u8
-    if hovered && publish_hover && item_view_is_occupied(stack) {
+    if st.record_draws && hovered && publish_hover && item_view_is_occupied(stack) {
         st.hovered_ingredient = .Some(item_view_clone(stack))
     }
     let act: SlotAction = if st.slot_actions.remove(id) is .Some(forced) {
@@ -2709,20 +2714,23 @@ priv fn sim_slot_locked(mut st: SimState, id: str, stack: ItemView, r: Rect, fla
     } else {
         SlotAction.None
     }
-    st.item_draws.push(ItemDraw {
-        id: id.clone()
-        stack: item_view_clone(stack)
-        bounds: r
-        layer: st.current_layer
-    })
-    st.tree.push(UiNode {
-        id: id.clone()
-        role: UiRole.Slot
-        label: stack.id.clone()
-        value: stack.count.to_f32()
-        checked: hovered
-        bounds: r
-    })
+    st.draw_count += 1u64
+    if st.record_draws {
+        st.item_draws.push(ItemDraw {
+            id: id.clone()
+            stack: item_view_clone(stack)
+            bounds: r
+            layer: st.current_layer
+        })
+        st.tree.push(UiNode {
+            id: id.clone()
+            role: UiRole.Slot
+            label: stack.id.clone()
+            value: stack.count.to_f32()
+            checked: hovered
+            bounds: r
+        })
+    }
     act
 }
 
@@ -2949,7 +2957,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
-            sim_ui_block_scene_locked(mut st.block_scene, slot, scene_id, rect, yaw_deg, pitch_deg, pan_x, pan_y, zoom, flags)
+            let ok: bool = if st.record_draws {
+                sim_ui_block_scene_locked(mut st.block_scene, slot, scene_id, rect, yaw_deg, pitch_deg, pan_x, pan_y, zoom, flags)
+            } else {
+                sim_bs_find(st.block_scene, slot, scene_id).is_some() && st.block_scene.ui_draws.len() < UI_BLOCK_SCENE_MAX_PER_FRAME
+            }
+            if ok { st.draw_count += 1u64 }
+            ok
         })
     }
     fn send_chat(text: str) -> bool {
@@ -3932,6 +3946,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return
         }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.draw_count += 1u64
+            if !st.record_draws { return }
             st.surfaces.push((st.current_layer, r, style))
             if st.hud_phase_ctx is .Some(pc) {
                 st.hud_phase_draws.push(HudPhaseDraw {
@@ -3943,6 +3959,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn glyph_run(id: str, content: str, x: f32, y: f32, font_page: u8, scale: f32, rgba: u32, flags: u8) {
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.draw_count += 1u64
+            if !st.record_draws { return }
             st.glyphs.push(GlyphDraw {
                 id: id.clone()
                 content: content.clone()
@@ -3980,6 +3998,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return
         }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.draw_count += 1u64
+            if !st.record_draws { return }
             st.item_draws.push(ItemDraw {
                 id: id.clone()
                 stack: item_view_clone(stack)
@@ -3999,6 +4019,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return
         }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            if !st.record_draws { return }
             if exclude_hud {
                 st.exclusions.push((id.clone(), r))
             }
@@ -4020,6 +4041,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return true
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
             st.sprite_draws.push(SpriteDraw { sprite_key, src, dst, tint, layer: st.current_layer, transform: 0u8 })
             if st.hud_phase_ctx is .Some(pc) {
                 st.hud_phase_draws.push(HudPhaseDraw {
@@ -4035,6 +4058,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return
         }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.draw_count += 1u64
+            if !st.record_draws { return }
             st.nine_slice_draws.push(NineSliceDraw {
                 sprite_id
                 bounds: r
@@ -4052,6 +4077,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         let fpx: f32 = if std.f32.is_finite(fill_px) && fill_px > 0.0f32 { fill_px } else { 0.0f32 }
         let sy: f32 = if std.f32.is_finite(scroll_y) { scroll_y } else { 0.0f32 }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.draw_count += 1u64
+            if !st.record_draws { return }
             st.tiled_draws.push(TiledDraw {
                 sprite_id
                 bounds: r
@@ -4225,7 +4252,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
             st.clip_stack.push(st.current_clip)
             st.current_clip = intersect_rect(st.current_clip, r)
-            if st.hud_phase_ctx is .Some(pc) {
+            if st.record_draws && st.hud_phase_ctx is .Some(pc) {
                 st.hud_phase_draws.push(HudPhaseDraw {
                     phase: pc.phase, kind: HUD_PHASE_DRAW_PUSH_CLIP, flags: 0u8,
                     key: 0u64, rect: r, rgba: 0u32,
@@ -4246,7 +4273,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                     st.current_clip = c
                 }
             }
-            if st.hud_phase_ctx is .Some(pc) {
+            if st.record_draws && st.hud_phase_ctx is .Some(pc) {
                 st.hud_phase_draws.push(HudPhaseDraw {
                     phase: pc.phase, kind: HUD_PHASE_DRAW_POP_CLIP, flags: 0u8,
                     key: 0u64, rect: Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }, rgba: 0u32,
@@ -4363,6 +4390,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn mesh_draw_instanced(mesh_id: u32, instances: [MeshInstance]) {
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.draw_count += 1u64
+            if !st.record_draws { return }
             let copied: Vec<MeshInstance> = Vec.with_capacity<MeshInstance>(instances.len())
             let i: u64 = 0u64
             while i < instances.len() {
@@ -4394,8 +4423,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         {
             return false
         }
-        let copied: Vec<u8> = copy_slice_to_vec(instances_32b)
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
+            let copied: Vec<u8> = copy_slice_to_vec(instances_32b)
             st.particle_draws.push(ParticleDrawBatch { blend, tex_id: 0u32, instances_32b: move copied })
             true
         })
@@ -4455,6 +4486,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return
         }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.draw_count += 1u64
+            if !st.record_draws { return }
             let copied: Vec<BeamSegment> = Vec.with_capacity<BeamSegment>(segments.len())
             let i: u64 = 0u64
             while i < segments.len() {
@@ -4469,6 +4502,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return
         }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.draw_count += 1u64
+            if !st.record_draws { return }
             let copied: Vec<BeamSegment> = Vec.with_capacity<BeamSegment>(segments.len())
             let i: u64 = 0u64
             while i < segments.len() {
@@ -4706,22 +4741,59 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn vfx_draw(material_id: u32, tex_id: u32, verts_24b: [u8], indices: [u32]) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            SimGpuVfxState.push_vfx(mut st.vfx, material_id, tex_id, verts_24b, indices)
+            let ok: bool = if st.record_draws {
+                SimGpuVfxState.push_vfx(mut st.vfx, material_id, tex_id, verts_24b, indices)
+            } else {
+                if !st.vfx.material_is_valid(material_id) || st.vfx.vfx_draws.len() >= GPU_MAX_VFX_DRAWS { return false }
+                if verts_24b.len() == 0u64 || (verts_24b.len() % GPU_VFX_VERTEX_BYTES) != 0u64 { return false }
+                if indices.len() == 0u64 || (indices.len() % 3u64) != 0u64 { return false }
+                let vc: u64 = verts_24b.len() / GPU_VFX_VERTEX_BYTES
+                let ii: u64 = 0u64
+                while ii < indices.len() {
+                    if indices[ii].to_u64() >= vc { return false }
+                    ii += 1u64
+                }
+                true
+            }
+            if ok { st.draw_count += 1u64 }
+            ok
         })
     }
     fn decal_draw(_material_id: u32, decals_64b: [u8]) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            SimGpuVfxState.push_decals(mut st.vfx, decals_64b)
+            let ok: bool = if st.record_draws {
+                SimGpuVfxState.push_decals(mut st.vfx, decals_64b)
+            } else {
+                if decals_64b.len() == 0u64 || (decals_64b.len() % GPU_DECAL_BYTES) != 0u64 { return false }
+                let cur: u64 = st.vfx.decals_64b.len() / GPU_DECAL_BYTES
+                let add: u64 = decals_64b.len() / GPU_DECAL_BYTES
+                add <= GPU_MAX_FRAME_DECALS && cur <= GPU_MAX_FRAME_DECALS - add
+            }
+            if ok { st.draw_count += 1u64 }
+            ok
         })
     }
     fn light_emit(lights_32b: [u8]) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            SimGpuVfxState.push_lights(mut st.vfx, lights_32b)
+            let ok: bool = if st.record_draws {
+                SimGpuVfxState.push_lights(mut st.vfx, lights_32b)
+            } else {
+                if lights_32b.len() == 0u64 || (lights_32b.len() % GPU_LIGHT_BYTES) != 0u64 { return false }
+                let cur: u64 = st.vfx.lights_32b.len() / GPU_LIGHT_BYTES
+                let add: u64 = lights_32b.len() / GPU_LIGHT_BYTES
+                add <= GPU_MAX_FRAME_LIGHTS && cur <= GPU_MAX_FRAME_LIGHTS - add
+            }
+            if ok { st.draw_count += 1u64 }
+            ok
         })
     }
     fn light_draw(lights: [Light]) {
+        if lights.is_empty() { return }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-            queue_lights(mut st.light_draws, lights)
+            st.draw_count += 1u64
+            if st.record_draws {
+                queue_lights(mut st.light_draws, lights)
+            }
         })
     }
     fn post_pass(priority: i32, blend: u8, reads_depth: bool, frag_spv: [u8], push_bytes: [u8]) -> u32 {
@@ -4933,7 +5005,23 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn world_block_draw(instances: [WorldBlockInstance]) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
-            sim_world_block_draw_locked(mut st.block_scene, instances)
+            let added: u32 = if st.record_draws {
+                sim_world_block_draw_locked(mut st.block_scene, instances)
+            } else {
+                let base_n: u64 = st.block_scene.world_blocks.len()
+                let cnt: u32 = 0u32
+                let i: u64 = 0u64
+                while i < instances.len() && base_n + cnt.to_u64() < WORLD_BLOCK_MAX_PER_FRAME {
+                    let inst: WorldBlockInstance = instances[i]
+                    if world_block_instance_valid(inst) && inst.state_id != 0u32 && (inst.tint_rgba & 0xFFu32) != 0u32 {
+                        cnt += 1u32
+                    }
+                    i += 1u64
+                }
+                cnt
+            }
+            if added > 0u32 { st.draw_count += 1u64 }
+            added
         })
     }
     fn block_scene_upsert(scene_id: u32, blocks: [SceneBlock], flags: u32) -> bool {
@@ -4954,14 +5042,38 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
-            sim_block_scene_draw_locked(mut st.block_scene, slot, scene_id, origin, scale, yaw_deg, tint_rgba, flags)
+            let ok: bool = if st.record_draws {
+                sim_block_scene_draw_locked(mut st.block_scene, slot, scene_id, origin, scale, yaw_deg, tint_rgba, flags)
+            } else {
+                sim_bs_find(st.block_scene, slot, scene_id).is_some() && st.block_scene.scene_draws.len() < BLOCK_SCENE_MAX_DRAWS_PER_FRAME
+            }
+            if ok { st.draw_count += 1u64 }
+            ok
         })
     }
     fn block_scene_draw_posed(draws: [BlockScenePose]) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
             let slot: u32 = st.active_mod_slot.to_u32()
-            sim_block_scene_draw_posed_locked(mut st.block_scene, slot, draws)
+            let ready: u32 = if st.record_draws {
+                sim_block_scene_draw_posed_locked(mut st.block_scene, slot, draws)
+            } else if st.block_scene.posed_unavailable {
+                0u32
+            } else {
+                let base_n: u64 = st.block_scene.posed_draws.len()
+                let cnt: u32 = 0u32
+                let i: u64 = 0u64
+                while i < draws.len() && base_n + cnt.to_u64() < BLOCK_SCENE_MAX_POSED_PER_FRAME {
+                    let p: BlockScenePose = draws[i]
+                    if block_scene_pose_valid(p) && sim_bs_find(st.block_scene, slot, p.scene_id).is_some() {
+                        cnt += 1u32
+                    }
+                    i += 1u64
+                }
+                cnt
+            }
+            if ready > 0u32 { st.draw_count += 1u64 }
+            ready
         })
     }
     fn block_scene_home(scene_id: u32, x: i32, y: i32, z: i32) -> bool {
@@ -5120,7 +5232,22 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         if instances.len() == 0u64 { return 0u32 }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
-            sim_world_entity_draw_locked(mut st.crop_query, instances)
+            let accepted: u32 = if st.record_draws {
+                sim_world_entity_draw_locked(mut st.crop_query, instances)
+            } else {
+                let base_n: u64 = st.crop_query.world_entities.len()
+                let cnt: u32 = 0u32
+                let i: u64 = 0u64
+                while i < instances.len() && base_n + cnt.to_u64() < WORLD_ENTITY_MAX_PER_FRAME {
+                    if world_entity_instance_valid(instances[i]) {
+                        cnt += 1u32
+                    }
+                    i += 1u64
+                }
+                cnt
+            }
+            if accepted > 0u32 { st.draw_count += 1u64 }
+            accepted
         })
     }
     fn set_block_tint_layer_batch(dim: i32, tint_index: u8, tint_rgba: u32, coords: [i32]) -> u32 {
@@ -5150,6 +5277,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if st.player_arm_draws.len() >= PLAYER_ARM_MAX_PER_FRAME.to_u64() {
                 return false
             }
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
             st.player_arm_draws.push(SimPlayerArmDraw {
                 main_hand: main_hand,
                 pos: pos,
@@ -5210,34 +5339,35 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn world_item_draw(instances: [WorldItemInstance]) -> u32 {
         if instances.is_empty() { return 0u32 }
-        let valid: Vec<WorldItemInstance> = Vec.new<WorldItemInstance>()
-        let i: u64 = 0u64
-        while i < instances.len() && valid.len() < WORLD_ITEM_MAX_PER_FRAME.to_u64() {
-            if world_item_valid(instances[i]) {
-                valid.push(instances[i])
-            }
-            i += 1u64
-        }
-        if valid.is_empty() { return 0u32 }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            let base_n: u64 = st.world_item_draws.len()
             let added: u32 = 0u32
+            let seen_valid: u64 = 0u64
             let hand_cnt: u32 = 0u32
             let hi: u64 = 0u64
-            while hi < st.world_item_draws.len() {
+            while hi < base_n {
                 if st.world_item_draws[hi].space != WORLD_ITEM_SPACE_WORLD { hand_cnt += 1u32 }
                 hi += 1u64
             }
-            let k: u64 = 0u64
-            while k < valid.len() && st.world_item_draws.len() < WORLD_ITEM_MAX_PER_FRAME.to_u64() {
-                let it: WorldItemInstance = valid[k]
-                k += 1u64
+            let i: u64 = 0u64
+            while i < instances.len()
+                && seen_valid < WORLD_ITEM_MAX_PER_FRAME.to_u64()
+                && base_n + added.to_u64() < WORLD_ITEM_MAX_PER_FRAME.to_u64()
+            {
+                let it: WorldItemInstance = instances[i]
+                i += 1u64
+                if !world_item_valid(it) { continue }
+                seen_valid += 1u64
                 if it.space != WORLD_ITEM_SPACE_WORLD {
                     if hand_cnt >= WORLD_ITEM_MAX_HAND_PER_FRAME { continue }
                     hand_cnt += 1u32
                 }
-                st.world_item_draws.push(it)
+                if st.record_draws {
+                    st.world_item_draws.push(it)
+                }
                 added += 1u32
             }
+            if added > 0u32 { st.draw_count += 1u64 }
             added
         })
     }
@@ -5535,8 +5665,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         {
             return false
         }
-        let copied: Vec<u8> = copy_slice_to_vec(instances_32b)
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
+            let copied: Vec<u8> = copy_slice_to_vec(instances_32b)
             st.particle_draws.push(ParticleDrawBatch { blend, tex_id, instances_32b: move copied })
             true
         })
@@ -9386,7 +9518,6 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         if id.len() > UI_ENTITY_MAX_ID_BYTES || !ui_entity_args_valid(entity, type_hash, r, scale, yaw_deg, pitch_deg) {
             return false
         }
-        let id_copy: str = id.clone()
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
                 return false
@@ -9394,8 +9525,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if st.ui_entity_draws.len() >= UI_ENTITY_MAX_PER_FRAME.to_u64() {
                 return false
             }
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
             st.ui_entity_draws.push(SimUiEntityDraw {
-                id: move id_copy,
+                id: id.clone(),
                 entity: entity,
                 type_hash: type_hash,
                 rect: r,
@@ -9425,6 +9558,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if invert && st.hud_phase_ctx.is_none() {
                 return false
             }
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
             st.sprite_draws.push(SpriteDraw { sprite_key, src, dst, tint: eff_tint, layer: st.current_layer, transform })
             if st.hud_phase_ctx is .Some(pc) {
                 st.hud_phase_draws.push(HudPhaseDraw {
@@ -10088,6 +10223,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
             st.player_head_draws.push(PlayerHeadDraw { uuid_hi, uuid_lo, dst, tint_rgba, flags })
             if st.hud_phase_ctx is .Some(pc) {
                 st.hud_phase_draws.push(HudPhaseDraw {
@@ -10107,6 +10244,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let .Some(pc) = st.hud_phase_ctx else { return false }
             if st.hud_pose_depth >= UI_MAX_POSE_DEPTH { return false }
             st.hud_pose_depth += 1u32
+            if !st.record_draws { return true }
             st.hud_phase_draws.push(HudPhaseDraw {
                 phase: pc.phase, kind: HUD_PHASE_DRAW_PUSH_POSE, flags: 0u8,
                 key: rot_rad.to_bits().to_u64(),
@@ -10120,7 +10258,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
             if st.hud_pose_depth == 0u32 { return }
             st.hud_pose_depth -= 1u32
-            if st.hud_phase_ctx is .Some(pc) {
+            if st.record_draws && st.hud_phase_ctx is .Some(pc) {
                 st.hud_phase_draws.push(HudPhaseDraw {
                     phase: pc.phase, kind: HUD_PHASE_DRAW_POP_POSE, flags: 0u8,
                     key: 0u64, rect: Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }, rgba: 0u32,
@@ -10135,6 +10273,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return }
             if (tint_rgba & 0xFFu32) == 0u32 { return }
+            st.draw_count += 1u64
+            if !st.record_draws { return }
             st.item_draws.push(ItemDraw {
                 id: id.clone()
                 stack: item_view_clone(stack)
@@ -10191,6 +10331,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             if !sim_gpu_can_bind(st, slot, GPU_BIND_TEXTURE, tex_id) { return false }
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
             st.frame_capture.gpu_tex_draws.push(SimGpuTexDraw {
                 owner_slot: slot, tex_id, dst, uv: (u0, v0, u1, v1), tint_rgba, flags,
             })
@@ -13487,6 +13629,25 @@ priv fn sim_record_world_text(
 ) -> u32 {
     if cmds.is_empty() || utf8_pool.is_empty() || utf8_pool.len() > WORLD_TEXT_MAX_POOL_BYTES { return 0u32 }
     if has_outlines && outlines_rgba.len() != cmds.len() { return 0u32 }
+    let fast: Option<u32> = std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
+        if st.record_draws { return .None }
+        let base_n: u64 = st.world_text_draws.len()
+        let added: u32 = 0u32
+        let i: u64 = 0u64
+        while i < cmds.len() && base_n + added.to_u64() < WORLD_TEXT_MAX_PER_FRAME.to_u64() {
+            let c: WorldTextCmd = cmds[i]
+            i += 1u64
+            if !world_text_valid(c, utf8_pool) { continue }
+            let o: u64 = c.text_off.to_u64()
+            let l: u64 = c.text_len.to_u64()
+            if std.bytes.is_valid_utf8(utf8_pool[o..(o + l)]) {
+                added += 1u32
+            }
+        }
+        if added > 0u32 { st.draw_count += 1u64 }
+        .Some(added)
+    })
+    if fast is .Some(n) { return n }
     let valid: Vec<SimWorldTextDraw> = Vec.new<SimWorldTextDraw>()
     let i: u64 = 0u64
     while i < cmds.len() && valid.len() < WORLD_TEXT_MAX_PER_FRAME.to_u64() {
@@ -13517,6 +13678,7 @@ priv fn sim_record_world_text(
             added += 1u32
             k += 1u64
         }
+        if added > 0u32 { st.draw_count += 1u64 }
         added
     })
 }
@@ -16777,5 +16939,28 @@ pub fn decode_rider_input(src: [u8]) -> Option<RiderInput> {
         jump: (flags & 1u8) != 0u8
         sneak: (flags & 2u8) != 0u8
         sprint: (flags & 4u8) != 0u8
+    })
+}
+
+/// Enables or disables storing copies of `Ui` and `Gpu` draw calls on `SimHost`, and resets
+/// `sim_draw_count` to `0`. Defaults to `true`.
+///
+/// When `on` is `false`, all validation checks and return values stay unchanged, accepted draw
+/// calls still increment `sim_draw_count`, and `Vec` pushes and `str`/slice copies are skipped so
+/// draw functions can be verified under `@budget(max_heap_allocs: 0)`.
+@budget(max_heap_allocs: 0)
+pub fn sim_record_draws(s: std.sync.Shared<std.sync.Mutex<SimState>>, on: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.record_draws = on
+        st.draw_count = 0u64
+    })
+}
+
+/// Returns the number of accepted `Ui` and `Gpu` draw calls since `SimState.new()` or the last
+/// `sim_record_draws` call.
+@budget(max_heap_allocs: 0)
+pub fn sim_draw_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.draw_count
     })
 }

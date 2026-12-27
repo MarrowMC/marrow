@@ -1309,3 +1309,154 @@ test "issue_1403_hud_inset_chat_sim_host_parity" {
         assert !Ui.set_hud_inset(HUD_INSET_CHAT, -7i32)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1495_draw_frame_zero_alloc(
+    stack: ItemView,
+    r: Rect,
+    style: SurfaceStyle,
+    segs: [BeamSegment],
+    pbuf: [u8],
+    wb: [WorldBlockInstance],
+    wi: [WorldItemInstance],
+) -> (bool, bool, bool, u32, u32) needs { Ui, Gpu } {
+    // 1. Ui.item_ex with > 23 B item id ("minecraft:glowstone_dust", 24 B) and > 23 B widget id.
+    Ui.item_ex("hud.slot.minecraft_glowstone_dust", stack, r, 0xFFFF_FFFFu32, 0u8)
+    // 2. Ui.item with > 23 B item id.
+    Ui.item("hud.item.minecraft_glowstone_dust", stack, r)
+    // 3. Ui.surface (rect) and 4. Ui.glyph_run (text, > 23 B id and content).
+    Ui.surface(r, style)
+    Ui.glyph_run("hud.label.glowstone_dust_count", "minecraft:glowstone_dust x64", 4.0f32, 8.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, 0u8)
+    // 5. Ui.sprite, 6. Ui.sprite_ex, 7. Ui.nine_slice, 8. Ui.tiled_sprite, 9. Ui.player_head.
+    let sp_ok: bool = Ui.sprite(0x1234u64, r, r, 0xFFFF_FFFFu32)
+    let spx_ok: bool = Ui.sprite_ex(0x1234u64, r, r, 0xFFFF_FFFFu32, 0u8)
+    Ui.nine_slice(1u32, r, 1.0f32, false, 0xFFFF_FFFFu32)
+    Ui.tiled_sprite(1u32, r, 8.0f32, false, 0.0f32, 0xFFFF_FFFFu32)
+    let ph_ok: bool = Ui.player_head(1u64, 2u64, r, 0xFFFF_FFFFu32, 0u8)
+    // Clip & pose brackets inside HOOK_HUD_PHASE also stay zero-alloc (and do not count as draws).
+    Ui.push_clip(r)
+    Ui.pop_clip()
+    let _pp: bool = Ui.push_pose(1.0f32, 2.0f32, 1.0f32, 1.0f32, 0.0f32)
+    Ui.pop_pose()
+    // 10. Ui.tooltip (> 23 B text).
+    Ui.tooltip("hud.tip.glowstone_dust_long_id", "minecraft:glowstone_dust tooltip text")
+    // 11. Gpu.line_draw, 12. Gpu.beam_draw, 13. Gpu.particles_draw, 14. Gpu.particles_draw_textured.
+    Gpu.line_draw(segs, false)
+    Gpu.beam_draw(segs, true)
+    let _pd: bool = Gpu.particles_draw(0u8, pbuf)
+    let _pdt: bool = Gpu.particles_draw_textured(0u8, 0u32, pbuf)
+    // 15. Gpu.world_block_draw, 16. Gpu.world_item_draw.
+    let wb_n: u32 = Gpu.world_block_draw(wb)
+    let wi_n: u32 = Gpu.world_item_draw(wi)
+    // Invalid calls still fail validation and do not increment draw_count.
+    let _bad_sp: bool = Ui.sprite(0u64, r, r, 0xFFFF_FFFFu32)
+    let _bad_spx: bool = Ui.sprite_ex(0x1234u64, r, r, 0xFFFF_FFFFu32, 0x80u8)
+    let _bad_ph: bool = Ui.player_head(0u64, 0u64, r, 0xFFFF_FFFFu32, 0u8)
+    let empty_segs: [BeamSegment; 0] = []
+    Gpu.line_draw(empty_segs, false)
+    (sp_ok, spx_ok, ph_ok, wb_n, wi_n)
+}
+
+test "issue_1495_sim_record_draws_zero_alloc_and_count" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    assert sim_draw_count(sim) == 0u64
+
+    let r: Rect = Rect { x: 0.0f32, y: 0.0f32, w: 16.0f32, h: 16.0f32 }
+    let stack: ItemView = ItemView {
+        id: "minecraft:glowstone_dust",
+        nbt_hash: 0u64,
+        count: 64u32,
+        max_damage: 0u32,
+        damage: 0u32,
+        cooldown01: 0.0f32,
+        glint: false,
+        is_fluid: false,
+        key: std.hash.xxh64("minecraft:glowstone_dust", 0u64),
+        count_i64: 0i64,
+    }
+    assert stack.id.len() == 24u64
+    let style: SurfaceStyle = SurfaceStyle {
+        mode: 0u8,
+        rgba0: 0x1122_33FFu32,
+        rgba1: 0u32,
+        radius_px: 0u8,
+        border_half_px: 0u8,
+        uv: (0u16, 0u16, 0u16, 0u16),
+        aux: (0u8, 0u8, 0u8, 0u8),
+        flags: 0u8,
+    }
+    let segs: [BeamSegment; 1] = [BeamSegment {
+        rel_start: [0.0f32, 0.0f32, 0.0f32],
+        width: 0.05f32,
+        rel_end: [1.0f32, 1.0f32, 1.0f32],
+        glow_or_dash: 0.0f32,
+        rgba_start: 0xFFFF_FFFFu32,
+        rgba_end: 0xFFFF_FFFFu32,
+        uv_flags: [0u16; 4],
+    }]
+    let pbuf: [u8; 32] = [0u8; 32]
+    let wb: [WorldBlockInstance; 1] = [world_block_instance([0.0f64, 64.0f64, 0.0f64], 1u32, 0xFFFF_FFFFu32, 0u16)]
+    let wi: [WorldItemInstance; 1] = [WorldItemInstance {
+        item_hash: stack.key,
+        meta_id: 0u32,
+        display_ctx: 0u8,
+        space: WORLD_ITEM_SPACE_WORLD,
+        block_light: 15u8,
+        sky_light: 15u8,
+        pos: [0.0f64, 64.0f64, 0.0f64],
+        quat: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        scale: [1.0f32, 1.0f32, 1.0f32],
+        flags: 0u16,
+        pad: 0u16,
+    }]
+
+    // Default is record_draws == true.
+    provide { SimHost(sim) } {
+        Ui.surface(r, style)
+    }
+    assert sim_draw_count(sim) == 1u64
+    assert std.sync.Shared.with_mutex<SimState, u64>(sim, |mut st: SimState| -> u64 { st.surfaces.len() }) == 1u64
+
+    // Turn recording off: resets draw_count, enables zero-alloc drawing even inside HOOK_HUD_PHASE.
+    sim_set_hud_phase_context(sim, .Some(hud_phase_context_empty(HUD_PHASE_PRE_HUD)))
+    sim_record_draws(sim, false)
+    assert sim_draw_count(sim) == 0u64
+    provide { SimHost(sim) } {
+        let (sp_ok, spx_ok, ph_ok, wb_n, wi_n) = i1495_draw_frame_zero_alloc(stack, r, style, segs, pbuf, wb, wi)
+        assert sp_ok && spx_ok && ph_ok && wb_n == 1u32 && wi_n == 1u32
+        assert !Ui.sprite(0u64, r, r, 0xFFFF_FFFFu32)
+        assert !Ui.sprite_ex(0x1234u64, r, r, 0xFFFF_FFFFu32, 0x80u8)
+        assert !Ui.player_head(0u64, 0u64, r, 0xFFFF_FFFFu32, 0u8)
+    }
+    assert sim_draw_count(sim) == 16u64
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        assert st.surfaces.len() == 1u64
+        assert st.glyphs.len() == 0u64
+        assert st.item_draws.len() == 0u64
+        assert st.sprite_draws.len() == 0u64
+        assert st.nine_slice_draws.len() == 0u64
+        assert st.tiled_draws.len() == 0u64
+        assert st.player_head_draws.len() == 0u64
+        assert st.tooltips.len() == 0u64
+        assert st.hud_phase_draws.len() == 0u64
+        assert st.beam_draws.len() == 0u64
+        assert st.volumetric_beams.len() == 0u64
+        assert st.particle_draws.len() == 0u64
+        assert st.block_scene.world_blocks.len() == 0u64
+        assert st.world_item_draws.len() == 0u64
+    })
+
+    // Turning recording back on resets draw_count and resumes storing draws.
+    sim_record_draws(sim, true)
+    assert sim_draw_count(sim) == 0u64
+    provide { SimHost(sim) } {
+        Ui.item_ex("after", stack, r, 0xFFFF_FFFFu32, 0u8)
+        Gpu.line_draw(segs, false)
+    }
+    assert sim_draw_count(sim) == 2u64
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        assert st.item_draws.len() == 1u64 && st.item_draws[0u64].stack.id == "minecraft:glowstone_dust"
+        assert st.beam_draws.len() == 1u64
+    })
+}

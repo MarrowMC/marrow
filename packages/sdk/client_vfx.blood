@@ -1252,7 +1252,10 @@ pub fn sim_spawn_client_particle_locked(
     {
         return false
     }
-    st.client_vfx.spawned.push(SimClientParticle { particle_hash, pos, vel, extra, flags })
+    st.draw_count += 1u64
+    if st.record_draws {
+        st.client_vfx.spawned.push(SimClientParticle { particle_hash, pos, vel, extra, flags })
+    }
     true
 }
 
