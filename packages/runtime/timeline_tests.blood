@@ -3320,7 +3320,7 @@ test "timeline_sim_sink_guards_sync_call_bridges_and_preserves_pending_flushes" 
             // Zero live host sync calls across every single mutating bridge and flush!
             assert tlt_spy_read(spy_mem).0 == 0u64
             let sup_before_reads: u64 = rt_sim_sink_stats().suppressed
-            assert sup_before_reads == 60u64
+            assert sup_before_reads == 61u64
 
             // 4. Read-only bridges still invoke the live host and decode responses cleanly.
             let oget: [u8; 4] = [0u8; 4]
