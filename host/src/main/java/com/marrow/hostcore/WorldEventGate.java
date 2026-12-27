@@ -69,6 +69,8 @@ public final class WorldEventGate {
     public static final int OUT_CANCEL_EVENT = 1 << 0;
     /** Out flag requesting cancellation of block/item interaction ({@code wire.OUT_CANCEL_INTERACT}). */
     public static final int OUT_CANCEL_INTERACT = 1 << 11;
+    /** Cancel/consume outcome bits replayed on a deduplicated same-tick {@link #EV_BLOCK_INTERACT}. */
+    public static final int INTERACT_REPLAY_MASK = OUT_CANCEL_EVENT | OUT_CANCEL_INTERACT;
 
     /** Event flag indicating the acting player is sneaking (bit {@code 0}). */
     public static final int EV_FLAG_SNEAKING = 1 << 0;
@@ -107,6 +109,7 @@ public final class WorldEventGate {
     private final int[] ringDim = new int[DEDUP_SLOTS];
     private final long[] ringPos = new long[DEDUP_SLOTS];
     private final int[] ringDefId = new int[DEDUP_SLOTS];
+    private final int[] ringOutFlags = new int[DEDUP_SLOTS];
     private final long[] ringSeq = new long[DEDUP_SLOTS];
     private final long[] ringInsertSeq = new long[DEDUP_SLOTS];
     private final boolean[] ringOccupied = new boolean[DEDUP_SLOTS];
@@ -286,9 +289,44 @@ public final class WorldEventGate {
         ringDim[slot] = dimId;
         ringPos[slot] = blockPos64;
         ringDefId[slot] = defId;
+        ringOutFlags[slot] = 0;
         ringSeq[slot] = seq;
         ringInsertSeq[slot] = seq;
         return slot;
+    }
+
+    private int replayDedupOutFlags(int eventKind, int slot) {
+        return (eventKind == EV_BLOCK_INTERACT && slot >= 0) ? ringOutFlags[slot] : 0;
+    }
+
+    private int replayDedupOutFlagsIfValid(
+            boolean isClientSide,
+            boolean fromPassiveRemoval,
+            long serverTick,
+            int eventKind,
+            int dedupKind,
+            long playerEntityId,
+            int dimId,
+            long blockPos64,
+            int defId) {
+        if (eventKind != EV_BLOCK_INTERACT
+                || isClientSide
+                || (fromPassiveRemoval && activeDestroyDepth > 0)
+                || !isValidDefId(eventKind, defId)) {
+            return 0;
+        }
+        return replayDedupOutFlags(
+                eventKind, findDedupSlot(serverTick, dedupKind, playerEntityId, dimId, blockPos64));
+    }
+
+    private void recordDedupOutFlags(int eventKind, int slot, long expectedSeq, int outFlags) {
+        if (eventKind == EV_BLOCK_INTERACT
+                && slot >= 0
+                && slot < filled
+                && ringOccupied[slot]
+                && ringSeq[slot] == expectedSeq) {
+            ringOutFlags[slot] = outFlags & INTERACT_REPLAY_MASK;
+        }
     }
 
     private static boolean canUpgradeSlot(int eventKind, int currentDefId) {
@@ -362,7 +400,7 @@ public final class WorldEventGate {
      * Releases any recorded same-tick {@link #EV_BLOCK_INTERACT} dedup reservation for
      * {@code (serverTick, playerEntityId, dimId, blockPos64, handOrdinal)} so a deferred
      * {@code WorldWrite.player_use_block_later} execution always dispatches a fresh, cancellable
-     * {@code .BlockInteract} instead of being dropped with {@code 0}.
+     * {@code .BlockInteract} instead of being deduplicated (and replaying the prior cancel bits).
      */
     public boolean releaseBlockInteractDedup(
             long serverTick, long playerEntityId, int dimId, long blockPos64, int handOrdinal) {
@@ -401,6 +439,7 @@ public final class WorldEventGate {
             return;
         }
         ringOccupied[slot] = false;
+        ringOutFlags[slot] = 0;
         ringSeq[slot] = ++nextSeq;
         occupied--;
         while (filled > 0 && !ringOccupied[filled - 1]) {
@@ -439,8 +478,10 @@ public final class WorldEventGate {
      * 24 bits for {@link #EV_NEIGHBOR_CHANGED}) are dropped without inserting
      * into or upgrading the ring.
      *
-     * <p>Returns {@code 0} when the event is dropped, invalid, or deduplicated;
-     * otherwise returns the {@code outFlags} produced by {@code sink}.
+     * <p>Returns {@code 0} when the event is dropped, invalid, or deduplicated
+     * (except deduplicated {@link #EV_BLOCK_INTERACT}, which replays the first
+     * accepted trigger's {@link #INTERACT_REPLAY_MASK} bits without re-dispatching
+     * {@code sink}); otherwise returns the {@code outFlags} produced by {@code sink}.
      */
     public int fire(
             EventSink sink,
@@ -512,7 +553,7 @@ public final class WorldEventGate {
         int slot = findDedupSlot(serverTick, dedupKind, playerEntityId, dimId, blockPos64);
         if (slot >= 0 && !canUpgradeSlot(eventKind, ringDefId[slot])) {
             droppedDedupCount++;
-            return 0;
+            return replayDedupOutFlags(eventKind, slot);
         }
         if (slot < 0 && fromPassiveRemoval && playerEntityId == 0L
                 && hasAnyDedupSlot(serverTick, dedupKind, dimId, blockPos64)) {
@@ -525,23 +566,28 @@ public final class WorldEventGate {
         int acquireResult = acquireSlotWithDefId(
                 isClientSide, fromPassiveRemoval, serverTick, dedupKind, playerEntityId, dimId, blockPos64, defId);
         if (acquireResult < 0) {
-            return 0;
+            return replayDedupOutFlagsIfValid(
+                    isClientSide, fromPassiveRemoval, serverTick, eventKind, dedupKind, playerEntityId, dimId, blockPos64, defId);
         }
         int acquiredSlot = acquireResult & ACQUIRE_SLOT_MASK;
+        long acquiredSeq = ringSeq[acquiredSlot];
         boolean upgraded = (acquireResult & ACQUIRE_UPGRADED_FLAG) != 0;
         int stateMeta = 0;
         if (resolver != null && blockStateOrBlock != null
                 && (defId != 0 || eventKind == EV_NEIGHBOR_CHANGED)) {
-            long acquiredSeq = ringSeq[acquiredSlot];
             stateMeta = resolver.resolveStateMeta(blockStateOrBlock) & 0xFFFF;
             boolean reservationIntact = acquiredSlot < filled
                     && ringOccupied[acquiredSlot]
                     && ringSeq[acquiredSlot] == acquiredSeq;
             if (!reservationIntact) {
-                if (!tryAcquireWithDefId(
-                        isClientSide, fromPassiveRemoval, serverTick, dedupKind, playerEntityId, dimId, blockPos64, defId)) {
-                    return 0;
+                int reacquire = acquireSlotWithDefId(
+                        isClientSide, fromPassiveRemoval, serverTick, dedupKind, playerEntityId, dimId, blockPos64, defId);
+                if (reacquire < 0) {
+                    return replayDedupOutFlagsIfValid(
+                            isClientSide, fromPassiveRemoval, serverTick, eventKind, dedupKind, playerEntityId, dimId, blockPos64, defId);
                 }
+                acquiredSlot = reacquire & ACQUIRE_SLOT_MASK;
+                acquiredSeq = ringSeq[acquiredSlot];
             } else if (fromPassiveRemoval && activeDestroyDepth > 0) {
                 releaseReservation(acquiredSlot, acquiredSeq, upgraded);
                 droppedPassiveCount++;
@@ -553,7 +599,7 @@ public final class WorldEventGate {
                 : extraFlags;
         int eventFlags = packEventFlags(eventKind, handOrdinal, sneaking, effectiveExtraFlags);
         dispatchedCount++;
-        return sink.onEvent(
+        int outFlags = sink.onEvent(
                 serverTick,
                 eventKind,
                 hookBitForEvent(eventKind),
@@ -567,6 +613,8 @@ public final class WorldEventGate {
                 stateMeta,
                 heldStack,
                 eventFlags);
+        recordDedupOutFlags(eventKind, acquiredSlot, acquiredSeq, outFlags);
+        return outFlags;
     }
 
     /**
@@ -719,17 +767,22 @@ public final class WorldEventGate {
             Object heldStack,
             int extraFlags) {
         Objects.requireNonNull(sink, "sink");
-        if (!tryAcquireWithDefId(
-                isClientSide, fromPassiveRemoval, serverTick, dedupKindFor(eventKind, handOrdinal), playerEntityId, dimId, blockPos64, defId)) {
-            return 0;
+        int dedupKind = dedupKindFor(eventKind, handOrdinal);
+        int acquireResult = acquireSlotWithDefId(
+                isClientSide, fromPassiveRemoval, serverTick, dedupKind, playerEntityId, dimId, blockPos64, defId);
+        if (acquireResult < 0) {
+            return replayDedupOutFlagsIfValid(
+                    isClientSide, fromPassiveRemoval, serverTick, eventKind, dedupKind, playerEntityId, dimId, blockPos64, defId);
         }
+        int acquiredSlot = acquireResult & ACQUIRE_SLOT_MASK;
+        long acquiredSeq = ringSeq[acquiredSlot];
         int normalizedMeta = (defId == 0 && eventKind != EV_NEIGHBOR_CHANGED) ? 0 : (stateMeta & 0xFFFF);
         int effectiveExtraFlags = (eventKind == EV_BLOCK_BREAK && fromPassiveRemoval)
                 ? (extraFlags | EV_FLAG_COMMITTED)
                 : extraFlags;
         int eventFlags = packEventFlags(eventKind, handOrdinal, sneaking, effectiveExtraFlags);
         dispatchedCount++;
-        return sink.onEvent(
+        int outFlags = sink.onEvent(
                 serverTick,
                 eventKind,
                 hookBitForEvent(eventKind),
@@ -743,6 +796,8 @@ public final class WorldEventGate {
                 normalizedMeta,
                 heldStack,
                 eventFlags);
+        recordDedupOutFlags(eventKind, acquiredSlot, acquiredSeq, outFlags);
+        return outFlags;
     }
 
     /** Marks entry into an authoritative player block-destroy call. */
@@ -796,6 +851,7 @@ public final class WorldEventGate {
     public void reset() {
         for (int i = 0; i < filled; i++) {
             ringOccupied[i] = false;
+            ringOutFlags[i] = 0;
         }
         filled = 0;
         occupied = 0;

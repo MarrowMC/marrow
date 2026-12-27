@@ -184,8 +184,8 @@ public final class EventAndComponentTest {
 
         eq(sink.count, 1, "INTERACT triple-fire deduped to count == 1");
         eq(r1, WorldEventGate.OUT_CANCEL_INTERACT, "first call returns sink outFlags");
-        eq(r2, 0, "second duplicate returns 0");
-        eq(r3, 0, "third duplicate returns 0");
+        eq(r2, WorldEventGate.OUT_CANCEL_INTERACT, "i1844: second duplicate replays cancel bits");
+        eq(r3, WorldEventGate.OUT_CANCEL_INTERACT, "i1844: third duplicate replays cancel bits");
         eq(sink.lastDefId, 42, "upfront proxy defId attached on first fire");
         eq(sink.lastStateMeta, 7, "upfront proxy stateMeta attached on first fire");
         eq(sink.lastHookBit, WorldEventGate.HOOK_BLOCK_INTERACT, "hookBit matches INTERACT");
@@ -404,8 +404,9 @@ public final class EventAndComponentTest {
             // fireWithDefId: 0 -> 42 must deduplicate cleanly (passive suppression inactive).
             eq(gate.fireWithDefId(sink, false, false, 300L, kind, 7L, 0, posFwd, 1, 0, 0, 0, false, null),
                     WorldEventGate.OUT_CANCEL_EVENT, "non-place fireWithDefId(0) fires kind=" + kind);
+            int wantDup = (kind == WorldEventGate.EV_BLOCK_INTERACT) ? WorldEventGate.OUT_CANCEL_EVENT : 0;
             eq(gate.fireWithDefId(sink, false, false, 300L, kind, 7L, 0, posFwd, 1, 42, 3, 0, false, null),
-                    0, "non-place fireWithDefId(42) deduped kind=" + kind);
+                    wantDup, "non-place fireWithDefId(42) deduped kind=" + kind);
             eq(sink.count, 1, "non-place fireWithDefId count == 1 kind=" + kind);
             eq(sink.lastDefId, 0, "non-place fireWithDefId kept defId == 0 kind=" + kind);
             eq(gate.ringCount(), 1, "non-place fireWithDefId single slot kind=" + kind);
@@ -428,7 +429,7 @@ public final class EventAndComponentTest {
             eq(gate.fire(sink, counting, false, false, 300L, kind, 7L, 0, posFire, 1, air, 0, false, null),
                     WorldEventGate.OUT_CANCEL_EVENT, "non-place fire(0) fires kind=" + kind);
             eq(gate.fire(sink, counting, false, false, 300L, kind, 7L, 0, posFire, 1, modded, 0, false, null),
-                    0, "non-place fire(42) deduped kind=" + kind);
+                    wantDup, "non-place fire(42) deduped kind=" + kind);
             eq(sink.count, 2, "non-place fire count == 2 kind=" + kind);
             eq(resolveCalls[0], 1, "non-place fire skips resolver on duplicate kind=" + kind);
             eq(gate.droppedDedupCount(), 2L, "non-place fire droppedDedup == 2 kind=" + kind);
@@ -459,7 +460,8 @@ public final class EventAndComponentTest {
         }
         eq(sink.count, 4, "all four event kinds fire independently at defId 0");
         eq(gate.fireWithDefId(sink, false, false, 301L, WorldEventGate.EV_BLOCK_INTERACT,
-                9L, 0, sharedPos, 0, 42, 0, 0, false, null), 0, "shared INTERACT 0 -> 42 blocked");
+                9L, 0, sharedPos, 0, 42, 0, 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
+                "shared INTERACT 0 -> 42 blocked and replays cancel bits");
         eq(gate.fireWithDefId(sink, false, false, 301L, WorldEventGate.EV_BLOCK_BREAK,
                 9L, 0, sharedPos, 0, 42, 0, 0, false, null), 0, "shared BREAK 0 -> 42 blocked");
         eq(gate.fireWithDefId(sink, false, false, 301L, WorldEventGate.EV_NEIGHBOR_CHANGED,
@@ -611,7 +613,8 @@ public final class EventAndComponentTest {
             }
         };
         eq(gate1.fire(sink1, reentrant1, false, false, 500L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, pos1, 0, "state", 0, false, null), 0, "outer INTERACT drops after reentrant insert");
+                1L, 0, pos1, 0, "state", 0, false, null), sink1.returnFlags & WorldEventGate.INTERACT_REPLAY_MASK,
+                "outer INTERACT drops after reentrant insert and replays cancel bits");
         eq(sink1.count, 1, "reentrant fresh INTERACT dispatches once");
         eq(sink1.lastDefId, 42, "reentrant fresh INTERACT defId == 42");
         eq(sink1.lastStateMeta, 7, "reentrant fresh INTERACT kept inner stateMeta");
@@ -690,7 +693,8 @@ public final class EventAndComponentTest {
             }
         };
         eq(gate5.fire(sink5, nestedZeroInteract, false, false, 500L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, pos1, 0, "state", 0, false, null), 0, "outer INTERACT 42 blocked after nested 0");
+                1L, 0, pos1, 0, "state", 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
+                "outer INTERACT 42 blocked after nested 0 and replays cancel bits");
         eq(sink5.count, 1, "only nested INTERACT 0 dispatched");
         eq(sink5.lastDefId, 0, "INTERACT kept defId == 0");
         eq(gate5.ringCount(), 1, "INTERACT uses one slot");
@@ -789,8 +793,8 @@ public final class EventAndComponentTest {
             }
         };
         eq(gate1.fire(sink1, resetAndRefire, false, false, 600L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, pos, 0, "state", 0, false, null), 0,
-                "meta reset+refire outer INTERACT drops after reacquire");
+                1L, 0, pos, 0, "state", 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
+                "meta reset+refire outer INTERACT drops after reacquire and replays cancel bits");
         eq(sink1.count, 1, "meta reset+refire dispatches once");
         eq(sink1.lastDefId, 42, "meta reset+refire defId == 42");
         eq(sink1.lastStateMeta, 7, "meta reset+refire preserved inner stateMeta");
@@ -849,8 +853,9 @@ public final class EventAndComponentTest {
         eq(gate3.ringCount(), 1, "meta reset-only reinserts one slot");
         eq(gate3.dispatchedCount(), 1L, "meta reset-only dispatchedCount == 1");
         eq(gate3.fireWithDefId(sink3, false, false, 600L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, pos, 0, 42, 0, 0, false, null), 0,
-                "meta reset-only follow-up duplicate suppressed");
+                1L, 0, pos, 0, 42, 0, 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
+                "meta reset-only follow-up duplicate replays cancel bits");
+        eq(sink3.count, 1, "meta reset-only follow-up duplicate did not re-dispatch");
 
         // 4. Eviction (256 inserts) + reentrant refire inside resolveStateMeta -> outer drops after reacquire.
         final WorldEventGate gate4 = new WorldEventGate();
@@ -875,8 +880,8 @@ public final class EventAndComponentTest {
             }
         };
         eq(gate4.fire(sink4, evictAndRefire, false, false, 600L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, pos, 0, "state", 0, false, null), 0,
-                "meta evict+refire outer drops after eviction and refire");
+                1L, 0, pos, 0, "state", 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
+                "meta evict+refire outer drops after eviction and refire and replays cancel bits");
         eq(sink4.count, WorldEventGate.DEDUP_SLOTS + 1, "meta evict+refire dispatched target tuple once");
         eq(sink4.lastStateMeta, 11, "meta evict+refire kept inner stateMeta");
         eq(gate4.droppedDedupCount(), 1L, "meta evict+refire counted outer dedup drop");
@@ -906,8 +911,9 @@ public final class EventAndComponentTest {
         eq(sink5.count, WorldEventGate.DEDUP_SLOTS + 1, "meta evict-only dispatched outer once");
         eq(sink5.lastStateMeta, 15, "meta evict-only forwarded outer stateMeta");
         eq(gate5.fireWithDefId(sink5, false, false, 600L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, pos, 0, 42, 0, 0, false, null), 0,
-                "meta evict-only follow-up duplicate suppressed");
+                1L, 0, pos, 0, 42, 0, 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
+                "meta evict-only follow-up duplicate replays cancel bits");
+        eq(sink5.count, WorldEventGate.DEDUP_SLOTS + 1, "meta evict-only follow-up duplicate did not re-dispatch");
 
         // 6. reset() + other slot + refire at different slot -> outer drops.
         final WorldEventGate gate6 = new WorldEventGate();
@@ -931,8 +937,8 @@ public final class EventAndComponentTest {
             }
         };
         eq(gate6.fire(sink6, resetShiftRefire, false, false, 600L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, pos, 0, "state", 0, false, null), 0,
-                "meta reset+shift+refire outer drops");
+                1L, 0, pos, 0, "state", 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
+                "meta reset+shift+refire outer drops and replays cancel bits");
         eq(sink6.count, 2, "meta reset+shift+refire dispatched other and inner only");
         eq(gate6.ringCount(), 2, "meta reset+shift+refire has 2 distinct slots");
 
@@ -955,8 +961,8 @@ public final class EventAndComponentTest {
             }
         };
         eq(gate7.fire(sink7, resetRefireZeroInteract, false, false, 600L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, pos, 0, "state", 0, false, null), 0,
-                "meta reset+refire(0) INTERACT outer 42 blocked");
+                1L, 0, pos, 0, "state", 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
+                "meta reset+refire(0) INTERACT outer 42 blocked and replays cancel bits");
         eq(sink7.count, 1, "meta reset+refire(0) INTERACT dispatches once");
         eq(sink7.lastDefId, 0, "meta reset+refire(0) INTERACT kept defId 0");
 
@@ -1194,10 +1200,13 @@ public final class EventAndComponentTest {
                 "outer passive break dropped after eviction and destroy entry");
         eq(gate15.droppedPassiveCount(), 1L, "evicted passive break counted passive drop");
         eq(gate15.ringCount(), WorldEventGate.DEDUP_SLOTS, "ring remains full with 256 reentrant occupants");
+        int before15 = sink15.count;
         eq(gate15.fireWithDefId(sink15, false, false, 600L, WorldEventGate.EV_BLOCK_INTERACT,
                 1L, 0, WorldEventGate.packBlockPos(400 + WorldEventGate.DEDUP_SLOTS, 64, 0), 0,
-                400 + WorldEventGate.DEDUP_SLOTS, 0, 0, false, null), 0,
-                "slot 0 occupant after eviction stays deduplicated");
+                400 + WorldEventGate.DEDUP_SLOTS, 0, 0, false, null),
+                sink15.returnFlags & WorldEventGate.INTERACT_REPLAY_MASK,
+                "slot 0 occupant after eviction replays cancel bits");
+        eq(sink15.count, before15, "slot 0 occupant after eviction stays deduplicated");
         gate15.exitPlayerDestroy();
         eq(gate15.fireWithDefId(sink15, false, false, 600L, WorldEventGate.EV_BLOCK_BREAK,
                 1L, 0, pos, 0, 42, 0, 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
@@ -1232,9 +1241,12 @@ public final class EventAndComponentTest {
                 1L, 0, pos, 0, 42, 0, 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
                 "non-passive break reuses rewound slot 0");
         eq(gate16.ringCount(), WorldEventGate.DEDUP_SLOTS, "ring returns to 256 occupied slots");
+        int before16 = sink16.count;
         eq(gate16.fireWithDefId(sink16, false, false, 600L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, WorldEventGate.packBlockPos(701, 64, 0), 0, 701, 0, 0, false, null), 0,
-                "slot 1 occupant was not evicted");
+                1L, 0, WorldEventGate.packBlockPos(701, 64, 0), 0, 701, 0, 0, false, null),
+                sink16.returnFlags & WorldEventGate.INTERACT_REPLAY_MASK,
+                "slot 1 occupant replays cancel bits");
+        eq(sink16.count, before16, "slot 1 occupant was not evicted");
 
         // 16. Passive EV_NEIGHBOR_CHANGED with defId 0 also releases its slot on destroy entry during resolveStateMeta.
         final WorldEventGate gate17 = new WorldEventGate();
@@ -1535,15 +1547,21 @@ public final class EventAndComponentTest {
                 1L, 0, fD, 0, 52, 0, 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
                 "fD reuses fB's freed slot");
         eq(gate3.ringCount(), 256, "ring back to 256 live entries");
+        int beforeK2 = sink3.count;
         eq(gate3.fireWithDefId(sink3, false, false, 3L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, WorldEventGate.packBlockPos(2002, 64, 0), 0, 3, 0, 0, false, null), 0,
-                "K_2 was not evicted when fD reused fB's freed slot");
+                1L, 0, WorldEventGate.packBlockPos(2002, 64, 0), 0, 3, 0, 0, false, null),
+                sink3.returnFlags & WorldEventGate.INTERACT_REPLAY_MASK,
+                "K_2 replays cancel bits when fD reused fB's freed slot");
+        eq(sink3.count, beforeK2, "K_2 was not evicted when fD reused fB's freed slot");
         eq(gate3.fireWithDefId(sink3, false, false, 3L, WorldEventGate.EV_BLOCK_INTERACT,
                 1L, 0, fE, 0, 53, 0, 0, false, null), WorldEventGate.OUT_CANCEL_EVENT,
                 "fE evicts K_2 as the oldest remaining entry");
+        int beforeFd = sink3.count;
         eq(gate3.fireWithDefId(sink3, false, false, 3L, WorldEventGate.EV_BLOCK_INTERACT,
-                1L, 0, fD, 0, 52, 0, 0, false, null), 0,
-                "fD remains suppressed after fE evicts K_2");
+                1L, 0, fD, 0, 52, 0, 0, false, null),
+                sink3.returnFlags & WorldEventGate.INTERACT_REPLAY_MASK,
+                "fD replays cancel bits after fE evicts K_2");
+        eq(sink3.count, beforeFd, "fD remains suppressed after fE evicts K_2");
         eq(gate3.fireWithDefId(sink3, false, false, 3L, WorldEventGate.EV_BLOCK_INTERACT,
                 1L, 0, WorldEventGate.packBlockPos(2002, 64, 0), 0, 3, 0, 0, false, null),
                 WorldEventGate.OUT_CANCEL_EVENT,

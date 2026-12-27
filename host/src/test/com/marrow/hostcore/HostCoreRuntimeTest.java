@@ -19187,12 +19187,14 @@ public final class HostCoreRuntimeTest {
                 checkEq(1, interactCalls.get(), "i1346: deferred EV_BLOCK_INTERACT fired synchronously");
                 check((vetoRc.get() & HostAbi.OUT_CANCEL_EVENT) != 0, "i1346: deferred EV_BLOCK_INTERACT returned veto");
 
-                // Same-tick duplicate is dropped (0) until releaseBlockInteractDedup clears it.
+                // Same-tick duplicate is deduped without re-dispatch and replays cancel bits (#1844)
+                // until releaseBlockInteractDedup clears it.
                 int dupRc = dRt.onBlockEvent(
                     false, false, HostAbi.EV_BLOCK_INTERACT, 7L, 0,
                     10, 64, 11, 2, "chest", 0, false, null, 0, 0x5678L
                 );
-                checkEq(0, dupRc, "i1346: same-tick duplicate deduped before release");
+                checkEq(HostAbi.OUT_CANCEL_EVENT, dupRc, "i1844: same-tick duplicate replays OUT_CANCEL_EVENT");
+                checkEq(1, interactCalls.get(), "i1844: same-tick duplicate did not re-dispatch hook");
                 check(!dRt.releaseBlockInteractDedup(7L, 0, WorldEventGate.packBlockPos(10, 64, 11), 1),
                     "i1346: offhand dedup slot untouched");
                 check(dRt.releaseBlockInteractDedup(7L, 0, WorldEventGate.packBlockPos(10, 64, 11), 0),
@@ -19203,6 +19205,45 @@ public final class HostCoreRuntimeTest {
                 );
                 check((freshRc & HostAbi.OUT_CANCEL_EVENT) != 0, "i1346: released same-tick EV_BLOCK_INTERACT re-fires and vetoes");
                 checkEq(2, interactCalls.get(), "i1346: 2 total EV_BLOCK_INTERACT dispatches");
+
+                // #1844: Two back-to-back same-tick clicks (useItemOn1, useItem1, useItemOn2, useItem2)
+                // on a cancelling block both suppress their paired useItem packet without re-dispatching.
+                WorldEventGate g1844 = new WorldEventGate();
+                final int[] gCalls = { 0 };
+                final int[] gRet = { WorldEventGate.OUT_CANCEL_EVENT | (1 << 5) };
+                WorldEventGate.EventSink gSink = (t, k, hb, pid, d, p64, f, h, sn, def, sm, hs) -> {
+                    gCalls[0]++;
+                    return gRet[0];
+                };
+                long p1844 = WorldEventGate.packBlockPos(20, 64, 20);
+                int c1 = g1844.fireWithDefId(gSink, false, false, 50L, WorldEventGate.EV_BLOCK_INTERACT, 7L, 0, p1844, 1, 9, 0, 0, false, null);
+                checkEq(WorldEventGate.OUT_CANCEL_EVENT | (1 << 5), c1, "i1844: first returns full outFlags");
+                if ((c1 & WorldEventGate.INTERACT_REPLAY_MASK) != 0) dRt.recordHandledItemUseOn(7, 0, 50L);
+                check(dRt.consumeHandledItemUseOn(7, 0, 50L), "i1844: first useItem suppressed");
+                int c2 = g1844.fireWithDefId(gSink, false, false, 50L, WorldEventGate.EV_BLOCK_INTERACT, 7L, 0, p1844, 1, 9, 0, 0, false, null);
+                checkEq(WorldEventGate.OUT_CANCEL_EVENT, c2, "i1844: second replays only INTERACT_REPLAY_MASK");
+                checkEq(1, gCalls[0], "i1844: hook not re-dispatched");
+                if ((c2 & WorldEventGate.INTERACT_REPLAY_MASK) != 0) dRt.recordHandledItemUseOn(7, 0, 50L);
+                check(dRt.consumeHandledItemUseOn(7, 0, 50L), "i1844: second useItem suppressed (no lava pour)");
+                checkEq(0, g1844.fireWithDefId(gSink, true, false, 50L, WorldEventGate.EV_BLOCK_INTERACT, 7L, 0, p1844, 1, 9, 0, 0, false, null),
+                    "i1844: client-side never replays server cancel");
+                checkEq(0, g1844.fireWithDefId(gSink, false, false, 50L, WorldEventGate.EV_BLOCK_INTERACT, 7L, 0, p1844, 1, -1, 0, 0, false, null),
+                    "i1844: invalid defId never replays");
+                // Release + non-cancelled first click replays 0.
+                check(g1844.releaseBlockInteractDedup(50L, 7L, 0, p1844, 0), "i1844: release clears slot");
+                gRet[0] = 0;
+                checkEq(0, g1844.fireWithDefId(gSink, false, false, 50L, WorldEventGate.EV_BLOCK_INTERACT, 7L, 0, p1844, 1, 9, 0, 0, false, null),
+                    "i1844: uncancelled first returns 0");
+                checkEq(0, g1844.fireWithDefId(gSink, false, false, 50L, WorldEventGate.EV_BLOCK_INTERACT, 7L, 0, p1844, 1, 9, 0, 0, false, null),
+                    "i1844: uncancelled duplicate replays 0");
+                checkEq(2, gCalls[0], "i1844: 2 total dispatches after release");
+                // reset() clears stored outcome.
+                gRet[0] = WorldEventGate.OUT_CANCEL_INTERACT;
+                g1844.fireWithDefId(gSink, false, false, 51L, WorldEventGate.EV_BLOCK_INTERACT, 7L, 0, p1844, 1, 9, 0, 0, false, null);
+                g1844.reset();
+                gRet[0] = 0;
+                checkEq(0, g1844.fireWithDefId(gSink, false, false, 51L, WorldEventGate.EV_BLOCK_INTERACT, 7L, 0, p1844, 1, 9, 0, 0, false, null),
+                    "i1844: reset clears prior outcome");
             } finally {
                 dRt.shutdown();
             }

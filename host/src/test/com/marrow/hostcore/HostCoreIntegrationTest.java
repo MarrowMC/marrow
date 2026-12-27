@@ -419,10 +419,10 @@ public final class HostCoreIntegrationTest {
         checkEq(16, ev.length, "16-byte EventRecord");
         checkEq(WorldEventGate.EV_BLOCK_INTERACT, HostCoreRuntime.readU16Le(ev, 0), "EV_BLOCK_INTERACT kind");
 
-        // Duplicate in same tick suppressed.
+        // Duplicate in same tick suppressed without re-dispatch, replaying cancel bits (#1844).
         int dup = rt.onBlockEvent(false, false, WorldEventGate.EV_BLOCK_INTERACT, 1L, 0,
             WorldEventGate.packBlockPos(1, 2, 3), 1, 77, 2, 0, true, null);
-        checkEq(0, dup, "duplicate returns 0");
+        checkEq(HostAbi.OUT_CANCEL_INTERACT, dup, "i1844: duplicate replays cancel bits");
         checkEq(1L, rt.worldEventGate().droppedDedupCount(), "dedup dropped count");
 
         // Passive removal inside player destroy suppressed.
