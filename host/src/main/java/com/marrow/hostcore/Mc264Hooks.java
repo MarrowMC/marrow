@@ -150,6 +150,7 @@ public final class Mc264Hooks {
     public static final String ANVIL_SCREEN_ACCESS = "com/marrow/mc264/AnvilScreenAccess";
     public static final String MERCHANT_SCREEN_ACCESS = "com/marrow/mc264/MerchantScreenAccess";
     public static final String CHAT_SCREEN_ACCESS = "com/marrow/mc264/ChatScreenAccess";
+    public static final String MUSIC_MANAGER_ACCESS = "com/marrow/mc264/MusicManagerAccess";
     public static final String HUD_TITLE_ACCESS = "com/marrow/mc264/HudTitleAccess";
     public static final String ENTITY_INSPECT = "com/marrow/mc264/Mc264EntityInspect";
     public static final String CRAFT_BLOCK_OPS = "com/marrow/mc264/Mc264CraftBlockOps";
@@ -527,6 +528,7 @@ public final class Mc264Hooks {
     public static final String CLS_LOCAL_PLAYER = "net/minecraft/client/player/LocalPlayer";
     public static final String CLS_KEYBOARD_INPUT = "net/minecraft/client/player/KeyboardInput";
     public static final String CLS_SOUND_ENGINE = "net/minecraft/client/sounds/SoundEngine";
+    public static final String CLS_MUSIC_MANAGER = "net/minecraft/client/sounds/MusicManager";
     public static final String CLS_LIGHTMAP = "net/minecraft/client/renderer/Lightmap";
     public static final String CLS_ENTITY_RENDER_DISPATCHER =
         "net/minecraft/client/renderer/entity/EntityRenderDispatcher";
@@ -5099,6 +5101,7 @@ public final class Mc264Hooks {
         cli.add(CLS_SHADER_MANAGER);
         cli.add(CLS_KEYBOARD_INPUT);
         cli.add(CLS_SOUND_ENGINE);
+        cli.add(CLS_MUSIC_MANAGER);
         cli.add(CLS_TEXT_DISPLAY);
         CLIENT_BASE_TARGETS = Set.copyOf(cli);
 
@@ -5314,6 +5317,9 @@ public final class Mc264Hooks {
         }
         if (!dedicatedServer && CLS_SOUND_ENGINE.equals(internalName)) {
             return patchSoundEngine(classBytes, resolver);
+        }
+        if (!dedicatedServer && CLS_MUSIC_MANAGER.equals(internalName)) {
+            return patchMusicManager(classBytes, resolver);
         }
         if (!dedicatedServer && CLS_MERCHANT_SCREEN.equals(internalName)) {
             return ClassFileHooker.implementFieldAccessors(
@@ -8403,6 +8409,162 @@ public final class Mc264Hooks {
         if (inserted[0] != 1) {
             throw new IllegalStateException(
                 "Mc264Hooks: failed to insert sound-watch hook in " + CLS_SOUND_ENGINE + ".play");
+        }
+        return out;
+    }
+
+    /**
+     * Client-only patch on {@code net.minecraft.client.sounds.MusicManager} for
+     * {@code Audio.set_music_delay} and {@code Audio.music_state} (#1402):
+     * <ol>
+     *   <li>Weaves {@link #MUSIC_MANAGER_ACCESS} getters for private {@code currentMusic} and
+     *       {@code nextSongDelay} with zero reflection.</li>
+     *   <li>Redirects {@code Music.minDelay()I} and {@code Music.maxDelay()I} in {@code tick()V}
+     *       to {@code Mc264ClientVoices.musicMinDelay} / {@code musicMaxDelay} so shorter rules
+     *       clamp {@code nextSongDelay} on the next tick and longer rules are not capped by
+     *       vanilla's {@code maxDelay}.</li>
+     *   <li>Wraps {@code MusicManager$MusicFrequency.getNextSongDelay(Music, RandomSource)I} in
+     *       {@code tick()V}, {@code stopPlaying()V}, and {@code setMinutesBetweenSongs} with
+     *       {@code Mc264ClientVoices.overrideNextSongDelay(int, Music, RandomSource)I} so matching
+     *       rules override {@code MusicFrequency.CONSTANT} and the 10/20-minute caps without
+     *       patching the nested enum or calling its private method via reflection.</li>
+     * </ol>
+     */
+    private static byte[] patchMusicManager(byte[] classBytes, ClassHierarchyResolver resolver) {
+        String musicInternal = "net/minecraft/sounds/Music";
+        String freqInternal = CLS_MUSIC_MANAGER + "$MusicFrequency";
+        String randInternal = "net/minecraft/util/RandomSource";
+        String getNextDesc = "(L" + musicInternal + ";L" + randInternal + ";)I";
+        String minMaxHookDesc = "(L" + musicInternal + ";)I";
+        String overrideDesc = "(IL" + musicInternal + ";L" + randInternal + ";)I";
+        String setMinDesc = "(L" + freqInternal + ";)V";
+
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        var cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        var initial = cf.parse(classBytes);
+        boolean hasIface = false;
+        for (var ie : initial.interfaces()) {
+            if (MUSIC_MANAGER_ACCESS.equals(ie.asInternalName())) {
+                hasIface = true;
+                break;
+            }
+        }
+        boolean hasHooks = false;
+        for (var mm : initial.methods()) {
+            if (mm.code().isEmpty()) {
+                continue;
+            }
+            for (var el : mm.code().orElseThrow()) {
+                if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                    && inv.opcode() == java.lang.classfile.Opcode.INVOKESTATIC
+                    && CLIENT_VOICES.equals(inv.owner().asInternalName())
+                    && "overrideNextSongDelay".equals(inv.name().stringValue())
+                    && overrideDesc.equals(inv.type().stringValue())) {
+                    hasHooks = true;
+                    break;
+                }
+            }
+            if (hasHooks) {
+                break;
+            }
+        }
+        if (hasIface && hasHooks) {
+            return null;
+        }
+
+        byte[] cur = classBytes;
+        if (!hasIface) {
+            byte[] withAcc = ClassFileHooker.implementFieldAccessors(
+                cur,
+                MUSIC_MANAGER_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor(
+                        "currentMusic",
+                        "Lnet/minecraft/client/resources/sounds/SoundInstance;",
+                        "marrow$getCurrentMusic",
+                        null),
+                    new ClassFileHooker.FieldAccessor(
+                        "nextSongDelay", "I", "marrow$getNextSongDelay", null)
+                ),
+                resolver
+            );
+            if (withAcc != null) {
+                cur = withAcc;
+            }
+        }
+        if (hasHooks) {
+            return cur;
+        }
+
+        var model = cf.parse(cur);
+        var cdClientVoices = java.lang.constant.ClassDesc.ofInternalName(CLIENT_VOICES);
+        var mtdMinMax = java.lang.constant.MethodTypeDesc.ofDescriptor(minMaxHookDesc);
+        var mtdOverride = java.lang.constant.MethodTypeDesc.ofDescriptor(overrideDesc);
+        int[] minCount = { 0 };
+        int[] maxCount = { 0 };
+        int[] nextCount = { 0 };
+
+        byte[] out = cf.transformClass(model, (cb, ce) -> {
+            if (ce instanceof java.lang.classfile.MethodModel mm
+                && mm.code().isPresent()
+                && !mm.flags().has(java.lang.reflect.AccessFlag.STATIC)) {
+                String name = mm.methodName().stringValue();
+                String desc = mm.methodType().stringValue();
+                boolean isTick = "tick".equals(name) && "()V".equals(desc);
+                boolean isStop = "stopPlaying".equals(name) && "()V".equals(desc);
+                boolean isSetMin = "setMinutesBetweenSongs".equals(name) && setMinDesc.equals(desc);
+                if (isTick || isStop || isSetMin) {
+                    int[] musicSlot = { -1 };
+                    int[] randSlot = { -1 };
+                    cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode((code, el) -> {
+                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && inv.opcode() == java.lang.classfile.Opcode.INVOKEVIRTUAL) {
+                            String owner = inv.owner().asInternalName();
+                            String iname = inv.name().stringValue();
+                            String itype = inv.type().stringValue();
+                            if (isTick && musicInternal.equals(owner) && "()I".equals(itype)) {
+                                if ("minDelay".equals(iname)) {
+                                    code.invokestatic(cdClientVoices, "musicMinDelay", mtdMinMax);
+                                    minCount[0]++;
+                                    return;
+                                }
+                                if ("maxDelay".equals(iname)) {
+                                    code.invokestatic(cdClientVoices, "musicMaxDelay", mtdMinMax);
+                                    maxCount[0]++;
+                                    return;
+                                }
+                            }
+                            if (freqInternal.equals(owner)
+                                && "getNextSongDelay".equals(iname)
+                                && getNextDesc.equals(itype)) {
+                                if (musicSlot[0] < 0) {
+                                    musicSlot[0] = code.allocateLocal(java.lang.classfile.TypeKind.REFERENCE);
+                                    randSlot[0] = code.allocateLocal(java.lang.classfile.TypeKind.REFERENCE);
+                                }
+                                code.astore(randSlot[0]);
+                                code.astore(musicSlot[0]);
+                                code.aload(musicSlot[0]);
+                                code.aload(randSlot[0]);
+                                code.with(el);
+                                code.aload(musicSlot[0]);
+                                code.aload(randSlot[0]);
+                                code.invokestatic(cdClientVoices, "overrideNextSongDelay", mtdOverride);
+                                nextCount[0]++;
+                                return;
+                            }
+                        }
+                        code.with(el);
+                    }));
+                    return;
+                }
+            }
+            cb.with(ce);
+        });
+        if (minCount[0] != 1 || maxCount[0] != 1 || nextCount[0] != 3) {
+            throw new IllegalStateException(
+                "Mc264Hooks: unexpected " + CLS_MUSIC_MANAGER + " anchors (minDelay=" + minCount[0]
+                    + ", maxDelay=" + maxCount[0] + ", getNextSongDelay=" + nextCount[0] + ")");
         }
         return out;
     }

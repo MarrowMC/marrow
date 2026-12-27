@@ -135,6 +135,35 @@ public final class ClientMediaCodec {
     public static final int SOUND_WATCH_MAX_PER_SLOT = 256;
     /** Maximum distinct watched sound-ID hashes across all active mod slots combined. */
     public static final int SOUND_WATCH_MAX_TOTAL = 2048;
+    /** Set or remove one mod slot's {@code MusicManager} delay range rule ({@code Audio.set_music_delay}). */
+    public static final int SYNC_OP_SET_MUSIC_DELAY = 618;
+    /**
+     * Fixed byte length of {@link #SYNC_OP_SET_MUSIC_DELAY}
+     * ({@code mod_slot: u32 LE, music_hash: u64 LE, min_ticks: i32 LE, max_ticks: i32 LE}).
+     */
+    public static final int SET_MUSIC_DELAY_REQ_BYTES = 20;
+    /** Maximum non-negative tick delay accepted by {@link #SYNC_OP_SET_MUSIC_DELAY} (1,000 hours at 20 TPS). */
+    public static final int MUSIC_DELAY_MAX_TICKS = 72_000_000;
+    /** Maximum total active {@code Audio.set_music_delay} rules across all mod slots. */
+    public static final int MUSIC_DELAY_MAX_RULES = 128;
+    /** Read current client {@code MusicManager} playback state ({@code Audio.music_state}, read-only). */
+    public static final int SYNC_OP_MUSIC_STATE = 619;
+    /**
+     * Fixed reply byte length of {@link #SYNC_OP_MUSIC_STATE} when present
+     * ({@code event_hash: u64 LE, track_hash: u64 LE, next_song_delay: i32 LE, playing: u8}); {@code 0} when absent.
+     */
+    public static final int MUSIC_STATE_RESP_BYTES = 21;
+
+    /**
+     * Returns {@code true} when {@code (minTicks, maxTicks)} is either a removal (either value
+     * negative) or a valid delay range ({@code 0 <= minTicks <= maxTicks <= MUSIC_DELAY_MAX_TICKS}).
+     */
+    public static boolean isValidMusicDelayRange(int minTicks, int maxTicks) {
+        if (minTicks < 0 || maxTicks < 0) {
+            return true;
+        }
+        return minTicks <= maxTicks && maxTicks <= MUSIC_DELAY_MAX_TICKS;
+    }
     /** {@code InputWrite.movement_set_held} bit 0: move forward. */
     public static final int MOVE_HELD_FORWARD = 1 << 0;
     /** {@code InputWrite.movement_set_held} bit 1: move backward. */
@@ -350,7 +379,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_SOUND_WATCH;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_MUSIC_STATE;
     }
 
     /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */

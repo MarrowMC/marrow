@@ -42,6 +42,10 @@ pub const SYNC_OP_SET_ITEM_MARKS: u32 = 615u32
 pub const SYNC_OP_SHOW_TOAST: u32 = 616u32
 /// Host sync opcode: replace or clear one mod slot's watched sound-ID hash set for `.ClientSound`.
 pub const SYNC_OP_SOUND_WATCH: u32 = 617u32
+/// Host sync opcode: set or remove one mod slot's `MusicManager` delay range rule.
+pub const SYNC_OP_SET_MUSIC_DELAY: u32 = 618u32
+/// Host sync opcode: read current client `MusicManager` playback state (read-only).
+pub const SYNC_OP_MUSIC_STATE: u32 = 619u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -468,6 +472,73 @@ pub fn rt_input_write_use_block(
         return false
     }
     rt_input_write_use_block_live(mut b, mod_slot, x, y, z, face, hand)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_audio_set_music_delay_live(
+    mut b: HostBridge,
+    mod_slot: u32,
+    music_hash: u64,
+    min_ticks: i32,
+    max_ticks: i32,
+) -> bool needs { sys.SysC } {
+    // Drain any queued slot clears first so a stale reload/unload clear cannot wipe this rule.
+    rt_client_media_flush_pending(mut b)
+    let req: [u8; 20] = [0u8; 20]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    wire.put_u64_le(mut req, 4u64, music_hash)
+    wire.put_i32_le(mut req, 12u64, min_ticks)
+    wire.put_i32_le(mut req, 16u64, max_ticks)
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_MUSIC_DELAY, req, mut out)
+    if rc == 1i32 && out[0u64] == 1u8 {
+        if min_ticks >= 0i32 && max_ticks >= 0i32 {
+            cm_mark_slot_active(mut b.client_media, mod_slot)
+        }
+        return true
+    }
+    false
+}
+
+/// Applies `Audio.set_music_delay` via `SYNC_OP_SET_MUSIC_DELAY` (or offline `SimState`).
+pub fn rt_audio_set_music_delay(
+    mut b: HostBridge,
+    mod_slot: u32,
+    music_hash: u64,
+    min_ticks: i32,
+    max_ticks: i32,
+) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS || !marrow.music_delay_range_valid(min_ticks, max_ticks) {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        return false
+    }
+    if b.frame_addr == 0u64 && b.host_sync_call_fn == 0u64 {
+        return marrow.sim_set_music_delay_locked(mut b.sim.client_media, mod_slot, music_hash, min_ticks, max_ticks)
+    }
+    if b.host_sync_call_fn == 0u64 {
+        return false
+    }
+    rt_audio_set_music_delay_live(mut b, mod_slot, music_hash, min_ticks, max_ticks)
+}
+
+/// Reads `Audio.music_state` via `SYNC_OP_MUSIC_STATE` (or offline `SimState`).
+@budget(max_heap_allocs: 0)
+pub fn rt_audio_music_state(b: HostBridge) -> Option<marrow.MusicState> needs { sys.SysC } {
+    if b.frame_addr == 0u64 && b.host_sync_call_fn == 0u64 {
+        return b.sim.client_media.music_state
+    }
+    if b.host_sync_call_fn == 0u64 {
+        return .None
+    }
+    let empty: [u8; 0] = []
+    let out: [u8; 21] = [0u8; 21]
+    let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_MUSIC_STATE, empty, mut out)
+    if rc != marrow.MUSIC_STATE_RESP_WIRE_BYTES.to_i32() {
+        return .None
+    }
+    marrow.decode_music_state_resp(out)
 }
 
 /// Returns `true` when `op` is a non-`UiContext` `SVC_UI` opcode handled by `svc_dispatch_ui_client_media`.

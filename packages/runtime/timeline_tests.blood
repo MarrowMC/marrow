@@ -2595,7 +2595,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 118] = [
+        let read_ops: [u32; 119] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2667,6 +2667,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_ENTITY_VISUAL_META,
             SYNC_OP_ITEM_ATTRIBUTE_MODIFIER,
             SYNC_OP_ENTITY_AGE_TICKS,
+            SYNC_OP_MUSIC_STATE,
             SYNC_OP_LECTERN_GET,
             HC_BLOCK_ENTITY_NBT_GET,
             HC_BLOCK_CAN_SURVIVE,
@@ -2715,7 +2716,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_STRUCTURES_AT,
             SYNC_OP_WORLD_SPAWN,
         ]
-        let mut_ops: [u32; 165] = [
+        let mut_ops: [u32; 166] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2869,6 +2870,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_SET_ITEM_MARKS,
             SYNC_OP_SHOW_TOAST,
             SYNC_OP_SOUND_WATCH,
+            SYNC_OP_SET_MUSIC_DELAY,
             SYNC_OP_LECTERN_SET,
             SYNC_OP_EXEC_CMD_RESERVE,
             SYNC_OP_EXEC_CMD_RELEASE,

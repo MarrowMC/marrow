@@ -65,7 +65,11 @@ pub fn rt_audio_tick_parse_ms(raw: str) -> Option<u32> {
 /// and `Net.bulk_*`) returns `false` (`SVC_ERR_DENIED`).
 @budget(max_heap_allocs: 0)
 pub fn rt_audio_tick_svc_op_allowed(svc_id: u32, op: u32) -> bool {
-    if svc_id == abi_vtable.SVC_AUDIO || svc_id == abi_vtable.SVC_MIC {
+    if svc_id == abi_vtable.SVC_AUDIO {
+        return op != marrow.OP_AUDIO_SET_MUSIC_DELAY
+            && op != marrow.OP_AUDIO_MUSIC_STATE
+    }
+    if svc_id == abi_vtable.SVC_MIC {
         return true
     }
     if svc_id == abi_vtable.SVC_NET {

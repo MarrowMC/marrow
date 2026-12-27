@@ -12887,6 +12887,26 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn set_music_delay(music_hash: u64, min_ticks: i32, max_ticks: i32) -> bool {
+        if !music_delay_range_valid(min_ticks, max_ticks) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_AUDIO) == 0u64 {
+                return false
+            }
+            let owner: u32 = st.active_mod_slot.to_u32()
+            sim_set_music_delay_locked(mut st.client_media, owner, music_hash, min_ticks, max_ticks)
+        })
+    }
+    fn music_state() -> Option<MusicState> {
+        std.sync.Shared.with_mutex<SimState, Option<MusicState>>(s, |mut st: SimState| -> Option<MusicState> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_AUDIO) == 0u64 {
+                return .None
+            }
+            st.client_media.music_state
+        })
+    }
 
     // --- 14: Mic ---
     fn mic_open(device: str) -> bool {

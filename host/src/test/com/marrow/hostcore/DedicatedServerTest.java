@@ -85,6 +85,7 @@ public final class DedicatedServerTest {
         "AnvilScreenAccess",
         "MerchantScreenAccess",
         "ChatScreenAccess",
+        "MusicManagerAccess",
         "HudTitleAccess",
         "GuiGraphicsBlitAccess",
         "Mc264HeldCanvas",

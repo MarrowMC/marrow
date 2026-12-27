@@ -10045,13 +10045,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 285,
-            "expected 285 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 286,
+            "expected 286 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 286,
-            "expected 286 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 287,
+            "expected 287 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 287, "expected 287 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 288, "expected 288 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -10456,6 +10456,7 @@ public final class Mc264HooksTest {
             Mc264Hooks.CLS_MERCHANT_SCREEN,
             Mc264Hooks.CLS_KEYBOARD_INPUT,
             Mc264Hooks.CLS_SOUND_ENGINE,
+            Mc264Hooks.CLS_MUSIC_MANAGER,
             Mc264Hooks.CLS_MODEL_FEATURE_RENDERER,
             Mc264Hooks.CLS_BANNER_RENDERER,
             Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_DISPATCHER,
@@ -13256,6 +13257,42 @@ public final class Mc264HooksTest {
                             "KeyboardInput patch is idempotent");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 KeyboardInput");
+                    } else if (Mc264Hooks.CLS_MUSIC_MANAGER.equals(internal)) {
+                        ClassModel mmModel = ClassFile.of().parse(patched);
+                        check(mmModel.interfaces().stream().anyMatch(
+                                ie -> Mc264Hooks.MUSIC_MANAGER_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 MusicManager implements MusicManagerAccess");
+                        check(mmModel.methods().stream().anyMatch(mm ->
+                                "marrow$getCurrentMusic".equals(mm.methodName().stringValue())
+                                    && "()Lnet/minecraft/client/resources/sounds/SoundInstance;".equals(mm.methodType().stringValue())),
+                            "patched 26.4.1 MusicManager exposes marrow$getCurrentMusic");
+                        check(mmModel.methods().stream().anyMatch(mm ->
+                                "marrow$getNextSongDelay".equals(mm.methodName().stringValue())
+                                    && "()I".equals(mm.methodType().stringValue())),
+                            "patched 26.4.1 MusicManager exposes marrow$getNextSongDelay");
+                        int minCalls = 0;
+                        int maxCalls = 0;
+                        int ovCalls = 0;
+                        for (java.lang.classfile.MethodModel mm : mmModel.methods()) {
+                            if (mm.code().isEmpty()) continue;
+                            for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
+                                if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                                    && inv.opcode() == java.lang.classfile.Opcode.INVOKESTATIC
+                                    && Mc264Hooks.CLIENT_VOICES.equals(inv.owner().asInternalName())) {
+                                    String n = inv.name().stringValue();
+                                    if ("musicMinDelay".equals(n)) minCalls++;
+                                    else if ("musicMaxDelay".equals(n)) maxCalls++;
+                                    else if ("overrideNextSongDelay".equals(n)) ovCalls++;
+                                }
+                            }
+                        }
+                        check(minCalls == 1 && maxCalls == 1 && ovCalls == 3,
+                            "patched 26.4.1 MusicManager hook counts: min=" + minCalls
+                                + " max=" + maxCalls + " override=" + ovCalls);
+                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                            "MusicManager patch is idempotent");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 MusicManager");
                     } else if (Mc264Hooks.CLS_SHADER_MANAGER.equals(internal)) {
                         String validDesc = "(Lnet/minecraft/resources/Identifier;Ljava/util/Set;)Z";
                         String idDesc = "Lnet/minecraft/resources/Identifier;";

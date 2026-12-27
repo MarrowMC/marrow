@@ -77,6 +77,30 @@ pub const DROP_HELD_REQ_WIRE_BYTES: u64 = 1u64
 pub const MOVEMENT_SET_HELD_REQ_WIRE_BYTES: u64 = 4u64
 /// Fixed wire byte length of an `OP_INPUT_WRITE_USE_BLOCK` request (`x, y, z: i32` LE, `face: u8`, `hand: u8`).
 pub const USE_BLOCK_REQ_WIRE_BYTES: u64 = 14u64
+/// Maximum non-negative tick delay accepted by `Audio.set_music_delay` (1,000 hours at 20 TPS).
+pub const MUSIC_DELAY_MAX_TICKS: i32 = 72_000_000i32
+/// Maximum total active `Audio.set_music_delay` rules across all mod slots.
+pub const MUSIC_DELAY_MAX_RULES: u32 = 128u32
+/// Fixed wire byte length of an `OP_AUDIO_SET_MUSIC_DELAY` request (`music_hash: u64, min_ticks: i32, max_ticks: i32` LE).
+pub const SET_MUSIC_DELAY_REQ_WIRE_BYTES: u64 = 16u64
+/// Fixed wire byte length of a present `OP_AUDIO_MUSIC_STATE` response (`event_hash: u64, track_hash: u64, next_song_delay: i32, playing: u8`).
+pub const MUSIC_STATE_RESP_WIRE_BYTES: u64 = 21u64
+
+/// Snapshot of vanilla client `MusicManager` playback state returned by `Audio.music_state`.
+@derive(Copy, Eq)
+pub struct MusicState {
+    /// Canonical `xxh64("ns:path", 0)` of the active music `SoundEvent` (for example
+    /// `"minecraft:music.game"`), or `0` when no track is playing.
+    pub event_hash: u64
+    /// Canonical `xxh64("ns:path", 0)` of the resolved `Sound` asset location
+    /// (`SoundInstance.getSound().getLocation()`, for example `"minecraft:music/game/calm1"`),
+    /// or `0` when no track is playing or the sound is not yet resolved.
+    pub track_hash: u64
+    /// Ticks remaining in `MusicManager.nextSongDelay` before the next track starts.
+    pub next_song_delay: i32
+    /// `true` when `MusicManager` currently has an active playing music `SoundInstance`.
+    pub playing: bool
+}
 
 /// Returns `true` when `flags` is a valid `CreativeTabStack.flags` value (`0`, `1`, or `2`).
 @budget(max_heap_allocs: 0)
@@ -406,9 +430,94 @@ pub fn decode_use_block_req(src: [u8]) -> Option<(i32, i32, i32, u8, u8)> {
     .Some((x, y, z, face, hand))
 }
 
+/// Returns `true` when `(min_ticks, max_ticks)` is either a removal (either value `< 0`) or a
+/// valid `Audio.set_music_delay` range (`0 <= min_ticks <= max_ticks <= MUSIC_DELAY_MAX_TICKS`).
+@budget(max_heap_allocs: 0)
+pub fn music_delay_range_valid(min_ticks: i32, max_ticks: i32) -> bool {
+    if min_ticks < 0i32 || max_ticks < 0i32 {
+        return true
+    }
+    min_ticks <= max_ticks && max_ticks <= MUSIC_DELAY_MAX_TICKS
+}
+
+/// Encodes a 16-byte little-endian `OP_AUDIO_SET_MUSIC_DELAY` request into `out[0..16]`.
+/// Returns `false` without mutating `out` when `out` is shorter than 16 bytes or the range is invalid.
+@budget(max_heap_allocs: 0)
+pub fn encode_set_music_delay_req(mut out: [u8], music_hash: u64, min_ticks: i32, max_ticks: i32) -> bool {
+    if out.len() < SET_MUSIC_DELAY_REQ_WIRE_BYTES || !music_delay_range_valid(min_ticks, max_ticks) {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, music_hash)
+    wire.put_i32_le(mut out, 8u64, min_ticks)
+    wire.put_i32_le(mut out, 12u64, max_ticks)
+    true
+}
+
+/// Decodes an exact 16-byte little-endian `OP_AUDIO_SET_MUSIC_DELAY` request.
+/// Returns `.None` when `src.len() != 16` or `!music_delay_range_valid(min_ticks, max_ticks)`.
+@budget(max_heap_allocs: 0)
+pub fn decode_set_music_delay_req(src: [u8]) -> Option<(u64, i32, i32)> {
+    if src.len() != SET_MUSIC_DELAY_REQ_WIRE_BYTES {
+        return .None
+    }
+    let music_hash: u64 = wire.get_u64_le(src, 0u64)
+    let min_ticks: i32 = wire.get_i32_le(src, 8u64)
+    let max_ticks: i32 = wire.get_i32_le(src, 12u64)
+    if !music_delay_range_valid(min_ticks, max_ticks) {
+        return .None
+    }
+    .Some((music_hash, min_ticks, max_ticks))
+}
+
+/// Encodes a 21-byte little-endian `OP_AUDIO_MUSIC_STATE` response into `out[0..21]`.
+@budget(max_heap_allocs: 0)
+pub fn encode_music_state_resp(mut out: [u8], state: MusicState) -> bool {
+    if out.len() < MUSIC_STATE_RESP_WIRE_BYTES {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, state.event_hash)
+    wire.put_u64_le(mut out, 8u64, state.track_hash)
+    wire.put_i32_le(mut out, 16u64, state.next_song_delay)
+    out[20u64] = if state.playing { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes an exact 21-byte little-endian `OP_AUDIO_MUSIC_STATE` response (`playing` must be `0` or `1`).
+@budget(max_heap_allocs: 0)
+pub fn decode_music_state_resp(src: [u8]) -> Option<MusicState> {
+    if src.len() != MUSIC_STATE_RESP_WIRE_BYTES {
+        return .None
+    }
+    let pb: u8 = src[20u64]
+    if pb > 1u8 {
+        return .None
+    }
+    .Some(MusicState {
+        event_hash: wire.get_u64_le(src, 0u64),
+        track_hash: wire.get_u64_le(src, 8u64),
+        next_song_delay: wire.get_i32_le(src, 16u64),
+        playing: pb == 1u8,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // SimHost in-memory state
 // ---------------------------------------------------------------------------
+
+/// One active `Audio.set_music_delay` rule stored in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimMusicDelayRule {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Target music `SoundEvent` hash (`0` = fallback for events without a specific rule).
+    pub music_hash: u64
+    /// Inclusive minimum delay in ticks.
+    pub min_ticks: i32
+    /// Inclusive maximum delay in ticks.
+    pub max_ticks: i32
+    /// Monotonic update sequence number (higher wins ties across slots).
+    pub seq: u64
+}
 
 /// One accepted `InputWrite.use_block` call recorded by `SimHost`.
 @derive(Copy, Eq)
@@ -498,6 +607,12 @@ pub struct SimClientMediaState {
     pub item_marks: Vec<SimItemMarkEntry>
     /// Per-slot watched sound-ID hash sets installed via `Ui.sound_watch`.
     pub sound_watches: Vec<SimSoundWatchEntry>
+    /// Active per-slot `Audio.set_music_delay` rules in `SimHost` (capped at `MUSIC_DELAY_MAX_RULES`).
+    pub music_delay_rules: Vec<SimMusicDelayRule>
+    /// Monotonic sequence counter for `music_delay_rules` tie-breaking.
+    pub music_delay_seq: u64
+    /// Simulated `MusicState` returned by `Audio.music_state` in `SimHost`.
+    pub music_state: Option<MusicState>
 }
 
 /// Creates an empty `SimClientMediaState`.
@@ -518,6 +633,9 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         use_block_used_this_tick: false,
         item_marks: Vec.new<SimItemMarkEntry>(),
         sound_watches: Vec.new<SimSoundWatchEntry>(),
+        music_delay_rules: Vec.new<SimMusicDelayRule>(),
+        music_delay_seq: 0u64,
+        music_state: .None,
     }
 }
 
@@ -995,7 +1113,128 @@ pub fn sim_set_item_marks_locked(mut cm: SimClientMediaState, slot: u32, marks: 
     true
 }
 
-/// Clears all simulated creative-tab overrides, active client voices, and item marks owned by `slot`.
+/// Applies `Audio.set_music_delay` into `cm` for `slot` (bounded at `MUSIC_DELAY_MAX_RULES`).
+pub fn sim_set_music_delay_locked(
+    mut cm: SimClientMediaState,
+    slot: u32,
+    music_hash: u64,
+    min_ticks: i32,
+    max_ticks: i32,
+) -> bool {
+    if !music_delay_range_valid(min_ticks, max_ticks) {
+        return false
+    }
+    let remove: bool = min_ticks < 0i32 || max_ticks < 0i32
+    let i: u64 = 0u64
+    while i < cm.music_delay_rules.len() {
+        if cm.music_delay_rules[i].owner_slot == slot && cm.music_delay_rules[i].music_hash == music_hash {
+            if remove {
+                let last: u64 = cm.music_delay_rules.len() - 1u64
+                if i != last {
+                    cm.music_delay_rules[i] = cm.music_delay_rules[last]
+                }
+                let _p: SimMusicDelayRule = cm.music_delay_rules.pop() ?? SimMusicDelayRule { owner_slot: 0u32, music_hash: 0u64, min_ticks: 0i32, max_ticks: 0i32, seq: 0u64 }
+            } else {
+                cm.music_delay_seq = std.u64.saturating_add(cm.music_delay_seq, 1u64)
+                cm.music_delay_rules[i] = SimMusicDelayRule {
+                    owner_slot: slot,
+                    music_hash: music_hash,
+                    min_ticks: min_ticks,
+                    max_ticks: max_ticks,
+                    seq: cm.music_delay_seq,
+                }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if remove {
+        return true
+    }
+    if cm.music_delay_rules.len() >= MUSIC_DELAY_MAX_RULES.to_u64() {
+        return false
+    }
+    cm.music_delay_seq = std.u64.saturating_add(cm.music_delay_seq, 1u64)
+    cm.music_delay_rules.push(SimMusicDelayRule {
+        owner_slot: slot,
+        music_hash: music_hash,
+        min_ticks: min_ticks,
+        max_ticks: max_ticks,
+        seq: cm.music_delay_seq,
+    })
+    true
+}
+
+/// Resolves the effective `(min_ticks, max_ticks)` rule for `music_hash` in `cm`.
+/// Any specific (`!= 0`) rule beats any fallback (`0`) rule; most-recently-set wins ties.
+@budget(max_heap_allocs: 0)
+pub fn sim_resolve_music_delay_locked(cm: SimClientMediaState, music_hash: u64) -> Option<(i32, i32)> {
+    let has_spec: bool = false
+    let spec_seq: u64 = 0u64
+    let spec_min: i32 = 0i32
+    let spec_max: i32 = 0i32
+    let has_fb: bool = false
+    let fb_seq: u64 = 0u64
+    let fb_min: i32 = 0i32
+    let fb_max: i32 = 0i32
+    let i: u64 = 0u64
+    while i < cm.music_delay_rules.len() {
+        let r: SimMusicDelayRule = cm.music_delay_rules[i]
+        if music_hash != 0u64 && r.music_hash == music_hash {
+            if !has_spec || r.seq > spec_seq {
+                has_spec = true
+                spec_seq = r.seq
+                spec_min = r.min_ticks
+                spec_max = r.max_ticks
+            }
+        } else if r.music_hash == 0u64 {
+            if !has_fb || r.seq > fb_seq {
+                has_fb = true
+                fb_seq = r.seq
+                fb_min = r.min_ticks
+                fb_max = r.max_ticks
+            }
+        }
+        i += 1u64
+    }
+    if has_spec {
+        .Some((spec_min, spec_max))
+    } else if has_fb {
+        .Some((fb_min, fb_max))
+    } else {
+        .None
+    }
+}
+
+/// Sets (or clears with `.None`) the simulated `MusicState` returned by `Audio.music_state` on `SimHost`.
+pub fn sim_set_music_state(s: std.sync.Shared<std.sync.Mutex<SimState>>, state: Option<MusicState>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.music_state = state
+    })
+}
+
+/// Resolves the effective simulated `(min_ticks, max_ticks)` delay rule for `music_hash` on `SimHost`.
+pub fn sim_music_delay_for(s: std.sync.Shared<std.sync.Mutex<SimState>>, music_hash: u64) -> Option<(i32, i32)> {
+    std.sync.Shared.with_mutex<SimState, Option<(i32, i32)>>(s, |mut st: SimState| -> Option<(i32, i32)> {
+        sim_resolve_music_delay_locked(st.client_media, music_hash)
+    })
+}
+
+/// Returns the total number of active simulated `Audio.set_music_delay` rules on `SimHost`.
+pub fn sim_music_delay_rule_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.client_media.music_delay_rules.len()
+    })
+}
+
+/// Clears all simulated `Audio.set_music_delay` rules on `SimHost`.
+pub fn sim_clear_music_delays(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.music_delay_rules.clear()
+    })
+}
+
+/// Clears all simulated creative-tab overrides, active client voices, item marks, and music delay rules owned by `slot`.
 pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32) {
     if cm.sound_watches.len() > 0u64 {
         let old_w: Vec<SimSoundWatchEntry> = std.mem.replace<Vec<SimSoundWatchEntry>>(mut cm.sound_watches, Vec.new<SimSoundWatchEntry>())
@@ -1027,6 +1266,20 @@ pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32
     if cm.item_marks.len() > 0u64 {
         let empty_marks: [ItemMark; 0] = []
         let _m: bool = sim_set_item_marks_locked(mut cm, slot, empty_marks)
+    }
+    if cm.music_delay_rules.len() > 0u64 {
+        let i: u64 = 0u64
+        while i < cm.music_delay_rules.len() {
+            if cm.music_delay_rules[i].owner_slot == slot {
+                let last: u64 = cm.music_delay_rules.len() - 1u64
+                if i != last {
+                    cm.music_delay_rules[i] = cm.music_delay_rules[last]
+                }
+                let _p: SimMusicDelayRule = cm.music_delay_rules.pop() ?? SimMusicDelayRule { owner_slot: 0u32, music_hash: 0u64, min_ticks: 0i32, max_ticks: 0i32, seq: 0u64 }
+            } else {
+                i += 1u64
+            }
+        }
     }
 }
 

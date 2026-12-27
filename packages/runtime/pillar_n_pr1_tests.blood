@@ -557,3 +557,149 @@ test "issue_1347_input_write_use_block_dispatch_and_gates" {
         assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1402_audio_music_delay_and_state_dispatch_and_gates" {
+    assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_AUDIO, marrow.OP_AUDIO_SET_MUSIC_DELAY)
+    assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_AUDIO, marrow.OP_AUDIO_MUSIC_STATE)
+    assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_AUDIO, marrow.OP_AUDIO_SET_MUSIC_DELAY)
+    assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_AUDIO, marrow.OP_AUDIO_MUSIC_STATE)
+    assert rt_host_sync_op_is_mutating(SYNC_OP_SET_MUSIC_DELAY)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_SET_MUSIC_DELAY)
+    assert rt_host_sync_op_is_read_only(SYNC_OP_MUSIC_STATE)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_MUSIC_STATE)
+
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+        defer RtC.mrt_free(frame_addr)
+
+        let slot_a: u32 = 1u32
+        let slot_dis: u32 = 2u32
+        let slot_quar: u32 = 3u32
+        let slot_push: u32 = 4u32
+        let slot_unreg: u32 = 5u32
+
+        let b: HostBridge = HostBridge.new()
+        b.mods.push(cst_make_mod_meta(slot_a, "infinitemusic"))
+        let m_dis = cst_make_mod_meta(slot_dis, "disabledmod")
+        m_dis.enabled = false
+        b.mods.push(move m_dis)
+        let m_quar = cst_make_mod_meta(slot_quar, "quarmod")
+        m_quar.quarantined = true
+        b.mods.push(move m_quar)
+        b.mods.push(cst_make_mod_meta(slot_push, "servermod"))
+        let _ins_s: bool = b.mod_cfg.server_mod_ids.insert("servermod")
+
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let au: u32 = abi_vtable.SVC_AUDIO
+        let au_bit: u64 = abi_vtable.SVC_BIT_AUDIO
+        let op_set: u32 = marrow.OP_AUDIO_SET_MUSIC_DELAY
+        let op_get: u32 = marrow.OP_AUDIO_MUSIC_STATE
+        let req: [u8; 16] = [0u8; 16]
+        let out1: [u8; 1] = [0u8]
+        let out21: [u8; 21] = [0u8; 21]
+
+        assert marrow.encode_set_music_delay_req(mut req, 0u64, 100i32, 100i32)
+        sys.SysC.msys_mem_write(in_addr, req)
+
+        // Capability denial.
+        assert svc_dispatch_with_handles(au, 0u64, fl, 0u64, slot_a, op_set, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(au, abi_vtable.SVC_BIT_UI, fl, 0u64, slot_a, op_get, 0u64, 0u32, out_addr, 21u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        // Unregistered, disabled, quarantined, and remote server-pushed slots denied for set_music_delay.
+        for bad_s in [slot_unreg, slot_dis, slot_quar, slot_push] {
+            assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, bad_s, op_set, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        }
+
+        // Framing & range validation.
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 16u32, out_addr, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 16u32, 0u64, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 15u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 17u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_i32_le(mut req, 8u64, 200i32)
+        wire.put_i32_le(mut req, 12u64, 100i32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_i32_le(mut req, 8u64, 0i32)
+        wire.put_i32_le(mut req, 12u64, marrow.MUSIC_DELAY_MAX_TICKS + 1i32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_get, in_addr, 1u32, out_addr, 21u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_get, 0u64, 0u32, out_addr, 20u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_get, 0u64, 0u32, 0u64, 21u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // set_music_delay suppressed outside SIM_CMD_LIVE; music_state stays readable.
+        assert marrow.encode_set_music_delay_req(mut req, 0u64, 100i32, 200i32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        let want_ms: marrow.MusicState = marrow.MusicState {
+            event_hash: 0x1111u64, track_hash: 0x2222u64, next_song_delay: 80i32, playing: true,
+        }
+        if true {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim.client_media.music_state = .Some(want_ms)
+            sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out1)
+        assert out1[0u64] == 0u8
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_get, 0u64, 0u32, out_addr, 21u32, 0u64, bh) == 21i32
+        sys.SysC.msys_mem_copy(out_addr, mut out21)
+        assert marrow.decode_music_state_resp(out21) == .Some(want_ms)
+
+        // Live offline mode: set succeeds, slot clear removes it, locally installed server_mod_id allowed.
+        if true {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].sim.client_media.music_delay_rules.len() == 0u64
+            sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            let _ins_l: bool = sl[0u64].mod_cfg.local_mod_ids.insert("servermod")
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out1)
+        assert out1[0u64] == 1u8
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_push, op_set, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out1)
+        assert out1[0u64] == 1u8
+
+        // Live frame without host_sync_call_fn returns false / 0 (no silent offline fallback).
+        if true {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_client_media_clear_slot(mut sl[0u64], slot_a)
+            assert sl[0u64].sim.client_media.music_delay_rules.len() == 1u64
+            sl[0u64].frame_addr = frame_addr
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out1)
+        assert out1[0u64] == 0u8
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_get, 0u64, 0u32, out_addr, 21u32, 0u64, bh) == 0i32
+
+        // Dedicated server (HostFrame and HostBridge) and .Server hook denied for both ops.
+        raw_write_u32(frame_addr + wire.HF_HOST_FLAGS, wire.HOST_FLAG_SERVER)
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_get, 0u64, 0u32, out_addr, 21u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        raw_write_u32(frame_addr + wire.HF_HOST_FLAGS, 0u32)
+
+        if true {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = true
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_set, in_addr, 16u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(au, au_bit, fl, 0u64, slot_a, op_get, 0u64, 0u32, out_addr, 21u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

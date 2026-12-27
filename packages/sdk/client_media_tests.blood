@@ -517,3 +517,129 @@ test "issue_1347_use_block_codec_and_sim_host" {
     sim_clear_use_block_calls(s)
     assert sim_use_block_calls(s).len() == 0u64
 }
+
+@budget(max_heap_allocs: 0)
+priv fn music_codec_zero_alloc_check() -> bool {
+    let req: [u8; 16] = [0xAAu8; 16]
+    if !encode_set_music_delay_req(mut req, 0xCAFE_BABEu64, 0i32, MUSIC_DELAY_MAX_TICKS) {
+        return false
+    }
+    let .Some((h, mn, mx)) = decode_set_music_delay_req(req) else { return false }
+    if h != 0xCAFE_BABEu64 || mn != 0i32 || mx != MUSIC_DELAY_MAX_TICKS {
+        return false
+    }
+    let resp: [u8; 21] = [0u8; 21]
+    let want: MusicState = MusicState {
+        event_hash: 0x11u64, track_hash: 0x22u64, next_song_delay: -1i32, playing: true,
+    }
+    if !encode_music_state_resp(mut resp, want) {
+        return false
+    }
+    let .Some(got) = decode_music_state_resp(resp) else { return false }
+    got == want
+}
+
+test "issue_1402_music_delay_and_state_codec_and_sim_host" {
+    assert OP_AUDIO_SET_MUSIC_DELAY == 0x0D08u32
+    assert OP_AUDIO_MUSIC_STATE == 0x0D09u32
+    assert SET_MUSIC_DELAY_REQ_WIRE_BYTES == 16u64
+    assert MUSIC_STATE_RESP_WIRE_BYTES == 21u64
+    assert MUSIC_DELAY_MAX_TICKS == 72_000_000i32
+    assert MUSIC_DELAY_MAX_RULES == 128u32
+    assert music_codec_zero_alloc_check()
+
+    // Range & codec validation.
+    let short_req: [u8; 15] = [0u8; 15]
+    let long_req: [u8; 17] = [0u8; 17]
+    let req: [u8; 16] = [0x55u8; 16]
+    assert !encode_set_music_delay_req(mut short_req, 0u64, 1i32, 2i32)
+    assert !encode_set_music_delay_req(mut req, 0u64, 10i32, 9i32)
+    assert !encode_set_music_delay_req(mut req, 0u64, 0i32, MUSIC_DELAY_MAX_TICKS + 1i32)
+    assert req[0u64] == 0x55u8 && req[15u64] == 0x55u8
+    assert decode_set_music_delay_req(short_req).is_none()
+    assert decode_set_music_delay_req(long_req).is_none()
+    assert encode_set_music_delay_req(mut req, 7u64, -1i32, 100i32)
+    assert encode_set_music_delay_req(mut req, 7u64, 100i32, -1i32)
+    assert encode_set_music_delay_req(mut req, 7u64, -5i32, -5i32)
+    wire.put_i32_le(mut req, 8u64, 50i32)
+    wire.put_i32_le(mut req, 12u64, 49i32)
+    assert decode_set_music_delay_req(req).is_none()
+
+    let resp: [u8; 21] = [0u8; 21]
+    assert decode_music_state_resp(resp[0u64..20u64]).is_none()
+    resp[20u64] = 2u8
+    assert decode_music_state_resp(resp).is_none()
+    resp[20u64] = 0u8
+    let .Some(idle) = decode_music_state_resp(resp) else { assert false; return }
+    assert !idle.playing && idle.event_hash == 0u64 && idle.track_hash == 0u64 && idle.next_song_delay == 0i32
+
+    // SimHost parity: fallback vs specific, multi-slot tie-break, clear-slot, 128 cap, music_state, cap gate.
+    let s = sim_new()
+    defer sim_close(move s)
+    let ev_game: u64 = 0x1001u64
+    let ev_menu: u64 = 0x2002u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert Audio.music_state().is_none()
+        assert Audio.set_music_delay(0u64, 100i32, 200i32)
+        assert Audio.set_music_delay(ev_game, 20i32, 40i32)
+        assert !Audio.set_music_delay(ev_game, 40i32, 20i32)
+    }
+    assert sim_music_delay_for(s, ev_game) == .Some((20i32, 40i32))
+    assert sim_music_delay_for(s, ev_menu) == .Some((100i32, 200i32))
+
+    // Slot 2 overrides fallback (still loses to slot 1's specific ev_game) and overrides ev_game.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert Audio.set_music_delay(0u64, 300i32, 400i32)
+    }
+    assert sim_music_delay_for(s, ev_game) == .Some((20i32, 40i32))
+    assert sim_music_delay_for(s, ev_menu) == .Some((300i32, 400i32))
+    provide { SimHost(s) } {
+        assert Audio.set_music_delay(ev_game, 5i32, 10i32)
+    }
+    assert sim_music_delay_for(s, ev_game) == .Some((5i32, 10i32))
+
+    // Clearing slot 2 restores slot 1's rules.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_client_media_clear_slot_locked(mut st.client_media, 2u32)
+        st.active_mod_slot = 1u16
+    })
+    assert sim_music_delay_for(s, ev_game) == .Some((20i32, 40i32))
+    assert sim_music_delay_for(s, ev_menu) == .Some((100i32, 200i32))
+
+    // Negative removes only slot 1's ev_game rule (and removing absent is a true no-op).
+    provide { SimHost(s) } {
+        assert Audio.set_music_delay(ev_game, -1i32, 0i32)
+        assert Audio.set_music_delay(0x9999u64, 0i32, -1i32)
+    }
+    assert sim_music_delay_for(s, ev_game) == .Some((100i32, 200i32))
+
+    // 128-rule cap: 1 rule currently installed; add 127 more, 129th fails, updating existing succeeds.
+    provide { SimHost(s) } {
+        let k: u64 = 1u64
+        while k < 128u64 {
+            assert Audio.set_music_delay(0x5000u64 + k, 10i32, 20i32)
+            k += 1u64
+        }
+        assert !Audio.set_music_delay(0x9000u64, 10i32, 20i32)
+        assert Audio.set_music_delay(0u64, 50i32, 60i32)
+    }
+    assert sim_music_delay_rule_count(s) == 128u64
+    assert sim_music_delay_for(s, 0u64) == .Some((50i32, 60i32))
+
+    let ms: MusicState = MusicState { event_hash: ev_game, track_hash: 0x7777u64, next_song_delay: 99i32, playing: true }
+    sim_set_music_state(s, .Some(ms))
+    provide { SimHost(s) } { assert Audio.music_state() == .Some(ms) }
+
+    // Missing SVC_BIT_AUDIO denies both.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_AUDIO)
+    })
+    provide { SimHost(s) } {
+        assert !Audio.set_music_delay(0u64, 1i32, 2i32)
+        assert Audio.music_state().is_none()
+    }
+    sim_clear_music_delays(s)
+    assert sim_music_delay_rule_count(s) == 0u64
+}

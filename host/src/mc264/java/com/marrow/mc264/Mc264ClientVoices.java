@@ -34,15 +34,20 @@ import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.KeyboardInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.resources.sounds.AbstractTickableSoundInstance;
+import net.minecraft.client.resources.sounds.Sound;
 import net.minecraft.client.resources.sounds.SoundInstance;
+import net.minecraft.client.sounds.MusicManager;
 import net.minecraft.client.sounds.SoundManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.core.Holder;
 import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.Music;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
@@ -151,6 +156,20 @@ public final class Mc264ClientVoices {
     /** {@code true} once a {@code use_block} request was queued or run in the current client tick; guarded by {@link #LOCK}. */
     private static boolean useBlockUsedThisTick;
 
+    /** Bounded per-slot {@code Audio.set_music_delay} rule table (SoA, guarded by {@link #LOCK}). */
+    private static final int[] MUSIC_RULE_SLOT = new int[ClientMediaCodec.MUSIC_DELAY_MAX_RULES];
+    private static final long[] MUSIC_RULE_HASH = new long[ClientMediaCodec.MUSIC_DELAY_MAX_RULES];
+    private static final int[] MUSIC_RULE_MIN = new int[ClientMediaCodec.MUSIC_DELAY_MAX_RULES];
+    private static final int[] MUSIC_RULE_MAX = new int[ClientMediaCodec.MUSIC_DELAY_MAX_RULES];
+    private static final long[] MUSIC_RULE_SEQ = new long[ClientMediaCodec.MUSIC_DELAY_MAX_RULES];
+    private static int musicRuleCount;
+    private static long musicRuleSeq;
+    /** Lock-free zero-allocation fast path when no {@code Audio.set_music_delay} rule is installed. */
+    private static volatile boolean hasMusicDelayRules;
+    /** Single-entry client-thread cache mapping the last {@link Music} {@link Identifier} to its {@code xxh64}. */
+    private static Identifier cachedMusicId;
+    private static long cachedMusicHash;
+
     private Mc264ClientVoices() {}
 
     private static float clampFloat(float v, float lo, float hi) {
@@ -193,6 +212,7 @@ public final class Mc264ClientVoices {
             clearSlot(slot);
             clearMovementSlot(slot);
             clearUseBlockSlot(slot);
+            clearMusicDelaySlot(slot);
             Mc264CreativeVariants.clearSlot(slot);
             Mc264FrameReadback.clearSlot(slot);
             Mc264HeldCanvas.clearSlot(slot);
@@ -242,6 +262,10 @@ public final class Mc264ClientVoices {
                 syncShowToast(ad, ad.clientInstance(), in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_SOUND_WATCH ->
                 syncSoundWatch(ad.clientInstance(), in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_SET_MUSIC_DELAY ->
+                syncSetMusicDelay(in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_MUSIC_STATE ->
+                syncMusicState(ad.clientInstance(), in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -1065,6 +1089,304 @@ public final class Mc264ClientVoices {
             return false;
         }
         return executeUseBlock(mc.player, mc.gameMode, req.x(), req.y(), req.z(), req.face(), req.hand());
+    }
+
+    /** Returns {@code true} when at least one {@code Audio.set_music_delay} rule is installed. */
+    static boolean hasMusicDelayRules() {
+        return hasMusicDelayRules;
+    }
+
+    /** Returns the total number of installed {@code Audio.set_music_delay} rules (for tests). */
+    static int musicDelayRuleCount() {
+        synchronized (LOCK) {
+            return musicRuleCount;
+        }
+    }
+
+    /**
+     * Thread-safely sets or removes {@code slot}'s delay rule for {@code musicHash} ({@code 0L} =
+     * fallback). Passing either {@code minTicks < 0} or {@code maxTicks < 0} removes the rule and
+     * returns {@code true} (no-op if absent). Returns {@code false} for invalid arguments or when
+     * inserting a new rule would exceed {@link ClientMediaCodec#MUSIC_DELAY_MAX_RULES}.
+     */
+    static boolean setMusicDelay(int slot, long musicHash, int minTicks, int maxTicks) {
+        if (slot < 0 || slot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || !ClientMediaCodec.isValidMusicDelayRange(minTicks, maxTicks)) {
+            return false;
+        }
+        boolean remove = minTicks < 0 || maxTicks < 0;
+        synchronized (LOCK) {
+            for (int i = 0; i < musicRuleCount; i++) {
+                if (MUSIC_RULE_SLOT[i] == slot && MUSIC_RULE_HASH[i] == musicHash) {
+                    if (remove) {
+                        int last = --musicRuleCount;
+                        if (i != last) {
+                            MUSIC_RULE_SLOT[i] = MUSIC_RULE_SLOT[last];
+                            MUSIC_RULE_HASH[i] = MUSIC_RULE_HASH[last];
+                            MUSIC_RULE_MIN[i] = MUSIC_RULE_MIN[last];
+                            MUSIC_RULE_MAX[i] = MUSIC_RULE_MAX[last];
+                            MUSIC_RULE_SEQ[i] = MUSIC_RULE_SEQ[last];
+                        }
+                        hasMusicDelayRules = musicRuleCount > 0;
+                    } else {
+                        MUSIC_RULE_MIN[i] = minTicks;
+                        MUSIC_RULE_MAX[i] = maxTicks;
+                        MUSIC_RULE_SEQ[i] = ++musicRuleSeq;
+                    }
+                    return true;
+                }
+            }
+            if (remove) {
+                return true;
+            }
+            if (musicRuleCount >= ClientMediaCodec.MUSIC_DELAY_MAX_RULES) {
+                return false;
+            }
+            int idx = musicRuleCount++;
+            MUSIC_RULE_SLOT[idx] = slot;
+            MUSIC_RULE_HASH[idx] = musicHash;
+            MUSIC_RULE_MIN[idx] = minTicks;
+            MUSIC_RULE_MAX[idx] = maxTicks;
+            MUSIC_RULE_SEQ[idx] = ++musicRuleSeq;
+            hasMusicDelayRules = true;
+            return true;
+        }
+    }
+
+    /** Thread-safely removes every {@code Audio.set_music_delay} rule owned by {@code slot}. */
+    static void clearMusicDelaySlot(int slot) {
+        if (!hasMusicDelayRules || slot < 0 || slot >= ClientMediaCodec.MAX_MOD_SLOTS) {
+            return;
+        }
+        synchronized (LOCK) {
+            int i = 0;
+            while (i < musicRuleCount) {
+                if (MUSIC_RULE_SLOT[i] == slot) {
+                    int last = --musicRuleCount;
+                    if (i != last) {
+                        MUSIC_RULE_SLOT[i] = MUSIC_RULE_SLOT[last];
+                        MUSIC_RULE_HASH[i] = MUSIC_RULE_HASH[last];
+                        MUSIC_RULE_MIN[i] = MUSIC_RULE_MIN[last];
+                        MUSIC_RULE_MAX[i] = MUSIC_RULE_MAX[last];
+                        MUSIC_RULE_SEQ[i] = MUSIC_RULE_SEQ[last];
+                    }
+                } else {
+                    i++;
+                }
+            }
+            hasMusicDelayRules = musicRuleCount > 0;
+        }
+    }
+
+    /**
+     * Clears all {@code Audio.set_music_delay} rules across all slots (client close and
+     * {@code uninstall()} only, so {@code .Init}-staged local-mod rules survive world swaps and
+     * title-screen {@code disconnectWithProgressScreen()}).
+     */
+    static void resetMusicDelays() {
+        synchronized (LOCK) {
+            musicRuleCount = 0;
+            hasMusicDelayRules = false;
+            cachedMusicId = null;
+            cachedMusicHash = 0L;
+        }
+    }
+
+    /**
+     * Zero-allocation lookup returning {@code ((long) minTicks << 32) | (maxTicks & 0xFFFF_FFFFL)},
+     * or {@code -1L} when no rule matches {@code eventHash}. Any specific ({@code != 0L}) rule
+     * beats any fallback ({@code 0L}) rule; most-recently-set wins ties across mod slots.
+     */
+    static long resolveMusicDelayPacked(long eventHash) {
+        if (!hasMusicDelayRules) {
+            return -1L;
+        }
+        synchronized (LOCK) {
+            long specSeq = -1L;
+            int specMin = 0;
+            int specMax = 0;
+            long fbSeq = -1L;
+            int fbMin = 0;
+            int fbMax = 0;
+            for (int i = 0; i < musicRuleCount; i++) {
+                long h = MUSIC_RULE_HASH[i];
+                long seq = MUSIC_RULE_SEQ[i];
+                if (eventHash != 0L && h == eventHash) {
+                    if (seq > specSeq) {
+                        specSeq = seq;
+                        specMin = MUSIC_RULE_MIN[i];
+                        specMax = MUSIC_RULE_MAX[i];
+                    }
+                } else if (h == 0L && seq > fbSeq) {
+                    fbSeq = seq;
+                    fbMin = MUSIC_RULE_MIN[i];
+                    fbMax = MUSIC_RULE_MAX[i];
+                }
+            }
+            if (specSeq >= 0L) {
+                return (((long) specMin) << 32) | (specMax & 0xFFFF_FFFFL);
+            }
+            if (fbSeq >= 0L) {
+                return (((long) fbMin) << 32) | (fbMax & 0xFFFF_FFFFL);
+            }
+            return -1L;
+        }
+    }
+
+    /** Pure check for whether music delay overrides should apply without forcing muted/headless audio on. */
+    static boolean canApplyMusicDelay(boolean headless, boolean dedicatedServer, float finalMusicVolume) {
+        return !headless && !dedicatedServer && finalMusicVolume > 0.0f;
+    }
+
+    private static boolean isMusicDelayActiveNow() {
+        if (Boolean.getBoolean("marrow.headless")) {
+            return false;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return true;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        boolean headless = rt != null && rt.isHeadless();
+        boolean dedicated = rt != null && rt.isDedicatedServer();
+        Minecraft mc = ad.clientInstance();
+        float vol = (mc != null && mc.options != null)
+            ? mc.options.getFinalSoundSourceVolume(SoundSource.MUSIC)
+            : 1.0f;
+        return canApplyMusicDelay(headless, dedicated, vol);
+    }
+
+    private static long musicEventHash(Music music) {
+        if (music == null) {
+            return 0L;
+        }
+        Holder<SoundEvent> holder = music.sound();
+        if (holder == null) {
+            return 0L;
+        }
+        SoundEvent ev = holder.value();
+        if (ev == null) {
+            return 0L;
+        }
+        Identifier id = ev.location();
+        if (id == null) {
+            return 0L;
+        }
+        if (id == cachedMusicId) {
+            return cachedMusicHash;
+        }
+        long h = Xxh64.hash(id.toString());
+        cachedMusicId = id;
+        cachedMusicHash = h;
+        return h;
+    }
+
+    /** Redirect target for {@code Music.minDelay()} inside {@code MusicManager.tick()}. */
+    public static int musicMinDelay(Music music) {
+        int vanilla = music != null ? music.minDelay() : 0;
+        if (!hasMusicDelayRules || music == null || !isMusicDelayActiveNow()) {
+            return vanilla;
+        }
+        long packed = resolveMusicDelayPacked(musicEventHash(music));
+        return packed >= 0L ? (int) (packed >>> 32) : vanilla;
+    }
+
+    /** Redirect target for {@code Music.maxDelay()} inside {@code MusicManager.tick()}. */
+    public static int musicMaxDelay(Music music) {
+        int vanilla = music != null ? music.maxDelay() : 0;
+        if (!hasMusicDelayRules || music == null || !isMusicDelayActiveNow()) {
+            return vanilla;
+        }
+        long packed = resolveMusicDelayPacked(musicEventHash(music));
+        return packed >= 0L ? (int) packed : vanilla;
+    }
+
+    /**
+     * Post-call hook wrapping {@code MusicManager$MusicFrequency.getNextSongDelay(Music, RandomSource)}
+     * inside {@code MusicManager}.
+     */
+    public static int overrideNextSongDelay(int vanillaDelay, Music music, RandomSource random) {
+        if (!hasMusicDelayRules || music == null || random == null || !isMusicDelayActiveNow()) {
+            return vanillaDelay;
+        }
+        long packed = resolveMusicDelayPacked(musicEventHash(music));
+        if (packed < 0L) {
+            return vanillaDelay;
+        }
+        int minTicks = (int) (packed >>> 32);
+        int maxTicks = (int) packed;
+        return Mth.nextInt(random, minTicks, maxTicks);
+    }
+
+    /** Handles {@link ClientMediaCodec#SYNC_OP_SET_MUSIC_DELAY} ({@code 20 B}, {@code .Init}-safe). */
+    static int syncSetMusicDelay(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientMediaCodec.SET_MUSIC_DELAY_REQ_BYTES
+            || in.length < ClientMediaCodec.SET_MUSIC_DELAY_REQ_BYTES
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        long musicHash = PlayerOpsCodec.le64(in, 4);
+        int minTicks = PlayerOpsCodec.le32(in, 12);
+        int maxTicks = PlayerOpsCodec.le32(in, 16);
+        if (slot < 0 || slot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || !ClientMediaCodec.isValidMusicDelayRange(minTicks, maxTicks)) {
+            return -1;
+        }
+        out[0] = setMusicDelay(slot, musicHash, minTicks, maxTicks) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /** Encodes a 21-byte {@link ClientMediaCodec#SYNC_OP_MUSIC_STATE} reply into {@code out}. */
+    static int encodeMusicStateFields(long eventHash, long trackHash, int nextSongDelay, boolean playing, byte[] out) {
+        if (out == null || out.length < ClientMediaCodec.MUSIC_STATE_RESP_BYTES) {
+            return -1;
+        }
+        PlayerOpsCodec.putLe64(out, 0, eventHash);
+        PlayerOpsCodec.putLe64(out, 8, trackHash);
+        PlayerOpsCodec.putLe32(out, 16, nextSongDelay);
+        out[20] = playing ? (byte) 1 : (byte) 0;
+        return ClientMediaCodec.MUSIC_STATE_RESP_BYTES;
+    }
+
+    /** Reads {@link MusicManagerAccess} and encodes a 21-byte {@code MusicState} reply (zero reflection). */
+    static int encodeMusicState(MusicManagerAccess acc, SoundManager sm, byte[] out) {
+        if (acc == null) {
+            return 0;
+        }
+        SoundInstance cur = acc.marrow$getCurrentMusic();
+        int delay = acc.marrow$getNextSongDelay();
+        boolean playing = cur != null && (sm == null || sm.isActive(cur));
+        long eventHash = 0L;
+        long trackHash = 0L;
+        if (playing) {
+            Identifier evId = cur.getIdentifier();
+            if (evId != null) {
+                eventHash = Xxh64.hash(evId.toString());
+            }
+            Sound snd = cur.getSound();
+            if (snd != null && snd.getLocation() != null) {
+                trackHash = Xxh64.hash(snd.getLocation().toString());
+            }
+        }
+        return encodeMusicStateFields(eventHash, trackHash, delay, playing, out);
+    }
+
+    /** Handles {@link ClientMediaCodec#SYNC_OP_MUSIC_STATE} ({@code 0 B} req -> {@code 0 B} or {@code 21 B}). */
+    static int syncMusicState(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (inLen != 0 || out == null
+            || outCap < ClientMediaCodec.MUSIC_STATE_RESP_BYTES
+            || out.length < ClientMediaCodec.MUSIC_STATE_RESP_BYTES) {
+            return -1;
+        }
+        if (mc == null || !mc.isSameThread()) {
+            return 0;
+        }
+        MusicManager mm = mc.getMusicManager();
+        if (!(mm instanceof MusicManagerAccess acc)) {
+            return 0;
+        }
+        return encodeMusicState(acc, mc.getSoundManager(), out);
     }
 
     /** Called once per client tick on the render thread to refresh open creative-tab icons, drain deferred stops, and stop voices on pause. */

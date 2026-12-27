@@ -318,6 +318,8 @@ public final class SyncOpRegistryTest {
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SET_ITEM_MARKS), "set_item_marks routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SHOW_TOAST), "show_toast routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SOUND_WATCH), "sound_watch routed to clientMedia");
+        check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SET_MUSIC_DELAY), "set_music_delay routed to clientMedia");
+        check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_MUSIC_STATE), "music_state routed to clientMedia");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_ENTITY_EYE_HEIGHT), "entity_eye_height routed to playerOps");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURES_AT), "structures_at routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WORLD_SPAWN), "world_spawn routed to worldGen");
@@ -471,6 +473,8 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_ITEM_MARKS"), "set_item_marks must be mutating");
         check(mutatingOps.contains("SYNC_OP_SHOW_TOAST"), "show_toast must be mutating");
         check(mutatingOps.contains("SYNC_OP_SOUND_WATCH"), "sound_watch must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_MUSIC_DELAY"), "set_music_delay must be mutating");
+        check(readOnlyOps.contains("SYNC_OP_MUSIC_STATE"), "music_state must stay read-only");
         check(mutatingOps.contains("SYNC_OP_PLAYER_USE_BLOCK"), "player_use_block must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SAVE"), "player_save must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_PLACE_FROM_SLOT"), "player_place_from_slot must be mutating");

@@ -18081,7 +18081,15 @@ public final class HostCoreRuntimeTest {
         check(ClientMediaCodec.isClientSyncOp(616) && !ClientMediaCodec.isCommonSyncOp(616), "i1366: client-only 616");
         checkEq(617, ClientMediaCodec.SYNC_OP_SOUND_WATCH, "i1362: SYNC_OP_SOUND_WATCH == 617");
         check(ClientMediaCodec.isClientSyncOp(617) && !ClientMediaCodec.isCommonSyncOp(617), "i1362: client-only 617");
-        check(!ClientMediaCodec.isClientSyncOp(618) && !ClientMediaCodec.isCommonSyncOp(618), "i1362: 618 unassigned");
+        checkEq(618, ClientMediaCodec.SYNC_OP_SET_MUSIC_DELAY, "i1402: SYNC_OP_SET_MUSIC_DELAY == 618");
+        checkEq(20, ClientMediaCodec.SET_MUSIC_DELAY_REQ_BYTES, "i1402: SET_MUSIC_DELAY_REQ_BYTES == 20");
+        checkEq(72_000_000, ClientMediaCodec.MUSIC_DELAY_MAX_TICKS, "i1402: MUSIC_DELAY_MAX_TICKS");
+        checkEq(128, ClientMediaCodec.MUSIC_DELAY_MAX_RULES, "i1402: MUSIC_DELAY_MAX_RULES");
+        checkEq(619, ClientMediaCodec.SYNC_OP_MUSIC_STATE, "i1402: SYNC_OP_MUSIC_STATE == 619");
+        checkEq(21, ClientMediaCodec.MUSIC_STATE_RESP_BYTES, "i1402: MUSIC_STATE_RESP_BYTES == 21");
+        check(ClientMediaCodec.isClientSyncOp(618) && !ClientMediaCodec.isCommonSyncOp(618), "i1402: client-only 618");
+        check(ClientMediaCodec.isClientSyncOp(619) && !ClientMediaCodec.isCommonSyncOp(619), "i1402: client-only 619");
+        check(!ClientMediaCodec.isClientSyncOp(620) && !ClientMediaCodec.isCommonSyncOp(620), "i1402: 620 unassigned");
         checkEq(8, ClientMediaCodec.ITEM_MARKS_REQ_HDR_BYTES, "i1367: ITEM_MARKS_REQ_HDR_BYTES == 8");
         checkEq(40, ClientMediaCodec.ITEM_MARK_WIRE_BYTES, "i1367: ITEM_MARK_WIRE_BYTES == 40");
         checkEq(128, ClientMediaCodec.ITEM_MARKS_MAX_PER_SLOT, "i1367: ITEM_MARKS_MAX_PER_SLOT == 128");
@@ -18501,7 +18509,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-830.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xF2BA9DEC01477B7BL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1375: prior 830-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 204, "i1375: at least 204 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-833.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB13FE775ED372B54L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1402: prior 833-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 206, "i1402: at least 206 compatible ABI v4 hashes");
         checkEq(901, ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE, "i1374: SYNC_OP_SET_ITEM_MERGE_RULE == 901");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE), "i1374: 901 in range");
         checkEq(16, ServerPolicyCodec.ITEM_MERGE_RULE_SDK_REQ_BYTES, "i1374: sdk req == 16");

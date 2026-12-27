@@ -1481,6 +1481,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264Clipboard.reset();
             Mc264ClientVoices.reset();
             Mc264ClientVoices.clearAllSoundWatches();
+            Mc264ClientVoices.resetMusicDelays();
         }
         clientHadSession = false;
         Mc264CreativeVariants.reset();
@@ -11023,6 +11024,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ClientParticles.reset();
         Mc264ClientVoices.reset();
         Mc264ClientVoices.clearAllSoundWatches();
+        Mc264ClientVoices.resetMusicDelays();
         ad.clientHadSession = false;
         Mc264CreativeVariants.reset();
         Mc264VanillaBlockLight.reset();

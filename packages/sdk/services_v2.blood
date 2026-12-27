@@ -8344,6 +8344,36 @@ pub shareable service Audio {
     /// distinct from `SOUND_SOURCE_*`, which puts `MASTER` at `0`). `AUDIO_CAT_VOICE` is the default.
     /// Returns `false` for unknown, closed, or another mod's stream handle, or an unknown category.
     fn stream_category(stream: u32, category: u8) -> bool
+    /// Sets or removes this mod's pause range (in client ticks, 20 TPS) between vanilla
+    /// `MusicManager` tracks. Pass `music_hash = 0` as a fallback for every music event without
+    /// its own rule, or `xxh64("ns:path", 0)` of a music `SoundEvent` (for example
+    /// `"minecraft:music.game"`). A specific event rule always beats `0`; when two mods set the
+    /// same `music_hash`, the most recent call wins.
+    ///
+    /// If either `min_ticks < 0` or `max_ticks < 0`, removes this mod's rule for `music_hash` and
+    /// returns `true` (no-op if none was set). Otherwise requires
+    /// `0 <= min_ticks <= max_ticks <= MUSIC_DELAY_MAX_TICKS` (`72_000_000`); invalid ranges fail
+    /// with `SVC_ERR_BAD_ARG` / `false`. When a shorter `max_ticks` is set while `nextSongDelay`
+    /// is higher, `MusicManager.tick()` clamps it down on the next tick. Matching rules also
+    /// override `MusicFrequency` (`CONSTANT` and the 10/20-minute caps), while headless runs and
+    /// muted music (`getFinalSoundSourceVolume(MUSIC) <= 0`) are left untouched so sound is never
+    /// forced on.
+    ///
+    /// Safe to call from `.Init` and persists across world swaps and disconnects. Bounded to
+    /// `MUSIC_DELAY_MAX_RULES` (`128`) total across all mods (returns `false` when full without
+    /// evicting other rules; updating an existing rule still succeeds). Cleared automatically on
+    /// mod disable, quarantine, reload, unload, client close, and shutdown. Denied with
+    /// `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, `.AudioTick`, unregistered/disabled/
+    /// quarantined slots, and remote server-pushed mods not also installed locally. Returns `false`
+    /// outside live command mode.
+    fn set_music_delay(music_hash: u64, min_ticks: i32, max_ticks: i32) -> bool
+    /// Reads the current vanilla client `MusicManager` playback state (active `SoundEvent` hash,
+    /// resolved `Sound` track hash, `nextSongDelay` ticks, and whether a track is playing).
+    ///
+    /// Read-only and client-thread only. Returns `.None` when `MusicManager` is unavailable or
+    /// when called off the client thread. Denied with `SVC_ERR_DENIED` on `.Server` hooks,
+    /// dedicated servers, and `.AudioTick`.
+    fn music_state() -> Option<MusicState>
 }
 
 /// Service `14` (`abi_vtable.SVC_MIC`, client-only, `.Mic`): 48 kHz mono signed 16-bit PCM

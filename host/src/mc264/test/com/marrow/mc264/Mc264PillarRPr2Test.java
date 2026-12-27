@@ -61,7 +61,9 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(615), "615 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(616), "616 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(617), "617 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(618), "618 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(618), "618 isClientSyncOp");
+        check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
+        check(!ClientMediaCodec.isClientSyncOp(620), "620 unassigned");
         check(!ClientMediaCodec.isCommonSyncOp(610), "610 not common");
 
         // Narrate payload validation & rate limit helper (pure, no MC classes).
@@ -194,6 +196,54 @@ public final class Mc264PillarRPr2Test {
         check(!Mc264ClientVoices.shouldSwingUseBlock(net.minecraft.world.InteractionResult.FAIL), "FAIL no swing");
         check(!Mc264ClientVoices.shouldSwingUseBlock(net.minecraft.world.InteractionResult.TRY_WITH_EMPTY_HAND), "TRY_WITH_EMPTY_HAND no swing");
         check(!Mc264ClientVoices.shouldSwingUseBlock(null), "null result no swing");
+
+        // #1402: real Music / SoundEvent / RandomSource hooks + headless guard.
+        Mc264ClientVoices.resetMusicDelays();
+        String prevHeadless = System.getProperty("marrow.headless");
+        try {
+            System.clearProperty("marrow.headless");
+            net.minecraft.resources.Identifier gameId = net.minecraft.resources.Identifier.fromNamespaceAndPath("minecraft", "music.game");
+            net.minecraft.resources.Identifier menuId = net.minecraft.resources.Identifier.fromNamespaceAndPath("minecraft", "music.menu");
+            net.minecraft.sounds.Music gameMusic = new net.minecraft.sounds.Music(
+                net.minecraft.core.Holder.direct(net.minecraft.sounds.SoundEvent.createVariableRangeEvent(gameId)),
+                12000, 24000, false);
+            net.minecraft.sounds.Music menuMusic = new net.minecraft.sounds.Music(
+                net.minecraft.core.Holder.direct(net.minecraft.sounds.SoundEvent.createVariableRangeEvent(menuId)),
+                20, 600, true);
+            net.minecraft.util.RandomSource rng = net.minecraft.util.RandomSource.create(42L);
+
+            // Empty fast path returns vanilla values.
+            checkEq(12000, Mc264ClientVoices.musicMinDelay(gameMusic), "empty minDelay");
+            checkEq(24000, Mc264ClientVoices.musicMaxDelay(gameMusic), "empty maxDelay");
+            checkEq(100, Mc264ClientVoices.overrideNextSongDelay(100, gameMusic, rng), "empty override");
+
+            // Fallback (0) and specific rule (music.game).
+            check(Mc264ClientVoices.setMusicDelay(1, 0L, 100, 100), "set fallback 100");
+            check(Mc264ClientVoices.setMusicDelay(1, Xxh64.hash("minecraft:music.game"), 72_000_000, 72_000_000), "set game max");
+            checkEq(72_000_000, Mc264ClientVoices.musicMinDelay(gameMusic), "specific minDelay");
+            checkEq(72_000_000, Mc264ClientVoices.musicMaxDelay(gameMusic), "specific maxDelay");
+            checkEq(72_000_000, Mc264ClientVoices.overrideNextSongDelay(100, gameMusic, rng), "specific overrides CONSTANT");
+            checkEq(100, Mc264ClientVoices.musicMinDelay(menuMusic), "fallback minDelay");
+            checkEq(100, Mc264ClientVoices.musicMaxDelay(menuMusic), "fallback maxDelay");
+            checkEq(100, Mc264ClientVoices.overrideNextSongDelay(500, menuMusic, rng), "fallback override");
+
+            // Range sampling stays within [min, max].
+            check(Mc264ClientVoices.setMusicDelay(1, 0L, 50, 75), "set fallback range");
+            for (int i = 0; i < 16; i++) {
+                int d = Mc264ClientVoices.overrideNextSongDelay(999, menuMusic, rng);
+                check(d >= 50 && d <= 75, "sampled delay in [50,75]: " + d);
+            }
+
+            // marrow.headless=true leaves vanilla untouched.
+            System.setProperty("marrow.headless", "true");
+            checkEq(12000, Mc264ClientVoices.musicMinDelay(gameMusic), "headless minDelay");
+            checkEq(24000, Mc264ClientVoices.musicMaxDelay(gameMusic), "headless maxDelay");
+            checkEq(100, Mc264ClientVoices.overrideNextSongDelay(100, gameMusic, rng), "headless override");
+        } finally {
+            if (prevHeadless != null) System.setProperty("marrow.headless", prevHeadless);
+            else System.clearProperty("marrow.headless");
+            Mc264ClientVoices.resetMusicDelays();
+        }
     }
 
     private static java.util.Set<String> methodRefs(String resource, String methodName) {
@@ -253,7 +303,9 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(615), "615 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(616), "616 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(617), "617 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(618), "618 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(618), "618 isClientSyncOp");
+        check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
+        check(!ClientMediaCodec.isClientSyncOp(620), "620 unassigned");
 
         // Pure player eligibility predicate.
         check(Mc264ClientVoices.canPlayerDropHeld(false, true, false, false), "eligible player can drop");
@@ -368,7 +420,9 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(615), "615 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(616), "616 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(617), "617 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(618), "618 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(618), "618 isClientSyncOp");
+        check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
+        check(!ClientMediaCodec.isClientSyncOp(620), "620 unassigned");
 
         // All 20 safety flags are individually required.
         check(evalUseBlockGate(-1), "all 20 use_block gates green");
@@ -558,10 +612,152 @@ public final class Mc264PillarRPr2Test {
             "26.4.1 BlockableEventLoop.schedule present");
     }
 
+    private static byte[] encodeSetMusicDelayReq(int slot, long hash, int minTicks, int maxTicks) {
+        byte[] b = new byte[ClientMediaCodec.SET_MUSIC_DELAY_REQ_BYTES];
+        HostCallCodec.putLe32(b, 0, slot);
+        HostCallCodec.putLe64(b, 4, hash);
+        HostCallCodec.putLe32(b, 12, minTicks);
+        HostCallCodec.putLe32(b, 16, maxTicks);
+        return b;
+    }
+
+    private static void testMusicDelayAndState() {
+        checkEq(618, ClientMediaCodec.SYNC_OP_SET_MUSIC_DELAY, "SYNC_OP_SET_MUSIC_DELAY");
+        checkEq(20, ClientMediaCodec.SET_MUSIC_DELAY_REQ_BYTES, "SET_MUSIC_DELAY_REQ_BYTES");
+        checkEq(72_000_000, ClientMediaCodec.MUSIC_DELAY_MAX_TICKS, "MUSIC_DELAY_MAX_TICKS");
+        checkEq(128, ClientMediaCodec.MUSIC_DELAY_MAX_RULES, "MUSIC_DELAY_MAX_RULES");
+        checkEq(619, ClientMediaCodec.SYNC_OP_MUSIC_STATE, "SYNC_OP_MUSIC_STATE");
+        checkEq(21, ClientMediaCodec.MUSIC_STATE_RESP_BYTES, "MUSIC_STATE_RESP_BYTES");
+        check(ClientMediaCodec.isClientSyncOp(618) && !ClientMediaCodec.isCommonSyncOp(618), "618 client-only");
+        check(ClientMediaCodec.isClientSyncOp(619) && !ClientMediaCodec.isCommonSyncOp(619), "619 client-only");
+        check(!ClientMediaCodec.isClientSyncOp(620), "620 unassigned");
+
+        // Range & active predicates.
+        check(ClientMediaCodec.isValidMusicDelayRange(0, 0), "0..0 valid");
+        check(ClientMediaCodec.isValidMusicDelayRange(0, 72_000_000), "0..max valid");
+        check(ClientMediaCodec.isValidMusicDelayRange(-1, 100), "neg min removes");
+        check(ClientMediaCodec.isValidMusicDelayRange(100, -1), "neg max removes");
+        check(ClientMediaCodec.isValidMusicDelayRange(-1, -1), "both neg removes");
+        check(!ClientMediaCodec.isValidMusicDelayRange(10, 9), "min > max invalid");
+        check(!ClientMediaCodec.isValidMusicDelayRange(0, 72_000_001), "max > cap invalid");
+        check(Mc264ClientVoices.canApplyMusicDelay(false, false, 0.5f), "active when unmuted");
+        check(!Mc264ClientVoices.canApplyMusicDelay(true, false, 1.0f), "disabled when headless");
+        check(!Mc264ClientVoices.canApplyMusicDelay(false, true, 1.0f), "disabled on dedicated");
+        check(!Mc264ClientVoices.canApplyMusicDelay(false, false, 0.0f), "disabled when muted");
+
+        // Table ownership, precedence, 128 cap, 603 clear, reset() survival, resetMusicDelays().
+        Mc264ClientVoices.resetMusicDelays();
+        try {
+            check(!Mc264ClientVoices.hasMusicDelayRules(), "initially empty");
+            checkEq(-1L, Mc264ClientVoices.resolveMusicDelayPacked(0x1234L), "empty -> -1");
+
+            long evGame = Xxh64.hash("minecraft:music.game");
+            long evMenu = Xxh64.hash("minecraft:music.menu");
+            check(Mc264ClientVoices.setMusicDelay(1, 0L, 100, 200), "slot 1 fallback");
+            check(Mc264ClientVoices.setMusicDelay(1, evGame, 20, 40), "slot 1 specific");
+            check(Mc264ClientVoices.hasMusicDelayRules(), "has rules");
+            checkEq((20L << 32) | 40L, Mc264ClientVoices.resolveMusicDelayPacked(evGame), "specific wins");
+            checkEq((100L << 32) | 200L, Mc264ClientVoices.resolveMusicDelayPacked(evMenu), "fallback used");
+
+            // Slot 2 fallback is newer, still loses to slot 1 specific; slot 2 specific beats slot 1 specific.
+            check(Mc264ClientVoices.setMusicDelay(2, 0L, 300, 400), "slot 2 fallback");
+            checkEq((20L << 32) | 40L, Mc264ClientVoices.resolveMusicDelayPacked(evGame), "specific still beats newer fallback");
+            checkEq((300L << 32) | 400L, Mc264ClientVoices.resolveMusicDelayPacked(evMenu), "newer fallback wins");
+            check(Mc264ClientVoices.setMusicDelay(2, evGame, 5, 10), "slot 2 specific");
+            checkEq((5L << 32) | 10L, Mc264ClientVoices.resolveMusicDelayPacked(evGame), "newer specific wins");
+
+            // reset() (disconnect / level change) preserves .Init-staged local-mod music delay rules.
+            Mc264ClientVoices.reset();
+            checkEq(4, Mc264ClientVoices.musicDelayRuleCount(), "reset() preserves music delay rules");
+
+            // SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT (603) clears only slot 2.
+            byte[] out = new byte[32];
+            checkEq(1, Mc264ClientVoices.handleSyncCall(
+                null, ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT, new byte[] { 2, 0, 0, 0 }, 4, out, 1),
+                "603 clears slot 2");
+            checkEq(2, Mc264ClientVoices.musicDelayRuleCount(), "slot 1 rules kept");
+            checkEq((20L << 32) | 40L, Mc264ClientVoices.resolveMusicDelayPacked(evGame), "slot 1 specific restored");
+            checkEq((100L << 32) | 200L, Mc264ClientVoices.resolveMusicDelayPacked(evMenu), "slot 1 fallback restored");
+
+            // Negative removes slot 1 specific; removing absent is true no-op.
+            check(Mc264ClientVoices.setMusicDelay(1, evGame, -1, 0), "remove specific");
+            check(Mc264ClientVoices.setMusicDelay(1, 0x9999L, 0, -1), "remove absent");
+            checkEq(1, Mc264ClientVoices.musicDelayRuleCount(), "1 rule left");
+
+            // 128-rule cap: fill to 128, 129th fails, update existing succeeds.
+            for (int i = 1; i < 128; i++) {
+                check(Mc264ClientVoices.setMusicDelay(3, 0x10_000L + i, 10, 20), "fill " + i);
+            }
+            checkEq(128, Mc264ClientVoices.musicDelayRuleCount(), "at cap 128");
+            check(!Mc264ClientVoices.setMusicDelay(3, 0x99_999L, 10, 20), "129th rejected");
+            check(Mc264ClientVoices.setMusicDelay(1, 0L, 50, 60), "update at cap succeeds");
+            checkEq((50L << 32) | 60L, Mc264ClientVoices.resolveMusicDelayPacked(evMenu), "updated fallback");
+
+            // Wire validation for 615 and 616.
+            byte[] valid = encodeSetMusicDelayReq(1, 0L, 100, 100);
+            checkEq(-1, Mc264ClientVoices.syncSetMusicDelay(null, 20, out, 1), "615 null in");
+            checkEq(-1, Mc264ClientVoices.syncSetMusicDelay(valid, 19, out, 1), "615 short inLen");
+            checkEq(-1, Mc264ClientVoices.syncSetMusicDelay(new byte[21], 21, out, 1), "615 long inLen");
+            checkEq(-1, Mc264ClientVoices.syncSetMusicDelay(valid, 20, null, 1), "615 null out");
+            checkEq(-1, Mc264ClientVoices.syncSetMusicDelay(valid, 20, out, 0), "615 zero outCap");
+            checkEq(-1, Mc264ClientVoices.syncSetMusicDelay(encodeSetMusicDelayReq(-1, 0L, 1, 2), 20, out, 1), "615 slot -1");
+            checkEq(-1, Mc264ClientVoices.syncSetMusicDelay(encodeSetMusicDelayReq(1024, 0L, 1, 2), 20, out, 1), "615 slot 1024");
+            checkEq(-1, Mc264ClientVoices.syncSetMusicDelay(encodeSetMusicDelayReq(1, 0L, 5, 4), 20, out, 1), "615 min>max");
+            checkEq(-1, Mc264ClientVoices.syncSetMusicDelay(encodeSetMusicDelayReq(1, 0L, 0, 72_000_001), 20, out, 1), "615 >cap");
+            checkEq(1, Mc264ClientVoices.syncSetMusicDelay(valid, 20, out, 1), "615 valid update");
+            checkEq(1, out[0], "615 ok=1");
+            checkEq(1, Mc264ClientVoices.syncSetMusicDelay(encodeSetMusicDelayReq(4, 0x777L, 1, 2), 20, out, 1), "615 full returns 1B");
+            checkEq(0, out[0], "615 full ok=0");
+            checkEq(-1, Mc264ClientVoices.handleSyncCall(null, 618, valid, 20, out, 1), "618 null adapter");
+
+            checkEq(-1, Mc264ClientVoices.syncMusicState(null, new byte[1], 1, out, 21), "616 nonzero inLen");
+            checkEq(-1, Mc264ClientVoices.syncMusicState(null, null, 0, null, 21), "616 null out");
+            checkEq(-1, Mc264ClientVoices.syncMusicState(null, null, 0, out, 20), "616 short outCap");
+            checkEq(0, Mc264ClientVoices.syncMusicState(null, null, 0, out, 21), "616 null mc -> absent");
+            checkEq(-1, Mc264ClientVoices.handleSyncCall(null, 619, new byte[0], 0, out, 21), "619 null adapter");
+
+            // encodeMusicState with fake MusicManagerAccess (idle).
+            MusicManagerAccess idleAcc = new MusicManagerAccess() {
+                @Override public net.minecraft.client.resources.sounds.SoundInstance marrow$getCurrentMusic() { return null; }
+                @Override public int marrow$getNextSongDelay() { return 1234; }
+            };
+            checkEq(21, Mc264ClientVoices.encodeMusicState(idleAcc, null, out), "encodeMusicState idle len");
+            checkEq(0L, HostCallCodec.getLe64(out, 0), "idle event_hash");
+            checkEq(0L, HostCallCodec.getLe64(out, 8), "idle track_hash");
+            checkEq(1234, HostCallCodec.getLe32(out, 16), "idle delay");
+            checkEq(0, out[20], "idle playing=0");
+
+            checkEq(21, Mc264ClientVoices.encodeMusicStateFields(0x1122L, 0x3344L, 55, true, out), "encode fields len");
+            checkEq(0x1122L, HostCallCodec.getLe64(out, 0), "fields event_hash");
+            checkEq(0x3344L, HostCallCodec.getLe64(out, 8), "fields track_hash");
+            checkEq(55, HostCallCodec.getLe32(out, 16), "fields delay");
+            checkEq(1, out[20], "fields playing=1");
+
+            Mc264ClientVoices.resetMusicDelays();
+            check(!Mc264ClientVoices.hasMusicDelayRules() && Mc264ClientVoices.musicDelayRuleCount() == 0, "resetMusicDelays clears all");
+        } finally {
+            Mc264ClientVoices.resetMusicDelays();
+        }
+
+        // Bytecode contract: Mc264Adapter clears music delays on uninstall & onClientClose only.
+        String ad = "com/marrow/mc264/Mc264Adapter.class";
+        check(methodRefs(ad, "uninstall").contains("resetMusicDelays"), "uninstall resets music delays");
+        check(methodRefs(ad, "onClientClose").contains("resetMusicDelays"), "onClientClose resets music delays");
+        check(!methodRefs(ad, "onClientDisconnect").contains("resetMusicDelays"), "onClientDisconnect keeps music delays");
+        check(!methodRefs(ad, "onClientLevelChanged").contains("resetMusicDelays"), "onClientLevelChanged keeps music delays");
+        String cv = "com/marrow/mc264/Mc264ClientVoices.class";
+        java.util.Set<String> dRefs = methodRefs(cv, "handleSyncCall");
+        check(dRefs.contains("clearMusicDelaySlot") && dRefs.contains("syncSetMusicDelay") && dRefs.contains("syncMusicState"),
+            "handleSyncCall routes 603/615/616");
+        check(methodRefs(cv, "syncMusicState").contains("isSameThread"), "syncMusicState checks client thread");
+        check(methodRefs(cv, "isMusicDelayActiveNow").contains("getFinalSoundSourceVolume"), "respects music volume");
+    }
+
     public static void main(String[] args) {
         testConstantsAndValidation();
         testDropHeld();
         testUseBlock();
+        testMusicDelayAndState();
         testBootstrapped();
         System.out.println("[Mc264PillarRPr2Test] PASS (" + checks + " checks)");
     }

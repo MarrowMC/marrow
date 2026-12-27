@@ -11233,6 +11233,39 @@ priv fn svc_dispatch_audio(
         let ok: bool = rt_audio_stream_category(mut b_sl[0u64], mod_slot, stream, cat_raw.to_u8())
         rt_box_put<HostBridge>(bh, move b_bx)
         svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_AUDIO_SET_MUSIC_DELAY {
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].is_server_hook
+            || svc_recipes_is_dedicated_server(b_sl[0u64])
+            || !rt_client_session_slot_allowed(b_sl[0u64], mod_slot)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let .Some((music_hash, min_ticks, max_ticks)) = marrow.decode_set_music_delay_req(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rt_audio_set_music_delay(mut b_sl[0u64], mod_slot, music_hash, min_ticks, max_ticks)
+        svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_AUDIO_MUSIC_STATE {
+        if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < marrow.MUSIC_STATE_RESP_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].is_server_hook || svc_recipes_is_dedicated_server(b_sl[0u64]) {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let st_opt: Option<marrow.MusicState> = rt_audio_music_state(b_sl[0u64])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let .Some(ms) = st_opt else { return 0i32 }
+        let buf: [u8; 21] = [0u8; 21]
+        let _enc: bool = marrow.encode_music_state_resp(mut buf, ms)
+        svc_reply_bytes(out_ptr, out_cap, buf)
     } else {
         abi_vtable.SVC_ERR_UNKNOWN_OP
     }

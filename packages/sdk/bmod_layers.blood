@@ -13811,6 +13811,28 @@ pub layer BmodAudioLayer(ctx: VtableCallCtx): Audio needs { VtableInvoker } {
         wire.put_u32_le(mut req, 4u64, category.to_u32())
         bmod_call_bool(ctx, abi_vtable.SVC_AUDIO, OP_AUDIO_STREAM_CATEGORY, req)
     }
+    fn set_music_delay(music_hash: u64, min_ticks: i32, max_ticks: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_AUDIO) {
+            return false
+        }
+        let req: [u8; 16] = [0u8; 16]
+        if !encode_set_music_delay_req(mut req, music_hash, min_ticks, max_ticks) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_AUDIO, OP_AUDIO_SET_MUSIC_DELAY, req)
+    }
+    fn music_state() -> Option<MusicState> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_AUDIO) {
+            return .None
+        }
+        let empty: [u8; 0] = []
+        let resp: [u8; 21] = [0u8; 21]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_AUDIO, OP_AUDIO_MUSIC_STATE, empty, mut resp)
+        if rc != MUSIC_STATE_RESP_WIRE_BYTES.to_i32() {
+            return .None
+        }
+        decode_music_state_resp(resp)
+    }
 }
 
 // ---------------------------------------------------------------------------

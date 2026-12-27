@@ -2065,6 +2065,19 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !absent)
             mock_finish(lm, 1u64)
         },
+        0x0D08u32 => {
+            if decode_set_music_delay_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, !absent)
+            mock_finish(lm, 1u64)
+        },
+        0x0D09u32 => {
+            if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if absent { return 0i32 }
+            let _ = encode_music_state_resp(mut out, MusicState {
+                event_hash: 0xAAAA_BBBBu64, track_hash: 0xCCCC_DDDDu64, next_song_delay: 120i32, playing: true,
+            })
+            mock_finish(lm, 21u64)
+        },
         _ => abi_vtable.SVC_ERR_UNKNOWN_OP,
     }
 }
@@ -7746,6 +7759,68 @@ test "issue_1347_bmod_input_write_use_block_wire_and_gates" {
         }
         provide { marrow.InputWrite = BmodInputWriteLayer(unbound) } {
             assert !InputWrite.use_block(1i32, 2i32, 3i32, prim.FACE_DOWN, HAND_MAIN)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1402_bmod_audio_music_delay_and_state_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_AUDIO)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Audio = BmodAudioLayer(ctx) } {
+            assert Audio.set_music_delay(0x1122_3344_5566_7788u64, 100i32, 200i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_AUDIO, OP_AUDIO_SET_MUSIC_DELAY)
+            let r0: Vec<u8> = mock_last_req(s)
+            assert r0.len() == 16u64
+            let .Some((h0, mn0, mx0)) = decode_set_music_delay_req(r0.view_of()) else { assert false; return }
+            assert h0 == 0x1122_3344_5566_7788u64 && mn0 == 100i32 && mx0 == 200i32
+
+            // Negative removes.
+            assert Audio.set_music_delay(0u64, -1i32, -1i32)
+            let r1: Vec<u8> = mock_last_req(s)
+            let .Some((h1, mn1, mx1)) = decode_set_music_delay_req(r1.view_of()) else { assert false; return }
+            assert h1 == 0u64 && mn1 == -1i32 && mx1 == -1i32
+
+            // Invalid ranges fail before invoking vtable.
+            let before_bad: u64 = mock_call_count(s)
+            assert !Audio.set_music_delay(0u64, 200i32, 100i32)
+            assert !Audio.set_music_delay(0u64, 0i32, MUSIC_DELAY_MAX_TICKS + 1i32)
+            assert mock_call_count(s) == before_bad
+
+            // music_state present and absent.
+            let .Some(ms) = Audio.music_state() else { assert false; return }
+            assert mock_last_op(s) == (abi_vtable.SVC_AUDIO, OP_AUDIO_MUSIC_STATE)
+            assert mock_last_req(s).len() == 0u64
+            assert ms == MusicState {
+                event_hash: 0xAAAA_BBBBu64,
+                track_hash: 0xCCCC_DDDDu64,
+                next_song_delay: 120i32,
+                playing: true,
+            }
+
+            std.sync.Shared.with_mutex<MockInvokerState, ()>(s, |mut st: MockInvokerState| {
+                st.return_absent = true
+            })
+            assert !Audio.set_music_delay(0u64, 10i32, 20i32)
+            assert Audio.music_state().is_none()
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Audio = BmodAudioLayer(ctx_no) } {
+            assert !Audio.set_music_delay(0u64, 10i32, 20i32)
+            assert Audio.music_state().is_none()
+        }
+        provide { marrow.Audio = BmodAudioLayer(unbound) } {
+            assert !Audio.set_music_delay(0u64, 10i32, 20i32)
+            assert Audio.music_state().is_none()
         }
         assert mock_call_count(s) == before_no
     }
