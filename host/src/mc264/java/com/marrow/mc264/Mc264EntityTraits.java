@@ -850,6 +850,22 @@ public final class Mc264EntityTraits {
         return hasTrait(animal, WearablesCodec.TRAIT_STAY_FROM_OWNER);
     }
 
+    /**
+     * {@code SitWhenOrderedToGoal.canUse()} tailFilterReturn ({@code TRAIT_STAY_FROM_OWNER}).
+     * Returns {@code false} when the trait is active and {@code !animal.isOrderedToSit()}, so an
+     * offline or other-dimension owner does not force a freed pet to sit while explicit ordered
+     * sits still behave normally. In {@code 26.4.1}, {@code SitWhenOrderedToGoal.canContinueToUse()}
+     * already returns {@code mob.isOrderedToSit()}, so toggling the trait on while sitting for an
+     * absent owner lets the goal stop on the next tick and stay stopped. Dedicated-server safe;
+     * gated on volatile trait counts.
+     */
+    public static boolean filterSitWhenOrderedCanUse(boolean orig, TamableAnimal animal) {
+        if (!orig || animal == null) return orig;
+        if (Mc264Attributes.activeTraitCount() == 0 && activeRemoteCount == 0) return true;
+        if (animal.isOrderedToSit()) return true;
+        return !hasTrait(animal, WearablesCodec.TRAIT_STAY_FROM_OWNER);
+    }
+
     /** Pure floor-retention predicate for {@code TRAIT_PHASE_WALLS} (package-private for tests). */
     static boolean isPhaseFloorShape(double shapeMaxY, double queryBoxMinY, double entityMinY) {
         return Math.abs(shapeMaxY - queryBoxMinY) < 0.75 || shapeMaxY <= entityMinY + 1.0e-4;

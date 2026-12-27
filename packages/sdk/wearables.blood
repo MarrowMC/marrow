@@ -355,7 +355,7 @@ pub const TRAIT_NO_WATER_MINE_PENALTY: u32 = 1u32 << 18u32
 pub const TRAIT_PHASE_WALLS: u32 = 1u32 << 19u32
 /// Wearable trait bit 20: skips vanilla's `/ 5.0` airborne (`!onGround()`) mining-speed penalty in `Player.getDestroySpeed`.
 pub const TRAIT_NO_AIR_MINE_PENALTY: u32 = 1u32 << 20u32
-/// Entity trait bit 21: makes `TamableAnimal.unableToMoveToOwner()` return `true` so tamed animals (wolves, cats, parrots, and any `TamableAnimal` subclass) stop following and teleporting to their owner while still wandering, fighting, and sitting normally.
+/// Entity trait bit 21: makes `TamableAnimal.unableToMoveToOwner()` return `true` so tamed animals (wolves, cats, parrots, and any `TamableAnimal` subclass) stop following and teleporting to their owner, and makes `SitWhenOrderedToGoal.canUse()` return `false` when the animal is not ordered to sit so it does not sit down while its owner is offline or in another dimension. Explicit ordered sits, wandering, and fighting still work normally.
 pub const TRAIT_STAY_FROM_OWNER: u32 = 1u32 << 21u32
 /// Bitmask of all valid `TRAIT_*` bits.
 pub const TRAIT_MASK: u32 = (1u32 << 22u32) - 1u32

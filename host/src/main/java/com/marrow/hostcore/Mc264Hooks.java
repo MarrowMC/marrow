@@ -569,6 +569,7 @@ public final class Mc264Hooks {
     public static final String CLS_SERVER_EXPLOSION = "net/minecraft/world/level/ServerExplosion";
     public static final String CLS_ANIMAL = "net/minecraft/world/entity/animal/Animal";
     public static final String CLS_TAMABLE_ANIMAL = "net/minecraft/world/entity/TamableAnimal";
+    public static final String CLS_SIT_WHEN_ORDERED_TO_GOAL = "net/minecraft/world/entity/ai/goal/SitWhenOrderedToGoal";
     public static final String CLS_IRON_GOLEM = "net/minecraft/world/entity/animal/golem/IronGolem";
     public static final String CLS_DOLPHIN = "net/minecraft/world/entity/animal/dolphin/Dolphin";
     public static final String CLS_BREEZE = "net/minecraft/world/entity/monster/breeze/Breeze";
@@ -1612,6 +1613,13 @@ public final class Mc264Hooks {
                 ENTITY_TRAITS, "filterUnableToMoveToOwner",
                 "(ZLnet/minecraft/world/entity/TamableAnimal;)Z",
                 Arg.THIS)
+        )),
+        Map.entry(CLS_SIT_WHEN_ORDERED_TO_GOAL, List.of(
+            Hook.tailFilterReturn(
+                "canUse", "()Z",
+                ENTITY_TRAITS, "filterSitWhenOrderedCanUse",
+                "(ZLnet/minecraft/world/entity/TamableAnimal;)Z",
+                Arg.field(CLS_SIT_WHEN_ORDERED_TO_GOAL, "mob", "Lnet/minecraft/world/entity/TamableAnimal;"))
         )),
         Map.entry(CLS_NEAREST_ATTACKABLE_TARGET_GOAL, List.of(
             Hook.tailFilterReturn(

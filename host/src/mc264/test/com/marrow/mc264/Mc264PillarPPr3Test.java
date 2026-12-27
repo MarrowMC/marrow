@@ -244,6 +244,8 @@ public final class Mc264PillarPPr3Test {
             check((Mc264Attributes.traitMaskOfId(55) & WearablesCodec.TRAIT_STAY_FROM_OWNER) != 0, "stay-from-owner stored");
             check(Mc264EntityTraits.filterUnableToMoveToOwner(true, null), "filterUnableToMoveToOwner preserves true");
             check(!Mc264EntityTraits.filterUnableToMoveToOwner(false, null), "filterUnableToMoveToOwner null stays false");
+            check(!Mc264EntityTraits.filterSitWhenOrderedCanUse(false, null), "i1960: filterSitWhenOrderedCanUse preserves false");
+            check(Mc264EntityTraits.filterSitWhenOrderedCanUse(true, null), "i1960: filterSitWhenOrderedCanUse null stays true");
             check(Mc264Attributes.setTraitsForTest(2, 55, WearablesCodec.TRAIT_STAY_FROM_OWNER, 0, 0, 0), "slot 2 stay-from-owner");
             Mc264Attributes.clearTraitsForSlot(2);
             check((Mc264Attributes.traitMaskOfId(55) & WearablesCodec.TRAIT_STAY_FROM_OWNER) != 0, "stay-from-owner kept while slot 1 holds it");
@@ -1414,6 +1416,67 @@ public final class Mc264PillarPPr3Test {
                 var wolfGoal = new Mc264EntityControl.MarrowMeleeAttackGoal(testWolf, 1.0, 99.0f);
                 wolfGoal.checkAndPerformAttack(testTarget);
                 check(doHurtCalled[0], "i1451: Wolf delegates to vanilla doHurtTarget");
+
+                // #1960: TRAIT_STAY_FROM_OWNER keeps an unordered tamed pet from sitting when its owner is away.
+                LivingEntity[] ownerRef = { null };
+                var sitWolf = new net.minecraft.world.entity.animal.wolf.Wolf(EntityTypes.WOLF, hitSl) {
+                    @Override public boolean isTame() { return true; }
+                    @Override public boolean isInWater() { return false; }
+                    @Override public boolean onGround() { return true; }
+                    @Override public LivingEntity getOwner() { return ownerRef[0]; }
+                };
+                sitWolf.setId(1960);
+                setField(sitWolf, Entity.class, "level", hitSl);
+                var sitGoal = new net.minecraft.world.entity.ai.goal.SitWhenOrderedToGoal(sitWolf);
+                ServerLevel otherSl = (ServerLevel) Class.forName("sun.misc.Unsafe")
+                    .getMethod("allocateInstance", Class.class)
+                    .invoke(unsafe, ServerLevel.class);
+                var awayOwner = new net.minecraft.world.entity.animal.wolf.Wolf(EntityTypes.WOLF, hitSl);
+                setField(awayOwner, Entity.class, "level", otherSl);
+
+                Mc264Attributes.clearTraitsForSlot(1);
+                try {
+                    // Without trait: null owner and other-level owner both return vanilla true.
+                    sitWolf.setOrderedToSit(false);
+                    ownerRef[0] = null;
+                    check(sitGoal.canUse() && Mc264EntityTraits.filterSitWhenOrderedCanUse(sitGoal.canUse(), sitWolf),
+                        "i1960: without trait + null owner -> true");
+                    ownerRef[0] = awayOwner;
+                    check(sitGoal.canUse() && Mc264EntityTraits.filterSitWhenOrderedCanUse(sitGoal.canUse(), sitWolf),
+                        "i1960: without trait + other-level owner -> true");
+
+                    // With TRAIT_STAY_FROM_OWNER and !isOrderedToSit: null/other-level owner -> false.
+                    check(Mc264Attributes.setTraitsForTest(1, 1960, WearablesCodec.TRAIT_STAY_FROM_OWNER, 0, 0, 0),
+                        "i1960: set TRAIT_STAY_FROM_OWNER");
+                    ownerRef[0] = null;
+                    check(sitGoal.canUse() && !Mc264EntityTraits.filterSitWhenOrderedCanUse(sitGoal.canUse(), sitWolf),
+                        "i1960: trait + !ordered + null owner -> false");
+                    check(!sitGoal.canContinueToUse(), "i1960: canContinueToUse is false when !ordered");
+                    ownerRef[0] = awayOwner;
+                    check(sitGoal.canUse() && !Mc264EntityTraits.filterSitWhenOrderedCanUse(sitGoal.canUse(), sitWolf),
+                        "i1960: trait + !ordered + other-level owner -> false");
+                    check(!sitGoal.canContinueToUse(), "i1960: canContinueToUse false for other-level owner");
+
+                    // With TRAIT_STAY_FROM_OWNER and explicit isOrderedToSit: stays true.
+                    sitWolf.setOrderedToSit(true);
+                    ownerRef[0] = null;
+                    check(sitGoal.canUse() && Mc264EntityTraits.filterSitWhenOrderedCanUse(sitGoal.canUse(), sitWolf),
+                        "i1960: trait + ordered + null owner -> true");
+                    check(sitGoal.canContinueToUse(), "i1960: canContinueToUse true when ordered");
+                    ownerRef[0] = awayOwner;
+                    check(sitGoal.canUse() && Mc264EntityTraits.filterSitWhenOrderedCanUse(sitGoal.canUse(), sitWolf),
+                        "i1960: trait + ordered + other-level owner -> true");
+
+                    // Clearing trait restores vanilla true.
+                    sitWolf.setOrderedToSit(false);
+                    ownerRef[0] = null;
+                    check(Mc264Attributes.setTraitsForTest(1, 1960, 0, WearablesCodec.TRAIT_STAY_FROM_OWNER, 0, 0),
+                        "i1960: clear TRAIT_STAY_FROM_OWNER");
+                    check(Mc264EntityTraits.filterSitWhenOrderedCanUse(sitGoal.canUse(), sitWolf),
+                        "i1960: cleared trait + null owner -> true");
+                } finally {
+                    Mc264Attributes.clearTraitsForSlot(1);
+                }
             } finally {
                 Mc264EntityControl.resetServer();
             }
