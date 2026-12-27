@@ -6402,6 +6402,57 @@ public final class Mc264HooksTest {
         }
     }
 
+    private static void verifyHotbarSelectionBlitRedirect(byte[] rawHud, byte[] patchedHud) {
+        String blit6 = "net/minecraft/client/gui/GuiGraphicsExtractor.blitSprite"
+            + "(Lnet/minecraft/client/gui/GuiPipeline;Lnet/minecraft/resources/Identifier;IIII)V";
+        String redir = Mc264Hooks.SCREEN_OFFSET + ".blitHotbarSelectionSprite"
+            + "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/gui/GuiPipeline;"
+            + "Lnet/minecraft/resources/Identifier;IIII)V";
+        int rawBlit6 = 0;
+        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(rawHud).methods()) {
+            if (!"extractItemHotbar".equals(mm.methodName().stringValue())
+                || !Mc264Hooks.DESC_TOAST_EXTRACT.equals(mm.methodType().stringValue())
+                || mm.code().isEmpty()) {
+                continue;
+            }
+            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                    String sig = ii.owner().asInternalName() + "." + ii.name().stringValue() + ii.type().stringValue();
+                    if (blit6.equals(sig)) rawBlit6++;
+                }
+            }
+        }
+        int patBlit6 = 0;
+        int patRedir = 0;
+        String redirSpriteField = "";
+        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patchedHud).methods()) {
+            if (!"extractItemHotbar".equals(mm.methodName().stringValue())
+                || !Mc264Hooks.DESC_TOAST_EXTRACT.equals(mm.methodType().stringValue())
+                || mm.code().isEmpty()) {
+                continue;
+            }
+            String lastHudIdField = "";
+            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                    && Mc264Hooks.CLS_HUD.equals(fi.owner().asInternalName())
+                    && "Lnet/minecraft/resources/Identifier;".equals(fi.type().stringValue())) {
+                    lastHudIdField = fi.name().stringValue();
+                } else if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                    String sig = ii.owner().asInternalName() + "." + ii.name().stringValue() + ii.type().stringValue();
+                    if (blit6.equals(sig)) {
+                        patBlit6++;
+                    } else if (redir.equals(sig)) {
+                        patRedir++;
+                        redirSpriteField = lastHudIdField;
+                    }
+                }
+            }
+        }
+        check(rawBlit6 == 5 && patRedir == 1 && patBlit6 == rawBlit6 - 1
+                && "HOTBAR_SELECTION_SPRITE".equals(redirSpriteField),
+            "i1682: Hud.extractItemHotbar redirects ONLY HOTBAR_SELECTION_SPRITE blitSprite (raw="
+                + rawBlit6 + ", pat=" + patBlit6 + ", redir=" + patRedir + ", field=" + redirSpriteField + ")");
+    }
     private static void verifyCrosshairBlitRedirect(byte[] rawHud, byte[] patchedHud) {
         String blit6 = "net/minecraft/client/gui/GuiGraphicsExtractor.blitSprite"
             + "(Lnet/minecraft/client/gui/GuiPipeline;Lnet/minecraft/resources/Identifier;IIII)V";
@@ -6553,6 +6604,7 @@ public final class Mc264HooksTest {
             "patched 26.4.1 Hud.extractItemHotbar runs onHotbarHead before body and keeps onHotbarTail");
         check(hotbarInv.contains(hp + ".getHudAttackIndicator") && !hotbarInv.contains(optGet),
             "patched 26.4.1 Hud.extractItemHotbar redirects OptionInstance.get to getHudAttackIndicator");
+        verifyHotbarSelectionBlitRedirect(raw, patched);
         String dHudSlot = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IILnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;I)V";
         Set<String> hudSlotInv = methodInvokes(patched, "extractSlot", dHudSlot);
         check(hudSlotInv.contains(Mc264Hooks.SLOT_TINT + ".drawHudSlotItem")
@@ -11536,6 +11588,13 @@ public final class Mc264HooksTest {
                             "(Lnet/minecraft/client/DeltaTracker;Z)V");
                         check(extInv.contains(Mc264Hooks.ENTITY_CARRIER_CLIENT + ".onBeforeExtract"),
                             "patched 26.4.1 GameRenderer.extract invokes onBeforeExtract: " + extInv);
+                        Set<String> grRenderInv = methodInvokes(patched, "render", "()V");
+                        check(grRenderInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onGlobalSettingsUpdate")
+                                && !grRenderInv.contains("net/minecraft/client/renderer/GlobalSettingsUniform.update"),
+                            "i1682: patched 26.4.1 GameRenderer.render redirects GlobalSettingsUniform.update");
+                        Set<String> grBlurInv = methodInvokes(patched, "processBlurEffect", "()V");
+                        check(grBlurInv.contains(Mc264Hooks.SCREEN_OFFSET + ".shouldSkipBlurEffect"),
+                            "i1682: patched 26.4.1 GameRenderer.processBlurEffect checks shouldSkipBlurEffect");
                         Set<String> bhInv = methodInvokes(patched, "bobHurt",
                             "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;)V");
                         check(bhInv.contains(Mc264Hooks.CAMERA_OPS + ".rotateBobHurt")
@@ -14604,6 +14663,17 @@ public final class Mc264HooksTest {
                         check(menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundHead")
                                 && menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundExit"),
                             "patched 26.4.1 Screen.extractMenuBackground wraps Mc264ScreenOffset background hooks");
+                        check(menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onMenuBackgroundTexture")
+                                && !menuBgInv.contains(Mc264Hooks.CLS_SCREEN + ".extractMenuBackgroundTexture"),
+                            "i1682: patched 26.4.1 Screen.extractMenuBackground redirects extractMenuBackgroundTexture");
+                        Set<String> transBgInv = methodInvokes(patched, "extractTransparentBackground", Mc264Hooks.DESC_TOAST_EXTRACT);
+                        check(transBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onTransparentBackgroundFill")
+                                && !transBgInv.contains(Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR + ".fillGradient"),
+                            "i1682: patched 26.4.1 Screen.extractTransparentBackground redirects fillGradient");
+                        Set<String> blurBgInv = methodInvokes(patched, "extractBlurredBackground", Mc264Hooks.DESC_TOAST_EXTRACT);
+                        check(blurBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onScreenBlurriness")
+                                && !blurBgInv.contains(Mc264Hooks.CLS_OPTIONS + ".getMenuBackgroundBlurriness"),
+                            "i1682: patched 26.4.1 Screen.extractBlurredBackground redirects getMenuBackgroundBlurriness");
                         check(methodInvokes(patched, "init", "(II)V")
                                 .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenInit"),
                             "patched 26.4.1 Screen.init calls onScreenInit");

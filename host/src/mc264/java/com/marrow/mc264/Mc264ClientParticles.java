@@ -1436,6 +1436,8 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_OFFSET -> Mc264TooltipBridge.OffsetState.syncSet(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_MAX_WIDTH -> Mc264TooltipBridge.MaxWidthState.syncSet(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_POSITION -> Mc264TooltipBridge.PositionState.syncSet(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_SET_SCREEN_BACKDROP -> Mc264ScreenOffset.handleSyncSetBackdrop(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_SET_HOTBAR_SELECTION_OFFSET -> Mc264ScreenOffset.handleSyncSetHotbarSelectionOffset(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED,
                  ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME,
                  ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY -> Mc264BlockScene.handleSyncCall(mc, op, in, inLen, out, outCap);

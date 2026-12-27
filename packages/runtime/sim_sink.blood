@@ -1651,6 +1651,8 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_TOOLTIP_SET_OFFSET
         || op == SYNC_OP_TOOLTIP_SET_MAX_WIDTH
         || op == SYNC_OP_TOOLTIP_SET_POSITION
+        || op == SYNC_OP_SET_SCREEN_BACKDROP
+        || op == SYNC_OP_SET_HOTBAR_SELECTION_OFFSET
         || op == SYNC_OP_WATCH_ANIMATED_BLOCKS
         || op == SYNC_OP_BLOCK_SCENE_DRAW_POSED
         || op == SYNC_OP_BLOCK_SCENE_HOME

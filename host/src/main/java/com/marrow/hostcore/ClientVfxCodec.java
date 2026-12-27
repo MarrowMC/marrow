@@ -148,6 +148,10 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_SET_VOID_DARKNESS_SUPPRESS = 449;
     /** Set or clear one mod slot's fixed/centered vanilla tooltip position ({@code Ui.tooltip_set_position}). */
     public static final int SYNC_OP_TOOLTIP_SET_POSITION = 450;
+    /** Set or clear one mod slot's open-screen backdrop alpha and blur multipliers ({@code Ui.set_screen_backdrop}). */
+    public static final int SYNC_OP_SET_SCREEN_BACKDROP = 451;
+    /** Set or clear one mod slot's hotbar selection frame horizontal offset ({@code Ui.set_hotbar_selection_offset}). */
+    public static final int SYNC_OP_SET_HOTBAR_SELECTION_OFFSET = 452;
     /** Fixed byte size of a {@link #SYNC_OP_SET_VOID_DARKNESS_SUPPRESS} request ({@code slot: u32, suppress: u8, pad: u8[3]}). */
     public static final int SET_VOID_DARKNESS_SUPPRESS_SYNC_BYTES = 8;
     /** SDK vtable request byte size for {@code OP_UI_MAP} ({@code map_id:i32, r:f32[4]}). */
@@ -207,6 +211,29 @@ public final class ClientVfxCodec {
     public static final int TOOLTIP_SET_MAX_WIDTH_SYNC_BYTES = 8;
     /** Fixed byte size of a {@link #SYNC_OP_TOOLTIP_SET_POSITION} request ({@code slot: u32, x: i32, y: i32, flags: u32}). */
     public static final int TOOLTIP_SET_POSITION_SYNC_BYTES = 16;
+    /** Fixed byte size of a {@link #SYNC_OP_SET_SCREEN_BACKDROP} request ({@code slot: u32, alpha: f32, blur: f32}). */
+    public static final int SCREEN_BACKDROP_SYNC_BYTES = 12;
+    /** Minimum {@code alpha}/{@code blur} multiplier for {@link #SYNC_OP_SET_SCREEN_BACKDROP}. */
+    public static final float SCREEN_BACKDROP_MIN = 0.0f;
+    /** Maximum {@code alpha}/{@code blur} multiplier for {@link #SYNC_OP_SET_SCREEN_BACKDROP}. */
+    public static final float SCREEN_BACKDROP_MAX = 2.0f;
+    /** Fixed byte size of a {@link #SYNC_OP_SET_HOTBAR_SELECTION_OFFSET} request ({@code slot: u32, dx: f32}). */
+    public static final int HOTBAR_SELECTION_OFFSET_SYNC_BYTES = 8;
+    /** Maximum absolute {@code dx} for {@link #SYNC_OP_SET_HOTBAR_SELECTION_OFFSET} in scaled GUI pixels. */
+    public static final float HOTBAR_SELECTION_OFFSET_MAX_PX = 2048.0f;
+
+    /** Validates {@code Ui.set_screen_backdrop} multipliers (both finite in {@code 0.0..=2.0}). */
+    public static boolean isValidScreenBackdrop(float alpha, float blur) {
+        return Float.isFinite(alpha) && Float.isFinite(blur)
+            && alpha >= SCREEN_BACKDROP_MIN && alpha <= SCREEN_BACKDROP_MAX
+            && blur >= SCREEN_BACKDROP_MIN && blur <= SCREEN_BACKDROP_MAX;
+    }
+
+    /** Validates {@code Ui.set_hotbar_selection_offset} delta (finite in {@code -2048.0..=2048.0}). */
+    public static boolean isValidHotbarSelectionOffset(float dx) {
+        return Float.isFinite(dx)
+            && dx >= -HOTBAR_SELECTION_OFFSET_MAX_PX && dx <= HOTBAR_SELECTION_OFFSET_MAX_PX;
+    }
     /** Minimum {@code x}/{@code y} for {@link #SYNC_OP_TOOLTIP_SET_POSITION} in scaled GUI pixels. */
     public static final int TOOLTIP_POS_MIN = -8192;
     /** Maximum {@code x}/{@code y} for {@link #SYNC_OP_TOOLTIP_SET_POSITION} in scaled GUI pixels. */
@@ -327,7 +354,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_TOOLTIP_SET_POSITION);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_HOTBAR_SELECTION_OFFSET);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

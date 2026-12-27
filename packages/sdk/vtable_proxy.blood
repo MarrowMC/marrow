@@ -10285,6 +10285,22 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_screen_offset_locked(mut st, slot, dx, dy)
         })
     }
+    fn set_screen_backdrop(alpha: f32, blur: f32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_screen_backdrop_locked(mut st, slot, alpha, blur)
+        })
+    }
+    fn set_hotbar_selection_offset(dx: f32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_hotbar_selection_offset_locked(mut st, slot, dx)
+        })
+    }
     fn set_heart_blink(enabled: bool) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             let slot: u32 = st.active_mod_slot.to_u32()

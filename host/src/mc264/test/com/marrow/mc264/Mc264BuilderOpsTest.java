@@ -759,6 +759,72 @@ public final class Mc264BuilderOpsTest {
         check(Mc264ScreenOffset.setOffset(3, -0.0f, -0.0f, null), "(-0,-0) clears even with null screen");
         check(!Mc264ScreenOffset.isActive() && Float.floatToRawIntBits(Mc264ScreenOffset.totalDx()) == 0, "folded +0.0");
         Mc264ScreenOffset.reset();
+
+        // #1682: Ui.set_screen_backdrop & Ui.set_hotbar_selection_offset state, math & lifecycle.
+        check(!Mc264ScreenOffset.isBackdropActive(), "backdrop initially inactive");
+        check(Mc264ScreenOffset.backdropAlpha() == 1.0f && Mc264ScreenOffset.backdropBlur() == 1.0f, "backdrop default (1,1)");
+        byte[] bdReq = new byte[12];
+        checkEq(-1, Mc264ScreenOffset.handleSyncSetBackdrop(null, bdReq, 11, out, 1), "backdrop short len");
+        checkEq(-1, Mc264ScreenOffset.handleSyncSetBackdrop(null, bdReq, 12, out, 0), "backdrop zero outCap");
+        checkEq(1, Mc264ScreenOffset.handleSyncSetBackdrop(null, bdReq, 12, out, 1), "backdrop null mc -> 1B");
+        checkEq(0, out[0], "backdrop null mc -> false");
+        check(!Mc264ScreenOffset.setBackdrop(0, 0.5f, 0.5f, null), "backdrop non-(1,1) with null screen rejected");
+        check(Mc264ScreenOffset.setBackdrop(0, 1.0f, 1.0f, null), "backdrop (1,1) with null screen allowed");
+        check(!Mc264ScreenOffset.setBackdrop(-1, 0.5f, 0.5f, scrA), "backdrop neg slot rejected");
+        check(!Mc264ScreenOffset.setBackdrop(1024, 0.5f, 0.5f, scrA), "backdrop over slot rejected");
+        check(!Mc264ScreenOffset.setBackdrop(0, Float.NaN, 1.0f, scrA), "backdrop NaN rejected");
+        check(!Mc264ScreenOffset.setBackdrop(0, 1.0f, Float.POSITIVE_INFINITY, scrA), "backdrop +Inf rejected");
+        check(!Mc264ScreenOffset.setBackdrop(0, -0.01f, 1.0f, scrA), "backdrop <0 rejected");
+        check(!Mc264ScreenOffset.setBackdrop(0, 1.0f, 2.01f, scrA), "backdrop >2 rejected");
+        check(Mc264ScreenOffset.setBackdrop(1, 0.5f, 1.5f, scrA), "backdrop slot 1 set");
+        check(Mc264ScreenOffset.isBackdropActive(), "backdrop active after slot 1");
+        check(Mc264ScreenOffset.setBackdrop(2, 0.5f, 2.0f, scrA), "backdrop slot 2 set");
+        check(Mc264ScreenOffset.backdropAlpha() == 0.25f && Mc264ScreenOffset.backdropBlur() == 2.0f, "backdrop multiplied & clamped");
+        check(!Mc264ScreenOffset.setBackdrop(2, 3.0f, 1.0f, scrA), "backdrop invalid keeps prior");
+        check(Mc264ScreenOffset.backdropAlpha() == 0.25f && Mc264ScreenOffset.backdropBlur() == 2.0f, "backdrop unchanged after invalid");
+        check(Mc264ScreenOffset.setBackdrop(1, 0.5f, 0.5f, scrA), "backdrop slot 1 0.5");
+        check(Mc264ScreenOffset.setBackdrop(2, 2.0f, 2.0f, scrA), "backdrop slot 2 cancels to 1.0");
+        check(!Mc264ScreenOffset.isBackdropActive() && Mc264ScreenOffset.backdropSlotCount() == 2, "backdrop cancelled slots retained");
+        Mc264ScreenOffset.clearSlot(2);
+        check(Mc264ScreenOffset.isBackdropActive() && Mc264ScreenOffset.backdropAlpha() == 0.5f, "backdrop clearSlot restores slot 1");
+        check(Mc264ScreenOffset.setBackdrop(1, -0.0f, -0.0f, scrA), "backdrop -0.0 allowed");
+        check(Float.floatToRawIntBits(Mc264ScreenOffset.backdropAlpha()) == 0 && Mc264ScreenOffset.shouldSkipBlurEffect(), "backdrop 0 folds +0 and skips blur");
+        checkEq(0x00101010, Mc264ScreenOffset.scaleArgbAlpha(0xC0101010, 0.0f), "scaleArgbAlpha 0");
+        checkEq(0x60101010, Mc264ScreenOffset.scaleArgbAlpha(0xC0101010, 0.5f), "scaleArgbAlpha 0.5");
+        checkEq(0xFF101010, Mc264ScreenOffset.scaleArgbAlpha(0xC0101010, 2.0f), "scaleArgbAlpha clamped 255");
+        checkEq(0, Mc264ScreenOffset.scaleBlurRadius(5, 0.0f), "scaleBlurRadius 0");
+        checkEq(3, Mc264ScreenOffset.scaleBlurRadius(5, 0.5f), "scaleBlurRadius 0.5");
+        checkEq(10, Mc264ScreenOffset.scaleBlurRadius(5, 2.0f), "scaleBlurRadius 2.0");
+
+        check(!Mc264ScreenOffset.isHotbarSelectionActive(), "hotbar initially inactive");
+        byte[] hbReq = new byte[8];
+        checkEq(-1, Mc264ScreenOffset.handleSyncSetHotbarSelectionOffset(null, hbReq, 7, out, 1), "hotbar short len");
+        checkEq(1, Mc264ScreenOffset.handleSyncSetHotbarSelectionOffset(null, hbReq, 8, out, 1), "hotbar null mc -> 1B");
+        checkEq(0, out[0], "hotbar null mc -> false");
+        check(!Mc264ScreenOffset.setHotbarSelectionOffset(-1, 5.0f), "hotbar neg slot");
+        check(!Mc264ScreenOffset.setHotbarSelectionOffset(1024, 5.0f), "hotbar over slot");
+        check(!Mc264ScreenOffset.setHotbarSelectionOffset(0, Float.NaN), "hotbar NaN");
+        check(!Mc264ScreenOffset.setHotbarSelectionOffset(0, 2048.5f), "hotbar >2048");
+        check(!Mc264ScreenOffset.setHotbarSelectionOffset(0, -2048.5f), "hotbar <-2048");
+        check(Mc264ScreenOffset.setHotbarSelectionOffset(1, 1500.0f), "hotbar slot 1");
+        check(Mc264ScreenOffset.setHotbarSelectionOffset(2, 1000.0f), "hotbar slot 2");
+        check(Mc264ScreenOffset.isHotbarSelectionActive() && Mc264ScreenOffset.hotbarSelectionDx() == 2048.0f, "hotbar sum clamped");
+        // Screen change clears backdrop, NOT hotbar selection offset.
+        Mc264ScreenOffset.onScreenChanged(scrB);
+        check(!Mc264ScreenOffset.isBackdropActive() && Mc264ScreenOffset.backdropSlotCount() == 0, "screen change clears backdrop");
+        check(Mc264ScreenOffset.isHotbarSelectionActive() && Mc264ScreenOffset.hotbarSelectionDx() == 2048.0f, "screen change keeps hotbar offset");
+        // Cancelling hotbar slots retained until clearSlot.
+        check(Mc264ScreenOffset.setHotbarSelectionOffset(1, 10.0f), "hotbar s1 10");
+        check(Mc264ScreenOffset.setHotbarSelectionOffset(2, -10.0f), "hotbar s2 -10");
+        check(!Mc264ScreenOffset.isHotbarSelectionActive() && Mc264ScreenOffset.hotbarSelectionSlotCount() == 2, "hotbar cancelled retained");
+        Mc264ClientParticles.clearSlot(2);
+        check(Mc264ScreenOffset.isHotbarSelectionActive() && Mc264ScreenOffset.hotbarSelectionDx() == 10.0f, "hotbar clearSlot restores s1");
+        check(Mc264ScreenOffset.setHotbarSelectionOffset(1, -0.0f), "hotbar -0 clears");
+        check(!Mc264ScreenOffset.isHotbarSelectionActive() && Mc264ScreenOffset.hotbarSelectionSlotCount() == 0, "hotbar empty after -0");
+        check(Mc264ScreenOffset.setBackdrop(3, 0.4f, 0.4f, scrB), "backdrop s3");
+        check(Mc264ScreenOffset.setHotbarSelectionOffset(3, -8.0f), "hotbar s3");
+        Mc264ClientParticles.reset();
+        check(!Mc264ScreenOffset.isBackdropActive() && !Mc264ScreenOffset.isHotbarSelectionActive(), "reset clears backdrop & hotbar");
         // #1521: Ui.chat_history (219) & Ui.chat_history_add (220) contract & ArrayListDeque ordering.
         checkEq(219, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, "SYNC_OP_CHAT_HISTORY_GET == 219");
         checkEq(220, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD, "SYNC_OP_CHAT_HISTORY_ADD == 220");

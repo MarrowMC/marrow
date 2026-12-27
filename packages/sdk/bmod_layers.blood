@@ -4574,6 +4574,18 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_SCREEN_OFFSET, req)
     }
+    fn set_screen_backdrop(alpha: f32, blur: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_ui_screen_backdrop_req(mut req, alpha, blur) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_SCREEN_BACKDROP, req)
+    }
+    fn set_hotbar_selection_offset(dx: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
+        let req: [u8; 4] = [0u8; 4]
+        if !encode_ui_hotbar_selection_offset_req(mut req, dx) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_HOTBAR_SELECTION_OFFSET, req)
+    }
     fn set_heart_blink(enabled: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
         let req: [u8; 1] = [0u8; 1]

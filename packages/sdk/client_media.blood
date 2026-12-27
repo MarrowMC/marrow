@@ -627,6 +627,14 @@ pub struct SimClientMediaState {
     pub screen_offsets: Vec<SimScreenOffset>
     /// Clamped summed `(dx, dy)` `Ui.set_screen_offset` in scaled GUI pixels.
     pub screen_offset_sum: (f32, f32)
+    /// Active per-mod-slot `Ui.set_screen_backdrop` multipliers in `SimHost`.
+    pub screen_backdrops: Vec<SimScreenBackdrop>
+    /// Clamped multiplied `(alpha, blur)` `Ui.set_screen_backdrop` (default `(1.0, 1.0)`).
+    pub screen_backdrop_eff: (f32, f32)
+    /// Active per-mod-slot `Ui.set_hotbar_selection_offset` contributions in `SimHost`.
+    pub hotbar_selection_offsets: Vec<SimHotbarSelectionOffset>
+    /// Clamped summed `dx` `Ui.set_hotbar_selection_offset` in scaled GUI pixels.
+    pub hotbar_selection_offset_sum: f32
     /// Simulated `ChatComponent.getRecentChat()` entries (oldest first, newest last, capped at 100).
     pub chat_history: Vec<str>
     /// Active per-mod-slot `Ui.set_chat_history_limit` requests in `SimHost`.
@@ -674,6 +682,10 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         open_chat_blocked: false,
         screen_offsets: Vec.new<SimScreenOffset>(),
         screen_offset_sum: (0.0f32, 0.0f32),
+        screen_backdrops: Vec.new<SimScreenBackdrop>(),
+        screen_backdrop_eff: (1.0f32, 1.0f32),
+        hotbar_selection_offsets: Vec.new<SimHotbarSelectionOffset>(),
+        hotbar_selection_offset_sum: 0.0f32,
         chat_history: Vec.new<str>(),
         chat_history_limits: Vec.new<SimChatHistoryLimit>(),
         chat_history_limit: CHAT_HISTORY_LIMIT_DEFAULT,
@@ -1307,6 +1319,7 @@ pub fn sim_open_chat_locked(mut st: SimState, raw: [u8]) -> bool {
     st.gui_screen_id = 0u32
     if st.hud.chat_input is .None {
         sim_clear_screen_offsets_locked(mut st)
+        sim_clear_screen_backdrops_locked(mut st)
     }
     st.gui_screen_open = true
     st.hud.chat_input = .Some(ChatInput { text: move text, cursor: cursor })
@@ -1479,6 +1492,295 @@ pub fn sim_screen_offset(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (f32, 
 pub fn sim_clear_screen_offsets(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         sim_clear_screen_offsets_locked(mut st)
+    })
+}
+
+/// Minimum valid `alpha` or `blur` multiplier for `Ui.set_screen_backdrop` (`0.0`).
+pub const SCREEN_BACKDROP_MIN: f32 = 0.0f32
+/// Maximum valid `alpha` or `blur` multiplier for `Ui.set_screen_backdrop` (`2.0`).
+pub const SCREEN_BACKDROP_MAX: f32 = 2.0f32
+/// Fixed little-endian wire byte length of an `OP_UI_SET_SCREEN_BACKDROP` request (`alpha: f32`, `blur: f32`).
+pub const UI_SCREEN_BACKDROP_REQ_WIRE_BYTES: u64 = 8u64
+
+/// Simulated per-mod-slot `Ui.set_screen_backdrop` multiplier stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimScreenBackdrop {
+    /// Owning mod slot.
+    pub slot: u32
+    /// Background alpha multiplier in `0.0..=2.0`.
+    pub alpha: f32
+    /// Background blur radius multiplier in `0.0..=2.0`.
+    pub blur: f32
+}
+
+/// Validates a `Ui.set_screen_backdrop` factor, returning `.Some` (folding `-0.0` to `+0.0`)
+/// when finite and in `0.0..=2.0`, or `.None` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn validate_screen_backdrop_factor(v: f32) -> Option<f32> {
+    if !std.f32.is_finite(v) || v < SCREEN_BACKDROP_MIN || v > SCREEN_BACKDROP_MAX {
+        return .None
+    }
+    if v == 0.0f32 { .Some(0.0f32) } else { .Some(v) }
+}
+
+/// Clamps a multiplied `f64` screen-backdrop factor into `0.0..=2.0`, folding `-0.0` to `+0.0`
+/// and non-finite values to `1.0`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_screen_backdrop_product(p: f64) -> f32 {
+    if !std.f64.is_finite(p) {
+        return 1.0f32
+    }
+    if p <= 0.0f64 {
+        0.0f32
+    } else if p >= SCREEN_BACKDROP_MAX.to_f64() {
+        SCREEN_BACKDROP_MAX
+    } else {
+        let f: f32 = p.to_f32()
+        if f == 0.0f32 { 0.0f32 } else { f }
+    }
+}
+
+/// Encodes a validated `OP_UI_SET_SCREEN_BACKDROP` request (`8 B`) into `out`.
+/// Returns `false` when `out.len() < 8` or either factor is non-finite or outside `0.0..=2.0`.
+@budget(max_heap_allocs: 0)
+pub fn encode_ui_screen_backdrop_req(mut out: [u8], alpha: f32, blur: f32) -> bool {
+    if out.len() < UI_SCREEN_BACKDROP_REQ_WIRE_BYTES {
+        return false
+    }
+    let .Some(ca) = validate_screen_backdrop_factor(alpha) else { return false }
+    let .Some(cb) = validate_screen_backdrop_factor(blur) else { return false }
+    wire.put_u32_le(mut out, 0u64, ca.to_bits())
+    wire.put_u32_le(mut out, 4u64, cb.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 8-byte `OP_UI_SET_SCREEN_BACKDROP` request, returning `.None`
+/// on wrong length, non-finite floats, or values outside `0.0..=2.0`.
+@budget(max_heap_allocs: 0)
+pub fn decode_ui_screen_backdrop_req(src: [u8]) -> Option<(f32, f32)> {
+    if src.len() != UI_SCREEN_BACKDROP_REQ_WIRE_BYTES {
+        return .None
+    }
+    let a: f32 = std.f32.from_bits(wire.get_u32_le(src, 0u64))
+    let b: f32 = std.f32.from_bits(wire.get_u32_le(src, 4u64))
+    let .Some(ca) = validate_screen_backdrop_factor(a) else { return .None }
+    let .Some(cb) = validate_screen_backdrop_factor(b) else { return .None }
+    .Some((ca, cb))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_screen_backdrop_locked(mut st: SimState) {
+    let pa: f64 = 1.0f64
+    let pb: f64 = 1.0f64
+    let i: u64 = 0u64
+    while i < st.client_media.screen_backdrops.len() {
+        pa *= st.client_media.screen_backdrops[i].alpha.to_f64()
+        pb *= st.client_media.screen_backdrops[i].blur.to_f64()
+        i += 1u64
+    }
+    st.client_media.screen_backdrop_eff = (clamp_screen_backdrop_product(pa), clamp_screen_backdrop_product(pb))
+}
+
+/// Applies `Ui.set_screen_backdrop(alpha, blur)` for `slot` on a locked `SimState`.
+/// `(1.0, 1.0)` always clears `slot` and returns `true`; other values require `st.gui_screen_open`.
+pub fn sim_set_screen_backdrop_locked(mut st: SimState, slot: u32, alpha: f32, blur: f32) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || slot >= SCREEN_OFFSET_MAX_MOD_SLOTS {
+        return false
+    }
+    let .Some(ca) = validate_screen_backdrop_factor(alpha) else { return false }
+    let .Some(cb) = validate_screen_backdrop_factor(blur) else { return false }
+    if ca == 1.0f32 && cb == 1.0f32 {
+        sim_clear_screen_backdrop_slot_locked(mut st, slot)
+        return true
+    }
+    if !st.gui_screen_open {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.client_media.screen_backdrops.len() {
+        if st.client_media.screen_backdrops[i].slot == slot {
+            st.client_media.screen_backdrops[i].alpha = ca
+            st.client_media.screen_backdrops[i].blur = cb
+            sim_recompute_screen_backdrop_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    st.client_media.screen_backdrops.push(SimScreenBackdrop { slot: slot, alpha: ca, blur: cb })
+    sim_recompute_screen_backdrop_locked(mut st)
+    true
+}
+
+/// Removes `slot`'s simulated `Ui.set_screen_backdrop` contribution on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_screen_backdrop_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_media.screen_backdrops.len() {
+        if st.client_media.screen_backdrops[i].slot == slot {
+            let _rm: SimScreenBackdrop = st.client_media.screen_backdrops.swap_remove(i)
+                ?? SimScreenBackdrop { slot: 0u32, alpha: 1.0f32, blur: 1.0f32 }
+            sim_recompute_screen_backdrop_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Clears all simulated `Ui.set_screen_backdrop` contributions on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_screen_backdrops_locked(mut st: SimState) {
+    st.client_media.screen_backdrops.clear()
+    st.client_media.screen_backdrop_eff = (1.0f32, 1.0f32)
+}
+
+/// Returns the clamped multiplied `(alpha, blur)` screen backdrop on `SimHost` (default `(1.0, 1.0)`).
+pub fn sim_screen_backdrop(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (f32, f32) {
+    std.sync.Shared.with_mutex<SimState, (f32, f32)>(s, |mut st: SimState| -> (f32, f32) {
+        st.client_media.screen_backdrop_eff
+    })
+}
+
+/// Clears all simulated `Ui.set_screen_backdrop` contributions on `SimHost`.
+pub fn sim_clear_screen_backdrops(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_screen_backdrops_locked(mut st)
+    })
+}
+
+/// Maximum absolute per-slot and summed `Ui.set_hotbar_selection_offset` delta in scaled GUI pixels (`2048.0`).
+pub const HOTBAR_SELECTION_OFFSET_MAX_PX: f32 = 2048.0f32
+/// Fixed little-endian wire byte length of an `OP_UI_SET_HOTBAR_SELECTION_OFFSET` request (`dx: f32`).
+pub const UI_HOTBAR_SELECTION_OFFSET_REQ_WIRE_BYTES: u64 = 4u64
+
+/// Simulated per-mod-slot `Ui.set_hotbar_selection_offset` contribution stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimHotbarSelectionOffset {
+    /// Owning mod slot.
+    pub slot: u32
+    /// Horizontal offset in scaled GUI pixels (`-2048.0..=2048.0`).
+    pub dx: f32
+}
+
+/// Validates a `Ui.set_hotbar_selection_offset` delta, returning `.Some` (folding `-0.0` to `+0.0`)
+/// when finite and in `-2048.0..=2048.0`, or `.None` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn validate_hotbar_selection_offset_px(dx: f32) -> Option<f32> {
+    if !std.f32.is_finite(dx) || dx < -HOTBAR_SELECTION_OFFSET_MAX_PX || dx > HOTBAR_SELECTION_OFFSET_MAX_PX {
+        return .None
+    }
+    if dx == 0.0f32 { .Some(0.0f32) } else { .Some(dx) }
+}
+
+/// Clamps a summed `f64` hotbar selection offset into `-2048.0..=2048.0`, folding `-0.0` and
+/// non-finite values to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_hotbar_selection_offset_sum(sum_px: f64) -> f32 {
+    if !std.f64.is_finite(sum_px) || sum_px == 0.0f64 {
+        return 0.0f32
+    }
+    let cap: f64 = HOTBAR_SELECTION_OFFSET_MAX_PX.to_f64()
+    if sum_px <= -cap {
+        -HOTBAR_SELECTION_OFFSET_MAX_PX
+    } else if sum_px >= cap {
+        HOTBAR_SELECTION_OFFSET_MAX_PX
+    } else {
+        let f: f32 = sum_px.to_f32()
+        if f == 0.0f32 { 0.0f32 } else { f }
+    }
+}
+
+/// Encodes a validated `OP_UI_SET_HOTBAR_SELECTION_OFFSET` request (`4 B`) into `out`.
+/// Returns `false` when `out.len() < 4` or `dx` is non-finite or outside `-2048.0..=2048.0`.
+@budget(max_heap_allocs: 0)
+pub fn encode_ui_hotbar_selection_offset_req(mut out: [u8], dx: f32) -> bool {
+    if out.len() < UI_HOTBAR_SELECTION_OFFSET_REQ_WIRE_BYTES {
+        return false
+    }
+    let .Some(cdx) = validate_hotbar_selection_offset_px(dx) else { return false }
+    wire.put_u32_le(mut out, 0u64, cdx.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 4-byte `OP_UI_SET_HOTBAR_SELECTION_OFFSET` request, returning
+/// `.None` on wrong length, non-finite float, or value outside `-2048.0..=2048.0`.
+@budget(max_heap_allocs: 0)
+pub fn decode_ui_hotbar_selection_offset_req(src: [u8]) -> Option<f32> {
+    if src.len() != UI_HOTBAR_SELECTION_OFFSET_REQ_WIRE_BYTES {
+        return .None
+    }
+    let dx: f32 = std.f32.from_bits(wire.get_u32_le(src, 0u64))
+    validate_hotbar_selection_offset_px(dx)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_hotbar_selection_offset_locked(mut st: SimState) {
+    let sx: f64 = 0.0f64
+    let i: u64 = 0u64
+    while i < st.client_media.hotbar_selection_offsets.len() {
+        sx += st.client_media.hotbar_selection_offsets[i].dx.to_f64()
+        i += 1u64
+    }
+    st.client_media.hotbar_selection_offset_sum = clamp_hotbar_selection_offset_sum(sx)
+}
+
+/// Applies `Ui.set_hotbar_selection_offset(dx)` for `slot` on a locked `SimState`.
+/// `0.0` (including `-0.0`) clears `slot` and returns `true`.
+pub fn sim_set_hotbar_selection_offset_locked(mut st: SimState, slot: u32, dx: f32) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || slot >= SCREEN_OFFSET_MAX_MOD_SLOTS {
+        return false
+    }
+    let .Some(cdx) = validate_hotbar_selection_offset_px(dx) else { return false }
+    if cdx == 0.0f32 {
+        sim_clear_hotbar_selection_offset_slot_locked(mut st, slot)
+        return true
+    }
+    let i: u64 = 0u64
+    while i < st.client_media.hotbar_selection_offsets.len() {
+        if st.client_media.hotbar_selection_offsets[i].slot == slot {
+            st.client_media.hotbar_selection_offsets[i].dx = cdx
+            sim_recompute_hotbar_selection_offset_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    st.client_media.hotbar_selection_offsets.push(SimHotbarSelectionOffset { slot: slot, dx: cdx })
+    sim_recompute_hotbar_selection_offset_locked(mut st)
+    true
+}
+
+/// Removes `slot`'s simulated `Ui.set_hotbar_selection_offset` contribution on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_hotbar_selection_offset_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_media.hotbar_selection_offsets.len() {
+        if st.client_media.hotbar_selection_offsets[i].slot == slot {
+            let _rm: SimHotbarSelectionOffset = st.client_media.hotbar_selection_offsets.swap_remove(i)
+                ?? SimHotbarSelectionOffset { slot: 0u32, dx: 0.0f32 }
+            sim_recompute_hotbar_selection_offset_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Clears all simulated `Ui.set_hotbar_selection_offset` contributions on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_hotbar_selection_offsets_locked(mut st: SimState) {
+    st.client_media.hotbar_selection_offsets.clear()
+    st.client_media.hotbar_selection_offset_sum = 0.0f32
+}
+
+/// Returns the clamped summed `dx` hotbar selection offset in GUI pixels on `SimHost`.
+pub fn sim_hotbar_selection_offset(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> f32 {
+    std.sync.Shared.with_mutex<SimState, f32>(s, |mut st: SimState| -> f32 {
+        st.client_media.hotbar_selection_offset_sum
+    })
+}
+
+/// Clears all simulated `Ui.set_hotbar_selection_offset` contributions on `SimHost`.
+pub fn sim_clear_hotbar_selection_offsets(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_hotbar_selection_offsets_locked(mut st)
     })
 }
 

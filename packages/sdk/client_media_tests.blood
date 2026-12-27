@@ -722,6 +722,78 @@ test "issue_1494_keep_break_progress_codec_and_sim_host" {
     }
 }
 
+test "issue_1682_ui_screen_backdrop_and_hotbar_selection_offset_codec_and_sim_host" {
+    assert OP_UI_SET_SCREEN_BACKDROP == 0x05A7u32
+    assert OP_UI_SET_HOTBAR_SELECTION_OFFSET == 0x05A8u32
+    let nan: f32 = std.f32.from_bits(0x7FC00000u32)
+    let pinf: f32 = std.f32.from_bits(0x7F800000u32)
+    let ninf: f32 = std.f32.from_bits(0xFF800000u32)
+    let neg_zero: f32 = std.f32.from_bits(0x80000000u32)
+
+    let b8: [u8; 8] = [0u8; 8]
+    let b7: [u8; 7] = [0u8; 7]
+    assert !encode_ui_screen_backdrop_req(mut b7, 0.5f32, 0.5f32)
+    assert !encode_ui_screen_backdrop_req(mut b8, nan, 1.0f32)
+    assert !encode_ui_screen_backdrop_req(mut b8, 1.0f32, pinf)
+    assert !encode_ui_screen_backdrop_req(mut b8, -0.01f32, 1.0f32)
+    assert !encode_ui_screen_backdrop_req(mut b8, 1.0f32, 2.01f32)
+    assert encode_ui_screen_backdrop_req(mut b8, neg_zero, 2.0f32)
+    assert wire.get_u32_le(b8, 0u64) == 0u32
+    assert decode_ui_screen_backdrop_req(b8) == .Some((0.0f32, 2.0f32))
+    assert decode_ui_screen_backdrop_req(b7) is .None
+
+    let b4: [u8; 4] = [0u8; 4]
+    let b3: [u8; 3] = [0u8; 3]
+    assert !encode_ui_hotbar_selection_offset_req(mut b3, 1.0f32)
+    assert !encode_ui_hotbar_selection_offset_req(mut b4, nan)
+    assert !encode_ui_hotbar_selection_offset_req(mut b4, ninf)
+    assert !encode_ui_hotbar_selection_offset_req(mut b4, 2048.5f32)
+    assert !encode_ui_hotbar_selection_offset_req(mut b4, -2048.5f32)
+    assert encode_ui_hotbar_selection_offset_req(mut b4, neg_zero)
+    assert wire.get_u32_le(b4, 0u64) == 0u32
+    assert encode_ui_hotbar_selection_offset_req(mut b4, -12.5f32)
+    assert decode_ui_hotbar_selection_offset_req(b4) == .Some(-12.5f32)
+    assert decode_ui_hotbar_selection_offset_req(b3) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    assert sim_screen_backdrop(s) == (1.0f32, 1.0f32)
+    assert sim_hotbar_selection_offset(s) == 0.0f32
+    provide { SimHost(s) } {
+        // Backdrop requires open screen except (1.0, 1.0) clear.
+        assert !Ui.set_screen_backdrop(0.5f32, 0.5f32)
+        assert Ui.set_screen_backdrop(1.0f32, 1.0f32)
+        // Hotbar offset works with no screen open.
+        assert Ui.set_hotbar_selection_offset(1500.0f32)
+        assert sim_hotbar_selection_offset(s) == 1500.0f32
+        assert !Ui.set_hotbar_selection_offset(2500.0f32)
+        assert sim_hotbar_selection_offset(s) == 1500.0f32
+
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.gui_screen_open = true })
+        assert Ui.set_screen_backdrop(0.5f32, 1.5f32)
+        assert sim_screen_backdrop(s) == (0.5f32, 1.5f32)
+        assert !Ui.set_screen_backdrop(3.0f32, 1.0f32)
+        assert sim_screen_backdrop(s) == (0.5f32, 1.5f32)
+
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert Ui.set_screen_backdrop(0.5f32, 2.0f32)
+        assert sim_screen_backdrop(s) == (0.25f32, 2.0f32)
+        assert Ui.set_hotbar_selection_offset(1000.0f32)
+        assert sim_hotbar_selection_offset(s) == 2048.0f32
+        assert Ui.set_screen_backdrop(1.0f32, 1.0f32)
+        assert sim_screen_backdrop(s) == (0.5f32, 1.5f32)
+        assert Ui.set_hotbar_selection_offset(neg_zero)
+        assert sim_hotbar_selection_offset(s) == 1500.0f32
+
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert !Ui.set_screen_backdrop(0.5f32, 0.5f32)
+        assert !Ui.set_hotbar_selection_offset(4.0f32)
+    }
+    sim_clear_screen_backdrops(s)
+    sim_clear_hotbar_selection_offsets(s)
+    assert sim_screen_backdrop(s) == (1.0f32, 1.0f32)
+    assert sim_hotbar_selection_offset(s) == 0.0f32
+}
 test "issue_1486_ui_set_screen_offset_codec_and_sim_host" {
     assert OP_UI_SET_SCREEN_OFFSET == 0x059Du32
     assert SCREEN_OFFSET_MAX_PX == 4096.0f32

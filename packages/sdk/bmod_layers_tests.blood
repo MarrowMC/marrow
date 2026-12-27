@@ -429,6 +429,19 @@ priv fn mock_dispatch(
             mock_finish(lm, 1u64)
         },
 
+        0x05A7u32 => {
+            let ok: bool = decode_ui_screen_backdrop_req(in_bytes) is .Some(_)
+            if !ok { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+        0x05A8u32 => {
+            let ok: bool = decode_ui_hotbar_selection_offset_req(in_bytes) is .Some(_)
+            if !ok { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+
         // 6: Gpu
         0x0601u32 => { let _ = encode_u32_resp(mut out, 99u32); mock_finish(lm, 4u64) },
         0x0602u32 => abi_vtable.SVC_ERR_OK,
@@ -9136,6 +9149,34 @@ test "issue_1681_bmod_tooltip_set_position_wire_and_gates" {
         let b1: u64 = mock_call_count(s)
         provide { marrow.Ui = BmodUiLayer(ctx_wr) } {
             assert !Ui.tooltip_set_position(20i32, 4i32, 0u32)
+        }
+        assert mock_call_count(s) == b1
+    }
+}
+test "issue_1682_bmod_screen_backdrop_and_hotbar_offset_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_ui: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx_ui) } {
+            assert Ui.set_screen_backdrop(0.5f32, 1.25f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SET_SCREEN_BACKDROP)
+            assert decode_ui_screen_backdrop_req(mock_last_req(s).view_of()) == .Some((0.5f32, 1.25f32))
+            assert Ui.set_hotbar_selection_offset(-14.5f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SET_HOTBAR_SELECTION_OFFSET)
+            assert decode_ui_hotbar_selection_offset_req(mock_last_req(s).view_of()) == .Some(-14.5f32)
+            let b0: u64 = mock_call_count(s)
+            assert !Ui.set_screen_backdrop(-0.1f32, 1.0f32)
+            assert !Ui.set_screen_backdrop(1.0f32, 2.5f32)
+            assert !Ui.set_hotbar_selection_offset(2049.0f32)
+            assert !Ui.set_hotbar_selection_offset(-2049.0f32)
+            assert mock_call_count(s) == b0
+        }
+        let b1: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_wr) } {
+            assert !Ui.set_screen_backdrop(0.5f32, 0.5f32)
+            assert !Ui.set_hotbar_selection_offset(5.0f32)
         }
         assert mock_call_count(s) == b1
     }
