@@ -861,3 +861,59 @@ test "an open screen in SimHost takes the actions, clicks and view turns, and cl
         assert Input.action_down(ACTION_FORWARD) && Input.action_raw_down(ACTION_JUMP)
     }
 }
+
+test "issue_1684_sim_fault_component_container" {
+    assert SIM_FAULT_COMPONENT_CONTAINER == 32u8
+    assert SIM_FAULT_ALL == 0x3Fu8
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+
+    let cs: ContainerSlot = container_slot_empty()
+    cs.slot = 0u16
+    cs.count = 4u32
+    cs.item_hash = channel_hash("minecraft:iron_ingot")
+    let slots: [ContainerSlot; 1] = [cs]
+    let empty_slots: [ContainerSlot; 0] = []
+
+    let next_before: u32 = std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        st.world_ops.next_snbt_meta_id
+    })
+
+    // One-shot fault: invalid args and unknown base_meta_id do not consume it.
+    sim_set_faults(s, SimFaultConfig.fail_next(SIM_FAULT_COMPONENT_CONTAINER | 0x80u8, 1u16))
+    assert sim_faults(s).mask == SIM_FAULT_COMPONENT_CONTAINER
+    provide { SimHost(s) } {
+        assert WorldWrite.component_set_container(META_ID_INVALID, slots) == META_ID_INVALID
+        assert WorldWrite.component_set_container(0x1234_5678u32, slots) == META_ID_INVALID
+        // First valid call consumes the fault and fails cleanly without mutating state.
+        assert WorldWrite.component_set_container(META_ID_EMPTY, slots) == META_ID_INVALID
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.item_comp.containers.len() == 0u64
+        assert st.interned_components.len() == 0u64
+        assert st.world_ops.interned_snbt.len() == 0u64
+        assert st.world_ops.next_snbt_meta_id == next_before
+    })
+
+    // Next valid call succeeds.
+    let mid: u32 = provide { SimHost(s) } {
+        WorldWrite.component_set_container(META_ID_EMPTY, slots)
+    }
+    assert mid != META_ID_INVALID && mid != META_ID_EMPTY
+
+    // Persistent fault fails repeatedly (including clear) until cleared, preserving prior entry.
+    sim_set_faults(s, SimFaultConfig.fail_always(SIM_FAULT_COMPONENT_CONTAINER))
+    provide { SimHost(s) } {
+        assert WorldWrite.component_set_container(mid, slots) == META_ID_INVALID
+        assert WorldWrite.component_set_container(mid, empty_slots) == META_ID_INVALID
+    }
+    assert sim_faults(s).count == SIM_FAULT_COUNT_ALL
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.item_comp.containers.contains(mid)
+        assert st.item_comp.containers.len() == 1u64
+    })
+    sim_clear_faults(s)
+    provide { SimHost(s) } {
+        assert WorldWrite.component_set_container(mid, empty_slots) == META_ID_EMPTY
+    }
+}

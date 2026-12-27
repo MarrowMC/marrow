@@ -35,8 +35,10 @@ pub const SIM_FAULT_DROP_ITEM: u8 = 4u8
 pub const SIM_FAULT_COMPONENT_INTERN: u8 = 8u8
 /// `SimFaultConfig.mask` bit selecting `Save.save_blob` (returns `false`).
 pub const SIM_FAULT_SAVE_BLOB: u8 = 16u8
-/// Bitmask covering all five `SIM_FAULT_*` fault-injection targets.
-pub const SIM_FAULT_ALL: u8 = 0x1Fu8
+/// `SimFaultConfig.mask` bit selecting `WorldWrite.component_set_container` (returns `META_ID_INVALID`).
+pub const SIM_FAULT_COMPONENT_CONTAINER: u8 = 32u8
+/// Bitmask covering all six `SIM_FAULT_*` fault-injection targets.
+pub const SIM_FAULT_ALL: u8 = 0x3Fu8
 /// Sentinel `SimFaultConfig.count` value that fails every matching operation until cleared.
 pub const SIM_FAULT_COUNT_ALL: u16 = 0xFFFFu16
 

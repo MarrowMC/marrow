@@ -2507,6 +2507,9 @@ pub fn sim_component_set_container_locked(mut st: SimState, base_meta_id: u32, s
     if base_meta_id != META_ID_EMPTY && base_mcp1.is_none() && base_snbt.is_none() && !had_cont {
         return META_ID_INVALID
     }
+    if sim_consume_fault_locked(mut st, SIM_FAULT_COMPONENT_CONTAINER) {
+        return META_ID_INVALID
+    }
     if slots.is_empty() {
         let emp: [u8; 12] = empty_mcp1_patch()
         let stripped_opt: Option<Vec<u8>> = .None

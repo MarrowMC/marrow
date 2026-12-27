@@ -7973,7 +7973,8 @@ pub shareable service WorldWrite {
     /// preserving all sibling `MCP1` components and nested child `meta_id`s. Pass an empty `slots` slice
     /// to remove `minecraft:container` from the patch. Validates `slots.len() <= 256`, unique `slot < 256`,
     /// `count in 1..=99`, container nesting depth, and `DELTA_MAX_PAYLOAD_BYTES`; returns the new transient
-    /// `meta_id` or `META_ID_INVALID` on failure.
+    /// `meta_id` or `META_ID_INVALID` on failure. On `SimHost`, inject deterministic failures with
+    /// `SIM_FAULT_COMPONENT_CONTAINER`.
     fn component_set_container(base_meta_id: u32, slots: [ContainerSlot]) -> u32
     /// Claims, updates, or releases (`flags == 0`) the exclusive server-side vanilla `RedstoneWireBlock`
     /// handler slot (`RWE_MODE_ENABLED`, `RWE_MODE_DETERMINISTIC_ORIENTATION`). Returns `false` when another
