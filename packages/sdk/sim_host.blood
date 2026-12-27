@@ -4441,7 +4441,8 @@ pub fn sim_resolve_entity_locked(st: SimState, entity: ai.EntityId) -> ai.Entity
 /// `player_selected_slot`) and `sim_set_entity_*` / `sim_entity_*` helpers accept both the returned
 /// backing handle and `player_entity(player_id)`,
 /// and `WorldRead.entity_query_box` reports `player_entity(player_id)` to match the live host.
-/// `WorldRead.entity_get` always sets `ENTITY_FLAG_PLAYER` on the player's `EntityInfo.flags`.
+/// `WorldRead.entity_get` always sets `ENTITY_FLAG_PLAYER` on the player's `EntityInfo.flags`
+/// and reports `type_hash == channel_hash("minecraft:player")` (without touching `canonical_hashes`).
 pub fn sim_add_player(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32, dim: i32, pos: Vec3d) -> ai.EntityId {
     std.sync.Shared.with_mutex<SimState, ai.EntityId>(s, |mut st: SimState| -> ai.EntityId {
         let eid: ai.EntityId = sim_spawn_entity_locked(mut st, 0u32, dim, pos.x, pos.y, pos.z, 0.3f32, 1.8f32, 20.0f32)
@@ -6358,7 +6359,9 @@ pub fn sim_entity_item_details_locked(st: SimState, entity: ai.EntityId, hand: u
 }
 
 /// Returns the simulated `EntityInfo` of `entity`, or `.None` when it is null or not alive. The type
-/// hash comes from `sim_add_entity` or `sim_register_def` under `content.TBL_ENTITY`, and `flags`
+/// hash is `channel_hash("minecraft:player")` for `SimPlayer` backing entities (and for
+/// unregistered entities carrying `ENTITY_FLAG_PLAYER`), and otherwise comes from `sim_add_entity`
+/// or `sim_register_def` under `content.TBL_ENTITY` (`0` when unregistered). `flags`
 /// reflects `sim_set_entity_flags` (`0` by default for non-players; `SimPlayer` backing entities
 /// always include `ENTITY_FLAG_PLAYER`; `ENTITY_FLAG_INVISIBLE_TO_LOCAL` and
 /// `ENTITY_FLAG_NAME_TAG_HIDDEN` are masked to `0` when `SVC_BIT_UI` is absent from
@@ -6379,7 +6382,8 @@ pub fn sim_entity_get_locked(st: SimState, entity: ai.EntityId) -> Option<Entity
     let z: f64 = st.entities.pz[i]
     let yaw: f32 = st.entities.yaw[i]
     let pitch: f32 = st.entities.pitch[i]
-    let flags: u32 = if sim_ei_is_player(st, resolved) {
+    let is_player: bool = sim_ei_is_player(st, resolved)
+    let flags: u32 = if is_player {
         st.entities.flags[i] | ENTITY_FLAG_PLAYER
     } else {
         st.entities.flags[i]
@@ -6387,8 +6391,17 @@ pub fn sim_entity_get_locked(st: SimState, entity: ai.EntityId) -> Option<Entity
     if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
         flags = flags & (~(ENTITY_FLAG_INVISIBLE_TO_LOCAL | ENTITY_FLAG_NAME_TAG_HIDDEN))
     }
+    let type_hash: u64 = if is_player {
+        std.hash.xxh64("minecraft:player", 0u64)
+    } else if st.canonical_hashes.lookup(hash_key) is .Some(h) {
+        h
+    } else if (flags & ENTITY_FLAG_PLAYER) != 0u32 {
+        std.hash.xxh64("minecraft:player", 0u64)
+    } else {
+        0u64
+    }
     .Some(EntityInfo {
-        type_hash: st.canonical_hashes.lookup(hash_key) ?? 0u64
+        type_hash: type_hash
         dim: st.entities.dim[i]
         flags: flags
         pos: Vec3d { x: x, y: y, z: z }

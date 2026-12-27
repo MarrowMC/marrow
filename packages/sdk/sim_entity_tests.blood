@@ -303,3 +303,103 @@ test "issue_1051_entity_visibility_flags_and_sim_host" {
         assert pi.flags == (ENTITY_FLAG_PLAYER | vis_mask)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn se1255_player_type_zero_alloc(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    want: u64,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let .Some(info) = sim_entity_get_locked(st, entity) else { return false }
+        info.type_hash == want && (info.flags & ENTITY_FLAG_PLAYER) != 0u32
+    })
+}
+
+test "issue_1255_sim_player_reports_minecraft_player_type_hash" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let player_h: u64 = channel_hash("minecraft:player")
+    assert player_h != 0u64
+    assert player_h == prim.id_hash_full("minecraft:player")
+    assert player_h == std.hash.xxh64("minecraft:player", 0u64)
+
+    let pos: Vec3d = Vec3d { x: 2.0f64, y: 64.0f64, z: -3.0f64 }
+    let p_back: ai.EntityId = sim_add_player(s, 3u32, 0i32, pos)
+    let p_local: ai.EntityId = sim_add_player(s, LOCAL_PLAYER_ID, 0i32, Vec3d { x: 100.0f64, y: 64.0f64, z: 0.0f64 })
+    assert !ai.EntityId.is_null(p_back) && !ai.EntityId.is_null(p_local)
+
+    // sim_add_player does not pollute canonical_hashes or claim TBL_ENTITY def_id 0.
+    let canon_n: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.canonical_hashes.len()
+    })
+    assert canon_n == 0u64
+
+    // Zero-allocation locked lookup for backing handle, player_entity(3), and LOCAL_PLAYER_ID.
+    assert se1255_player_type_zero_alloc(s, p_back, player_h)
+    assert se1255_player_type_zero_alloc(s, player_entity(3u32), player_h)
+    assert se1255_player_type_zero_alloc(s, p_local, player_h)
+
+    // WorldRead.entity_get, entity_type, and entity_query_box -> entity_get all report minecraft:player.
+    provide { SimHost(s) } {
+        let .Some(ib) = WorldRead.entity_get(p_back) else { assert false; return }
+        let .Some(ip) = WorldRead.entity_get(player_entity(3u32)) else { assert false; return }
+        let .Some(il) = WorldRead.entity_get(p_local) else { assert false; return }
+        assert ib.type_hash == player_h && ip.type_hash == player_h && il.type_hash == player_h
+        assert entity_type(p_back) == .Some(player_h)
+        assert entity_type(player_entity(3u32)) == .Some(player_h)
+        assert entity_type(p_local) == .Some(player_h)
+
+        let hits: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+        let n: u32 = WorldRead.entity_query_box(
+            0i32,
+            Vec3d { x: 0.0f64, y: 63.0f64, z: -5.0f64 },
+            Vec3d { x: 4.0f64, y: 67.0f64, z: -1.0f64 },
+            mut hits,
+        )
+        assert n == 1u32 && hits[0u64] == player_entity(3u32)
+        assert entity_type(hits[0u64]) == .Some(player_h)
+    }
+
+    // Clearing flags or registering a mod entity at TBL_ENTITY def_id 0 must not overwrite a player's type_hash.
+    let tbl: u8 = content.TBL_ENTITY.to_u8()
+    let mod_mob_h: u64 = channel_hash("demo:first_mob")
+    sim_register_def(s, tbl, mod_mob_h, 0u32)
+    sim_set_entity_flags(s, p_back, 0u32)
+    let zombie_h: u64 = channel_hash("minecraft:zombie")
+    let zombie: ai.EntityId = sim_add_entity(s, "minecraft:zombie", 0i32, pos, 0.3f32, 1.95f32, 20.0f32)
+    sim_set_entity_flags(s, zombie, ENTITY_FLAG_PLAYER)
+
+    provide { SimHost(s) } {
+        assert entity_type(p_back) == .Some(player_h)
+        assert entity_type(player_entity(3u32)) == .Some(player_h)
+        assert entity_type(p_local) == .Some(player_h)
+        let mod_mob: ai.EntityId = WorldWrite.spawn_entity(0u32, 0i32, pos, 0.4f32, 1.0f32, 10.0f32)
+        assert entity_type(mod_mob) == .Some(mod_mob_h)
+        // Explicitly typed non-player entity keeps its registered type_hash.
+        assert entity_type(zombie) == .Some(zombie_h)
+        // Unregistered non-player entity stays 0 unless flagged ENTITY_FLAG_PLAYER.
+        let plain: ai.EntityId = WorldWrite.spawn_entity(77u32, 0i32, pos, 0.3f32, 1.8f32, 20.0f32)
+        assert entity_type(plain) == .Some(0u64)
+        sim_set_entity_flags(s, plain, ENTITY_FLAG_PLAYER)
+        assert entity_type(plain) == .Some(player_h)
+    }
+
+    // Dedicated-server SimHost (SVC_BIT_UI cleared) still reports minecraft:player.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        assert entity_type(player_entity(3u32)) == .Some(player_h)
+    }
+
+    // Despawning a player backing entity and reusing its slot does not leak minecraft:player.
+    let p_idx: u32 = ai.EntityId.index(p_local)
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_despawn(p_local)
+        let reused: ai.EntityId = WorldWrite.spawn_entity(78u32, 0i32, pos, 0.3f32, 1.0f32, 5.0f32)
+        assert ai.EntityId.index(reused) == p_idx && reused != p_local
+        assert entity_type(reused) == .Some(0u64)
+    }
+}
