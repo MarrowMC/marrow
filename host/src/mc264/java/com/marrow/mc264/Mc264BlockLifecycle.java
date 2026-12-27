@@ -113,6 +113,22 @@ public final class Mc264BlockLifecycle {
     // Cached 64-bit particle hash -> ParticleType index for MBAP animateTick (rebuilt on registry/pack change).
     private static volatile Map<Long, ParticleType<?>> particleByHash64;
     private static volatile int particleIndexSize = -1;
+
+    // Pre-resolved MBAP v4 state_filter -> matching BlockState identity set, keyed by Block then filter string
+    // so steady-state animateTick lookups allocate zero objects. Rebuilt on packEpoch/blockAnimParticleEpoch/reset.
+    private static final class AnimFilterCache {
+        final long packEpoch;
+        final long mbapEpoch;
+        final ConcurrentHashMap<Block, ConcurrentHashMap<String, it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<BlockState>>> byBlock =
+            new ConcurrentHashMap<>();
+        final Set<String> warned = ConcurrentHashMap.newKeySet();
+
+        AnimFilterCache(long packEpoch, long mbapEpoch) {
+            this.packEpoch = packEpoch;
+            this.mbapEpoch = mbapEpoch;
+        }
+    }
+    private static volatile AnimFilterCache animFilterCache;
     private static volatile long particleIndexEpoch = -1L;
 
     private Mc264BlockLifecycle() {}
@@ -166,16 +182,63 @@ public final class Mc264BlockLifecycle {
             doorDedupCursor = 0;
             doorDedupCount = 0;
         }
+        animFilterCache = null;
         resetRemoteClient();
     }
 
-    /** Clears remote-client S2C-mirrored block flag overrides on disconnect. */
+    /** Clears remote-client S2C-mirrored block flag overrides and cached MBAP v4 state filters on disconnect. */
     public static void resetRemoteClient() {
         synchronized (FLAG_LOCK) {
             REMOTE_DISABLED_BY_SLOT.clear();
             REMOTE_DISABLED_MERGED.clear();
             remoteDisabledCount = 0;
         }
+        animFilterCache = null;
+    }
+
+    /** Clears cached {@code MBAP} v4 pre-resolved block-state filter sets (also cleared on epoch change and {@link #reset()}). */
+    static void clearAnimParticleFilterCache() {
+        animFilterCache = null;
+    }
+
+    static int animFilterCacheBlockCount() {
+        AnimFilterCache c = animFilterCache;
+        return c != null ? c.byBlock.size() : 0;
+    }
+
+    private static boolean matchesAnimParticleState(HostCoreRuntime rt, BlockState state, String filter) {
+        if (filter.isEmpty()) {
+            return true;
+        }
+        if (state == null) {
+            return false;
+        }
+        long pe = rt != null ? rt.packEpoch() : 0L;
+        long me = rt != null ? rt.blockAnimParticleEpoch() : 0L;
+        AnimFilterCache cache = animFilterCache;
+        if (cache == null || cache.packEpoch != pe || cache.mbapEpoch != me) {
+            cache = new AnimFilterCache(pe, me);
+            animFilterCache = cache;
+        }
+        Block block = state.getBlock();
+        ConcurrentHashMap<String, it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<BlockState>> byFilter =
+            cache.byBlock.get(block);
+        if (byFilter == null) {
+            var created = new ConcurrentHashMap<String, it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<BlockState>>(2);
+            var prev = cache.byBlock.putIfAbsent(block, created);
+            byFilter = prev != null ? prev : created;
+        }
+        var allowed = byFilter.get(filter);
+        if (allowed == null) {
+            Identifier key = BuiltInRegistries.BLOCK.getKey(block);
+            String blockId = key != null ? key.toString() : block.toString();
+            var resolved = Mc264VanillaBlockLight.resolveStateFilterSet(
+                block, blockId, filter, "MBAP_BAD_FILTER", "MBAP", cache.warned,
+                rt != null ? rt.diagnostics() : null);
+            var prev = byFilter.putIfAbsent(filter, resolved);
+            allowed = prev != null ? prev : resolved;
+        }
+        return allowed.contains(state);
     }
 
     /** Returns the number of distinct blocks with an active server-side flag-disable override. */
@@ -1064,8 +1127,20 @@ public final class Mc264BlockLifecycle {
         boolean belowFull = false;
         boolean rainDripChecked = false;
         Direction facing = null;
+        BlockState resolvedState = state;
+        boolean stateChecked = state != null;
         for (int i = 0; i < defCount; i++) {
             McntExtDir.BlockAnimParticleDef def = defs.get(i);
+            String filter = def.stateFilter();
+            if (!filter.isEmpty()) {
+                if (!stateChecked) {
+                    resolvedState = level != null ? level.getBlockState(pos) : null;
+                    stateChecked = true;
+                }
+                if (!matchesAnimParticleState(rt, resolvedState, filter)) {
+                    continue;
+                }
+            }
             int flags = def.flags();
             if (!rainDripChecked && level != null && (flags & McntExtDir.BLOCK_ANIM_PARTICLE_RAIN_DRIP) != 0) {
                 rainDripChecked = true;
@@ -1129,8 +1204,11 @@ public final class Mc264BlockLifecycle {
                 oz = random.nextDouble();
             } else {
                 if (facing == null) {
-                    BlockState resolved = state != null ? state : (level != null ? level.getBlockState(pos) : null);
-                    facing = resolveAnimParticleFacing(resolved);
+                    if (!stateChecked) {
+                        resolvedState = level != null ? level.getBlockState(pos) : null;
+                        stateChecked = true;
+                    }
+                    facing = resolveAnimParticleFacing(resolvedState);
                 }
                 double[] box = ANIM_BOX_SCRATCH.get();
                 rotateAnimParticleBox(def, facing, box);

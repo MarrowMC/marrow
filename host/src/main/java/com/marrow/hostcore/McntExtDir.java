@@ -227,14 +227,17 @@ public final class McntExtDir {
     public static final int MBAP_VERSION = 1;
     public static final int MBAP_VERSION_V2 = 2;
     public static final int MBAP_VERSION_V3 = 3;
+    public static final int MBAP_VERSION_V4 = 4;
     public static final int STRIDE_BLOCK_ANIM_PARTICLE = 24;
     public static final int STRIDE_BLOCK_ANIM_PARTICLE_V2 = 32;
     public static final int STRIDE_BLOCK_ANIM_PARTICLE_V3 = 56;
+    public static final int STRIDE_BLOCK_ANIM_PARTICLE_V4 = 64;
     public static final int BLOCK_ANIM_PARTICLE_MAX_COUNT = 8192;
     public static final int BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK = 16;
     public static final float BLOCK_ANIM_PARTICLE_BOX_MIN = -16.0f;
     public static final float BLOCK_ANIM_PARTICLE_BOX_MAX = 32.0f;
     public static final int BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES = 256;
+    public static final int BLOCK_ANIM_PARTICLE_MAX_FILTER_BYTES = 256;
     private static final int BLOCK_ANIM_PARTICLE_MAX_MOD_ID_BYTES = 64;
     private static final int BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_DEPTH = 64;
     public static final int BLOCK_ANIM_PARTICLE_TINT_LEAF = 1 << 0;
@@ -414,9 +417,10 @@ public final class McntExtDir {
     public record BlockTintDef(long blockHash, int tintIndex, int tintKind, int tintArgb) {}
 
     /**
-     * Decoded {@code MBAP} v1 (24-byte), v2 (32-byte), or v3 (56-byte) declarative
+     * Decoded {@code MBAP} v1 (24-byte), v2 (32-byte), v3 (56-byte), or v4 (64-byte) declarative
      * {@code MarrowBlock.animateTick} particle binding. Spawn box coordinates are
      * {@code NORTH}-canonical in {@code 1/16}-block units ({@code 0..16} for v1/v2).
+     * {@code stateFilter} is {@code ""} to match all states (always {@code ""} for v1/v2/v3).
      */
     public record BlockAnimParticleDef(
         long blockHash,
@@ -429,10 +433,12 @@ public final class McntExtDir {
         float minZ,
         float maxX,
         float maxY,
-        float maxZ
+        float maxZ,
+        String stateFilter
     ) {
         public BlockAnimParticleDef {
             cfgKey = cfgKey == null ? "" : cfgKey;
+            stateFilter = stateFilter == null ? "" : stateFilter;
             if (minX == 0.0f) minX = 0.0f;
             if (minY == 0.0f) minY = 0.0f;
             if (minZ == 0.0f) minZ = 0.0f;
@@ -441,12 +447,19 @@ public final class McntExtDir {
             if (maxZ == 0.0f) maxZ = 0.0f;
         }
 
+        public BlockAnimParticleDef(
+            long blockHash, long particleHash, float chance, int flags, String cfgKey,
+            float minX, float minY, float minZ, float maxX, float maxY, float maxZ
+        ) {
+            this(blockHash, particleHash, chance, flags, cfgKey, minX, minY, minZ, maxX, maxY, maxZ, "");
+        }
+
         public BlockAnimParticleDef(long blockHash, long particleHash, float chance, int flags, String cfgKey) {
-            this(blockHash, particleHash, chance, flags, cfgKey, 0.0f, 0.0f, 0.0f, 16.0f, 16.0f, 16.0f);
+            this(blockHash, particleHash, chance, flags, cfgKey, 0.0f, 0.0f, 0.0f, 16.0f, 16.0f, 16.0f, "");
         }
 
         public BlockAnimParticleDef(long blockHash, long particleHash, float chance, int flags) {
-            this(blockHash, particleHash, chance, flags, "", 0.0f, 0.0f, 0.0f, 16.0f, 16.0f, 16.0f);
+            this(blockHash, particleHash, chance, flags, "", 0.0f, 0.0f, 0.0f, 16.0f, 16.0f, 16.0f, "");
         }
 
         /** Returns {@code true} when this binding uses the default full-block spawn box {@code [0,0,0]..[16,16,16]}. */
@@ -1145,10 +1158,13 @@ public final class McntExtDir {
             stride = STRIDE_BLOCK_ANIM_PARTICLE_V2;
         } else if (ver == MBAP_VERSION_V3) {
             stride = STRIDE_BLOCK_ANIM_PARTICLE_V3;
+        } else if (ver == MBAP_VERSION_V4) {
+            stride = STRIDE_BLOCK_ANIM_PARTICLE_V4;
         } else {
             throw new IllegalArgumentException("unsupported MBAP version: " + ver);
         }
-        boolean hasV3 = ver == MBAP_VERSION_V3;
+        boolean hasV4 = ver == MBAP_VERSION_V4;
+        boolean hasV3 = hasV4 || ver == MBAP_VERSION_V3;
         boolean hasV2 = hasV3 || ver == MBAP_VERSION_V2;
         int cnt = validateFixedHeader(mcnt, e, MBAP_MAGIC, stride, ver, BLOCK_ANIM_PARTICLE_MAX_COUNT, "MBAP");
         BlockAnimParticleDef[] out = new BlockAnimParticleDef[cnt];
@@ -1216,7 +1232,21 @@ public final class McntExtDir {
                     throw new IllegalArgumentException("MBAP invalid spawn box at " + i);
                 }
             }
-            out[i] = new BlockAnimParticleDef(bh, ph, chance, flags, cfgKey, minX, minY, minZ, maxX, maxY, maxZ);
+            String stateFilter = "";
+            if (hasV4) {
+                int fOff = Xxh64.le32(mcnt, at + 56);
+                int fLen = Xxh64.le32(mcnt, at + 60);
+                if (fLen < 0 || fLen > BLOCK_ANIM_PARTICLE_MAX_FILTER_BYTES || (fLen == 0 && fOff != 0)) {
+                    throw new IllegalArgumentException("MBAP invalid state_filter span at " + i);
+                }
+                if (fLen > 0) {
+                    stateFilter = readUtf8(mcnt, poolOff, poolLen, fOff, fLen);
+                    if (!isValidVanillaBlockLightFilter(stateFilter)) {
+                        throw new IllegalArgumentException("MBAP invalid state_filter at " + i);
+                    }
+                }
+            }
+            out[i] = new BlockAnimParticleDef(bh, ph, chance, flags, cfgKey, minX, minY, minZ, maxX, maxY, maxZ, stateFilter);
             prevHash = bh;
         }
         return out;

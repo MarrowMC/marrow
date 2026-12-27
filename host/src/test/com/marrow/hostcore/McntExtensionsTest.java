@@ -1327,7 +1327,12 @@ public final class McntExtensionsTest {
         // Header/version/stride/span rejections.
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(0, 0, 24, 24, "", -1, Integer.MIN_VALUE, false, false)), "MBAP ver 0");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 3, 32, 32, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v3 stride 32");
-        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(4, 4, 56, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP ver 4");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(4, 4, 56, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v4 stride 56");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(5, 5, 64, 64, key, -1, Integer.MIN_VALUE, false, false)), "MBAP ver 5");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 3, 64, 64, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v3 stride 64");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(4, 3, 64, 64, key, -1, Integer.MIN_VALUE, false, false)), "MBAP dir 4 hdr 3");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 4, 56, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP dir 3 hdr 4");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(4, 4, 64, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v4 truncated len");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(2, 2, 56, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v2 stride 56");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 2, 56, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP dir 3 hdr 2");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(2, 3, 32, 32, key, -1, Integer.MIN_VALUE, false, false)), "MBAP dir 2 hdr 3");
@@ -1527,6 +1532,116 @@ public final class McntExtensionsTest {
                     new long[] { hLow }, new long[] { pFlame }, new String[] { "" }, new float[][] { bad }
                 )), "MBAP v3 non-finite coord " + c + "=" + nf);
             }
+        }
+        testMbapV4StateFilter();
+    }
+
+    private static byte[] buildMbapV4Mcnt(
+        long[] blockHashes, long[] particleHashes, String[] cfgKeys, String[] filters,
+        int overrideFilterOff, int overrideFilterLen
+    ) {
+        int cnt = blockHashes.length;
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int[] kOffs = new int[cnt];
+        int[] kLens = new int[cnt];
+        int[] fOffs = new int[cnt];
+        int[] fLens = new int[cnt];
+        for (int i = 0; i < cnt; i++) {
+            if (cfgKeys[i] != null && !cfgKeys[i].isEmpty()) {
+                int[] sp = addStr(pool, cfgKeys[i]);
+                kOffs[i] = sp[0]; kLens[i] = sp[1];
+            }
+            if (filters[i] != null && !filters[i].isEmpty()) {
+                int[] sp = addStr(pool, filters[i]);
+                fOffs[i] = sp[0]; fLens[i] = sp[1];
+            }
+        }
+        byte[] poolBytes = pool.toByteArray();
+        int stride = McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V4;
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbapOff = align8(poolOff + poolBytes.length);
+        int mbapLen = 16 + cnt * stride;
+        int mextOff = align8(mbapOff + mbapLen);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolBytes.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        System.arraycopy(poolBytes, 0, raw, poolOff, poolBytes.length);
+
+        bb.putInt(mbapOff, McntExtDir.MBAP_MAGIC);
+        bb.putInt(mbapOff + 4, cnt);
+        bb.putInt(mbapOff + 8, stride);
+        bb.putInt(mbapOff + 12, McntExtDir.MBAP_VERSION_V4);
+        for (int i = 0; i < cnt; i++) {
+            int at = mbapOff + 16 + i * stride;
+            bb.putLong(at, blockHashes[i]);
+            bb.putLong(at + 8, particleHashes[i]);
+            bb.putFloat(at + 16, 0.75f);
+            bb.putInt(at + 20, 0);
+            bb.putInt(at + 24, kOffs[i]);
+            bb.putInt(at + 28, kLens[i]);
+            bb.putFloat(at + 32, 4.0f);
+            bb.putFloat(at + 36, 3.0f);
+            bb.putFloat(at + 40, -0.5f);
+            bb.putFloat(at + 44, 12.0f);
+            bb.putFloat(at + 48, 6.0f);
+            bb.putFloat(at + 52, -0.5f);
+            bb.putInt(at + 56, (i == 0 && overrideFilterOff >= 0) ? overrideFilterOff : fOffs[i]);
+            bb.putInt(at + 60, (i == 0 && overrideFilterLen != Integer.MIN_VALUE) ? overrideFilterLen : fLens[i]);
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MBAP_MAGIC);
+        bb.putInt(mextOff + 20, mbapOff);
+        bb.putInt(mextOff + 24, mbapLen);
+        bb.putShort(mextOff + 28, (short) McntExtDir.MBAP_VERSION_V4);
+        return raw;
+    }
+
+    private static void testMbapV4StateFilter() {
+        check(McntExtDir.MBAP_VERSION_V4 == 4, "MBAP_VERSION_V4 == 4");
+        check(McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V4 == 64, "STRIDE_BLOCK_ANIM_PARTICLE_V4 == 64");
+        check(McntExtDir.BLOCK_ANIM_PARTICLE_MAX_FILTER_BYTES == 256, "BLOCK_ANIM_PARTICLE_MAX_FILTER_BYTES == 256");
+        check(new McntExtDir.BlockAnimParticleDef(1L, 2L, 1f, 0).stateFilter().isEmpty(), "MBAP 4-arg empty filter");
+        check(new McntExtDir.BlockAnimParticleDef(1L, 2L, 1f, 0, "", 0, 0, 0, 16, 16, 16).stateFilter().isEmpty(), "MBAP 11-arg empty filter");
+        check(new McntExtDir.BlockAnimParticleDef(1L, 2L, 1f, 0, "", 0, 0, 0, 16, 16, 16, null).stateFilter().isEmpty(), "MBAP null filter -> empty");
+
+        long hStove = Xxh64.hash("ends_delight:end_stove");
+        long pFlame = Xxh64.hash("minecraft:flame");
+        long pSmoke = Xxh64.hash("minecraft:smoke");
+        McntExtDir.Parsed p4 = McntExtDir.parse(buildMbapV4Mcnt(
+            new long[] { hStove, hStove },
+            new long[] { pFlame, pSmoke },
+            new String[] { "ends_delight.fx", "" },
+            new String[] { "lit=true,facing=north", "" },
+            -1, Integer.MIN_VALUE));
+        check(p4.blockAnimParticles().length == 2, "MBAP v4 count == 2");
+        check("lit=true,facing=north".equals(p4.blockAnimParticles()[0].stateFilter()), "MBAP v4[0] filter");
+        check("ends_delight.fx".equals(p4.blockAnimParticles()[0].cfgKey()), "MBAP v4[0] cfgKey");
+        check(p4.blockAnimParticles()[1].stateFilter().isEmpty(), "MBAP v4[1] empty filter");
+
+        checkThrows(() -> McntExtDir.parse(buildMbapV4Mcnt(
+            new long[] { hStove }, new long[] { pFlame }, new String[] { "" }, new String[] { "" }, 4, 0)),
+            "MBAP v4 non-zero filter_off for empty filter");
+        checkThrows(() -> McntExtDir.parse(buildMbapV4Mcnt(
+            new long[] { hStove }, new long[] { pFlame }, new String[] { "" }, new String[] { "lit=true" }, -1, -1)),
+            "MBAP v4 negative filter_len");
+        checkThrows(() -> McntExtDir.parse(buildMbapV4Mcnt(
+            new long[] { hStove }, new long[] { pFlame }, new String[] { "" }, new String[] { "lit=true" }, 99999, Integer.MIN_VALUE)),
+            "MBAP v4 OOB filter_off");
+        String tooLong = "a=" + "b".repeat(255);
+        for (String bad : new String[] { "[lit=true]", "lit = true", "lit=true,lit=false", "LIT=true", "lit=true,", "lit", tooLong }) {
+            checkThrows(() -> McntExtDir.parse(buildMbapV4Mcnt(
+                new long[] { hStove }, new long[] { pFlame }, new String[] { "" }, new String[] { bad }, -1, Integer.MIN_VALUE)),
+                "MBAP v4 bad filter: " + bad);
         }
     }
 

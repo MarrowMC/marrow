@@ -508,6 +508,90 @@ public final class Mc264VanillaBlockLight {
         return true;
     }
 
+    /**
+     * Resolves a non-empty {@code key=value,...} block-state filter (shared {@code MVBL} v2 /
+     * {@code MBAP} v4 syntax) against {@code block}'s possible states into an identity-based
+     * {@link it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet} for zero-allocation lookups.
+     * Malformed syntax or unknown properties/values warn once (via {@code warned}) and return an
+     * empty set (matches 0 states).
+     */
+    static it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<BlockState> resolveStateFilterSet(
+        Block block,
+        String blockId,
+        String filter,
+        String diagCode,
+        String label,
+        java.util.Set<String> warned,
+        HostDiagRing diag
+    ) {
+        var empty = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<BlockState>(0);
+        if (block == null || filter == null || filter.isEmpty()) {
+            return empty;
+        }
+        if (!McntExtDir.isValidVanillaBlockLightFilter(filter)) {
+            warnSharedFilterOnce(blockId, filter, "malformed filter syntax", diagCode, label, warned, diag);
+            return empty;
+        }
+        StateDefinition<Block, BlockState> stateDef = block.getStateDefinition();
+        ArrayList<PropMatch<?>> matchers = new ArrayList<>(4);
+        int n = filter.length();
+        int cur = 0;
+        while (cur < n) {
+            int eq = filter.indexOf('=', cur);
+            int comma = filter.indexOf(',', eq + 1);
+            int end = comma < 0 ? n : comma;
+            String key = filter.substring(cur, eq);
+            String val = filter.substring(eq + 1, end);
+            Property<?> prop = stateDef.getProperty(key);
+            if (prop == null) {
+                warnSharedFilterOnce(blockId, filter, "unknown property '" + key + "'", diagCode, label, warned, diag);
+                return empty;
+            }
+            PropMatch<?> match = bindProp(prop, val);
+            if (match == null) {
+                warnSharedFilterOnce(blockId, filter, "invalid value '" + val + "' for property '" + key + "'",
+                    diagCode, label, warned, diag);
+                return empty;
+            }
+            matchers.add(match);
+            cur = end + 1;
+        }
+        List<BlockState> possible = stateDef.getPossibleStates();
+        var matched = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<BlockState>(possible.size());
+        for (int i = 0, pn = possible.size(); i < pn; i++) {
+            BlockState st = possible.get(i);
+            if (matchesAll(st, matchers)) {
+                matched.add(st);
+            }
+        }
+        return matched;
+    }
+
+    private static void warnSharedFilterOnce(
+        String blockId,
+        String filter,
+        String reason,
+        String diagCode,
+        String label,
+        java.util.Set<String> warned,
+        HostDiagRing diag
+    ) {
+        if (diag == null) {
+            return;
+        }
+        if (warned != null) {
+            String dedup = blockId + "|" + filter;
+            if (warned.contains(dedup)) {
+                return;
+            }
+            if (warned.size() < MAX_WARNED_KEYS) {
+                warned.add(dedup);
+            }
+        }
+        diag.warn(diagCode,
+            "Ignoring " + label + " state filter '" + filter + "' on " + blockId + ": " + reason + " (matches 0 states)");
+    }
+
     private static int applyLocked(
         McntExtDir.VanillaBlockLightDef[] defs,
         Path configRoot,

@@ -478,8 +478,12 @@ test "mext_mbap_v2_cfg_key_scoping_merge_and_validation" {
 
     // Decoder fails closed on malformed MBAP v1/v2/v3 headers, strides, and cfg_key spans.
     let bad_ver: Vec<u8> = r_v2.clone()
-    wire.put_u16_le(mut bad_ver, d_v2 + 12u64, 4u16)
+    wire.put_u16_le(mut bad_ver, d_v2 + 12u64, 5u16)
     assert ContentPackView.open_fast(bad_ver.view_of()) is .Err(.BadVersion)
+
+    let bad_v4_on_v2: Vec<u8> = r_v2.clone()
+    wire.put_u16_le(mut bad_v4_on_v2, d_v2 + 12u64, 4u16)
+    assert ContentPackView.open_fast(bad_v4_on_v2.view_of()) is .Err(.BadStride)
 
     let bad_v3_on_v2: Vec<u8> = r_v2.clone()
     wire.put_u16_le(mut bad_v3_on_v2, d_v2 + 12u64, 3u16)
@@ -720,6 +724,106 @@ test "mext_mbap_v3_box_multi_binding_merge_and_validation" {
     let bad_iv3: Vec<u8> = r_v3.clone()
     wire.put_u32_le(mut bad_iv3, o_v3 + 12u64, BLOCK_ANIM_PARTICLE_VERSION_V2)
     assert ContentPackView.open_fast(bad_iv3.view_of()) is .Err(.BadVersion)
+}
+
+test "mext_mbap_v4_state_filter_roundtrip_merge_and_validation" {
+    assert BLOCK_ANIM_PARTICLE_VERSION_V4 == 4u32
+    assert STRIDE_BLOCK_ANIM_PARTICLE_V4 == 64u32
+    assert BLOCK_ANIM_PARTICLE_MAX_FILTER_BYTES == 256u64
+    assert BLOCK_ANIM_PARTICLE_MAX_FILTER_PAIRS == 32u64
+
+    // Empty state_filter stays byte-identical to v1 / v2 / v3.
+    let b1a: ContentPackBuilder = ContentPackBuilder.new()
+    b1a.set_block_anim_particle("ed", "lamp", "minecraft:flame", 0.5f32, 0u32)
+    let b1b: ContentPackBuilder = ContentPackBuilder.new()
+    b1b.set_block_anim_particle_ex("ed", "lamp", "minecraft:flame", 0.5f32, 0u32, BlockAnimParticleBox.full_block(), "", "")
+    let .Ok(r1a) = b1a.finish_checked() else { assert false; return }
+    let .Ok(r1b) = b1b.finish_checked() else { assert false; return }
+    assert std.bytes.eq(r1a.view_of(), r1b.view_of())
+
+    let front: BlockAnimParticleBox = BlockAnimParticleBox.new(4.0f32, 3.0f32, -0.5f32, 12.0f32, 6.0f32, -0.5f32)
+    let b3a: ContentPackBuilder = ContentPackBuilder.new()
+    b3a.set_block_anim_particle_box_if("ed", "stove", "minecraft:flame", 1.0f32, 0u32, front, "particles")
+    let b3b: ContentPackBuilder = ContentPackBuilder.new()
+    b3b.set_block_anim_particle_ex("ed", "stove", "minecraft:flame", 1.0f32, 0u32, front, "", "particles")
+    let .Ok(r3a) = b3a.finish_checked() else { assert false; return }
+    let .Ok(r3b) = b3b.finish_checked() else { assert false; return }
+    assert std.bytes.eq(r3a.view_of(), r3b.view_of())
+
+    // Superseding a filtered binding with an unfiltered set_* drops back to MBAP v1.
+    let b_sup: ContentPackBuilder = ContentPackBuilder.new()
+    b_sup.set_block_anim_particle_ex("ed", "lamp", "minecraft:flame", 0.5f32, 0u32, BlockAnimParticleBox.full_block(), "lit=true", "")
+    b_sup.set_block_anim_particle("ed", "lamp", "minecraft:flame", 0.5f32, 0u32)
+    let .Ok(r_sup) = b_sup.finish_checked() else { assert false; return }
+    let .Some(d_sup) = find_mext_dir_entry(r_sup.view_of(), BLOCK_ANIM_PARTICLE_MAGIC) else { assert false; return }
+    assert wire.get_u16_le(r_sup.view_of(), d_sup + 12u64).to_u32() == BLOCK_ANIM_PARTICLE_VERSION
+
+    // Non-empty state_filter emits MBAP v4 (64 B) and preserves multi-binding + cfg_key + box + filter across merge.
+    let b4: ContentPackBuilder = ContentPackBuilder.new()
+    b4.set_block_anim_particle_ex("ed", "end_stove", "minecraft:flame", 0.8f32, 0u32, front, "lit=true", "stove_fx")
+    b4.add_block_anim_particle_ex("ed", "end_stove", "minecraft:smoke", 0.5f32, 0u32, front, "lit=true,facing=north", "")
+    b4.add_block_anim_particle_ex("ed", "end_stove", "minecraft:ash", 0.1f32, 0u32, BlockAnimParticleBox.full_block(), "", "")
+    let .Ok(r4) = b4.finish_checked() else { assert false; return }
+    let sl4: [u8] = r4.view_of()
+    let .Some(d4) = find_mext_dir_entry(sl4, BLOCK_ANIM_PARTICLE_MAGIC) else { assert false; return }
+    assert wire.get_u16_le(sl4, d4 + 12u64).to_u32() == BLOCK_ANIM_PARTICLE_VERSION_V4
+    let o4: u64 = wire.get_u32_le(sl4, d4 + 4u64).to_u64()
+    assert wire.get_u32_le(sl4, o4 + 8u64) == STRIDE_BLOCK_ANIM_PARTICLE_V4
+    assert wire.get_u32_le(sl4, o4 + 12u64) == BLOCK_ANIM_PARTICLE_VERSION_V4
+
+    let .Ok(rm) = merge_content_packs_strict([r1a, r4.clone()]) else { assert false; return }
+    let slm: [u8] = rm.view_of()
+    let .Ok(vm) = ContentPackView.open(slm) else { assert false; return }
+    assert vm.block_anim_particle_count() == 4u32
+    let stove_h: u64 = id_hash("ed", "end_stove")
+    let si: u32 = 0u32
+    let idx: u32 = 0u32
+    while idx < 4u32 {
+        let .Some(d) = vm.block_anim_particle_at(slm, idx) else { assert false; return }
+        if d.block_hash == stove_h {
+            if si == 0u32 {
+                assert std.bytes.eq(vm.read_str(slm, d.filter_off, d.filter_len), "lit=true")
+                assert std.bytes.eq(vm.read_str(slm, d.cfg_key_off, d.cfg_key_len), "ed.stove_fx")
+            } else if si == 1u32 {
+                assert std.bytes.eq(vm.read_str(slm, d.filter_off, d.filter_len), "lit=true,facing=north")
+                assert d.cfg_key_len == 0u32 && d.cfg_key_off == 0u32
+            } else {
+                assert d.filter_len == 0u32 && d.filter_off == 0u32
+            }
+            si += 1u32
+        } else {
+            assert d.filter_len == 0u32 && d.filter_off == 0u32
+        }
+        idx += 1u32
+    }
+    assert si == 3u32
+
+    // Invalid state_filter syntax rejected by finish_checked.
+    let bad_filters: [str; 6] = ["[lit=true]", "lit = true", "lit=true,lit=false", "LIT=true", "lit=true,", "lit"]
+    let bi: u64 = 0u64
+    while bi < bad_filters.len() {
+        let bb: ContentPackBuilder = ContentPackBuilder.new()
+        bb.set_block_anim_particle_ex("ed", "bad", "minecraft:flame", 1.0f32, 0u32, BlockAnimParticleBox.full_block(), bad_filters[bi], "")
+        assert bb.finish_checked() is .Err(.MalformedPacket)
+        bi += 1u64
+    }
+
+    // Raw tamper: non-zero filter_off with filter_len=0, OOB filter_off, bad stride, bad inner version.
+    let bad_off0: Vec<u8> = r4.clone()
+    wire.put_u32_le(mut bad_off0, o4 + 16u64 + 2u64 * 64u64 + 56u64, 4u32)
+    assert ContentPackView.open_fast(bad_off0.view_of()) is .Err(.MalformedPacket)
+
+    let bad_oob: Vec<u8> = r4.clone()
+    wire.put_u32_le(mut bad_oob, o4 + 16u64 + 56u64, 99999u32)
+    assert ContentPackView.open_fast(bad_oob.view_of()) is .Err(_)
+
+    let bad_s4: Vec<u8> = r4.clone()
+    wire.put_u32_le(mut bad_s4, o4 + 8u64, STRIDE_BLOCK_ANIM_PARTICLE_V3)
+    assert ContentPackView.open_fast(bad_s4.view_of()) is .Err(.BadStride)
+
+    let bad_iv4: Vec<u8> = r4.clone()
+    wire.put_u32_le(mut bad_iv4, o4 + 12u64, BLOCK_ANIM_PARTICLE_VERSION_V3)
+    assert ContentPackView.open_fast(bad_iv4.view_of()) is .Err(.BadVersion)
 }
 
 test "mext_mbtp_procedural_hsb_tint_roundtrip_merge_and_validation" {

@@ -16971,7 +16971,7 @@ public final class HostCoreRuntime {
                     if (!resolved.equals(p.cfgKey())) {
                         p = new McntExtDir.BlockAnimParticleDef(
                             p.blockHash(), p.particleHash(), p.chance(), p.flags(), resolved,
-                            p.minX(), p.minY(), p.minZ(), p.maxX(), p.maxY(), p.maxZ());
+                            p.minX(), p.minY(), p.minZ(), p.maxX(), p.maxY(), p.maxZ(), p.stateFilter());
                     }
                 }
                 Long hk = Long.valueOf(p.blockHash());

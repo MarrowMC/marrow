@@ -133,6 +133,9 @@ public final class Mc264PillarRPr1Test {
         checkEq(2, McntExtDir.MBAP_VERSION_V2, "MBAP_VERSION_V2");
         checkEq(32, McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V2, "STRIDE_BLOCK_ANIM_PARTICLE_V2");
         checkEq(256, McntExtDir.BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES, "BLOCK_ANIM_PARTICLE_MAX_CFG_KEY_BYTES");
+        checkEq(4, McntExtDir.MBAP_VERSION_V4, "MBAP_VERSION_V4");
+        checkEq(64, McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V4, "STRIDE_BLOCK_ANIM_PARTICLE_V4");
+        checkEq(256, McntExtDir.BLOCK_ANIM_PARTICLE_MAX_FILTER_BYTES, "BLOCK_ANIM_PARTICLE_MAX_FILTER_BYTES");
         checkEq(2, parsed.blockAnimParticles().length, "MBAP count");
         checkEq(h0, parsed.blockAnimParticles()[0].blockHash(), "MBAP[0] hash");
         check(parsed.blockAnimParticles()[0].chance() == 0.1f, "MBAP[0] chance");
@@ -672,7 +675,55 @@ public final class Mc264PillarRPr1Test {
                     && em.z() >= pos.getZ() + rbox[2] && em.z() <= pos.getZ() + rbox[5],
                     "nozzle particle in rotated box for " + dir);
             }
+
+            // Issue #1421: MBAP v4 state_filter pre-resolved once per block, rotated with HORIZONTAL_FACING,
+            // unknown prop/value matches 0 states and warns once, and cache clears on reset / epoch bump.
+            Mc264BlockLifecycle.clearAnimParticleFilterCache();
+            long stoveHash = Xxh64.hash("ends_delight:end_stove");
+            rt.mergeExtBlockDefs(new McntExtDir.Parsed(
+                empty.entries(), empty.gameEvents(), empty.spawnEggs(), empty.projExtras(),
+                empty.itemExt2(), empty.itemAttrMods(), empty.skulls(), empty.smithingTemplates(),
+                empty.blockTints(),
+                new McntExtDir.BlockAnimParticleDef[] {
+                    new McntExtDir.BlockAnimParticleDef(stoveHash, pFlame, 1.0f, 0, "", 8f, 4f, -0.5f, 8f, 4f, -0.5f, "lit=true"),
+                    new McntExtDir.BlockAnimParticleDef(stoveHash, pSmoke, 1.0f, 0, "", 8f, 8f, 8f, 8f, 8f, 8f, "lit=true,facing=east"),
+                    new McntExtDir.BlockAnimParticleDef(stoveHash, pFlame, 1.0f, 0, "", 8f, 8f, 8f, 8f, 8f, 8f, "bogus=true"),
+                    new McntExtDir.BlockAnimParticleDef(stoveHash, pSmoke, 1.0f, 0, "", 8f, 8f, 8f, 8f, 8f, 8f, "lit=maybe")
+                },
+                empty.blockTintProcs(), empty.spawnPlacements(), empty.zombies(), empty.blockExt2(),
+                empty.poiTypes(), empty.villagerProfs(), empty.potions(), empty.entityExts(),
+                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems()));
+
+            BlockState furnaceBase = net.minecraft.world.level.block.Blocks.FURNACE.defaultBlockState();
+            for (Direction dir : horiz) {
+                BlockState unlit = furnaceBase.setValue(BlockStateProperties.HORIZONTAL_FACING, dir)
+                    .setValue(BlockStateProperties.LIT, false);
+                List<Emitted> offOut = new ArrayList<>();
+                Mc264BlockLifecycle.dispatchAnimParticles(rt, stoveHash, unlit, null, pos, cr,
+                    (o, x, y, z) -> offOut.add(new Emitted(o, x, y, z)));
+                checkEq(0, offOut.size(), "i1421: unlit stove emits 0 for " + dir);
+
+                BlockState lit = unlit.setValue(BlockStateProperties.LIT, true);
+                List<Emitted> onOut = new ArrayList<>();
+                Mc264BlockLifecycle.dispatchAnimParticles(rt, stoveHash, lit, null, pos, cr,
+                    (o, x, y, z) -> onOut.add(new Emitted(o, x, y, z)));
+                int want = dir == Direction.EAST ? 2 : 1;
+                checkEq(want, onOut.size(), "i1421: lit stove count for " + dir);
+                check(onOut.get(0).opts() == ParticleTypes.FLAME, "i1421: lit stove flame " + dir);
+                if (dir == Direction.NORTH) {
+                    checkNear(pos.getZ() - 0.5 / 16.0, onOut.get(0).z(), 1e-6, "i1421: north front z");
+                } else if (dir == Direction.SOUTH) {
+                    checkNear(pos.getZ() + 1.0 + 0.5 / 16.0, onOut.get(0).z(), 1e-6, "i1421: south front z");
+                } else if (dir == Direction.EAST) {
+                    checkNear(pos.getX() + 1.0 + 0.5 / 16.0, onOut.get(0).x(), 1e-6, "i1421: east front x");
+                    check(onOut.get(1).opts() == ParticleTypes.SMOKE, "i1421: east lit smoke");
+                }
+            }
+            checkEq(1, Mc264BlockLifecycle.animFilterCacheBlockCount(), "i1421: 1 block cached");
+            Mc264BlockLifecycle.reset();
+            checkEq(0, Mc264BlockLifecycle.animFilterCacheBlockCount(), "i1421: reset clears filter cache");
         } finally {
+            Mc264BlockLifecycle.clearAnimParticleFilterCache();
             rt.shutdown();
             try { java.nio.file.Files.deleteIfExists(tmpDir); } catch (java.io.IOException ignored) {}
         }

@@ -800,3 +800,26 @@ test "cli_mpoi_cross_mod_dep_validation_and_fuse_check" {
         .Err { error } => assert error.contains("nethersdelight:blackstone_stove"),
     }
 }
+
+test "cli_mbap_v4_state_filter_preserved_on_validate_and_cfg_rewrite" {
+    let man_src: str = "Mod { id: \"ends_delight\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both, namespaces: [\"ends_delight\", \"ed\"] }\n"
+    let .Ok { value: man } = (try manifest.parse_manifest(man_src)) else { assert false; return }
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b.add_block("ed", "end_stove", content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 2.0f32, blast_res: 6.0f32, light_level: 0u8,
+        min_tool_tier: content.TOOL_TIER_STONE, tool_kind_mask: content.TOOL_PICKAXE,
+        render_layer: content.RENDER_SOLID, flags: content.BLK_OPAQUE,
+        state_bits: content.STATE_FACING, model_id: 0u32, loot_table_id: 0u32, map_color: 0u32,
+    })
+    let front: content.BlockAnimParticleBox = content.BlockAnimParticleBox.point(8.0f32, 4.0f32, -0.5f32)
+    b.set_block_anim_particle_ex("ed", "end_stove", "minecraft:flame", 1.0f32, 0u32, front, "lit=true", "stove_fx")
+    let .Ok { value: raw } = content.ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    let .Ok { value: canon } = validate_mod_content_mcnt_bytes(raw.view_of(), man, false) else { assert false; return }
+    let .Ok { value: canon2 } = validate_mod_content_mcnt_bytes(canon.view_of(), man, true) else { assert false; return }
+    assert std.bytes.eq(canon.view_of(), canon2.view_of())
+    let .Ok(v) = content.ContentPackView.open(canon.view_of()) else { assert false; return }
+    let .Some(d0) = v.block_anim_particle_at(canon.view_of(), 0u32) else { assert false; return }
+    assert std.bytes.eq(v.read_str(canon.view_of(), d0.cfg_key_off, d0.cfg_key_len), "ends_delight.stove_fx")
+    assert std.bytes.eq(v.read_str(canon.view_of(), d0.filter_off, d0.filter_len), "lit=true")
+}

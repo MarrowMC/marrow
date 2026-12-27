@@ -1121,3 +1121,23 @@ test "validate_data_only_mcnt_with_deps_mpoi_cross_mod_blocks" {
         bi += 1u64
     }
 }
+
+test "validate_data_only_mcnt_mbap_v4_state_filter_and_cfg_key_rewrite" {
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_block("ed", "end_stove", vdt_block())
+    let front: BlockAnimParticleBox = BlockAnimParticleBox.point(8.0f32, 4.0f32, -0.5f32)
+    b.set_block_anim_particle_ex("ed", "end_stove", "minecraft:flame", 1.0f32, 0u32, front, "lit=true", "stove_fx")
+    b.add_block_anim_particle_ex("ed", "end_stove", "minecraft:smoke", 0.5f32, 0u32, front, "lit=true", "")
+    let .Ok(raw) = b.finish_checked() else { assert false; return }
+    let owned: [str; 2] = ["ends_delight", "ed"]
+    let .Ok { value: canon } = validate_data_only_mcnt(raw.view_of(), owned, true, true) else { assert false; return }
+    assert std.bytes.eq(canon.view_of(), raw.view_of())
+    let .Ok { value: rw } = rewrite_mbap_cfg_keys_for_mod(canon.view_of(), "ends_delight", owned) else { assert false; return }
+    let .Ok { value: rw2 } = validate_data_only_mcnt(rw.view_of(), owned, true, true) else { assert false; return }
+    assert std.bytes.eq(rw.view_of(), rw2.view_of())
+    let .Ok(v) = ContentPackView.open(rw.view_of()) else { assert false; return }
+    assert v.block_anim_particle_count() == 2u32
+    let .Some(d0) = v.block_anim_particle_at(rw.view_of(), 0u32) else { assert false; return }
+    assert std.bytes.eq(v.read_str(rw.view_of(), d0.cfg_key_off, d0.cfg_key_len), "ends_delight.stove_fx")
+    assert std.bytes.eq(v.read_str(rw.view_of(), d0.filter_off, d0.filter_len), "lit=true")
+}

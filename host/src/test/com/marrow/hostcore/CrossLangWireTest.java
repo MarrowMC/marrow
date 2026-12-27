@@ -1611,6 +1611,23 @@ public final class CrossLangWireTest {
             }
         }
         check(torchIdx == 2 && chimOk, "C4 MBAP v3 decoded torch(2) and chimney(1)");
+        check(ap1.blockAnimParticles()[0].stateFilter().isEmpty()
+            && ap3.blockAnimParticles()[0].stateFilter().isEmpty(), "C4 MBAP v1/v3 empty stateFilter");
+
+        byte[] mbapV4 = Files.readAllBytes(ioDir.resolve("c4_mbap_v4.bin"));
+        McntExtDir.Parsed ap4 = McntExtDir.parse(mbapV4);
+        McntExtDir.DirEntry ae4 = ap4.entries().get(Integer.valueOf(McntExtDir.MBAP_MAGIC));
+        check(ae4 != null && ae4.version() == McntExtDir.MBAP_VERSION_V4, "C4 MBAP v4 dir version == 4");
+        if (ae4 != null) {
+            checkEq(McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V4, le32(mbapV4, ae4.offset() + 8), "C4 MBAP v4 stride == 64");
+            checkEq(McntExtDir.MBAP_VERSION_V4, le32(mbapV4, ae4.offset() + 12), "C4 MBAP v4 header version == 4");
+        }
+        checkEq(2L, ap4.blockAnimParticles().length, "C4 MBAP v4 count == 2");
+        check("lit=true".equals(ap4.blockAnimParticles()[0].stateFilter())
+            && "ends_delight.stove_fx".equals(ap4.blockAnimParticles()[0].cfgKey())
+            && ap4.blockAnimParticles()[0].minZ() == -0.5f, "C4 MBAP v4[0] lit=true gated");
+        check(ap4.blockAnimParticles()[1].stateFilter().isEmpty()
+            && ap4.blockAnimParticles()[1].cfgKey().isEmpty(), "C4 MBAP v4[1] unfiltered ungated");
 
         // Cross-language MEXT/MVBL v1 (24 B) and v2 (40 B, state_filter + scoped cfg_key) decode.
         byte[] mvblV1 = Files.readAllBytes(ioDir.resolve("c4_mvbl_v1.bin"));
@@ -3224,6 +3241,12 @@ public final class CrossLangWireTest {
         s.append("    content.ContentPackBuilder.set_block_anim_particle_box(mut cb_ap3, \"aquatictorches\", \"chimney\", \"minecraft:campfire_cosy_smoke\", 0.5f32, 0u32, content.BlockAnimParticleBox.new(4.0f32, 16.0f32, -0.5f32, 12.0f32, 18.0f32, 12.0f32))\n");
         s.append("    let mcnt_ap3: Vec<u8> = content.ContentPackBuilder.finish(move cb_ap3)\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c4_mbap_v3.bin\", mcnt_ap3.view_of())?\n");
+        s.append("    let cb_ap4: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    let ap4_front: content.BlockAnimParticleBox = content.BlockAnimParticleBox.point(8.0f32, 4.0f32, -0.5f32)\n");
+        s.append("    content.ContentPackBuilder.set_block_anim_particle_ex(mut cb_ap4, \"ends_delight\", \"end_stove\", \"minecraft:flame\", 1.0f32, 0u32, ap4_front, \"lit=true\", \"stove_fx\")\n");
+        s.append("    content.ContentPackBuilder.add_block_anim_particle_ex(mut cb_ap4, \"ends_delight\", \"end_stove\", \"minecraft:smoke\", 0.5f32, 0u32, ap4_front, \"\", \"\")\n");
+        s.append("    let mcnt_ap4: Vec<u8> = content.ContentPackBuilder.finish(move cb_ap4)\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c4_mbap_v4.bin\", mcnt_ap4.view_of())?\n");
         s.append("    let cb_so: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_so, \"mcwdoors\", \"paper_door\", bx_def, .Door)\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_so, \"mcwdoors\", \"open_only\", bx_def, .Trapdoor)\n");

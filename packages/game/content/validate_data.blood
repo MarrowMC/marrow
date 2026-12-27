@@ -2099,7 +2099,8 @@ priv fn vd_check_mext_subtables(
     total_recs += bpc.to_u64()
 
     let apc: u32 = view.block_anim_particle_count()
-    let ap_is_v3: bool = view.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V3.to_u64()
+    let ap_is_v4: bool = view.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V4.to_u64()
+    let ap_is_v3: bool = ap_is_v4 || view.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V3.to_u64()
     let prev_ap_h: u64 = 0u64
     let ap_run: u64 = 0u64
     i = 0u32
@@ -2143,6 +2144,14 @@ priv fn vd_check_mext_subtables(
             }
             if check_ownership && !vd_ns_is_owned(kns, owned) {
                 return .Err("MBAP[${i}].cfg_key: prefix '${std.text.from_utf8_lossy(kns)}' must be owned by this mod (allowed: ${vd_fmt_owned(owned)})")
+            }
+        }
+        if ap_is_v4 {
+            let fs: [u8] = match vd_check_opt_span(raw, view, d.filter_off, d.filter_len, BLOCK_ANIM_PARTICLE_MAX_FILTER_BYTES, mut expanded, "MBAP[${i}].state_filter") {
+                .Ok { value } => value, .Err { error } => return .Err(move error),
+            }
+            if fs.len() > 0u64 && !is_valid_vanilla_block_light_filter(fs) {
+                return .Err("MBAP[${i}].state_filter: expected comma-separated lowercase 'key=value' pairs without duplicates")
             }
         }
         i += 1u32
@@ -2539,7 +2548,7 @@ priv fn vd_rewrite_one_mbap_cfg_key(
     .Ok(.Some(move rewritten))
 }
 
-/// Rewrites `MEXT`/`MBAP` v2/v3 `cfg_key` prefixes from any declared extra namespace in
+/// Rewrites `MEXT`/`MBAP` v2/v3/v4 `cfg_key` prefixes from any declared extra namespace in
 /// `owned_namespaces` to `mod_id` so gated ambient block particles read `config/<mod_id>.bcfg`
 /// (matching `Save.cfg_get` and `Save.cfg_set`).
 ///
