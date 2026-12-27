@@ -820,6 +820,164 @@ pub enum ContentError {
         /// Canonical 64-bit `xxh64("ns:path", 0)` identifier hash that collided.
         id_hash: u64,
     }
+    /// A single staged record failed validation during `ContentPackBuilder.finish_checked`.
+    InvalidRecord {
+        /// Zero-based `MCNT` table index (`0..15`, matching `TBL_*`).
+        table_idx: u32,
+        /// Canonical 64-bit `xxh64("ns:path", 0)` identifier hash of the offending record.
+        id_hash: u64,
+        /// Offending field identifier (`CONTENT_FIELD_*`; format with `content_field_name`).
+        field: u32,
+    }
+}
+
+/// `ContentError.InvalidRecord.field`: `ItemExtras.flags` contains unknown bits.
+pub const CONTENT_FIELD_ITEM_EXTRAS_FLAGS: u32 = 1u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.consume_seconds` is non-finite or negative.
+pub const CONTENT_FIELD_ITEM_EXTRAS_CONSUME_SECONDS: u32 = 2u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.compost_chance_bps` is not a valid vanilla tier (`0, 3000, 5000, 6500, 8500, 10000`).
+pub const CONTENT_FIELD_ITEM_EXTRAS_COMPOST_CHANCE_BPS: u32 = 3u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.use_anim` exceeds `USE_ANIM_MAX`.
+pub const CONTENT_FIELD_ITEM_EXTRAS_USE_ANIM: u32 = 4u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.consume_effects` count or entry is invalid.
+pub const CONTENT_FIELD_ITEM_EXTRAS_CONSUME_EFFECTS: u32 = 5u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.stew_effects` count or entry is invalid.
+pub const CONTENT_FIELD_ITEM_EXTRAS_STEW_EFFECTS: u32 = 6u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.use_remainder` is not a valid resource ID.
+pub const CONTENT_FIELD_ITEM_EXTRAS_USE_REMAINDER: u32 = 7u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.craft_remainder` is not a valid resource ID.
+pub const CONTENT_FIELD_ITEM_EXTRAS_CRAFT_REMAINDER: u32 = 8u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.repair_id` is not a valid item or `#tag` ID.
+pub const CONTENT_FIELD_ITEM_EXTRAS_REPAIR_ID: u32 = 9u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.mineable_tag` is not a valid resource ID.
+pub const CONTENT_FIELD_ITEM_EXTRAS_MINEABLE_TAG: u32 = 10u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.block_id` is not a valid resource ID.
+pub const CONTENT_FIELD_ITEM_EXTRAS_BLOCK_ID: u32 = 11u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.dispense_behavior` is not a valid resource ID.
+pub const CONTENT_FIELD_ITEM_EXTRAS_DISPENSE_BEHAVIOR: u32 = 12u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.equip_asset` is not a valid resource ID.
+pub const CONTENT_FIELD_ITEM_EXTRAS_EQUIP_ASSET: u32 = 13u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.equip_sound` is not a valid resource ID.
+pub const CONTENT_FIELD_ITEM_EXTRAS_EQUIP_SOUND: u32 = 14u32
+/// `ContentError.InvalidRecord.field`: `ItemExtras.desc_key` is invalid.
+pub const CONTENT_FIELD_ITEM_EXTRAS_DESC_KEY: u32 = 15u32
+
+/// `ContentError.InvalidRecord.field`: `BlockExtras.flags` contains unknown bits.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_FLAGS: u32 = 20u32
+/// `ContentError.InvalidRecord.field`: `BlockExtras.flags_hi` contains unknown or invalid bits.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_FLAGS_HI: u32 = 21u32
+/// `ContentError.InvalidRecord.field`: `BlockExtras.push_reaction` exceeds `PUSH_REACTION_MAX`.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_PUSH_REACTION: u32 = 22u32
+/// `ContentError.InvalidRecord.field`: `BlockExtras.offset_type` exceeds `OFFSET_TYPE_MAX`.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_OFFSET_TYPE: u32 = 23u32
+/// `ContentError.InvalidRecord.field`: `BlockExtras.support_rule` exceeds `SUPPORT_RULE_MAX`.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_SUPPORT_RULE: u32 = 24u32
+/// `ContentError.InvalidRecord.field`: `BlockExtras.partner_rule` exceeds `PARTNER_RULE_MAX`.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_PARTNER_RULE: u32 = 25u32
+/// `ContentError.InvalidRecord.field`: `BlockExtras.fall_damage_mult` is non-finite or negative.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_FALL_DAMAGE_MULT: u32 = 26u32
+/// `ContentError.InvalidRecord.field`: `BlockExtras.bounce_living` is non-finite or outside `0..=MBLX_MAX_BOUNCE`.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_BOUNCE_LIVING: u32 = 27u32
+/// `ContentError.InvalidRecord.field`: `BlockExtras.bounce_other` is non-finite or outside `0..=MBLX_MAX_BOUNCE`.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_BOUNCE_OTHER: u32 = 28u32
+/// `ContentError.InvalidRecord.field`: `BlockExtras.support_tag` is missing, unexpected, or invalid.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_SUPPORT_TAG: u32 = 29u32
+/// `ContentError.InvalidRecord.field`: `BlockExtras.desc_key` is invalid.
+pub const CONTENT_FIELD_BLOCK_EXTRAS_DESC_KEY: u32 = 30u32
+
+/// `ContentError.InvalidRecord.field`: `ItemBarDef.vis_mode` exceeds `BAR_VIS_MAX`.
+pub const CONTENT_FIELD_ITEM_BAR_VIS_MODE: u32 = 40u32
+/// `ContentError.InvalidRecord.field`: `ItemBarDef.color_mode` exceeds `BAR_COLOR_MAX`.
+pub const CONTENT_FIELD_ITEM_BAR_COLOR_MODE: u32 = 41u32
+/// `ContentError.InvalidRecord.field`: `ItemBarDef.flags` contains unknown bits.
+pub const CONTENT_FIELD_ITEM_BAR_FLAGS: u32 = 42u32
+/// `ContentError.InvalidRecord.field`: `ItemBarDef.fixed_rgb` has non-zero high byte.
+pub const CONTENT_FIELD_ITEM_BAR_FIXED_RGB: u32 = 43u32
+/// `ContentError.InvalidRecord.field`: `ItemBarDef.value_key` is missing or invalid.
+pub const CONTENT_FIELD_ITEM_BAR_VALUE_KEY: u32 = 44u32
+/// `ContentError.InvalidRecord.field`: `ItemBarDef.max_key` is invalid.
+pub const CONTENT_FIELD_ITEM_BAR_MAX_KEY: u32 = 45u32
+/// `ContentError.InvalidRecord.field`: `ItemBarDef.color_key` is invalid.
+pub const CONTENT_FIELD_ITEM_BAR_COLOR_KEY: u32 = 46u32
+/// `ContentError.InvalidRecord.field`: `ItemTabPlacement.flags` is invalid.
+pub const CONTENT_FIELD_ITEM_TAB_FLAGS: u32 = 47u32
+/// `ContentError.InvalidRecord.field`: `ItemTabPlacement.tab_id` is missing or invalid.
+pub const CONTENT_FIELD_ITEM_TAB_ID: u32 = 48u32
+/// `ContentError.InvalidRecord.field`: `ItemTabPlacement.after_item_id` is invalid.
+pub const CONTENT_FIELD_ITEM_TAB_AFTER_ID: u32 = 49u32
+
+/// `ContentError.InvalidRecord.field`: `EntityBaseDef` (`MENB`) is invalid.
+pub const CONTENT_FIELD_ENTITY_BASE: u32 = 60u32
+/// `ContentError.InvalidRecord.field`: `KeybindDef` category is empty.
+pub const CONTENT_FIELD_KEYBIND_CATEGORY: u32 = 70u32
+/// `ContentError.InvalidRecord.field`: `KeybindDef` `key_type` or `default_key` is invalid.
+pub const CONTENT_FIELD_KEYBIND_KEY: u32 = 71u32
+/// `ContentError.InvalidRecord.field`: `StatePropSpec` identifier has an invalid derived property name.
+pub const CONTENT_FIELD_STATE_PROP_NAME: u32 = 72u32
+/// `ContentError.InvalidRecord.field`: block links two distinct `TBL_STATE_PROP` entries sharing one derived name.
+pub const CONTENT_FIELD_BLOCK_STATE_PROPS: u32 = 73u32
+/// `ContentError.InvalidRecord.field`: static item tooltip line (`MTTP`) has an invalid key, color, or flags.
+pub const CONTENT_FIELD_ITEM_TOOLTIP: u32 = 74u32
+
+/// Returns the human-readable name of a `CONTENT_FIELD_*` constant used by `ContentError.InvalidRecord`.
+pub fn content_field_name(field: u32) -> str {
+    if field == CONTENT_FIELD_ITEM_EXTRAS_FLAGS { "item_extras.flags" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_CONSUME_SECONDS { "item_extras.consume_seconds" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_COMPOST_CHANCE_BPS { "item_extras.compost_chance_bps" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_USE_ANIM { "item_extras.use_anim" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_CONSUME_EFFECTS { "item_extras.consume_effects" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_STEW_EFFECTS { "item_extras.stew_effects" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_USE_REMAINDER { "item_extras.use_remainder" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_CRAFT_REMAINDER { "item_extras.craft_remainder" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_REPAIR_ID { "item_extras.repair_id" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_MINEABLE_TAG { "item_extras.mineable_tag" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_BLOCK_ID { "item_extras.block_id" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_DISPENSE_BEHAVIOR { "item_extras.dispense_behavior" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_EQUIP_ASSET { "item_extras.equip_asset" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_EQUIP_SOUND { "item_extras.equip_sound" }
+    else if field == CONTENT_FIELD_ITEM_EXTRAS_DESC_KEY { "item_extras.desc_key" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_FLAGS { "block_extras.flags" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_FLAGS_HI { "block_extras.flags_hi" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_PUSH_REACTION { "block_extras.push_reaction" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_OFFSET_TYPE { "block_extras.offset_type" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_SUPPORT_RULE { "block_extras.support_rule" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_PARTNER_RULE { "block_extras.partner_rule" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_FALL_DAMAGE_MULT { "block_extras.fall_damage_mult" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_BOUNCE_LIVING { "block_extras.bounce_living" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_BOUNCE_OTHER { "block_extras.bounce_other" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_SUPPORT_TAG { "block_extras.support_tag" }
+    else if field == CONTENT_FIELD_BLOCK_EXTRAS_DESC_KEY { "block_extras.desc_key" }
+    else if field == CONTENT_FIELD_ITEM_BAR_VIS_MODE { "item_bar.vis_mode" }
+    else if field == CONTENT_FIELD_ITEM_BAR_COLOR_MODE { "item_bar.color_mode" }
+    else if field == CONTENT_FIELD_ITEM_BAR_FLAGS { "item_bar.flags" }
+    else if field == CONTENT_FIELD_ITEM_BAR_FIXED_RGB { "item_bar.fixed_rgb" }
+    else if field == CONTENT_FIELD_ITEM_BAR_VALUE_KEY { "item_bar.value_key" }
+    else if field == CONTENT_FIELD_ITEM_BAR_MAX_KEY { "item_bar.max_key" }
+    else if field == CONTENT_FIELD_ITEM_BAR_COLOR_KEY { "item_bar.color_key" }
+    else if field == CONTENT_FIELD_ITEM_TAB_FLAGS { "item_tab.flags" }
+    else if field == CONTENT_FIELD_ITEM_TAB_ID { "item_tab.tab_id" }
+    else if field == CONTENT_FIELD_ITEM_TAB_AFTER_ID { "item_tab.after_item_id" }
+    else if field == CONTENT_FIELD_ENTITY_BASE { "entity_base" }
+    else if field == CONTENT_FIELD_KEYBIND_CATEGORY { "keybind.category" }
+    else if field == CONTENT_FIELD_KEYBIND_KEY { "keybind.default_key" }
+    else if field == CONTENT_FIELD_STATE_PROP_NAME { "state_prop.name" }
+    else if field == CONTENT_FIELD_BLOCK_STATE_PROPS { "block.state_props" }
+    else if field == CONTENT_FIELD_ITEM_TOOLTIP { "item_tooltip" }
+    else { "field_${field}" }
+}
+
+priv fn fmt_hex_u64(v: u64) -> str {
+    let digits: [u8] = "0123456789abcdef"
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(18u64)
+    b.push_str("0x")
+    let shift: u64 = 60u64
+    loop {
+        let nib: u64 = (v >> shift) & 0xFu64
+        b.push_byte(digits[nib])
+        if shift == 0u64 { break }
+        shift -= 4u64
+    }
+    std.text.from_utf8_lossy(b.view_of())
 }
 
 @derive(Copy, Eq)

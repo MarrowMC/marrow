@@ -655,6 +655,7 @@ priv fn vd_fmt_content_err(err: ContentError) -> str {
         .PropPoolOverflow => "MCNT MBSP state-property link pool exceeds 65535 entries",
         .InvalidBlockBase => "invalid MCNT MBLB block-base definition",
         .DuplicateId { table_idx, .. } => "table '${mcnt_table_name(table_idx.to_u64())}': duplicate id_hash",
+        .InvalidRecord { table_idx, id_hash, field } => "table '${mcnt_table_name(table_idx.to_u64())}': invalid field '${content_field_name(field)}' (id_hash ${fmt_hex_u64(id_hash)})",
     }
 }
 

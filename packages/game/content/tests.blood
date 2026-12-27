@@ -1922,7 +1922,7 @@ test "MCNT rejects empty keybind category on finish and open" {
     }
     let bad: ContentPackBuilder = ContentPackBuilder.new()
     bad.add_keybind("demo", "toggle", "", kb)
-    assert bad.finish_checked() is .Err(.MalformedPacket)
+    assert bad.finish_checked() is .Err(.InvalidRecord { .. })
 
     // Unchecked finish returns empty bytes instead of a catalog whose keybind Java skips.
     let bad_u: ContentPackBuilder = ContentPackBuilder.new()

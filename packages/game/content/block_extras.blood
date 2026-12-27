@@ -575,7 +575,7 @@ priv fn stage_block_extras(mut b: ContentPackBuilder, seq: u64, ex: BlockExtras)
 /// Sets or replaces the optional `MBLX` `BlockExtras` on the most recently added block matching `ns:path`.
 ///
 /// Returns `true` if a matching block was updated, or `false` if no such block exists.
-/// Invalid `flags`, `flags_hi`, enums, floats, `support_tag` IDs, or `desc_key` strings fail `finish_checked` with `.MalformedPacket`.
+/// Invalid `flags`, `flags_hi`, enums, floats, `support_tag` IDs, or `desc_key` strings fail `finish_checked` with `.InvalidRecord`.
 pub fn ContentPackBuilder.set_block_extras(
     mut b: ContentPackBuilder,
     ns: str,
@@ -715,11 +715,34 @@ priv fn append_mblx_table(
         let slot: u64 = latest[sq]
         if slot > 0u64 {
             let st: BlockExtrasStaged = b.block_extras[slot - 1u64]
-            if !mblx_fields_valid(
-                st.flags, st.flags_hi, st.push_reaction, st.offset_type, st.support_rule, st.partner_rule,
-                st.fall_damage_mult, st.bounce_living, st.bounce_other,
-            ) {
-                return .Err(.MalformedPacket)
+            let bh: u64 = b.blocks[bi].def.id_hash
+            let btbl: u32 = TBL_BLOCK.to_u32()
+            if (st.flags & (~MBLX_FLAGS_MASK)) != 0u32 {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_FLAGS })
+            }
+            if !mblx_flags_hi_valid(st.flags_hi) {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_FLAGS_HI })
+            }
+            if st.push_reaction > PUSH_REACTION_MAX {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_PUSH_REACTION })
+            }
+            if st.offset_type > OFFSET_TYPE_MAX {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_OFFSET_TYPE })
+            }
+            if st.support_rule > SUPPORT_RULE_MAX {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_SUPPORT_RULE })
+            }
+            if st.partner_rule > PARTNER_RULE_MAX {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_PARTNER_RULE })
+            }
+            if !mblx_f32_finite(st.fall_damage_mult) || st.fall_damage_mult < 0.0f32 {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_FALL_DAMAGE_MULT })
+            }
+            if !mblx_f32_finite(st.bounce_living) || st.bounce_living < 0.0f32 || st.bounce_living > MBLX_MAX_BOUNCE {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_BOUNCE_LIVING })
+            }
+            if !mblx_f32_finite(st.bounce_other) || st.bounce_other < 0.0f32 || st.bounce_other > MBLX_MAX_BOUNCE {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_BOUNCE_OTHER })
             }
             let tag_sp: StrSpan = if st.support_tag_sid != EMPTY_STR_ID {
                 resolve_span(spans, st.support_tag_sid)
@@ -728,20 +751,20 @@ priv fn append_mblx_table(
             }
             if mblx_support_uses_tag(st.support_rule) {
                 if tag_sp.len == 0u32 {
-                    return .Err(.MalformedPacket)
+                    return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_SUPPORT_TAG })
                 }
                 let ts: [u8] = pool_view[tag_sp.off.to_u64()..tag_sp.off.to_u64() + tag_sp.len.to_u64()]
                 if !is_valid_block_id(ts) {
-                    return .Err(.MalformedPacket)
+                    return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_SUPPORT_TAG })
                 }
             } else if st.support_tag_sid != EMPTY_STR_ID {
-                return .Err(.MalformedPacket)
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_SUPPORT_TAG })
             }
             let desc_sp: StrSpan = if st.desc_key_sid != EMPTY_STR_ID {
                 let sp: StrSpan = resolve_span(spans, st.desc_key_sid)
                 let ds: [u8] = pool_view[sp.off.to_u64()..sp.off.to_u64() + sp.len.to_u64()]
                 if !mitx_is_valid_desc_key(ds) {
-                    return .Err(.MalformedPacket)
+                    return .Err(.InvalidRecord { table_idx: btbl, id_hash: bh, field: CONTENT_FIELD_BLOCK_EXTRAS_DESC_KEY })
                 }
                 any_desc_key = true
                 sp

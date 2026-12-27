@@ -80,17 +80,17 @@ test "MENB omitted when empty or cleared, round-trips, merges, and rejects malfo
     let bad1: ContentPackBuilder = ContentPackBuilder.new()
     bad1.add_entity("d", "x", menb_test_entity())
     assert bad1.set_entity_thrown_item("d", "x", 0u64, 0.0f32, 0u64, 0u8, 0.0f32)
-    assert bad1.finish_checked() is .Err(.MalformedPacket)
+    assert bad1.finish_checked() is .Err(.InvalidRecord { .. })
 
     let bad2: ContentPackBuilder = ContentPackBuilder.new()
     bad2.add_entity("d", "x", menb_test_entity())
     assert bad2.set_entity_thrown_item("d", "x", 1u64, -1.0f32, 0u64, 0u8, 0.0f32)
-    assert bad2.finish_checked() is .Err(.MalformedPacket)
+    assert bad2.finish_checked() is .Err(.InvalidRecord { .. })
 
     let bad3: ContentPackBuilder = ContentPackBuilder.new()
     bad3.add_entity("d", "x", menb_test_entity())
     assert bad3.set_entity_thrown_item("d", "x", 1u64, 0.0f32, 0u64, 65u8, 0.0f32)
-    assert bad3.finish_checked() is .Err(.MalformedPacket)
+    assert bad3.finish_checked() is .Err(.InvalidRecord { .. })
 }
 
 test "MITX_FLAG_HAS_ATTACK_KNOCKBACK round-trips signed i16 milli-units and rejects stray reserved" {
@@ -160,7 +160,7 @@ test "MENB BOAT_FLAG_RAFT, set_entity_raft, set_entity_chest_raft, and fail-clos
         hit_damage: 0.0f32, gravity: 0.0f32, render_scale: 1.0f32,
         default_item_hash: 1u64, hit_sound_hash: 0u64,
     })
-    assert bad_bit.finish_checked() is .Err(.MalformedPacket)
+    assert bad_bit.finish_checked() is .Err(.InvalidRecord { .. })
 
     let bad_kind: ContentPackBuilder = ContentPackBuilder.new()
     bad_kind.add_entity("bb", "x", menb_test_entity())
@@ -169,7 +169,7 @@ test "MENB BOAT_FLAG_RAFT, set_entity_raft, set_entity_chest_raft, and fail-clos
         hit_damage: 0.0f32, gravity: 0.0f32, render_scale: 1.0f32,
         default_item_hash: 1u64, hit_sound_hash: 0u64,
     })
-    assert bad_kind.finish_checked() is .Err(.MalformedPacket)
+    assert bad_kind.finish_checked() is .Err(.InvalidRecord { .. })
 
     let bad_z: ContentPackBuilder = ContentPackBuilder.new()
     bad_z.add_entity("bb", "x", menb_test_entity())
@@ -178,12 +178,12 @@ test "MENB BOAT_FLAG_RAFT, set_entity_raft, set_entity_chest_raft, and fail-clos
         hit_damage: 0.0f32, gravity: 0.0f32, render_scale: 1.0f32,
         default_item_hash: 0u64, hit_sound_hash: 0u64,
     })
-    assert bad_z.finish_checked() is .Err(.MalformedPacket)
+    assert bad_z.finish_checked() is .Err(.InvalidRecord { .. })
 
     let bad_drop: ContentPackBuilder = ContentPackBuilder.new()
     bad_drop.add_entity("bb", "x", menb_test_entity())
     assert bad_drop.set_entity_raft("bb", "x", 0u64)
-    assert bad_drop.finish_checked() is .Err(.MalformedPacket)
+    assert bad_drop.finish_checked() is .Err(.InvalidRecord { .. })
 
     // Raw-byte tamper: flip bit 7 on a valid raft entry -> ContentPackView.open fails closed.
     let tamper: Vec<u8> = r1.clone()

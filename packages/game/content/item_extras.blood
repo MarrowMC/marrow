@@ -603,11 +603,25 @@ priv fn append_mitx_table(
             let sidx: u64 = slot - 1u64
             let st: ItemExtrasStaged = b.item_extras[sidx]
             if !st.cleared {
-                if !mitx_validate_scalars(
-                    st.flags, st.consume_seconds, st.compost_chance_bps,
-                    st.use_anim, st.consume_eff_count, st.stew_eff_count,
-                ) {
-                    return .Err(.MalformedPacket)
+                let ih: u64 = b.items[ii].def.id_hash
+                let itbl: u32 = TBL_ITEM.to_u32()
+                if (st.flags & (~MITX_FLAGS_MASK)) != 0u32 {
+                    return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_EXTRAS_FLAGS })
+                }
+                if !std.f32.is_finite(st.consume_seconds) || st.consume_seconds < 0.0f32 {
+                    return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_EXTRAS_CONSUME_SECONDS })
+                }
+                if !is_valid_compost_bps(st.compost_chance_bps) {
+                    return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_EXTRAS_COMPOST_CHANCE_BPS })
+                }
+                if st.use_anim > USE_ANIM_MAX {
+                    return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_EXTRAS_USE_ANIM })
+                }
+                if st.consume_eff_count > MAX_ITEM_EXTRA_EFFECTS {
+                    return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_EXTRAS_CONSUME_EFFECTS })
+                }
+                if st.stew_eff_count > MAX_ITEM_EXTRA_EFFECTS {
+                    return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_EXTRAS_STEW_EFFECTS })
                 }
                 let fi: u64 = 0u64
                 while fi < MITX_STR_COUNT {
@@ -616,7 +630,7 @@ priv fn append_mitx_table(
                         let sp: StrSpan = resolve_span(spans, sid)
                         let sb: [u8] = pool_view[sp.off.to_u64()..sp.off.to_u64() + sp.len.to_u64()]
                         if !mitx_validate_str_field(fi, sb) {
-                            return .Err(.MalformedPacket)
+                            return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_EXTRAS_USE_REMAINDER + fi.to_u32() })
                         }
                     }
                     fi += 1u64
@@ -629,14 +643,15 @@ priv fn append_mitx_table(
                 let ei: u64 = 0u64
                 while ei < tot_eff {
                     let ef: ItemExtraEffectStaged = b.item_extra_effects[st.first_eff + ei]
+                    let is_stew: bool = ei >= st.consume_eff_count
+                    let ef_field: u32 = if is_stew { CONTENT_FIELD_ITEM_EXTRAS_STEW_EFFECTS } else { CONTENT_FIELD_ITEM_EXTRAS_CONSUME_EFFECTS }
                     if ef.id_sid == EMPTY_STR_ID {
-                        return .Err(.MalformedPacket)
+                        return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: ef_field })
                     }
                     let sp: StrSpan = resolve_span(spans, ef.id_sid)
                     let id_b: [u8] = pool_view[sp.off.to_u64()..sp.off.to_u64() + sp.len.to_u64()]
-                    let is_stew: bool = ei >= st.consume_eff_count
                     if !mitx_validate_effect(id_b, ef.duration_ticks, ef.amplifier, ef.chance_bps, ef.flags, is_stew) {
-                        return .Err(.MalformedPacket)
+                        return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: ef_field })
                     }
                     eff_pool.push(ef)
                     ei += 1u64

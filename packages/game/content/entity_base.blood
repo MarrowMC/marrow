@@ -289,7 +289,7 @@ priv fn append_menb_table(b: ContentPackBuilder, mut out: std.bytes.Bytes) -> Re
             let d: EntityBaseDef = b.entity_bases[slot - 1u64].base
             if d.kind != ENT_BASE_NONE {
                 if !menb_validate_def(d) {
-                    return .Err(.MalformedPacket)
+                    return .Err(.InvalidRecord { table_idx: TBL_ENTITY.to_u32(), id_hash: b.entities[ei].def.id_hash, field: CONTENT_FIELD_ENTITY_BASE })
                 }
                 entries.push(MenbBuildEntry { entity_idx: ei.to_u32(), base: d })
             }

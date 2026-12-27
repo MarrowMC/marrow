@@ -162,37 +162,37 @@ test "MITD rejects malformed builder inputs and tampered wire bytes" {
     let b_vis: ContentPackBuilder = ContentPackBuilder.new()
     b_vis.add_item("d", "x", mitd_test_item(0u32))
     assert b_vis.set_item_bar("d", "x", "d:v", "", 10u32, BAR_VIS_MAX + 1u8, 0u8, 0u32, 0u8)
-    assert b_vis.finish_checked() is .Err(.MalformedPacket)
+    assert b_vis.finish_checked() is .Err(.InvalidRecord { .. })
 
     let b_col: ContentPackBuilder = ContentPackBuilder.new()
     b_col.add_item("d", "x", mitd_test_item(0u32))
     assert b_col.set_item_bar("d", "x", "d:v", "", 10u32, BAR_VIS_ALWAYS, BAR_COLOR_MAX + 1u8, 0u32, 0u8)
-    assert b_col.finish_checked() is .Err(.MalformedPacket)
+    assert b_col.finish_checked() is .Err(.InvalidRecord { .. })
 
     let b_flg: ContentPackBuilder = ContentPackBuilder.new()
     b_flg.add_item("d", "x", mitd_test_item(0u32))
     assert b_flg.set_item_bar("d", "x", "d:v", "", 10u32, BAR_VIS_ALWAYS, 0u8, 0u32, BAR_FLAGS_MASK + 1u8)
-    assert b_flg.finish_checked() is .Err(.MalformedPacket)
+    assert b_flg.finish_checked() is .Err(.InvalidRecord { .. })
 
     let b_rgb: ContentPackBuilder = ContentPackBuilder.new()
     b_rgb.add_item("d", "x", mitd_test_item(0u32))
     assert b_rgb.set_item_bar("d", "x", "d:v", "", 10u32, BAR_VIS_ALWAYS, BAR_COLOR_FIXED_RGB, 0xFF112233u32, 0u8)
-    assert b_rgb.finish_checked() is .Err(.MalformedPacket)
+    assert b_rgb.finish_checked() is .Err(.InvalidRecord { .. })
 
     let b_nokey: ContentPackBuilder = ContentPackBuilder.new()
     b_nokey.add_item("d", "x", mitd_test_item(0u32))
     assert b_nokey.set_item_bar("d", "x", "", "", 10u32, BAR_VIS_ALWAYS, 0u8, 0u32, 0u8)
-    assert b_nokey.finish_checked() is .Err(.MalformedPacket)
+    assert b_nokey.finish_checked() is .Err(.InvalidRecord { .. })
 
     let b_both: ContentPackBuilder = ContentPackBuilder.new()
     b_both.add_item("d", "x", mitd_test_item(0u32))
     assert b_both.add_item_tab_placement_with_flags("d", "x", "minecraft", "ingredients", "", TAB_PLACE_PARENT_ONLY | TAB_PLACE_SEARCH_ONLY)
-    assert b_both.finish_checked() is .Err(.MalformedPacket)
+    assert b_both.finish_checked() is .Err(.InvalidRecord { .. })
 
     let b_badid: ContentPackBuilder = ContentPackBuilder.new()
     b_badid.add_item("d", "x", mitd_test_item(0u32))
     assert b_badid.add_item_tab_placement("d", "x", "minecraft", "ingredients", "BadAnchor!")
-    assert b_badid.finish_checked() is .Err(.MalformedPacket)
+    assert b_badid.finish_checked() is .Err(.InvalidRecord { .. })
 
     // Tampered wire magic / version / reserved / unaligned offset.
     let b_ok: ContentPackBuilder = ContentPackBuilder.new()

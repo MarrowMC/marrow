@@ -86,28 +86,28 @@ test "MBLX block extras omit default, round-trip, validate, and survive merge" {
     let e2: BlockExtras = block_extras_default()
     e2.support_rule = SUPPORT_TAG_BELOW
     assert bad2.set_block_extras("m", "a", e2)
-    assert bad2.finish_checked() is .Err(.MalformedPacket)
+    assert bad2.finish_checked() is .Err(.InvalidRecord { .. })
 
     let bad3: ContentPackBuilder = ContentPackBuilder.new()
     bad3.add_block("m", "a", be_plain_block())
     let e3: BlockExtras = block_extras_default()
     e3.support_tag = "minecraft:dirt"
     assert bad3.set_block_extras("m", "a", e3)
-    assert bad3.finish_checked() is .Err(.MalformedPacket)
+    assert bad3.finish_checked() is .Err(.InvalidRecord { .. })
 
     let bad4: ContentPackBuilder = ContentPackBuilder.new()
     bad4.add_block("m", "a", be_plain_block())
     let e4: BlockExtras = block_extras_default()
     e4.fall_damage_mult = -0.1f32
     assert bad4.set_block_extras("m", "a", e4)
-    assert bad4.finish_checked() is .Err(.MalformedPacket)
+    assert bad4.finish_checked() is .Err(.InvalidRecord { .. })
 
     let bad5: ContentPackBuilder = ContentPackBuilder.new()
     bad5.add_block("m", "a", be_plain_block())
     let e5: BlockExtras = block_extras_default()
     e5.bounce_living = f32.from_bits(0x7FC0_0000u32)
     assert bad5.set_block_extras("m", "a", e5)
-    assert bad5.finish_checked() is .Err(.MalformedPacket)
+    assert bad5.finish_checked() is .Err(.InvalidRecord { .. })
 
     // Merge preserves MBLX and sign MBLB entries (including default_text_color).
     let b2: ContentPackBuilder = ContentPackBuilder.new()
@@ -222,7 +222,7 @@ test "MBLX v1/v2 desc_key round-trip, legacy compat, validation, and merge" {
     let e_nl: BlockExtras = block_extras_default()
     e_nl.desc_key = "block.m.a\nbad"
     assert bad_nl.set_block_extras("m", "a", e_nl)
-    assert bad_nl.finish_checked() is .Err(.MalformedPacket)
+    assert bad_nl.finish_checked() is .Err(.InvalidRecord { .. })
 
     let del_b: std.bytes.Bytes = std.bytes.Bytes.new()
     del_b.push_str("block.m.")
@@ -233,7 +233,7 @@ test "MBLX v1/v2 desc_key round-trip, legacy compat, validation, and merge" {
     let e_del: BlockExtras = block_extras_default()
     e_del.desc_key = del_key
     assert bad_del.set_block_extras("m", "a", e_del)
-    assert bad_del.finish_checked() is .Err(.MalformedPacket)
+    assert bad_del.finish_checked() is .Err(.InvalidRecord { .. })
 
     let over_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(257u64)
     over_b.push_str(max_key)
@@ -244,7 +244,7 @@ test "MBLX v1/v2 desc_key round-trip, legacy compat, validation, and merge" {
     let e_len: BlockExtras = block_extras_default()
     e_len.desc_key = over_key
     assert bad_len.set_block_extras("m", "a", e_len)
-    assert bad_len.finish_checked() is .Err(.MalformedPacket)
+    assert bad_len.finish_checked() is .Err(.InvalidRecord { .. })
 
     // 4. Reject corrupted MBLX headers and v2 desc_key spans on decode.
     let bad_ver: Vec<u8> = raw_v1.clone()
@@ -448,7 +448,7 @@ test "MBLX flags_hi offset +28 layout, v1/v2 round-trip, and fail-closed validat
             let be1: BlockExtras = block_extras_default()
             be1.flags_hi = bit
             assert bad_enc1.set_block_extras("m", "bad", be1)
-            assert bad_enc1.finish_checked() is .Err(.MalformedPacket)
+            assert bad_enc1.finish_checked() is .Err(.InvalidRecord { .. })
 
             let bad_enc2: ContentPackBuilder = ContentPackBuilder.new()
             bad_enc2.add_block("m", "bad", be_plain_block())
@@ -456,7 +456,7 @@ test "MBLX flags_hi offset +28 layout, v1/v2 round-trip, and fail-closed validat
             be2.flags_hi = bit
             be2.desc_key = "block.m.bad"
             assert bad_enc2.set_block_extras("m", "bad", be2)
-            assert bad_enc2.finish_checked() is .Err(.MalformedPacket)
+            assert bad_enc2.finish_checked() is .Err(.InvalidRecord { .. })
 
             let bad_v1: Vec<u8> = raw_v1.clone()
             wire.put_u32_le(mut bad_v1, rec_v1 + 28u64, bit)
@@ -627,7 +627,7 @@ test "MBLX_HI_BLOCKS_LIGHT and light_dampening 0..=15 round-trip, merge, and fai
         let bad_ex: BlockExtras = block_extras_default()
         bad_ex.flags_hi = stray
         assert be.set_block_extras("m", "bad", bad_ex)
-        assert be.finish_checked() is .Err(.MalformedPacket)
+        assert be.finish_checked() is .Err(.InvalidRecord { .. })
 
         let t1: Vec<u8> = raw1.clone()
         wire.put_u32_le(mut t1, rec1 + 28u64, stray)
@@ -751,7 +751,7 @@ test "MBLX note block instrument 0..=26 round-trip, merge, and fail-closed valid
             let bad_ex: BlockExtras = block_extras_default()
             bad_ex.flags_hi = oor
             assert be.set_block_extras("m", "bad", bad_ex)
-            assert be.finish_checked() is .Err(.MalformedPacket)
+            assert be.finish_checked() is .Err(.InvalidRecord { .. })
 
             let t2: Vec<u8> = raw2.clone()
             wire.put_u32_le(mut t2, rec2 + 28u64, oor)

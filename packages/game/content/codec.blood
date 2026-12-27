@@ -720,7 +720,7 @@ pub fn ContentPackBuilder.set_block_shape_msh2(
 /// preserving first-seen order (up to 255 properties per block), skips unresolved hashes, and emits
 /// an optional trailing `MBSP` CSR table recording `(prop_start: u16, prop_count: u8)` per linked
 /// block. Linking two distinct `TBL_STATE_PROP` entries that share the same derived property name
-/// (such as `ns:a/north` and `ns:b/north`) fails `finish_checked` with `.Err(.MalformedPacket)`.
+/// (such as `ns:a/north` and `ns:b/north`) fails `finish_checked` with `.Err(.InvalidRecord { .. })`.
 pub fn ContentPackBuilder.add_block_with_state_props(
     mut b: ContentPackBuilder,
     ns: str,
@@ -1634,7 +1634,7 @@ pub fn ContentPackBuilder.set_creative_tab_icon_hash(
 
 /// Adds a `KeybindDef` keyed by `id_hash(ns, path)` with a non-empty deduplicated `category` key.
 ///
-/// An empty `category` is rejected by `finish_checked` with `ContentError.MalformedPacket`.
+/// An empty `category` is rejected by `finish_checked` with `ContentError.InvalidRecord`.
 pub fn ContentPackBuilder.add_keybind(
     mut b: ContentPackBuilder,
     ns: str,
@@ -1657,7 +1657,7 @@ pub fn ContentPackBuilder.add_keybind(
 /// Adds a mouse-button-default `KeybindDef` (`KEYTYPE_MOUSE`) keyed by `id_hash(ns, path)`.
 ///
 /// `sdl_button` is a 1-based SDL3 mouse button (`1..=32`, e.g. `5` for Mouse 5). Values outside
-/// `1..=32` or an empty `category` are rejected by `finish_checked` with `ContentError.MalformedPacket`.
+/// `1..=32` or an empty `category` are rejected by `finish_checked` with `ContentError.InvalidRecord`.
 pub fn ContentPackBuilder.add_mouse_keybind(
     mut b: ContentPackBuilder,
     ns: str,
@@ -1761,7 +1761,7 @@ priv fn prop_name_hash(name: [u8]) -> u64 {
 /// `path` may be an unscoped `name` or a scoped `scope/name` (including nested scopes such as
 /// `a/b/name`). `ns` must match `[a-z0-9_.-]+`, and every `/`-separated segment of `path` must be
 /// non-empty `[a-z0-9_]+`. The final segment is used as the Minecraft block-state property name;
-/// `finish_checked` rejects malformed IDs with `.Err(ContentError.MalformedPacket)` and
+/// `finish_checked` rejects malformed IDs with `.Err(ContentError.InvalidRecord { .. })` and
 /// duplicate `ns:path` IDs with `.Err(ContentError.DuplicateId { .. })`.
 pub fn ContentPackBuilder.add_state_prop(
     mut b: ContentPackBuilder,
@@ -2541,8 +2541,11 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
     while i < n {
         let sp: StrSpan = resolve_span(spans, b.keybinds[i].def.name_off)
         let cp: StrSpan = resolve_span(spans, b.keybinds[i].def.category_off)
-        if cp.len == 0u32 || !keybind_type_valid(b.keybinds[i].def.key_type, b.keybinds[i].def.default_key) {
-            return .Err(.MalformedPacket)
+        if cp.len == 0u32 {
+            return .Err(.InvalidRecord { table_idx: TBL_KEYBIND.to_u32(), id_hash: b.keybinds[i].def.id_hash, field: CONTENT_FIELD_KEYBIND_CATEGORY })
+        }
+        if !keybind_type_valid(b.keybinds[i].def.key_type, b.keybinds[i].def.default_key) {
+            return .Err(.InvalidRecord { table_idx: TBL_KEYBIND.to_u32(), id_hash: b.keybinds[i].def.id_hash, field: CONTENT_FIELD_KEYBIND_KEY })
         }
         b.keybinds[i].def.name_off = sp.off
         b.keybinds[i].def.name_len = sp.len
@@ -2625,7 +2628,7 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
         let sp_off_u: u64 = sp.off.to_u64()
         let sp_len_u: u64 = sp.len.to_u64()
         if state_prop_name_start(pool_buf.view_of()[sp_off_u..sp_off_u + sp_len_u]).is_none() {
-            return .Err(.MalformedPacket)
+            return .Err(.InvalidRecord { table_idx: TBL_STATE_PROP.to_u32(), id_hash: b.state_props[i].def.id_hash, field: CONTENT_FIELD_STATE_PROP_NAME })
         }
         let vp: StrSpan = resolve_span(spans, b.state_props[i].def.values_off)
         b.state_props[i].def.name_off = sp.off
@@ -2782,7 +2785,7 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
             let id_off: u64 = sd.name_off.to_u64()
             let id_len: u64 = sd.name_len.to_u64()
             let .Some(rel) = state_prop_name_start(pool_view[id_off..id_off + id_len]) else {
-                return .Err(.MalformedPacket)
+                return .Err(.InvalidRecord { table_idx: TBL_STATE_PROP.to_u32(), id_hash: sd.id_hash, field: CONTENT_FIELD_STATE_PROP_NAME })
             }
             let n_off: u64 = id_off + rel
             let n_len: u64 = id_len - rel
@@ -2826,7 +2829,7 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
                                 if prev_sp.len == cand_sp.len {
                                     let prev_off: u64 = prev_sp.off.to_u64()
                                     if std.bytes.eq(pool_view[prev_off..prev_off + cand_len], pool_view[cand_off..cand_off + cand_len]) {
-                                        return .Err(.MalformedPacket)
+                                        return .Err(.InvalidRecord { table_idx: TBL_BLOCK.to_u32(), id_hash: b.blocks[bi].def.id_hash, field: CONTENT_FIELD_BLOCK_STATE_PROPS })
                                     }
                                 }
                             }
@@ -3330,7 +3333,7 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
                             || sl.color_rgb > ITEM_TOOLTIP_COLOR_MAX
                             || (sl.flags & (ITEM_TOOLTIP_FLAG_MASK ^ 0xFFu8)) != 0u8
                         {
-                            return .Err(.MalformedPacket)
+                            return .Err(.InvalidRecord { table_idx: TBL_ITEM.to_u32(), id_hash: b.items[ii].def.id_hash, field: CONTENT_FIELD_ITEM_TOOLTIP })
                         }
                         mttp_lines.push(ItemTooltipLine {
                             key_off: sp.off

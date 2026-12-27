@@ -832,7 +832,7 @@ test "MCNT scoped TBL_STATE_PROP IDs round-trip merge and fail closed on invalid
     while bi < 12u64 {
         let bb: ContentPackBuilder = ContentPackBuilder.new()
         bb.add_state_prop(bad_ns[bi], bad_path[bi], "false,true", rkt_prop(PROP_BOOL, 1u8, 2u16, 0u16))
-        assert bb.finish_checked() is .Err(.MalformedPacket)
+        assert bb.finish_checked() is .Err(.InvalidRecord { .. })
         bi += 1u64
     }
 
@@ -841,19 +841,19 @@ test "MCNT scoped TBL_STATE_PROP IDs round-trip merge and fail closed on invalid
     c0.add_state_prop("tconstruct", "north", "false,true", rkt_prop(PROP_BOOL, 1u8, 2u16, 0u16))
     c0.add_state_prop("tconstruct", "channel/north", "none,in,out", rkt_prop(PROP_ENUM, 2u8, 3u16, 0u16))
     c0.add_block_with_state_props("tconstruct", "broken", make_block_def(1u32), [h_north, h_ch_north])
-    assert c0.finish_checked() is .Err(.MalformedPacket)
+    assert c0.finish_checked() is .Err(.InvalidRecord { .. })
 
     let c1: ContentPackBuilder = ContentPackBuilder.new()
     c1.add_state_prop("tconstruct", "a/north", "false,true", rkt_prop(PROP_BOOL, 1u8, 2u16, 0u16))
     c1.add_state_prop("tconstruct", "b/north", "none,in,out", rkt_prop(PROP_ENUM, 2u8, 3u16, 0u16))
     c1.add_block_with_state_props("tconstruct", "broken", make_block_def(1u32), [id_hash("tconstruct", "a/north"), id_hash("tconstruct", "b/north")])
-    assert c1.finish_checked() is .Err(.MalformedPacket)
+    assert c1.finish_checked() is .Err(.InvalidRecord { .. })
 
     let c2: ContentPackBuilder = ContentPackBuilder.new()
     c2.add_state_prop("mod_a", "north", "false,true", rkt_prop(PROP_BOOL, 1u8, 2u16, 0u16))
     c2.add_state_prop("mod_b", "north", "none,in,out", rkt_prop(PROP_ENUM, 2u8, 3u16, 0u16))
     c2.add_block_with_state_props("mod_a", "broken", make_block_def(1u32), [id_hash("mod_a", "north"), id_hash("mod_b", "north")])
-    assert c2.finish_checked() is .Err(.MalformedPacket)
+    assert c2.finish_checked() is .Err(.InvalidRecord { .. })
 
     // Adversarial resigned raw MCNT: trailing slash in TBL_STATE_PROP ID is rejected.
     let bad_id_raw: Vec<u8> = rkt_copy(raw.view_of())

@@ -500,9 +500,23 @@ priv fn append_mitd_table(
                     let sidx: u64 = slot - 1u64
                     let st: ItemBarStaged = b.item_bars[sidx]
                     if !st.cleared {
+                        let ih: u64 = b.items[ii].def.id_hash
+                        let itbl: u32 = TBL_ITEM.to_u32()
                         let has_vk: bool = st.value_sid != EMPTY_STR_ID
+                        if st.vis_mode > BAR_VIS_MAX {
+                            return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_BAR_VIS_MODE })
+                        }
+                        if st.color_mode > BAR_COLOR_MAX {
+                            return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_BAR_COLOR_MODE })
+                        }
+                        if (st.flags & (~BAR_FLAGS_MASK)) != 0u8 {
+                            return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_BAR_FLAGS })
+                        }
+                        if (st.fixed_rgb & 0xFF00_0000u32) != 0u32 {
+                            return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_BAR_FIXED_RGB })
+                        }
                         if !mitd_validate_bar_scalars(st.vis_mode, st.color_mode, st.flags, st.fixed_rgb, has_vk) {
-                            return .Err(.MalformedPacket)
+                            return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_BAR_VALUE_KEY })
                         }
                         let sids: [u32; 3] = [st.value_sid, st.max_sid, st.color_sid]
                         let ki: u64 = 0u64
@@ -511,7 +525,7 @@ priv fn append_mitd_table(
                                 let sp: StrSpan = resolve_span(spans, sids[ki])
                                 let sb: [u8] = pool_view[sp.off.to_u64()..sp.off.to_u64() + sp.len.to_u64()]
                                 if !mitd_is_valid_key(sb) {
-                                    return .Err(.MalformedPacket)
+                                    return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_BAR_VALUE_KEY + ki.to_u32() })
                                 }
                             }
                             ki += 1u64
@@ -538,19 +552,24 @@ priv fn append_mitd_table(
             while ti < tab_n {
                 let st: ItemTabStaged = b.item_tab_placements[ti]
                 if st.item_seq == want_seq {
-                    if st.tab_sid == EMPTY_STR_ID || !mitd_validate_tab_flags(st.flags) {
-                        return .Err(.MalformedPacket)
+                    let ih: u64 = b.items[ii].def.id_hash
+                    let itbl: u32 = TBL_ITEM.to_u32()
+                    if st.tab_sid == EMPTY_STR_ID {
+                        return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_TAB_ID })
+                    }
+                    if !mitd_validate_tab_flags(st.flags) {
+                        return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_TAB_FLAGS })
                     }
                     let tsp: StrSpan = resolve_span(spans, st.tab_sid)
                     let tb: [u8] = pool_view[tsp.off.to_u64()..tsp.off.to_u64() + tsp.len.to_u64()]
                     if !is_valid_block_id(tb) {
-                        return .Err(.MalformedPacket)
+                        return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_TAB_ID })
                     }
                     if st.after_sid != EMPTY_STR_ID {
                         let asp: StrSpan = resolve_span(spans, st.after_sid)
                         let ab: [u8] = pool_view[asp.off.to_u64()..asp.off.to_u64() + asp.len.to_u64()]
                         if !is_valid_block_id(ab) {
-                            return .Err(.MalformedPacket)
+                            return .Err(.InvalidRecord { table_idx: itbl, id_hash: ih, field: CONTENT_FIELD_ITEM_TAB_AFTER_ID })
                         }
                     }
                     let dup_idx: Option<u64> = .None

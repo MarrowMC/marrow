@@ -159,21 +159,21 @@ test "MITX rejects malformed scalars, IDs, and effects" {
     let e1: ItemExtras = item_extras_empty()
     e1.flags = MITX_FLAGS_MASK + 1u32
     assert b_flag.set_item_extras("d", "x", e1)
-    assert b_flag.finish_checked() is .Err(.MalformedPacket)
+    assert b_flag.finish_checked() is .Err(.InvalidRecord { .. })
 
     let b_comp: ContentPackBuilder = ContentPackBuilder.new()
     b_comp.add_item("d", "x", mitx_test_item())
     let e2: ItemExtras = item_extras_empty()
     e2.compost_chance_bps = 4200u16
     assert b_comp.set_item_extras("d", "x", e2)
-    assert b_comp.finish_checked() is .Err(.MalformedPacket)
+    assert b_comp.finish_checked() is .Err(.InvalidRecord { .. })
 
     let b_anim: ContentPackBuilder = ContentPackBuilder.new()
     b_anim.add_item("d", "x", mitx_test_item())
     let e3: ItemExtras = item_extras_empty()
     e3.use_anim = USE_ANIM_MAX + 1u8
     assert b_anim.set_item_extras("d", "x", e3)
-    assert b_anim.finish_checked() is .Err(.MalformedPacket)
+    assert b_anim.finish_checked() is .Err(.InvalidRecord { .. })
 
     let b_stew: ContentPackBuilder = ContentPackBuilder.new()
     b_stew.add_item("d", "x", mitx_test_item())
@@ -182,14 +182,14 @@ test "MITX rejects malformed scalars, IDs, and effects" {
         effect_id: "minecraft:poison", duration_ticks: -1i32, amplifier: 0u16, chance_bps: 10000u16, flags: 0u8,
     })
     assert b_stew.set_item_extras("d", "x", e4)
-    assert b_stew.finish_checked() is .Err(.MalformedPacket)
+    assert b_stew.finish_checked() is .Err(.InvalidRecord { .. })
 
     let b_id: ContentPackBuilder = ContentPackBuilder.new()
     b_id.add_item("d", "x", mitx_test_item())
     let e5: ItemExtras = item_extras_empty()
     e5.use_remainder = "NotValid!"
     assert b_id.set_item_extras("d", "x", e5)
-    assert b_id.finish_checked() is .Err(.MalformedPacket)
+    assert b_id.finish_checked() is .Err(.InvalidRecord { .. })
 }
 
 test "MITX_FLAG_NO_REEQUIP_ANIM round-trips and rejects bit 12" {
@@ -215,7 +215,7 @@ test "MITX_FLAG_NO_REEQUIP_ANIM round-trips and rejects bit 12" {
     let bex: ItemExtras = item_extras_empty()
     bex.flags = 1u32 << 22u32
     assert bad.set_item_extras("inmis", "bad_bag", bex)
-    assert bad.finish_checked() is .Err(.MalformedPacket)
+    assert bad.finish_checked() is .Err(.InvalidRecord { .. })
 }
 
 test "MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS round-trips, merges, and rejects bit 22" {
@@ -265,4 +265,31 @@ test "MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS round-trips, merges, and rejects
     let mitx_off: u64 = wire.get_u32_le(corrupt.view_of(), MCNT_MITX_DIR_EXT_OFF).to_u64()
     wire.put_u32_le(mut corrupt.view_of_mut(), mitx_off + ITEM_EXTRAS_HEADER_BYTES + 4u64, 1u32 << 22u32)
     assert ContentPackView.open_fast(corrupt.view_of()) is .Err(.MalformedPacket)
+}
+
+test "finish_checked InvalidRecord names offending item and field (compost_chance_bps 2000)" {
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_item("reap", "good_berry", mitx_test_item())
+    let ok_ex: ItemExtras = item_extras_empty()
+    ok_ex.compost_chance_bps = COMPOST_BPS_MEDIUM
+    assert b.set_item_extras("reap", "good_berry", ok_ex)
+
+    b.add_item("reap", "bad_berry", mitx_test_item())
+    let bad_ex: ItemExtras = item_extras_empty()
+    bad_ex.compost_chance_bps = 2000u16
+    assert b.set_item_extras("reap", "bad_berry", bad_ex)
+
+    let want_h: u64 = id_hash("reap", "bad_berry")
+    match b.finish_checked() {
+        .Err(.InvalidRecord { table_idx, id_hash: got_h, field }) => {
+            assert table_idx == TBL_ITEM.to_u32()
+            assert got_h == want_h
+            assert field == CONTENT_FIELD_ITEM_EXTRAS_COMPOST_CHANCE_BPS
+            let msg: str = format_content_error(.InvalidRecord { table_idx: table_idx, id_hash: got_h, field: field })
+            assert msg.contains("table 'item'")
+            assert msg.contains("item_extras.compost_chance_bps")
+            assert msg.contains(fmt_hex_u64(want_h))
+        },
+        _ => assert false,
+    }
 }
