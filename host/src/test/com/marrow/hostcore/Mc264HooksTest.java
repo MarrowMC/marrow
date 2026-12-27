@@ -11338,15 +11338,29 @@ public final class Mc264HooksTest {
                             "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V");
                         check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerCheckObstruction"),
                             "patched 26.4.1 BaseSpawner.serverTick calls onBaseSpawnerCheckObstruction");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerFinalizeSpawn"),
-                            "patched 26.4.1 BaseSpawner.serverTick calls onBaseSpawnerFinalizeSpawn");
+                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerTryAddEntity"),
+                            "patched 26.4.1 BaseSpawner.serverTick calls onBaseSpawnerTryAddEntity");
+                        check(!inv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".tryAddFreshEntityWithPassengers"),
+                            "patched 26.4.1 BaseSpawner.serverTick redirects tryAddFreshEntityWithPassengers");
+                        check(inv.contains("net/minecraft/world/entity/Mob.finalizeSpawn"),
+                            "patched 26.4.1 BaseSpawner.serverTick keeps vanilla Mob.finalizeSpawn direct");
+                        check(!inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerFinalizeSpawn")
+                                && !inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onMobFinalizeSpawn"),
+                            "patched 26.4.1 BaseSpawner.serverTick does not double-hook finalizeSpawn");
                     } else if (Mc264Hooks.CLS_TRIAL_SPAWNER.equals(internal)) {
                         Set<String> inv = methodInvokes(patched, "spawnMob",
                             "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)Ljava/util/Optional;");
                         check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerCheckRules"),
                             "patched 26.4.1 TrialSpawner.spawnMob calls onTrialSpawnerCheckRules");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerFinalizeSpawn"),
-                            "patched 26.4.1 TrialSpawner.spawnMob calls onTrialSpawnerFinalizeSpawn");
+                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerTryAddEntity"),
+                            "patched 26.4.1 TrialSpawner.spawnMob calls onTrialSpawnerTryAddEntity");
+                        check(!inv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".tryAddFreshEntityWithPassengers"),
+                            "patched 26.4.1 TrialSpawner.spawnMob redirects tryAddFreshEntityWithPassengers");
+                        check(inv.contains("net/minecraft/world/entity/Mob.finalizeSpawn"),
+                            "patched 26.4.1 TrialSpawner.spawnMob keeps vanilla Mob.finalizeSpawn direct");
+                        check(!inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerFinalizeSpawn")
+                                && !inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onMobFinalizeSpawn"),
+                            "patched 26.4.1 TrialSpawner.spawnMob does not double-hook finalizeSpawn");
                     } else if (Mc264Hooks.CLS_VILLAGE_SIEGE.equals(internal)) {
                         check(methodInvokes(patched, "tryToSetupSiege", "(Lnet/minecraft/server/level/ServerLevel;)Z")
                                 .contains(Mc264Hooks.SPAWN_HOOKS + ".filterVillageSiegePos"),

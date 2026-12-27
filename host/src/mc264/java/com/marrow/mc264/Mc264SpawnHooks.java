@@ -19,6 +19,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.DifficultyInstance;
@@ -56,7 +57,7 @@ public final class Mc264SpawnHooks {
 
     private static final ThreadLocal<byte[]> SCRATCH =
         ThreadLocal.withInitial(() -> new byte[ServerEventCodec.ENTITY_SPAWN_EVENT_WITH_SOURCE_BYTES]);
-    private static final ThreadLocal<Mob> ACTIVE_FINALIZING_MOB = new ThreadLocal<>();
+    private static final ThreadLocal<Entity> ACTIVE_FINALIZING_MOB = new ThreadLocal<>();
     private static final ThreadLocal<BaseSpawner> ACTIVE_BLOCK_SPAWNER = new ThreadLocal<>();
     private static final ThreadLocal<BlockPos> ACTIVE_BLOCK_SPAWNER_POS = new ThreadLocal<>();
     private static volatile long[] cachedTypeHashes = new long[0];
@@ -401,7 +402,9 @@ public final class Mc264SpawnHooks {
 
     /**
      * Redirect target for {@code Mob.checkSpawnObstruction} in {@code BaseSpawner.serverTick}.
-     * Covers both default-rule and {@code customSpawnRules} spawners before {@code finalizeSpawn}.
+     * Covers both default-rule and {@code customSpawnRules} spawners for {@link Mob} entities
+     * before {@code finalizeSpawn}; non-{@link Mob} entities are checked in
+     * {@link #onBaseSpawnerTryAddEntity}.
      */
     public static boolean onBaseSpawnerCheckObstruction(
         Mob mob,
@@ -523,10 +526,14 @@ public final class Mc264SpawnHooks {
         return veto ? null : candidate;
     }
 
-    /** Returns the currently finalizing {@link Mob} when its ID matches {@code mcId} (before {@code addFreshEntity}). */
-    static Mob findActiveFinalizingMob(int mcId) {
-        Mob m = ACTIVE_FINALIZING_MOB.get();
-        return (m != null && m.getId() == mcId) ? m : null;
+    /**
+     * Returns the {@link Entity} for the active {@link ServerEventCodec#SPAWN_KIND_FINALIZE}
+     * dispatch on this thread when its ID matches {@code mcId} (for example, before
+     * {@code addFreshEntity} in {@link #onMobFinalizeSpawn}).
+     */
+    static Entity findActiveFinalizingMob(int mcId) {
+        Entity e = ACTIVE_FINALIZING_MOB.get();
+        return (e != null && e.getId() == mcId) ? e : null;
     }
 
     /**
@@ -541,44 +548,6 @@ public final class Mc264SpawnHooks {
         EntitySpawnReason reason,
         SpawnGroupData groupData
     ) {
-        return finalizeSpawnAndDispatch(mob, level, difficulty, reason, groupData, null, null, false);
-    }
-
-    /** Redirect target for {@code Mob.finalizeSpawn} in {@code BaseSpawner.serverTick}. */
-    public static SpawnGroupData onBaseSpawnerFinalizeSpawn(
-        Mob mob,
-        ServerLevelAccessor level,
-        DifficultyInstance difficulty,
-        EntitySpawnReason reason,
-        SpawnGroupData groupData,
-        BaseSpawner spawner,
-        BlockPos spawnerPos
-    ) {
-        return finalizeSpawnAndDispatch(mob, level, difficulty, reason, groupData, spawner, spawnerPos, true);
-    }
-
-    /** Redirect target for {@code Mob.finalizeSpawn} in {@code TrialSpawner.spawnMob}. */
-    public static SpawnGroupData onTrialSpawnerFinalizeSpawn(
-        Mob mob,
-        ServerLevelAccessor level,
-        DifficultyInstance difficulty,
-        EntitySpawnReason reason,
-        SpawnGroupData groupData,
-        BlockPos spawnerPos
-    ) {
-        return finalizeSpawnAndDispatch(mob, level, difficulty, reason, groupData, null, spawnerPos, false);
-    }
-
-    private static SpawnGroupData finalizeSpawnAndDispatch(
-        Mob mob,
-        ServerLevelAccessor level,
-        DifficultyInstance difficulty,
-        EntitySpawnReason reason,
-        SpawnGroupData groupData,
-        BaseSpawner spawner,
-        BlockPos spawnerPos,
-        boolean fromBaseSpawner
-    ) {
         SpawnGroupData res = mob.finalizeSpawn(level, difficulty, reason, groupData);
         HostCoreRuntime rt = Mc264Adapter.activeRuntime();
         if (rt == null || (rt.activeHooksMask() & HostAbi.HOOK_ENTITY_SPAWN) == 0L) {
@@ -588,7 +557,98 @@ public final class Mc264SpawnHooks {
         if (sl == null) {
             return res;
         }
-        EntityType<?> type = mob.getType();
+        dispatchFinalizeSpawn(rt, mob, level, sl, difficulty, reason, null);
+        return res;
+    }
+
+    /**
+     * Redirect target for {@code ServerLevel.tryAddFreshEntityWithPassengers} in
+     * {@code BaseSpawner.serverTick}.
+     *
+     * <p>Vanilla only calls {@code Mob.checkSpawnObstruction} for {@link Mob} instances and only
+     * calls {@code Mob.finalizeSpawn} when {@code SpawnData.entity} holds only {@code id}.
+     * Redirecting the add call runs a cancellable {@link ServerEventCodec#SPAWN_KIND_CHECK} for
+     * non-{@link Mob} entities (mobs already ran it in {@link #onBaseSpawnerCheckObstruction}) and
+     * emits non-cancellable {@link ServerEventCodec#SPAWN_KIND_FINALIZE} once per root entity only
+     * after {@code tryAddFreshEntityWithPassengers} returns {@code true}. Plain mobs do not
+     * double-fire, extra-NBT mobs and non-mobs are reported, and failed adds (such as duplicate
+     * UUIDs) are not reported. Returning {@code false} on a non-mob veto makes vanilla
+     * {@code BaseSpawner.serverTick} call {@code delay(level, pos)} and return.
+     */
+    public static boolean onBaseSpawnerTryAddEntity(
+        ServerLevel level,
+        Entity entity,
+        BaseSpawner spawner,
+        BlockPos spawnerPos
+    ) {
+        if (level == null || entity == null) {
+            return false;
+        }
+        HostCoreRuntime rt = Mc264Adapter.activeRuntime();
+        if (rt == null || (rt.activeHooksMask() & HostAbi.HOOK_ENTITY_SPAWN) == 0L) {
+            return level.tryAddFreshEntityWithPassengers(entity);
+        }
+        BlockPos sourcePos = resolveBaseSpawnerSource(spawner, spawnerPos);
+        if (!(entity instanceof Mob) && isVetoed(
+            rt, ServerEventCodec.SPAWN_KIND_CHECK, EntitySpawnReason.SPAWNER, entity.getType(),
+            0, level, 0, entity.getX(), entity.getY(), entity.getZ(), sourcePos)) {
+            return false;
+        }
+        if (!level.tryAddFreshEntityWithPassengers(entity)) {
+            return false;
+        }
+        dispatchSpawnerEntityAdded(level, entity, EntitySpawnReason.SPAWNER, sourcePos);
+        return true;
+    }
+
+    /**
+     * Redirect target for {@code ServerLevel.tryAddFreshEntityWithPassengers} in
+     * {@code TrialSpawner.spawnMob}.
+     *
+     * <p>{@link #onTrialSpawnerCheckRules} already runs {@link ServerEventCodec#SPAWN_KIND_CHECK}
+     * for every entity type (including non-{@link Mob}) before entity loading, so this hook only
+     * emits non-cancellable {@link ServerEventCodec#SPAWN_KIND_FINALIZE} once per root entity
+     * after {@code tryAddFreshEntityWithPassengers} returns {@code true}.
+     */
+    public static boolean onTrialSpawnerTryAddEntity(
+        ServerLevel level,
+        Entity entity,
+        BlockPos spawnerPos
+    ) {
+        if (level == null || entity == null) {
+            return false;
+        }
+        if (!level.tryAddFreshEntityWithPassengers(entity)) {
+            return false;
+        }
+        dispatchSpawnerEntityAdded(level, entity, EntitySpawnReason.TRIAL_SPAWNER, spawnerPos);
+        return true;
+    }
+
+    private static void dispatchSpawnerEntityAdded(
+        ServerLevel level,
+        Entity entity,
+        EntitySpawnReason reason,
+        BlockPos sourcePos
+    ) {
+        HostCoreRuntime rt = Mc264Adapter.activeRuntime();
+        if (rt == null || (rt.activeHooksMask() & HostAbi.HOOK_ENTITY_SPAWN) == 0L) {
+            return;
+        }
+        DifficultyInstance difficulty = level.getCurrentDifficultyAt(entity.blockPosition());
+        dispatchFinalizeSpawn(rt, entity, level, level, difficulty, reason, sourcePos);
+    }
+
+    private static void dispatchFinalizeSpawn(
+        HostCoreRuntime rt,
+        Entity entity,
+        ServerLevelAccessor level,
+        ServerLevel sl,
+        DifficultyInstance difficulty,
+        EntitySpawnReason reason,
+        BlockPos sourcePos
+    ) {
+        EntityType<?> type = entity.getType();
         MobCategory cat = type != null ? type.getCategory() : MobCategory.MISC;
         int flags = 0;
         if (cat != null && cat.isFriendly()) flags |= ServerEventCodec.SPAWN_FLAG_FRIENDLY;
@@ -600,26 +660,25 @@ public final class Mc264SpawnHooks {
         if (difficulty != null && difficulty.getDifficulty() == net.minecraft.world.Difficulty.HARD) {
             flags |= ServerEventCodec.SPAWN_FLAG_HARD;
         }
-        if (mob.isBaby()) flags |= ServerEventCodec.SPAWN_FLAG_BABY;
+        if (entity instanceof LivingEntity le && le.isBaby()) flags |= ServerEventCodec.SPAWN_FLAG_BABY;
         float mult = difficulty != null ? difficulty.getSpecialMultiplier() : 0.0f;
         if (!Float.isFinite(mult) || mult < 0.0f) mult = 0.0f;
         else if (mult > 1.0f) mult = 1.0f;
         int dim = Mc264Adapter.dimensionId(sl);
         int reasonOrd = reason != null ? reason.ordinal() : EntitySpawnReason.NATURAL.ordinal();
         int catOrd = cat != null ? cat.ordinal() : MobCategory.MISC.ordinal();
-        double x = mob.getX();
-        double y = mob.getY();
-        double z = mob.getZ();
-        BlockPos sourcePos = fromBaseSpawner ? resolveBaseSpawnerSource(spawner, spawnerPos) : spawnerPos;
+        double x = entity.getX();
+        double y = entity.getY();
+        double z = entity.getZ();
         byte[] buf = SCRATCH.get();
         int len = encodeSpawnPayload(
             buf, ServerEventCodec.SPAWN_KIND_FINALIZE, reasonOrd, catOrd, flags,
-            dim, mob.getId(), Float.floatToRawIntBits(mult), entityTypeHash(type), x, y, z, sourcePos);
+            dim, entity.getId(), Float.floatToRawIntBits(mult), entityTypeHash(type), x, y, z, sourcePos);
         if (len == 0) {
-            return res;
+            return;
         }
-        Mob prev = ACTIVE_FINALIZING_MOB.get();
-        ACTIVE_FINALIZING_MOB.set(mob);
+        Entity prev = ACTIVE_FINALIZING_MOB.get();
+        ACTIVE_FINALIZING_MOB.set(entity);
         try {
             rt.dispatchServerEvent(
                 HostAbi.HOOK_ENTITY_SPAWN, ServerEventCodec.KIND_ENTITY_SPAWN, buf, len, dim,
@@ -634,7 +693,6 @@ public final class Mc264SpawnHooks {
                 ACTIVE_FINALIZING_MOB.remove();
             }
         }
-        return res;
     }
 
     private static ServerLevel resolveServerLevel(LevelAccessor level) {

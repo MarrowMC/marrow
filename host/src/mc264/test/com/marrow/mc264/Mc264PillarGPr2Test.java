@@ -76,6 +76,7 @@ public final class Mc264PillarGPr2Test {
         testSpawnEventCodec();
         testMenbDecode();
         testEntityTypeIsLivingPure();
+        testSpawnerTryAddPure();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarGPr2Test] PASS (" + checks + " checks, including bootstrap)");
@@ -168,6 +169,147 @@ public final class Mc264PillarGPr2Test {
             check(hasCase52 && callsHandler, "etil: Mc264ItemComponents.handle routes case 52 to Mc264SpawnHooks");
         } catch (java.io.IOException ioe) {
             throw new AssertionError("etil: failed reading Mc264ItemComponents.class", ioe);
+        }
+    }
+
+    private static void testSpawnerTryAddPure() {
+        checkEq(4, ServerEventCodec.SPAWN_KIND_FINALIZE, "i1282: SPAWN_KIND_FINALIZE == 4");
+        checkEq(4, ServerEventCodec.SPAWN_KIND_MAX, "i1282: SPAWN_KIND_MAX stays 4 for v0.3.15 compat");
+        check(!Mc264SpawnHooks.onBaseSpawnerTryAddEntity(null, null, null, null), "i1282: base null -> false");
+        check(!Mc264SpawnHooks.onTrialSpawnerTryAddEntity(null, null, null), "i1282: trial null -> false");
+
+        // Bytecode audit: exact hook descriptors, zero reflection, zero client-only references, no legacy finalize hooks.
+        try (java.io.InputStream is = Mc264PillarGPr2Test.class.getResourceAsStream("Mc264SpawnHooks.class")) {
+            check(is != null, "i1282: readable Mc264SpawnHooks.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean hasBase = false;
+            boolean hasTrial = false;
+            boolean hasLegacy = false;
+            boolean callsReflect = false;
+            boolean refsClient = false;
+            for (var pe : cm.constantPool()) {
+                if (pe instanceof java.lang.classfile.constantpool.ClassEntry ce
+                    && ce.asInternalName().startsWith("net/minecraft/client/")) {
+                    refsClient = true;
+                }
+            }
+            for (var mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                String md = mm.methodType().stringValue();
+                if (mn.equals("onBaseSpawnerTryAddEntity")
+                    && md.equals(com.marrow.hostcore.Mc264Hooks.DESC_ON_BASE_SPAWNER_TRY_ADD_ENTITY)) {
+                    hasBase = true;
+                } else if (mn.equals("onTrialSpawnerTryAddEntity")
+                    && md.equals(com.marrow.hostcore.Mc264Hooks.DESC_ON_TRIAL_SPAWNER_TRY_ADD_ENTITY)) {
+                    hasTrial = true;
+                } else if (mn.equals("onBaseSpawnerFinalizeSpawn") || mn.equals("onTrialSpawnerFinalizeSpawn")) {
+                    hasLegacy = true;
+                }
+                if (mm.code().isEmpty()) continue;
+                if (mn.equals("onBaseSpawnerTryAddEntity")
+                    || mn.equals("onTrialSpawnerTryAddEntity")
+                    || mn.equals("dispatchSpawnerEntityAdded")
+                    || mn.equals("dispatchFinalizeSpawn")) {
+                    for (var ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            String owner = inv.owner().asInternalName();
+                            if (owner.startsWith("java/lang/reflect/") || owner.equals("java/lang/Class")) {
+                                callsReflect = true;
+                            }
+                        }
+                    }
+                }
+            }
+            check(hasBase, "i1282: onBaseSpawnerTryAddEntity matches descriptor");
+            check(hasTrial, "i1282: onTrialSpawnerTryAddEntity matches descriptor");
+            check(!hasLegacy, "i1282: legacy spawner finalizeSpawn hooks removed");
+            check(!callsReflect, "i1282: zero reflection in spawner add hooks");
+            check(!refsClient, "i1282: Mc264SpawnHooks is dedicated-server safe");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("i1282: failed reading Mc264SpawnHooks.class", ioe);
+        }
+
+        // Patch and verify real 26.4.1 BaseSpawner and TrialSpawner on both dedicated server and client.
+        ClassLoader cl = Mc264PillarGPr2Test.class.getClassLoader();
+        var resolver = java.lang.classfile.ClassHierarchyResolver.ofResourceParsing(cl)
+            .orElse(java.lang.classfile.ClassHierarchyResolver.defaultResolver());
+        for (boolean dedicated : new boolean[] { true, false }) {
+            verifySpawnerPatch(
+                cl, resolver, dedicated,
+                com.marrow.hostcore.Mc264Hooks.CLS_BASE_SPAWNER,
+                "serverTick", "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
+                "onBaseSpawnerTryAddEntity", com.marrow.hostcore.Mc264Hooks.DESC_ON_BASE_SPAWNER_TRY_ADD_ENTITY,
+                "onBaseSpawnerCheckObstruction");
+            verifySpawnerPatch(
+                cl, resolver, dedicated,
+                com.marrow.hostcore.Mc264Hooks.CLS_TRIAL_SPAWNER,
+                "spawnMob", "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)Ljava/util/Optional;",
+                "onTrialSpawnerTryAddEntity", com.marrow.hostcore.Mc264Hooks.DESC_ON_TRIAL_SPAWNER_TRY_ADD_ENTITY,
+                "onTrialSpawnerCheckRules");
+        }
+    }
+
+    private static void verifySpawnerPatch(
+        ClassLoader cl,
+        java.lang.classfile.ClassHierarchyResolver resolver,
+        boolean dedicated,
+        String internalName,
+        String methodName,
+        String methodDesc,
+        String expectedAddHook,
+        String expectedAddDesc,
+        String expectedCheckHook
+    ) {
+        String tag = "i1282[" + internalName + ",ded=" + dedicated + "]";
+        try (java.io.InputStream is = cl.getResourceAsStream(internalName + ".class")) {
+            check(is != null, tag + ": readable class");
+            byte[] raw = is.readAllBytes();
+            byte[] patched = com.marrow.hostcore.Mc264Hooks.patchClass(internalName, raw, dedicated, resolver);
+            check(patched != null, tag + ": patched");
+            var cf = java.lang.classfile.ClassFile.of(
+                java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(resolver));
+            var errs = cf.verify(patched);
+            check(errs.isEmpty(), tag + ": verify errors=" + errs);
+            int addHookCalls = 0;
+            int rawAddCalls = 0;
+            int checkHookCalls = 0;
+            int vanillaFinalizeCalls = 0;
+            int hookedFinalizeCalls = 0;
+            for (var mm : cf.parse(patched).methods()) {
+                if (!mm.methodName().stringValue().equals(methodName)
+                    || !mm.methodType().stringValue().equals(methodDesc)
+                    || mm.code().isEmpty()) {
+                    continue;
+                }
+                for (var ce : mm.code().get()) {
+                    if (!(ce instanceof java.lang.classfile.instruction.InvokeInstruction inv)) continue;
+                    String owner = inv.owner().asInternalName();
+                    String name = inv.name().stringValue();
+                    String desc = inv.type().stringValue();
+                    if (owner.equals(com.marrow.hostcore.Mc264Hooks.SPAWN_HOOKS)
+                        && name.equals(expectedAddHook) && desc.equals(expectedAddDesc)) {
+                        addHookCalls++;
+                    } else if (owner.equals(com.marrow.hostcore.Mc264Hooks.CLS_SERVER_LEVEL)
+                        && name.equals("tryAddFreshEntityWithPassengers")) {
+                        rawAddCalls++;
+                    } else if (owner.equals(com.marrow.hostcore.Mc264Hooks.SPAWN_HOOKS)
+                        && name.equals(expectedCheckHook)) {
+                        checkHookCalls++;
+                    } else if (owner.equals("net/minecraft/world/entity/Mob") && name.equals("finalizeSpawn")) {
+                        vanillaFinalizeCalls++;
+                    } else if (owner.equals(com.marrow.hostcore.Mc264Hooks.SPAWN_HOOKS)
+                        && name.endsWith("FinalizeSpawn")) {
+                        hookedFinalizeCalls++;
+                    }
+                }
+            }
+            checkEq(1, addHookCalls, tag + ": 1 add-hook call");
+            checkEq(0, rawAddCalls, tag + ": 0 raw tryAddFreshEntityWithPassengers calls");
+            checkEq(1, checkHookCalls, tag + ": 1 check-hook call");
+            checkEq(1, vanillaFinalizeCalls, tag + ": 1 direct vanilla Mob.finalizeSpawn call");
+            checkEq(0, hookedFinalizeCalls, tag + ": 0 hooked finalizeSpawn calls");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError(tag + ": IO error", ioe);
         }
     }
 
@@ -364,6 +506,7 @@ public final class Mc264PillarGPr2Test {
                 "jigsaw rejects null RegistryAccess");
 
             testSpawnerSourceScope();
+            testSpawnerTryAddBootstrapped();
             testEntityTypeIsLivingBootstrapped();
         }
 
@@ -621,6 +764,694 @@ public final class Mc264PillarGPr2Test {
             }
             check(topCaught, "top-level exception propagated");
             checkEq(null, Mc264SpawnHooks.resolveBaseSpawnerSource(throwing, posB), "cleared after top-level throw");
+        }
+
+        private record CapturedSpawn(
+            int len,
+            int kind,
+            int reason,
+            int category,
+            int flags,
+            int dim,
+            int playerId,
+            int padBits,
+            long typeHash,
+            double x,
+            double y,
+            double z,
+            int srcX,
+            int srcY,
+            int srcZ,
+            int frameX,
+            int frameY,
+            int frameZ,
+            net.minecraft.world.entity.Entity activeFinalizing
+        ) {}
+
+        private static void setDeclaredField(Object target, Class<?> owner, String name, Object val)
+            throws ReflectiveOperationException {
+            java.lang.reflect.Field f = owner.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(target, val);
+        }
+
+        private static net.minecraft.world.entity.Entity loadSpawnEntity(
+            StubSpawnLevel level,
+            net.minecraft.nbt.CompoundTag tag,
+            EntitySpawnReason reason,
+            double x,
+            double y,
+            double z
+        ) {
+            var input = net.minecraft.world.level.storage.TagValueInput.create(
+                net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess(), tag);
+            net.minecraft.world.entity.Entity e = net.minecraft.world.entity.EntityType.loadEntityRecursive(
+                input, level, reason, ent -> {
+                    ent.snapTo(x, y, z, ent.getYRot(), ent.getXRot());
+                    return ent;
+                });
+            check(e != null, "i1282: loaded entity for " + tag);
+            return e;
+        }
+
+        private static void testSpawnerTryAddBootstrapped() {
+            net.minecraft.core.HolderLookup.Provider worldLookup =
+                net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            net.minecraft.core.HolderLookup.Provider reloadable =
+                net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
+            for (net.minecraft.core.component.DataComponentInitializers.PendingComponents<?> pending
+                : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadable)) {
+                pending.apply();
+            }
+            java.nio.file.Path tmp = null;
+            com.marrow.hostcore.HostCoreRuntime rt = null;
+            Object prevActive = null;
+            java.lang.reflect.Field activeF = null;
+            try {
+                Class<?> uc = Class.forName("sun.misc.Unsafe");
+                java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+                java.lang.reflect.Method alloc = uc.getMethod("allocateInstance", Class.class);
+
+                var stubSrv = (net.minecraft.server.dedicated.DedicatedServer)
+                    alloc.invoke(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+                setDeclaredField(stubSrv, net.minecraft.server.MinecraftServer.class,
+                    "serverThread", Thread.currentThread());
+                check(stubSrv.isSameThread(), "i1282: stub server isSameThread");
+
+                StubSpawnLevel level = (StubSpawnLevel) alloc.invoke(unsafe, StubSpawnLevel.class);
+                level.serverRef = stubSrv;
+                level.regAccess = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+                level.rng = net.minecraft.util.RandomSource.create(1282L);
+                level.seenUuids = new java.util.HashSet<>();
+                level.nextId = 100;
+                level.allowAdd = true;
+                level.unobstructed = true;
+                level.difficulty = new net.minecraft.world.DifficultyInstance(
+                    net.minecraft.world.Difficulty.HARD, 24000L * 60L, 24000L * 60L, 1.0f);
+                setDeclaredField(level, Level.class, "isClientSide", false);
+                setDeclaredField(level, Level.class, "dimension", Level.OVERWORLD);
+                setDeclaredField(level, Level.class, "random", level.rng);
+                setDeclaredField(level, Level.class, "registryAccess", level.regAccess);
+
+                float expMult = level.difficulty.getSpecialMultiplier();
+                int expMultBits = Float.floatToRawIntBits(expMult);
+                check(expMult > 0.0f && expMult <= 1.0f, "i1282: non-zero hard specialMultiplier");
+
+                tmp = java.nio.file.Files.createTempDirectory("marrow-i1282-");
+                StubSpawnBackend be = new StubSpawnBackend(com.marrow.hostcore.NativeBackend.create());
+                rt = new com.marrow.hostcore.HostCoreRuntime(be, tmp, HostAbi.MC_26_4_1, true, false, true);
+                check(rt.init(0L), "i1282: runtime init");
+
+                java.lang.reflect.Method mbGetter =
+                    com.marrow.hostcore.HostCoreRuntime.class.getDeclaredMethod("serverEventRegionForTest");
+                mbGetter.setAccessible(true);
+                final com.marrow.hostcore.HostCoreRuntime rtRef = rt;
+                final com.marrow.hostcore.OffHeapRegion frame = rt.hostFrame();
+                final java.util.ArrayList<CapturedSpawn> events = new java.util.ArrayList<>();
+                final int[] checkReturn = { 0 };
+                final int[] finalizeReturn = { 0 };
+                final RuntimeException[] finalizeThrow = { null };
+                be.onDispatch = hookBit -> {
+                    if (hookBit != HostAbi.HOOK_ENTITY_SPAWN) {
+                        return 0;
+                    }
+                    try {
+                        var mb = (com.marrow.hostcore.OffHeapRegion) mbGetter.invoke(rtRef);
+                        checkEq(ServerEventCodec.MSE1_MAGIC, mb.getInt(0L), "i1282: MSE1 magic");
+                        checkEq(ServerEventCodec.KIND_ENTITY_SPAWN, mb.getInt(4L), "i1282: MSE1 kind");
+                        int len = mb.getInt(8L);
+                        byte[] raw = new byte[len];
+                        mb.getBytes(ServerEventCodec.MSE1_HEADER_BYTES, raw, 0, len);
+                        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+                        int kind = raw[0] & 0xFF;
+                        int pid = bb.getInt(8);
+                        int sx = len == 60 ? bb.getInt(48) : 0;
+                        int sy = len == 60 ? bb.getInt(52) : 0;
+                        int sz = len == 60 ? bb.getInt(56) : 0;
+                        events.add(new CapturedSpawn(
+                            len, kind, raw[1] & 0xFF, raw[2] & 0xFF, raw[3] & 0xFF,
+                            bb.getInt(4), pid, bb.getInt(12), bb.getLong(16),
+                            bb.getDouble(24), bb.getDouble(32), bb.getDouble(40),
+                            sx, sy, sz,
+                            frame.getInt(HostAbi.HF_PLAYER_BLOCK_POS),
+                            frame.getInt(HostAbi.HF_PLAYER_BLOCK_POS + 4L),
+                            frame.getInt(HostAbi.HF_PLAYER_BLOCK_POS + 8L),
+                            pid != 0 ? Mc264SpawnHooks.findActiveFinalizingMob(pid) : null));
+                        if (kind == ServerEventCodec.SPAWN_KIND_CHECK) {
+                            return checkReturn[0];
+                        }
+                        if (kind == ServerEventCodec.SPAWN_KIND_FINALIZE) {
+                            if (finalizeThrow[0] != null) {
+                                throw finalizeThrow[0];
+                            }
+                            return finalizeReturn[0];
+                        }
+                        return 0;
+                    } catch (ReflectiveOperationException roe) {
+                        throw new AssertionError("i1282: mailbox read failed", roe);
+                    }
+                };
+
+                activeF = Mc264Adapter.class.getDeclaredField("active");
+                activeF.setAccessible(true);
+                prevActive = activeF.get(null);
+                Mc264Adapter stubAd = (Mc264Adapter) alloc.invoke(unsafe, Mc264Adapter.class);
+                setDeclaredField(stubAd, Mc264Adapter.class, "runtime", rt);
+                activeF.set(null, stubAd);
+
+                BlockPos posA = new BlockPos(10, 64, -20);
+                BlockPos trialPos = new BlockPos(-12, 18, 44);
+                StubSpawner blockSpawner = new StubSpawner();
+                StubSpawner minecartSpawner = new StubSpawner();
+                int rSpawner = EntitySpawnReason.SPAWNER.ordinal();
+                int rTrial = EntitySpawnReason.TRIAL_SPAWNER.ordinal();
+                int cMonster = MobCategory.MONSTER.ordinal();
+                int cMisc = MobCategory.MISC.ordinal();
+                long hZombie = Xxh64.hash("minecraft:zombie");
+                long hStand = Xxh64.hash("minecraft:armor_stand");
+                long hCart = Xxh64.hash("minecraft:minecart");
+                long hArrow = Xxh64.hash("minecraft:arrow");
+
+                // Null entity with non-null level returns false without calling tryAddFreshEntityWithPassengers.
+                check(!Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, null, blockSpawner, posA), "i1282: base null entity");
+                check(!Mc264SpawnHooks.onTrialSpawnerTryAddEntity(level, null, trialPos), "i1282: trial null entity");
+                checkEq(0, level.addCalls, "i1282: null entity skipped add");
+
+                // 1. Unsubscribed: zero-tax passthrough (0 events, 0 getCurrentDifficultyAt calls).
+                frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, 0L);
+                rt.syncHooksMask();
+                var unsubTag = new net.minecraft.nbt.CompoundTag();
+                unsubTag.putString("id", "minecraft:armor_stand");
+                var unsubStand = loadSpawnEntity(level, unsubTag, EntitySpawnReason.SPAWNER, 11.5, 64.0, -19.5);
+                check(Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, unsubStand, blockSpawner, posA), "i1282: unsub base add");
+                check(!Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, unsubStand, blockSpawner, posA), "i1282: unsub base dup");
+                var unsubArrowTag = new net.minecraft.nbt.CompoundTag();
+                unsubArrowTag.putString("id", "minecraft:arrow");
+                var unsubArrow = loadSpawnEntity(level, unsubArrowTag, EntitySpawnReason.TRIAL_SPAWNER, -11.5, 18.0, 44.5);
+                check(Mc264SpawnHooks.onTrialSpawnerTryAddEntity(level, unsubArrow, trialPos), "i1282: unsub trial add");
+                checkEq(0, events.size(), "i1282: unsub 0 events");
+                checkEq(0, level.difficultyCalls, "i1282: unsub 0 difficulty calls");
+
+                // Subscribe HOOK_ENTITY_SPAWN.
+                frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostAbi.HOOK_ENTITY_SPAWN);
+                rt.syncHooksMask();
+
+                // 2. BaseSpawner (SpawnerBlockEntity scope): plain mob (no double-fire), extra-NBT mob,
+                //    non-mobs (ArmorStand, small ArmorStand, Minecart, Arrow), passenger stack, vetoes,
+                //    duplicate-UUID failures, non-cancellable FINALIZE, and nested MinecartSpawner.
+                blockSpawner.onTick = () -> {
+                    // 2a. Plain mob ({id:"minecraft:zombie"}): 1 CHECK + 1 FINALIZE (no double-fire).
+                    events.clear();
+                    var plainTag = new net.minecraft.nbt.CompoundTag();
+                    plainTag.putString("id", "minecraft:zombie");
+                    checkEq(1, plainTag.size(), "i1282: plain tag size 1");
+                    var plainZombie = (net.minecraft.world.entity.Mob)
+                        loadSpawnEntity(level, plainTag, EntitySpawnReason.SPAWNER, 11.5, 64.0, -19.25);
+                    check(Mc264SpawnHooks.onBaseSpawnerCheckObstruction(plainZombie, level, blockSpawner, posA),
+                        "i1282: plain zombie check");
+                    // Vanilla Mob.finalizeSpawn runs unhooked in patched BaseSpawner.serverTick.
+                    check(Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, plainZombie, blockSpawner, posA),
+                        "i1282: plain zombie add");
+                    checkEq(2, events.size(), "i1282: plain zombie 1 CHECK + 1 FINALIZE");
+                    CapturedSpawn pc = events.get(0);
+                    CapturedSpawn pf = events.get(1);
+                    checkEq(ServerEventCodec.SPAWN_KIND_CHECK, pc.kind(), "i1282: plain ev0 CHECK");
+                    checkEq(60, pc.len(), "i1282: plain CHECK 60 B");
+                    checkEq(ServerEventCodec.SPAWN_KIND_FINALIZE, pf.kind(), "i1282: plain ev1 FINALIZE");
+                    checkEq(60, pf.len(), "i1282: plain FINALIZE 60 B");
+                    checkEq(rSpawner, pf.reason(), "i1282: plain reason SPAWNER");
+                    checkEq(cMonster, pf.category(), "i1282: plain cat MONSTER");
+                    checkEq(ServerEventCodec.SPAWN_FLAG_HARD, pf.flags(), "i1282: plain flags HARD (no CHUNK_GEN)");
+                    checkEq(0, pf.dim(), "i1282: plain dim 0");
+                    checkEq(plainZombie.getId(), pf.playerId(), "i1282: plain entity id");
+                    checkEq(expMultBits, pf.padBits(), "i1282: plain specialMultiplier");
+                    checkEq(hZombie, pf.typeHash(), "i1282: plain hash");
+                    checkEq(11.5, pf.x(), "i1282: plain x");
+                    checkEq(64.0, pf.y(), "i1282: plain y");
+                    checkEq(-19.25, pf.z(), "i1282: plain z");
+                    checkEq(11, pf.frameX(), "i1282: plain frameX");
+                    checkEq(64, pf.frameY(), "i1282: plain frameY");
+                    checkEq(-20, pf.frameZ(), "i1282: plain frameZ floored");
+                    checkEq(posA.getX(), pf.srcX(), "i1282: plain srcX");
+                    checkEq(posA.getY(), pf.srcY(), "i1282: plain srcY");
+                    checkEq(posA.getZ(), pf.srcZ(), "i1282: plain srcZ");
+                    check(pf.activeFinalizing() == plainZombie, "i1282: plain active during dispatch");
+                    checkEq(null, Mc264SpawnHooks.findActiveFinalizingMob(plainZombie.getId()),
+                        "i1282: plain active cleared after dispatch");
+
+                    // 2b. Plain mob duplicate UUID -> tryAddFreshEntityWithPassengers returns false, 0 FINALIZE.
+                    events.clear();
+                    check(!Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, plainZombie, blockSpawner, posA),
+                        "i1282: plain dup UUID returns false");
+                    checkEq(0, events.size(), "i1282: plain dup UUID emits 0 events");
+
+                    // 2c. Mob with extra NBT (CustomName:"Bob", IsBaby:1b): vanilla skips finalizeSpawn, still reports.
+                    events.clear();
+                    var bobTag = new net.minecraft.nbt.CompoundTag();
+                    bobTag.putString("id", "minecraft:zombie");
+                    bobTag.putString("CustomName", "Bob");
+                    bobTag.putBoolean("IsBaby", true);
+                    check(bobTag.size() > 1, "i1282: bob tag has extra NBT");
+                    var bob = (net.minecraft.world.entity.Mob)
+                        loadSpawnEntity(level, bobTag, EntitySpawnReason.SPAWNER, 12.5, 64.0, -18.5);
+                    check(bob.hasCustomName() && "Bob".equals(bob.getCustomName().getString()),
+                        "i1282: bob CustomName loaded");
+                    check(bob.isBaby(), "i1282: bob IsBaby loaded");
+                    check(Mc264SpawnHooks.onBaseSpawnerCheckObstruction(bob, level, blockSpawner, posA),
+                        "i1282: bob check");
+                    check(Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, bob, blockSpawner, posA),
+                        "i1282: bob add");
+                    checkEq(2, events.size(), "i1282: bob 1 CHECK + 1 FINALIZE");
+                    CapturedSpawn bf = events.get(1);
+                    checkEq(ServerEventCodec.SPAWN_KIND_FINALIZE, bf.kind(), "i1282: bob FINALIZE");
+                    checkEq(rSpawner, bf.reason(), "i1282: bob reason SPAWNER");
+                    checkEq(ServerEventCodec.SPAWN_FLAG_HARD | ServerEventCodec.SPAWN_FLAG_BABY, bf.flags(),
+                        "i1282: bob HARD | BABY");
+                    checkEq(bob.getId(), bf.playerId(), "i1282: bob id");
+                    checkEq(hZombie, bf.typeHash(), "i1282: bob hash");
+                    checkEq(60, bf.len(), "i1282: bob 60 B");
+                    checkEq(posA.getX(), bf.srcX(), "i1282: bob srcX");
+                    checkEq(posA.getY(), bf.srcY(), "i1282: bob srcY");
+                    checkEq(posA.getZ(), bf.srcZ(), "i1282: bob srcZ");
+
+                    // 2d. Extra-NBT mob duplicate UUID -> false, 0 FINALIZE.
+                    events.clear();
+                    check(!Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, bob, blockSpawner, posA),
+                        "i1282: bob dup UUID returns false");
+                    checkEq(0, events.size(), "i1282: bob dup UUID 0 FINALIZE");
+
+                    // 2e. Extra-NBT mob cancelled at SPAWN_KIND_CHECK -> check returns false, 0 FINALIZE.
+                    events.clear();
+                    checkReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                    try {
+                        check(!Mc264SpawnHooks.onBaseSpawnerCheckObstruction(bob, level, blockSpawner, posA),
+                            "i1282: bob check vetoed");
+                    } finally {
+                        checkReturn[0] = 0;
+                    }
+                    checkEq(1, events.size(), "i1282: bob veto only CHECK");
+                    checkEq(ServerEventCodec.SPAWN_KIND_CHECK, events.get(0).kind(), "i1282: bob veto kind");
+
+                    // 2f. Non-Mob ArmorStand (normal and Small:1b).
+                    events.clear();
+                    var standTag = new net.minecraft.nbt.CompoundTag();
+                    standTag.putString("id", "minecraft:armor_stand");
+                    var stand = loadSpawnEntity(level, standTag, EntitySpawnReason.SPAWNER, 10.5, 65.0, -20.5);
+                    check(!(stand instanceof net.minecraft.world.entity.Mob), "i1282: ArmorStand not Mob");
+                    check(Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, stand, blockSpawner, posA),
+                        "i1282: stand add");
+                    checkEq(2, events.size(), "i1282: stand 1 CHECK + 1 FINALIZE");
+                    checkEq(ServerEventCodec.SPAWN_KIND_CHECK, events.get(0).kind(), "i1282: stand CHECK");
+                    checkEq(0, events.get(0).playerId(), "i1282: stand CHECK playerId 0");
+                    checkEq(60, events.get(0).len(), "i1282: stand CHECK 60 B");
+                    CapturedSpawn sf = events.get(1);
+                    checkEq(ServerEventCodec.SPAWN_KIND_FINALIZE, sf.kind(), "i1282: stand FINALIZE");
+                    checkEq(cMisc, sf.category(), "i1282: stand cat MISC");
+                    check((sf.flags() & ServerEventCodec.SPAWN_FLAG_BABY) == 0, "i1282: normal stand not BABY");
+                    check((sf.flags() & ServerEventCodec.SPAWN_FLAG_HARD) != 0, "i1282: stand HARD");
+                    check((sf.flags() & ServerEventCodec.SPAWN_FLAG_FRIENDLY) != 0, "i1282: stand FRIENDLY");
+                    checkEq(stand.getId(), sf.playerId(), "i1282: stand id");
+                    checkEq(hStand, sf.typeHash(), "i1282: stand hash");
+                    checkEq(posA.getX(), sf.srcX(), "i1282: stand srcX");
+                    checkEq(posA.getY(), sf.srcY(), "i1282: stand srcY");
+                    checkEq(posA.getZ(), sf.srcZ(), "i1282: stand srcZ");
+                    check(sf.activeFinalizing() == stand, "i1282: stand active during dispatch");
+                    checkEq(null, Mc264SpawnHooks.findActiveFinalizingMob(stand.getId()), "i1282: stand active cleared");
+
+                    events.clear();
+                    var smallTag = new net.minecraft.nbt.CompoundTag();
+                    smallTag.putString("id", "minecraft:armor_stand");
+                    smallTag.putBoolean("Small", true);
+                    var smallStand = loadSpawnEntity(level, smallTag, EntitySpawnReason.SPAWNER, 10.5, 65.0, -20.5);
+                    check(Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, smallStand, blockSpawner, posA),
+                        "i1282: small stand add");
+                    checkEq(2, events.size(), "i1282: small stand 2 events");
+                    check((events.get(1).flags() & ServerEventCodec.SPAWN_FLAG_BABY) != 0,
+                        "i1282: small stand sets SPAWN_FLAG_BABY");
+
+                    // 2g. Non-Mob Minecart (with ArmorStand passenger): 1 CHECK + 1 FINALIZE for root only.
+                    events.clear();
+                    var cartTag = new net.minecraft.nbt.CompoundTag();
+                    cartTag.putString("id", "minecraft:minecart");
+                    var passengers = new net.minecraft.nbt.ListTag();
+                    var riderTag = new net.minecraft.nbt.CompoundTag();
+                    riderTag.putString("id", "minecraft:armor_stand");
+                    passengers.add(riderTag);
+                    cartTag.put("Passengers", passengers);
+                    var cart = loadSpawnEntity(level, cartTag, EntitySpawnReason.SPAWNER, 10.5, 64.0, -19.5);
+                    checkEq(1, cart.getPassengers().size(), "i1282: cart has 1 passenger");
+                    check(Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, cart, blockSpawner, posA),
+                        "i1282: cart+passenger add");
+                    checkEq(2, events.size(), "i1282: cart+passenger 1 CHECK + 1 FINALIZE (root only)");
+                    checkEq(hCart, events.get(1).typeHash(), "i1282: cart hash");
+                    checkEq(cart.getId(), events.get(1).playerId(), "i1282: cart id");
+                    check((events.get(1).flags() & ServerEventCodec.SPAWN_FLAG_BABY) == 0, "i1282: cart not BABY");
+
+                    // 2h. Non-Mob Minecart failed add (duplicate UUID): 1 CHECK, returns false, 0 FINALIZE.
+                    events.clear();
+                    int addsBefore = level.addCalls;
+                    check(!Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, cart, blockSpawner, posA),
+                        "i1282: cart dup UUID returns false");
+                    checkEq(addsBefore + 1, level.addCalls, "i1282: cart dup UUID attempted add");
+                    checkEq(1, events.size(), "i1282: cart dup UUID only CHECK");
+                    checkEq(ServerEventCodec.SPAWN_KIND_CHECK, events.get(0).kind(), "i1282: cart dup UUID kind CHECK");
+
+                    // 2i. Non-Mob Arrow: allowed, then vetoed on SPAWN_KIND_CHECK (skips add, returns false).
+                    events.clear();
+                    var arrowTag = new net.minecraft.nbt.CompoundTag();
+                    arrowTag.putString("id", "minecraft:arrow");
+                    var arrow = loadSpawnEntity(level, arrowTag, EntitySpawnReason.SPAWNER, 10.5, 64.5, -20.5);
+                    check(Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, arrow, blockSpawner, posA),
+                        "i1282: arrow add");
+                    checkEq(2, events.size(), "i1282: arrow 1 CHECK + 1 FINALIZE");
+                    checkEq(hArrow, events.get(1).typeHash(), "i1282: arrow hash");
+                    checkEq(cMisc, events.get(1).category(), "i1282: arrow MISC");
+
+                    events.clear();
+                    var arrow2 = loadSpawnEntity(level, arrowTag, EntitySpawnReason.SPAWNER, 10.5, 64.5, -20.5);
+                    addsBefore = level.addCalls;
+                    checkReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                    try {
+                        check(!Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, arrow2, blockSpawner, posA),
+                            "i1282: arrow CHECK veto returns false");
+                    } finally {
+                        checkReturn[0] = 0;
+                    }
+                    checkEq(addsBefore, level.addCalls, "i1282: arrow CHECK veto skips tryAdd");
+                    checkEq(1, events.size(), "i1282: arrow CHECK veto emits no FINALIZE");
+                    checkEq(ServerEventCodec.SPAWN_KIND_CHECK, events.get(0).kind(), "i1282: arrow veto kind");
+
+                    // 2j. SPAWN_KIND_FINALIZE is non-cancellable.
+                    events.clear();
+                    finalizeReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                    try {
+                        check(Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, arrow2, blockSpawner, posA),
+                            "i1282: FINALIZE cancel ignored");
+                    } finally {
+                        finalizeReturn[0] = 0;
+                    }
+                    checkEq(2, events.size(), "i1282: FINALIZE cancel still emitted");
+
+                    // 2k. Nested MinecartSpawner at the same BlockPos emits 48 B (no source suffix).
+                    events.clear();
+                    var mcArrow = loadSpawnEntity(level, arrowTag, EntitySpawnReason.SPAWNER, 10.5, 64.5, -20.5);
+                    check(Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, mcArrow, minecartSpawner, posA),
+                        "i1282: nested minecart spawner add");
+                    checkEq(2, events.size(), "i1282: nested minecart spawner 2 events");
+                    checkEq(48, events.get(0).len(), "i1282: nested minecart CHECK 48 B");
+                    checkEq(48, events.get(1).len(), "i1282: nested minecart FINALIZE 48 B");
+                    checkEq(posA, Mc264SpawnHooks.resolveBaseSpawnerSource(blockSpawner, posA),
+                        "i1282: outer block spawner scope intact");
+                };
+                Mc264SpawnHooks.onSpawnerBlockEntityServerTick(blockSpawner, level, posA);
+                checkEq(null, Mc264SpawnHooks.resolveBaseSpawnerSource(blockSpawner, posA),
+                    "i1282: block spawner scope cleared");
+
+                // 3. Exception during FINALIZE clears ACTIVE_FINALIZING_MOB and ACTIVE_BLOCK_SPAWNER.
+                var boomTag = new net.minecraft.nbt.CompoundTag();
+                boomTag.putString("id", "minecraft:arrow");
+                var boomArrow = loadSpawnEntity(level, boomTag, EntitySpawnReason.SPAWNER, 1.5, 64.0, 2.5);
+                StubSpawner boomSpawner = new StubSpawner();
+                boomSpawner.onTick = () -> Mc264SpawnHooks.onBaseSpawnerTryAddEntity(level, boomArrow, boomSpawner, posA);
+                finalizeThrow[0] = new IllegalStateException("i1282-boom");
+                boolean caughtBoom = false;
+                try {
+                    Mc264SpawnHooks.onSpawnerBlockEntityServerTick(boomSpawner, level, posA);
+                } catch (IllegalStateException expected) {
+                    caughtBoom = true;
+                } finally {
+                    finalizeThrow[0] = null;
+                }
+                check(caughtBoom, "i1282: finalize throw propagated");
+                checkEq(null, Mc264SpawnHooks.findActiveFinalizingMob(boomArrow.getId()),
+                    "i1282: ACTIVE_FINALIZING_MOB cleared on throw");
+                checkEq(null, Mc264SpawnHooks.resolveBaseSpawnerSource(boomSpawner, posA),
+                    "i1282: ACTIVE_BLOCK_SPAWNER cleared on throw");
+
+                // 4. TrialSpawner (in Nether, dim == -1): plain mob, extra-NBT mob, non-mobs, failed add, null pos.
+                setDeclaredField(level, Level.class, "dimension", Level.NETHER);
+                var tPlainTag = new net.minecraft.nbt.CompoundTag();
+                tPlainTag.putString("id", "minecraft:zombie");
+                var tPlain = loadSpawnEntity(level, tPlainTag, EntitySpawnReason.TRIAL_SPAWNER, -11.5, 18.0, 44.5);
+                events.clear();
+                check(Mc264SpawnHooks.onTrialSpawnerTryAddEntity(level, tPlain, trialPos), "i1282: trial plain add");
+                checkEq(1, events.size(), "i1282: trial plain emits only FINALIZE (no dup CHECK)");
+                CapturedSpawn tpf = events.get(0);
+                checkEq(ServerEventCodec.SPAWN_KIND_FINALIZE, tpf.kind(), "i1282: trial plain FINALIZE");
+                checkEq(rTrial, tpf.reason(), "i1282: trial plain reason TRIAL_SPAWNER");
+                checkEq(-1, tpf.dim(), "i1282: trial plain dim -1");
+                checkEq(60, tpf.len(), "i1282: trial plain 60 B");
+                checkEq(trialPos.getX(), tpf.srcX(), "i1282: trial srcX");
+                checkEq(trialPos.getY(), tpf.srcY(), "i1282: trial srcY");
+                checkEq(trialPos.getZ(), tpf.srcZ(), "i1282: trial srcZ");
+
+                // TrialSpawner extra-NBT mob.
+                var tBobTag = new net.minecraft.nbt.CompoundTag();
+                tBobTag.putString("id", "minecraft:zombie");
+                tBobTag.putString("CustomName", "TrialBob");
+                tBobTag.putBoolean("IsBaby", true);
+                var tBob = loadSpawnEntity(level, tBobTag, EntitySpawnReason.TRIAL_SPAWNER, -11.5, 18.0, 44.5);
+                events.clear();
+                check(Mc264SpawnHooks.onTrialSpawnerTryAddEntity(level, tBob, trialPos), "i1282: trial bob add");
+                checkEq(1, events.size(), "i1282: trial bob 1 FINALIZE");
+                checkEq(rTrial, events.get(0).reason(), "i1282: trial bob reason");
+                check((events.get(0).flags() & ServerEventCodec.SPAWN_FLAG_BABY) != 0, "i1282: trial bob BABY");
+
+                // TrialSpawner non-mobs (ArmorStand, Minecart, Arrow): 1 FINALIZE each, no duplicate CHECK.
+                for (String id : new String[] { "minecraft:armor_stand", "minecraft:minecart", "minecraft:arrow" }) {
+                    var nt = new net.minecraft.nbt.CompoundTag();
+                    nt.putString("id", id);
+                    var ne = loadSpawnEntity(level, nt, EntitySpawnReason.TRIAL_SPAWNER, -11.5, 18.0, 44.5);
+                    events.clear();
+                    check(Mc264SpawnHooks.onTrialSpawnerTryAddEntity(level, ne, trialPos), "i1282: trial add " + id);
+                    checkEq(1, events.size(), "i1282: trial 1 FINALIZE for " + id);
+                    checkEq(ServerEventCodec.SPAWN_KIND_FINALIZE, events.get(0).kind(), "i1282: trial kind " + id);
+                    checkEq(rTrial, events.get(0).reason(), "i1282: trial reason " + id);
+                    checkEq(cMisc, events.get(0).category(), "i1282: trial MISC " + id);
+                    checkEq(Xxh64.hash(id), events.get(0).typeHash(), "i1282: trial hash " + id);
+                    checkEq(60, events.get(0).len(), "i1282: trial 60 B " + id);
+                    checkEq(trialPos.getX(), events.get(0).srcX(), "i1282: trial srcX " + id);
+                    // Duplicate UUID fails and emits 0 events.
+                    events.clear();
+                    check(!Mc264SpawnHooks.onTrialSpawnerTryAddEntity(level, ne, trialPos), "i1282: trial dup " + id);
+                    checkEq(0, events.size(), "i1282: trial dup 0 events " + id);
+                }
+
+                // TrialSpawner failed add via allowAdd=false and non-cancellable FINALIZE and null spawnerPos.
+                var tStandTag = new net.minecraft.nbt.CompoundTag();
+                tStandTag.putString("id", "minecraft:armor_stand");
+                var tStand = loadSpawnEntity(level, tStandTag, EntitySpawnReason.TRIAL_SPAWNER, -11.5, 18.0, 44.5);
+                level.allowAdd = false;
+                events.clear();
+                check(!Mc264SpawnHooks.onTrialSpawnerTryAddEntity(level, tStand, trialPos), "i1282: trial allowAdd=false");
+                checkEq(0, events.size(), "i1282: trial allowAdd=false 0 events");
+                level.allowAdd = true;
+                finalizeReturn[0] = HostAbi.OUT_CANCEL_EVENT;
+                try {
+                    check(Mc264SpawnHooks.onTrialSpawnerTryAddEntity(level, tStand, null), "i1282: trial null pos add");
+                } finally {
+                    finalizeReturn[0] = 0;
+                }
+                checkEq(1, events.size(), "i1282: trial null pos 1 FINALIZE");
+                checkEq(48, events.get(0).len(), "i1282: trial null pos 48 B");
+
+                // 5. Non-spawner onMobFinalizeSpawn still emits 48 B SPAWN_KIND_FINALIZE and clears ThreadLocal.
+                var natZombie = new net.minecraft.world.entity.monster.zombie.Zombie(EntityTypes.ZOMBIE, level) {
+                    @Override
+                    public net.minecraft.world.entity.SpawnGroupData finalizeSpawn(
+                        net.minecraft.world.level.ServerLevelAccessor lvl,
+                        net.minecraft.world.DifficultyInstance diff,
+                        EntitySpawnReason reason,
+                        net.minecraft.world.entity.SpawnGroupData data
+                    ) {
+                        return data;
+                    }
+                };
+                natZombie.snapTo(3.5, 70.0, 4.5, 0.0f, 0.0f);
+                events.clear();
+                Mc264SpawnHooks.onMobFinalizeSpawn(
+                    natZombie, level, level.difficulty, EntitySpawnReason.NATURAL, null);
+                checkEq(1, events.size(), "i1282: onMobFinalizeSpawn 1 event");
+                checkEq(48, events.get(0).len(), "i1282: onMobFinalizeSpawn 48 B");
+                checkEq(EntitySpawnReason.NATURAL.ordinal(), events.get(0).reason(), "i1282: onMobFinalizeSpawn NATURAL");
+                check(events.get(0).activeFinalizing() == natZombie, "i1282: onMobFinalizeSpawn active bound");
+                checkEq(null, Mc264SpawnHooks.findActiveFinalizingMob(natZombie.getId()),
+                    "i1282: onMobFinalizeSpawn active cleared");
+            } catch (ReflectiveOperationException | java.io.IOException ex) {
+                throw new AssertionError("i1282: bootstrapped spawner test failed", ex);
+            } finally {
+                if (activeF != null) {
+                    try {
+                        activeF.set(null, prevActive);
+                    } catch (IllegalAccessException ignored) {
+                        // Best-effort restore.
+                    }
+                }
+                if (rt != null) {
+                    rt.shutdown();
+                }
+                if (tmp != null) {
+                    try (var walk = java.nio.file.Files.walk(tmp)) {
+                        walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                            try {
+                                java.nio.file.Files.deleteIfExists(path);
+                            } catch (java.io.IOException ignored) {
+                                // Best-effort cleanup.
+                            }
+                        });
+                    } catch (java.io.IOException ignored) {
+                        // Best-effort cleanup.
+                    }
+                }
+            }
+        }
+
+        private static final class StubSpawnLevel extends ServerLevel {
+            net.minecraft.server.MinecraftServer serverRef;
+            net.minecraft.core.RegistryAccess regAccess;
+            net.minecraft.util.RandomSource rng;
+            net.minecraft.world.DifficultyInstance difficulty;
+            java.util.Set<java.util.UUID> seenUuids;
+            int nextId;
+            int addCalls;
+            int difficultyCalls;
+            boolean allowAdd;
+            boolean unobstructed;
+
+            StubSpawnLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            @Override
+            public int getNextEntityId() {
+                return nextId++;
+            }
+
+            @Override
+            public net.minecraft.server.MinecraftServer getServer() {
+                return serverRef;
+            }
+
+            @Override
+            public net.minecraft.core.RegistryAccess registryAccess() {
+                return regAccess;
+            }
+
+            @Override
+            public net.minecraft.util.RandomSource getRandom() {
+                return rng;
+            }
+
+            @Override
+            public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() {
+                return net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS;
+            }
+
+            @Override
+            public net.minecraft.world.Difficulty getDifficulty() {
+                return difficulty.getDifficulty();
+            }
+
+            @Override
+            public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos pos) {
+                return Blocks.AIR.defaultBlockState();
+            }
+
+            @Override
+            public net.minecraft.world.level.material.FluidState getFluidState(BlockPos pos) {
+                return net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState();
+            }
+
+            @Override
+            public net.minecraft.world.level.gamerules.GameRules getGameRules() {
+                return new net.minecraft.world.level.gamerules.GameRules(
+                    net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+            }
+
+            @Override
+            public void gameEvent(
+                net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> event,
+                net.minecraft.world.phys.Vec3 pos,
+                net.minecraft.world.level.gameevent.GameEvent.Context ctx
+            ) {}
+
+            @Override
+            public net.minecraft.world.DifficultyInstance getCurrentDifficultyAt(BlockPos pos) {
+                difficultyCalls++;
+                return difficulty;
+            }
+
+            @Override
+            public boolean containsAnyLiquid(net.minecraft.world.phys.AABB box) {
+                return false;
+            }
+
+            @Override
+            public boolean isUnobstructed(net.minecraft.world.entity.Entity entity) {
+                return unobstructed;
+            }
+
+            @Override
+            public boolean tryAddFreshEntityWithPassengers(net.minecraft.world.entity.Entity entity) {
+                addCalls++;
+                if (!allowAdd) {
+                    return false;
+                }
+                var all = entity.getSelfAndPassengers().toList();
+                for (var e : all) {
+                    if (seenUuids.contains(e.getUUID())) {
+                        return false;
+                    }
+                }
+                for (var e : all) {
+                    seenUuids.add(e.getUUID());
+                }
+                return true;
+            }
+        }
+
+        private static final class StubSpawnBackend implements com.marrow.hostcore.NativeBackend {
+            private final com.marrow.hostcore.NativeBackend delegate;
+            java.util.function.LongToIntFunction onDispatch = hookBit -> 0;
+
+            StubSpawnBackend(com.marrow.hostcore.NativeBackend delegate) {
+                this.delegate = delegate;
+            }
+
+            @Override public String backendName() { return delegate.backendName(); }
+            @Override public long hostCapBit() { return delegate.hostCapBit(); }
+            @Override public boolean bind(String absDllPath) { return true; }
+            @Override public boolean isBound() { return true; }
+            @Override public com.marrow.hostcore.OffHeapRegion allocAligned(long bytes, long align) {
+                return delegate.allocAligned(bytes, align);
+            }
+            @Override public int abiVersion() { return HostAbi.ABI_VERSION; }
+            @Override public int init(long frameAddr, long glLoaderAddr) { return 0; }
+            @Override public void shutdown() {}
+            @Override public int dispatch(long frameAddr, long hookBit) {
+                return onDispatch.applyAsInt(hookBit);
+            }
+            @Override public int pollControl(long frameAddr) { return 0; }
+            @Override public void onResize(long frameAddr, int width, int height) {}
+            @Override public long mmapClot(long slot, String clotPath) { return 0L; }
+            @Override public int reloadMod(long slot, String dllPath, String shadowDir) { return 0; }
+            @Override public int setConfig(long flags, String key, String val) { return 0; }
+            @Override public long query(long kind, long arg, long outAddr, long outCap) {
+                if (kind == com.marrow.hostcore.HostCoreRuntime.QUERY_ABI_SCHEMA_HASH && outAddr != 0L && outCap >= 8L) {
+                    delegate.storeLongRelease(outAddr, HostAbi.ABI_SCHEMA_HASH);
+                    return 8L;
+                }
+                return -1L;
+            }
+            @Override public int threadEnter() { return 0; }
+            @Override public void threadLeave() {}
+            @Override public int lastTrap() { return 0; }
+            @Override public void releaseFence() { delegate.releaseFence(); }
+            @Override public void acquireFence() { delegate.acquireFence(); }
+            @Override public long loadLongAcquire(long addr) { return delegate.loadLongAcquire(addr); }
+            @Override public void storeLongRelease(long addr, long value) { delegate.storeLongRelease(addr, value); }
         }
 
         private static final class StubSpawner extends BaseSpawner {

@@ -774,3 +774,69 @@ test "issue_1256 Data.entity_type_is_living SimHost and BmodDataLayer" {
         }
     }
 }
+
+test "issue_1282 spawner SPAWN_KIND_FINALIZE covers non-mob and extra-NBT spawns without bumping SPAWN_KIND_MAX" {
+    assert SPAWN_KIND_FINALIZE == 4u8
+    assert SPAWN_KIND_MAX == 4u8
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let pos: Vec3d = Vec3d { x: 11.5f64, y: 64.0f64, z: -19.5f64 }
+    let _p: ai.EntityId = sim_add_player(s, 1u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let stand: ai.EntityId = sim_add_entity(s, "minecraft:armor_stand", 0i32, pos, 0.25f32, 1.975f32, 20.0f32)
+    let cart: ai.EntityId = sim_add_entity(s, "minecraft:minecart", -1i32, pos, 0.49f32, 0.7f32, 0.0f32)
+    sim_set_entity_uuid(s, stand, .Some((1282u64, 1u64)))
+    sim_set_entity_uuid(s, cart, .Some((1282u64, 2u64)))
+
+    let stand_ev: EntitySpawnEvent = EntitySpawnEvent {
+        kind: SPAWN_KIND_FINALIZE
+        reason: SPAWN_REASON_SPAWNER
+        category: MOB_CAT_MISC
+        flags: SPAWN_FLAG_FRIENDLY | SPAWN_FLAG_HARD | SPAWN_FLAG_BABY
+        dim: 0i32
+        player_id: ai.EntityId.index(stand)
+        pad: spawn_event_pack_multiplier(0.625f32)
+        entity_type_hash: prim.id_hash_full("minecraft:armor_stand")
+        x: 11.5f64
+        y: 64.0f64
+        z: -19.5f64
+    }
+    let buf: [u8; 48] = [0u8; 48]
+    assert encode_entity_spawn_event(stand_ev, mut buf)
+    let .Some(dec_stand) = decode_entity_spawn_event(buf) else { assert false; return }
+    assert dec_stand == stand_ev
+    assert spawn_event_special_multiplier(dec_stand) == 0.625f32
+
+    sim_set_entity_spawn_event(s, .Some(dec_stand))
+    sim_set_entity_spawn_source(s, .Some((10i32, 64i32, -20i32)))
+    provide { SimHost(s) } {
+        assert WorldRead.entity_spawn_event() == .Some(stand_ev)
+        assert es1054_src_is(WorldRead.entity_spawn_source(), 10i32, 64i32, -20i32)
+        assert WorldRead.entity_uuid(spawn_event_entity_id(dec_stand)) == .Some((1282u64, 1u64))
+    }
+
+    let cart_ev: EntitySpawnEvent = EntitySpawnEvent {
+        kind: SPAWN_KIND_FINALIZE
+        reason: SPAWN_REASON_TRIAL_SPAWNER
+        category: MOB_CAT_MISC
+        flags: SPAWN_FLAG_FRIENDLY
+        dim: -1i32
+        player_id: ai.EntityId.index(cart)
+        pad: spawn_event_pack_multiplier(0.25f32)
+        entity_type_hash: prim.id_hash_full("minecraft:minecart")
+        x: -11.5f64
+        y: 18.0f64
+        z: 44.5f64
+    }
+    assert encode_entity_spawn_event(cart_ev, mut buf)
+    let .Some(dec_cart) = decode_entity_spawn_event(buf) else { assert false; return }
+    assert dec_cart == cart_ev
+    sim_set_entity_spawn_event(s, .Some(dec_cart))
+    sim_set_entity_spawn_source(s, .Some((-12i32, 18i32, 44i32)))
+    provide { SimHost(s) } {
+        assert es1054_src_is(WorldRead.entity_spawn_source(), -12i32, 18i32, 44i32)
+        assert WorldRead.entity_uuid(spawn_event_entity_id(dec_cart)) == .Some((1282u64, 2u64))
+    }
+    sim_set_entity_spawn_event(s, .None)
+}

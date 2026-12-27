@@ -19,7 +19,7 @@ pub const SPAWN_KIND_PHANTOM: u8 = 1u8
 pub const SPAWN_KIND_PATROL: u8 = 2u8
 /// `EntitySpawnEvent.kind`: zombie village siege setup check (`VillageSiege.tryToSetupSiege`).
 pub const SPAWN_KIND_VILLAGE_SIEGE: u8 = 3u8
-/// `EntitySpawnEvent.kind`: post-`Mob.finalizeSpawn` notification (non-cancellable; `player_id` holds the spawned mob's raw ID and `pad` holds `special_multiplier` bits).
+/// `EntitySpawnEvent.kind`: post-spawn notification (non-cancellable; `player_id` holds the spawned entity's raw ID and `pad` holds `special_multiplier` bits). Fires after `Mob.finalizeSpawn`, and for `BaseSpawner` and `TrialSpawner` fires once per root entity after `ServerLevel.tryAddFreshEntityWithPassengers` returns `true` (including mobs with extra `SpawnData.entity` NBT and non-`Mob` entities; passengers do not emit separate events).
 pub const SPAWN_KIND_FINALIZE: u8 = 4u8
 /// Highest valid `SPAWN_KIND_*` value.
 pub const SPAWN_KIND_MAX: u8 = 4u8
@@ -98,7 +98,7 @@ pub const SPAWN_FLAG_PERSISTENT: u8 = 1u8 << 4u8
 pub const SPAWN_FLAG_CHUNK_GEN: u8 = 1u8 << 5u8
 /// `EntitySpawnEvent.flags` bit 6: `DifficultyInstance.isHard()` is `true` (`SPAWN_KIND_FINALIZE`).
 pub const SPAWN_FLAG_HARD: u8 = 1u8 << 6u8
-/// `EntitySpawnEvent.flags` bit 7: spawned `Mob.isBaby()` is `true` (`SPAWN_KIND_FINALIZE`).
+/// `EntitySpawnEvent.flags` bit 7: spawned `LivingEntity.isBaby()` is `true` (`SPAWN_KIND_FINALIZE`).
 pub const SPAWN_FLAG_BABY: u8 = 1u8 << 7u8
 /// Bitmask of all defined `SPAWN_FLAG_*` bits.
 pub const SPAWN_FLAGS_MASK: u8 = 0xFFu8
@@ -177,7 +177,7 @@ pub struct EntitySpawnEvent {
     pub flags: u8
     /// Dimension identifier (`0` Overworld, `-1` Nether, `1` End, or custom).
     pub dim: i32
-    /// Target `ServerPlayer` entity ID for `SPAWN_KIND_PHANTOM`, spawned `Mob` raw entity ID for `SPAWN_KIND_FINALIZE`, otherwise `0`.
+    /// Target `ServerPlayer` entity ID for `SPAWN_KIND_PHANTOM`, spawned entity raw ID for `SPAWN_KIND_FINALIZE`, otherwise `0`.
     pub player_id: u32
     /// Packed `f32` bits of `DifficultyInstance.getSpecialMultiplier()` for `SPAWN_KIND_FINALIZE`, otherwise `0`.
     pub pad: u32
@@ -278,7 +278,7 @@ pub fn decode_entity_spawn_source(src: [u8]) -> Option<(i32, i32, i32)> {
     ))
 }
 
-/// Returns the live `ai.EntityId` of the finalized mob for `SPAWN_KIND_FINALIZE`, or `ai.ENTITY_NULL` otherwise.
+/// Returns the live `ai.EntityId` of the spawned entity for `SPAWN_KIND_FINALIZE`, or `ai.ENTITY_NULL` otherwise.
 @budget(max_heap_allocs: 0)
 pub fn spawn_event_entity_id(ev: EntitySpawnEvent) -> ai.EntityId {
     if ev.kind == SPAWN_KIND_FINALIZE && ev.player_id != 0u32 {

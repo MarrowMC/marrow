@@ -452,10 +452,12 @@ public final class Mc264Hooks {
         "(Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/world/DifficultyInstance;Lnet/minecraft/world/entity/EntitySpawnReason;Lnet/minecraft/world/entity/SpawnGroupData;)Lnet/minecraft/world/entity/SpawnGroupData;";
     public static final String DESC_ON_MOB_FINALIZE_SPAWN =
         "(Lnet/minecraft/world/entity/Mob;Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/world/DifficultyInstance;Lnet/minecraft/world/entity/EntitySpawnReason;Lnet/minecraft/world/entity/SpawnGroupData;)Lnet/minecraft/world/entity/SpawnGroupData;";
-    public static final String DESC_ON_BASE_SPAWNER_FINALIZE_SPAWN =
-        "(Lnet/minecraft/world/entity/Mob;Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/world/DifficultyInstance;Lnet/minecraft/world/entity/EntitySpawnReason;Lnet/minecraft/world/entity/SpawnGroupData;Lnet/minecraft/world/level/BaseSpawner;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/entity/SpawnGroupData;";
-    public static final String DESC_ON_TRIAL_SPAWNER_FINALIZE_SPAWN =
-        "(Lnet/minecraft/world/entity/Mob;Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/world/DifficultyInstance;Lnet/minecraft/world/entity/EntitySpawnReason;Lnet/minecraft/world/entity/SpawnGroupData;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/entity/SpawnGroupData;";
+    public static final String DESC_TRY_ADD_FRESH_ENTITY_WITH_PASSENGERS =
+        "(Lnet/minecraft/world/entity/Entity;)Z";
+    public static final String DESC_ON_BASE_SPAWNER_TRY_ADD_ENTITY =
+        "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/BaseSpawner;Lnet/minecraft/core/BlockPos;)Z";
+    public static final String DESC_ON_TRIAL_SPAWNER_TRY_ADD_ENTITY =
+        "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/BlockPos;)Z";
     public static final String CLS_DEFAULT_ATTRIBUTES = "net/minecraft/world/entity/ai/attributes/DefaultAttributes";
     public static final String CLS_ENTITY_RENDERERS = "net/minecraft/client/renderer/entity/EntityRenderers";
     public static final String CLS_PARTICLE_RESOURCES = "net/minecraft/client/particle/ParticleResources";
@@ -1370,8 +1372,8 @@ public final class Mc264Hooks {
             Hook.redirectInvoke(
                 "serverTick",
                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
-                InvokeMatch.first("net/minecraft/world/entity/Mob", "finalizeSpawn", DESC_MOB_FINALIZE_SPAWN),
-                SPAWN_HOOKS, "onBaseSpawnerFinalizeSpawn", DESC_ON_BASE_SPAWNER_FINALIZE_SPAWN,
+                InvokeMatch.first(CLS_SERVER_LEVEL, "tryAddFreshEntityWithPassengers", DESC_TRY_ADD_FRESH_ENTITY_WITH_PASSENGERS),
+                SPAWN_HOOKS, "onBaseSpawnerTryAddEntity", DESC_ON_BASE_SPAWNER_TRY_ADD_ENTITY,
                 Arg.THIS, Arg.aload(2))
         )),
         Map.entry(CLS_SPAWN_UTIL, List.of(
@@ -1415,8 +1417,8 @@ public final class Mc264Hooks {
             Hook.redirectInvoke(
                 "spawnMob",
                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)Ljava/util/Optional;",
-                InvokeMatch.first("net/minecraft/world/entity/Mob", "finalizeSpawn", DESC_MOB_FINALIZE_SPAWN),
-                SPAWN_HOOKS, "onTrialSpawnerFinalizeSpawn", DESC_ON_TRIAL_SPAWNER_FINALIZE_SPAWN,
+                InvokeMatch.first(CLS_SERVER_LEVEL, "tryAddFreshEntityWithPassengers", DESC_TRY_ADD_FRESH_ENTITY_WITH_PASSENGERS),
+                SPAWN_HOOKS, "onTrialSpawnerTryAddEntity", DESC_ON_TRIAL_SPAWNER_TRY_ADD_ENTITY,
                 Arg.aload(2))
         )),
         Map.entry(CLS_SUMMON_COMMAND, List.of(

@@ -40,7 +40,13 @@ public final class ServerEventCodec {
     public static final int SPAWN_KIND_PATROL = 2;
     /** {@code EntitySpawnEvent.kind}: zombie village siege setup check. */
     public static final int SPAWN_KIND_VILLAGE_SIEGE = 3;
-    /** {@code EntitySpawnEvent.kind}: post-{@code Mob.finalizeSpawn} notification (non-cancellable). */
+    /**
+     * {@code EntitySpawnEvent.kind}: post-spawn notification (non-cancellable). Fires after
+     * {@code Mob.finalizeSpawn}, and for {@code BaseSpawner} and {@code TrialSpawner} fires once
+     * per root entity after {@code ServerLevel.tryAddFreshEntityWithPassengers} returns
+     * {@code true} (including mobs with extra {@code SpawnData.entity} NBT and non-{@code Mob}
+     * entities).
+     */
     public static final int SPAWN_KIND_FINALIZE = 4;
     public static final int SPAWN_KIND_MAX = 4;
     public static final int SPAWN_REASON_MAX = 18;
