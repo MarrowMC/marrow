@@ -1557,6 +1557,17 @@ public final class Mc264Hooks {
                 ENTITY_TRAITS, "filterDurabilityChange",
                 "(ILnet/minecraft/world/item/ItemStack;Lnet/minecraft/server/level/ServerPlayer;)I",
                 Arg.THIS, Arg.aload(3)),
+            // #1722: preserve EquipmentSlot across hurtAndBreak -> applyDamage for EV_FLAG_ITEM_BROKEN.
+            Hook.redirectInvoke(
+                "hurtAndBreak",
+                "(ILnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/EquipmentSlot;)V",
+                InvokeMatch.first(
+                    CLS_ITEM_STACK,
+                    "hurtAndBreak",
+                    "(ILnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;Ljava/util/function/Consumer;)V"),
+                WORLD_OPS, "onHurtAndBreakWithSlot",
+                "(Lnet/minecraft/world/item/ItemStack;ILnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;Ljava/util/function/Consumer;Lnet/minecraft/world/entity/EquipmentSlot;)V",
+                Arg.aload(3)),
             Hook.afterInvoke(
                 "applyDamage",
                 "(ILnet/minecraft/server/level/ServerPlayer;Ljava/util/function/Consumer;)V",

@@ -412,8 +412,10 @@ pub const EV_FLAG_ITEM_STACK_ON_OTHER: u32 = 1u32 << 12u32
 /// this callback on a Marrow item to apply an interned component patch in place (returns `false` for
 /// vanilla items).
 pub const EV_FLAG_ITEM_CRAFTED: u32 = 1u32 << 13u32
-/// `EventContext.flags` bit 14: `HOOK_ITEM_ACTION` fired from `ItemStack.applyDamage` when a Marrow item
-/// breaks from durability loss (server-only; carries the pre-shrink copy's `meta_id`).
+/// `EventContext.flags` bit 14: `HOOK_ITEM_ACTION` fired from `ItemStack.applyDamage` after `shrink(1)` and
+/// the `onBreak` callback when a Marrow item or a `marrow.blood` `item_breaks`-matched item breaks from
+/// durability loss (server-only, non-cancellable; carries the pre-shrink copy's `meta_id` and, when known,
+/// the 1-based canonical player inventory slot in `block_state_id`, readable via `event_broken_slot`).
 pub const EV_FLAG_ITEM_BROKEN: u32 = 1u32 << 14u32
 /// Bitmask of all non-plain `HOOK_ITEM_ACTION` sub-event flags (entity interact, use lifecycle,
 /// `EV_FLAG_USE_FIRST`, container stack-click, crafted, and broken).
@@ -446,6 +448,22 @@ pub fn event_crafted_count(ev: EventContext) -> u32 {
         ev.block_state_id
     } else {
         0u32
+    }
+}
+
+/// Returns the canonical player inventory slot (`0..=8` mainhand hotbar, `36` feet, `37` legs,
+/// `38` chest, `39` head, `40` offhand) of a broken item on a `HOOK_ITEM_ACTION` (`hook_id` `35`,
+/// or `0` in `SimHost`) event with `EV_FLAG_ITEM_BROKEN` set, or `.None` when the slot is unknown.
+@budget(max_heap_allocs: 0)
+pub fn event_broken_slot(ev: EventContext) -> Option<u32> {
+    if (ev.hook_id == 0u16 || ev.hook_id == 35u16)
+        && (ev.flags & EV_FLAG_ITEM_BROKEN) != 0u32
+        && ev.block_state_id >= 1u32
+        && ev.block_state_id <= 41u32
+    {
+        .Some(ev.block_state_id - 1u32)
+    } else {
+        .None
     }
 }
 

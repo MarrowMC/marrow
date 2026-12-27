@@ -9738,6 +9738,12 @@ public final class Mc264HooksTest {
                         .invokeinterface(cdConsumer, "accept", MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)V"))
                         .return_();
                 });
+            cb.withMethodBody("hurtAndBreak",
+                MethodTypeDesc.ofDescriptor("(ILnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/EquipmentSlot;)V"),
+                ClassFile.ACC_PUBLIC, code -> code.aload(0).iload(1).aconst_null().aconst_null().aconst_null()
+                    .invokevirtual(cdStack, "hurtAndBreak",
+                        MethodTypeDesc.ofDescriptor("(ILnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;Ljava/util/function/Consumer;)V"))
+                    .return_());
             cb.withMethodBody("onCraftedBy", mtdStackCrafted, ClassFile.ACC_PUBLIC, code -> {
                 code.aload(0).invokevirtual(cdStack, "getItem", MethodTypeDesc.of(cdItem))
                     .aload(0).aload(1).invokevirtual(cdItem, "onCraftedBy", mtdItemCrafted).return_();
@@ -9827,6 +9833,7 @@ public final class Mc264HooksTest {
         Map<String, byte[]> map = new HashMap<>();
         for (String stub : new String[] {
             "net/minecraft/world/entity/LivingEntity",
+            "net/minecraft/world/entity/EquipmentSlot",
             "net/minecraft/world/entity/SlotAccess",
             "net/minecraft/world/inventory/ClickAction",
             "net/minecraft/server/level/ServerLevel",

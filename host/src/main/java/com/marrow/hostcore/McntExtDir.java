@@ -229,6 +229,17 @@ public final class McntExtDir {
     /** One parsed {@code MEXT}/{@code MIUS} v1 {@code item_uses} selector ({@code ns:path} or {@code #ns:path}). */
     public record ItemUseDef(long entryHash, String entry, boolean isTag) {}
 
+    /** Little-endian {@code "MIBK"} magic word ({@code 0x4B42494D}) for declarative {@code item_breaks}. */
+    public static final int MIBK_MAGIC = 0x4B42_494D;
+    public static final int MIBK_VERSION = 1;
+    public static final int STRIDE_ITEM_BREAK = 24;
+    public static final int ITEM_BREAKS_MAX_COUNT = 4_096;
+    public static final int ITEM_BREAKS_MAX_ENTRY_BYTES = 257;
+    public static final int ITEM_BREAK_FLAG_TAG = 1;
+
+    /** One parsed {@code MEXT}/{@code MIBK} v1 {@code item_breaks} selector ({@code ns:path} or {@code #ns:path}). */
+    public record ItemBreakDef(long entryHash, String entry, boolean isTag) {}
+
     /** Little-endian {@code "MBMD"} magic word ({@code 0x444D424D}) for declarative block-model templates. */
     public static final int MBMD_MAGIC = 0x444D_424D;
     public static final int MBMD_VERSION = 1;
@@ -749,7 +760,8 @@ public final class McntExtDir {
         ToolChangeDef[] toolChanges,
         RaiderDef[] raiders,
         VillagerThreatDef[] villagerThreats,
-        ItemUseDef[] itemUses
+        ItemUseDef[] itemUses,
+        ItemBreakDef[] itemBreaks
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -759,7 +771,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -993,10 +1005,12 @@ public final class McntExtDir {
         VillagerThreatDef[] villagerThreats = mvth != null ? parseVillagerThreats(mcnt, mvth) : new VillagerThreatDef[0];
         DirEntry mius = entries.get(Integer.valueOf(MIUS_MAGIC));
         ItemUseDef[] itemUses = mius != null ? parseItemUses(mcnt, mius, (int) poolOff, (int) poolLen) : new ItemUseDef[0];
+        DirEntry mibk = entries.get(Integer.valueOf(MIBK_MAGIC));
+        ItemBreakDef[] itemBreaks = mibk != null ? parseItemBreaks(mcnt, mibk, (int) poolOff, (int) poolLen) : new ItemBreakDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1005,7 +1019,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -2147,6 +2161,50 @@ public final class McntExtDir {
             if (c == '.' && i > p0 && s.charAt(i - 1) == '.') return false;
         }
         return isTag || !"minecraft:air".equals(s);
+    }
+
+    private static ItemBreakDef[] parseItemBreaks(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MIBK_VERSION) {
+            throw new IllegalArgumentException("unsupported MIBK version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MIBK_MAGIC, STRIDE_ITEM_BREAK, MIBK_VERSION, ITEM_BREAKS_MAX_COUNT, "MIBK");
+        ItemBreakDef[] out = new ItemBreakDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_ITEM_BREAK;
+            long h = le64(mcnt, at);
+            if (h == 0L) throw new IllegalArgumentException("MIBK zero entry_hash at " + i);
+            if (i > 0 && Long.compareUnsigned(h, prevHash) <= 0) {
+                throw new IllegalArgumentException("MIBK entry_hash unsorted or duplicate at " + i);
+            }
+            int eOff = Xxh64.le32(mcnt, at + 8);
+            int eLen = Xxh64.le32(mcnt, at + 12);
+            int flags = mcnt[at + 16] & 0xFF;
+            int rsv0 = mcnt[at + 17] & 0xFF;
+            int rsv1 = (mcnt[at + 18] & 0xFF) | ((mcnt[at + 19] & 0xFF) << 8);
+            int rsv2 = Xxh64.le32(mcnt, at + 20);
+            if (eLen < 3 || eLen > ITEM_BREAKS_MAX_ENTRY_BYTES
+                || (flags & ~ITEM_BREAK_FLAG_TAG) != 0
+                || rsv0 != 0 || rsv1 != 0 || rsv2 != 0) {
+                throw new IllegalArgumentException("MIBK invalid record at " + i);
+            }
+            String entry = readUtf8(mcnt, poolOff, poolLen, eOff, eLen);
+            if (!isValidStackClickEntry(entry)) {
+                throw new IllegalArgumentException("MIBK invalid selector at " + i + ": " + entry);
+            }
+            boolean isTag = entry.charAt(0) == '#';
+            if ((isTag ? ITEM_BREAK_FLAG_TAG : 0) != flags) {
+                throw new IllegalArgumentException("MIBK tag flag mismatch at " + i + " for " + entry);
+            }
+            if (Xxh64.hash(entry) != h) {
+                throw new IllegalArgumentException("MIBK entry_hash mismatch at " + i + " for " + entry);
+            }
+            out[i] = new ItemBreakDef(h, entry, isTag);
+            prevHash = h;
+        }
+        return out;
     }
 
     private static ItemUseDef[] parseItemUses(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {

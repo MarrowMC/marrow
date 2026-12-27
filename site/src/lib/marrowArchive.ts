@@ -60,7 +60,7 @@ const MCNT_KNOWN_MEXT_TAGS = new Set<number>([
   0x544d534d, 0x4e54424d, 0x5041424d, 0x5054424d, 0x544f504d, 0x584e454d,
   0x4e50534d, 0x424d5a4d, 0x3258424d, 0x494f504d, 0x5250564d, 0x4c42564d,
   0x4f53424d, 0x4943424d, 0x4645424d, 0x444d424d, 0x4b43534d, 0x4354424d,
-  0x4441524d, 0x4854564d, 0x5355494d,
+  0x4441524d, 0x4854564d, 0x5355494d, 0x4b42494d,
 ]);
 const CONTENT_MCNT_SUBMOD_RE = /^mods\/([^/\\.][^/\\]*)\/content\.mcnt$/;
 
@@ -1871,6 +1871,7 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
     let dataPacks: string[] = [];
     let stackClicks: string[] = [];
     let itemUses: string[] = [];
+    let itemBreaks: string[] = [];
 
     const seen = new Set<string>();
     let idLine = startLine;
@@ -1883,6 +1884,7 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
     let dataPacksLine = startLine;
     let stackClicksLine = startLine;
     let itemUsesLine = startLine;
+    let itemBreaksLine = startLine;
 
     while (true) {
       cur.skipTrivia();
@@ -2064,6 +2066,10 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
           itemUses = parseStackClicks(cur, fieldLine, "item_uses");
           itemUsesLine = fieldLine;
           break;
+        case "item_breaks":
+          itemBreaks = parseStackClicks(cur, fieldLine, "item_breaks");
+          itemBreaksLine = fieldLine;
+          break;
         case "fuzz_sinks":
           parseFuzzSinks(cur, fieldLine);
           break;
@@ -2171,6 +2177,12 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
       throw new ParseError(
         `item_uses cannot be declared on side: .Client at line ${itemUsesLine}`,
         itemUsesLine
+      );
+    }
+    if (itemBreaks.length > 0 && side === "client") {
+      throw new ParseError(
+        `item_breaks cannot be declared on side: .Client at line ${itemBreaksLine}`,
+        itemBreaksLine
       );
     }
     if (dataPacks.length > 0) {

@@ -312,6 +312,7 @@ public final class Mc264PackSyncClient {
             Mc264BeaconEffects.suppressForRemoteVanilla();
             Mc264StackClicks.suppressForRemoteVanilla();
             Mc264ItemUses.suppressForRemoteVanilla();
+            Mc264ItemBreaks.suppressForRemoteVanilla();
             Mc264ToolChanges.suppressForRemoteVanilla();
         }
         if (!self.transferDeferred && !self.samePackRemoteActive) {
@@ -643,6 +644,7 @@ public final class Mc264PackSyncClient {
         boolean wasBeaconSuppressed = Mc264BeaconEffects.isSuppressedForRemoteVanilla();
         boolean wasStackClicksSuppressed = Mc264StackClicks.isSuppressedForRemoteVanilla();
         boolean wasItemUsesSuppressed = Mc264ItemUses.isSuppressedForRemoteVanilla();
+        boolean wasItemBreaksSuppressed = Mc264ItemBreaks.isSuppressedForRemoteVanilla();
         boolean wasToolChangeSuppressed = Mc264ToolChanges.isSuppressedForRemoteVanilla();
         boolean hadRemoteLightCfg = Mc264VanillaBlockLight.clearRemoteConfigSession();
         if (swappedFromBaseline) {
@@ -650,6 +652,7 @@ public final class Mc264PackSyncClient {
             Mc264BeaconEffects.setSuppressedForRemoteVanilla(false);
             Mc264StackClicks.setSuppressedForRemoteVanilla(false);
             Mc264ItemUses.setSuppressedForRemoteVanilla(false);
+            Mc264ItemBreaks.setSuppressedForRemoteVanilla(false);
             Mc264ToolChanges.setSuppressedForRemoteVanilla(false);
             // Never call marrow.ctl.cfg.server_clear while remote .bmods are still loaded;
             // swap_begin(baseline) flushes remote_cfg_dir and clears server_overlay during teardown.
@@ -670,6 +673,9 @@ public final class Mc264PackSyncClient {
             if (wasItemUsesSuppressed) {
                 Mc264ItemUses.clearRemoteVanillaSuppression(runtime.itemUseDefs());
             }
+            if (wasItemBreaksSuppressed) {
+                Mc264ItemBreaks.clearRemoteVanillaSuppression(runtime.itemBreakDefs());
+            }
             if (wasToolChangeSuppressed) {
                 Mc264ToolChanges.clearRemoteVanillaSuppression(runtime.toolChangeDefs(), runtime.diagnostics());
             }
@@ -678,6 +684,7 @@ public final class Mc264PackSyncClient {
             Mc264BeaconEffects.setSuppressedForRemoteVanilla(false);
             Mc264StackClicks.setSuppressedForRemoteVanilla(false);
             Mc264ItemUses.setSuppressedForRemoteVanilla(false);
+            Mc264ItemBreaks.setSuppressedForRemoteVanilla(false);
             Mc264ToolChanges.setSuppressedForRemoteVanilla(false);
             restoreBaselineNowOrDefer(mc, true);
         } else {
@@ -694,6 +701,9 @@ public final class Mc264PackSyncClient {
             }
             if (wasItemUsesSuppressed) {
                 Mc264ItemUses.clearRemoteVanillaSuppression(runtime.itemUseDefs());
+            }
+            if (wasItemBreaksSuppressed) {
+                Mc264ItemBreaks.clearRemoteVanillaSuppression(runtime.itemBreakDefs());
             }
             if (wasToolChangeSuppressed) {
                 Mc264ToolChanges.clearRemoteVanillaSuppression(runtime.toolChangeDefs(), runtime.diagnostics());
@@ -1554,6 +1564,7 @@ public final class Mc264PackSyncClient {
             Mc264BeaconEffects.setSuppressedForRemoteVanilla(false);
             Mc264StackClicks.setSuppressedForRemoteVanilla(false);
             Mc264ItemUses.setSuppressedForRemoteVanilla(false);
+            Mc264ItemBreaks.setSuppressedForRemoteVanilla(false);
             Mc264ToolChanges.setSuppressedForRemoteVanilla(false);
             Mc264VanillaBlockLight.beginRemoteConfigSession();
             byte[] mergedMcnt = runtime.syncMountedClotsAfterPackSwap(plan.slotPaths());
@@ -2023,6 +2034,9 @@ public final class Mc264PackSyncClient {
         if (Mc264ItemUses.isSuppressedForRemoteVanilla()) {
             Mc264ItemUses.clearRemoteVanillaSuppression(runtime.itemUseDefs());
         }
+        if (Mc264ItemBreaks.isSuppressedForRemoteVanilla()) {
+            Mc264ItemBreaks.clearRemoteVanillaSuppression(runtime.itemBreakDefs());
+        }
         if (Mc264ToolChanges.isSuppressedForRemoteVanilla()) {
             Mc264ToolChanges.clearRemoteVanillaSuppression(runtime.toolChangeDefs(), runtime.diagnostics());
         }
@@ -2091,6 +2105,7 @@ public final class Mc264PackSyncClient {
                 Mc264BeaconEffects.revertToVanilla();
                 Mc264StackClicks.revertToVanilla();
                 Mc264ItemUses.revertToVanilla();
+                Mc264ItemBreaks.revertToVanilla();
                 Mc264ToolChanges.revertToVanilla();
                 runtime.publishSessionState(false, true);
             }

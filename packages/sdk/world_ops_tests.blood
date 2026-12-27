@@ -87,6 +87,13 @@ test "world_ops zero-alloc codecs, SNBT depth bounds, and SimHost round-trips" {
 
     assert EV_FLAG_ITEM_CRAFTED == (1u32 << 13u32)
     assert EV_FLAG_ITEM_BROKEN == (1u32 << 14u32)
+    let bev: EventContext = event_context_empty()
+    bev.flags = EV_FLAG_ITEM_BROKEN
+    assert event_broken_slot(bev).is_none()
+    bev.block_state_id = 38u32
+    assert event_broken_slot(bev) == .Some(37u32)
+    bev.block_state_id = 42u32
+    assert event_broken_slot(bev).is_none()
     provide { SimHost(sim) } {
         let out: [u8; 64] = [0u8; 64]
         assert WorldRead.death_event_text(DEATH_TEXT_PLAIN, mut out) == -1i64

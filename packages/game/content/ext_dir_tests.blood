@@ -2455,3 +2455,29 @@ test "mext_mius_item_uses_roundtrip_and_dedup_merge" {
     let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
     assert vm.item_uses_count() == 3u32
 }
+
+test "mext_mibk_item_breaks_roundtrip_and_dedup_merge" {
+    assert ITEM_BREAKS_MAGIC == 0x4B42_494Du32
+    assert ITEM_BREAKS_VERSION == 1u32
+    assert STRIDE_ITEM_BREAK == 24u32
+    assert ITEM_BREAKS_MAX_COUNT == 4096u64
+    assert ITEM_BREAK_FLAG_TAG == 1u8
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert b1.add_item_break("minecraft:golden_sword")
+    assert b1.add_item_break("#pockets:has_pockets")
+    assert !b1.add_item_break("minecraft:golden_sword")
+    assert !b1.add_item_break("minecraft:air")
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.item_breaks_count() == 2u32
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    assert b2.add_item_break("minecraft:golden_sword")
+    assert b2.add_item_break("minecraft:elytra")
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.item_breaks_count() == 3u32
+}

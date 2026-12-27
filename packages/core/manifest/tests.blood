@@ -5102,3 +5102,23 @@ test "ChatLineAdded parses, gates Hud and client side, and wires BMOD_OP_EXT_HOO
     assert fused.contains("BmodUiLayer")
     assert !fused.contains("BmodWorldWriteLayer")
 }
+
+test "manifest item_breaks parse, clone, format round-trip, and enforce strict bounds" {
+    assert explain_of("Mod { id: \"x\", version: \"1.0.0\", bogus: 1 }").contains("item_breaks")
+    let src: str = "Mod {\n  id: \"pockets\"\n  version: \"1.0.0\"\n  side: .Both\n  item_breaks: [\"#pockets:has_pockets\", \"minecraft:golden_sword\", \"minecraft:elytra\"]\n}\n"
+    let m: ModManifest = parse_manifest(src)?
+    assert m.item_breaks.len() == 3u64
+    let mc: ModManifest = clone_manifest(m)
+    assert mc.item_breaks.len() == 3u64 && mc.item_breaks[1u64] == "minecraft:golden_sword"
+    let fmt: str = format_manifest(mc)
+    assert fmt.contains("item_breaks: [\"#pockets:has_pockets\", \"minecraft:golden_sword\", \"minecraft:elytra\"]")
+    assert parse_manifest(fmt)?.item_breaks.len() == 3u64
+    assert parse_manifest("Mod { id: \"c\", version: \"1.0.0\", side: .Client, item_breaks: [] }")?.item_breaks.is_empty()
+    assert parse_manifest("Mod { id: \"s\", version: \"1.0.0\", side: .Server, item_breaks: [\"minecraft:elytra\"] }")?.item_breaks.len() == 1u64
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_breaks: [\"minecraft:air\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_breaks: [\"minecraft:../x\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_breaks: [\"minecraft:a//b\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_breaks: [\"minecraft:elytra\", \"minecraft:elytra\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", item_breaks: [], item_breaks: [] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", side: .Client, item_breaks: [\"minecraft:elytra\"] }").is_some()
+}

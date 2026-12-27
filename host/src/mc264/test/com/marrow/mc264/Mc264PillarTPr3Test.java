@@ -456,6 +456,22 @@ public final class Mc264PillarTPr3Test {
     private static void testStackClicksContract() throws IOException {
         check(!Mc264StackClicks.isActive(), "i1484: inactive by default");
         check(!Mc264ItemUses.isActive(), "i1645: inactive by default");
+        check(!Mc264ItemBreaks.isActive(), "i1722: inactive by default");
+        checkEq(0, Mc264WorldOps.encodeBrokenSlot(null, null), "i1722: null slot -> 0");
+        try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264ItemBreaks.class")) {
+            check(is != null, "i1722: Mc264ItemBreaks.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1722: no reflection in " + mm.methodName());
+                        check(!owner.startsWith("net/minecraft/client/"), "i1722: no client ref in " + mm.methodName());
+                    }
+                }
+            }
+        }
         try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264ItemUses.class")) {
             check(is != null, "i1645: Mc264ItemUses.class readable");
             var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
@@ -1460,6 +1476,39 @@ public final class Mc264PillarTPr3Test {
                                 check(!Mc264ItemUses.isActive(), "i1645/bs: reverted");
                             } finally {
                                 Mc264ItemUses.reset();
+                            }
+                            // Issue #1722: Mc264ItemBreaks snapshot, suppression, tag reload, and self-dispatch skip.
+                            try {
+                                Mc264ItemBreaks.reset();
+                                var ibDefs = new com.marrow.hostcore.McntExtDir.ItemBreakDef[] {
+                                    new com.marrow.hostcore.McntExtDir.ItemBreakDef(
+                                        com.marrow.hostcore.Xxh64.hash("minecraft:golden_sword"), "minecraft:golden_sword", false),
+                                    new com.marrow.hostcore.McntExtDir.ItemBreakDef(
+                                        com.marrow.hostcore.Xxh64.hash("minecraft:leather_leggings"), "minecraft:leather_leggings", false)
+                                };
+                                Mc264ItemBreaks.apply(ibDefs);
+                                check(Mc264ItemBreaks.isActive(), "i1722/bs: active");
+                                checkEq(37, Mc264WorldOps.encodeBrokenSlot(null, net.minecraft.world.entity.EquipmentSlot.FEET), "i1722: feet -> 37");
+                                checkEq(38, Mc264WorldOps.encodeBrokenSlot(null, net.minecraft.world.entity.EquipmentSlot.LEGS), "i1722: legs -> 38");
+                                checkEq(39, Mc264WorldOps.encodeBrokenSlot(null, net.minecraft.world.entity.EquipmentSlot.CHEST), "i1722: chest -> 39");
+                                checkEq(40, Mc264WorldOps.encodeBrokenSlot(null, net.minecraft.world.entity.EquipmentSlot.HEAD), "i1722: head -> 40");
+                                checkEq(41, Mc264WorldOps.encodeBrokenSlot(null, net.minecraft.world.entity.EquipmentSlot.OFFHAND), "i1722: offhand -> 41");
+                                check(Mc264ItemBreaks.matches(net.minecraft.world.item.Items.GOLDEN_SWORD), "i1722/bs: matches golden_sword");
+                                check(Mc264ItemBreaks.matches(net.minecraft.world.item.Items.LEATHER_LEGGINGS), "i1722/bs: matches leather_leggings");
+                                check(!Mc264ItemBreaks.matches(net.minecraft.world.item.Items.IRON_SWORD), "i1722/bs: skips unlisted iron_sword");
+                                check(!Mc264ItemBreaks.matches(net.minecraft.world.item.Items.AIR), "i1722/bs: skips air");
+                                Mc264ItemBreaks.onTagsUpdated();
+                                check(Mc264ItemBreaks.matches(net.minecraft.world.item.Items.GOLDEN_SWORD), "i1722/bs: survives tag reload");
+                                MarrowItem miStub3 = (MarrowItem) alloc.invoke(unsafe, MarrowItem.class);
+                                check(!Mc264ItemBreaks.matches(miStub3), "i1722/bs: skips MarrowItem");
+                                Mc264ItemBreaks.suppressForRemoteVanilla();
+                                check(!Mc264ItemBreaks.isActive(), "i1722/bs: suppressed");
+                                Mc264ItemBreaks.clearRemoteVanillaSuppression(ibDefs);
+                                check(Mc264ItemBreaks.isActive() && Mc264ItemBreaks.matches(net.minecraft.world.item.Items.GOLDEN_SWORD), "i1722/bs: restored");
+                                Mc264ItemBreaks.revertToVanilla();
+                                check(!Mc264ItemBreaks.isActive(), "i1722/bs: reverted");
+                            } finally {
+                                Mc264ItemBreaks.reset();
                             }
                         } finally {
                             ad.uninstall();

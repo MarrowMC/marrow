@@ -524,13 +524,65 @@ public final class Mc264WorldOps {
      * Dispatches {@link HostCoreRuntime#EV_FLAG_ITEM_BROKEN} on {@code HOOK_ITEM_ACTION} for Marrow items
      * with the pre-shrink copy's interned {@code meta_id}.
      */
+    private static final ThreadLocal<net.minecraft.world.entity.EquipmentSlot> ACTIVE_BREAK_SLOT = new ThreadLocal<>();
+
+    /**
+     * Redirects the 4-arg {@code ItemStack.hurtAndBreak} call inside
+     * {@code ItemStack.hurtAndBreak(int, LivingEntity, EquipmentSlot)} so {@link #onItemBroken}
+     * knows the canonical player inventory slot when a {@link ServerPlayer}'s item breaks.
+     */
+    public static void onHurtAndBreakWithSlot(
+        ItemStack stack,
+        int amount,
+        ServerLevel level,
+        ServerPlayer sp,
+        java.util.function.Consumer<ItemStack> onBreak,
+        net.minecraft.world.entity.EquipmentSlot slot
+    ) {
+        if (sp == null || slot == null) {
+            stack.hurtAndBreak(amount, level, sp, onBreak);
+            return;
+        }
+        net.minecraft.world.entity.EquipmentSlot prev = ACTIVE_BREAK_SLOT.get();
+        ACTIVE_BREAK_SLOT.set(slot);
+        try {
+            stack.hurtAndBreak(amount, level, sp, onBreak);
+        } finally {
+            if (prev == null) {
+                ACTIVE_BREAK_SLOT.remove();
+            } else {
+                ACTIVE_BREAK_SLOT.set(prev);
+            }
+        }
+    }
+
+    static int encodeBrokenSlot(ServerPlayer sp, net.minecraft.world.entity.EquipmentSlot slot) {
+        if (slot == null) return 0;
+        return switch (slot) {
+            case MAINHAND -> (sp != null && sp.getInventory() != null) ? sp.getInventory().getSelectedSlot() + 1 : 0;
+            case FEET -> 37;
+            case LEGS -> 38;
+            case CHEST -> 39;
+            case HEAD -> 40;
+            case OFFHAND -> 41;
+            default -> 0;
+        };
+    }
+
     public static void onItemBroken(ItemStack brokenCopy, ServerPlayer sp) {
         if (sp == null || brokenCopy == null || brokenCopy.isEmpty() || sp.level().isClientSide()) {
             return;
         }
-        long itemHash = marrowItemHash(brokenCopy.getItem());
+        Item item = brokenCopy.getItem();
+        long itemHash = marrowItemHash(item);
         if (itemHash == 0L) {
-            return;
+            if (!Mc264ItemBreaks.isActive() || !Mc264ItemBreaks.matches(item)) {
+                return;
+            }
+            itemHash = Mc264PortBeOps.itemHashOf(item);
+            if (itemHash == 0L) {
+                return;
+            }
         }
         Mc264Adapter ad = Mc264Adapter.active();
         if (ad == null) {
@@ -561,14 +613,14 @@ public final class Mc264WorldOps {
             sp.getId(),
             Mc264Adapter.dimensionId(sp.level()),
             pos.getX(), pos.getY(), pos.getZ(),
-            0,
+            ACTIVE_BREAK_SLOT.get() == net.minecraft.world.entity.EquipmentSlot.OFFHAND ? 1 : 0,
             sp.isShiftKeyDown(),
             sp.isCreative(),
             itemHash,
             brokenCopy.getCount(),
             metaId,
             HostCoreRuntime.EV_FLAG_ITEM_BROKEN,
-            0
+            encodeBrokenSlot(sp, ACTIVE_BREAK_SLOT.get())
         );
     }
 

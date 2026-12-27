@@ -162,6 +162,8 @@ pub struct ModManifest {
     pub stack_clicks: Vec<str> = []
     /// Optional vanilla/external item IDs (`"ns:path"`) and item tags (`"#ns:path"`) whose server-side `useItem` (right-click in air) dispatches to `.ItemAction` (`MEXT`/`MIUS`).
     pub item_uses: Vec<str> = []
+    /// Optional vanilla/external item IDs (`"ns:path"`) and item tags (`"#ns:path"`) whose durability break in `ItemStack.applyDamage` dispatches `.ItemAction` with `EV_FLAG_ITEM_BROKEN` (`MEXT`/`MIBK`).
+    pub item_breaks: Vec<str> = []
     /// Optional item IDs (`"ns:path"`) that a mod may legitimately consume into saved non-item value during player-action steps in `marrow fuzz` (recorded as non-failing `sink` under `auto`; embedded in `SECT_BIN_TABLES` `MFZS` v1).
     pub fuzz_sinks: Vec<str> = []
 }
@@ -178,6 +180,17 @@ pub const MAX_ITEM_USE_ENTRY_BYTES: u64 = 257u64
 /// Returns `true` when `entry` is a valid `marrow.blood` `item_uses` selector (same grammar as `is_valid_stack_click_entry`).
 @budget(max_heap_allocs: 0)
 pub fn is_valid_item_use_entry(entry: str) -> bool {
+    is_valid_stack_click_entry(entry)
+}
+
+/// Maximum number of `item_breaks` entries allowed in one `marrow.blood` manifest (`256`).
+pub const MAX_ITEM_BREAKS_PER_MOD: u64 = 256u64
+/// Maximum UTF-8 byte length of one `item_breaks` entry (optional `#` plus `3..=256`-byte `ns:path`).
+pub const MAX_ITEM_BREAK_ENTRY_BYTES: u64 = 257u64
+
+/// Returns `true` when `entry` is a valid `marrow.blood` `item_breaks` selector (same grammar as `is_valid_stack_click_entry`).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_item_break_entry(entry: str) -> bool {
     is_valid_stack_click_entry(entry)
 }
 
@@ -620,6 +633,7 @@ pub fn clone_manifest(m: ModManifest) -> ModManifest {
         data_packs: clone_str_vec(m.data_packs)
         stack_clicks: clone_str_vec(m.stack_clicks)
         item_uses: clone_str_vec(m.item_uses)
+        item_breaks: clone_str_vec(m.item_breaks)
         fuzz_sinks: clone_str_vec(m.fuzz_sinks)
     }
 }

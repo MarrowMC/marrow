@@ -1323,6 +1323,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
     let data_packs: Vec<str> = []
     let stack_clicks: Vec<str> = []
     let item_uses: Vec<str> = []
+    let item_breaks: Vec<str> = []
     let fuzz_sinks: Vec<str> = []
 
     let has_id: bool = false
@@ -1366,6 +1367,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
     let has_data_packs: bool = false
     let has_stack_clicks: bool = false
     let has_item_uses: bool = false
+    let has_item_breaks: bool = false
     let has_fuzz_sinks: bool = false
     let terrain_preview_line: u32 = start_line
     let config_screen_line: u32 = start_line
@@ -1374,6 +1376,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
     let data_packs_line: u32 = start_line
     let stack_clicks_line: u32 = start_line
     let item_uses_line: u32 = start_line
+    let item_breaks_line: u32 = start_line
 
     let id_line: u32 = start_line
     let version_line: u32 = start_line
@@ -1770,6 +1773,29 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
             item_uses = move raw_iu
             has_item_uses = true
             item_uses_line = field_line
+        } else if key == "item_breaks" {
+            if has_item_breaks { fail_dup_field(collect, mut detail, head, "item_breaks", field_line)? }
+            let raw_ib: Vec<str> = parse_str_list(src, mut pos, mut line)?
+            if raw_ib.len() > MAX_ITEM_BREAKS_PER_MOD {
+                if collect { detail = "item_breaks exceeds maximum of ${MAX_ITEM_BREAKS_PER_MOD} entries at line ${field_line}" }
+                fail ManifestError.Syntax { line: field_line }
+            }
+            let seen_ib: Set<str> = Set.new<str>()
+            let ibi: u64 = 0u64
+            while ibi < raw_ib.len() {
+                if !is_valid_item_break_entry(raw_ib[ibi]) {
+                    if collect { detail = "invalid item_breaks entry '${raw_ib[ibi]}' at line ${field_line} (expected lowercase 'ns:path' item ID other than 'minecraft:air', or '#ns:path' item tag ID, 3..=256 bytes, no whitespace, '..', or '//')" }
+                    fail ManifestError.Syntax { line: field_line }
+                }
+                if !seen_ib.insert(raw_ib[ibi].clone()) {
+                    if collect { detail = "duplicate item_breaks entry '${raw_ib[ibi]}' at line ${field_line}" }
+                    fail ManifestError.Syntax { line: field_line }
+                }
+                ibi += 1u64
+            }
+            item_breaks = move raw_ib
+            has_item_breaks = true
+            item_breaks_line = field_line
         } else if key == "fuzz_sinks" {
             if has_fuzz_sinks { fail_dup_field(collect, mut detail, head, "fuzz_sinks", field_line)? }
             let raw_fs: Vec<str> = parse_str_list(src, mut pos, mut line)?
@@ -1911,6 +1937,10 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
         if collect { detail = "item_uses cannot be declared on side: .Client at line ${item_uses_line}" }
         fail ManifestError.Syntax { line: item_uses_line }
     }
+    if item_breaks.len() > 0u64 && (side is Side.Client) {
+        if collect { detail = "item_breaks cannot be declared on side: .Client at line ${item_breaks_line}" }
+        fail ManifestError.Syntax { line: item_breaks_line }
+    }
     if data_packs.len() > 0u64 {
         if side is Side.Client {
             if collect { detail = "data_packs cannot be declared on side: .Client at line ${data_packs_line}" }
@@ -1991,6 +2021,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
         data_packs: move data_packs
         stack_clicks: move stack_clicks
         item_uses: move item_uses
+        item_breaks: move item_breaks
         fuzz_sinks: move fuzz_sinks
     }
 }
@@ -2089,6 +2120,10 @@ pub fn format_manifest(m: ModManifest) -> str {
         b.push_str("\n    item_uses: ")
         push_str_list(mut b, m.item_uses)
     }
+    if m.item_breaks.len() > 0u64 {
+        b.push_str("\n    item_breaks: ")
+        push_str_list(mut b, m.item_breaks)
+    }
     if m.fuzz_sinks.len() > 0u64 {
         b.push_str("\n    fuzz_sinks: ")
         push_str_list(mut b, m.fuzz_sinks)
@@ -2102,7 +2137,7 @@ priv const VALID_SIDE_VARIANTS: str = ".Client, .Server, .Both"
 priv const VALID_KIND_VARIANTS: str = ".Mod, .Library, .Kit, .Pack"
 priv const VALID_DEP_FIELDS: str = "id, req"
 priv const VALID_KEYBIND_FIELDS: str = "id, category, default_key, key_type, mods, context"
-priv const VALID_MOD_FIELDS: str = "id, name, version, side, mc, caps, hooks, deps, kind, provides, optional_deps, breaks, license, authors, repo, exports, allow_caps, keeps_state, has_jobs, terrain_preview, has_services, sdk, description, icon, homepage, issues, parent, badges, links, contributors, update_checker, has_config_screen, provides_config_for, namespaces, commands, client_config, include_c_tags, keybinds, data_packs, stack_clicks, item_uses, fuzz_sinks"
+priv const VALID_MOD_FIELDS: str = "id, name, version, side, mc, caps, hooks, deps, kind, provides, optional_deps, breaks, license, authors, repo, exports, allow_caps, keeps_state, has_jobs, terrain_preview, has_services, sdk, description, icon, homepage, issues, parent, badges, links, contributors, update_checker, has_config_screen, provides_config_for, namespaces, commands, client_config, include_c_tags, keybinds, data_packs, stack_clicks, item_uses, item_breaks, fuzz_sinks"
 priv const MAX_ERROR_SNIPPET_LEN: u64 = 120u64
 
 priv fn strip_outer_brackets(s: str) -> str {

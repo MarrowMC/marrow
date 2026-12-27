@@ -77,6 +77,7 @@ public final class McntExtensionsTest {
         testMradRaiders();
         testMvthVillagerThreats();
         testMiusItemUses();
+        testMibkItemBreaks();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3333,6 +3334,65 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static void testMibkItemBreaks() {
+        check(McntExtDir.MIBK_MAGIC == 0x4B42_494D && McntExtDir.MIBK_VERSION == 1
+            && McntExtDir.STRIDE_ITEM_BREAK == 24 && McntExtDir.ITEM_BREAKS_MAX_COUNT == 4096
+            && McntExtDir.ITEM_BREAKS_MAX_ENTRY_BYTES == 257 && McntExtDir.ITEM_BREAK_FLAG_TAG == 1,
+            "MIBK constants");
+        String s1 = "#pockets:has_pockets";
+        String s2 = "minecraft:golden_sword";
+        long h1 = Xxh64.hash(s1), h2 = Xxh64.hash(s2);
+        String[] entries = Long.compareUnsigned(h1, h2) < 0 ? new String[] { s1, s2 } : new String[] { s2, s1 };
+        byte[] p0 = entries[0].getBytes(StandardCharsets.UTF_8);
+        byte[] p1 = entries[1].getBytes(StandardCharsets.UTF_8);
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int poolLen = p0.length + p1.length;
+        int mibkOff = (poolOff + poolLen + 7) & ~7;
+        int mibkLen = 16 + 2 * McntExtDir.STRIDE_ITEM_BREAK;
+        int mextOff = (mibkOff + mibkLen + 7) & ~7;
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolLen);
+        System.arraycopy(p0, 0, raw, poolOff, p0.length);
+        System.arraycopy(p1, 0, raw, poolOff + p0.length, p1.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(mibkOff, McntExtDir.MIBK_MAGIC);
+        bb.putInt(mibkOff + 4, 2);
+        bb.putInt(mibkOff + 8, McntExtDir.STRIDE_ITEM_BREAK);
+        bb.putInt(mibkOff + 12, McntExtDir.MIBK_VERSION);
+        int[] offs = { 0, p0.length };
+        int[] lens = { p0.length, p1.length };
+        for (int i = 0; i < 2; i++) {
+            int at = mibkOff + 16 + i * McntExtDir.STRIDE_ITEM_BREAK;
+            bb.putLong(at, Xxh64.hash(entries[i]));
+            bb.putInt(at + 8, offs[i]);
+            bb.putInt(at + 12, lens[i]);
+            raw[at + 16] = (byte) (entries[i].startsWith("#") ? 1 : 0);
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MIBK_MAGIC);
+        bb.putInt(mextOff + 20, mibkOff);
+        bb.putInt(mextOff + 24, mibkLen);
+        bb.putShort(mextOff + 28, (short) 1);
+        McntExtDir.Parsed p = McntExtDir.parse(raw);
+        check(p.itemBreaks().length == 2 && p.itemBreaks()[0].entry().equals(entries[0]) && p.itemBreaks()[1].entry().equals(entries[1]), "MIBK roundtrip");
+        byte[] badFlag = raw.clone();
+        badFlag[mibkOff + 16 + 16] ^= 1;
+        checkThrows(() -> McntExtDir.parse(badFlag), "MIBK tag flag mismatch");
+        byte[] badVer = raw.clone();
+        ByteBuffer.wrap(badVer).order(ByteOrder.LITTLE_ENDIAN).putShort(mextOff + 28, (short) 2);
+        checkThrows(() -> McntExtDir.parse(badVer), "MIBK bad dirVer");
     }
 
     private static void testMiusItemUses() {
