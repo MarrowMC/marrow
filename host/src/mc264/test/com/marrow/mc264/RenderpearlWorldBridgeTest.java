@@ -859,6 +859,11 @@ public final class RenderpearlWorldBridgeTest {
                 "fast draw_f compiles out dFdx/dFdy screen-space derivatives");
             check(extMsl.contains("dfdx") && extMsl.contains("dfdy"),
                 "extended draw_ext_f retains dFdx/dFdy for planar LIGHT_CONTACT");
+            // #2055: optimized TRACE vertex shader folds out glareEnd (* 8.0) while DRAW keeps it.
+            String traceVMsl = Files.readString(tmp.resolve("trace_v.metal"), StandardCharsets.UTF_8);
+            String drawVMsl = Files.readString(tmp.resolve("draw_v.metal"), StandardCharsets.UTF_8);
+            check(!traceVMsl.contains("8.0"), "i2055: trace_v MSL folds out glareEnd (* 8.0)");
+            check(drawVMsl.contains("8.0"), "i2055: draw_v MSL retains glareEnd (* 8.0) for glowing lights");
         } finally {
             try (var stream = Files.list(tmp)) {
                 for (Path p : stream.toList()) {
@@ -867,6 +872,53 @@ public final class RenderpearlWorldBridgeTest {
             }
             Files.deleteIfExists(tmp);
         }
+    }
+
+    /** Float32 mirror of {@link LightShaders#LIGHT_VERTEX}'s bounding-box {@code pad} calculation. */
+    private static float evalLightVertexPad(boolean onlyLit, float power, float reachRaw, float glow, float width) {
+        float reach = Math.max(0.0f, Math.min(65000.0f, reachRaw));
+        float litPad = (power != 0.0f && reach > 0.0f) ? reach + 0.05f : 0.0f;
+        float glare = width > 0.0f ? width * 8.0f + 0.05f : 0.0f;
+        float corePad = (!onlyLit && glow != 0.0f) ? glare : 0.0f;
+        return Math.max(litPad, corePad);
+    }
+
+    private static void testIssue2055LightVertexGlareBounds() {
+        String lv = LightShaders.LIGHT_VERTEX;
+        check(lv.contains("float glow = uL[i + 5].x;"), "i2055: LIGHT_VERTEX reads glow from uL[i + 5].x");
+        check(lv.contains("float litPad = (power != 0.0 && reach > 0.0) ? reach + 0.05 : 0.0;"),
+            "i2055: LIGHT_VERTEX adds 0.05 pixel-snap margin only to active illumination reach");
+        check(lv.contains("float corePad = (!ONLY_LIT && glow != 0.0) ? glareEnd(a.w) : 0.0;"),
+            "i2055: LIGHT_VERTEX gates glareEnd on !ONLY_LIT && glow != 0.0");
+        check(lv.contains("float pad = max(litPad, corePad);") && lv.contains("if (pad <= 0.0) return;"),
+            "i2055: LIGHT_VERTEX culls zero-pad lights before corner projection");
+        check(!lv.contains("max(power != 0.0 ? b.w : 0.0, glareEnd(a.w))"),
+            "i2055: unconditional glareEnd expansion removed");
+
+        // Zero-glow lights keep identical tight bounds regardless of width (0 vs 0.5).
+        float pW0 = evalLightVertexPad(false, 0.65f, 0.85f, 0.0f, 0.0f);
+        float pW05 = evalLightVertexPad(false, 0.65f, 0.85f, 0.0f, 0.5f);
+        check(pW0 == pW05 && Math.abs(pW05 - 0.90f) < 1e-6f,
+            "i2055: glow=0 width=0.5 matches width=0 (0.90, not 4.05)");
+        // Pixel-snap margin covers max 1/16-block tangent snap sqrt(2)/32.
+        check(0.05f > (float) (Math.sqrt(2.0) / 32.0), "i2055: 0.05 covers sqrt(2)/32 toPixel snap");
+
+        // Positive and negative glow keep full glareEnd(width) in DRAW.
+        float pPosGlow = evalLightVertexPad(false, 0.65f, 0.85f, 4.0f, 0.5f);
+        float pNegGlow = evalLightVertexPad(false, 0.0f, 0.0f, -2.0f, 0.5f);
+        check(Math.abs(pPosGlow - 4.05f) < 1e-6f, "i2055: positive glow retains glareEnd(0.5)=4.05");
+        check(Math.abs(pNegGlow - 4.05f) < 1e-6f, "i2055: negative glow retains glareEnd(0.5)=4.05");
+
+        // Half-res TRACE (ONLY_LIT) never reserves glare bounds, even when glow != 0.
+        float pTrace = evalLightVertexPad(true, 0.65f, 0.85f, 4.0f, 0.5f);
+        check(Math.abs(pTrace - 0.90f) < 1e-6f, "i2055: TRACE uses illumination reach only (0.90)");
+
+        // Negative power (darkness light) with glow=0 still gets illumination bounds; inert lights get 0.
+        check(Math.abs(evalLightVertexPad(false, -1.0f, 2.0f, 0.0f, 0.5f) - 2.05f) < 1e-6f,
+            "i2055: negative power with glow=0 keeps reach + margin");
+        check(evalLightVertexPad(false, 0.0f, 8.0f, 0.0f, 0.5f) == 0.0f, "i2055: power=0 glow=0 culls");
+        check(evalLightVertexPad(false, 0.0f, 8.0f, 4.0f, 0.0f) == 0.0f, "i2055: power=0 width=0 culls");
+        check(evalLightVertexPad(true, 1.0f, 0.0f, 4.0f, 0.5f) == 0.0f, "i2055: TRACE reach=0 culls");
     }
 
     private static void checkSpirvHeader(byte[] spv, String label) {
@@ -5451,6 +5503,7 @@ public final class RenderpearlWorldBridgeTest {
         testLightPassFlagsAndJoinSanitization();
         testLightPassVariantSelectionAndLifecycle();
         testLightShadersInvariantsAndCompile();
+        testIssue2055LightVertexGlareBounds();
         testBloodstreamWaterAndGlassClassificationAndSpirv();
         testTerrainBindingsBridgeAndDummies();
         testTerrainShaderHooksCompositionAndCompile();

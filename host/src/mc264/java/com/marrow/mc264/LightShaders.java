@@ -330,7 +330,14 @@ final class LightShaders {
         #endif
             }
 
-            float pad = max(power != 0.0 ? b.w : 0.0, glareEnd(a.w));
+            float glow = uL[i + 5].x;
+            float reach = clamp(b.w, 0.0, 65000.0);
+            // toPixel() snaps a surface point by up to sqrt(2) / 32 (~0.0442) blocks on a 1/16 grid.
+            float litPad = (power != 0.0 && reach > 0.0) ? reach + 0.05 : 0.0;
+            // Only the full-resolution draw emits oCore/glare, and only when glow != 0 (including negative glow).
+            float corePad = (!ONLY_LIT && glow != 0.0) ? glareEnd(a.w) : 0.0;
+            float pad = max(litPad, corePad);
+            if (pad <= 0.0) return;
             vec3 c = a.xyz;
             vec3 x = vec3(pad, 0.0, 0.0), y = vec3(0.0, pad, 0.0), z = vec3(0.0, 0.0, pad);
             if (kind == 3) {
