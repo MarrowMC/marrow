@@ -360,6 +360,10 @@ pub struct SimBlockPolicyState {
     pub item_merge_rules: Vec<SimItemMergeRule>
     /// Active per-slot `WorldWrite.boss_bar_set` server boss bars.
     pub boss_bars: Vec<SimServerBossBar>
+    /// Active per-slot `WorldWrite.waypoint_set` locator-bar waypoints.
+    pub waypoints: Vec<SimWaypoint>
+    /// Extra registered `waypoint_style` hashes accepted by `SimHost`.
+    pub waypoint_styles: Vec<u64>
     /// Active per-slot `WorldRead.game_event_listen` listeners.
     pub game_event_listeners: Vec<SimGameEventListener>
     /// Per-slot bounded `WorldRead.game_events` rings.
@@ -705,6 +709,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         map_off_map_marker_slots: Vec.new<u32>(),
         item_merge_rules: Vec.new<SimItemMergeRule>(),
         boss_bars: Vec.new<SimServerBossBar>(),
+        waypoints: Vec.new<SimWaypoint>(),
+        waypoint_styles: Vec.new<u64>(),
         game_event_listeners: Vec.new<SimGameEventListener>(),
         game_event_rings: Vec.new<SimGameEventRing>(),
         random_tick_rates: Vec.new<SimRandomTickRate>(),
@@ -1271,6 +1277,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.item_merge_rules.len() {
         if st.item_merge_rules[i].owner_slot == slot {
             let _rm = st.item_merge_rules.swap_remove(i) ?? SimItemMergeRule { owner_slot: 0u32, item_tag_hash: 0u64, radius: 0.0f32, radius_y: 0.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.waypoints.len() {
+        if st.waypoints[i].owner_slot == slot {
+            try { let _rm = st.waypoints.swap_remove(i)? } catch { std.NotFound { .. } => {} }
             removed += 1u32
         } else {
             i += 1u64
@@ -7483,3 +7498,240 @@ pub fn sim_raise_container_open(
         st.event_cancelled = false
     })
 }
+
+/// SDK vtable request byte size for `WorldWrite.waypoint_set` (`36` bytes).
+pub const WAYPOINT_SET_REQ_BYTES: u64 = 36u64
+/// SDK vtable request byte size for `WorldWrite.waypoint_remove` (`12` bytes).
+pub const WAYPOINT_REMOVE_REQ_BYTES: u64 = 12u64
+/// Sentinel `color` passed to `WorldWrite.waypoint_set` to use vanilla's default waypoint color (`Optional.empty()`).
+pub const WAYPOINT_COLOR_DEFAULT: u32 = 0xFFFF_FFFFu32
+/// Maximum absolute `x` and `z` block coordinate accepted by `WorldWrite.waypoint_set`.
+pub const WAYPOINT_MAX_XZ: i32 = 30_000_000i32
+/// Maximum absolute `y` block coordinate accepted by `WorldWrite.waypoint_set`.
+pub const WAYPOINT_MAX_Y: i32 = 20_000_000i32
+/// Maximum active locator-bar waypoints per `(mod_slot, player)`.
+pub const WAYPOINT_MAX_PER_MOD_PLAYER: u32 = 64u32
+/// Maximum active locator-bar waypoints across all mods and players on one server.
+pub const WAYPOINT_MAX_GLOBAL: u32 = 4096u32
+
+/// Returns `true` when `color` is a 24-bit `0x00RRGGBB` value or `WAYPOINT_COLOR_DEFAULT`.
+@budget(max_heap_allocs: 0)
+pub fn waypoint_color_valid(color: u32) -> bool {
+    color <= 0x00FF_FFFFu32 || color == WAYPOINT_COLOR_DEFAULT
+}
+
+/// Returns `true` when `pos` lies inside Minecraft's `[-30_000_000, 30_000_000]` XZ and `[-20_000_000, 20_000_000]` Y bounds.
+@budget(max_heap_allocs: 0)
+pub fn waypoint_pos_valid(pos: Vec3i) -> bool {
+    pos.x >= -WAYPOINT_MAX_XZ && pos.x <= WAYPOINT_MAX_XZ
+        && pos.z >= -WAYPOINT_MAX_XZ && pos.z <= WAYPOINT_MAX_XZ
+        && pos.y >= -WAYPOINT_MAX_Y && pos.y <= WAYPOINT_MAX_Y
+}
+
+/// Returns `true` when `WorldWrite.waypoint_set` arguments pass basic validation.
+@budget(max_heap_allocs: 0)
+pub fn waypoint_set_args_valid(player_id: u32, pos: Vec3i, color: u32) -> bool {
+    player_id != 0u32 && waypoint_pos_valid(pos) && waypoint_color_valid(color)
+}
+
+/// Encodes a `WorldWrite.waypoint_set` SDK vtable request (`36` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_waypoint_set_req(
+    mut out: [u8],
+    player_id: u32,
+    key: u64,
+    pos: Vec3i,
+    color: u32,
+    style_hash: u64,
+) -> bool {
+    if !prim.has_range(out.len(), 0u64, WAYPOINT_SET_REQ_BYTES)
+        || !waypoint_set_args_valid(player_id, pos, color)
+    {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_u64_le(mut out, 4u64, key)
+    wire.put_i32_le(mut out, 12u64, pos.x)
+    wire.put_i32_le(mut out, 16u64, pos.y)
+    wire.put_i32_le(mut out, 20u64, pos.z)
+    wire.put_u32_le(mut out, 24u64, color)
+    wire.put_u64_le(mut out, 28u64, style_hash)
+    true
+}
+
+/// Decodes a `WorldWrite.waypoint_set` SDK vtable request (`36` bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_waypoint_set_req(src: [u8]) -> Option<(u32, u64, Vec3i, u32, u64)> {
+    if src.len() != WAYPOINT_SET_REQ_BYTES {
+        return .None
+    }
+    let player_id: u32 = wire.get_u32_le(src, 0u64)
+    let key: u64 = wire.get_u64_le(src, 4u64)
+    let pos: Vec3i = Vec3i {
+        x: wire.get_i32_le(src, 12u64),
+        y: wire.get_i32_le(src, 16u64),
+        z: wire.get_i32_le(src, 20u64),
+    }
+    let color: u32 = wire.get_u32_le(src, 24u64)
+    let style_hash: u64 = wire.get_u64_le(src, 28u64)
+    if !waypoint_set_args_valid(player_id, pos, color) {
+        return .None
+    }
+    .Some((player_id, key, pos, color, style_hash))
+}
+
+/// Encodes a `WorldWrite.waypoint_remove` SDK vtable request (`12` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_waypoint_remove_req(mut out: [u8], player_id: u32, key: u64) -> bool {
+    if !prim.has_range(out.len(), 0u64, WAYPOINT_REMOVE_REQ_BYTES) || player_id == 0u32 {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_u64_le(mut out, 4u64, key)
+    true
+}
+
+/// Decodes a `WorldWrite.waypoint_remove` SDK vtable request (`12` bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_waypoint_remove_req(src: [u8]) -> Option<(u32, u64)> {
+    if src.len() != WAYPOINT_REMOVE_REQ_BYTES {
+        return .None
+    }
+    let player_id: u32 = wire.get_u32_le(src, 0u64)
+    let key: u64 = wire.get_u64_le(src, 4u64)
+    if player_id == 0u32 {
+        return .None
+    }
+    .Some((player_id, key))
+}
+
+/// Active simulated locator-bar waypoint stored in `SimBlockPolicyState`.
+@derive(Copy, Eq)
+pub struct SimWaypoint {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Target player ID.
+    pub player_id: u32
+    /// Mod-scoped waypoint key.
+    pub key: u64
+    /// Target block position.
+    pub pos: Vec3i
+    /// 24-bit `0x00RRGGBB` color or `WAYPOINT_COLOR_DEFAULT`.
+    pub color: u32
+    /// Resolved style hash (`0` normalized to `xxh64("minecraft:default", 0)`).
+    pub style_hash: u64
+}
+
+priv fn sim_waypoint_style_known(st: SimBlockPolicyState, style_hash: u64) -> Option<u64> {
+    let def_h: u64 = prim.id_hash_full("minecraft:default")
+    if style_hash == 0u64 || style_hash == def_h {
+        return .Some(def_h)
+    }
+    if style_hash == prim.id_hash_full("minecraft:bowtie") || st.waypoint_styles.contains(style_hash) {
+        return .Some(style_hash)
+    }
+    .None
+}
+
+/// Registers an extra known `waypoint_style` hash (such as a mod's `assets/<ns>/waypoint_style/<id>.json`) in `SimHost`.
+pub fn sim_add_waypoint_style(s: std.sync.Shared<std.sync.Mutex<SimState>>, style_hash: u64) {
+    if style_hash == 0u64 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if !st.block_policy.waypoint_styles.contains(style_hash) {
+            st.block_policy.waypoint_styles.push(style_hash)
+        }
+    })
+}
+
+/// Applies simulated `WorldWrite.waypoint_set` on a locked `SimBlockPolicyState`.
+pub fn sim_waypoint_set_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    player_id: u32,
+    key: u64,
+    pos: Vec3i,
+    color: u32,
+    style_hash: u64,
+) -> bool {
+    if !waypoint_set_args_valid(player_id, pos, color) {
+        return false
+    }
+    let .Some(norm_style) = sim_waypoint_style_known(st, style_hash) else {
+        return false
+    }
+    let per_mp: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.waypoints.len() {
+        let w: SimWaypoint = st.waypoints[i]
+        if w.owner_slot == owner_slot && w.player_id == player_id {
+            if w.key == key {
+                st.waypoints[i].pos = pos
+                st.waypoints[i].color = color
+                st.waypoints[i].style_hash = norm_style
+                return true
+            }
+            per_mp += 1u32
+        }
+        i += 1u64
+    }
+    if per_mp >= WAYPOINT_MAX_PER_MOD_PLAYER || st.waypoints.len() >= WAYPOINT_MAX_GLOBAL.to_u64() {
+        return false
+    }
+    st.waypoints.push(SimWaypoint {
+        owner_slot: owner_slot,
+        player_id: player_id,
+        key: key,
+        pos: pos,
+        color: color,
+        style_hash: norm_style,
+    })
+    true
+}
+
+/// Applies simulated `WorldWrite.waypoint_remove` on a locked `SimBlockPolicyState`.
+pub fn sim_waypoint_remove_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    player_id: u32,
+    key: u64,
+) -> bool {
+    if player_id == 0u32 { return false }
+    let i: u64 = 0u64
+    while i < st.waypoints.len() {
+        let w: SimWaypoint = st.waypoints[i]
+        if w.owner_slot == owner_slot && w.player_id == player_id && w.key == key {
+            try { let _rm = st.waypoints.swap_remove(i)? } catch { std.NotFound { .. } => {} }
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns the simulated waypoint for `(owner_slot, player_id, key)`, if active.
+pub fn sim_waypoint_get(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    owner_slot: u32,
+    player_id: u32,
+    key: u64,
+) -> Option<SimWaypoint> {
+    std.sync.Shared.with_mutex<SimState, Option<SimWaypoint>>(s, |mut st: SimState| -> Option<SimWaypoint> {
+        let i: u64 = 0u64
+        while i < st.block_policy.waypoints.len() {
+            let w: SimWaypoint = st.block_policy.waypoints[i]
+            if w.owner_slot == owner_slot && w.player_id == player_id && w.key == key {
+                return .Some(w)
+            }
+            i += 1u64
+        }
+        .None
+    })
+}
+
+/// Returns the total number of active simulated waypoints in `SimHost`.
+pub fn sim_waypoint_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.block_policy.waypoints.len()
+    })
+}
+

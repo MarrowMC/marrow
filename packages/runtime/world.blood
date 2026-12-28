@@ -9798,6 +9798,22 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
         rtw_boss_bar_set_player(mut b_sl[0u64], slot, key, player_id, visible)
     }
+    fn waypoint_set(player_id: u32, key: u64, pos: marrow.Vec3i, color: u32, style_hash: u64) -> bool {
+        if h == 0u64 || !marrow.waypoint_set_args_valid(player_id, pos, color) { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_waypoint_set(mut b_sl[0u64], slot, player_id, key, pos, color, style_hash)
+    }
+    fn waypoint_remove(player_id: u32, key: u64) -> bool {
+        if h == 0u64 || player_id == 0u32 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_waypoint_remove(mut b_sl[0u64], slot, player_id, key)
+    }
     fn boss_bar_remove(key: u64) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

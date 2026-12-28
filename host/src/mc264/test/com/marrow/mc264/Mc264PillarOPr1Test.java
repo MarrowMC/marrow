@@ -1118,6 +1118,52 @@ public final class Mc264PillarOPr1Test {
         return b;
     }
 
+
+    private static void testIssue1969Waypoints() {
+        Mc264ServerPolicy.reset();
+        try {
+            final int opSet = ServerPolicyCodec.SYNC_OP_WAYPOINT_SET;
+            final int opRm = ServerPolicyCodec.SYNC_OP_WAYPOINT_REMOVE;
+            byte[] out = new byte[1];
+            byte[] req = new byte[ServerPolicyCodec.WAYPOINT_SET_SYNC_BYTES];
+            HostCallCodec.putLe32(req, 0, 2); // ownerSlot
+            HostCallCodec.putLe32(req, 4, 7); // playerId
+            HostCallCodec.putLe64(req, 8, 100L); // key
+            HostCallCodec.putLe32(req, 16, 10);
+            HostCallCodec.putLe32(req, 20, 64);
+            HostCallCodec.putLe32(req, 24, -20);
+            HostCallCodec.putLe32(req, 28, 0x00FF5500);
+            HostCallCodec.putLe64(req, 32, 0L);
+
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, Mc264ServerPolicy.handleSyncCall(null, opSet, req, 40, out, 0), "i1969: set small out");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, req, 39, out, 1), "i1969: set short in");
+            HostCallCodec.putLe32(req, 28, 0x0100_0000);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, req, 40, out, 1), "i1969: bad color");
+            HostCallCodec.putLe32(req, 28, ServerPolicyCodec.WAYPOINT_COLOR_DEFAULT);
+            HostCallCodec.putLe32(req, 16, 30_000_001);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opSet, req, 40, out, 1), "i1969: bad x");
+            HostCallCodec.putLe32(req, 16, 10);
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opSet, req, 40, out, 1), "i1969: null ad ok");
+            checkEq(0, out[0], "i1969: null ad false");
+
+            byte[] rm = new byte[ServerPolicyCodec.WAYPOINT_REMOVE_SYNC_BYTES];
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, Mc264ServerPolicy.handleSyncCall(null, opRm, rm, 16, out, 0), "i1969: rm small out");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, opRm, rm, 15, out, 1), "i1969: rm short in");
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opRm, rm, 16, out, 1), "i1969: rm null ad ok");
+            checkEq(0, out[0], "i1969: rm null ad false");
+
+            // Deterministic, domain-separated v3 UUIDs scoped to (ownerSlot, key).
+            java.util.UUID u1 = Mc264ServerPolicy.waypointUuid(1, 5L);
+            java.util.UUID u1b = Mc264ServerPolicy.waypointUuid(1, 5L);
+            java.util.UUID u2 = Mc264ServerPolicy.waypointUuid(2, 5L);
+            java.util.UUID u3 = Mc264ServerPolicy.waypointUuid(1, 6L);
+            check(u1.equals(u1b) && !u1.equals(u2) && !u1.equals(u3) && u1.version() == 3, "i1969: uuid scoping");
+            check(!Mc264ServerPolicy.hasAnyWaypoint(), "i1969: idle");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1585BossBars() {
         Mc264ServerPolicy.reset();
         try {
@@ -2792,6 +2838,68 @@ public final class Mc264PillarOPr1Test {
             }
         }
 
+
+        private static void testIssue1969WaypointsBootstrap() {
+            Mc264ServerPolicy.reset();
+            try {
+                var defStyle = Mc264ServerPolicy.resolveWaypointStyle(null, 0L);
+                var defStyle2 = Mc264ServerPolicy.resolveWaypointStyle(null, com.marrow.hostcore.Xxh64.hash("minecraft:default"));
+                var bowStyle = Mc264ServerPolicy.resolveWaypointStyle(null, com.marrow.hostcore.Xxh64.hash("minecraft:bowtie"));
+                var badStyle = Mc264ServerPolicy.resolveWaypointStyle(null, com.marrow.hostcore.Xxh64.hash("minecraft:nope"));
+                check(defStyle == net.minecraft.world.waypoints.WaypointStyleAssets.DEFAULT, "i1969b: style 0 -> DEFAULT");
+                check(defStyle2 == net.minecraft.world.waypoints.WaypointStyleAssets.DEFAULT, "i1969b: style default");
+                check(bowStyle == net.minecraft.world.waypoints.WaypointStyleAssets.BOWTIE, "i1969b: style bowtie");
+                check(badStyle == null, "i1969b: unknown style null");
+
+                java.util.UUID p1 = java.util.UUID.fromString("00000000-0000-4000-8000-000000001969");
+                java.util.List<net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket> pkts = new java.util.ArrayList<>();
+                var over = net.minecraft.world.level.Level.OVERWORLD;
+                var nether = net.minecraft.world.level.Level.NETHER;
+
+                // 1. Insert -> add (1 pkt).
+                checkEq(1, Mc264ServerPolicy.upsertWaypoint(1, p1, 10L, over, 1, 64, 2, 0x00112233, defStyle, pkts::add), "i1969b: add");
+                checkEq(1, pkts.size(), "i1969b: add pkt");
+                // 2. Identical -> no-op (0 pkts).
+                pkts.clear();
+                checkEq(4, Mc264ServerPolicy.upsertWaypoint(1, p1, 10L, over, 1, 64, 2, 0x00112233, defStyle, pkts::add), "i1969b: noop");
+                checkEq(0, pkts.size(), "i1969b: noop pkt");
+                // 3. Position-only change -> update (1 pkt).
+                pkts.clear();
+                checkEq(2, Mc264ServerPolicy.upsertWaypoint(1, p1, 10L, over, 5, 64, 2, 0x00112233, defStyle, pkts::add), "i1969b: pos update");
+                checkEq(1, pkts.size(), "i1969b: pos update pkt");
+                // 4. Icon (color/style) change -> remove + add (2 pkts).
+                pkts.clear();
+                checkEq(3, Mc264ServerPolicy.upsertWaypoint(1, p1, 10L, over, 5, 64, 2, 0x00445566, bowStyle, pkts::add), "i1969b: icon replace");
+                checkEq(2, pkts.size(), "i1969b: icon replace pkts");
+                // 5. Different mod slot cannot remove slot 1's waypoint.
+                pkts.clear();
+                check(!Mc264ServerPolicy.removeWaypointEntry(2, p1, 10L, pkts::add), "i1969b: cross-slot remove blocked");
+                checkEq(1, Mc264ServerPolicy.waypointCountForTest(), "i1969b: still 1");
+                // 6. Dimension change prunes old overworld waypoint (remove + add).
+                pkts.clear();
+                checkEq(1, Mc264ServerPolicy.upsertWaypoint(1, p1, 20L, nether, 0, 70, 0, ServerPolicyCodec.WAYPOINT_COLOR_DEFAULT, defStyle, pkts::add), "i1969b: dim change add");
+                checkEq(2, pkts.size(), "i1969b: dim prune + add");
+                checkEq(1, Mc264ServerPolicy.waypointCountForTest(), "i1969b: only nether left");
+                // 7. Per-(mod, player) cap = 64.
+                for (int k = 100; k < 163; k++) {
+                    checkEq(1, Mc264ServerPolicy.upsertWaypoint(1, p1, k, nether, k, 64, 0, 0, defStyle, null), "i1969b: fill " + k);
+                }
+                checkEq(64, Mc264ServerPolicy.waypointCountForTest(), "i1969b: cap 64");
+                checkEq(0, Mc264ServerPolicy.upsertWaypoint(1, p1, 999L, nether, 0, 64, 0, 0, defStyle, null), "i1969b: 65th refused");
+                // Slot 2 still has its own 64-entry quota for p1.
+                checkEq(1, Mc264ServerPolicy.upsertWaypoint(2, p1, 1L, nether, 0, 64, 0, 0, defStyle, null), "i1969b: slot 2 ok");
+                // 8. clearSlot(1) clears slot 1 only.
+                Mc264ServerPolicy.clearSlot(1);
+                checkEq(1, Mc264ServerPolicy.waypointCountForTest(), "i1969b: clearSlot 1");
+                // 9. onPlayerLeave clears remaining.
+                Mc264ServerPolicy.onPlayerLeave(p1);
+                checkEq(0, Mc264ServerPolicy.waypointCountForTest(), "i1969b: leave clears");
+                check(!Mc264ServerPolicy.hasAnyWaypoint(), "i1969b: idle after leave");
+            } finally {
+                Mc264ServerPolicy.reset();
+            }
+        }
+
         private static void testIssue1585BossBarsBootstrap() {
             Mc264ServerPolicy.reset();
             try {
@@ -4446,6 +4554,7 @@ public final class Mc264PillarOPr1Test {
                 testIssue1636MapOffMapMarkerBootstrap(unsafe, cl, resolver);
                 testIssue1374ItemMergeRuleBootstrap(unsafe, adapter, serverLevel, clientLevel);
                 testIssue1585BossBarsBootstrap();
+                testIssue1969WaypointsBootstrap();
                 testIssue1448RandomTickPolicyBootstrap(unsafe, adapter, serverLevel);
             } finally {
                 Mc264BlockOps.setClientLookup(null);
@@ -4594,6 +4703,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1448RandomTickPolicy();
         testIssue1485PlayerFoodMaxAndHungerRules();
         testIssue1585BossBars();
+        testIssue1969Waypoints();
         testIssue1588GameEvents();
         testIssue1630PlayerExhaustionScale();
         testIssue1631PlayerWearScale();

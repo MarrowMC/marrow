@@ -17845,6 +17845,12 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xA7DB21794F972705L, 0L, 5141, "0.3.18"),
             HostAbi.MC_26_4_1, true).ok(), "i1947: prior 985-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 329, "i1947: at least 329 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-986.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x807AC29509D6CE51L, 0L, 5141, "0.3.19"),
+            HostAbi.MC_26_4_1, true).ok(), "i1969: prior 986-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 330, "i1969: at least 330 compatible ABI v4 hashes");
+        checkEq(949, ServerPolicyCodec.SYNC_OP_WAYPOINT_SET, "i1969: waypoint_set sync op");
+        checkEq(950, ServerPolicyCodec.SYNC_OP_WAYPOINT_REMOVE, "i1969: waypoint_remove sync op");
         checkEq(948, ServerPolicyCodec.SYNC_OP_PLAYER_CONSUME_STACK, "i1928: sync op");
         checkEq(194, HostCallCodec.HC_ENCHANTMENT_ALLOW_ITEMS, "i1246: HC_ENCHANTMENT_ALLOW_ITEMS == 194");
         checkEq(195, HostCallCodec.HC_ENCHANTMENT_ALLOW_PAIR, "i1246: HC_ENCHANTMENT_ALLOW_PAIR == 195");

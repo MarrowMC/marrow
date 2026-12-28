@@ -9433,6 +9433,21 @@ pub shareable service WorldWrite {
     fn boss_bar_set_player(key: u64, player_id: u32, visible: bool) -> bool
     /// Removes this mod slot's boss bar `key` (calling `removeAllPlayers()`), returning `true` if it existed. Server-only.
     fn boss_bar_remove(key: u64) -> bool
+    /// Adds or updates a locator-bar waypoint identified by mod-scoped `key` for `player_id` at
+    /// block position `pos` in the player's current dimension, without spawning an entity or
+    /// loading chunks (works on vanilla clients via `ClientboundTrackedWaypointPacket`). `color` is
+    /// a 24-bit `0x00RRGGBB` value or `WAYPOINT_COLOR_DEFAULT` (`0xFFFF_FFFF`) for vanilla's
+    /// default color. `style_hash` is `0` (or `xxh64("minecraft:default", 0)`),
+    /// `xxh64("minecraft:bowtie", 0)`, or a mounted mod `assets/<ns>/waypoint_style/<id>.json`
+    /// hash; unknown non-zero hashes return `false`. Capped at `WAYPOINT_MAX_PER_MOD_PLAYER` (`64`)
+    /// per `(mod, player)` and `WAYPOINT_MAX_GLOBAL` (`4096`) per server. Cleared automatically on
+    /// dimension change, player leave, mod unload/quarantine/pack swap, and server stop.
+    /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn waypoint_set(player_id: u32, key: u64, pos: Vec3i, color: u32, style_hash: u64) -> bool
+    /// Removes the calling mod's locator-bar waypoint `key` for `player_id`, returning `true` when
+    /// an active waypoint was removed. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn waypoint_remove(player_id: u32, key: u64) -> bool
     /// Sets, replaces, or removes (`rate == 1.0`) this mod slot's random-tick multiplier for
     /// `block_hash` (`xxh64("ns:path", 0)`, non-zero, vanilla or mod block) in `ServerLevel.tickChunk`.
     ///

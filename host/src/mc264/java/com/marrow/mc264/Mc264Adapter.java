@@ -18503,6 +18503,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.runtime.commandSuggestions().migratePlayer(oldPlayer.getId(), newPlayer.getId());
         }
         Mc264EntityInspect.onPlayerRespawn(ad, newPlayer, oldPlayer, keepEverything);
+        Mc264ServerPolicy.onPlayerDimensionCheck(newPlayer);
         if (!ad.runtime.hasActiveExtHooks()) {
             return newPlayer;
         }

@@ -13139,6 +13139,20 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_boss_bar_set_player_locked(mut st, slot, key, player_id, visible)
         })
     }
+    fn waypoint_set(player_id: u32, key: u64, pos: Vec3i, color: u32, style_hash: u64) -> bool {
+        if !waypoint_set_args_valid(player_id, pos, color) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_waypoint_set_locked(mut st.block_policy, st.active_mod_slot.to_u32(), player_id, key, pos, color, style_hash)
+        })
+    }
+    fn waypoint_remove(player_id: u32, key: u64) -> bool {
+        if player_id == 0u32 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_waypoint_remove_locked(mut st.block_policy, st.active_mod_slot.to_u32(), player_id, key)
+        })
+    }
     fn boss_bar_remove(key: u64) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }

@@ -732,6 +732,10 @@ public final class Mc264ServerPolicy {
                 Mc264PickupAnvil.syncAnvilSetConsume(in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_CONSUME_STACK ->
                 Mc264ItemComponents.syncPlayerConsumeStack(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_WAYPOINT_SET ->
+                hcWaypointSet(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_WAYPOINT_REMOVE ->
+                hcWaypointRemove(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->
@@ -2534,6 +2538,9 @@ public final class Mc264ServerPolicy {
     /** Flushes coalesced boat-friction changes to confirmed remote Marrow clients once per server tick. */
     static void onServerTickAfter(Mc264Adapter ad, MinecraftServer srv) {
         Mc264ItemComponents.drainDeferredConsumeFinish(ad);
+        if (hasAnyWaypoint) {
+            pruneWaypointsOnTick(srv);
+        }
         if (!boatFrictionSyncDirty) {
             return;
         }
@@ -4171,6 +4178,418 @@ public final class Mc264ServerPolicy {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // #1969: WorldWrite.waypoint_set / waypoint_remove (locator bar)
+    // -----------------------------------------------------------------------
+
+    private record WaypointKey(int ownerSlot, UUID playerUuid, long key) {}
+    private record WaypointOwnerPlayer(int ownerSlot, UUID playerUuid) {}
+    record WaypointEntry(
+        UUID waypointUuid,
+        ResourceKey<Level> dimension,
+        int x,
+        int y,
+        int z,
+        int color,
+        ResourceKey<net.minecraft.world.waypoints.WaypointStyleAsset> style
+    ) {}
+
+    private static final long WAYPOINT_STYLE_DEFAULT_HASH = Xxh64.hash("minecraft:default");
+    private static final long WAYPOINT_STYLE_BOWTIE_HASH = Xxh64.hash("minecraft:bowtie");
+    private static final Object WAYPOINT_LOCK = new Object();
+    private static final Map<WaypointKey, WaypointEntry> WAYPOINTS = new HashMap<>();
+    private static final Map<WaypointOwnerPlayer, Integer> WAYPOINT_OWNER_PLAYER_COUNTS = new HashMap<>();
+    private static volatile boolean hasAnyWaypoint;
+
+    static boolean hasAnyWaypoint() {
+        return hasAnyWaypoint;
+    }
+
+    static int waypointCountForTest() {
+        synchronized (WAYPOINT_LOCK) {
+            return WAYPOINTS.size();
+        }
+    }
+
+    /** Computes a deterministic, domain-separated RFC 4122 v3 UUID scoped to {@code (ownerSlot, key)}. */
+    static UUID waypointUuid(int ownerSlot, long key) {
+        byte[] raw = ("marrow:waypoint:v1:" + ownerSlot + ":" + Long.toUnsignedString(key))
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return UUID.nameUUIDFromBytes(raw);
+    }
+
+    /** Resolves {@code styleHash} to a {@code WaypointStyleAsset} key, or {@code null} when unknown. */
+    static ResourceKey<net.minecraft.world.waypoints.WaypointStyleAsset> resolveWaypointStyle(
+        Mc264Adapter ad,
+        long styleHash
+    ) {
+        if (styleHash == 0L || styleHash == WAYPOINT_STYLE_DEFAULT_HASH) {
+            return net.minecraft.world.waypoints.WaypointStyleAssets.DEFAULT;
+        }
+        if (styleHash == WAYPOINT_STYLE_BOWTIE_HASH) {
+            return net.minecraft.world.waypoints.WaypointStyleAssets.BOWTIE;
+        }
+        com.marrow.hostcore.VirtualPackV2 vp = null;
+        if (ad != null && ad.runtime() != null) {
+            vp = ad.runtime().getVirtualPack();
+        }
+        if (vp == null) {
+            return null;
+        }
+        final Identifier[] found = { null };
+        for (String ns : vp.getNamespaces(false)) {
+            if (ns == null || ns.isEmpty()) continue;
+            final String assetPrefix = "assets/" + ns + "/";
+            vp.listResources(ns, "waypoint_style", (path, bytes) -> {
+                if (found[0] != null || path == null || !path.endsWith(".json")) return;
+                String rel = path.startsWith(assetPrefix) ? path.substring(assetPrefix.length()) : path;
+                if (!rel.startsWith("waypoint_style/")) return;
+                String name = rel.substring("waypoint_style/".length(), rel.length() - ".json".length());
+                if (name.isEmpty()) return;
+                String idStr = ns + ":" + name;
+                if (Xxh64.hash(idStr) == styleHash) {
+                    found[0] = Identifier.tryParse(idStr);
+                }
+            });
+            if (found[0] != null) {
+                return ResourceKey.create(net.minecraft.world.waypoints.WaypointStyleAssets.ROOT_ID, found[0]);
+            }
+        }
+        return null;
+    }
+
+    private static net.minecraft.world.waypoints.Waypoint.Icon buildWaypointIcon(
+        int color,
+        ResourceKey<net.minecraft.world.waypoints.WaypointStyleAsset> style
+    ) {
+        net.minecraft.world.waypoints.Waypoint.Icon icon = new net.minecraft.world.waypoints.Waypoint.Icon();
+        icon.style = style;
+        icon.color = color == ServerPolicyCodec.WAYPOINT_COLOR_DEFAULT
+            ? java.util.Optional.empty()
+            : java.util.Optional.of(Integer.valueOf(color & 0x00FF_FFFF));
+        return icon;
+    }
+
+    private static void decWaypointCountLocked(int ownerSlot, UUID playerUuid) {
+        WaypointOwnerPlayer op = new WaypointOwnerPlayer(ownerSlot, playerUuid);
+        Integer cur = WAYPOINT_OWNER_PLAYER_COUNTS.get(op);
+        if (cur == null || cur.intValue() <= 1) {
+            WAYPOINT_OWNER_PLAYER_COUNTS.remove(op);
+        } else {
+            WAYPOINT_OWNER_PLAYER_COUNTS.put(op, Integer.valueOf(cur.intValue() - 1));
+        }
+    }
+
+    /**
+     * Upserts a waypoint for {@code (ownerSlot, playerUuid, key)} and emits the matching
+     * {@link net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket}s into {@code sink}.
+     * Returns {@code 0} when rejected (cap), {@code 1} on add, {@code 2} on position-only update,
+     * {@code 3} on icon-change replace (remove + add), or {@code 4} on identical no-op.
+     */
+    static int upsertWaypoint(
+        int ownerSlot,
+        UUID playerUuid,
+        long key,
+        ResourceKey<Level> dim,
+        int x,
+        int y,
+        int z,
+        int color,
+        ResourceKey<net.minecraft.world.waypoints.WaypointStyleAsset> style,
+        java.util.function.Consumer<net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket> sink
+    ) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || playerUuid == null || dim == null || style == null
+            || !ServerPolicyCodec.isValidWaypointArgs(x, y, z, color)) {
+            return 0;
+        }
+        // Prune any stale-dimension waypoints for this player first.
+        java.util.List<UUID> stale = drainWaypointsForPlayerDimMismatch(playerUuid, dim);
+        if (sink != null && !stale.isEmpty()) {
+            for (UUID u : stale) {
+                sink.accept(net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket.removeWaypoint(u));
+            }
+        }
+        WaypointKey wk = new WaypointKey(ownerSlot, playerUuid, key);
+        WaypointOwnerPlayer op = new WaypointOwnerPlayer(ownerSlot, playerUuid);
+        UUID wpUuid = waypointUuid(ownerSlot, key);
+        WaypointEntry next = new WaypointEntry(wpUuid, dim, x, y, z, color, style);
+        int action;
+        synchronized (WAYPOINT_LOCK) {
+            WaypointEntry prev = WAYPOINTS.get(wk);
+            if (prev == null) {
+                int cur = WAYPOINT_OWNER_PLAYER_COUNTS.getOrDefault(op, Integer.valueOf(0)).intValue();
+                if (cur >= ServerPolicyCodec.WAYPOINT_MAX_PER_MOD_PLAYER
+                    || WAYPOINTS.size() >= ServerPolicyCodec.WAYPOINT_MAX_GLOBAL) {
+                    return 0;
+                }
+                WAYPOINTS.put(wk, next);
+                WAYPOINT_OWNER_PLAYER_COUNTS.put(op, Integer.valueOf(cur + 1));
+                hasAnyWaypoint = true;
+                action = 1;
+            } else if (prev.color() != color || !prev.style().equals(style)) {
+                WAYPOINTS.put(wk, next);
+                action = 3;
+            } else if (prev.x() != x || prev.y() != y || prev.z() != z) {
+                WAYPOINTS.put(wk, next);
+                action = 2;
+            } else {
+                action = 4;
+            }
+        }
+        if (sink != null && action != 4) {
+            net.minecraft.world.waypoints.Waypoint.Icon icon = buildWaypointIcon(color, style);
+            net.minecraft.core.Vec3i vec = new net.minecraft.core.Vec3i(x, y, z);
+            if (action == 1) {
+                sink.accept(net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket.addWaypointPosition(wpUuid, icon, vec));
+            } else if (action == 2) {
+                sink.accept(net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket.updateWaypointPosition(wpUuid, icon, vec));
+            } else {
+                // 26.4.1 TrackedWaypoint.Vec3iWaypoint.update only replaces vector, not icon.
+                sink.accept(net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket.removeWaypoint(wpUuid));
+                sink.accept(net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket.addWaypointPosition(wpUuid, icon, vec));
+            }
+        }
+        return action;
+    }
+
+    static boolean removeWaypointEntry(
+        int ownerSlot,
+        UUID playerUuid,
+        long key,
+        java.util.function.Consumer<net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket> sink
+    ) {
+        if (!hasAnyWaypoint || playerUuid == null) {
+            return false;
+        }
+        WaypointEntry removed;
+        synchronized (WAYPOINT_LOCK) {
+            removed = WAYPOINTS.remove(new WaypointKey(ownerSlot, playerUuid, key));
+            if (removed == null) {
+                return false;
+            }
+            decWaypointCountLocked(ownerSlot, playerUuid);
+            hasAnyWaypoint = !WAYPOINTS.isEmpty();
+        }
+        if (sink != null) {
+            sink.accept(net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket.removeWaypoint(removed.waypointUuid()));
+        }
+        return true;
+    }
+
+    private static java.util.List<UUID> drainWaypointsForPlayerDimMismatch(UUID playerUuid, ResourceKey<Level> curDim) {
+        if (!hasAnyWaypoint || playerUuid == null || curDim == null) {
+            return java.util.List.of();
+        }
+        java.util.List<UUID> removed = null;
+        synchronized (WAYPOINT_LOCK) {
+            if (WAYPOINTS.isEmpty()) return java.util.List.of();
+            Iterator<Map.Entry<WaypointKey, WaypointEntry>> it = WAYPOINTS.entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                if (playerUuid.equals(e.getKey().playerUuid()) && !curDim.equals(e.getValue().dimension())) {
+                    if (removed == null) removed = new java.util.ArrayList<>();
+                    removed.add(e.getValue().waypointUuid());
+                    decWaypointCountLocked(e.getKey().ownerSlot(), playerUuid);
+                    it.remove();
+                }
+            }
+            hasAnyWaypoint = !WAYPOINTS.isEmpty();
+        }
+        return removed != null ? removed : java.util.List.of();
+    }
+
+    /** Clears and untracks any waypoints belonging to {@code player} whose dimension no longer matches. */
+    static void onPlayerDimensionCheck(ServerPlayer player) {
+        if (!hasAnyWaypoint || player == null || player.level() == null) {
+            return;
+        }
+        java.util.List<UUID> stale = drainWaypointsForPlayerDimMismatch(player.getUUID(), player.level().dimension());
+        if (!stale.isEmpty() && !player.isRemoved() && player.connection != null) {
+            for (UUID u : stale) {
+                player.connection.send(net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket.removeWaypoint(u));
+            }
+        }
+    }
+
+    private static void pruneWaypointsOnTick(MinecraftServer srv) {
+        if (!hasAnyWaypoint || srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return;
+        }
+        for (ServerPlayer sp : srv.getPlayerList().getPlayers()) {
+            if (sp != null && !sp.isRemoved()) {
+                onPlayerDimensionCheck(sp);
+            }
+        }
+    }
+
+    private static void clearWaypointsForPlayer(UUID playerUuid) {
+        if (!hasAnyWaypoint || playerUuid == null) {
+            return;
+        }
+        synchronized (WAYPOINT_LOCK) {
+            if (WAYPOINTS.isEmpty()) return;
+            Iterator<Map.Entry<WaypointKey, WaypointEntry>> it = WAYPOINTS.entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                if (playerUuid.equals(e.getKey().playerUuid())) {
+                    decWaypointCountLocked(e.getKey().ownerSlot(), playerUuid);
+                    it.remove();
+                }
+            }
+            hasAnyWaypoint = !WAYPOINTS.isEmpty();
+        }
+    }
+
+    private static void clearWaypointsForSlot(Mc264Adapter ad, int slot) {
+        if (!hasAnyWaypoint) {
+            return;
+        }
+        java.util.List<Map.Entry<UUID, UUID>> removed = null;
+        synchronized (WAYPOINT_LOCK) {
+            if (WAYPOINTS.isEmpty()) return;
+            Iterator<Map.Entry<WaypointKey, WaypointEntry>> it = WAYPOINTS.entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                if (e.getKey().ownerSlot() == slot) {
+                    if (removed == null) removed = new java.util.ArrayList<>();
+                    removed.add(Map.entry(e.getKey().playerUuid(), e.getValue().waypointUuid()));
+                    decWaypointCountLocked(slot, e.getKey().playerUuid());
+                    it.remove();
+                }
+            }
+            hasAnyWaypoint = !WAYPOINTS.isEmpty();
+        }
+        if (removed != null && ad != null && !ad.isServerStoppingOrStopped()) {
+            MinecraftServer srv = ad.server();
+            if (srv != null) {
+                final var list = removed;
+                Runnable send = () -> sendWaypointRemovals(srv, list);
+                if (srv.isSameThread()) send.run(); else srv.execute(send);
+            }
+        }
+    }
+
+    private static void sendWaypointRemovals(MinecraftServer srv, java.util.List<Map.Entry<UUID, UUID>> list) {
+        if (srv == null || srv.getPlayerList() == null || list == null || list.isEmpty()) {
+            return;
+        }
+        for (var pair : list) {
+            ServerPlayer sp = srv.getPlayerList().getPlayer(pair.getKey());
+            if (sp != null && !sp.isRemoved() && sp.connection != null) {
+                sp.connection.send(net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket.removeWaypoint(pair.getValue()));
+            }
+        }
+    }
+
+    private static void clearWaypointsOnStop(MinecraftServer srv) {
+        if (!hasAnyWaypoint) {
+            return;
+        }
+        java.util.List<Map.Entry<UUID, UUID>> drained;
+        synchronized (WAYPOINT_LOCK) {
+            if (WAYPOINTS.isEmpty()) {
+                drained = java.util.List.of();
+            } else {
+                drained = new java.util.ArrayList<>(WAYPOINTS.size());
+                for (var e : WAYPOINTS.entrySet()) {
+                    drained.add(Map.entry(e.getKey().playerUuid(), e.getValue().waypointUuid()));
+                }
+            }
+            WAYPOINTS.clear();
+            WAYPOINT_OWNER_PLAYER_COUNTS.clear();
+            hasAnyWaypoint = false;
+        }
+        if (!drained.isEmpty() && srv != null && srv.isSameThread()) {
+            sendWaypointRemovals(srv, drained);
+        }
+    }
+
+    private static void clearAllWaypoints() {
+        synchronized (WAYPOINT_LOCK) {
+            WAYPOINTS.clear();
+            WAYPOINT_OWNER_PLAYER_COUNTS.clear();
+            hasAnyWaypoint = false;
+        }
+    }
+
+    private static int hcWaypointSet(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null || inLen != ServerPolicyCodec.WAYPOINT_SET_SYNC_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int playerId = HostCallCodec.getLe32(in, 4);
+        long key = HostCallCodec.getLe64(in, 8);
+        int x = HostCallCodec.getLe32(in, 16);
+        int y = HostCallCodec.getLe32(in, 20);
+        int z = HostCallCodec.getLe32(in, 24);
+        int color = HostCallCodec.getLe32(in, 28);
+        long styleHash = HostCallCodec.getLe64(in, 32);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidWaypointArgs(x, y, z, color)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped() || srv.getPlayerList() == null) {
+            return 1;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (sp == null || sp.isRemoved() || sp.connection == null || sp.level() == null
+            || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return 1;
+        }
+        ResourceKey<net.minecraft.world.waypoints.WaypointStyleAsset> style = resolveWaypointStyle(ad, styleHash);
+        if (style == null) {
+            return 1;
+        }
+        int act = upsertWaypoint(
+            ownerSlot, sp.getUUID(), key, sp.level().dimension(),
+            x, y, z, color, style, sp.connection::send
+        );
+        out[0] = act != 0 ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    private static int hcWaypointRemove(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null || inLen != ServerPolicyCodec.WAYPOINT_REMOVE_SYNC_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int playerId = HostCallCodec.getLe32(in, 4);
+        long key = HostCallCodec.getLe64(in, 8);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0 || !hasAnyWaypoint) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped() || srv.getPlayerList() == null) {
+            return 1;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (sp == null || sp.isRemoved() || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return 1;
+        }
+        boolean ok = removeWaypointEntry(
+            ownerSlot, sp.getUUID(), key,
+            sp.connection != null ? sp.connection::send : null
+        );
+        out[0] = ok ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
     private static void clearBossBarsOnStop(MinecraftServer srv) {
         if (!hasAnyBossBar) {
             return;
@@ -4551,6 +4970,7 @@ public final class Mc264ServerPolicy {
         clearAllMinecartMaxSpeeds();
         clearAllMobTargetRules();
         clearAllBlockPickItems();
+        clearAllWaypoints();
         clearAllPlayerDisplayNames();
         Set<UUID> hadSprintBlocked;
         synchronized (SPRINT_LOCK) {
@@ -4568,6 +4988,7 @@ public final class Mc264ServerPolicy {
             }
         }
         clearBossBarsOnStop(srv);
+        clearWaypointsOnStop(srv);
         Map<UUID, Integer> hadFoodMax;
         synchronized (FOOD_LOCK) {
             hadFoodMax = foodMaxSnapshot;
@@ -4610,6 +5031,7 @@ public final class Mc264ServerPolicy {
         Mc264BlockCollider.clearServerSlot(slot);
         Mc264EntityBases.clearRaidWavesForSlot(slot);
         clearBlockPickItemsForSlot(slot);
+        clearWaypointsForSlot(ad, slot);
         synchronized (MG_LOCK) {
             if (MG_WATCH_SLOT_COUNTS[slot] > 0) {
                 MG_WATCHES.removeIf(k -> k.ownerSlot() == slot);
@@ -4879,6 +5301,7 @@ public final class Mc264ServerPolicy {
         if (uuid == null) {
             return;
         }
+        clearWaypointsForPlayer(uuid);
         if (hasAnyPlayerDisplayName) {
             synchronized (DISPLAY_NAME_LOCK) {
                 var removedDn = DISPLAY_NAMES_BY_PLAYER.remove(uuid);

@@ -848,6 +848,37 @@ public final class ServerPolicyCodec {
     /** Maximum queued deferred {@code EV_FLAG_ITEM_FINISH_USE} notifications from {@link #SYNC_OP_PLAYER_CONSUME_STACK}. */
     public static final int PLAYER_CONSUME_FINISH_QUEUE_MAX = 256;
 
+    /** {@code WorldWrite.waypoint_set}: {@code owner_slot:u32@0, player_id:u32@4, key:u64@8, x:i32@16, y:i32@20, z:i32@24, color:u32@28, style_hash:u64@32 -> ok:u8}. */
+    public static final int SYNC_OP_WAYPOINT_SET = 949;
+    /** {@code WorldWrite.waypoint_remove}: {@code owner_slot:u32@0, player_id:u32@4, key:u64@8 -> ok:u8}. */
+    public static final int SYNC_OP_WAYPOINT_REMOVE = 950;
+    /** SDK vtable request byte size for {@code OP_WW_WAYPOINT_SET}. */
+    public static final int WAYPOINT_SET_REQ_BYTES = 36;
+    /** Host sync request byte size for {@link #SYNC_OP_WAYPOINT_SET} ({@code owner_slot:u32 + 36}). */
+    public static final int WAYPOINT_SET_SYNC_BYTES = 40;
+    /** SDK vtable request byte size for {@code OP_WW_WAYPOINT_REMOVE}. */
+    public static final int WAYPOINT_REMOVE_REQ_BYTES = 12;
+    /** Host sync request byte size for {@link #SYNC_OP_WAYPOINT_REMOVE} ({@code owner_slot:u32 + 12}). */
+    public static final int WAYPOINT_REMOVE_SYNC_BYTES = 16;
+    /** Sentinel color selecting vanilla's default waypoint color ({@code Optional.empty()}). */
+    public static final int WAYPOINT_COLOR_DEFAULT = 0xFFFF_FFFF;
+    /** Maximum absolute X/Z block coordinate for {@link #SYNC_OP_WAYPOINT_SET}. */
+    public static final int WAYPOINT_MAX_XZ = 30_000_000;
+    /** Maximum absolute Y block coordinate for {@link #SYNC_OP_WAYPOINT_SET}. */
+    public static final int WAYPOINT_MAX_Y = 20_000_000;
+    /** Maximum active locator-bar waypoints per {@code (owner_slot, player)}. */
+    public static final int WAYPOINT_MAX_PER_MOD_PLAYER = 64;
+    /** Maximum active locator-bar waypoints across all mods and players. */
+    public static final int WAYPOINT_MAX_GLOBAL = 4096;
+    /** Returns {@code true} when {@code (x, y, z)} and {@code color} are valid for {@link #SYNC_OP_WAYPOINT_SET}. */
+    public static boolean isValidWaypointArgs(int x, int y, int z, int color) {
+        boolean posOk = x >= -WAYPOINT_MAX_XZ && x <= WAYPOINT_MAX_XZ
+            && z >= -WAYPOINT_MAX_XZ && z <= WAYPOINT_MAX_XZ
+            && y >= -WAYPOINT_MAX_Y && y <= WAYPOINT_MAX_Y;
+        boolean colOk = (color & 0xFF00_0000) == 0 || color == WAYPOINT_COLOR_DEFAULT;
+        return posOk && colOk;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

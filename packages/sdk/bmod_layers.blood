@@ -13742,6 +13742,20 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_boss_bar_set_player_req(mut req, key, player_id, visible) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_BOSS_BAR_SET_PLAYER, req)
     }
+    fn waypoint_set(player_id: u32, key: u64, pos: Vec3i, color: u32, style_hash: u64) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !waypoint_set_args_valid(player_id, pos, color) {
+            return false
+        }
+        let req: [u8; 36] = [0u8; 36]
+        if !encode_waypoint_set_req(mut req, player_id, key, pos, color, style_hash) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WAYPOINT_SET, req)
+    }
+    fn waypoint_remove(player_id: u32, key: u64) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 { return false }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_waypoint_remove_req(mut req, player_id, key) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WAYPOINT_REMOVE, req)
+    }
     fn boss_bar_remove(key: u64) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         let req: [u8; 8] = [0u8; 8]

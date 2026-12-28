@@ -2450,6 +2450,16 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x010800u32 => {
+            if decode_waypoint_set_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+        0x010801u32 => {
+            if decode_waypoint_remove_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08FFu32 => {
             let .Some((_pid, ih, _mid)) = decode_player_consume_stack_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             let rem: StackHandle = if ih == prim.id_hash_full("minecraft:potion") {
@@ -14930,4 +14940,79 @@ test "issue_1947_bmod_player_arm_draw_ex_wire_and_gates" {
         }
         assert mock_call_count(s) == before_no
     }
+}
+
+test "issue_1969_bmod_and_sim_waypoints_extended_opcodes" {
+    assert OP_WW_WAYPOINT_SET == 0x010800u32
+    assert OP_WW_WAYPOINT_REMOVE == 0x010801u32
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let bowtie_h: u64 = prim.id_hash_full("minecraft:bowtie")
+    let def_h: u64 = prim.id_hash_full("minecraft:default")
+    let custom_h: u64 = prim.id_hash_full("bannerpoint:banner")
+    let pos: Vec3i = Vec3i { x: 100i32, y: 72i32, z: -250i32 }
+
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.waypoint_set(5u32, 11u64, pos, 0x0033AAFFu32, bowtie_h)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_WAYPOINT_SET)
+            let .Some((dp, dk, dpos, dc, ds)) = decode_waypoint_set_req(mock_last_req(s).view_of()) else { assert false; return }
+            assert dp == 5u32 && dk == 11u64 && dpos == pos && dc == 0x0033AAFFu32 && ds == bowtie_h
+            assert WorldWrite.waypoint_remove(5u32, 11u64)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_WAYPOINT_REMOVE)
+            assert decode_waypoint_remove_req(mock_last_req(s).view_of()) == .Some((5u32, 11u64))
+
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.waypoint_set(0u32, 1u64, pos, 0u32, 0u64)
+            assert !WorldWrite.waypoint_set(5u32, 1u64, pos, 0x0100_0000u32, 0u64)
+            assert !WorldWrite.waypoint_set(5u32, 1u64, Vec3i { x: 30_000_001i32, y: 0i32, z: 0i32 }, 0u32, 0u64)
+            assert !WorldWrite.waypoint_set(5u32, 1u64, Vec3i { x: 0i32, y: -20_000_001i32, z: 0i32 }, 0u32, 0u64)
+            assert !WorldWrite.waypoint_remove(0u32, 1u64)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.waypoint_set(5u32, 1u64, pos, WAYPOINT_COLOR_DEFAULT, 0u64)
+            assert !WorldWrite.waypoint_remove(5u32, 1u64)
+        }
+        assert mock_call_count(s) == before_no
+    }
+
+    let sim = sim_new()
+    defer std.sync.Shared.release_mutex(move sim)
+    provide { marrow.WorldWrite = SimHost(sim) } {
+        // Default style & default color; unknown style rejected until registered.
+        assert WorldWrite.waypoint_set(5u32, 1u64, pos, WAYPOINT_COLOR_DEFAULT, 0u64)
+        assert !WorldWrite.waypoint_set(5u32, 2u64, pos, 0u32, custom_h)
+        sim_add_waypoint_style(sim, custom_h)
+        assert WorldWrite.waypoint_set(5u32, 2u64, pos, 0x0000_0000u32, custom_h)
+        let .Some(w1) = sim_waypoint_get(sim, 0u32, 5u32, 1u64) else { assert false; return }
+        assert w1.style_hash == def_h && w1.color == WAYPOINT_COLOR_DEFAULT
+        // Update in place.
+        let pos2: Vec3i = Vec3i { x: 120i32, y: 80i32, z: -200i32 }
+        assert WorldWrite.waypoint_set(5u32, 1u64, pos2, 0x00FF0000u32, bowtie_h)
+        assert sim_waypoint_count(sim) == 2u64
+        let .Some(w1b) = sim_waypoint_get(sim, 0u32, 5u32, 1u64) else { assert false; return }
+        assert w1b.pos == pos2 && w1b.color == 0x00FF0000u32 && w1b.style_hash == bowtie_h
+        // Remove.
+        assert WorldWrite.waypoint_remove(5u32, 1u64)
+        assert !WorldWrite.waypoint_remove(5u32, 1u64)
+        assert sim_waypoint_count(sim) == 1u64
+        // Cap at 64 per (mod, player); updating existing still works.
+        let k: u64 = 10u64
+        while k < 73u64 {
+            assert WorldWrite.waypoint_set(5u32, k, pos, 0u32, 0u64)
+            k += 1u64
+        }
+        assert sim_waypoint_count(sim) == 64u64
+        assert !WorldWrite.waypoint_set(5u32, 999u64, pos, 0u32, 0u64)
+        assert WorldWrite.waypoint_set(5u32, 2u64, pos2, 0u32, 0u64)
+    }
+    // Slot clear removes all waypoints owned by slot 0.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        let _ = sim_block_policy_clear_slot_locked(mut st.block_policy, 0u32)
+    })
+    assert sim_waypoint_count(sim) == 0u64
 }

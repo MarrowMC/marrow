@@ -96,6 +96,10 @@ pub const SYNC_OP_ANVIL_ADJUST_WEAR: u32 = 935u32
 pub const SYNC_OP_ANVIL_SET_CONSUME: u32 = 946u32
 /// Host sync opcode: consume a detached count-1 stack for a player without touching inventory (mutating).
 pub const SYNC_OP_PLAYER_CONSUME_STACK: u32 = 948u32
+/// Host sync opcode: add or update a per-mod, per-player locator-bar waypoint (mutating).
+pub const SYNC_OP_WAYPOINT_SET: u32 = 949u32
+/// Host sync opcode: remove a per-mod, per-player locator-bar waypoint (mutating).
+pub const SYNC_OP_WAYPOINT_REMOVE: u32 = 950u32
 /// Host sync opcode: set or clear a per-slot enchantment-pair deny rule (mutating).
 pub const SYNC_OP_ENCHANTMENT_DENY_PAIR: u32 = 936u32
 /// Host sync opcode: set or clear a per-slot enchantment source deny rule (mutating).
@@ -2055,7 +2059,63 @@ pub fn rtw_boss_bar_set_player(
     rc == 1i32 && out[0u64] == 1u8
 }
 
-/// Applies `WorldWrite.boss_bar_remove` for `mod_slot` against `b`.
+/// Applies `WorldWrite.waypoint_set` against `b` (server-only, mutating).
+pub fn rtw_waypoint_set(
+    mut b: HostBridge,
+    mod_slot: u32,
+    player_id: u32,
+    key: u64,
+    pos: marrow.Vec3i,
+    color: u32,
+    style_hash: u64,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || !marrow.waypoint_set_args_valid(player_id, pos, color)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_waypoint_set_locked(mut b.sim.block_policy, mod_slot, player_id, key, pos, color, style_hash)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 40] = [0u8; 40]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_waypoint_set_req(mut raw[4u64..40u64], player_id, key, pos, color, style_hash) { return false }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WAYPOINT_SET, raw, mut out)
+    rc == 1i32 && out[0u64] == 1u8
+}
+
+/// Applies `WorldWrite.waypoint_remove` against `b` (server-only, mutating).
+pub fn rtw_waypoint_remove(mut b: HostBridge, mod_slot: u32, player_id: u32, key: u64) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS || player_id == 0u32 {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_waypoint_remove_locked(mut b.sim.block_policy, mod_slot, player_id, key)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 16] = [0u8; 16]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_waypoint_remove_req(mut raw[4u64..16u64], player_id, key) { return false }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WAYPOINT_REMOVE, raw, mut out)
+    rc == 1i32 && out[0u64] == 1u8
+}
+
+/// Applies `WorldWrite.boss_bar_remove` against `b`.
 pub fn rtw_boss_bar_remove(mut b: HostBridge, mod_slot: u32, key: u64) -> bool needs { sys.SysC } {
     if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS {
         return false
@@ -2273,6 +2333,8 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_ANVIL_ADJUST_WEAR
         || op == marrow.OP_WW_ANVIL_SET_CONSUME
         || op == marrow.OP_WW_PLAYER_CONSUME_STACK
+        || op == marrow.OP_WW_WAYPOINT_SET
+        || op == marrow.OP_WW_WAYPOINT_REMOVE
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
         || op == marrow.OP_WW_SET_BOAT_FRICTION
         || op == marrow.OP_WW_SET_MINECART_MAX_SPEED
@@ -3873,6 +3935,26 @@ pub fn rt_dispatch_ww_block_policy_raw(
         sys.SysC.msys_mem_copy(in_ptr, mut req)
         let .Some((key, pid, vis)) = marrow.decode_boss_bar_set_player_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
         let ok: bool = rtw_boss_bar_set_player(mut b_sl[0u64], mod_slot, key, pid, vis)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_WAYPOINT_SET {
+        if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) { return abi_vtable.SVC_ERR_DENIED }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_ptr == 0u64 || il != marrow.WAYPOINT_SET_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 36] = [0u8; 36]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((pid, key, pos, color, style_h)) = marrow.decode_waypoint_set_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_waypoint_set(mut b_sl[0u64], mod_slot, pid, key, pos, color, style_h)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_WAYPOINT_REMOVE {
+        if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) { return abi_vtable.SVC_ERR_DENIED }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_ptr == 0u64 || il != marrow.WAYPOINT_REMOVE_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 12] = [0u8; 12]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((pid, key)) = marrow.decode_waypoint_remove_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_waypoint_remove(mut b_sl[0u64], mod_slot, pid, key)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_BOSS_BAR_REMOVE {

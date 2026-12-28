@@ -1770,6 +1770,8 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_ANVIL_ADJUST_WEAR
         || op == SYNC_OP_ANVIL_SET_CONSUME
         || op == SYNC_OP_PLAYER_CONSUME_STACK
+        || op == SYNC_OP_WAYPOINT_SET
+        || op == SYNC_OP_WAYPOINT_REMOVE
         || op == SYNC_OP_ENCHANTMENT_DENY_PAIR
         || op == SYNC_OP_ENCHANTMENT_DENY
         || op == SYNC_OP_RECIPE_FILTER
