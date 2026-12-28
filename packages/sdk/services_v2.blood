@@ -1045,12 +1045,18 @@ pub shareable service Core {
     /// during exclusive lifecycle hooks (`on_init`, `on_shutdown`, `on_state_save`,
     /// `on_state_load`). During `on_config_reload`, the client pass allows `SHARED` and `CLIENT`
     /// and the server pass allows `SHARED` and `SERVER`; requesting the opposite domain returns
-    /// `0` cleanly without trapping. Returns `0` when unset, invalid, or denied.
+    /// `0` cleanly without trapping. Pass `domain | STATE_DOMAIN_FLAG_SOFT_DENY` (as
+    /// `state_drop_domain` does) to return `0` cleanly without `SVC_ERR_DENIED` on any denied
+    /// hook; otherwise the live runtime returns `SVC_ERR_DENIED` (trapping via
+    /// `VtableInvoker.on_error` by default) on denied hooks outside `on_config_reload`. `SimHost`
+    /// returns `0` when unset, invalid, or denied by `sim_set_active_state_domain`.
     fn state_handle_get_domain(domain: u32) -> u64
     /// Stores `handle` in this mod slot's in-memory state handle slot for `domain`
     /// (`STATE_DOMAIN_SHARED`, `STATE_DOMAIN_CLIENT`, or `STATE_DOMAIN_SERVER`), following
-    /// the same side-gating rules as `state_handle_get_domain`. Returns `true` when stored,
-    /// or `false` when `domain` is invalid or denied on the active hook.
+    /// the same side-gating rules as `state_handle_get_domain` (`STATE_DOMAIN_FLAG_SOFT_DENY` is
+    /// rejected). Returns `true` when stored, or `false` when `domain` is invalid, on the opposite
+    /// pass of `on_config_reload`, or denied in `SimHost`; on other denied hooks the live runtime
+    /// returns `SVC_ERR_DENIED` (trapping via `VtableInvoker.on_error` by default).
     fn state_handle_set_domain(domain: u32, handle: u64) -> bool
     /// Exclusively leases this mod slot's persistent background-job state handle inside
     /// `on_job` (`BMOD_OP_JOB`). Returns `.Some(0)` when empty (caller holds the exclusive

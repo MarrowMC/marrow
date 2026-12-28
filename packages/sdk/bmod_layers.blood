@@ -1875,11 +1875,33 @@ pub layer BmodCoreLayer(ctx: VtableCallCtx): Core needs { VtableInvoker } {
         bmod_call_read_i64_req(ctx, abi_vtable.SVC_CORE, OP_CORE_MOD_UPDATE_INFO, req.view_of(), mut out, max_bytes, 0u64)
     }
     fn state_handle_get_domain(domain: u32) -> u64 {
-        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) || domain >= STATE_DOMAIN_COUNT {
+        let soft: bool = (domain & STATE_DOMAIN_FLAG_SOFT_DENY) != 0u32
+        let base_dom: u32 = domain & (~STATE_DOMAIN_FLAG_SOFT_DENY)
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) || base_dom >= STATE_DOMAIN_COUNT {
             return 0u64
         }
         let req: [u8; 4] = [0u8; 4]
         wire.put_u32_le(mut req, 0u64, domain)
+        if soft {
+            // Soft-deny probe (used by state_drop_domain, #1995): return 0 cleanly on
+            // SVC_ERR_DENIED (e.g. job worker) or SVC_ERR_BAD_ARG (older v0.3.19 runtime).
+            let out: [u8; 8] = [0u8; 8]
+            let rc: i32 = VtableInvoker.call(ctx, abi_vtable.SVC_CORE, OP_CORE_STATE_HANDLE_GET_DOMAIN, req, mut out)
+            if rc == abi_vtable.SVC_ERR_DENIED || rc == abi_vtable.SVC_ERR_BAD_ARG {
+                return 0u64
+            }
+            if rc < 0i32 {
+                if rc != abi_vtable.SVC_ERR_TOO_SMALL {
+                    VtableInvoker.on_error(ctx, abi_vtable.SVC_CORE, OP_CORE_STATE_HANDLE_GET_DOMAIN, rc)
+                }
+                return 0u64
+            }
+            let n: u64 = if rc == 0i32 { 8u64 } else { rc.to_u64() }
+            if n > 8u64 {
+                return 0u64
+            }
+            return decode_u64_resp(out[0u64..n]) ?? 0u64
+        }
         bmod_call_u64(ctx, abi_vtable.SVC_CORE, OP_CORE_STATE_HANDLE_GET_DOMAIN, req)
     }
     fn state_handle_set_domain(domain: u32, handle: u64) -> bool {

@@ -3280,17 +3280,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         rc
     }
     fn state_handle_get_domain(domain: u32) -> u64 {
+        let dom: u32 = domain & (~STATE_DOMAIN_FLAG_SOFT_DENY)
         std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
             let slot_key: u64 = st.active_mod_slot.to_u64()
-            if domain == STATE_DOMAIN_SHARED {
+            if dom == STATE_DOMAIN_SHARED {
                 st.state_handles.lookup(slot_key) ?? 0u64
-            } else if domain == STATE_DOMAIN_CLIENT {
+            } else if dom == STATE_DOMAIN_CLIENT {
                 if st.active_state_domain == STATE_DOMAIN_SERVER {
                     0u64
                 } else {
                     st.client_state_handles.lookup(slot_key) ?? 0u64
                 }
-            } else if domain == STATE_DOMAIN_SERVER {
+            } else if dom == STATE_DOMAIN_SERVER {
                 if st.active_state_domain == STATE_DOMAIN_CLIENT {
                     0u64
                 } else {

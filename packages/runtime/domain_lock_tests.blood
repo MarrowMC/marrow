@@ -867,3 +867,167 @@ test "rt_domain_scoped_state_handles_gating_isolation_and_reset" {
         rt_box_put<HostBridge>(bh, move b4)
     }
 }
+priv struct Dl1995Box {
+    pub v: u32
+}
+
+priv struct Dl1995State {
+    pub p_in: u64
+    pub p_out: u64
+    pub err_count: u32
+}
+
+priv layer Dl1995Invoker(sh: u64): marrow.VtableInvoker needs { sys.SysC, RtC } {
+    fn call(ctx: marrow.VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out_buf: [u8]) -> i32 {
+        let (p_in, p_out): (u64, u64) = {
+            let st: Dl1995State = std.hot.box_take<Dl1995State>(sh)
+            let pair: (u64, u64) = (st.p_in, st.p_out)
+            std.hot.box_put<Dl1995State>(sh, move st)
+            pair
+        }
+        if in_bytes.len() > 0u64 {
+            sys.SysC.msys_mem_write(p_in, in_bytes)
+        }
+        let rc: i32 = mrt_svc_dispatch_inner(
+            svc_id, 0u64, ctx.mod_slot, op,
+            if in_bytes.len() > 0u64 { p_in } else { 0u64 }, in_bytes.len().to_u32(),
+            if out_buf.len() > 0u64 { p_out } else { 0u64 }, out_buf.len().to_u32(),
+        )
+        if rc > 0i32 && rc.to_u64() <= out_buf.len() {
+            sys.SysC.msys_mem_copy(p_out, mut out_buf[0u64..rc.to_u64()])
+        }
+        rc
+    }
+    fn on_error(_ctx: marrow.VtableCallCtx, _svc_id: u32, _op: u32, code: i32) {
+        if code < 0i32 && code != abi_vtable.SVC_ERR_TOO_SMALL {
+            let st: Dl1995State = std.hot.box_take<Dl1995State>(sh)
+            st.err_count += 1u32
+            std.hot.box_put<Dl1995State>(sh, move st)
+        }
+    }
+}
+
+test "issue_1995_state_drop_denied_domain_is_safe_noop" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        raw_write_u32(f_addr + wire.HF_MAGIC, wire.FRAME_MAGIC)
+        raw_write_u32(f_addr + wire.HF_ABI_VERSION, wire.ABI_VERSION.to_u32())
+        raw_write_u32(f_addr + wire.HF_MC_VERSION_ID, wire.MC_26_4_1)
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer { let _ = rt_shutdown() }
+
+        let slot: u32 = 701u32
+        RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        let sh: u64 = std.hot.box_new<Dl1995State>(Dl1995State { p_in, p_out, err_count: 0u32 })
+        defer { let _ = std.hot.box_take<Dl1995State>(sh) }
+        let ctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 1u64, host_ctx: 0u64, mod_slot: slot, granted_caps: abi_vtable.SVC_BIT_CORE,
+        }
+        let bh: u64 = bridge_handle()
+
+        provide { Dl1995Invoker(sh), marrow.BmodCoreLayer(ctx) } {
+            // Seed both client and server state boxes in exclusive lifecycle context.
+            let .Some(cl) = marrow.state_claim_client<Dl1995Box>(|| Dl1995Box { v: 11u32 }) else { assert false; return }
+            marrow.state_release<Dl1995Box>(move cl)
+            let .Some(sv) = marrow.state_claim_server<Dl1995Box>(|| Dl1995Box { v: 22u32 }) else { assert false; return }
+            marrow.state_release<Dl1995Box>(move sv)
+
+            // 1. Exclusive server hook (like on_world_load / on_world_save): state_drop_client is a no-op.
+            {
+                let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                bs[0u64].is_server_hook = true
+                bs[0u64].active_hook_id = 25u16
+                rt_box_put<HostBridge>(bh, move b)
+            }
+            marrow.state_drop_client<Dl1995Box>()
+            {
+                let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                bs[0u64].is_server_hook = false
+                bs[0u64].active_hook_id = NO_ACTIVE_HOOK_ID
+                rt_box_put<HostBridge>(bh, move b)
+            }
+
+            // 2. Non-exclusive server domain (like on_server_tick): state_drop_client is a no-op.
+            assert RtC.mrt_domain_try_enter(MRT_DOMAIN_SERVER) == 1i32
+            marrow.state_drop_client<Dl1995Box>()
+            RtC.mrt_domain_leave(MRT_DOMAIN_SERVER)
+
+            // 3. Dedicated server: state_drop_client is a no-op.
+            {
+                let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                bs[0u64].is_server_hook = false
+                bs[0u64].host_flags = wire.HOST_FLAG_SERVER
+                rt_box_put<HostBridge>(bh, move b)
+            }
+            marrow.state_drop_client<Dl1995Box>()
+            {
+                let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                bs[0u64].host_flags = 0u32
+                bs[0u64].active_hook_id = NO_ACTIVE_HOOK_ID
+                rt_box_put<HostBridge>(bh, move b)
+            }
+
+            // 4. Client and audio domains: state_drop_server is a no-op.
+            assert RtC.mrt_domain_try_enter(MRT_DOMAIN_CLIENT) == 1i32
+            marrow.state_drop_server<Dl1995Box>()
+            RtC.mrt_domain_leave(MRT_DOMAIN_CLIENT)
+            assert RtC.mrt_domain_try_enter(MRT_DOMAIN_AUDIO) == 1i32
+            marrow.state_drop_server<Dl1995Box>()
+            RtC.mrt_domain_leave(MRT_DOMAIN_AUDIO)
+
+            // Zero on_error, zero svc_errors, zero QUERY_LAST_ERROR, and both boxes are still intact!
+            {
+                let st: Dl1995State = std.hot.box_take<Dl1995State>(sh)
+                assert st.err_count == 0u32
+                std.hot.box_put<Dl1995State>(sh, move st)
+            }
+            {
+                let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                assert bs[0u64].svc_errors[slot.to_u64()].code == 0i32
+                rt_box_put<HostBridge>(bh, move b)
+            }
+            assert test_str_query(wire.QUERY_LAST_ERROR, 0u64) == ""
+
+            let .Some(cl2) = marrow.state_claim_client<Dl1995Box>(|| Dl1995Box { v: 0u32 }) else { assert false; return }
+            assert cl2.value.v == 11u32
+            marrow.state_release<Dl1995Box>(move cl2)
+            let .Some(sv2) = marrow.state_claim_server<Dl1995Box>(|| Dl1995Box { v: 0u32 }) else { assert false; return }
+            assert sv2.value.v == 22u32
+            marrow.state_release<Dl1995Box>(move sv2)
+
+            // 5. Dropping from the matching domain still actually clears the box and handle.
+            assert RtC.mrt_domain_try_enter(MRT_DOMAIN_CLIENT) == 1i32
+            marrow.state_drop_client<Dl1995Box>()
+            assert dl_dom_get_call(slot, marrow.STATE_DOMAIN_CLIENT, p_in, p_out) == (8i32, 0u64)
+            RtC.mrt_domain_leave(MRT_DOMAIN_CLIENT)
+            assert RtC.mrt_domain_try_enter(MRT_DOMAIN_SERVER) == 1i32
+            marrow.state_drop_server<Dl1995Box>()
+            assert dl_dom_get_call(slot, marrow.STATE_DOMAIN_SERVER, p_in, p_out) == (8i32, 0u64)
+            RtC.mrt_domain_leave(MRT_DOMAIN_SERVER)
+            {
+                let b: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b)
+                assert rt_state_handle_get_domain(bs[0u64], slot, marrow.STATE_DOMAIN_CLIENT) == 0u64
+                assert rt_state_handle_get_domain(bs[0u64], slot, marrow.STATE_DOMAIN_SERVER) == 0u64
+                rt_box_put<HostBridge>(bh, move b)
+            }
+        }
+
+        // 6. Invalid domain with SOFT_DENY and SET_DOMAIN with SOFT_DENY return SVC_ERR_BAD_ARG;
+        //    quarantined slot still strictly returns SVC_ERR_DENIED.
+        assert dl_dom_get_call(slot, marrow.STATE_DOMAIN_FLAG_SOFT_DENY | 3u32, p_in, p_out).0 == abi_vtable.SVC_ERR_BAD_ARG
+        assert dl_dom_set_call(slot, marrow.STATE_DOMAIN_FLAG_SOFT_DENY | marrow.STATE_DOMAIN_CLIENT, 0u64, p_in, p_out) == abi_vtable.SVC_ERR_BAD_ARG
+        RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_QUARANTINED)
+        assert dl_dom_get_call(slot, marrow.STATE_DOMAIN_FLAG_SOFT_DENY | marrow.STATE_DOMAIN_CLIENT, p_in, p_out).0 == abi_vtable.SVC_ERR_DENIED
+    }
+}

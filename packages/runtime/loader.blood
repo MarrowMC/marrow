@@ -5859,7 +5859,9 @@ priv fn svc_dispatch_core_state_domain(
         }
         let req: [u8; 4] = [0u8; 4]
         sys.SysC.msys_mem_copy(in_ptr, mut req)
-        let req_dom: u32 = wire.get_u32_le(req, 0u64)
+        let raw_dom: u32 = wire.get_u32_le(req, 0u64)
+        let soft_deny: bool = (raw_dom & marrow.STATE_DOMAIN_FLAG_SOFT_DENY) != 0u32
+        let req_dom: u32 = raw_dom & (~marrow.STATE_DOMAIN_FLAG_SOFT_DENY)
         if req_dom >= marrow.STATE_DOMAIN_COUNT {
             return abi_vtable.SVC_ERR_BAD_ARG
         }
@@ -5885,9 +5887,10 @@ priv fn svc_dispatch_core_state_domain(
         }
         rt_box_put<HostBridge>(bh, move b_bx)
         if !allowed {
-            if in_cfg_reload {
-                // Opposite-side `on_config_reload` pass: reply `0` so `state_try_claim_*` returns
-                // `.Missing` and `state_claim_*` returns `.None` without trapping (#1942).
+            if in_cfg_reload || soft_deny {
+                // Opposite-side `on_config_reload` pass (#1942) or `STATE_DOMAIN_FLAG_SOFT_DENY`
+                // probe from `state_drop_domain` (#1995): reply `0` cleanly without trapping or
+                // recording a service error, and never expose the opposite domain's handle.
                 return svc_reply_u64(out_ptr, out_cap, 0u64)
             }
             return abi_vtable.SVC_ERR_DENIED
