@@ -721,6 +721,109 @@ public final class RenderpearlWorldBridgeTest {
         check(rc == 0, label + " exited " + rc + (out.isBlank() ? "" : ": " + out.trim()));
     }
 
+    /** Float32 mirror of {@link LightShaders#LAMP}'s {@code airlight} for {@code kind == 0} (orb). */
+    private static float evalOrbAirlight(
+        float power, float haze, float width, float soft, float reach,
+        float rdx, float rdy, float rdz, float far,
+        float cx, float cy, float cz, float xi, float[] atOut
+    ) {
+        atOut[0] = 0.0f;
+        if (reach <= 0.0f || far <= 0.0f) return 0.0f;
+        float tc = cx * rdx + cy * rdy + cz * rdz;
+        float px = cx - rdx * tc, py = cy - rdy * tc, pz = cz - rdz * tc;
+        float d2 = px * px + py * py + pz * pz;
+        float r2 = reach * reach;
+        if (d2 >= r2) return 0.0f;
+        float d = (float) Math.sqrt(d2);
+        float span = (float) Math.sqrt(r2 - d2);
+        float t0 = Math.max(0.0f, tc - span);
+        float t1 = Math.min(far, tc + span);
+        if (t1 <= t0) return 0.0f;
+        float tNear = Math.max(0.0f, Math.min(far, tc));
+        float dt = tNear - tc;
+        float dFade = (float) Math.sqrt(d2 + dt * dt);
+        float s = Math.max(d, width + soft * 0.5f + 0.03f);
+        float th0 = (float) Math.atan2(t0 - tc, s);
+        float th1 = (float) Math.atan2(t1 - tc, s);
+        float thMix = Math.max(-1.5707f, Math.min(1.5707f, th0 + (th1 - th0) * xi));
+        atOut[0] = Math.max(t0, Math.min(t1, tc + s * (float) Math.tan(thMix)));
+        float x = dFade / Math.max(reach, 1e-3f);
+        x = Math.max(0.0f, Math.min(1.0f, 1.0f - x * x * x * x));
+        float within = x * x;
+        return Math.abs(power) * haze * Math.max(th1 - th0, 0.0f) / (4.0f * 3.14159265f * s) * within;
+    }
+
+    private static void testIssue2054OrbAirlightReachClipping() {
+        // Shader source invariants: both TRACE and DRAW share LAMP's airlight(), which must clip
+        // the visible segment [0, far] to an orb's reach sphere and fade by segment distance.
+        String lamp = LightShaders.LAMP;
+        check(lamp.contains("float span = sqrt(r2 - d2);"), "i2054: airlight computes reach-sphere half-span");
+        check(lamp.contains("t0 = max(0.0, tc - span);") && lamp.contains("t1 = min(far, tc + span);"),
+            "i2054: airlight intersects [0, far] with [tc - span, tc + span]");
+        check(lamp.contains("if (t1 <= t0) return 0.0;"), "i2054: airlight rejects disjoint visible segment");
+        check(lamp.contains("float dt = clamp(tc, 0.0, far) - tc;")
+            && lamp.contains("dFade = sqrt(d2 + dt * dt);")
+            && lamp.contains("within(dFade, l.reach)"),
+            "i2054: airlight fades by closest point on visible segment");
+        check(lamp.contains("float th0 = atan(t0 - tc, s), th1 = atan(t1 - tc, s);"),
+            "i2054: airlight integrates over clipped [t0, t1]");
+        check(lamp.contains("), t0, t1);"), "i2054: airlight clamps shadow sample point to [t0, t1]");
+        check(!lamp.contains("atan(-tc, s)"), "i2054: unclipped atan(-tc, s) removed");
+        check(!lamp.contains("within(d, l.reach)"), "i2054: infinite-line within(d, l.reach) removed");
+        check(countOccurrences(LightShaders.TRACE, "airlight(") == 1
+            && countOccurrences(LightShaders.DRAW, "airlight(") == 1,
+            "i2054: both TRACE and DRAW use shared airlight()");
+
+        // Numerical checks matching the shader math (camera at origin, facing +Z, wall at z = 12).
+        float[] at = new float[1];
+        float power = 4.0f, haze = 0.4f, width = 0.2f, soft = 0.15f, reach = 0.5f, far = 12.0f;
+
+        // Strictly behind camera beyond reach (and exactly on boundary): zero haze.
+        check(evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, -1.0f, 0.5f, at) == 0.0f,
+            "i2054: orb 1.0 behind camera with reach 0.5 yields 0");
+        check(evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, -0.5f, 0.5f, at) == 0.0f,
+            "i2054: orb at exact -reach boundary yields 0");
+        check(evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0.4f, 0, -0.4f, 0.5f, at) == 0.0f,
+            "i2054: off-axis orb behind camera outside reach yields 0");
+        check(evalOrbAirlight(-power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, -1.0f, 0.5f, at) == 0.0f,
+            "i2054: negative-power orb behind camera outside reach yields 0");
+
+        // Behind camera, but reach overlaps the camera: positive haze, sample inside [0, 0.2].
+        float overlap = evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, -0.3f, 0.5f, at);
+        check(overlap > 0.0f && at[0] >= 0.0f && at[0] <= 0.2001f,
+            "i2054: orb behind camera overlapping eye yields positive haze and clipped sample");
+        // Smooth, monotonic vanish toward z = -reach with no hard pop, and continuity across z = 0.
+        float nearEdge = evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, -0.499f, 0.5f, at);
+        check(nearEdge > 0.0f && nearEdge < 1e-5f, "i2054: haze vanishes smoothly near -reach (got " + nearEdge + ")");
+        float prev = 0.0f;
+        for (float z = -0.49f; z <= 0.001f; z += 0.05f) {
+            float v = evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, z, 0.5f, at);
+            check(v >= prev, "i2054: monotonic as orb approaches eye from behind at z=" + z);
+            prev = v;
+        }
+        float zNeg = evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, -1e-4f, 0.5f, at);
+        float zPos = evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, 1e-4f, 0.5f, at);
+        check(Math.abs(zPos - zNeg) < 1e-3f, "i2054: continuous across camera plane z=0");
+
+        // In front of camera: positive haze and shadow samples strictly within [0.5, 1.5].
+        for (float xi : new float[] {0.0f, 0.5f, 1.0f}) {
+            float front = evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, 1.0f, xi, at);
+            check(front > overlap && at[0] >= 0.4999f && at[0] <= 1.5001f,
+                "i2054: front orb sample inside reach sphere for xi=" + xi);
+        }
+
+        // Behind wall beyond reach vs overlapping wall, plus degenerate inputs.
+        check(evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, 13.0f, 0.5f, at) == 0.0f,
+            "i2054: orb behind wall outside reach yields 0");
+        float wallOverlap = evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, far, 0, 0, 12.3f, 0.5f, at);
+        check(wallOverlap > 0.0f && at[0] >= 11.7999f && at[0] <= 12.0001f,
+            "i2054: orb behind wall overlapping visible air clips sample to [11.8, 12.0]");
+        check(evalOrbAirlight(power, haze, width, soft, 0.0f, 0, 0, 1, far, 0, 0, 1.0f, 0.5f, at) == 0.0f,
+            "i2054: zero reach yields 0");
+        check(evalOrbAirlight(power, haze, width, soft, reach, 0, 0, 1, 0.0f, 0, 0, 0.1f, 0.5f, at) == 0.0f,
+            "i2054: zero far yields 0");
+    }
+
     private static void testLightShadersInvariantsAndCompile() throws IOException, InterruptedException {
         // Zero new descriptor bindings, textures, implicit-LOD samples, or depth reads in DRAW.
         check(countOccurrences(LightShaders.UBO, "uniform ") == 1, "UBO has 1 uniform block");
@@ -751,6 +854,7 @@ public final class RenderpearlWorldBridgeTest {
         // Default 3-band falloff, pixel dissolve, and #333 orb guard stay intact when flags are off.
         check(LightShaders.DRAW.contains("x < 0.45 ? 1.0 : (x < 0.8 ? 0.5 : 0.22)"), "default bands preserved");
         check(LightShaders.DRAW.contains("dot(q, q) > 2.0 * edge * edge"), "#333 orb guard preserved");
+        testIssue2054OrbAirlightReachClipping();
 
         Path glslc = findShaderTool("glslc");
         Path spirvVal = findShaderTool("spirv-val");

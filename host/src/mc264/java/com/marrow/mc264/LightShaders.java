@@ -281,14 +281,32 @@ final class LightShaders {
         // Light that the air sends to the eye along `rd` up to `far` (the airlight integral), from the
         // lamp's nearest point `c`. `xi` picks a place on the ray as often as it matters.
         float airlight(Lamp l, vec3 rd, float far, vec3 c, float xi, out float at) {
+            at = 0.0;
+            if (l.reach <= 0.0 || far <= 0.0) return 0.0;
             float tc = dot(c, rd);
-            float d = sqrt(max(dot(c, c) - tc * tc, 0.0));
+            vec3 perp = c - rd * tc;
+            float d2 = dot(perp, perp);
+            float r2 = l.reach * l.reach;
+            if (d2 >= r2) return 0.0;
+            float d = sqrt(d2);
+            float t0 = 0.0, t1 = far;
+            float dFade = d;
+            if (l.kind == 0) {
+                // Clip the visible ray segment [0, far] to the orb's reach sphere so an orb
+                // behind the camera (or behind a surface) beyond reach contributes zero haze.
+                float span = sqrt(r2 - d2);
+                t0 = max(0.0, tc - span);
+                t1 = min(far, tc + span);
+                if (t1 <= t0) return 0.0;
+                float dt = clamp(tc, 0.0, far) - tc;
+                dFade = sqrt(d2 + dt * dt);
+            }
             float s = max(d, l.width + l.soft * 0.5 + 0.03);
-            float th0 = atan(-tc, s), th1 = atan(far - tc, s);
-            at = clamp(tc + s * tan(clamp(mix(th0, th1, xi), -1.5707, 1.5707)), 0.0, far);
+            float th0 = atan(t0 - tc, s), th1 = atan(t1 - tc, s);
+            at = clamp(tc + s * tan(clamp(mix(th0, th1, xi), -1.5707, 1.5707)), t0, t1);
             float line = max(1.0 + lengthOf(l) / (2.0 * s), 1.0);
             // Air sends light on evenly in all directions: 1 / (4 pi) of it to the eye.
-            return abs(l.power) * l.haze * (th1 - th0) / (4.0 * PI * s * line) * within(d, l.reach);
+            return abs(l.power) * l.haze * max(th1 - th0, 0.0) / (4.0 * PI * s * line) * within(dFade, l.reach);
         }
         """;
 
