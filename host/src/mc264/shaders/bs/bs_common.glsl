@@ -517,12 +517,23 @@ vec3 reconstructViewPos(vec2 uv, float rawDepth) {
     return vp.xyz / max(abs(vp.w), 1e-9) * (vp.w >= 0.0 ? 1.0 : -1.0);
 }
 
+// Camera-relative position of the eye that the frame was drawn from. View bobbing moves it up to
+// 0.1 blocks away from the camera position. All view rays meet at clip (0, 0, z, 0), which is
+// column 2 of invViewProj, also with TAA jitter.
+vec3 eyeWorldRel() {
+    vec4 e = bs.invViewProj[2];
+    return abs(e.w) > 1e-9 ? e.xyz / e.w : vec3(0.0);
+}
+
+// Unit world-space direction from the eye to a camera-relative world position.
+vec3 rayDirTo(vec3 worldRel) {
+    return safeNormalize(worldRel - eyeWorldRel(), vec3(0.0, 0.0, -1.0));
+}
+
 // Unit world-space view ray for a sky pixel (uses mid-depth 0.5 to avoid w=0 at infinity).
+// Mid-depth is only two near planes away, so the eye offset has to come off first.
 vec3 reconstructRayDir(vec2 uv) {
-    vec4 ndc = vec4(uv * 2.0 - 1.0, 0.5, 1.0);
-    vec4 wp = bs.invViewProj * ndc;
-    vec3 p = wp.xyz / max(abs(wp.w), 1e-7) * (wp.w >= 0.0 ? 1.0 : -1.0);
-    return safeNormalize(p, vec3(0.0, 0.0, -1.0));
+    return rayDirTo(reconstructWorldRel(uv, 0.5));
 }
 
 // Temporal reprojection from current camera-relative world position to previous frame UV.

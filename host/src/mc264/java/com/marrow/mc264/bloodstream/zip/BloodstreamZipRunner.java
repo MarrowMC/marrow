@@ -1278,7 +1278,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         // 4. Opaque G-buffers: skybasic, skytextured, terrain (SOLID + CUTOUT), coalesced when compatible.
         runOpaqueSkyAndTerrain(mc, device, encoder, tm, uboAlign, seqIb, seqIt, maxIndirect, nonZeroFirstInst);
 
-        vanillaMvScratch.set(RenderSystem.getModelViewMatrixCopy());
+        vanillaMvScratch.set(uniforms.viewEffects).mul(RenderSystem.getModelViewMatrixCopy());
         if (preparedFrame != null && !solidGroups.isEmpty()) {
             for (int i = 0; i < solidGroups.size(); i++) {
                 RedirectGroup grp = solidGroups.get(i);

@@ -11678,7 +11678,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     /** Returns the active XY projection scale applied for {@code Gpu.set_fov} ({@code 1.0f} when neutral). */
-    static float activeProjectionScale() {
+    public static float activeProjectionScale() {
         Mc264Adapter ad = active;
         Mc264CameraOps co = ad != null ? ad.cameraOps : null;
         return co != null ? co.lastProjScale() : 1.0f;

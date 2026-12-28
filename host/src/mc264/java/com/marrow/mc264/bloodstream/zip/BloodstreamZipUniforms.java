@@ -2,6 +2,7 @@ package com.marrow.mc264.bloodstream.zip;
 
 import com.marrow.hostcore.BszpBundle;
 import com.marrow.hostcore.Xxh64;
+import com.marrow.mc264.Mc264Adapter;
 import com.marrow.mc264.Mc264WeatherControl;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.nio.ByteBuffer;
@@ -388,6 +389,9 @@ public final class BloodstreamZipUniforms {
     public final Matrix4f gbufferProjectionInverse = new Matrix4f();
     public final Matrix4f gbufferModelView = new Matrix4f();
     public final Matrix4f gbufferModelViewInverse = new Matrix4f();
+    /** View bobbing, hurt tilt, and nausea warp of this frame, applied in view space (identity when idle). */
+    public final Matrix4f viewEffects = new Matrix4f();
+    private final Matrix4f plainProjScratch = new Matrix4f();
     public final Matrix4f gbufferPreviousProjection = new Matrix4f();
     public final Matrix4f gbufferPreviousModelView = new Matrix4f();
     public final Matrix4f shadowModelView = new Matrix4f();
@@ -799,10 +803,20 @@ public final class BloodstreamZipUniforms {
         boolean historyValid = historyReady && !resized && !worldChanged && !teleported;
 
         // Convert vanilla reversed-Z [1..0] projection to classic OpenGL [-1, 1]: z_gl = w - 2 * z_rev.
-        Matrix4fc srcProj = capturedProjOrNull != null ? capturedProjOrNull : cam.projectionMatrix;
+        // Vanilla puts view bobbing, hurt tilt, and nausea into the projection. Shaderpacks expect them
+        // in gbufferModelView and a plain perspective in gbufferProjection, as in OptiFine and Iris.
+        plainProjScratch.set(cam.projectionMatrix);
+        float projScale = Mc264Adapter.activeProjectionScale();
+        plainProjScratch.scaleLocal(projScale, projScale, 1.0f);
+        Matrix4fc srcProj = plainProjScratch;
+        if (capturedProjOrNull == null) {
+            viewEffects.identity();
+        } else if (!splitViewEffects(capturedProjOrNull, plainProjScratch, viewEffects)) {
+            srcProj = capturedProjOrNull;
+        }
         reverseZToGlProjection(srcProj, gbufferProjection);
         gbufferProjectionInverse.set(gbufferProjection).invert();
-        gbufferModelView.set(cam.viewRotationMatrix);
+        gbufferModelView.set(viewEffects).mul(cam.viewRotationMatrix);
         gbufferModelViewInverse.set(gbufferModelView).invert();
 
         if (!historyValid) {
@@ -815,9 +829,9 @@ public final class BloodstreamZipUniforms {
         }
 
         // Camera look/body vectors in world space.
-        lookX = -gbufferModelViewInverse.m20();
-        lookY = -gbufferModelViewInverse.m21();
-        lookZ = -gbufferModelViewInverse.m22();
+        lookX = -cam.viewRotationMatrix.m02();
+        lookY = -cam.viewRotationMatrix.m12();
+        lookZ = -cam.viewRotationMatrix.m22();
         bodyX = lookX;
         bodyY = 0.0f;
         bodyZ = lookZ;
@@ -1040,6 +1054,26 @@ public final class BloodstreamZipUniforms {
         prevCamZ = camZ;
         historyReady = true;
         frameCounter = (frameCounter + 1) % FRAME_COUNTER_WRAP;
+    }
+
+    /**
+     * Splits {@code drawn = plain * effects} so that {@code effects} can move into the model view matrix.
+     *
+     * @return {@code false} with {@code outEffects} set to identity when {@code plain} has no usable inverse.
+     */
+    public static boolean splitViewEffects(Matrix4fc drawn, Matrix4fc plain, Matrix4f outEffects) {
+        outEffects.identity();
+        if (drawn.equals(plain, 0.0f)) {
+            return true;
+        }
+        outEffects.set(plain).invert().mul(drawn);
+        if (!outEffects.isFinite()) {
+            outEffects.identity();
+            return false;
+        }
+        // Rotation, scale, and translation only: drop rounding noise from the projective row.
+        outEffects.m03(0.0f).m13(0.0f).m23(0.0f).m33(1.0f);
+        return true;
     }
 
     /** Converts a reversed-Z {@code [1..0]} projection matrix to classic OpenGL {@code [-1, 1]}. */

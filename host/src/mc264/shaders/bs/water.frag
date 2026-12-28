@@ -152,7 +152,7 @@ void main() {
     float opLinZ = (opRawZ > 0.0) ? linearizeDepth(opRawZ) : 1e5;
 
     float dist = length(vWorldRel);
-    vec3 V = safeNormalize(-vWorldRel, vec3(0.0, 0.0, 1.0));
+    vec3 V = -rayDirTo(vWorldRel);
     vec3 rawGeoN = safeNormalize(vGeoNormal, vec3(0.0, 1.0, 0.0));
     vec3 geoN = (dot(rawGeoN, V) >= 0.0) ? rawGeoN : -rawGeoN;
     vec3 worldPosMod = bs.camPosMod.xyz + vWorldRel;

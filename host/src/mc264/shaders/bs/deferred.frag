@@ -517,7 +517,7 @@ void main() {
     float linZ = linearizeDepth(rawDepth);
     vec3 worldRel = reconstructWorldRel(uv, rawDepth);
     float dist = length(worldRel);
-    vec3 V = safeNormalize(-worldRel, vec3(0.0, 0.0, 1.0));
+    vec3 V = -rayDirTo(worldRel);
     if (dot(N, V) < -0.15 && isFoliage) N = -N;
     vec3 worldPosMod = bs.camPosMod.xyz + worldRel;
 
