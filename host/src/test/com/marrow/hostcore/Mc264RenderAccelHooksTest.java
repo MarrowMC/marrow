@@ -36,6 +36,46 @@ public final class Mc264RenderAccelHooksTest {
 
     private Mc264RenderAccelHooksTest() {}
 
+    private static void writeModTableClot(Path path, String[] ids, long[] hooks) throws Exception {
+        java.io.ByteArrayOutputStream arena = new java.io.ByteArrayOutputStream();
+        int[] offs = new int[ids.length];
+        int[] lens = new int[ids.length];
+        for (int i = 0; i < ids.length; i++) {
+            byte[] b = ids[i].getBytes(StandardCharsets.UTF_8);
+            offs[i] = arena.size();
+            lens[i] = b.length;
+            arena.write(b);
+        }
+        byte[] arenaBytes = arena.toByteArray();
+        int mtOff = 320;
+        int mtLen = ids.length * 32;
+        int arenaOff = (mtOff + mtLen + 63) & ~63;
+        int total = (arenaOff + arenaBytes.length + 63) & ~63;
+        ByteBuffer img = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN);
+        img.put("CLOTIMG1".getBytes(StandardCharsets.US_ASCII));
+        img.putInt(8, 1);
+        img.putLong(16, total);
+        img.putInt(24, ids.length);
+        img.putInt(28, 10);
+        // Section 0: SECT_MOD_TABLE
+        img.putInt(64, mtOff >> 6);
+        img.putInt(68, ids.length);
+        img.putLong(72, mtLen);
+        // Section 9: SECT_DATA_ARENA
+        int aDir = 64 + 9 * 16;
+        img.putInt(aDir, arenaOff >> 6);
+        img.putInt(aDir + 4, arenaBytes.length);
+        img.putLong(aDir + 8, arenaBytes.length);
+        for (int i = 0; i < ids.length; i++) {
+            int base = mtOff + i * 32;
+            img.putInt(base, offs[i]);
+            img.putShort(base + 4, (short) lens[i]);
+            img.putLong(base + 24, hooks[i]);
+        }
+        System.arraycopy(arenaBytes, 0, img.array(), arenaOff, arenaBytes.length);
+        Files.write(path, img.array());
+    }
+
     private static void check(boolean cond, String msg) {
         checks++;
         if (!cond) {
@@ -238,6 +278,95 @@ public final class Mc264RenderAccelHooksTest {
         String s = (String) summary.invoke(null);
         check(s != null && s.contains("barriers(") && s.contains("asyncPresent("),
             "statsSummary contains expected fields: " + s);
+
+        // Vessel #17: PerfAccelConfig suppresses disabled Vessel perf hook bits (40..44) while
+        // preserving hooks declared by non-Vessel mods and honoring -Dmarrow.accel.force=true.
+        long allPerf = PerfAccelConfig.PERF_HOOKS_MASK;
+        long terrainBits = HostAbi.HOOK_TERRAIN_REBUILD | HostAbi.HOOK_TERRAIN_DRAW;
+        long prevBridge = com.marrow.bridge.MarrowBridge.activeHooksMask;
+        Path vesselClot = Files.createTempFile("marrow-vessel-clot-", ".clot");
+        Path mixedClot = Files.createTempFile("marrow-mixed-clot-", ".clot");
+        try {
+            PerfAccelConfig.resetFromSystemProperties();
+            check(PerfAccelConfig.disabledVesselHooksMask() == 0L, "v17: default disabled mask is 0");
+
+            // Master off and profiles.
+            PerfAccelConfig.applyConfig("vessel.enabled", "false");
+            check(PerfAccelConfig.disabledVesselHooksMask() == allPerf, "v17: vessel.enabled=false disables all 5 bits");
+            PerfAccelConfig.applyConfig("vessel.enabled", "");
+            for (String prof : new String[] { "vanilla_parity", "off", "safe_mode", "safe", " VANILLA_PARITY " }) {
+                PerfAccelConfig.applyConfig("vessel.profile", prof);
+                check(PerfAccelConfig.disabledVesselHooksMask() == allPerf, "v17: profile " + prof + " disables all 5 bits");
+            }
+            // vessel.enabled=true + vanilla_parity keeps preset off unless a module is explicitly enabled.
+            PerfAccelConfig.applyConfig("vessel.profile", "vanilla_parity");
+            PerfAccelConfig.applyConfig("vessel.enabled", "true");
+            check(PerfAccelConfig.disabledVesselHooksMask() == allPerf, "v17: enabled=true + vanilla_parity stays off");
+            PerfAccelConfig.applyConfig("vessel.entity_cull_bfs", "true");
+            check(PerfAccelConfig.disabledVesselHooksMask() == (allPerf & ~HostAbi.HOOK_ENTITY_CULL),
+                "v17: explicit entity_cull_bfs=true overrides vanilla_parity when enabled=true");
+
+            // low_memory disables only HUD cache.
+            PerfAccelConfig.resetFromSystemProperties();
+            PerfAccelConfig.applyConfig("vessel.profile", "low_memory");
+            check(PerfAccelConfig.disabledVesselHooksMask() == HostAbi.HOOK_HUD_CACHE,
+                "v17: low_memory disables only HOOK_HUD_CACHE");
+
+            // Individual module toggles and aliases.
+            PerfAccelConfig.resetFromSystemProperties();
+            PerfAccelConfig.applyConfig("vessel.entity_cull_bfs", "false");
+            check(PerfAccelConfig.disabledVesselHooksMask() == HostAbi.HOOK_ENTITY_CULL,
+                "v17: entity_cull_bfs=false disables only HOOK_ENTITY_CULL");
+            PerfAccelConfig.applyConfig("vessel.terrain_region_arena", "false");
+            check(PerfAccelConfig.disabledVesselHooksMask() == (HostAbi.HOOK_ENTITY_CULL | terrainBits),
+                "v17: terrain_region_arena=false disables terrain rebuild+draw");
+            PerfAccelConfig.applyConfig("vessel.perf_batch", "false");
+            PerfAccelConfig.applyConfig("vessel.hud_cache", "false");
+            check(PerfAccelConfig.disabledVesselHooksMask() == allPerf, "v17: all 4 module toggles off == allPerf");
+
+            // CLOTIMG1 with SECT_DATA_ARENA: Vessel-only vs Vessel + third-party mod sharing HOOK_ENTITY_CULL.
+            writeModTableClot(vesselClot,
+                new String[] { "entitycull", "perf-batch", "perf-terrain", "hudcache" },
+                new long[] { HostAbi.HOOK_ENTITY_CULL, HostAbi.HOOK_STATE_DEDUP, terrainBits, HostAbi.HOOK_HUD_CACHE });
+            writeModTableClot(mixedClot,
+                new String[] { "entitycull", "perf-batch", "othercull" },
+                new long[] { HostAbi.HOOK_ENTITY_CULL, HostAbi.HOOK_STATE_DEDUP, HostAbi.HOOK_ENTITY_CULL });
+            check(PerfAccelConfig.scanNonVesselPerfHooks(vesselClot) == 0L, "v17: vessel-only clot has 0 non-vessel bits");
+            check(PerfAccelConfig.scanNonVesselPerfHooks(mixedClot) == HostAbi.HOOK_ENTITY_CULL,
+                "v17: mixed clot preserves othercull HOOK_ENTITY_CULL");
+            check(PerfAccelConfig.clotDeclaresEffectiveHook(vesselClot, HostAbi.HOOK_ENTITY_CULL, 0L),
+                "v17: vessel clot active when not disabled");
+            check(!PerfAccelConfig.clotDeclaresEffectiveHook(vesselClot, HostAbi.HOOK_ENTITY_CULL, allPerf),
+                "v17: vessel clot suppressed when disabled");
+            check(PerfAccelConfig.clotDeclaresEffectiveHook(mixedClot, HostAbi.HOOK_ENTITY_CULL, allPerf),
+                "v17: mixed clot keeps HOOK_ENTITY_CULL for othercull");
+            check(!PerfAccelConfig.clotDeclaresEffectiveHook(mixedClot, HostAbi.HOOK_STATE_DEDUP, allPerf),
+                "v17: mixed clot still suppresses perf-batch HOOK_STATE_DEDUP");
+            check(PerfAccelConfig.filterHooksMask(allPerf | HostAbi.HOOK_CLIENT_TICK, allPerf, HostAbi.HOOK_ENTITY_CULL)
+                    == (HostAbi.HOOK_ENTITY_CULL | HostAbi.HOOK_CLIENT_TICK),
+                "v17: filterHooksMask preserves non-vessel perf bit and non-perf bits");
+
+            // RenderAccelState.pollBridgeMask reflects live config changes (unless FORCE).
+            Method poll = ras.getMethod("pollBridgeMask");
+            PerfAccelConfig.resetFromSystemProperties();
+            com.marrow.bridge.MarrowBridge.activeHooksMask = HostAbi.HOOK_STATE_DEDUP;
+            poll.invoke(null);
+            check(sd.getBoolean(null), "v17: pollBridgeMask enables stateDedup when active");
+            PerfAccelConfig.applyConfig("vessel.enabled", "false");
+            poll.invoke(null);
+            if (!force.getBoolean(null)) {
+                check(!sd.getBoolean(null), "v17: pollBridgeMask disables stateDedup when vessel.enabled=false");
+            }
+            PerfAccelConfig.resetFromSystemProperties();
+            poll.invoke(null);
+            check(sd.getBoolean(null), "v17: pollBridgeMask re-enables stateDedup when cleared");
+        } finally {
+            PerfAccelConfig.resetFromSystemProperties();
+            com.marrow.bridge.MarrowBridge.activeHooksMask = prevBridge;
+            sync.invoke(null, 0L);
+            Files.deleteIfExists(vesselClot);
+            Files.deleteIfExists(mixedClot);
+        }
     }
 
     public static void main(String[] args) throws Exception {

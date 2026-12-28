@@ -2499,6 +2499,8 @@ public final class HostCoreRuntime {
     private volatile int publishedSessionState = -1;
     private volatile boolean warnedSessionStateUnsupported;
     private volatile int mountedClotCount;
+    /** Cached union of {@link PerfAccelConfig#PERF_HOOKS_MASK} bits declared by non-Vessel mounted mods ({@code -1L} = dirty). */
+    private volatile long cachedNonVesselPerfMask = -1L;
     private volatile int discoveredClotCount;
     private volatile boolean appendModeDirty;
     private volatile Msh2ShapeReader shapeReader;
@@ -4129,6 +4131,7 @@ public final class HostCoreRuntime {
         if (rawMaxMirrorSections != null) {
             validatedMaxMirrorSections = applyChunkMirrorMaxSectionsProperty(rawMaxMirrorSections);
         }
+        PerfAccelConfig.applyProperties(props);
         if (!backend.isBound()) {
             return 0;
         }
@@ -4782,6 +4785,8 @@ public final class HostCoreRuntime {
             applyOldLightingConfig("1".equals(value));
         } else if (CFG_TERRAIN_SHADED_MDI.equals(key)) {
             this.shadedTerrainEnabled = parseSwitch(value, this.shadedTerrainEnabled);
+        } else {
+            PerfAccelConfig.applyConfig(key, value);
         }
     }
 
@@ -5503,6 +5508,7 @@ public final class HostCoreRuntime {
         Arrays.fill(discoveredClots, null);
         mountedClotCount = 0;
         discoveredClotCount = 0;
+        cachedNonVesselPerfMask = -1L;
         requiredPackHash = 0L;
         nativeClotsWithoutMcnt = Collections.emptySet();
         clearContentDefs();
@@ -5639,6 +5645,7 @@ public final class HostCoreRuntime {
         virtualPack.setRequiredPackHash(requiredPackHash);
         discoveredClotCount = disc;
         mountedClotCount = mounted;
+        cachedNonVesselPerfMask = -1L;
         if (localBaselineClots == null) {
             int baseCount = backend.isBound() ? mounted : disc;
             Path[] baseSrc = backend.isBound() ? mountedClots : discoveredClots;
@@ -5687,6 +5694,7 @@ public final class HostCoreRuntime {
         Arrays.fill(discoveredClots, null);
         mountedClotCount = 0;
         discoveredClotCount = 0;
+        cachedNonVesselPerfMask = -1L;
         requiredPackHash = 0L;
         nativeClotsWithoutMcnt = Collections.emptySet();
         clearContentDefs();
@@ -5761,6 +5769,7 @@ public final class HostCoreRuntime {
             virtualPack.setRequiredPackHash(requiredPackHash);
             mountedClotCount = backend.isBound() ? paths.size() : 0;
             discoveredClotCount = paths.size();
+            cachedNonVesselPerfMask = -1L;
 
             byte[] mergedMcnt;
             if (anyHasMcnt) {
@@ -5792,6 +5801,7 @@ public final class HostCoreRuntime {
             Arrays.fill(discoveredClots, null);
             mountedClotCount = 0;
             discoveredClotCount = 0;
+            cachedNonVesselPerfMask = -1L;
             requiredPackHash = 0L;
             nativeClotsWithoutMcnt = Collections.emptySet();
             throw e;
@@ -5962,6 +5972,7 @@ public final class HostCoreRuntime {
             }
         }
         mountedClotCount = count;
+        cachedNonVesselPerfMask = -1L;
     }
 
     /** Returns the recorded {@code .clot} path for {@code slot}, or {@code null} when unknown/unmounted. */
@@ -18061,6 +18072,41 @@ public final class HostCoreRuntime {
             | HostAbi.HOOK_FRAME_END;
 
     public long activeHooksMask() { return activeHooksMask; }
+
+    /**
+     * Returns {@link #activeHooksMask()} with Vessel-owned performance-accelerator hook bits
+     * ({@code 40..44}) cleared when disabled by {@code vessel.*} config, preserving any bit also
+     * declared by a non-Vessel mounted mod.
+     */
+    public long effectiveAccelHooksMask() {
+        return effectiveAccelHooksMask(activeHooksMask);
+    }
+
+    /** Same as {@link #effectiveAccelHooksMask()}, applied to {@code rawMask}. */
+    public long effectiveAccelHooksMask(long rawMask) {
+        long disabled = PerfAccelConfig.disabledVesselHooksMask();
+        if (disabled == 0L || (rawMask & disabled) == 0L) {
+            return rawMask;
+        }
+        return PerfAccelConfig.filterHooksMask(rawMask, disabled, nonVesselPerfHooksMask());
+    }
+
+    private synchronized long nonVesselPerfHooksMask() {
+        long cached = cachedNonVesselPerfMask;
+        if (cached >= 0L) {
+            return cached;
+        }
+        Path[] src = backend.isBound() ? mountedClots : discoveredClots;
+        long out = 0L;
+        for (int i = 0; i < MAX_CLOT_SLOTS; i++) {
+            Path p = src[i];
+            if (p != null) {
+                out |= PerfAccelConfig.scanNonVesselPerfHooks(p);
+            }
+        }
+        cachedNonVesselPerfMask = out;
+        return out;
+    }
 
     /** Returns the cached union of active engine capability bits ({@code HostAbi.CAP_*}) published by native. */
     public long activeCapsMask() { return activeCapsMask; }

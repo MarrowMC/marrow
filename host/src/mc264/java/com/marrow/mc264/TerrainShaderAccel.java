@@ -322,7 +322,7 @@ public final class TerrainShaderAccel {
             return true;
         }
         HostCoreRuntime rt = HostCoreAgent.Boot.activeRuntime();
-        if (rt != null && (rt.activeHooksMask() & HostAbi.HOOK_TERRAIN_DRAW) != 0L) {
+        if (rt != null && (rt.effectiveAccelHooksMask() & HostAbi.HOOK_TERRAIN_DRAW) != 0L) {
             return true;
         }
         return RenderAccelState.isEarlyHookRequested(HostAbi.HOOK_TERRAIN_DRAW);

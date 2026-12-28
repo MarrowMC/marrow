@@ -9321,7 +9321,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     private void syncPerfAccelHooks() {
-        long mask = runtime.activeHooksMask();
+        long mask = runtime.effectiveAccelHooksMask();
         if (mask == lastSyncedAccelMask) {
             return;
         }

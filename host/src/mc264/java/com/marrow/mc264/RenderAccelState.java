@@ -2,18 +2,16 @@ package com.marrow.mc264;
 
 import com.marrow.bridge.MarrowBridge;
 import com.marrow.hostcore.HostAbi;
+import com.marrow.hostcore.HostCoreAgent;
+import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.Mc264RenderAccelHooks;
+import com.marrow.hostcore.PerfAccelConfig;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -128,14 +126,9 @@ public final class RenderAccelState {
     public static long debugOverlaySkipped;
     public static long sdlEventReuses;
 
-    private static final int CLOT_HEADER_BYTES = 64;
-    private static final int CLOT_HEADER_AND_DIR_BYTES = 320;
-    private static final int CLOT_MOD_ENTRY_BYTES = 32;
-    private static final int CLOT_MAX_MODS_SCAN = 4096;
-    private static final byte[] CLOT_MAGIC = { 'C', 'L', 'O', 'T', 'I', 'M', 'G', '1' };
-
     private static volatile long lastBridgeMask;
     private static volatile int earlyClotCheck = -1; // -1 unchecked, 0 false, 1 true
+    private static volatile long earlyClotDisabledMask;
     private static final AtomicBoolean STATS_PRINTED = new AtomicBoolean(false);
     private static volatile Runnable preStatsShutdownCallback;
 
@@ -210,9 +203,21 @@ public final class RenderAccelState {
         stateDedup = FORCE || (activeHooksMask & HOOK_STATE_DEDUP) != 0L;
     }
 
+    private static long effectiveMask(long rawMask) {
+        if (PerfAccelConfig.disabledVesselHooksMask() == 0L) {
+            return rawMask;
+        }
+        HostCoreRuntime rt = HostCoreAgent.Boot.activeRuntime();
+        if (rt != null) {
+            return rt.effectiveAccelHooksMask(rawMask);
+        }
+        return PerfAccelConfig.filterEarlyHooksMask(
+            rawMask, System.getProperty("marrow.clot"), Mc264RenderAccelHooks.clotPaths());
+    }
+
     /** Polls {@link MarrowBridge#activeHooksMask} once per frame and syncs on change. */
     public static void pollBridgeMask() {
-        long mask = MarrowBridge.activeHooksMask;
+        long mask = effectiveMask(MarrowBridge.activeHooksMask);
         if (mask != lastBridgeMask) {
             lastBridgeMask = mask;
             syncFromHooksMask(mask);
@@ -221,49 +226,54 @@ public final class RenderAccelState {
 
     /**
      * Returns {@code true} when device-creation-time features may enable because either
-     * {@link #stateDedup} is already active, {@code -Dmarrow.accel.force=true} is set,
-     * {@link MarrowBridge#activeHooksMask} has bit 44, or a mounted {@code .clot} mod table
-     * declares {@link #HOOK_STATE_DEDUP}.
+     * {@code -Dmarrow.accel.force=true} is set, {@link #stateDedup} is already active (and not
+     * suppressed by Vessel config), the filtered {@link MarrowBridge#activeHooksMask} has bit 44,
+     * or a mounted {@code .clot} mod table effectively declares {@link #HOOK_STATE_DEDUP}.
      */
     public static boolean isEarlyStateDedupRequested() {
-        if (stateDedup || FORCE) {
+        if (FORCE) {
             return true;
         }
-        if ((MarrowBridge.activeHooksMask & HOOK_STATE_DEDUP) != 0L) {
+        long disabled = PerfAccelConfig.disabledVesselHooksMask() & HOOK_STATE_DEDUP;
+        if (stateDedup && disabled == 0L) {
+            return true;
+        }
+        if ((effectiveMask(MarrowBridge.activeHooksMask) & HOOK_STATE_DEDUP) != 0L) {
             return true;
         }
         int cached = earlyClotCheck;
-        if (cached >= 0) {
+        if (cached >= 0 && earlyClotDisabledMask == disabled) {
             return cached == 1;
         }
-        boolean found = scanClotProp(System.getProperty("marrow.clot"), HOOK_STATE_DEDUP)
-            || scanClotProp(Mc264RenderAccelHooks.clotPaths(), HOOK_STATE_DEDUP);
+        boolean found = scanClotProp(System.getProperty("marrow.clot"), HOOK_STATE_DEDUP, disabled)
+            || scanClotProp(Mc264RenderAccelHooks.clotPaths(), HOOK_STATE_DEDUP, disabled);
+        earlyClotDisabledMask = disabled;
         earlyClotCheck = found ? 1 : 0;
         return found;
     }
 
     /**
      * Returns {@code true} when {@code -Dmarrow.accel.force=true} is set (for perf hook bits
-     * {@code 40..44}), {@link MarrowBridge#activeHooksMask} contains {@code hookBit}, or any
-     * mounted {@code .clot} mod table declares {@code hookBit} before native init completes.
+     * {@code 40..44}), the filtered {@link MarrowBridge#activeHooksMask} contains {@code hookBit},
+     * or any mounted {@code .clot} mod table effectively declares {@code hookBit} before native
+     * init completes.
      */
     public static boolean isEarlyHookRequested(long hookBit) {
         if (hookBit == 0L) {
             return false;
         }
-        long perfMask = HostAbi.HOOK_TERRAIN_REBUILD | HostAbi.HOOK_TERRAIN_DRAW
-            | HostAbi.HOOK_ENTITY_CULL | HostAbi.HOOK_HUD_CACHE | HostAbi.HOOK_STATE_DEDUP;
-        if (FORCE && (hookBit & perfMask) != 0L) {
+        if (FORCE && (hookBit & PerfAccelConfig.PERF_HOOKS_MASK) != 0L) {
             return true;
         }
-        if ((MarrowBridge.activeHooksMask & hookBit) != 0L) {
+        if ((effectiveMask(MarrowBridge.activeHooksMask) & hookBit) != 0L) {
             return true;
         }
-        return scanClotProp(System.getProperty("marrow.clot"), hookBit)
-            || scanClotProp(Mc264RenderAccelHooks.clotPaths(), hookBit);
+        long disabled = PerfAccelConfig.disabledVesselHooksMask();
+        return scanClotProp(System.getProperty("marrow.clot"), hookBit, disabled)
+            || scanClotProp(Mc264RenderAccelHooks.clotPaths(), hookBit, disabled);
     }
 
-    private static boolean scanClotProp(String prop, long hookBit) {
+    private static boolean scanClotProp(String prop, long hookBit, long disabledVessel) {
         if (prop == null || prop.isBlank()) {
             return false;
         }
@@ -275,7 +285,7 @@ public final class RenderAccelState {
                 j = len;
             }
             String seg = prop.substring(i, j).trim();
-            if (!seg.isEmpty() && clotDeclaresHook(Path.of(seg), hookBit)) {
+            if (!seg.isEmpty() && PerfAccelConfig.clotDeclaresEffectiveHook(Path.of(seg), hookBit, disabledVessel)) {
                 return true;
             }
         }
@@ -287,71 +297,7 @@ public final class RenderAccelState {
      * whether any mod entry declares {@code hookBit}.
      */
     public static boolean clotDeclaresHook(Path path, long hookBit) {
-        if (path == null || !Files.isRegularFile(path)) {
-            return false;
-        }
-        try (FileChannel ch = FileChannel.open(path, StandardOpenOption.READ)) {
-            long fileSize = ch.size();
-            if (fileSize < CLOT_HEADER_AND_DIR_BYTES) {
-                return false;
-            }
-            ByteBuffer hdr = ByteBuffer.allocate(CLOT_HEADER_BYTES + 16).order(ByteOrder.LITTLE_ENDIAN);
-            if (!readFully(ch, 0L, hdr)) {
-                return false;
-            }
-            hdr.flip();
-            for (int i = 0; i < CLOT_MAGIC.length; i++) {
-                if (hdr.get(i) != CLOT_MAGIC[i]) {
-                    return false;
-                }
-            }
-            int version = hdr.getInt(8);
-            if (version != 1) {
-                return false;
-            }
-            long total = hdr.getLong(16);
-            int sectCount = hdr.getInt(28);
-            if (sectCount < 10 || sectCount > 16 || total < CLOT_HEADER_AND_DIR_BYTES || (total & 63L) != 0L) {
-                return false;
-            }
-            long limit = Math.min(total, fileSize);
-            long offGranules = Integer.toUnsignedLong(hdr.getInt(CLOT_HEADER_BYTES));
-            long elemCount = Integer.toUnsignedLong(hdr.getInt(CLOT_HEADER_BYTES + 4));
-            long byteLen = hdr.getLong(CLOT_HEADER_BYTES + 8);
-            if (elemCount == 0L || elemCount > CLOT_MAX_MODS_SCAN || byteLen != elemCount * CLOT_MOD_ENTRY_BYTES) {
-                return false;
-            }
-            long off = offGranules << 6;
-            if (off < CLOT_HEADER_AND_DIR_BYTES || off > limit || byteLen > limit - off) {
-                return false;
-            }
-            ByteBuffer mods = ByteBuffer.allocate((int) byteLen).order(ByteOrder.LITTLE_ENDIAN);
-            if (!readFully(ch, off, mods)) {
-                return false;
-            }
-            mods.flip();
-            for (int i = 0; i < (int) elemCount; i++) {
-                long hooksMask = mods.getLong(i * CLOT_MOD_ENTRY_BYTES + 24);
-                if ((hooksMask & hookBit) != 0L) {
-                    return true;
-                }
-            }
-            return false;
-        } catch (IOException | RuntimeException e) {
-            return false;
-        }
-    }
-
-    private static boolean readFully(FileChannel ch, long pos, ByteBuffer dst) throws IOException {
-        long cur = pos;
-        while (dst.hasRemaining()) {
-            int n = ch.read(dst, cur);
-            if (n < 0) {
-                return false;
-            }
-            cur += n;
-        }
-        return true;
+        return PerfAccelConfig.clotDeclaresEffectiveHook(path, hookBit, 0L);
     }
 
     /** Registers a callback executed before printing shutdown stats (e.g. flushing VkPipelineCache). */
