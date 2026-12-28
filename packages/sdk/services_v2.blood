@@ -9827,9 +9827,11 @@ pub shareable service WorldWrite {
     /// `scale <= 0.0` or `scale > 256.0`, or a non-unit quaternion. Returns the accepted count.
     /// Climbable states (`BlockTags.CLIMBABLE`, open trapdoors above matching-facing ladders, and
     /// dry player-climbable `MarrowBlock`s) are climbable and carry climbers while the volume's
-    /// local `+Y` stays within 45 degrees of world `+Y`. Known limits: projectiles and terrain-only
-    /// raycasts (`WorldRead.raycast_shapes`) pass through (use `WorldRead.raycast_block_colliders`
-    /// for posed volumes), footsteps play no sound, squeezing deals no crush damage, and multi-player
+    /// local `+Y` stays within 45 degrees of world `+Y`, and walking plays the supporting block's
+    /// material step sound from distance walked relative to the volume (silent during passive carry).
+    /// Known limits: projectiles and terrain-only raycasts (`WorldRead.raycast_shapes`) pass through
+    /// (use `WorldRead.raycast_block_colliders` for posed volumes), squeezing deals no crush damage,
+    /// and multi-player
     /// network testing is not yet
     /// done. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn block_collider_pose(poses: [BlockColliderPose]) -> u32
@@ -10765,9 +10767,11 @@ pub shareable service InputWrite {
     /// `scale <= 0.0` or `scale > 256.0`, or a non-unit quaternion, and returns the accepted count.
     /// Climbable states (`BlockTags.CLIMBABLE`, open trapdoors above matching-facing ladders, and
     /// dry player-climbable `MarrowBlock`s) are climbable and carry climbers while the volume's
-    /// local `+Y` stays within 45 degrees of world `+Y`. Known limits: projectiles and terrain-only
-    /// raycasts (`WorldRead.raycast_shapes`) pass through (use `WorldRead.raycast_block_colliders`
-    /// for posed volumes), footsteps play no sound, squeezing deals no crush damage, and multi-player
+    /// local `+Y` stays within 45 degrees of world `+Y`, and walking plays the supporting block's
+    /// material step sound from distance walked relative to the volume (silent during passive carry).
+    /// Known limits: projectiles and terrain-only raycasts (`WorldRead.raycast_shapes`) pass through
+    /// (use `WorldRead.raycast_block_colliders` for posed volumes), squeezing deals no crush damage,
+    /// and multi-player
     /// network testing is not yet
     /// done. Denied on `.Server` hooks, dedicated servers, and remote server-pushed mods. Client-only.
     fn block_scene_collide(poses: [BlockScenePose]) -> u32

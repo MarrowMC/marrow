@@ -2582,8 +2582,8 @@ public final class Mc264Hooks {
                 "move",
                 "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V",
                 BLOCK_COLLIDER, "onAfterMove",
-                "(Lnet/minecraft/world/entity/Entity;)V",
-                Arg.THIS),
+                "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/MoverType;)V",
+                Arg.THIS, Arg.aload(1)),
             // Allow seated non-ENT_SAVEABLE MarrowEntity vehicles to accept riders on the server
             // while keeping EntityType.canSerialize() == false (builder.noSave()).
             Hook.redirectInvoke(

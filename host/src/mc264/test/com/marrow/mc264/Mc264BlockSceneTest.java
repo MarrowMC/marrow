@@ -35,6 +35,7 @@ public final class Mc264BlockSceneTest {
             testBlockColliderRegressions2188To2193();
             testBlockColliderClimbable2197();
             testBlockColliderRaycast();
+            testBlockColliderFootsteps2198();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -1452,6 +1453,117 @@ public final class Mc264BlockSceneTest {
         } finally {
             Mc264BlockCollider.resetServer();
             Mc264ClientBlockCollider.reset();
+        }
+    }
+
+    private static void testBlockColliderFootsteps2198() {
+        final int OAK_PLANKS = 10;
+        final int STONE = 20;
+        Mc264BlockCollider.ShapeResolver full = sid -> sid == 0
+            ? Mc264BlockCollider.EMPTY_BOXES
+            : Mc264BlockCollider.FULL_BLOCK_BOXES;
+
+        // 1. Suppression & MoverType rules.
+        check(Mc264BlockCollider.isWalkingMoverType(net.minecraft.world.entity.MoverType.SELF), "i2198: SELF allowed");
+        check(Mc264BlockCollider.isWalkingMoverType(net.minecraft.world.entity.MoverType.PLAYER), "i2198: PLAYER allowed");
+        check(!Mc264BlockCollider.isWalkingMoverType(net.minecraft.world.entity.MoverType.PISTON), "i2198: PISTON blocked");
+        check(!Mc264BlockCollider.isWalkingMoverType(net.minecraft.world.entity.MoverType.SHULKER_BOX), "i2198: SHULKER_BOX blocked");
+        check(!Mc264BlockCollider.isWalkingMoverType(net.minecraft.world.entity.MoverType.SHULKER), "i2198: SHULKER blocked");
+        check(Mc264BlockCollider.shouldEmitVolumeStep(false, false, false, false, false, false, false, false, false, false, true),
+            "i2198: normal grounded walk emits");
+        check(!Mc264BlockCollider.shouldEmitVolumeStep(false, true, false, false, false, false, false, false, false, false, true),
+            "i2198: spectator suppressed");
+        check(!Mc264BlockCollider.shouldEmitVolumeStep(false, false, false, false, false, false, false, true, false, false, true),
+            "i2198: sneaking suppressed");
+        check(!Mc264BlockCollider.shouldEmitVolumeStep(false, false, false, true, false, false, false, false, false, false, true),
+            "i2198: silent suppressed");
+        check(!Mc264BlockCollider.shouldEmitVolumeStep(false, false, false, false, true, false, false, false, false, false, true),
+            "i2198: passenger suppressed");
+        check(!Mc264BlockCollider.shouldEmitVolumeStep(false, false, false, false, false, false, true, false, false, false, true),
+            "i2198: inWater suppressed");
+        check(!Mc264BlockCollider.shouldEmitVolumeStep(false, false, false, false, false, false, false, false, false, true, true),
+            "i2198: flying suppressed");
+        check(!Mc264BlockCollider.shouldEmitVolumeStep(false, false, false, false, false, false, false, false, false, false, false),
+            "i2198: airborne suppressed");
+
+        Mc264BlockCollider.ColliderWorld w = new Mc264BlockCollider.ColliderWorld(false);
+        try {
+            // 10-block strip: x=0..4 oak planks, x=5..9 stone, top y=65.
+            short[] xs = new short[10], ys = new short[10], zs = new short[10];
+            int[] ids = new int[10];
+            for (int i = 0; i < 10; i++) {
+                xs[i] = (short) i;
+                ids[i] = i < 5 ? OAK_PLANKS : STONE;
+            }
+            Mc264BlockCollider.VolumeGeometry strip = Mc264BlockCollider.VolumeGeometry.buildFromArrays(10, xs, ys, zs, ids, full);
+            w.syncFromScene(0, 1, 1, strip, 10);
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+
+            // 2. Walk across oak (0.5 -> 4.5) then stone (4.5 -> 9.5): verify exact material selection & cadence.
+            int oakSteps = 0, stoneSteps = 0;
+            for (int t = 0; t <= 45; t++) {
+                double x = 0.5 + t * 0.2;
+                int sid = w.recordStepAndPickState(null, 1, 0, x, 65.0, 0.5, x - 0.3, 65.0, 0.2, x + 0.3, 66.8, 0.8);
+                if (sid != 0) {
+                    if (x < 5.0) {
+                        check(sid == OAK_PLANKS, "i2198: expected oak at x=" + x + " got=" + sid);
+                        oakSteps++;
+                    } else {
+                        check(sid == STONE, "i2198: expected stone at x=" + x + " got=" + sid);
+                        stoneSteps++;
+                    }
+                }
+            }
+            // 9.0 blocks * 0.6 = 5.4 -> 5 total steps (at accum > 1, 2, 3, 4, 5).
+            check(oakSteps >= 2 && stoneSteps >= 2 && (oakSteps + stoneSteps) == 5,
+                "i2198: cadence oak=" + oakSteps + " stone=" + stoneSteps);
+
+            // 3. Passive carry (translation + yaw rotation) emits ZERO footsteps even if polled every tick!
+            double rx = 2.5, ry = 65.0, rz = 0.5;
+            check(w.recordStepAndPickState(null, 2, 0, rx, ry, rz, rx - 0.3, ry, rz - 0.3, rx + 0.3, ry + 1.8, rz + 0.3) == 0,
+                "i2198: initial anchor silent");
+            int carrySteps = 0;
+            for (int t = 1; t <= 40; t++) {
+                w.beginTick();
+                double half = Math.toRadians(t * 3.0) * 0.5;
+                Mc264BlockCollider.Pose np = Mc264BlockCollider.Pose.create(
+                    0, 0, t * 0.25, 64.0, t * 0.1, 0, 0, 0, 0, Math.sin(half), 0, Math.cos(half), 1.0, null);
+                Mc264BlockCollider.PoseTransition tr = w.applyPose(0, 1, np);
+                Mc264BlockCollider.CarryStep cs = Mc264BlockCollider.computeCarryAndPush(
+                    w, null, null, 2, tr, rx, ry, rz, rx - 0.3, ry, rz - 0.3, rx + 0.3, ry + 1.8, rz + 0.3, 0.0f);
+                if (cs != null && cs.moved()) { rx = cs.x(); ry = cs.y(); rz = cs.z(); }
+                if (w.recordStepAndPickState(null, 2, 0, rx, ry, rz, rx - 0.3, ry, rz - 0.3, rx + 0.3, ry + 1.8, rz + 0.3) != 0) {
+                    carrySteps++;
+                }
+            }
+            check(carrySteps == 0, "i2198: zero footsteps during passive carry, got=" + carrySteps);
+
+            // 4. Walking against a translating deck (world X stays constant at 2.0 while deck slides -0.2/tick).
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            int treadmillSteps = 0;
+            for (int t = 0; t <= 20; t++) {
+                w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, -t * 0.2, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+                if (w.recordStepAndPickState(null, 3, 0, 2.0, 65.0, 0.5, 1.7, 65.0, 0.2, 2.3, 66.8, 0.8) != 0) {
+                    treadmillSteps++;
+                }
+            }
+            // 4.0 blocks relative * 0.6 = 2.4 -> 2 steps.
+            check(treadmillSteps == 2, "i2198: relative treadmill steps=" + treadmillSteps);
+
+            // 5. Sneaking (clearStepAnchor) and teleport (> 4 blocks) do not emit a phantom burst step.
+            w.applyPose(0, 1, Mc264BlockCollider.Pose.create(0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(w.recordStepAndPickState(null, 4, 0, 0.5, 65.0, 0.5, 0.2, 65.0, 0.2, 0.8, 66.8, 0.8) == 0, "i2198: anchor 4");
+            w.clearStepAnchor(4);
+            check(w.recordStepAndPickState(null, 4, 0, 3.5, 65.0, 0.5, 3.2, 65.0, 0.2, 3.8, 66.8, 0.8) == 0,
+                "i2198: no phantom step after sneak");
+            check(w.recordStepAndPickState(null, 4, 0, 9.0, 65.0, 0.5, 8.7, 65.0, 0.2, 9.3, 66.8, 0.8) == 0,
+                "i2198: no phantom step after >4-block teleport");
+
+            // 6. Edge fallback (foot center at z=1.15 outside [0,1], footprint [0.85, 1.45] still on stone).
+            Mc264BlockCollider.SupportHit edge = w.findSupportingBlock(null, 0, 7.5, 65.0, 1.15, 7.2, 65.0, 0.85, 7.8, 66.8, 1.45);
+            check(edge != null && edge.stateId() == STONE, "i2198: edge footprint fallback selects stone");
+        } finally {
+            w.reset();
         }
     }
 }

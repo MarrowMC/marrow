@@ -25,12 +25,14 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
+import net.minecraft.world.level.block.sounds.BlockSoundSet;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
@@ -285,36 +287,47 @@ public final class Mc264BlockCollider {
      * when supported by a volume floor.
      */
     public static void onAfterMove(Entity entity) {
+        onAfterMove(entity, MoverType.SELF);
+    }
+
+    /**
+     * {@code tail} hook on {@code Entity.move(MoverType, Vec3)}. Preserves tangential horizontal
+     * velocity along rotated volume walls, refreshes {@code onGround} / {@code fallDistance} when
+     * supported by a volume floor, and plays material step sounds using distance walked relative to
+     * the supporting volume (never during passive carry).
+     */
+    public static void onAfterMove(Entity entity, MoverType moverType) {
         if (!hasAnyVolumes || entity == null) {
             return;
         }
         MoveScratch s = MOVE_SCRATCH.get();
-        if (s.entity != entity) {
-            return;
-        }
-        boolean wall = s.wallBlocked;
-        boolean floor = s.supportedByFloor;
-        double pvx = s.projVx;
-        double pvz = s.projVz;
-        s.clearResult();
-        if (entity.noPhysics || entity.isSpectator() || entity.isRemoved()) {
-            return;
-        }
-        Vec3 cur = entity.getDeltaMovement();
-        if (wall) {
-            double ny = (floor && cur.y < 0.0) ? 0.0 : cur.y;
-            if (Double.isFinite(pvx) && Double.isFinite(pvz) && Double.isFinite(ny)) {
-                entity.setDeltaMovement(pvx, ny, pvz);
+        boolean floor = false;
+        if (s.entity == entity) {
+            boolean wall = s.wallBlocked;
+            floor = s.supportedByFloor;
+            double pvx = s.projVx;
+            double pvz = s.projVz;
+            s.clearResult();
+            if (entity.noPhysics || entity.isSpectator() || entity.isRemoved()) {
+                return;
             }
-        } else if (floor && cur.y < 0.0) {
-            entity.setDeltaMovement(cur.x, 0.0, cur.z);
+            Vec3 cur = entity.getDeltaMovement();
+            if (wall) {
+                double ny = (floor && cur.y < 0.0) ? 0.0 : cur.y;
+                if (Double.isFinite(pvx) && Double.isFinite(pvz) && Double.isFinite(ny)) {
+                    entity.setDeltaMovement(pvx, ny, pvz);
+                }
+            } else if (floor && cur.y < 0.0) {
+                entity.setDeltaMovement(cur.x, 0.0, cur.z);
+            }
+            if (floor) {
+                entity.verticalCollision = true;
+                entity.verticalCollisionBelow = true;
+                entity.setOnGround(true);
+                entity.resetFallDistance();
+            }
         }
-        if (floor) {
-            entity.verticalCollision = true;
-            entity.verticalCollisionBelow = true;
-            entity.setOnGround(true);
-            entity.resetFallDistance();
-        }
+        maybePlayVolumeStepSound(entity, moverType, floor);
     }
 
     /**
@@ -854,6 +867,95 @@ public final class Mc264BlockCollider {
         out3[2] = vz;
     }
 
+    /** Vanilla {@code Entity.applyMovementEmissionAndPlaySound} horizontal distance scale. */
+    static final float STEP_DIST_FACTOR = 0.6f;
+    /** Vanilla {@code Entity.playStepSound} volume multiplier applied to {@link BlockSoundSet#volume()}. */
+    static final float STEP_VOLUME_SCALE = 0.15f;
+    /** Downward probe depth matching vanilla {@code Entity.getOnPos()} ({@code 0.2f}). */
+    static final double STEP_PROBE_DOWN = 0.2;
+    /** Maximum single-move relative distance counted toward footsteps before treating as a teleport. */
+    static final double STEP_MAX_DELTA = 4.0;
+    /** Hard cap on tracked per-entity step accumulators per {@link ColliderWorld}. */
+    private static final int MAX_STEP_TRACKERS = 4096;
+
+    /** Supporting solid block and volume-local horizontal anchor returned by {@link ColliderWorld#findSupportingBlock}. */
+    record SupportHit(long volumeKey, int stateId, double localA, double localB, double scale) {}
+
+    private static final class StepTracker {
+        long volumeKey;
+        double lastA;
+        double lastB;
+        boolean hasAnchor;
+        float accum;
+        float nextStep = 1.0f;
+    }
+
+    /** Returns {@code true} when {@code moverType} represents entity-initiated walking (never piston/shulker push). */
+    static boolean isWalkingMoverType(MoverType moverType) {
+        return moverType == MoverType.SELF || moverType == MoverType.PLAYER;
+    }
+
+    /** Pure eligibility predicate matching vanilla walking step-sound suppression rules. */
+    static boolean shouldEmitVolumeStep(
+        boolean noPhysics,
+        boolean spectator,
+        boolean removed,
+        boolean silent,
+        boolean passenger,
+        boolean swimming,
+        boolean inWater,
+        boolean steppingCarefully,
+        boolean fallFlying,
+        boolean abilitiesFlying,
+        boolean grounded
+    ) {
+        return grounded
+            && !noPhysics && !spectator && !removed && !silent
+            && !passenger && !swimming && !inWater
+            && !steppingCarefully && !fallFlying && !abilitiesFlying;
+    }
+
+    private static void maybePlayVolumeStepSound(Entity entity, MoverType moverType, boolean supportedByMove) {
+        if (!isWalkingMoverType(moverType) || !(entity instanceof LivingEntity le)) {
+            return;
+        }
+        Level level = entity.level();
+        if (level == null) return;
+        boolean client = level.isClientSide();
+        if (client) {
+            if (!hasClientVolumes || !isClientTarget(entity) || !entity.isLocalInstanceAuthoritative()) return;
+        } else {
+            if (!hasServerVolumes) return;
+        }
+        ColliderWorld world = client ? CLIENT : SERVER;
+        boolean abilitiesFlying = le instanceof Player p && p.getAbilities().flying;
+        if (!shouldEmitVolumeStep(
+            entity.noPhysics, entity.isSpectator(), entity.isRemoved(), entity.isSilent(),
+            entity.isPassenger(), entity.isSwimming(), entity.isInWater(),
+            entity.isSteppingCarefully(), le.isFallFlying(), abilitiesFlying,
+            supportedByMove || entity.onGround())) {
+            world.clearStepAnchor(entity.getId());
+            return;
+        }
+        // Avoid duplicate step sounds when vanilla terrain already provides the supporting block.
+        if (!level.getBlockState(entity.getOnPos()).isAir()) {
+            world.clearStepAnchor(entity.getId());
+            return;
+        }
+        AABB bb = entity.getBoundingBox();
+        int stateId = world.recordStepAndPickState(
+            entity, entity.getId(), fastDimId(level),
+            entity.getX(), entity.getY(), entity.getZ(),
+            bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ);
+        if (stateId == 0) return;
+        Mc264Adapter ad = Mc264Adapter.active();
+        if (ad == null) return;
+        BlockState st = ad.resolveBlockStateQuiet(stateId);
+        if (st == null || st.isAir()) return;
+        BlockSoundSet sounds = st.getSounds(level);
+        if (sounds == null) return;
+        sounds.stepSound().ifPresent(h -> entity.playSound(h, sounds.volume() * STEP_VOLUME_SCALE, sounds.pitch()));
+    }
     /** Minimum dot product between a volume's local {@code +Y} and world {@code +Y} for climbing (45 deg). */
     static final double CLIMBABLE_MIN_UP_DOT = 0.7071067811865476;
 
@@ -1569,6 +1671,81 @@ public final class Mc264BlockCollider {
             return (int) Math.floor(v);
         }
 
+        /**
+         * Returns the {@code stateId} of the solid block box intersecting {@code b} with the
+         * highest surface along {@code upAxis * upSign} (writing its signed local top to
+         * {@code outTop[0]}), or {@code 0} when no solid box intersects {@code b}.
+         */
+        int findSupportingState(double[] b, int upAxis, int upSign, double[] outTop) {
+            if (!hasSolid) return 0;
+            if (b[3] <= minX + EPS || b[0] >= maxX - EPS
+                || b[4] <= minY + EPS || b[1] >= maxY - EPS
+                || b[5] <= minZ + EPS || b[2] >= maxZ - EPS) {
+                return 0;
+            }
+            int x0 = clampFloor(b[0] - overPosX - EPS, bMinX, bMaxX);
+            int y0 = clampFloor(b[1] - overPosY - EPS, bMinY, bMaxY);
+            int z0 = clampFloor(b[2] - overPosZ - EPS, bMinZ, bMaxZ);
+            int x1 = clampFloor(b[3] + overNegX + EPS, bMinX, bMaxX);
+            int y1 = clampFloor(b[4] + overNegY + EPS, bMinY, bMaxY);
+            int z1 = clampFloor(b[5] + overNegZ + EPS, bMinZ, bMaxZ);
+            int bestSid = 0;
+            double bestTop = Double.NEGATIVE_INFINITY;
+            long cells = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+            if (cells <= solidBlocks.size()) {
+                for (int x = x0; x <= x1; x++) {
+                    for (int y = y0; y <= y1; y++) {
+                        for (int z = z0; z <= z1; z++) {
+                            int sid = solidBlocks.get(packLocalPos(x, y, z));
+                            if (sid == 0) continue;
+                            double top = highestIntersectingTop(b, x, y, z, shapes.get(sid), upAxis, upSign);
+                            if (top > bestTop) {
+                                bestTop = top;
+                                bestSid = sid;
+                            }
+                        }
+                    }
+                }
+            } else {
+                ObjectIterator<Long2IntMap.Entry> it = solidBlocks.long2IntEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2IntMap.Entry e = it.next();
+                    long k = e.getLongKey();
+                    int x = unpackLocalX(k);
+                    int y = unpackLocalY(k);
+                    int z = unpackLocalZ(k);
+                    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                    int sid = e.getIntValue();
+                    double top = highestIntersectingTop(b, x, y, z, shapes.get(sid), upAxis, upSign);
+                    if (top > bestTop) {
+                        bestTop = top;
+                        bestSid = sid;
+                    }
+                }
+            }
+            if (bestSid != 0) {
+                outTop[0] = bestTop;
+            }
+            return bestSid;
+        }
+
+        private static double highestIntersectingTop(
+            double[] b, int bx, int by, int bz, double[] boxes, int upAxis, int upSign
+        ) {
+            if (boxes == null) return Double.NEGATIVE_INFINITY;
+            int ou = upAxis == 0 ? bx : (upAxis == 1 ? by : bz);
+            double best = Double.NEGATIVE_INFINITY;
+            for (int o = 0; o < boxes.length; o += 6) {
+                if (b[3] > bx + boxes[o] + EPS && b[0] < bx + boxes[o + 3] - EPS
+                    && b[4] > by + boxes[o + 1] + EPS && b[1] < by + boxes[o + 4] - EPS
+                    && b[5] > bz + boxes[o + 2] + EPS && b[2] < bz + boxes[o + 5] - EPS) {
+                    double rawTop = upSign > 0 ? (ou + boxes[o + 3 + upAxis]) : (ou + boxes[o + upAxis]);
+                    double signed = rawTop * upSign;
+                    if (signed > best) best = signed;
+                }
+            }
+            return best;
+        }
         boolean intersectsLocalBox(double[] b) {
             if (!hasSolid) return false;
             if (b[3] <= minX + EPS || b[0] >= maxX - EPS
@@ -2047,6 +2224,8 @@ public final class Mc264BlockCollider {
         private int queryStamp;
         private final Int2LongOpenHashMap carriedByVolumeThisTick = new Int2LongOpenHashMap();
         private volatile boolean hasCarriedThisTick;
+        private final Int2ObjectOpenHashMap<StepTracker> stepTrackers = new Int2ObjectOpenHashMap<>();
+        private volatile boolean hasStepTrackers;
 
         ColliderWorld(boolean clientSide) {
             this.clientSide = clientSide;
@@ -2365,6 +2544,8 @@ public final class Mc264BlockCollider {
                 grids.clear();
                 carriedByVolumeThisTick.clear();
                 hasCarriedThisTick = false;
+                stepTrackers.clear();
+                hasStepTrackers = false;
                 Arrays.fill(slotCounts, 0);
                 totalBlocks = 0;
                 if (indexedCount != 0) {
@@ -2501,6 +2682,146 @@ public final class Mc264BlockCollider {
                 && wb[5] >= qz0 && wb[2] <= qz1;
         }
 
+        /** Drops {@code entityId}'s last local-space step anchor without losing accumulated phase. */
+        void clearStepAnchor(int entityId) {
+            if (!hasStepTrackers) return;
+            synchronized (lock) {
+                StepTracker tr = stepTrackers.get(entityId);
+                if (tr != null) {
+                    tr.hasAnchor = false;
+                }
+            }
+        }
+
+        /**
+         * Finds the supporting solid block under {@code (ex, ey, ez)} (preferring the foot center,
+         * falling back to the inset XZ footprint when hanging slightly over an edge).
+         */
+        SupportHit findSupportingBlock(
+            Entity entity, int dim,
+            double ex, double ey, double ez,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ
+        ) {
+            MoveScratch s = MOVE_SCRATCH.get();
+            double py0 = minY - STEP_PROBE_DOWN;
+            double py1 = Math.min(maxY, minY + STAND_PROBE_UP);
+            synchronized (lock) {
+                if (indexedCount == 0) return null;
+                queryLocked(dim, minX, py0, minZ, maxX, py1, maxZ, s.hits);
+                if (s.hits.isEmpty()) return null;
+                SupportHit hit = findSupportInHitsLocked(
+                    entity, ex, ey, ez, ex - 1.0e-3, py0, ez - 1.0e-3, ex + 1.0e-3, py1, ez + 1.0e-3, s);
+                if (hit == null) {
+                    double inset = 1.0e-4;
+                    double px0 = minX + inset, pz0 = minZ + inset, px1 = maxX - inset, pz1 = maxZ - inset;
+                    if (px0 >= px1 || pz0 >= pz1) { px0 = minX; pz0 = minZ; px1 = maxX; pz1 = maxZ; }
+                    hit = findSupportInHitsLocked(entity, ex, ey, ez, px0, py0, pz0, px1, py1, pz1, s);
+                }
+                s.hits.clear();
+                return hit;
+            }
+        }
+
+        private static SupportHit findSupportInHitsLocked(
+            Entity entity,
+            double ex, double ey, double ez,
+            double px0, double py0, double pz0,
+            double px1, double py1, double pz1,
+            MoveScratch s
+        ) {
+            Volume bestVol = null;
+            int bestSid = 0;
+            double bestWorldTop = Double.NEGATIVE_INFINITY;
+            double bestA = 0.0;
+            double bestB = 0.0;
+            double[] topOut = s.delta;
+            for (int i = 0; i < s.hits.size(); i++) {
+                Volume v = s.hits.get(i);
+                Pose p = v.pose;
+                VolumeGeometry geom = v.geom;
+                if (p == null || p.intangible || !geom.hasSolid || p.isIgnoredEntity(entity)) continue;
+                if (!p.toLocalBox(px0, py0, pz0, px1, py1, pz1, s.tryBox)) continue;
+                int sid = geom.findSupportingState(s.tryBox, p.upAxis, p.upSign, topOut);
+                if (sid == 0) continue;
+                p.worldToLocal(ex, ey, ez, s.tmp);
+                if (!Double.isFinite(s.tmp[0]) || !Double.isFinite(s.tmp[1]) || !Double.isFinite(s.tmp[2])) continue;
+                double lx = s.tmp[0], ly = s.tmp[1], lz = s.tmp[2];
+                double rawTop = topOut[0] * p.upSign;
+                double tx = p.upAxis == 0 ? rawTop : lx;
+                double ty = p.upAxis == 1 ? rawTop : ly;
+                double tz = p.upAxis == 2 ? rawTop : lz;
+                p.localToWorld(tx, ty, tz, s.orig);
+                double worldTop = s.orig[1];
+                if (bestVol == null
+                    || worldTop > bestWorldTop + 1.0e-5
+                    || (Math.abs(worldTop - bestWorldTop) <= 1.0e-5 && Long.compareUnsigned(v.key, bestVol.key) < 0)) {
+                    bestVol = v;
+                    bestSid = sid;
+                    bestWorldTop = worldTop;
+                    bestA = s.tmp[p.hAxisA];
+                    bestB = s.tmp[p.hAxisB];
+                }
+            }
+            if (bestVol == null) return null;
+            return new SupportHit(bestVol.key, bestSid, bestA, bestB, bestVol.pose.scale);
+        }
+
+        /**
+         * Advances {@code entityId}'s step accumulator using horizontal distance walked relative to
+         * its supporting volume and returns the supporting {@code stateId} when a step sound should
+         * play (matching vanilla {@code moveDist += dist * 0.6f}, {@code nextStep = (int) moveDist + 1}),
+         * or {@code 0} otherwise.
+         */
+        int recordStepAndPickState(
+            Entity entity, int entityId, int dim,
+            double ex, double ey, double ez,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ
+        ) {
+            SupportHit hit = findSupportingBlock(entity, dim, ex, ey, ez, minX, minY, minZ, maxX, maxY, maxZ);
+            if (hit == null) {
+                clearStepAnchor(entityId);
+                return 0;
+            }
+            synchronized (lock) {
+                StepTracker tr = stepTrackers.get(entityId);
+                if (tr == null) {
+                    if (stepTrackers.size() >= MAX_STEP_TRACKERS) {
+                        stepTrackers.clear();
+                    }
+                    tr = new StepTracker();
+                    tr.volumeKey = hit.volumeKey;
+                    tr.lastA = hit.localA;
+                    tr.lastB = hit.localB;
+                    tr.hasAnchor = true;
+                    stepTrackers.put(entityId, tr);
+                    hasStepTrackers = true;
+                    return 0;
+                }
+                if (!tr.hasAnchor || tr.volumeKey != hit.volumeKey) {
+                    tr.volumeKey = hit.volumeKey;
+                    tr.lastA = hit.localA;
+                    tr.lastB = hit.localB;
+                    tr.hasAnchor = true;
+                    return 0;
+                }
+                double dA = (hit.localA - tr.lastA) * hit.scale;
+                double dB = (hit.localB - tr.lastB) * hit.scale;
+                tr.lastA = hit.localA;
+                tr.lastB = hit.localB;
+                double dist = Math.hypot(dA, dB);
+                if (!Double.isFinite(dist) || dist <= 1.0e-6 || dist > STEP_MAX_DELTA) {
+                    return 0;
+                }
+                tr.accum += (float) (dist * STEP_DIST_FACTOR);
+                if (tr.accum > tr.nextStep) {
+                    tr.nextStep = (float) ((int) tr.accum + 1);
+                    return hit.stateId;
+                }
+                return 0;
+            }
+        }
         boolean isOnClimbable(Entity entity, int dim, double ex, double ey, double ez, ClimbablePredicate pred) {
             if (pred == null) return false;
             MoveScratch s = MOVE_SCRATCH.get();
