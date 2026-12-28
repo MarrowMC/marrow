@@ -2334,7 +2334,7 @@ pub fn decode_map_scan_req(raw: [u8]) -> Option<(i32, i32)> {
 priv fn sim_map_scan_bounds(st: SimState, dim: i32) -> Option<(i32, i32)> {
     if sim_world_info_locked(st, dim) is .Some(wi) {
         if wi.height > 0i32 {
-            return .Some((wi.min_y, wi.min_y + wi.height - 1i32))
+            return .Some(sim_dim_y_bounds_locked(st, dim))
         }
     }
     if dim == 0i32 {

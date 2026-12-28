@@ -4059,14 +4059,50 @@ priv fn set_block_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i32, sta
     }
 }
 
-priv fn sees_sky_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> bool {
+/// Returns the inclusive `(min_y, max_y)` Y bounds configured for `dim` via `sim_set_world_info`
+/// when `info.height > 0` (computed in `i64` and clamped to `i32` to prevent overflow), or
+/// `(default_min_y, default_max_y)` when `dim` has no configured `WorldInfo` or `info.height <= 0`.
+@budget(max_heap_allocs: 0)
+pub fn sim_dim_y_bounds_or_locked(
+    st: SimState,
+    dim: i32,
+    default_min_y: i32,
+    default_max_y: i32,
+) -> (i32, i32) {
+    if sim_world_info_locked(st, dim) is .Some(wi) {
+        if wi.height > 0i32 {
+            let lo: i64 = wi.min_y.to_i64()
+            let hi_raw: i64 = lo + wi.height.to_i64() - 1i64
+            let hi: i64 = if hi_raw > std.i32.MAX.to_i64() { std.i32.MAX.to_i64() } else { hi_raw }
+            return (wi.min_y, hi.to_i32())
+        }
+    }
+    (default_min_y, default_max_y)
+}
+
+/// Returns the inclusive `(min_y, max_y)` build-height bounds for `dim` in `st`, defaulting to
+/// `(-64, 319)` when `dim` has no configured `WorldInfo` or `info.height <= 0`.
+@budget(max_heap_allocs: 0)
+pub fn sim_dim_y_bounds_locked(st: SimState, dim: i32) -> (i32, i32) {
+    sim_dim_y_bounds_or_locked(st, dim, SIM_BUILD_MIN_Y.to_i32(), SIM_BUILD_MAX_Y.to_i32())
+}
+
+/// Locked `SimHost` implementation of `WorldRead.sees_sky`, scanning strictly above `y` through
+/// `dim`'s configured `WorldInfo` Y bounds (defaulting to `-2048..=319` when unconfigured or
+/// `height <= 0`) clamped to `pack_block_pos`'s 12-bit signed Y range (`-2048..=2047`).
+@budget(max_heap_allocs: 0)
+pub fn sim_sees_sky_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let .Some(idx) = find_dim_idx(st, dim) else {
         return true
     }
+    if st.dims[idx].blocks.is_empty() {
+        return true
+    }
+    let (b_min, b_max) = sim_dim_y_bounds_or_locked(st, dim, SIM_WORLD_MIN_Y, SIM_WORLD_MAX_Y)
+    let min_y: i64 = if b_min.to_i64() < -2048i64 { -2048i64 } else { b_min.to_i64() }
+    let max_y: i64 = if b_max.to_i64() > 2047i64 { 2047i64 } else { b_max.to_i64() }
     let start_y: i64 = y.to_i64() + 1i64
-    let min_y: i64 = SIM_WORLD_MIN_Y.to_i64()
     let yy: i64 = if start_y < min_y { min_y } else { start_y }
-    let max_y: i64 = SIM_WORLD_MAX_Y.to_i64()
     while yy <= max_y {
         let blk: u32 = st.dims[idx].blocks.lookup(pack_block_pos(x, yy.to_i32(), z)) ?? 0u32
         if blk != 0u32 {
@@ -4075,6 +4111,11 @@ priv fn sees_sky_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> bool 
         yy += 1i64
     }
     true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sees_sky_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    sim_sees_sky_locked(st, dim, x, y, z)
 }
 
 @budget(max_heap_allocs: 0)
@@ -6077,8 +6118,9 @@ pub fn sim_block_break_ticks_locked(
 /// Reads a box of simulated block states (`x` fastest, then `z`, then `y`) directly from a locked `SimState`.
 ///
 /// Unloaded chunks (per `sim_is_chunk_loaded_locked`: not in `loaded_chunks`, `forced_chunks`,
-/// or an active plain/ticking chunk ticket) and Y coordinates outside `-64..=319` (or coordinates
-/// overflowing `i32`) yield `BLOCK_UNLOADED`.
+/// or an active plain/ticking chunk ticket) and Y coordinates outside `dim`'s configured
+/// `WorldInfo` bounds (default `-64..=319` when unconfigured or `height <= 0`), or coordinates
+/// overflowing `i32`, yield `BLOCK_UNLOADED`.
 pub fn sim_get_blocks_locked(
     st: SimState,
     dim: i32,
@@ -6116,6 +6158,9 @@ pub fn sim_get_blocks_locked(
         return vol.to_u32()
     }
     let i32_max: i64 = 2_147_483_647i64
+    let (b_min_y, b_max_y) = sim_dim_y_bounds_locked(st, dim)
+    let min_y: i64 = b_min_y.to_i64()
+    let max_y: i64 = b_max_y.to_i64()
     let x0: i64 = x.to_i64()
     let y0: i64 = y.to_i64()
     let z0: i64 = z.to_i64()
@@ -6127,7 +6172,7 @@ pub fn sim_get_blocks_locked(
     let dy: u64 = 0u64
     while dy < sy_u {
         let wy: i64 = y0 + dy.to_i64()
-        let y_ok: bool = wy >= SIM_BUILD_MIN_Y && wy <= SIM_BUILD_MAX_Y
+        let y_ok: bool = wy >= min_y && wy <= max_y
         let dz: u64 = 0u64
         while dz < sz_u {
             let wz: i64 = z0 + dz.to_i64()

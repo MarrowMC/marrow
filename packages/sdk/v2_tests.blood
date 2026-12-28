@@ -3337,6 +3337,114 @@ test "sim_host_world_read_player_vitals_and_effects_and_codecs" {
     assert is_compatible_sdk_schema_hash(0xADA51886094E9D5Du64)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn v2_test_sees_sky_zero_alloc(dim: i32, x: i32, y: i32, z: i32) -> bool needs { WorldRead } {
+    WorldRead.sees_sky(dim, x, y, z)
+}
+
+test "issue_2230_sim_get_blocks_and_sees_sky_respect_world_info_height" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let one: [u32; 1] = [0u32; 1]
+
+    // 1. Extended-height dimension: min_y = -2032, height = 4064 -> inclusive -2032..=2031.
+    let tall: WorldInfo = world_info_empty()
+    tall.min_y = -2032i32
+    tall.height = 4064i32
+    sim_set_world_info(s, 0i32, tall)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+
+    provide { SimHost(s) } {
+        let ys: [i32; 5] = [-2032i32, -500i32, 100i32, 500i32, 2031i32]
+        let i: u64 = 0u64
+        while i < ys.len() {
+            let yy: i32 = ys[i]
+            let st_id: u32 = 10u32 + i.to_u32()
+            WorldWrite.set_block(0i32, 4i32, yy, 4i32, st_id)
+            assert WorldRead.get_block(0i32, 4i32, yy, 4i32) == st_id
+            assert WorldRead.get_blocks(0i32, 4i32, yy, 4i32, 1u32, 1u32, 1u32, mut one) == 1u32
+            assert one[0u64] == st_id
+            i += 1u64
+        }
+        // Just outside -2032..=2031 yields BLOCK_UNLOADED.
+        assert WorldRead.get_blocks(0i32, 4i32, -2033i32, 4i32, 1u32, 1u32, 1u32, mut one) == 1u32
+        assert one[0u64] == BLOCK_UNLOADED
+        assert WorldRead.get_blocks(0i32, 4i32, 2032i32, 4i32, 1u32, 1u32, 1u32, mut one) == 1u32
+        assert one[0u64] == BLOCK_UNLOADED
+
+        // sees_sky under roofs at Y = 500, Y = 2031, and Y = -500 (zero-alloc).
+        WorldWrite.set_block(0i32, 5i32, 500i32, 5i32, 7u32)
+        assert !v2_test_sees_sky_zero_alloc(0i32, 5i32, 499i32, 5i32)
+        assert v2_test_sees_sky_zero_alloc(0i32, 5i32, 500i32, 5i32)
+
+        WorldWrite.set_block(0i32, 6i32, 2031i32, 6i32, 7u32)
+        assert !v2_test_sees_sky_zero_alloc(0i32, 6i32, 2030i32, 6i32)
+        assert !v2_test_sees_sky_zero_alloc(0i32, 6i32, -2032i32, 6i32)
+        assert !v2_test_sees_sky_zero_alloc(0i32, 6i32, -5000i32, 6i32)
+        assert v2_test_sees_sky_zero_alloc(0i32, 6i32, 2031i32, 6i32)
+        assert v2_test_sees_sky_zero_alloc(0i32, 6i32, std.i32.MAX, 6i32)
+
+        WorldWrite.set_block(0i32, 7i32, -500i32, 7i32, 7u32)
+        assert !v2_test_sees_sky_zero_alloc(0i32, 7i32, -501i32, 7i32)
+        assert v2_test_sees_sky_zero_alloc(0i32, 7i32, -500i32, 7i32)
+        // Clear column across the full 4,064-block span.
+        assert v2_test_sees_sky_zero_alloc(0i32, 8i32, -2032i32, 8i32)
+    }
+
+    // 2. Smaller custom dimension: min_y = 0, height = 128 -> inclusive 0..=127.
+    let small: WorldInfo = world_info_empty()
+    small.min_y = 0i32
+    small.height = 128i32
+    sim_set_world_info(s, 2i32, small)
+    sim_set_chunk_loaded(s, 2i32, 0i32, 0i32, true)
+    provide { SimHost(s) } {
+        WorldWrite.set_block(2i32, 1i32, 0i32, 1i32, 3u32)
+        WorldWrite.set_block(2i32, 1i32, 127i32, 1i32, 4u32)
+        assert WorldRead.get_blocks(2i32, 1i32, -1i32, 1i32, 1u32, 1u32, 1u32, mut one) == 1u32 && one[0u64] == BLOCK_UNLOADED
+        assert WorldRead.get_blocks(2i32, 1i32, 0i32, 1i32, 1u32, 1u32, 1u32, mut one) == 1u32 && one[0u64] == 3u32
+        assert WorldRead.get_blocks(2i32, 1i32, 127i32, 1i32, 1u32, 1u32, 1u32, mut one) == 1u32 && one[0u64] == 4u32
+        assert WorldRead.get_blocks(2i32, 1i32, 128i32, 1i32, 1u32, 1u32, 1u32, mut one) == 1u32 && one[0u64] == BLOCK_UNLOADED
+        assert !v2_test_sees_sky_zero_alloc(2i32, 1i32, 126i32, 1i32)
+        assert v2_test_sees_sky_zero_alloc(2i32, 1i32, 127i32, 1i32)
+    }
+
+    // 3. Unconfigured dim (3) and height == 0 fallback (4) keep default -64..=319 for get_blocks.
+    let zero_h: WorldInfo = world_info_empty()
+    zero_h.rain = 1.0f32
+    zero_h.min_y = 100i32
+    zero_h.height = 0i32
+    sim_set_world_info(s, 4i32, zero_h)
+    sim_set_chunk_loaded(s, 3i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 4i32, 0i32, 0i32, true)
+    let dims: [i32; 2] = [3i32, 4i32]
+    for d in dims {
+        provide { SimHost(s) } {
+            assert WorldRead.get_blocks(d, 0i32, -65i32, 0i32, 1u32, 1u32, 1u32, mut one) == 1u32 && one[0u64] == BLOCK_UNLOADED
+            assert WorldRead.get_blocks(d, 0i32, -64i32, 0i32, 1u32, 1u32, 1u32, mut one) == 1u32 && one[0u64] == 0u32
+            assert WorldRead.get_blocks(d, 0i32, 319i32, 0i32, 1u32, 1u32, 1u32, mut one) == 1u32 && one[0u64] == 0u32
+            assert WorldRead.get_blocks(d, 0i32, 320i32, 0i32, 1u32, 1u32, 1u32, mut one) == 1u32 && one[0u64] == BLOCK_UNLOADED
+        }
+    }
+
+    // 4. i32 overflow safety: min_y + height - 1 > i32.MAX clamps to i32.MAX and sees_sky stays bounded.
+    let huge: WorldInfo = world_info_empty()
+    huge.min_y = 100i32
+    huge.height = std.i32.MAX
+    sim_set_world_info(s, 5i32, huge)
+    sim_set_chunk_loaded(s, 5i32, 0i32, 0i32, true)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_dim_y_bounds_locked(st, 5i32) == (100i32, std.i32.MAX)
+    })
+    provide { SimHost(s) } {
+        WorldWrite.set_block(5i32, 0i32, 1000i32, 0i32, 9u32)
+        assert !v2_test_sees_sky_zero_alloc(5i32, 0i32, 999i32, 0i32)
+        assert v2_test_sees_sky_zero_alloc(5i32, 0i32, 1000i32, 0i32)
+        let two: [u32; 2] = [0u32; 2]
+        assert WorldRead.get_blocks(5i32, 0i32, std.i32.MAX, 0i32, 1u32, 2u32, 1u32, mut two) == 2u32
+        assert two[1u64] == BLOCK_UNLOADED
+    }
+}
+
 test "world_read_block_facts_and_get_blocks_sim_host" {
     assert BLOCK_KNOWN == 1u32
     assert BLOCK_FLUID_WATER == 2u32

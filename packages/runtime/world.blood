@@ -7,8 +7,6 @@ namespace runtime
 // and `mmap`'d `.clot` sections. `HostBridge.sim` is retained strictly for explicit
 // offline test fallback when `frame_addr == 0` or `is_headless_sim` is true.
 
-priv const RT_WORLD_MIN_Y: i32 = -2048i32
-priv const RT_WORLD_MAX_Y: i32 = 319i32
 priv const RT_MAX_FILL_BLOCKS: i64 = 262144i64
 priv const RT_MAX_RAYCAST_DIST: f64 = 4096.0f64
 priv const RT_ENTITY_DROPPED_ITEM: u32 = 0x7FFF_FFFFu32
@@ -173,22 +171,9 @@ priv fn rt_get_block(st: marrow.SimState, dim: i32, x: i32, y: i32, z: i32) -> u
     st.dims[idx].blocks.lookup(marrow.pack_block_pos(x, y, z)) ?? 0u32
 }
 
+@budget(max_heap_allocs: 0)
 priv fn rt_sees_sky(st: marrow.SimState, dim: i32, x: i32, y: i32, z: i32) -> bool {
-    let .Some(idx) = rt_find_dim_idx(st, dim) else {
-        return true
-    }
-    let start_y: i64 = y.to_i64() + 1i64
-    let min_y: i64 = RT_WORLD_MIN_Y.to_i64()
-    let yy: i64 = if start_y < min_y { min_y } else { start_y }
-    let max_y: i64 = RT_WORLD_MAX_Y.to_i64()
-    while yy <= max_y {
-        let blk: u32 = st.dims[idx].blocks.lookup(marrow.pack_block_pos(x, yy.to_i32(), z)) ?? 0u32
-        if blk != 0u32 {
-            return false
-        }
-        yy += 1i64
-    }
-    true
+    marrow.sim_sees_sky_locked(st, dim, x, y, z)
 }
 
 @budget(max_heap_allocs: 0)
