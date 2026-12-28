@@ -656,12 +656,54 @@ priv fn fuse_run_tool_cmd(
     timeout_ms: u64,
     label: str,
 ) -> Result<(), str> needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let sink: Option<FuseTimeoutDiag> = .None
+    fuse_run_tool_cmd_timed(prog, args, cwd, sandbox, timeout_ms, label, .None, mut sink)
+}
+
+priv fn fuse_run_tool_cmd_timed(
+    prog: str,
+    args: Vec<str>,
+    cwd: str,
+    sandbox: bool,
+    timeout_ms: u64,
+    label: str,
+    ctx_opt: Option<FuseTimeoutCtx>,
+    mut timeout_out: Option<FuseTimeoutDiag>,
+) -> Result<(), str> needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
     if sandbox {
         let env: Vec<str> = sandbox_blood_env()
+        let t0: u64 = std.sys.Clock.now()
         let tres: TimedCmdResult = run_cmd_capture_env_timeout(prog, args, cwd, .Some(move env), timeout_ms)
+        let elapsed_ns: u64 = fuse_elapsed_ns(t0, std.sys.Clock.now())
         if tres.timed_out {
-            let secs: u64 = timeout_ms / 1000u64
             let detail: str = tres.output.trim()
+            if ctx_opt is .Some(ctx) {
+                let tm: FuseTimings = ctx.prior_timings
+                if ctx.stage == "compile_blood" {
+                    tm.compile_blood_ns = elapsed_ns
+                } else if ctx.stage == "export_content" {
+                    tm.export_content_ns = elapsed_ns
+                }
+                tm.total_ns = tm.discover_solve_ns + tm.stage_workspace_ns + tm.compile_blood_ns + tm.export_content_ns
+                let safe_db_path: str = if ctx.db_explicit { ctx.db_path.clone() } else { "" }
+                let hint: str = fuse_timeout_retry_hint(ctx.stage, ctx.profile, ctx.db_explicit, safe_db_path)
+                let diag: FuseTimeoutDiag = FuseTimeoutDiag {
+                    stage: ctx.stage.clone()
+                    profile: ctx.profile.clone()
+                    elapsed_ms: elapsed_ns / 1_000_000u64
+                    budget_ms: timeout_ms
+                    db_status: ctx.db_status.clone()
+                    db_explicit: ctx.db_explicit
+                    db_path: move safe_db_path
+                    cache_status: ctx.cache_status.clone()
+                    hint: move hint
+                    timings: tm
+                }
+                let msg: str = fuse_format_timeout_error(label, diag, detail)
+                timeout_out = .Some(move diag)
+                return .Err(move msg)
+            }
+            let secs: u64 = timeout_ms / 1000u64
             if detail.len() > 0u64 {
                 return .Err("${label} timed out after ${secs} s (sandbox limit): ${detail}")
             }
@@ -784,6 +826,8 @@ priv struct FuseRunResult {
     pub timings: FuseTimings
     /// Top largest `.blood` source files and asset/data folders by byte size.
     pub largest_inputs: FuseLargestInputs
+    /// Structured diagnostic when a sandboxed stage timed out.
+    pub timeout: Option<FuseTimeoutDiag> = .None
 }
 
 priv fn empty_fuse_run_err(msg: str) -> FuseRunResult {
@@ -9587,6 +9631,8 @@ priv fn emit_and_build_fused_bmod(
     sandbox: bool,
     store_mod_dir: str,
     clean_db: bool,
+    discover_solve_ns: u64,
+    mut timeout_out: Option<FuseTimeoutDiag>,
 ) -> Result<FusedBuildOutput, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let t_stage0: u64 = std.sys.Clock.now()
     let abs_blood: str = if sandbox {
@@ -9609,11 +9655,16 @@ priv fn emit_and_build_fused_bmod(
         clean: clean_db
         sandbox: sandbox
     }
+    let db_explicit: bool = db_dir.trim().len() > 0u64
+    let explicit_had_entries: bool = db_explicit && fuse_db_dir_has_entries(db_dir)
     let lease: BloodStoreLease = match blood_store_acquire(store_req, abs_blood) {
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
     let db: str = lease.db_path.clone()
+    let db_is_temp: bool = lease.kind is .Temp
+    let db_had_entries: bool = if db_explicit { explicit_had_entries } else { fuse_db_dir_has_entries(db) }
+    let db_status: str = fuse_classify_db_status(db_is_temp, clean_db, db_had_entries)
     defer { blood_store_release(move lease) }
     let ws_dir: str = if db.len() > 0u64 {
         match blood_store_prepare_stage_dir(db) {
@@ -9890,7 +9941,19 @@ priv fn emit_and_build_fused_bmod(
         .Some(bytes) => move bytes,
         .None => {
             let bargs: Vec<str> = fuse_make_bmod_build_args(db, release, abs_out)
-            match fuse_run_tool_cmd(abs_blood, bargs, abs_ws, sandbox, SANDBOX_BUILD_TIMEOUT_MS, "blood build fused_pack --cdylib") {
+            let comp_prior: FuseTimings = fuse_timings_zero()
+            comp_prior.discover_solve_ns = discover_solve_ns
+            comp_prior.stage_workspace_ns = stage_workspace_ns
+            let comp_ctx: FuseTimeoutCtx = FuseTimeoutCtx {
+                stage: "compile_blood"
+                profile: if release { "release" } else { "dev" }
+                db_status: db_status.clone()
+                db_explicit: db_explicit
+                db_path: if db_explicit { db_dir.clone() } else { "" }
+                cache_status: if clean_db { "bypassed" } else if cache_key_ok { "enabled" } else { "disabled" }
+                prior_timings: comp_prior
+            }
+            match fuse_run_tool_cmd_timed(abs_blood, bargs, abs_ws, sandbox, SANDBOX_BUILD_TIMEOUT_MS, "blood build fused_pack --cdylib", .Some(move comp_ctx), mut timeout_out) {
                 .Ok { .. } => (),
                 .Err { error } => {
                     fs_remove_quiet(abs_out)
@@ -9978,7 +10041,20 @@ priv fn emit_and_build_fused_bmod(
                 "--spec",
                 abs_spec_path,
             ]
-            match fuse_run_tool_cmd(self_exe, wargs, abs_exp_dir, sandbox, SANDBOX_EXPORTER_TIMEOUT_MS, "content_exporter") {
+            let exp_prior: FuseTimings = fuse_timings_zero()
+            exp_prior.discover_solve_ns = discover_solve_ns
+            exp_prior.stage_workspace_ns = stage_workspace_ns
+            exp_prior.compile_blood_ns = compile_blood_ns
+            let exp_ctx: FuseTimeoutCtx = FuseTimeoutCtx {
+                stage: "export_content"
+                profile: if release { "release" } else { "dev" }
+                db_status: db_status.clone()
+                db_explicit: db_explicit
+                db_path: if db_explicit { db_dir.clone() } else { "" }
+                cache_status: if clean_db { "bypassed" } else if cache_key_ok { "enabled" } else { "disabled" }
+                prior_timings: exp_prior
+            }
+            match fuse_run_tool_cmd_timed(self_exe, wargs, abs_exp_dir, sandbox, SANDBOX_EXPORTER_TIMEOUT_MS, "content_exporter", .Some(move exp_ctx), mut timeout_out) {
                 .Ok { .. } => (),
                 .Err { error } => return .Err(move error),
             }
@@ -10546,6 +10622,25 @@ priv fn compile_mods_to_bmod_with_opts(
     clean_db: bool,
     require_packable_ids: bool,
 ) -> Result<FusedBuildOutput, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let sink: Option<FuseTimeoutDiag> = .None
+    compile_mods_to_bmod_with_diag(mods_dir, mc_ver, sdk_dir, allow_host_caps, release, export_dir, db_dir, sandbox, sb_opts, allow_external_deps, clean_db, require_packable_ids, mut sink)
+}
+
+priv fn compile_mods_to_bmod_with_diag(
+    mods_dir: str,
+    mc_ver: str,
+    sdk_dir: str,
+    allow_host_caps: bool,
+    release: bool,
+    export_dir: str,
+    db_dir: str,
+    sandbox: bool,
+    sb_opts: SandboxOptions,
+    allow_external_deps: bool,
+    clean_db: bool,
+    require_packable_ids: bool,
+    mut timeout_out: Option<FuseTimeoutDiag>,
+) -> Result<FusedBuildOutput, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     if sandbox && allow_host_caps {
         return .Err("--sandbox cannot be combined with --allow-host-caps")
     }
@@ -10659,6 +10754,8 @@ priv fn compile_mods_to_bmod_with_opts(
         sandbox,
         mods_dir,
         clean_db,
+        ds_ns,
+        mut timeout_out,
     ) {
         .Ok { value } => {
             let out: FusedBuildOutput = move value
@@ -10748,7 +10845,8 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
         }
     }
     let t_compile0: u64 = std.sys.Clock.now()
-    let build_out: FusedBuildOutput = match compile_mods_to_bmod_with_opts(
+    let timeout_diag: Option<FuseTimeoutDiag> = .None
+    let build_out: FusedBuildOutput = match compile_mods_to_bmod_with_diag(
         mods_dir,
         mc_ver,
         sdk_dir,
@@ -10761,9 +10859,20 @@ priv fn fuse_compile_mods_dir_with_outputs_and_db_tasks(
         extra.allow_external_deps,
         clean_db,
         extra.require_packable_ids,
+        mut timeout_diag,
     ) {
         .Ok { value } => move value,
-        .Err { error } => return empty_fuse_run_err(error),
+        .Err { error } => {
+            let er: FuseRunResult = empty_fuse_run_err(error)
+            if timeout_diag is .Some(td_in) {
+                let td: FuseTimeoutDiag = move td_in
+                td.timings.discover_solve_ns += preflight_ns
+                td.timings.total_ns = fuse_elapsed_ns(t_fuse0, std.sys.Clock.now())
+                er.timings = td.timings
+                er.timeout = .Some(move td)
+            }
+            return er
+        },
     }
     let compile_ns: u64 = std.sys.Clock.now() - t_compile0
     let merged_auto: Vec<str> = extra.auto_clots.clone()
@@ -11385,8 +11494,13 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
         auto_exported_mcnt_mods: move run.auto_exported_mcnt_mods
         data_mcnt_mods: move run.data_mcnt_mods
     }
+    let timeout_diag: Option<FuseTimeoutDiag> = move run.timeout
     if res.err.len() > 0u64 {
-        cli_err_out(as_json, res.err)
+        if as_json {
+            out_line(fuse_format_error_json(res.err, timeout_diag))
+        } else {
+            err_line("error: ${res.err}")
+        }
         return 1u8
     }
     let t_write0: u64 = std.sys.Clock.now()

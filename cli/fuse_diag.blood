@@ -1874,6 +1874,145 @@ priv fn fuse_json_push_timings(mut jb: std.bytes.Bytes, t: FuseTimings) {
     jb.push_byte('}')
 }
 
+
+/// Structured diagnostic captured when a sandboxed `marrow fuse` stage exceeds its wall-clock budget.
+priv struct FuseTimeoutDiag {
+    /// Timed-out `FuseTimings` stage name (`"compile_blood"` or `"export_content"`).
+    pub stage: str
+    /// Build profile (`"release"` or `"dev"`).
+    pub profile: str
+    /// Measured wall-clock elapsed time of the timed-out stage in milliseconds.
+    pub elapsed_ms: u64
+    /// Configured sandbox wall-clock budget in milliseconds.
+    pub budget_ms: u64
+    /// Compiler database reuse status before the build (`"cold"`, `"warm"`, or `"ephemeral"`).
+    pub db_status: str
+    /// `true` when `--db <dir>` was explicitly supplied by the caller.
+    pub db_explicit: bool
+    /// User-supplied `--db` path (empty when `db_explicit` is `false`).
+    pub db_path: str
+    /// Fused-artifact cache status (`"enabled"`, `"disabled"`, or `"bypassed"`).
+    pub cache_status: str
+    /// Actionable retry hint preserving `--sandbox`.
+    pub hint: str
+    /// Stage timings recorded up to and including the timed-out stage.
+    pub timings: FuseTimings
+}
+
+/// Context describing the active sandboxed build stage and cache/DB state for timeout reporting.
+priv struct FuseTimeoutCtx {
+    pub stage: str
+    pub profile: str
+    pub db_status: str
+    pub db_explicit: bool
+    pub db_path: str
+    pub cache_status: str
+    pub prior_timings: FuseTimings
+}
+
+/// Returns `true` when `db_path` already exists and holds non-lock compiler store entries.
+priv fn fuse_db_dir_has_entries(db_path: str) -> bool needs { std.sys.Fs } {
+    if db_path.len() == 0u64 || !fs_is_dir(db_path) {
+        return false
+    }
+    let names: Vec<str> = fs_list_sorted_names(db_path)
+    let i: u64 = 0u64
+    while i < names.len() {
+        let nm: str = names[i]
+        if nm.len() > 0u64
+            && nm.byte(0u64) != '.'
+            && !nm.ends_with(".lock")
+            && nm != "stage"
+            && nm != "k2-staged-checkout"
+        {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Classifies a `BloodStoreLease` as `"ephemeral"`, `"cold"`, or `"warm"` before compiling.
+priv fn fuse_classify_db_status(is_temp: bool, clean_db: bool, had_entries: bool) -> str {
+    if is_temp {
+        "ephemeral"
+    } else if clean_db || !had_entries {
+        "cold"
+    } else {
+        "warm"
+    }
+}
+
+/// Builds an actionable retry hint that always keeps `--sandbox` enabled.
+priv fn fuse_timeout_retry_hint(stage: str, profile: str, db_explicit: bool, db_path: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    if db_explicit && db_path.len() > 0u64 {
+        b.push_str("retry in isolation (without concurrent builds) keeping --sandbox and reusing --db ")
+        b.push_str(db_path)
+    } else {
+        b.push_str("retry in isolation (without concurrent builds) keeping --sandbox and passing a persistent --db <dir> to reuse across runs")
+    }
+    if stage == "compile_blood" && profile == "release" {
+        b.push_str("; for faster local iteration, pass --dev (keep --release for final builds)")
+    }
+    bytes_to_str_lossy(b)
+}
+
+/// Formats a human-readable sandbox timeout error while preserving the
+/// `"<label> timed out after <secs> s (sandbox limit)"` prefix.
+priv fn fuse_format_timeout_error(label: str, diag: FuseTimeoutDiag, detail: str) -> str {
+    let secs: u64 = diag.budget_ms / 1000u64
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("${label} timed out after ${secs} s (sandbox limit) [stage=${diag.stage}, profile=${diag.profile}, elapsed=${diag.elapsed_ms} ms, budget=${diag.budget_ms} ms, db=${diag.db_status}")
+    if diag.db_explicit && diag.db_path.len() > 0u64 {
+        b.push_str(" (--db ${diag.db_path})")
+    }
+    b.push_str(", cache=${diag.cache_status}, prior: discover_solve=${fmt_f64_2(fuse_ns_to_ms(diag.timings.discover_solve_ns))} ms, stage_workspace=${fmt_f64_2(fuse_ns_to_ms(diag.timings.stage_workspace_ns))} ms")
+    if diag.stage == "export_content" {
+        b.push_str(", compile_blood=${fmt_f64_2(fuse_ns_to_ms(diag.timings.compile_blood_ns))} ms")
+    }
+    b.push_str("]; hint: ")
+    b.push_str(diag.hint)
+    if detail.len() > 0u64 {
+        b.push_str(": ")
+        b.push_str(detail)
+    }
+    bytes_to_str_lossy(b)
+}
+
+/// Formats a `marrow fuse --json` failure document, attaching structured `timeout` and
+/// `timings_ms` fields when a sandboxed stage timed out.
+priv fn fuse_format_error_json(err: str, timeout_opt: Option<FuseTimeoutDiag>) -> str {
+    let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+    jb.push_str("{\"ok\":false,\"error\":")
+    json_push_str(mut jb, err)
+    if timeout_opt is .Some(d) {
+        jb.push_str(",\"timeout\":{\"stage\":")
+        json_push_str(mut jb, d.stage)
+        jb.push_str(",\"profile\":")
+        json_push_str(mut jb, d.profile)
+        jb.push_str(",\"elapsed_ms\":")
+        jb.push_u64(d.elapsed_ms)
+        jb.push_str(",\"budget_ms\":")
+        jb.push_u64(d.budget_ms)
+        jb.push_str(",\"db_status\":")
+        json_push_str(mut jb, d.db_status)
+        jb.push_str(",\"db_explicit\":")
+        jb.push_str(if d.db_explicit { "true" } else { "false" })
+        if d.db_explicit && d.db_path.len() > 0u64 {
+            jb.push_str(",\"db_path\":")
+            json_push_str(mut jb, d.db_path)
+        }
+        jb.push_str(",\"cache_status\":")
+        json_push_str(mut jb, d.cache_status)
+        jb.push_str(",\"hint\":")
+        json_push_str(mut jb, d.hint)
+        jb.push_str("},\"timings_ms\":")
+        fuse_json_push_timings(mut jb, d.timings)
+    }
+    jb.push_byte('}')
+    bytes_to_str_lossy(jb)
+}
 // ---------------------------------------------------------------------------
 // Tests (#164 & #165)
 // ---------------------------------------------------------------------------

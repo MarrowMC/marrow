@@ -1162,3 +1162,120 @@ test "cli_sandbox_env_and_timeout" {
         }
     }
 }
+
+test "issue_2224_sandbox_fuse_timeout_diagnostics_and_db_status" {
+    // Sandbox budgets remain strictly unchanged.
+    assert SANDBOX_BUILD_TIMEOUT_MS == 60_000u64
+    assert SANDBOX_EXPORTER_TIMEOUT_MS == 10_000u64
+
+    // DB reuse status classification.
+    assert fuse_classify_db_status(true, false, false) == "ephemeral"
+    assert fuse_classify_db_status(true, false, true) == "ephemeral"
+    assert fuse_classify_db_status(false, false, false) == "cold"
+    assert fuse_classify_db_status(false, true, true) == "cold"
+    assert fuse_classify_db_status(false, false, true) == "warm"
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("i2224-sb-diag")
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2224-${pid}-${nonce}")
+        defer { fs_remove_tree_quiet(base) }
+
+        let missing_db: str = pjoin(base, "missing")
+        let empty_db: str = pjoin(base, "empty")
+        let lock_db: str = pjoin(base, "lock_only")
+        let warm_db: str = pjoin(base, "warm")
+        assert fs_mkdir_all(empty_db)
+        assert fs_mkdir_all(lock_db)
+        assert fs_write_text(pjoin(lock_db, "k2.init.lock"), "")
+        assert fs_mkdir_all(pjoin(warm_db, "k2"))
+
+        assert !fuse_db_dir_has_entries("")
+        assert !fuse_db_dir_has_entries(missing_db)
+        assert !fuse_db_dir_has_entries(empty_db)
+        assert !fuse_db_dir_has_entries(lock_db)
+        assert fuse_db_dir_has_entries(warm_db)
+
+        // Formatting: explicit --db (release) vs ephemeral (dev), plus non-timeout JSON unchanged.
+        let tm: FuseTimings = fuse_timings_zero()
+        tm.discover_solve_ns = 120_000_000u64
+        tm.stage_workspace_ns = 340_000_000u64
+        tm.compile_blood_ns = 60_050_000_000u64
+        tm.total_ns = 60_510_000_000u64
+        let d_rel: FuseTimeoutDiag = FuseTimeoutDiag {
+            stage: "compile_blood"
+            profile: "release"
+            elapsed_ms: 60_050u64
+            budget_ms: SANDBOX_BUILD_TIMEOUT_MS
+            db_status: "cold"
+            db_explicit: true
+            db_path: "build-db"
+            cache_status: "enabled"
+            hint: fuse_timeout_retry_hint("compile_blood", "release", true, "build-db")
+            timings: tm
+        }
+        let h_rel: str = fuse_format_timeout_error("blood build fused_pack --cdylib", d_rel, "")
+        assert h_rel.contains("blood build fused_pack --cdylib timed out after 60 s (sandbox limit)")
+        assert h_rel.contains("stage=compile_blood") && h_rel.contains("profile=release")
+        assert h_rel.contains("elapsed=60050 ms") && h_rel.contains("budget=60000 ms")
+        assert h_rel.contains("db=cold (--db build-db)") && h_rel.contains("cache=enabled")
+        assert h_rel.contains("keeping --sandbox") && h_rel.contains("reusing --db build-db") && h_rel.contains("--dev")
+        assert !h_rel.contains("disable --sandbox") && !h_rel.contains("without --sandbox")
+
+        let j_rel: str = fuse_format_error_json(h_rel, .Some(d_rel))
+        assert is_valid_json_text(j_rel)
+        assert j_rel.contains("\"ok\":false") && j_rel.contains("\"timeout\":{")
+        assert j_rel.contains("\"stage\":\"compile_blood\"") && j_rel.contains("\"budget_ms\":60000")
+        assert j_rel.contains("\"db_status\":\"cold\"") && j_rel.contains("\"db_explicit\":true")
+        assert j_rel.contains("\"db_path\":\"build-db\"") && j_rel.contains("\"timings_ms\":{")
+
+        let d_eph: FuseTimeoutDiag = FuseTimeoutDiag {
+            stage: "compile_blood"
+            profile: "dev"
+            elapsed_ms: 60_010u64
+            budget_ms: SANDBOX_BUILD_TIMEOUT_MS
+            db_status: "ephemeral"
+            db_explicit: false
+            db_path: ""
+            cache_status: "disabled"
+            hint: fuse_timeout_retry_hint("compile_blood", "dev", false, "")
+            timings: tm
+        }
+        let j_eph: str = fuse_format_error_json("err", .Some(d_eph))
+        assert is_valid_json_text(j_eph)
+        assert j_eph.contains("\"db_status\":\"ephemeral\"") && j_eph.contains("\"db_explicit\":false")
+        assert !j_eph.contains("\"db_path\"") && !j_eph.contains("--dev")
+        assert j_eph.contains("persistent --db <dir>")
+
+        assert fuse_format_error_json("plain failure", .None) == "{\"ok\":false,\"error\":\"plain failure\"}"
+
+        // Real short-budget delayed subprocess fixture through fuse_run_tool_cmd_timed.
+        let prior: FuseTimings = fuse_timings_zero()
+        prior.discover_solve_ns = 10_000_000u64
+        prior.stage_workspace_ns = 50_000_000u64
+        let ctx: FuseTimeoutCtx = FuseTimeoutCtx {
+            stage: "compile_blood"
+            profile: "release"
+            db_status: "cold"
+            db_explicit: true
+            db_path: "test-db"
+            cache_status: "enabled"
+            prior_timings: prior
+        }
+        let got_diag: Option<FuseTimeoutDiag> = .None
+        let prog: str = if is_win() { "ping.exe" } else { "sleep" }
+        let args: Vec<str> = if is_win() { ["-n", "25", "127.0.0.1"] } else { ["25"] }
+        let res: Result<(), str> = fuse_run_tool_cmd_timed(
+            prog, args, "", true, 250u64, "blood build fused_pack --cdylib", .Some(move ctx), mut got_diag,
+        )
+        let .Err { error } = res else { assert false; return }
+        assert error.contains("blood build fused_pack --cdylib timed out after 0 s (sandbox limit)")
+        assert error.contains("stage=compile_blood") && error.contains("budget=250 ms")
+        let .Some(gd) = got_diag else { assert false; return }
+        assert gd.stage == "compile_blood" && gd.profile == "release"
+        assert gd.budget_ms == 250u64 && gd.elapsed_ms >= 100u64 && gd.elapsed_ms < 10_000u64
+        assert gd.db_status == "cold" && gd.db_explicit && gd.db_path == "test-db"
+        assert gd.timings.discover_solve_ns == 10_000_000u64 && gd.timings.stage_workspace_ns == 50_000_000u64
+        assert gd.timings.compile_blood_ns > 0u64
+        assert is_valid_json_text(fuse_format_error_json(error, .Some(gd)))
+    }
+}
