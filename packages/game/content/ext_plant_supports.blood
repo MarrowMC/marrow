@@ -1,0 +1,408 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MPLS` v1: declarative additive plant-support rules
+// (`ContentPackBuilder.add_plant_support`). Lets `VegetationBlock` subclasses that delegate
+// `canSurvive` to `VegetationBlock.canSurvive` stand on extra soil blocks or block tags in a real
+// `Level` (`ServerLevel` and `ClientLevel`), while skipping `WorldGenRegion` so world generation is
+// unchanged.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MPLS" (0x534C504D)
+//   4..8   count    u32  0..=4096 (PLANT_SUPPORTS_MAX_COUNT; 512 per mod via add_plant_support)
+//   8..12  stride   u32  32 (STRIDE_PLANT_SUPPORT)
+//   12..16 version  u32  1 (PLANT_SUPPORTS_VERSION)
+//
+// Record layout (32 B, LE, sorted strictly ascending by unsigned `(plant_hash, soil_hash)`):
+//   0..8   plant_hash  u64  xxh64(plant, 0), non-zero, must match `plant`
+//   8..16  soil_hash   u64  xxh64(soil, 0), non-zero, must match `soil`
+//   16..20 plant_off   u32  UTF-8 string-pool offset of `"ns:path"` or `"#ns:path"`
+//   20..22 plant_len   u16  byte length (3..=257)
+//   22..24 soil_len    u16  byte length (3..=257)
+//   24..28 soil_off    u32  UTF-8 string-pool offset of `"ns:path"` or `"#ns:path"`
+//   28..29 flags       u8   bit 0 = plant is `#tag`, bit 1 = soil is `#tag`
+//   29..30 reserved0   u8   must be 0
+//   30..32 reserved1   u16  must be 0
+
+/// Declarative additive plant-support rule stored in `MEXT`/`MPLS` v1 (`32` bytes).
+@derive(Copy, Eq)
+pub struct PlantSupportDef {
+    /// `xxh64(plant, 0)` matching the full plant selector (`"ns:path"` or `"#ns:path"`).
+    pub plant_hash: u64
+    /// `xxh64(soil, 0)` matching the full soil selector (`"ns:path"` or `"#ns:path"`).
+    pub soil_hash: u64
+    /// Byte offset of the UTF-8 plant selector in the `MCNT` string pool.
+    pub plant_off: u32
+    /// Byte length of the UTF-8 plant selector (`3..=257`).
+    pub plant_len: u16
+    /// Byte length of the UTF-8 soil selector (`3..=257`).
+    pub soil_len: u16
+    /// Byte offset of the UTF-8 soil selector in the `MCNT` string pool.
+    pub soil_off: u32
+    /// Selector-kind bitmask (`PLANT_SUPPORT_FLAG_PLANT_TAG`, `PLANT_SUPPORT_FLAG_SOIL_TAG`).
+    pub flags: u8
+    /// Reserved byte (must be `0`).
+    pub reserved0: u8
+    /// Reserved 16-bit field (must be `0`).
+    pub reserved1: u16
+}
+
+@derive(Copy)
+priv struct PlantSupportEntry {
+    pub seq: u64
+    pub def: PlantSupportDef
+}
+
+/// Returns `true` when `raw` is a valid `MPLS` block selector (`"ns:path"` other than
+/// `"minecraft:air"`, or `"#ns:path"`), with strict lowercase characters and no traversal.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_plant_support_selector(raw: [u8]) -> bool {
+    is_valid_stack_click_selector(raw)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mpls_expected_flags(plant: [u8], soil: [u8]) -> u8 {
+    let f: u8 = 0u8
+    if plant.len() > 0u64 && plant[0u64] == '#' {
+        f = f | PLANT_SUPPORT_FLAG_PLANT_TAG
+    }
+    if soil.len() > 0u64 && soil[0u64] == '#' {
+        f = f | PLANT_SUPPORT_FLAG_SOIL_TAG
+    }
+    f
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mpls_key_cmp(pa: u64, sa: u64, pb: u64, sb: u64) -> Ordering {
+    if pa < pb { .Less }
+    else if pa > pb { .Greater }
+    else if sa < sb { .Less }
+    else if sa > sb { .Greater }
+    else { .Equal }
+}
+
+priv fn upsert_plant_support(
+    mut b: ContentPackBuilder,
+    plant_hash: u64,
+    soil_hash: u64,
+    plant: str,
+    soil: str,
+    max_count: u64,
+) -> bool {
+    let pb: [u8] = plant
+    let sb: [u8] = soil
+    if plant_hash == 0u64 || soil_hash == 0u64
+        || !is_valid_plant_support_selector(pb)
+        || !is_valid_plant_support_selector(sb) {
+        return false
+    }
+    if std.hash.xxh64(pb, 0u64) != plant_hash || std.hash.xxh64(sb, 0u64) != soil_hash {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < b.plant_supports.len() {
+        let cur: PlantSupportDef = b.plant_supports[i].def
+        if cur.plant_hash == plant_hash && cur.soil_hash == soil_hash {
+            return true
+        }
+        i += 1u64
+    }
+    if b.plant_supports.len() >= max_count {
+        return false
+    }
+    let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, plant)
+    let sid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, soil)
+    let seq: u64 = b.plant_supports.len()
+    b.plant_supports.push(PlantSupportEntry {
+        seq: seq
+        def: PlantSupportDef {
+            plant_hash: plant_hash
+            soil_hash: soil_hash
+            plant_off: pid
+            plant_len: 0u16
+            soil_len: 0u16
+            soil_off: sid
+            flags: mpls_expected_flags(pb, sb)
+            reserved0: 0u8
+            reserved1: 0u16
+        }
+    })
+    true
+}
+
+/// Declares an additive rule allowing `plant` to stand on `soil` in a live `Level` without changing
+/// world generation (stored in `MEXT`/`MPLS` v1).
+///
+/// Both `plant` and `soil` accept either a strict lowercase block ID (`"ns:path"`, excluding
+/// `"minecraft:air"`) or a block tag prefixed with `#` (`"#ns:path"`, for example
+/// `add_plant_support("#minecraft:flowers", "#minecraft:leaves")`).
+///
+/// - **Worldgen excluded:** Applies only when the reader is a real `Level` (`ServerLevel` and
+///   `ClientLevel`, so client placement prediction matches the server). `WorldGenRegion` and
+///   `EmptyBlockGetter` are skipped.
+/// - **Additive only:** Only turns a `false` survival check into `true`; never rejects a block
+///   vanilla allows. Air blocks (`air`, `cave_air`, `void_air`) are ignored even when present in a
+///   tag.
+/// - **Supported blocks:** Covers `VegetationBlock` and subclasses that route `canSurvive` through
+///   `VegetationBlock.canSurvive` (including `FlowerBlock`, `SaplingBlock`, `TallGrassBlock`,
+///   `BushBlock`, `FireflyBushBlock`, `FlowerBedBlock`, `SweetBerryBushBlock`, `AzaleaBlock`,
+///   `DryVegetationBlock`, `ShortDryGrassBlock`, `TallDryGrassBlock`, `NetherWartBlock`,
+///   `NetherSproutsBlock`, `StemBlock`, `AttachedStemBlock`, `CactusFlowerBlock`, `CropBlock`
+///   while keeping its light check, and the lower half of `DoublePlantBlock` while its upper half
+///   still requires the lower half). Does not cover blocks that replace `canSurvive` without
+///   calling `super.canSurvive` (`MushroomBlock`, `LeafLitterBlock`) or blocks that do not extend
+///   `VegetationBlock` (`SugarCaneBlock`, `CactusBlock`).
+/// - **Deduplication and limits:** Duplicate `(plant, soil)` pairs deduplicate in both the builder
+///   and multi-mod merges. Returns `false` if either selector is invalid or the per-mod cap
+///   `PLANT_SUPPORTS_MAX_PER_MOD` (`512`) is reached (merged packs allow up to
+///   `PLANT_SUPPORTS_MAX_COUNT`, `4096`).
+pub fn ContentPackBuilder.add_plant_support(
+    mut b: ContentPackBuilder,
+    plant: str,
+    soil: str,
+) -> bool {
+    let pb: [u8] = plant
+    let sb: [u8] = soil
+    if !is_valid_plant_support_selector(pb) || !is_valid_plant_support_selector(sb) {
+        return false
+    }
+    upsert_plant_support(
+        mut b,
+        std.hash.xxh64(pb, 0u64),
+        std.hash.xxh64(sb, 0u64),
+        plant,
+        soil,
+        PLANT_SUPPORTS_MAX_PER_MOD,
+    )
+}
+
+priv fn append_mpls_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.plant_supports.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > PLANT_SUPPORTS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: PlantSupportDef = b.plant_supports[i].def
+        if d.plant_hash == 0u64 || d.soil_hash == 0u64
+            || (d.flags & (~PLANT_SUPPORT_FLAGS_MASK)) != 0u8
+            || d.reserved0 != 0u8 || d.reserved1 != 0u16 {
+            return .Err(.MalformedPacket)
+        }
+        let psp: StrSpan = resolve_span(spans, d.plant_off)
+        let po: u64 = psp.off.to_u64()
+        let pl: u64 = psp.len.to_u64()
+        if po > pool_view.len() || pl > pool_view.len() - po {
+            return .Err(.PoolOutOfBounds)
+        }
+        let pb: [u8] = pool_view[po..po + pl]
+        if !is_valid_plant_support_selector(pb) || std.hash.xxh64(pb, 0u64) != d.plant_hash {
+            return .Err(.MalformedPacket)
+        }
+        let ssp: StrSpan = resolve_span(spans, d.soil_off)
+        let so: u64 = ssp.off.to_u64()
+        let sl: u64 = ssp.len.to_u64()
+        if so > pool_view.len() || sl > pool_view.len() - so {
+            return .Err(.PoolOutOfBounds)
+        }
+        let sb: [u8] = pool_view[so..so + sl]
+        if !is_valid_plant_support_selector(sb) || std.hash.xxh64(sb, 0u64) != d.soil_hash {
+            return .Err(.MalformedPacket)
+        }
+        if d.flags != mpls_expected_flags(pb, sb) {
+            return .Err(.MalformedPacket)
+        }
+        b.plant_supports[i].def.plant_off = psp.off
+        b.plant_supports[i].def.plant_len = psp.len.to_u16()
+        b.plant_supports[i].def.soil_off = ssp.off
+        b.plant_supports[i].def.soil_len = ssp.len.to_u16()
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.plant_supports.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: PlantSupportEntry, c: PlantSupportEntry| -> Ordering {
+            let k: Ordering = mpls_key_cmp(a.def.plant_hash, a.def.soil_hash, c.def.plant_hash, c.def.soil_hash)
+            if k is .Equal {
+                if a.seq < c.seq { .Less }
+                else if a.seq > c.seq { .Greater }
+                else { .Equal }
+            } else {
+                k
+            }
+        })
+    }
+    i = 1u64
+    while i < n {
+        let prev: PlantSupportDef = b.plant_supports[i - 1u64].def
+        let cur: PlantSupportDef = b.plant_supports[i].def
+        if !(mpls_key_cmp(prev.plant_hash, prev.soil_hash, cur.plant_hash, cur.soil_hash) is .Less) {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(PLANT_SUPPORTS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_PLANT_SUPPORT)
+    out.push_u32_le(PLANT_SUPPORTS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: PlantSupportDef = b.plant_supports[i].def
+        out.push_u64_le(d.plant_hash)
+        out.push_u64_le(d.soil_hash)
+        out.push_u32_le(d.plant_off)
+        out.push_u16_le(d.plant_len)
+        out.push_u16_le(d.soil_len)
+        out.push_u32_le(d.soil_off)
+        out.push_byte(d.flags)
+        out.push_byte(0u8)
+        out.push_u16_le(0u16)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: PLANT_SUPPORTS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: PLANT_SUPPORTS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mpls_at(raw: [u8], at: u64) -> PlantSupportDef {
+    PlantSupportDef {
+        plant_hash: wire.get_u64_le(raw, at)
+        soil_hash: wire.get_u64_le(raw, at + 8u64)
+        plant_off: wire.get_u32_le(raw, at + 16u64)
+        plant_len: wire.get_u16_le(raw, at + 20u64)
+        soil_len: wire.get_u16_le(raw, at + 22u64)
+        soil_off: wire.get_u32_le(raw, at + 24u64)
+        flags: raw[at + 28u64]
+        reserved0: raw[at + 29u64]
+        reserved1: wire.get_u16_le(raw, at + 30u64)
+    }
+}
+
+priv fn validate_mext_plant_supports_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mpls {
+        return .Ok(())
+    }
+    let prev_p: u64 = 0u64
+    let prev_s: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mpls.count {
+        let d: PlantSupportDef = read_mpls_at(raw, spans.mpls.off + i * spans.mpls.stride)
+        if d.plant_hash == 0u64 || d.soil_hash == 0u64 {
+            return .Err(.TableOutOfBounds)
+        }
+        if i > 0u64 && !(mpls_key_cmp(prev_p, prev_s, d.plant_hash, d.soil_hash) is .Less) {
+            return .Err(.TableOutOfBounds)
+        }
+        if (d.flags & (~PLANT_SUPPORT_FLAGS_MASK)) != 0u8 || d.reserved0 != 0u8 || d.reserved1 != 0u16 {
+            return .Err(.MalformedPacket)
+        }
+        let p_off: u64 = d.plant_off.to_u64()
+        let p_len: u64 = d.plant_len.to_u64()
+        if p_len < 3u64 || p_len > PLANT_SUPPORTS_MAX_ENTRY_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, p_off, p_len) is .Err(e) {
+            return .Err(e)
+        }
+        let pb: [u8] = raw[po + p_off..po + p_off + p_len]
+        if !is_valid_plant_support_selector(pb) || std.hash.xxh64(pb, 0u64) != d.plant_hash {
+            return .Err(.MalformedPacket)
+        }
+        let s_off: u64 = d.soil_off.to_u64()
+        let s_len: u64 = d.soil_len.to_u64()
+        if s_len < 3u64 || s_len > PLANT_SUPPORTS_MAX_ENTRY_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, s_off, s_len) is .Err(e) {
+            return .Err(e)
+        }
+        let sb: [u8] = raw[po + s_off..po + s_off + s_len]
+        if !is_valid_plant_support_selector(sb) || std.hash.xxh64(sb, 0u64) != d.soil_hash {
+            return .Err(.MalformedPacket)
+        }
+        if d.flags != mpls_expected_flags(pb, sb) {
+            return .Err(.MalformedPacket)
+        }
+        prev_p = d.plant_hash
+        prev_s = d.soil_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_plant_supports_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.plant_supports_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.plant_support_at(raw, i) is .Some(d) {
+            let pb: [u8] = view.read_str(raw, d.plant_off, d.plant_len.to_u32())
+            let sb: [u8] = view.read_str(raw, d.soil_off, d.soil_len.to_u32())
+            let ps: str = try { std.text.from_utf8_slice(pb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            let ss: str = try { std.text.from_utf8_slice(sb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            if !upsert_plant_support(mut b, d.plant_hash, d.soil_hash, ps, ss, PLANT_SUPPORTS_MAX_COUNT) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of `PlantSupportDef` records in this view's `MEXT`/`MPLS` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.plant_supports_count(v: ContentPackView) -> u32 {
+    v.plant_supports.count.to_u32()
+}
+
+/// Returns the `PlantSupportDef` at sorted index `idx` from this view's `MEXT`/`MPLS` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.plant_support_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<PlantSupportDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.plant_supports.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mpls_at(raw, v.plant_supports.off + i * v.plant_supports.stride))
+}

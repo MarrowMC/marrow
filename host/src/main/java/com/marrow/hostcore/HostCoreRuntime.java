@@ -2550,6 +2550,7 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.ItemBreakDef[] itemBreakDefs = new McntExtDir.ItemBreakDef[0];
     private volatile McntExtDir.EntityAddDef[] entityAddDefs = new McntExtDir.EntityAddDef[0];
     private volatile McntExtDir.TrimMaterialIconDef[] trimMaterialIconDefs = new McntExtDir.TrimMaterialIconDef[0];
+    private volatile McntExtDir.PlantSupportDef[] plantSupportDefs = new McntExtDir.PlantSupportDef[0];
     private volatile boolean hasTrimMaterialIcons;
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.ItemModelDef> itemModelsByHash = Collections.emptyMap();
@@ -6663,6 +6664,7 @@ public final class HostCoreRuntime {
         this.itemBreakDefs = new McntExtDir.ItemBreakDef[0];
         this.entityAddDefs = new McntExtDir.EntityAddDef[0];
         this.trimMaterialIconDefs = new McntExtDir.TrimMaterialIconDef[0];
+        this.plantSupportDefs = new McntExtDir.PlantSupportDef[0];
         this.hasTrimMaterialIcons = false;
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
@@ -6982,6 +6984,7 @@ public final class HostCoreRuntime {
         this.itemBreakDefs = new McntExtDir.ItemBreakDef[0];
         this.entityAddDefs = new McntExtDir.EntityAddDef[0];
         this.trimMaterialIconDefs = new McntExtDir.TrimMaterialIconDef[0];
+        this.plantSupportDefs = new McntExtDir.PlantSupportDef[0];
         this.hasTrimMaterialIcons = false;
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
@@ -18959,6 +18962,8 @@ public final class HostCoreRuntime {
     public boolean hasTrimMaterialIcons() { return hasTrimMaterialIcons; }
     /** Returns the merged {@code MEXT}/{@code MTMI} armor trim material icon entries (sorted by unsigned {@code materialHash}). */
     public McntExtDir.TrimMaterialIconDef[] trimMaterialIconDefs() { return trimMaterialIconDefs.clone(); }
+    /** Returns the merged {@code MEXT}/{@code MPLS} additive plant-support rules (sorted by unsigned {@code (plantHash, soilHash)}). */
+    public McntExtDir.PlantSupportDef[] plantSupportDefs() { return plantSupportDefs.clone(); }
     /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the {@code MEXT}/{@code MIMD} declarative item-model template for {@code itemHash}, or {@code null}. */
@@ -19716,6 +19721,29 @@ public final class HostCoreRuntime {
             }
             this.trimMaterialIconDefs = byHash.values().toArray(new McntExtDir.TrimMaterialIconDef[0]);
             this.hasTrimMaterialIcons = this.trimMaterialIconDefs.length > 0;
+        }
+        McntExtDir.PlantSupportDef[] addMpls = ext.plantSupports();
+        if (addMpls != null && addMpls.length > 0) {
+            java.util.TreeSet<McntExtDir.PlantSupportDef> merged = new java.util.TreeSet<>(
+                (a, b) -> McntExtDir.comparePlantSupportKey(a.plantHash(), a.soilHash(), b.plantHash(), b.soilHash()));
+            for (McntExtDir.PlantSupportDef cur : this.plantSupportDefs) {
+                if (cur != null) merged.add(cur);
+            }
+            for (McntExtDir.PlantSupportDef d : addMpls) {
+                if (d == null || d.plantHash() == 0L || d.soilHash() == 0L
+                    || !McntExtDir.isValidPlantSupportEntry(d.plant())
+                    || !McntExtDir.isValidPlantSupportEntry(d.soil())) {
+                    continue;
+                }
+                if (merged.contains(d)) continue;
+                if (merged.size() >= McntExtDir.PLANT_SUPPORTS_MAX_COUNT) {
+                    diagRing.warn("MPLS_LIMIT", "Ignoring plant_support rule " + d.plant() + " -> " + d.soil()
+                        + ": exceeds cap of " + McntExtDir.PLANT_SUPPORTS_MAX_COUNT);
+                    continue;
+                }
+                merged.add(d);
+            }
+            this.plantSupportDefs = merged.toArray(new McntExtDir.PlantSupportDef[0]);
         }
         McntExtDir.BlockModelDef[] addMbmd = ext.blockModels();
         if (addMbmd.length > 0) {

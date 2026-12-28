@@ -84,6 +84,7 @@ public final class McntExtensionsTest {
         testMesdEntitySounds();
         testMeadEntityAdds();
         testMtmiTrimMaterialIcons();
+        testMplsPlantSupports();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3550,6 +3551,108 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static byte[] buildMplsMcnt(String[] plants, String[] soils, int[] flags) {
+        int n = plants.length;
+        byte[][] pb = new byte[n][];
+        byte[][] sb = new byte[n][];
+        int poolLen = 0;
+        for (int i = 0; i < n; i++) {
+            pb[i] = plants[i].getBytes(StandardCharsets.UTF_8);
+            sb[i] = soils[i].getBytes(StandardCharsets.UTF_8);
+            poolLen += pb[i].length + sb[i].length;
+        }
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int off = align8(poolOff + poolLen);
+        int len = 16 + n * McntExtDir.STRIDE_PLANT_SUPPORT;
+        int mextOff = align8(off + len);
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC); bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR); bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total); bb.putInt(24, poolOff); bb.putInt(28, poolLen);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(off, McntExtDir.MPLS_MAGIC); bb.putInt(off + 4, n);
+        bb.putInt(off + 8, McntExtDir.STRIDE_PLANT_SUPPORT); bb.putInt(off + 12, McntExtDir.MPLS_VERSION);
+        int cur = 0;
+        for (int i = 0; i < n; i++) {
+            int pOff = cur;
+            System.arraycopy(pb[i], 0, raw, poolOff + cur, pb[i].length);
+            cur += pb[i].length;
+            int sOff = cur;
+            System.arraycopy(sb[i], 0, raw, poolOff + cur, sb[i].length);
+            cur += sb[i].length;
+            int r = off + 16 + i * McntExtDir.STRIDE_PLANT_SUPPORT;
+            bb.putLong(r, Xxh64.hash(plants[i]));
+            bb.putLong(r + 8, Xxh64.hash(soils[i]));
+            bb.putInt(r + 16, pOff);
+            bb.putShort(r + 20, (short) pb[i].length);
+            bb.putShort(r + 22, (short) sb[i].length);
+            bb.putInt(r + 24, sOff);
+            raw[r + 28] = (byte) flags[i];
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC); bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MPLS_MAGIC); bb.putInt(mextOff + 20, off);
+        bb.putInt(mextOff + 24, len); bb.putShort(mextOff + 28, (short) 1);
+        return raw;
+    }
+
+    private static void testMplsPlantSupports() {
+        check(McntExtDir.MPLS_MAGIC == 0x534C_504D && McntExtDir.MPLS_VERSION == 1
+            && McntExtDir.STRIDE_PLANT_SUPPORT == 32
+            && McntExtDir.PLANT_SUPPORTS_MAX_PER_MOD == 512
+            && McntExtDir.PLANT_SUPPORTS_MAX_COUNT == 4_096
+            && McntExtDir.PLANT_SUPPORTS_MAX_ENTRY_BYTES == 257, "MPLS constants");
+        check(McntExtDir.isValidPlantSupportEntry("minecraft:poppy")
+            && McntExtDir.isValidPlantSupportEntry("#minecraft:flowers")
+            && !McntExtDir.isValidPlantSupportEntry("")
+            && !McntExtDir.isValidPlantSupportEntry("poppy")
+            && !McntExtDir.isValidPlantSupportEntry("minecraft:air")
+            && !McntExtDir.isValidPlantSupportEntry("minecraft:Poppy")
+            && !McntExtDir.isValidPlantSupportEntry("minecraft:../x"), "MPLS selector validation");
+
+        String pA = "#minecraft:flowers", sA = "#minecraft:leaves";
+        String pB = "minecraft:oak_sapling", sB = "minecraft:stone";
+        int fA = McntExtDir.PLANT_SUPPORT_FLAG_PLANT_TAG | McntExtDir.PLANT_SUPPORT_FLAG_SOIL_TAG;
+        int fB = 0;
+        boolean aFirst = McntExtDir.comparePlantSupportKey(
+            Xxh64.hash(pA), Xxh64.hash(sA), Xxh64.hash(pB), Xxh64.hash(sB)) < 0;
+        String[] ps = aFirst ? new String[] { pA, pB } : new String[] { pB, pA };
+        String[] ss = aFirst ? new String[] { sA, sB } : new String[] { sB, sA };
+        int[] fs = aFirst ? new int[] { fA, fB } : new int[] { fB, fA };
+        byte[] ok = buildMplsMcnt(ps, ss, fs);
+        McntExtDir.Parsed p = McntExtDir.parse(ok);
+        check(p.plantSupports().length == 2
+            && ps[0].equals(p.plantSupports()[0].plant())
+            && ss[0].equals(p.plantSupports()[0].soil())
+            && ps[1].equals(p.plantSupports()[1].plant())
+            && ss[1].equals(p.plantSupports()[1].soil())
+            && p.plantSupports()[aFirst ? 0 : 1].plantIsTag()
+            && p.plantSupports()[aFirst ? 0 : 1].soilIsTag()
+            && !p.plantSupports()[aFirst ? 1 : 0].plantIsTag()
+            && !p.plantSupports()[aFirst ? 1 : 0].soilIsTag(), "MPLS roundtrip");
+
+        // Unsorted, duplicate, mismatched tag flags, reserved bits, bad hash, and minecraft:air.
+        checkThrows(() -> McntExtDir.parse(buildMplsMcnt(
+            new String[] { ps[1], ps[0] }, new String[] { ss[1], ss[0] }, new int[] { fs[1], fs[0] })), "MPLS unsorted");
+        checkThrows(() -> McntExtDir.parse(buildMplsMcnt(
+            new String[] { pA, pA }, new String[] { sA, sA }, new int[] { fA, fA })), "MPLS duplicate");
+        checkThrows(() -> McntExtDir.parse(buildMplsMcnt(
+            new String[] { pA }, new String[] { sA }, new int[] { 0 })), "MPLS tag flag mismatch");
+        checkThrows(() -> McntExtDir.parse(buildMplsMcnt(
+            new String[] { pA }, new String[] { sA }, new int[] { fA | 4 })), "MPLS reserved flag bit");
+        checkThrows(() -> McntExtDir.parse(buildMplsMcnt(
+            new String[] { "minecraft:air" }, new String[] { sB }, new int[] { 0 })), "MPLS air rejected");
+        byte[] one = buildMplsMcnt(new String[] { pA }, new String[] { sA }, new int[] { fA });
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int off = align8(poolOff + pA.length() + sA.length());
+        byte[] badRes = one.clone(); badRes[off + 16 + 29] = 1;
+        checkThrows(() -> McntExtDir.parse(badRes), "MPLS reserved0 != 0");
+        byte[] badHash = one.clone(); ByteBuffer.wrap(badHash).order(ByteOrder.LITTLE_ENDIAN).putLong(off + 16, 123L);
+        checkThrows(() -> McntExtDir.parse(badHash), "MPLS plant_hash mismatch");
     }
 
     private static void testMtmiTrimMaterialIcons() {

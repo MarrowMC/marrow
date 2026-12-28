@@ -564,6 +564,31 @@ public final class Mc264PillarTPr3Test {
         check(!Mc264ItemUses.isActive(), "i1645: inactive by default");
         check(!Mc264ItemBreaks.isActive(), "i1722: inactive by default");
         check(!Mc264EntityAdds.isActive(), "i1851: inactive by default");
+        check(!Mc264PlantSupport.isActive(), "i2018: inactive by default");
+        try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264PlantSupport.class")) {
+            check(is != null, "i2018: Mc264PlantSupport.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        check(!owner.startsWith("java/lang/reflect/"), "i2018: no reflection in " + mm.methodName());
+                        check(!owner.startsWith("net/minecraft/client/"), "i2018: no client ref in " + mm.methodName());
+                    }
+                }
+            }
+        }
+        // Worldgen exclusion type hierarchy (26.4.1): ServerLevel & ClientLevel extend Level; WorldGenRegion & EmptyBlockGetter do not.
+        check(net.minecraft.world.level.Level.class.isAssignableFrom(net.minecraft.server.level.ServerLevel.class),
+            "i2018: ServerLevel is a Level");
+        check(!net.minecraft.world.level.Level.class.isAssignableFrom(net.minecraft.server.level.WorldGenRegion.class),
+            "i2018: WorldGenRegion is not a Level");
+        check(!net.minecraft.world.level.Level.class.isAssignableFrom(net.minecraft.world.level.EmptyBlockGetter.class),
+            "i2018: EmptyBlockGetter is not a Level");
+        // Additive-only idle fast path.
+        check(Mc264PlantSupport.filterVegetationCanSurvive(true, null, null, null), "i2018: true stays true when idle");
+        check(!Mc264PlantSupport.filterVegetationCanSurvive(false, null, null, null), "i2018: false stays false when idle");
         try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264EntityAdds.class")) {
             check(is != null, "i1851: Mc264EntityAdds.class readable");
             var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
@@ -768,6 +793,18 @@ public final class Mc264PillarTPr3Test {
                 }
             }
             checkEq(3, audited, "i1420: audited 3 BlockBreakCommitted adapter methods");
+        }
+    }
+
+    private static final class PlantStubLevel extends net.minecraft.server.level.ServerLevel {
+        java.util.Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.state.BlockState> blocks;
+        PlantStubLevel() {
+            super(null, null, null, null, null, null, null, false);
+        }
+        @Override
+        public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+            net.minecraft.world.level.block.state.BlockState st = blocks != null ? blocks.get(pos) : null;
+            return st != null ? st : net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
         }
     }
 
@@ -1786,6 +1823,150 @@ public final class Mc264PillarTPr3Test {
                                 } finally {
                                     allTagsF.set(entReg, prevEntTags);
                                     Mc264EntityAdds.reset();
+                                }
+                            }
+                            // Issue #2018: Mc264PlantSupport lazy compilation, unbound BLOCK tag safety,
+                            // exact ID + #tag rules, Level vs WorldGenRegion, additive-only, DoublePlantBlock upper half,
+                            // tag reload, remote-vanilla suppression, and reset().
+                            {
+                                var blkReg = (net.minecraft.core.MappedRegistry<net.minecraft.world.level.block.Block>)
+                                    net.minecraft.core.registries.BuiltInRegistries.BLOCK;
+                                java.lang.reflect.Field allTagsF =
+                                    net.minecraft.core.MappedRegistry.class.getDeclaredField("allTags");
+                                allTagsF.setAccessible(true);
+                                Class<?> tagSetCls = Class.forName("net.minecraft.core.MappedRegistry$TagSet");
+                                java.lang.reflect.Method unboundM = tagSetCls.getDeclaredMethod("unbound");
+                                unboundM.setAccessible(true);
+                                Object prevBlkTags = allTagsF.get(blkReg);
+                                var flowersTag = net.minecraft.tags.TagKey.create(
+                                    net.minecraft.core.registries.Registries.BLOCK,
+                                    net.minecraft.resources.Identifier.parse("minecraft:flowers"));
+                                var leavesTag = net.minecraft.tags.TagKey.create(
+                                    net.minecraft.core.registries.Registries.BLOCK,
+                                    net.minecraft.resources.Identifier.parse("minecraft:leaves"));
+                                try {
+                                    allTagsF.set(blkReg, unboundM.invoke(null));
+                                    var plsDefs = new com.marrow.hostcore.McntExtDir.PlantSupportDef[] {
+                                        new com.marrow.hostcore.McntExtDir.PlantSupportDef(
+                                            com.marrow.hostcore.Xxh64.hash("minecraft:oak_sapling"),
+                                            com.marrow.hostcore.Xxh64.hash("minecraft:stone"),
+                                            "minecraft:oak_sapling", "minecraft:stone", false, false),
+                                        new com.marrow.hostcore.McntExtDir.PlantSupportDef(
+                                            com.marrow.hostcore.Xxh64.hash("#minecraft:flowers"),
+                                            com.marrow.hostcore.Xxh64.hash("#minecraft:leaves"),
+                                            "#minecraft:flowers", "#minecraft:leaves", true, true),
+                                        new com.marrow.hostcore.McntExtDir.PlantSupportDef(
+                                            com.marrow.hostcore.Xxh64.hash("minecraft:poppy"),
+                                            com.marrow.hostcore.Xxh64.hash("minecraft:stone"),
+                                            "minecraft:poppy", "minecraft:stone", false, false)
+                                    };
+                                    Mc264PlantSupport.apply(plsDefs);
+                                    check(Mc264PlantSupport.isActive() && Mc264PlantSupport.isSnapshotDirty(),
+                                        "i2018/bs: lazy on apply");
+                                    // Unbound BLOCK tags do not throw; exact ID rules already work and snapshot stays dirty.
+                                    check(Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.OAK_SAPLING,
+                                            net.minecraft.world.level.block.Blocks.STONE)
+                                        && !Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.POPPY,
+                                            net.minecraft.world.level.block.Blocks.OAK_LEAVES)
+                                        && Mc264PlantSupport.isSnapshotDirty(),
+                                        "i2018/bs: unbound tags safe, exact ID works, stays dirty");
+
+                                    // Bind #minecraft:flowers -> [poppy, sunflower, air], #minecraft:leaves -> [oak_leaves, air].
+                                    blkReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                                        net.minecraft.core.registries.Registries.BLOCK,
+                                        java.util.Map.of(
+                                            flowersTag, java.util.List.of(
+                                                blkReg.wrapAsHolder(net.minecraft.world.level.block.Blocks.POPPY),
+                                                blkReg.wrapAsHolder(net.minecraft.world.level.block.Blocks.SUNFLOWER),
+                                                blkReg.wrapAsHolder(net.minecraft.world.level.block.Blocks.AIR)),
+                                            leavesTag, java.util.List.of(
+                                                blkReg.wrapAsHolder(net.minecraft.world.level.block.Blocks.OAK_LEAVES),
+                                                blkReg.wrapAsHolder(net.minecraft.world.level.block.Blocks.AIR))))).apply();
+
+                                    check(Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.POPPY,
+                                            net.minecraft.world.level.block.Blocks.OAK_LEAVES)
+                                        && Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.POPPY,
+                                            net.minecraft.world.level.block.Blocks.STONE)
+                                        && Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.SUNFLOWER,
+                                            net.minecraft.world.level.block.Blocks.OAK_LEAVES)
+                                        && !Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.SUNFLOWER,
+                                            net.minecraft.world.level.block.Blocks.STONE)
+                                        && !Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.DANDELION,
+                                            net.minecraft.world.level.block.Blocks.OAK_LEAVES)
+                                        && !Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.POPPY,
+                                            net.minecraft.world.level.block.Blocks.AIR)
+                                        && !Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.AIR,
+                                            net.minecraft.world.level.block.Blocks.OAK_LEAVES)
+                                        && !Mc264PlantSupport.isSnapshotDirty(),
+                                        "i2018/bs: bound tags resolve, COW soil sets stay isolated, AIR excluded");
+
+                                    // Level vs WorldGenRegion + additive-only.
+                                    var pLevel = (PlantStubLevel) alloc.invoke(unsafe, PlantStubLevel.class);
+                                    pLevel.blocks = new java.util.HashMap<>();
+                                    var pos = new net.minecraft.core.BlockPos(4, 65, 4);
+                                    pLevel.blocks.put(pos.below(), net.minecraft.world.level.block.Blocks.OAK_LEAVES.defaultBlockState());
+                                    var poppyState = net.minecraft.world.level.block.Blocks.POPPY.defaultBlockState();
+                                    var dandState = net.minecraft.world.level.block.Blocks.DANDELION.defaultBlockState();
+                                    var wgr = (net.minecraft.server.level.WorldGenRegion)
+                                        alloc.invoke(unsafe, net.minecraft.server.level.WorldGenRegion.class);
+                                    check(Mc264PlantSupport.filterVegetationCanSurvive(false, poppyState, pLevel, pos),
+                                        "i2018/bs: allowed in Level on matching soil");
+                                    check(!Mc264PlantSupport.filterVegetationCanSurvive(false, poppyState, wgr, pos),
+                                        "i2018/bs: skipped in WorldGenRegion");
+                                    check(!Mc264PlantSupport.filterVegetationCanSurvive(false, dandState, pLevel, pos),
+                                        "i2018/bs: unmatched plant stays false");
+                                    check(Mc264PlantSupport.filterVegetationCanSurvive(true, dandState, pLevel, pos),
+                                        "i2018/bs: additive only (true stays true in Level)");
+                                    check(Mc264PlantSupport.filterVegetationCanSurvive(true, dandState, wgr, pos),
+                                        "i2018/bs: additive only (true stays true in WorldGenRegion)");
+
+                                    // DoublePlantBlock upper half checks lower half directly (never soil / super.canSurvive).
+                                    var sunLower = net.minecraft.world.level.block.Blocks.SUNFLOWER.defaultBlockState()
+                                        .setValue(net.minecraft.world.level.block.DoublePlantBlock.HALF,
+                                            net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER);
+                                    var sunUpper = net.minecraft.world.level.block.Blocks.SUNFLOWER.defaultBlockState()
+                                        .setValue(net.minecraft.world.level.block.DoublePlantBlock.HALF,
+                                            net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER);
+                                    check(!sunUpper.canSurvive(pLevel, pos),
+                                        "i2018/bs: DoublePlantBlock upper half refuses oak_leaves directly below");
+                                    check(Mc264PlantSupport.filterVegetationCanSurvive(false, sunLower, pLevel, pos),
+                                        "i2018/bs: DoublePlantBlock lower half allowed on oak_leaves");
+                                    pLevel.blocks.put(pos.below(), sunLower);
+                                    check(sunUpper.canSurvive(pLevel, pos),
+                                        "i2018/bs: DoublePlantBlock upper half accepts matching lower half");
+
+                                    // Tag reload, remote-vanilla suppression, revert, and reset.
+                                    Mc264CollisionPolicy.onTagsUpdated();
+                                    check(Mc264PlantSupport.isSnapshotDirty(), "i2018/bs: onTagsUpdated marks dirty");
+                                    Mc264PlantSupport.suppressForRemoteVanilla();
+                                    check(!Mc264PlantSupport.isActive() && Mc264PlantSupport.isSuppressedForRemoteVanilla(),
+                                        "i2018/bs: suppressed for remote vanilla");
+                                    Mc264PlantSupport.clearRemoteVanillaSuppression(plsDefs);
+                                    check(Mc264PlantSupport.isActive() && Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.OAK_SAPLING,
+                                            net.minecraft.world.level.block.Blocks.STONE),
+                                        "i2018/bs: restored after suppression");
+                                    Mc264PlantSupport.revertToVanilla();
+                                    check(!Mc264PlantSupport.isActive(), "i2018/bs: reverted");
+                                    Mc264PlantSupport.apply(plsDefs);
+                                    Mc264PlantSupport.reset();
+                                    check(!Mc264PlantSupport.isActive() && !Mc264PlantSupport.isSuppressedForRemoteVanilla()
+                                        && !Mc264PlantSupport.allows(
+                                            net.minecraft.world.level.block.Blocks.OAK_SAPLING,
+                                            net.minecraft.world.level.block.Blocks.STONE),
+                                        "i2018/bs: reset clears state");
+                                } finally {
+                                    allTagsF.set(blkReg, prevBlkTags);
+                                    Mc264PlantSupport.reset();
                                 }
                             }
                         } finally {

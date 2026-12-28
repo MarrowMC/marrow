@@ -10962,6 +10962,7 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_NOTE_BLOCK, true), "server targets NoteBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BLOCK_STATE_BASE, true), "server targets BlockStateBase");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_VEGETATION_BLOCK, true), "server targets VegetationBlock");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_VEGETATION_BLOCK, false), "client targets VegetationBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM, true), "server targets Item");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BREWING_STAND_BLOCK_ENTITY, true),
             "server targets BrewingStandBlockEntity");
@@ -14404,6 +14405,19 @@ public final class Mc264HooksTest {
             check(readsOriginal, "patched 26.4.1 SpriteContents.uploadFirstFrame reads originalImage");
             check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                 "dedicated server skips patching 26.4.1 SpriteContents");
+        } else if (Mc264Hooks.CLS_VEGETATION_BLOCK.equals(internal)) {
+            String csDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;)Z";
+            String mpDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Z";
+            check(methodInvokes(patched, "canSurvive", csDesc)
+                    .contains(Mc264Hooks.PLANT_SUPPORT + ".filterVegetationCanSurvive"),
+                "i2018: client VegetationBlock.canSurvive calls Mc264PlantSupport.filterVegetationCanSurvive");
+            check(methodInvokes(patched, "mayPlaceOn", mpDesc)
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".filterVegetationMayPlaceOn"),
+                "i2018: client VegetationBlock.mayPlaceOn keeps filterVegetationMayPlaceOn");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && methodInvokes(srvPatched, "canSurvive", csDesc)
+                    .contains(Mc264Hooks.PLANT_SUPPORT + ".filterVegetationCanSurvive"),
+                "i2018: server VegetationBlock.canSurvive calls Mc264PlantSupport.filterVegetationCanSurvive");
         } else if (Mc264Hooks.CLS_CLIENT_ITEM_INFO_LOADER.equals(internal)) {
             check(methodInvokes(patched, "scheduleLoad",
                     "(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;")

@@ -294,6 +294,17 @@ public final class McntExtDir {
     public static final int TRIM_MATERIAL_ICONS_MAX_COUNT = 1_024;
     public static final int TRIM_MATERIAL_ICONS_MAX_ID_BYTES = 256;
     public static final int TRIM_MATERIAL_ICONS_MAX_SUFFIX_BYTES = 64;
+
+    /** Little-endian {@code "MPLS"} magic word ({@code 0x534C504D}) for additive plant-support rules. */
+    public static final int MPLS_MAGIC = 0x534C_504D;
+    public static final int MPLS_VERSION = 1;
+    public static final int STRIDE_PLANT_SUPPORT = 32;
+    public static final int PLANT_SUPPORTS_MAX_PER_MOD = 512;
+    public static final int PLANT_SUPPORTS_MAX_COUNT = 4_096;
+    public static final int PLANT_SUPPORTS_MAX_ENTRY_BYTES = 257;
+    public static final int PLANT_SUPPORT_FLAG_PLANT_TAG = 1;
+    public static final int PLANT_SUPPORT_FLAG_SOIL_TAG = 2;
+    public static final int PLANT_SUPPORT_FLAGS_MASK = 3;
     public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
     public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
@@ -851,6 +862,32 @@ public final class McntExtDir {
         return isValidStackClickEntry(s) && !"minecraft:player".equals(s);
     }
 
+    /** Decoded 32-byte {@code MPLS} declarative additive plant-support rule. */
+    public record PlantSupportDef(
+        long plantHash,
+        long soilHash,
+        String plant,
+        String soil,
+        boolean plantIsTag,
+        boolean soilIsTag
+    ) {
+        public PlantSupportDef {
+            plant = plant == null ? "" : plant;
+            soil = soil == null ? "" : soil;
+        }
+    }
+
+    /** Returns {@code true} when {@code s} is a valid {@code MPLS} block selector ({@code ns:path} or {@code #ns:path}, not {@code minecraft:air}). */
+    public static boolean isValidPlantSupportEntry(String s) {
+        return isValidStackClickEntry(s);
+    }
+
+    /** Compares two {@code MPLS} sort keys by unsigned {@code (plantHash, soilHash)}. */
+    public static int comparePlantSupportKey(long plantA, long soilA, long plantB, long soilB) {
+        int c = Long.compareUnsigned(plantA, plantB);
+        return c != 0 ? c : Long.compareUnsigned(soilA, soilB);
+    }
+
     /** Decoded 24-byte {@code MTMI} declarative armor trim material icon entry. */
     public record TrimMaterialIconDef(long materialHash, String material, String suffix) {
         public TrimMaterialIconDef {
@@ -925,7 +962,8 @@ public final class McntExtDir {
         EntitySoundDef[] entitySounds,
         EntityAddDef[] entityAdds,
         TrimMaterialIconDef[] trimMaterialIcons,
-        BlockSignalPropDef[] blockSignalProps
+        BlockSignalPropDef[] blockSignalProps,
+        PlantSupportDef[] plantSupports
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -935,7 +973,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0], new BlockSignalPropDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0], new BlockSignalPropDef[0], new PlantSupportDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -1187,10 +1225,14 @@ public final class McntExtDir {
         BlockSignalPropDef[] blockSignalProps = mbsp != null
             ? parseBlockSignalProps(mcnt, mbsp, (int) poolOff, (int) poolLen)
             : new BlockSignalPropDef[0];
+        DirEntry mpls = entries.get(Integer.valueOf(MPLS_MAGIC));
+        PlantSupportDef[] plantSupports = mpls != null
+            ? parsePlantSupports(mcnt, mpls, (int) poolOff, (int) poolLen)
+            : new PlantSupportDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons, blockSignalProps);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons, blockSignalProps, plantSupports);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1199,7 +1241,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC || tag == MBSP_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC || tag == MBSP_MAGIC || tag == MPLS_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -2566,6 +2608,59 @@ public final class McntExtDir {
             if (c == '.' && i > p0 && s.charAt(i - 1) == '.') return false;
         }
         return isTag || !"minecraft:air".equals(s);
+    }
+
+    private static PlantSupportDef[] parsePlantSupports(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MPLS_VERSION) {
+            throw new IllegalArgumentException("unsupported MPLS version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MPLS_MAGIC, STRIDE_PLANT_SUPPORT, MPLS_VERSION, PLANT_SUPPORTS_MAX_COUNT, "MPLS");
+        PlantSupportDef[] out = new PlantSupportDef[cnt];
+        long prevPlant = 0L;
+        long prevSoil = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_PLANT_SUPPORT;
+            long ph = le64(mcnt, at);
+            long sh = le64(mcnt, at + 8);
+            if (ph == 0L || sh == 0L) {
+                throw new IllegalArgumentException("MPLS zero selector hash at " + i);
+            }
+            if (i > 0 && comparePlantSupportKey(prevPlant, prevSoil, ph, sh) >= 0) {
+                throw new IllegalArgumentException("MPLS (plant_hash, soil_hash) unsorted or duplicate at " + i);
+            }
+            int pOff = Xxh64.le32(mcnt, at + 16);
+            int pLen = le16u(mcnt, at + 20);
+            int sLen = le16u(mcnt, at + 22);
+            int sOff = Xxh64.le32(mcnt, at + 24);
+            int flags = mcnt[at + 28] & 0xFF;
+            int res0 = mcnt[at + 29] & 0xFF;
+            int res1 = le16u(mcnt, at + 30);
+            if (pLen < 3 || pLen > PLANT_SUPPORTS_MAX_ENTRY_BYTES
+                || sLen < 3 || sLen > PLANT_SUPPORTS_MAX_ENTRY_BYTES
+                || (flags & ~PLANT_SUPPORT_FLAGS_MASK) != 0 || res0 != 0 || res1 != 0) {
+                throw new IllegalArgumentException("MPLS invalid record at " + i);
+            }
+            String plant = readUtf8(mcnt, poolOff, poolLen, pOff, pLen);
+            String soil = readUtf8(mcnt, poolOff, poolLen, sOff, sLen);
+            if (!isValidPlantSupportEntry(plant) || Xxh64.hash(plant) != ph) {
+                throw new IllegalArgumentException("MPLS invalid plant selector or hash at " + i + ": " + plant);
+            }
+            if (!isValidPlantSupportEntry(soil) || Xxh64.hash(soil) != sh) {
+                throw new IllegalArgumentException("MPLS invalid soil selector or hash at " + i + ": " + soil);
+            }
+            boolean pTag = plant.charAt(0) == '#';
+            boolean sTag = soil.charAt(0) == '#';
+            int expectedFlags = (pTag ? PLANT_SUPPORT_FLAG_PLANT_TAG : 0) | (sTag ? PLANT_SUPPORT_FLAG_SOIL_TAG : 0);
+            if (flags != expectedFlags) {
+                throw new IllegalArgumentException("MPLS tag flags mismatch at " + i);
+            }
+            out[i] = new PlantSupportDef(ph, sh, plant, soil, pTag, sTag);
+            prevPlant = ph;
+            prevSoil = sh;
+        }
+        return out;
     }
 
     private static TrimMaterialIconDef[] parseTrimMaterialIcons(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {

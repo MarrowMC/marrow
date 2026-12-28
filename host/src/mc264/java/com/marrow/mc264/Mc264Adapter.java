@@ -1473,6 +1473,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ItemUses.reset();
         Mc264ItemBreaks.reset();
         Mc264EntityAdds.reset();
+        Mc264PlantSupport.reset();
         Mc264ToolChanges.reset();
         pendingItemActivation.set(null);
         runtime.setServerCommandListener(null);
@@ -8342,6 +8343,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ItemUses.apply(runtime.itemUseDefs());
         Mc264ItemBreaks.apply(runtime.itemBreakDefs());
         Mc264EntityAdds.apply(runtime.entityAddDefs());
+        Mc264PlantSupport.apply(runtime.plantSupportDefs());
         Mc264ToolChanges.apply(runtime.toolChangeDefs(), runtime.diagnostics());
         McntDefs.ParticleDef[] particles = runtime.particleDefs();
         nextParticleDefId = Math.max(nextParticleDefId, particles.length);
@@ -11177,6 +11179,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (Mc264EntityAdds.isSuppressedForRemoteVanilla()) {
                 Mc264EntityAdds.clearRemoteVanillaSuppression(ad.runtime.entityAddDefs());
             }
+            if (Mc264PlantSupport.isSuppressedForRemoteVanilla()) {
+                Mc264PlantSupport.clearRemoteVanillaSuppression(ad.runtime.plantSupportDefs());
+            }
             if (Mc264ToolChanges.isSuppressedForRemoteVanilla()) {
                 Mc264ToolChanges.clearRemoteVanillaSuppression(
                     ad.runtime.toolChangeDefs(), ad.runtime.diagnostics());
@@ -11308,6 +11313,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ItemUses.reset();
         Mc264ItemBreaks.reset();
         Mc264EntityAdds.reset();
+        Mc264PlantSupport.reset();
         Mc264ToolChanges.reset();
         Mc264WorldOps.resetRemoteItemDefaults();
         Mc264ServerPolicy.resetRemoteClient();
@@ -12530,6 +12536,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             if (Mc264EntityAdds.isSuppressedForRemoteVanilla()) {
                 Mc264EntityAdds.clearRemoteVanillaSuppression(ad.runtime.entityAddDefs());
+            }
+            if (Mc264PlantSupport.isSuppressedForRemoteVanilla()) {
+                Mc264PlantSupport.clearRemoteVanillaSuppression(ad.runtime.plantSupportDefs());
             }
             if (Mc264ToolChanges.isSuppressedForRemoteVanilla()) {
                 Mc264ToolChanges.clearRemoteVanillaSuppression(
@@ -13880,6 +13889,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264ItemUses.suppressForRemoteVanilla();
                 Mc264ItemBreaks.suppressForRemoteVanilla();
                 Mc264EntityAdds.suppressForRemoteVanilla();
+                Mc264PlantSupport.suppressForRemoteVanilla();
                 Mc264ToolChanges.suppressForRemoteVanilla();
             }
             if (!mc.isLocalServer() && !mc.hasSingleplayerServer() && ad.server == null
@@ -15825,6 +15835,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ItemUses.reset();
         Mc264ItemBreaks.reset();
         Mc264EntityAdds.reset();
+        Mc264PlantSupport.reset();
                 Mc264ToolChanges.reset();
             }
             ad.lastServerResourceManager = null;

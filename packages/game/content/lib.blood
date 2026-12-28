@@ -816,6 +816,25 @@ pub const TRIM_MATERIAL_ICONS_VERSION: u32 = 1u32
 pub const STRIDE_TRIM_MATERIAL_ICON: u32 = 24u32
 /// Maximum total `MTMI` records in one sub-table (`1024`).
 pub const TRIM_MATERIAL_ICONS_MAX_COUNT: u64 = 1_024u64
+
+/// Little-endian 4-byte magic word (`"MPLS"`, `0x534C504D`) for the `MEXT` additive plant-support sub-table.
+pub const PLANT_SUPPORTS_MAGIC: u32 = 0x534C_504Du32
+/// Binary format version of the `MPLS` sub-table (`1`).
+pub const PLANT_SUPPORTS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MPLS` record (`32` bytes).
+pub const STRIDE_PLANT_SUPPORT: u32 = 32u32
+/// Maximum distinct `MPLS` rules added by one mod via `ContentPackBuilder.add_plant_support` (`512`).
+pub const PLANT_SUPPORTS_MAX_PER_MOD: u64 = 512u64
+/// Maximum total distinct `MPLS` rules in one merged sub-table (`4096`).
+pub const PLANT_SUPPORTS_MAX_COUNT: u64 = 4_096u64
+/// Maximum UTF-8 byte length of one `MPLS` selector (optional `#` plus `3..=256`-byte `ns:path`).
+pub const PLANT_SUPPORTS_MAX_ENTRY_BYTES: u64 = 257u64
+/// `PlantSupportDef.flags` bit 0: `plant` is a `#ns:path` block tag.
+pub const PLANT_SUPPORT_FLAG_PLANT_TAG: u8 = 1u8
+/// `PlantSupportDef.flags` bit 1: `soil` is a `#ns:path` block tag.
+pub const PLANT_SUPPORT_FLAG_SOIL_TAG: u8 = 2u8
+/// Bitmask of all valid `PlantSupportDef.flags` bits.
+pub const PLANT_SUPPORT_FLAGS_MASK: u8 = 3u8
 /// Maximum UTF-8 byte length of a trim material `"ns:path"` ID in an `MTMI` record (`256`).
 pub const TRIM_MATERIAL_ICONS_MAX_ID_BYTES: u64 = 256u64
 /// Maximum UTF-8 byte length of a palette permutation suffix in an `MTMI` record (`64`).

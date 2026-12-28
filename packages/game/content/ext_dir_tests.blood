@@ -2875,3 +2875,95 @@ test "mext_mbsp_block_signal_props_roundtrip_lww_merge_and_validation" {
     let .Ok(r_dir) = b_dir.finish_checked() else { assert false; return }
     assert validate_data_only_mcnt(r_dir.view_of(), ["ember"], true, true) is .Err
 }
+
+test "mext_mpls_plant_supports_roundtrip_dedup_merge_and_validation" {
+    assert PLANT_SUPPORTS_MAGIC == 0x534C_504Du32
+    assert PLANT_SUPPORTS_VERSION == 1u32
+    assert STRIDE_PLANT_SUPPORT == 32u32
+    assert PLANT_SUPPORTS_MAX_PER_MOD == 512u64
+    assert PLANT_SUPPORTS_MAX_COUNT == 4_096u64
+    assert PLANT_SUPPORTS_MAX_ENTRY_BYTES == 257u64
+    assert PLANT_SUPPORT_FLAG_PLANT_TAG == 1u8
+    assert PLANT_SUPPORT_FLAG_SOIL_TAG == 2u8
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.add_plant_support("", "minecraft:oak_leaves")
+    assert !b1.add_plant_support("minecraft:poppy", "")
+    assert !b1.add_plant_support("poppy", "minecraft:oak_leaves")
+    assert !b1.add_plant_support("#", "#minecraft:leaves")
+    assert !b1.add_plant_support("minecraft:Poppy", "#minecraft:leaves")
+    assert !b1.add_plant_support("minecraft:../poppy", "#minecraft:leaves")
+    assert !b1.add_plant_support("minecraft:a//b", "#minecraft:leaves")
+    assert !b1.add_plant_support("minecraft:air", "minecraft:stone")
+    assert !b1.add_plant_support("minecraft:poppy", "minecraft:air")
+    assert !b1.add_plant_support("minecraft:poppy ", "minecraft:stone")
+
+    // Valid exact IDs and #tags; duplicate pair deduplicates.
+    assert b1.add_plant_support("#minecraft:flowers", "#minecraft:leaves")
+    assert b1.add_plant_support("#minecraft:flowers", "#minecraft:leaves")
+    assert b1.add_plant_support("minecraft:oak_sapling", "minecraft:moss_block")
+    assert b1.add_plant_support("minecraft:poppy", "#minecraft:leaves")
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.plant_supports_count() == 3u32
+    // Sorted strictly ascending by (plant_hash, soil_hash) and flags match leading '#'.
+    let k: u32 = 0u32
+    let prev_p: u64 = 0u64
+    let prev_s: u64 = 0u64
+    let saw_both_tags: bool = false
+    let saw_both_ids: bool = false
+    let saw_mixed: bool = false
+    while k < 3u32 {
+        let .Some(d) = v1.plant_support_at(raw1.view_of(), k) else { assert false; return }
+        if k > 0u32 {
+            assert d.plant_hash > prev_p || (d.plant_hash == prev_p && d.soil_hash > prev_s)
+        }
+        let ps: [u8] = v1.read_str(raw1.view_of(), d.plant_off, d.plant_len.to_u32())
+        let ss: [u8] = v1.read_str(raw1.view_of(), d.soil_off, d.soil_len.to_u32())
+        if std.bytes.eq(ps, "#minecraft:flowers") && std.bytes.eq(ss, "#minecraft:leaves") {
+            assert d.flags == (PLANT_SUPPORT_FLAG_PLANT_TAG | PLANT_SUPPORT_FLAG_SOIL_TAG)
+            saw_both_tags = true
+        } else if std.bytes.eq(ps, "minecraft:oak_sapling") && std.bytes.eq(ss, "minecraft:moss_block") {
+            assert d.flags == 0u8
+            saw_both_ids = true
+        } else if std.bytes.eq(ps, "minecraft:poppy") && std.bytes.eq(ss, "#minecraft:leaves") {
+            assert d.flags == PLANT_SUPPORT_FLAG_SOIL_TAG
+            saw_mixed = true
+        }
+        prev_p = d.plant_hash
+        prev_s = d.soil_hash
+        k += 1u32
+    }
+    assert saw_both_tags && saw_both_ids && saw_mixed
+    // Vanilla selectors are allowed in data-only content.mcnt owned by a mod namespace.
+    assert validate_data_only_mcnt(raw1.view_of(), ["flora"], true, false) is .Ok
+    assert validate_data_only_mcnt(raw1.view_of(), ["flora"], true, true) is .Ok
+
+    // Multi-mod strict merge deduplicates identical rules and keeps distinct rules (even same plant, new soil).
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    assert b2.add_plant_support("#minecraft:flowers", "#minecraft:leaves")
+    assert b2.add_plant_support("#minecraft:flowers", "flora:planter")
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.plant_supports_count() == 4u32
+
+    // Per-mod cap (512) rejects 513th distinct rule while still accepting duplicates; merging two 512-rule packs passes.
+    let bc1: ContentPackBuilder = ContentPackBuilder.new()
+    let bc2: ContentPackBuilder = ContentPackBuilder.new()
+    let ci: u64 = 0u64
+    while ci < PLANT_SUPPORTS_MAX_PER_MOD {
+        assert bc1.add_plant_support("flora:p_${ci}", "minecraft:stone")
+        assert bc2.add_plant_support("flora:q_${ci}", "minecraft:stone")
+        ci += 1u64
+    }
+    assert bc1.add_plant_support("flora:p_0", "minecraft:stone")
+    assert !bc1.add_plant_support("flora:overflow", "minecraft:stone")
+    let .Ok(rc1) = bc1.finish_checked() else { assert false; return }
+    let .Ok(rc2) = bc2.finish_checked() else { assert false; return }
+    let .Ok(rm) = merge_content_packs_strict([rc1, rc2]) else { assert false; return }
+    let .Ok(vrm) = ContentPackView.open(rm.view_of()) else { assert false; return }
+    assert vrm.plant_supports_count() == 1_024u32
+    assert validate_data_only_mcnt(rm.view_of(), ["flora"], false, false) is .Ok
+    assert validate_data_only_mcnt(rm.view_of(), ["flora"], true, false) is .Err
+}

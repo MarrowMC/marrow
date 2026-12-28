@@ -209,6 +209,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == BLOCK_SIGNAL_PROPS_MAGIC
         || tag == ENTITY_SOUNDS_MAGIC
         || tag == TRIM_MATERIAL_ICONS_MAGIC
+        || tag == PLANT_SUPPORTS_MAGIC
         || tag == TOOL_CHANGES_MAGIC
         || tag == RAIDERS_MAGIC
         || tag == VILLAGER_THREATS_MAGIC
@@ -3132,6 +3133,49 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += tmic.to_u64()
+
+    // MPLS (declarative additive plant-support rules; may reference vanilla or modded blocks/tags).
+    let plsc: u32 = view.plant_supports_count()
+    if plsc.to_u64() > PLANT_SUPPORTS_MAX_COUNT {
+        return .Err("MPLS record count ${plsc} exceeds limit of ${PLANT_SUPPORTS_MAX_COUNT}")
+    }
+    if check_ownership && plsc.to_u64() > PLANT_SUPPORTS_MAX_PER_MOD {
+        return .Err("MPLS record count ${plsc} exceeds per-mod limit of ${PLANT_SUPPORTS_MAX_PER_MOD}")
+    }
+    let prev_pls_p: u64 = 0u64
+    let prev_pls_s: u64 = 0u64
+    i = 0u32
+    while i < plsc {
+        let .Some(d) = view.plant_support_at(raw, i) else { return .Err("MPLS[${i}]: unreadable") }
+        if d.plant_hash == 0u64 || d.soil_hash == 0u64
+            || (i > 0u32 && !(mpls_key_cmp(prev_pls_p, prev_pls_s, d.plant_hash, d.soil_hash) is .Less)) {
+            return .Err("MPLS[${i}]: zero, duplicate, or unsorted (plant_hash, soil_hash)")
+        }
+        if (d.flags & (~PLANT_SUPPORT_FLAGS_MASK)) != 0u8 || d.reserved0 != 0u8 || d.reserved1 != 0u16 {
+            return .Err("MPLS[${i}]: non-zero reserved flags")
+        }
+        let pb: [u8] = match vd_check_opt_span(raw, view, d.plant_off, d.plant_len.to_u32(), PLANT_SUPPORTS_MAX_ENTRY_BYTES, mut expanded, "MPLS[${i}].plant") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if !is_valid_plant_support_selector(pb) || std.hash.xxh64(pb, 0u64) != d.plant_hash {
+            return .Err("MPLS[${i}].plant: invalid selector or plant_hash mismatch")
+        }
+        let sb: [u8] = match vd_check_opt_span(raw, view, d.soil_off, d.soil_len.to_u32(), PLANT_SUPPORTS_MAX_ENTRY_BYTES, mut expanded, "MPLS[${i}].soil") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if !is_valid_plant_support_selector(sb) || std.hash.xxh64(sb, 0u64) != d.soil_hash {
+            return .Err("MPLS[${i}].soil: invalid selector or soil_hash mismatch")
+        }
+        if d.flags != mpls_expected_flags(pb, sb) {
+            return .Err("MPLS[${i}]: tag flags do not match selector prefixes")
+        }
+        prev_pls_p = d.plant_hash
+        prev_pls_s = d.soil_hash
+        i += 1u32
+    }
+    total_recs += plsc.to_u64()
     .Ok(())
 }
 
@@ -3770,6 +3814,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MBCP", "block_comparator_props", view.block_comparator_props.count, mut total)
     vd_push_ext_count(mut exts, "MESD", "entity_sounds", view.entity_sounds.count, mut total)
     vd_push_ext_count(mut exts, "MTMI", "trim_material_icons", view.trim_material_icons.count, mut total)
+    vd_push_ext_count(mut exts, "MPLS", "plant_supports", view.plant_supports.count, mut total)
     vd_push_ext_count(mut exts, "MBTC", "tool_changes", view.tool_changes.count, mut total)
     vd_push_ext_count(mut exts, "MRAD", "raiders", view.raiders.count, mut total)
     vd_push_ext_count(mut exts, "MVTH", "villager_threats", view.villager_threats.count, mut total)

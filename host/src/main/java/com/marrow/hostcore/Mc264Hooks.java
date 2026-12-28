@@ -58,6 +58,7 @@ public final class Mc264Hooks {
     public static final String CONCENTRIC_RINGS_SOURCE = "com/marrow/mc264/MarrowConcentricRingsSource";
     public static final String BLOCK_TINTS_CLIENT = "com/marrow/mc264/Mc264BlockTintsClient";
     public static final String TRIM_MATERIAL_ICONS_CLIENT = "com/marrow/mc264/Mc264TrimMaterialIconsClient";
+    public static final String PLANT_SUPPORT = "com/marrow/mc264/Mc264PlantSupport";
     public static final String REDSTONE_WIRE = "com/marrow/mc264/Mc264RedstoneWire";
     public static final String BLOCK_ENTITY_NBT = "com/marrow/mc264/Mc264BlockEntityNbt";
     public static final String FLUIDS_CLIENT = "com/marrow/mc264/Mc264FluidsClient";
@@ -4065,6 +4066,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Z",
                 BLOCK_LIFECYCLE, "filterVegetationMayPlaceOn",
                 "(ZLnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Z",
+                Arg.aload(1), Arg.aload(2), Arg.aload(3)),
+            // #2018: additive MEXT/MPLS plant-support rules in real Levels (skipped in WorldGenRegion).
+            Hook.tailFilterReturn(
+                "canSurvive",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;)Z",
+                PLANT_SUPPORT, "filterVegetationCanSurvive",
+                "(ZLnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;)Z",
                 Arg.aload(1), Arg.aload(2), Arg.aload(3))
         )),
         // Self- and forward-referencing MITX craft_remainder (zero reflection).

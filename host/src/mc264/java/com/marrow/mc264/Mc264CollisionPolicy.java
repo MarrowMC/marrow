@@ -1333,6 +1333,7 @@ public final class Mc264CollisionPolicy {
         Mc264ItemUses.onTagsUpdated();
         Mc264ItemBreaks.onTagsUpdated();
         Mc264EntityAdds.onTagsUpdated();
+        Mc264PlantSupport.onTagsUpdated();
     }
 
     private static void warmTagIndex(Rule[] rules) {
