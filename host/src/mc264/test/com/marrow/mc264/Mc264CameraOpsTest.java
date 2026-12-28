@@ -369,6 +369,42 @@ public final class Mc264CameraOpsTest {
         babyBee.setupAnim(beePlain);
         checkNear(babyBee.root().yRot, 0.0f, 1.0e-6f, "BabyBeeModel root.yRot reset");
 
+        // #2168: Real 26.4.1 HumanoidModel + armor HumanoidModel hold rightArm at -1.0 through a swing, then reset.
+        {
+            int absRight = LodBridgeCodec.POSE_PART_RIGHT_ARM | LodBridgeCodec.POSE_FLAG_ABS_ROT;
+            check(Mc264EntityPose.addOffset(77, absRight, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f), "i2168: real abs rightArm");
+            net.minecraft.client.model.HumanoidModel<net.minecraft.client.renderer.entity.state.HumanoidRenderState> armor =
+                new net.minecraft.client.model.HumanoidModel<>(
+                    net.minecraft.client.model.HumanoidModel.createMesh(
+                        net.minecraft.client.model.geom.builders.CubeDeformation.NONE, 0.0f).getRoot().bake(64, 64),
+                    id -> null);
+            TaggedHumanoidState hsGuard = new TaggedHumanoidState();
+            hsGuard.marrow$setEntityId(77);
+            hsGuard.swingAnimation = 0.0f;
+            hm.setupAnim(hsGuard);
+            float leftAt0 = hm.leftArm.xRot;
+            Mc264EntityPose.onAfterSetupAnim(hm, hsGuard);
+            checkNear(hm.rightArm.xRot, -1.0f, 1.0e-6f, "i2168: real hm swing=0 -> -1.0");
+            checkNear(hm.leftArm.xRot, leftAt0, 1.0e-6f, "i2168: real hm leftArm unchanged");
+
+            hsGuard.swingAnimation = 0.4f;
+            hm.setupAnim(hsGuard);
+            float leftAtSwing = hm.leftArm.xRot;
+            Mc264EntityPose.onAfterSetupAnim(hm, hsGuard);
+            checkNear(hm.rightArm.xRot, -1.0f, 1.0e-6f, "i2168: real hm swing=0.4 -> -1.0");
+            checkNear(hm.leftArm.xRot, leftAtSwing, 1.0e-6f, "i2168: real hm leftArm unchanged on swing");
+
+            armor.setupAnim(hsGuard);
+            Mc264EntityPose.onAfterSetupAnim(armor, hsGuard);
+            checkNear(armor.rightArm.xRot, -1.0f, 1.0e-6f, "i2168: real armor model matches -1.0");
+
+            // Next frame after clearFrame() restores vanilla swing rotation.
+            Mc264EntityPose.clearFrame();
+            hm.setupAnim(hsGuard);
+            float vanillaSwing = hm.rightArm.xRot;
+            Mc264EntityPose.onAfterSetupAnim(hm, hsGuard);
+            checkNear(hm.rightArm.xRot, vanillaSwing, 1.0e-6f, "i2168: next frame restores vanilla");
+        }
         // onExtractRenderState with null entity resets tag to 0.
         Mc264EntityPose.onExtractRenderState(null, ls);
         check(ls.marrow$entityId() == 0, "null entity clears render-state entityId");
@@ -449,6 +485,72 @@ public final class Mc264CameraOpsTest {
             check(Mc264EntityPose.readOffset(7, LodBridgeCodec.POSE_PART_ROOT, out6), "i1820: read root summed");
             checkNear(out6[4], LodBridgeCodec.POSE_ROOT_POS_MAX_BLOCKS, 1.0e-6f, "i1820: root sum clamped to 4.0");
 
+            // #2168: POSE_FLAG_ABS_ROT holds a part at a fixed local rotation across differing bases.
+            {
+                int absRightArm = LodBridgeCodec.POSE_PART_RIGHT_ARM | LodBridgeCodec.POSE_FLAG_ABS_ROT;
+                byte[] absPkt = new byte[LodBridgeCodec.MRHI_RES_ENTITY_POSE_HDR_BYTES
+                    + LodBridgeCodec.MRHI_RES_ENTITY_POSE_ENTRY_BYTES];
+                check(LodBridgeCodec.encodeEntityPoseHeader(absPkt, 0, 0, 1) == 16, "i2168: hdr");
+                check(LodBridgeCodec.encodeEntityPoseEntry(absPkt, 16, 55, absRightArm, -1.0f, 0.0f, 0.0f, 0f, 0f, 0f) == 32,
+                    "i2168: encode abs entry");
+                check(LodBridgeCodec.encodeEntityPoseEntry(absPkt, 16, 55, LodBridgeCodec.POSE_PART_RIGHT_ARM | 0x100, 0f, 0f, 0f, 0f, 0f, 0f) == -1,
+                    "i2168: reject unknown flag 0x100");
+                check(LodBridgeCodec.encodeEntityPoseEntry(absPkt, 16, 55, LodBridgeCodec.POSE_PART_COUNT | LodBridgeCodec.POSE_FLAG_ABS_ROT, 0f, 0f, 0f, 0f, 0f, 0f) == -1,
+                    "i2168: reject part 7 | ABS_ROT");
+                LodBridgeCodec.EntityPoseEntry absDec = LodBridgeCodec.decodeEntityPoseEntry(absPkt, 16);
+                check(absDec != null && absDec.partIndex() == LodBridgeCodec.POSE_PART_RIGHT_ARM && absDec.isAbsRot(),
+                    "i2168: decode abs entry");
+                check(Mc264EntityPose.applyResourcePacket(ByteBuffer.wrap(absPkt).order(ByteOrder.LITTLE_ENDIAN)),
+                    "i2168: apply abs packet");
+                check(Mc264EntityPose.isAbsRot(55, LodBridgeCodec.POSE_PART_RIGHT_ARM), "i2168: isAbsRot true");
+                check(!Mc264EntityPose.isAbsRot(55, LodBridgeCodec.POSE_PART_LEFT_ARM), "i2168: left arm not abs");
+                // Unknown flag packet rejected without wiping table.
+                byte[] badFlag = absPkt.clone();
+                LodBridgeCodec.putIntLE(badFlag, 4, LodBridgeCodec.ENTITY_POSE_FLAG_CLEAR);
+                LodBridgeCodec.putIntLE(badFlag, 20, LodBridgeCodec.POSE_PART_RIGHT_ARM | 0x200);
+                check(!Mc264EntityPose.applyResourcePacket(ByteBuffer.wrap(badFlag).order(ByteOrder.LITTLE_ENDIAN)),
+                    "i2168: reject unknown flag packet");
+                check(Mc264EntityPose.isAbsRot(55, LodBridgeCodec.POSE_PART_RIGHT_ARM), "i2168: rejected pkt kept state");
+                // NaN / invalid part rejected.
+                check(!Mc264EntityPose.addOffset(55, absRightArm, Float.NaN, 0f, 0f, 0f, 0f, 0f), "i2168: reject NaN");
+                check(!Mc264EntityPose.addOffset(55, LodBridgeCodec.POSE_PART_RIGHT_ARM | 0x100, 0f, 0f, 0f, 0f, 0f, 0f), "i2168: reject bad flag");
+
+                net.minecraft.client.model.geom.ModelPart rArm = emptyPart(java.util.Map.of());
+                net.minecraft.client.model.geom.ModelPart lArm = emptyPart(java.util.Map.of());
+                DummyEntityModel dm = new DummyEntityModel(emptyPart(java.util.Map.of(
+                    "right_arm", rArm, "left_arm", lArm)));
+                // base = 0.0 -> -1.0; base = 0.5 -> -1.0; unselected left_arm unchanged.
+                rArm.xRot = 0.0f; rArm.yRot = 0.3f; lArm.xRot = 0.4f;
+                Mc264EntityPose.applyToModelForEntity(dm, 55, false);
+                checkNear(rArm.xRot, -1.0f, 1.0e-6f, "i2168: base 0.0 -> -1.0");
+                checkNear(rArm.yRot, 0.0f, 1.0e-6f, "i2168: base yRot 0.3 -> 0.0");
+                checkNear(lArm.xRot, 0.4f, 1.0e-6f, "i2168: left arm unchanged");
+                rArm.xRot = 0.5f; lArm.xRot = -0.2f;
+                Mc264EntityPose.applyToModelForEntity(dm, 55, false);
+                checkNear(rArm.xRot, -1.0f, 1.0e-6f, "i2168: base 0.5 -> -1.0");
+                checkNear(lArm.xRot, -0.2f, 1.0e-6f, "i2168: left arm still unchanged");
+
+                // Additive + absolute composition (abs then add, and add then abs).
+                check(Mc264EntityPose.addOffset(55, LodBridgeCodec.POSE_PART_RIGHT_ARM, 0.25f, 0f, 0f, 0f, 0f, 0f),
+                    "i2168: add on top of abs");
+                rArm.xRot = 0.5f;
+                Mc264EntityPose.applyToModelForEntity(dm, 55, false);
+                checkNear(rArm.xRot, -0.75f, 1.0e-6f, "i2168: abs -1.0 + add 0.25 -> -0.75");
+                check(Mc264EntityPose.addOffset(55, LodBridgeCodec.POSE_PART_LEFT_ARM, 0.25f, 0f, 0f, 0f, 0f, 0f),
+                    "i2168: add before abs");
+                check(Mc264EntityPose.addOffset(55, LodBridgeCodec.POSE_PART_LEFT_ARM | LodBridgeCodec.POSE_FLAG_ABS_ROT, -1.0f, 0f, 0f, 0f, 0f, 0f),
+                    "i2168: abs after add");
+                lArm.xRot = 0.5f;
+                Mc264EntityPose.applyToModelForEntity(dm, 55, false);
+                checkNear(lArm.xRot, -0.75f, 1.0e-6f, "i2168: add 0.25 + abs -1.0 -> -0.75");
+
+                // All-zero absolute rotation is NOT skipped as a no-op.
+                check(Mc264EntityPose.addOffset(56, absRightArm, 0f, 0f, 0f, 0f, 0f, 0f), "i2168: zero abs accepted");
+                check(Mc264EntityPose.isAbsRot(56, LodBridgeCodec.POSE_PART_RIGHT_ARM), "i2168: zero abs tracked");
+                rArm.xRot = 0.5f;
+                Mc264EntityPose.applyToModelForEntity(dm, 56, false);
+                checkNear(rArm.xRot, 0.0f, 1.0e-6f, "i2168: zero abs holds 0.0");
+            }
             // Compile-only CP model checks (no Bootstrap/commons-lang3 required).
             net.minecraft.client.model.geom.ModelPart hHat = emptyPart(java.util.Map.of());
             net.minecraft.client.model.geom.ModelPart hHead = emptyPart(java.util.Map.of("hat", hHat));

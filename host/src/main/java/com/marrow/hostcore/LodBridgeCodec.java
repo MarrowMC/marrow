@@ -203,6 +203,12 @@ public final class LodBridgeCodec {
     public static final int POSE_PART_LEFT_LEG = 5;
     public static final int POSE_PART_ROOT = 6;
     public static final int POSE_PART_COUNT = 7;
+    /** Bitmask extracting the canonical {@code POSE_PART_*} index from a packed {@code part} field. */
+    public static final int POSE_PART_MASK = 0x7F;
+    /** Opt-in flag OR'd into {@code part}: replace post-{@code setupAnim} local rotation instead of adding to vanilla. */
+    public static final int POSE_FLAG_ABS_ROT = 0x80;
+    /** Bitmask of all recognized {@code POSE_FLAG_*} bits in a packed {@code part} field. */
+    public static final int POSE_FLAG_VALID_MASK = POSE_FLAG_ABS_ROT;
     /** Maximum distinct entities tracked in the per-frame additive pose table. */
     public static final int POSE_MAX_ENTITIES = 256;
     /** Maximum absolute additive rotation per axis in radians ({@code 2 * pi}). */
@@ -1299,7 +1305,12 @@ public final class LodBridgeCodec {
         float posX,
         float posY,
         float posZ
-    ) {}
+    ) {
+        /** Canonical {@code POSE_PART_*} index with {@code POSE_FLAG_*} bits stripped. */
+        public int partIndex() { return part & POSE_PART_MASK; }
+        /** Returns {@code true} when {@link #POSE_FLAG_ABS_ROT} is set on {@link #part()}. */
+        public boolean isAbsRot() { return (part & POSE_FLAG_ABS_ROT) != 0; }
+    }
 
     /** Clamps a finite pose rotation offset in radians to {@code [-POSE_ROT_MAX_RAD, POSE_ROT_MAX_RAD]}. */
     public static float clampPoseRot(float v) {
@@ -1326,8 +1337,14 @@ public final class LodBridgeCodec {
         if (!Float.isFinite(v)) {
             return 0.0f;
         }
-        float max = part == POSE_PART_ROOT ? POSE_ROOT_POS_MAX_BLOCKS : POSE_POS_MAX_BLOCKS;
+        float max = (part & POSE_PART_MASK) == POSE_PART_ROOT ? POSE_ROOT_POS_MAX_BLOCKS : POSE_POS_MAX_BLOCKS;
         return Math.max(-max, Math.min(max, v));
+    }
+
+    /** Returns {@code true} when {@code partArg} carries a canonical {@code POSE_PART_*} index and only known {@code POSE_FLAG_*} bits. */
+    public static boolean isValidEntityPosePartArg(int partArg) {
+        return (partArg & ~(POSE_PART_MASK | POSE_FLAG_VALID_MASK)) == 0
+            && (partArg & POSE_PART_MASK) < POSE_PART_COUNT;
     }
 
     /** Validates the 16-byte {@link #MRHI_RES_ENTITY_POSE} header against the exact packet byte length. */
@@ -1364,7 +1381,7 @@ public final class LodBridgeCodec {
         float posX, float posY, float posZ
     ) {
         if (dst == null || off < 0 || off > dst.length - MRHI_RES_ENTITY_POSE_ENTRY_BYTES
-            || entityId == 0 || part < 0 || part >= POSE_PART_COUNT
+            || entityId == 0 || !isValidEntityPosePartArg(part)
             || !Float.isFinite(rotX) || !Float.isFinite(rotY) || !Float.isFinite(rotZ)
             || !Float.isFinite(posX) || !Float.isFinite(posY) || !Float.isFinite(posZ)) {
             return -1;
@@ -1387,7 +1404,7 @@ public final class LodBridgeCodec {
         }
         int entityId = getIntLE(src, off);
         int part = getIntLE(src, off + 4);
-        if (entityId == 0 || part < 0 || part >= POSE_PART_COUNT) {
+        if (entityId == 0 || !isValidEntityPosePartArg(part)) {
             return null;
         }
         float rx = Float.intBitsToFloat(getIntLE(src, off + 8));

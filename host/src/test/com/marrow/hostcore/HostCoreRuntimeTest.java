@@ -11966,6 +11966,12 @@ public final class HostCoreRuntimeTest {
         check(LodBridgeCodec.clampPosePos(LodBridgeCodec.POSE_PART_ROOT, 2.5f) == 2.5f, "i1820: root keeps 2.5");
         check(LodBridgeCodec.clampPosePos(LodBridgeCodec.POSE_PART_HEAD, 2.5f) == 2.0f, "i1820: head stays clamped to 2.0");
         checkEq(-1, LodBridgeCodec.encodeEntityPoseEntry(epBuf, 16, 42, 7, 0f, 0f, 0f, 0f, 0f, 0f), "i592: reject part 7");
+        checkEq(0x80, LodBridgeCodec.POSE_FLAG_ABS_ROT, "i2168: POSE_FLAG_ABS_ROT == 0x80");
+        checkEq(32, LodBridgeCodec.encodeEntityPoseEntry(epBuf, 16, 42, LodBridgeCodec.POSE_PART_ROOT | LodBridgeCodec.POSE_FLAG_ABS_ROT, -1.0f, 0f, 0f, 0f, 3.0f, 0f), "i2168: encode root abs");
+        LodBridgeCodec.EntityPoseEntry epAbs = LodBridgeCodec.decodeEntityPoseEntry(epBuf, 16);
+        check(epAbs != null && epAbs.partIndex() == LodBridgeCodec.POSE_PART_ROOT && epAbs.isAbsRot() && epAbs.rotX() == -1.0f && epAbs.posY() == 3.0f, "i2168: decode root abs");
+        checkEq(-1, LodBridgeCodec.encodeEntityPoseEntry(epBuf, 16, 42, LodBridgeCodec.POSE_PART_RIGHT_ARM | 0x100, 0f, 0f, 0f, 0f, 0f, 0f), "i2168: reject unknown flag");
+        checkEq(-1, LodBridgeCodec.encodeEntityPoseEntry(epBuf, 16, 42, 7 | LodBridgeCodec.POSE_FLAG_ABS_ROT, 0f, 0f, 0f, 0f, 0f, 0f), "i2168: reject part 7 | ABS_ROT");
         checkEq(-1, LodBridgeCodec.encodeEntityPoseEntry(epBuf, 16, 42, 0, Float.NaN, 0f, 0f, 0f, 0f, 0f), "i456: reject NaN");
 
         // 1. Validation & clamping.

@@ -106,7 +106,7 @@ pub fn rt_mrhi_encode_entity_pose_entry(
     if out.len() < MRHI_RES_ENTITY_POSE_ENTRY_BYTES
         || off > out.len() - MRHI_RES_ENTITY_POSE_ENTRY_BYTES
         || mc_entity_id == 0u32
-        || !marrow.entity_pose_part_valid(part)
+        || !marrow.entity_pose_part_arg_valid(part)
         || !std.f32.is_finite(rot_rad[0u64])
         || !std.f32.is_finite(rot_rad[1u64])
         || !std.f32.is_finite(rot_rad[2u64])
@@ -189,7 +189,7 @@ pub fn rt_pose_add(
     if mc_id == 0u32 {
         return false
     }
-    if marrow.entity_pose_is_zero(rot_rad, pos_off) {
+    if (part & marrow.POSE_FLAG_ABS_ROT) == 0u32 && marrow.entity_pose_is_zero(rot_rad, pos_off) {
         return true
     }
     let key: ai.EntityId = ai.EntityId.from_parts(mc_id, 1u32)
@@ -239,18 +239,29 @@ pub fn rt_flush_pending_pose(mut b: HostBridge) -> u64 needs { sys.SysC } {
                 let bit: u32 = 1u32 << pi
                 if (mask & bit) != 0u32 {
                     let base: u64 = pi.to_u64() * 6u64
-                    let rot: [f32; 3] = [
-                        b.lod.pose.table.entries[ei].vals[base],
-                        b.lod.pose.table.entries[ei].vals[base + 1u64],
-                        b.lod.pose.table.entries[ei].vals[base + 2u64],
-                    ]
+                    let is_abs: bool = (b.lod.pose.table.entries[ei].abs_rot_mask & bit) != 0u32
+                    let rot: [f32; 3] = if is_abs {
+                        let abase: u64 = pi.to_u64() * 3u64
+                        [
+                            marrow.entity_pose_clamp_rot(b.lod.pose.table.entries[ei].abs_rot[abase] + b.lod.pose.table.entries[ei].vals[base]),
+                            marrow.entity_pose_clamp_rot(b.lod.pose.table.entries[ei].abs_rot[abase + 1u64] + b.lod.pose.table.entries[ei].vals[base + 1u64]),
+                            marrow.entity_pose_clamp_rot(b.lod.pose.table.entries[ei].abs_rot[abase + 2u64] + b.lod.pose.table.entries[ei].vals[base + 2u64]),
+                        ]
+                    } else {
+                        [
+                            b.lod.pose.table.entries[ei].vals[base],
+                            b.lod.pose.table.entries[ei].vals[base + 1u64],
+                            b.lod.pose.table.entries[ei].vals[base + 2u64],
+                        ]
+                    }
                     let pos: [f32; 3] = [
                         b.lod.pose.table.entries[ei].vals[base + 3u64],
                         b.lod.pose.table.entries[ei].vals[base + 4u64],
                         b.lod.pose.table.entries[ei].vals[base + 5u64],
                     ]
+                    let wire_part: u32 = if is_abs { pi | marrow.POSE_FLAG_ABS_ROT } else { pi }
                     let off: u64 = MRHI_RES_ENTITY_POSE_HDR_BYTES + count.to_u64() * MRHI_RES_ENTITY_POSE_ENTRY_BYTES
-                    if rt_mrhi_encode_entity_pose_entry(mut buf, off, mc_id, pi, rot, pos) {
+                    if rt_mrhi_encode_entity_pose_entry(mut buf, off, mc_id, wire_part, rot, pos) {
                         batch_ei[count.to_u64()] = ei.to_u16()
                         batch_p[count.to_u64()] = pi.to_u8()
                         count += 1u32
@@ -282,6 +293,7 @@ pub fn rt_flush_pending_pose(mut b: HostBridge) -> u64 needs { sys.SysC } {
             let cp: u32 = batch_p[k].to_u32()
             let cbit: u32 = 1u32 << cp
             b.lod.pose.table.entries[cei].part_mask = b.lod.pose.table.entries[cei].part_mask & (std.u32.MAX ^ cbit)
+            b.lod.pose.table.entries[cei].abs_rot_mask = b.lod.pose.table.entries[cei].abs_rot_mask & (std.u32.MAX ^ cbit)
             k += 1u64
         }
     }

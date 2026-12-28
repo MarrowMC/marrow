@@ -4211,9 +4211,20 @@ pub shareable service Gpu {
     /// non-humanoid models such as `BeeModel`), pivoting around `Model.root()`'s origin (`1.501`
     /// blocks above the entity's feet in `LivingEntityRenderer`).
     ///
-    /// All-zero valid offsets return `true` without using a slot. Returns `false` for null entities,
-    /// reserved live entity ID `0`, unknown parts, non-finite floats, server-side/denied calls, or
-    /// when the per-frame table already holds `POSE_MAX_ENTITIES` (`256`) distinct entities.
+    /// OR `POSE_FLAG_ABS_ROT` (`0x80`) into `part` (or call `marrow.entity_pose_set_rotation`) to
+    /// replace the part's post-`setupAnim` local rotation instead of adding to vanilla's rotation,
+    /// holding a third-person `HumanoidModel`/`PlayerModel` part (with its sleeve, armor, and held
+    /// item) at a fixed angle through a vanilla swing. When both absolute and additive calls target
+    /// the same `(entity, part)` in one frame, absolute rotation is last-write-wins for the base,
+    /// additive `rot_rad` offsets add on top regardless of call order (clamped to
+    /// `+-POSE_ROT_MAX_RAD`), and `pos_off` remains additive. Applies to third-person entity models
+    /// only; first-person arms and items use a separate renderer. Unselected parts stay animated
+    /// and vanilla restores on the next frame.
+    ///
+    /// All-zero additive offsets return `true` without using a slot; all-zero `POSE_FLAG_ABS_ROT`
+    /// calls are kept to hold `0.0` radians. Returns `false` for null entities, reserved live
+    /// entity ID `0`, unknown parts or unknown flag bits, non-finite floats, server-side/denied
+    /// calls, or when the per-frame table already holds `POSE_MAX_ENTITIES` (`256`) distinct entities.
     fn entity_pose_offset(entity: ai.EntityId, part: u32, rot_rad: [f32; 3], pos_off: [f32; 3]) -> bool
     /// Overrides the chunk-baked rendered `BlockState` (and break/crack particles) of a Marrow mod
     /// block at `(dim, x, y, z)` to visually mimic `mimic_state_id` with full biome tinting, AO,

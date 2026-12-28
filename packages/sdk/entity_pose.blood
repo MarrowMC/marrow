@@ -26,6 +26,16 @@ pub const POSE_PART_LEFT_LEG: u32 = 5u32
 pub const POSE_PART_ROOT: u32 = 6u32
 /// Number of canonical `POSE_PART_*` indices (`0..POSE_PART_COUNT`).
 pub const POSE_PART_COUNT: u32 = 7u32
+/// Bitmask extracting the canonical `POSE_PART_*` index from `Gpu.entity_pose_offset`'s `part` argument.
+pub const POSE_PART_MASK: u32 = 0x7Fu32
+/// Opt-in flag OR'd into `Gpu.entity_pose_offset`'s `part` argument (or applied via
+/// `entity_pose_set_rotation`) to replace the part's post-`setupAnim` local rotation
+/// `[x_rot, y_rot, z_rot]` instead of adding to vanilla's rotation (for example, holding a
+/// third-person arm at a fixed guard angle through a vanilla swing). `pos_off` remains additive,
+/// and an all-zero `rot_rad` is kept to hold `0.0` radians rather than skipped as a no-op.
+pub const POSE_FLAG_ABS_ROT: u32 = 0x80u32
+/// Bitmask of all recognized `POSE_FLAG_*` bits in `Gpu.entity_pose_offset`'s `part` argument.
+pub const POSE_FLAG_VALID_MASK: u32 = POSE_FLAG_ABS_ROT
 
 /// Maximum distinct entities tracked in the per-frame additive pose table.
 pub const POSE_MAX_ENTITIES: u32 = 256u32
@@ -73,8 +83,12 @@ pub struct SimEntityPoseEntry {
     pub entity_bits: u64
     /// Bitmask of active `POSE_PART_*` indices (`bits 0..6`).
     pub part_mask: u32
-    /// Flat `[rx, ry, rz, px, py, pz]` values for each of the `7` canonical parts.
+    /// Bitmask of `POSE_PART_*` indices whose base rotation is replaced by `abs_rot` (`POSE_FLAG_ABS_ROT`).
+    pub abs_rot_mask: u32
+    /// Flat additive `[rx, ry, rz, px, py, pz]` values for each of the `7` canonical parts.
     pub vals: [f32; 42]
+    /// Flat last-write-wins absolute base `[rx, ry, rz]` rotations for each of the `7` canonical parts.
+    pub abs_rot: [f32; 21]
 }
 
 /// Bounded per-frame additive entity pose table shared by `SimHost` and the live runtime.
@@ -93,13 +107,40 @@ pub fn entity_pose_offset_zero() -> EntityPoseOffset {
     }
 }
 
-/// Returns `true` when `part` is a canonical `POSE_PART_*` index (`0..POSE_PART_COUNT`).
+/// Returns `true` when `part` is a canonical `POSE_PART_*` index (`0..POSE_PART_COUNT`) with no flag bits.
 @budget(max_heap_allocs: 0)
 pub fn entity_pose_part_valid(part: u32) -> bool {
     part < POSE_PART_COUNT
 }
 
-/// Returns `true` when `entity` is non-null (`gen != 0`), `part` is valid, and all 6 floats are finite.
+/// Returns `true` when `part` contains a canonical `POSE_PART_*` index and only recognized `POSE_FLAG_*` bits.
+@budget(max_heap_allocs: 0)
+pub fn entity_pose_part_arg_valid(part: u32) -> bool {
+    (part & (std.u32.MAX ^ (POSE_PART_MASK | POSE_FLAG_VALID_MASK))) == 0u32
+        && (part & POSE_PART_MASK) < POSE_PART_COUNT
+}
+
+/// Holds a third-person entity body part at a fixed local Euler rotation `rot_rad` (radians,
+/// vanilla `ModelPart` `ZYX` order) for the current frame by calling
+/// `Gpu.entity_pose_offset(entity, part | POSE_FLAG_ABS_ROT, rot_rad, [0.0, 0.0, 0.0])`.
+///
+/// Pass a bare `POSE_PART_*` index (`0..POSE_PART_COUNT`). On `HumanoidModel`/`PlayerModel`,
+/// sleeves, armor, and held items follow the fixed angle through a vanilla swing; unselected parts
+/// stay animated and vanilla restores on the next frame. First-person arms and items use a separate
+/// renderer. Returns `false` on invalid arguments, denied `.Render`, wrong side, or older hosts
+/// before `0.3.22`.
+pub fn entity_pose_set_rotation(
+    entity: ai.EntityId,
+    part: u32,
+    rot_rad: [f32; 3],
+) -> bool needs { Gpu } {
+    if !entity_pose_part_valid(part) {
+        return false
+    }
+    Gpu.entity_pose_offset(entity, part | POSE_FLAG_ABS_ROT, rot_rad, [0.0f32, 0.0f32, 0.0f32])
+}
+
+/// Returns `true` when `entity` is non-null (`gen != 0`), `part` (plus optional `POSE_FLAG_*`) is valid, and all 6 floats are finite.
 @budget(max_heap_allocs: 0)
 pub fn entity_pose_args_valid(
     entity: ai.EntityId,
@@ -108,7 +149,7 @@ pub fn entity_pose_args_valid(
     pos_off: [f32; 3],
 ) -> bool {
     (entity.bits >> 32u64) != 0u64
-        && part < POSE_PART_COUNT
+        && entity_pose_part_arg_valid(part)
         && std.f32.is_finite(rot_rad[0u64])
         && std.f32.is_finite(rot_rad[1u64])
         && std.f32.is_finite(rot_rad[2u64])
@@ -163,7 +204,7 @@ pub fn entity_pose_clamp_pos(v: f32) -> f32 {
 /// `[-POSE_POS_MAX_BLOCKS, POSE_POS_MAX_BLOCKS]` for all other parts. Returns `0.0` for non-finite inputs.
 @budget(max_heap_allocs: 0)
 pub fn entity_pose_clamp_pos_for_part(part: u32, v: f32) -> f32 {
-    let lim: f32 = if part == POSE_PART_ROOT { POSE_ROOT_POS_MAX_BLOCKS } else { POSE_POS_MAX_BLOCKS }
+    let lim: f32 = if (part & POSE_PART_MASK) == POSE_PART_ROOT { POSE_ROOT_POS_MAX_BLOCKS } else { POSE_POS_MAX_BLOCKS }
     if !std.f32.is_finite(v) {
         0.0f32
     } else if v < -lim {
@@ -260,8 +301,11 @@ pub fn sim_entity_pose_table_len(t: SimEntityPoseTable) -> u32 {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn pose_entry_accum(mut e: SimEntityPoseEntry, part: u32, rot_rad: [f32; 3], pos_off: [f32; 3]) {
+priv fn pose_entry_accum(mut e: SimEntityPoseEntry, part_arg: u32, rot_rad: [f32; 3], pos_off: [f32; 3]) {
+    let part: u32 = part_arg & POSE_PART_MASK
+    let is_abs: bool = (part_arg & POSE_FLAG_ABS_ROT) != 0u32
     let base: u64 = part.to_u64() * POSE_FLOATS_PER_PART
+    let abase: u64 = part.to_u64() * 3u64
     let bit: u32 = 1u32 << part
     let rx: f32 = entity_pose_clamp_rot(rot_rad[0u64])
     let ry: f32 = entity_pose_clamp_rot(rot_rad[1u64])
@@ -270,21 +314,28 @@ priv fn pose_entry_accum(mut e: SimEntityPoseEntry, part: u32, rot_rad: [f32; 3]
     let py: f32 = entity_pose_clamp_pos_for_part(part, pos_off[1u64])
     let pz: f32 = entity_pose_clamp_pos_for_part(part, pos_off[2u64])
     if (e.part_mask & bit) == 0u32 {
-        e.vals[base] = rx
-        e.vals[base + 1u64] = ry
-        e.vals[base + 2u64] = rz
-        e.vals[base + 3u64] = px
-        e.vals[base + 4u64] = py
-        e.vals[base + 5u64] = pz
+        e.vals[base] = 0.0f32
+        e.vals[base + 1u64] = 0.0f32
+        e.vals[base + 2u64] = 0.0f32
+        e.vals[base + 3u64] = 0.0f32
+        e.vals[base + 4u64] = 0.0f32
+        e.vals[base + 5u64] = 0.0f32
+        e.abs_rot_mask = e.abs_rot_mask & (std.u32.MAX ^ bit)
         e.part_mask = e.part_mask | bit
+    }
+    if is_abs {
+        e.abs_rot[abase] = rx
+        e.abs_rot[abase + 1u64] = ry
+        e.abs_rot[abase + 2u64] = rz
+        e.abs_rot_mask = e.abs_rot_mask | bit
     } else {
         e.vals[base] = entity_pose_clamp_rot(e.vals[base] + rx)
         e.vals[base + 1u64] = entity_pose_clamp_rot(e.vals[base + 1u64] + ry)
         e.vals[base + 2u64] = entity_pose_clamp_rot(e.vals[base + 2u64] + rz)
-        e.vals[base + 3u64] = entity_pose_clamp_pos_for_part(part, e.vals[base + 3u64] + px)
-        e.vals[base + 4u64] = entity_pose_clamp_pos_for_part(part, e.vals[base + 4u64] + py)
-        e.vals[base + 5u64] = entity_pose_clamp_pos_for_part(part, e.vals[base + 5u64] + pz)
     }
+    e.vals[base + 3u64] = entity_pose_clamp_pos_for_part(part, e.vals[base + 3u64] + px)
+    e.vals[base + 4u64] = entity_pose_clamp_pos_for_part(part, e.vals[base + 4u64] + py)
+    e.vals[base + 5u64] = entity_pose_clamp_pos_for_part(part, e.vals[base + 5u64] + pz)
 }
 
 /// Additively accumulates a clamped pose offset for `(entity, part)` in `t`.
@@ -301,7 +352,7 @@ pub fn sim_entity_pose_table_add(
     if !entity_pose_args_valid(entity, part, rot_rad, pos_off) {
         return false
     }
-    if entity_pose_is_zero(rot_rad, pos_off) {
+    if (part & POSE_FLAG_ABS_ROT) == 0u32 && entity_pose_is_zero(rot_rad, pos_off) {
         return true
     }
     let key: u64 = entity.bits
@@ -320,7 +371,9 @@ pub fn sim_entity_pose_table_add(
     let entry: SimEntityPoseEntry = SimEntityPoseEntry {
         entity_bits: key,
         part_mask: 0u32,
+        abs_rot_mask: 0u32,
         vals: [0.0f32; 42],
+        abs_rot: [0.0f32; 21],
     }
     pose_entry_accum(mut entry, part, rot_rad, pos_off)
     t.entries.push(move entry)
@@ -346,12 +399,22 @@ pub fn sim_entity_pose_table_get(
                 return .None
             }
             let base: u64 = part.to_u64() * POSE_FLOATS_PER_PART
-            return .Some(EntityPoseOffset {
-                rot_rad: [
+            let rot: [f32; 3] = if (t.entries[i].abs_rot_mask & bit) != 0u32 {
+                let abase: u64 = part.to_u64() * 3u64
+                [
+                    entity_pose_clamp_rot(t.entries[i].abs_rot[abase] + t.entries[i].vals[base]),
+                    entity_pose_clamp_rot(t.entries[i].abs_rot[abase + 1u64] + t.entries[i].vals[base + 1u64]),
+                    entity_pose_clamp_rot(t.entries[i].abs_rot[abase + 2u64] + t.entries[i].vals[base + 2u64]),
+                ]
+            } else {
+                [
                     t.entries[i].vals[base],
                     t.entries[i].vals[base + 1u64],
                     t.entries[i].vals[base + 2u64],
-                ],
+                ]
+            }
+            return .Some(EntityPoseOffset {
+                rot_rad: rot,
                 pos_off: [
                     t.entries[i].vals[base + 3u64],
                     t.entries[i].vals[base + 4u64],
@@ -373,6 +436,70 @@ pub fn sim_entity_pose_offset(
     std.sync.Shared.with_mutex<SimState, Option<EntityPoseOffset>>(s, |mut st: SimState| -> Option<EntityPoseOffset> {
         let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
         sim_entity_pose_table_get(st.entity_pose_offsets, resolved, part)
+    })
+}
+
+/// Returns `true` when `(entity, part)` has an active `POSE_FLAG_ABS_ROT` override in `t`.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_pose_table_is_abs_rot(t: SimEntityPoseTable, entity: ai.EntityId, part: u32) -> bool {
+    if t.entries.is_empty() || !entity_pose_part_valid(part) || (entity.bits >> 32u64) == 0u64 {
+        return false
+    }
+    let bit: u32 = 1u32 << part
+    let i: u64 = 0u64
+    while i < t.entries.len() {
+        if t.entries[i].entity_bits == entity.bits {
+            return (t.entries[i].part_mask & bit) != 0u32 && (t.entries[i].abs_rot_mask & bit) != 0u32
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Evaluates the final local rotation for `(entity, part)` given vanilla's post-`setupAnim` `base_rot`.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_pose_table_eval_rot(
+    t: SimEntityPoseTable,
+    entity: ai.EntityId,
+    part: u32,
+    base_rot: [f32; 3],
+) -> [f32; 3] {
+    let .Some(po) = sim_entity_pose_table_get(t, entity, part) else {
+        return base_rot
+    }
+    if sim_entity_pose_table_is_abs_rot(t, entity, part) {
+        po.rot_rad
+    } else {
+        [
+            base_rot[0u64] + po.rot_rad[0u64],
+            base_rot[1u64] + po.rot_rad[1u64],
+            base_rot[2u64] + po.rot_rad[2u64],
+        ]
+    }
+}
+
+/// Returns `true` when `(entity, part)` has an active `POSE_FLAG_ABS_ROT` override in `SimHost` this frame.
+pub fn sim_entity_pose_is_abs_rot(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    part: u32,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        sim_entity_pose_table_is_abs_rot(st.entity_pose_offsets, resolved, part)
+    })
+}
+
+/// Evaluates the final local rotation for `(entity, part)` in `SimHost` given vanilla's `base_rot`.
+pub fn sim_entity_pose_eval_rot(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    part: u32,
+    base_rot: [f32; 3],
+) -> [f32; 3] {
+    std.sync.Shared.with_mutex<SimState, [f32; 3]>(s, |mut st: SimState| -> [f32; 3] {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        sim_entity_pose_table_eval_rot(st.entity_pose_offsets, resolved, part, base_rot)
     })
 }
 

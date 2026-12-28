@@ -41,7 +41,9 @@ public final class Mc264EntityPose {
     private static int[] hashSlots;
     private static int[] slotHashIdx;
     private static int[] slotPartMasks;
+    private static int[] slotAbsMasks;
     private static float[] slotValues;
+    private static float[] slotAbsRot;
 
     private Mc264EntityPose() {}
 
@@ -130,7 +132,7 @@ public final class Mc264EntityPose {
                     + i * LodBridgeCodec.MRHI_RES_ENTITY_POSE_ENTRY_BYTES;
                 int entityId = bb.getInt(p);
                 int part = bb.getInt(p + 4);
-                if (entityId == 0 || part < 0 || part >= PART_COUNT) {
+                if (entityId == 0 || !LodBridgeCodec.isValidEntityPosePartArg(part)) {
                     return false;
                 }
                 for (int f = 0; f < FLOATS_PER_PART; f++) {
@@ -169,7 +171,7 @@ public final class Mc264EntityPose {
      */
     public static boolean addOffset(
         int entityId,
-        int part,
+        int partArg,
         float rx,
         float ry,
         float rz,
@@ -177,12 +179,14 @@ public final class Mc264EntityPose {
         float py,
         float pz
     ) {
-        if (entityId == 0 || part < 0 || part >= PART_COUNT
+        if (entityId == 0 || !LodBridgeCodec.isValidEntityPosePartArg(partArg)
             || !Float.isFinite(rx) || !Float.isFinite(ry) || !Float.isFinite(rz)
             || !Float.isFinite(px) || !Float.isFinite(py) || !Float.isFinite(pz)) {
             return false;
         }
-        if (rx == 0.0f && ry == 0.0f && rz == 0.0f && px == 0.0f && py == 0.0f && pz == 0.0f) {
+        boolean absRot = (partArg & LodBridgeCodec.POSE_FLAG_ABS_ROT) != 0;
+        int part = partArg & LodBridgeCodec.POSE_PART_MASK;
+        if (!absRot && rx == 0.0f && ry == 0.0f && rz == 0.0f && px == 0.0f && py == 0.0f && pz == 0.0f) {
             return true;
         }
         int slot = findOrInsertSlot(entityId);
@@ -199,22 +203,40 @@ public final class Mc264EntityPose {
         int off = slot * FLOATS_PER_ENTITY + part * FLOATS_PER_PART;
         int mask = slotPartMasks[slot];
         if ((mask & bit) == 0) {
-            slotValues[off] = crx;
-            slotValues[off + 1] = cry;
-            slotValues[off + 2] = crz;
-            slotValues[off + 3] = cpx;
-            slotValues[off + 4] = cpy;
-            slotValues[off + 5] = cpz;
+            slotValues[off] = 0.0f;
+            slotValues[off + 1] = 0.0f;
+            slotValues[off + 2] = 0.0f;
+            slotValues[off + 3] = 0.0f;
+            slotValues[off + 4] = 0.0f;
+            slotValues[off + 5] = 0.0f;
+            slotAbsMasks[slot] &= ~bit;
             slotPartMasks[slot] = mask | bit;
+        }
+        if (absRot) {
+            int aoff = (slot * PART_COUNT + part) * 3;
+            slotAbsRot[aoff] = crx;
+            slotAbsRot[aoff + 1] = cry;
+            slotAbsRot[aoff + 2] = crz;
+            slotAbsMasks[slot] |= bit;
         } else {
             slotValues[off] = LodBridgeCodec.clampPoseRot(slotValues[off] + crx);
             slotValues[off + 1] = LodBridgeCodec.clampPoseRot(slotValues[off + 1] + cry);
             slotValues[off + 2] = LodBridgeCodec.clampPoseRot(slotValues[off + 2] + crz);
-            slotValues[off + 3] = LodBridgeCodec.clampPosePos(part, slotValues[off + 3] + cpx);
-            slotValues[off + 4] = LodBridgeCodec.clampPosePos(part, slotValues[off + 4] + cpy);
-            slotValues[off + 5] = LodBridgeCodec.clampPosePos(part, slotValues[off + 5] + cpz);
         }
+        slotValues[off + 3] = LodBridgeCodec.clampPosePos(part, slotValues[off + 3] + cpx);
+        slotValues[off + 4] = LodBridgeCodec.clampPosePos(part, slotValues[off + 4] + cpy);
+        slotValues[off + 5] = LodBridgeCodec.clampPosePos(part, slotValues[off + 5] + cpz);
         return true;
+    }
+
+    /** Returns {@code true} when {@code (entityId, part)} has an active {@link LodBridgeCodec#POSE_FLAG_ABS_ROT} override this frame. */
+    static boolean isAbsRot(int entityId, int part) {
+        if (activeCount == 0 || entityId == 0 || part < 0 || part >= PART_COUNT) {
+            return false;
+        }
+        int slot = findSlot(entityId);
+        int bit = 1 << part;
+        return slot >= 0 && (slotPartMasks[slot] & bit) != 0 && (slotAbsMasks[slot] & bit) != 0;
     }
 
     /** Copies the active {@code [rx, ry, rz, px, py, pz]} offset into {@code out6}, or returns {@code false}. */
@@ -228,6 +250,12 @@ public final class Mc264EntityPose {
         }
         int off = slot * FLOATS_PER_ENTITY + part * FLOATS_PER_PART;
         System.arraycopy(slotValues, off, out6, 0, FLOATS_PER_PART);
+        if ((slotAbsMasks[slot] & (1 << part)) != 0) {
+            int aoff = (slot * PART_COUNT + part) * 3;
+            out6[0] = LodBridgeCodec.clampPoseRot(slotAbsRot[aoff] + out6[0]);
+            out6[1] = LodBridgeCodec.clampPoseRot(slotAbsRot[aoff + 1] + out6[1]);
+            out6[2] = LodBridgeCodec.clampPoseRot(slotAbsRot[aoff + 2] + out6[2]);
+        }
         return true;
     }
 
@@ -240,9 +268,11 @@ public final class Mc264EntityPose {
         int[] keys = hashKeys;
         int[] idxs = slotHashIdx;
         int[] masks = slotPartMasks;
+        int[] absMasks = slotAbsMasks;
         for (int s = 0; s < n; s++) {
             keys[idxs[s]] = 0;
             masks[s] = 0;
+            absMasks[s] = 0;
         }
         activeCount = 0;
     }
@@ -277,37 +307,37 @@ public final class Mc264EntityPose {
         if (mask == 0) {
             return;
         }
-        int base = slot * FLOATS_PER_ENTITY;
+        int absMask = slotAbsMasks[slot];
         ModelPart modelRoot = model.root();
         int rootBit = 1 << LodBridgeCodec.POSE_PART_ROOT;
         if ((mask & rootBit) != 0) {
             // Apply directly to Model.root() (included in ModelPart.getAllParts(), so Model.resetPose()
             // resets it on every EntityModel.setupAnim call with no leak or double-application).
-            applyPart(modelRoot, base + LodBridgeCodec.POSE_PART_ROOT * FLOATS_PER_PART);
+            applyPart(modelRoot, slot, LodBridgeCodec.POSE_PART_ROOT, absMask);
             if (mask == rootBit) {
                 return;
             }
         }
         if (model instanceof HumanoidModel<?> hm) {
             // In 26.4.1, hat is a child of head, and PlayerModel sleeves/pants/jacket are children
-            // of their matching limbs/body, so offsetting these 6 parts moves outer layers once.
+            // of their matching limbs/body, so posing these 6 parts moves outer layers once.
             if ((mask & (1 << LodBridgeCodec.POSE_PART_HEAD)) != 0) {
-                applyPart(hm.head, base + LodBridgeCodec.POSE_PART_HEAD * FLOATS_PER_PART);
+                applyPart(hm.head, slot, LodBridgeCodec.POSE_PART_HEAD, absMask);
             }
             if ((mask & (1 << LodBridgeCodec.POSE_PART_BODY)) != 0) {
-                applyPart(hm.body, base + LodBridgeCodec.POSE_PART_BODY * FLOATS_PER_PART);
+                applyPart(hm.body, slot, LodBridgeCodec.POSE_PART_BODY, absMask);
             }
             if ((mask & (1 << LodBridgeCodec.POSE_PART_RIGHT_ARM)) != 0) {
-                applyPart(hm.rightArm, base + LodBridgeCodec.POSE_PART_RIGHT_ARM * FLOATS_PER_PART);
+                applyPart(hm.rightArm, slot, LodBridgeCodec.POSE_PART_RIGHT_ARM, absMask);
             }
             if ((mask & (1 << LodBridgeCodec.POSE_PART_LEFT_ARM)) != 0) {
-                applyPart(hm.leftArm, base + LodBridgeCodec.POSE_PART_LEFT_ARM * FLOATS_PER_PART);
+                applyPart(hm.leftArm, slot, LodBridgeCodec.POSE_PART_LEFT_ARM, absMask);
             }
             if ((mask & (1 << LodBridgeCodec.POSE_PART_RIGHT_LEG)) != 0) {
-                applyPart(hm.rightLeg, base + LodBridgeCodec.POSE_PART_RIGHT_LEG * FLOATS_PER_PART);
+                applyPart(hm.rightLeg, slot, LodBridgeCodec.POSE_PART_RIGHT_LEG, absMask);
             }
             if ((mask & (1 << LodBridgeCodec.POSE_PART_LEFT_LEG)) != 0) {
-                applyPart(hm.leftLeg, base + LodBridgeCodec.POSE_PART_LEFT_LEG * FLOATS_PER_PART);
+                applyPart(hm.leftLeg, slot, LodBridgeCodec.POSE_PART_LEFT_LEG, absMask);
             }
             return;
         }
@@ -324,21 +354,21 @@ public final class Mc264EntityPose {
             if (head == null) {
                 head = firstChild(root, body, PartNames.HEAD);
             }
-            applyPart(head, base + LodBridgeCodec.POSE_PART_HEAD * FLOATS_PER_PART);
+            applyPart(head, slot, LodBridgeCodec.POSE_PART_HEAD, absMask);
         }
         if ((mask & (1 << LodBridgeCodec.POSE_PART_BODY)) != 0) {
-            applyPart(body, base + LodBridgeCodec.POSE_PART_BODY * FLOATS_PER_PART);
+            applyPart(body, slot, LodBridgeCodec.POSE_PART_BODY, absMask);
         }
         if ((mask & (1 << LodBridgeCodec.POSE_PART_RIGHT_ARM)) != 0) {
             applyPart(
                 resolveArmPart(root, body, isHumanoidState, PartNames.RIGHT_ARM, PartNames.RIGHT_FRONT_LEG, PartNames.RIGHT_WING),
-                base + LodBridgeCodec.POSE_PART_RIGHT_ARM * FLOATS_PER_PART
+                slot, LodBridgeCodec.POSE_PART_RIGHT_ARM, absMask
             );
         }
         if ((mask & (1 << LodBridgeCodec.POSE_PART_LEFT_ARM)) != 0) {
             applyPart(
                 resolveArmPart(root, body, isHumanoidState, PartNames.LEFT_ARM, PartNames.LEFT_FRONT_LEG, PartNames.LEFT_WING),
-                base + LodBridgeCodec.POSE_PART_LEFT_ARM * FLOATS_PER_PART
+                slot, LodBridgeCodec.POSE_PART_LEFT_ARM, absMask
             );
         }
         if ((mask & (1 << LodBridgeCodec.POSE_PART_RIGHT_LEG)) != 0) {
@@ -346,14 +376,14 @@ public final class Mc264EntityPose {
             if (leg == null) {
                 leg = childOrNull(root, PartNames.RIGHT_HIND_LEG);
             }
-            applyPart(leg, base + LodBridgeCodec.POSE_PART_RIGHT_LEG * FLOATS_PER_PART);
+            applyPart(leg, slot, LodBridgeCodec.POSE_PART_RIGHT_LEG, absMask);
         }
         if ((mask & (1 << LodBridgeCodec.POSE_PART_LEFT_LEG)) != 0) {
             ModelPart leg = childOrNull(root, PartNames.LEFT_LEG);
             if (leg == null) {
                 leg = childOrNull(root, PartNames.LEFT_HIND_LEG);
             }
-            applyPart(leg, base + LodBridgeCodec.POSE_PART_LEFT_LEG * FLOATS_PER_PART);
+            applyPart(leg, slot, LodBridgeCodec.POSE_PART_LEFT_LEG, absMask);
         }
     }
 
@@ -393,14 +423,23 @@ public final class Mc264EntityPose {
         return parent.hasChild(name) ? parent.getChild(name) : null;
     }
 
-    private static void applyPart(ModelPart part, int off) {
+    private static void applyPart(ModelPart part, int slot, int partIdx, int absMask) {
         if (part == null) {
             return;
         }
+        int off = slot * FLOATS_PER_ENTITY + partIdx * FLOATS_PER_PART;
         float[] vals = slotValues;
-        part.xRot += vals[off];
-        part.yRot += vals[off + 1];
-        part.zRot += vals[off + 2];
+        if ((absMask & (1 << partIdx)) != 0) {
+            int aoff = (slot * PART_COUNT + partIdx) * 3;
+            float[] abs = slotAbsRot;
+            part.xRot = LodBridgeCodec.clampPoseRot(abs[aoff] + vals[off]);
+            part.yRot = LodBridgeCodec.clampPoseRot(abs[aoff + 1] + vals[off + 1]);
+            part.zRot = LodBridgeCodec.clampPoseRot(abs[aoff + 2] + vals[off + 2]);
+        } else {
+            part.xRot += vals[off];
+            part.yRot += vals[off + 1];
+            part.zRot += vals[off + 2];
+        }
         part.x += vals[off + 3] * PIXELS_PER_BLOCK;
         part.y += vals[off + 4] * PIXELS_PER_BLOCK;
         part.z += vals[off + 5] * PIXELS_PER_BLOCK;
@@ -419,7 +458,9 @@ public final class Mc264EntityPose {
         hashSlots = new int[HASH_CAP];
         slotHashIdx = new int[MAX_ENTITIES];
         slotPartMasks = new int[MAX_ENTITIES];
+        slotAbsMasks = new int[MAX_ENTITIES];
         slotValues = new float[MAX_ENTITIES * FLOATS_PER_ENTITY];
+        slotAbsRot = new float[MAX_ENTITIES * PART_COUNT * 3];
     }
 
     private static int findSlot(int entityId) {
@@ -458,6 +499,7 @@ public final class Mc264EntityPose {
                 hashSlots[idx] = n;
                 slotHashIdx[n] = idx;
                 slotPartMasks[n] = 0;
+                slotAbsMasks[n] = 0;
                 activeCount = n + 1;
                 return n;
             }

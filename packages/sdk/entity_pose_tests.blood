@@ -211,7 +211,7 @@ priv layer EpMockInvoker(): VtableInvoker {
         if out.len() < 1u64 {
             return abi_vtable.SVC_ERR_TOO_SMALL
         }
-        out[0u64] = if (req.part == POSE_PART_HEAD || req.part == POSE_PART_ROOT) && req.rot_rad[0u64] == 0.25f32 { 1u8 } else { 0u8 }
+        out[0u64] = if (req.part == POSE_PART_HEAD || req.part == POSE_PART_ROOT || req.part == (POSE_PART_RIGHT_ARM | POSE_FLAG_ABS_ROT)) && req.rot_rad[0u64] == 0.25f32 { 1u8 } else { 0u8 }
         1i32
     }
 }
@@ -227,6 +227,7 @@ priv fn ep_t_bmod_layer_zero_alloc() -> bool {
         provide { marrow.Gpu = BmodGpuLayer(granted) } {
             if !Gpu.entity_pose_offset(eid, POSE_PART_HEAD, [0.25f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]) { ok = false }
             if !Gpu.entity_pose_offset(eid, POSE_PART_ROOT, [0.25f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]) { ok = false }
+            if !entity_pose_set_rotation(eid, POSE_PART_RIGHT_ARM, [0.25f32, 0.0f32, 0.0f32]) { ok = false }
             if Gpu.entity_pose_offset(eid, POSE_PART_BODY, [0.25f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]) { ok = false }
             if Gpu.entity_pose_offset(ai.ENTITY_NULL, POSE_PART_HEAD, [0.25f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]) { ok = false }
             if Gpu.entity_pose_offset(eid, POSE_PART_COUNT, [0.25f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]) { ok = false }
@@ -241,4 +242,74 @@ priv fn ep_t_bmod_layer_zero_alloc() -> bool {
 
 test "BmodGpuLayer.entity_pose_offset forwards valid requests and rejects denied or invalid calls with zero allocs" {
     assert ep_t_bmod_layer_zero_alloc()
+}
+
+
+test "issue_2168_entity_pose_abs_rot_codec_simhost_and_helper" {
+    assert POSE_PART_MASK == 0x7Fu32
+    assert POSE_FLAG_ABS_ROT == 0x80u32
+    assert POSE_FLAG_VALID_MASK == POSE_FLAG_ABS_ROT
+
+    assert entity_pose_part_valid(POSE_PART_RIGHT_ARM)
+    assert !entity_pose_part_valid(POSE_PART_RIGHT_ARM | POSE_FLAG_ABS_ROT)
+    assert entity_pose_part_arg_valid(POSE_PART_RIGHT_ARM | POSE_FLAG_ABS_ROT)
+    assert entity_pose_part_arg_valid(POSE_PART_ROOT | POSE_FLAG_ABS_ROT)
+    assert !entity_pose_part_arg_valid(POSE_PART_COUNT | POSE_FLAG_ABS_ROT)
+    assert !entity_pose_part_arg_valid(POSE_PART_RIGHT_ARM | 0x100u32)
+
+    let eid: ai.EntityId = ai.EntityId.from_parts(7u32, 1u32)
+    let buf: [u8; 36] = [0u8; 36]
+    assert encode_entity_pose_req(mut buf, eid, POSE_PART_ROOT | POSE_FLAG_ABS_ROT, [-1.0f32, 0.0f32, 0.0f32], [0.0f32, 3.0f32, 0.0f32])
+    let .Some(dec) = decode_entity_pose_req(buf) else { assert false; return }
+    assert dec.part == (POSE_PART_ROOT | POSE_FLAG_ABS_ROT)
+    assert dec.rot_rad[0u64] == -1.0f32 && dec.pos_off[1u64] == 3.0f32
+    assert !encode_entity_pose_req(mut buf, eid, POSE_PART_RIGHT_ARM | 0x100u32, [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32])
+    assert !encode_entity_pose_req(mut buf, eid, POSE_PART_RIGHT_ARM | POSE_FLAG_ABS_ROT, [std.f32.NAN, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32])
+
+    let s = sim_new()
+    defer sim_close(move s)
+    let p_eid: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+
+    provide { SimHost(s) } {
+        // Hold right arm at -1.0 rad: base 0.0 and base 0.5 both evaluate to -1.0.
+        assert entity_pose_set_rotation(p_eid, POSE_PART_RIGHT_ARM, [-1.0f32, 0.0f32, 0.0f32])
+        assert sim_entity_pose_is_abs_rot(s, p_eid, POSE_PART_RIGHT_ARM)
+        assert !sim_entity_pose_is_abs_rot(s, p_eid, POSE_PART_LEFT_ARM)
+        let r0: [f32; 3] = sim_entity_pose_eval_rot(s, p_eid, POSE_PART_RIGHT_ARM, [0.0f32, 0.2f32, -0.1f32])
+        let r1: [f32; 3] = sim_entity_pose_eval_rot(s, p_eid, POSE_PART_RIGHT_ARM, [0.5f32, -0.4f32, 0.3f32])
+        assert r0 == [-1.0f32, 0.0f32, 0.0f32]
+        assert r1 == [-1.0f32, 0.0f32, 0.0f32]
+        // Unselected left arm stays at vanilla base.
+        assert sim_entity_pose_eval_rot(s, p_eid, POSE_PART_LEFT_ARM, [0.5f32, 0.1f32, 0.0f32]) == [0.5f32, 0.1f32, 0.0f32]
+
+        // Additive offset composes on top of absolute rotation (abs then add).
+        assert Gpu.entity_pose_offset(p_eid, POSE_PART_RIGHT_ARM, [0.25f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.125f32])
+        let rc: [f32; 3] = sim_entity_pose_eval_rot(s, p_eid, POSE_PART_RIGHT_ARM, [0.5f32, 0.0f32, 0.0f32])
+        assert rc == [-0.75f32, 0.0f32, 0.0f32]
+        let .Some(po) = sim_entity_pose_offset(s, p_eid, POSE_PART_RIGHT_ARM) else { assert false; return }
+        assert po.rot_rad == [-0.75f32, 0.0f32, 0.0f32] && po.pos_off == [0.0f32, 0.0f32, 0.125f32]
+
+        // Second abs_rot is last-write-wins for the base, keeping additive +0.25 and pos_off.
+        assert entity_pose_set_rotation(p_eid, POSE_PART_RIGHT_ARM, [-2.0f32, 0.0f32, 0.0f32])
+        assert sim_entity_pose_eval_rot(s, p_eid, POSE_PART_RIGHT_ARM, [0.5f32, 0.0f32, 0.0f32]) == [-1.75f32, 0.0f32, 0.0f32]
+
+        // Reverse order (add then abs) produces the same result on left arm.
+        assert Gpu.entity_pose_offset(p_eid, POSE_PART_LEFT_ARM, [0.25f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32])
+        assert entity_pose_set_rotation(p_eid, POSE_PART_LEFT_ARM, [-1.0f32, 0.0f32, 0.0f32])
+        assert sim_entity_pose_eval_rot(s, p_eid, POSE_PART_LEFT_ARM, [0.5f32, 0.0f32, 0.0f32]) == [-0.75f32, 0.0f32, 0.0f32]
+
+        // Invalid calls fail closed.
+        assert !entity_pose_set_rotation(p_eid, POSE_PART_RIGHT_ARM | POSE_FLAG_ABS_ROT, [0.0f32, 0.0f32, 0.0f32])
+        assert !entity_pose_set_rotation(p_eid, POSE_PART_COUNT, [0.0f32, 0.0f32, 0.0f32])
+        assert !entity_pose_set_rotation(ai.ENTITY_NULL, POSE_PART_RIGHT_ARM, [0.0f32, 0.0f32, 0.0f32])
+        assert !entity_pose_set_rotation(p_eid, POSE_PART_RIGHT_ARM, [std.f32.INFINITY, 0.0f32, 0.0f32])
+
+        // Next-frame clear restores vanilla; all-zero abs_rot is NOT skipped as a no-op.
+        sim_clear_entity_poses(s)
+        assert !sim_entity_pose_is_abs_rot(s, p_eid, POSE_PART_RIGHT_ARM)
+        assert sim_entity_pose_eval_rot(s, p_eid, POSE_PART_RIGHT_ARM, [0.5f32, 0.0f32, 0.0f32]) == [0.5f32, 0.0f32, 0.0f32]
+        assert entity_pose_set_rotation(p_eid, POSE_PART_RIGHT_ARM, [0.0f32, 0.0f32, 0.0f32])
+        assert sim_entity_pose_is_abs_rot(s, p_eid, POSE_PART_RIGHT_ARM)
+        assert sim_entity_pose_eval_rot(s, p_eid, POSE_PART_RIGHT_ARM, [0.5f32, -0.3f32, 0.2f32]) == [0.0f32, 0.0f32, 0.0f32]
+    }
 }
