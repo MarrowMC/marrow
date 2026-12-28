@@ -5333,17 +5333,12 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
             if !known {
                 return false
             }
-            if b_sl29[0u64].frame_addr != 0u64 && is_local {
-                raw_write_u32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_FLAGS, flags)
-                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_FLY_SPEED, fly_speed)
-                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_WALK_MULT, walk_mult)
-                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_STEP_H, step_h)
-                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_THRUST, vx)
-                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_THRUST + 4u64, vy)
-                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_THRUST + 8u64, vz)
-                b_sl29[0u64].out_flags = b_sl29[0u64].out_flags | wire.OUT_MOVEMENT_OVERRIDE
-            }
-            if rt_bridge_has_cmd_ring(b_sl29[0u64]) {
+            let can_write_frame: bool = b_sl29[0u64].frame_addr != 0u64 && is_local
+            let client_frame_only: bool = can_write_frame
+                && !b_sl29[0u64].is_server_hook
+                && b_sl29[0u64].ring_routes.is_dual
+                && b_sl29[0u64].ring_routes.server_cmd == 0u64
+            if rt_bridge_has_cmd_ring(b_sl29[0u64]) && !client_frame_only {
                 let payload: [u8; 34] = [0u8; 34]
                 wire.put_u32_le(mut payload, 0u64, (eid & 0xFFFF_FFFFu64).to_u32())
                 wire.put_u16_le(mut payload, 4u64, RT_SYNC_PLAYER_LOCOMOTION)
@@ -5354,7 +5349,19 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
                 wire.put_f32_le(mut payload, 22u64, vx)
                 wire.put_f32_le(mut payload, 26u64, vy)
                 wire.put_f32_le(mut payload, 30u64, vz)
-                let _ok: bool = rt_bridge_cmd_push(b_sl29[0u64], wire.CMD_ENTITY_SYNC, 0u16, payload)
+                if !rt_bridge_cmd_push(b_sl29[0u64], wire.CMD_ENTITY_SYNC, 0u16, payload) {
+                    return false
+                }
+            }
+            if can_write_frame {
+                raw_write_u32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_FLAGS, flags)
+                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_FLY_SPEED, fly_speed)
+                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_WALK_MULT, walk_mult)
+                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_STEP_H, step_h)
+                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_THRUST, vx)
+                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_THRUST + 4u64, vy)
+                raw_write_f32(b_sl29[0u64].frame_addr + wire.HF_OUT_MOVE_THRUST + 8u64, vz)
+                b_sl29[0u64].out_flags = b_sl29[0u64].out_flags | wire.OUT_MOVEMENT_OVERRIDE
             }
             return true
         }
@@ -5398,7 +5405,17 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
                 wire.put_u32_le(mut payload, 4u64, safe_in.to_bits())
                 wire.put_u64_le(mut payload, 8u64, damage_type)
                 wire.put_u64_le(mut payload, 16u64, attacker_bits)
-                let _ok: bool = rt_bridge_cmd_push(b_sl30[0u64], wire.CMD_APPLY_DAMAGE, 0u16, payload)
+                if !rt_bridge_cmd_push(b_sl30[0u64], wire.CMD_APPLY_DAMAGE, 0u16, payload) {
+                    return marrow.DamageEvent {
+                        target: ai.EntityId { bits: eid }
+                        attacker
+                        damage_type
+                        amount: safe_in
+                        mitigated: 0.0f32
+                        final_damage: 0.0f32
+                        cancelled: true
+                    }
+                }
             }
             return marrow.DamageEvent {
                 target: ai.EntityId { bits: eid }
@@ -5438,17 +5455,27 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
         )
         let safe_in: f32 = if std.f32.is_finite(amount) && amount > 0.0f32 { amount } else { 0.0f32 }
         let absorbed: f32 = if safe_in > mit.final_hp_dmg { safe_in - mit.final_hp_dmg } else { 0.0f32 }
-        b_sl30[0u64].sim.players[idx].hp = math.clamp_f32(b_sl30[0u64].sim.players[idx].hp - mit.final_hp_dmg, 0.0f32, b_sl30[0u64].sim.players[idx].max_hp)
-        if !ai.EntityId.is_null(target) {
-            let _: f32 = ai.EntityWorld.damage(mut b_sl30[0u64].sim.entities, target, mit.final_hp_dmg)
-        }
         if rt_bridge_has_cmd_ring(b_sl30[0u64]) && mit.final_hp_dmg > 0.0f32 {
             let payload: [u8; 24] = [0u8; 24]
             wire.put_u32_le(mut payload, 0u64, player_id)
             wire.put_u32_le(mut payload, 4u64, mit.final_hp_dmg.to_bits())
             wire.put_u64_le(mut payload, 8u64, damage_type)
             wire.put_u64_le(mut payload, 16u64, attacker.bits)
-            let _ok: bool = rt_bridge_cmd_push(b_sl30[0u64], wire.CMD_APPLY_DAMAGE, 0u16, payload)
+            if !rt_bridge_cmd_push(b_sl30[0u64], wire.CMD_APPLY_DAMAGE, 0u16, payload) {
+                return marrow.DamageEvent {
+                    target
+                    attacker
+                    damage_type
+                    amount: safe_in
+                    mitigated: 0.0f32
+                    final_damage: 0.0f32
+                    cancelled: true
+                }
+            }
+        }
+        b_sl30[0u64].sim.players[idx].hp = math.clamp_f32(b_sl30[0u64].sim.players[idx].hp - mit.final_hp_dmg, 0.0f32, b_sl30[0u64].sim.players[idx].max_hp)
+        if !ai.EntityId.is_null(target) {
+            let _: f32 = ai.EntityWorld.damage(mut b_sl30[0u64].sim.entities, target, mit.final_hp_dmg)
         }
         marrow.DamageEvent {
             target
@@ -5464,32 +5491,48 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
         let b_bx31: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx31)
         let b_sl31: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx31)
-        let ok: bool = if rt_bridge_uses_live_world(b_sl31[0u64]) {
+        if rt_bridge_uses_live_world(b_sl31[0u64]) {
             let eid: u64 = rt_resolve_player_entity_id(b_sl31[0u64], player_id)
-            world_mirror.player_exists(b_sl31[0u64].world_mirror.players, eid)
-        } else {
-            let .Some(idx) = rt_find_player_idx(b_sl31[0u64].sim, player_id) else {
+            if !world_mirror.player_exists(b_sl31[0u64].world_mirror.players, eid) {
                 return false
             }
-            if duration_ticks <= 0i32 {
-                combat.EffectMap.remove(mut b_sl31[0u64].sim.players[idx].effects, effect_id)
-            } else {
-                combat.EffectMap.apply(mut b_sl31[0u64].sim.players[idx].effects, combat.ActiveEffect {
-                    id: effect_id
-                    amplifier
-                    duration_ticks
-                    ambient: false
-                    show_particles: true
-                })
+            if rt_bridge_has_cmd_ring(b_sl31[0u64]) {
+                let payload: [u8; 16] = [0u8; 16]
+                wire.put_u32_le(mut payload, 0u64, player_id)
+                wire.put_u16_le(mut payload, 4u64, effect_id)
+                payload[6u64] = amplifier
+                wire.put_i32_le(mut payload, 8u64, duration_ticks)
+                return rt_bridge_cmd_push(b_sl31[0u64], wire.CMD_EFFECT_SYNC, 0u16, payload)
             }
+            return true
         }
-        if ok && rt_bridge_has_cmd_ring(b_sl31[0u64]) {
+        let .Some(idx) = rt_find_player_idx(b_sl31[0u64].sim, player_id) else {
+            return false
+        }
+        let has_ring: bool = rt_bridge_has_cmd_ring(b_sl31[0u64])
+        if has_ring && !rt_bridge_cmd_has_space(b_sl31[0u64], wire.CMD_EFFECT_SYNC, 16u64) {
+            return false
+        }
+        let ok: bool = if duration_ticks <= 0i32 {
+            combat.EffectMap.remove(mut b_sl31[0u64].sim.players[idx].effects, effect_id)
+        } else {
+            combat.EffectMap.apply(mut b_sl31[0u64].sim.players[idx].effects, combat.ActiveEffect {
+                id: effect_id
+                amplifier
+                duration_ticks
+                ambient: false
+                show_particles: true
+            })
+        }
+        if ok && has_ring {
             let payload: [u8; 16] = [0u8; 16]
             wire.put_u32_le(mut payload, 0u64, player_id)
             wire.put_u16_le(mut payload, 4u64, effect_id)
             payload[6u64] = amplifier
             wire.put_i32_le(mut payload, 8u64, duration_ticks)
-            let _ok: bool = rt_bridge_cmd_push(b_sl31[0u64], wire.CMD_EFFECT_SYNC, 0u16, payload)
+            if !rt_bridge_cmd_push(b_sl31[0u64], wire.CMD_EFFECT_SYNC, 0u16, payload) {
+                return false
+            }
         }
         ok
     }
@@ -8910,7 +8953,17 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
                 wire.put_u32_le(mut payload, 4u64, safe_in.to_bits())
                 wire.put_u64_le(mut payload, 8u64, damage_type)
                 wire.put_u64_le(mut payload, 16u64, attacker_bits)
-                let _ok: bool = rt_bridge_cmd_push(b_sl60[0u64], wire.CMD_APPLY_DAMAGE, 0u16, payload)
+                if !rt_bridge_cmd_push(b_sl60[0u64], wire.CMD_APPLY_DAMAGE, 0u16, payload) {
+                    return marrow.DamageEvent {
+                        target: ai.EntityId { bits: target_bits }
+                        attacker
+                        damage_type
+                        amount: safe_in
+                        mitigated: 0.0f32
+                        final_damage: 0.0f32
+                        cancelled: true
+                    }
+                }
             }
             return marrow.DamageEvent {
                 target: ai.EntityId { bits: target_bits }
@@ -8934,14 +8987,36 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
                 cancelled: true
             }
         }
+        let has_ring: bool = rt_bridge_has_cmd_ring(b_sl60[0u64])
+        if has_ring && !rt_bridge_cmd_has_space(b_sl60[0u64], wire.CMD_APPLY_DAMAGE, 24u64) {
+            return marrow.DamageEvent {
+                target
+                attacker
+                damage_type
+                amount: safe_in
+                mitigated: 0.0f32
+                final_damage: 0.0f32
+                cancelled: true
+            }
+        }
         let dealt: f32 = ai.EntityWorld.damage(mut b_sl60[0u64].sim.entities, hit, safe_in)
-        if rt_bridge_has_cmd_ring(b_sl60[0u64]) && dealt > 0.0f32 {
+        if has_ring && dealt > 0.0f32 {
             let payload: [u8; 24] = [0u8; 24]
             wire.put_u32_le(mut payload, 0u64, (target.bits & 0xFFFF_FFFFu64).to_u32())
             wire.put_u32_le(mut payload, 4u64, dealt.to_bits())
             wire.put_u64_le(mut payload, 8u64, damage_type)
             wire.put_u64_le(mut payload, 16u64, attacker.bits)
-            let _ok: bool = rt_bridge_cmd_push(b_sl60[0u64], wire.CMD_APPLY_DAMAGE, 0u16, payload)
+            if !rt_bridge_cmd_push(b_sl60[0u64], wire.CMD_APPLY_DAMAGE, 0u16, payload) {
+                return marrow.DamageEvent {
+                    target
+                    attacker
+                    damage_type
+                    amount: safe_in
+                    mitigated: 0.0f32
+                    final_damage: 0.0f32
+                    cancelled: true
+                }
+            }
         }
         marrow.DamageEvent {
             target
