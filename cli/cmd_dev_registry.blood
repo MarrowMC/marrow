@@ -1,0 +1,440 @@
+namespace cli
+
+// Frozen-registry drift guard for `marrow dev` hot swaps (#2187).
+//
+// `POST /act` `mod_reload` swaps only the compiled `.bmod` library; it does not
+// re-register `MCNT` entries into Minecraft 26.4.1's frozen `BuiltInRegistries`
+// or append new `TBL_KEYBIND` / `marrow.blood` `keybinds` into `Options.keyMappings`.
+// Comparing the candidate mod's frozen-registry ID set against the active host
+// session's baseline prevents silent partial swaps (such as a renderer switching
+// to a newly added item ID that is not registered in the running game).
+
+/// Maximum number of IDs printed inline in human-readable `restart_required` output.
+/// JSON output always includes the complete sorted list.
+priv const DEV_REG_HUMAN_MAX_IDS: u64 = 8u64
+
+/// Sorted, deduplicated diff between the active host baseline and a candidate reload.
+priv struct DevRegistryDiff {
+    /// Newly added `<kind>:<id>` entries absent from the active host baseline.
+    priv added: Vec<str>
+    /// `<kind>:<id>` entries present in the mod's startup snapshot but absent from the candidate.
+    priv removed: Vec<str>
+}
+
+/// Per-session frozen-registry baseline tracked by `marrow dev`.
+priv struct DevRegistryGuard {
+    /// Host `control.json` session that `active_ids` was captured for (`.None` if offline).
+    priv session: Option<DevSessionId>
+    /// Sorted, deduplicated `<kind>:<id>` entries believed active in the running host
+    /// (from the verified `game_dir` `.clot` when it contains a watched mod, else `mod_base_ids`).
+    priv active_ids: Vec<str>
+    /// Sorted, deduplicated `<kind>:<id>` entries scanned from `mod_dir` at baseline time.
+    priv mod_base_ids: Vec<str>
+    /// `true` when `active_ids` came from a verified `.clot` in `game_dir`.
+    priv from_clot: bool
+}
+
+priv fn dev_reg_insert_tagged(mut out: Vec<str>, kind: str, raw_name: [u8]) {
+    if raw_name.len() == 0u64 {
+        return
+    }
+    let name: str = slice_to_str_lossy(raw_name)
+    if name.len() == 0u64 {
+        return
+    }
+    out.push("${kind}:${name}")
+}
+
+priv fn dev_reg_set_to_sorted_vec(s: Vec<str>) -> Vec<str> {
+    let sorted: Vec<str> = s.clone()
+    if sorted.len() > 1u64 {
+        sorted.sort_by { a, b => dev_cmp_str(a, b) }
+    }
+    let out: Vec<str> = Vec.with_capacity<str>(sorted.len())
+    let i: u64 = 0u64
+    while i < sorted.len() {
+        if i == 0u64 || sorted[i] != sorted[i - 1u64] {
+            out.push(sorted[i].clone())
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Collects startup-frozen `MCNT` registry IDs (`block`, `item`, `fluid`, `entity`, `effect`,
+/// `sound`, `particle`, `creative_tab`, `keybind`) as `<kind>:<id>` strings into `out`.
+/// Returns `false` when `mcnt_bytes` is empty or fails `ContentPackView.open`.
+priv fn dev_collect_mcnt_registry_ids(mcnt_bytes: [u8], mut out: Vec<str>) -> bool {
+    if mcnt_bytes.len() == 0u64 {
+        return false
+    }
+    let .Ok { value: view } = content.ContentPackView.open(mcnt_bytes) else {
+        return false
+    }
+    let n_blk: u32 = content.ContentPackView.count(view, content.TBL_BLOCK)
+    let i: u32 = 0u32
+    while i < n_blk {
+        if content.block_at(mcnt_bytes, i) is .Some(d) {
+            dev_reg_insert_tagged(mut out, "block", content.read_str(mcnt_bytes, d.name_off, d.name_len))
+        }
+        i += 1u32
+    }
+    let n_itm: u32 = content.ContentPackView.count(view, content.TBL_ITEM)
+    i = 0u32
+    while i < n_itm {
+        if content.item_at(mcnt_bytes, i) is .Some(d) {
+            dev_reg_insert_tagged(mut out, "item", content.read_str(mcnt_bytes, d.name_off, d.name_len))
+        }
+        i += 1u32
+    }
+    let n_fld: u32 = content.ContentPackView.count(view, content.TBL_FLUID)
+    i = 0u32
+    while i < n_fld {
+        if content.fluid_at(mcnt_bytes, i) is .Some(d) {
+            dev_reg_insert_tagged(mut out, "fluid", content.read_str(mcnt_bytes, d.name_off, d.name_len))
+        }
+        i += 1u32
+    }
+    let n_ent: u32 = content.ContentPackView.count(view, content.TBL_ENTITY)
+    i = 0u32
+    while i < n_ent {
+        if content.entity_at(mcnt_bytes, i) is .Some(d) {
+            dev_reg_insert_tagged(mut out, "entity", content.read_str(mcnt_bytes, d.name_off, d.name_len))
+        }
+        i += 1u32
+    }
+    let n_eff: u32 = content.ContentPackView.count(view, content.TBL_EFFECT)
+    i = 0u32
+    while i < n_eff {
+        if content.effect_at(mcnt_bytes, i) is .Some(d) {
+            dev_reg_insert_tagged(mut out, "effect", content.read_str(mcnt_bytes, d.name_off, d.name_len))
+        }
+        i += 1u32
+    }
+    let n_snd: u32 = content.ContentPackView.count(view, content.TBL_SOUND)
+    i = 0u32
+    while i < n_snd {
+        if content.sound_at(mcnt_bytes, i) is .Some(d) {
+            dev_reg_insert_tagged(mut out, "sound", content.read_str(mcnt_bytes, d.name_off, d.name_len))
+        }
+        i += 1u32
+    }
+    let n_prt: u32 = content.ContentPackView.count(view, content.TBL_PARTICLE)
+    i = 0u32
+    while i < n_prt {
+        if content.particle_at(mcnt_bytes, i) is .Some(d) {
+            dev_reg_insert_tagged(mut out, "particle", content.read_str(mcnt_bytes, d.name_off, d.name_len))
+        }
+        i += 1u32
+    }
+    let n_tab: u32 = content.ContentPackView.count(view, content.TBL_CREATIVE_TAB)
+    i = 0u32
+    while i < n_tab {
+        if content.creative_tab_at(mcnt_bytes, i) is .Some(d) {
+            dev_reg_insert_tagged(mut out, "creative_tab", content.read_str(mcnt_bytes, d.name_off, d.name_len))
+        }
+        i += 1u32
+    }
+    let n_kb: u32 = content.ContentPackView.count(view, content.TBL_KEYBIND)
+    i = 0u32
+    while i < n_kb {
+        if content.keybind_at(mcnt_bytes, i) is .Some(d) {
+            dev_reg_insert_tagged(mut out, "keybind", content.read_str(mcnt_bytes, d.name_off, d.name_len))
+        }
+        i += 1u32
+    }
+    true
+}
+
+priv fn dev_collect_clot_registry_ids(raw: [u8], mut out: Vec<str>) -> bool {
+    if pack.verify_header(raw) is .Err { .. } {
+        return false
+    }
+    if pack.verify_digest(raw) is .Err { .. } {
+        return false
+    }
+    let s10: [u8] = pack.section_slice(raw, pack.SECT_CONTENT_DEFS)
+    if s10.len() >= 4u64 && std.bytes.load_u32_le(s10, 0u64) == content.CONTENT_MAGIC {
+        return dev_collect_mcnt_registry_ids(s10, mut out)
+    }
+    let s5: [u8] = pack.section_slice(raw, pack.SECT_BIN_TABLES)
+    if lookup_bin_subtable(s5, content.CONTENT_MAGIC) is .Some((off, len)) {
+        return dev_collect_mcnt_registry_ids(s5[off..off + len], mut out)
+    }
+    // Valid .clot with no MCNT section simply has zero registered content IDs.
+    true
+}
+
+priv fn dev_clot_contains_any_mod(raw: [u8], mod_ids: Vec<str>) -> bool {
+    if mod_ids.is_empty() {
+        return false
+    }
+    let mc: u32 = pack.mod_count(raw)
+    let i: u32 = 0u32
+    while i < mc {
+        let mid: str = slice_to_str_lossy(pack.mod_id_slice(raw, i))
+        let j: u64 = 0u64
+        while j < mod_ids.len() {
+            if mid == mod_ids[j] {
+                return true
+            }
+            j += 1u64
+        }
+        i += 1u32
+    }
+    false
+}
+
+priv fn dev_collect_single_mod_root(root: str, mut ids: Vec<str>, mut mod_ids: Vec<str>) needs { std.sys.Fs } {
+    let man_path: str = pjoin(root, "marrow.blood")
+    if dev_lstat_kind(man_path) == 3u8 {
+        if fs_read_text(man_path) is .Some(src) {
+            if (try manifest.parse_manifest(src)) is .Ok { value: man } {
+                if man.id.len() > 0u64 {
+                    mod_ids.push(man.id.clone())
+                }
+                let ki: u64 = 0u64
+                while ki < man.keybinds.len() {
+                    let kid: str = man.keybinds[ki].id
+                    if kid.len() > 0u64 {
+                        ids.push("keybind:${kid}")
+                    }
+                    ki += 1u64
+                }
+            }
+        }
+    }
+    let mcnt_path: str = pjoin(root, "content.mcnt")
+    if dev_lstat_kind(mcnt_path) == 3u8 {
+        if fs_read_bytes(mcnt_path) is .Some(raw) {
+            let _ = dev_collect_mcnt_registry_ids(raw.view_of(), mut ids)
+        }
+    }
+}
+
+/// Scans `mod_dir` (a single mod folder or a parent folder of mods, matching `dev_scan_resources`)
+/// and returns `(sorted_registry_ids, sorted_mod_ids)`.
+priv fn dev_scan_mod_registry(mod_dir: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } {
+    let ids: Vec<str> = Vec.new<str>()
+    let mod_ids: Vec<str> = Vec.new<str>()
+    if dev_lstat_kind(pjoin(mod_dir, "marrow.blood")) == 3u8 {
+        dev_collect_single_mod_root(mod_dir, mut ids, mut mod_ids)
+    } else {
+        // Also inspect a loose content.mcnt at mod_dir if present.
+        let mcnt_path: str = pjoin(mod_dir, "content.mcnt")
+        if dev_lstat_kind(mcnt_path) == 3u8 {
+            if fs_read_bytes(mcnt_path) is .Some(raw) {
+                let _ = dev_collect_mcnt_registry_ids(raw.view_of(), mut ids)
+            }
+        }
+        let names: Vec<str> = fs_list_sorted_names(mod_dir)
+        let i: u64 = 0u64
+        while i < names.len() {
+            let nm: str = names[i].clone()
+            if !dev_is_ignored_entry_name(nm) && nm != "assets" && nm != "data" && nm != "build" && nm != "target" {
+                let child: str = pjoin(mod_dir, nm)
+                if dev_lstat_kind(child) == 2u8 && dev_lstat_kind(pjoin(child, "marrow.blood")) == 3u8 {
+                    dev_collect_single_mod_root(child, mut ids, mut mod_ids)
+                }
+            }
+            i += 1u64
+        }
+    }
+    if mod_ids.len() > 1u64 {
+        mod_ids.sort_by { a, b => dev_cmp_str(a, b) }
+    }
+    (dev_reg_set_to_sorted_vec(ids), mod_ids)
+}
+
+/// Reads frozen-registry IDs from the first verified default `.clot` in `game_dir`
+/// (`pack.clot`, `.marrow/pack.clot`, `marrow/pack.clot`) that contains any ID in `mod_ids`.
+priv fn dev_read_host_clot_registry(game_dir: str, mod_ids: Vec<str>) -> Option<Vec<str>> needs { std.sys.Fs } {
+    if mod_ids.is_empty() {
+        return .None
+    }
+    let cands: [str; 3] = [
+        pjoin(game_dir, "pack.clot"),
+        pjoin(pjoin(game_dir, ".marrow"), "pack.clot"),
+        pjoin(pjoin(game_dir, "marrow"), "pack.clot"),
+    ]
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let cp: str = cands[i]
+        if dev_lstat_kind(cp) == 3u8 {
+            if fs_read_bytes(cp) is .Some(raw_vec) {
+                let raw: [u8] = raw_vec.view_of()
+                let ids: Vec<str> = Vec.new<str>()
+                if dev_collect_clot_registry_ids(raw, mut ids) && dev_clot_contains_any_mod(raw, mod_ids) {
+                    return .Some(dev_reg_set_to_sorted_vec(ids))
+                }
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn dev_sorted_contains(sorted: [str], needle: str) -> bool {
+    let lo: u64 = 0u64
+    let hi: u64 = sorted.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        match dev_cmp_str(sorted[mid], needle) {
+            Ordering.Equal => return true,
+            Ordering.Less => lo = mid + 1u64,
+            Ordering.Greater => hi = mid,
+        }
+    }
+    false
+}
+
+/// Pure, deterministic diff between sorted, deduplicated baseline sets and `candidate`.
+/// `added` = `candidate \ active_base`; `removed` = `mod_base \ candidate`.
+priv fn dev_diff_registry_ids(active_base: [str], mod_base: [str], candidate: [str]) -> DevRegistryDiff {
+    let added: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < candidate.len() {
+        if !dev_sorted_contains(active_base, candidate[i]) {
+            added.push(candidate[i].clone())
+        }
+        i += 1u64
+    }
+    let removed: Vec<str> = Vec.new<str>()
+    let j: u64 = 0u64
+    while j < mod_base.len() {
+        if !dev_sorted_contains(candidate, mod_base[j]) {
+            removed.push(mod_base[j].clone())
+        }
+        j += 1u64
+    }
+    DevRegistryDiff { added: move added, removed: move removed }
+}
+
+priv fn dev_registry_guard_capture(mod_dir: str, game_dir: str, move session: Option<DevSessionId>) -> DevRegistryGuard needs { std.sys.Fs } {
+    let (mod_ids_reg, mod_ids): (Vec<str>, Vec<str>) = dev_scan_mod_registry(mod_dir)
+    match dev_read_host_clot_registry(game_dir, mod_ids) {
+        .Some(clot_ids) => DevRegistryGuard {
+            session: move session
+            active_ids: move clot_ids
+            mod_base_ids: move mod_ids_reg
+            from_clot: true
+        },
+        .None => {
+            let active_copy: Vec<str> = mod_ids_reg.clone()
+            DevRegistryGuard {
+                session: move session
+                active_ids: move active_copy
+                mod_base_ids: move mod_ids_reg
+                from_clot: false
+            }
+        },
+    }
+}
+
+/// Initializes a `DevRegistryGuard` from the current `game_dir` host session (if running)
+/// and `mod_dir` / active `pack.clot` registrations.
+priv fn dev_registry_guard_new(mod_dir: str, game_dir: str) -> DevRegistryGuard needs { std.sys.Fs } {
+    let sess: Option<DevSessionId> = match dev_load_control_session(game_dir) {
+        .Ok { value } => .Some(dev_clone_session_id(value.session)),
+        .Err { .. } => .None,
+    }
+    dev_registry_guard_capture(mod_dir, game_dir, move sess)
+}
+
+/// Refreshes `guard`'s baseline when `control.json` represents a new host session (for example,
+/// after the user restarts Minecraft). Returns `true` if the baseline was refreshed.
+priv fn dev_registry_guard_sync_session(
+    mut guard: DevRegistryGuard,
+    session: DevSessionId,
+    mod_dir: str,
+    game_dir: str,
+) -> bool needs { std.sys.Fs } {
+    if dev_session_opt_eq(guard.session, session) {
+        return false
+    }
+    let fresh: DevRegistryGuard = dev_registry_guard_capture(mod_dir, game_dir, .Some(dev_clone_session_id(session)))
+    guard = move fresh
+    true
+}
+
+/// Compares the current `mod_dir` registrations against `guard`'s active-host baseline without
+/// mutating the baseline (so reverting an added ID allows the next reload immediately).
+priv fn dev_registry_guard_check(guard: DevRegistryGuard, mod_dir: str) -> (DevRegistryDiff, Vec<str>) needs { std.sys.Fs } {
+    let (cand, mod_ids): (Vec<str>, Vec<str>) = dev_scan_mod_registry(mod_dir)
+    let diff: DevRegistryDiff = dev_diff_registry_ids(guard.active_ids.view_of(), guard.mod_base_ids.view_of(), cand.view_of())
+    (diff, mod_ids)
+}
+
+priv fn dev_format_registry_id_summary(ids: Vec<str>) -> str {
+    let n: u64 = ids.len()
+    if n == 0u64 {
+        return ""
+    }
+    let show: u64 = if n > DEV_REG_HUMAN_MAX_IDS { DEV_REG_HUMAN_MAX_IDS } else { n }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < show {
+        if i > 0u64 {
+            b.push_str(", ")
+        }
+        b.push_str(ids[i])
+        i += 1u64
+    }
+    if n > show {
+        b.push_str(" +")
+        b.push_u64(n - show)
+        b.push_str(" more")
+    }
+    bytes_to_str_lossy(b)
+}
+
+priv fn dev_format_restart_required_reason(diff: DevRegistryDiff, forced: bool) -> str {
+    let n: u64 = diff.added.len()
+    let noun: str = if n == 1u64 { "ID" } else { "IDs" }
+    let summary: str = dev_format_registry_id_summary(diff.added)
+    if forced {
+        "${n} new registry ${noun} need a restart (${summary}); swapping anyway because --allow-registry-drift is set"
+    } else {
+        "${n} new registry ${noun} cannot be applied live (${summary}); keeping the previous build active (pass --allow-registry-drift to swap anyway)"
+    }
+}
+
+priv fn dev_format_restart_required_plain(diff: DevRegistryDiff, forced: bool) -> str {
+    let reason: str = dev_format_restart_required_reason(diff, forced)
+    if forced {
+        "dev: warning: ${reason}"
+    } else {
+        "dev: restart required: ${reason}"
+    }
+}
+
+priv fn dev_format_restart_required_json(mod_ids: Vec<str>, diff: DevRegistryDiff, forced: bool) -> str {
+    let reason: str = dev_format_restart_required_reason(diff, forced)
+    let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+    jb.push_str("{\"ok\":")
+    jb.push_str(if forced { "true" } else { "false" })
+    jb.push_str(",\"event\":\"restart_required\",\"reloaded\":false,\"restart_required\":true,\"kept_previous\":")
+    jb.push_str(if forced { "false" } else { "true" })
+    jb.push_str(",\"forced\":")
+    jb.push_str(if forced { "true" } else { "false" })
+    jb.push_str(",\"mods\":")
+    dev_push_mod_ids_json(mut jb, mod_ids)
+    jb.push_str(",\"added\":")
+    dev_push_mod_ids_json(mut jb, diff.added)
+    jb.push_str(",\"removed\":")
+    dev_push_mod_ids_json(mut jb, diff.removed)
+    jb.push_str(",\"needs_restart\":")
+    dev_push_mod_ids_json(mut jb, diff.added)
+    jb.push_str(",\"reason\":")
+    json_push_str(mut jb, reason)
+    jb.push_byte('}')
+    bytes_to_str_lossy(jb)
+}
+
+priv fn dev_emit_restart_required(mod_ids: Vec<str>, diff: DevRegistryDiff, forced: bool, as_json: bool) needs { std.sys.Stdio } {
+    if as_json {
+        out_line(dev_format_restart_required_json(mod_ids, diff, forced))
+    } else {
+        err_line(dev_format_restart_required_plain(diff, forced))
+    }
+}

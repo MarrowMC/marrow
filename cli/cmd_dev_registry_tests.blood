@@ -1,0 +1,187 @@
+namespace cli
+
+priv fn drt_make_mcnt(items: [str], blocks: [str]) -> Vec<u8> {
+    let cp: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    let i: u64 = 0u64
+    while i < items.len() {
+        cp.add_item("demo", items[i], fuse_test_item_def(64u16))
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < blocks.len() {
+        cp.add_block("demo", blocks[j], fuse_test_block_def())
+        j += 1u64
+    }
+    content.ContentPackBuilder.finish(move cp)
+}
+
+priv fn drt_manifest(with_dash_kb: bool) -> str {
+    if with_dash_kb {
+        "Mod {\n    id: \"demo\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: [.Input]\n    hooks: []\n    deps: []\n    keybinds: [\n        Keybind { id: \"demo:dash\", category: \"key.category.demo.main\", default_key: 82 },\n    ]\n}\n"
+    } else {
+        "Mod {\n    id: \"demo\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: [.Input]\n    hooks: []\n    deps: []\n}\n"
+    }
+}
+
+test "issue_2187_dev_registry_guard_item_keybind_revert_and_restart" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("dev-reg-2187")
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-dev-reg-2187-${pid}-${nonce}")
+        defer { fs_remove_tree_quiet(root) }
+        let mod_dir: str = pjoin(root, "demo")
+        let game_dir: str = pjoin(root, "run")
+        let ctrl_dir: str = pjoin(game_dir, ".marrow")
+        assert fs_mkdir_all(mod_dir)
+        assert fs_mkdir_all(ctrl_dir)
+
+        // 0. Empty / missing content.mcnt and no keybinds -> empty baseline, zero drift.
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), drt_manifest(false))
+        assert fs_write_text(pjoin(ctrl_dir, "control.json"), "{\"port\":45123,\"pid\":1001,\"token\":\"tok-a\"}")
+        let g_empty: DevRegistryGuard = dev_registry_guard_new(mod_dir, game_dir)
+        assert g_empty.active_ids.is_empty() && !g_empty.from_clot
+        let (d_empty, _): (DevRegistryDiff, Vec<str>) = dev_registry_guard_check(g_empty, mod_dir)
+        assert d_empty.added.is_empty() && d_empty.removed.is_empty()
+
+        // 1. Start with hidden item A (no pack.clot -> baseline from mod_dir).
+        let mcnt_a: Vec<u8> = drt_make_mcnt(["hidden_a"], [])
+        assert fs_write_bytes(pjoin(mod_dir, "content.mcnt"), mcnt_a.view_of())
+        let fp_a: u64 = fingerprint_blood_sources(mod_dir, "", 0u64)
+        let guard: DevRegistryGuard = dev_registry_guard_new(mod_dir, game_dir)
+        assert guard.active_ids == ["item:demo:hidden_a"]
+        let (d0, m0): (DevRegistryDiff, Vec<str>) = dev_registry_guard_check(guard, mod_dir)
+        assert d0.added.is_empty() && d0.removed.is_empty() && m0 == ["demo"]
+
+        // 2. Add item B alongside item A -> blocked with restart_required naming item:demo:hidden_b.
+        let mcnt_ab: Vec<u8> = drt_make_mcnt(["hidden_a", "hidden_b"], [])
+        assert fs_write_bytes(pjoin(mod_dir, "content.mcnt"), mcnt_ab.view_of())
+        assert fingerprint_blood_sources(mod_dir, "", 0u64) != fp_a
+        let (d1, m1): (DevRegistryDiff, Vec<str>) = dev_registry_guard_check(guard, mod_dir)
+        assert d1.added == ["item:demo:hidden_b"] && d1.removed.is_empty()
+        let j1: str = dev_format_restart_required_json(m1, d1, false)
+        assert_valid_json_str(j1)
+        assert j1.contains("\"ok\":false") && j1.contains("\"event\":\"restart_required\"")
+        assert j1.contains("\"restart_required\":true") && j1.contains("\"kept_previous\":true")
+        assert j1.contains("\"forced\":false") && j1.contains("\"item:demo:hidden_b\"")
+        let p1: str = dev_format_restart_required_plain(d1, false)
+        assert p1.contains("restart required") && p1.contains("item:demo:hidden_b") && p1.contains("--allow-registry-drift")
+
+        // 3. Also add a new keybind ID -> both sorted IDs reported.
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), drt_manifest(true))
+        let (d2, m2): (DevRegistryDiff, Vec<str>) = dev_registry_guard_check(guard, mod_dir)
+        assert d2.added == ["item:demo:hidden_b", "keybind:demo:dash"]
+        let j2: str = dev_format_restart_required_json(m2, d2, true)
+        assert_valid_json_str(j2)
+        assert j2.contains("\"ok\":true") && j2.contains("\"forced\":true") && j2.contains("\"kept_previous\":false")
+        assert j2.contains("\"keybind:demo:dash\"")
+        let p2: str = dev_format_restart_required_plain(d2, true)
+        assert p2.contains("warning:") && p2.contains("keybind:demo:dash")
+
+        // 4. Revert B and keybind back to A -> reload is allowed again (baseline was not overwritten).
+        assert fs_write_bytes(pjoin(mod_dir, "content.mcnt"), mcnt_a.view_of())
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), drt_manifest(false))
+        let (d3, _): (DevRegistryDiff, Vec<str>) = dev_registry_guard_check(guard, mod_dir)
+        assert d3.added.is_empty() && d3.removed.is_empty()
+
+        // 5. Re-add B, then simulate host restart (new PID + token in control.json) -> baseline refreshes.
+        assert fs_write_bytes(pjoin(mod_dir, "content.mcnt"), mcnt_ab.view_of())
+        let .Ok { value: same_ctrl } = dev_load_control_session(game_dir) else { assert false; return }
+        assert !dev_registry_guard_sync_session(mut guard, same_ctrl.session, mod_dir, game_dir)
+        assert fs_write_text(pjoin(ctrl_dir, "control.json"), "{\"port\":45123,\"pid\":2002,\"token\":\"tok-b\"}")
+        let .Ok { value: new_ctrl } = dev_load_control_session(game_dir) else { assert false; return }
+        assert dev_registry_guard_sync_session(mut guard, new_ctrl.session, mod_dir, game_dir)
+        let (d4, _): (DevRegistryDiff, Vec<str>) = dev_registry_guard_check(guard, mod_dir)
+        assert d4.added.is_empty() && d4.removed.is_empty()
+
+        // 6. Active pack.clot baseline catches drift even on the first `marrow dev --once` run.
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        let _ = cb.add_mod("demo", "0.1.0", 2u8, 0u64, 0u64)
+        cb.set_section_bytes(pack.SECT_CONTENT_DEFS, 1u32, mcnt_a.view_of())
+        let clot_a: Vec<u8> = pack.ClotBuilder.finish(move cb)
+        assert fs_write_bytes(pjoin(game_dir, "pack.clot"), clot_a.view_of())
+        let g_clot: DevRegistryGuard = dev_registry_guard_new(mod_dir, game_dir)
+        assert g_clot.from_clot && g_clot.active_ids == ["item:demo:hidden_a"]
+        let (d5, _): (DevRegistryDiff, Vec<str>) = dev_registry_guard_check(g_clot, mod_dir)
+        assert d5.added == ["item:demo:hidden_b"]
+
+        // 7. Human summary bounds long lists to 8 IDs while JSON keeps all of them.
+        let many: Vec<str> = Vec.new<str>()
+        let k: u64 = 0u64
+        while k < 10u64 {
+            many.push("item:demo:x${k}")
+            k += 1u64
+        }
+        let dm: DevRegistryDiff = DevRegistryDiff { added: move many, removed: Vec.new<str>() }
+        let pm: str = dev_format_restart_required_plain(dm, false)
+        assert pm.contains("item:demo:x0") && pm.contains("item:demo:x7") && pm.contains("+2 more") && !pm.contains("item:demo:x9")
+        let jm: str = dev_format_restart_required_json(["demo"], dm, false)
+        assert_valid_json_str(jm)
+        assert jm.contains("\"item:demo:x9\"")
+    }
+}
+
+test "issue_2187_dev_rebuild_keeps_previous_bmod_and_parses_flag" {
+    // CLI flag parsing + DEV_USAGE.
+    assert DEV_USAGE.contains("--allow-registry-drift")
+    let .Ok { value: o_def } = parse_dev_args(["dev", "demo"], "./run") else { assert false; return }
+    assert !o_def.allow_registry_drift
+    let .Ok { value: o_opt } = parse_dev_args(["dev", "demo", "--allow-registry-drift"], "./run") else { assert false; return }
+    assert o_opt.allow_registry_drift
+
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("dev-reg-keep")
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-dev-reg-keep-${pid}-${nonce}")
+        defer { fs_remove_tree_quiet(root) }
+        let mod_dir: str = pjoin(root, "demo")
+        let game_dir: str = pjoin(root, "run")
+        let dev_dir: str = pjoin(pjoin(game_dir, ".marrow"), "dev")
+        assert fs_mkdir_all(mod_dir)
+        assert fs_mkdir_all(dev_dir)
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), drt_manifest(false))
+        assert fs_write_bytes(pjoin(mod_dir, "content.mcnt"), drt_make_mcnt(["hidden_a"], []).view_of())
+        assert fs_write_text(pjoin(pjoin(game_dir, ".marrow"), "control.json"), "{\"port\":45124,\"pid\":3003,\"token\":\"tok-keep\"}")
+
+        // Seed the last compatible active .bmod bytes for item A.
+        let lib_path: str = pjoin(dev_dir, "demo.dll")
+        assert fs_write_text(lib_path, "COMPATIBLE_BUILD_A")
+
+        let guard: DevRegistryGuard = dev_registry_guard_new(mod_dir, game_dir)
+        // Add item B and attempt a guarded reload (JSON mode).
+        assert fs_write_bytes(pjoin(mod_dir, "content.mcnt"), drt_make_mcnt(["hidden_a", "hidden_b"], []).view_of())
+        let watched: Vec<str> = ["demo"]
+        let lseq: u64 = 0u64
+        let res_j: DevRebuildOutcome = dev_rebuild_once_guarded(
+            mod_dir, "", "", game_dir, .None, "demo.dll", true, false, false, mut guard, mut watched, mut lseq,
+        )
+        assert !res_j.ok && !res_j.reloaded
+        let jo: str = install_capture_take(out_cap).trim().clone()
+        assert_valid_json_str(jo)
+        assert jo.contains("\"event\":\"restart_required\"") && jo.contains("\"item:demo:hidden_b\"")
+        assert install_capture_take(err_cap).len() == 0u64
+        // Active .bmod for item A is completely untouched!
+        assert fs_read_text(lib_path) == .Some("COMPATIBLE_BUILD_A")
+
+        // Plain mode emits human message on stderr and also keeps build A untouched.
+        let res_p: DevRebuildOutcome = dev_rebuild_once_guarded(
+            mod_dir, "", "", game_dir, .None, "demo.dll", false, false, false, mut guard, mut watched, mut lseq,
+        )
+        assert !res_p.ok && !res_p.reloaded
+        assert install_capture_take(out_cap).len() == 0u64
+        let pe: str = install_capture_take(err_cap)
+        assert pe.contains("dev: restart required:") && pe.contains("item:demo:hidden_b")
+        assert fs_read_text(lib_path) == .Some("COMPATIBLE_BUILD_A")
+    }
+}

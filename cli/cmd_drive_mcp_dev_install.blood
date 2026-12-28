@@ -1065,7 +1065,7 @@ priv fn cmd_drive(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
 // 8. `marrow dev <mod-dir> [--game-dir <dir>] [--sdk <dir>] [--slot <n>] [--once]`
 // ---------------------------------------------------------------------------
 
-priv const DEV_USAGE: str = "usage: marrow dev <mod-or-mods-dir> [--game-dir <dir>] [--sdk <dir>] [--db <dir>] [--slot <n>] [--once] [--poll] [--poll-ms 200] [--json]\n       marrow dev --workbench [--game-dir <dir>] [--sdk <dir>] [--db <dir>] [--agent <bin|opencode|none>] [--mock-agent-run [mode|dir]] [--once] [--max-jobs <n>] [--json]"
+priv const DEV_USAGE: str = "usage: marrow dev <mod-or-mods-dir> [--game-dir <dir>] [--sdk <dir>] [--db <dir>] [--slot <n>] [--once] [--poll] [--poll-ms 200] [--allow-registry-drift] [--json]\n       marrow dev --workbench [--game-dir <dir>] [--sdk <dir>] [--db <dir>] [--agent <bin|opencode|none>] [--mock-agent-run [mode|dir]] [--once] [--max-jobs <n>] [--json]"
 
 priv fn fingerprint_blood_sources(dir: str, rel: str, seed: u64) -> u64 needs { std.sys.Fs } {
     let cur: str = if rel.len() == 0u64 { dir.clone() } else { pjoin(dir, rel) }
@@ -1079,7 +1079,7 @@ priv fn fingerprint_blood_sources(dir: str, rel: str, seed: u64) -> u64 needs { 
             let full: str = pjoin(dir, next_rel)
             if fs_is_dir(full) {
                 h = fingerprint_blood_sources(dir, next_rel, h)
-            } else if nm.ends_with(".blood") && !is_sdk_test_file(nm) {
+            } else if (nm.ends_with(".blood") && !is_sdk_test_file(nm)) || nm == "content.mcnt" {
                 // Test files are left out of the build, so saving one must not reload the game.
                 h = std.hash.xxh64(next_rel, h)
                 let st_opt: Option<std.sys.Stat> = try {
@@ -1347,6 +1347,37 @@ priv fn dev_rebuild_once(
     mut watched_mods: Vec<str>,
     mut log_seq: u64,
 ) -> DevRebuildOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+    let guard: DevRegistryGuard = dev_registry_guard_new(mod_dir, game_dir)
+    dev_rebuild_once_guarded(mod_dir, sdk_dir, db_dir, game_dir, slot_arg, lib_name, as_json, initial, false, mut guard, mut watched_mods, mut log_seq)
+}
+
+priv fn dev_rebuild_once_guarded(
+    mod_dir: str,
+    sdk_dir: str,
+    db_dir: str,
+    game_dir: str,
+    slot_arg: Option<u32>,
+    lib_name: str,
+    as_json: bool,
+    initial: bool,
+    allow_registry_drift: bool,
+    mut reg_guard: DevRegistryGuard,
+    mut watched_mods: Vec<str>,
+    mut log_seq: u64,
+) -> DevRebuildOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+    // Check frozen-registry drift against the running host session BEFORE building/overwriting
+    // `.marrow/dev/<lib_name>` or triggering `mod_reload`, so the last compatible build stays active.
+    if dev_load_control_session(game_dir) is .Ok { value: pre_ctrl } {
+        let _ = dev_registry_guard_sync_session(mut reg_guard, pre_ctrl.session, mod_dir, game_dir)
+        let (reg_diff, scanned_mods): (DevRegistryDiff, Vec<str>) = dev_registry_guard_check(reg_guard, mod_dir)
+        if !reg_diff.added.is_empty() {
+            let ev_mods: Vec<str> = if !scanned_mods.is_empty() { scanned_mods } else { watched_mods.clone() }
+            dev_emit_restart_required(ev_mods, reg_diff, allow_registry_drift, as_json)
+            if !allow_registry_drift {
+                return DevRebuildOutcome { ok: false, reloaded: false }
+            }
+        }
+    }
     if as_json {
         out_line(dev_format_building_json(mod_dir, watched_mods, initial))
     } else {
@@ -1472,6 +1503,8 @@ pub struct DevOptions {
     pub force_poll: bool
     /// Polling interval in milliseconds (used with `--poll` or on watcher fallback).
     pub poll_ms: i64
+    /// Allow hot-swapping (with a warning) even when new frozen-registry IDs require a restart.
+    pub allow_registry_drift: bool
     /// Emit one JSON object per line on stdout.
     pub as_json: bool
     /// True when `-h` or `--help` was requested.
@@ -1491,6 +1524,7 @@ pub fn parse_dev_args(args: Vec<str>, default_gdir: str) -> Result<DevOptions, s
     let once: bool = false
     let force_poll: bool = false
     let poll_ms: i64 = 200i64
+    let allow_registry_drift: bool = false
     let as_json: bool = false
 
     let i: u64 = 1u64
@@ -1506,6 +1540,7 @@ pub fn parse_dev_args(args: Vec<str>, default_gdir: str) -> Result<DevOptions, s
                 once: false,
                 force_poll: false,
                 poll_ms: 200i64,
+                allow_registry_drift: false,
                 as_json: false,
                 show_help: true,
             })
@@ -1539,6 +1574,8 @@ pub fn parse_dev_args(args: Vec<str>, default_gdir: str) -> Result<DevOptions, s
             poll_ms = clamp_poll_ms(parse_u64_or(args[i], 200u64))
         } else if a == "--once" {
             once = true
+        } else if a == "--allow-registry-drift" {
+            allow_registry_drift = true
         } else if a == "--json" {
             as_json = true
         } else if a.len() > 0u64 && a.byte(0u64) != '-' && mod_dir.len() == 0u64 {
@@ -1560,6 +1597,7 @@ pub fn parse_dev_args(args: Vec<str>, default_gdir: str) -> Result<DevOptions, s
         once: once,
         force_poll: force_poll,
         poll_ms: poll_ms,
+        allow_registry_drift: allow_registry_drift,
         as_json: as_json,
         show_help: false,
     })
@@ -1662,6 +1700,7 @@ priv fn cmd_dev(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
     let once: bool = opts.once
     let force_poll: bool = opts.force_poll
     let poll_ms: i64 = opts.poll_ms
+    let allow_registry_drift: bool = opts.allow_registry_drift
     let as_json: bool = opts.as_json
 
     if !fs_is_dir(mod_dir) {
@@ -1696,7 +1735,8 @@ priv fn cmd_dev(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
     let last_fp: u64 = fingerprint_blood_sources(mod_dir, "", 0u64)
     let last_res: Vec<DevResourceEntry> = dev_scan_resources(mod_dir)
     let asset_sync: DevAssetSync = dev_asset_sync_new(last_res)
-    let outcome: DevRebuildOutcome = dev_rebuild_once(
+    let reg_guard: DevRegistryGuard = dev_registry_guard_new(mod_dir, game_dir)
+    let outcome: DevRebuildOutcome = dev_rebuild_once_guarded(
         mod_dir,
         sdk_dir,
         db_dir,
@@ -1705,6 +1745,8 @@ priv fn cmd_dev(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         lib_name,
         as_json,
         true,
+        allow_registry_drift,
+        mut reg_guard,
         mut watched_mods,
         mut log_seq,
     )
@@ -1748,7 +1790,7 @@ priv fn cmd_dev(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             if fp != last_fp {
                 last_fp = fp
                 did_work = true
-                let _ = dev_rebuild_once(
+                let _ = dev_rebuild_once_guarded(
                     mod_dir,
                     sdk_dir,
                     db_dir,
@@ -1757,6 +1799,8 @@ priv fn cmd_dev(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
                     lib_name,
                     as_json,
                     false,
+                    allow_registry_drift,
+                    mut reg_guard,
                     mut watched_mods,
                     mut log_seq,
                 )
@@ -1778,6 +1822,9 @@ priv fn cmd_dev(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         let want_traps: bool = !did_work && watched_mods.len() > 0u64
         if want_assets || want_traps {
             let ctrl_res: Result<DevLoadedControl, str> = dev_load_control_session(game_dir)
+            if ctrl_res is .Ok { value: loaded_reg } {
+                let _ = dev_registry_guard_sync_session(mut reg_guard, loaded_reg.session, mod_dir, game_dir)
+            }
             if want_assets {
                 dev_asset_sync_poll_loaded(mut asset_sync, ctrl_res, game_dir, as_json)
             }
