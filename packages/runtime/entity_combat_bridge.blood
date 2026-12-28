@@ -1163,7 +1163,7 @@ pub fn rtw_player_attack_strength(b: HostBridge, player_id: u32, adjust_ticks: f
         let v: f32 = f32.from_bits(wire.get_u32_le(resp, 0u64))
         return if std.f32.is_finite(v) { v } else { 0.0f32 }
     }
-    b.sim.entity_combat.attack_strength
+    b.sim.entity_combat.attack_strength_overrides.lookup(player_id) ?? b.sim.entity_combat.attack_strength
 }
 
 /// Runtime implementation of `WorldWrite.spawn_projectile_ex`.
@@ -1249,7 +1249,7 @@ pub fn rtw_player_reset_attack_strength(mut b: HostBridge, player_id: u32) -> bo
         rtp_put_hdr(mut buf, RT_PLAYER_OP_RESET_ATTACK_STRENGTH, 0u16, player_id)
         return rtp_push_player_op(b, buf)
     }
-    b.sim.entity_combat.attack_strength = 0.0f32
+    b.sim.entity_combat.attack_strength_overrides.insert(player_id, 0.0f32)
     true
 }
 

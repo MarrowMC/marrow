@@ -455,12 +455,14 @@ pub struct SimProjectile {
     pub discarded: bool
 }
 
-/// Sets the simulated `WorldRead.player_attack_strength` return value in `SimHost`.
+/// Sets the default simulated `WorldRead.player_attack_strength` return value in `SimHost`
+/// (clamped to `0.0..=1.0`) and clears any per-player overrides recorded by `player_reset_attack_strength`.
 pub fn sim_set_player_attack_strength(s: std.sync.Shared<std.sync.Mutex<SimState>>, strength: f32) {
     let clamped: f32 = if !std.f32.is_finite(strength) || strength < 0.0f32 { 0.0f32 }
         else if strength > 1.0f32 { 1.0f32 } else { strength }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.entity_combat.attack_strength = clamped
+        st.entity_combat.attack_strength_overrides.clear()
     })
 }
 

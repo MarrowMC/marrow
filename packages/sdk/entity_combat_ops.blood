@@ -298,8 +298,10 @@ pub struct SimEntityCombatState {
     pub projectile_watches: Vec<SimProjectileWatch>
     /// Last simulated `set_armor_pierce_out` fraction.
     pub armor_pierce_out: f32
-    /// Simulated `player_attack_strength` scale (`0.0..=1.0`, default `1.0`).
+    /// Default simulated `player_attack_strength` scale (`0.0..=1.0`, default `1.0`) when a player has no override.
     pub attack_strength: f32
+    /// Per-player simulated `player_attack_strength` overrides (for example `0.0` after `player_reset_attack_strength`).
+    pub attack_strength_overrides: Map<u32, f32>
     /// Last simulated `entity_set_invulnerable_time` ticks.
     pub last_invuln_ticks: i32
     /// Last simulated `player_start_using_item` hand (`255` = stopped/none).
@@ -359,6 +361,7 @@ pub fn SimEntityCombatState.new() -> SimEntityCombatState {
         projectile_watches: Vec.new<SimProjectileWatch>()
         armor_pierce_out: 0.0f32
         attack_strength: 1.0f32
+        attack_strength_overrides: Map.new<u32, f32>()
         last_invuln_ticks: 0i32
         last_use_hand: 255u8
         local_use_state: player_use_state_empty()

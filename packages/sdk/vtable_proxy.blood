@@ -8728,7 +8728,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn player_attack_strength(player_id: u32, adjust_ticks: f32) -> f32 {
         if player_id == 0u32 || !std.f32.is_finite(adjust_ticks) { return 0.0f32 }
         std.sync.Shared.with_mutex<SimState, f32>(s, |mut st: SimState| -> f32 {
-            st.entity_combat.attack_strength
+            st.entity_combat.attack_strength_overrides.lookup(player_id) ?? st.entity_combat.attack_strength
         })
     }
     fn player_use_state(player_id: u32) -> PlayerUseState {
@@ -12849,7 +12849,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn player_reset_attack_strength(player_id: u32) -> bool {
         if player_id == 0u32 { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            st.entity_combat.attack_strength = 0.0f32
+            st.entity_combat.attack_strength_overrides.insert(player_id, 0.0f32)
             true
         })
     }

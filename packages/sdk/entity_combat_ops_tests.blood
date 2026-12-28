@@ -307,6 +307,49 @@ priv fn mpj1_zero_alloc_probe() -> bool {
         && ev2.weapon_hash == ev.weapon_hash && ev2.weapon_meta_id == ev.weapon_meta_id
 }
 
+test "issue_2156_sim_player_attack_strength_is_per_player" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    provide { SimHost(s) } {
+        assert WorldRead.player_attack_strength(7u32, 0.5f32) == 1.0f32
+        assert WorldRead.player_attack_strength(8u32, 0.5f32) == 1.0f32
+    }
+
+    sim_set_player_attack_strength(s, 0.75f32)
+    provide { SimHost(s) } {
+        assert WorldRead.player_attack_strength(7u32, 0.5f32) == 0.75f32
+        assert WorldRead.player_attack_strength(8u32, 0.5f32) == 0.75f32
+        assert WorldRead.player_attack_strength(9u32, 0.5f32) == 0.75f32
+
+        // Invalid player_id == 0 and non-finite adjust_ticks stay rejected without affecting others.
+        assert !WorldWrite.player_reset_attack_strength(0u32)
+        assert WorldRead.player_attack_strength(0u32, 0.5f32) == 0.0f32
+        let nan32: f32 = f32.from_bits(0x7FC0_0000u32)
+        assert WorldRead.player_attack_strength(7u32, nan32) == 0.0f32
+
+        // Resetting player 7 leaves players 8 and 9 at 0.75.
+        assert WorldWrite.player_reset_attack_strength(7u32)
+        assert WorldRead.player_attack_strength(7u32, 0.5f32) == 0.0f32
+        assert WorldRead.player_attack_strength(8u32, 0.5f32) == 0.75f32
+        assert WorldRead.player_attack_strength(9u32, 0.5f32) == 0.75f32
+
+        // Resetting player 8 leaves player 9 at 0.75 and keeps player 7 at 0.0.
+        assert WorldWrite.player_reset_attack_strength(8u32)
+        assert WorldRead.player_attack_strength(7u32, 0.5f32) == 0.0f32
+        assert WorldRead.player_attack_strength(8u32, 0.5f32) == 0.0f32
+        assert WorldRead.player_attack_strength(9u32, 0.5f32) == 0.75f32
+    }
+
+    // Calling sim_set_player_attack_strength afterward updates the default and clears overrides.
+    sim_set_player_attack_strength(s, 0.5f32)
+    provide { SimHost(s) } {
+        assert WorldRead.player_attack_strength(7u32, 0.5f32) == 0.5f32
+        assert WorldRead.player_attack_strength(8u32, 0.5f32) == 0.5f32
+        assert WorldRead.player_attack_strength(9u32, 0.5f32) == 0.5f32
+    }
+}
+
 test "pillar_m_pr3_projectiles_explode_combat_and_effects" {
     assert EFFECT_BREATH_OF_THE_NAUTILUS == 40u16 && EFFECT_FREEZING == 41u16
     assert ED_FLAG_IS_PASSENGER == (1u32 << 13u32)
