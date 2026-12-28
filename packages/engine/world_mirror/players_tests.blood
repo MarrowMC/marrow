@@ -1,0 +1,129 @@
+namespace world_mirror
+
+priv fn pt_seed_full_player(mut pm: PlayerMirror, eid: u64, uhi: u64, ulo: u64) {
+    let p: MirroredPlayer = mirrored_player_new(eid, uhi, ulo, "Alice")
+    p.inv_gen = 1u32
+    p.slots[0u64] = MirrorStack { item_hash: 0x1111u64, count: 1i32, max_stack: 1i32, meta_id: 5u32 }
+    assert upsert_player(mut pm, p)
+    let ext: MirroredPlayerExt = mirrored_player_ext_empty()
+    ext.perm_level = 4u8
+    assert set_player_ext(mut pm, eid, ext)
+    assert set_player_input_bits(mut pm, eid, 1u8)
+    let vit: MirroredPlayerVitals = mirrored_player_vitals_empty()
+    vit.health = 17.0f32
+    assert set_player_vitals(mut pm, eid, vit)
+    assert set_player_effects(mut pm, eid, [mirrored_active_effect_empty()])
+    assert set_player_mining(mut pm, eid, 9.0f32, 2.5f32, [])
+    assert set_player_xp(mut pm, eid, 30i32, 0.5f32, 1395i32)
+    let .Some(mid) = encode_mid1_set(eid, 0u32, 1u32, 7u32, 100u32, 0u32, 0u64, [], "Pick", "", "", "", [], []) else {
+        assert false
+        return
+    }
+    assert apply_player_item_details_mid1(mut pm, mid.view_of())
+    assert get_player_item_details(pm, eid, 0u16).is_some()
+}
+
+priv fn pt_assert_side_state_cleared(pm: PlayerMirror, eid: u64) {
+    assert get_player_ext(pm, eid) is .None
+    assert get_player_input_bits(pm, eid) == 0u8
+    assert get_player_vitals(pm, eid) is .None
+    let effs: [MirroredActiveEffect; 4] = [mirrored_active_effect_empty(); 4]
+    assert get_player_effects(pm, eid, mut effs) == 0u32
+    assert get_player_slot_mining(pm, eid, 0u8) == (0.0f32, 1.0f32)
+    assert get_player_item_details(pm, eid, 0u16) is .None
+    let .Some(gp) = get_player(pm, eid) else { assert false; return }
+    assert gp.xp_level == 0i32 && gp.xp_progress == 0.0f32 && gp.xp_total == 0i32
+}
+
+priv fn pt_assert_side_state_kept(pm: PlayerMirror, eid: u64) {
+    let .Some(ext) = get_player_ext(pm, eid) else { assert false; return }
+    assert ext.perm_level == 4u8
+    assert get_player_input_bits(pm, eid) == 1u8
+    assert get_player_vitals(pm, eid).is_some()
+    let effs: [MirroredActiveEffect; 4] = [mirrored_active_effect_empty(); 4]
+    assert get_player_effects(pm, eid, mut effs) == 1u32
+    assert get_player_slot_mining(pm, eid, 0u8) == (9.0f32, 2.5f32)
+    let .Some(d) = get_player_item_details(pm, eid, 0u16) else { assert false; return }
+    assert d.damage == 7u32
+}
+
+test "issue_2116_uuid_replacement_clears_all_side_state_and_mid1" {
+    // 1. upsert_player_pose with a different known UUID clears all side state, XP, and MID1.
+    let pm1: PlayerMirror = PlayerMirror.new()
+    pt_seed_full_player(mut pm1, 7u64, 1u64, 7u64)
+    pt_seed_full_player(mut pm1, 8u64, 9u64, 9u64) // bystander must stay intact
+    assert upsert_player_pose(mut pm1, 7u64, 2u64, 7u64, 1.0f64, 2.0f64, 3.0f64, 0.0f32, 0.0f32, 0i32, 0u8, 0u8)
+    pt_assert_side_state_cleared(pm1, 7u64)
+    assert mirror_stack_is_empty(get_player_slot(pm1, 7u64, 0u8) ?? mirror_stack_empty())
+    pt_assert_side_state_kept(pm1, 8u64)
+
+    // 2. upsert_player with a different known UUID clears all side state and MID1.
+    let pm2: PlayerMirror = PlayerMirror.new()
+    pt_seed_full_player(mut pm2, 7u64, 1u64, 7u64)
+    let bob: MirroredPlayer = mirrored_player_new(7u64, 1u64, 8u64, "Bob")
+    assert upsert_player(mut pm2, bob)
+    pt_assert_side_state_cleared(pm2, 7u64)
+
+    // 3. Header-only decode_player_snapshot with a different known UUID clears all side state, XP, and MID1.
+    let pm3: PlayerMirror = PlayerMirror.new()
+    pt_seed_full_player(mut pm3, 7u64, 1u64, 7u64)
+    let hdr_buf: [u8; 136] = [0u8; 136]
+    let carol: MirroredPlayer = mirrored_player_new(7u64, 3u64, 7u64, "Carol")
+    let hlen: u64 = encode_player_snapshot(carol, false, mut hdr_buf)
+    assert hlen == PLAYER_SNAPSHOT_HEADER_BYTES
+    assert decode_player_snapshot(mut pm3, hdr_buf[0u64..hlen])
+    pt_assert_side_state_cleared(pm3, 7u64)
+    assert mirror_stack_is_empty(get_player_slot(pm3, 7u64, 0u8) ?? mirror_stack_empty())
+
+    // 4. Full decode_player_snapshot with a different known UUID (even with same item_hash/meta_id!) clears MID1 and side state.
+    let pm4: PlayerMirror = PlayerMirror.new()
+    pt_seed_full_player(mut pm4, 7u64, 1u64, 7u64)
+    let dave: MirroredPlayer = mirrored_player_new(7u64, 4u64, 7u64, "Dave")
+    dave.inv_gen = 1u32
+    dave.slots[0u64] = MirrorStack { item_hash: 0x1111u64, count: 1i32, max_stack: 1i32, meta_id: 5u32 }
+    let full_buf: Vec<u8> = Vec.filled<u8>(PLAYER_SNAPSHOT_FULL_BYTES, 0u8)
+    let flen: u64 = encode_player_snapshot(dave, true, mut full_buf.view_of_mut())
+    assert flen == PLAYER_SNAPSHOT_FULL_BYTES
+    assert decode_player_snapshot(mut pm4, full_buf.view_of())
+    pt_assert_side_state_cleared(pm4, 7u64)
+
+    // 5. Same UUID and unknown (0, 0) UUID preserve side state, and (0, 0) retains last known UUID for later reset.
+    let pm5: PlayerMirror = PlayerMirror.new()
+    pt_seed_full_player(mut pm5, 7u64, 1u64, 7u64)
+    assert upsert_player_pose(mut pm5, 7u64, 1u64, 7u64, 5.0f64, 6.0f64, 7.0f64, 0.0f32, 0.0f32, 0i32, 0u8, 0u8)
+    pt_assert_side_state_kept(pm5, 7u64)
+    assert upsert_player_pose(mut pm5, 7u64, 0u64, 0u64, 8.0f64, 9.0f64, 10.0f64, 0.0f32, 0.0f32, 0i32, 0u8, 0u8)
+    pt_assert_side_state_kept(pm5, 7u64)
+    let unk: MirroredPlayer = mirrored_player_new(7u64, 0u64, 0u64, "Unk")
+    let ulen: u64 = encode_player_snapshot(unk, false, mut hdr_buf)
+    assert decode_player_snapshot(mut pm5, hdr_buf[0u64..ulen])
+    pt_assert_side_state_kept(pm5, 7u64)
+    // Subsequent different known UUID still triggers full reset.
+    assert upsert_player_pose(mut pm5, 7u64, 5u64, 7u64, 0.0f64, 0.0f64, 0.0f64, 0.0f32, 0.0f32, 0i32, 0u8, 0u8)
+    pt_assert_side_state_cleared(pm5, 7u64)
+
+    // 6. Same-UUID inventory snapshot clearing a previously non-empty slot clears stale MID1 (matching set_player_slot).
+    let pm6: PlayerMirror = PlayerMirror.new()
+    pt_seed_full_player(mut pm6, 7u64, 1u64, 7u64)
+    let empty_inv: Vec<u8> = Vec.filled<u8>(PLAYER_INV_SNAPSHOT_BYTES, 0u8)
+    assert decode_player_inv_snapshot(mut pm6, 7u64, 2u32, empty_inv.view_of())
+    assert get_player_item_details(pm6, 7u64, 0u16) is .None
+    // Same-UUID ext/input remain intact when only inventory cleared.
+    assert get_player_ext(pm6, 7u64).is_some()
+    assert get_player_input_bits(pm6, 7u64) == 1u8
+
+    // 7. Same-UUID full decode_player_snapshot and upsert_player clearing slot 0 also clear stale MID1.
+    let pm7: PlayerMirror = PlayerMirror.new()
+    pt_seed_full_player(mut pm7, 7u64, 1u64, 7u64)
+    let alice_empty: MirroredPlayer = mirrored_player_new(7u64, 1u64, 7u64, "Alice")
+    alice_empty.inv_gen = 2u32
+    let _ = encode_player_snapshot(alice_empty, true, mut full_buf.view_of_mut())
+    assert decode_player_snapshot(mut pm7, full_buf.view_of())
+    assert get_player_item_details(pm7, 7u64, 0u16) is .None
+
+    let pm8: PlayerMirror = PlayerMirror.new()
+    pt_seed_full_player(mut pm8, 7u64, 1u64, 7u64)
+    assert upsert_player(mut pm8, alice_empty)
+    assert get_player_item_details(pm8, 7u64, 0u16) is .None
+    assert get_player_ext(pm8, 7u64).is_some()
+}

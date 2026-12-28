@@ -1057,6 +1057,48 @@ priv fn player_pose_finite(x: f64, y: f64, z: f64, yaw: f32, pitch: f32) -> bool
         && std.f32.is_finite(yaw) && std.f32.is_finite(pitch)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn player_uuid_changed(prev_hi: u64, prev_lo: u64, next_hi: u64, next_lo: u64) -> bool {
+    let prev_known: bool = prev_hi != 0u64 || prev_lo != 0u64
+    let next_known: bool = next_hi != 0u64 || next_lo != 0u64
+    prev_known && next_known && (prev_hi != next_hi || prev_lo != next_lo)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn player_clear_dense_side_arrays(mut pm: PlayerMirror, du: u64) {
+    pm.input_bits[du] = 0u8
+    pm.has_vitals[du] = 0u8
+    pm.vitals[du] = mirrored_player_vitals_empty()
+    pm.has_ext[du] = 0u8
+    pm.ext[du] = mirrored_player_ext_empty()
+    pm.effect_counts[du] = 0u8
+    pm.has_mining[du] = 0u8
+    pm.seen_epoch[du] = 0u32
+}
+
+/// Resets every per-player side-table entry (including `ext`/`perm_level`, `input_bits`,
+/// `vitals`, `effects`, `mining`, `seen_epoch`, and `MID1` `item_details`) so an `entity_id`
+/// reused by a different known UUID matches `remove_player` followed by a fresh insert.
+@budget(max_heap_allocs: 0)
+priv fn reset_player_slot_side_state(mut pm: PlayerMirror, du: u64, entity_id: u64) {
+    player_clear_dense_side_arrays(mut pm, du)
+    let _id_rm: u32 = item_details_clear_owner(mut pm.item_details, entity_id, PLAYER_TOTAL_SLOTS.to_u32())
+}
+
+/// Assigns `next` into `pm.players[du].slots[su]` and drops stale `MID1` item details when a
+/// previously non-empty slot is cleared or changes `(item_hash, meta_id)`. Pre-seeded `MID1`
+/// details on a previously empty slot are preserved for out-of-order `MID1`-before-inventory arrival.
+@budget(max_heap_allocs: 0)
+priv fn player_assign_slot(mut pm: PlayerMirror, du: u64, entity_id: u64, su: u64, next: MirrorStack) {
+    let prev: MirrorStack = pm.players[du].slots[su]
+    if !mirror_stack_is_empty(prev)
+        && (mirror_stack_is_empty(next) || prev.item_hash != next.item_hash || prev.meta_id != next.meta_id)
+    {
+        let _rm: bool = item_details_remove(mut pm.item_details, entity_id, su.to_u32())
+    }
+    pm.players[du].slots[su] = next
+}
+
 priv fn player_obtain_dense(mut pm: PlayerMirror, entity_id: u64) -> Option<(u64, bool)> {
     if player_find_table(pm, entity_id) is .Some(ti) {
         return .Some((pm.table[ti].dense_idx.to_u64(), false))
@@ -1072,14 +1114,7 @@ priv fn player_obtain_dense(mut pm: PlayerMirror, entity_id: u64) -> Option<(u64
         player_grow(mut pm)
     }
     let du: u64 = pm.count
-    pm.input_bits[du] = 0u8
-    pm.has_vitals[du] = 0u8
-    pm.vitals[du] = mirrored_player_vitals_empty()
-    pm.has_ext[du] = 0u8
-    pm.ext[du] = mirrored_player_ext_empty()
-    pm.effect_counts[du] = 0u8
-    pm.has_mining[du] = 0u8
-    pm.seen_epoch[du] = 0u32
+    player_clear_dense_side_arrays(mut pm, du)
     pm.count += 1u64
     let mask: u64 = pm.table_mask
     let idx: u64 = wm_hash_u64(entity_id) & mask
@@ -1109,6 +1144,18 @@ pub fn upsert_player(mut pm: PlayerMirror, p: MirroredPlayer) -> bool {
         return false
     }
     let du: u64 = got.0
+    let is_new: bool = got.1
+    if !is_new {
+        if player_uuid_changed(pm.players[du].uuid_hi, pm.players[du].uuid_lo, p.uuid_hi, p.uuid_lo) {
+            reset_player_slot_side_state(mut pm, du, p.entity_id)
+        } else {
+            let si: u64 = 0u64
+            while si < PLAYER_TOTAL_SLOTS {
+                player_assign_slot(mut pm, du, p.entity_id, si, p.slots[si])
+                si += 1u64
+            }
+        }
+    }
     pm.players[du] = p
     pm.players[du].has_pose = true
     if pm.players[du].selected_slot > PLAYER_MAX_HOTBAR_SLOT {
@@ -1165,14 +1212,7 @@ priv fn player_remove_dense(mut pm: PlayerMirror, du: u64) {
         }
     }
     pm.players[last_u] = mirrored_player_empty()
-    pm.input_bits[last_u] = 0u8
-    pm.has_vitals[last_u] = 0u8
-    pm.vitals[last_u] = mirrored_player_vitals_empty()
-    pm.has_ext[last_u] = 0u8
-    pm.ext[last_u] = mirrored_player_ext_empty()
-    pm.effect_counts[last_u] = 0u8
-    pm.has_mining[last_u] = 0u8
-    pm.seen_epoch[last_u] = 0u32
+    player_clear_dense_side_arrays(mut pm, last_u)
 }
 
 /// Removes the player with `entity_id`. Returns `true` if the player was present.
@@ -1214,14 +1254,7 @@ pub fn clear_players_all(mut pm: PlayerMirror) {
     let p: u64 = 0u64
     while p < pm.count {
         pm.players[p] = mirrored_player_empty()
-        pm.input_bits[p] = 0u8
-        pm.has_vitals[p] = 0u8
-        pm.vitals[p] = mirrored_player_vitals_empty()
-        pm.has_ext[p] = 0u8
-        pm.ext[p] = mirrored_player_ext_empty()
-        pm.effect_counts[p] = 0u8
-        pm.has_mining[p] = 0u8
-        pm.seen_epoch[p] = 0u32
+        player_clear_dense_side_arrays(mut pm, p)
         p += 1u64
     }
     pm.count = 0u64
@@ -1365,14 +1398,7 @@ pub fn set_player_slot(mut pm: PlayerMirror, entity_id: u64, slot: u8, stack: Mi
         return false
     }
     let du: u64 = pm.table[ti].dense_idx.to_u64()
-    let prev: MirrorStack = pm.players[du].slots[su]
-    let next: MirrorStack = mirror_stack_normalize(stack)
-    if !mirror_stack_is_empty(prev)
-        && (mirror_stack_is_empty(next) || prev.item_hash != next.item_hash || prev.meta_id != next.meta_id)
-    {
-        let _rm: bool = item_details_remove(mut pm.item_details, entity_id, slot.to_u32())
-    }
-    pm.players[du].slots[su] = next
+    player_assign_slot(mut pm, du, entity_id, su, mirror_stack_normalize(stack))
     pm.players[du].inv_gen = inv_gen
     true
 }
@@ -1397,7 +1423,7 @@ pub fn decode_player_inv_snapshot(mut pm: PlayerMirror, entity_id: u64, inv_gen:
     }
     let si: u64 = 0u64
     while si < PLAYER_TOTAL_SLOTS {
-        pm.players[du].slots[si] = decode_stack_le(raw_1008, si * PLAYER_SLOT_BYTES)
+        player_assign_slot(mut pm, du, entity_id, si, decode_stack_le(raw_1008, si * PLAYER_SLOT_BYTES))
         si += 1u64
     }
     pm.players[du].inv_gen = inv_gen
@@ -1452,20 +1478,15 @@ pub fn decode_player_snapshot_at(mut pm: PlayerMirror, raw: [u8], off: u64) -> b
     }
     let du: u64 = got.0
     let is_new: bool = got.1
-    let prev_hi: u64 = pm.players[du].uuid_hi
-    let prev_lo: u64 = pm.players[du].uuid_lo
-    let prev_known: bool = prev_hi != 0u64 || prev_lo != 0u64
     let next_known: bool = uuid_hi != 0u64 || uuid_lo != 0u64
     let identity_changed: bool = !is_new
-        && prev_known
-        && next_known
-        && (prev_hi != uuid_hi || prev_lo != uuid_lo)
+        && player_uuid_changed(pm.players[du].uuid_hi, pm.players[du].uuid_lo, uuid_hi, uuid_lo)
     if identity_changed {
+        pm.players[du].xp_level = 0i32
+        pm.players[du].xp_progress = 0.0f32
+        pm.players[du].xp_total = 0i32
         pm.players[du].inv_gen = 0u32
-        pm.has_vitals[du] = 0u8
-        pm.vitals[du] = mirrored_player_vitals_empty()
-        pm.effect_counts[du] = 0u8
-        pm.has_mining[du] = 0u8
+        reset_player_slot_side_state(mut pm, du, entity_id)
         if !has_inv {
             let ci: u64 = 0u64
             while ci < PLAYER_TOTAL_SLOTS {
@@ -1498,7 +1519,12 @@ pub fn decode_player_snapshot_at(mut pm: PlayerMirror, raw: [u8], off: u64) -> b
         let inv_off: u64 = off + PLAYER_SNAPSHOT_HEADER_BYTES
         let si: u64 = 0u64
         while si < PLAYER_TOTAL_SLOTS {
-            pm.players[du].slots[si] = decode_stack_le(raw, inv_off + si * PLAYER_SLOT_BYTES)
+            let next_st: MirrorStack = decode_stack_le(raw, inv_off + si * PLAYER_SLOT_BYTES)
+            if treat_new {
+                pm.players[du].slots[si] = next_st
+            } else {
+                player_assign_slot(mut pm, du, entity_id, si, next_st)
+            }
             si += 1u64
         }
         pm.players[du].inv_gen = inv_gen
@@ -1534,24 +1560,16 @@ pub fn upsert_player_pose(
     }
     let du: u64 = got.0
     let is_new: bool = got.1
-    let prev_hi: u64 = pm.players[du].uuid_hi
-    let prev_lo: u64 = pm.players[du].uuid_lo
-    let prev_known: bool = prev_hi != 0u64 || prev_lo != 0u64
     let next_known: bool = uuid_hi != 0u64 || uuid_lo != 0u64
     let identity_changed: bool = !is_new
-        && prev_known
-        && next_known
-        && (prev_hi != uuid_hi || prev_lo != uuid_lo)
+        && player_uuid_changed(pm.players[du].uuid_hi, pm.players[du].uuid_lo, uuid_hi, uuid_lo)
     if identity_changed {
         pm.players[du].xp_level = 0i32
         pm.players[du].xp_progress = 0.0f32
         pm.players[du].xp_total = 0i32
         pm.players[du].inv_gen = 0u32
         pm.players[du].name_len = 0u8
-        pm.has_vitals[du] = 0u8
-        pm.vitals[du] = mirrored_player_vitals_empty()
-        pm.effect_counts[du] = 0u8
-        pm.has_mining[du] = 0u8
+        reset_player_slot_side_state(mut pm, du, entity_id)
         let ni: u64 = 0u64
         while ni < PLAYER_NAME_MAX_BYTES {
             pm.players[du].name[ni] = 0u8
