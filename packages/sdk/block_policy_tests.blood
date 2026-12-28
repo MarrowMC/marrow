@@ -2231,3 +2231,47 @@ test "issue_1970_sim_host_player_stat_shares_award_stat" {
     }
     std.sync.Shared.release_mutex<SimState>(move st)
 }
+
+test "issue_1968_sim_host_structure_find_and_poll" {
+    assert OP_WR_STRUCTURE_FIND == 0x07F0u32
+    assert OP_WR_STRUCTURE_FIND_POLL == 0x07F1u32
+    assert STRUCTURE_FIND_MAX_RADIUS_CHUNKS == 100u32
+
+    let st: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let v_plains: u64 = std.hash.xxh64("minecraft:village_plains", prim.CANONICAL_SEED)
+    let v_desert: u64 = std.hash.xxh64("minecraft:village_desert", prim.CANONICAL_SEED)
+    let v_tag: u64 = std.hash.xxh64("#minecraft:village", prim.CANONICAL_SEED)
+    sim_add_structure_find_target(st, 0i32, 80i32, 0i32, 0i32, v_plains, v_tag, true)
+    sim_add_structure_find_target(st, 0i32, 200i32, 0i32, 0i32, v_desert, v_tag, false)
+
+    provide { SimHost(st) } {
+        // Validation refusals return 0.
+        assert WorldRead.structure_find(0i32, 0i32, 0i32, 0u64, 50u32, false) == 0u32
+        assert WorldRead.structure_find(0i32, 0i32, 0i32, v_tag, 0u32, false) == 0u32
+        assert WorldRead.structure_find(0i32, 0i32, 0i32, v_tag, 101u32, false) == 0u32
+
+        // Nearest by tag, including known.
+        let r1: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, v_tag, 50u32, false)
+        assert r1 != 0u32
+        let p1: StructureFindResult = WorldRead.structure_find_poll(r1)
+        assert p1.status == STRUCTURE_FIND_FOUND && p1.x == 80i32 && p1.structure_hash == v_plains
+        // Consumed on poll.
+        assert WorldRead.structure_find_poll(r1).status == STRUCTURE_FIND_NONE
+
+        // skip_known skips the nearer known village and returns the desert village.
+        let r2: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, v_tag, 50u32, true)
+        assert r2 != 0u32 && r2 != r1
+        let p2: StructureFindResult = WorldRead.structure_find_poll(r2)
+        assert p2.status == STRUCTURE_FIND_FOUND && p2.x == 200i32 && p2.structure_hash == v_desert
+
+        // Pending hold enforces 1 open search per mod.
+        sim_set_structure_find_hold(st, true)
+        let r3: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, v_plains, 2u32, false)
+        assert r3 != 0u32
+        assert WorldRead.structure_find(0i32, 0i32, 0i32, v_plains, 50u32, false) == 0u32
+        assert WorldRead.structure_find_poll(r3).status == STRUCTURE_FIND_PENDING
+        sim_complete_structure_finds(st)
+        assert WorldRead.structure_find_poll(r3).status == STRUCTURE_FIND_NOT_FOUND
+    }
+    std.sync.Shared.release_mutex<SimState>(move st)
+}

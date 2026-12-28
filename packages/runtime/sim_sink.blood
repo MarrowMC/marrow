@@ -1483,6 +1483,8 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_CHUNK_STRUCTURE_REFS
         || op == SYNC_OP_READ_STAGED_BLOCKS
         || op == SYNC_OP_STRUCTURES_AT
+        || op == SYNC_OP_STRUCTURE_FIND
+        || op == SYNC_OP_STRUCTURE_FIND_POLL
         || op == SYNC_OP_WORLD_SPAWN
         || op == SYNC_OP_DIM_WORLDGEN_INFO
         || op == SYNC_OP_DIM_WORLDGEN_JSON

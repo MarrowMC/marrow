@@ -270,6 +270,8 @@ public final class Mc264StagedChunkGen {
             case WorldGenCodec.SYNC_OP_DIM_WORLDGEN_INFO -> syncDimWorldgenInfo(srv, ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_DIM_WORLDGEN_JSON -> syncDimWorldgenJson(srv, ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES -> Mc264BlockOps.syncBlockOutlineBoxes(srv, ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_STRUCTURE_FIND -> Mc264StructureFind.hcStructureFind(srv, ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL -> Mc264StructureFind.hcStructureFindPoll(in, inLen, out, outCap);
             default -> -1;
         };
     }

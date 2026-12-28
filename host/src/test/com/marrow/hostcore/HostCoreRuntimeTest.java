@@ -19272,6 +19272,11 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFD71EBFA0BFAAA51L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1436: prior 847-op SDK_SCHEMA_HASH stays compatible");
         checkEq(709, WorldGenCodec.SYNC_OP_STRUCTURES_AT, "i1097: SYNC_OP_STRUCTURES_AT == 709");
+        checkEq(720, WorldGenCodec.SYNC_OP_STRUCTURE_FIND, "i1968: SYNC_OP_STRUCTURE_FIND == 720");
+        checkEq(721, WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL, "i1968: SYNC_OP_STRUCTURE_FIND_POLL == 721");
+        checkEq(32, WorldGenCodec.STRUCTURE_FIND_HC_REQ_BYTES, "i1968: find hc req bytes");
+        checkEq(8, WorldGenCodec.STRUCTURE_FIND_POLL_HC_REQ_BYTES, "i1968: poll hc req bytes");
+        checkEq(24, WorldGenCodec.STRUCTURE_FIND_POLL_RESP_BYTES, "i1968: poll resp bytes");
         checkEq(64, WorldGenCodec.STRUCTURES_AT_MAX, "i1097: STRUCTURES_AT_MAX == 64");
         checkEq(24, WorldGenCodec.STRUCTURES_AT_REQ_BYTES, "i1097: STRUCTURES_AT_REQ_BYTES == 24");
         checkEq(32, WorldGenCodec.STRUCTURE_AT_BYTES, "i1097: STRUCTURE_AT_BYTES == 32");

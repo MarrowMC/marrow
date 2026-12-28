@@ -5112,3 +5112,58 @@ test "issue_1970_rt_player_stat_dispatch_and_gates" {
         assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_PLAYER_STAT, p_in, 16u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1968_rt_structure_find_dispatch_scoping_and_clear_slot" {
+    assert marrow.OP_WR_STRUCTURE_FIND == 0x07F0u32
+    assert marrow.OP_WR_STRUCTURE_FIND_POLL == 0x07F1u32
+    assert SYNC_OP_STRUCTURE_FIND == 720u32
+    assert SYNC_OP_STRUCTURE_FIND_POLL == 721u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_STRUCTURE_FIND)
+    assert rt_host_sync_op_is_read_only(SYNC_OP_STRUCTURE_FIND_POLL)
+
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(32u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(32u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let vh: u64 = std.hash.xxh64("minecraft:village_plains", prim.CANONICAL_SEED)
+        let req: [u8; 28] = [0u8; 28]
+        wire.put_i32_le(mut req, 0u64, 0i32)
+        wire.put_u64_le(mut req, 12u64, vh)
+        wire.put_u32_le(mut req, 20u64, 50u32)
+        sys.SysC.msys_mem_write(p_in, req)
+
+        // Cap & wire validation.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 2u32, marrow.OP_WR_STRUCTURE_FIND, p_in, 28u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 2u32, marrow.OP_WR_STRUCTURE_FIND, p_in, 27u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 2u32, marrow.OP_WR_STRUCTURE_FIND, p_in, 28u32, p_out, 3u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+
+        // Start on slot 2.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 2u32, marrow.OP_WR_STRUCTURE_FIND, p_in, 28u32, p_out, 4u32, 0u64, bh) == 4i32
+        let id_buf: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(p_out, mut id_buf)
+        let rid: u32 = wire.get_u32_le(id_buf, 0u64)
+        assert rid != 0u32
+
+        // Slot 3 cannot poll slot 2's request.
+        sys.SysC.msys_mem_write(p_in, id_buf)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 3u32, marrow.OP_WR_STRUCTURE_FIND_POLL, p_in, 4u32, p_out, 24u32, 0u64, bh) == 24i32
+        let rb: [u8; 24] = [0u8; 24]
+        sys.SysC.msys_mem_copy(p_out, mut rb)
+        assert marrow.decode_structure_find_result(rb).status == marrow.STRUCTURE_FIND_NONE
+
+        // rt_block_policy_clear_slot clears slot 2's pending/completed jobs.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            rt_block_policy_clear_slot(mut b_sl[0u64], 2u32)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 2u32, marrow.OP_WR_STRUCTURE_FIND_POLL, p_in, 4u32, p_out, 24u32, 0u64, bh) == 24i32
+        sys.SysC.msys_mem_copy(p_out, mut rb)
+        assert marrow.decode_structure_find_result(rb).status == marrow.STRUCTURE_FIND_NONE
+    }
+}

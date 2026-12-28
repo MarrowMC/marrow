@@ -144,6 +144,75 @@ public final class Mc264PillarTPr2Test {
         check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_SET_BIOME, new byte[24], 24, out, 5) == 5
             && out[0] == 0 && PlayerOpsCodec.le32(out, 1) == 0,
             "set_biome with null server/adapter fails closed with 5-byte zero reply");
+        // #1968: SYNC_OP_STRUCTURE_FIND (720) & SYNC_OP_STRUCTURE_FIND_POLL (721)
+        check(WorldGenCodec.SYNC_OP_STRUCTURE_FIND == 720, "i1968: 720");
+        check(WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL == 721, "i1968: 721");
+        check(WorldGenCodec.isWorldGenSyncOp(720) && WorldGenCodec.isWorldGenSyncOp(721), "i1968: in range");
+        byte[] sfReq = new byte[WorldGenCodec.STRUCTURE_FIND_HC_REQ_BYTES];
+        byte[] sfOut = new byte[4];
+        byte[] spReq = new byte[WorldGenCodec.STRUCTURE_FIND_POLL_HC_REQ_BYTES];
+        byte[] spOut = new byte[WorldGenCodec.STRUCTURE_FIND_POLL_RESP_BYTES];
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND, null, 32, sfOut, 4) < 0,
+            "i1968: find rejects null in");
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND, sfReq, 31, sfOut, 4) < 0,
+            "i1968: find rejects short in");
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND, sfReq, 32, sfOut, 3) < 0,
+            "i1968: find rejects small out");
+        sfReq[28] = 2;
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND, sfReq, 32, sfOut, 4) < 0,
+            "i1968: find rejects invalid skip_known");
+        sfReq[28] = 0;
+        sfReq[29] = 1;
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND, sfReq, 32, sfOut, 4) < 0,
+            "i1968: find rejects nonzero pad");
+        sfReq[29] = 0;
+        com.marrow.hostcore.HostCallCodec.putLe32(sfReq, 0, 1);
+        com.marrow.hostcore.HostCallCodec.putLe64(sfReq, 16, 0x1234L);
+        com.marrow.hostcore.HostCallCodec.putLe32(sfReq, 24, 100);
+        com.marrow.hostcore.HostCallCodec.putLe32(sfOut, 0, 99);
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND, sfReq, 32, sfOut, 4) == 4
+            && com.marrow.hostcore.HostCallCodec.getLe32(sfOut, 0) == 0, "i1968: find null server returns req_id 0");
+        // Poll scoping, consume-on-poll, bounded retention (4), clearSlot, and reset.
+        Mc264StructureFind.reset();
+        try {
+            check(!Mc264StructureFind.hasActiveSearches(), "i1968: idle fast path");
+            check(Mc264StructureFind.isOnRingPerimeter(2, -2, 0) && !Mc264StructureFind.isOnRingPerimeter(2, 1, 1),
+                "i1968: ring perimeter");
+            check(Mc264StructureFind.minNextRingDistSq(1, 32) == 0.0
+                && Mc264StructureFind.minNextRingDistSq(3, 10) == (20.0 * 16.0) * (20.0 * 16.0),
+                "i1968: minNextRingDistSq");
+            int r1 = Mc264StructureFind.recordCompletedForTest(3, WorldGenCodec.STRUCTURE_FIND_FOUND, 160, 0, -320, 0xCAFEBABEL);
+            // Wrong slot cannot see or consume slot 3's result.
+            com.marrow.hostcore.HostCallCodec.putLe32(spReq, 0, 4);
+            com.marrow.hostcore.HostCallCodec.putLe32(spReq, 4, r1);
+            check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL, spReq, 8, spOut, 24) == 24
+                && spOut[0] == WorldGenCodec.STRUCTURE_FIND_NONE, "i1968: poll scoped to owner slot");
+            // Owner slot receives and consumes it.
+            com.marrow.hostcore.HostCallCodec.putLe32(spReq, 0, 3);
+            check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL, spReq, 8, spOut, 24) == 24
+                && spOut[0] == WorldGenCodec.STRUCTURE_FIND_FOUND
+                && com.marrow.hostcore.HostCallCodec.getLe32(spOut, 4) == 160
+                && com.marrow.hostcore.HostCallCodec.getLe32(spOut, 12) == -320
+                && com.marrow.hostcore.HostCallCodec.getLe64(spOut, 16) == 0xCAFEBABEL, "i1968: poll returns found");
+            check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL, spReq, 8, spOut, 24) == 24
+                && spOut[0] == WorldGenCodec.STRUCTURE_FIND_NONE, "i1968: poll consumes completed result");
+            // Bounded retention evicts oldest beyond 4.
+            int first = Mc264StructureFind.recordCompletedForTest(5, WorldGenCodec.STRUCTURE_FIND_NOT_FOUND, 0, 0, 0, 0L);
+            int last = 0;
+            for (int k = 0; k < Mc264StructureFind.MAX_COMPLETED_PER_SLOT; k++) {
+                last = Mc264StructureFind.recordCompletedForTest(5, WorldGenCodec.STRUCTURE_FIND_NOT_FOUND, 0, 0, 0, 0L);
+            }
+            com.marrow.hostcore.HostCallCodec.putLe32(spReq, 0, 5);
+            com.marrow.hostcore.HostCallCodec.putLe32(spReq, 4, first);
+            Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL, spReq, 8, spOut, 24);
+            check(spOut[0] == WorldGenCodec.STRUCTURE_FIND_NONE, "i1968: oldest evicted past cap 4");
+            Mc264StructureFind.clearSlot(5);
+            com.marrow.hostcore.HostCallCodec.putLe32(spReq, 4, last);
+            Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL, spReq, 8, spOut, 24);
+            check(spOut[0] == WorldGenCodec.STRUCTURE_FIND_NONE, "i1968: clearSlot removes retained results");
+        } finally {
+            Mc264StructureFind.reset();
+        }
         check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURES_AT, null, 24, out, 16) == -1,
             "structures_at rejects null req");
         check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_STRUCTURES_AT, new byte[23], 23, out, 16) == -1,

@@ -9728,6 +9728,29 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != 1u64 { return .None }
         decode_dragon_killed_before_resp(resp)
     }
+    fn structure_find(dim: i32, x: i32, z: i32, target_hash: u64, radius_chunks: u32, skip_known: bool) -> u32 {
+        if target_hash == 0u64 || radius_chunks == 0u32 || radius_chunks > STRUCTURE_FIND_MAX_RADIUS_CHUNKS { return 0u32 }
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0u32 }
+        let req: [u8; 28] = [0u8; 28]
+        wire.put_i32_le(mut req, 0u64, dim)
+        wire.put_i32_le(mut req, 4u64, x)
+        wire.put_i32_le(mut req, 8u64, z)
+        wire.put_u64_le(mut req, 12u64, target_hash)
+        wire.put_u32_le(mut req, 20u64, radius_chunks)
+        req[24u64] = if skip_known { 1u8 } else { 0u8 }
+        bmod_call_u32(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_STRUCTURE_FIND, req)
+    }
+    fn structure_find_poll(req_id: u32) -> StructureFindResult {
+        if req_id == 0u32 || !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return structure_find_result_none() }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, req_id)
+        let resp: [u8; 24] = [0u8; 24]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_STRUCTURE_FIND_POLL, req, mut resp) else {
+            return structure_find_result_none()
+        }
+        if n != STRUCTURE_FIND_POLL_RESP_BYTES { return structure_find_result_none() }
+        decode_structure_find_result(resp)
+    }
     fn player_stat(player_id: u32, stat_type: u8, target_hash: u64) -> i32 {
         if stat_type > STAT_TYPE_MAX || target_hash == 0u64 || player_id == 0u32 { return 0i32 }
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0i32 }

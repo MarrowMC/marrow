@@ -331,6 +331,8 @@ public final class SyncOpRegistryTest {
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_KEEP_BREAK_PROGRESS), "keep_break_progress routed to clientMedia");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_ENTITY_EYE_HEIGHT), "entity_eye_height routed to playerOps");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURES_AT), "structures_at routed to worldGen");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURE_FIND), "structure_find routed to worldGen");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURE_FIND_POLL), "structure_find_poll routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WORLD_SPAWN), "world_spawn routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING), "set_structure_spacing routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENABLED), "set_structure_enabled routed to worldGen");
@@ -804,6 +806,8 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_ENTITY_SET_FROZEN_TICKS"), "entity_set_frozen_ticks must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CHAT_MESSAGE_TEXT"), "chat_message_text must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_STRUCTURES_AT"), "structures_at must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_STRUCTURE_FIND"), "structure_find must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_STRUCTURE_FIND_POLL"), "structure_find_poll must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_WORLD_SPAWN"), "world_spawn must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_DIM_WORLDGEN_INFO"), "dim_worldgen_info must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_DIM_WORLDGEN_JSON"), "dim_worldgen_json must stay read-only");

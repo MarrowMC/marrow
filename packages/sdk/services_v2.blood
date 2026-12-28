@@ -5621,6 +5621,22 @@ pub shareable service WorldRead {
     /// (`SVC_ERR_DENIED`). In `SimHost`, returns the saturated sum of awards from
     /// `WorldWrite.player_award_stat`.
     fn player_stat(player_id: u32, stat_type: u8, target_hash: u64) -> i32
+    /// Starts a budgeted, ring-by-ring, server-only search for the nearest structure matching
+    /// `target_hash` (canonical `xxh64` of a structure ID like `"minecraft:village_plains"` or a
+    /// structure tag like `"#minecraft:village"`), including ungenerated land. `radius_chunks` must
+    /// be `1..=STRUCTURE_FIND_MAX_RADIUS_CHUNKS` (`100`), matching vanilla `/locate structure`'s
+    /// search range (placement-grid rings for `RandomSpreadStructurePlacement`;
+    /// `ConcentricRingsStructurePlacement` checks its precomputed ring positions nearest-first).
+    /// When `skip_known` is `true`, skips starts whose `StructureStart.canBeReferenced()` is `false`
+    /// without mutating reference counts. Returns a non-zero `req_id` to pass to
+    /// `structure_find_poll`, or `0` on refusal (invalid dim/radius, unknown structure/tag, one open
+    /// search already running for this mod, stopping server, client hook, or `remote_session`).
+    fn structure_find(dim: i32, x: i32, z: i32, target_hash: u64, radius_chunks: u32, skip_known: bool) -> u32
+    /// Polls a `WorldRead.structure_find` request owned by the calling mod. Returns
+    /// `STRUCTURE_FIND_PENDING` while running, `STRUCTURE_FIND_FOUND` or `STRUCTURE_FIND_NOT_FOUND`
+    /// once complete (consuming the completed entry; up to 4 unpolled results are retained per mod),
+    /// or `STRUCTURE_FIND_NONE` when unknown, already consumed, or owned by another mod.
+    fn structure_find_poll(req_id: u32) -> StructureFindResult
     /// Inside `.CommandExec`, lazily resolves the entity-selector argument `name` (`.Player`,
     /// `.Players`, `.Entity`, or `.Entities`; `1..=64` UTF-8 bytes, no NUL/control chars) using
     /// the active command's `CommandSourceStack` (preserving source position, dimension, rotation,

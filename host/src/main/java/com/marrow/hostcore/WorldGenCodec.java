@@ -54,6 +54,32 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED = 718;
     /** Both-side, side-local, read-only block outline-shape boxes ({@code WorldRead.block_outline_boxes}). */
     public static final int SYNC_OP_BLOCK_OUTLINE_BOXES = 719;
+    /** Server-only, read-only, budgeted async nearest-structure search start ({@code WorldRead.structure_find}). */
+    public static final int SYNC_OP_STRUCTURE_FIND = 720;
+    /** Server-only, read-only, mod-scoped poll for {@link #SYNC_OP_STRUCTURE_FIND} ({@code WorldRead.structure_find_poll}). */
+    public static final int SYNC_OP_STRUCTURE_FIND_POLL = 721;
+    /** Maximum {@code radius_chunks} accepted by {@link #SYNC_OP_STRUCTURE_FIND} (matches vanilla {@code /locate structure}). */
+    public static final int STRUCTURE_FIND_MAX_RADIUS_CHUNKS = 100;
+    /** SDK vtable request byte size for {@code OP_WR_STRUCTURE_FIND}. */
+    public static final int STRUCTURE_FIND_SDK_REQ_BYTES = 28;
+    /** Host-call request byte size for {@link #SYNC_OP_STRUCTURE_FIND} ({@code slot:u32} + 28 B SDK payload). */
+    public static final int STRUCTURE_FIND_HC_REQ_BYTES = 32;
+    /** Response byte size for {@link #SYNC_OP_STRUCTURE_FIND} ({@code req_id:u32}). */
+    public static final int STRUCTURE_FIND_RESP_BYTES = 4;
+    /** SDK vtable request byte size for {@code OP_WR_STRUCTURE_FIND_POLL}. */
+    public static final int STRUCTURE_FIND_POLL_SDK_REQ_BYTES = 4;
+    /** Host-call request byte size for {@link #SYNC_OP_STRUCTURE_FIND_POLL} ({@code slot:u32, req_id:u32}). */
+    public static final int STRUCTURE_FIND_POLL_HC_REQ_BYTES = 8;
+    /** Response byte size for {@link #SYNC_OP_STRUCTURE_FIND_POLL} ({@code status:u8, pad:u8[3], x,y,z:i32, structure_hash:u64}). */
+    public static final int STRUCTURE_FIND_POLL_RESP_BYTES = 24;
+    /** {@link #SYNC_OP_STRUCTURE_FIND_POLL} status: unknown, consumed, or owned by another mod. */
+    public static final int STRUCTURE_FIND_NONE = 0;
+    /** {@link #SYNC_OP_STRUCTURE_FIND_POLL} status: search still in progress. */
+    public static final int STRUCTURE_FIND_PENDING = 1;
+    /** {@link #SYNC_OP_STRUCTURE_FIND_POLL} status: nearest matching structure found. */
+    public static final int STRUCTURE_FIND_FOUND = 2;
+    /** {@link #SYNC_OP_STRUCTURE_FIND_POLL} status: search completed with no match. */
+    public static final int STRUCTURE_FIND_NOT_FOUND = 3;
     /** Host-call request byte size for {@link #SYNC_OP_BLOCK_OUTLINE_BOXES} ({@code dim, x, y, z: i32, max_boxes: u32, side: u8, pad: u8[3]}). */
     public static final int BLOCK_OUTLINE_BOXES_HC_REQ_BYTES = 24;
     /** Maximum outline boxes written by one {@link #SYNC_OP_BLOCK_OUTLINE_BOXES} call ({@code 256 * 24 = 6 KiB}). */

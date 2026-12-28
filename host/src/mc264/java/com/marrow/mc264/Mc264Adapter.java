@@ -1536,6 +1536,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264BlockEntityNbt.reset();
         Mc264RecipeFilter.reset();
         Mc264StructureSpacing.reset();
+        Mc264StructureFind.reset();
         Mc264GameRules.reset();
         runtime.clearMenuActionRing();
         lastMenuInstance = null;
@@ -12581,6 +12582,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Path worldDir = srv.getWorldPath(LevelResource.ROOT);
         ad.worldIdentity.onServerLoadLevel(srv, ad.runtime);
         ad.worldQuery.onServerLoadLevel(srv);
+        Mc264StructureFind.reset();
         ad.commandResults.open();
         ad.playerOps.onWorldLoad();
         Mc264EntityControl.clearAllMeleeGoals(srv);
@@ -15614,6 +15616,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.bulkNet.onServerTickAfter(srv);
             ad.lossyNet.onServerTickAfter(srv);
             ad.worldQuery.onServerTickAfter(srv);
+            Mc264StructureFind.onServerTickAfter(ad, srv);
             ad.xraySync.onServerTick(srv, ad.runtime);
             Mc264CropQueryOps.drainDeferred(ad, srv);
             ad.playerOps.drainDeferredUseBlocks(srv, ad);
@@ -15696,6 +15699,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264EntityCarrier.reset();
         ad.acts.stop(srv);
         ad.worldQuery.onServerStop();
+        Mc264StructureFind.reset();
         ad.commandResults.closeAndClear();
         ad.runtime.flushPendingAgentCmdResults();
         ad.runtime.commandSuggestions().clearSide(CommandTreeCodec.SIDE_SERVER);

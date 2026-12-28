@@ -7068,6 +7068,22 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_dragon_killed_before(b_sl[0u64])
     }
+    fn structure_find(dim: i32, x: i32, z: i32, target_hash: u64, radius_chunks: u32, skip_known: bool) -> u32 {
+        if h == 0u64 { return 0u32 }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot != NO_ACTIVE_MOD_SLOT { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_structure_find(mut b_sl[0u64], slot, dim, x, z, target_hash, radius_chunks, skip_known)
+    }
+    fn structure_find_poll(req_id: u32) -> marrow.StructureFindResult {
+        if h == 0u64 { return marrow.structure_find_result_none() }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot != NO_ACTIVE_MOD_SLOT { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_structure_find_poll(mut b_sl[0u64], slot, req_id)
+    }
     fn player_stat(player_id: u32, stat_type: u8, target_hash: u64) -> i32 {
         if h == 0u64 { return 0i32 }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
