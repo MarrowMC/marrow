@@ -4381,6 +4381,10 @@ public final class RenderpearlWorldBridgeTest {
 
             Path shDir = Path.of("host", "src", "mc264", "shaders");
             if (Files.isRegularFile(shDir.resolve("v32.vert"))) {
+                String v32Src = Files.readString(shDir.resolve("v32.vert"), StandardCharsets.UTF_8);
+                check(v32Src.contains("vec3 sp = inPos;") && v32Src.contains("vec3 sn = ln;")
+                    && v32Src.contains("if ((inFlagsPad.x & 1u) != 0u)"),
+                    "i2074: v32.vert defaults to identity and gates skinning on MESH_FLAG_SKINNED");
                 Path srcSpv = tmp.resolve("v32.src.vert.spv");
                 runTool(List.of(glslc.toString(), "--target-env=vulkan1.0", "-O", "-Werror",
                     shDir.resolve("v32.vert").toString(), "-o", srcSpv.toString()), "glslc v32.vert");
@@ -4465,6 +4469,32 @@ public final class RenderpearlWorldBridgeTest {
                 check(!mslSrc.contains("[[buffer(16)]]") && !mslSrc.contains("[[buffer(17)]]")
                     && !mslSrc.contains("[[buffer(30)]]"),
                     tag + " MSL does not collide with VBO slots 16/17 or push-constant slot 30");
+                // #2074: every BonesUbo ([[buffer(2)]]) read must live strictly inside the
+                // MESH_FLAG_SKINNED (bit 0 of [[attribute(11)]].x) branch so unskinned instances
+                // stay identity for both (bone_base=1, joint=0) and (bone_base=0, joint=1).
+                var flagsM = java.util.regex.Pattern.compile("uint4\\s+(\\w+)\\s+\\[\\[attribute\\(11\\)\\]\\]")
+                    .matcher(mslSrc);
+                var bonesM = java.util.regex.Pattern.compile("constant\\s+\\w+&\\s+(\\w+)\\s+\\[\\[buffer\\(2\\)\\]\\]")
+                    .matcher(mslSrc);
+                check(flagsM.find() && bonesM.find(), tag + " MSL exposes attribute(11) and buffer(2) names");
+                String flagsField = flagsM.group(1);
+                String bonesParam = bonesM.group(1);
+                String guard = "if ((in." + flagsField + ".x & 1u) != 0u)";
+                int guardIdx = mslSrc.indexOf(guard);
+                check(guardIdx >= 0, tag + " MSL gates skinning on MESH_FLAG_SKINNED (" + guard + ")");
+                int openBrace = mslSrc.indexOf('{', guardIdx + guard.length());
+                int depth = 0, closeBrace = -1;
+                for (int bi = openBrace; bi >= 0 && bi < mslSrc.length(); bi++) {
+                    char ch = mslSrc.charAt(bi);
+                    if (ch == '{') depth++;
+                    else if (ch == '}' && --depth == 0) { closeBrace = bi; break; }
+                }
+                check(openBrace > guardIdx && closeBrace > openBrace, tag + " MSL skinning branch braces balanced");
+                String insideSkin = mslSrc.substring(openBrace, closeBrace + 1);
+                String outsideSkin = mslSrc.substring(0, openBrace) + mslSrc.substring(closeBrace + 1);
+                check(insideSkin.contains(bonesParam + "."), tag + " MSL reads BonesUbo inside MESH_FLAG_SKINNED branch");
+                check(!outsideSkin.contains(bonesParam + "."),
+                    tag + " MSL never reads BonesUbo outside MESH_FLAG_SKINNED branch");
             }
         } finally {
             try (var stream = Files.list(tmp)) {

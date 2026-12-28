@@ -24,8 +24,8 @@ layout(set = 0, binding = 0, std140) uniform FrameUbo {
 } u0;
 
 // 256 row-major 3x4 bone matrices (3 vec4 rows per bone = 768 vec4 = 12,288 B).
-// Initialized to identity so rigid Vertex32 (joints[0]=0, weights=[1,0,0,0]) and
-// skinned .bbmodel/.glb meshes share one canonical pipeline with zero branching.
+// Initialized to identity; applied only when MESH_FLAG_SKINNED (bit 0) is set on
+// the instance so rigid and skinned Vertex32 meshes share one canonical pipeline.
 layout(set = 0, binding = 2, std140) uniform BonesUbo {
     vec4 rows[768];
 } u2;
@@ -85,17 +85,22 @@ vec4 evalWorldLight(uint packedLm, vec4 env) {
 }
 
 void main() {
-    uvec4 joints = inJoints + inFlagsPad.z;
-    vec4 lp = vec4(inPos, 1.0);
     vec3 ln = octDecode(inOctNormTan.xy);
-    vec3 sp = applyBonePos(joints.x, lp) * inWeights.x
-            + applyBonePos(joints.y, lp) * inWeights.y
-            + applyBonePos(joints.z, lp) * inWeights.z
-            + applyBonePos(joints.w, lp) * inWeights.w;
-    vec3 sn = applyBoneDir(joints.x, ln) * inWeights.x
-            + applyBoneDir(joints.y, ln) * inWeights.y
-            + applyBoneDir(joints.z, ln) * inWeights.z
-            + applyBoneDir(joints.w, ln) * inWeights.w;
+    vec3 sp = inPos;
+    vec3 sn = ln;
+    // MESH_FLAG_SKINNED = 1 << 0 (1): apply 4-bone linear-blend skinning only when flagged.
+    if ((inFlagsPad.x & 1u) != 0u) {
+        uvec4 joints = inJoints + inFlagsPad.z;
+        vec4 lp = vec4(inPos, 1.0);
+        sp = applyBonePos(joints.x, lp) * inWeights.x
+           + applyBonePos(joints.y, lp) * inWeights.y
+           + applyBonePos(joints.z, lp) * inWeights.z
+           + applyBonePos(joints.w, lp) * inWeights.w;
+        sn = applyBoneDir(joints.x, ln) * inWeights.x
+           + applyBoneDir(joints.y, ln) * inWeights.y
+           + applyBoneDir(joints.z, ln) * inWeights.z
+           + applyBoneDir(joints.w, ln) * inWeights.w;
+    }
     mat4 model = mat4(inModel0, inModel1, inModel2, inModel3);
     vec4 worldRel = model * vec4(sp, 1.0);
     gl_Position = u0.viewProj * worldRel;

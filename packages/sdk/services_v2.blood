@@ -3904,7 +3904,8 @@ pub shareable service Gpu {
     /// All meshes of a frame share one palette of `GPU_BONE_PALETTE_CAP` (`256`) bones, and every upload of a frame
     /// happens before its first draw. Characters with different poses need different places in the palette: take one
     /// with `bone_palette_alloc` and put its offset into `MeshInstance.meta[0]`, which is added to the joint
-    /// numbers of the vertices. Keep bone `0` the identity, since rigid meshes use it.
+    /// numbers of the vertices when `MESH_FLAG_SKINNED` is set (instances without `MESH_FLAG_SKINNED` skip
+    /// skinning and keep their vertex positions and normals unchanged). Keep bone `0` the identity.
     /// Returns `false` without queuing when `mats_3x4` is empty, not a multiple of `12` floats, or
     /// `first_bone + mats_3x4.len() / 12 > GPU_BONE_PALETTE_CAP` (`256`); no partial or clipped write occurs.
     fn bones_upload(first_bone: u16, mats_3x4: [f32]) -> bool
