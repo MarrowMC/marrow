@@ -5681,6 +5681,73 @@ test "issue_981_sim_host_input_window_focused_parity" {
     assert is_compatible_sdk_schema_hash(0xC49AAAA7E45C1A9Eu64)
 }
 
+test "issue_2144_event_is_plain_item_use_checks_hook_id" {
+    assert wire.HOOK_BLOCK_INTERACT == (1u64 << 22u64)
+    assert wire.HOOK_ITEM_ACTION == (1u64 << 35u64)
+    assert HOOK_ID_BLOCK_INTERACT_COMMITTED == 1019u16
+
+    // Sweep all 4,096 12-bit block state_meta values on BlockInteract (22) and
+    // BlockInteractCommitted (1019): none may report as a plain item use.
+    let sm: u32 = 0u32
+    while sm < 4096u32 {
+        let ev: EventContext = event_context_empty()
+        ev.hook_id = 22u16
+        ev.item_hash = 5u64
+        ev.meta_id = 55u32
+        ev.flags = EV_FLAG_ITEM_META | (sm << EV_STATE_META_SHIFT)
+        assert !event_is_plain_item_use(ev)
+        let post: EventContext = block_interact_committed_event_context(ev)
+        assert post.hook_id == HOOK_ID_BLOCK_INTERACT_COMMITTED
+        assert !event_is_plain_item_use(post)
+        sm += 1u32
+    }
+
+    // Other unrelated hook IDs also return false even with flags == 0.
+    let other_hooks: [u16; 7] = [
+        20u16,
+        21u16,
+        34u16,
+        36u16,
+        HOOK_ID_ENTITY_EVENT,
+        HOOK_ID_ITEM_PICKUP_TAKEN,
+        HOOK_ID_CLIENT_ENTITY_INTERACT,
+    ]
+    for hid in other_hooks {
+        let ev: EventContext = event_context_empty()
+        ev.hook_id = hid
+        ev.flags = 0u32
+        assert !event_is_plain_item_use(ev)
+    }
+
+    // HOOK_ITEM_ACTION (35) and synthetic SimHost (0) accept plain uses (with modifier flags)
+    // and reject every non-plain sub-event flag in EV_FLAG_ITEM_SUBEVENT_MASK.
+    let subs: [u32; 10] = [
+        EV_FLAG_ENTITY_INTERACT,
+        EV_FLAG_ITEM_FINISH_USE,
+        EV_FLAG_ITEM_USE_TICK,
+        EV_FLAG_ITEM_RELEASE_USE,
+        EV_FLAG_USE_FIRST,
+        EV_FLAG_ITEM_STACK_ON_ME,
+        EV_FLAG_ITEM_STACK_ON_OTHER,
+        EV_FLAG_ITEM_CRAFTED,
+        EV_FLAG_ITEM_BROKEN,
+        EV_FLAG_ITEM_BEFORE_FINISH,
+    ]
+    let valid_hooks: [u16; 2] = [0u16, 35u16]
+    for hid in valid_hooks {
+        let ev: EventContext = event_context_empty()
+        ev.hook_id = hid
+        ev.flags = 0u32
+        assert event_is_plain_item_use(ev)
+        ev.flags = 1u32 | 2u32 | EV_FLAG_CREATIVE
+        assert event_is_plain_item_use(ev)
+        for sf in subs {
+            ev.flags = sf | EV_FLAG_CREATIVE
+            assert !event_is_plain_item_use(ev)
+        }
+    }
+}
+
 test "issue_999_event_crafted_count_and_flags" {
     assert wire.HOOK_ITEM_ACTION == (1u64 << 35u64)
     assert EV_FLAG_ITEM_CRAFTED == (1u32 << 13u32)

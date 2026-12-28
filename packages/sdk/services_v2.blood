@@ -483,12 +483,13 @@ pub const EV_FLAG_ITEM_SUBEVENT_MASK: u32 =
     | EV_FLAG_ITEM_BROKEN
     | EV_FLAG_ITEM_BEFORE_FINISH
 
-/// Returns `true` when a `HOOK_ITEM_ACTION` `EventContext` is a plain item `use` or `useOn`
-/// (none of the `EV_FLAG_ITEM_SUBEVENT_MASK` sub-event bits are set; sneaking, offhand, and
-/// creative modifier flags remain allowed).
+/// Returns `true` when `ev` is a `HOOK_ITEM_ACTION` (`hook_id` `35`, or `0` for synthetic `SimHost`
+/// contexts) representing a plain item `use` or `useOn` (none of the `EV_FLAG_ITEM_SUBEVENT_MASK`
+/// sub-event bits are set; sneaking, offhand, and creative modifier flags remain allowed). Rejects
+/// other hook IDs because `EV_FLAG_ITEM_SUBEVENT_MASK` overlaps `EV_STATE_META_MASK` on block events.
 @budget(max_heap_allocs: 0)
 pub fn event_is_plain_item_use(ev: EventContext) -> bool {
-    (ev.flags & EV_FLAG_ITEM_SUBEVENT_MASK) == 0u32
+    (ev.hook_id == 0u16 || ev.hook_id == 35u16) && (ev.flags & EV_FLAG_ITEM_SUBEVENT_MASK) == 0u32
 }
 
 /// Returns the crafted output count stored in `ev.block_state_id` when `ev` is a
