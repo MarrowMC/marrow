@@ -2013,6 +2013,70 @@ pub fn rt_svc_dispatch_ui_draw_gpu_tex(
     svc_reply_bool(out_ptr, out_cap, ok)
 }
 
+/// Dispatches `OP_UI_DRAW_MESH` (`Ui.draw_mesh`), validating client side, handle ownership,
+/// bounds, and finite matrix values before queueing into `UiContext` (or `SimFrameCaptureState`
+/// when offline with no `UiContext`).
+pub fn rt_svc_dispatch_ui_draw_mesh(
+    bh: u64,
+    uh: u64,
+    mod_slot: u32,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let .Some((dst, mesh_id, texture_id, vp, tint_rgba)) = marrow.decode_ui_draw_mesh_req(in_bytes) else {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    if b_sl[0u64].hud_phase.current_ctx.is_some() {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let mesh_ok: bool = mod_slot < MAX_MOD_SLOTS
+        && marrow.sim_gpu_can_draw_mesh(b_sl[0u64].sim, mod_slot, mesh_id)
+    let tex_ok: bool = texture_id == 0u32
+        || (mod_slot < MAX_MOD_SLOTS
+            && marrow.sim_gpu_can_bind(b_sl[0u64].sim, mod_slot, marrow.GPU_BIND_TEXTURE, texture_id))
+    if !mesh_ok || !tex_ok {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let offline: bool = b_sl[0u64].frame_addr == 0u64
+    if offline && uh == 0u64 {
+        b_sl[0u64].sim.frame_capture.ui_mesh_draws.push(marrow.SimUiMeshDraw {
+            owner_slot: mod_slot, dst, mesh_id, texture_id, view_projection: vp, tint_rgba,
+        })
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_bool(out_ptr, out_cap, true)
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+    if uh == 0u64 {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let u_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+    defer rt_box_put<ui.UiContext>(uh, move u_bx)
+    let u_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut u_bx)
+    let ok: bool = ui.draw_mesh(mut u_sl[0u64], dst, mesh_id, texture_id, vp, tint_rgba)
+    svc_reply_bool(out_ptr, out_cap, ok)
+}
+
 /// Dispatches client-only `Ui.set_death_screen` (`OP_UI_SET_DEATH_SCREEN`) via `CFG_HOST_SYNC_CALL`
 /// (`SYNC_OP_SET_DEATH_SCREEN = 624`). `.Init`-safe; denies server hooks, dedicated servers, and
 /// remote server-pushed mods via `rt_client_session_slot_allowed`; suppresses outside `SIM_CMD_LIVE`.

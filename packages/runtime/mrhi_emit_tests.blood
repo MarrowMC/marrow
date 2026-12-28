@@ -5381,3 +5381,190 @@ test "issue_2088_v32_translucent_premultiplied_pipeline_and_order" {
     assert wire.get_f32_le(buf, s_mix.inst_data_off + 0u64 * 112u64 + 48u64) == 20.0f32
     assert wire.get_f32_le(buf, s_mix.inst_data_off + 3u64 * 112u64 + 48u64) == 23.0f32
 }
+
+test "issue_2161_ui_draw_mesh_remap_rects_and_preworld_flush" {
+    // 1. Reverse-Z remap: z' = 0.5 * (w - z) maps near (-1) -> 1.0, mid (0) -> 0.5, far (+1) -> 0.0.
+    let id_vp: [f32; 16] = [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 1.0f32,
+    ]
+    let .Some(rvp) = mrhi_ui_mesh_remap_vp(id_vp) else { assert false; return }
+    // For (0, 0, z, 1): z' = rvp[10]*z + rvp[14].
+    assert rvp[10u64] * (-1.0f32) + rvp[14u64] == 1.0f32
+    assert rvp[10u64] * 0.0f32 + rvp[14u64] == 0.5f32
+    assert rvp[10u64] * 1.0f32 + rvp[14u64] == 0.0f32
+
+    // 2. Bottom-left-origin viewport & scissor with gui_scale = 2.0 on 640x360 framebuffer.
+    let dst: marrow.Rect = marrow.rect(10.0f32, 20.0f32, 100.0f32, 50.0f32)
+    let clip: marrow.Rect = marrow.rect(15.0f32, 25.0f32, 80.0f32, 30.0f32)
+    let .Some((vx, vy, vw, vh, sx, sy, sw, sh)) = mrhi_ui_mesh_rects(dst, clip, 640u32, 360u32, 2.0f32) else {
+        assert false; return
+    }
+    // dst px: x=[20,220], y_top=[40,140] -> y_bot = 360 - 140 = 220.
+    assert vx == 20i32 && vy == 220i32 && vw == 200u32 && vh == 100u32
+    // clip px: x=[30,190], y_top=[50,110] -> y_bot = 360 - 110 = 250.
+    assert sx == 30i32 && sy == 250i32 && sw == 160u32 && sh == 60u32
+    // Offscreen clip returns .None.
+    assert mrhi_ui_mesh_rects(dst, marrow.rect(400.0f32, 0.0f32, 10.0f32, 10.0f32), 640u32, 360u32, 2.0f32).is_none()
+
+    // 3. Pre-world end-to-end: upload land (opaque + FOG/WORLD_LIT stripped) + water (translucent) + tex,
+    //    dispatch OP_UI_DRAW_MESH between two ui.surface quads, flush ONLY rt_flush_mrhi_ui (no world pass!).
+    provide { sys.SysC, RtC } {
+        let cc_cap: u64 = 131072u64
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        let p_in: u64 = RtC.mrt_alloc_zero(256u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        assert cc != 0u64 && p_in != 0u64 && p_out != 0u64
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        assert dual_ring_init(cc, cc_cap)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = cc
+        b0.mrhi_ui_kit_sent = true
+        b0.mrhi_ui_font_sent = true
+        let land_fl: u32 = gpu.MESH_FLAG_UNSHADED.to_u32() | gpu.MESH_FLAG_FOG.to_u32() | gpu.MESH_FLAG_WORLD_LIT.to_u32()
+        let water_fl: u32 = gpu.MESH_FLAG_UNSHADED.to_u32() | gpu.MESH_FLAG_TRANSLUCENT.to_u32() | gpu.MESH_FLAG_FOG.to_u32()
+        let m_land: u32 = rt_mesh_upload_v32(mut b0, 0x1111u64, Vec.filled<u8>(96u64, 0u8), [0u32, 1u32, 2u32], land_fl)
+        let m_water: u32 = rt_mesh_upload_v32(mut b0, 0x2222u64, Vec.filled<u8>(96u64, 0u8), [0u32, 1u32, 2u32], water_fl)
+        assert m_land != 0u32 && m_water != 0u32
+        let _ = b0.sim.mesh_owners.insert(m_land, 1u32)
+        let _ = b0.sim.mesh_owners.insert(m_water, 1u32)
+        let px: [u8; 16] = [255u8; 16]
+        let tid: u32 = svc_gpu_alloc_custom_tex_rgba8(mut b0, 1u32, 2u32, 2u32, marrow.TEX_FLAG_LINEAR, px)
+        assert tid != 0u32
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let u0: ui.UiContext = ui.UiContext.new()
+        ui.begin_frame(mut u0, 320i32, 180i32, 2.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+        let flat: marrow.SurfaceStyle = marrow.SurfaceStyle {
+            mode: marrow.SURF_SOLID_RECT, rgba0: 0x2222_22FFu32, rgba1: 0u32,
+            radius_px: 0u8, border_half_px: 0u8, uv: (0u16, 0u16, 0u16, 0u16),
+            aux: (0u8, 0u8, 0u8, 0u8), flags: 0u8,
+        }
+        // Panel behind preview.
+        ui.surface(mut u0, marrow.rect(0.0f32, 0.0f32, 200.0f32, 100.0f32), flat)
+        let _ck: u8 = ui.push_clip(mut u0, clip)
+        let uh: u64 = rt_slot_new<ui.UiContext>(move u0)
+        defer { let _ = rt_slot_try_drop<ui.UiContext>(uh) }
+
+        let req_land: [u8; 92] = [0u8; 92]
+        let req_water: [u8; 92] = [0u8; 92]
+        assert marrow.encode_ui_draw_mesh_req(mut req_land, dst, m_land, tid, id_vp, 0xFFFF_FFFFu32)
+        assert marrow.encode_ui_draw_mesh_req(mut req_water, dst, m_water, 0u32, id_vp, 0xFFFF_FFFFu32)
+
+        // Cross-slot (slot 2) rejected with false; slot 1 accepted for both land & water.
+        let ob: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_write(p_in, req_land)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 2u32, marrow.OP_UI_DRAW_MESH, p_in, 92u32, p_out, 1u32, uh, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 0u8
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DRAW_MESH, p_in, 92u32, p_out, 1u32, uh, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 1u8
+        sys.SysC.msys_mem_write(p_in, req_water)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DRAW_MESH, p_in, 92u32, p_out, 1u32, uh, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 1u8
+
+        // Second distinct viewport (after pop_clip) + clipped-away call + label quad AFTER preview.
+        {
+            let ux: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            ui.pop_clip(mut ux)
+            let _ck2: u8 = ui.push_clip(mut ux, marrow.rect(250.0f32, 0.0f32, 10.0f32, 10.0f32))
+            // Completely clipped away: returns true without adding a span.
+            assert ui.draw_mesh(mut ux, dst, m_land, tid, id_vp, 0xFFFF_FFFFu32)
+            ui.pop_clip(mut ux)
+            // Distinct viewport -> separate depth-cleared pass.
+            assert ui.draw_mesh(mut ux, marrow.rect(120.0f32, 20.0f32, 50.0f32, 50.0f32), m_land, tid, id_vp, 0xFFFF_FFFFu32)
+            // Overlay/label quad drawn after both previews on the same layer.
+            ui.surface(mut ux, marrow.rect(12.0f32, 22.0f32, 40.0f32, 10.0f32), flat)
+            rt_slot_put<ui.UiContext>(uh, move ux)
+        }
+
+        // Server hook denied.
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DRAW_MESH, p_in, 92u32, p_out, 1u32, uh, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.is_server_hook = false
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+
+        // Flush ONLY rt_flush_mrhi_ui (simulating pre-world Create New World screen).
+        assert rt_flush_mrhi_ui(bh, uh, 640i32, 360i32)
+
+        let pkt: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+        let saw_mesh_buf: bool = false
+        let saw_tex_create: bool = false
+        let submits: Vec<(u64, u32, u64)> = Vec.new<(u64, u32, u64)>() // (depth_handle, draw_indexed_count, first_vbo_off)
+        let saw_land_flags: bool = false
+        let saw_water_flags: bool = false
+        while dual_ring_cmd_pop(cc, mut pkt.view_of_mut()) is .Some((op, fl, ln)) {
+            if op == wire.CMD_MRHI_RESOURCE {
+                let sub: u32 = wire.get_u32_le(pkt.view_of(), 0u64)
+                if sub == MRHI_RES_CREATE_BUFFER { saw_mesh_buf = true }
+                if sub == MRHI_RES_CREATE_TEXTURE_RGBA8 { saw_tex_create = true }
+            } else if op == wire.CMD_MRHI_SUBMIT {
+                assert fl == rhi.MRHI_SUBMIT_FLAG_POST_GUI
+                let cur: u64 = rhi.MRHI_HEADER_BYTES
+                let dh: u64 = 0u64
+                let di_cnt: u32 = 0u32
+                let vbo_off: u64 = 0u64
+                let got_vbo_off: bool = false
+                while cur < ln.to_u64() {
+                    let cop: u16 = wire.get_u16_le(pkt.view_of(), cur)
+                    let cpl: u64 = wire.get_u32_le(pkt.view_of(), cur + 4u64).to_u64()
+                    let p: u64 = cur + 8u64
+                    if cop == rhi.CMD_BEGIN_PASS {
+                        dh = wire.get_u64_le(pkt.view_of(), p + 16u64)
+                    } else if cop == rhi.CMD_DRAW_INDEXED {
+                        di_cnt += 1u32
+                    } else if cop == rhi.CMD_WRITE_BUFFER {
+                        let bh_id: u64 = wire.get_u64_le(pkt.view_of(), p)
+                        let boff: u64 = wire.get_u64_le(pkt.view_of(), p + 8u64)
+                        if bh_id == rhi.MRHI_HANDLE_DYN_VBO && !got_vbo_off {
+                            vbo_off = boff
+                            got_vbo_off = true
+                        } else if bh_id == rhi.MRHI_HANDLE_DYN_INST_VBO && cpl >= 24u64 + 112u64 {
+                            let ef: u32 = wire.get_u32_le(pkt.view_of(), p + 24u64 + 96u64)
+                            assert (ef & (gpu.MESH_FLAG_FOG.to_u32() | gpu.MESH_FLAG_WORLD_LIT.to_u32())) == 0u32
+                            if ef == gpu.MESH_FLAG_UNSHADED.to_u32() { saw_land_flags = true }
+                            if ef == (gpu.MESH_FLAG_UNSHADED.to_u32() | gpu.MESH_FLAG_TRANSLUCENT.to_u32()) { saw_water_flags = true }
+                        }
+                    }
+                    cur += ((8u64 + cpl + 7u64) / 8u64) * 8u64
+                }
+                submits.push((dh, di_cnt, vbo_off))
+            }
+        }
+        assert saw_mesh_buf && saw_tex_create && saw_land_flags && saw_water_flags
+        // Exact UI order: [0] ui48 panel, [1] shared-depth mesh pass (land+water = 2 draws),
+        // [2] second viewport mesh pass (1 draw), [3] ui48 label (non-overlapping vbo_off > 0).
+        assert submits.len() == 4u64
+        assert submits[0u64].0 == 0u64 && submits[0u64].1 == 0u32 && submits[0u64].2 == 0u64
+        assert submits[1u64].0 == rhi.MRHI_HANDLE_UI_MESH_DEPTH && submits[1u64].1 == 2u32
+        assert submits[2u64].0 == rhi.MRHI_HANDLE_UI_MESH_DEPTH && submits[2u64].1 == 1u32
+        assert submits[3u64].0 == 0u64 && submits[3u64].1 == 0u32 && submits[3u64].2 == 48u64
+
+        // After slot clear (hot reload), stale mesh handle is rejected with false.
+        {
+            let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_gpu_stream_clear_slot(mut bc, 1u32)
+            rt_slot_put<HostBridge>(bh, move bc)
+        }
+        sys.SysC.msys_mem_write(p_in, req_land)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_DRAW_MESH, p_in, 92u32, p_out, 1u32, uh, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob)
+        assert ob[0u64] == 0u8
+    }
+}

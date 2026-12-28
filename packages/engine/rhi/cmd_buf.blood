@@ -119,6 +119,18 @@ pub const MRHI_HANDLE_FOG_UBO: u64 = 0x4000_0010u64
 /// Built-in `MRHI` pipeline handle for 32 B `Vertex32` premultiplied-alpha translucent skinned/lit meshes
 /// (`ONE / ONE_MINUS_SRC_ALPHA`, depth write off; selected by `MESH_FLAG_TRANSLUCENT | MESH_FLAG_PREMULTIPLIED`).
 pub const MRHI_HANDLE_PIPE_V32_TRANSLUCENT_PREMUL: u64 = 0x4000_0011u64
+/// Built-in `MRHI` texture-view handle for the lazily allocated framebuffer-sized isolated depth
+/// attachment used by `Ui.draw_mesh` (cleared per viewport batch; never shared with `MAIN_DEPTH`).
+pub const MRHI_HANDLE_UI_MESH_DEPTH: u64 = 0x4000_0012u64
+/// Built-in `MRHI` uniform-buffer handle for the lazily allocated 3-frame ringed `Ui.draw_mesh`
+/// per-draw `FrameUbo` buffer (`64 * 256 = 16,384` B; never touches world `MRHI_HANDLE_FRAME_UBO`).
+pub const MRHI_HANDLE_UI_MESH_UBO: u64 = 0x4000_0013u64
+/// 256-byte-aligned stride between consecutive `Ui.draw_mesh` `FrameUbo` slices in `MRHI_HANDLE_UI_MESH_UBO`.
+pub const MRHI_UI_MESH_UBO_STRIDE: u64 = 256u64
+/// Maximum `Ui.draw_mesh` draws supported per UI frame in `MRHI_HANDLE_UI_MESH_UBO`.
+pub const MRHI_UI_MESH_MAX_DRAWS: u64 = 64u64
+/// Per-slot byte capacity of `MRHI_HANDLE_UI_MESH_UBO` (`64 * 256` B).
+pub const MRHI_UI_MESH_UBO_BYTES: u64 = 16384u64
 /// Per-slot byte capacity of `MRHI_HANDLE_DYN_INST_VBO` (1 MiB).
 pub const MRHI_DYN_INST_VBO_BYTES: u64 = 1_048_576u64
 /// Per-instance vertex-buffer byte stride for the built-in `Vertex32` pipelines (`mat4 model + vec4 tint + vec4 uvRect + uvec4 flagsPad`).

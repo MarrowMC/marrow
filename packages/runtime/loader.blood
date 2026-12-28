@@ -7118,6 +7118,9 @@ priv fn svc_dispatch_gpu(
         let b_bx50: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl50: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx50)
         let id: u32 = rt_mesh_upload_v32(mut b_sl50[0u64], asset_hash, move verts, move indices, flags)
+        if id != 0u32 {
+            let _ = b_sl50[0u64].sim.mesh_owners.insert(id, mod_slot)
+        }
         rt_box_put<HostBridge>(bh, move b_bx50)
         svc_reply_u32(out_ptr, out_cap, id)
     } else if op == marrow.OP_GPU_MESH_UNREGISTER {
@@ -9965,6 +9968,9 @@ priv fn svc_dispatch_decoded(
         }
         if op == marrow.OP_UI_DRAW_GPU_TEX {
             return rt_svc_dispatch_ui_draw_gpu_tex(bh, uh, mod_slot, in_bytes, out_ptr, out_cap)
+        }
+        if op == marrow.OP_UI_DRAW_MESH {
+            return rt_svc_dispatch_ui_draw_mesh(bh, uh, mod_slot, in_bytes, out_ptr, out_cap)
         }
         if op == marrow.OP_UI_DISPLAY_ITEM_ACTIVATION {
             return svc_ui_display_item_activation(bh, in_bytes, out_ptr, out_cap)

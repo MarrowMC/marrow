@@ -2939,6 +2939,32 @@ pub shareable service Ui {
     /// mod slot to own `tex_id` (or have read-only access via `Gpu.resource_share`); returns `false`
     /// for destroyed, unknown, or cross-slot handles. Client-only; denied on `.Server` hooks.
     fn draw_gpu_tex(tex_id: u32, dst: Rect, u0: f32, v0: f32, u1: f32, v1: f32, tint_rgba: u32, flags: u32) -> bool
+
+    /// Draws an uploaded `Vertex32` mesh (`Gpu.mesh_upload_v32`) inside a clipped UI viewport
+    /// `dst` (logical GUI pixels, top-left origin) in exact `HOOK_HUD_2D` / `MarrowScreen` layer
+    /// and submission order. Safe before any world or player exists (for example, a local screen
+    /// over Title or Create New World); pending mesh and texture uploads flush before drawing.
+    ///
+    /// `view_projection` is a column-major 4x4 matrix mapping mesh-space coordinates to
+    /// right-handed NDC (`x` right `[-1, 1]`, `y` up `[-1, 1]`, `z` forward `[-1, 1]` from near
+    /// `-1` to far `+1`, matching `math.m4_ortho` and `math.m4_perspective`; remapped internally
+    /// to Renderpearl reverse-Z `[0, 1]`). `texture_id` must be owned by (or shared with) the
+    /// calling mod slot, or `0` for the built-in 1x1 white texture. `tint_rgba` is `0xRRGGBBAA`.
+    ///
+    /// Reuses upload-time `MESH_FLAG_CUTOUT`, `MESH_FLAG_UNSHADED`, `MESH_FLAG_TRANSLUCENT`, and
+    /// `MESH_FLAG_PREMULTIPLIED` (and selects translucent blending when `tint_rgba` alpha is below
+    /// `255` without `MESH_FLAG_CUTOUT`). World-only flags (`MESH_FLAG_FOG`, `MESH_FLAG_WORLD_LIT`,
+    /// `MESH_FLAG_BILLBOARD`, `MESH_FLAG_BILLBOARD_Y`, `MESH_FLAG_SKINNED`) are cleared in UI, and
+    /// world dynamic point lights never apply. Consecutive `draw_mesh` calls on the same layer with
+    /// identical `dst` and active clip share one freshly cleared, isolated depth buffer so opaque
+    /// geometry occludes translucent geometry behind it without touching other panels or world depth.
+    ///
+    /// Requires the calling mod slot to own `mesh_id`. Returns `false` (without crashing or
+    /// quarantining) for non-finite/out-of-bounds `dst` or `view_projection`, unknown/destroyed/
+    /// cross-slot handles, calls inside `HOOK_HUD_PHASE`, or when the 64-draw per-frame cap is full.
+    /// Returns `true` without drawing when valid input is clipped away to empty or has alpha `0`.
+    /// Client-only; denied on `.Server` hooks.
+    fn draw_mesh(dst: Rect, mesh_id: u32, texture_id: u32, view_projection: [f32; 16], tint_rgba: u32) -> bool
     /// Sets or clears (`argb == 0`) a per-mod-slot base `PotionContents` `0xAARRGGBB` color override
     /// for `potion_id_hash` (`xxh64("ns:path", 0)`, e.g. `minecraft:mundane`, `awkward`, `thick`).
     /// Pass `potion_id_hash == 0 && argb == 0` to clear all overrides owned by this mod slot.

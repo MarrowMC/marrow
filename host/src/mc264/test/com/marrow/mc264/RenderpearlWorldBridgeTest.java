@@ -2714,6 +2714,17 @@ public final class RenderpearlWorldBridgeTest {
             return this;
         }
 
+        MrhiBuilder beginColorDepthPass(int w, int h, long depthH, int dLoad, int dStore, double clearDepth) {
+            rec(RenderpearlMrhiReplayer.CMD_BEGIN_PASS, 72);
+            bb.putInt(0).putInt(0).putInt(w).putInt(h);
+            bb.putLong(depthH).put((byte) dLoad).put((byte) dStore).put((byte) 0).put((byte) 1)
+                .putInt(0).putLong(Double.doubleToRawLongBits(clearDepth));
+            bb.putLong(RenderpearlWorldBridge.HANDLE_MAIN_COLOR)
+                .put((byte) 0).put((byte) 0).putShort((short) 0).putInt(0)
+                .putFloat(0f).putFloat(0f).putFloat(0f).putFloat(1f);
+            return this;
+        }
+
         MrhiBuilder endPass() {
             rec(RenderpearlMrhiReplayer.CMD_END_PASS, 0);
             return this;
@@ -5889,6 +5900,187 @@ public final class RenderpearlWorldBridgeTest {
         }
     }
 
+    private static void testIssue2161UiMeshDepthAndBuffers() {
+        check(RenderpearlWorldBridge.HANDLE_UI_MESH_DEPTH == 0x4000_0012L, "HANDLE_UI_MESH_DEPTH == 0x4000_0012L");
+        check(RenderpearlWorldBridge.HANDLE_UI_MESH_UBO == 0x4000_0013L, "HANDLE_UI_MESH_UBO == 0x4000_0013L");
+        check(RenderpearlWorldBridge.UI_MESH_UBO_BYTES == 64 * 256, "UI_MESH_UBO_BYTES == 16384");
+        check(RenderpearlWorldBridge.UI_MESH_INST_VBO_BYTES == 64 * 112, "UI_MESH_INST_VBO_BYTES == 7168");
+
+        ClassLoader cl = RenderpearlWorldBridgeTest.class.getClassLoader();
+        List<String> events = new ArrayList<>();
+        List<FakeTexture> depthTexes = new ArrayList<>();
+        List<RecordingBuffer> uiMeshUbos = new ArrayList<>();
+        List<RecordingBuffer> uiInstVbos = new ArrayList<>();
+        List<RecordingBuffer> worldInstVbos = new ArrayList<>();
+        List<RecordingBuffer> uiZeroLights = new ArrayList<>();
+        List<GpuBuffer> boundLights = new ArrayList<>();
+        List<GpuTextureView> passDepthViews = new ArrayList<>();
+        boolean[] inPass = {false};
+
+        var passProxy = (com.mojang.renderpearl.api.commands.RenderPass) Proxy.newProxyInstance(
+            cl, new Class<?>[] {com.mojang.renderpearl.api.commands.RenderPass.class}, (p, m, a) -> {
+                String mn = m.getName();
+                if ("setViewport".equals(mn)) {
+                    events.add("vp:" + a[0] + "," + a[1] + "," + a[2] + "," + a[3]);
+                } else if ("enableScissor".equals(mn)) {
+                    events.add("sc:" + a[0] + "," + a[1] + "," + a[2] + "," + a[3]);
+                } else if ("setUniform".equals(mn) && "u3".equals(a[0]) && a[1] instanceof GpuBufferSlice sl) {
+                    boundLights.add(sl.buffer());
+                } else if ("draw".equals(mn)) {
+                    events.add("draw:" + a[1]);
+                } else if ("drawIndexed".equals(mn)) {
+                    events.add("drawIdx:" + a[0]);
+                } else if ("close".equals(mn)) {
+                    inPass[0] = false;
+                    events.add("pass:end");
+                }
+                return null;
+            });
+        CommandEncoder enc = (CommandEncoder) Proxy.newProxyInstance(
+            cl, new Class<?>[] {CommandEncoder.class}, (p, m, a) -> {
+                String mn = m.getName();
+                if ("writeToBuffer".equals(mn)) {
+                    check(!inPass[0], "UI mesh writeToBuffer must occur outside RenderPass");
+                    GpuBufferSlice sl = (GpuBufferSlice) a[0];
+                    ByteBuffer src = (ByteBuffer) a[1];
+                    if (sl.buffer() instanceof RecordingBuffer rb) {
+                        check(!rb.closed, "writeToBuffer targets live buffer " + rb.label);
+                        src.duplicate().get(rb.bytes, (int) sl.offset(), src.remaining());
+                        rb.writeCount++;
+                    }
+                } else if ("createRenderPass".equals(mn)) {
+                    check(!inPass[0], "no nested UI RenderPass");
+                    inPass[0] = true;
+                    var desc = (com.mojang.renderpearl.api.commands.RenderPassDescriptor) a[0];
+                    var atts = desc.attachments();
+                    GpuTextureView dv = atts.size() > 1 ? atts.get(1).textureView() : null;
+                    passDepthViews.add(dv);
+                    events.add(dv != null ? "pass:depth" : "pass:color");
+                    return passProxy;
+                }
+                return null;
+            });
+        var dev = (com.mojang.renderpearl.api.device.GpuDevice) Proxy.newProxyInstance(
+            cl, new Class<?>[] {com.mojang.renderpearl.api.device.GpuDevice.class}, (p, m, a) -> {
+                String mn = m.getName();
+                if ("createCommandEncoder".equals(mn)) return enc;
+                if ("createBuffer".equals(mn)) {
+                    String label = a[0] instanceof java.util.function.Supplier<?> sup ? String.valueOf(sup.get()) : String.valueOf(a[0]);
+                    RecordingBuffer rb = new RecordingBuffer(label, (Integer) a[1], ((Long) a[2]).intValue());
+                    if (label.startsWith("marrow_ui_mesh_ubo_")) uiMeshUbos.add(rb);
+                    else if (label.startsWith("marrow_ui_dyn_inst_vbo_")) uiInstVbos.add(rb);
+                    else if (label.startsWith("marrow_dyn_inst_vbo_")) worldInstVbos.add(rb);
+                    else if ("marrow_ui_zero_lights_ubo".equals(label)) uiZeroLights.add(rb);
+                    return rb;
+                }
+                if ("createTexture".equals(mn)) {
+                    String label = a[0] instanceof java.util.function.Supplier<?> sup ? String.valueOf(sup.get()) : String.valueOf(a[0]);
+                    FakeTexture ft = new FakeTexture(label, (Integer) a[3], (Integer) a[4], (GpuFormat) a[2], (Integer) a[1]);
+                    if ("marrow_ui_mesh_depth".equals(label)) depthTexes.add(ft);
+                    return ft;
+                }
+                if ("createTextureView".equals(mn)) return new FakeTextureView((GpuTexture) a[0]);
+                if ("createSampler".equals(mn)) return new FakeSampler();
+                return null;
+            });
+
+        FakeTextureView color64 = new FakeTextureView(new FakeTexture("main64", 64, 64));
+        FakeTextureView color128 = new FakeTextureView(new FakeTexture("main128", 128, 96));
+        FakeTextureView worldDepth128 = new FakeTextureView(new FakeTexture("wdepth", 128, 96, GpuFormat.D24_UNORM_S8_UINT, GpuTexture.USAGE_RENDER_ATTACHMENT));
+        var rfs = new com.marrow.hostcore.RenderFrameSync();
+        long uiPipe = 310L;
+        long meshPipe = 311L;
+        long vboH = 0x1000_0001L;
+        long iboH = 0x2000_0001L;
+
+        try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+            // Built-in handle reservation guards.
+            boolean rejBuf = false;
+            try { bridge.registerBuffer(RenderpearlWorldBridge.HANDLE_UI_MESH_UBO, new RecordingBuffer("x", 0, 16)); }
+            catch (IllegalArgumentException expected) { rejBuf = true; }
+            check(rejBuf, "registerBuffer rejects HANDLE_UI_MESH_UBO");
+            check(!bridge.destroyBuffer(RenderpearlWorldBridge.HANDLE_UI_MESH_UBO), "destroyBuffer ignores HANDLE_UI_MESH_UBO");
+
+            boolean rejTex = false;
+            FakeTexture dummy = new FakeTexture("x", 1, 1);
+            try { bridge.registerTexture(RenderpearlWorldBridge.HANDLE_UI_MESH_DEPTH, dummy, new FakeTextureView(dummy)); }
+            catch (IllegalArgumentException expected) { rejTex = true; }
+            check(rejTex, "registerTexture rejects HANDLE_UI_MESH_DEPTH");
+            check(!bridge.destroyTexture(RenderpearlWorldBridge.HANDLE_UI_MESH_DEPTH), "destroyTexture ignores HANDLE_UI_MESH_DEPTH");
+
+            bridge.registerPipeline(uiPipe, new FakePipeline());
+            bridge.registerPipeline(meshPipe, new FakePipeline());
+            bridge.registerBuffer(vboH, new RecordingBuffer("vbo", GpuBuffer.USAGE_VERTEX, 96));
+            bridge.registerBuffer(iboH, new RecordingBuffer("ibo", GpuBuffer.USAGE_INDEX, 12));
+
+            // 1. Pre-world (mainDepthView == null): ui48 -> 2-draw shared-depth UI mesh pass -> ui48.
+            byte[] ubo0 = new byte[128]; ubo0[0] = 1;
+            byte[] ubo1 = new byte[128]; ubo1[0] = 2;
+            byte[] inst0 = new byte[112]; inst0[0] = 3;
+            byte[] inst1 = new byte[112]; inst1[0] = 4;
+            MemorySegment meshStream = new MrhiBuilder()
+                .writeBufAt(RenderpearlWorldBridge.HANDLE_UI_MESH_UBO, 0L, ubo0)
+                .writeBufAt(RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, 0L, inst0)
+                .writeBufAt(RenderpearlWorldBridge.HANDLE_UI_MESH_UBO, 256L, ubo1)
+                .writeBufAt(RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, 112L, inst1)
+                .beginColorDepthPass(64, 64, RenderpearlWorldBridge.HANDLE_UI_MESH_DEPTH, 1, 1, 0.0)
+                .viewport(8, 12, 40, 32)
+                .enableScissor(10, 14, 30, 20)
+                .setPipeline(meshPipe)
+                .setUbo(0, RenderpearlWorldBridge.HANDLE_UI_MESH_UBO, 0L, 128L)
+                .setUbo(3, RenderpearlWorldBridge.HANDLE_LIGHTS_UBO, 0L, 528L)
+                .setVbo(0, vboH, 0L, 0L)
+                .setIbo(iboH, 1)
+                .setVbo(1, RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, 0L, 112L)
+                .drawIndexed(3, 1, 0, 0, 0)
+                .setUbo(0, RenderpearlWorldBridge.HANDLE_UI_MESH_UBO, 256L, 128L)
+                .setVbo(1, RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, 112L, 112L)
+                .drawIndexed(3, 1, 0, 0, 0)
+                .disableScissor()
+                .endPass()
+                .build();
+
+            bridge.enqueueStream(buildUiTestStream(uiPipe, 1, (byte) 0x11), false, true, false);
+            bridge.enqueueStream(meshStream, false, true, false);
+            bridge.enqueueStream(buildUiTestStream(uiPipe, 1, (byte) 0x22), false, true, false);
+            bridge.flushPostGuiQueues(null, dev, color64, null, 64, 64, rfs, null);
+
+            check(events.equals(List.of(
+                "pass:color", "draw:1", "pass:end",
+                "pass:depth", "vp:8,12,40,32", "sc:10,14,30,20", "drawIdx:3", "drawIdx:3", "pass:end",
+                "pass:color", "draw:1", "pass:end"
+            )), "pre-world UI mesh pass preserves exact UI order: " + events);
+            check(depthTexes.size() == 1 && depthTexes.get(0).getFormat() == GpuFormat.D32_FLOAT,
+                "pre-world UI mesh depth defaults to D32_FLOAT");
+            check(depthTexes.get(0).usage() == GpuTexture.USAGE_RENDER_ATTACHMENT,
+                "UI mesh depth uses USAGE_RENDER_ATTACHMENT");
+            check(uiMeshUbos.size() == 1 && uiInstVbos.size() == 1 && worldInstVbos.isEmpty(),
+                "UI mesh uses dedicated UBO and instance VBO without touching world dynInstVboRing");
+            check(uiMeshUbos.get(0).bytes[0] == 1 && uiMeshUbos.get(0).bytes[256] == 2,
+                "UI mesh UBO slices stay disjoint at 256 B stride");
+            check(uiZeroLights.size() == 1 && boundLights.size() == 1 && boundLights.get(0) == uiZeroLights.get(0),
+                "UI mesh binds dedicated zeroed lights UBO");
+
+            // 2. Resize + in-world depth format (D24_UNORM_S8_UINT): recreates isolated depth, never uses worldDepth128.
+            passDepthViews.clear();
+            MemorySegment meshStream2 = new MrhiBuilder()
+                .beginColorDepthPass(128, 96, RenderpearlWorldBridge.HANDLE_UI_MESH_DEPTH, 1, 1, 0.0)
+                .endPass()
+                .build();
+            bridge.enqueueStream(meshStream2, false, true, false);
+            bridge.flushPostGuiQueues(null, dev, color128, worldDepth128, 128, 96, rfs, null);
+            check(depthTexes.size() == 2 && depthTexes.get(0).isClosed(), "old UI mesh depth closed on resize");
+            check(depthTexes.get(1).getWidth(0) == 128 && depthTexes.get(1).getHeight(0) == 96
+                && depthTexes.get(1).getFormat() == GpuFormat.D24_UNORM_S8_UINT,
+                "resized UI mesh depth matches framebuffer size and mainDepthView format");
+            check(passDepthViews.size() == 1 && passDepthViews.get(0) != worldDepth128,
+                "UI mesh pass never attaches world mainDepthView");
+        }
+        check(depthTexes.get(1).isClosed(), "bridge.close() closes UI mesh depth texture");
+        check(uiMeshUbos.get(0).closed && uiInstVbos.get(0).closed && uiZeroLights.get(0).closed,
+            "bridge.close() closes UI mesh UBO, instance VBO, and zero lights UBO");
+    }
+
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
         testBlendPresetMultiplyAndAudit();
@@ -5916,6 +6108,7 @@ public final class RenderpearlWorldBridgeTest {
         testIssue1907TextureMipmapsAndCoalescing();
         testIssue1908Texture4096DeviceLimitAndBudget();
         testIssue2056ScreenshotStageRouting();
+        testIssue2161UiMeshDepthAndBuffers();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

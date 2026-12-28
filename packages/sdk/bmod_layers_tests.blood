@@ -15531,3 +15531,120 @@ test "issue_2154_bmod_player_known_movement_wire_and_gates" {
         }
     }
 }
+
+priv struct UiMeshWireSink {
+    priv calls: u64
+    priv last_op: u32
+    priv last_req: Vec<u8>
+}
+
+priv layer UiMeshWireInvoker(s: std.sync.Shared<std.sync.Mutex<UiMeshWireSink>>): VtableInvoker {
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out_buf: [u8]) -> i32 {
+        let ok: bool = std.sync.Shared.with_mutex<UiMeshWireSink, bool>(s, |mut st: UiMeshWireSink| -> bool {
+            st.calls += 1u64
+            st.last_op = op
+            st.last_req = copy_slice_to_vec(in_bytes)
+            svc_id == abi_vtable.SVC_UI && op == OP_UI_DRAW_MESH && decode_ui_draw_mesh_req(in_bytes).is_some()
+        })
+        if !ok { return abi_vtable.SVC_ERR_BAD_ARG }
+        let _ = encode_bool_resp(mut out_buf, true)
+        1i32
+    }
+    fn on_error(_ctx: VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {}
+}
+
+test "issue_2161_ui_draw_mesh_codec_bmod_and_sim_host" {
+    assert OP_UI_DRAW_MESH == 0x05B3u32
+    let vp: [f32; 16] = [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.5f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, -0.5f32, 0.0f32,
+        0.25f32, -0.25f32, 0.1f32, 1.0f32,
+    ]
+    let dst: Rect = rect(12.0f32, 24.0f32, 160.0f32, 120.0f32)
+
+    // 1. Codec round-trip and validation (including texture_id == 0).
+    let buf: [u8; 92] = [0u8; 92]
+    assert encode_ui_draw_mesh_req(mut buf, dst, 7u32, 0u32, vp, 0xFF80_40C0u32)
+    let .Some((dd, dm, dt, dvp, dtint)) = decode_ui_draw_mesh_req(buf) else { assert false; return }
+    assert dd.x == 12.0f32 && dd.y == 24.0f32 && dd.w == 160.0f32 && dd.h == 120.0f32
+    assert dm == 7u32 && dt == 0u32 && dtint == 0xFF80_40C0u32
+    assert dvp[5u64] == 1.5f32 && dvp[10u64] == -0.5f32 && dvp[14u64] == 0.1f32
+    assert decode_ui_draw_mesh_req(buf[0u64..91u64]).is_none()
+    assert !encode_ui_draw_mesh_req(mut buf, dst, 0u32, 0u32, vp, 0xFFFF_FFFFu32)
+    assert !encode_ui_draw_mesh_req(mut buf, dst, GPU_STREAM_MAX_HANDLE + 1u32, 0u32, vp, 0xFFFF_FFFFu32)
+    assert !encode_ui_draw_mesh_req(mut buf, dst, 1u32, GPU_STREAM_MAX_HANDLE + 1u32, vp, 0xFFFF_FFFFu32)
+    assert !encode_ui_draw_mesh_req(mut buf, rect(0.0f32, 0.0f32, 0.0f32, 10.0f32), 1u32, 0u32, vp, 0xFFFF_FFFFu32)
+    assert !encode_ui_draw_mesh_req(mut buf, rect(0.0f32, 0.0f32, 20000.0f32, 10.0f32), 1u32, 0u32, vp, 0xFFFF_FFFFu32)
+    assert !encode_ui_draw_mesh_req(mut buf, rect(std.f32.NAN, 0.0f32, 10.0f32, 10.0f32), 1u32, 0u32, vp, 0xFFFF_FFFFu32)
+    let bad_vp: [f32; 16] = vp
+    bad_vp[11u64] = std.f32.INFINITY
+    assert !encode_ui_draw_mesh_req(mut buf, dst, 1u32, 0u32, bad_vp, 0xFFFF_FFFFu32)
+
+    // 2. BmodUiLayer loopback: valid sends 92 B, invalid/uncapped returns false with 0 wire calls.
+    let sink = std.sync.Shared.new_mutex<UiMeshWireSink>(UiMeshWireSink {
+        calls: 0u64, last_op: 0u32, last_req: Vec.new<u8>(),
+    })
+    defer std.sync.Shared.release_mutex(move sink)
+    let ctx_ui: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = UiMeshWireInvoker(sink) } {
+        provide { marrow.Ui = BmodUiLayer(ctx_ui) } {
+            assert Ui.draw_mesh(dst, 3u32, 5u32, vp, 0xFFFF_FFFFu32)
+            assert !Ui.draw_mesh(dst, 0u32, 5u32, vp, 0xFFFF_FFFFu32)
+            assert !Ui.draw_mesh(dst, 3u32, 5u32, bad_vp, 0xFFFF_FFFFu32)
+        }
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert !Ui.draw_mesh(dst, 3u32, 5u32, vp, 0xFFFF_FFFFu32)
+        }
+    }
+    let (wc, wop, wlen) = std.sync.Shared.with_mutex<UiMeshWireSink, (u64, u32, u64)>(sink, |mut st: UiMeshWireSink| -> (u64, u32, u64) {
+        (st.calls, st.last_op, st.last_req.len())
+    })
+    assert wc == 1u64 && wop == OP_UI_DRAW_MESH && wlen == 92u64
+
+    // 3. SimHost parity: ownership, texture_id == 0, record_draws, and stale handle after unregister/destroy.
+    let sh = sim_new()
+    defer std.sync.Shared.release_mutex(move sh)
+    let verts: [u8; 96] = [0u8; 96]
+    let idxs: [u32; 3] = [0u32, 1u32, 2u32]
+    let px: [u8; 16] = [255u8; 16]
+    sim_set_active_mod_slot(sh, 1u16)
+    let mid1: u32 = 0u32
+    let tid1: u32 = 0u32
+    provide { SimHost(sh) } {
+        mid1 = Gpu.mesh_upload_v32(0x7665_696E_6C61_6E64u64, verts, idxs, 0u32)
+        tid1 = Gpu.texture_upload_rgba8(2u32, 2u32, px, TEX_FLAG_LINEAR)
+        assert mid1 != 0u32 && tid1 != 0u32
+        assert Ui.draw_mesh(dst, mid1, tid1, vp, 0xFFFF_FFFFu32)
+        assert Ui.draw_mesh(dst, mid1, 0u32, vp, 0x80FF_FF80u32)
+        assert !Ui.draw_mesh(dst, 999u32, tid1, vp, 0xFFFF_FFFFu32)
+        assert !Ui.draw_mesh(dst, mid1, 999u32, vp, 0xFFFF_FFFFu32)
+        assert !Ui.draw_mesh(dst, mid1, tid1, bad_vp, 0xFFFF_FFFFu32)
+    }
+    // Cross-slot caller cannot draw slot 1's mesh or unshared texture.
+    sim_set_active_mod_slot(sh, 2u16)
+    provide { SimHost(sh) } {
+        let mid2: u32 = Gpu.mesh_upload_v32(0x7665_696E_7365_6173u64, verts, idxs, 0u32)
+        assert !Ui.draw_mesh(dst, mid1, 0u32, vp, 0xFFFF_FFFFu32)
+        assert !Ui.draw_mesh(dst, mid2, tid1, vp, 0xFFFF_FFFFu32)
+        assert Ui.draw_mesh(dst, mid2, 0u32, vp, 0xFFFF_FFFFu32)
+    }
+    // Respects record_draws = false and rejects stale handles after destroy/unregister.
+    std.sync.Shared.with_mutex<SimState, ()>(sh, |mut st: SimState| {
+        assert st.frame_capture.ui_mesh_draws.len() == 3u64
+        st.record_draws = false
+    })
+    sim_set_active_mod_slot(sh, 1u16)
+    provide { SimHost(sh) } {
+        assert Ui.draw_mesh(dst, mid1, tid1, vp, 0xFFFF_FFFFu32)
+        assert Gpu.tex_destroy(tid1)
+        assert !Ui.draw_mesh(dst, mid1, tid1, vp, 0xFFFF_FFFFu32)
+        assert Ui.draw_mesh(dst, mid1, 0u32, vp, 0xFFFF_FFFFu32)
+        assert Gpu.mesh_unregister(mid1)
+        assert !Ui.draw_mesh(dst, mid1, 0u32, vp, 0xFFFF_FFFFu32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sh, |mut st: SimState| {
+        assert st.frame_capture.ui_mesh_draws.len() == 3u64
+    })
+}

@@ -4700,6 +4700,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 st.mesh_hashes.push(asset_hash)
                 mesh_id = st.mesh_hashes.len().to_u32()
             }
+            let _ = st.mesh_owners.insert(mesh_id, st.active_mod_slot.to_u32())
             let rec: MeshUploadV32 = MeshUploadV32 {
                 mesh_id
                 asset_hash
@@ -4729,6 +4730,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 return false
             }
             st.mesh_hashes[idx] = 0u64
+            let _ = st.mesh_owners.remove(mesh_id)
             let ui: u64 = 0u64
             while ui < st.mesh_uploads.len() {
                 if st.mesh_uploads[ui].mesh_id == mesh_id {
@@ -11327,6 +11329,26 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                     key: tex_id.to_u64(), rect: dst, rgba: tint_rgba,
                 })
             }
+            true
+        })
+    }
+    fn draw_mesh(dst: Rect, mesh_id: u32, texture_id: u32, view_projection: [f32; 16], tint_rgba: u32) -> bool {
+        if !ui_draw_mesh_args_ok(dst, mesh_id, texture_id, view_projection) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            if st.hud_phase_ctx.is_some() { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            if !sim_gpu_can_draw_mesh(st, slot, mesh_id) { return false }
+            if texture_id != 0u32 && !sim_gpu_can_bind(st, slot, GPU_BIND_TEXTURE, texture_id) {
+                return false
+            }
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
+            st.frame_capture.ui_mesh_draws.push(SimUiMeshDraw {
+                owner_slot: slot, dst, mesh_id, texture_id, view_projection, tint_rgba,
+            })
             true
         })
     }

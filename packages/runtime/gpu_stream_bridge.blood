@@ -317,6 +317,16 @@ pub fn rt_gpu_stream_clear_slot(mut b: HostBridge, slot: u32) {
             rt_gpu_stream_queue_terrain_affected(mut b.gpu_stream, aff, pn)
         }
     }
+    if b.sim.mesh_owners.len() > 0u64 {
+        let mi: u64 = 0u64
+        while mi < b.sim.mesh_hashes.len() {
+            let mid: u32 = (mi + 1u64).to_u32()
+            if b.sim.mesh_owners.lookup(mid) == .Some(slot) {
+                let _ = b.sim.mesh_owners.remove(mid)
+            }
+            mi += 1u64
+        }
+    }
     marrow.SimGpuVfxState.drop_post_passes_for_owner(mut b.sim.vfx, slot)
 }
 
@@ -352,6 +362,7 @@ pub fn rt_gpu_stream_clear_all(mut b: HostBridge, emit_host_deletes: bool) {
     } else {
         b.gpu_stream.pending_ubo_deletes.clear()
         b.sim.vfx.pending_post_pipeline_deletes.clear()
+        b.sim.mesh_owners.clear()
         b.gpu_stream.pending_terrain_clear_all = false
     }
     marrow.SimGpuStreamState.clear(mut b.sim.gpu_stream)

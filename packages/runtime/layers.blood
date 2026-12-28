@@ -1206,6 +1206,7 @@ pub fn rt_mesh_unregister(mut b: HostBridge, mesh_id: u32) -> bool {
         return false
     }
     b.sim.mesh_hashes[idx] = 0u64
+    let _ = b.sim.mesh_owners.remove(mesh_id)
     let ui: u64 = 0u64
     while ui < b.pending_mesh_uploads.len() {
         if b.pending_mesh_uploads[ui].mesh_id == mesh_id {

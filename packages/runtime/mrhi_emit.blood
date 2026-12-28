@@ -3944,10 +3944,31 @@ pub fn build_mrhi_ui_stream_with_gpu_tex(
     unicode_tiled: bool,
     mut out: [u8],
 ) -> u64 {
+    build_mrhi_ui_stream_with_gpu_tex_at(
+        inst_bytes, batch_start, inst_count, 0u64, spans, ready_textures,
+        fb_w, fb_h, logical_w, logical_h, gui_scale, unicode_tiled, mut out,
+    )
+}
+
+priv fn build_mrhi_ui_stream_with_gpu_tex_at(
+    inst_bytes: [u8],
+    batch_start: u32,
+    inst_count: u32,
+    vbo_offset: u64,
+    spans: [ui.UiGpuTexSpan],
+    ready_textures: Set<u32>,
+    fb_w: u32,
+    fb_h: u32,
+    logical_w: f32,
+    logical_h: f32,
+    gui_scale: f32,
+    unicode_tiled: bool,
+    mut out: [u8],
+) -> u64 {
     let need: u64 = inst_count.to_u64() * 48u64
     if inst_count == 0u32 || inst_bytes.len() < need || fb_w == 0u32 || fb_h == 0u32 { return 0u64 }
     let .Some(w) = rhi.CmdWriter.begin(mut out) else { return 0u64 }
-    let vsl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_DYN_VBO, offset: 0u64, length: need }
+    let vsl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_DYN_VBO, offset: vbo_offset, length: need }
     if !rhi.CmdWriter.write_buffer(mut w, mut out, vsl, inst_bytes[0u64..need]) { return 0u64 }
     let rpd: rhi.RenderPassDesc = rhi.RenderPassDesc {
         x: 0u32, y: 0u32, width: fb_w, height: fb_h,
@@ -4044,10 +4065,25 @@ pub fn build_mrhi_ui_stream(
     unicode_tiled: bool,
     mut out: [u8],
 ) -> u64 {
+    build_mrhi_ui_stream_at(inst_bytes, inst_count, 0u64, fb_w, fb_h, logical_w, logical_h, gui_scale, unicode_tiled, mut out)
+}
+
+priv fn build_mrhi_ui_stream_at(
+    inst_bytes: [u8],
+    inst_count: u32,
+    vbo_offset: u64,
+    fb_w: u32,
+    fb_h: u32,
+    logical_w: f32,
+    logical_h: f32,
+    gui_scale: f32,
+    unicode_tiled: bool,
+    mut out: [u8],
+) -> u64 {
     let need: u64 = inst_count.to_u64() * 48u64
     if inst_count == 0u32 || inst_bytes.len() < need || fb_w == 0u32 || fb_h == 0u32 { return 0u64 }
     let .Some(w) = rhi.CmdWriter.begin(mut out) else { return 0u64 }
-    let vsl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_DYN_VBO, offset: 0u64, length: need }
+    let vsl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_DYN_VBO, offset: vbo_offset, length: need }
     if !rhi.CmdWriter.write_buffer(mut w, mut out, vsl, inst_bytes[0u64..need]) { return 0u64 }
     let rpd: rhi.RenderPassDesc = rhi.RenderPassDesc {
         x: 0u32, y: 0u32, width: fb_w, height: fb_h,
@@ -4779,6 +4815,251 @@ priv fn mrhi_ui_preview_split_index(ctx: ui.UiContext, count: u32, split_layer: 
     if base < count.to_u64() { base.to_u32() } else { count }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn mrhi_ui_mesh_same_rect(a: marrow.Rect, b: marrow.Rect) -> bool {
+    a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h
+}
+
+/// Remaps a column-major 4x4 view-projection matrix from forward-Z `[-1, 1]` (near `-1`, far `+1`,
+/// matching `math.m4_ortho` and `math.m4_perspective`) to Renderpearl reverse-Z `[0, 1]`
+/// (near `1`, far `0`) via `z' = 0.5 * (w - z)`. Returns `.None` if any remapped entry overflows.
+@budget(max_heap_allocs: 0)
+pub fn mrhi_ui_mesh_remap_vp(vp: [f32; 16]) -> Option<[f32; 16]> {
+    let out: [f32; 16] = vp
+    let c: u64 = 0u64
+    while c < 4u64 {
+        let zi: u64 = c * 4u64 + 2u64
+        let wi: u64 = c * 4u64 + 3u64
+        let z_rev: f32 = (0.5f64 * (vp[wi].to_f64() - vp[zi].to_f64())).to_f32()
+        if !std.f32.is_finite(z_rev) {
+            return .None
+        }
+        out[zi] = z_rev
+        c += 1u64
+    }
+    .Some(out)
+}
+
+/// Converts top-left logical GUI `dst` and `clip` rects into bottom-left-origin Renderpearl
+/// framebuffer pixel `(vp_x, vp_y, vp_w, vp_h, sc_x, sc_y, sc_w, sc_h)` coordinates.
+@budget(max_heap_allocs: 0)
+pub fn mrhi_ui_mesh_rects(
+    dst: marrow.Rect,
+    clip: marrow.Rect,
+    fb_w: u32,
+    fb_h: u32,
+    gui_scale: f32,
+) -> Option<(i32, i32, u32, u32, i32, i32, u32, u32)> {
+    if fb_w == 0u32 || fb_h == 0u32 || !std.f32.is_finite(gui_scale) || !(gui_scale > 0.0f32) {
+        return .None
+    }
+    let gs: f64 = gui_scale.to_f64()
+    let fbw: f64 = fb_w.to_f64()
+    let fbh: f64 = fb_h.to_f64()
+    let vx0f: f64 = std.f64.round(dst.x.to_f64() * gs)
+    let vy0f: f64 = std.f64.round(dst.y.to_f64() * gs)
+    let vx1f: f64 = std.f64.round((dst.x.to_f64() + dst.w.to_f64()) * gs)
+    let vy1f: f64 = std.f64.round((dst.y.to_f64() + dst.h.to_f64()) * gs)
+    let vwf: f64 = vx1f - vx0f
+    let vhf: f64 = vy1f - vy0f
+    let vpyf: f64 = fbh - vy1f
+    if !(vwf >= 1.0f64) || !(vhf >= 1.0f64) || vwf > 16384.0f64 || vhf > 16384.0f64
+        || vx0f < -16384.0f64 || vx0f > 16384.0f64 || vpyf < -16384.0f64 || vpyf > 16384.0f64
+    {
+        return .None
+    }
+    let sx0f: f64 = std.f64.floor(clip.x.to_f64() * gs)
+    let sy0f: f64 = std.f64.floor(clip.y.to_f64() * gs)
+    let sx1f: f64 = std.f64.ceil((clip.x.to_f64() + clip.w.to_f64()) * gs)
+    let sy1f: f64 = std.f64.ceil((clip.y.to_f64() + clip.h.to_f64()) * gs)
+    let cx0: f64 = if sx0f < 0.0f64 { 0.0f64 } else if sx0f > fbw { fbw } else { sx0f }
+    let cy0: f64 = if sy0f < 0.0f64 { 0.0f64 } else if sy0f > fbh { fbh } else { sy0f }
+    let cx1: f64 = if sx1f < 0.0f64 { 0.0f64 } else if sx1f > fbw { fbw } else { sx1f }
+    let cy1: f64 = if sy1f < 0.0f64 { 0.0f64 } else if sy1f > fbh { fbh } else { sy1f }
+    if !(cx1 > cx0) || !(cy1 > cy0) {
+        return .None
+    }
+    let sc_x: i32 = cx0.to_i32()
+    let sc_y: i32 = (fbh - cy1).to_i32()
+    let sc_w: u32 = (cx1 - cx0).to_u32()
+    let sc_h: u32 = (cy1 - cy0).to_u32()
+    .Some((vx0f.to_i32(), vpyf.to_i32(), vwf.to_u32(), vhf.to_u32(), sc_x, sc_y, sc_w, sc_h))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mrhi_ui_mesh_eff_flags(raw_flags: u32, tint_rgba: u32) -> u32 {
+    let keep: u32 = gpu.MESH_FLAG_CUTOUT.to_u32()
+        | gpu.MESH_FLAG_UNSHADED.to_u32()
+        | gpu.MESH_FLAG_TRANSLUCENT.to_u32()
+        | gpu.MESH_FLAG_PREMULTIPLIED.to_u32()
+    let eff: u32 = raw_flags & keep
+    if (tint_rgba & 0xFFu32) < 255u32 && (eff & gpu.MESH_FLAG_CUTOUT.to_u32()) == 0u32 {
+        eff | gpu.MESH_FLAG_TRANSLUCENT.to_u32()
+    } else {
+        eff
+    }
+}
+
+/// Encodes a batch of consecutive `Ui.draw_mesh` calls sharing one `(dst, clip)` viewport into an
+/// `MRHI` v1 stream that loads `MAIN_COLOR` and clears the isolated `MRHI_HANDLE_UI_MESH_DEPTH`
+/// attachment to `0.0` (reverse-Z far, `store_op = .DontCare`). Returns `(byte_len, slots_used)`.
+pub fn build_mrhi_ui_mesh_batch_stream(
+    spans: [ui.UiMeshSpan],
+    base_slot: u32,
+    mesh_indices: Map<u32, u32>,
+    mesh_flags: Map<u32, u32>,
+    tex_flags: Map<u32, u32>,
+    ready_textures: Set<u32>,
+    fb_w: u32,
+    fb_h: u32,
+    gui_scale: f32,
+    mut out: [u8],
+) -> (u64, u32) {
+    if spans.len() == 0u64 || base_slot.to_u64() >= rhi.MRHI_UI_MESH_MAX_DRAWS {
+        return (0u64, 0u32)
+    }
+    let .Some((vp_x, vp_y, vp_w, vp_h, sc_x, sc_y, sc_w, sc_h)) =
+        mrhi_ui_mesh_rects(spans[0u64].dst, spans[0u64].clip, fb_w, fb_h, gui_scale)
+    else {
+        return (0u64, 0u32)
+    }
+    let .Some(w) = rhi.CmdWriter.begin(mut out) else { return (0u64, 0u32) }
+    let ready_idx: [u32; 64] = [0u32; 64]
+    let ready_ic: [u32; 64] = [0u32; 64]
+    let ready_th: [u64; 64] = [0u64; 64]
+    let ready_fl: [u32; 64] = [0u32; 64]
+    let ready_n: u64 = 0u64
+    let max_slots: u64 = rhi.MRHI_UI_MESH_MAX_DRAWS - base_slot.to_u64()
+    let ubo_bytes: [u8; 128] = [0u8; 128]
+    let inst_bytes: [u8; 112] = [0u8; 112]
+    let i: u64 = 0u64
+    while i < spans.len() && ready_n < max_slots && ready_n < 64u64 {
+        let sp: ui.UiMeshSpan = spans[i]
+        let ic: u32 = match mesh_indices.lookup(sp.mesh_id) {
+            .Some(v) => v,
+            .None => 0u32,
+        }
+        if ic > 0u32 {
+            if mrhi_resolve_tex_handle(sp.texture_id, ready_textures) is .Some(th) {
+                if mrhi_ui_mesh_remap_vp(sp.view_projection) is .Some(rvp) {
+                    let raw_fl: u32 = match mesh_flags.lookup(sp.mesh_id) {
+                        .Some(f) => f,
+                        .None => 0u32,
+                    }
+                    let eff: u32 = mrhi_ui_mesh_eff_flags(raw_fl, sp.tint_rgba)
+                    let slot: u64 = base_slot.to_u64() + ready_n
+                    // FrameUbo base prefix (128 B): mat4 viewProj + camPosFov + viewportTimePt + camRotRd + pad.
+                    let m: u64 = 0u64
+                    while m < 16u64 {
+                        wire.put_f32_le(mut ubo_bytes, m * 4u64, rvp[m])
+                        m += 1u64
+                    }
+                    wire.put_f32_le(mut ubo_bytes, 80u64, vp_w.to_f32())
+                    wire.put_f32_le(mut ubo_bytes, 84u64, vp_h.to_f32())
+                    let usl: rhi.BufferSlice = rhi.BufferSlice {
+                        buffer: rhi.MRHI_HANDLE_UI_MESH_UBO,
+                        offset: slot * rhi.MRHI_UI_MESH_UBO_STRIDE,
+                        length: rhi.MRHI_FRAME_UBO_BASE_BYTES,
+                    }
+                    if !rhi.CmdWriter.write_buffer(mut w, mut out, usl, ubo_bytes) { return (0u64, 0u32) }
+                    // 112 B Vertex32 instance record: identity mat4 model, unpacked 0xRRGGBBAA tint, [0,0,1,1] uvRect, flagsPad.
+                    wire.put_f32_le(mut inst_bytes, 0u64, 1.0f32)
+                    wire.put_f32_le(mut inst_bytes, 20u64, 1.0f32)
+                    wire.put_f32_le(mut inst_bytes, 40u64, 1.0f32)
+                    wire.put_f32_le(mut inst_bytes, 60u64, 1.0f32)
+                    let tr: f32 = ((sp.tint_rgba >> 24u32) & 0xFFu32).to_f32() / 255.0f32
+                    let tg: f32 = ((sp.tint_rgba >> 16u32) & 0xFFu32).to_f32() / 255.0f32
+                    let tb: f32 = ((sp.tint_rgba >> 8u32) & 0xFFu32).to_f32() / 255.0f32
+                    let ta: f32 = (sp.tint_rgba & 0xFFu32).to_f32() / 255.0f32
+                    wire.put_f32_le(mut inst_bytes, 64u64, tr)
+                    wire.put_f32_le(mut inst_bytes, 68u64, tg)
+                    wire.put_f32_le(mut inst_bytes, 72u64, tb)
+                    wire.put_f32_le(mut inst_bytes, 76u64, ta)
+                    wire.put_f32_le(mut inst_bytes, 88u64, 1.0f32)
+                    wire.put_f32_le(mut inst_bytes, 92u64, 1.0f32)
+                    wire.put_u32_le(mut inst_bytes, 96u64, eff)
+                    let isl: rhi.BufferSlice = rhi.BufferSlice {
+                        buffer: rhi.MRHI_HANDLE_DYN_INST_VBO,
+                        offset: slot * rhi.MRHI_V32_INSTANCE_BYTES,
+                        length: rhi.MRHI_V32_INSTANCE_BYTES,
+                    }
+                    if !rhi.CmdWriter.write_buffer(mut w, mut out, isl, inst_bytes) { return (0u64, 0u32) }
+                    ready_idx[ready_n] = i.to_u32()
+                    ready_ic[ready_n] = ic
+                    ready_th[ready_n] = th
+                    ready_fl[ready_n] = eff
+                    ready_n += 1u64
+                }
+            }
+        }
+        i += 1u64
+    }
+    if ready_n == 0u64 {
+        return (0u64, 0u32)
+    }
+    let rpd: rhi.RenderPassDesc = rhi.RenderPassDesc {
+        x: 0u32, y: 0u32, width: fb_w, height: fb_h,
+        depth: rhi.DepthAttachmentDesc {
+            view: rhi.MRHI_HANDLE_UI_MESH_DEPTH,
+            depth_load: .Clear,
+            depth_store: .DontCare,
+            clear_depth: 0.0f64,
+            clear_stencil: 0u8,
+        },
+    }
+    let col: [rhi.ColorAttachmentDesc; 1] = [rhi.ColorAttachmentDesc {
+        view: rhi.MRHI_HANDLE_MAIN_COLOR,
+        load_op: .Load,
+        store_op: .Store,
+        clear_rgba: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+    }]
+    if !rhi.CmdWriter.begin_render_pass(mut w, mut out, rpd, col) { return (0u64, 0u32) }
+    if !rhi.CmdWriter.set_viewport(mut w, mut out, vp_x, vp_y, vp_w, vp_h) { return (0u64, 0u32) }
+    if !rhi.CmdWriter.enable_scissor(mut w, mut out, sc_x, sc_y, sc_w, sc_h) { return (0u64, 0u32) }
+    let bones_sl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_BONES_UBO, offset: 0u64, length: rhi.MRHI_BONES_UBO_BYTES }
+    let lights_sl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_LIGHTS_UBO, offset: 0u64, length: rhi.MRHI_LIGHTS_UBO_BYTES }
+    let fog_sl: rhi.BufferSlice = rhi.BufferSlice { buffer: rhi.MRHI_HANDLE_FOG_UBO, offset: 0u64, length: rhi.MRHI_FOG_UBO_BYTES }
+    let bound_kind: u32 = std.u32.MAX
+    let k: u64 = 0u64
+    while k < ready_n {
+        let sp: ui.UiMeshSpan = spans[ready_idx[k].to_u64()]
+        let eff: u32 = ready_fl[k]
+        let kind: u32 = mrhi_v32_pipe_kind(mrhi_v32_pass_for_flags(eff), eff)
+        if kind != bound_kind {
+            if !rhi.CmdWriter.set_pipeline(mut w, mut out, mrhi_v32_pipe_for_pass(kind)) { return (0u64, 0u32) }
+            if !rhi.CmdWriter.set_uniform_buffer(mut w, mut out, 2u32, bones_sl) { return (0u64, 0u32) }
+            if !rhi.CmdWriter.set_uniform_buffer(mut w, mut out, 3u32, lights_sl) { return (0u64, 0u32) }
+            if !rhi.CmdWriter.set_uniform_buffer(mut w, mut out, 4u32, fog_sl) { return (0u64, 0u32) }
+            bound_kind = kind
+        }
+        let slot: u64 = base_slot.to_u64() + k
+        let usl: rhi.BufferSlice = rhi.BufferSlice {
+            buffer: rhi.MRHI_HANDLE_UI_MESH_UBO,
+            offset: slot * rhi.MRHI_UI_MESH_UBO_STRIDE,
+            length: rhi.MRHI_FRAME_UBO_BASE_BYTES,
+        }
+        if !rhi.CmdWriter.set_uniform_buffer(mut w, mut out, 0u32, usl) { return (0u64, 0u32) }
+        let samp: u64 = mrhi_sampler_for_tex(tex_flags, sp.texture_id)
+        if !rhi.CmdWriter.set_uniform_texture(mut w, mut out, 1u32, ready_th[k], samp) { return (0u64, 0u32) }
+        let vh: u64 = (rhi.MRHI_NS_MESH_VBO | (sp.mesh_id & 0x0FFF_FFFFu32)).to_u64()
+        let ih: u64 = (rhi.MRHI_NS_MESH_IBO | (sp.mesh_id & 0x0FFF_FFFFu32)).to_u64()
+        let vsl: rhi.BufferSlice = rhi.BufferSlice { buffer: vh, offset: 0u64, length: 0u64 }
+        if !rhi.CmdWriter.set_vertex_buffer(mut w, mut out, 0u32, vsl) { return (0u64, 0u32) }
+        if !rhi.CmdWriter.set_index_buffer(mut w, mut out, ih, .Int) { return (0u64, 0u32) }
+        let isl: rhi.BufferSlice = rhi.BufferSlice {
+            buffer: rhi.MRHI_HANDLE_DYN_INST_VBO,
+            offset: slot * rhi.MRHI_V32_INSTANCE_BYTES,
+            length: rhi.MRHI_V32_INSTANCE_BYTES,
+        }
+        if !rhi.CmdWriter.set_vertex_buffer(mut w, mut out, 1u32, isl) { return (0u64, 0u32) }
+        if !rhi.CmdWriter.draw_indexed(mut w, mut out, ready_ic[k], 1u32, 0u32, 0i32, 0u32) { return (0u64, 0u32) }
+        k += 1u64
+    }
+    if !rhi.CmdWriter.disable_scissor(mut w, mut out) { return (0u64, 0u32) }
+    if !rhi.CmdWriter.end_render_pass(mut w, mut out) { return (0u64, 0u32) }
+    (w.byte_len(), ready_n.to_u32())
+}
+
 /// Flushes `ui.UiContext` (kit/font atlases + assembled `UiInstance48` quads) via `MRHI` on non-GL hosts.
 pub fn rt_flush_mrhi_ui(bh: u64, uh: u64, fbw: i32, fbh: i32) -> bool needs { sys.SysC } {
     if bh == 0u64 { return false }
@@ -4877,6 +5158,8 @@ pub fn rt_flush_mrhi_ui(bh: u64, uh: u64, fbw: i32, fbh: i32) -> bool needs { sy
     }
     if b_sl5[0u64].pending_tex_deletes.len() > 0u64
         || b_sl5[0u64].pending_tex_uploads.len() > 0u64
+        || b_sl5[0u64].pending_mesh_unregisters.len() > 0u64
+        || b_sl5[0u64].pending_mesh_uploads.len() > 0u64
         || b_sl5[0u64].sim.vfx.pending_post_pipeline_deletes.len() > 0u64
         || b_sl5[0u64].gpu_stream.pending_tex_writes.len() > 0u64
     {
@@ -4886,7 +5169,10 @@ pub fn rt_flush_mrhi_ui(bh: u64, uh: u64, fbw: i32, fbh: i32) -> bool needs { sy
     mrhi_emit_missing_ui_icons(mut b_sl5[0u64], mut ctx_sl4[0u64])
 
     let drew: bool = false
-    if count > 0u32 && ctx_sl4[0u64].inst_bytes_48.len() >= count.to_u64() * 48u64 {
+    let has_ui_mesh: bool = ctx_sl4[0u64].mesh_spans.len() > 0u64
+    let has_ui_quads: bool = count > 0u32 && ctx_sl4[0u64].inst_bytes_48.len() >= count.to_u64() * 48u64
+    if has_ui_quads || has_ui_mesh {
+        let qcount: u32 = if has_ui_quads { count } else { 0u32 }
         let (vw, vh, gs): (f32, f32, f32) = compute_mrhi_ui_projection(
             fbw, fbh, ctx_sl4[0u64].width, ctx_sl4[0u64].height, ctx_sl4[0u64].gui_scale,
         )
@@ -4900,23 +5186,87 @@ pub fn rt_flush_mrhi_ui(bh: u64, uh: u64, fbw: i32, fbh: i32) -> bool needs { sy
             buf = Vec.filled<u8>(want_cap, 0u8)
         }
         // Split once at the first elevated layer only when a 3D UI preview was queued this frame.
-        let split_idx: u32 = mrhi_ui_preview_split_index(ctx_sl4[0u64], count, split_layer)
+        let split_idx: u32 = mrhi_ui_preview_split_index(ctx_sl4[0u64], qcount, split_layer)
+        let has_split: bool = split_layer != 0u8 && split_idx < qcount
+        let mlen: u64 = ctx_sl4[0u64].mesh_spans.len()
+        let mi: u64 = 0u64
+        let mesh_slot_base: u32 = 0u32
+        let mesh_slot_ov: u32 = 0u32
         let start: u32 = 0u32
-        while start < count {
-            let is_overlay: bool = start >= split_idx
-            let seg_end: u32 = if is_overlay { count } else { split_idx }
-            let rem: u32 = seg_end - start
+        while start < qcount || mi < mlen {
+            // Emit any Ui.draw_mesh spans anchored at (or before) `start`, batching consecutive
+            // draws that share the exact same (dst, clip) into one isolated depth-cleared pass.
+            while mi < mlen && ctx_sl4[0u64].mesh_spans[mi].inst_idx <= start {
+                let first: ui.UiMeshSpan = ctx_sl4[0u64].mesh_spans[mi]
+                let me: u64 = mi + 1u64
+                while me < mlen {
+                    let nxt: ui.UiMeshSpan = ctx_sl4[0u64].mesh_spans[me]
+                    if nxt.inst_idx == first.inst_idx
+                        && mrhi_ui_mesh_same_rect(nxt.dst, first.dst)
+                        && mrhi_ui_mesh_same_rect(nxt.clip, first.clip)
+                    {
+                        me += 1u64
+                    } else {
+                        break
+                    }
+                }
+                let m_overlay: bool = has_split && first.inst_idx >= split_idx
+                let cur_slot: u32 = if m_overlay { mesh_slot_ov } else { mesh_slot_base }
+                let (mn, used): (u64, u32) = build_mrhi_ui_mesh_batch_stream(
+                    ctx_sl4[0u64].mesh_spans.view_of()[mi..me],
+                    cur_slot,
+                    b_sl5[0u64].mrhi_mesh_indices,
+                    b_sl5[0u64].mrhi_mesh_flags,
+                    b_sl5[0u64].mrhi_tex_flags,
+                    b_sl5[0u64].mrhi_ready_textures,
+                    fbw.to_u32(), fbh.to_u32(), gs,
+                    mut buf,
+                )
+                if mn >= rhi.MRHI_HEADER_BYTES {
+                    let m_flags: u16 = if m_overlay {
+                        rhi.MRHI_SUBMIT_FLAG_POST_GUI | rhi.MRHI_SUBMIT_FLAG_POST_GUI_OVERLAY
+                    } else {
+                        rhi.MRHI_SUBMIT_FLAG_POST_GUI
+                    }
+                    if mrhi_push_submit(mut b_sl5[0u64], m_flags, buf[0u64..mn]) {
+                        drew = true
+                        if m_overlay {
+                            mesh_slot_ov += used
+                        } else {
+                            mesh_slot_base += used
+                        }
+                    }
+                }
+                mi = me
+            }
+            if start >= qcount {
+                // Any trailing mesh spans with inst_idx > qcount (when !has_ui_quads) were not <= start;
+                // advance `start` to drain them on the next iteration.
+                if mi < mlen {
+                    start = ctx_sl4[0u64].mesh_spans[mi].inst_idx
+                }
+                continue
+            }
+            let is_overlay: bool = has_split && start >= split_idx
+            let seg_end: u32 = if is_overlay || !has_split { qcount } else { split_idx }
+            let stop: u32 = if mi < mlen && ctx_sl4[0u64].mesh_spans[mi].inst_idx < seg_end {
+                ctx_sl4[0u64].mesh_spans[mi].inst_idx
+            } else {
+                seg_end
+            }
+            let rem: u32 = stop - start
             let take: u32 = if rem > max_batch { max_batch } else { rem }
             let bo: u64 = start.to_u64() * 48u64
             let be: u64 = bo + take.to_u64() * 48u64
+            let vbo_off: u64 = if has_ui_mesh && be <= rhi.MRHI_DYN_INST_VBO_BYTES { bo } else { 0u64 }
             let n: u64 = if has_gpu_tex {
-                build_mrhi_ui_stream_with_gpu_tex(
-                    ctx_sl4[0u64].inst_bytes_48.view_of()[bo..be], start, take,
+                build_mrhi_ui_stream_with_gpu_tex_at(
+                    ctx_sl4[0u64].inst_bytes_48.view_of()[bo..be], start, take, vbo_off,
                     ctx_sl4[0u64].gpu_tex_spans.view_of(), b_sl5[0u64].mrhi_ready_textures,
                     fbw.to_u32(), fbh.to_u32(), vw, vh, gs, uni_on, mut buf,
                 )
             } else {
-                build_mrhi_ui_stream(ctx_sl4[0u64].inst_bytes_48.view_of()[bo..be], take, fbw.to_u32(), fbh.to_u32(), vw, vh, gs, uni_on, mut buf)
+                build_mrhi_ui_stream_at(ctx_sl4[0u64].inst_bytes_48.view_of()[bo..be], take, vbo_off, fbw.to_u32(), fbh.to_u32(), vw, vh, gs, uni_on, mut buf)
             }
             if n >= rhi.MRHI_HEADER_BYTES {
                 let submit_flags: u16 = if is_overlay {
