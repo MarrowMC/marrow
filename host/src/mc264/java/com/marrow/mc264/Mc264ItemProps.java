@@ -577,9 +577,14 @@ public final class Mc264ItemProps {
         if (isProj && ex.dispenseBehavior.isEmpty()) {
             props.dispensed(net.minecraft.core.dispenser.DispenseBehaviorIds.DEFAULT_PROJECTILE);
         }
+        Mc264Fluids.MarrowFlowingFluid bucketFluid = (!isProj && it.category == ItemDef88.ITEM_BUCKET)
+            ? Mc264Fluids.findUniqueBucketFluid(effHash)
+            : null;
         MarrowItem item = isProj
             ? new MarrowProjectileItem(it.defId, it.flags, props, runtime, canNest, contTicks, animOverride, bar)
-            : new MarrowItem(it.defId, it.flags, props, runtime, canNest, contTicks, animOverride, bar);
+            : (bucketFluid != null
+                ? new MarrowBucketItem(it.defId, it.flags, props, runtime, canNest, contTicks, animOverride, bar, bucketFluid)
+                : new MarrowItem(it.defId, it.flags, props, runtime, canNest, contTicks, animOverride, bar));
         item.setNoReequipAnim(ex.hasFlag(ItemExtras.FLAG_NO_REEQUIP_ANIM));
         item.setNoBreakReset(ex.hasFlag(ItemExtras.FLAG_NO_BREAK_RESET));
         item.setExtraRenderAndDurabilityFlags(

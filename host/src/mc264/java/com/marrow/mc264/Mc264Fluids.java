@@ -67,6 +67,28 @@ public final class Mc264Fluids {
         return REGISTERED.isEmpty() ? List.of() : new ArrayList<>(REGISTERED);
     }
 
+    /**
+     * Returns the single registered {@link MarrowFlowingFluid} whose {@code MFLX.bucket_hash}
+     * equals {@code bucketHash}, provided it is unambiguous across all registered custom fluids
+     * and has a bound {@link LiquidBlock}; otherwise returns {@code null} (#2220).
+     */
+    static MarrowFlowingFluid findUniqueBucketFluid(long bucketHash) {
+        if (bucketHash == 0L || REGISTERED.isEmpty()) {
+            return null;
+        }
+        MarrowFlowingFluid match = null;
+        for (MarrowFlowingFluid f : REGISTERED) {
+            if (f.extras().bucketHash() != bucketHash) {
+                continue;
+            }
+            if (match != null) {
+                return null;
+            }
+            match = f;
+        }
+        return (match != null && match.hasLiquidBlock()) ? match : null;
+    }
+
     /** Unified {@code 26.4.1} {@link FlowingFluid} driven by {@link McntDefs.FluidDef} and {@link McntDefs.FluidExtras}. */
     public static final class MarrowFlowingFluid extends FlowingFluid {
         private final Identifier id;
@@ -83,6 +105,11 @@ public final class Mc264Fluids {
 
         void bindBlock(Block block) {
             this.liquidBlock = block;
+        }
+
+        /** Returns {@code true} when a {@link LiquidBlock} is bound to this fluid. */
+        boolean hasLiquidBlock() {
+            return this.liquidBlock instanceof LiquidBlock;
         }
 
         /** Canonical fluid {@link Identifier}. */

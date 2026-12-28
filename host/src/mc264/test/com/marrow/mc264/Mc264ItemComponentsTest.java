@@ -226,6 +226,7 @@ public final class Mc264ItemComponentsTest {
             testMitxItemProps(reloadable);
             testSlowMiningSpeed(reloadable);
             testSkipImplicitLiquidBlockPairing();
+            testLinkedItemBucketPour2220();
             testKeepCraftRemainderComponents(worldLookup, reloadable);
             testMit2BlocksAttacksMatchesVanillaShield(reloadable);
             testMarrowItemHandledUseSyncsInventory();
@@ -1405,6 +1406,355 @@ public final class Mc264ItemComponentsTest {
             }
         }
 
+
+        private static final class BucketTestLevel extends ServerLevel {
+            Map<BlockPos, BlockState> blocks;
+            List<BlockPos> destroyed;
+            List<net.minecraft.sounds.SoundEvent> sounds;
+            int gameEvents;
+            boolean allowInteract;
+            long tick;
+
+            BucketTestLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            @Override
+            public long getGameTime() {
+                return tick;
+            }
+
+            @Override
+            public boolean mayInteract(net.minecraft.world.entity.Entity entity, BlockPos pos) {
+                return allowInteract;
+            }
+
+            @Override
+            public BlockState getBlockState(BlockPos pos) {
+                return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+            }
+
+            @Override
+            public boolean destroyBlock(BlockPos pos, boolean dropBlock) {
+                destroyed.add(pos.immutable());
+                blocks.put(pos.immutable(), Blocks.AIR.defaultBlockState());
+                return true;
+            }
+
+            @Override
+            public boolean setBlock(BlockPos pos, BlockState state, int flags) {
+                blocks.put(pos.immutable(), state);
+                return true;
+            }
+
+            @Override
+            public void playSound(
+                net.minecraft.world.entity.Entity source,
+                BlockPos pos,
+                net.minecraft.sounds.SoundEvent sound,
+                net.minecraft.sounds.SoundSource category,
+                float volume,
+                float pitch
+            ) {
+                sounds.add(sound);
+            }
+
+            @Override
+            public void gameEvent(
+                net.minecraft.world.entity.Entity entity,
+                net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> event,
+                BlockPos pos
+            ) {
+                gameEvents++;
+            }
+        }
+
+        private static final class BucketTestPlayer extends net.minecraft.client.player.LocalPlayer {
+            boolean infinite;
+            boolean allowUseAt;
+            boolean sneaking;
+            int statsAwarded;
+            net.minecraft.world.entity.player.Inventory inv;
+            ItemStack held;
+
+            BucketTestPlayer() {
+                super(null, null, null, null, null, null, false, null, null);
+            }
+
+            @Override
+            public int getId() {
+                return 2220;
+            }
+
+            @Override
+            public boolean hasInfiniteMaterials() {
+                return infinite;
+            }
+
+            @Override
+            public boolean isCreative() {
+                return infinite;
+            }
+
+            @Override
+            public boolean isShiftKeyDown() {
+                return sneaking;
+            }
+
+            @Override
+            public boolean mayUseItemAt(BlockPos pos, net.minecraft.core.Direction dir, ItemStack stack) {
+                return allowUseAt;
+            }
+
+            @Override
+            public void awardStat(net.minecraft.stats.Stat<?> stat) {
+                statsAwarded++;
+            }
+
+            @Override
+            public net.minecraft.world.entity.player.Inventory getInventory() {
+                return inv;
+            }
+
+            @Override
+            public ItemStack getItemInHand(net.minecraft.world.InteractionHand hand) {
+                return held;
+            }
+
+            @Override
+            public net.minecraft.world.level.GameType gameMode() {
+                return infinite ? net.minecraft.world.level.GameType.CREATIVE : net.minecraft.world.level.GameType.SURVIVAL;
+            }
+        }
+
+        private static void testLinkedItemBucketPour2220() throws Exception {
+            unfreezeRegistry(BuiltInRegistries.FLUID);
+            unfreezeRegistry(BuiltInRegistries.BLOCK);
+            unfreezeRegistry(BuiltInRegistries.ITEM);
+
+            Path tmp = Files.createTempDirectory("marrow-mc264-bucket-2220-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                String fastFluidId = "b2220:brine";
+                String fastBucketId = "b2220:brine_bucket";
+                String slowFluidId = "b2220:molten_slag";
+                String slowBucketId = "b2220:molten_slag_bucket";
+                String ambAId = "b2220:amb_a";
+                String ambBId = "b2220:amb_b";
+                String ambBucketId = "b2220:shared_bucket";
+                String ambMixAId = "b2220:amb_mix_a";
+                String ambMixBId = "b2220:amb_mix_b";
+                String ambMixBucketId = "b2220:shared_mix_bucket";
+                String gasFluidId = "b2220:vapor";
+                String gasBucketId = "b2220:vapor_bucket";
+                String plainFluidId = "b2220:elixir";
+                String plainItemId = "b2220:elixir_vial";
+                String unlinkedBucketId = "b2220:empty_custom_bucket";
+
+                ItemExtras fastEx = new ItemExtras(
+                    ItemExtras.FLAG_NO_REEQUIP_ANIM | ItemExtras.FLAG_NO_BREAK_RESET,
+                    0f, 0, 0, 0, ItemExtras.USE_ANIM_NONE, 0, 0, 0,
+                    "", "", "", "", "", "", "", "", "", List.of(), List.of()
+                );
+                ItemDef88 fastBucketDef = new ItemDef88(20, fastBucketId, Xxh64.hash(fastBucketId), 0, 0, 1, 0, 0, ItemDef88.RARITY_COMMON, ItemDef88.ITEM_BUCKET, 0, ItemDef88.ARMOR_NONE, 0f, 0f, 0f, 0f, 0f, 0f, 0, 0, 0f, ItemDef88.ITEM_GLINT, 0L, 0, 0, McntDefs.CREATIVE_TAB_UNASSIGNED, 0).withExtras(fastEx);
+                ItemDef88 slowBucketDef = simpleItemDef(21, slowBucketId, 1, ItemDef88.ITEM_BUCKET, 0);
+                ItemDef88 ambBucketDef = simpleItemDef(22, ambBucketId, 1, ItemDef88.ITEM_BUCKET, 0);
+                ItemDef88 ambMixBucketDef = simpleItemDef(23, ambMixBucketId, 1, ItemDef88.ITEM_BUCKET, 0);
+                ItemDef88 gasBucketDef = simpleItemDef(24, gasBucketId, 1, ItemDef88.ITEM_BUCKET, 0);
+                ItemDef88 plainItemDef = simpleItemDef(25, plainItemId, 1, ItemDef88.ITEM_PLAIN, 0);
+                ItemDef88 unlinkedBucketDef = simpleItemDef(26, unlinkedBucketId, 1, ItemDef88.ITEM_BUCKET, 0);
+
+                ItemDef88[] allItems = {
+                    fastBucketDef, slowBucketDef, ambBucketDef, ambMixBucketDef,
+                    gasBucketDef, plainItemDef, unlinkedBucketDef
+                };
+
+                McntDefs.FluidDef[] fluids = {
+                    new McntDefs.FluidDef(10, fastFluidId, Xxh64.hash(fastFluidId), 0x5588CCFF, 1000, 1000, 300_000, 0, false, 0,
+                        new McntDefs.FluidExtras(Xxh64.hash(fastFluidId), 0L, Xxh64.hash(fastBucketId), "", "", "",
+                            McntDefs.MFLX_TRANSLUCENT, 4, 1, 6, 100.0f, 1.0f, 0, 0.25f, 1.0f, 0, 0)),
+                    new McntDefs.FluidDef(11, slowFluidId, Xxh64.hash(slowFluidId), 0xFFFF6600, 3000, 6000, 1_300_000, 12, false, 0,
+                        new McntDefs.FluidExtras(Xxh64.hash(slowFluidId), 0L, Xxh64.hash(slowBucketId), "", "", "",
+                            0, 2, 2, 24, 100.0f, 1.0f, 0, 0.25f, 1.0f, 0, 0)),
+                    new McntDefs.FluidDef(12, ambAId, Xxh64.hash(ambAId), 0xFF112233, 1000, 1000, 300_000, 0, false, 0,
+                        new McntDefs.FluidExtras(Xxh64.hash(ambAId), 0L, Xxh64.hash(ambBucketId), "", "", "",
+                            0, 4, 1, 5, 100.0f, 1.0f, 0, 0.25f, 1.0f, 0, 0)),
+                    new McntDefs.FluidDef(13, ambBId, Xxh64.hash(ambBId), 0xFF445566, 1000, 1000, 300_000, 0, false, 0,
+                        new McntDefs.FluidExtras(Xxh64.hash(ambBId), 0L, Xxh64.hash(ambBucketId), "", "", "",
+                            0, 4, 1, 5, 100.0f, 1.0f, 0, 0.25f, 1.0f, 0, 0)),
+                    new McntDefs.FluidDef(14, ambMixAId, Xxh64.hash(ambMixAId), 0xFF112233, 1000, 1000, 300_000, 0, false, 0,
+                        new McntDefs.FluidExtras(Xxh64.hash(ambMixAId), 0L, Xxh64.hash(ambMixBucketId), "", "", "",
+                            0, 4, 1, 5, 100.0f, 1.0f, 0, 0.25f, 1.0f, 0, 0)),
+                    new McntDefs.FluidDef(15, ambMixBId, Xxh64.hash(ambMixBId), 0xFF445566, -100, 100, 300_000, 0, true, 0,
+                        new McntDefs.FluidExtras(Xxh64.hash(ambMixBId), 0L, Xxh64.hash(ambMixBucketId), "", "", "",
+                            McntDefs.MFLX_NO_BLOCK, 4, 1, 5, 100.0f, 1.0f, 0, 0.25f, 1.0f, 0, 0)),
+                    new McntDefs.FluidDef(16, gasFluidId, Xxh64.hash(gasFluidId), 0x88FFFFFF, -100, 100, 300_000, 0, true, 0,
+                        new McntDefs.FluidExtras(Xxh64.hash(gasFluidId), 0L, Xxh64.hash(gasBucketId), "", "", "",
+                            McntDefs.MFLX_NO_BLOCK, 4, 1, 5, 100.0f, 1.0f, 0, 0.25f, 1.0f, 0, 0)),
+                    new McntDefs.FluidDef(17, plainFluidId, Xxh64.hash(plainFluidId), 0xFF00FFAA, 1000, 1000, 300_000, 0, false, 0,
+                        new McntDefs.FluidExtras(Xxh64.hash(plainFluidId), 0L, Xxh64.hash(plainItemId), "", "", "",
+                            0, 4, 1, 5, 100.0f, 1.0f, 0, 0.25f, 1.0f, 0, 0)),
+                };
+
+                Map<String, Block> byId = new LinkedHashMap<>();
+                Map<Integer, Block> byDefId = new LinkedHashMap<>();
+                Map<Long, Block> blocksByHash = new HashMap<>();
+                Mc264Fluids.registerLoadedFluids(rt, fluids, new McntDefs.BlockDef[0], allItems, byId, blocksByHash);
+
+                // Unambiguous lookup checks.
+                check(Mc264Fluids.findUniqueBucketFluid(0L) == null, "i2220: hash 0 -> null");
+                check(Mc264Fluids.findUniqueBucketFluid(Xxh64.hash(fastBucketId)) != null, "i2220: fast unique");
+                check(Mc264Fluids.findUniqueBucketFluid(Xxh64.hash(slowBucketId)) != null, "i2220: slow unique");
+                check(Mc264Fluids.findUniqueBucketFluid(Xxh64.hash(ambBucketId)) == null, "i2220: ambiguous -> null");
+                check(Mc264Fluids.findUniqueBucketFluid(Xxh64.hash(ambMixBucketId)) == null, "i2220: ambiguous (1 no-block) -> null");
+                check(Mc264Fluids.findUniqueBucketFluid(Xxh64.hash(gasBucketId)) == null, "i2220: gas/no-block -> null");
+                check(Mc264Fluids.findUniqueBucketFluid(Xxh64.hash(unlinkedBucketId)) == null, "i2220: unlinked -> null");
+
+                // Register items and verify class + property preservation.
+                Item fastItem = Mc264ItemProps.registerModItem(fastBucketDef, Identifier.parse(fastBucketId), byId, byDefId, rt);
+                Item slowItem = Mc264ItemProps.registerModItem(slowBucketDef, Identifier.parse(slowBucketId), byId, byDefId, rt);
+                Item ambItem = Mc264ItemProps.registerModItem(ambBucketDef, Identifier.parse(ambBucketId), byId, byDefId, rt);
+                Item ambMixItem = Mc264ItemProps.registerModItem(ambMixBucketDef, Identifier.parse(ambMixBucketId), byId, byDefId, rt);
+                Item gasItem = Mc264ItemProps.registerModItem(gasBucketDef, Identifier.parse(gasBucketId), byId, byDefId, rt);
+                Item plainItem = Mc264ItemProps.registerModItem(plainItemDef, Identifier.parse(plainItemId), byId, byDefId, rt);
+                Item unlinkedItem = Mc264ItemProps.registerModItem(unlinkedBucketDef, Identifier.parse(unlinkedBucketId), byId, byDefId, rt);
+
+                check(fastItem instanceof MarrowBucketItem && fastItem instanceof MarrowItem
+                    && fastItem instanceof net.minecraft.world.item.DispensibleContainerItem,
+                    "i2220: fast bucket is MarrowBucketItem & MarrowItem & DispensibleContainerItem");
+                check(slowItem instanceof MarrowBucketItem, "i2220: slow bucket is MarrowBucketItem");
+                check(ambItem.getClass() == MarrowItem.class, "i2220: ambiguous bucket stays plain MarrowItem");
+                check(ambMixItem.getClass() == MarrowItem.class, "i2220: ambiguous mixed bucket stays plain MarrowItem");
+                check(gasItem.getClass() == MarrowItem.class, "i2220: no-block gas bucket stays plain MarrowItem");
+                check(plainItem.getClass() == MarrowItem.class, "i2220: non-ITEM_BUCKET stays plain MarrowItem");
+                check(unlinkedItem.getClass() == MarrowItem.class, "i2220: unlinked ITEM_BUCKET stays plain MarrowItem");
+
+                MarrowBucketItem fastB = (MarrowBucketItem) fastItem;
+                MarrowBucketItem slowB = (MarrowBucketItem) slowItem;
+                checkEq(6, fastB.getContent().getTickDelay(null), "i2220: fast tick delay 6");
+                checkEq(24, slowB.getContent().getTickDelay(null), "i2220: slow tick delay 24");
+                checkEq(20, fastB.defId(), "i2220: defId preserved");
+                checkEq(ItemDef88.ITEM_GLINT, fastB.itemFlags(), "i2220: itemFlags preserved");
+                check(fastB.isNoReequipAnim() && fastB.isNoBreakReset(), "i2220: MITX flags preserved");
+                checkEq("item.b2220.brine_bucket", fastB.getDescriptionId(), "i2220: descriptionId preserved");
+                check(fastB.getCraftingRemainder() != null && fastB.getCraftingRemainder().item().value() == Items.BUCKET,
+                    "i2220: fast craftRemainder is Items.BUCKET");
+                check(slowB.getCraftingRemainder() != null && slowB.getCraftingRemainder().item().value() == Items.BUCKET,
+                    "i2220: slow craftRemainder is Items.BUCKET");
+                checkEq(net.minecraft.sounds.SoundEvents.BUCKET_EMPTY, MarrowBucketItem.emptySoundFor(fastB.getContent()),
+                    "i2220: 300 K fluid uses BUCKET_EMPTY");
+                checkEq(net.minecraft.sounds.SoundEvents.BUCKET_EMPTY_LAVA, MarrowBucketItem.emptySoundFor(slowB.getContent()),
+                    "i2220: 1300 K fluid uses BUCKET_EMPTY_LAVA");
+
+                // Bind default components so ItemStack construction works in unit test.
+                for (String id : new String[] { fastBucketId, slowBucketId }) {
+                    BuiltInRegistries.ITEM.getOrThrow(ResourceKey.create(Registries.ITEM, Identifier.parse(id)))
+                        .bindComponents(net.minecraft.core.component.DataComponentMap.builder()
+                            .set(DataComponents.MAX_STACK_SIZE, 1).build());
+                }
+
+                // Exercise emptyContents & pourAtHit (Survival vs Creative, replaceable, solid, protection, handled useOn).
+                Field uf = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+
+                BucketTestLevel lvl = allocUnsafe(unsafe, BucketTestLevel.class);
+                setField(lvl, Level.class, "isClientSide", false);
+                setField(lvl, Level.class, "random", RandomSource.create(7L));
+                setField(lvl, Level.class, "dimension", Level.OVERWORLD);
+                lvl.blocks = new HashMap<>();
+                lvl.destroyed = new java.util.ArrayList<>();
+                lvl.sounds = new java.util.ArrayList<>();
+                lvl.allowInteract = true;
+                lvl.tick = 10L;
+
+                BucketTestPlayer player = allocUnsafe(unsafe, BucketTestPlayer.class);
+                player.allowUseAt = true;
+                player.infinite = false;
+                player.inv = new net.minecraft.world.entity.player.Inventory(player, new net.minecraft.world.entity.EntityEquipment());
+
+                BlockPos floor = new BlockPos(0, 63, 0);
+                BlockPos target = new BlockPos(0, 64, 0);
+                lvl.blocks.put(floor, Blocks.SMOOTH_STONE.defaultBlockState());
+                net.minecraft.world.phys.BlockHitResult hit = new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(0.5, 64.0, 0.5), net.minecraft.core.Direction.UP, floor, false);
+
+                // 1. Survival pour into empty air -> places source level 0, returns minecraft:bucket, plays BUCKET_EMPTY.
+                ItemStack survStack = new ItemStack(fastB, 1);
+                player.held = survStack;
+                net.minecraft.world.InteractionResult r1 = fastB.pourAtHit(lvl, player, survStack, hit);
+                check(r1 instanceof net.minecraft.world.InteractionResult.Success s1
+                    && s1.heldItemTransformedTo() != null
+                    && s1.heldItemTransformedTo().getItem() == Items.BUCKET
+                    && s1.heldItemTransformedTo().getCount() == 1,
+                    "i2220: Survival pour returns 1x minecraft:bucket");
+                BlockState placedFast = lvl.getBlockState(target);
+                check(placedFast.getBlock() == byId.get(fastFluidId)
+                    && placedFast.getValue(net.minecraft.world.level.block.LiquidBlock.LEVEL) == 0,
+                    "i2220: fast fluid source placed at target");
+                checkEq(1, player.statsAwarded, "i2220: stat awarded");
+                checkEq(1, lvl.gameEvents, "i2220: FLUID_PLACE game event fired");
+                checkEq(net.minecraft.sounds.SoundEvents.BUCKET_EMPTY, lvl.sounds.get(0), "i2220: BUCKET_EMPTY played");
+
+                // 2. Creative pour of hot slow fluid into replaceable short grass -> destroys grass, keeps filled bucket, plays LAVA sound.
+                BlockPos floor2 = new BlockPos(2, 63, 0);
+                BlockPos target2 = new BlockPos(2, 64, 0);
+                lvl.blocks.put(floor2, Blocks.SMOOTH_STONE.defaultBlockState());
+                lvl.blocks.put(target2, Blocks.SHORT_GRASS.defaultBlockState());
+                net.minecraft.world.phys.BlockHitResult hit2 = new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(2.5, 64.0, 0.5), net.minecraft.core.Direction.UP, floor2, false);
+                player.infinite = true;
+                ItemStack crStack = new ItemStack(slowB, 1);
+                player.inv.setItem(0, crStack);
+                player.held = crStack;
+                net.minecraft.world.InteractionResult r2 = slowB.pourAtHit(lvl, player, crStack, hit2);
+                check(r2 instanceof net.minecraft.world.InteractionResult.Success s2
+                    && s2.heldItemTransformedTo() != null
+                    && s2.heldItemTransformedTo().getItem() == slowB
+                    && s2.heldItemTransformedTo().getCount() == 1,
+                    "i2220: Creative pour keeps filled bucket");
+                check(lvl.destroyed.contains(target2), "i2220: replaceable short grass destroyed on server");
+                check(lvl.getBlockState(target2).getBlock() == byId.get(slowFluidId), "i2220: slow fluid placed");
+                checkEq(net.minecraft.sounds.SoundEvents.BUCKET_EMPTY_LAVA, lvl.sounds.get(1), "i2220: BUCKET_EMPTY_LAVA played");
+
+                // 3. Solid obstacle at target -> FAIL, no block overwritten.
+                BlockPos floor3 = new BlockPos(4, 63, 0);
+                BlockPos target3 = new BlockPos(4, 64, 0);
+                lvl.blocks.put(floor3, Blocks.SMOOTH_STONE.defaultBlockState());
+                lvl.blocks.put(target3, Blocks.STONE.defaultBlockState());
+                net.minecraft.world.phys.BlockHitResult hit3 = new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(4.5, 64.0, 0.5), net.minecraft.core.Direction.UP, floor3, false);
+                player.infinite = false;
+                check(fastB.pourAtHit(lvl, player, new ItemStack(fastB, 1), hit3) == net.minecraft.world.InteractionResult.FAIL,
+                    "i2220: solid target returns FAIL");
+                check(lvl.getBlockState(target3).getBlock() == Blocks.STONE, "i2220: solid target untouched");
+
+                // 4. Protection checks (mayInteract / mayUseItemAt) -> FAIL.
+                BlockPos floor4 = new BlockPos(6, 63, 0);
+                BlockPos target4 = new BlockPos(6, 64, 0);
+                lvl.blocks.put(floor4, Blocks.SMOOTH_STONE.defaultBlockState());
+                net.minecraft.world.phys.BlockHitResult hit4 = new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(6.5, 64.0, 0.5), net.minecraft.core.Direction.UP, floor4, false);
+                lvl.allowInteract = false;
+                check(fastB.pourAtHit(lvl, player, new ItemStack(fastB, 1), hit4) == net.minecraft.world.InteractionResult.FAIL,
+                    "i2220: !mayInteract returns FAIL");
+                lvl.allowInteract = true;
+                player.allowUseAt = false;
+                check(fastB.pourAtHit(lvl, player, new ItemStack(fastB, 1), hit4) == net.minecraft.world.InteractionResult.FAIL,
+                    "i2220: !mayUseItemAt returns FAIL");
+                check(lvl.getBlockState(target4).isAir(), "i2220: protected target stays air");
+
+                // 5. Handled useOn suppresses back-to-back use() without pouring.
+                player.allowUseAt = true;
+                rt.recordHandledItemUseOn(player.getId(), net.minecraft.world.InteractionHand.MAIN_HAND.ordinal(), lvl.tick);
+                check(fastB.use(lvl, player, net.minecraft.world.InteractionHand.MAIN_HAND) == net.minecraft.world.InteractionResult.PASS,
+                    "i2220: handled useOn suppresses fallbackUse pour");
+                check(!fastB.emptyContents(null, null, BlockPos.ZERO, null), "i2220: null level emptyContents -> false");
+            } finally {
+                rt.shutdown();
+            }
+        }
         private static ItemDef88 toolItemDef(int defId, String id, int maxStack, int durability, int category) {
             return new ItemDef88(
                 defId, id, Xxh64.hash(id), 0, 0, maxStack, 14, durability,

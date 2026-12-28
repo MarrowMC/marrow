@@ -41,7 +41,8 @@ pub const MFLX_FLAGS_MASK: u32 = (1u32 << 12u32) - 1u32
 pub struct FluidExtras {
     /// Linked `LiquidBlock` ID hash (`0` auto-registers under the fluid's own `"ns:path"`).
     pub block_hash: u64
-    /// Linked bucket item ID hash (`0` disables bucket pickup).
+    /// Linked bucket item ID hash (`0` disables bucket pickup and `ITEM_BUCKET` pouring; an
+    /// `ITEM_BUCKET` linked by exactly one fluid with a `LiquidBlock` also pours the fluid source).
     pub bucket_hash: u64
     /// Still sprite ID (for example `"decorative_blocks:block/thatch_still"`; `""` defaults to `"<ns>:block/<path>_still"`).
     pub still_tex: str

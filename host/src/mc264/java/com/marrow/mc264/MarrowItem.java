@@ -392,7 +392,7 @@ public class MarrowItem extends Item {
                 player.startUsingItem(hand);
                 return InteractionResult.CONSUME;
             }
-            return super.use(level, player, hand);
+            return fallbackUse(level, player, hand);
         }
         if (level.isClientSide()) {
             if (useTicks > 0 && !explicitStartUse && player != null) {
@@ -402,7 +402,7 @@ public class MarrowItem extends Item {
             if ((itemFlags & ItemDef88.ITEM_CONSUME_USE_CLIENT) != 0) {
                 return InteractionResult.CONSUME;
             }
-            return super.use(level, player, hand);
+            return fallbackUse(level, player, hand);
         }
         if (player != null && runtime.consumeHandledItemUseOn(player.getId(), hand.ordinal(), level.getGameTime())) {
             return InteractionResult.PASS;
@@ -439,7 +439,7 @@ public class MarrowItem extends Item {
             if (player.isUsingItem()) {
                 return InteractionResult.CONSUME;
             }
-            return handled ? InteractionResult.SUCCESS_SERVER : super.use(level, player, hand);
+            return handled ? InteractionResult.SUCCESS_SERVER : fallbackUse(level, player, hand);
         }
         if (handled) {
             if (useTicks > 0) {
@@ -452,6 +452,14 @@ public class MarrowItem extends Item {
             player.startUsingItem(hand);
             return InteractionResult.CONSUME;
         }
+        return fallbackUse(level, player, hand);
+    }
+
+    /**
+     * Invoked by {@link #use} only when {@code HOOK_ITEM_ACTION}, {@code consumeHandledItemUseOn},
+     * and continuous-use handling did not consume or suppress the action.
+     */
+    protected InteractionResult fallbackUse(Level level, Player player, InteractionHand hand) {
         return super.use(level, player, hand);
     }
 
