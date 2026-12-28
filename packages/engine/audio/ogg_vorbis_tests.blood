@@ -693,3 +693,76 @@ test "ogg crc32 and verification helpers allocate zero heap bytes" {
     let r: u32 = ot_zero_alloc_verify(stream.view_of(), ident_pkt.view_of())
     assert r == ogg_crc32(stream.view_of())
 }
+
+test "issue_2125_ogg_passthrough_normalizes_sounds_json_names" {
+    let ogg: Vec<u8> = ot_make_valid_vorbis_stream(1u32, ot_sample_ident())?
+
+    // All four accepted aliases emit assets/demo/sounds/bell.ogg and "demo:bell" in sounds.json.
+    let aliases: [str; 4] = ["demo:bell", "demo:bell.ogg", "bell", "demo:/bell"]
+    for sid in aliases {
+        let clips: Vec<OggSoundSpec> = [OggSoundSpec {
+            event: SoundEventSpec {
+                event_name: "ring"
+                sound_id: sid.clone()
+                volume: 1.0f32
+                pitch: 1.0f32
+                stream: false
+                subtitle_key: ""
+            }
+            ogg_data: ot_clone(ogg.view_of())
+        }]
+        let pack: Vec<SoundPackAsset> = ogg_passthrough_sound_pack("demo", clips.view_of())?
+        assert pack.len() == 2u64
+        assert pack[0].path == "assets/demo/sounds.json"
+        assert pack[1].path == "assets/demo/sounds/bell.ogg"
+        let js: str = std.text.from_utf8(ot_clone(pack[0].data.view_of()))?
+        assert js.contains("\"demo:bell\"")
+        assert !js.contains(".ogg")
+        assert !js.contains(":/")
+        assert !js.contains("\"bell\"")
+    }
+
+    // Nested paths, uppercase .OGG extension, and cross-namespace sound IDs normalize identically.
+    let extra: [(str, str, str); 3] = [
+        ("demo:ui/click.ogg", "assets/demo/sounds/ui/click.ogg", "\"demo:ui/click\""),
+        ("demo:/ui/click.OGG", "assets/demo/sounds/ui/click.ogg", "\"demo:ui/click\""),
+        ("other:/sfx/chime.ogg", "assets/other/sounds/sfx/chime.ogg", "\"other:sfx/chime\""),
+    ]
+    for (sid, want_path, want_name) in extra {
+        let clips: Vec<OggSoundSpec> = [OggSoundSpec {
+            event: SoundEventSpec {
+                event_name: "ev"
+                sound_id: sid.clone()
+                volume: 1.0f32
+                pitch: 1.0f32
+                stream: false
+                subtitle_key: ""
+            }
+            ogg_data: ot_clone(ogg.view_of())
+        }]
+        let pack: Vec<SoundPackAsset> = ogg_passthrough_sound_pack("demo", clips.view_of())?
+        assert pack.len() == 2u64
+        assert pack[0].path == "assets/demo/sounds.json"
+        assert pack[1].path == want_path
+        let js: str = std.text.from_utf8(ot_clone(pack[0].data.view_of()))?
+        assert js.contains(want_name)
+    }
+
+    // Empty, traversal, double-slash, bare-extension, and uppercase-namespace IDs are rejected.
+    let bad_ids: [str; 7] = ["", "demo:", "demo:/", "demo:.ogg", "demo:../bell", "demo:a//b", "BadNs:bell"]
+    for bad in bad_ids {
+        assert ogg_sound_asset_path("demo", bad) == ""
+        let clips: Vec<OggSoundSpec> = [OggSoundSpec {
+            event: SoundEventSpec {
+                event_name: "bad"
+                sound_id: bad.clone()
+                volume: 1.0f32
+                pitch: 1.0f32
+                stream: false
+                subtitle_key: ""
+            }
+            ogg_data: ot_clone(ogg.view_of())
+        }]
+        assert ot_bundle_err("demo", clips.view_of()) is .Some(OggError.InvalidPath)
+    }
+}

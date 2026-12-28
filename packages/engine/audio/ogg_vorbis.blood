@@ -961,10 +961,11 @@ priv fn ogg_p_is_safe_rel_ogg_path(rel: [u8]) -> bool {
     true
 }
 
-/// Returns the canonical virtual-pack Ogg Vorbis path `"assets/<ns>/sounds/<rel>.ogg"` for
-/// `sound_id`, or `""` when the resolved namespace or relative path is empty, unsafe, or ends
-/// with `.wav`. An existing `.ogg` suffix is preserved without duplication.
-pub fn ogg_sound_asset_path(namespace_id: str, sound_id: str) -> str {
+/// Resolves `sound_id` under fallback `namespace_id` into `(asset_path, canonical_sound_id)`
+/// where `asset_path` is `"assets/<ns>/sounds/<stem>.ogg"` and `canonical_sound_id` is
+/// `"<ns>:<stem>"` (no leading `/` and no trailing `.ogg`). Returns `.None` when empty, unsafe,
+/// or ending with `.wav`.
+priv fn ogg_p_resolve_sound(namespace_id: str, sound_id: str) -> Option<(str, str)> {
     let ns_bytes: [u8] = namespace_id
     let raw: [u8] = sound_id
     let colon: Option<u64> = .None
@@ -983,25 +984,47 @@ pub fn ogg_sound_asset_path(namespace_id: str, sound_id: str) -> str {
         rel_start = ci + 1u64
     }
     if !is_safe_path_segment(id_ns, false) {
-        return ""
+        return .None
     }
     while rel_start < raw.len() && raw[rel_start] == '/' {
         rel_start += 1u64
     }
     let rel: [u8] = raw[rel_start..]
     if ogg_p_ends_with_ext3(rel, 'w', 'a', 'v') || !ogg_p_is_safe_rel_ogg_path(rel) {
-        return ""
+        return .None
     }
-    let has_ext: bool = ogg_p_ends_with_ext3(rel, 'o', 'g', 'g')
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(id_ns.len() + rel.len() + 20u64)
-    out.push_str("assets/")
-    out.push_bytes(id_ns)
-    out.push_str("/sounds/")
-    out.push_bytes(rel)
-    if !has_ext {
-        out.push_str(".ogg")
+    let stem: [u8] = if ogg_p_ends_with_ext3(rel, 'o', 'g', 'g') {
+        rel[0..rel.len() - 4u64]
+    } else {
+        rel
     }
-    out.to_str() ?? ""
+    let path_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(id_ns.len() + stem.len() + 20u64)
+    path_b.push_str("assets/")
+    path_b.push_bytes(id_ns)
+    path_b.push_str("/sounds/")
+    path_b.push_bytes(stem)
+    path_b.push_str(".ogg")
+    let id_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(id_ns.len() + stem.len() + 1u64)
+    id_b.push_bytes(id_ns)
+    id_b.push_byte(':')
+    id_b.push_bytes(stem)
+    let path_s: str = path_b.to_str() ?? ""
+    let id_s: str = id_b.to_str() ?? ""
+    if path_s.len() == 0u64 || id_s.len() == 0u64 {
+        return .None
+    }
+    .Some((path_s, id_s))
+}
+
+/// Returns the canonical virtual-pack Ogg Vorbis path `"assets/<ns>/sounds/<rel>.ogg"` for
+/// `sound_id`, or `""` when the resolved namespace or relative path is empty, unsafe, or ends
+/// with `.wav`. An existing `.ogg` suffix (any ASCII case) is normalized to lowercase `.ogg`
+/// without duplication.
+pub fn ogg_sound_asset_path(namespace_id: str, sound_id: str) -> str {
+    match ogg_p_resolve_sound(namespace_id, sound_id) {
+        .Some((path_s, _id_s)) => path_s,
+        .None => "",
+    }
 }
 
 priv fn ogg_p_clone_vec(src: [u8]) -> Vec<u8> {
@@ -1036,14 +1059,13 @@ pub fn ogg_passthrough_sound_pack(
         {
             fail OggError.WavNotSupportedByMinecraft
         }
-        let op: str = ogg_sound_asset_path(namespace_id, clips[i].event.sound_id)
-        if op.len() == 0u64 {
+        let .Some((op, canon_id)) = ogg_p_resolve_sound(namespace_id, clips[i].event.sound_id) else {
             fail OggError.InvalidPath
         }
         let _ident: VorbisIdent = ogg_vorbis_verify(clips[i].ogg_data.view_of())?
         events.push(SoundEventSpec {
             event_name: clips[i].event.event_name.clone()
-            sound_id: clips[i].event.sound_id.clone()
+            sound_id: move canon_id
             volume: clips[i].event.volume
             pitch: clips[i].event.pitch
             stream: clips[i].event.stream
