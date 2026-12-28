@@ -12,5 +12,6 @@ Package {
         Dep { name: "prim", caps: [] },
         Dep { name: "zip", caps: [] },
         Dep { name: "bcfg", caps: [] },
+        Dep { name: "semver", caps: [] },
     ]
 }

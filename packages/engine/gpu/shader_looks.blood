@@ -251,8 +251,11 @@ priv fn look_apply_style(base_idx: u32, pc: std.json.Cursor) -> StyleParams {
     s
 }
 
-/// Parses a `shaders/<id>.json` document (schema 1, `kind: "look"`) and returns
-/// the latest non-yanked version with all numeric parameters clamped to safe bounds.
+/// Parses a `shaders/<id>.json` document (schema 1, `kind: "look"`, up to `BS_MAX_LOOK_BYTES`)
+/// and returns the highest non-yanked SemVer 2.0.0 version (regardless of array order) with all
+/// numeric parameters clamped to safe bounds. Scans every entry in `versions` without truncating
+/// at a fixed count. Valid SemVer entries beat unparseable version strings; equal-precedence
+/// SemVer entries (ignoring `+build`) and pairs of unparseable strings keep the later entry.
 pub fn parse_shader_look_json(raw: [u8]) -> Result<CustomLook, str> {
     if raw.len() == 0u64 || raw.len() > BS_MAX_LOOK_BYTES {
         return .Err("look JSON size out of range")
@@ -284,12 +287,15 @@ pub fn parse_shader_look_json(raw: [u8]) -> Result<CustomLook, str> {
     let it: std.json.Cursor = vc
     let found: bool = false
     let best_ver: str = ""
-    let best_params: PackParams = pack_params(1u32)
-    let best_style: StyleParams = pack_style(1u32)
+    let best_sv: Option<semver.Version> = .None
+    let best_el: std.json.Cursor = c
+    let best_pc: std.json.Cursor = c
     let seen: u64 = 0u64
     loop {
-        if seen >= 1024u64 {
-            break
+        // Input is already capped at BS_MAX_LOOK_BYTES (64 KiB); guard strictly against
+        // non-terminating iteration without silently truncating valid documents.
+        if seen > BS_MAX_LOOK_BYTES {
+            return .Err("too many look versions")
         }
         let nx: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => return .Err("malformed versions") }
         match nx {
@@ -306,11 +312,29 @@ pub fn parse_shader_look_json(raw: [u8]) -> Result<CustomLook, str> {
                         std.json.Bad { .. } => .None,
                     }
                     if pc_opt is .Some(pc) {
-                        let base_idx: u32 = look_base_pack_idx(c, el, pc)
-                        best_ver = move ver
-                        best_params = look_apply_params(base_idx, pc)
-                        best_style = look_apply_style(base_idx, pc)
-                        found = true
+                        let cand_sv: Option<semver.Version> = try {
+                            .Some(semver.parse_version(ver)?)
+                        } catch {
+                            _ => .None,
+                        }
+                        let take: bool = if !found {
+                            true
+                        } else if cand_sv is .Some(cv) {
+                            if best_sv is .Some(bv) {
+                                semver.compare(cv, bv) >= 0i32
+                            } else {
+                                true
+                            }
+                        } else {
+                            best_sv is .None
+                        }
+                        if take {
+                            best_ver = move ver
+                            best_sv = move cand_sv
+                            best_el = el
+                            best_pc = pc
+                            found = true
+                        }
                     }
                 }
             },
@@ -319,12 +343,13 @@ pub fn parse_shader_look_json(raw: [u8]) -> Result<CustomLook, str> {
     if !found {
         return .Err("no usable non-yanked look version")
     }
+    let base_idx: u32 = look_base_pack_idx(c, best_el, best_pc)
     .Ok(CustomLook {
         id: move id
         name: move name
         version: move best_ver
-        params: best_params
-        style: best_style
+        params: look_apply_params(base_idx, best_pc)
+        style: look_apply_style(base_idx, best_pc)
     })
 }
 
