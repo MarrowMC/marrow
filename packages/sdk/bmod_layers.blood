@@ -9944,6 +9944,12 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != PLAYER_SWEEP_RESP_BYTES { return .None }
         decode_player_sweep_resp(resp)
     }
+    fn player_tracks_chunk(player_id: u32, dim: i32, cx: i32, cz: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || player_id == 0u32 { return false }
+        let req: [u8; 16] = [0u8; 16]
+        if !encode_player_tracks_chunk_req(mut req, player_id, dim, cx, cz) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_TRACKS_CHUNK, req)
+    }
     fn player_known_movement(player_id: u32) -> Option<Vec3d> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || player_id == 0u32 { return .None }
         let req: [u8; 4] = [0u8; 4]

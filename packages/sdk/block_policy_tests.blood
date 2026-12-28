@@ -2882,3 +2882,50 @@ test "issue_2159_generation_cell_reservations_sim_host_and_codec" {
     }
     std.sync.Shared.release_mutex<SimState>(move st)
 }
+
+
+test "issue_2181_player_tracks_chunk_codec_and_simhost" {
+    assert OP_WR_PLAYER_TRACKS_CHUNK == 0x07F8u32
+    assert PLAYER_TRACKS_CHUNK_REQ_BYTES == 16u64
+    assert PLAYER_TRACKS_CHUNK_RESP_BYTES == 1u64
+
+    let req: [u8; 16] = [0u8; 16]
+    assert !encode_player_tracks_chunk_req(mut req[0u64..15u64], 1u32, 0i32, 3i32, -4i32)
+    assert !encode_player_tracks_chunk_req(mut req, 0u32, 0i32, 3i32, -4i32)
+    assert encode_player_tracks_chunk_req(mut req, 7u32, -1i32, 3i32, -4i32)
+    assert decode_player_tracks_chunk_req(req) == .Some((7u32, -1i32, 3i32, -4i32))
+    assert decode_player_tracks_chunk_req(req[0u64..15u64]) is .None
+
+    // Two players + one loaded chunk (0, 2, -1): only p1 tracks -> p2 enters -> p2 changes dim while p1 stays.
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 2i32, -1i32, true)
+    let _e1 = sim_add_player(s, 1u32, 0i32, Vec3d { x: 32.0f64, y: 64.0f64, z: -16.0f64 })
+    let _e2 = sim_add_player(s, 2u32, 0i32, Vec3d { x: 500.0f64, y: 64.0f64, z: 500.0f64 })
+    sim_set_player_tracks_chunk(s, 1u32, 0i32, 2i32, -1i32, true)
+
+    provide { SimHost(s) } {
+        assert !WorldRead.player_tracks_chunk(0u32, 0i32, 2i32, -1i32)
+        assert !WorldRead.player_tracks_chunk(99u32, 0i32, 2i32, -1i32)
+        assert WorldRead.player_tracks_chunk(1u32, 0i32, 2i32, -1i32)
+        assert !WorldRead.player_tracks_chunk(2u32, 0i32, 2i32, -1i32)
+        assert !WorldRead.player_tracks_chunk(1u32, 0i32, 2i32, 0i32)
+        assert !WorldRead.player_tracks_chunk(1u32, -1i32, 2i32, -1i32)
+
+        // Player 2 moves into range and starts tracking.
+        sim_set_player_tracks_chunk(s, 2u32, 0i32, 2i32, -1i32, true)
+        assert WorldRead.player_tracks_chunk(1u32, 0i32, 2i32, -1i32)
+        assert WorldRead.player_tracks_chunk(2u32, 0i32, 2i32, -1i32)
+
+        // Player 2 changes dimension to -1 while player 1 stays in 0.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.players[1u64].dim = -1i32
+        })
+        assert WorldRead.player_tracks_chunk(1u32, 0i32, 2i32, -1i32)
+        assert !WorldRead.player_tracks_chunk(2u32, 0i32, 2i32, -1i32)
+
+        // Explicit untrack clears p1.
+        sim_set_player_tracks_chunk(s, 1u32, 0i32, 2i32, -1i32, false)
+        assert !WorldRead.player_tracks_chunk(1u32, 0i32, 2i32, -1i32)
+    }
+}

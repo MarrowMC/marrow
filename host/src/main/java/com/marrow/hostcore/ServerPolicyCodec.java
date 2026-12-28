@@ -854,6 +854,12 @@ public final class ServerPolicyCodec {
     public static final int PLAYER_KNOWN_MOVEMENT_REQ_BYTES = 4;
     /** Exact present response byte size for {@link #SYNC_OP_PLAYER_KNOWN_MOVEMENT}. */
     public static final int PLAYER_KNOWN_MOVEMENT_RESP_BYTES = 32;
+    /** Server-only, read-only {@code WorldRead.player_tracks_chunk}: {@code player_id:u32@0, dim:i32@4, cx:i32@8, cz:i32@12 -> tracks:u8@0}. */
+    public static final int SYNC_OP_PLAYER_TRACKS_CHUNK = 958;
+    /** Exact request byte size for {@link #SYNC_OP_PLAYER_TRACKS_CHUNK}. */
+    public static final int PLAYER_TRACKS_CHUNK_REQ_BYTES = 16;
+    /** Exact response byte size for {@link #SYNC_OP_PLAYER_TRACKS_CHUNK}. */
+    public static final int PLAYER_TRACKS_CHUNK_RESP_BYTES = 1;
 
     /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
     public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;

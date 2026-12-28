@@ -16807,6 +16807,20 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return false;
     }
 
+    /**
+     * Zero-allocation server-side chunk-tracking predicate matching {@code ChunkMap.getPlayers(new ChunkPos(cx, cz), false)}
+     * (used by {@link #sendS2cTrackingWire}) without loading chunks, allocating a recipient list, or sending packets.
+     */
+    static boolean isPlayerTrackingChunk(ServerLevel lvl, ServerPlayer sp, int cx, int cz) {
+        if (lvl == null || sp == null || sp.isRemoved() || sp.level() != lvl
+            || sp.connection == null || sp.connection.chunkSender == null
+            || sp.getChunkTrackingView() == null
+            || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return false;
+        }
+        return lvl.getChunkSource().chunkMap.isChunkTracked(sp, cx, cz);
+    }
+
     private boolean isLocalOwnerTrackingChunk(int dim, int cx, int cz) {
         MinecraftServer srv = this.server;
         if (srv == null || srv.isDedicatedServer()) {
@@ -16816,13 +16830,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (lvl == null) {
             return false;
         }
-        List<ServerPlayer> trackers = lvl.getChunkSource().chunkMap.getPlayers(new ChunkPos(cx, cz), false);
-        if (trackers == null || trackers.isEmpty()) {
-            return false;
-        }
-        for (ServerPlayer sp : trackers) {
-            if (sp != null && sp.connection != null && srv.isSingleplayerOwner(sp.nameAndId())) {
-                return true;
+        for (ServerPlayer sp : lvl.players()) {
+            if (sp != null && srv.isSingleplayerOwner(sp.nameAndId())) {
+                return isPlayerTrackingChunk(lvl, sp, cx, cz);
             }
         }
         return false;

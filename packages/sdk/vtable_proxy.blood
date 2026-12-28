@@ -7627,6 +7627,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_sweep_player_locked(st, player_id, delta)
         })
     }
+    fn player_tracks_chunk(player_id: u32, dim: i32, cx: i32, cz: i32) -> bool {
+        if player_id == 0u32 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return false }
+            sim_player_tracks_chunk_locked(st, player_id, dim, cx, cz)
+        })
+    }
     fn player_known_movement(player_id: u32) -> Option<Vec3d> {
         if player_id == 0u32 { return .None }
         std.sync.Shared.with_mutex<SimState, Option<Vec3d>>(s, |mut st: SimState| -> Option<Vec3d> {

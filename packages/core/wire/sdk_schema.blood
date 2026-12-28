@@ -91,10 +91,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 1008 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 1009 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(1008u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(1009u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 48u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -513,7 +513,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 122u32, name: "OP_GPU_DROPPED_PARTICLES", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 123u32, name: "OP_GPU_DROPPED_BEAM_CALLS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 124u32, name: "OP_GPU_ENTITY_ATTACHMENTS_UPDATE_TRANSFORMS", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 7u32, name: "WorldRead", side: .Common, cap_bit: 1u64 << 7u64, op_count: 247u32 })
+    svcs.push(SdkServiceSpec { id: 7u32, name: "WorldRead", side: .Common, cap_bit: 1u64 << 7u64, op_count: 248u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 1u32, name: "OP_WR_GET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 2u32, name: "OP_WR_IS_LOADED", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 3u32, name: "OP_WR_RAYCAST", wire_rev: 1u32 })
@@ -761,6 +761,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 245u32, name: "OP_WR_SWEEP_PLAYER", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 246u32, name: "OP_WR_PLAYER_KNOWN_MOVEMENT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 247u32, name: "OP_WR_RESERVED_GENERATION_CELLS", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 248u32, name: "OP_WR_PLAYER_TRACKS_CHUNK", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 260u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 1u32, name: "OP_WW_SET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 2u32, name: "OP_WW_FILL_BOX", wire_rev: 1u32 })
@@ -1321,6 +1322,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 1008-opcode ABI v4 snapshot (17 services, prior main 38152cf7c, #2175 Gpu.entity_attachments_update_transforms).
+    let p1008_counts: [u32; 17] = [48u32, 28u32, 4u32, 22u32, 6u32, 179u32, 124u32, 247u32, 260u32, 6u32, 23u32, 22u32, 9u32, 11u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p1008_counts) is .Some(h1008) {
+        if !out.contains(h1008) {
+            out.push(h1008)
+        }
     }
     // 1007-opcode ABI v4 snapshot (17 services, prior main 4cf056c24, #2159 generation-cell reservations).
     let p1007_counts: [u32; 17] = [48u32, 28u32, 4u32, 22u32, 6u32, 179u32, 123u32, 247u32, 260u32, 6u32, 23u32, 22u32, 9u32, 11u32, 5u32, 6u32, 8u32]
@@ -3852,7 +3860,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(1008u32)
+    assert validate_sdk_schema(schema) == .Ok(1009u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -4607,7 +4615,9 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_WR_RESERVED_GENERATION_CELLS: u32 = 0x07F7u32")
     assert emitted.contains("pub const OP_WW_RESERVE_GENERATION_CELLS: u32 = 0x010804u32")
     assert emitted.contains("pub const OP_GPU_ENTITY_ATTACHMENTS_UPDATE_TRANSFORMS: u32 = 0x067Cu32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 1008u32")
+    assert emitted.contains("pub const OP_WR_PLAYER_TRACKS_CHUNK: u32 = 0x07F8u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 1009u32")
+    assert emitted.contains("0x2A91CBF703D786CFu64 => true,")
     assert emitted.contains("0x257C2A6B4BE93581u64 => true,")
     assert emitted.contains("0x1B2E68A6BAF2BFA6u64 => true,")
     assert emitted.contains("0x33E9095F51F99C77u64 => true,")

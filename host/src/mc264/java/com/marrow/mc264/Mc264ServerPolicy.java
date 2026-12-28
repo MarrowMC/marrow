@@ -779,6 +779,8 @@ public final class Mc264ServerPolicy {
                 hcSweepPlayer(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_KNOWN_MOVEMENT ->
                 hcPlayerKnownMovement(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_TRACKS_CHUNK ->
+                hcPlayerTracksChunk(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->
@@ -1223,6 +1225,43 @@ public final class Mc264ServerPolicy {
             return 1;
         }
         return encodePlayerKnownMovement(sp.getKnownMovement(), out);
+    }
+
+    /**
+     * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_PLAYER_TRACKS_CHUNK}
+     * ({@code 16 B -> 1 B bool}). Matches {@code Net.send_tracking} and the integrated-server owner
+     * check via {@link Mc264Adapter#isPlayerTrackingChunk} without loading chunks, allocating a
+     * recipient list, or sending packets.
+     */
+    static int hcPlayerTracksChunk(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_TRACKS_CHUNK_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_TRACKS_CHUNK_RESP_BYTES
+            || out.length < ServerPolicyCodec.PLAYER_TRACKS_CHUNK_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        int playerId = HostCallCodec.getLe32(in, 0);
+        int dim = HostCallCodec.getLe32(in, 4);
+        int cx = HostCallCodec.getLe32(in, 8);
+        int cz = HostCallCodec.getLe32(in, 12);
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped() || srv.getPlayerList() == null) {
+            return 1;
+        }
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null) {
+            return 1;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (Mc264Adapter.isPlayerTrackingChunk(lvl, sp, cx, cz)) {
+            out[0] = 1;
+        }
+        return 1;
     }
 
     /**

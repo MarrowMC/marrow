@@ -1513,6 +1513,61 @@ public final class Mc264PillarOPr1Test {
             Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 16, psOut, 4),
             "i1983: stat_type 9 returns 4 B");
         checkEq(0, HostCallCodec.getLe32(psOut, 0), "i1983: stat_type 9 writes 0");
+        // #2181: SYNC_OP_PLAYER_TRACKS_CHUNK (958, server-only, read-only): 16 B -> 1 B bool.
+        byte[] ptcIn = new byte[16];
+        byte[] ptcOut = new byte[1];
+        checkEq(958, ServerPolicyCodec.SYNC_OP_PLAYER_TRACKS_CHUNK, "i2181: sync op");
+        checkEq(16, ServerPolicyCodec.PLAYER_TRACKS_CHUNK_REQ_BYTES, "i2181: req bytes");
+        checkEq(1, ServerPolicyCodec.PLAYER_TRACKS_CHUNK_RESP_BYTES, "i2181: resp bytes");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_TRACKS_CHUNK, ptcIn, 15, ptcOut, 1),
+            "i2181: short in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_TRACKS_CHUNK, ptcIn, 16, ptcOut, 0),
+            "i2181: small outCap");
+        HostCallCodec.putLe32(ptcIn, 0, 7);
+        ptcOut[0] = 9;
+        checkEq(1,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_TRACKS_CHUNK, ptcIn, 16, ptcOut, 1),
+            "i2181: null adapter 1B");
+        checkEq(0, ptcOut[0], "i2181: null adapter -> false");
+        check(!Mc264Adapter.isPlayerTrackingChunk(null, null, 0, 0), "i2181: null level/player -> false");
+        // Bytecode check: isPlayerTrackingChunk calls ChunkMap.isChunkTracked + isSyntheticPlayer (no getPlayers/getChunk/send),
+        // and isLocalOwnerTrackingChunk + hcPlayerTracksChunk both share isPlayerTrackingChunk.
+        try (java.io.InputStream is = Mc264Adapter.class.getResourceAsStream("Mc264Adapter.class")) {
+            check(is != null, "i2181: Mc264Adapter.class readable");
+            if (is != null) {
+                java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+                boolean callsTracked = false, callsSynth = false, callsBad = false, ownerShares = false, ownerGetsList = false;
+                for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                    String name = mm.methodName().stringValue();
+                    if (name.equals("isPlayerTrackingChunk")) {
+                        for (java.lang.classfile.CodeElement ce : mm.code().orElseThrow()) {
+                            if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                String mn = inv.name().stringValue();
+                                if (mn.equals("isChunkTracked")) callsTracked = true;
+                                if (mn.equals("isSyntheticPlayer")) callsSynth = true;
+                                if (mn.equals("getPlayers") || mn.equals("getChunk") || mn.equals("send")) callsBad = true;
+                            }
+                        }
+                    } else if (name.equals("isLocalOwnerTrackingChunk")) {
+                        for (java.lang.classfile.CodeElement ce : mm.code().orElseThrow()) {
+                            if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                String mn = inv.name().stringValue();
+                                if (mn.equals("isPlayerTrackingChunk")) ownerShares = true;
+                                if (mn.equals("getPlayers")) ownerGetsList = true;
+                            }
+                        }
+                    }
+                }
+                check(callsTracked && callsSynth && !callsBad,
+                    "i2181: isPlayerTrackingChunk uses ChunkMap.isChunkTracked + isSyntheticPlayer without getPlayers/getChunk/send");
+                check(ownerShares && !ownerGetsList,
+                    "i2181: isLocalOwnerTrackingChunk shares isPlayerTrackingChunk without allocating getPlayers list");
+            }
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError(ioe);
+        }
         // #2154: SYNC_OP_PLAYER_KNOWN_MOVEMENT (957, server-only, read-only): 4 B -> 1 B (0) or 32 B.
         byte[] kmIn = new byte[4];
         byte[] kmOut = new byte[32];

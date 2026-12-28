@@ -5961,6 +5961,99 @@ pub fn sim_set_server_tick_state(
 }
 
 
+
+/// Fixed little-endian request size for `WorldRead.player_tracks_chunk` (`16` bytes: `player_id:u32@0, dim:i32@4, cx:i32@8, cz:i32@12`).
+pub const PLAYER_TRACKS_CHUNK_REQ_BYTES: u64 = 16u64
+/// Fixed little-endian response size for `WorldRead.player_tracks_chunk` (`1` byte: `tracks:u8@0`).
+pub const PLAYER_TRACKS_CHUNK_RESP_BYTES: u64 = 1u64
+
+/// Encodes a `WorldRead.player_tracks_chunk` request into `out` (`16` bytes LE).
+@budget(max_heap_allocs: 0)
+pub fn encode_player_tracks_chunk_req(mut out: [u8], player_id: u32, dim: i32, cx: i32, cz: i32) -> bool {
+    if out.len() < PLAYER_TRACKS_CHUNK_REQ_BYTES || player_id == 0u32 {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_i32_le(mut out, 4u64, dim)
+    wire.put_i32_le(mut out, 8u64, cx)
+    wire.put_i32_le(mut out, 12u64, cz)
+    true
+}
+
+/// Decodes a `WorldRead.player_tracks_chunk` request (`16` bytes LE).
+@budget(max_heap_allocs: 0)
+pub fn decode_player_tracks_chunk_req(raw: [u8]) -> Option<(u32, i32, i32, i32)> {
+    if raw.len() != PLAYER_TRACKS_CHUNK_REQ_BYTES {
+        return .None
+    }
+    .Some((
+        wire.get_u32_le(raw, 0u64),
+        wire.get_i32_le(raw, 4u64),
+        wire.get_i32_le(raw, 8u64),
+        wire.get_i32_le(raw, 12u64),
+    ))
+}
+
+/// Sets or clears simulated server-side chunk-tracking membership for `player_id` on an already-locked `SimState`.
+/// Ignored when `player_id == 0` or no matching simulated player exists.
+pub fn sim_set_player_tracks_chunk_locked(
+    mut st: SimState,
+    player_id: u32,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    tracking: bool,
+) {
+    if player_id == 0u32 { return }
+    let .Some(pi) = find_player_idx(st, player_id) else { return }
+    let i: u64 = 0u64
+    while i < st.players[pi].tracked_chunks.len() {
+        let e: (i32, i32, i32) = st.players[pi].tracked_chunks[i]
+        if e.0 == dim && e.1 == cx && e.2 == cz {
+            if !tracking {
+                try { let _ = st.players[pi].tracked_chunks.swap_remove(i)? } catch { std.NotFound { .. } => {} }
+            }
+            return
+        }
+        i += 1u64
+    }
+    if tracking {
+        st.players[pi].tracked_chunks.push((dim, cx, cz))
+    }
+}
+
+/// Sets or clears simulated server-side chunk-tracking membership for `player_id` in `SimHost`.
+/// Stored on `SimPlayer`, so removing the player or resetting `SimState` clears it automatically.
+pub fn sim_set_player_tracks_chunk(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    tracking: bool,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_player_tracks_chunk_locked(mut st, player_id, dim, cx, cz, tracking)
+    })
+}
+
+/// Reads simulated `WorldRead.player_tracks_chunk` membership from an already-locked `SimState`.
+/// Returns `false` when `player_id == 0`, the player is absent, or the player's current `dim` differs.
+@budget(max_heap_allocs: 0)
+pub fn sim_player_tracks_chunk_locked(st: SimState, player_id: u32, dim: i32, cx: i32, cz: i32) -> bool {
+    if player_id == 0u32 { return false }
+    let .Some(pi) = find_player_idx(st, player_id) else { return false }
+    if st.players[pi].dim != dim { return false }
+    let i: u64 = 0u64
+    while i < st.players[pi].tracked_chunks.len() {
+        let e: (i32, i32, i32) = st.players[pi].tracked_chunks[i]
+        if e.0 == dim && e.1 == cx && e.2 == cz {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
 /// Fixed little-endian request size for `WorldRead.player_known_movement` (`4` bytes: `player_id:u32@0`).
 pub const PLAYER_KNOWN_MOVEMENT_REQ_BYTES: u64 = 4u64
 /// Fixed little-endian present response size for `WorldRead.player_known_movement` (`32` bytes: `present:u8@0, pad:u8[7]=0@1, vx:f64@8, vy:f64@16, vz:f64@24`).
