@@ -1378,6 +1378,77 @@ test "issue_2048_check_assets_large_model_elements_sequential" {
     }
 }
 
+test "issue_2049_check_assets_dir_clot_precedence_matches_fuse" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-2049-tmp")
+        fs_remove_tree_quiet(root)
+        defer fs_remove_tree_quiet(root)
+
+        let tpl_path: str = "assets/demo/models/template.json"
+        let tpl_slot: str = "{\"elements\":[{\"from\":[0,0,0],\"to\":[1,1,1],\"faces\":{\"up\":{\"texture\":\"#slot\"}}}]}"
+        let tpl_hole: str = "{\"elements\":[{\"from\":[0,0,0],\"to\":[1,1,1],\"faces\":{\"up\":{\"texture\":\"#hole\"}}}]}"
+
+        let mod_d: str = pjoin(root, "mod")
+        car_test_write_mod_shell(mod_d, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(mod_d, "assets/demo/models/item/gem.json"),
+            "{\"parent\":\"demo:template\",\"textures\":{\"slot\":\"minecraft:block/stone\"}}")
+        assert fs_write_text(pjoin(mod_d, "assets/demo/lang/en_us.json"), "{\"item.demo.gem\":\"Gem\"}")
+
+        // 1. Packed parent uses #slot (valid), loose parent uses #hole (invalid): packed wins -> passes.
+        let mix1: str = pjoin(root, "mix1")
+        assert fs_mkdir_all(mix1)
+        let cb1: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb1.add_asset(tpl_path, tpl_slot)
+        let b1: Vec<u8> = pack.ClotBuilder.finish(move cb1)
+        assert fs_write_bytes(pjoin(mix1, "base.clot"), b1.view_of())
+        assert fs_write_text(pjoin(mix1, tpl_path), tpl_hole)
+        let r1: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(mod_d, "demo", "", [mix1], mut r1)
+        assert r1.error_count == 0u64
+        assert r1.warning_count == 0u64
+
+        // 2. Packed parent uses #hole (invalid), loose parent uses #slot (valid): packed wins -> fails.
+        let mix2: str = pjoin(root, "mix2")
+        assert fs_mkdir_all(mix2)
+        let cb2: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb2.add_asset(tpl_path, tpl_hole)
+        let b2: Vec<u8> = pack.ClotBuilder.finish(move cb2)
+        assert fs_write_bytes(pjoin(mix2, "base.clot"), b2.view_of())
+        assert fs_write_text(pjoin(mix2, tpl_path), tpl_slot)
+        let r2: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(mod_d, "demo", "", [mix2.clone()], mut r2)
+        assert car_test_has_item(r2, true, "unresolved_texture_var", "#hole")
+
+        // 3. Sorted .clot order and earlier --assets-dir .clot beats later --assets-dir loose file.
+        let d_clot: str = pjoin(root, "d_clot")
+        let d_loose: str = pjoin(root, "d_loose")
+        assert fs_mkdir_all(d_clot)
+        let cba: pack.ClotBuilder = pack.ClotBuilder.new()
+        cba.add_asset(tpl_path, tpl_slot)
+        let ba: Vec<u8> = pack.ClotBuilder.finish(move cba)
+        let cbb: pack.ClotBuilder = pack.ClotBuilder.new()
+        cbb.add_asset(tpl_path, tpl_hole)
+        let bb: Vec<u8> = pack.ClotBuilder.finish(move cbb)
+        assert fs_write_bytes(pjoin(d_clot, "a.clot"), ba.view_of())
+        assert fs_write_bytes(pjoin(d_clot, "b.clot"), bb.view_of())
+        assert fs_write_text(pjoin(d_loose, tpl_path), tpl_hole)
+        let r3: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(mod_d, "demo", "", [d_clot, d_loose], mut r3)
+        assert r3.error_count == 0u64
+
+        // 4. Mod dir's own parent still beats a .clot in --assets-dir (matches fuse).
+        let mod_own: str = pjoin(root, "mod_own")
+        car_test_write_mod_shell(mod_own, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(mod_own, tpl_path), tpl_slot)
+        assert fs_write_text(pjoin(mod_own, "assets/demo/models/item/gem.json"),
+            "{\"parent\":\"demo:template\",\"textures\":{\"slot\":\"minecraft:block/stone\"}}")
+        assert fs_write_text(pjoin(mod_own, "assets/demo/lang/en_us.json"), "{\"item.demo.gem\":\"Gem\"}")
+        let r4: AssetRefReport = asset_ref_report_empty()
+        check_mod_dir_asset_refs(mod_own, "demo", "", [mix2], mut r4)
+        assert r4.error_count == 0u64
+    }
+}
+
 test "issue_1998_check_assets_refuses_all_invalid_data_json" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let root: str = pjoin(std.sys.temp_dir(), "marrow-car-1998-tmp")

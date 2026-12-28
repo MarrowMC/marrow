@@ -1004,13 +1004,16 @@ priv fn car_record_disk_tree(
             }
         }
         ctx.vfs_files.insert(pack_path.clone(), true)
-        if !ctx.disk_files.contains(pack_path) {
+        // Match fuse_stage_emit_vfs_raw first-wins ordering: an earlier .clot entry
+        // shadows a later loose file at the same non-mergeable pack path.
+        let shadowed_by_clot: bool = ctx.clot_json.contains(pack_path)
+        if !shadowed_by_clot && !ctx.disk_files.contains(pack_path) {
             ctx.disk_files.insert(pack_path.clone(), move full_path)
             if is_mod_dir_data {
                 ctx.mod_dir_data.insert(pack_path.clone(), true)
             }
         }
-        if !ctx.source_set.contains(pack_path) {
+        if !shadowed_by_clot && !ctx.source_set.contains(pack_path) {
             ctx.source_set.insert(pack_path.clone(), true)
             ctx.source_files.push(move pack_path)
         }
@@ -1155,9 +1158,7 @@ priv fn car_ingest_marrow_file(
 }
 
 priv fn car_ingest_assets_dir(mut ctx: CarCtx, mut report: AssetRefReport, dir: str) needs { std.sys.Fs } {
-    car_record_disk_tree(mut ctx, pjoin(dir, "assets"), "assets", false)
-    car_record_disk_tree(mut ctx, pjoin(dir, "data"), "data", false)
-    car_ingest_mcnt_file(mut ctx, mut report, pjoin(dir, "content.mcnt"), "content.mcnt")
+    // Match fuse_stage_ingest_assets_dir: ingest sorted .clot archives before loose assets/ and data/.
     let entries: Vec<std.sys.DirEntry> = fs_list_sorted_entries(dir)
     let i: u64 = 0u64
     while i < entries.len() {
@@ -1173,6 +1174,9 @@ priv fn car_ingest_assets_dir(mut ctx: CarCtx, mut report: AssetRefReport, dir: 
         }
         i += 1u64
     }
+    car_record_disk_tree(mut ctx, pjoin(dir, "assets"), "assets", false)
+    car_record_disk_tree(mut ctx, pjoin(dir, "data"), "data", false)
+    car_ingest_mcnt_file(mut ctx, mut report, pjoin(dir, "content.mcnt"), "content.mcnt")
 }
 
 /// Without compiled `MCNT`, recognizes an own-namespace `ns:item/<id>` or `ns:block/<id>` model as
