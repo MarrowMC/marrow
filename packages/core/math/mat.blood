@@ -462,12 +462,16 @@ pub fn build_shadow_ortho_snapped(
         uy = lz + lx * lx * inv_w
         uz = -ly
     } else {
-        // Near-antipodal -Z light: canonical R = +X, U = -Y, B = -Z.
-        lx = 0.0f64
-        ly = 0.0f64
-        lz = -1.0f64
-        rx = 1.0f64
-        uy = -1.0f64
+        // Near-antipodal -Z light: preserve the exact normalized L and build an orthonormal
+        // right-handed basis using ref = (0, -1, 0): R = norm(ref x L) = norm(-lz, 0, lx),
+        // U = L x R. Reduces to canonical R = +X, U = -Y, B = -Z at exact L = (0, 0, -1).
+        let inv_r: f64 = 1.0f64 / std.f64.sqrt(lz * lz + lx * lx)
+        rx = -lz * inv_r
+        ry = 0.0f64
+        rz = lx * inv_r
+        ux = ly * rz
+        uy = lz * rx - lx * rz
+        uz = -ly * rx
     }
 
     // 3. Roll around the light axis by sun_path_rot_deg.

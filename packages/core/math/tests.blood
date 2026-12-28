@@ -721,3 +721,57 @@ test "frustum non-finite d, extreme VP scale, and large AABB guards" {
     // Large AABB far outside frustum stays culled without f32 overflow cancellation.
     assert !frustum_test_aabb(fr_ref, v3(2.0e38f32, 2.0e38f32, -10.0f32), v3(3.0e38f32, 3.0e38f32, -5.0f32))
 }
+
+test "issue_2107_shadow_ortho_preserves_light_dir_near_neg_z" {
+    let dirs: [V3; 10] = [
+        v3(0.0f32, 0.0f32, -1.0f32),
+        v3(0.0f32, 0.0f32, 1.0f32),
+        v3(0.001f32, 0.0f32, -1.0f32),
+        v3(-0.001f32, 0.0005f32, -1.0f32),
+        v3(0.0f32, 0.0013f32, -1.0f32),
+        v3(1.0e-4f32, -1.0e-4f32, -1.0f32),
+        v3(1.0e-6f32, 2.0e-6f32, -1.0f32),
+        v3(0.0014f32, 0.0f32, -1.0f32),
+        v3(0.0015f32, 0.0f32, -1.0f32),
+        v3(0.001f32, -0.001f32, 1.0f32),
+    ]
+    for raw_d in dirs {
+        let d: V3 = v3_norm(raw_d)
+        for rot in [0.0f32, 90.0f32, -30.0f32] {
+            let (mv, _proj, mat, inv) = build_shadow_ortho_snapped(d, rot, 160.0f32, 4096.0f32, 0.0f64, 0.0f64, 0.0f64)
+            // Rows of mv are R, U, B (column-major storage).
+            let r: V3 = v3(mv.m[0], mv.m[4], mv.m[8])
+            let u: V3 = v3(mv.m[1], mv.m[5], mv.m[9])
+            let b: V3 = v3(mv.m[2], mv.m[6], mv.m[10])
+            assert approx_f32(v3_len(r), 1.0f32, 1.0e-5f32)
+            assert approx_f32(v3_len(u), 1.0f32, 1.0e-5f32)
+            assert approx_f32(v3_len(b), 1.0f32, 1.0e-5f32)
+            assert approx_f32(v3_dot(r, u), 0.0f32, 1.0e-5f32)
+            assert approx_f32(v3_dot(r, b), 0.0f32, 1.0e-5f32)
+            assert approx_f32(v3_dot(u, b), 0.0f32, 1.0e-5f32)
+            // Right-handed: det = dot(R x U, B) == +1.
+            assert approx_f32(v3_dot(v3_cross(r, u), b), 1.0f32, 1.0e-5f32)
+            // B matches the exact normalized light direction d.
+            assert approx_f32(b.x, d.x, 1.0e-6f32)
+            assert approx_f32(b.y, d.y, 1.0e-6f32)
+            assert approx_f32(b.z, d.z, 1.0e-6f32)
+            // 150-block displacement along d projects to near-zero XY drift at 4096 shadow res.
+            let p: V4 = m4_mul_v4(mat, v4(d.x * 150.0f32, d.y * 150.0f32, d.z * 150.0f32, 0.0f32))
+            let drift_texels: f64 = std.f64.sqrt(p.x.to_f64() * p.x.to_f64() + p.y.to_f64() * p.y.to_f64()) * 2048.0f64
+            assert drift_texels < 0.001f64
+            assert_m4_near_identity(m4_mul(mat, inv), 1.0e-4f32)
+        }
+    }
+    // Exact -Z with zero roll keeps canonical R = +X, U = -Y, B = -Z.
+    let neg_z = build_shadow_ortho_snapped(v3(0.0f32, 0.0f32, -1.0f32), 0.0f32, 160.0f32, 4096.0f32, 0.0f64, 0.0f64, 0.0f64)
+    assert approx_f32(neg_z.0.m[0], 1.0f32, 1.0e-6f32)
+    assert approx_f32(neg_z.0.m[5], -1.0f32, 1.0e-6f32)
+    assert approx_f32(neg_z.0.m[10], -1.0f32, 1.0e-6f32)
+    // Degenerate zero vector still falls back to +Y cleanly with det == +1.
+    let zero = build_shadow_ortho_snapped(v3(0.0f32, 0.0f32, 0.0f32), 0.0f32, 160.0f32, 4096.0f32, 0.0f64, 0.0f64, 0.0f64)
+    let zr: V3 = v3(zero.0.m[0], zero.0.m[4], zero.0.m[8])
+    let zu: V3 = v3(zero.0.m[1], zero.0.m[5], zero.0.m[9])
+    let zb: V3 = v3(zero.0.m[2], zero.0.m[6], zero.0.m[10])
+    assert approx_f32(zb.y, 1.0f32, 1.0e-6f32)
+    assert approx_f32(v3_dot(v3_cross(zr, zu), zb), 1.0f32, 1.0e-5f32)
+}

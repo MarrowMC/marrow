@@ -6698,3 +6698,16 @@ test "PassGraphRuntime compile_graph injects default gequal alpha test without s
     assert gl_api.mock_gl_is_clean(s)
     gl_api.mock_gl_close(move s)
 }
+
+test "issue_2107_celestial_noon_shadow_projection_zero_drift" {
+    let tick: i32 = 5990i32
+    while tick <= 6010i32 {
+        let cel = compute_celestial_positions(tick, 90.0f32, math.m4_identity())
+        let d: math.V3 = math.v3_norm(cel.2)
+        let sm = math.build_shadow_ortho_snapped(d, 90.0f32, 160.0f32, 4096.0f32, 0.0f64, 0.0f64, 0.0f64)
+        let p: math.V4 = math.m4_mul_v4(sm.2, math.v4(d.x * 150.0f32, d.y * 150.0f32, d.z * 150.0f32, 0.0f32))
+        let drift_texels: f64 = std.f64.sqrt(p.x.to_f64() * p.x.to_f64() + p.y.to_f64() * p.y.to_f64()) * 2048.0f64
+        assert drift_texels < 0.001f64
+        tick += 1i32
+    }
+}
