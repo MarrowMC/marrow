@@ -400,6 +400,7 @@ public final class BloodstreamEngine implements AutoCloseable {
         }
         if (pkt.isClear()) {
             zipRunner.unload();
+            profiler.invalidateStats();
             loadedZipPackNum = 0;
             zipRenderFailed = false;
             zipReady = false;
@@ -431,6 +432,7 @@ public final class BloodstreamEngine implements AutoCloseable {
                 && pendingBszn == null
                 && incomingState.activePack() == pkt.packIdNum();
         }
+        profiler.invalidateStats();
         profiler.recordSwapUs(Math.round(zipRunner.lastLoadMs() * 1000.0));
         System.out.printf(java.util.Locale.ROOT,
             "[bloodstream-zip] Loaded '%s' (pack=%d, profile='%s', passes=%d, skipped=%d, hits=%d, misses=%d, compactQuad=%s, %.1f ms)%n",
@@ -691,12 +693,13 @@ public final class BloodstreamEngine implements AutoCloseable {
             hasCapturedProj = false;
             boolean packChanged = frameState.packChangeSeq() != lastRenderedPackChangeSeq;
             CommandEncoder enc = device.createCommandEncoder();
-            profiler.beginFrame(device, enc);
+            profiler.beginZipFrame(device, enc);
+            BloodstreamZipRunner.StageMarker stageMarker = profiler.isZipProfileEnabled() ? profiler : null;
             boolean ok = false;
             try {
                 ok = zipRunner.renderFrame(
                     mc, runtime, levelRenderer, levelRenderState, mainTarget,
-                    preparedFrame, fogBuffer, capProj, lodRenderer);
+                    preparedFrame, fogBuffer, capProj, lodRenderer, stageMarker);
             } finally {
                 if (ok) {
                     if (packChanged) {
@@ -708,9 +711,11 @@ public final class BloodstreamEngine implements AutoCloseable {
                         profiler.recordSwapUs((System.nanoTime() - swapStart) / 1000L);
                     }
                     profiler.endZipFrame(
-                        enc, runtime, zipRunner.lastShadowSections(), zipRunner.lastShadowDraws(), packChanged);
+                        enc, runtime, zipRunner.lastShadowSections(), zipRunner.lastShadowDraws(),
+                        zipRunner.lastActivePasses(), zipRunner.lastDepthCopies(),
+                        zipRunner.lastColorBlits(), zipRunner.lastMipRebuilds(), packChanged);
                 } else {
-                    profiler.endZipFrame(enc, null, 0, 0, false);
+                    profiler.abortZipFrame();
                 }
             }
             if (!ok) {

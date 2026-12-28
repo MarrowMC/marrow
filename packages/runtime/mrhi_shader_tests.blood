@@ -48,6 +48,7 @@ test "bsv2 constants match between rhi and gpu and ephemeral keys are excluded f
     let store: ModCfgStore = ModCfgStore.new()
     assert !mod_cfg_record_set(mut store, "bloodstream", "v2_host", "1")
     assert !mod_cfg_record_set(mut store, "bloodstream", "gpu_stats", "1200,100")
+    assert !mod_cfg_record_set(mut store, "bloodstream", "zip_gpu_stats", "v1,total=1200")
     assert !mod_cfg_record_set(mut store, "bloodstream", "looks_list", "a|A")
     assert !mod_cfg_record_set(mut store, "bloodstream", "zips_list", "z|Z")
     assert !mod_cfg_record_set(mut store, "bloodstream", "reset_knobs", "1")
@@ -282,6 +283,10 @@ test "bsv2 Save.cfg_set sync, transitions, reset_knobs, POST /act consistency, a
         assert test_set_cfg(0u64, "bloodstream.fx.bloom", "maybe") == -2i32
         assert test_set_cfg(0u64, "bloodstream.pack", "not-a-pack") == -2i32
         assert test_set_cfg(0u64, "bloodstream.gpu_stats", "1\n2") == -2i32
+        let zstats: str = "v1,total=4200,begin=-2,shadow=1200,prepare=-2,gbuffers=900,deferred=700,translucent=300,composite=800,final=300,passes=18,depth_copies=3,color_blits=1,mip_rebuilds=2,frame=99"
+        assert !rt_cfg_would_change("bloodstream.zip_gpu_stats", zstats)
+        assert test_set_cfg(0u64, "bloodstream.zip_gpu_stats", zstats) == 0i32
+        assert test_set_cfg(0u64, "bloodstream.zip_gpu_stats", "1\n2") == -2i32
     }
 }
 

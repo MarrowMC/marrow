@@ -6327,6 +6327,7 @@ priv fn drain_agent_actions(
             && ck != CFG_RENDERED_SECTIONS_REGION
             && ck != CFG_BLOODSTREAM_GEOM_DRAWN
             && ck != CFG_BLOODSTREAM_GPU_STATS
+            && ck != CFG_BLOODSTREAM_ZIP_GPU_STATS
             && ck != CFG_BLOODSTREAM_ZIP_STATUS
             && ck != CFG_BLOODSTREAM_ZIP_ERROR
             && ck != CFG_GL_HOST_SHADOW_ADDR
@@ -7349,6 +7350,7 @@ priv fn rt_cfg_would_change(key: str, val: str) -> bool needs { RtC } {
         || key == CFG_LOG_LEVEL
         || key == CFG_CHUNK_MIRROR_MAX_SECTIONS
         || key == CFG_BLOODSTREAM_GPU_STATS
+        || key == CFG_BLOODSTREAM_ZIP_GPU_STATS
         || key == CFG_BLOODSTREAM_LOOKS_LIST
         || key == CFG_BLOODSTREAM_ZIPS_LIST
         || key == CFG_BLOODSTREAM_ZIP_STATUS
@@ -16099,6 +16101,19 @@ priv fn apply_config_inner(
         }
         core.shader_cfg_seen.insert(CFG_BLOODSTREAM_GPU_STATS.clone(), val.trim().clone())
         return 0i32
+    } else if key == CFG_BLOODSTREAM_ZIP_GPU_STATS {
+        if val.len() > MAX_BS_GPU_STATS_BYTES || has_ctrl_char(val) {
+            return -2i32
+        }
+        let bh_zg: u64 = bridge_handle()
+        if bh_zg != 0u64 {
+            let b_zg_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh_zg)
+            let b_zg_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_zg_bx)
+            b_zg_sl[0u64].config.insert(CFG_BLOODSTREAM_ZIP_GPU_STATS.clone(), val.clone())
+            rt_box_put<HostBridge>(bh_zg, move b_zg_bx)
+        }
+        core.shader_cfg_seen.insert(CFG_BLOODSTREAM_ZIP_GPU_STATS.clone(), val.trim().clone())
+        return 0i32
     } else if key == CFG_BLOODSTREAM_ZIP_STATUS || key == CFG_BLOODSTREAM_ZIP_ERROR {
         let is_err: bool = key == CFG_BLOODSTREAM_ZIP_ERROR
         if !rt_apply_bs_zip_status_cfg(mut core, is_err, val) {
@@ -16725,6 +16740,7 @@ priv fn apply_config_inner(
         && key != CFG_BLOODSTREAM_GEOM_DRAWN
         && key != CFG_BLOODSTREAM_LOOKS_LIST
         && key != CFG_BLOODSTREAM_ZIPS_LIST
+        && key != CFG_BLOODSTREAM_ZIP_GPU_STATS
         && key != CFG_BLOODSTREAM_ZIP_STATUS
         && key != CFG_BLOODSTREAM_ZIP_ERROR)
         || key == "pack"
@@ -17031,6 +17047,7 @@ priv fn rt_set_config_apply_locked(
         && key != CFG_RENDERED_SECTIONS_REGION
         && key != CFG_BLOODSTREAM_GEOM_DRAWN
         && key != CFG_BLOODSTREAM_GPU_STATS
+        && key != CFG_BLOODSTREAM_ZIP_GPU_STATS
         && key != CFG_BLOODSTREAM_ZIP_STATUS
         && key != CFG_BLOODSTREAM_ZIP_ERROR
         && key != CFG_GL_HOST_SHADOW_ADDR

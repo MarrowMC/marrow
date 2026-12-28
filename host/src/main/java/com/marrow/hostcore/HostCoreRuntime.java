@@ -2074,6 +2074,8 @@ public final class HostCoreRuntime {
     public static final String PROP_DEV_AUTO_CONFIRM = "marrow.dev.auto_confirm";
     /** Startup-only opt-in system property enabling remote {@code .marrow} source-mod sync (off by default). */
     public static final String PROP_ALLOW_SOURCE_MODS = "marrow.allow-source-mods";
+    /** Host-only opt-in toggle for per-stage Bloodstream ZIP shaderpack GPU profiling. */
+    public static final String PROP_BLOODSTREAM_GPU_PROFILE = "marrow.bloodstream.gpu_profile";
     /** Native runtime return code when {@code mrt_try_enter()} detects re-entry (mirrors {@code RT_ERR_REENTRANT}). */
     private static final int RT_ERR_REENTRANT = -8;
     /** Config key used to report a completed {@code POST /assets/reload} outcome back to the agent. */
@@ -4087,6 +4089,7 @@ public final class HostCoreRuntime {
         PROP_ALLOW_SOURCE_MODS,
         "marrow.allowWorldDowngrade",
         "marrow.backend",
+        PROP_BLOODSTREAM_GPU_PROFILE,
         PROP_CLI,
         "marrow.clot",
         PROP_DEV,
@@ -4282,7 +4285,8 @@ public final class HostCoreRuntime {
         }
         if (name.startsWith("marrow.net.bulk.") || name.startsWith(LossyNetTransport.PROP_PREFIX)
                 || name.startsWith("marrow.share.")
-                || name.startsWith(WorldQueryCodec.PROP_PREFIX)) {
+                || name.startsWith(WorldQueryCodec.PROP_PREFIX)
+                || PROP_BLOODSTREAM_GPU_PROFILE.equals(name)) {
             return false;
         }
         String ns = name.substring(nsStart, dot);

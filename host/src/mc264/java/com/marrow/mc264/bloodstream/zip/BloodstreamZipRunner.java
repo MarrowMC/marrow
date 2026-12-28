@@ -398,6 +398,37 @@ public final class BloodstreamZipRunner implements AutoCloseable {
     private String lastPrepareError;
     private int lastShadowSections;
     private int lastShadowDraws;
+    private int lastActivePasses;
+
+    /** Stage index for {@code setup*} and {@code begin*} fullscreen passes. */
+    public static final int PROFILE_STAGE_BEGIN = 0;
+    /** Stage index for {@code shadow*}, {@code shadowtex0->1} copy, and {@code shadowcomp*}. */
+    public static final int PROFILE_STAGE_SHADOW = 1;
+    /** Stage index for {@code prepare*} fullscreen passes. */
+    public static final int PROFILE_STAGE_PREPARE = 2;
+    /** Stage index for opaque G-buffers, opaque LOD, and {@code depthtex0->1} copy. */
+    public static final int PROFILE_STAGE_GBUFFERS = 3;
+    /** Stage index for {@code deferred*} fullscreen passes. */
+    public static final int PROFILE_STAGE_DEFERRED = 4;
+    /** Stage index for translucent G-buffers, translucent LOD, weather, border, and {@code depthtex0->2} copy. */
+    public static final int PROFILE_STAGE_TRANSLUCENT = 5;
+    /** Stage index for {@code composite*} fullscreen passes. */
+    public static final int PROFILE_STAGE_COMPOSITE = 6;
+    /** Stage index for {@code final} (or fallback color blit) and reversed-Z depth conversion. */
+    public static final int PROFILE_STAGE_FINAL = 7;
+    /** Total number of contiguous ZIP profiling stages. */
+    public static final int PROFILE_STAGE_COUNT = 8;
+
+    /** Optional zero-allocation callback invoked at the end of each ZIP rendering stage. */
+    @FunctionalInterface
+    public interface StageMarker {
+        /**
+         * Marks the end of {@code stage} ({@code 0..PROFILE_STAGE_COUNT-1}).
+         *
+         * @param active {@code true} if the stage issued at least one render pass or GPU copy/blit.
+         */
+        void onStageEnd(CommandEncoder encoder, int stage, boolean active);
+    }
 
     // Stage-bucketed passes in canonical order.
     private final List<LoadedPass> allPasses = new ArrayList<>();
@@ -697,6 +728,10 @@ public final class BloodstreamZipRunner implements AutoCloseable {
     public boolean hasDhPrograms() { return hasDhTerrain() || hasDhWater(); }
     public int lastShadowSections() { return lastShadowSections; }
     public int lastShadowDraws() { return lastShadowDraws; }
+    public int lastActivePasses() { return lastActivePasses; }
+    public int lastDepthCopies() { return targets.frameDepthCopies(); }
+    public int lastColorBlits() { return targets.frameColorBlits(); }
+    public int lastMipRebuilds() { return targets.frameMipRebuilds(); }
 
     /**
      * Redirects a vanilla {@link RenderPipeline} while {@link #renderFrame} is executing a
@@ -760,6 +795,27 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         Matrix4fc capturedProjectionOrNull,
         Mc264LodRenderer lodRenderer
     ) {
+        return renderFrame(
+            mc, runtime, levelRenderer, lrs, mainTarget,
+            preparedFrame, fogBuffer, capturedProjectionOrNull, lodRenderer, null);
+    }
+
+    /**
+     * Executes the loaded {@code BSZP} v1 shaderpack for the current frame, invoking
+     * {@code stageMarker} at the end of each contiguous rendering stage when non-null.
+     */
+    public boolean renderFrame(
+        Minecraft mc,
+        HostCoreRuntime runtime,
+        LevelRenderer levelRenderer,
+        LevelRenderState lrs,
+        RenderTarget mainTarget,
+        FeatureRenderDispatcher.PreparedFrame preparedFrame,
+        GpuBufferSlice fogBuffer,
+        Matrix4fc capturedProjectionOrNull,
+        Mc264LodRenderer lodRenderer,
+        StageMarker stageMarker
+    ) {
         if (!loaded || bundle == null || mc == null || mc.level == null || mc.gameRenderer == null
             || levelRenderer == null || lrs == null || mainTarget == null) {
             return false;
@@ -789,7 +845,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 mc, device, levelRenderer, lrs,
                 mainColorView, mainDepthView, w, h,
                 preparedFrame, fogBuffer, capturedProjectionOrNull,
-                atlasHandle, atlasView, lodRenderer);
+                atlasHandle, atlasView, lodRenderer, stageMarker);
             return true;
         } catch (RuntimeException ex) {
             if (!loggedRuntimeError) {
@@ -1166,7 +1222,8 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         Matrix4fc capturedProjOrNull,
         TextureHandle atlasHandle,
         GpuTextureView atlasView,
-        Mc264LodRenderer lodRenderer
+        Mc264LodRenderer lodRenderer,
+        StageMarker stageMarker
     ) {
         if (fogBuffer != null) {
             RenderSystem.setShaderFog(fogBuffer);
@@ -1226,6 +1283,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
 
         // Prepare all terrain batches & sequential quad index buffer BEFORE opening render passes.
         this.lastShadowDraws = 0;
+        this.lastActivePasses = 0;
         if (runShadows) {
             prepareShadowTerrainBatches(levelRenderer, camPos.x, camPos.y, camPos.z, tm, useMdi);
             this.lastShadowSections = shadowSolidBatch.sectionCount()
@@ -1254,6 +1312,8 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         targets.beginFrameClears(usesDepth1, usesDepth2, usesShadow1);
 
         // 1. setup* (once per load/resize/level change) & begin*.
+        int stagePasses0 = lastActivePasses;
+        int stageDepth0 = targets.frameDepthCopies();
         if (setupDirty && !setupPasses.isEmpty()) {
             runFullscreenList(device, encoder, tm, uboAlign, setupPasses);
             setupDirty = false;
@@ -1261,21 +1321,36 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         if (!beginPasses.isEmpty()) {
             runFullscreenList(device, encoder, tm, uboAlign, beginPasses);
         }
+        if (stageMarker != null) {
+            stageMarker.onStageEnd(encoder, PROFILE_STAGE_BEGIN, lastActivePasses > stagePasses0);
+        }
 
         // 2. shadow / shadow_solid / shadow_cutout -> copy shadowtex0->shadowtex1 -> shadow_water -> shadowcomp*.
+        stagePasses0 = lastActivePasses;
+        stageDepth0 = targets.frameDepthCopies();
         if (runShadows) {
             runShadowStage(encoder, tm, uboAlign, seqIb, seqIt, maxIndirect, nonZeroFirstInst);
         }
         if (!shadowCompPasses.isEmpty() && targets.hasShadowTargets()) {
             runShadowCompList(encoder, tm, uboAlign, shadowCompPasses);
         }
+        if (stageMarker != null) {
+            stageMarker.onStageEnd(encoder, PROFILE_STAGE_SHADOW,
+                lastActivePasses > stagePasses0 || targets.frameDepthCopies() > stageDepth0);
+        }
 
         // 3. prepare* (fullscreen, ping-pong colortex flips).
+        stagePasses0 = lastActivePasses;
         if (!preparePasses.isEmpty()) {
             runFullscreenList(device, encoder, tm, uboAlign, preparePasses);
         }
+        if (stageMarker != null) {
+            stageMarker.onStageEnd(encoder, PROFILE_STAGE_PREPARE, lastActivePasses > stagePasses0);
+        }
 
         // 4. Opaque G-buffers: skybasic, skytextured, terrain (SOLID + CUTOUT), coalesced when compatible.
+        stagePasses0 = lastActivePasses;
+        stageDepth0 = targets.frameDepthCopies();
         runOpaqueSkyAndTerrain(mc, device, encoder, tm, uboAlign, seqIb, seqIt, maxIndirect, nonZeroFirstInst);
 
         vanillaMvScratch.set(uniforms.viewEffects).mul(RenderSystem.getModelViewMatrixCopy());
@@ -1307,13 +1382,23 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         if (usesDepth1) {
             targets.copyDepth0To(encoder, 1);
         }
+        if (stageMarker != null) {
+            stageMarker.onStageEnd(encoder, PROFILE_STAGE_GBUFFERS,
+                lastActivePasses > stagePasses0 || targets.frameDepthCopies() > stageDepth0);
+        }
 
         // 6. deferred* (fullscreen, ping-pong colortex flips).
+        stagePasses0 = lastActivePasses;
         if (!deferredPasses.isEmpty()) {
             runFullscreenList(device, encoder, tm, uboAlign, deferredPasses);
         }
+        if (stageMarker != null) {
+            stageMarker.onStageEnd(encoder, PROFILE_STAGE_DEFERRED, lastActivePasses > stagePasses0);
+        }
 
         // 7. Translucent G-buffers: dh_water (or built-in LOD), gbuffers_water (back-to-front), entities, weather, border.
+        stagePasses0 = lastActivePasses;
+        stageDepth0 = targets.frameDepthCopies();
         if (lodRenderer != null && lodRenderer.hasPreparedTranslucent()) {
             if (dhWaterPass != null && dhWaterPass.pipeline != null) {
                 float alphaRef = dhWaterPass.spec.alphaTestFunc() != BszpBundle.ALPHA_OFF
@@ -1363,13 +1448,23 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         if (usesDepth2) {
             targets.copyDepth0To(encoder, 2);
         }
+        if (stageMarker != null) {
+            stageMarker.onStageEnd(encoder, PROFILE_STAGE_TRANSLUCENT,
+                lastActivePasses > stagePasses0 || targets.frameDepthCopies() > stageDepth0);
+        }
 
         // 9. composite* (fullscreen, ping-pong colortex flips, per-pass mipmap regen).
+        stagePasses0 = lastActivePasses;
         if (!compositePasses.isEmpty()) {
             runFullscreenList(device, encoder, tm, uboAlign, compositePasses);
         }
+        if (stageMarker != null) {
+            stageMarker.onStageEnd(encoder, PROFILE_STAGE_COMPOSITE, lastActivePasses > stagePasses0);
+        }
 
         // 10. final -> mainColor + convert depthtex0 (1.0 - d) -> mainDepth (reversed-Z).
+        stagePasses0 = lastActivePasses;
+        int stageBlits0 = targets.frameColorBlits();
         if (finalPass != null && finalPass.pipeline != null) {
             runFinalPass(device, encoder, tm, uboAlign, mainColorView);
         } else {
@@ -1377,7 +1472,11 @@ public final class BloodstreamZipRunner implements AutoCloseable {
             GpuTextureView src = targets.colortexSampleView(0, targets.readIdx[0]);
             targets.blitColor(device, encoder, src, mainColorView);
         }
-        targets.writeInvertedDepth(device, encoder, mainDepthView);
+        boolean wroteInvDepth = targets.writeInvertedDepth(device, encoder, mainDepthView);
+        if (stageMarker != null) {
+            stageMarker.onStageEnd(encoder, PROFILE_STAGE_FINAL,
+                lastActivePasses > stagePasses0 || targets.frameColorBlits() > stageBlits0 || wroteInvDepth);
+        }
 
         // Clear per-frame references and advance temporal history.
         for (int i = 0; i < allPasses.size(); i++) {
@@ -1460,6 +1559,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 }
                 targets.attachShadow0(b);
 
+                lastActivePasses++;
                 try (RenderPass pass = encoder.createRenderPass(b.build())) {
                     BuiltPipelineSpec ss = solidLp.pipeSpec;
                     pass.setPipeline(solidLp.pipeline);
@@ -1532,6 +1632,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         }
         targets.attachShadow0(b);
 
+        lastActivePasses++;
         try (RenderPass pass = encoder.createRenderPass(b.build())) {
             pass.setPipeline(pipe);
             bindPassResources(pass, lp, ps, frameAtlasView, frameAtlasSampler);
@@ -1562,6 +1663,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 int si = Math.max(0, Math.min(1, db));
                 targets.attachShadowcolor(b, si, curAttachedScSide[si], !blended);
             }
+            lastActivePasses++;
             try (RenderPass pass = encoder.createRenderPass(b.build())) {
                 pass.setPipeline(lp.pipeline);
                 bindPassResources(pass, lp, lp.pipeSpec, frameAtlasView, frameAtlasSampler);
@@ -1606,6 +1708,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 targets.attachColortex(b, c, curAttachedCtSide[c], !blended);
             }
 
+            lastActivePasses++;
             try (RenderPass pass = encoder.createRenderPass(b.build())) {
                 pass.setPipeline(lp.pipeline);
                 bindPassResources(pass, lp, lp.pipeSpec, frameAtlasView, frameAtlasSampler);
@@ -1634,6 +1737,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         flushSampledClears(encoder, finalPass);
         RenderPassDescriptor.Builder b = RenderPassDescriptor.builder(() -> "bsz:final", finalPass.layout);
         b.withAttachmentDontLoad(mainColorView);
+        lastActivePasses++;
         try (RenderPass pass = encoder.createRenderPass(b.build())) {
             pass.setPipeline(finalPass.pipeline);
             bindPassResources(pass, finalPass, finalPass.pipeSpec, frameAtlasView, frameAtlasSampler);
@@ -1722,6 +1826,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
 
                 String label = (end - start == 1) ? ("bsz:" + head.spec.name()) : "bsz:opaque_merged";
                 RenderPassDescriptor.Builder b = buildGbufferDescriptor(label, head.layout, head.drawBuffers);
+                lastActivePasses++;
                 try (RenderPass pass = encoder.createRenderPass(b.build())) {
                     for (int j = start; j < end; j++) {
                         int kind = opaqueKind[j];
@@ -1868,6 +1973,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         uploadPassBlocks(tm, uboAlign, lp, ps, drawCtx);
 
         RenderPassDescriptor.Builder b = buildGbufferDescriptor("bsz:" + lp.spec.name(), lp.layout, lp.drawBuffers);
+        lastActivePasses++;
         try (RenderPass pass = encoder.createRenderPass(b.build())) {
             pass.setPipeline(pipe);
             bindPassResources(pass, lp, ps, frameAtlasView, frameAtlasSampler);
@@ -1897,6 +2003,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         uploadPassBlocks(tm, uboAlign, lp, lp.pipeSpec, drawCtx);
 
         RenderPassDescriptor.Builder b = buildGbufferDescriptor("bsz:" + lp.spec.name(), lp.layout, lp.drawBuffers);
+        lastActivePasses++;
         try (RenderPass pass = encoder.createRenderPass(b.build())) {
             if (hasCulled) {
                 pass.setPipeline(lp.pipeline);
@@ -1938,6 +2045,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         prepareGbufferAttachments(device, encoder, BUILTIN_LOD_DBS, 0, 0);
         String label = passKind == LodBridgeCodec.PASS_OPAQUE ? "bsz:lod_builtin_opaque" : "bsz:lod_builtin_trans";
         RenderPassDescriptor.Builder b = buildGbufferDescriptor(label, layout, BUILTIN_LOD_DBS);
+        lastActivePasses++;
         try (RenderPass pass = encoder.createRenderPass(b.build())) {
             lodRenderer.renderZipBuiltin(mc, pass, passKind, uboSlice);
         }
@@ -1967,6 +2075,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         RenderPassDescriptor.Builder b = buildGbufferDescriptor("bsz:redir_" + grp.role, grp.layout, grp.drawBuffers);
         activeRedirectGroup = grp;
         activeRedirectSubpass = grp.subpass;
+        lastActivePasses++;
         try (RenderPass pass = encoder.createRenderPass(b.build())) {
             RenderSystem.bindDefaultUniforms(pass);
             pass.setUniform(U_NAME_VANILLA_ALBEDO, targets.whiteView, targets.nearestClamp);

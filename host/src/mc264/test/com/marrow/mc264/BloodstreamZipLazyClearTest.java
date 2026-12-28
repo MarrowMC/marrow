@@ -1,7 +1,20 @@
 package com.marrow.mc264;
 
+import com.marrow.mc264.bloodstream.BloodstreamProfiler;
 import com.marrow.mc264.bloodstream.zip.BloodstreamZipTargets.PendingClears;
 import com.marrow.mc264.metal.MetalBackend;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.commands.GpuQueryPool;
+import com.mojang.renderpearl.api.device.DeviceInfo;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
+import java.util.Set;
 
 /**
  * Pure-Java unit tests for {@link PendingClears} lazy {@code LoadOp.CLEAR} folding and
@@ -138,10 +151,440 @@ public final class BloodstreamZipLazyClearTest {
         check(!MetalBackend.tryGenerateMipmaps(null), "tryGenerateMipmaps(null) returns false");
     }
 
+
+    private static final class FakeQueryPool implements GpuQueryPool {
+        final int size;
+        final OptionalLong[] values;
+        final boolean[] written;
+        int writeCount;
+        int maxIndexWritten = -1;
+        int lastGetCount;
+        int overwriteWhilePending;
+        boolean closed;
+        boolean throwOnRead;
+
+        FakeQueryPool(int size) {
+            this.size = size;
+            this.values = new OptionalLong[size];
+            this.written = new boolean[size];
+            Arrays.fill(this.values, OptionalLong.empty());
+        }
+
+        void recordWrite(int index) {
+            if (index < 0 || index >= size) {
+                throw new AssertionError("query index out of bounds: " + index + " (size=" + size + ")");
+            }
+            if (written[index] && values[index].isEmpty()) {
+                overwriteWhilePending++;
+            }
+            written[index] = true;
+            values[index] = OptionalLong.empty();
+            writeCount++;
+            if (index > maxIndexWritten) {
+                maxIndexWritten = index;
+            }
+        }
+
+        void completeSlot(int slot, long... ticks) {
+            int base = slot * BloodstreamProfiler.TS_COUNT;
+            for (int i = 0; i < ticks.length; i++) {
+                values[base + i] = OptionalLong.of(ticks[i]);
+            }
+        }
+
+        @Override
+        public int size() {
+            return size;
+        }
+
+        @Override
+        public OptionalLong getValue(int index) {
+            return values[index];
+        }
+
+        @Override
+        public OptionalLong[] getValues(int offset, int count) {
+            if (throwOnRead) {
+                throw new IllegalStateException("synthetic read failure");
+            }
+            lastGetCount = count;
+            OptionalLong[] out = new OptionalLong[count];
+            for (int i = 0; i < count; i++) {
+                out[i] = values[offset + i];
+            }
+            return out;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
+    }
+
+    private static GpuDevice fakeDevice(float timestampPeriod, FakeQueryPool[] poolHolder, boolean returnNull, boolean throwOnCreate) {
+        DeviceInfo info = new DeviceInfo(
+            "fake", "fake", "0", true, "vulkan", timestampPeriod,
+            null, null, Set.of(), null, null);
+        return (GpuDevice) Proxy.newProxyInstance(
+            GpuDevice.class.getClassLoader(),
+            new Class<?>[] { GpuDevice.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                if ("getDeviceInfo".equals(name)) {
+                    return info;
+                }
+                if ("createTimestampQueryPool".equals(name)) {
+                    if (throwOnCreate) {
+                        throw new UnsupportedOperationException("no timestamps");
+                    }
+                    if (returnNull) {
+                        return null;
+                    }
+                    FakeQueryPool p = new FakeQueryPool((Integer) args[0]);
+                    poolHolder[0] = p;
+                    return p;
+                }
+                throw new UnsupportedOperationException("unexpected GpuDevice call: " + name);
+            });
+    }
+
+    private static CommandEncoder fakeEncoder(FakeQueryPool[] poolHolder, boolean[] throwOnWrite) {
+        return (CommandEncoder) Proxy.newProxyInstance(
+            CommandEncoder.class.getClassLoader(),
+            new Class<?>[] { CommandEncoder.class },
+            (proxy, method, args) -> {
+                if ("writeTimestamp".equals(method.getName())) {
+                    if (throwOnWrite != null && throwOnWrite[0]) {
+                        throw new IllegalStateException("synthetic write failure");
+                    }
+                    poolHolder[0].recordWrite((Integer) args[1]);
+                    return null;
+                }
+                throw new UnsupportedOperationException("unexpected CommandEncoder call: " + method.getName());
+            });
+    }
+
+    private static void markAllZipStages(BloodstreamProfiler prof, CommandEncoder enc, int activeMask) {
+        for (int s = 0; s < BloodstreamProfiler.ZIP_STAGE_COUNT; s++) {
+            prof.onStageEnd(enc, s, (activeMask & (1 << s)) != 0);
+        }
+    }
+
+    private static void testProfilerDefaultOffPreservesGpuStats() {
+        check(BloodstreamProfiler.ZIP_TS_COUNT <= BloodstreamProfiler.TS_COUNT,
+            "ZIP_TS_COUNT fits inside existing TS_COUNT");
+        check("marrow.bloodstream.gpu_profile".equals(BloodstreamProfiler.PROP_GPU_PROFILE),
+            "PROP_GPU_PROFILE avoids bloodstream.profile and bloodstream.zip_profile collision");
+
+        long[] now = { 1_000_000_000L };
+        List<String> logs = new ArrayList<>();
+        Map<String, String> cfg = new HashMap<>();
+        FakeQueryPool[] pool = new FakeQueryPool[1];
+        GpuDevice dev = fakeDevice(1.0f, pool, false, false);
+        CommandEncoder enc = fakeEncoder(pool, null);
+
+        try (BloodstreamProfiler prof = new BloodstreamProfiler(false, () -> now[0], logs::add, cfg::put)) {
+            check(!prof.isZipProfileEnabled(), "default off");
+            prof.beginZipFrame(dev, enc);
+            markAllZipStages(prof, enc, 0xFF); // ignored when off
+            prof.endZipFrame(enc, null, 12, 14, 18, 3, 1, 2, true);
+            check(pool[0].writeCount == 2, "profiling-off writes exactly 2 timestamps, got " + pool[0].writeCount);
+            check(!cfg.containsKey(BloodstreamProfiler.CFG_ZIP_GPU_STATS), "zip_gpu_stats not published when off");
+
+            pool[0].completeSlot(0, 1_000_000L, 3_500_000L); // 2500 us
+            now[0] += 3_000_000_000L; // > 2 s and > sample/publish interval
+            prof.beginZipFrame(dev, enc);
+            prof.endZipFrame(enc, null, 12, 14, 18, 3, 1, 2, false);
+
+            String gs = cfg.get(BloodstreamProfiler.CFG_GPU_STATS);
+            check(gs != null, "gpu_stats published");
+            String[] fields = gs.split(",", -1);
+            check(fields.length == 17, "gpu_stats has 17 fields, got " + fields.length);
+            check("2500".equals(fields[0]), "gpu_stats total_us=2500, got " + fields[0]);
+            for (int i = 1; i < 12; i++) {
+                check("-1".equals(fields[i]), "gpu_stats field " + i + " is -1 in ZIP mode, got " + fields[i]);
+            }
+            check("12".equals(fields[12]) && "14".equals(fields[13]) && "0".equals(fields[14]),
+                "gpu_stats shadow counters preserved: " + gs);
+            check(!cfg.containsKey(BloodstreamProfiler.CFG_ZIP_GPU_STATS), "zip_gpu_stats still absent when off");
+            check(logs.isEmpty(), "no periodic log when off");
+        }
+        check(pool[0].closed, "close() closes query pool");
+    }
+
+    private static void testProfilerZipStageMathInactiveZeroAndCounters() {
+        long[] now = { 1_000_000_000L };
+        List<String> logs = new ArrayList<>();
+        Map<String, String> cfg = new HashMap<>();
+        FakeQueryPool[] pool = new FakeQueryPool[1];
+        // 2.0 ns/tick -> 500 ticks = 1 us.
+        GpuDevice dev = fakeDevice(2.0f, pool, false, false);
+        CommandEncoder enc = fakeEncoder(pool, null);
+
+        // Skip begin (0) and prepare (2); run shadow (1), gbuffers (3), deferred (4, 0 us!),
+        // translucent (5), composite (6), final (7).
+        int mask = (1 << BloodstreamProfiler.ZIP_STAGE_SHADOW)
+            | (1 << BloodstreamProfiler.ZIP_STAGE_GBUFFERS)
+            | (1 << BloodstreamProfiler.ZIP_STAGE_DEFERRED)
+            | (1 << BloodstreamProfiler.ZIP_STAGE_TRANSLUCENT)
+            | (1 << BloodstreamProfiler.ZIP_STAGE_COMPOSITE)
+            | (1 << BloodstreamProfiler.ZIP_STAGE_FINAL);
+
+        try (BloodstreamProfiler prof = new BloodstreamProfiler(true, () -> now[0], logs::add, cfg::put)) {
+            prof.beginZipFrame(dev, enc);
+            markAllZipStages(prof, enc, mask);
+            prof.endZipFrame(enc, null, 20, 25, 18, 3, 1, 2, true);
+            check(pool[0].writeCount == BloodstreamProfiler.ZIP_TS_COUNT,
+                "staged ZIP writes 10 timestamps, got " + pool[0].writeCount);
+            // Before slot 0 drains, active stages are -1 (unavailable), skipped stages are -2 (inactive).
+            String before = cfg.get(BloodstreamProfiler.CFG_ZIP_GPU_STATS);
+            check(before.equals(
+                "v1,total=-1,begin=-2,shadow=-1,prepare=-2,gbuffers=-1,deferred=-1,translucent=-1,composite=-1,final=-1,"
+                    + "passes=18,depth_copies=3,color_blits=1,mip_rebuilds=2,frame=1"),
+                "pre-drain zip_gpu_stats mismatch: " + before);
+            check(logs.isEmpty(), "no log emitted on first frame");
+
+            // Complete slot 0 (ticks in 2 ns units; 500 ticks = 1 us):
+            // 0->1 (begin, inactive): 50 us (ignored because inactive)
+            // 1->2 (shadow): 1234 us -> 1.23ms
+            // 2->3 (prepare, inactive): 0 us
+            // 3->4 (gbuffers): 905 us -> 0.91ms (rounds half up)
+            // 4->5 (deferred, active): 0 us -> 0.00ms (distinct from inactive!)
+            // 5->6 (translucent): 300 us -> 0.30ms
+            // 6->7 (composite): 800 us -> 0.80ms
+            // 7->8 (final): 200 us -> 0.20ms
+            // 8->9 (end): 11 us -> total = 3500 us -> 3.50ms
+            long u = 500L;
+            pool[0].completeSlot(0,
+                0L,
+                50 * u,
+                1284 * u,
+                1284 * u,
+                2189 * u,
+                2189 * u,
+                2489 * u,
+                3289 * u,
+                3489 * u,
+                3500 * u);
+
+            // Frame 2 has DIFFERENT counters (99, 9, 9, 9); published stats must carry slot 0's counters (18, 3, 1, 2).
+            now[0] += 1_000_000_000L; // +1 s (< 2 s log interval)
+            prof.beginZipFrame(dev, enc);
+            markAllZipStages(prof, enc, 0xFF);
+            prof.endZipFrame(enc, null, 21, 26, 99, 9, 9, 9, false);
+
+            String after = cfg.get(BloodstreamProfiler.CFG_ZIP_GPU_STATS);
+            check(after.equals(
+                "v1,total=3500,begin=-2,shadow=1234,prepare=-2,gbuffers=905,deferred=0,translucent=300,composite=800,final=200,"
+                    + "passes=18,depth_copies=3,color_blits=1,mip_rebuilds=2,frame=2"),
+                "drained zip_gpu_stats mismatch: " + after);
+            String gs = cfg.get(BloodstreamProfiler.CFG_GPU_STATS);
+            String[] fields = gs.split(",", -1);
+            check(fields.length == 17 && "3500".equals(fields[0]) && "-1".equals(fields[1]),
+                "gpu_stats stays 17-field backwards-compatible when profiling on: " + gs);
+            check(logs.isEmpty(), "log throttled before 2 s");
+
+            // Advance to +2 s from frame 1 (without completing slot 1 yet) -> emits log for slot 0.
+            now[0] += 1_000_000_000L;
+            prof.beginZipFrame(dev, enc);
+            markAllZipStages(prof, enc, 0xFF);
+            prof.endZipFrame(enc, null, 21, 26, 99, 9, 9, 9, false);
+            check(logs.size() == 1, "expected 1 log line at 2 s, got " + logs.size());
+            String expectedLog = "[bloodstream-zip] gpu total=3.50ms (p50=3.50ms p95=3.50ms n=1) "
+                + "begin=inactive shadow=1.23ms prepare=inactive gbuffers=0.91ms deferred=0.00ms "
+                + "translucent=0.30ms composite=0.80ms final=0.20ms | "
+                + "passes=18 depthCopies=3 colorBlits=1 mipRebuilds=2";
+            check(expectedLog.equals(logs.get(0)), "log line mismatch:\n  got:  " + logs.get(0) + "\n  want: " + expectedLog);
+        }
+    }
+
+    private static void testProfilerUnavailableBackends() {
+        float[] badPeriods = { 0.0f, -1.0f, Float.NaN, Float.POSITIVE_INFINITY };
+        for (float p : badPeriods) {
+            long[] now = { 1_000_000_000L };
+            List<String> logs = new ArrayList<>();
+            Map<String, String> cfg = new HashMap<>();
+            FakeQueryPool[] pool = new FakeQueryPool[1];
+            GpuDevice dev = fakeDevice(p, pool, false, false);
+            CommandEncoder enc = fakeEncoder(pool, null);
+            try (BloodstreamProfiler prof = new BloodstreamProfiler(true, () -> now[0], logs::add, cfg::put)) {
+                int mask = (1 << BloodstreamProfiler.ZIP_STAGE_GBUFFERS) | (1 << BloodstreamProfiler.ZIP_STAGE_FINAL);
+                prof.beginZipFrame(dev, enc);
+                markAllZipStages(prof, enc, mask);
+                prof.endZipFrame(enc, null, 0, 0, 5, 1, 2, 0, true);
+                check(!prof.isSupported() && pool[0] == null, "unsupported for period=" + p);
+                now[0] += BloodstreamProfiler.LOG_INTERVAL_NS;
+                prof.beginZipFrame(dev, enc);
+                markAllZipStages(prof, enc, mask);
+                prof.endZipFrame(enc, null, 0, 0, 5, 1, 2, 0, false);
+                check(logs.size() == 1, "logs unavailable summary for period=" + p);
+                String line = logs.get(0);
+                check(line.contains("total=unavailable") && line.contains("begin=inactive")
+                        && line.contains("gbuffers=unavailable") && line.contains("final=unavailable")
+                        && line.contains("passes=5 depthCopies=1 colorBlits=2 mipRebuilds=0")
+                        && !line.contains("p50="),
+                    "unexpected unavailable log: " + line);
+            }
+        }
+
+        // Null pool and throwing createTimestampQueryPool.
+        for (boolean throwCreate : new boolean[] { false, true }) {
+            FakeQueryPool[] pool = new FakeQueryPool[1];
+            GpuDevice dev = fakeDevice(1.0f, pool, !throwCreate, throwCreate);
+            CommandEncoder enc = fakeEncoder(pool, null);
+            Map<String, String> cfg = new HashMap<>();
+            try (BloodstreamProfiler prof = new BloodstreamProfiler(true, () -> 1_000_000_000L, null, cfg::put)) {
+                prof.beginZipFrame(dev, enc);
+                markAllZipStages(prof, enc, 1 << BloodstreamProfiler.ZIP_STAGE_FINAL);
+                prof.endZipFrame(enc, null, 0, 0, 1, 0, 0, 0, true);
+                check(!prof.isSupported(), "unsupported when null/throw pool");
+                check(cfg.get(BloodstreamProfiler.CFG_ZIP_GPU_STATS).contains("total=-1,begin=-2,")
+                        && cfg.get(BloodstreamProfiler.CFG_ZIP_GPU_STATS).contains(",final=-1,"),
+                    "null/throw pool reports -1 active and -2 inactive");
+            }
+        }
+
+        // Mid-frame writeTimestamp failure disables timestamps cleanly without throwing.
+        FakeQueryPool[] pool = new FakeQueryPool[1];
+        boolean[] throwWrite = { false };
+        GpuDevice dev = fakeDevice(1.0f, pool, false, false);
+        CommandEncoder enc = fakeEncoder(pool, throwWrite);
+        Map<String, String> cfg = new HashMap<>();
+        try (BloodstreamProfiler prof = new BloodstreamProfiler(true, () -> 1_000_000_000L, null, cfg::put)) {
+            prof.beginZipFrame(dev, enc);
+            throwWrite[0] = true;
+            markAllZipStages(prof, enc, 1 << BloodstreamProfiler.ZIP_STAGE_SHADOW);
+            prof.endZipFrame(enc, null, 0, 0, 2, 1, 0, 0, true);
+            check(!prof.isSupported(), "disabled after writeTimestamp error");
+            check(cfg.get(BloodstreamProfiler.CFG_ZIP_GPU_STATS).contains("total=-1,begin=-2,shadow=-1,"),
+                "reports unavailable after writeTimestamp error");
+        }
+    }
+
+    private static void testProfilerRingWrapInFlightAbortAndModeSwitch() {
+        long[] now = { 1_000_000_000L };
+        Map<String, String> cfg = new HashMap<>();
+        FakeQueryPool[] pool = new FakeQueryPool[1];
+        GpuDevice dev = fakeDevice(1.0f, pool, false, false);
+        CommandEncoder enc = fakeEncoder(pool, null);
+
+        try (BloodstreamProfiler prof = new BloodstreamProfiler(true, () -> now[0], null, cfg::put)) {
+            // Fill all 4 ring slots without completing any on the GPU.
+            for (int i = 0; i < BloodstreamProfiler.RING_SIZE; i++) {
+                prof.beginZipFrame(dev, enc);
+                markAllZipStages(prof, enc, 0xFF);
+                prof.endZipFrame(enc, null, 0, 0, 10 + i, 0, 0, 0, false);
+                now[0] += BloodstreamProfiler.SAMPLE_INTERVAL_NS;
+            }
+            int writesAfter4 = pool[0].writeCount;
+            check(writesAfter4 == 4 * BloodstreamProfiler.ZIP_TS_COUNT, "4 slots filled: " + writesAfter4);
+
+            // 5th frame must NOT overwrite in-flight slot 0.
+            prof.beginZipFrame(dev, enc);
+            markAllZipStages(prof, enc, 0xFF);
+            prof.endZipFrame(enc, null, 0, 0, 99, 0, 0, 0, false);
+            check(pool[0].writeCount == writesAfter4, "in-flight slot 0 not overwritten");
+            check(pool[0].overwriteWhilePending == 0, "zero pending overwrites");
+
+            // Complete slot 0 (1000 us total) -> next sample drains slot 0 and reuses slot 0.
+            pool[0].completeSlot(0, 0L, 100_000L, 200_000L, 300_000L, 400_000L, 500_000L, 600_000L, 700_000L, 800_000L, 1_000_000L);
+            now[0] += BloodstreamProfiler.PUBLISH_INTERVAL_NS;
+            prof.beginZipFrame(dev, enc);
+            // Simulate an aborted frame after writing TS_START (0) + 2 stages (1, 2) = 3 queries.
+            prof.onStageEnd(enc, 0, true);
+            prof.onStageEnd(enc, 1, true);
+            prof.abortZipFrame();
+            check(pool[0].writeCount == writesAfter4 + 3, "aborted frame wrote 3 queries into reused slot 0");
+            check(pool[0].overwriteWhilePending == 0, "still zero pending overwrites");
+            check(prof.formatZipStats().startsWith("v1,total=1000,"), "slot 0 drained before abort: " + prof.formatZipStats());
+
+            // Complete ONLY the 3 written queries of aborted slot 0 (plus slots 1..3), then switch to built-in mode.
+            // Stale ZIP slots 1..3 must be drained and discarded (never leak into built-in lastUs!).
+            pool[0].completeSlot(0, 0L, 10_000L, 20_000L);
+            for (int s = 1; s < 4; s++) {
+                pool[0].completeSlot(s, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 9_000_000L);
+            }
+            now[0] += BloodstreamProfiler.PUBLISH_INTERVAL_NS;
+            prof.beginFrame(dev, enc);
+            for (int ts = 1; ts < BloodstreamProfiler.TS_END; ts++) {
+                prof.mark(enc, ts);
+            }
+            prof.endFrame(enc, null, 4, 5, 6);
+            String gsAfterSwitch = cfg.get(BloodstreamProfiler.CFG_GPU_STATS);
+            check(gsAfterSwitch.startsWith("-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,4,5,6,"),
+                "stale ZIP slots discarded on switch to built-in: " + gsAfterSwitch);
+
+            // Complete the built-in slot (slot 1, 13 timestamps, 100 us per step -> 1200 us total).
+            long[] builtinTicks = new long[BloodstreamProfiler.TS_COUNT];
+            for (int i = 0; i < builtinTicks.length; i++) {
+                builtinTicks[i] = i * 100_000L;
+            }
+            pool[0].completeSlot(1, builtinTicks);
+            now[0] += BloodstreamProfiler.PUBLISH_INTERVAL_NS;
+            prof.beginFrame(dev, enc);
+            for (int ts = 1; ts < BloodstreamProfiler.TS_END; ts++) {
+                prof.mark(enc, ts);
+            }
+            prof.endFrame(enc, null, 4, 5, 6);
+            String gsBuiltin = cfg.get(BloodstreamProfiler.CFG_GPU_STATS);
+            check(gsBuiltin.startsWith("1200,100,100,100,100,100,100,100,100,100,100,100,4,5,6,"),
+                "built-in 13-timestamp readout intact: " + gsBuiltin);
+
+            // Switch back to ZIP while built-in slot 2 is in flight -> slot 2 is drained & discarded.
+            pool[0].completeSlot(2, builtinTicks);
+            now[0] += BloodstreamProfiler.PUBLISH_INTERVAL_NS;
+            prof.beginZipFrame(dev, enc);
+            markAllZipStages(prof, enc, 1 << BloodstreamProfiler.ZIP_STAGE_FINAL);
+            prof.endZipFrame(enc, null, 0, 0, 1, 0, 0, 0, true);
+            check(cfg.get(BloodstreamProfiler.CFG_GPU_STATS).startsWith("-1,-1,"),
+                "stale built-in slot discarded on switch back to ZIP");
+            check(cfg.get(BloodstreamProfiler.CFG_ZIP_GPU_STATS).startsWith("v1,total=-1,begin=-2,"),
+                "ZIP readout cleared on switch back");
+            check(pool[0].maxIndexWritten < BloodstreamProfiler.RING_SIZE * BloodstreamProfiler.TS_COUNT,
+                "all query indices within pool bounds");
+            check(pool[0].overwriteWhilePending == 0, "no overwrite across mode switches");
+        }
+    }
+
+    private static void testProfilerRollingPercentiles() {
+        long[] now = { 1_000_000_000L };
+        List<String> logs = new ArrayList<>();
+        FakeQueryPool[] pool = new FakeQueryPool[1];
+        GpuDevice dev = fakeDevice(1.0f, pool, false, false);
+        CommandEncoder enc = fakeEncoder(pool, null);
+
+        try (BloodstreamProfiler prof = new BloodstreamProfiler(true, () -> now[0], logs::add, null)) {
+            // Feed 20 samples: 1000, 2000, ..., 20000 us (1..20 ms).
+            for (int i = 0; i < 20; i++) {
+                int slot = i & 3;
+                prof.beginZipFrame(dev, enc);
+                markAllZipStages(prof, enc, 1 << BloodstreamProfiler.ZIP_STAGE_FINAL);
+                prof.endZipFrame(enc, null, 0, 0, 1, 0, 0, 0, false);
+                long totalNs = (i + 1L) * 1_000_000L;
+                pool[0].completeSlot(slot, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, totalNs, totalNs);
+                now[0] += BloodstreamProfiler.SAMPLE_INTERVAL_NS;
+            }
+            // Drain the 20th sample and trigger the 2 s log (20 * 50 ms = 1 s, add 1 s more).
+            now[0] += 1_000_000_000L;
+            prof.beginZipFrame(dev, enc);
+            markAllZipStages(prof, enc, 1 << BloodstreamProfiler.ZIP_STAGE_FINAL);
+            prof.endZipFrame(enc, null, 0, 0, 1, 0, 0, 0, false);
+            check(logs.size() == 1, "expected 1 percentile log, got " + logs.size());
+            // Nearest-rank for n=20: p50 -> index 9 (10.00ms), p95 -> index 18 (19.00ms).
+            check(logs.get(0).contains("total=20.00ms (p50=10.00ms p95=19.00ms n=20)"),
+                "percentile mismatch: " + logs.get(0));
+        }
+    }
+
     public static void main(String[] args) {
         testBeginConsumeAndDrop();
         testCopyPropagationAndDrop();
         testHazardRedirectionAndResets();
+        testProfilerDefaultOffPreservesGpuStats();
+        testProfilerZipStageMathInactiveZeroAndCounters();
+        testProfilerUnavailableBackends();
+        testProfilerRingWrapInFlightAbortAndModeSwitch();
+        testProfilerRollingPercentiles();
         System.out.println("[BloodstreamZipLazyClearTest] PASS (" + checks + " checks)");
     }
 }

@@ -628,6 +628,9 @@ public final class BloodstreamZipTargets implements AutoCloseable {
      * only when a texture is sampled while still pending.
      */
     void beginFrameClears(boolean clearDepth1, boolean clearDepth2, boolean clearShadow1) {
+        frameDepthCopies = 0;
+        frameColorBlits = 0;
+        frameMipRebuilds = 0;
         int ctMask = 0;
         for (int c = 0; c < COLORTEX_COUNT; c++) {
             if (!colortexClear[c] || ctTex[c][0] == null) {
@@ -792,12 +795,22 @@ public final class BloodstreamZipTargets implements AutoCloseable {
         }
     }
 
+    // Per-frame GPU copy/blit/mipmap counters reset in beginFrameClears (counts executed ops only).
+    private int frameDepthCopies;
+    private int frameColorBlits;
+    private int frameMipRebuilds;
+
+    int frameDepthCopies() { return frameDepthCopies; }
+    int frameColorBlits() { return frameColorBlits; }
+    int frameMipRebuilds() { return frameMipRebuilds; }
+
     /** Copies {@code depthtex0} to {@code depthtex[dstIdx]} (1 or 2), skipping if still pending clear. */
     void copyDepth0To(CommandEncoder encoder, int dstIdx) {
         GpuTexture dst = dstIdx == 1 ? depthTex1 : depthTex2;
         if (depthTex0 == null || dst == null) return;
         if (pendingClears.onCopyDepth0To(dstIdx)) {
             encoder.copyTextureToTexture(depthTex0, dst, 0, 0, 0, 0, 0, width, height);
+            frameDepthCopies++;
         }
     }
 
@@ -806,6 +819,7 @@ public final class BloodstreamZipTargets implements AutoCloseable {
         if (shadowTex0 == null || shadowTex1 == null) return;
         if (pendingClears.onCopyShadow0To1()) {
             encoder.copyTextureToTexture(shadowTex0, shadowTex1, 0, 0, 0, 0, 0, shadowRes, shadowRes);
+            frameDepthCopies++;
         }
     }
 
@@ -837,6 +851,7 @@ public final class BloodstreamZipTargets implements AutoCloseable {
         if (!isColortexAllocated(c) || srcSide == dstSide) return;
         if (pendingClears.onCopyColortexMip0(c, srcSide, dstSide)) {
             encoder.copyTextureToTexture(ctTex[c][srcSide], ctTex[c][dstSide], 0, 0, 0, 0, 0, ctW[c], ctH[c]);
+            frameColorBlits++;
         }
         if (ctMips[c] > 1) {
             ctMipDirty[c][dstSide] = true;
@@ -873,6 +888,7 @@ public final class BloodstreamZipTargets implements AutoCloseable {
         flushColortexClear(encoder, c, side);
         if (MetalBackend.tryGenerateMipmaps(dst)) {
             ctMipDirty[c][side] = false;
+            frameMipRebuilds++;
             return;
         }
         GpuTexture scratch = ensureMipScratch(device, c);
@@ -888,6 +904,7 @@ public final class BloodstreamZipTargets implements AutoCloseable {
             encoder, dst, ctMipView[c][side], scratch, ctScratchMipView[c],
             pipe, layout, nearestClamp, () -> "bsz:mipgen");
         ctMipDirty[c][side] = false;
+        frameMipRebuilds++;
     }
 
     /**
@@ -942,11 +959,11 @@ public final class BloodstreamZipTargets implements AutoCloseable {
     }
 
     /** Converts forward-Z {@code depthtex0} ({@code [0..1]}) to reversed-Z ({@code 1.0 - d}) into {@code mainDepth}. */
-    void writeInvertedDepth(GpuDevice device, CommandEncoder encoder, GpuTextureView mainDepthView) {
-        if (depthView0 == null || mainDepthView == null) return;
+    boolean writeInvertedDepth(GpuDevice device, CommandEncoder encoder, GpuTextureView mainDepthView) {
+        if (depthView0 == null || mainDepthView == null) return false;
         flushDepthClear(encoder, 0);
         CompiledRenderPipeline pipe = getOrCompileDepthInvert(device);
-        if (pipe == null) return;
+        if (pipe == null) return false;
         RenderPassDescriptor.Builder b = RenderPassDescriptor.builder(() -> "bsz:depth_invert", depthOnlyLayout);
         b.withAttachmentDontLoad(mainDepthView);
         try (RenderPass pass = encoder.createRenderPass(b.build())) {
@@ -954,6 +971,7 @@ public final class BloodstreamZipTargets implements AutoCloseable {
             pass.setUniform("uSrc", depthView0, nearestClamp);
             pass.draw(3, 1, 0, 0);
         }
+        return true;
     }
 
     /** Blits {@code src} into {@code dst} (fallback when a pack omits {@code final}). */
@@ -970,6 +988,7 @@ public final class BloodstreamZipTargets implements AutoCloseable {
             pass.setUniform("uSrc", src, isFilterable(src.texture().getFormat()) ? linearClamp : nearestClamp);
             pass.draw(3, 1, 0, 0);
         }
+        frameColorBlits++;
     }
 
     /** Resolves a pack-supplied custom PNG texture override for a pass and sampler name, or {@code null}. */

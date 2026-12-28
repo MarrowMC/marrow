@@ -6,6 +6,8 @@ namespace runtime
 
 /// Host-to-runtime config key carrying 17 comma-separated GPU pass timings and counters.
 pub const CFG_BLOODSTREAM_GPU_STATS: str = "bloodstream.gpu_stats"
+/// Ephemeral host-to-runtime config key carrying opt-in per-stage ZIP shaderpack GPU timings and counters.
+pub const CFG_BLOODSTREAM_ZIP_GPU_STATS: str = "bloodstream.zip_gpu_stats"
 /// Host-to-runtime config key announcing Renderpearl Bloodstream v2 engine support (`"1"`).
 pub const CFG_BLOODSTREAM_V2_HOST: str = "bloodstream.v2_host"
 /// Runtime-to-mod read-only config key listing installed custom Looks (`"id|name;..."`).
@@ -32,6 +34,7 @@ pub const MAX_BS_ZIP_DIAG_PACK_BYTES: u64 = 128u64
 pub fn rt_is_ephemeral_bs_subkey(subkey: str) -> bool {
     subkey == "v2_host"
         || subkey == "gpu_stats"
+        || subkey == "zip_gpu_stats"
         || subkey == "looks_list"
         || subkey == "zips_list"
         || subkey == "zip_status"
@@ -1250,6 +1253,7 @@ pub fn rt_clear_ephemeral_bs_bridge_cfg(mut b: HostBridge) {
     b.shader_cfg_dirty = false
     let _r0: Option<str> = b.config.remove(CFG_BLOODSTREAM_V2_HOST)
     let _r1: Option<str> = b.config.remove(CFG_BLOODSTREAM_GPU_STATS)
+    let _r1a: Option<str> = b.config.remove(CFG_BLOODSTREAM_ZIP_GPU_STATS)
     let _r2: Option<str> = b.config.remove(CFG_BLOODSTREAM_LOOKS_LIST)
     let _r3: Option<str> = b.config.remove(CFG_BLOODSTREAM_ZIPS_LIST)
     let _r3a: Option<str> = b.config.remove(CFG_BLOODSTREAM_ZIP_STATUS)
