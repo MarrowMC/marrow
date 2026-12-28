@@ -2248,8 +2248,10 @@ priv fn write_telemetry_fields_ex(
     let gpu_pass_ns: u64 = if core.shader_host.v2_host_ready { core.agent.last_gpu_ns } else { core.gpu.last_gpu_ns }
     raw_write_u64(frame_addr + wire.HF_GPU_PASS_NS, gpu_pass_ns)
     raw_write_u32(frame_addr + wire.HF_CONTROL_PORT, core.agent.port)
-    raw_write_u32(frame_addr + wire.HF_CLOCK_MODE, wire.get_u32_le(core.frame.bytes, wire.HF_CLOCK_MODE))
-    raw_write_u32(frame_addr + wire.HF_STEP_REMAINING, core.agent.step_budget)
+    if write_client_outputs {
+        raw_write_u32(frame_addr + wire.HF_CLOCK_MODE, wire.get_u32_le(core.frame.bytes, wire.HF_CLOCK_MODE))
+        raw_write_u32(frame_addr + wire.HF_STEP_REMAINING, core.agent.step_budget)
+    }
     raw_write_f32(frame_addr + wire.HF_FPS_EWMA, core.agent.fps_ewma)
     let top: u64 = if core.mod_count.to_u64() < 64u64 { core.mod_count.to_u64() } else { 64u64 }
     let i: u64 = 0u64
@@ -11322,6 +11324,17 @@ priv fn rt_host_record_mode(is_server_host: bool) -> u8 {
     }
 }
 
+priv fn rt_sync_step_budget_from_frame(mut core: RuntimeCore) {
+    if core.agent.clock_mode == agent.ClockMode.Step
+        && wire.get_u32_le(core.frame.bytes, wire.HF_CLOCK_MODE) == wire.CLOCK_MODE_STEP
+    {
+        agent.sync_step_budget_from_host(
+            mut core.agent,
+            wire.get_u32_le(core.frame.bytes, wire.HF_STEP_REMAINING),
+        )
+    }
+}
+
 priv fn poll_control_inner(
     mut core: RuntimeCore,
     frame_addr: u64,
@@ -11356,9 +11369,13 @@ priv fn poll_control_inner(
     }
     let now_ns: u64 = if frame_time_ns != 0u64 { frame_time_ns } else { std.sys.Clock.now() }
     let capture_active: bool = video.RecordSession.is_active(core.agent.rec) || core.mvid.active
+    let stepped: bool = core.agent.clock_mode == agent.ClockMode.Step
+        || (frame_addr != 0u64 && raw_read_u32(frame_addr + wire.HF_CLOCK_MODE) == wire.CLOCK_MODE_STEP)
+    // Bypass the HF_WALL_TIME_NS idle throttle while stepped so a frozen clock never stalls HTTP control polls (#2031).
     if core.has_polled_control
         && frame_idx != 0u64
         && !capture_active
+        && !stepped
         && !rt_agent_has_pending_work(core.agent)
         && now_ns >= core.control_active_until_ns
         && now_ns >= core.last_control_poll_ns
@@ -11372,6 +11389,7 @@ priv fn poll_control_inner(
     if frame_addr != 0u64 {
         core.frame_addr = frame_addr
         sys.SysC.msys_mem_copy(frame_addr, mut core.frame.bytes)
+        rt_sync_step_budget_from_frame(mut core)
     }
     rt_sync_agent_state_telemetry(mut core)
     let saved_wrap: u32 = core.gpu.wrap_fbo
@@ -12535,6 +12553,9 @@ priv fn rt_dispatch_pre_core(
         core.frame_addr = frame_addr
     }
     rt_copy_host_frame_for_hook(mut core, frame_addr, hook_bit)
+    if !keep_primary_fa {
+        rt_sync_step_budget_from_frame(mut core)
+    }
     let bh: u64 = bridge_handle()
     if core.world_borrowed_to_bridge && bh != 0u64 {
         let b_ws_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)

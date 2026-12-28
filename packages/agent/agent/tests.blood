@@ -4414,3 +4414,41 @@ test "issue_1954_driver_players_and_state_player_query" {
     let .Some((cid3, resp3)) = drain_next_ready_act(mut srv, mut frame, mut ui_ctx, 4_000_001u64) else { assert false; return }
     assert cid3 == 303i32 && split_resp(resp3.view_of()).0 == 409u16
 }
+
+test "issue_2031_sync_step_budget_from_host_and_wait_timeout_while_held" {
+    let port: u32 = 40231u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // Auth (401) and Origin (403) gating on clock action.
+    let r_401: Vec<u8> = make_req("POST", "/act", port, "deadbeef", "", "{\"type\":\"clock\",\"mode\":\"step\",\"steps\":0}")
+    let .Some(resp_401) = dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 500_000u64, r_401.view_of()) else { assert false; return }
+    assert split_resp(resp_401.view_of()).0 == 401u16 && srv.clock_mode == .Wall
+    let r_403: Vec<u8> = make_req("POST", "/act", port, TEST_TOKEN, "Origin: http://evil.example\r\n", "{\"type\":\"clock\",\"mode\":\"step\",\"steps\":0}")
+    let .Some(resp_403) = dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 2i32, 600_000u64, r_403.view_of()) else { assert false; return }
+    assert split_resp(resp_403.view_of()).0 == 403u16 && srv.clock_mode == .Wall
+
+    // Enter step mode with budget 3.
+    let (s0, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 1_000_000u64, "{\"type\":\"clock\",\"mode\":\"step\",\"steps\":3}")
+    assert s0 == 200u16 && srv.clock_mode == .Step && srv.step_budget == 3u32
+    // Host decrement is absorbed; host cannot inflate step_budget.
+    sync_step_budget_from_host(mut srv, 9u32)
+    assert srv.step_budget == 3u32
+    sync_step_budget_from_host(mut srv, 1u32)
+    assert srv.step_budget == 1u32
+    sync_step_budget_from_host(mut srv, 0u32)
+    assert srv.step_budget == 0u32
+    // POST /wait {"frames":1,"timeout_ms":0} does not hang or grant budget while held at 0.
+    let (sw, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/wait", 2_000_000u64, "{\"frames\":1,\"timeout_ms\":0}")
+    assert sw == 408u16 && srv.step_budget == 0u32
+    // Fresh steps:1 grants 1, then wall resets to 0.
+    let (s1, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 3_000_000u64, "{\"type\":\"clock\",\"mode\":\"step\",\"steps\":1}")
+    assert s1 == 200u16 && srv.step_budget == 1u32
+    assert wire.get_u32_le(frame.bytes, wire.HF_STEP_REMAINING) == 1u32
+    let (s2, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 4_000_000u64, "{\"type\":\"clock\",\"mode\":\"wall\"}")
+    assert s2 == 200u16 && srv.clock_mode == .Wall && srv.step_budget == 0u32
+    sync_step_budget_from_host(mut srv, 0u32)
+    assert srv.clock_mode == .Wall && srv.step_budget == 0u32
+}

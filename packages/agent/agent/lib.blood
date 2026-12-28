@@ -1588,6 +1588,14 @@ priv fn clock_mode_name(mode: ClockMode) -> str {
     }
 }
 
+/// Absorbs frames consumed by the host from `HF_STEP_REMAINING` while in `ClockMode.Step`.
+/// Never increases `step_budget`, so only `POST /act` (`clock`) grants new steps.
+pub fn sync_step_budget_from_host(mut srv: AgentServer, host_remaining: u32) {
+    if srv.clock_mode == .Step && host_remaining < srv.step_budget {
+        srv.step_budget = host_remaining
+    }
+}
+
 priv fn clock_mode_code(mode: ClockMode) -> u32 {
     match mode {
         .Wall => wire.CLOCK_MODE_WALL,

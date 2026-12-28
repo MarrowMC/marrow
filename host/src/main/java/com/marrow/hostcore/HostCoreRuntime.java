@@ -2686,8 +2686,17 @@ public final class HostCoreRuntime {
     private volatile boolean hasPendingLoadFailureNotices;
     private volatile long serverTickCount;
     private volatile boolean localServerActive;
+    /** Deterministic virtual frame step (1/60 s) applied per permitted frame in {@link HostAbi#CLOCK_MODE_STEP}. */
+    public static final long STEP_FRAME_DT_NS = 16_666_667L;
+    /** Deterministic {@code HF_DT_SEC} (1/60 s) applied per permitted frame in {@link HostAbi#CLOCK_MODE_STEP}. */
+    public static final float STEP_FRAME_DT_SEC = 1.0f / 60.0f;
     private volatile long frameCount;
     private long lastFrameBeginNs;
+    private volatile boolean stepFrameHeld;
+    private boolean stepClockActive;
+    private volatile long stepWallTimeNs;
+    private long stepVirtualTimeNs;
+    private volatile long wallTimeOffsetNs;
     private volatile int lastOutFlags;
 
     private volatile WorldEventGate.DefIdResolver blockDefIdResolver;
@@ -7256,8 +7265,35 @@ public final class HostCoreRuntime {
         return shouldPollControlOnClientTick(System.nanoTime());
     }
 
+    /** Returns {@code true} when {@code HF_CLOCK_MODE} is {@link HostAbi#CLOCK_MODE_STEP}. */
+    public boolean isClockStepMode() {
+        OffHeapRegion frame = this.hostFrame;
+        return frame != null && frame.getInt(HostAbi.HF_CLOCK_MODE) == HostAbi.CLOCK_MODE_STEP;
+    }
+
+    /** Returns {@code true} while the current render frame is held at zero budget in {@link HostAbi#CLOCK_MODE_STEP}. */
+    public boolean isStepFrameHeld() {
+        return stepFrameHeld;
+    }
+
+    private long currentWallTimeNs(long nowNs) {
+        long t = (nowNs - startNs) + wallTimeOffsetNs;
+        long floor = stepWallTimeNs;
+        return t < floor ? floor : t;
+    }
+
+    private static long saturatingAddNonNeg(long a, long b) {
+        if (a < 0L) {
+            a = 0L;
+        }
+        return (a > Long.MAX_VALUE - b) ? Long.MAX_VALUE : (a + b);
+    }
+
     boolean shouldPollControlOnClientTick(long nowNanos) {
         if (dedicatedServer) {
+            return true;
+        }
+        if (isClockStepMode()) {
             return true;
         }
         if (!hudActive) {
@@ -7320,16 +7356,26 @@ public final class HostCoreRuntime {
             }
         }
         flushPendingOldLightingChunkRebuild(mc);
-        clientTickCount++;
-        hostFrame.storeLongRelease(HostAbi.HF_WALL_TIME_NS, System.nanoTime() - startNs);
-        int out = dispatchClientHookWithDimension(HostAbi.HOOK_CLIENT_TICK);
-        syncClientOutputs(out);
+        boolean stepped = isClockStepMode();
+        boolean heldTick = stepped && (stepFrameHeld || hostFrame.getInt(HostAbi.HF_STEP_REMAINING) <= 0);
+        if (!stepped) {
+            hostFrame.storeLongRelease(HostAbi.HF_WALL_TIME_NS, currentWallTimeNs(System.nanoTime()));
+        }
+        int out = 0;
+        if (!heldTick) {
+            clientTickCount++;
+            out = dispatchClientHookWithDimension(HostAbi.HOOK_CLIENT_TICK);
+            syncClientOutputs(out);
+        }
         if (initialized && agentEnabled && shouldPollControlOnClientTick()) {
             int rc = backend.pollControl(hostFrame.address());
             if (rc < 0) {
                 diagRing.warn("POLL_CONTROL_FAIL", "pollControl returned " + rc);
             }
             syncHooksMask();
+            if (stepped) {
+                syncClientOutputs(0);
+            }
         }
         if (initialized && agentEnabled) {
             servicePendingAssetReloads();
@@ -7375,7 +7421,7 @@ public final class HostCoreRuntime {
         serverTickCount = tick;
         hostFrame.storeLongRelease(HostAbi.HF_SERVER_TICK, tick);
         if (hostFrame.getInt(HostAbi.HF_CLOCK_MODE) != HostAbi.CLOCK_MODE_STEP) {
-            hostFrame.storeLongRelease(HostAbi.HF_WALL_TIME_NS, System.nanoTime() - startNs);
+            hostFrame.storeLongRelease(HostAbi.HF_WALL_TIME_NS, currentWallTimeNs(System.nanoTime()));
         }
         syncS2cReadLimitForServer();
         if (hasPendingRedstoneMirror) {
@@ -7457,18 +7503,76 @@ public final class HostCoreRuntime {
             }
         }
         flushPendingOldLightingChunkRebuild(mc);
+        boolean stepped = hostFrame.getInt(HostAbi.HF_CLOCK_MODE) == HostAbi.CLOCK_MODE_STEP;
+        int stepRem = 0;
+        if (stepped) {
+            if (!stepClockActive) {
+                stepClockActive = true;
+                stepWallTimeNs = hostFrame.getLong(HostAbi.HF_WALL_TIME_NS);
+                long curVirt = hostFrame.getLong(HostAbi.HF_VIRTUAL_TIME_NS);
+                stepVirtualTimeNs = curVirt != 0L ? curVirt : stepWallTimeNs;
+                hostFrame.storeLongRelease(HostAbi.HF_VIRTUAL_TIME_NS, stepVirtualTimeNs);
+            }
+            stepRem = hostFrame.getInt(HostAbi.HF_STEP_REMAINING);
+            if (stepRem <= 0 && initialized && agentEnabled) {
+                // Keep loopback control (clock/quit/state/wait/screenshot) responsive while held.
+                int rc = backend.pollControl(hostFrame.address());
+                if (rc < 0) {
+                    diagRing.warn("POLL_CONTROL_FAIL", "pollControl returned " + rc);
+                }
+                syncHooksMask();
+                syncClientOutputs(0);
+                stepped = hostFrame.getInt(HostAbi.HF_CLOCK_MODE) == HostAbi.CLOCK_MODE_STEP;
+                stepRem = stepped ? hostFrame.getInt(HostAbi.HF_STEP_REMAINING) : 0;
+            }
+            if (stepped && stepRem <= 0) {
+                stepFrameHeld = true;
+                lastFrameBeginNs = System.nanoTime();
+                hostFrame.putFloat(HostAbi.HF_DT_SEC, 0.0f);
+                drainClientCommands();
+                if (drainNativeDiag() > 0) {
+                    publishDiagnostics();
+                }
+                return 0;
+            }
+        }
         inputNormalizer.beginFrame();
         long nowFrameNs = System.nanoTime();
-        long prevNs = lastFrameBeginNs;
-        lastFrameBeginNs = nowFrameNs;
-        float dtSec = (prevNs != 0L && nowFrameNs > prevNs)
-            ? Math.min(1.0f, (float) ((nowFrameNs - prevNs) * 1.0e-9))
-            : 0.0f;
-        long frameIdx = frameCount + 1L;
-        frameCount = frameIdx;
-        hostFrame.storeLongRelease(HostAbi.HF_FRAME_INDEX, frameIdx);
-        hostFrame.storeLongRelease(HostAbi.HF_WALL_TIME_NS, nowFrameNs - startNs);
-        hostFrame.putFloat(HostAbi.HF_DT_SEC, dtSec);
+        if (stepped) {
+            stepFrameHeld = false;
+            hostFrame.putInt(HostAbi.HF_STEP_REMAINING, stepRem - 1);
+            lastFrameBeginNs = nowFrameNs;
+            long frameIdx = frameCount + 1L;
+            frameCount = frameIdx;
+            stepWallTimeNs = saturatingAddNonNeg(stepWallTimeNs, STEP_FRAME_DT_NS);
+            stepVirtualTimeNs = saturatingAddNonNeg(stepVirtualTimeNs, STEP_FRAME_DT_NS);
+            hostFrame.storeLongRelease(HostAbi.HF_FRAME_INDEX, frameIdx);
+            hostFrame.storeLongRelease(HostAbi.HF_WALL_TIME_NS, stepWallTimeNs);
+            hostFrame.storeLongRelease(HostAbi.HF_VIRTUAL_TIME_NS, stepVirtualTimeNs);
+            hostFrame.putFloat(HostAbi.HF_DT_SEC, STEP_FRAME_DT_SEC);
+        } else {
+            if (stepClockActive) {
+                long rawWall = nowFrameNs - startNs;
+                if (rawWall + wallTimeOffsetNs < stepWallTimeNs) {
+                    wallTimeOffsetNs = stepWallTimeNs - rawWall;
+                }
+                stepClockActive = false;
+                stepFrameHeld = false;
+                hostFrame.storeLongRelease(HostAbi.HF_VIRTUAL_TIME_NS, 0L);
+            } else if (stepFrameHeld) {
+                stepFrameHeld = false;
+            }
+            long prevNs = lastFrameBeginNs;
+            lastFrameBeginNs = nowFrameNs;
+            float dtSec = (prevNs != 0L && nowFrameNs > prevNs)
+                ? Math.min(1.0f, (float) ((nowFrameNs - prevNs) * 1.0e-9))
+                : 0.0f;
+            long frameIdx = frameCount + 1L;
+            frameCount = frameIdx;
+            hostFrame.storeLongRelease(HostAbi.HF_FRAME_INDEX, frameIdx);
+            hostFrame.storeLongRelease(HostAbi.HF_WALL_TIME_NS, currentWallTimeNs(nowFrameNs));
+            hostFrame.putFloat(HostAbi.HF_DT_SEC, dtSec);
+        }
         boolean renderActive = isRenderFrameActive() || agentEnabled;
         if (renderActive || (activeHooksMask & HostAbi.HOOK_INPUT) != 0L) {
             flushInputToHostFrame();
@@ -7506,7 +7610,7 @@ public final class HostCoreRuntime {
      * {@link #flushRenderToHostFrame()} when the caller just flushed the current camera state.
      */
     public int onWorldPost(boolean flushRender) {
-        if ((activeHooksMask & HostAbi.HOOK_WORLD_POST) == 0L
+        if (stepFrameHeld || (activeHooksMask & HostAbi.HOOK_WORLD_POST) == 0L
                 || skipIfInNativeDispatch("HOOK_WORLD_POST", HostAbi.HOOK_WORLD_POST)) {
             return 0;
         }
@@ -7525,7 +7629,7 @@ public final class HostCoreRuntime {
 
     /** Runs the 2D HUD render hook on the client/render thread. */
     public int onHud2d(Object target, float partialTick, int versionTag) {
-        if (skipIfInNativeDispatch("HOOK_HUD_2D", HostAbi.HOOK_HUD_2D)) {
+        if (stepFrameHeld || skipIfInNativeDispatch("HOOK_HUD_2D", HostAbi.HOOK_HUD_2D)) {
             return 0;
         }
         renderFrameSync.setPartialTick(partialTick);
@@ -7553,7 +7657,7 @@ public final class HostCoreRuntime {
 
     /** Runs the end-of-frame render hook on the client/render thread. */
     public int onFrameEnd(Object mc) {
-        if ((activeHooksMask & HostAbi.HOOK_FRAME_END) == 0L
+        if (stepFrameHeld || (activeHooksMask & HostAbi.HOOK_FRAME_END) == 0L
                 || skipIfInNativeDispatch("HOOK_FRAME_END", HostAbi.HOOK_FRAME_END)) {
             return 0;
         }
@@ -8975,6 +9079,9 @@ public final class HostCoreRuntime {
 
     /** Dispatches {@code hookBit} only when set in {@code activeHooksMask}. */
     public int dispatchIfActive(long hookBit) {
+        if (stepFrameHeld && (hookBit & RENDER_FRAME_HOOKS_MASK) != 0L) {
+            return 0;
+        }
         if (isInNativeDispatch()) {
             if (hookBit == HostAbi.HOOK_ITEM_ACTION) {
                 pendingItemActionSnapshot.remove();
@@ -15137,7 +15244,9 @@ public final class HostCoreRuntime {
     /** Copies active render/camera fields and matrices into {@code hostFrame} (client thread only). */
     public void flushRenderToHostFrame() {
         renderFrameSync.writeToHostFrame(clientFrameBuf, 0);
-        hostFrame.putFloat(RenderFrameSync.HF_PARTIAL_TICK, renderFrameSync.getPartialTick());
+        if (!stepFrameHeld) {
+            hostFrame.putFloat(RenderFrameSync.HF_PARTIAL_TICK, renderFrameSync.getPartialTick());
+        }
         hostFrame.putFloat(RenderFrameSync.HF_FOV_DEG, renderFrameSync.getFovDeg());
         hostFrame.putInt(RenderFrameSync.HF_MAIN_FBO_ID, renderFrameSync.getMainFboId());
         copyScratchToHostFrame(RenderFrameSync.HF_LIGHTMAP_TEX_ID, 8);

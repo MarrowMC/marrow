@@ -51,6 +51,7 @@ public final class HostCoreRuntimeTest {
         Path tmp = Files.createTempDirectory("marrow-hc-rt-test-");
         try {
             testServerTickUpdatesWallTimeAndRespectsStepMode(tmp);
+            testClientStepClockHoldsAndAdvancesSingleFrame(tmp);
             testIssues20And21S2cPollVanillaEffectsAndWarnOnce(tmp);
             testIssues151And152BlockStateResolverAndCommandNames();
             testIssue266PortMirrorGatingBackpressureAndSyncTracker(tmp);
@@ -938,6 +939,127 @@ public final class HostCoreRuntimeTest {
             }
         }
         return n;
+    }
+
+    private static void testClientStepClockHoldsAndAdvancesSingleFrame(Path tmp) throws Exception {
+        MockBackend be = new MockBackend();
+        long allHooks = HostAbi.HOOK_FRAME_BEGIN
+            | HostAbi.HOOK_WORLD_RENDER_INSTANCED
+            | HostAbi.HOOK_WORLD_POST
+            | HostAbi.HOOK_HUD_2D
+            | HostAbi.HOOK_FRAME_END
+            | HostAbi.HOOK_CLIENT_TICK;
+        be.hooksMask = allHooks;
+        HostCoreRuntime rt = new HostCoreRuntime(be, tmp.resolve("cli-step-clock"), HostAbi.MC_26_4_1, true, true, false);
+        try {
+            rt.init(0L);
+            OffHeapRegion f = rt.hostFrame();
+            f.putInt(HostAbi.HF_FB_WIDTH, 1280);
+            f.putInt(HostAbi.HF_FB_HEIGHT, 720);
+            f.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, allHooks);
+            // Trigger one client tick so syncHooksMask picks up allHooks if init didn't already.
+            rt.onClientTick();
+            // 1. Baseline wall frame advances frame, wall time, partial tick, and marks hudActive=true.
+            be.dispatchedHooks.clear();
+            rt.onFrameBegin();
+            rt.dispatchIfActive(HostAbi.HOOK_WORLD_RENDER_INSTANCED);
+            rt.onWorldPost();
+            rt.onHud2d(0.25f);
+            rt.onFrameEnd(null);
+            long f0 = f.getLong(HostAbi.HF_FRAME_INDEX);
+            long t0 = f.getLong(HostAbi.HF_WALL_TIME_NS);
+            checkEq(1L, f0, "i2031: baseline wall frame=1");
+            check(t0 > 0L, "i2031: baseline wall time > 0");
+            check(!rt.isClockStepMode() && !rt.isStepFrameHeld(), "i2031: wall mode not held");
+            checkEq(5, be.dispatchedHooks.size(), "i2031: baseline dispatched 5 frame hooks");
+            check(Math.abs(f.getFloat(HostAbi.HF_PARTIAL_TICK) - 0.25f) < 1e-6f, "i2031: baseline partial_tick=0.25");
+
+            // 2. Enter CLOCK_MODE_STEP with steps=0: hold frame, wall_time_ns, virtual_time_ns, partial_tick, and hooks,
+            //    while keeping pollControl responsive on every held frame and client tick.
+            f.putInt(HostAbi.HF_CLOCK_MODE, HostAbi.CLOCK_MODE_STEP);
+            f.putInt(HostAbi.HF_STEP_REMAINING, 0);
+            be.dispatchedHooks.clear();
+            int pollsBefore = be.pollControlCalls.get();
+            for (int i = 0; i < 5; i++) {
+                rt.onFrameBegin();
+                check(rt.isStepFrameHeld(), "i2031: held on iteration " + i);
+                rt.dispatchIfActive(HostAbi.HOOK_WORLD_RENDER_INSTANCED);
+                rt.onWorldPost();
+                rt.onHud2d(0.9f);
+                rt.onFrameEnd(null);
+                rt.onClientTick();
+                checkEq(f0, f.getLong(HostAbi.HF_FRAME_INDEX), "i2031: frame held at " + f0);
+                checkEq(t0, f.getLong(HostAbi.HF_WALL_TIME_NS), "i2031: wall_time_ns held at " + t0);
+                checkEq(t0, f.getLong(HostAbi.HF_VIRTUAL_TIME_NS), "i2031: virtual_time_ns seeded and held at " + t0);
+                check(f.getFloat(HostAbi.HF_DT_SEC) == 0.0f, "i2031: dt_sec is 0 while held");
+                check(Math.abs(f.getFloat(HostAbi.HF_PARTIAL_TICK) - 0.25f) < 1e-6f, "i2031: partial_tick held at 0.25");
+            }
+            checkEq(0, be.dispatchedHooks.size(), "i2031: zero render/client-tick hooks dispatched while held");
+            checkEq(pollsBefore + 10, be.pollControlCalls.get(), "i2031: pollControl called on every held frame and tick");
+
+            // 3. OUT_QUIT set during pollControl on a held tick is surfaced via lastOutFlags().
+            be.onPollControl = () -> f.putInt(HostAbi.HF_OUT_FLAGS, HostAbi.OUT_QUIT);
+            rt.onClientTick();
+            check((rt.lastOutFlags() & HostAbi.OUT_QUIT) != 0, "i2031: OUT_QUIT visible while held");
+            f.putInt(HostAbi.HF_OUT_FLAGS, 0);
+
+            // 4. steps=1 granted during pollControl inside onFrameBegin permits EXACTLY 1 frame, then holds again.
+            be.onPollControl = () -> {
+                f.putInt(HostAbi.HF_STEP_REMAINING, 1);
+                be.onPollControl = null;
+            };
+            be.dispatchedHooks.clear();
+            rt.onFrameBegin();
+            check(!rt.isStepFrameHeld(), "i2031: steps=1 permits frame");
+            checkEq(0, f.getInt(HostAbi.HF_STEP_REMAINING), "i2031: step_remaining decremented 1 -> 0");
+            checkEq(f0 + 1L, f.getLong(HostAbi.HF_FRAME_INDEX), "i2031: frame advanced by 1");
+            long t1 = t0 + HostCoreRuntime.STEP_FRAME_DT_NS;
+            checkEq(t1, f.getLong(HostAbi.HF_WALL_TIME_NS), "i2031: wall_time_ns advanced by STEP_FRAME_DT_NS");
+            checkEq(t1, f.getLong(HostAbi.HF_VIRTUAL_TIME_NS), "i2031: virtual_time_ns advanced by STEP_FRAME_DT_NS");
+            check(Math.abs(f.getFloat(HostAbi.HF_DT_SEC) - HostCoreRuntime.STEP_FRAME_DT_SEC) < 1e-6f, "i2031: dt_sec is 1/60");
+            rt.dispatchIfActive(HostAbi.HOOK_WORLD_RENDER_INSTANCED);
+            rt.onWorldPost();
+            rt.onHud2d(0.5f);
+            rt.onFrameEnd(null);
+            checkEq(5, be.dispatchedHooks.size(), "i2031: stepped frame dispatched all 5 frame hooks once");
+
+            // Next frame holds again at f0 + 1, t1.
+            be.dispatchedHooks.clear();
+            rt.onFrameBegin();
+            check(rt.isStepFrameHeld(), "i2031: holds again after consuming steps=1");
+            rt.dispatchIfActive(HostAbi.HOOK_WORLD_RENDER_INSTANCED);
+            rt.onWorldPost();
+            rt.onHud2d(0.75f);
+            rt.onFrameEnd(null);
+            checkEq(0, be.dispatchedHooks.size(), "i2031: zero hooks on frame after steps=1");
+            checkEq(f0 + 1L, f.getLong(HostAbi.HF_FRAME_INDEX), "i2031: frame stays f0+1");
+            checkEq(t1, f.getLong(HostAbi.HF_WALL_TIME_NS), "i2031: wall_time_ns stays t1");
+
+            // 5. Rapidly step 200 frames (~3.33 s, ahead of real wall time), then resume CLOCK_MODE_WALL monotonically.
+            f.putInt(HostAbi.HF_STEP_REMAINING, 200);
+            for (int i = 0; i < 200; i++) {
+                rt.onFrameBegin();
+                rt.onFrameEnd(null);
+            }
+            long tFast = f.getLong(HostAbi.HF_WALL_TIME_NS);
+            checkEq(t1 + 200L * HostCoreRuntime.STEP_FRAME_DT_NS, tFast, "i2031: 200 rapid steps advance deterministically");
+            checkEq(0, f.getInt(HostAbi.HF_STEP_REMAINING), "i2031: 200 steps drained to 0");
+
+            f.putInt(HostAbi.HF_CLOCK_MODE, HostAbi.CLOCK_MODE_WALL);
+            rt.onClientTick();
+            check(f.getLong(HostAbi.HF_WALL_TIME_NS) >= tFast, "i2031: onClientTick resume is monotonic");
+            be.dispatchedHooks.clear();
+            rt.onFrameBegin();
+            rt.dispatchIfActive(HostAbi.HOOK_WORLD_RENDER_INSTANCED);
+            rt.onFrameEnd(null);
+            check(!rt.isStepFrameHeld() && !rt.isClockStepMode(), "i2031: wall mode resumed");
+            checkEq(0L, f.getLong(HostAbi.HF_VIRTUAL_TIME_NS), "i2031: HF_VIRTUAL_TIME_NS cleared on wall resume");
+            check(f.getLong(HostAbi.HF_WALL_TIME_NS) >= tFast, "i2031: onFrameBegin resume is monotonic");
+            checkEq(f0 + 202L, f.getLong(HostAbi.HF_FRAME_INDEX), "i2031: frame advances after wall resume");
+            checkEq(3, be.dispatchedHooks.size(), "i2031: hooks dispatch again after wall resume");
+        } finally {
+            rt.shutdown();
+        }
     }
 
     private static void testServerTickUpdatesWallTimeAndRespectsStepMode(Path tmp) throws Exception {

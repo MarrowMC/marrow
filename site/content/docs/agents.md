@@ -37,7 +37,7 @@ Under the hood, `marrow/bot` queues structured jobs onto a `BotController` and e
 | look \<yaw> \<pitch> | Turns the player to the given yaw and pitch angles in degrees (or pass `{"type":"look","at":[x,y,z]}` to `act`). Aims from `client.player` and live player view angles when available, so third person and detached cameras do not skew steering. |
 | place \<x> \<y> \<z> | Places the held block onto the target integer coordinate (use `cmd "/setblock <x> <y> <z> <id>"` for a specific block). |
 | interact \<x> \<y> \<z> \[face\] | Right-clicks a block or entity (opens screens, toggles switches). Optional `face`: `down\|up\|north\|south\|west\|east` or `0..5`. |
-| wait --frames \<n> | Pauses wall time and advances an exact number of rendered frames (`POST /wait`). |
+| wait --frames \<n> | Waits until `n` rendered frames have elapsed (`POST /wait`). In `step` clock mode with `steps: 0`, `POST /wait {"frames": n}` does not grant step budget and returns HTTP `408` once `timeout_ms` elapses on the OS monotonic clock. |
 | shot -o \<file.png> | Captures a PNG (`--stage final\|world\|ui`, optional `--region x,y,w,h`). |
 | bench / logs | Reads frame-time telemetry (`GET /bench`) or log ring entries (`GET /logs?since=<seq>`, optional `--mod <id>` and `--all` to include `runtime` `slow_frame` entries; each entry has `seq`, `level`, `mod_id`, `msg`, `trap_msg`, and `quarantined`). Pass `stream=1` on `GET /logs` for chunked NDJSON streaming. |
 | GET /dev-events | Reads non-log `Core.dev_emit` events (`since`, `mod`, `tag`, `limit`, `stream=1`, `timeout_ms`) with `next_seq`, `dropped`, and base64 `data_b64` payloads. |
@@ -45,6 +45,16 @@ Under the hood, `marrow/bot` queues structured jobs onto a `BotController` and e
 | GET /events | Reads structured bot events (job done, chat, damage, stuck) via loopback HTTP. |
 | POST /record/start\|stop | Recording session control (`GET /record/status`). On Minecraft `26.4.1`, `POST /record/start` fails closed with HTTP `501` (`unsupported_codec` for `mp4`/`webm`/`png`, `recording_unavailable` for `mvid` until Renderpearl readback lands); use `marrow record` instead. |
 | GET /trace/export | Exports a Perfetto-compatible timing trace after `POST /trace/start` and `POST /trace/stop`. |
+
+## Stepped clock {#stepped-clock}
+
+Send `POST /act` with `{"type":"clock","mode":"step","steps":0}` to freeze client simulation time and frame progression for deterministic capture:
+
+- **Zero budget (`steps: 0`):** Holds `frame` (`HF_FRAME_INDEX`), `Core.wall_time_ns()` (`HF_WALL_TIME_NS`), `HF_VIRTUAL_TIME_NS`, `partial_tick`, and `dt` (`0.0`), and skips client frame/render hooks (`on_frame_begin`, `on_world_render_instanced`, `on_world_post`, `on_hud_2d`, `on_frame_end`) and `on_client_tick`. `GET /state`, `POST /act` (including `clock` and `quit`), `POST /wait`, and `GET /screenshot` stay responsive without blocking the render thread.
+- **Screenshots while held:** On Minecraft `26.4.1`, `RenderpearlWorldBridge` snapshots the last rendered (or stepped) main color texture on the GPU when entering hold or finishing a stepped frame, so `GET /screenshot` returns that held frame (including mod 3D draws, post passes, and HUD) while `steps` is `0`.
+- **Advancing (`steps: N`):** Permits `N` frames (each advancing `frame` by `1`, `HF_WALL_TIME_NS` and `HF_VIRTUAL_TIME_NS` by `16_666_667 ns` or `1/60 s`, and `HF_DT_SEC` to `1/60`), decrements `HF_STEP_REMAINING` once per frame, and holds again at `0`.
+- **Resuming (`mode: "wall"`):** Returns to normal wall-clock progression, clears `HF_VIRTUAL_TIME_NS`, releases the held screenshot texture, and keeps `Core.wall_time_ns()` monotonic (no backwards jump if stepping ran faster than real time).
+- **Waiting while held:** `POST /wait {"frames": N}` measures `timeout_ms` on the OS monotonic clock and returns `408` if the budget stays `0`.
 
 ## Dev events and NDJSON streaming {#dev-events}
 

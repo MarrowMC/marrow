@@ -359,6 +359,12 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private volatile MemorySegment sharedArena;
     private final AtomicLongArray arenaDrained = new AtomicLongArray(RING_FRAMES);
     private final ConcurrentLinkedQueue<ScreenshotReq> pendingScreenshots = new ConcurrentLinkedQueue<>();
+    // Render-thread-only GPU snapshot of the last rendered/stepped frame used by GET /screenshot
+    // while CLOCK_MODE_STEP holds at zero budget (null and zero-cost in CLOCK_MODE_WALL).
+    private GpuTexture heldStepColorTex;
+    private int heldStepColorW;
+    private int heldStepColorH;
+    private GpuFormat heldStepColorFmt;
     private final AtomicLong nextHandle = new AtomicLong(FIRST_USER_HANDLE);
     private final long startNanos = System.nanoTime();
 
@@ -1115,8 +1121,14 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         java.util.function.BooleanSupplier ovPending = this.postGuiOverlayPending;
         boolean hasOverlay = (ovPending != null && ovPending.getAsBoolean())
             || Mc264TooltipBridge.hasPendingPostGuiShowItem(mc);
+        boolean stepMode = runtime != null && runtime.isClockStepMode();
+        boolean stepHeld = runtime != null && runtime.isStepFrameHeld();
+        if (!stepMode && heldStepColorTex != null) {
+            releaseHeldStepColor();
+        }
+        boolean needStepCapture = stepMode && !stepHeld;
         if (pendingUiStreams.isEmpty() && pendingUiOverlayStreams.isEmpty() && !hasPendingFinalPost
-            && pendingResources.isEmpty() && pendingScreenshots.isEmpty()
+            && pendingResources.isEmpty() && pendingScreenshots.isEmpty() && !needStepCapture
             && !iconBaker.hasPending() && !hasOverlay && !Mc264FrameReadback.hasPendingWork()) return 0;
         GpuDevice device = RenderSystem.tryGetDevice();
         RenderTarget rt = mc.gameRenderer != null ? mc.gameRenderer.mainRenderTarget() : null;
@@ -1157,8 +1169,16 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             cmds += flushFinalPostQueue(device, color, depth, rt.width, rt.height, rfs, runtime, mc.level != null);
         }
         Mc264FrameReadback.onPostGui(mc, runtime);
+        GpuTexture mainTex = rt.getColorTextureView().texture();
+        if (needStepCapture) {
+            captureHeldStepFrame(device, mainTex, rt.width, rt.height);
+        }
         if (!pendingScreenshots.isEmpty() && runtime != null && runtime.gameDir() != null) {
-            serviceScreenshots(device, rt.getColorTextureView().texture(), rt.width, rt.height, runtime);
+            GpuTexture shotTex = (stepHeld && heldStepColorTex != null
+                && heldStepColorW == rt.width && heldStepColorH == rt.height)
+                ? heldStepColorTex
+                : mainTex;
+            serviceScreenshots(device, shotTex, rt.width, rt.height, runtime);
         }
         return cmds;
     }
@@ -1202,6 +1222,60 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         } finally {
             hasPendingFinalPost = !pendingFinalPostStreams.isEmpty();
         }
+    }
+
+    /**
+     * Snapshots the previous frame's main color texture before {@code GameRenderer.render()} clears
+     * it when entering a held {@code CLOCK_MODE_STEP} frame without an existing snapshot.
+     */
+    public void captureHeldStepFrameIfMissing(Minecraft mc) {
+        if (heldStepColorTex != null || mc == null || mc.gameRenderer == null) {
+            return;
+        }
+        GpuDevice device = RenderSystem.tryGetDevice();
+        RenderTarget rt = mc.gameRenderer.mainRenderTarget();
+        if (device == null || rt == null || rt.getColorTextureView() == null) {
+            return;
+        }
+        captureHeldStepFrame(device, rt.getColorTextureView().texture(), rt.width, rt.height);
+    }
+
+    private void captureHeldStepFrame(GpuDevice device, GpuTexture src, int w, int h) {
+        if (src == null || w <= 0 || h <= 0) {
+            return;
+        }
+        GpuFormat fmt = src.getFormat();
+        if (fmt != GpuFormat.RGBA8_UNORM || (src.usage() & GpuTexture.USAGE_COPY_SRC) == 0) {
+            return;
+        }
+        try {
+            if (heldStepColorTex == null || heldStepColorW != w || heldStepColorH != h || heldStepColorFmt != fmt) {
+                releaseHeldStepColor();
+                heldStepColorTex = device.createTexture(
+                    "marrow_held_step_color",
+                    GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_COPY_DST,
+                    fmt, w, h, 1, 1);
+                heldStepColorW = w;
+                heldStepColorH = h;
+                heldStepColorFmt = fmt;
+            }
+            CommandEncoder enc = device.createCommandEncoder();
+            enc.copyTextureToTexture(src, heldStepColorTex, 0, 0, 0, 0, 0, w, h);
+            enc.submit();
+        } catch (Throwable t) {
+            releaseHeldStepColor();
+        }
+    }
+
+    private void releaseHeldStepColor() {
+        if (heldStepColorTex != null) {
+            GpuTexture tex = heldStepColorTex;
+            heldStepColorTex = null;
+            tex.close();
+        }
+        heldStepColorW = 0;
+        heldStepColorH = 0;
+        heldStepColorFmt = null;
     }
 
     private void serviceScreenshots(GpuDevice device, GpuTexture colorTex, int w, int h, HostCoreRuntime runtime) {
@@ -3348,6 +3422,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
      * icons, and bone transforms never leak into the next pack.
      */
     public void resetUserResources() {
+        releaseHeldStepColor();
         discardStreams(pendingStreams);
         discardStreams(pendingUiStreams);
         discardStreams(pendingUiOverlayStreams);
@@ -3410,6 +3485,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         discardFinalPostStreams();
         discardResources();
         pendingScreenshots.clear();
+        releaseHeldStepColor();
         iconBaker.close();
         Mc264TooltipBridge.closePostGuiRenderer();
         mainColorView = null;

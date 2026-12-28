@@ -85,3 +85,92 @@ test "agent requests are polled on every frame after a reply, and at 20 Hz when 
         }
     }
 }
+
+test "issue_2031_step_clock_polls_with_frozen_wall_time_and_absorbs_host_decrement" {
+    provide { std.tasks.PoolTasks } {
+        if std.tasks.Tasks.width() < 2u64 {
+            return
+        }
+        let (f_addr, port, token): (u64, u32, str) = provide {
+            sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv,
+        } {
+            let dir: str = test_temp_subdir("agent_poll_step_2031")
+            assert try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+            let fa: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+            let flags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_AGENT | wire.HOST_FLAG_SPLASH_DONE
+            test_init_offheap_frame(fa, 0u64, 0u64, 0u64, wire.MC_26_4_1, flags)
+            rt_shutdown()
+            assert test_set_cfg(flags.to_u64(), "game_dir", dir) == 0i32
+            assert rt_init(fa, 0u64) == 0i32
+            let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+            let c: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            assert c.agent.ready
+            let p: u32 = c.agent.port
+            let tok: str = c.agent.token.clone()
+            // Put agent directly into idle CLOCK_MODE_STEP with frozen wall time (past active window).
+            c.agent.clock_mode = agent.ClockMode.Step
+            c.agent.step_budget = 2u32
+            c.has_polled_control = true
+            c.last_control_poll_ns = 5_000_000_000u64
+            c.control_active_until_ns = 1_000_000_000u64
+            rt_slot_put<RuntimeCore>(ch, move c)
+            raw_write_u64(fa + wire.HF_FRAME_INDEX, 10u64)
+            raw_write_u64(fa + wire.HF_WALL_TIME_NS, 5_000_000_000u64)
+            raw_write_u32(fa + wire.HF_CLOCK_MODE, wire.CLOCK_MODE_STEP)
+            // Simulate host consuming 1 of the 2 steps before the next poll.
+            raw_write_u32(fa + wire.HF_STEP_REMAINING, 1u32)
+            let _ = rt_poll_control(fa)
+            assert raw_read_u32(fa + wire.HF_STEP_REMAINING) == 1u32
+            let c2: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            assert c2.agent.step_budget == 1u32
+            rt_slot_put<RuntimeCore>(ch, move c2)
+            // Consume final step -> 0; verify poll does not restore it to 1.
+            raw_write_u32(fa + wire.HF_STEP_REMAINING, 0u32)
+            let _ = rt_poll_control(fa)
+            assert raw_read_u32(fa + wire.HF_STEP_REMAINING) == 0u32
+            (fa, p, move tok)
+        }
+
+        // With HF_WALL_TIME_NS and HF_FRAME_INDEX completely frozen and past control_active_until_ns,
+        // POST /act {"type":"clock","mode":"step","steps":1} MUST still be served and update HF_STEP_REMAINING.
+        let body: str = "{\"type\":\"clock\",\"mode\":\"step\",\"steps\":1}"
+        let req: str = "POST /act HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n${body}"
+        let (rc, handled): (i32, i32) = scope {
+            let t_cli = fork {
+                provide { sys.SysC } {
+                    let buf: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
+                    sys.SysC.msys_http_get_local(port, req, mut buf.view_of_mut(), 4000u32)
+                }
+            }
+            let t_srv = fork {
+                provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live } {
+                    let start: u64 = std.sys.Clock.now()
+                    let h: i32 = 0i32
+                    while h == 0i32 && std.sys.Clock.now() - start < 3_500_000_000u64 {
+                        // Keep HF_FRAME_INDEX=10 and HF_WALL_TIME_NS=5s completely frozen.
+                        h = rt_poll_control(f_addr)
+                    }
+                    h
+                }
+            }
+            (std.tasks.Task.join_ok(move t_cli), std.tasks.Task.join_ok(move t_srv))
+        }
+
+        provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live } {
+            assert rc > 0i32
+            assert handled > 0i32
+            assert raw_read_u32(f_addr + wire.HF_CLOCK_MODE) == wire.CLOCK_MODE_STEP
+            assert raw_read_u32(f_addr + wire.HF_STEP_REMAINING) == 1u32
+            // Verify integrated-server write_telemetry_fields_ex(write_client_outputs=false) never clobbers
+            // a host-side decrement of HF_STEP_REMAINING.
+            raw_write_u32(f_addr + wire.HF_STEP_REMAINING, 0u32)
+            let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+            let c3: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            write_telemetry_fields_ex(mut c3, f_addr, 0u32, 0u64, false)
+            rt_slot_put<RuntimeCore>(ch, move c3)
+            assert raw_read_u32(f_addr + wire.HF_STEP_REMAINING) == 0u32
+            rt_shutdown()
+            RtC.mrt_free(f_addr)
+        }
+    }
+}
