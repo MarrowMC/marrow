@@ -2,6 +2,7 @@ package com.marrow.mc264;
 
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.pipeline.BlendFactor;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.CompareOp;
@@ -1055,12 +1056,20 @@ public final class RenderpearlBuiltinPipelines {
         );
     }
 
+    /**
+     * Straight-alpha additive blend matching {@code rhi.blend_preset_state(.Additive)}:
+     * {@code src.rgb * src.a + dst.rgb}, alpha {@code 0 * src.a + 1 * dst.a}.
+     * (Vanilla {@link BlendFunction#ADDITIVE} is {@code ONE / ONE} and ignores source alpha.)
+     */
+    public static final BlendFunction BLEND_ADDITIVE = new BlendFunction(
+        BlendFactor.SRC_ALPHA, BlendFactor.ONE, BlendFactor.ZERO, BlendFactor.ONE);
+
     /** Maps an {@code rhi.BlendPreset} ordinal ({@code 0..4}) to a Renderpearl {@link BlendFunction} ({@code null} = opaque). */
     public static BlendFunction mapBlendPreset(int preset) {
         return switch (preset) {
             case 1 -> BlendFunction.TRANSLUCENT;
             case 2 -> BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA;
-            case 3 -> BlendFunction.ADDITIVE;
+            case 3 -> BLEND_ADDITIVE;
             default -> null;
         };
     }

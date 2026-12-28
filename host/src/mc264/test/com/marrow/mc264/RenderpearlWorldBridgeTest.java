@@ -3876,6 +3876,41 @@ public final class RenderpearlWorldBridgeTest {
         check(!ciTrans.depthStencilState().writeDepth(), "v32 translucent disables writeDepth");
         check(ciTrans.colorTargetStates().get(0).blendFunction().isPresent(), "v32 translucent enables blend");
 
+        // #2038: rhi.BlendPreset.Additive (3) and built-in additive VFX/dash pipelines use
+        // SRC_ALPHA / ONE (color) and ZERO / ONE (alpha), not vanilla BlendFunction.ADDITIVE (ONE / ONE).
+        {
+            var add = RenderpearlBuiltinPipelines.mapBlendPreset(3);
+            check(add != null && add.equals(RenderpearlBuiltinPipelines.BLEND_ADDITIVE), "i2038: preset 3 is BLEND_ADDITIVE");
+            check(add.color().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.SRC_ALPHA
+                && add.color().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE
+                && add.color().op() == com.mojang.renderpearl.api.pipeline.BlendOp.ADD,
+                "i2038: additive color is SRC_ALPHA / ONE ADD");
+            check(add.alpha().sourceFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ZERO
+                && add.alpha().destFactor() == com.mojang.renderpearl.api.pipeline.BlendFactor.ONE
+                && add.alpha().op() == com.mojang.renderpearl.api.pipeline.BlendOp.ADD,
+                "i2038: additive alpha is ZERO / ONE ADD");
+            check(!add.equals(com.mojang.renderpearl.api.pipeline.BlendFunction.ADDITIVE),
+                "i2038: additive differs from vanilla ONE/ONE BlendFunction.ADDITIVE");
+            // Verify built-in additive VFX and dash-additive pipelines use BLEND_ADDITIVE (not ONE/ONE).
+            check(RenderpearlWorldBridge.builtinVfxBlend(RenderpearlWorldBridge.HANDLE_PIPE_VFX_ADDITIVE)
+                    .equals(RenderpearlBuiltinPipelines.BLEND_ADDITIVE),
+                "i2038: HANDLE_PIPE_VFX_ADDITIVE uses BLEND_ADDITIVE");
+            check(RenderpearlWorldBridge.builtinVfxBlend(RenderpearlWorldBridge.HANDLE_PIPE_VFX_DASH_ADDITIVE)
+                    .equals(RenderpearlBuiltinPipelines.BLEND_ADDITIVE),
+                "i2038: HANDLE_PIPE_VFX_DASH_ADDITIVE uses BLEND_ADDITIVE");
+            check(RenderpearlWorldBridge.builtinVfxBlend(RenderpearlWorldBridge.HANDLE_PIPE_VFX_ALPHA)
+                    .equals(com.mojang.renderpearl.api.pipeline.BlendFunction.TRANSLUCENT),
+                "i2038: HANDLE_PIPE_VFX_ALPHA stays TRANSLUCENT");
+            check(RenderpearlWorldBridge.builtinVfxBlend(RenderpearlWorldBridge.HANDLE_PIPE_VFX_DASH_ALPHA)
+                    .equals(com.mojang.renderpearl.api.pipeline.BlendFunction.TRANSLUCENT),
+                "i2038: HANDLE_PIPE_VFX_DASH_ALPHA stays TRANSLUCENT");
+            // Verify Metal map_bf ordinal contract for SRC_ALPHA (11), ONE (4), ZERO (14).
+            check(com.mojang.renderpearl.api.pipeline.BlendFactor.SRC_ALPHA.ordinal() == 11
+                && com.mojang.renderpearl.api.pipeline.BlendFactor.ONE.ordinal() == 4
+                && com.mojang.renderpearl.api.pipeline.BlendFactor.ZERO.ordinal() == 14,
+                "i2038: BlendFactor ordinals match metal_dispatch.m map_bf");
+        }
+
         var vbs = ciOpaque.vertexBuffers();
         check(vbs.size() == 2 && vbs.size() <= CompiledRenderPipeline.CreateInfo.MAX_VERTEX_BUFFERS,
             "v32 uses 2 vertex buffers within MAX_VERTEX_BUFFERS");

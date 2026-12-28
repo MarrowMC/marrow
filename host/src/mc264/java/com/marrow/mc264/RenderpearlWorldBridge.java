@@ -3212,6 +3212,14 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         return samplers.get(handle);
     }
 
+    /** Returns the {@link com.mojang.renderpearl.api.pipeline.BlendFunction} for a built-in VFX/dash pipeline handle. */
+    static com.mojang.renderpearl.api.pipeline.BlendFunction builtinVfxBlend(long handle) {
+        if (handle == HANDLE_PIPE_VFX_ADDITIVE || handle == HANDLE_PIPE_VFX_DASH_ADDITIVE) {
+            return RenderpearlBuiltinPipelines.BLEND_ADDITIVE;
+        }
+        return com.mojang.renderpearl.api.pipeline.BlendFunction.TRANSLUCENT;
+    }
+
     @Override
     public CompiledRenderPipeline pipeline(long handle) {
         if (activeDevice != null && mainColorView != null) {
@@ -3228,7 +3236,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     if (pipeVfxAdditive == null) {
                         pipeVfxAdditive = RenderpearlBuiltinPipelines.compileVfx(
                             activeDevice, "marrow:vfx_additive", mainLayout(),
-                            com.mojang.renderpearl.api.pipeline.BlendFunction.ADDITIVE, 0.0f, 0.0f);
+                            builtinVfxBlend(handle), 0.0f, 0.0f);
                     }
                     return pipeVfxAdditive;
                 }
@@ -3250,7 +3258,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     if (pipeVfxDashAdditive == null) {
                         pipeVfxDashAdditive = RenderpearlBuiltinPipelines.compileVfxDash(
                             activeDevice, "marrow:vfx_dash_additive", mainLayout(),
-                            com.mojang.renderpearl.api.pipeline.BlendFunction.ADDITIVE);
+                            builtinVfxBlend(handle));
                     }
                     return pipeVfxDashAdditive;
                 }
