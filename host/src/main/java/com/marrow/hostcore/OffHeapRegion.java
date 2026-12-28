@@ -40,6 +40,44 @@ public interface OffHeapRegion {
     void putBytes(long offset, byte[] src, int srcOff, int len);
 
     /**
+     * Copies {@code count} 64-bit integers from {@code src[srcIndex .. srcIndex + count)} into
+     * this region starting at {@code dstOffset} in little-endian byte order. Unaligned
+     * {@code dstOffset} values are permitted.
+     */
+    default void putLongsLE(long dstOffset, long[] src, int srcIndex, int count) {
+        if (src == null) {
+            throw new IndexOutOfBoundsException("Long array is null");
+        }
+        java.util.Objects.checkFromIndexSize(srcIndex, count, src.length);
+        long bytes = (long) count << 3;
+        java.util.Objects.checkFromIndexSize(dstOffset, bytes, byteSize());
+        long off = dstOffset;
+        for (int i = 0; i < count; i++) {
+            putLong(off, src[srcIndex + i]);
+            off += Long.BYTES;
+        }
+    }
+
+    /**
+     * Copies {@code count} 32-bit integers from {@code src[srcIndex .. srcIndex + count)} into
+     * this region starting at {@code dstOffset} in little-endian byte order. Unaligned
+     * {@code dstOffset} values are permitted.
+     */
+    default void putIntsLE(long dstOffset, int[] src, int srcIndex, int count) {
+        if (src == null) {
+            throw new IndexOutOfBoundsException("Int array is null");
+        }
+        java.util.Objects.checkFromIndexSize(srcIndex, count, src.length);
+        long bytes = (long) count << 2;
+        java.util.Objects.checkFromIndexSize(dstOffset, bytes, byteSize());
+        long off = dstOffset;
+        for (int i = 0; i < count; i++) {
+            putInt(off, src[srcIndex + i]);
+            off += Integer.BYTES;
+        }
+    }
+
+    /**
      * Loads a 64-bit little-endian integer with acquire memory ordering.
      * {@code offset} must be 8-byte aligned.
      */

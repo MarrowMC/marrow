@@ -1309,6 +1309,30 @@ final class FfmNativeBackend implements NativeBackend {
         }
 
         @Override
+        public void putLongsLE(long dstOffset, long[] src, int srcIndex, int count) {
+            if (src == null) {
+                throw new IndexOutOfBoundsException("Long array is null");
+            }
+            java.util.Objects.checkFromIndexSize(srcIndex, count, src.length);
+            checkBounds(dstOffset, (long) count << 3);
+            if (count > 0) {
+                MemorySegment.copy(src, srcIndex, seg, LONG_LE, dstOffset, count);
+            }
+        }
+
+        @Override
+        public void putIntsLE(long dstOffset, int[] src, int srcIndex, int count) {
+            if (src == null) {
+                throw new IndexOutOfBoundsException("Int array is null");
+            }
+            java.util.Objects.checkFromIndexSize(srcIndex, count, src.length);
+            checkBounds(dstOffset, (long) count << 2);
+            if (count > 0) {
+                MemorySegment.copy(src, srcIndex, seg, INT_LE, dstOffset, count);
+            }
+        }
+
+        @Override
         public long loadLongAcquire(long offset) {
             checkBounds(offset, Long.BYTES);
             if ((offset & 7L) != 0L) {

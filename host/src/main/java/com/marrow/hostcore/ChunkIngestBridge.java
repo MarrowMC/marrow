@@ -950,6 +950,8 @@ public final class ChunkIngestBridge {
         private final short[] palette = new short[MAX_INDIRECT_PALETTE_LEN];
         private final int[] paletteU32 = new int[MAX_INDIRECT_PALETTE_LEN];
         private final int[] srcRemap = new int[MAX_INDIRECT_PALETTE_LEN];
+        private final short[] pairRemap4 = new short[256];
+        private final int[] seenSrc4 = new int[16];
         private final int[] hashTable = new int[HASH_SIZE];
         private final byte[] indices = new byte[SECTION_VOLUME];
         private final long[] longs = new long[MAX_DIRECT_LONG_COUNT];
@@ -1438,21 +1440,33 @@ public final class ChunkIngestBridge {
             // innermost loop; only words introducing a previously unseen source index (at most
             // srcPaletteLen words per section) call remapWordSlow on the same loaded long.
             if (srcBits == 4) {
+                // Bounded 4-bit pair remap: pair[byte] holds (dpLo | (dpHi << 4)) in 0..255 once
+                // both source nibbles have been seen and validated, or -1 otherwise (including any
+                // invalid nibble >= srcPaletteLen). Remaps directly into `words[0..255]` with zero
+                // `idxBuf` traffic; only words introducing an unseen nibble call remapWord4Slow.
+                short[] pair = this.pairRemap4;
+                Arrays.fill(pair, (short) -1);
                 for (int wi = 0; wi < 256; wi++) {
                     long w = rawLongs[wi];
-                    if (identity) {
-                        words[wi] = w;
-                    }
-                    long t = w;
-                    int neg = 0;
-                    for (int lane = 0; lane < 16; lane++) {
-                        int dp = remap[(int) t & 0xF];
-                        neg |= dp;
-                        idxBuf[idx + lane] = (byte) dp;
-                        t >>>= 4;
-                    }
-                    if (neg < 0) {
-                        palLen = remapWordSlow(w, 16, 4, 0xF, srcPalette, srcPaletteLen, idx, palLen);
+                    int p0 = pair[(int) w & 0xFF];
+                    int p1 = pair[(int) (w >>> 8) & 0xFF];
+                    int p2 = pair[(int) (w >>> 16) & 0xFF];
+                    int p3 = pair[(int) (w >>> 24) & 0xFF];
+                    int p4 = pair[(int) (w >>> 32) & 0xFF];
+                    int p5 = pair[(int) (w >>> 40) & 0xFF];
+                    int p6 = pair[(int) (w >>> 48) & 0xFF];
+                    int p7 = pair[(int) (w >>> 56) & 0xFF];
+                    if ((p0 | p1 | p2 | p3 | p4 | p5 | p6 | p7) >= 0) {
+                        words[wi] = identity ? w : ((long) p0
+                            | ((long) p1 << 8)
+                            | ((long) p2 << 16)
+                            | ((long) p3 << 24)
+                            | ((long) p4 << 32)
+                            | ((long) p5 << 40)
+                            | ((long) p6 << 48)
+                            | ((long) p7 << 56));
+                    } else {
+                        palLen = remapWord4Slow(w, wi, srcPalette, srcPaletteLen, palLen);
                         if (palLen < 0) {
                             return ENCODE_PALETTE_MISS;
                         }
@@ -1465,7 +1479,6 @@ public final class ChunkIngestBridge {
                             break;
                         }
                     }
-                    idx += 16;
                 }
             } else {
                 boolean copiedIdentityTail = false;
@@ -1535,13 +1548,129 @@ public final class ChunkIngestBridge {
             if (!hasSpace(ring, totalBytes)) {
                 return ENCODE_RING_FULL;
             }
-            if (!(identity && bpe == srcBits)) {
+            if (srcBits == 4) {
+                if (bpe < 4) {
+                    repack4ToLowerBpe(words, bpe, longCount);
+                }
+            } else if (!(identity && bpe == srcBits)) {
                 packIndices(idxBuf, bpe, words, longCount);
             }
             return writeSectionU32(
                 ring, opMode, bpe, flags, dim, sx, sy, sz, generation,
                 pal, palLen, words, longCount, skyLight2048, blockLight2048, biomes64
             ) ? ENCODE_WRITTEN : ENCODE_RING_FULL;
+        }
+
+        /**
+         * Cold path for a single 4-bit word containing at least one unseen (or invalid) source
+         * nibble. Assigns destination indices in strict ascending lane ({@code YZX}) order,
+         * populates newly valid {@link #pairRemap4} entries, and stores the remapped 4-bit word
+         * into {@code longs[wi]}. Returns the updated {@code palLen}, or {@code -1} on any
+         * nibble {@code >= srcPaletteLen}.
+         */
+        private int remapWord4Slow(long w, int wi, int[] srcPalette, int srcPaletteLen, int palLen) {
+            int[] remap = this.srcRemap;
+            short[] pair = this.pairRemap4;
+            int[] seen = this.seenSrc4;
+            long out = 0L;
+            for (int lane = 0; lane < 16; lane++) {
+                int shift = lane << 2;
+                int sp = (int) (w >>> shift) & 0xF;
+                int dp = remap[sp];
+                if (dp < 0) {
+                    if (sp >= srcPaletteLen) {
+                        return -1;
+                    }
+                    int st = srcPalette[sp];
+                    dp = assignPaletteIndex(st, palLen);
+                    if (dp == palLen) {
+                        palLen++;
+                        this.scanOrAll |= st;
+                    }
+                    remap[sp] = dp;
+                    int prevSeen = this.scanSeenSrc;
+                    seen[prevSeen] = sp;
+                    this.scanSeenSrc = prevSeen + 1;
+                    if (dp != sp) {
+                        this.scanIdentity = false;
+                    }
+                    int spHi = sp << 4;
+                    int dpHi = dp << 4;
+                    for (int k = 0; k <= prevSeen; k++) {
+                        int other = seen[k];
+                        int dOther = remap[other];
+                        pair[sp | (other << 4)] = (short) (dp | (dOther << 4));
+                        pair[other | spHi] = (short) (dOther | dpHi);
+                    }
+                }
+                out |= (long) dp << shift;
+            }
+            this.longs[wi] = out;
+            return palLen;
+        }
+
+        /**
+         * Compacts 4,096 already-remapped 4-bit indices in {@code words[0..255]} in place down to
+         * {@code bpe} in {@code 1..3}. Safe in place because every output word {@code oi} only
+         * consumes input words at index {@code >= oi} (already loaded before writing {@code words[oi]}).
+         */
+        private static void repack4ToLowerBpe(long[] words, int bpe, int longCount) {
+            if (bpe == 1) {
+                for (int oi = 0; oi < 64; oi++) {
+                    int base = oi << 2;
+                    long c0 = compact4To1(words[base]);
+                    long c1 = compact4To1(words[base + 1]);
+                    long c2 = compact4To1(words[base + 2]);
+                    long c3 = compact4To1(words[base + 3]);
+                    words[oi] = c0 | (c1 << 16) | (c2 << 32) | (c3 << 48);
+                }
+            } else if (bpe == 2) {
+                for (int oi = 0; oi < 128; oi++) {
+                    int base = oi << 1;
+                    long c0 = compact4To2(words[base]);
+                    long c1 = compact4To2(words[base + 1]);
+                    words[oi] = c0 | (c1 << 32);
+                }
+            } else {
+                // bpe == 3: 21 entries per long (195 full longs + 1 tail lane = 4,096 entries).
+                int inWi = 0;
+                long inW = 0L;
+                int inRem = 0;
+                int remaining = SECTION_VOLUME;
+                for (int oi = 0; oi < longCount; oi++) {
+                    int lanes = Math.min(21, remaining);
+                    long out = 0L;
+                    int shift = 0;
+                    for (int lane = 0; lane < lanes; lane++) {
+                        if (inRem == 0) {
+                            inW = words[inWi++];
+                            inRem = 16;
+                        }
+                        out |= (inW & 0x7L) << shift;
+                        inW >>>= 4;
+                        inRem--;
+                        shift += 3;
+                    }
+                    words[oi] = out;
+                    remaining -= lanes;
+                }
+            }
+        }
+
+        private static long compact4To1(long w) {
+            w &= 0x1111_1111_1111_1111L;
+            w = (w | (w >>> 3)) & 0x0303_0303_0303_0303L;
+            w = (w | (w >>> 6)) & 0x000F_000F_000F_000FL;
+            w = (w | (w >>> 12)) & 0x0000_00FF_0000_00FFL;
+            return (w | (w >>> 24)) & 0xFFFFL;
+        }
+
+        private static long compact4To2(long w) {
+            w &= 0x3333_3333_3333_3333L;
+            w = (w | (w >>> 2)) & 0x0F0F_0F0F_0F0F_0F0FL;
+            w = (w | (w >>> 4)) & 0x00FF_00FF_00FF_00FFL;
+            w = (w | (w >>> 8)) & 0x0000_FFFF_0000_FFFFL;
+            return (w | (w >>> 16)) & 0xFFFF_FFFFL;
         }
 
         /**
@@ -1938,9 +2067,9 @@ public final class ChunkIngestBridge {
             cursor += 8L;
         } else {
             if (isU32PaletteOp(opMode)) {
-                for (int i = 0; i < paletteLen; i++) {
-                    ring.putInt(cursor, paletteU32[i]);
-                    cursor += 4L;
+                if (paletteLen > 0) {
+                    ring.putIntsLE(cursor, paletteU32, 0, paletteLen);
+                    cursor += (long) paletteLen << 2;
                 }
                 if ((paletteLen & 1) != 0) {
                     ring.putInt(cursor, 0);
@@ -1966,9 +2095,9 @@ public final class ChunkIngestBridge {
                     cursor += 2L;
                 }
             }
-            for (int i = 0; i < longCount; i++) {
-                ring.putLong(cursor, longs[i]);
-                cursor += 8L;
+            if (longCount > 0) {
+                ring.putLongsLE(cursor, longs, 0, longCount);
+                cursor += (long) longCount << 3;
             }
         }
         if (hasSky) {
@@ -1980,10 +2109,8 @@ public final class ChunkIngestBridge {
             cursor += LIGHT_ARRAY_BYTES;
         }
         if (hasBiomes) {
-            for (int i = 0; i < BIOME_COUNT; i++) {
-                ring.putInt(cursor, biomes64[i]);
-                cursor += 4L;
-            }
+            ring.putIntsLE(cursor, biomes64, 0, BIOME_COUNT);
+            cursor += (long) BIOME_COUNT << 2;
         }
 
         ring.storeLongRelease(RING_OFF_HEAD, head + advance);

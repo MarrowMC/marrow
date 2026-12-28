@@ -9186,6 +9186,165 @@ public final class Mc264HooksTest {
         expectIae(() -> enc.encodePalettedAndWriteIfFits(
             gotRing, 0, 0, 0, 0, 1, false, smallPal, 2, new long[10], 4, 0, 0, null, null, null, 0),
             "i992 reject short rawLongs");
+
+        // 6. #2213: 4-bit pair remap (1..16 entries: identity, permuted, aliased, uniform, u32),
+        //    low/high nibble ENCODE_PALETTE_MISS, WRAP_MARKER ring wrap, and OffHeapRegion bulk LE writes.
+        {
+            java.util.Random r2213 = new java.util.Random(0x2213_CAFE_BABEL);
+            for (int n = 1; n <= 16; n++) {
+                int[] pId = new int[n];
+                int[] pPerm = new int[n];
+                int[] pAlias = new int[n];
+                for (int k = 0; k < n; k++) {
+                    pId[k] = (n == 13 ? 70_000 : 100) + k * 7;
+                    pPerm[k] = (n == 11 ? 80_000 : 200) + (n - 1 - k) * 11;
+                    pAlias[k] = 300 + (k % Math.max(1, (n + 1) / 2));
+                }
+                int[] seqId = new int[ChunkIngestBridge.SECTION_VOLUME];
+                int[] seqRand = new int[ChunkIngestBridge.SECTION_VOLUME];
+                int[] seqUni = new int[ChunkIngestBridge.SECTION_VOLUME];
+                for (int k = 0; k < seqId.length; k++) {
+                    seqId[k] = k < n ? k : r2213.nextInt(n);
+                    seqRand[k] = r2213.nextInt(n);
+                    seqUni[k] = n - 1;
+                }
+                assertPalettedMatchesRef(enc, refRing, gotRing, pId, n, seqId, 4, false,
+                    0, 1, 2, 3, 2213 + n, false, 15, 0, sky, blk, biomes, 0, "i2213 4b id n=" + n);
+                assertPalettedMatchesRef(enc, refRing, gotRing, pPerm, n, seqRand, 4, false,
+                    -1, -2, 0, 5, 2300 + n, true, 0, 7, null, null, biomes, 0, "i2213 4b perm n=" + n);
+                assertPalettedMatchesRef(enc, refRing, gotRing, pAlias, n, seqRand, 4, false,
+                    1, 0, 4, -1, 2400 + n, false, 12, 3, sky, null, null, 0, "i2213 4b alias n=" + n);
+                assertPalettedMatchesRef(enc, refRing, gotRing, pPerm, n, seqUni, 4, false,
+                    0, 0, 0, 0, 2500 + n, false, 15, 0, null, null, null, 0, "i2213 4b uni n=" + n);
+            }
+
+            // 4-bit ENCODE_PALETTE_MISS in both low nibble (even lane) and high nibble (odd lane),
+            // including after all valid nibbles 0..2 are already populated in pairRemap4.
+            ChunkIngestBridge.initRing(gotRing, 65536L);
+            long[] miss4 = new long[256];
+            miss4[0] = 0x210L; // populates 0, 1, 2
+            for (int lane : new int[] { 0, 1, 6, 7, 14, 15 }) {
+                miss4[200] = 3L << (lane * 4);
+                check(enc.encodePalettedAndWriteIfFits(
+                        gotRing, 0, 0, 0, 0, 1, false, smallPal, 3, miss4, 4, 15, 0, null, null, null, 0)
+                        == ChunkIngestBridge.SectionEncoder.ENCODE_PALETTE_MISS,
+                    "i2213 4b palette miss lane=" + lane);
+                check(gotRing.getLong(ChunkIngestBridge.RING_OFF_HEAD) == 0L
+                        && ChunkIngestBridge.dropped(gotRing) == 0L,
+                    "i2213 4b miss leaves HEAD/DROPPED untouched lane=" + lane);
+            }
+
+            // Ring wrap (WRAP_MARKER) + full-ring zero-corruption parity for bulk-written 4-bit, 8-bit, and direct u32 records.
+            OffHeapRegion wrapRef = ChunkIngestBridge.allocateRing(backend, 8192L);
+            OffHeapRegion wrapGot = ChunkIngestBridge.allocateRing(backend, 8192L);
+            int[] pal12 = new int[12];
+            for (int k = 0; k < 12; k++) pal12[k] = 70_000 + k; // u32 palette (exercises putIntsLE + putLongsLE + biomes putIntsLE)
+            int[] vox = new int[ChunkIngestBridge.SECTION_VOLUME];
+            long[] raw12 = new long[256];
+            for (int k = 0; k < vox.length; k++) {
+                int sp = (k * 5 + 3) % 12;
+                vox[k] = pal12[sp];
+                raw12[k >>> 4] |= (long) sp << ((k & 15) << 2);
+            }
+            ChunkIngestBridge.SectionRecord recRef = new ChunkIngestBridge.SectionRecord();
+            ChunkIngestBridge.SectionRecord recGot = new ChunkIngestBridge.SectionRecord();
+            for (int step = 0; step < 6; step++) {
+                boolean okRef = enc.encodeAndWriteIfFits(wrapRef, 0, step, 0, 0, step + 1, false, vox, 15, 0, null, null, biomes);
+                int okGot = enc.encodePalettedAndWriteIfFits(wrapGot, 0, step, 0, 0, step + 1, false, pal12, 12, raw12, 4, 15, 0, null, null, biomes, 0);
+                check(okRef && okGot == ChunkIngestBridge.SectionEncoder.ENCODE_WRITTEN, "i2213 wrap write step=" + step);
+                check(ChunkIngestBridge.readSection(wrapRef, recRef) && ChunkIngestBridge.readSection(wrapGot, recGot),
+                    "i2213 wrap read step=" + step);
+                check(recRef.longCount == recGot.longCount
+                        && java.util.Arrays.equals(recRef.longs, 0, recRef.longCount, recGot.longs, 0, recGot.longCount)
+                        && java.util.Arrays.equals(recRef.paletteU32, 0, recRef.paletteLen, recGot.paletteU32, 0, recGot.paletteLen)
+                        && java.util.Arrays.equals(recRef.biomes, 0, ChunkIngestBridge.BIOME_COUNT, recGot.biomes, 0, ChunkIngestBridge.BIOME_COUNT),
+                    "i2213 wrap record parity step=" + step);
+            }
+            check(wrapGot.getLong(ChunkIngestBridge.RING_OFF_HEAD) > 8192L, "i2213 actually wrapped past 8192");
+
+            // Full-ring check preserves existing bytes and HEAD.
+            long headBefore = wrapGot.getLong(ChunkIngestBridge.RING_OFF_HEAD);
+            while (enc.encodePalettedAndWriteIfFits(wrapGot, 0, 0, 0, 0, 99, false, pal12, 12, raw12, 4, 15, 0, null, null, biomes, 0)
+                    == ChunkIngestBridge.SectionEncoder.ENCODE_WRITTEN) {
+                headBefore = wrapGot.getLong(ChunkIngestBridge.RING_OFF_HEAD);
+            }
+            byte[] snapBefore = new byte[(int) wrapGot.byteSize()];
+            wrapGot.getBytes(0L, snapBefore, 0, snapBefore.length);
+            check(enc.encodePalettedAndWriteIfFits(wrapGot, 0, 0, 0, 0, 100, false, pal12, 12, raw12, 4, 15, 0, null, null, biomes, 0)
+                    == ChunkIngestBridge.SectionEncoder.ENCODE_RING_FULL, "i2213 full ring rejected");
+            byte[] snapAfter = new byte[snapBefore.length];
+            wrapGot.getBytes(0L, snapAfter, 0, snapAfter.length);
+            check(wrapGot.getLong(ChunkIngestBridge.RING_OFF_HEAD) == headBefore
+                    && java.util.Arrays.equals(snapBefore, snapAfter), "i2213 full ring zero corruption");
+
+            // OffHeapRegion.putLongsLE / putIntsLE: every byte alignment 0..7, sub-slice, zero-count,
+            // and null/negative/OOB/overflow IndexOutOfBoundsException on BOTH FFM and default-method wrapper.
+            OffHeapRegion ffmReg = backend.allocateAligned(128L, 64L);
+            OffHeapRegion defReg = new OffHeapRegion() {
+                private final byte[] mem = new byte[128];
+                private final java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(mem).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                @Override public long address() { return 0L; }
+                @Override public long byteSize() { return mem.length; }
+                @Override public byte getByte(long o) { return bb.get((int) o); }
+                @Override public short getShort(long o) { return bb.getShort((int) o); }
+                @Override public int getInt(long o) { return bb.getInt((int) o); }
+                @Override public long getLong(long o) { return bb.getLong((int) o); }
+                @Override public float getFloat(long o) { return bb.getFloat((int) o); }
+                @Override public double getDouble(long o) { return bb.getDouble((int) o); }
+                @Override public void putByte(long o, byte v) { bb.put((int) o, v); }
+                @Override public void putShort(long o, short v) { bb.putShort((int) o, v); }
+                @Override public void putInt(long o, int v) { bb.putInt((int) o, v); }
+                @Override public void putLong(long o, long v) { bb.putLong((int) o, v); }
+                @Override public void putFloat(long o, float v) { bb.putFloat((int) o, v); }
+                @Override public void putDouble(long o, double v) { bb.putDouble((int) o, v); }
+                @Override public void getBytes(long o, byte[] d, int doff, int len) { System.arraycopy(mem, (int) o, d, doff, len); }
+                @Override public void putBytes(long o, byte[] s, int soff, int len) { System.arraycopy(s, soff, mem, (int) o, len); }
+                @Override public long loadLongAcquire(long o) { return getLong(o); }
+                @Override public void storeLongRelease(long o, long v) { putLong(o, v); }
+                @Override public void fillZero(long o, long len) { java.util.Arrays.fill(mem, (int) o, (int) (o + len), (byte) 0); }
+            };
+            long[] srcL = { 0x0102030405060708L, 0xFEDCBA9876543210L, 0x1122334455667788L, 0x8000_0000_0000_0001L, -1L };
+            int[] srcI = { 0x01020304, 0xDEADBEEF, 0xCAFEBABE, 0x8000_0001 };
+            byte[] bFfm = new byte[128], bDef = new byte[128];
+            for (int align = 0; align < 8; align++) {
+                ffmReg.clear();
+                defReg.clear();
+                ffmReg.putLongsLE(align, srcL, 1, 3);
+                defReg.putLongsLE(align, srcL, 1, 3);
+                ffmReg.putIntsLE(64 + align, srcI, 1, 2);
+                defReg.putIntsLE(64 + align, srcI, 1, 2);
+                ffmReg.putLongsLE(128L, srcL, 0, 0);
+                defReg.putLongsLE(128L, srcL, 0, 0);
+                ffmReg.putIntsLE(128L, srcI, 0, 0);
+                defReg.putIntsLE(128L, srcI, 0, 0);
+                ffmReg.getBytes(0L, bFfm, 0, 128);
+                defReg.getBytes(0L, bDef, 0, 128);
+                check(java.util.Arrays.equals(bFfm, bDef), "i2213 bulk LE parity align=" + align);
+                check((bFfm[align] & 0xFF) == 0x10 && (bFfm[align + 7] & 0xFF) == 0xFE, "i2213 LE byte order align=" + align);
+            }
+            for (OffHeapRegion reg : new OffHeapRegion[] { ffmReg, defReg }) {
+                Runnable[] badCalls = {
+                    () -> reg.putLongsLE(0L, null, 0, 0),
+                    () -> reg.putLongsLE(-1L, srcL, 0, 1),
+                    () -> reg.putLongsLE(0L, srcL, -1, 1),
+                    () -> reg.putLongsLE(0L, srcL, 0, -1),
+                    () -> reg.putLongsLE(0L, srcL, 4, 2),
+                    () -> reg.putLongsLE(121L, srcL, 0, 1),
+                    () -> reg.putLongsLE(Long.MAX_VALUE - 3L, srcL, 0, 1),
+                    () -> reg.putLongsLE(0L, srcL, 0, Integer.MAX_VALUE),
+                    () -> reg.putIntsLE(0L, null, 0, 0),
+                    () -> reg.putIntsLE(-1L, srcI, 0, 1),
+                    () -> reg.putIntsLE(125L, srcI, 0, 1),
+                    () -> reg.putIntsLE(Long.MAX_VALUE - 1L, srcI, 0, 1),
+                    () -> reg.putIntsLE(0L, srcI, 3, 2),
+                };
+                for (int bi = 0; bi < badCalls.length; bi++) {
+                    boolean threw = false;
+                    try { badCalls[bi].run(); } catch (IndexOutOfBoundsException expected) { threw = true; }
+                    check(threw, "i2213 bulk LE IOOBE case=" + bi);
+                }
+            }
+        }
     }
 
     private static int countDataGetfields(byte[] classBytes) {
