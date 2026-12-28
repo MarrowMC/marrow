@@ -468,7 +468,7 @@ priv fn mip1_mav1_zero_alloc_probe() -> bool {
     let .Some(pe2) = decode_item_pickup_event(pb) else { return false }
     if pe2.kind != PICKUP_KIND_ARROW || pe2.player_id != 7u32 || pe2.item_hash != 0xAAAAu64 || pe2.meta_id != 3u32 { return false }
 
-    let rb: [u8; 128] = [0u8; 128]
+    let rb: [u8; 256] = [0u8; 256]
     rb[0u64] = 'H'; rb[1u64] = 'i'
     let l: StackHandle = stack_handle_empty()
     l.key.bits = 0x1111u64; l.amount = 1i64; l.aux_val = 2u64
@@ -1407,4 +1407,93 @@ test "issue_1916_anvil_set_consume_codec_and_simhost" {
     assert sim_last_anvil_consume(s) == .Some(SimAnvilConsume { left: 0i32, right: 0i32 })
     sim_clear_anvil_result(s)
     assert sim_last_anvil_consume(s).is_none()
+}
+
+test "issue_1965_anvil_eval_full_utf8_rename_and_v1_compat" {
+    assert ANVIL_RENAME_INLINE_MAX_BYTES == 128u64
+    assert ANVIL_RENAME_MAX_BYTES == 256u64
+
+    // 1. 50 Japanese/CJK characters (U+3042 = 0xE3 0x81 0x82) -> 150 UTF-8 bytes (max valid 26.4.1 BMP anvil name).
+    let rb_jp: [u8; 256] = [0u8; 256]
+    let i: u64 = 0u64
+    while i < 50u64 {
+        rb_jp[i * 3u64] = 0xE3u8
+        rb_jp[i * 3u64 + 1u64] = 0x81u8
+        rb_jp[i * 3u64 + 2u64] = 0x82u8
+        i += 1u64
+    }
+    let l: StackHandle = stack_handle_empty()
+    l.key.bits = 0x1111u64; l.amount = 1i64
+    let r: StackHandle = stack_handle_empty()
+    let ev_jp: AnvilEvalEvent = AnvilEvalEvent {
+        player_id: 9u32, dim: 0i32, left: l, right: r, rename_len: 150u16, rename_bytes: rb_jp,
+    }
+    // 184-byte buffer is too small to encode a 150-byte rename without losing bytes.
+    let small: [u8; 184] = [0u8; 184]
+    assert !encode_anvil_eval_event(mut small, ev_jp)
+
+    let ext: [u8; 320] = [0u8; 320]
+    assert encode_anvil_eval_event(mut ext, ev_jp)
+    // Inline prefix stays UTF-8-aligned at 42 * 3 = 126 bytes (<= 128) for v0.3.19 .bmods.
+    assert wire.get_u16_le(ext, 6u64) == 126u16
+    assert wire.get_u16_le(ext, 48u64) == 150u16
+    assert wire.get_u16_le(ext, 50u64) == wire.ANVIL_EVAL_EXT_TAG
+    assert wire.get_u32_le(ext, 52u64) == 0u32
+    assert anvil_eval_has_ext_tail(ext[0u64..184u64])
+
+    // v0.3.19 184-byte-only slice still decodes to the valid 126-byte (42-char) UTF-8 prefix.
+    let .Some(v1) = decode_anvil_eval_event(ext[0u64..184u64]) else { assert false; return }
+    assert v1.rename_len == 126u16
+    assert anvil_eval_rename(v1).len() == 126u64
+
+    // Full 320-byte slice and split (header, tail) both decode all 150 bytes (50 chars).
+    let .Some(full1) = decode_anvil_eval_event(ext) else { assert false; return }
+    assert full1.rename_len == 150u16 && anvil_eval_rename(full1).len() == 150u64
+    let .Some(full2) = decode_anvil_eval_event_ext(ext[0u64..184u64], ext[184u64..320u64]) else { assert false; return }
+    assert full2.rename_len == 150u16 && anvil_eval_rename(full2) == anvil_eval_rename(ev_jp)
+    // Short tail slice is rejected.
+    assert decode_anvil_eval_event_ext(ext[0u64..184u64], ext[184u64..190u64]) is .None
+
+    // Unstaged HOST_EXT_TAG must NOT cause a .bmod to read past byte 184.
+    let host_hdr: [u8; 184] = [0u8; 184]
+    i = 0u64
+    while i < 184u64 { host_hdr[i] = ext[i]; i += 1u64 }
+    wire.put_u16_le(mut host_hdr, 50u64, wire.ANVIL_EVAL_HOST_EXT_TAG)
+    assert !anvil_eval_has_ext_tail(host_hdr)
+    let .Some(hv) = decode_anvil_eval_event(host_hdr) else { assert false; return }
+    assert hv.rename_len == 126u16
+
+    // 2. 4-byte emoji (U+1F600 = 0xF0 0x9F 0x98 0x80) straddling byte 128 + 50 supplementary code points (200 B).
+    let rb_em: [u8; 256] = [0u8; 256]
+    i = 0u64
+    while i < 125u64 { rb_em[i] = 'a'; i += 1u64 }
+    rb_em[125u64] = 0xF0u8; rb_em[126u64] = 0x9Fu8; rb_em[127u64] = 0x98u8; rb_em[128u64] = 0x80u8
+    let ev_straddle: AnvilEvalEvent = AnvilEvalEvent {
+        player_id: 9u32, dim: 0i32, left: l, right: r, rename_len: 129u16, rename_bytes: rb_em,
+    }
+    assert encode_anvil_eval_event(mut ext, ev_straddle)
+    assert wire.get_u16_le(ext, 6u64) == 125u16
+    let .Some(sv) = decode_anvil_eval_event_ext(ext[0u64..184u64], ext[184u64..320u64]) else { assert false; return }
+    assert sv.rename_len == 129u16 && anvil_eval_rename(sv).len() == 129u64
+
+    let rb_50em: [u8; 256] = [0u8; 256]
+    i = 0u64
+    while i < 50u64 {
+        rb_50em[i * 4u64] = 0xF0u8; rb_50em[i * 4u64 + 1u64] = 0x9Fu8
+        rb_50em[i * 4u64 + 2u64] = 0x98u8; rb_50em[i * 4u64 + 3u64] = 0x80u8
+        i += 1u64
+    }
+    let ev_50em: AnvilEvalEvent = AnvilEvalEvent {
+        player_id: 9u32, dim: 0i32, left: l, right: r, rename_len: 200u16, rename_bytes: rb_50em,
+    }
+    assert encode_anvil_eval_event(mut ext, ev_50em)
+    let .Some(em50) = decode_anvil_eval_event(ext) else { assert false; return }
+    assert em50.rename_len == 200u16 && anvil_eval_rename(em50).len() == 200u64
+
+    // 3. Over-cap rename_len (257) rejected.
+    let ev_bad: AnvilEvalEvent = AnvilEvalEvent {
+        player_id: 9u32, dim: 0i32, left: l, right: r, rename_len: 257u16, rename_bytes: rb_50em,
+    }
+    assert !encode_anvil_eval_event(mut ext, ev_bad)
+    assert anvil_eval_rename(ev_bad) == ""
 }

@@ -12,8 +12,13 @@ pub const PICKUP_KIND_ADDED: u8 = 2u8
 /// Highest valid `PICKUP_KIND_*` value.
 pub const PICKUP_KIND_MAX: u8 = 2u8
 
-/// Maximum UTF-8 byte length of `AnvilEvalEvent.rename_bytes` (`128`).
-pub const ANVIL_RENAME_MAX_BYTES: u64 = 128u64
+/// Maximum UTF-8 byte length carried inline in the 184-byte `MAV1` v1 mailbox (`128`, kept for
+/// backwards compatibility with `v0.3.19` `.bmod`s).
+pub const ANVIL_RENAME_INLINE_MAX_BYTES: u64 = 128u64
+/// Maximum UTF-8 byte length of `AnvilEvalEvent.rename_bytes` (`256`). Fits every name accepted by
+/// Minecraft `26.4.1` `AnvilMenu.validateName` (50 UTF-16 code units = up to 150 UTF-8 bytes for
+/// 3-byte BMP/CJK characters, and up to 200 bytes for 50 4-byte supplementary code points).
+pub const ANVIL_RENAME_MAX_BYTES: u64 = 256u64
 /// Exact wire byte size of `PlayerUseState` (`20` bytes).
 pub const PLAYER_USE_STATE_BYTES: u64 = 20u64
 /// Exact wire byte size of one `PotionInfo` entry (`32` bytes).
@@ -358,10 +363,20 @@ pub struct AnvilEvalEvent {
     pub left: StackHandle
     /// Right input slot stack (`stack_handle_empty()` when empty).
     pub right: StackHandle
-    /// Valid UTF-8 byte length inside `rename_bytes` (`0..=128`).
+    /// Valid UTF-8 byte length inside `rename_bytes` (`0..=256`).
     pub rename_len: u16
-    /// Inline UTF-8 rename text (truncated to `128` bytes; use `anvil_eval_rename(ev)` to get `str`).
-    pub rename_bytes: [u8; 128]
+    /// UTF-8 rename text (up to `256` bytes on a code-point boundary; use `anvil_eval_rename(ev)` to get `str`).
+    pub rename_bytes: [u8; 256]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pao_truncate_utf8_len(src: [u8], max_bytes: u64) -> u64 {
+    if src.len() <= max_bytes { return src.len() }
+    let end: u64 = max_bytes
+    while end > 0u64 && (src[end] & 0xC0u8) == 0x80u8 {
+        end -= 1u64
+    }
+    end
 }
 
 /// Returns the UTF-8 rename string from an `AnvilEvalEvent` (`""` when empty or invalid).
@@ -371,15 +386,51 @@ pub fn anvil_eval_rename(ev: AnvilEvalEvent) -> str {
     try { std.text.from_utf8_slice(ev.rename_bytes[0u64..n])? } catch { std.Malformed { .. } => "" }
 }
 
-/// Encodes an `AnvilEvalEvent` into a 184-byte little-endian `MAV1` v1 payload.
+/// Returns `true` when a 184-byte `MAV1` v1 header was staged by the native runtime with an inline
+/// overflow rename tail (`wire.ANVIL_EVAL_TAIL_BYTES` = 136 B) immediately at `payload_ptr + 184`.
+/// Returns `false` for plain 184-byte payloads and for unstaged host-mailbox headers, so callers
+/// never read past byte 184 on an older runtime.
+@budget(max_heap_allocs: 0)
+pub fn anvil_eval_has_ext_tail(src: [u8]) -> bool {
+    if src.len() < wire.ANVIL_EVAL_BYTES
+        || wire.get_u32_le(src, 0u64) != wire.ANVIL_EVAL_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.ANVIL_EVAL_VERSION
+        || wire.get_u32_le(src, 52u64) != 0u32
+        || wire.get_u16_le(src, 50u64) != wire.ANVIL_EVAL_EXT_TAG
+    {
+        return false
+    }
+    let rlen: u64 = wire.get_u16_le(src, 6u64).to_u64()
+    let full_len: u64 = wire.get_u16_le(src, 48u64).to_u64()
+    rlen <= ANVIL_RENAME_INLINE_MAX_BYTES
+        && full_len > rlen
+        && full_len <= ANVIL_RENAME_MAX_BYTES
+        && (full_len - rlen) <= wire.ANVIL_EVAL_TAIL_BYTES
+}
+
+/// Encodes an `AnvilEvalEvent` into a 184-byte little-endian `MAV1` v1 payload (when
+/// `rename_len <= 128`), or a 320-byte staged `MAV1` payload (184-byte UTF-8-aligned v1 prefix
+/// plus 136-byte overflow tail) when `128 < rename_len <= 256`.
 @budget(max_heap_allocs: 0)
 pub fn encode_anvil_eval_event(mut dst: [u8], ev: AnvilEvalEvent) -> bool {
-    if dst.len() < wire.ANVIL_EVAL_BYTES || ev.rename_len.to_u64() > ANVIL_RENAME_MAX_BYTES { return false }
+    let n: u64 = ev.rename_len.to_u64()
+    if n > ANVIL_RENAME_MAX_BYTES { return false }
+    let needs_ext: bool = n > ANVIL_RENAME_INLINE_MAX_BYTES
+    let req_bytes: u64 = if needs_ext { wire.ANVIL_EVAL_EXT_BYTES } else { wire.ANVIL_EVAL_BYTES }
+    if dst.len() < req_bytes { return false }
+    let inline_len: u64 = if needs_ext {
+        pao_truncate_utf8_len(ev.rename_bytes[0u64..n], ANVIL_RENAME_INLINE_MAX_BYTES)
+    } else {
+        n
+    }
+    if needs_ext && (n - inline_len) > wire.ANVIL_EVAL_TAIL_BYTES {
+        return false
+    }
     let i: u64 = 0u64
-    while i < wire.ANVIL_EVAL_BYTES { dst[i] = 0u8; i += 1u64 }
+    while i < req_bytes { dst[i] = 0u8; i += 1u64 }
     wire.put_u32_le(mut dst, 0u64, wire.ANVIL_EVAL_MAGIC)
     wire.put_u16_le(mut dst, 4u64, wire.ANVIL_EVAL_VERSION)
-    wire.put_u16_le(mut dst, 6u64, ev.rename_len)
+    wire.put_u16_le(mut dst, 6u64, inline_len.to_u16())
     wire.put_u32_le(mut dst, 8u64, ev.player_id)
     wire.put_i32_le(mut dst, 12u64, ev.dim)
     wire.put_u64_le(mut dst, 16u64, ev.left.key.bits)
@@ -388,13 +439,24 @@ pub fn encode_anvil_eval_event(mut dst: [u8], ev: AnvilEvalEvent) -> bool {
     wire.put_u64_le(mut dst, 32u64, ev.right.key.bits)
     wire.put_u32_le(mut dst, 40u64, (ev.right.aux_val & 0xFFFF_FFFFu64).to_u32())
     wire.put_u32_le(mut dst, 44u64, if ev.right.amount > 0i64 { ev.right.amount.to_u32() } else { 0u32 })
-    let n: u64 = ev.rename_len.to_u64()
     i = 0u64
-    while i < n { dst[56u64 + i] = ev.rename_bytes[i]; i += 1u64 }
+    while i < inline_len { dst[56u64 + i] = ev.rename_bytes[i]; i += 1u64 }
+    if needs_ext {
+        wire.put_u16_le(mut dst, 48u64, n.to_u16())
+        wire.put_u16_le(mut dst, 50u64, wire.ANVIL_EVAL_EXT_TAG)
+        let tail_len: u64 = n - inline_len
+        let ti: u64 = 0u64
+        while ti < tail_len {
+            dst[wire.ANVIL_EVAL_BYTES + ti] = ev.rename_bytes[inline_len + ti]
+            ti += 1u64
+        }
+    }
     true
 }
 
-/// Decodes and validates a 184-byte little-endian `MAV1` v1 `AnvilEvalEvent`.
+/// Decodes and validates a 184-byte little-endian `MAV1` v1 `AnvilEvalEvent` (and, when `src`
+/// includes the staged overflow tail tagged with `wire.ANVIL_EVAL_EXT_TAG`, appends the remaining
+/// UTF-8 rename bytes up to `ANVIL_RENAME_MAX_BYTES`).
 @budget(max_heap_allocs: 0)
 pub fn decode_anvil_eval_event(src: [u8]) -> Option<AnvilEvalEvent> {
     if src.len() < wire.ANVIL_EVAL_BYTES
@@ -404,11 +466,25 @@ pub fn decode_anvil_eval_event(src: [u8]) -> Option<AnvilEvalEvent> {
     {
         return .None
     }
-    let rlen: u16 = wire.get_u16_le(src, 6u64)
-    if rlen.to_u64() > ANVIL_RENAME_MAX_BYTES { return .None }
-    let rb: [u8; 128] = [0u8; 128]
+    let rlen_u16: u16 = wire.get_u16_le(src, 6u64)
+    let rlen: u64 = rlen_u16.to_u64()
+    if rlen > ANVIL_RENAME_INLINE_MAX_BYTES { return .None }
+    let rb: [u8; 256] = [0u8; 256]
     let i: u64 = 0u64
-    while i < rlen.to_u64() { rb[i] = src[56u64 + i]; i += 1u64 }
+    while i < rlen { rb[i] = src[56u64 + i]; i += 1u64 }
+    let out_len: u16 = rlen_u16
+    if anvil_eval_has_ext_tail(src) {
+        let full_len: u64 = wire.get_u16_le(src, 48u64).to_u64()
+        let tail_len: u64 = full_len - rlen
+        if src.len() >= wire.ANVIL_EVAL_BYTES + tail_len {
+            let ti: u64 = 0u64
+            while ti < tail_len {
+                rb[rlen + ti] = src[wire.ANVIL_EVAL_BYTES + ti]
+                ti += 1u64
+            }
+            out_len = full_len.to_u16()
+        }
+    }
     let left: StackHandle = stack_handle_empty()
     left.key.bits = wire.get_u64_le(src, 16u64)
     left.aux_val = wire.get_u32_le(src, 24u64).to_u64()
@@ -422,9 +498,35 @@ pub fn decode_anvil_eval_event(src: [u8]) -> Option<AnvilEvalEvent> {
         dim: wire.get_i32_le(src, 12u64)
         left: left
         right: right
-        rename_len: rlen
+        rename_len: out_len
         rename_bytes: rb
     })
+}
+
+/// Decodes a 184-byte `MAV1` v1 header together with its separately read overflow `tail` slice
+/// (read from `payload_ptr + 184` when `anvil_eval_has_ext_tail(src)` returns `true`).
+@budget(max_heap_allocs: 0)
+pub fn decode_anvil_eval_event_ext(src: [u8], tail: [u8]) -> Option<AnvilEvalEvent> {
+    if src.len() < wire.ANVIL_EVAL_BYTES { return .None }
+    let .Some(ev) = decode_anvil_eval_event(src[0u64..wire.ANVIL_EVAL_BYTES]) else {
+        return .None
+    }
+    if !anvil_eval_has_ext_tail(src) {
+        return .Some(ev)
+    }
+    let rlen: u64 = ev.rename_len.to_u64()
+    let full_len: u64 = wire.get_u16_le(src, 48u64).to_u64()
+    let tail_len: u64 = full_len - rlen
+    if tail.len() < tail_len {
+        return .None
+    }
+    let ti: u64 = 0u64
+    while ti < tail_len {
+        ev.rename_bytes[rlen + ti] = tail[ti]
+        ti += 1u64
+    }
+    ev.rename_len = full_len.to_u16()
+    .Some(ev)
 }
 
 /// Builds the `EventContext` exposed via `Core.event_context()` while `on_anvil_eval` runs.

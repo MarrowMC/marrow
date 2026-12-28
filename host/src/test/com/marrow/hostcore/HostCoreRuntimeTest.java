@@ -16205,6 +16205,58 @@ public final class HostCoreRuntimeTest {
                     "i901: mailbox restored[" + i + "]");
             }
 
+            // 2b. #1965: 50-char Japanese/CJK rename (150 UTF-8 B) keeps valid 126 B MAV1 v1 prefix and
+            //     stages the remaining 24 B in the off-heap overflow tail, restoring all 24 mailbox longs.
+            frame.putLong(base + 184L, 0x5500_0000_0000_0017L);
+            final String jp50 = "\u3042".repeat(50);
+            be.onDispatchHook = (fa, hb) -> {
+                int inl = frame.getShort(base + 6L) & 0xFFFF;
+                int fl = frame.getShort(base + 48L) & 0xFFFF;
+                int tag = frame.getShort(base + 50L) & 0xFFFF;
+                long tailAddr = frame.getLong(base + 184L);
+                checkEq(126, inl, "i1965: inline 126 B");
+                checkEq(0, frame.getInt(base + 52L), "i1965: reserved u32 stays 0");
+                checkEq(150, fl, "i1965: fullLen 150 B");
+                checkEq(HostCoreRuntime.ANVIL_EVAL_HOST_EXT_TAG, tag, "i1965: host ext tag");
+                check(tailAddr != 0L, "i1965: tailAddr non-zero");
+                byte[] combined = new byte[fl];
+                frame.getBytes(base + 56L, combined, 0, inl);
+                check(rt.anvilRenameTailBuf != null && rt.anvilRenameTailBuf.address() == tailAddr,
+                    "i1965: tailAddr matches anvilRenameTailBuf");
+                rt.anvilRenameTailBuf.getBytes(0L, combined, inl, fl - inl);
+                checkEq(jp50, new String(combined, java.nio.charset.StandardCharsets.UTF_8),
+                    "i1965: 50 CJK chars round-trip whole");
+                return 0;
+            };
+            check(rt.dispatchAnvilEval(7, 7L, 0, drillHash, 0, 1, 0L, 0, 0, jp50) == null,
+                "i1965: jp50 pass");
+            for (int i = 0; i < 24; i++) {
+                checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + (long) i * 8L),
+                    "i1965: mailbox restored[" + i + "]");
+            }
+            // 4-byte emoji straddling 128 and 256 -> truncated cleanly on code-point boundary.
+            final String emOver = "a".repeat(125) + "\uD83D\uDE00" + "b".repeat(124) + "\uD83D\uDE00z";
+            be.onDispatchHook = (fa, hb) -> {
+                int inl = frame.getShort(base + 6L) & 0xFFFF;
+                int fl = frame.getShort(base + 48L) & 0xFFFF;
+                checkEq(125, inl, "i1965: emoji straddle inline 125 B");
+                checkEq(253, fl, "i1965: emoji straddle full 253 B");
+                checkEq(HostCoreRuntime.ANVIL_EVAL_HOST_EXT_TAG, frame.getShort(base + 50L) & 0xFFFF,
+                    "i1965: emoji host ext tag");
+                return 0;
+            };
+            check(rt.dispatchAnvilEval(7, 7L, 0, drillHash, 0, 1, 0L, 0, 0, emOver) == null,
+                "i1965: emOver pass");
+            // Short rename (<= 128 B) leaves ext tag and tail pointer zero.
+            be.onDispatchHook = (fa, hb) -> {
+                checkEq(0, frame.getShort(base + 48L) & 0xFFFF, "i1965: short fullLen 0");
+                checkEq(0, frame.getShort(base + 50L) & 0xFFFF, "i1965: short tag 0");
+                checkEq(0L, frame.getLong(base + 184L), "i1965: short tailAddr 0");
+                return 0;
+            };
+            check(rt.dispatchAnvilEval(7, 7L, 0, drillHash, 0, 1, 0L, 0, 0, "Short") == null,
+                "i1965: short pass");
+
             // 3. Custom override and override-then-override (last non-veto wins).
             be.onDispatchHook = (fa, hb) -> {
                 check(HostCoreRuntime.setActiveAnvilResult(sword), "i901: set sword");

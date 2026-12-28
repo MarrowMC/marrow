@@ -464,9 +464,19 @@ public final class Mc264PillarNPr3Test {
         checkEq("", Mc264HeldCanvas.truncateUtf16CodePointSafe("\uD83D\uDE00", 1), "utf16 emoji max 1");
         checkEq("\uD83D\uDE00", Mc264HeldCanvas.truncateUtf16CodePointSafe("\uD83D\uDE00", 2), "utf16 emoji max 2");
 
-        // MAV1 (.AnvilEval) 128-byte UTF-8 truncation stays on code-point boundaries.
-        int cap = HostCoreRuntime.ANVIL_RENAME_MAX_BYTES;
-        checkEq(128, cap, "ANVIL_RENAME_MAX_BYTES");
+        // MAV1 (.AnvilEval) 128-byte inline UTF-8 truncation stays on code-point boundaries (#1965).
+        int cap = HostCoreRuntime.ANVIL_RENAME_INLINE_MAX_BYTES;
+        checkEq(128, cap, "ANVIL_RENAME_INLINE_MAX_BYTES");
+        int fullCap = HostCoreRuntime.ANVIL_RENAME_MAX_BYTES;
+        checkEq(256, fullCap, "ANVIL_RENAME_MAX_BYTES");
+        byte[] jp50 = "\u3042".repeat(50).getBytes(StandardCharsets.UTF_8);
+        checkEq(150, jp50.length, "i1965: 50 CJK chars = 150 UTF-8 bytes");
+        checkEq(126, HostCoreRuntime.truncateUtf8Len(jp50, cap), "i1965: 50 CJK inline = 126 B (42 chars)");
+        checkEq(150, HostCoreRuntime.truncateUtf8Len(jp50, fullCap), "i1965: 50 CJK full fits whole");
+        byte[] em50 = "\uD83D\uDE00".repeat(50).getBytes(StandardCharsets.UTF_8);
+        checkEq(200, HostCoreRuntime.truncateUtf8Len(em50, fullCap), "i1965: 50 4-byte emoji fit whole");
+        byte[] over256 = ("a".repeat(253) + "\uD83D\uDE00z").getBytes(StandardCharsets.UTF_8);
+        checkEq(253, HostCoreRuntime.truncateUtf8Len(over256, fullCap), "i1965: 4-byte emoji straddling 256");
         checkEq(0, HostCoreRuntime.truncateUtf8Len(new byte[0], cap), "utf8 empty");
         byte[] normalUtf8 = "Excalibur".getBytes(StandardCharsets.UTF_8);
         checkEq(normalUtf8.length, HostCoreRuntime.truncateUtf8Len(normalUtf8, cap), "utf8 normal");

@@ -2218,8 +2218,22 @@ pub const ITEM_PICKUP_BYTES: u64 = 72u64
 pub const ANVIL_EVAL_MAGIC: u32 = 0x3156_414Du32
 /// Wire format version for `MAV1` `.AnvilEval` mailbox payloads.
 pub const ANVIL_EVAL_VERSION: u16 = 1u16
-/// Fixed little-endian byte size of one `MAV1` payload (`<= HF_COMBAT_LOOT_MAILBOX_BYTES`).
+/// Fixed little-endian byte size of one `MAV1` v1 inline payload (`<= HF_COMBAT_LOOT_MAILBOX_BYTES`).
 pub const ANVIL_EVAL_BYTES: u64 = 184u64
+/// Offset inside `HF_COMBAT_LOOT_MAILBOX` of the optional `u64` overflow-tail pointer for `.AnvilEval`
+/// renames longer than `128` UTF-8 bytes (`184 + 8 == 192 == HF_COMBAT_LOOT_MAILBOX_BYTES`).
+pub const ANVIL_EVAL_TAIL_PTR_OFF: u64 = 184u64
+/// Maximum overflow-tail byte size appended after the 184-byte `MAV1` v1 payload (`256 - 125 = 131`,
+/// rounded up to 8-byte alignment).
+pub const ANVIL_EVAL_TAIL_BYTES: u64 = 136u64
+/// Total staged `.AnvilEval` payload size when an overflow rename tail is present (`184 + 136`).
+pub const ANVIL_EVAL_EXT_BYTES: u64 = 320u64
+/// Tag written by `HostCoreRuntime` at `MAV1` offset `50` (`u16`) when `ANVIL_EVAL_TAIL_PTR_OFF`
+/// holds a valid pointer to the remaining `full_len - inline_len` UTF-8 rename bytes.
+pub const ANVIL_EVAL_HOST_EXT_TAG: u16 = 0x4832u16
+/// Tag written by the native runtime at staged `MAV1` offset `50` (`u16`) when the remaining
+/// `full_len - inline_len` UTF-8 rename bytes are stored inline at `payload_ptr + 184`.
+pub const ANVIL_EVAL_EXT_TAG: u16 = 0x4D32u16
 
 /// Little-endian FourCC magic (`"MFP1"`) for `.FeaturePlace` mailbox payloads.
 pub const FEATURE_PLACE_MAGIC: u32 = 0x3150_464Du32

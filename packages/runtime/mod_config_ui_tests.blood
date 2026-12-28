@@ -1155,3 +1155,61 @@ test "issue_1942_config_reload_state_domain_and_soft_deny" {
         }
     }
 }
+
+test "issue_1965_rt_stage_anvil_eval_ext_payload" {
+    provide { sys.SysC, RtC } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let tail_addr: u64 = RtC.mrt_alloc_zero(256u64)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(tail_addr)
+
+        // 50 CJK chars (U+3042): 126 B inline + 24 B tail = 150 B total.
+        let mbox: [u8; 192] = [0u8; 192]
+        wire.put_u32_le(mut mbox, 0u64, wire.ANVIL_EVAL_MAGIC)
+        wire.put_u16_le(mut mbox, 4u64, wire.ANVIL_EVAL_VERSION)
+        wire.put_u16_le(mut mbox, 6u64, 126u16)
+        wire.put_u32_le(mut mbox, 8u64, 7u32)
+        let i: u64 = 0u64
+        while i < 42u64 {
+            mbox[56u64 + i * 3u64] = 0xE3u8
+            mbox[56u64 + i * 3u64 + 1u64] = 0x81u8
+            mbox[56u64 + i * 3u64 + 2u64] = 0x82u8
+            i += 1u64
+        }
+        // Without HOST_EXT_TAG: zero-alloc fast path returns 0.
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mbox)
+        assert rt_stage_anvil_eval_ext_payload(f_addr) == 0u64
+
+        // With HOST_EXT_TAG and null tail_ptr: returns 0.
+        wire.put_u16_le(mut mbox, 48u64, 150u16)
+        wire.put_u16_le(mut mbox, 50u64, wire.ANVIL_EVAL_HOST_EXT_TAG)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mbox)
+        assert rt_stage_anvil_eval_ext_payload(f_addr) == 0u64
+
+        // With valid tail_ptr: stages 320 B with ANVIL_EVAL_EXT_TAG and full 150 B rename.
+        let tail_src: [u8; 24] = [0u8; 24]
+        i = 0u64
+        while i < 8u64 {
+            tail_src[i * 3u64] = 0xE3u8
+            tail_src[i * 3u64 + 1u64] = 0x81u8
+            tail_src[i * 3u64 + 2u64] = 0x82u8
+            i += 1u64
+        }
+        sys.SysC.msys_mem_write(tail_addr, tail_src)
+        wire.put_u64_le(mut mbox, wire.ANVIL_EVAL_TAIL_PTR_OFF, tail_addr)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mbox)
+        let staged: u64 = rt_stage_anvil_eval_ext_payload(f_addr)
+        assert staged != 0u64
+        defer RtC.mrt_free(staged)
+
+        let raw: [u8; 184] = [0u8; 184]
+        let tail: [u8; 136] = [0u8; 136]
+        sys.SysC.msys_mem_copy(staged, mut raw)
+        assert marrow.anvil_eval_has_ext_tail(raw)
+        sys.SysC.msys_mem_copy(staged + 184u64, mut tail)
+        let .Some(ev_v1) = marrow.decode_anvil_eval_event(raw) else { assert false; return }
+        assert ev_v1.rename_len == 126u16 && marrow.anvil_eval_rename(ev_v1).len() == 126u64
+        let .Some(ev_full) = marrow.decode_anvil_eval_event_ext(raw, tail) else { assert false; return }
+        assert ev_full.rename_len == 150u16 && marrow.anvil_eval_rename(ev_full).len() == 150u64
+    }
+}

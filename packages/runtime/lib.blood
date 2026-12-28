@@ -8419,6 +8419,49 @@ priv fn rt_client_session_slot_allowed_boxed(slot: u32) -> bool needs { RtC } {
     ok
 }
 
+/// Stages a 320-byte `.AnvilEval` payload (`184` B `MAV1` v1 prefix + `136` B overflow rename tail)
+/// when `HostCoreRuntime` signals a rename longer than `128` UTF-8 bytes via `ANVIL_EVAL_HOST_EXT_TAG`.
+/// Returns `0` when no overflow tail is present (zero allocation on the common `<= 128` B path).
+/// The first 184 bytes remain a valid UTF-8-aligned `MAV1` v1 payload for `v0.3.19` `.bmod`s (#1965).
+priv fn rt_stage_anvil_eval_ext_payload(frame_addr: u64) -> u64 needs { sys.SysC, RtC } {
+    if frame_addr == 0u64 {
+        return 0u64
+    }
+    let mbox: [u8; 192] = [0u8; 192]
+    sys.SysC.msys_mem_copy(frame_addr + wire.HF_COMBAT_LOOT_MAILBOX, mut mbox)
+    if wire.get_u32_le(mbox, 0u64) != wire.ANVIL_EVAL_MAGIC
+        || wire.get_u16_le(mbox, 4u64) != wire.ANVIL_EVAL_VERSION
+        || wire.get_u32_le(mbox, 52u64) != 0u32
+        || wire.get_u16_le(mbox, 50u64) != wire.ANVIL_EVAL_HOST_EXT_TAG
+    {
+        return 0u64
+    }
+    let rlen: u64 = wire.get_u16_le(mbox, 6u64).to_u64()
+    let full_len: u64 = wire.get_u16_le(mbox, 48u64).to_u64()
+    let tail_ptr: u64 = wire.get_u64_le(mbox, wire.ANVIL_EVAL_TAIL_PTR_OFF)
+    if tail_ptr == 0u64
+        || rlen > marrow.ANVIL_RENAME_INLINE_MAX_BYTES
+        || full_len <= rlen
+        || full_len > marrow.ANVIL_RENAME_MAX_BYTES
+    {
+        return 0u64
+    }
+    let tail_len: u64 = full_len - rlen
+    if tail_len > wire.ANVIL_EVAL_TAIL_BYTES {
+        return 0u64
+    }
+    let staged: u64 = RtC.mrt_alloc_zero(wire.ANVIL_EVAL_EXT_BYTES)
+    if staged == 0u64 {
+        return 0u64
+    }
+    wire.put_u16_le(mut mbox, 50u64, wire.ANVIL_EVAL_EXT_TAG)
+    sys.SysC.msys_mem_write(staged, mbox[0u64..wire.ANVIL_EVAL_BYTES])
+    let tail: [u8; 136] = [0u8; 136]
+    sys.SysC.msys_mem_copy(tail_ptr, mut tail[0u64..tail_len])
+    sys.SysC.msys_mem_write(staged + wire.ANVIL_EVAL_BYTES, tail)
+    staged
+}
+
 priv fn dispatch_dynamic_ext_mods_with(
     mut core: RuntimeCore,
     frame_addr: u64,
@@ -8444,7 +8487,21 @@ priv fn dispatch_dynamic_ext_mods_with(
     let out_flags: u32 = 0u32
     let dyn_ns: u64 = 0u64
     let allowed_svc: u64 = manifest.ext_hook_allowed_svc_mask(ext_bit)
-    let payload_ptr: u64 = frame_addr + wire.HF_COMBAT_LOOT_MAILBOX
+    let anvil_ext_ptr: u64 = if ext_id == wire.EXT_HOOK_ID_ANVIL_EVAL {
+        rt_stage_anvil_eval_ext_payload(frame_addr)
+    } else {
+        0u64
+    }
+    defer {
+        if anvil_ext_ptr != 0u64 {
+            RtC.mrt_free(anvil_ext_ptr)
+        }
+    }
+    let payload_ptr: u64 = if anvil_ext_ptr != 0u64 {
+        anvil_ext_ptr
+    } else {
+        frame_addr + wire.HF_COMBAT_LOOT_MAILBOX
+    }
     let trap_buf: [u8; 256] = [0u8; 256]
     rt_ensure_active_dyn_slots(mut core)
     let an: u64 = core.active_dyn_slots.len()

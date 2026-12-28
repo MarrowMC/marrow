@@ -703,7 +703,14 @@ public final class HostCoreRuntime {
     /** Little-endian {@code "MAV1"} magic for {@code .AnvilEval} mailbox payloads (184 B). */
     public static final int ANVIL_EVAL_MAGIC = 0x3156_414D;
     public static final int ANVIL_EVAL_VERSION = 1;
-    public static final int ANVIL_RENAME_MAX_BYTES = 128;
+    /** Maximum UTF-8 bytes stored inline in the 184-byte {@code MAV1} v1 mailbox (kept for {@code v0.3.19} {@code .bmod}s). */
+    public static final int ANVIL_RENAME_INLINE_MAX_BYTES = 128;
+    /** Maximum total UTF-8 bytes delivered for {@code .AnvilEval} rename text (fits 50 CJK chars = 150 B and 50 4-byte code points = 200 B). */
+    public static final int ANVIL_RENAME_MAX_BYTES = 256;
+    /** Maximum overflow-tail bytes staged outside the 184-byte {@code MAV1} v1 prefix ({@code 256 - 125 = 131}, 8-byte aligned). */
+    public static final int ANVIL_EVAL_TAIL_BYTES = 136;
+    /** Tag written at {@code MAV1} offset 50 when offset 184 carries a native pointer to the overflow rename tail. */
+    public static final int ANVIL_EVAL_HOST_EXT_TAG = 0x4832;
     /** 1-based extended hook ID for server-side {@code .FeaturePlace} ({@code on_feature_place}). */
     public static final int EXT_HOOK_ID_FEATURE_PLACE = 15;
     /** Little-endian {@code "MFP1"} magic for {@code .FeaturePlace} mailbox payloads (192 B). */
@@ -1078,6 +1085,8 @@ public final class HostCoreRuntime {
     private static final ThreadLocal<AnvilAdjust[]> ACTIVE_ANVIL_ADJUST = new ThreadLocal<>();
     private static final ThreadLocal<AnvilAdjustWear[]> ACTIVE_ANVIL_WEAR = new ThreadLocal<>();
     private static final ThreadLocal<AnvilConsume[]> ACTIVE_ANVIL_CONSUME = new ThreadLocal<>();
+    /** Lazily allocated off-heap scratch buffer for {@code .AnvilEval} rename tails {@code > 128} UTF-8 bytes (guarded by {@code eventContextLock}). */
+    OffHeapRegion anvilRenameTailBuf;
     /** Custom output, XP override, and input-slot remainders recorded during {@link #dispatchGrindstoneEval}. */
     public record GrindstoneEvalResult(
         long itemHash, int metaId, int count, int xp,
@@ -12446,7 +12455,9 @@ public final class HostCoreRuntime {
         byte[] rbytes = (renameText != null && !renameText.isEmpty())
             ? renameText.getBytes(java.nio.charset.StandardCharsets.UTF_8)
             : null;
-        int rlen = rbytes != null ? truncateUtf8Len(rbytes, ANVIL_RENAME_MAX_BYTES) : 0;
+        int rlen = rbytes != null ? truncateUtf8Len(rbytes, ANVIL_RENAME_INLINE_MAX_BYTES) : 0;
+        int fullLen = rbytes != null ? truncateUtf8Len(rbytes, ANVIL_RENAME_MAX_BYTES) : 0;
+        int tailLen = fullLen - rlen;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         AnvilEvalResult[] box = new AnvilEvalResult[1];
         AnvilEvalResult[] prevBox = ACTIVE_ANVIL_RESULT.get();
@@ -12462,14 +12473,14 @@ public final class HostCoreRuntime {
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return null;
             }
-            long[] saved = new long[23];
-            for (int i = 0; i < 23; i++) saved[i] = frame.getLong(base + (long) i * 8L);
+            long[] saved = new long[24];
+            for (int i = 0; i < 24; i++) saved[i] = frame.getLong(base + (long) i * 8L);
             ACTIVE_ANVIL_RESULT.set(box);
             ACTIVE_ANVIL_ADJUST.set(adjBox);
             ACTIVE_ANVIL_WEAR.set(wearBox);
             ACTIVE_ANVIL_CONSUME.set(consumeBox);
             try {
-                for (int i = 0; i < 23; i++) frame.putLong(base + (long) i * 8L, 0L);
+                for (int i = 0; i < 24; i++) frame.putLong(base + (long) i * 8L, 0L);
                 frame.putInt(base, ANVIL_EVAL_MAGIC);
                 frame.putShort(base + 4L, (short) ANVIL_EVAL_VERSION);
                 frame.putShort(base + 6L, (short) rlen);
@@ -12484,6 +12495,19 @@ public final class HostCoreRuntime {
                 for (int i = 0; i < rlen; i++) {
                     frame.putByte(base + 56L + i, rbytes[i]);
                 }
+                if (rbytes != null && tailLen > 0 && tailLen <= ANVIL_EVAL_TAIL_BYTES) {
+                    OffHeapRegion tb = this.anvilRenameTailBuf;
+                    if (tb == null || tb.address() == 0L) {
+                        tb = backend.allocAligned(256L, HostAbi.ALIGNMENT);
+                        this.anvilRenameTailBuf = tb;
+                    }
+                    if (tb != null && tb.address() != 0L) {
+                        tb.putBytes(0L, rbytes, rlen, tailLen);
+                        frame.putShort(base + 48L, (short) fullLen);
+                        frame.putShort(base + 50L, (short) ANVIL_EVAL_HOST_EXT_TAG);
+                        frame.putLong(base + 184L, tb.address());
+                    }
+                }
                 out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ANVIL_EVAL));
             } finally {
                 if (prevBox != null) ACTIVE_ANVIL_RESULT.set(prevBox);
@@ -12494,7 +12518,7 @@ public final class HostCoreRuntime {
                 else ACTIVE_ANVIL_WEAR.remove();
                 if (prevConsumeBox != null) ACTIVE_ANVIL_CONSUME.set(prevConsumeBox);
                 else ACTIVE_ANVIL_CONSUME.remove();
-                for (int i = 0; i < 23; i++) frame.putLong(base + (long) i * 8L, saved[i]);
+                for (int i = 0; i < 24; i++) frame.putLong(base + (long) i * 8L, saved[i]);
             }
         }
         drainServerCommandsForActor(playerActorId);
