@@ -179,10 +179,10 @@ pub struct SimVfxDraw {
     pub indices: Vec<u32>,
 }
 
-/// Cached fullscreen post-pass pipeline handle keyed by 64-bit FNV-1a of `(blend, reads_depth, push_len, frag_spv)`.
+/// Cached fullscreen post-pass pipeline handle keyed by 64-bit XXH64 of `(blend, reads_depth, binding_layout, push_len, frag_spv)`.
 @derive(Copy, Eq)
 pub struct SimPostPassCacheEntry {
-    /// 64-bit FNV-1a content key.
+    /// 64-bit XXH64 in-memory content key.
     pub key_hash: u64,
     /// Assigned `MRHI` pipeline handle (`>= 16`).
     pub id: u32,
@@ -424,18 +424,14 @@ pub fn SimGpuVfxState.push_lights(mut s: SimGpuVfxState, lights_32b: [u8]) -> bo
 
 @budget(max_heap_allocs: 0)
 priv fn gv_post_pass_hash(blend: u8, reads_depth: bool, binding_layout: u8, push_len: u64, frag_spv: [u8]) -> u64 {
-    let h: u64 = 0xCBF2_9CE4_8422_2325u64
-    let prime: u64 = 0x0000_0100_0000_01B3u64
-    h = std.u64.wrapping_mul(h ^ blend.to_u64(), prime)
-    h = std.u64.wrapping_mul(h ^ (if reads_depth { 1u64 } else { 0u64 }), prime)
-    h = std.u64.wrapping_mul(h ^ binding_layout.to_u64(), prime)
-    h = std.u64.wrapping_mul(h ^ (push_len & 0xFFu64), prime)
-    let i: u64 = 0u64
-    while i < frag_spv.len() {
-        h = std.u64.wrapping_mul(h ^ frag_spv[i].to_u64(), prime)
-        i += 1u64
-    }
-    h
+    let meta: [u8; 20] = [0u8; 20]
+    meta[0u64] = blend
+    meta[1u64] = if reads_depth { 1u8 } else { 0u8 }
+    meta[2u64] = binding_layout
+    wire.put_u64_le(mut meta, 4u64, push_len)
+    wire.put_u64_le(mut meta, 12u64, frag_spv.len())
+    let seed: u64 = std.hash.xxh64(meta, 0u64)
+    std.hash.xxh64(frag_spv, seed)
 }
 
 /// Validates and queues a fullscreen SPIR-V post pass with canonicalized extra `u3..u6` bindings,
@@ -477,8 +473,7 @@ pub fn SimGpuVfxState.push_post_pass_ex_cached(
         found
     }
     let pb: Vec<u8> = Vec.with_capacity<u8>(push_bytes.len())
-    let i: u64 = 0u64
-    while i < push_bytes.len() { pb.push(push_bytes[i]); i += 1u64 }
+    pb.push_bytes(push_bytes)
     s.post_passes.push(SimPostPass {
         id: id,
         owner_slot: owner_slot,
@@ -536,8 +531,7 @@ pub fn SimGpuVfxState.push_post_pass_final_cached(
         found
     }
     let pb: Vec<u8> = Vec.with_capacity<u8>(push_bytes.len())
-    let i: u64 = 0u64
-    while i < push_bytes.len() { pb.push(push_bytes[i]); i += 1u64 }
+    pb.push_bytes(push_bytes)
     s.final_post_passes.push(SimPostPass {
         id: id,
         owner_slot: owner_slot,

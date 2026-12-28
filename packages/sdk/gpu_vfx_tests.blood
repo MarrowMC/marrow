@@ -258,3 +258,66 @@ test "issue_2078_post_pass_drop_preserves_equal_priority_order" {
         assert st.vfx.final_post_passes[0u64].id == fid_b && st.vfx.final_post_passes[1u64].id == fid_c
     })
 }
+
+@budget(max_heap_allocs: 0)
+priv fn gv_2079_hash_probe(blend: u8, reads_depth: bool, layout: u8, push_len: u64, spv: [u8]) -> u64 {
+    gv_post_pass_hash(blend, reads_depth, layout, push_len, spv)
+}
+
+test "issue_2079_post_pass_hash_xxh64_sensitivity_and_cache_hit" {
+    let len: u64 = 18020u64
+    let spv: Vec<u8> = Vec.filled<u8>(len, 0u8)
+    let hdr: [u8; 20] = gv_spv()
+    for i in 0u64..20u64 { spv[i] = hdr[i] }
+    for i in 20u64..len { spv[i] = ((i * 53u64 + 17u64) & 0xFFu64).to_u8() }
+
+    // 1. Determinism and zero heap allocations on an 18,020-byte module.
+    let h0: u64 = gv_2079_hash_probe(0u8, false, 0x03u8, 32u64, spv.view_of())
+    assert gv_2079_hash_probe(0u8, false, 0x03u8, 32u64, spv.view_of()) == h0
+
+    // 2. Sensitivity to every metadata field (including push_len beyond 8 bits and module length).
+    assert gv_2079_hash_probe(1u8, false, 0x03u8, 32u64, spv.view_of()) != h0
+    assert gv_2079_hash_probe(0u8, true, 0x03u8, 32u64, spv.view_of()) != h0
+    assert gv_2079_hash_probe(0u8, false, 0x00u8, 32u64, spv.view_of()) != h0
+    assert gv_2079_hash_probe(0u8, false, 0x03u8, 36u64, spv.view_of()) != h0
+    assert gv_2079_hash_probe(0u8, false, 0x03u8, 288u64, spv.view_of()) != h0
+    assert gv_2079_hash_probe(0u8, false, 0x03u8, 32u64, spv.view_of()[0u64..(len - 4u64)]) != h0
+
+    // 3. Sensitivity to single-byte changes at start, middle, and tail of the 18,020-byte module.
+    let flips: [u64; 3] = [20u64, 9001u64, len - 1u64]
+    for fi in 0u64..3u64 {
+        let idx: u64 = flips[fi]
+        let orig: u8 = spv[idx]
+        spv[idx] = orig ^ 0x01u8
+        assert gv_2079_hash_probe(0u8, false, 0x03u8, 32u64, spv.view_of()) != h0
+        spv[idx] = orig
+    }
+    assert gv_2079_hash_probe(0u8, false, 0x03u8, 32u64, spv.view_of()) == h0
+
+    // 4. Cache-hit handle reuse when only push_bytes contents change, and miss on metadata/byte change.
+    let s: SimGpuVfxState = SimGpuVfxState.new()
+    let push1: [u8; 32] = [0u8; 32]
+    let push2: [u8; 32] = [0u8; 32]
+    wire.put_f32_le(mut push1, 0u64, 1.0f32)
+    wire.put_f32_le(mut push2, 0u64, 2.5f32)
+    let od_binds: [GpuBinding; 4] = gpu_bindings_empty()
+    od_binds[0u64] = gpu_bind_opaque_depth(3u8)
+    let (id1, new1) = SimGpuVfxState.push_post_pass_ex_cached(mut s, 1u32, 0i32, 0u8, false, spv.view_of(), push1, GPU_BIND_OPAQUE_DEPTH, od_binds)
+    let (id2, new2) = SimGpuVfxState.push_post_pass_ex_cached(mut s, 1u32, 5i32, 0u8, false, spv.view_of(), push2, GPU_BIND_OPAQUE_DEPTH, od_binds)
+    assert id1 >= GPU_MAT_FIRST_USER && new1
+    assert id2 == id1 && !new2
+    assert s.post_pass_cache.len() == 1u64
+    assert s.post_passes[1u64].push_bytes[0u64] == push2[0u64]
+    assert wire.get_f32_le(s.post_passes[1u64].push_bytes.view_of(), 0u64) == 2.5f32
+
+    // Different binding_layout (0) misses; post_pass_final with matching key reuses the same handle.
+    let (id3, new3) = SimGpuVfxState.push_post_pass_ex_cached(mut s, 1u32, 0i32, 0u8, false, spv.view_of(), push1, 0u8, gpu_bindings_empty())
+    let (id4, new4) = SimGpuVfxState.push_post_pass_final_cached(mut s, 1u32, 0i32, 0u8, spv.view_of(), push2, 0u8, gpu_bindings_empty())
+    assert id3 != id1 && new3
+    assert id4 == id3 && !new4
+
+    // Single-byte module change misses.
+    spv[len - 1u64] = spv[len - 1u64] ^ 0x80u8
+    let (id5, new5) = SimGpuVfxState.push_post_pass_ex_cached(mut s, 1u32, 0i32, 0u8, false, spv.view_of(), push1, 0u8, gpu_bindings_empty())
+    assert id5 != id3 && id5 != id1 && new5
+}
