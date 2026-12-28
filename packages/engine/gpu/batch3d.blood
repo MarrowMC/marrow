@@ -100,6 +100,10 @@ pub const MESH_FLAG_WORLD_LIT: u16 = 1u16 << 7u16
 /// (spherical environmental and cylindrical render-distance fog) after cutout discard, preserving alpha.
 pub const MESH_FLAG_FOG: u16 = 1u16 << 8u16
 
+/// `MeshInstance.meta[2]` bit `9`: route opaque and cutout `Vertex32` instances before vanilla
+/// translucent water and glass (ignored when `MESH_FLAG_TRANSLUCENT` is also set).
+pub const MESH_FLAG_PRE_TRANSLUCENT: u16 = 1u16 << 9u16
+
 /// Sampler texture unit assigned to `uSceneDepth` (blitted depth snapshot for translucent meshes).
 pub const SAMPLER_SCENE_DEPTH_UNIT: i32 = 3i32
 

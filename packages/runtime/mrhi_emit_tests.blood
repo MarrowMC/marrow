@@ -5568,3 +5568,87 @@ test "issue_2161_ui_draw_mesh_remap_rects_and_preworld_flush" {
         assert ob[0u64] == 0u8
     }
 }
+
+test "issue_2194_pre_translucent_v32_splits_opaque_and_cutout_only" {
+    assert marrow.MESH_FLAG_PRE_TRANSLUCENT == 512u16
+    assert gpu.MESH_FLAG_PRE_TRANSLUCENT == 512u16
+    assert rhi.MRHI_SUBMIT_FLAG_PRE_TRANSLUCENT == 32u16
+    assert mrhi_v32_is_pre_translucent(gpu.MESH_FLAG_PRE_TRANSLUCENT.to_u32())
+    assert mrhi_v32_is_pre_translucent((gpu.MESH_FLAG_PRE_TRANSLUCENT | gpu.MESH_FLAG_CUTOUT).to_u32())
+    assert !mrhi_v32_is_pre_translucent((gpu.MESH_FLAG_PRE_TRANSLUCENT | gpu.MESH_FLAG_TRANSLUCENT).to_u32())
+    assert !mrhi_v32_is_pre_translucent(0u32)
+
+    provide { sys.SysC, RtC } {
+        let cc_cap: u64 = 131072u64
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        assert cc != 0u64
+        defer RtC.mrt_free(cc)
+        assert dual_ring_init(cc, cc_cap)
+
+        let full_uv: [u16; 4] = [0u16, 0u16, 65535u16, 65535u16]
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = cc
+        let _ = b0.mrhi_mesh_indices.insert(1u32, 6u32) // unflagged upload
+        let _ = b0.mrhi_mesh_indices.insert(2u32, 6u32) // upload-time PRE_TRANSLUCENT | CUTOUT
+        let _ = b0.mrhi_mesh_flags.insert(2u32, (gpu.MESH_FLAG_PRE_TRANSLUCENT | gpu.MESH_FLAG_CUTOUT).to_u32())
+        // Mixed call on mesh 1: pre-translucent opaque (x=1), normal opaque (x=2), pre+translucent (x=3 -> stays post!).
+        b0.sim.mesh_draws.push(marrow.MeshDrawCall {
+            mesh_id: 1u32,
+            instances: [
+                mrhi_t_make_inst(1.0f32, full_uv, 0xFFFF_FFFFu32, marrow.MESH_FLAG_PRE_TRANSLUCENT),
+                mrhi_t_make_inst(2.0f32, full_uv, 0xFFFF_FFFFu32, 0u16),
+                mrhi_t_make_inst(3.0f32, full_uv, 0x80FF_FFFFu32, marrow.MESH_FLAG_PRE_TRANSLUCENT | marrow.MESH_FLAG_TRANSLUCENT),
+            ],
+        })
+        b0.mesh_draw_owners.push(1u32)
+        // Upload-time flagged cutout mesh 2 (x=4 -> goes pre!).
+        b0.sim.mesh_draws.push(marrow.MeshDrawCall {
+            mesh_id: 2u32,
+            instances: [mrhi_t_make_inst(4.0f32, full_uv, 0xFFFF_FFFFu32, 0u16)],
+        })
+        b0.mesh_draw_owners.push(2u32)
+        // Dynamic light (32 B) must be uploaded in the pre-translucent stream and not duplicated in post.
+        b0.sim.vfx.lights_32b = Vec.filled<u8>(32u64, 0u8)
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        rt_flush_mrhi_vfx(bh, 640i32, 480i32)
+
+        let pkt: Vec<u8> = Vec.filled<u8>(16384u64, 0u8)
+        let .Some((op1, fl1, ln1)) = dual_ring_cmd_pop(cc, mut pkt.view_of_mut()) else { assert false; return }
+        assert op1 == wire.CMD_MRHI_SUBMIT && fl1 == rhi.MRHI_SUBMIT_FLAG_PRE_TRANSLUCENT
+        let s1: MrhiTStreamInfo = mrhi_t_inspect_stream(pkt.view_of(), ln1.to_u64())
+        assert s1.v32_insts_drawn == 2u64 && s1.v32_draws.len() == 2u64
+        assert s1.v32_draws[0u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_OPAQUE
+        assert s1.v32_draws[1u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_CUTOUT
+        assert wire.get_f32_le(pkt.view_of(), s1.inst_data_off + 48u64) == 1.0f32
+        assert wire.get_f32_le(pkt.view_of(), s1.inst_data_off + 112u64 + 48u64) == 4.0f32
+
+        let .Some((op2, fl2, ln2)) = dual_ring_cmd_pop(cc, mut pkt.view_of_mut()) else { assert false; return }
+        assert op2 == wire.CMD_MRHI_SUBMIT && fl2 == 0u16
+        let s2: MrhiTStreamInfo = mrhi_t_inspect_stream(pkt.view_of(), ln2.to_u64())
+        assert s2.v32_insts_drawn == 2u64 && s2.v32_draws.len() == 2u64
+        assert s2.v32_draws[0u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_OPAQUE
+        assert s2.v32_draws[1u64].pipe == rhi.MRHI_HANDLE_PIPE_V32_TRANSLUCENT
+        assert wire.get_f32_le(pkt.view_of(), s2.inst_data_off + 48u64) == 2.0f32
+        assert wire.get_f32_le(pkt.view_of(), s2.inst_data_off + 112u64 + 48u64) == 3.0f32
+        assert dual_ring_cmd_pop(cc, mut pkt.view_of_mut()).is_none()
+
+        // Unready pre-translucent mesh must NOT emit an empty MRHI_SUBMIT_FLAG_PRE_TRANSLUCENT stream.
+        {
+            let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+            b1.sim.mesh_draws.push(marrow.MeshDrawCall {
+                mesh_id: 99u32,
+                instances: [mrhi_t_make_inst(5.0f32, full_uv, 0xFFFF_FFFFu32, marrow.MESH_FLAG_PRE_TRANSLUCENT)],
+            })
+            b1.mesh_draw_owners.push(1u32)
+            b1.sim.vfx.lights_32b = Vec.filled<u8>(32u64, 0u8)
+            rt_slot_put<HostBridge>(bh, move b1)
+        }
+        rt_flush_mrhi_vfx(bh, 640i32, 480i32)
+        let .Some((op3, fl3, _)) = dual_ring_cmd_pop(cc, mut pkt.view_of_mut()) else { assert false; return }
+        assert op3 == wire.CMD_MRHI_SUBMIT && fl3 == 0u16
+        assert dual_ring_cmd_pop(cc, mut pkt.view_of_mut()).is_none()
+    }
+}

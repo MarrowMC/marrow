@@ -6081,6 +6081,136 @@ public final class RenderpearlWorldBridgeTest {
             "bridge.close() closes UI mesh UBO, instance VBO, and zero lights UBO");
     }
 
+    private static void testIssue2194PreTranslucentQueueAndSplit() {
+        check(RenderpearlWorldBridge.SUBMIT_FLAG_PRE_TRANSLUCENT == 32, "SUBMIT_FLAG_PRE_TRANSLUCENT == 32");
+        int prior = RenderpearlWorldBridge.SUBMIT_FLAG_COPY_SCENE_COLOR
+            | RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI
+            | RenderpearlWorldBridge.SUBMIT_FLAG_ARENA
+            | RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI_OVERLAY
+            | RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI_FINAL;
+        check((RenderpearlWorldBridge.SUBMIT_FLAG_PRE_TRANSLUCENT & prior) == 0,
+            "SUBMIT_FLAG_PRE_TRANSLUCENT disjoint from existing flags");
+
+        ClassLoader cl = RenderpearlWorldBridgeTest.class.getClassLoader();
+        List<String> events = new ArrayList<>();
+        List<RecordingBuffer> preInstBufs = new ArrayList<>();
+        List<RecordingBuffer> worldInstBufs = new ArrayList<>();
+        boolean[] inPass = {false};
+
+        var passProxy = (com.mojang.renderpearl.api.commands.RenderPass) Proxy.newProxyInstance(
+            cl, new Class<?>[] {com.mojang.renderpearl.api.commands.RenderPass.class}, (p, m, a) -> {
+                String mn = m.getName();
+                if ("draw".equals(mn)) events.add("draw:" + a[1]);
+                else if ("close".equals(mn)) { inPass[0] = false; events.add("pass:end"); }
+                return null;
+            });
+        CommandEncoder enc = (CommandEncoder) Proxy.newProxyInstance(
+            cl, new Class<?>[] {CommandEncoder.class}, (p, m, a) -> {
+                String mn = m.getName();
+                if ("writeToBuffer".equals(mn)) {
+                    check(!inPass[0], "pre-translucent writeToBuffer outside RenderPass");
+                    GpuBufferSlice sl = (GpuBufferSlice) a[0];
+                    ByteBuffer src = (ByteBuffer) a[1];
+                    if (sl.buffer() instanceof RecordingBuffer rb) {
+                        src.duplicate().get(rb.bytes, (int) sl.offset(), src.remaining());
+                        if (rb.label.startsWith("marrow_pre_trans_dyn_inst_vbo_")) events.add("write:pre:" + (rb.bytes[0] & 0xFF));
+                        else if (rb.label.startsWith("marrow_dyn_inst_vbo_")) events.add("write:post:" + (rb.bytes[0] & 0xFF));
+                    }
+                } else if ("createRenderPass".equals(mn)) {
+                    check(!inPass[0], "no nested RenderPass during pre-translucent split");
+                    inPass[0] = true;
+                    events.add("pass:begin");
+                    return passProxy;
+                }
+                return null;
+            });
+        var dev = (com.mojang.renderpearl.api.device.GpuDevice) Proxy.newProxyInstance(
+            cl, new Class<?>[] {com.mojang.renderpearl.api.device.GpuDevice.class}, (p, m, a) -> {
+                String mn = m.getName();
+                if ("createCommandEncoder".equals(mn)) return enc;
+                if ("createBuffer".equals(mn)) {
+                    String label = a[0] instanceof java.util.function.Supplier<?> sup ? String.valueOf(sup.get()) : String.valueOf(a[0]);
+                    RecordingBuffer rb = new RecordingBuffer(label, (Integer) a[1], ((Long) a[2]).intValue());
+                    if (label.startsWith("marrow_pre_trans_dyn_inst_vbo_")) preInstBufs.add(rb);
+                    else if (label.startsWith("marrow_dyn_inst_vbo_")) worldInstBufs.add(rb);
+                    return rb;
+                }
+                if ("createTexture".equals(mn)) {
+                    String label = a[0] instanceof java.util.function.Supplier<?> sup ? String.valueOf(sup.get()) : String.valueOf(a[0]);
+                    return new FakeTexture(label, (Integer) a[3], (Integer) a[4], (GpuFormat) a[2], (Integer) a[1]);
+                }
+                if ("createTextureView".equals(mn)) return new FakeTextureView((GpuTexture) a[0]);
+                if ("createSampler".equals(mn)) return new FakeSampler();
+                return null;
+            });
+
+        FakeTextureView color = new FakeTextureView(new FakeTexture("c", 64, 64));
+        FakeTextureView depth = new FakeTextureView(new FakeTexture("d", 64, 64, GpuFormat.D32_FLOAT, GpuTexture.USAGE_RENDER_ATTACHMENT));
+        var rfs = new com.marrow.hostcore.RenderFrameSync();
+        long pipeH = 320L;
+        try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+            bridge.registerPipeline(pipeH, new FakePipeline());
+            var layout = bridge.renderPassLayout(new GpuTextureView[] { color }, 1, depth);
+
+            // 1. Classic pass split: closes main pass, replays pre-translucent into dedicated VBO ring, reopens pass.
+            bridge.beginWorldPostFrame(null, null);
+            byte[] preInst = new byte[112]; preInst[0] = 0x51;
+            byte[] postInst = new byte[112]; postInst[0] = 0x62;
+            MemorySegment preSeg = new MrhiBuilder()
+                .writeBuf(RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, preInst)
+                .beginColorDepthPass(64, 64, RenderpearlWorldBridge.HANDLE_MAIN_DEPTH, 0, 0, 0.0)
+                .setPipeline(pipeH)
+                .draw(3, 1)
+                .endPass()
+                .build();
+            MemorySegment postSeg = new MrhiBuilder()
+                .writeBuf(RenderpearlWorldBridge.HANDLE_DYN_INST_VBO, postInst)
+                .beginColorDepthPass(64, 64, RenderpearlWorldBridge.HANDLE_MAIN_DEPTH, 0, 0, 0.0)
+                .setPipeline(pipeH)
+                .draw(3, 2)
+                .endPass()
+                .build();
+            bridge.enqueuePreTranslucentStream(preSeg);
+            bridge.enqueueStream(postSeg);
+            check(bridge.hasPendingPreTranslucent(), "hasPendingPreTranslucent true after enqueue");
+
+            var openMain = enc.createRenderPass(() -> "main", layout, color, java.util.Optional.empty(), depth, OptionalDouble.empty());
+            events.clear();
+            int[] rebound = {0};
+            var reopened = bridge.captureOpaqueDepthSplittingPass(
+                dev, openMain, layout, color, depth, null, null, rp -> rebound[0]++, null);
+            check(reopened != null && inPass[0] && rebound[0] == 1, "classic split reopens pass and rebinds defaults");
+            check(!bridge.hasPendingPreTranslucent(), "pre-translucent queue drained during classic split");
+            check(events.equals(List.of("pass:end", "write:pre:81", "pass:begin", "draw:1", "pass:end", "pass:begin")),
+                "classic split order: " + events);
+            reopened.close();
+
+            // Post-world flush uses disjoint dynInstVboRing (zero same-frame WAR hazard).
+            events.clear();
+            bridge.flushQueued(dev, color, depth, 64, 64, rfs, null, false);
+            check(events.equals(List.of("write:post:98", "pass:begin", "draw:2", "pass:end")),
+                "post-world flush order: " + events);
+            check(preInstBufs.size() == 1 && worldInstBufs.size() == 1 && preInstBufs.get(0) != worldInstBufs.get(0),
+                "pre-translucent and post-world use disjoint instance VBO rings");
+            bridge.endWorldPostFrame();
+
+            // 2. OIT / fallback flush outside any RenderPass.
+            bridge.beginWorldPostFrame(null, null);
+            bridge.enqueuePreTranslucentStream(preSeg);
+            int oitCmds = bridge.flushPreTranslucent(dev, color, depth, 64, 64, rfs, null);
+            check(oitCmds == 5 && !bridge.hasPendingPreTranslucent(), "OIT flushPreTranslucent executes 5 cmds (got " + oitCmds + ")");
+            bridge.endWorldPostFrame();
+
+            // 3. resetUserResources discards any unconsumed pre-translucent stream.
+            bridge.enqueuePreTranslucentStream(preSeg);
+            bridge.resetUserResources();
+            check(!bridge.hasPendingPreTranslucent(), "resetUserResources clears pendingPreTranslucentStreams");
+        }
+        for (RecordingBuffer rb : preInstBufs) {
+            check(rb.closed, "bridge.close() closes preTransDynInstVboRing");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
         testBlendPresetMultiplyAndAudit();
@@ -6109,6 +6239,7 @@ public final class RenderpearlWorldBridgeTest {
         testIssue1908Texture4096DeviceLimitAndBudget();
         testIssue2056ScreenshotStageRouting();
         testIssue2161UiMeshDepthAndBuffers();
+        testIssue2194PreTranslucentQueueAndSplit();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

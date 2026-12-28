@@ -93,6 +93,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final int SUBMIT_FLAG_POST_GUI_OVERLAY = 8;
     /** Matches {@code rhi.MRHI_SUBMIT_FLAG_POST_GUI_FINAL} (replay {@code Gpu.post_pass_final} after all GUI & tooltips, before screenshot/present). */
     public static final int SUBMIT_FLAG_POST_GUI_FINAL = 16;
+    /** Matches {@code rhi.MRHI_SUBMIT_FLAG_PRE_TRANSLUCENT} (replay opt-in opaque/cutout V32 before vanilla water/glass). */
+    public static final int SUBMIT_FLAG_PRE_TRANSLUCENT = 32;
     /** Byte size of an arena descriptor payload. */
     public static final int ARENA_DESC_BYTES = 16;
     /** Byte size of the shared-memory {@code MRHI} arena header (per-slab {@code u64 host_drained_count[3]} at offsets 0, 8, 16). */
@@ -364,6 +366,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
 
     private record QueuedStream(MemorySegment segment, boolean copySceneColor) {}
 
+    private final ConcurrentLinkedQueue<QueuedStream> pendingPreTranslucentStreams = new ConcurrentLinkedQueue<>();
+    /** Single {@code volatile boolean} idle fast path for {@code MESH_FLAG_PRE_TRANSLUCENT}. */
+    private volatile boolean hasPendingPreTranslucent;
     private final ConcurrentLinkedQueue<QueuedStream> pendingStreams = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<QueuedStream> pendingUiStreams = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<QueuedStream> pendingUiOverlayStreams = new ConcurrentLinkedQueue<>();
@@ -419,6 +424,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private GpuFormat uiMeshDepthFmt;
     // Dedicated 3-frame VBO ring for instanced Vertex32 slot-1 records (112 B each).
     private final GpuBuffer[] dynInstVboRing = new GpuBuffer[RING_FRAMES];
+    // Lazily allocated 3-frame VBO ring for pre-translucent Vertex32 slot-1 records (zero same-frame WAR hazard with dynInstVboRing).
+    private final GpuBuffer[] preTransDynInstVboRing = new GpuBuffer[RING_FRAMES];
     private final GpuBuffer[] dynIboRing = new GpuBuffer[RING_FRAMES];
     private final GpuBuffer[] lightsUboRing = new GpuBuffer[RING_FRAMES];
     private final boolean[] lightsSlotNonZero = new boolean[RING_FRAMES];
@@ -469,6 +476,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private int uiOverlayRingSlot;
     private boolean activeIsUi;
     private boolean activeIsUiOverlay;
+    private boolean activeIsPreTranslucent;
     private GpuSampler nearestSampler;
     private GpuSampler linearSampler;
     private GpuSampler nearestRepeatSampler;
@@ -1136,6 +1144,24 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         hasPendingFinalPost = true;
     }
 
+    /** Queues an opt-in pre-translucent opaque/cutout {@code Vertex32} {@code MRHI} stream. */
+    public void enqueuePreTranslucentStream(MemorySegment stream) {
+        Objects.requireNonNull(stream, "stream");
+        pendingPreTranslucentStreams.add(new QueuedStream(stream, false));
+        hasPendingPreTranslucent = true;
+    }
+
+    /** Returns {@code true} when at least one pre-translucent {@code Vertex32} stream is queued. */
+    public boolean hasPendingPreTranslucent() {
+        return hasPendingPreTranslucent && !pendingPreTranslucentStreams.isEmpty();
+    }
+
+    private void discardPreTranslucentStreams() {
+        if (!hasPendingPreTranslucent && pendingPreTranslucentStreams.isEmpty()) return;
+        discardStreams(pendingPreTranslucentStreams);
+        hasPendingPreTranslucent = !pendingPreTranslucentStreams.isEmpty();
+    }
+
     /** Returns {@code true} when at least one {@code Gpu.post_pass_final} stream is queued. */
     boolean hasPendingFinalPost() {
         return hasPendingFinalPost;
@@ -1152,7 +1178,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (mc == null) return 0;
         if (mc.level == null) {
             if (!pendingStreams.isEmpty()) {
-                discardStreams(pendingStreams);
+                discardPreTranslucentStreams();
+        discardStreams(pendingStreams);
             }
             if (!pendingWorldScreenshots.isEmpty()) {
                 failScreenshots(pendingWorldScreenshots, runtime != null ? runtime.gameDir() : null);
@@ -2173,8 +2200,29 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         GpuSampler nearestSampler,
         HostCoreRuntime runtime
     ) {
-        if (!shouldCaptureOpaqueDepth() || pass == null || mainTarget == null) {
+        return captureOpaqueDepthSplittingPass(null, pass, mainTarget, targets, nearestSampler, runtime);
+    }
+
+    /**
+     * Splits the active classic main {@code RenderPass} when either pre-translucent {@code Vertex32}
+     * draws are queued or opaque-depth capture is armed: replays pre-translucent draws first (so
+     * {@code GPU_BIND_OPAQUE_DEPTH} includes them), then copies {@code MAIN_DEPTH} if armed, then
+     * reopens the pass with {@code LOAD}. Returns {@code pass} untouched when neither is active.
+     */
+    public com.mojang.renderpearl.api.commands.RenderPass captureOpaqueDepthSplittingPass(
+        Minecraft mc,
+        com.mojang.renderpearl.api.commands.RenderPass pass,
+        RenderTarget mainTarget,
+        net.minecraft.client.renderer.LevelTargetBundle targets,
+        GpuSampler nearestSampler,
+        HostCoreRuntime runtime
+    ) {
+        if ((!shouldCaptureOpaqueDepth() && !hasPendingPreTranslucent()) || pass == null || mainTarget == null) {
             return pass;
+        }
+        if (mc != null && hasPendingPreTranslucent()) {
+            syncWorldLightEnv(mc);
+            syncWorldFog(mc);
         }
         GpuDevice device = RenderSystem.tryGetDevice();
         GpuTextureView colorView = mainTarget.getColorTextureView();
@@ -2203,16 +2251,26 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         java.util.function.Consumer<com.mojang.renderpearl.api.commands.RenderPass> bindDefaults,
         HostCoreRuntime runtime
     ) {
-        if (!shouldCaptureOpaqueDepth() || pass == null || layout == null
+        boolean wantPre = hasPendingPreTranslucent() && device != null && depthView != null && !depthView.isClosed();
+        boolean wantCap = shouldCaptureOpaqueDepth()
+            && canCaptureOpaqueDepth(device, depthView)
+            && !isMatchingDepthView(borrowedOpaqueDepthView, depthView);
+        if ((!wantPre && !wantCap) || pass == null || layout == null
             || colorView == null || colorView.isClosed()
-            || layout.subpasses().size() != 1
-            || !canCaptureOpaqueDepth(device, depthView)
-            || isMatchingDepthView(borrowedOpaqueDepthView, depthView)) {
+            || layout.subpasses().size() != 1) {
             return pass;
         }
         pass.close();
+        if (wantPre) {
+            int w = colorView.texture().getWidth(0);
+            int h = colorView.texture().getHeight(0);
+            RenderFrameSync rfs = runtime != null ? runtime.renderFrameSync() : null;
+            flushPreTranslucent(device, colorView, depthView, w, h, rfs, runtime);
+        }
         CommandEncoder encoder = device.createCommandEncoder();
-        captureOpaqueDepth(device, encoder, depthView, runtime);
+        if (wantCap) {
+            captureOpaqueDepth(device, encoder, depthView, runtime);
+        }
         com.mojang.renderpearl.api.commands.RenderPass reopened = encoder.createRenderPass(
             DBG_MAIN_TRANSLUCENT,
             layout,
@@ -2774,33 +2832,80 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         return flushWorldPostInternal(mc, runtime, false);
     }
 
+    /**
+     * Replays queued {@code MESH_FLAG_PRE_TRANSLUCENT} opaque/cutout {@code Vertex32} streams
+     * outside any open {@code RenderPass} (before vanilla classic transparency or OIT), draining
+     * pending GPU resources first and sharing the frame's world ring slot.
+     */
+    public int flushPreTranslucent(Minecraft mc, RenderTarget mainTarget, HostCoreRuntime runtime) {
+        if (!hasPendingPreTranslucent() || mainTarget == null) return 0;
+        GpuDevice device = RenderSystem.tryGetDevice();
+        GpuTextureView color = mainTarget.getColorTextureView();
+        GpuTextureView depth = mainTarget.getDepthTextureView();
+        if (device == null || color == null || depth == null) {
+            discardPreTranslucentStreams();
+            return 0;
+        }
+        if (mc != null) {
+            syncWorldLightEnv(mc);
+            syncWorldFog(mc);
+        }
+        RenderFrameSync rfs = runtime != null ? runtime.renderFrameSync() : null;
+        return flushPreTranslucent(device, color, depth, mainTarget.width, mainTarget.height, rfs, runtime);
+    }
+
+    int flushPreTranslucent(
+        GpuDevice device, GpuTextureView color, GpuTextureView depth,
+        int width, int height, RenderFrameSync rfs, HostCoreRuntime runtime
+    ) {
+        if (!hasPendingPreTranslucent()) return 0;
+        activeIsPreTranslucent = true;
+        try {
+            return flushQueue(pendingPreTranslucentStreams, device, color, depth, width, height, rfs, runtime, false, false, true, false);
+        } finally {
+            activeIsPreTranslucent = false;
+            hasPendingPreTranslucent = !pendingPreTranslucentStreams.isEmpty();
+        }
+    }
+
     private int flushWorldPostInternal(Minecraft mc, HostCoreRuntime runtime, boolean stopBeforeSceneCopy) {
-        if (!stopBeforeSceneCopy && pendingStreams.isEmpty() && !sawLightsWriteThisFrame) {
+        boolean hasPre = hasPendingPreTranslucent();
+        if (!stopBeforeSceneCopy && !hasPre && pendingStreams.isEmpty() && !sawLightsWriteThisFrame) {
             modLightsCount = 0;
         }
-        if ((pendingStreams.isEmpty() && pendingResources.isEmpty()) || mc == null) return 0;
-        if (stopBeforeSceneCopy && pendingResources.isEmpty()) {
+        if ((!hasPre && pendingStreams.isEmpty() && pendingResources.isEmpty()) || mc == null) return 0;
+        if (stopBeforeSceneCopy && !hasPre && pendingResources.isEmpty()) {
             QueuedStream head = pendingStreams.peek();
             if (head != null && head.copySceneColor()) return 0;
         }
         GpuDevice device = RenderSystem.tryGetDevice();
         RenderTarget rt = mc.gameRenderer != null ? mc.gameRenderer.mainRenderTarget() : null;
         if (device == null || rt == null) {
-            discardStreams(pendingStreams);
+            discardPreTranslucentStreams();
+            discardPreTranslucentStreams();
+        discardStreams(pendingStreams);
             if (!sawLightsWriteThisFrame) modLightsCount = 0;
             return 0;
         }
         GpuTextureView color = rt.getColorTextureView();
         if (color == null) {
-            discardStreams(pendingStreams);
+            discardPreTranslucentStreams();
+            discardPreTranslucentStreams();
+        discardStreams(pendingStreams);
             if (!sawLightsWriteThisFrame) modLightsCount = 0;
             return 0;
         }
         syncWorldLightEnv(mc);
         syncWorldFog(mc);
         RenderFrameSync rfs = runtime != null ? runtime.renderFrameSync() : null;
+        int cmds = 0;
+        // If a shader engine (e.g. Bloodstream) skipped the vanilla pre-translucent boundary,
+        // drain any remaining pre-translucent streams forward here so they never vanish or leak arena slabs.
+        if (hasPre) {
+            cmds += flushPreTranslucent(device, color, rt.getDepthTextureView(), rt.width, rt.height, rfs, runtime);
+        }
         // Defer encoder.submit() to Minecraft.renderFrame() so world-post does not stall the GPU pipeline.
-        return flushQueue(pendingStreams, device, color, rt.getDepthTextureView(), rt.width, rt.height, rfs, runtime, false, false, true, stopBeforeSceneCopy);
+        return cmds + flushQueue(pendingStreams, device, color, rt.getDepthTextureView(), rt.width, rt.height, rfs, runtime, false, false, true, stopBeforeSceneCopy);
     }
 
     /**
@@ -2944,7 +3049,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     markArenaConsumed(qs.segment());
                 }
             }
-            if (!isUi && !stopBeforeSceneCopy && !sawLightsWrite) {
+            if (!isUi && !activeIsPreTranslucent && !stopBeforeSceneCopy && !sawLightsWrite) {
                 modLightsCount = 0;
             }
             if (submit) {
@@ -3337,6 +3442,16 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 return ring[s];
             }
             int s = ringSlot;
+            if (activeIsPreTranslucent) {
+                if (preTransDynInstVboRing[s] == null && activeDevice != null) {
+                    preTransDynInstVboRing[s] = activeDevice.createBuffer(
+                        () -> "marrow_pre_trans_dyn_inst_vbo_" + s,
+                        GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
+                        DYN_INST_VBO_BYTES
+                    );
+                }
+                return preTransDynInstVboRing[s];
+            }
             if (dynInstVboRing[s] == null && activeDevice != null) {
                 dynInstVboRing[s] = activeDevice.createBuffer(
                     () -> "marrow_dyn_inst_vbo_" + s,
@@ -3622,6 +3737,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
      */
     public void resetUserResources() {
         releaseHeldStepColor();
+        discardPreTranslucentStreams();
         discardStreams(pendingStreams);
         discardStreams(pendingUiStreams);
         discardStreams(pendingUiOverlayStreams);
@@ -3678,6 +3794,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
 
     @Override
     public void close() {
+        discardPreTranslucentStreams();
         discardStreams(pendingStreams);
         discardStreams(pendingUiStreams);
         discardStreams(pendingUiOverlayStreams);
@@ -3724,6 +3841,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             if (uiDynInstVboRing[i] != null) { uiDynInstVboRing[i].close(); uiDynInstVboRing[i] = null; }
             if (uiOverlayDynInstVboRing[i] != null) { uiOverlayDynInstVboRing[i].close(); uiOverlayDynInstVboRing[i] = null; }
             if (dynInstVboRing[i] != null) { dynInstVboRing[i].close(); dynInstVboRing[i] = null; }
+            if (preTransDynInstVboRing[i] != null) { preTransDynInstVboRing[i].close(); preTransDynInstVboRing[i] = null; }
             if (dynIboRing[i] != null) { dynIboRing[i].close(); dynIboRing[i] = null; }
             if (lightsUboRing[i] != null) { lightsUboRing[i].close(); lightsUboRing[i] = null; }
             lightsSlotNonZero[i] = false;

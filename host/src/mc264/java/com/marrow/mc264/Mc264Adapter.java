@@ -903,6 +903,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private volatile boolean serverTerrainIngestWasActive;
     // Reusable column-major scratch buffer for HF_GBUFFER_PROJ in onWorldPost (render thread only).
     private final float[] worldProjScratch = new float[16];
+    private final Matrix4f frameWorldProj = new Matrix4f();
+    private boolean hasFrameWorldProj;
+    private boolean instancedDispatchedThisFrame;
+    private double earlyInstPackedCamX;
+    private double earlyInstPackedCamY;
+    private double earlyInstPackedCamZ;
     private static final java.util.function.Predicate<BlockState> VANILLA_WORLDLY_CONTAINER_STATE =
         s -> isVanillaWorldlyContainerHolder(s.getBlock());
     private long lastSyncedAccelMask = Long.MIN_VALUE;
@@ -1309,6 +1315,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI_OVERLAY) != 0;
                     boolean postGuiFinal = postGui
                         && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_POST_GUI_FINAL) != 0;
+                    boolean preTranslucent = !postGui && !copyScene
+                        && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_PRE_TRANSLUCENT) != 0;
                     if ((flags & RenderpearlWorldBridge.SUBMIT_FLAG_ARENA) != 0) {
                         java.lang.foreign.MemorySegment slice = worldBridge.resolveArenaSlice(
                             payload, offset, length, RenderpearlMrhiReplayer.HEADER_BYTES);
@@ -1318,6 +1326,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         }
                         if (postGuiFinal) {
                             worldBridge.enqueueFinalPostStream(slice);
+                        } else if (preTranslucent) {
+                            worldBridge.enqueuePreTranslucentStream(slice);
                         } else {
                             worldBridge.enqueueStream(slice, copyScene, postGui, postGuiOverlay);
                         }
@@ -1333,6 +1343,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     java.lang.foreign.MemorySegment seg = java.lang.foreign.MemorySegment.ofBuffer(direct);
                     if (postGuiFinal) {
                         worldBridge.enqueueFinalPostStream(seg);
+                    } else if (preTranslucent) {
+                        worldBridge.enqueuePreTranslucentStream(seg);
                     } else {
                         worldBridge.enqueueStream(seg, copyScene, postGui, postGuiOverlay);
                     }
@@ -11538,6 +11550,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (camOps != null) {
                 camOps.applyProjectionScale(ad.runtime.renderFrameSync(), proj);
             }
+            if (proj != null) {
+                ad.frameWorldProj.set(proj);
+                ad.hasFrameWorldProj = true;
+            }
             Mc264LodRenderer lod = ad.lodRenderer;
             if (lod != null) {
                 lod.captureProjectionMatrix(proj);
@@ -11614,9 +11630,51 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     /**
-     * Captures pre-translucent {@code MAIN_DEPTH} in classic transparency mode when armed,
-     * splitting the active main {@code RenderPass} so the copy runs outside any render pass.
-     * Returns {@code renderPass} untouched when no post pass requests {@code GPU_BIND_OPAQUE_DEPTH}.
+     * Dispatches {@code HOOK_WORLD_RENDER_INSTANCED} once per frame ahead of vanilla transparency
+     * (classic or OIT) using the frame's finalized camera and projection, draining CPU-side
+     * {@code CMD_MRHI_*} commands into {@link RenderpearlWorldBridge}'s queues without issuing GPU
+     * work. {@link #onWorldPost} skips re-dispatching when this ran.
+     */
+    private void dispatchWorldRenderInstancedEarly() {
+        if (instancedDispatchedThisFrame || runtime.isDedicatedServer() || runtime.isStepFrameHeld() || worldBridge == null) {
+            return;
+        }
+        if ((runtime.activeHooksMask() & HostAbi.HOOK_WORLD_RENDER_INSTANCED) == 0L) {
+            return;
+        }
+        Minecraft mc = this.client;
+        CameraRenderState cam = null;
+        if (mc != null && mc.gameRenderer != null) {
+            var grs = mc.gameRenderer.gameRenderState();
+            if (grs != null && grs.levelRenderState != null) {
+                cam = grs.levelRenderState.cameraRenderState;
+            }
+        }
+        org.joml.Matrix4fc proj = hasFrameWorldProj ? frameWorldProj : (cam != null ? cam.projectionMatrix : null);
+        worldBridge.beginWorldPostFrame(proj, cam != null ? cam.viewRotationMatrix : null);
+        RenderFrameSync rfs = runtime.renderFrameSync();
+        worldBridge.syncCamera(mc, rfs);
+        if (proj != null) {
+            proj.get(worldProjScratch);
+            rfs.setProjection(worldProjScratch);
+        }
+        runtime.flushRenderToHostFrame();
+        earlyInstPackedCamX = rfs.getCamX();
+        earlyInstPackedCamY = rfs.getCamY();
+        earlyInstPackedCamZ = rfs.getCamZ();
+        instancedDispatchedThisFrame = true;
+        int instOut = runtime.dispatchIfActive(HostAbi.HOOK_WORLD_RENDER_INSTANCED);
+        if (instOut != 0) {
+            runtime.syncClientOutputs(instOut);
+        }
+        runtime.drainClientCommands();
+    }
+
+    /**
+     * Dispatches {@code HOOK_WORLD_RENDER_INSTANCED} once per frame, replays any opt-in
+     * {@code MESH_FLAG_PRE_TRANSLUCENT} opaque/cutout {@code Vertex32} draws, and captures
+     * pre-translucent {@code MAIN_DEPTH} when armed, splitting the active main {@code RenderPass}
+     * only when either is needed.
      */
     public static com.mojang.renderpearl.api.commands.RenderPass onCaptureOpaqueDepthClassic(
         com.mojang.renderpearl.api.commands.RenderPass renderPass,
@@ -11625,18 +11683,29 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         com.mojang.renderpearl.api.textures.GpuSampler nearestSampler
     ) {
         Mc264Adapter ad = active;
-        RenderpearlWorldBridge wb = ad != null ? ad.worldBridge : null;
-        if (wb == null || !wb.shouldCaptureOpaqueDepth()) {
+        if (ad == null || ad.worldBridge == null) {
             return renderPass;
         }
-        return wb.captureOpaqueDepthSplittingPass(renderPass, mainTarget, targets, nearestSampler, ad.runtime);
+        ad.dispatchWorldRenderInstancedEarly();
+        RenderpearlWorldBridge wb = ad.worldBridge;
+        if (!wb.shouldCaptureOpaqueDepth() && !wb.hasPendingPreTranslucent()) {
+            return renderPass;
+        }
+        return wb.captureOpaqueDepthSplittingPass(ad.client, renderPass, mainTarget, targets, nearestSampler, ad.runtime);
     }
 
-    /** Captures pre-translucent {@code MAIN_DEPTH} before {@code executeOit} (outside any {@code RenderPass}) when armed. */
+    /** Flushes pre-translucent {@code Vertex32} draws and captures {@code MAIN_DEPTH} before {@code executeOit} (outside any {@code RenderPass}). */
     public static void onCaptureOpaqueDepthOit(com.mojang.blaze3d.pipeline.RenderTarget mainTarget) {
         Mc264Adapter ad = active;
-        RenderpearlWorldBridge wb = ad != null ? ad.worldBridge : null;
-        if (wb != null && wb.shouldCaptureOpaqueDepth()) {
+        if (ad == null || ad.worldBridge == null) {
+            return;
+        }
+        ad.dispatchWorldRenderInstancedEarly();
+        RenderpearlWorldBridge wb = ad.worldBridge;
+        if (wb.hasPendingPreTranslucent()) {
+            wb.flushPreTranslucent(ad.client, mainTarget, ad.runtime);
+        }
+        if (wb.shouldCaptureOpaqueDepth()) {
             wb.captureOpaqueDepth(mainTarget, ad.runtime);
         }
     }
@@ -11988,16 +12057,30 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             boolean wantInst = (mask & HostAbi.HOOK_WORLD_RENDER_INSTANCED) != 0L;
             boolean wantPost = (mask & HostAbi.HOOK_WORLD_POST) != 0L;
             boolean checkedLights = false;
-            ad.worldBridge.beginWorldPostFrame(projection, camera != null ? camera.viewRotationMatrix : null);
-            if (!ad.runtime.isStepFrameHeld() && (wantInst || wantPost)) {
-                RenderFrameSync rfs = ad.runtime.renderFrameSync();
-                ad.worldBridge.syncCamera(mc, rfs);
-                if (projection != null) {
-                    // Column-major 26.4.1 Renderpearl reverse-Z projection (w > 0 in front of camera).
-                    projection.get(ad.worldProjScratch);
-                    rfs.setProjection(ad.worldProjScratch);
+            boolean wasEarly = ad.instancedDispatchedThisFrame;
+            ad.instancedDispatchedThisFrame = false;
+            ad.hasFrameWorldProj = false;
+            if (!wasEarly) {
+                ad.worldBridge.beginWorldPostFrame(projection, camera != null ? camera.viewRotationMatrix : null);
+            }
+            if (!ad.runtime.isStepFrameHeld() && (wantInst || wantPost || wasEarly)) {
+                if (!wasEarly) {
+                    RenderFrameSync rfs = ad.runtime.renderFrameSync();
+                    ad.worldBridge.syncCamera(mc, rfs);
+                    if (projection != null) {
+                        // Column-major 26.4.1 Renderpearl reverse-Z projection (w > 0 in front of camera).
+                        projection.get(ad.worldProjScratch);
+                        rfs.setProjection(ad.worldProjScratch);
+                    }
                 }
-                if (wantInst) {
+                if (wasEarly) {
+                    if (mc != null && mc.level != null && mc.gameRenderer != null
+                        && camera != null && camera.pos != null && projection != null) {
+                        ad.drawLights(camera, projection, ad.earlyInstPackedCamX, ad.earlyInstPackedCamY, ad.earlyInstPackedCamZ);
+                        checkedLights = true;
+                    }
+                } else if (wantInst) {
+                    RenderFrameSync rfs = ad.runtime.renderFrameSync();
                     ad.runtime.flushRenderToHostFrame();
                     // Snapshot the camera that rt_lights_pack subtracts before syncClientOutputs can override it.
                     double packedCamX = rfs.getCamX();
@@ -12014,7 +12097,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     }
                 }
                 if (wantPost) {
-                    ad.runtime.onWorldPost(!wantInst);
+                    ad.runtime.onWorldPost(!wantInst && !wasEarly);
                 }
                 ad.runtime.drainClientCommands();
             } else if (ad.runtime.isAgentEnabled()) {
@@ -12103,6 +12186,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     public static void onFrameEnd() {
         Mc264Adapter ad = active;
         if (ad != null) {
+            ad.instancedDispatchedThisFrame = false;
+            ad.hasFrameWorldProj = false;
             boolean wantFrameEnd = (ad.runtime.activeHooksMask() & HostAbi.HOOK_FRAME_END) != 0L;
             if (wantFrameEnd || ad.runtime.isRenderFrameActive() || ad.runtime.isAgentEnabled()) {
                 ad.runtime.drainClientCommands();

@@ -66,6 +66,14 @@ pub const MESH_FLAG_WORLD_LIT: u16 = 1u16 << 7u16
 /// discard and lighting while preserving alpha. Off by default.
 pub const MESH_FLAG_FOG: u16 = 1u16 << 8u16
 
+/// `MeshInstance.meta[2]` (or `Gpu.mesh_upload_v32` `flags`) bit 9: render opaque and cutout
+/// `Vertex32` instances before vanilla translucent water and glass (both classic transparency and
+/// OIT on `26.4.1`), sharing the same frame's camera pose, bones, and dynamic lights. Ignored when
+/// `MESH_FLAG_TRANSLUCENT` is also set (those stay in the post-world translucent pass). Under
+/// Bloodstream (native Looks and `.zip` shaderpacks), instances remain forward-rendered in
+/// `onWorldPost` unless routed into a dedicated Bloodstream pass. Off by default.
+pub const MESH_FLAG_PRE_TRANSLUCENT: u16 = 1u16 << 9u16
+
 /// `BeamSegment.uv_flags[0]` mode interpreting `width` in world blocks.
 pub const BEAM_WORLD_WIDTH: u16 = 0u16
 
