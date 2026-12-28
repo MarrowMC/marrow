@@ -25,6 +25,19 @@ import net.minecraft.world.level.block.Blocks;
 public final class Mc264PillarRPr2Test {
     private static int checks;
 
+    private enum TestCadence implements net.minecraft.util.StringRepresentable {
+        QUORUM("quorum"),
+        VESPER("vesper"),
+        CINDER_LOW("cinder_low");
+
+        private final String serialized;
+
+        TestCadence(String serialized) { this.serialized = serialized; }
+
+        @Override
+        public String getSerializedName() { return serialized; }
+    }
+
     private Mc264PillarRPr2Test() {}
 
     private static void check(boolean cond, String msg) {
@@ -107,6 +120,32 @@ public final class Mc264PillarRPr2Test {
         }
         checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264WorldTelemetry.hcItemTooltipLinesServer(null, new byte[8], 8, out, 64), "tt bad len");
         checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264WorldTelemetry.hcBlockPossibleProps(null, new byte[4], 4, out, 64), "props bad len");
+        // #2082: SYNC_OP_BLOCK_STATE_PROP_VALUES (955, common, read-only) validation.
+        {
+            final int pvOp = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_BLOCK_STATE_PROP_VALUES;
+            checkEq(955, pvOp, "i2082: sync op 955");
+            check(com.marrow.hostcore.ServerPolicyCodec.isServerPolicySyncOp(pvOp), "i2082: in range");
+            checkEq(12, com.marrow.hostcore.ServerPolicyCodec.BLOCK_STATE_PROP_VALUES_REQ_HDR_BYTES, "i2082: hdr bytes");
+            checkEq(8192, com.marrow.hostcore.ServerPolicyCodec.BLOCK_STATE_PROP_VALUES_MAX_BYTES, "i2082: max bytes");
+            byte[] pvReq = new byte[16];
+            HostCallCodec.putLe32(pvReq, 0, 1);
+            HostCallCodec.putLe32(pvReq, 4, 32);
+            HostCallCodec.putLe32(pvReq, 8, 4);
+            System.arraycopy("axis".getBytes(StandardCharsets.UTF_8), 0, pvReq, 12, 4);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, pvOp, null, 16, out, 64), "i2082: null in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, pvOp, pvReq, 12, out, 64), "i2082: empty name");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, pvOp, pvReq, 15, out, 64), "i2082: len mismatch");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, pvOp, new byte[77], 77, out, 64), "i2082: >64 name");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, Mc264ServerPolicy.handleSyncCall(null, pvOp, pvReq, 16, out, 11), "i2082: small outCap");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, Mc264ServerPolicy.handleSyncCall(null, pvOp, pvReq, 16, new byte[11], 64), "i2082: small out");
+            byte[] badName = pvReq.clone();
+            badName[13] = '=';
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, pvOp, badName, 16, out, 64), "i2082: '=' rejected");
+            badName[13] = (byte) 0xFF;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264ServerPolicy.handleSyncCall(null, pvOp, badName, 16, out, 64), "i2082: bad utf8 rejected");
+            checkEq(12, Mc264ServerPolicy.handleSyncCall(null, pvOp, pvReq, 16, out, 64), "i2082: null adapter 12B");
+            checkEq(-1L, HostCallCodec.getLe64(out, 0), "i2082: null adapter -> -1");
+        }
         checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264WorldTelemetry.hcFluidInfo(new byte[4], 4, out, 64), "fluid bad len");
         checkEq(HostCallCodec.HC_ERR_TOO_SMALL, Mc264WorldTelemetry.hcFluidInfo(new byte[8], 8, out, 56), "fluid small out");
     }
@@ -151,6 +190,65 @@ public final class Mc264PillarRPr2Test {
         check("".equals(Mc264WorldTelemetry.formatPossibleProps(Blocks.STONE)), "stone stateless");
         String lampProps = Mc264WorldTelemetry.formatPossibleProps(Blocks.REDSTONE_LAMP);
         check(lampProps.contains("lit=true,false\n"), "redstone_lamp lit prop: " + lampProps);
+        // #2082: block_state_prop_values on real 26.4.1 oak_log, stone, custom EnumProperty, size probe, short buffer, unknown state.
+        {
+            byte[] pvOut = new byte[64];
+            // oak_log axis: size probe (reqMax = 0)
+            checkEq(12, Mc264WorldTelemetry.encodeBlockStatePropValues(Blocks.OAK_LOG.defaultBlockState(), "axis", 0, pvOut, 64), "i2082: oak_log probe len");
+            checkEq(6L, HostCallCodec.getLe64(pvOut, 0), "i2082: oak_log probe total");
+            checkEq(0, HostCallCodec.getLe32(pvOut, 8), "i2082: oak_log probe copied 0");
+            // oak_log axis: short buffer (reqMax = 3)
+            checkEq(15, Mc264WorldTelemetry.encodeBlockStatePropValues(Blocks.OAK_LOG.defaultBlockState(), "axis", 3, pvOut, 64), "i2082: oak_log short len");
+            checkEq(6L, HostCallCodec.getLe64(pvOut, 0), "i2082: oak_log short total");
+            checkEq(3, HostCallCodec.getLe32(pvOut, 8), "i2082: oak_log short copied 3");
+            check("x\ny".equals(new String(pvOut, 12, 3, StandardCharsets.UTF_8)), "i2082: oak_log short prefix");
+            // oak_log axis: full read
+            checkEq(18, Mc264WorldTelemetry.encodeBlockStatePropValues(Blocks.OAK_LOG.defaultBlockState(), "axis", 52, pvOut, 64), "i2082: oak_log full len");
+            checkEq(6L, HostCallCodec.getLe64(pvOut, 0), "i2082: oak_log full total");
+            check("x\ny\nz\n".equals(new String(pvOut, 12, 6, StandardCharsets.UTF_8)), "i2082: oak_log axis x/y/z");
+            // stone has no axis; null/unknown state returns -1
+            checkEq(12, Mc264WorldTelemetry.encodeBlockStatePropValues(Blocks.STONE.defaultBlockState(), "axis", 52, pvOut, 64), "i2082: stone no axis len");
+            checkEq(-1L, HostCallCodec.getLe64(pvOut, 0), "i2082: stone no axis -> -1");
+            checkEq(12, Mc264WorldTelemetry.encodeBlockStatePropValues(null, "axis", 52, pvOut, 64), "i2082: null state len");
+            checkEq(-1L, HostCallCodec.getLe64(pvOut, 0), "i2082: null state -> -1");
+            // Custom EnumProperty with unfamiliar names in declaration order.
+            var customProp = net.minecraft.world.level.block.state.properties.EnumProperty.create("cadence", TestCadence.class);
+            String wantCustom = "quorum\nvesper\ncinder_low\n";
+            checkEq(12 + wantCustom.length(), Mc264WorldTelemetry.encodePropertyValues(customProp, 52, pvOut, 64), "i2082: custom enum len");
+            checkEq(wantCustom.length(), HostCallCodec.getLe64(pvOut, 0), "i2082: custom enum total");
+            check(wantCustom.equals(new String(pvOut, 12, wantCustom.length(), StandardCharsets.UTF_8)), "i2082: custom enum values");
+            // End-to-end via Mc264Adapter + Mc264ServerPolicy.handleSyncCall for oak_log and unknown state IDs.
+            try {
+                java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-r2-2082-");
+                com.marrow.hostcore.HostCoreRuntime rt = new com.marrow.hostcore.HostCoreRuntime(
+                    com.marrow.hostcore.NativeBackend.create(), tmp, com.marrow.hostcore.HostAbi.MC_26_4_1, true, false, true);
+                try {
+                    Mc264Adapter ad = new Mc264Adapter(rt);
+                    int oakId = net.minecraft.world.level.block.Block.getId(Blocks.OAK_LOG.defaultBlockState());
+                    byte[] pvReq = new byte[16];
+                    HostCallCodec.putLe32(pvReq, 0, oakId);
+                    HostCallCodec.putLe32(pvReq, 4, 52);
+                    HostCallCodec.putLe32(pvReq, 8, 4);
+                    System.arraycopy("axis".getBytes(StandardCharsets.UTF_8), 0, pvReq, 12, 4);
+                    checkEq(18, Mc264ServerPolicy.handleSyncCall(ad, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_BLOCK_STATE_PROP_VALUES, pvReq, 16, pvOut, 64), "i2082: adapter oak_log");
+                    check("x\ny\nz\n".equals(new String(pvOut, 12, 6, StandardCharsets.UTF_8)), "i2082: adapter oak_log text");
+                    for (int badId : new int[] { -1, 0x3FFF_FFFF, 0xC000_0000, com.marrow.hostcore.HostCoreRuntime.MOD_BLOCK_STATE_BIT | 9999 }) {
+                        HostCallCodec.putLe32(pvReq, 0, badId);
+                        checkEq(12, Mc264ServerPolicy.handleSyncCall(ad, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_BLOCK_STATE_PROP_VALUES, pvReq, 16, pvOut, 64), "i2082: unknown id len " + badId);
+                        checkEq(-1L, HostCallCodec.getLe64(pvOut, 0), "i2082: unknown id -> -1 " + badId);
+                    }
+                } finally {
+                    rt.shutdown();
+                    try (var w = java.nio.file.Files.walk(tmp)) {
+                        w.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                            try { java.nio.file.Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
+                        });
+                    }
+                }
+            } catch (java.io.IOException ioe) {
+                throw new AssertionError(ioe);
+            }
+        }
 
         // Bind item components (after verifying hcFluidInfo is NPE-safe pre-bind) and test SNBT + loot-seed redaction.
         net.minecraft.core.HolderLookup.Provider worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();

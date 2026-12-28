@@ -2639,6 +2639,30 @@ priv fn mock_dispatch(
             })
             mock_finish(lm, 24u64)
         },
+        0x07F4u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            if in_bytes.len() < 13u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            let sid: u32 = wire.get_u32_le(in_bytes, 0u64)
+            let req_max: u64 = wire.get_u32_le(in_bytes, 4u64).to_u64()
+            if sid == 99u32 {
+                wire.put_i64_le(mut out, 0u64, TELEMETRY_ERR_TOO_LARGE)
+                wire.put_u32_le(mut out, 8u64, 0u32)
+                return mock_finish(lm, 12u64)
+            }
+            if sid != 21u32 {
+                wire.put_i64_le(mut out, 0u64, TELEMETRY_ERR_UNAVAILABLE)
+                wire.put_u32_le(mut out, 8u64, 0u32)
+                return mock_finish(lm, 12u64)
+            }
+            let txt: [u8] = "x\ny\nz\n"
+            let room: u64 = out.len() - 12u64
+            let c0: u64 = if req_max < txt.len() { req_max } else { txt.len() }
+            let cn: u64 = if c0 < room { c0 } else { room }
+            wire.put_i64_le(mut out, 0u64, txt.len().to_i64())
+            wire.put_u32_le(mut out, 8u64, cn.to_u32())
+            if cn > 0u64 { let _ = copy_bytes_into(txt[0u64..cn], mut out[12u64..(12u64 + cn)]) }
+            mock_finish(lm, 12u64 + cn)
+        },
 
         0x07D1u32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
@@ -14867,6 +14891,49 @@ test "issue_2042_bmod_block_change_status_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
             assert WorldRead.block_change_status() == block_change_status_empty()
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_2082_bmod_block_state_prop_values_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let empty: [u8; 0] = []
+    let short_buf: [u8; 3] = [0u8; 3]
+    let buf: [u8; 64] = [0u8; 64]
+    let big: [u8; 300] = [0u8; 300]
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            // Size probe, short buffer, stack path, heap path (>256 B).
+            assert WorldRead.block_state_prop_values(21u32, "axis", mut empty) == 6i64
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_STATE_PROP_VALUES)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 16u64 && wire.get_u32_le(req.view_of(), 0u64) == 21u32 && wire.get_u32_le(req.view_of(), 4u64) == 0u32 && wire.get_u32_le(req.view_of(), 8u64) == 4u32
+            assert WorldRead.block_state_prop_values(21u32, "axis", mut short_buf) == 6i64
+            assert std.text.from_utf8_lossy(short_buf) == "x\ny"
+            assert WorldRead.block_state_prop_values(21u32, "axis", mut buf) == 6i64
+            assert std.text.from_utf8_lossy(buf[0u64..6u64]) == "x\ny\nz\n"
+            assert WorldRead.block_state_prop_values(21u32, "axis", mut big) == 6i64
+            assert std.text.from_utf8_lossy(big[0u64..6u64]) == "x\ny\nz\n"
+            // Absent and oversized (-2).
+            assert WorldRead.block_state_prop_values(10u32, "axis", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+            assert WorldRead.block_state_prop_values(99u32, "axis", mut buf) == TELEMETRY_ERR_TOO_LARGE
+            // Invalid prop name rejected client-side without invoking vtable.
+            let b0: u64 = mock_call_count(s)
+            assert WorldRead.block_state_prop_values(21u32, "", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+            assert WorldRead.block_state_prop_values(21u32, "a=b", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+            assert mock_call_count(s) == b0
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c_deny) } {
+            assert WorldRead.block_state_prop_values(21u32, "axis", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.block_state_prop_values(21u32, "axis", mut buf) == TELEMETRY_ERR_UNAVAILABLE
         }
         assert mock_call_count(s) == before_no
     }

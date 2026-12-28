@@ -475,6 +475,92 @@ public final class Mc264WorldTelemetry {
         return writeTextReply(out, outCap, reqMax, utf8);
     }
 
+    /** Formats {@code "value\n"} for every allowed value of {@code prop} in {@code getPossibleValues()} order. */
+    static <T extends Comparable<T>> String formatPropertyValues(Property<T> prop) {
+        List<T> vals = prop.getPossibleValues();
+        if (vals.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < vals.size(); i++) {
+            sb.append(prop.getName(vals.get(i))).append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** Encodes the allowed values of {@code propName} on {@code state} into {@code out} ({@code total:i64, copy_len:u32, utf8}). */
+    static int encodeBlockStatePropValues(BlockState state, String propName, int reqMax, byte[] out, int outCap) {
+        if (state == null || propName == null || propName.isEmpty()) {
+            return writeTextStatus(out, ERR_UNAVAILABLE);
+        }
+        Property<?> prop = state.getBlock().getStateDefinition().getProperty(propName);
+        if (prop == null) {
+            return writeTextStatus(out, ERR_UNAVAILABLE);
+        }
+        return encodePropertyValues(prop, reqMax, out, outCap);
+    }
+
+    /** Encodes {@code prop}'s allowed values as bounded newline-terminated UTF-8 into {@code out}. */
+    static int encodePropertyValues(Property<?> prop, int reqMax, byte[] out, int outCap) {
+        if (prop == null) {
+            return writeTextStatus(out, ERR_UNAVAILABLE);
+        }
+        byte[] utf8 = formatPropertyValues(prop).getBytes(StandardCharsets.UTF_8);
+        if (utf8.length > com.marrow.hostcore.ServerPolicyCodec.BLOCK_STATE_PROP_VALUES_MAX_BYTES) {
+            return writeTextStatus(out, ERR_TOO_LARGE);
+        }
+        return writeTextReply(out, Math.min(outCap, out.length), reqMax, utf8);
+    }
+
+    private static boolean isValidPropNameBytes(byte[] buf, int off, int len) {
+        if (len <= 0 || len > com.marrow.hostcore.ServerEventCodec.BLOCK_STATE_PROP_NAME_MAX_BYTES) {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
+            byte b = buf[off + i];
+            if (b == ',' || b == '=' || b == '[' || b == ']' || b == 0 || b == '\n' || b == '\r') {
+                return false;
+            }
+        }
+        try {
+            StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(buf, off, len));
+            return true;
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Common, read-only handler for {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_BLOCK_STATE_PROP_VALUES}
+     * ({@code state_id:u32@0, req_max:u32@4, name_len:u32@8, utf8[name_len]@12 -> total:i64@0, copy_len:u32@8, utf8@12}).
+     */
+    static int hcBlockStatePropValues(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        final int hdr = com.marrow.hostcore.ServerPolicyCodec.BLOCK_STATE_PROP_VALUES_REQ_HDR_BYTES;
+        final int maxName = com.marrow.hostcore.ServerEventCodec.BLOCK_STATE_PROP_NAME_MAX_BYTES;
+        if (in == null || inLen < hdr + 1 || inLen > hdr + maxName || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 12 || out.length < 12) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int stateId = HostCallCodec.getLe32(in, 0);
+        int reqMax = HostCallCodec.getLe32(in, 4);
+        int nameLen = HostCallCodec.getLe32(in, 8);
+        if (nameLen <= 0 || nameLen > maxName || hdr + nameLen != inLen || !isValidPropNameBytes(in, hdr, nameLen)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (ad == null || stateId < 0) {
+            return writeTextStatus(out, ERR_UNAVAILABLE);
+        }
+        BlockState state = ad.resolveBlockStateQuiet(stateId);
+        if (state == null) {
+            return writeTextStatus(out, ERR_UNAVAILABLE);
+        }
+        String propName = new String(in, hdr, nameLen, StandardCharsets.UTF_8);
+        return encodeBlockStatePropValues(state, propName, reqMax, out, outCap);
+    }
+
     // in: fluid_hash:u64 (8 B) -> out: ok:u8 + FluidInfo (56 B) = 57 B
     static int hcFluidInfo(byte[] in, int inLen, byte[] out, int outCap) {
         if (in == null || inLen != 8) return HostCallCodec.HC_ERR_BAD_ARG;

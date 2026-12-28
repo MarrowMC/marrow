@@ -7717,6 +7717,26 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         total
     }
+    fn block_state_prop_values(state_id: u32, prop_name: str, mut out: [u8]) -> i64 {
+        let want: u64 = if out.len() < BLOCK_STATE_PROP_VALUES_MAX_BYTES { out.len() } else { BLOCK_STATE_PROP_VALUES_MAX_BYTES }
+        let (total, staged): (i64, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (i64, Vec<u8>)>(
+            s,
+            |mut st: SimState| -> (i64, Vec<u8>) {
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 {
+                    return (TELEMETRY_ERR_UNAVAILABLE, Vec.new<u8>())
+                }
+                let tmp: Vec<u8> = Vec.filled<u8>(want, 0u8)
+                let n: i64 = sim_block_state_prop_values_locked(st, state_id, prop_name, mut tmp.view_of_mut())
+                (n, move tmp)
+            },
+        )
+        if total > 0i64 && want > 0u64 {
+            let t: u64 = total.to_u64()
+            let k: u64 = if t < want { t } else { want }
+            let _w: u64 = copy_bytes_into(staged.view_of()[0u64..k], mut out[0u64..k])
+        }
+        total
+    }
     fn block_state_with(state_id: u32, prop_name: str, value: str) -> Option<u32> {
         std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
             if sim_block_state_with_locked(st, state_id, prop_name, value) is .Some(hit) {

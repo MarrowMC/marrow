@@ -19423,6 +19423,11 @@ public final class HostCoreRuntimeTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS), "i2042: 954 in range");
         checkEq(0, ServerPolicyCodec.BLOCK_CHANGE_STATUS_REQ_BYTES, "i2042: req bytes");
         checkEq(24, ServerPolicyCodec.BLOCK_CHANGE_STATUS_RESP_BYTES, "i2042: resp bytes");
+        checkEq(955, ServerPolicyCodec.SYNC_OP_BLOCK_STATE_PROP_VALUES, "i2082: sync op");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_STATE_PROP_VALUES), "i2082: 955 in range");
+        check(VersionPolicy.checkClotCompat("prev-1000.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC6E239706E56CAA6L, 0L, 5141, "0.3.20"),
+            HostAbi.MC_26_4_1, true).ok(), "i2082: prior 1000-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-997.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x41E4E07E69B0250EL, 0L, 5141, "0.3.19"),
             HostAbi.MC_26_4_1, true).ok(), "i2042: prior 997-op SDK_SCHEMA_HASH stays compatible");

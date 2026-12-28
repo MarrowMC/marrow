@@ -766,6 +766,8 @@ public final class Mc264ServerPolicy {
                 hcServerTickState(ad, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_BLOCK_CHANGE_STATUS ->
                 hcBlockChangeStatus(ad, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BLOCK_STATE_PROP_VALUES ->
+                Mc264WorldTelemetry.hcBlockStatePropValues(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->

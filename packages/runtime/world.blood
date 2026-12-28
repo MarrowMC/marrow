@@ -7978,6 +7978,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         rtw_block_state_prop(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], state_id, prop_name, mut out)
     }
+    fn block_state_prop_values(state_id: u32, prop_name: str, mut out: [u8]) -> i64 {
+        if h == 0u64 { return marrow.TELEMETRY_ERR_UNAVAILABLE }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        rtw_block_state_prop_values(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], state_id, prop_name, mut out)
+    }
     fn block_state_with(state_id: u32, prop_name: str, value: str) -> Option<u32> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

@@ -2271,6 +2271,99 @@ test "issue_2042_block_change_status_codec_and_tail_drop" {
     })
 }
 
+test "issue_2082_block_state_prop_values_simhost_and_content_pack" {
+    assert OP_WR_BLOCK_STATE_PROP_VALUES == 0x07F4u32
+    assert BLOCK_STATE_PROP_VALUES_REQ_HDR_BYTES == 12u64
+    assert BLOCK_STATE_PROP_VALUES_MAX_BYTES == 8_192u64
+    assert is_valid_block_state_prop_name("axis")
+    assert !is_valid_block_state_prop_name("")
+    assert !is_valid_block_state_prop_name("a,b")
+    assert !is_valid_block_state_prop_name("a=b")
+    assert !is_valid_block_state_prop_name("a\nb")
+    assert !is_valid_block_state_prop_name([0xFFu8])
+    let over: [u8; 65] = ['a'; 65]
+    assert !is_valid_block_state_prop_name(over)
+
+    // Content pack with custom enum (unfamiliar names), int, and bool properties.
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    let bd: content.BlockDef = content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 2.0f32, blast_res: 6.0f32, light_level: 0u8, min_tool_tier: 0u8,
+        tool_kind_mask: 0u16, render_layer: content.RENDER_SOLID,
+        flags: content.BLK_OPAQUE,
+        state_bits: content.STATE_LIT,
+        model_id: 0u32, loot_table_id: 0u32, map_color: 0xFF777777u32,
+    }
+    let sp_cadence: content.StatePropSpec = content.StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: content.PROP_ENUM, bit_width: 2u8, value_count: 3u16, min_val: 0i16, default_val: 0u16,
+    }
+    let sp_tier: content.StatePropSpec = content.StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: content.PROP_INT, bit_width: 2u8, value_count: 3u16, min_val: 1i16, default_val: 0u16,
+    }
+    b.add_state_prop("demo", "dial/cadence", "quorum,vesper,cinder_low", sp_cadence)
+    b.add_state_prop("demo", "dial/tier", "", sp_tier)
+    b.add_block_with_state_props("demo", "dial", bd, [
+        content.id_hash("demo", "dial/cadence"),
+        content.id_hash("demo", "dial/tier"),
+    ])
+    let .Ok(mcnt) = b.finish_checked() else { assert false; return }
+
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_content_pack(s, move mcnt)
+
+    // Registered vanilla-like states (oak_log axis x/y/z, stone stateless) + MOD_BLOCK_STATE_BIT alias.
+    sim_register_block_state(s, 10u32, "minecraft:stone", true, 0u32, 1.5f32, [])
+    sim_register_block_state(s, 20u32, "minecraft:oak_log[axis=x]", false, 0u32, 2.0f32, [])
+    sim_register_block_state(s, 21u32, "minecraft:oak_log[axis=y]", true, 0u32, 2.0f32, [])
+    sim_register_block_state(s, 22u32, "minecraft:oak_log[axis=z]", false, 0u32, 2.0f32, [])
+    sim_set_block_possible_props(s, 55u32, "shape=straight,inner_left\nwaterlogged=true,false\n")
+
+    let empty: [u8; 0] = []
+    let short_buf: [u8; 3] = [0u8; 3]
+    let buf: [u8; 128] = [0u8; 128]
+    provide { SimHost(s) } {
+        // Registered oak_log: size probe, short buffer, full read.
+        assert WorldRead.block_state_prop_values(21u32, "axis", mut empty) == 6i64
+        assert WorldRead.block_state_prop_values(21u32, "axis", mut short_buf) == 6i64
+        assert std.text.from_utf8_lossy(short_buf) == "x\ny"
+        assert WorldRead.block_state_prop_values(21u32, "axis", mut buf) == 6i64
+        assert std.text.from_utf8_lossy(buf[0u64..6u64]) == "x\ny\nz\n"
+
+        // Absent property on oak_log, stateless stone, unknown state, bit-31 invalid state, bad prop name.
+        assert WorldRead.block_state_prop_values(21u32, "lit", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+        assert WorldRead.block_state_prop_values(10u32, "axis", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+        assert WorldRead.block_state_prop_values(9999u32, "axis", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+        assert WorldRead.block_state_prop_values(0xC000_0000u32, "axis", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+        assert WorldRead.block_state_prop_values(21u32, "", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+
+        // Explicit sim_set_block_possible_props override.
+        let sn: i64 = WorldRead.block_state_prop_values(55u32, "shape", mut buf)
+        assert sn == 20i64 && std.text.from_utf8_lossy(buf[0u64..20u64]) == "straight\ninner_left\n"
+        assert WorldRead.block_state_prop_values(55u32, "axis", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+
+        // Content pack custom enum, int, bool, and absent property.
+        let .Some(dial_id) = WorldRead.block_state_id("demo:dial") else { assert false; return }
+        let cn: i64 = WorldRead.block_state_prop_values(dial_id, "cadence", mut buf)
+        assert cn == 25i64 && std.text.from_utf8_lossy(buf[0u64..25u64]) == "quorum\nvesper\ncinder_low\n"
+        let tn: i64 = WorldRead.block_state_prop_values(dial_id, "tier", mut buf)
+        assert tn == 6i64 && std.text.from_utf8_lossy(buf[0u64..6u64]) == "1\n2\n3\n"
+        let ln: i64 = WorldRead.block_state_prop_values(dial_id, "lit", mut buf)
+        assert ln == 11i64 && std.text.from_utf8_lossy(buf[0u64..11u64]) == "false\ntrue\n"
+        assert WorldRead.block_state_prop_values(dial_id, "axis", mut buf) == TELEMETRY_ERR_UNAVAILABLE
+
+        // MOD_BLOCK_STATE_BIT resolution (def_idx 0 -> demo:dial; unmapped 9 -> -1).
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.mod_block_states.insert(0u32, dial_id)
+        })
+        let mn: i64 = WorldRead.block_state_prop_values(MOD_BLOCK_STATE_BIT | 0u32, "cadence", mut empty)
+        assert mn == 25i64
+        assert WorldRead.block_state_prop_values(MOD_BLOCK_STATE_BIT | 9u32, "cadence", mut empty) == TELEMETRY_ERR_UNAVAILABLE
+    }
+}
+
 test "issue_1927_container_open_codec_and_sim_non_cancellable" {
     assert HOOK_ID_CONTAINER_OPEN == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CONTAINER_OPEN.to_u16()
     assert HOOK_ID_CONTAINER_OPEN == 1045u16

@@ -5054,6 +5054,88 @@ test "issue_2042_block_change_status_dispatch_and_tail_drop" {
     }
 }
 
+test "issue_2082_block_state_prop_values_dispatch_and_gates" {
+    assert SYNC_OP_BLOCK_STATE_PROP_VALUES == 955u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_BLOCK_STATE_PROP_VALUES)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_BLOCK_STATE_PROP_VALUES)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let p_in: u64 = RtC.mrt_alloc_zero(96u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(64u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let req: [u8; 16] = [0u8; 16]
+        wire.put_u32_le(mut req, 0u64, 21u32)
+        wire.put_u32_le(mut req, 4u64, 32u32)
+        wire.put_u32_le(mut req, 8u64, 4u32)
+        req[12u64] = 'a'; req[13u64] = 'x'; req[14u64] = 'i'; req[15u64] = 's'
+        sys.SysC.msys_mem_write(p_in, req)
+
+        let op: u32 = marrow.OP_WR_BLOCK_STATE_PROP_VALUES
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 16u32, p_out, 64u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 12u32, p_out, 64u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 15u32, p_out, 64u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 77u32, p_out, 64u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, 0u64, 16u32, p_out, 64u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 16u32, p_out, 11u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 16u32, 0u64, 64u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // SimHost path: absent -> -1, seeded -> "x\ny\nz\n" (and size probe with req_max=0).
+        let rbuf: [u8; 32] = [0u8; 32]
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 16u32, p_out, 64u32, 0u64, bh) == 12i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf[0u64..12u64])
+        assert wire.get_i64_le(rbuf, 0u64) == -1i64 && wire.get_u32_le(rbuf, 8u64) == 0u32
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            let _ = b_sl[0u64].sim.world_telemetry.block_props.insert(21u32, "axis=x,y,z\n".clone())
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 16u32, p_out, 64u32, 0u64, bh) == 18i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf[0u64..18u64])
+        assert wire.get_i64_le(rbuf, 0u64) == 6i64 && wire.get_u32_le(rbuf, 8u64) == 6u32
+        assert std.text.from_utf8_lossy(rbuf[12u64..18u64]) == "x\ny\nz\n"
+
+        // Size probe (req_max = 0).
+        wire.put_u32_le(mut req, 4u64, 0u32)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 16u32, p_out, 12u32, 0u64, bh) == 12i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf[0u64..12u64])
+        assert wire.get_i64_le(rbuf, 0u64) == 6i64 && wire.get_u32_le(rbuf, 8u64) == 0u32
+
+        // Common op: allowed on both client hooks (including remote_session) and server hooks.
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].is_server_hook = false
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 16u32, p_out, 64u32, 0u64, bh) == 12i32
+        assert tlt_spy_read(spy_mem).0 == 1u64 && tlt_spy_read(spy_mem).1 == SYNC_OP_BLOCK_STATE_PROP_VALUES
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = true
+            b_sl[0u64].mod_cfg.remote_session = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, op, p_in, 16u32, p_out, 64u32, 0u64, bh) == 12i32
+        assert tlt_spy_read(spy_mem).0 == 2u64 && tlt_spy_read(spy_mem).1 == SYNC_OP_BLOCK_STATE_PROP_VALUES
+    }
+}
+
 test "issue_1928_player_consume_stack_dispatch_and_gates" {
     assert rt_is_ww_block_policy_op(marrow.OP_WW_PLAYER_CONSUME_STACK)
     assert rt_host_sync_op_is_mutating(SYNC_OP_PLAYER_CONSUME_STACK)

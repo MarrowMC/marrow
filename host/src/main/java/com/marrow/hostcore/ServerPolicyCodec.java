@@ -816,6 +816,12 @@ public final class ServerPolicyCodec {
     public static final int BLOCK_CHANGE_STATUS_REQ_BYTES = 0;
     /** Exact response byte size for {@link #SYNC_OP_BLOCK_CHANGE_STATUS}. */
     public static final int BLOCK_CHANGE_STATUS_RESP_BYTES = 24;
+    /** Common, read-only {@code WorldRead.block_state_prop_values}: {@code state_id:u32@0, req_max:u32@4, name_len:u32@8, utf8[name_len]@12 -> total:i64@0, copy_len:u32@8, utf8@12}. */
+    public static final int SYNC_OP_BLOCK_STATE_PROP_VALUES = 955;
+    /** Fixed request header byte size for {@link #SYNC_OP_BLOCK_STATE_PROP_VALUES}. */
+    public static final int BLOCK_STATE_PROP_VALUES_REQ_HDR_BYTES = 12;
+    /** Maximum serialized UTF-8 byte length returned by {@link #SYNC_OP_BLOCK_STATE_PROP_VALUES} ({@code 8 KiB}). */
+    public static final int BLOCK_STATE_PROP_VALUES_MAX_BYTES = 8_192;
 
     /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
     public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;

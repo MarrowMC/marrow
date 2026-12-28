@@ -12750,6 +12750,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_BLOCK_CHANGE_STATUS {
         return rt_dispatch_wr_block_change_status_raw(bh, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_BLOCK_STATE_PROP_VALUES {
+        return rt_dispatch_wr_block_state_prop_values_raw(bh, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_WORLD_READ && op == marrow.OP_WR_PLAYER_STAT {
         return rt_dispatch_wr_player_stat_raw(bh, in_ptr, in_len, out_ptr, out_cap)
     }

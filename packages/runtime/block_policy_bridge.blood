@@ -118,6 +118,8 @@ pub const SYNC_OP_PLAYER_STAT: u32 = 951u32
 pub const SYNC_OP_SERVER_TICK_STATE: u32 = 953u32
 /// Host sync opcode: common, read-only `WorldRead.block_change_status`.
 pub const SYNC_OP_BLOCK_CHANGE_STATUS: u32 = 954u32
+/// Host sync opcode: common, read-only `WorldRead.block_state_prop_values`.
+pub const SYNC_OP_BLOCK_STATE_PROP_VALUES: u32 = 955u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -1183,6 +1185,79 @@ pub fn rt_dispatch_wr_block_change_status_raw(
     let buf: [u8; 24] = [0u8; 24]
     let _ = marrow.encode_block_change_status(mut buf, st)
     svc_reply_bytes(out_ptr, out_cap, buf)
+}
+
+/// Runtime implementation of common, read-only `WorldRead.block_state_prop_values`.
+pub fn rtw_block_state_prop_values(b: HostBridge, state_id: u32, prop_name: [u8], mut out: [u8]) -> i64 needs { sys.SysC } {
+    if !marrow.is_valid_block_state_prop_name(prop_name) {
+        return marrow.TELEMETRY_ERR_UNAVAILABLE
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if b.host_sync_call_fn == 0u64 { return marrow.TELEMETRY_ERR_UNAVAILABLE }
+        let nlen: u64 = prop_name.len()
+        let want: u64 = if out.len() > marrow.BLOCK_STATE_PROP_VALUES_MAX_BYTES { marrow.BLOCK_STATE_PROP_VALUES_MAX_BYTES } else { out.len() }
+        let req: [u8; 76] = [0u8; 76]
+        wire.put_u32_le(mut req, 0u64, state_id)
+        wire.put_u32_le(mut req, 4u64, want.to_u32())
+        wire.put_u32_le(mut req, 8u64, nlen.to_u32())
+        let i: u64 = 0u64
+        while i < nlen {
+            req[12u64 + i] = prop_name[i]
+            i += 1u64
+        }
+        if want <= 256u64 {
+            let resp: [u8; 268] = [0u8; 268]
+            let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_BLOCK_STATE_PROP_VALUES, req[0u64..(12u64 + nlen)], mut resp[0u64..(12u64 + want)])
+            return wt_unpack_text_reply(resp[0u64..(12u64 + want)], rc, mut out)
+        }
+        let resp: Vec<u8> = Vec.filled<u8>(12u64 + want, 0u8)
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_BLOCK_STATE_PROP_VALUES, req[0u64..(12u64 + nlen)], mut resp.view_of_mut())
+        return wt_unpack_text_reply(resp.view_of(), rc, mut out)
+    }
+    marrow.sim_block_state_prop_values_bytes_locked(b.sim, state_id, prop_name, mut out)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_BLOCK_STATE_PROP_VALUES` (common, read-only `WorldRead`).
+pub fn rt_dispatch_wr_block_state_prop_values_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let il: u64 = in_len.to_u64()
+    if il < 13u64 || il > 12u64 + marrow.BLOCK_STATE_PROP_NAME_MAX_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 12u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 76] = [0u8; 76]
+    sys.SysC.msys_mem_copy(in_ptr, mut req[0u64..il])
+    let state_id: u32 = wire.get_u32_le(req, 0u64)
+    let req_max: u64 = wire.get_u32_le(req, 4u64).to_u64()
+    let nlen: u64 = wire.get_u32_le(req, 8u64).to_u64()
+    if nlen == 0u64 || nlen > marrow.BLOCK_STATE_PROP_NAME_MAX_BYTES || 12u64 + nlen != il {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let prop_name: [u8] = req[12u64..(12u64 + nlen)]
+    if !marrow.is_valid_block_state_prop_name(prop_name) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let room: u64 = out_cap.to_u64() - 12u64
+    let w0: u64 = if req_max < marrow.BLOCK_STATE_PROP_VALUES_MAX_BYTES { req_max } else { marrow.BLOCK_STATE_PROP_VALUES_MAX_BYTES }
+    let want: u64 = if w0 < room { w0 } else { room }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if want <= 256u64 {
+        let buf: [u8; 256] = [0u8; 256]
+        let total: i64 = rtw_block_state_prop_values(b_sl[0u64], state_id, prop_name, mut buf[0u64..want])
+        return wt_reply_text(out_ptr, out_cap, total, buf[0u64..want])
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(want, 0u8)
+    let total: i64 = rtw_block_state_prop_values(b_sl[0u64], state_id, prop_name, mut buf.view_of_mut())
+    wt_reply_text(out_ptr, out_cap, total, buf.view_of())
 }
 
 

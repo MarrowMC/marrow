@@ -3795,6 +3795,196 @@ pub fn sim_block_state_with_locked(st: SimState, state_id: u32, prop_name: str, 
     sim_block_state_with_bytes_locked(st, state_id, prop_name, value)
 }
 
+/// Maximum UTF-8 bytes returned by `WorldRead.block_state_prop_values` (`8 KiB`).
+pub const BLOCK_STATE_PROP_VALUES_MAX_BYTES: u64 = 8_192u64
+/// Fixed little-endian request header size for `WorldRead.block_state_prop_values` (`12` bytes: `state_id:u32, req_max:u32, name_len:u32`).
+pub const BLOCK_STATE_PROP_VALUES_REQ_HDR_BYTES: u64 = 12u64
+
+@budget(max_heap_allocs: 0)
+priv fn ei_is_valid_prop_name_strict(tok: [u8]) -> bool {
+    if !ei_is_valid_prop_token(tok, BLOCK_STATE_PROP_NAME_MAX_BYTES) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < tok.len() {
+        let ch: u8 = tok[i]
+        if ch == '\n' || ch == '\r' {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `prop_name` is a valid non-empty UTF-8 block-state property name token
+/// (`1..=BLOCK_STATE_PROP_NAME_MAX_BYTES`, without `,`, `=`, `[`, `]`, NUL, LF, or CR).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_block_state_prop_name(prop_name: [u8]) -> bool {
+    ei_is_valid_prop_name_strict(prop_name)
+}
+
+priv fn ei_sep_values_to_lines(vals: [u8], sep: u8, mut out: [u8]) -> i64 {
+    if vals.len() == 0u64 {
+        return 0i64
+    }
+    let buf: Vec<u8> = Vec.with_capacity<u8>(vals.len() + 1u64)
+    let i: u64 = 0u64
+    while i < vals.len() {
+        let ch: u8 = vals[i]
+        if ch == sep {
+            buf.push('\n')
+        } else {
+            buf.push(ch)
+        }
+        i += 1u64
+    }
+    buf.push('\n')
+    copy_bounded_text_i64(buf.view_of(), BLOCK_STATE_PROP_VALUES_MAX_BYTES, mut out)
+}
+
+priv fn ei_lookup_possible_props_line(props_text: [u8], prop_name: [u8], mut out: [u8]) -> i64 {
+    let n: u64 = props_text.len()
+    let pos: u64 = 0u64
+    while pos < n {
+        let end: u64 = pos
+        while end < n && props_text[end] != '\n' {
+            end += 1u64
+        }
+        let line: [u8] = props_text[pos..end]
+        let eq: u64 = 0u64
+        while eq < line.len() && line[eq] != '=' {
+            eq += 1u64
+        }
+        if eq < line.len() && ei_bytes_eq(line[0u64..eq], prop_name) {
+            return ei_sep_values_to_lines(line[(eq + 1u64)..line.len()], ',', mut out)
+        }
+        pos = end + 1u64
+    }
+    TELEMETRY_ERR_UNAVAILABLE
+}
+
+/// Reads the allowed canonical values of `prop_name` on `state_id` as newline-terminated UTF-8
+/// (`"v1\nv2\n"`) from a locked `SimState`. Checks `sim_set_block_possible_props` overrides first,
+/// then `st.content_pack` (`content.block_prop_specs`), then registered `st.block_state_names`
+/// sharing the same bare `ns:path` block ID (ordered by ascending `state_id`).
+pub fn sim_block_state_prop_values_bytes_locked(
+    st: SimState,
+    state_id: u32,
+    prop_name: [u8],
+    mut out: [u8],
+) -> i64 {
+    if !ei_is_valid_prop_name_strict(prop_name) {
+        return TELEMETRY_ERR_UNAVAILABLE
+    }
+    if st.world_telemetry.block_props.get_view(state_id) is .Some(txt) {
+        return ei_lookup_possible_props_line(txt, prop_name, mut out)
+    }
+    let .Some(sid) = sim_resolve_block_state_locked(st, state_id) else {
+        return TELEMETRY_ERR_UNAVAILABLE
+    }
+    if sid != state_id {
+        if st.world_telemetry.block_props.get_view(sid) is .Some(txt) {
+            return ei_lookup_possible_props_line(txt, prop_name, mut out)
+        }
+    }
+    let .Some(name) = st.block_state_names.get_view(sid) else {
+        return TELEMETRY_ERR_UNAVAILABLE
+    }
+    let nb: [u8] = name
+    let lb: u64 = 0u64
+    while lb < nb.len() && nb[lb] != '[' {
+        lb += 1u64
+    }
+    if lb == 0u64 {
+        return TELEMETRY_ERR_UNAVAILABLE
+    }
+    let bare: [u8] = nb[0u64..lb]
+    if st.content_pack.len() > 0u64 {
+        let raw: [u8] = st.content_pack.view_of()
+        if content.ContentPackView.open_fast(raw) is .Ok { value: v } {
+            let bare_str: str = name[0u64..lb]
+            if content.resolve_block_state_name(v, raw, bare_str) is .Some(res) {
+                if content.block_at(raw, res.block_idx) is .Some(bd) {
+                    if content.block_prop_specs(v, raw, res.block_idx, res.block_hash, bd.state_bits) is .Some(specs) {
+                        let si: u64 = 0u64
+                        while si < specs.len() {
+                            if ei_bytes_eq(specs[si].name, prop_name) {
+                                return ei_sep_values_to_lines(specs[si].values, '|', mut out)
+                            }
+                            si += 1u64
+                        }
+                        return TELEMETRY_ERR_UNAVAILABLE
+                    }
+                }
+            }
+        }
+    }
+    // Fall back to registered block_state_names sharing the same bare `ns:path[` prefix.
+    if lb == nb.len() {
+        return TELEMETRY_ERR_UNAVAILABLE
+    }
+    let keys: Vec<u32> = Vec.new<u32>()
+    for k in st.block_state_names.keys_view() {
+        if st.block_state_names.get_view(k) is .Some(kn) {
+            let kb: [u8] = kn
+            if kb.len() > lb + 1u64 && kb[lb] == '[' && ei_bytes_eq(kb[0u64..lb], bare) {
+                keys.push(k)
+            }
+        }
+    }
+    // Insertion sort ascending by state_id for deterministic order.
+    let ki: u64 = 1u64
+    while ki < keys.len() {
+        let cur: u32 = keys[ki]
+        let kj: u64 = ki
+        while kj > 0u64 && keys[kj - 1u64] > cur {
+            keys[kj] = keys[kj - 1u64]
+            kj -= 1u64
+        }
+        keys[kj] = cur
+        ki += 1u64
+    }
+    let seen: Vec<str> = Vec.new<str>()
+    let buf: Vec<u8> = Vec.new<u8>()
+    ki = 0u64
+    while ki < keys.len() {
+        if st.block_state_names.get_view(keys[ki]) is .Some(kn) {
+            let kb: [u8] = kn
+            if ei_find_prop_value_span(kb, prop_name) is .Some((vs, ve)) {
+                let val: [u8] = kb[vs..ve]
+                let dup: bool = false
+                let di: u64 = 0u64
+                while di < seen.len() {
+                    if ei_bytes_eq(seen[di], val) {
+                        dup = true
+                        break
+                    }
+                    di += 1u64
+                }
+                if !dup {
+                    seen.push(kn[vs..ve].clone())
+                    let vi: u64 = 0u64
+                    while vi < val.len() {
+                        buf.push(val[vi])
+                        vi += 1u64
+                    }
+                    buf.push('\n')
+                }
+            }
+        }
+        ki += 1u64
+    }
+    if seen.len() == 0u64 {
+        return TELEMETRY_ERR_UNAVAILABLE
+    }
+    copy_bounded_text_i64(buf.view_of(), BLOCK_STATE_PROP_VALUES_MAX_BYTES, mut out)
+}
+
+/// Reads the allowed canonical values of `prop_name` on `state_id` from a locked `SimState`.
+pub fn sim_block_state_prop_values_locked(st: SimState, state_id: u32, prop_name: str, mut out: [u8]) -> i64 {
+    sim_block_state_prop_values_bytes_locked(st, state_id, prop_name, mut out)
+}
+
 /// Reads simulated `BeehiveInfo` at `(dim, x, y, z)` from a locked `SimState`.
 pub fn sim_beehive_info_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> Option<BeehiveInfo> {
     let i: u64 = 0u64

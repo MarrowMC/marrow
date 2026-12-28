@@ -10293,6 +10293,51 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let r: i64 = bmod_decode_read_i64_slice(resp[0u64..n], mut out, want, -1i64, 0u64)
         if r < 0i64 || r > BLOCK_STATE_PROP_VALUE_MAX_BYTES.to_i64() { -1i32 } else { r.to_i32() }
     }
+    fn block_state_prop_values(state_id: u32, prop_name: str, mut out: [u8]) -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return TELEMETRY_ERR_UNAVAILABLE }
+        let raw_name: [u8] = prop_name
+        if !is_valid_block_state_prop_name(raw_name) { return TELEMETRY_ERR_UNAVAILABLE }
+        let nlen: u64 = raw_name.len()
+        let want: u64 = if out.len() < BLOCK_STATE_PROP_VALUES_MAX_BYTES { out.len() } else { BLOCK_STATE_PROP_VALUES_MAX_BYTES }
+        let req: [u8; 76] = [0u8; 76]
+        wire.put_u32_le(mut req, 0u64, state_id)
+        wire.put_u32_le(mut req, 4u64, want.to_u32())
+        wire.put_u32_le(mut req, 8u64, nlen.to_u32())
+        let _nw: u64 = copy_bytes_into(raw_name, mut req[12u64..(12u64 + nlen)])
+        if want <= 256u64 {
+            let resp: [u8; 268] = [0u8; 268]
+            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_STATE_PROP_VALUES, req[0u64..(12u64 + nlen)], mut resp[0u64..(12u64 + want)]) else {
+                return TELEMETRY_ERR_UNAVAILABLE
+            }
+            if n < 12u64 { return TELEMETRY_ERR_UNAVAILABLE }
+            let total: i64 = wire.get_i64_le(resp, 0u64)
+            if total == TELEMETRY_ERR_TOO_LARGE { return TELEMETRY_ERR_TOO_LARGE }
+            if total < 0i64 || total > BLOCK_STATE_PROP_VALUES_MAX_BYTES.to_i64() { return TELEMETRY_ERR_UNAVAILABLE }
+            let clen: u64 = wire.get_u32_le(resp, 8u64).to_u64()
+            let k0: u64 = if clen < n - 12u64 { clen } else { n - 12u64 }
+            let k: u64 = if k0 < out.len() { k0 } else { out.len() }
+            if k > 0u64 {
+                let _w: u64 = copy_bytes_into(resp[12u64..(12u64 + k)], mut out[0u64..k])
+            }
+            return total
+        }
+        let resp: Vec<u8> = Vec.filled<u8>(12u64 + want, 0u8)
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_STATE_PROP_VALUES, req[0u64..(12u64 + nlen)], mut resp.view_of_mut()) else {
+            return TELEMETRY_ERR_UNAVAILABLE
+        }
+        if n < 12u64 { return TELEMETRY_ERR_UNAVAILABLE }
+        let rv: [u8] = resp.view_of()
+        let total: i64 = wire.get_i64_le(rv, 0u64)
+        if total == TELEMETRY_ERR_TOO_LARGE { return TELEMETRY_ERR_TOO_LARGE }
+        if total < 0i64 || total > BLOCK_STATE_PROP_VALUES_MAX_BYTES.to_i64() { return TELEMETRY_ERR_UNAVAILABLE }
+        let clen: u64 = wire.get_u32_le(rv, 8u64).to_u64()
+        let k0: u64 = if clen < n - 12u64 { clen } else { n - 12u64 }
+        let k: u64 = if k0 < out.len() { k0 } else { out.len() }
+        if k > 0u64 {
+            let _w: u64 = copy_bytes_into(rv[12u64..(12u64 + k)], mut out[0u64..k])
+        }
+        total
+    }
     fn block_state_with(state_id: u32, prop_name: str, value: str) -> Option<u32> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let raw_name: [u8] = prop_name
