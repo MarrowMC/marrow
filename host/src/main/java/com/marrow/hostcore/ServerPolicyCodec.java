@@ -794,6 +794,22 @@ public final class ServerPolicyCodec {
     public static final int PLAYER_STAT_REQ_BYTES = 16;
     /** Exact response byte size for {@link #SYNC_OP_PLAYER_STAT}. */
     public static final int PLAYER_STAT_RESP_BYTES = 4;
+    /** Server-only, read-only {@code WorldRead.server_tick_state}: {@code 0 B -> 1 B absent (0) or 8 B present (present:u8=1, flags:u8, pad:u16=0, tick_rate:f32 LE)}. */
+    public static final int SYNC_OP_SERVER_TICK_STATE = 953;
+    /** Exact request byte size for {@link #SYNC_OP_SERVER_TICK_STATE}. */
+    public static final int SERVER_TICK_STATE_REQ_BYTES = 0;
+    /** Exact present response byte size for {@link #SYNC_OP_SERVER_TICK_STATE}. */
+    public static final int SERVER_TICK_STATE_RESP_BYTES = 8;
+    /** Flag bit for {@link #SYNC_OP_SERVER_TICK_STATE}: {@code runs_normally}. */
+    public static final int SERVER_TICK_FLAG_RUNS_NORMALLY = 1;
+    /** Flag bit for {@link #SYNC_OP_SERVER_TICK_STATE}: {@code frozen}. */
+    public static final int SERVER_TICK_FLAG_FROZEN = 2;
+    /** Flag bit for {@link #SYNC_OP_SERVER_TICK_STATE}: {@code stepping}. */
+    public static final int SERVER_TICK_FLAG_STEPPING = 4;
+    /** Flag bit for {@link #SYNC_OP_SERVER_TICK_STATE}: {@code sprinting}. */
+    public static final int SERVER_TICK_FLAG_SPRINTING = 8;
+    /** Mask of all valid flag bits for {@link #SYNC_OP_SERVER_TICK_STATE}. */
+    public static final int SERVER_TICK_FLAG_MASK = 0x0F;
 
     /** Server-only, read-only {@code WorldRead.command_arg_entities}: {@code name_len:u16@0, pad:u16=0@2, utf8[name_len]@4 -> total:i64@0, copied:u32@8, ids:u64[copied]@12}. */
     public static final int SYNC_OP_COMMAND_ARG_ENTITIES = 944;

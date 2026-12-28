@@ -5636,6 +5636,17 @@ pub shareable service WorldRead {
     /// In `SimHost`, reads `sim_set_weather_timers` (also updated by `WorldWrite.set_world_weather`)
     /// and returns `.None` for Nether (`-1`) and End (`1`).
     fn weather_timers(dim: i32) -> Option<WeatherTimers>
+    /// Returns the server's current simulation step, freeze, step, sprint, and target tick-rate
+    /// state from `MinecraftServer.tickRateManager()`. On Minecraft 26.4.1, `on_server_tick` runs
+    /// at the tail of `MinecraftServer.tickServer`, after `tickRateManager.tick()` and
+    /// `tickChildren()`, so `runs_normally` reflects whether the current tick simulated game
+    /// elements (including both the first and last tick of `/tick step`), and `stepping` is `true`
+    /// while `isSteppingForward()` or `frozen && runs_normally`. Returns `.None` when there is no
+    /// server, the server is stopping or stopped, called off the server thread, or the manager is
+    /// absent. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`, returning
+    /// `.None` to callers). In `SimHost`, defaults to running normally at `20.0` TPS and is
+    /// updated with `sim_set_server_tick_state`.
+    fn server_tick_state() -> Option<ServerTickState>
     /// Reads an online server player's statistic value (`ServerStatsCounter.getValue`), using the
     /// same `STAT_*` constants (`0..=STAT_TYPE_MAX`) and registry ID `target_hash` conventions as
     /// `WorldWrite.player_award_stat`. Returns `0` when the player is offline/unknown/synthetic,

@@ -1513,6 +1513,61 @@ public final class Mc264PillarOPr1Test {
             Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_STAT, psReq, 16, psOut, 4),
             "i1983: stat_type 9 returns 4 B");
         checkEq(0, HostCallCodec.getLe32(psOut, 0), "i1983: stat_type 9 writes 0");
+        // #2041: SYNC_OP_SERVER_TICK_STATE (953, server-only, read-only): 0 B -> 1 B (0) or 8 B.
+        byte[] tsOut = new byte[8];
+        checkEq(953, ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE, "i2041: sync op");
+        checkEq(0, ServerPolicyCodec.SERVER_TICK_STATE_REQ_BYTES, "i2041: req bytes");
+        checkEq(8, ServerPolicyCodec.SERVER_TICK_STATE_RESP_BYTES, "i2041: resp bytes");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE, new byte[1], 1, tsOut, 8),
+            "i2041: non-empty in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE, null, 0, tsOut, 7),
+            "i2041: small outCap");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE, null, 0, new byte[7], 8),
+            "i2041: small out array");
+        tsOut[0] = 9;
+        checkEq(1,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE, null, 0, tsOut, 8),
+            "i2041: null adapter 1B");
+        checkEq(0, tsOut[0], "i2041: null adapter -> None");
+        checkEq(1, Mc264ServerPolicy.encodeServerTickState(null, tsOut), "i2041: null manager 1B");
+        checkEq(0, tsOut[0], "i2041: null manager -> None");
+        checkEq(1, Mc264ServerPolicy.encodeServerTickStateRaw(true, false, false, false, Float.NaN, tsOut), "i2041: NaN -> None");
+        checkEq(1, Mc264ServerPolicy.encodeServerTickStateRaw(true, false, false, false, 0.0f, tsOut), "i2041: 0 -> None");
+        // Exercise real 26.4.1 TickRateManager: normal -> freeze -> step 2 (first & last!) -> frozen -> unfreeze.
+        net.minecraft.world.TickRateManager trm = new net.minecraft.world.TickRateManager();
+        trm.tick();
+        checkEq(8, Mc264ServerPolicy.encodeTickRateManager(trm, false, tsOut), "i2041: normal 8B");
+        checkEq(1, tsOut[0], "i2041: normal present");
+        checkEq(ServerPolicyCodec.SERVER_TICK_FLAG_RUNS_NORMALLY, tsOut[1] & 0xFF, "i2041: normal flags");
+        checkEq(0, tsOut[2] | tsOut[3], "i2041: pad zero");
+        checkEq(Float.floatToRawIntBits(20.0f), HostCallCodec.getLe32(tsOut, 4), "i2041: default 20 TPS");
+        trm.setFrozen(true);
+        trm.tick();
+        checkEq(8, Mc264ServerPolicy.encodeTickRateManager(trm, false, tsOut), "i2041: frozen 8B");
+        checkEq(ServerPolicyCodec.SERVER_TICK_FLAG_FROZEN, tsOut[1] & 0xFF, "i2041: frozen idle flags");
+        trm.setFrozenTicksToRun(2);
+        trm.tick(); // first step (frozenTicksToRun: 2 -> 1, runGameElements: true)
+        checkEq(8, Mc264ServerPolicy.encodeTickRateManager(trm, false, tsOut), "i2041: step 1/2 8B");
+        int stepFlags = ServerPolicyCodec.SERVER_TICK_FLAG_RUNS_NORMALLY
+            | ServerPolicyCodec.SERVER_TICK_FLAG_FROZEN
+            | ServerPolicyCodec.SERVER_TICK_FLAG_STEPPING;
+        checkEq(stepFlags, tsOut[1] & 0xFF, "i2041: step 1/2 runs_normally + frozen + stepping");
+        trm.tick(); // last step (frozenTicksToRun: 1 -> 0, runGameElements: true)
+        checkEq(8, Mc264ServerPolicy.encodeTickRateManager(trm, false, tsOut), "i2041: step 2/2 8B");
+        checkEq(stepFlags, tsOut[1] & 0xFF, "i2041: step 2/2 (last) runs_normally + frozen + stepping");
+        trm.tick(); // back to frozen idle
+        checkEq(8, Mc264ServerPolicy.encodeTickRateManager(trm, false, tsOut), "i2041: post-step frozen 8B");
+        checkEq(ServerPolicyCodec.SERVER_TICK_FLAG_FROZEN, tsOut[1] & 0xFF, "i2041: post-step frozen flags");
+        trm.setFrozen(false);
+        trm.setTickRate(10.0f);
+        trm.tick();
+        checkEq(8, Mc264ServerPolicy.encodeTickRateManager(trm, true, tsOut), "i2041: sprint 8B");
+        checkEq(ServerPolicyCodec.SERVER_TICK_FLAG_RUNS_NORMALLY | ServerPolicyCodec.SERVER_TICK_FLAG_SPRINTING,
+            tsOut[1] & 0xFF, "i2041: sprint flags");
+        checkEq(Float.floatToRawIntBits(10.0f), HostCallCodec.getLe32(tsOut, 4), "i2041: 10 TPS");
         // #1917: SYNC_OP_WEATHER_TIMERS (947, server-only, read-only): 4 B -> 1 B (0) or 16 B.
         byte[] wtReq = new byte[4];
         byte[] wtOut = new byte[16];

@@ -2141,6 +2141,83 @@ test "issue_1917_weather_timers_codec_and_simhost" {
     provide { SimHost(s) } { assert WorldRead.weather_timers(0i32) is .None }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn bp_server_tick_state_zero_alloc(st: SimBlockPolicyState, raw: [u8]) -> (Option<ServerTickState>, Option<ServerTickState>) {
+    (sim_server_tick_state_locked(st), decode_server_tick_state_resp(raw))
+}
+
+test "issue_2041_server_tick_state_codec_and_simhost" {
+    assert OP_WR_SERVER_TICK_STATE == 0x07F2u32
+    assert SERVER_TICK_STATE_REQ_BYTES == 0u64
+    assert SERVER_TICK_STATE_RESP_BYTES == 8u64
+
+    let def: ServerTickState = server_tick_state_default()
+    assert def.runs_normally && !def.frozen && !def.stepping && !def.sprinting && def.tick_rate == 20.0f32
+
+    let want: ServerTickState = ServerTickState {
+        runs_normally: true, frozen: true, stepping: true, sprinting: false, tick_rate: 10.0f32,
+    }
+    let buf: [u8; 8] = [0u8; 8]
+    assert !encode_server_tick_state_resp(mut buf[0u64..7u64], want)
+    assert encode_server_tick_state_resp(mut buf, want)
+    assert decode_server_tick_state_resp(buf) == .Some(want)
+    assert decode_server_tick_state_resp(buf[0u64..7u64]) is .None
+    assert decode_server_tick_state_resp([0u8]) is .None
+
+    // Reject bad present byte, unknown flag bit, non-zero padding, and non-finite/non-positive tick_rate.
+    buf[0u64] = 2u8
+    assert decode_server_tick_state_resp(buf) is .None
+    buf[0u64] = 1u8
+    buf[1u64] = 0x10u8
+    assert decode_server_tick_state_resp(buf) is .None
+    buf[1u64] = SERVER_TICK_FLAG_RUNS_NORMALLY | SERVER_TICK_FLAG_SPRINTING
+    buf[2u64] = 1u8
+    assert decode_server_tick_state_resp(buf) is .None
+    buf[2u64] = 0u8
+    buf[3u64] = 1u8
+    assert decode_server_tick_state_resp(buf) is .None
+    buf[3u64] = 0u8
+    wire.put_f32_le(mut buf, 4u64, 0.0f32)
+    assert decode_server_tick_state_resp(buf) is .None
+    wire.put_f32_le(mut buf, 4u64, -5.0f32)
+    assert decode_server_tick_state_resp(buf) is .None
+    wire.put_u32_le(mut buf, 4u64, std.f32.NAN.to_bits())
+    assert decode_server_tick_state_resp(buf) is .None
+    wire.put_u32_le(mut buf, 4u64, std.f32.INFINITY.to_bits())
+    assert decode_server_tick_state_resp(buf) is .None
+    assert !encode_server_tick_state_resp(mut buf, ServerTickState {
+        runs_normally: true, frozen: false, stepping: false, sprinting: false, tick_rate: 0.0f32,
+    })
+    assert !encode_server_tick_state_resp(mut buf, ServerTickState {
+        runs_normally: true, frozen: false, stepping: false, sprinting: false, tick_rate: std.f32.NAN,
+    })
+    assert encode_server_tick_state_resp(mut buf, want)
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    provide { SimHost(s) } {
+        assert WorldRead.server_tick_state() == .Some(def)
+    }
+    // Frozen -> /tick step 1 (runs_normally && stepping) -> frozen -> sprint -> .None.
+    let frozen_idle: ServerTickState = ServerTickState {
+        runs_normally: false, frozen: true, stepping: false, sprinting: false, tick_rate: 20.0f32,
+    }
+    sim_set_server_tick_state(s, .Some(frozen_idle))
+    provide { SimHost(s) } { assert WorldRead.server_tick_state() == .Some(frozen_idle) }
+    sim_set_server_tick_state(s, .Some(want))
+    provide { SimHost(s) } { assert WorldRead.server_tick_state() == .Some(want) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert bp_server_tick_state_zero_alloc(st.block_policy, buf) == (.Some(want), .Some(want))
+    })
+    let sprint: ServerTickState = ServerTickState {
+        runs_normally: true, frozen: false, stepping: false, sprinting: true, tick_rate: 40.0f32,
+    }
+    sim_set_server_tick_state(s, .Some(sprint))
+    provide { SimHost(s) } { assert WorldRead.server_tick_state() == .Some(sprint) }
+    sim_set_server_tick_state(s, .None)
+    provide { SimHost(s) } { assert WorldRead.server_tick_state() is .None }
+}
+
 test "issue_1927_container_open_codec_and_sim_non_cancellable" {
     assert HOOK_ID_CONTAINER_OPEN == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CONTAINER_OPEN.to_u16()
     assert HOOK_ID_CONTAINER_OPEN == 1045u16

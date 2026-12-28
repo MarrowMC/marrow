@@ -19412,6 +19412,13 @@ public final class HostCoreRuntimeTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS), "i1917: 947 in range");
         checkEq(4, ServerPolicyCodec.WEATHER_TIMERS_REQ_BYTES, "i1917: req bytes");
         checkEq(16, ServerPolicyCodec.WEATHER_TIMERS_RESP_BYTES, "i1917: resp bytes");
+        checkEq(953, ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE, "i2041: sync op");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE), "i2041: 953 in range");
+        checkEq(0, ServerPolicyCodec.SERVER_TICK_STATE_REQ_BYTES, "i2041: req bytes");
+        checkEq(8, ServerPolicyCodec.SERVER_TICK_STATE_RESP_BYTES, "i2041: resp bytes");
+        check(VersionPolicy.checkClotCompat("prev-996.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x8EB14795D22B66C3L, 0L, 5141, "0.3.19"),
+            HostAbi.MC_26_4_1, true).ok(), "i2041: prior 996-op SDK_SCHEMA_HASH stays compatible");
         checkEq(943, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, "i1863: sync op");
         checkEq(562, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, "i1856: sync op");
         checkEq(941, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, "i1821: sync op");

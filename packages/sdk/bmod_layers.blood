@@ -9851,6 +9851,14 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != WEATHER_TIMERS_RESP_BYTES { return .None }
         decode_weather_timers_resp(resp)
     }
+    fn server_tick_state() -> Option<ServerTickState> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let req: [u8; 0] = []
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_SERVER_TICK_STATE, req, mut resp) else { return .None }
+        if n != SERVER_TICK_STATE_RESP_BYTES { return .None }
+        decode_server_tick_state_resp(resp)
+    }
     fn player_has_advancement(player_id: u32, adv_id: str) -> Option<bool> {
         let raw: [u8] = adv_id
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || player_id == 0u32 || !advancement_id_bytes_valid(raw) {

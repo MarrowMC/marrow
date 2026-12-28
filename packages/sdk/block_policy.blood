@@ -332,6 +332,8 @@ pub struct SimBlockPolicyState {
     pub dragon_killed_before: Option<bool>
     /// Simulated per-dimension `WorldRead.weather_timers` snapshots.
     pub weather_timers: Vec<SimWeatherTimers>
+    /// Simulated `WorldRead.server_tick_state` snapshot (defaults to running normally at `20.0` TPS).
+    pub server_tick_state: Option<ServerTickState>
     /// Simulated `WorldRead.command_arg_entities` bindings.
     pub command_arg_entities: Vec<SimCommandArgEntities>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
@@ -695,6 +697,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         entity_freezes: Vec.new<SimEntityFreeze>(),
         dragon_killed_before: .None,
         weather_timers: Vec.new<SimWeatherTimers>(),
+        server_tick_state: .Some(server_tick_state_default()),
         command_arg_entities: Vec.new<SimCommandArgEntities>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
@@ -5818,6 +5821,126 @@ pub fn sim_set_weather_timers(
 ) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         sim_set_weather_timers_locked(mut st.block_policy, dim, value)
+    })
+}
+
+/// Fixed little-endian request size for `WorldRead.server_tick_state` (`0` bytes).
+pub const SERVER_TICK_STATE_REQ_BYTES: u64 = 0u64
+/// Fixed little-endian present response size for `WorldRead.server_tick_state` (`8` bytes: `present:u8, flags:u8, pad:u16=0, tick_rate:f32`).
+pub const SERVER_TICK_STATE_RESP_BYTES: u64 = 8u64
+/// Flag bit in `WorldRead.server_tick_state` wire response: `runs_normally`.
+pub const SERVER_TICK_FLAG_RUNS_NORMALLY: u8 = 1u8
+/// Flag bit in `WorldRead.server_tick_state` wire response: `frozen`.
+pub const SERVER_TICK_FLAG_FROZEN: u8 = 2u8
+/// Flag bit in `WorldRead.server_tick_state` wire response: `stepping`.
+pub const SERVER_TICK_FLAG_STEPPING: u8 = 4u8
+/// Flag bit in `WorldRead.server_tick_state` wire response: `sprinting`.
+pub const SERVER_TICK_FLAG_SPRINTING: u8 = 8u8
+/// Mask of all valid flag bits in `WorldRead.server_tick_state` wire response.
+pub const SERVER_TICK_FLAG_MASK: u8 = 0x0Fu8
+
+/// Server simulation tick-rate and freeze snapshot returned by `WorldRead.server_tick_state`.
+@derive(Copy, Eq)
+pub struct ServerTickState {
+    /// Whether vanilla simulated game elements on the current server tick (`TickRateManager.runsNormally()`).
+    pub runs_normally: bool
+    /// Whether the server tick loop is currently frozen (`TickRateManager.isFrozen()`).
+    pub frozen: bool
+    /// Whether the server is stepping forward while frozen (`isSteppingForward() || (frozen && runs_normally)` so the final tick of `/tick step` still reads `true` after `TickRateManager.tick()` decrements `frozenTicksToRun` to `0`).
+    pub stepping: bool
+    /// Whether a `/tick sprint` is currently active (`ServerTickRateManager.isSprinting()`).
+    pub sprinting: bool
+    /// Target server tick rate in ticks per second (`TickRateManager.tickrate()`, normally `20.0`).
+    pub tick_rate: f32
+}
+
+/// Returns the default `SimHost` `ServerTickState` (running normally at `20.0` TPS).
+@budget(max_heap_allocs: 0)
+pub fn server_tick_state_default() -> ServerTickState {
+    ServerTickState {
+        runs_normally: true
+        frozen: false
+        stepping: false
+        sprinting: false
+        tick_rate: 20.0f32
+    }
+}
+
+/// Encodes a present `ServerTickState` snapshot into `out` (`8` bytes).
+/// Returns `false` if `out` is too small or `ts.tick_rate` is not finite and positive.
+@budget(max_heap_allocs: 0)
+pub fn encode_server_tick_state_resp(mut out: [u8], ts: ServerTickState) -> bool {
+    if out.len() < SERVER_TICK_STATE_RESP_BYTES || !std.f32.is_finite(ts.tick_rate) || ts.tick_rate <= 0.0f32 {
+        return false
+    }
+    let flags: u8 = 0u8
+    if ts.runs_normally { flags = flags | SERVER_TICK_FLAG_RUNS_NORMALLY }
+    if ts.frozen { flags = flags | SERVER_TICK_FLAG_FROZEN }
+    if ts.stepping { flags = flags | SERVER_TICK_FLAG_STEPPING }
+    if ts.sprinting { flags = flags | SERVER_TICK_FLAG_SPRINTING }
+    out[0u64] = 1u8
+    out[1u64] = flags
+    out[2u64] = 0u8
+    out[3u64] = 0u8
+    wire.put_f32_le(mut out, 4u64, ts.tick_rate)
+    true
+}
+
+/// Strictly decodes an `8`-byte present `WorldRead.server_tick_state` response; returns `.None` when absent or malformed.
+@budget(max_heap_allocs: 0)
+pub fn decode_server_tick_state_resp(raw: [u8]) -> Option<ServerTickState> {
+    if raw.len() != SERVER_TICK_STATE_RESP_BYTES
+        || raw[0u64] != 1u8
+        || (raw[1u64] & (~SERVER_TICK_FLAG_MASK)) != 0u8
+        || raw[2u64] != 0u8
+        || raw[3u64] != 0u8
+    {
+        return .None
+    }
+    let rate: f32 = wire.get_f32_le(raw, 4u64)
+    if !std.f32.is_finite(rate) || rate <= 0.0f32 {
+        return .None
+    }
+    let flags: u8 = raw[1u64]
+    .Some(ServerTickState {
+        runs_normally: (flags & SERVER_TICK_FLAG_RUNS_NORMALLY) != 0u8
+        frozen: (flags & SERVER_TICK_FLAG_FROZEN) != 0u8
+        stepping: (flags & SERVER_TICK_FLAG_STEPPING) != 0u8
+        sprinting: (flags & SERVER_TICK_FLAG_SPRINTING) != 0u8
+        tick_rate: rate
+    })
+}
+
+/// Sets or clears the simulated `WorldRead.server_tick_state` snapshot on a locked `SimBlockPolicyState`.
+/// Non-finite or non-positive `tick_rate` values are rejected (stored as `.None`).
+@budget(max_heap_allocs: 0)
+pub fn sim_set_server_tick_state_locked(mut st: SimBlockPolicyState, value: Option<ServerTickState>) {
+    match value {
+        .Some(ts) => {
+            if std.f32.is_finite(ts.tick_rate) && ts.tick_rate > 0.0f32 {
+                st.server_tick_state = .Some(ts)
+            } else {
+                st.server_tick_state = .None
+            }
+        },
+        .None => { st.server_tick_state = .None },
+    }
+}
+
+/// Reads the simulated `WorldRead.server_tick_state` snapshot from a locked `SimBlockPolicyState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_server_tick_state_locked(st: SimBlockPolicyState) -> Option<ServerTickState> {
+    st.server_tick_state
+}
+
+/// Sets or clears the simulated `WorldRead.server_tick_state` snapshot in `SimHost`.
+/// Defaults to `.Some(server_tick_state_default())` (`runs_normally: true`, `tick_rate: 20.0`).
+pub fn sim_set_server_tick_state(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    value: Option<ServerTickState>,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_server_tick_state_locked(mut st.block_policy, value)
     })
 }
 

@@ -466,6 +466,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE), "dragon_killed_before routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS), "weather_timers routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_STAT), "player_stat routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE), "server_tick_state routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_COMMAND_ARG_ENTITIES), "command_arg_entities routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE),
             "map_create_image routed to serverPolicy");
@@ -725,6 +726,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_DRAGON_KILLED_BEFORE"), "dragon_killed_before must be read-only");
         check(readOnlyOps.contains("SYNC_OP_WEATHER_TIMERS"), "weather_timers must be read-only");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_STAT"), "player_stat must be read-only");
+        check(readOnlyOps.contains("SYNC_OP_SERVER_TICK_STATE"), "server_tick_state must be read-only");
         check(readOnlyOps.contains("SYNC_OP_COMMAND_ARG_ENTITIES"), "command_arg_entities must be read-only");
         check(mutatingOps.contains("SYNC_OP_MAP_CREATE_IMAGE"), "map_create_image must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_OFF_MAP_MARKER"), "set_map_off_map_marker must be mutating");

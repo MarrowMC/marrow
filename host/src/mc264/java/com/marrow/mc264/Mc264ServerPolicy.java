@@ -53,6 +53,8 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.ServerTickRateManager;
+import net.minecraft.world.TickRateManager;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 
@@ -760,6 +762,8 @@ public final class Mc264ServerPolicy {
                 hcWeatherTimers(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_STAT ->
                 hcPlayerStat(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SERVER_TICK_STATE ->
+                hcServerTickState(ad, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->
@@ -902,6 +906,77 @@ public final class Mc264ServerPolicy {
         HostCallCodec.putLe32(out, 8, Math.max(0, rainTicks));
         HostCallCodec.putLe32(out, 12, Math.max(0, thunderTicks));
         return ServerPolicyCodec.WEATHER_TIMERS_RESP_BYTES;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_SERVER_TICK_STATE}
+     * ({@code 0 B -> 1 B absent (0) or 8 B present}). Reads
+     * {@link MinecraftServer#tickRateManager()} on the server thread while running.
+     */
+    static int hcServerTickState(Mc264Adapter ad, int inLen, byte[] out, int outCap) {
+        if (inLen != ServerPolicyCodec.SERVER_TICK_STATE_REQ_BYTES) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.SERVER_TICK_STATE_RESP_BYTES
+            || out.length < ServerPolicyCodec.SERVER_TICK_STATE_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        return encodeServerTickState(srv.tickRateManager(), out);
+    }
+
+    /** Encodes a {@link ServerTickRateManager} snapshot into {@code out}. */
+    static int encodeServerTickState(ServerTickRateManager trm, byte[] out) {
+        if (trm == null) {
+            out[0] = 0;
+            return 1;
+        }
+        return encodeTickRateManager(trm, trm.isSprinting(), out);
+    }
+
+    /**
+     * Encodes a {@link TickRateManager} snapshot plus {@code sprinting} into {@code out}.
+     * Marks {@code stepping} when {@code isSteppingForward() || (frozen && runsNormally)} because
+     * {@code TickRateManager.tick()} decrements {@code frozenTicksToRun} to {@code 0} before
+     * {@code tickChildren} and {@code on_server_tick} on the final tick of {@code /tick step}.
+     */
+    static int encodeTickRateManager(TickRateManager trm, boolean sprinting, byte[] out) {
+        if (trm == null) {
+            out[0] = 0;
+            return 1;
+        }
+        boolean runsNormally = trm.runsNormally();
+        boolean frozen = trm.isFrozen();
+        boolean stepping = trm.isSteppingForward() || (frozen && runsNormally);
+        return encodeServerTickStateRaw(runsNormally, frozen, stepping, sprinting, trm.tickrate(), out);
+    }
+
+    /** Encodes raw server tick-state fields into {@code out[0..8)}, or {@code 1 B (0)} for invalid rate. */
+    static int encodeServerTickStateRaw(
+        boolean runsNormally, boolean frozen, boolean stepping, boolean sprinting, float tickRate, byte[] out
+    ) {
+        if (!Float.isFinite(tickRate) || tickRate <= 0.0f) {
+            out[0] = 0;
+            return 1;
+        }
+        int flags = 0;
+        if (runsNormally) flags |= ServerPolicyCodec.SERVER_TICK_FLAG_RUNS_NORMALLY;
+        if (frozen) flags |= ServerPolicyCodec.SERVER_TICK_FLAG_FROZEN;
+        if (stepping) flags |= ServerPolicyCodec.SERVER_TICK_FLAG_STEPPING;
+        if (sprinting) flags |= ServerPolicyCodec.SERVER_TICK_FLAG_SPRINTING;
+        out[0] = 1;
+        out[1] = (byte) flags;
+        out[2] = 0;
+        out[3] = 0;
+        HostCallCodec.putLe32(out, 4, Float.floatToRawIntBits(tickRate));
+        return ServerPolicyCodec.SERVER_TICK_STATE_RESP_BYTES;
     }
 
     /**
