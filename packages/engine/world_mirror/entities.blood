@@ -1332,19 +1332,111 @@ pub fn entity_raycast(
     let best_id: u64 = 0u64
     let best_t: f64 = max_dist
     let best_face: u8 = FACE_NONE
+
+    // Use the 16-block spatial hash grid when the ray's conservatively padded segment AABB
+    // fits within `ENTITY_SPATIAL_SCAN_LIMIT` cells and touches fewer cells than `em.count`.
+    // The 1e-4 pad covers f64 rounding between `o + nd * max_dist` and `(plane - o) / nd`
+    // up to `ENTITY_CELL_COORD_LIMIT` (1e9, where 1 ULP is ~2.2e-7) so exact cell-boundary
+    // hits are never skipped; `intersect_ray_aabb` still tests the unpadded ray and AABB.
+    let max_grid_dist: f64 = (ENTITY_SPATIAL_SCAN_LIMIT * ENTITY_CELL_SIZE.to_i64()).to_f64()
+    if max_dist <= max_grid_dist {
+        let pad: f64 = 1.0e-4f64
+        let ex: f64 = ox + ndx * max_dist
+        let ey: f64 = oy + ndy * max_dist
+        let ez: f64 = oz + ndz * max_dist
+        let min_x: f64 = (if ox < ex { ox } else { ex }) - pad
+        let max_x: f64 = (if ox > ex { ox } else { ex }) + pad
+        let min_y: f64 = (if oy < ey { oy } else { ey }) - pad
+        let max_y: f64 = (if oy > ey { oy } else { ey }) + pad
+        let min_z: f64 = (if oz < ez { oz } else { ez }) - pad
+        let max_z: f64 = (if oz > ez { oz } else { ez }) + pad
+        let bounds_bounded: bool = std.f64.abs(min_x) <= ENTITY_CELL_COORD_LIMIT
+            && std.f64.abs(max_x) <= ENTITY_CELL_COORD_LIMIT
+            && std.f64.abs(min_y) <= ENTITY_CELL_COORD_LIMIT
+            && std.f64.abs(max_y) <= ENTITY_CELL_COORD_LIMIT
+            && std.f64.abs(min_z) <= ENTITY_CELL_COORD_LIMIT
+            && std.f64.abs(max_z) <= ENTITY_CELL_COORD_LIMIT
+        if bounds_bounded {
+            let qcx0: i32 = f64_to_cell(min_x)
+            let qcy0: i32 = f64_to_cell(min_y)
+            let qcz0: i32 = f64_to_cell(min_z)
+            let qcx1: i32 = f64_to_cell(max_x)
+            let qcy1: i32 = f64_to_cell(max_y)
+            let qcz1: i32 = f64_to_cell(max_z)
+            let cdx: i64 = qcx1.to_i64() - qcx0.to_i64() + 1i64
+            let cdy: i64 = qcy1.to_i64() - qcy0.to_i64() + 1i64
+            let cdz: i64 = qcz1.to_i64() - qcz0.to_i64() + 1i64
+            let use_grid: bool = cdx <= ENTITY_SPATIAL_SCAN_LIMIT
+                && cdy <= ENTITY_SPATIAL_SCAN_LIMIT
+                && cdz <= ENTITY_SPATIAL_SCAN_LIMIT
+                && cdx * cdy <= ENTITY_SPATIAL_SCAN_LIMIT
+                && cdx * cdy * cdz <= ENTITY_SPATIAL_SCAN_LIMIT
+                && (cdx * cdy * cdz).to_u64() + em.oversized_len < em.count
+            if use_grid {
+                let mask: u64 = em.bucket_mask
+                let cy: i32 = qcy0
+                while cy <= qcy1 {
+                    let cz: i32 = qcz0
+                    while cz <= qcz1 {
+                        let cx: i32 = qcx0
+                        while cx <= qcx1 {
+                            let bi: u64 = wm_hash4(dim, cx, cy, cz) & mask
+                            let cur: u32 = em.buckets[bi]
+                            while cur != WM_NONE_U32 {
+                                let n: SpatialNode = em.nodes[cur.to_u64()]
+                                if n.dim == dim && n.cx == cx && n.cy == cy && n.cz == cz {
+                                    let du: u64 = n.dense_idx.to_u64()
+                                    let sp: EntityCellSpan = em.spans[du]
+                                    if max_i32(sp.cx0, qcx0) == cx
+                                        && max_i32(sp.cy0, qcy0) == cy
+                                        && max_i32(sp.cz0, qcz0) == cz
+                                    {
+                                        let e: MirroredEntity = em.entities[du]
+                                        if ignore_id == 0u64 || e.entity_id != ignore_id {
+                                            if intersect_ray_aabb(ox, oy, oz, ndx, ndy, ndz, best_t, entity_sub_box(e)) is .Some(sh) {
+                                                if !found || sh.t < best_t || (sh.t == best_t && e.entity_id < best_id) {
+                                                    found = true
+                                                    best_id = e.entity_id
+                                                    best_t = sh.t
+                                                    best_face = sh.face
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                cur = n.next
+                            }
+                            cx += 1i32
+                        }
+                        cz += 1i32
+                    }
+                    cy += 1i32
+                }
+                let oi: u64 = 0u64
+                while oi < em.oversized_len {
+                    let e: MirroredEntity = em.entities[em.oversized[oi].to_u64()]
+                    if e.dim == dim && (ignore_id == 0u64 || e.entity_id != ignore_id) {
+                        if intersect_ray_aabb(ox, oy, oz, ndx, ndy, ndz, best_t, entity_sub_box(e)) is .Some(sh) {
+                            if !found || sh.t < best_t || (sh.t == best_t && e.entity_id < best_id) {
+                                found = true
+                                best_id = e.entity_id
+                                best_t = sh.t
+                                best_face = sh.face
+                            }
+                        }
+                    }
+                    oi += 1u64
+                }
+                return if found { .Some((best_id, best_t, best_face)) } else { .None }
+            }
+        }
+    }
+
     let i: u64 = 0u64
     while i < em.count {
         let e: MirroredEntity = em.entities[i]
         if e.dim == dim && (ignore_id == 0u64 || e.entity_id != ignore_id) {
-            let box_b: SubBox = SubBox {
-                min_x: e.bb_min_x,
-                min_y: e.bb_min_y,
-                min_z: e.bb_min_z,
-                max_x: e.bb_max_x,
-                max_y: e.bb_max_y,
-                max_z: e.bb_max_z,
-            }
-            if intersect_ray_aabb(ox, oy, oz, ndx, ndy, ndz, best_t, box_b) is .Some(sh) {
+            if intersect_ray_aabb(ox, oy, oz, ndx, ndy, ndz, best_t, entity_sub_box(e)) is .Some(sh) {
                 if !found || sh.t < best_t || (sh.t == best_t && e.entity_id < best_id) {
                     found = true
                     best_id = e.entity_id
@@ -1356,6 +1448,18 @@ pub fn entity_raycast(
         i += 1u64
     }
     if found { .Some((best_id, best_t, best_face)) } else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn entity_sub_box(e: MirroredEntity) -> SubBox {
+    SubBox {
+        min_x: e.bb_min_x,
+        min_y: e.bb_min_y,
+        min_z: e.bb_min_z,
+        max_x: e.bb_max_x,
+        max_y: e.bb_max_y,
+        max_z: e.bb_max_z,
+    }
 }
 
 // ---------------------------------------------------------------------------
