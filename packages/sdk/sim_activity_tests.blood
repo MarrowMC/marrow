@@ -62,8 +62,9 @@ test "note_sim_activity_opcode_and_bmod_layer_zero_alloc" {
     assert op_is_valid(abi_vtable.SVC_CORE, 0x002Au32)
     assert op_is_valid(abi_vtable.SVC_CORE, 0x002Bu32)
     assert op_is_valid(abi_vtable.SVC_CORE, 0x002Cu32)
-    assert !op_is_valid(abi_vtable.SVC_CORE, 0x002Du32)
-    assert op_count_for_service(abi_vtable.SVC_CORE) == 44u32
+    assert op_is_valid(abi_vtable.SVC_CORE, 0x0030u32)
+    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0031u32)
+    assert op_count_for_service(abi_vtable.SVC_CORE) == 48u32
 
     let hits: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0u64)
     defer std.sync.Shared.release_mutex<u64>(move hits)
